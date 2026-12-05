@@ -14391,14 +14391,15 @@ int main(int argc, char** argv) {
         ik2::restore::Pool restores;
         // head: the tokens and the snapshots' places alone (what a request is matched against).  `bytes`: the
         // file already read into host RAM by the restore worker - parsed from there through a memory stream,
-        // the disk read off this thread.  Null: the file is opened here, as it always was.
+        // the disk read off this thread.  Taken from, not copied (the caller's only use of them is the parse;
+        // the fetch is reaped right after).  Null: the file is opened here, as it always was.
         auto conv_read = [&](const std::string& path, Conv& cv, bool head,
-                             const std::vector<uint8_t>* bytes = nullptr) -> bool {
+                             std::vector<uint8_t>* bytes = nullptr) -> bool {
             FILE* f = nullptr;
             std::vector<uint8_t> image;   // (the memory stream's buffer: it must outlive f)
 #if !defined(_WIN32)
             if (bytes != nullptr) {
-                image = *bytes;
+                image = std::move(*bytes);   // (a GB-scale conversation per unpark: moved, not copied again)
                 f = fmemopen(image.data(), image.size(), "rb");
                 if (f == nullptr) return false;
             }
