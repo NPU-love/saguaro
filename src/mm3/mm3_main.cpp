@@ -857,6 +857,11 @@ struct SlotStore {
                 }
             if (at == SIZE_MAX) continue;   // (the slot went while its file was read: nothing to land)
             if (f->ok) {
+                // (a husk: load_state took this read's bytes itself - the speculative pick and load()'s pick
+                //  differed, or a second request queued on the same file and load_state posted its own read.
+                //  Nothing to land: no fetched entry (has_fetched stays false, the next request for the file
+                //  posts its own read), and no "0.00 GB" line for a read this request already parsed)
+                if (f->bytes.empty()) continue;
                 const size_t nb = f->bytes.size();   // (before the move: the line prints what the read gave)
                 fetched[f->path] = std::move(f->bytes);
                 char msg[200];
