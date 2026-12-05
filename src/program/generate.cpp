@@ -35,6 +35,7 @@
 #define NOMINMAX   // gguf_reader.hpp includes windows.h
 #endif
 #include "maya/artifact/gguf_reader.hpp"
+#include "glm_restore.hpp"   // (the restore worker: a saved conversation's disk read off the serve thread)
 #if defined(_WIN32)
 #include <functional>
 #include <windows.h>
@@ -1412,6 +1413,18 @@ static int glm_pack_generate(const Options& o) {
     std::vector<Slot> slots;
     uint64_t slot_clock = 0, slot_seq = 0;
     bool snap_in_slot = false;   // the model's snapshot is one of the slots, unchanged since
+    // ---- the restore worker (QFN's restore path ported, glm_restore.hpp): a saved conversation's disk read runs
+    // on a thread of its own while the serve loop goes on with the other conversations - only the request that
+    // wants the conversation waits for its own read.  The bytes land in host RAM (`fetched`, by the slot's file)
+    // until the request that continues them loads them (slot_load_file -> Glm5Model::slot_load's RAM overload:
+    // the same bytes the file read gave, the same state).  The state's copy into the model stays on this thread
+    // - it writes the bound context's rows and must not run beside another conversation's decode.  (QFN:
+    // generate.cpp:19123-19172's setup thread, session_dir.cpp:531-563's preloader, q36's fetch_beside;
+    // qwen4-metal's worker read-back, 5b1b0d9ad.  The a4 audit's S3.1 / Dropped work item 3.)
+    maya::program::restore::Pool restores;
+    std::map<std::string, std::vector<uint8_t>> fetched;   // (a landed read's bytes, by the slot's file, until
+                                                            //  its request loads them - transient: the slot
+                                                            //  stays the folder's; slot_drop clears it)
     const auto env_num = [](const char* k, double d) { const char* v = getenv(k); return v ? std::atof(v) : d; };
     int slot_max = model.fast() && getenv("SAGUARO_GLM_NO_REUSE") == nullptr ? (int) env_num("SAGUARO_GLM_SLOTS", 4) : 0;
     const size_t slot_min = (size_t) std::max(1.0, env_num("SAGUARO_GLM_SLOT_MIN", 1024));
@@ -1586,6 +1599,8 @@ static int glm_pack_generate(const Options& o) {
             maya::core::Glm5Model::slot_cancel(slots[i].path);   // (a background write still under way: dropped)
             std::filesystem::remove(slots[i].path, ec);
             std::filesystem::remove(meta_of(slots[i].path), ec);
+            fetched.erase(slots[i].path);          // (a landed read's bytes for it go with it - nothing reads
+                                                   //  a file whose conversation is no longer kept)
         }
         slots.erase(slots.begin() + (long) i);
     };
@@ -1598,6 +1613,75 @@ static int glm_pack_generate(const Options& o) {
                     note("a conversation's background write failed - it is no longer kept");
                     slot_drop(i);
                 }
+    };
+    // (the restore worker's landed reads, applied here - the bytes by the slot that asked for them (slot_load_file
+    //  takes them from `fetched`), a failed read's slot dropped as slot_take's failure path drops it.  The serve
+    //  loop calls it each pass: there is no event rig here to post from the worker's thread, so the loop reaps,
+    //  and the requests deferred for a read (gen_admit) go back to `pending` once it is done.)
+    const auto reap_restores = [&] {
+        for (const auto& f : restores.reap()) {
+            size_t at = SIZE_MAX;
+            for (size_t i = 0; i < slots.size(); ++i)
+                if (!slots[i].data && slots[i].path == f->path) {
+                    at = i;
+                    break;
+                }
+            if (at == SIZE_MAX) continue;   // (the slot went while its file was read: nothing to land)
+            if (f->ok) {
+                fetched[f->path] = std::move(f->bytes);
+                char msg[220];
+                std::snprintf(msg, sizeof msg, "read a saved conversation's file (%.2f GB in %.1f s; off the serve thread)",
+                              (double) f->bytes.size() / 1e9, f->secs);
+                note(msg);
+            } else {
+                note("taking a conversation's file back failed (" +
+                     (f->err.empty() ? std::string("it did not read") : f->err) +
+                     ") - its slot goes, as a failed slot_load's goes");
+                slot_drop(at);
+            }
+        }
+    };
+    // the slot's file's bytes into the model: the restore worker's landed read if there is one (`fetched`, by the
+    // slot's file - a --parallel request deferred for its read arrives with its bytes there), else the read posted
+    // to the worker and waited for here (one conversation's loop - nothing else runs beside this request; --parallel
+    // defers the request in gen_admit so the read runs beside the others).  The disk read is the worker's - QFN's
+    // restore path ported - and Glm5Model::slot_load's RAM overload takes the same bytes the file read gave, the
+    // same state.  False: the read failed (slot_take drops the slot, as its own failure path does).
+    const auto slot_load_file = [&](const std::string& path, int64_t len, std::string& e) -> bool {
+        auto it = fetched.find(path);
+        if (it == fetched.end()) {
+            auto f = restores.find(path);
+            if (!f) f = restores.post(path);   // (a read in flight for this file: wait for it, not a second)
+            restores.wait(f);
+            if (!f->ok) {
+                e = f->err;
+                return false;
+            }
+            return model.slot_load(f->bytes, len, e);
+        }
+        std::vector<uint8_t> bytes = std::move(it->second);
+        fetched.erase(it);
+        return model.slot_load(bytes, len, e);
+    };
+    // (the restore worker's deferral, --parallel: the slot slot_take would take back for this prompt - the longest
+    //  it continues, its pictures agreeing (img_hash) - if it is a file slot whose bytes are not already landed.
+    //  Its path, or empty when there is nothing to read off the serve thread (a RAM slot, no slot, or the bytes
+    //  landed).  gen_admit posts the read for it and defers the request to `pending`; the loop reaps the read
+    //  (reap_restores) and admit_pending admits the request again - slot_take then takes the bytes from `fetched`.)
+    const auto restore_defer_bin = [&](const std::vector<int32_t>& prompt) -> std::string {
+        if (slot_max <= 0) return {};
+        size_t best = SIZE_MAX, len = 0;
+        for (size_t i = 0; i < slots.size(); ++i) {
+            const auto& t = slots[i].tokens;
+            if (t.size() > len && t.size() < prompt.size() && std::equal(t.begin(), t.end(), prompt.begin()) &&
+                img_hash(t.size()) == slots[i].img) {
+                best = i;
+                len = t.size();
+            }
+        }
+        if (best == SIZE_MAX || slots[best].data || slots[best].path.empty()) return {};   // (a RAM slot: nothing to read)
+        if (fetched.count(slots[best].path)) return {};                                    // (landed: slot_take takes it)
+        return slots[best].path;
     };
     const auto slot_lru = [&](size_t keep) {   // the least recently used slot other than `keep`
         size_t lru = SIZE_MAX;
@@ -1732,9 +1816,11 @@ static int glm_pack_generate(const Options& o) {
         if (best == SIZE_MAX) return 0;
         const auto t0 = std::chrono::steady_clock::now();
         std::string e;
+        // (the file's read is the restore worker's - QFN's restore path ported: the bytes land in host RAM on a
+        //  thread of its own, and only the copy into the model stays here, through slot_load's RAM overload)
         const bool back = slots[best].data
                               ? model.slot_load(*slots[best].data, (int64_t) len, e)
-                              : model.slot_load(slots[best].path, (int64_t) len, e);
+                              : slot_load_file(slots[best].path, (int64_t) len, e);
         if (!back) {
             note("taking a conversation back failed (" + e + ") - trying the next slot or checkpoint");
             slot_load_failed = true;
@@ -2904,6 +2990,8 @@ static int glm_pack_generate(const Options& o) {
         int64_t gt = 0;
         double msw = -1.0;   // its miss bar and live Turbo, for the context it gets (PLAN-turbo-live)
         int msf = -1, tdrop = 0, tskip = 0;
+        std::string restore_bin;   // (the restore worker: its kept conversation's file, being read off the serve
+                                   //  thread - non-empty while the request waits for that read; empty otherwise)
     };
     std::deque<Pending> pending;
     // the room a context must leave for the answer (at most what the request asked for): a long prompt goes to a
@@ -3765,6 +3853,21 @@ static int glm_pack_generate(const Options& o) {
             g->lp.reset(g->sp.lp = maya::kernels::lp_sink_get(g->sp.lp_k, le));
             if (g->sp.lp == nullptr) std::fprintf(stderr, "glm multi: request %d: %s\n", rid, le.c_str());
         }
+        // (the restore worker, QFN's restore path ported (glm_restore.hpp): a request whose kept conversation is a
+        //  file slot whose read has not landed has that read posted to the worker, and the request waits in
+        //  `pending` - out of the serve thread's way, so the conversations decoding beside it keep running.  When
+        //  the read lands the loop reaps it (reap_restores) and admit_pending admits the request again - slot_take
+        //  then takes the bytes from `fetched`.  Speculative: the pick here is slot_take's own, but the request may
+        //  end up on a context whose snapshot or checkpoint covers more (prep_restore tries those first) - then the
+        //  read was for a file it does not need (harmless: the bytes wait in `fetched` for the request that does).)
+        const std::string rbin = restore_defer_bin(g->prompt);
+        if (!rbin.empty()) {
+            if (!restores.in_flight(rbin)) restores.post(rbin);   // (one read per file: a read in flight is waited
+                                                                  //  for, not posted again)
+            pending.push_back({rid, ids, max_new, rq, req_think_budget, req_think_end, cur_img_pos, cur_img_rows,
+                               req_bias, req_gt, req_msw, req_msf, req_tdrop, req_tskip, rbin});
+            return;
+        }
         // the context: an idle one that holds the prompt and the room after it, and whose snapshot - or one of its
         // conversation checkpoints (SAGUARO_GLM_MULTI_CKPTS: an edited last message, a cancelled answer sent again
         // without it, an older turn rewritten) - this prompt extends (the longest), else the least recently used of
@@ -4001,6 +4104,13 @@ static int glm_pack_generate(const Options& o) {
             if (stopped) {
                 std::printf("DONE %d 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", w.rid, w.ids.size());
                 pending.erase(pending.begin() + (long) i);
+                continue;
+            }
+            // (a request deferred for a restore read whose read is still in flight: skip it this pass - its bytes
+            //  land in `fetched` and a later pass admits it; re-admitting it now would re-parse its prompt for
+            //  nothing while the decode beside it keeps running.  A STOP for it is taken above, before here.)
+            if (!w.restore_bin.empty() && restores.in_flight(w.restore_bin)) {
+                ++i;
                 continue;
             }
             const int64_t want = (int64_t) w.ids.size() + std::min<int64_t>(w.max_new, multi_room) + 8;
@@ -5076,7 +5186,16 @@ static int glm_pack_generate(const Options& o) {
     };
     std::string line;
     bool trimmed = true;
+    // (a request deferred for a restore read whose read is still in flight: the loop's wait below, for the none-
+    //  running case - it waits for the next read to land rather than block on the next line and leave them waiting)
+    const auto restore_wait_pending = [&]() {
+        for (const Pending& w : pending)
+            if (!w.restore_bin.empty() && restores.in_flight(w.restore_bin)) return true;
+        return false;
+    };
     for (;;) {
+        reap_restores();   // (the restore worker's landed reads: their bytes by their slot's file, a failed read's
+                           //  slot dropped - before the requests waiting on them are admitted again)
         if (multi && !pending.empty()) admit_pending();
         if (multi && !gens.empty()) trimmed = false;
         else if (multi && !trimmed && model.elastic() && !in_lines_ready()) {
@@ -5092,6 +5211,11 @@ static int glm_pack_generate(const Options& o) {
                 multi_step();
                 continue;
             }
+        } else if (multi && restore_wait_pending() && !in_lines_ready() && !quit_req.load() && !in_eof) {
+            // (requests deferred for a restore read, none running: wait for the next read to land - or a line, a
+            //  QUIT, the end of input - rather than block on the next line and leave them waiting past their read)
+            restores.wait_any(25);
+            continue;
         } else if (!next_line(line)) {
             break;
         }

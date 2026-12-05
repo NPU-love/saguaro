@@ -401,6 +401,13 @@ if(MAYA_BUILD_TESTS)
   add_executable(ds4_restore_test tests/ds4_restore_test.cpp)
   target_link_libraries(ds4_restore_test PRIVATE maya_warnings Threads::Threads)
   add_test(NAME ds4_restore_test COMMAND ds4_restore_test)
+  # maya-glm's restore worker (src/program/glm_restore.hpp): the disk read of a saved conversation on a thread of
+  # its own while the serve loop goes on - QFN's restore path ported (the setup thread, the session preloader,
+  # q36's fetch_beside).  The pool's rules without a GPU or a model: the reads are file reads, and the worker's
+  # read is handed in as a function (a gated one), so the thread the read runs on is pinned, not timed
+  add_executable(glm_restore_test tests/glm_restore_test.cpp)
+  target_link_libraries(glm_restore_test PRIVATE maya_warnings Threads::Threads)
+  add_test(NAME glm_restore_test COMMAND glm_restore_test)
   # maya-mm3 --serve's control lines: STOP / STOP <rid> / PAUSE / PAUSE keep / PAUSE <rid> [keep] / WRAP, the one
   # pure rule the stdin reader calls (src/mm3/mm3_serve_wire.hpp; no GPU, no CUDA - as tests/ling_unit_test.cpp's
   # pause part, buildable on the tests.yml g++ line)
