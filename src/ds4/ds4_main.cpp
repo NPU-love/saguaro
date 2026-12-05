@@ -1240,6 +1240,10 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         if (m.seq_count() > 1) return false;
         const auto f = restores.post(path);
         restores.wait(f);
+        // (the read is done, its bytes f's (taken below): clear it out of the pool - this one-conversation
+        //  loop posts and waits for its own read and nothing reaps for it otherwise (restore_land is
+        //  --parallel's), so the fetch would stay in the pool for the engine's life)
+        restores.reap();
         if (!f->ok) {
             err = f->err;
             return false;

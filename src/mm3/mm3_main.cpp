@@ -1036,6 +1036,11 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
                 from = 0;
             }
         }
+        // (this loop's read is load_state's: it posts, waits for its own and takes the bytes - clear the
+        //  finished reads out of the pool here, for nothing reaps for the one-conversation loop otherwise
+        //  (reap_restores is serve_multi's) and their fetches would stay for the engine's life.  The bytes
+        //  are load()'s by now; the fetches left hold none.)
+        if (slots.on) slots.restores.reap();
         state.resize(from);
         held.clear();
         // (parity 2: the read's own clock - it starts after the restore block above, so the conversation save and
