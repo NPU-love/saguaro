@@ -3837,7 +3837,7 @@ static int glm_pack_generate(const Options& o) {
                                const maya::kernels::SamplerParams& rq) {
         if (reader) {   // one prompt read at a time: this one waits for it
             pending.push_back({rid, ids, max_new, rq, req_think_budget, req_think_end, cur_img_pos, cur_img_rows,
-                               req_bias, 0, req_msw, req_msf, req_tdrop, req_tskip});
+                               req_bias, 0, req_msw, req_msf, req_tdrop, req_tskip, {}});
             return;
         }
         if (!multi_drain() || !resolve_ready()) {
@@ -3931,7 +3931,7 @@ static int glm_pack_generate(const Options& o) {
                 return;
             }
             pending.push_back({rid, ids, max_new, rq, req_think_budget, req_think_end, cur_img_pos, cur_img_rows,
-                               req_bias, req_gt, req_msw, req_msf, req_tdrop, req_tskip});
+                               req_bias, req_gt, req_msw, req_msf, req_tdrop, req_tskip, {}});
             std::fprintf(stderr, "glm multi: request %d waits for a context that holds %lld tokens\n", rid,
                          (long long) want);
             return;
@@ -3943,7 +3943,7 @@ static int glm_pack_generate(const Options& o) {
                 return;
             }
             pending.push_back({rid, ids, max_new, rq, req_think_budget, req_think_end, cur_img_pos, cur_img_rows,
-                               req_bias, 0, req_msw, req_msf, req_tdrop, req_tskip});
+                               req_bias, 0, req_msw, req_msf, req_tdrop, req_tskip, {}});
             std::fprintf(stderr, "glm multi: request %d waits for context memory (%lld tokens)\n", rid, (long long) want);
             return;
         }
