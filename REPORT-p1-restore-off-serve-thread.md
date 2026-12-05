@@ -147,8 +147,12 @@ The card runs, batched (none done here - no GPU was touched):
    within the 25 ms poll (not held past it by the read), and the Windows/inline path is not taken
    on Linux.
 3. **GLM** - the same beside `--parallel` / `SAGUARO_GLM_SEQS`, plus: a request whose snapshot or
-   checkpoint covers more than the slot is not needlessly deferred (the speculative pick), and the
-   none-running wait (`wait_any`) does not spin or miss a line.
+   checkpoint covers more than the slot is not needlessly deferred (the speculative pick), the
+   none-running wait (`wait_any`) does not spin or miss a line, and with `SAGUARO_GLM_SLOT_FAST=1`:
+   displace a conversation and immediately continue it (the restore racing the slot's background
+   save - the window is the whole write) - the worker's reader waits for that write first, as the
+   baseline's `slot_load(path)` did, and the conversation comes back instead of the slot being
+   dropped with it.
 4. **IK2** - a displaced conversation restored on the one-conversation path: the read-back line, the
    `DONE ... reused` unchanged. (The `--parallel` path keeps conversations resident and reads none
    back, so there is no card run owed there for the restore.)

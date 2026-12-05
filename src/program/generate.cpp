@@ -1422,6 +1422,19 @@ static int glm_pack_generate(const Options& o) {
     // generate.cpp:19123-19172's setup thread, session_dir.cpp:531-563's preloader, q36's fetch_beside;
     // qwen4-metal's worker read-back, 5b1b0d9ad.  The a4 audit's S3.1 / Dropped work item 3.)
     maya::program::restore::Pool restores;
+    // (SAGUARO_GLM_SLOT_FAST=1: the slot's file is written in the background and renamed in place when whole, so
+    //  its path does not exist while the write is still running - a read that races the write fails ("cannot read")
+    //  and the slot, with its saved conversation, is dropped (the displaced-then-continued request loses the
+    //  conversation where the baseline's slot_load(path) waited for the write first and restored it:
+    //  glm_fast_path.cu's slot_writer().wait(path)).  The worker's reader waits for the path's background write
+    //  before reading it - the wait rides the worker's thread, as the baseline's serve thread carried it, and the
+    //  request that wants the conversation waits for its own read (slot_load_file's wait, or gen_admit's deferral).
+    //  No write pending (the flag off, the write done, the write cancelled): slot_wait returns at once, and the
+    //  read is the read.)
+    restores.set_reader([](const std::string& path, std::vector<uint8_t>& out, std::string& err) {
+        maya::core::Glm5Model::slot_wait(path);
+        return maya::program::restore::read_file(path, out, err);
+    });
     std::map<std::string, std::vector<uint8_t>> fetched;   // (a landed read's bytes, by the slot's file, until
                                                             //  its request loads them - transient: the slot
                                                             //  stays the folder's; slot_drop clears it)
