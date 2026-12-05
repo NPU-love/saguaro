@@ -30,6 +30,7 @@
 #include "ik2_off.cuh"
 #include "ik2_tier.hpp"  // (the VRAM tier's order: upstream v1.1.85, two_setup's cand-sort)
 #include "ik2_plan.hpp"   // (the load-time sizing decision as helpers: the committed start step vs the ceiling)
+#include "ik2_restore.hpp"   // (the restore worker: a saved conversation's disk read off the serve thread)
 #include "ik2_vmm.hpp"    // (P125o a2 / a3: the elastic K / V as an address range with chunks of VRAM behind it)
 #include "mm3_link.cuh"   // (two GPUs: the copies between them, peer only where tested)
 #include "maya/artifact/gguf_reader.hpp"
@@ -14382,9 +14383,29 @@ int main(int argc, char** argv) {
             cv.file = path, cv.dirty = false;
             return true;
         };
-        // head: the tokens and the snapshots' places alone (what a request is matched against)
-        auto conv_read = [&](const std::string& path, Conv& cv, bool head) -> bool {
-            FILE* f = std::fopen(path.c_str(), "rb");
+        // (the restore worker, QFN's restore path ported (ik2_restore.hpp): a saved conversation's file is read
+        //  on a thread of its own - the disk read is not the serve thread's - and its bytes are parsed here.
+        //  The bytes land in host RAM; conv_read parses them (the same bytes the file read gave, the same
+        //  state); the parse and the rows into the model stay on this thread.  Host-only, the worker's read is
+        //  handed in as a function, so the pool's rules are testable without a GPU: tests/ik2_restore_test.cpp.)
+        ik2::restore::Pool restores;
+        // head: the tokens and the snapshots' places alone (what a request is matched against).  `bytes`: the
+        // file already read into host RAM by the restore worker - parsed from there through a memory stream,
+        // the disk read off this thread.  Null: the file is opened here, as it always was.
+        auto conv_read = [&](const std::string& path, Conv& cv, bool head,
+                             const std::vector<uint8_t>* bytes = nullptr) -> bool {
+            FILE* f = nullptr;
+            std::vector<uint8_t> image;   // (the memory stream's buffer: it must outlive f)
+#if !defined(_WIN32)
+            if (bytes != nullptr) {
+                image = *bytes;
+                f = fmemopen(image.data(), image.size(), "rb");
+                if (f == nullptr) return false;
+            }
+#else
+            (void) bytes;   // (Windows' CRT has no memory stream: the file is opened below, as before)
+#endif
+            if (f == nullptr) f = std::fopen(path.c_str(), "rb");
             if (!f) return false;
             bool ok = true;
             auto r = [&](void* p, size_t n) { ok = ok && (n == 0 || std::fread(p, 1, n, f) == n); };
@@ -14439,6 +14460,22 @@ int main(int argc, char** argv) {
             std::fclose(f);
             cv.file = path, cv.dirty = false, cv.loaded = ok && !head;
             return ok;
+        };
+        // (the restore worker's read of a saved conversation's file, for unpark: the disk read on a thread of
+        //  its own - QFN's restore path ported - the request waits for its own read; the bytes are parsed here
+        //  through conv_read's memory stream, the same bytes the file read gave, the same state.  False: the
+        //  read failed.  This path takes one conversation at a time, so the read is posted, waited for, parsed
+        //  and then reaped - a long run holds no conversation it read back.)
+        auto conv_read_async = [&](const std::string& path, Conv& cv, bool head) -> bool {
+#if !defined(_WIN32)
+            auto f = restores.post(path);
+            restores.wait(f);
+            const bool ok = f->ok && conv_read(path, cv, head, &f->bytes);
+            restores.reap();   // (the read is done and its bytes parsed into cv: clear it out of the pool)
+            return ok;
+#else
+            return conv_read(path, cv, head);   // (Windows: the file read on this thread, as before)
+#endif
         };
         auto folder_trim = [&]() {   // the folder under its size: the files not touched longest go
             namespace fs = std::filesystem;
@@ -14645,7 +14682,10 @@ int main(int argc, char** argv) {
             const double tp = now();
             if (!parked[j].loaded) {
                 Conv cv;
-                if (!conv_read(parked[j].file, cv, false)) {
+                // (the file's read is the restore worker's - QFN's restore path ported: the disk read runs on a
+                //  thread of its own and the request waits for its own; the parse and the rows into the model
+                //  stay here, the same bytes the file read gave, the same state)
+                if (!conv_read_async(parked[j].file, cv, false)) {
                     say("a saved conversation could not be read: " + parked[j].file);
                     parked.erase(parked.begin() + j);
                     return -1;

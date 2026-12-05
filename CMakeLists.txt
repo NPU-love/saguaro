@@ -438,6 +438,13 @@ if(MAYA_BUILD_TESTS)
   # estimate (src/ik2/ik2_tier.hpp; no GPU)
   add_executable(ik2_tier_test tests/ik2_tier_test.cpp)
   add_test(NAME ik2_tier_test COMMAND ik2_tier_test)
+  # saguaro-ik2's restore worker (src/ik2/ik2_restore.hpp): a saved conversation's disk read on a thread of its
+  # own while the serve loop goes on - QFN's restore path ported.  The pool's rules without a GPU or a model: the
+  # reads are file reads, and the worker's read is handed in as a function (a gated one), so the thread the read
+  # runs on is pinned, not timed
+  add_executable(ik2_restore_test tests/ik2_restore_test.cpp)
+  target_link_libraries(ik2_restore_test PRIVATE Threads::Threads)
+  add_test(NAME ik2_restore_test COMMAND ik2_restore_test)
   # the Metal engine's CPU reference: every op and block type against a hand-worked value, and (on an x86 that builds
   # it) the NVFP4 row dots and the whole routed expert against the CPU lane (src/ik2/metal/ik2_metal_ref.hpp; no GPU)
   add_executable(ik2_metal_ref_test tests/ik2_metal_ref_test.cpp)
