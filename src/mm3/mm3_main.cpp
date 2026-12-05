@@ -1791,7 +1791,9 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
         //  read lands the loop reaps it (reap_restores) and admits the request again - load() then takes the bytes
         //  from RAM, as it takes them from a memory stream.  Speculative: the pick here may not be the one load()
         //  makes (its `from` can move) - then the read was for a file this request does not need (harmless: the
-        //  bytes wait in `fetched` for the request that does), or load()'s own slot reads inline as before.  A
+        //  bytes wait in `fetched` for the request that does), or load()'s own slot is another file whose read
+        //  load_state then posts and waits for here - off this thread, but the request waits for its own, and the
+        //  loop with it, for the read's duration (the baseline's inline read had it wait just as long).  A
         //  picture's request (GENI) and an abliterated one are not deferred: load() is not called for them.)
         if (slots.on && r.file.empty() && !abl) {
             size_t bl = 0;
