@@ -2,7 +2,7 @@
 // ported).
 //
 // A saved conversation (a slot's file) is read back whole on the serve thread today, inside the request
-// that continues it (src/program/generate.cpp's slot_take -> Glm5Model::slot_load(path)): every other
+// that continues it (src/ik2/ik2_main.cu's unpark -> conv_read): every other
 // conversation waits for the read, and a 100K-token conversation's state is GB-scale, so the read is its
 // seconds (the a4 audit's S3.1, Dropped work item 3).  QFN does not: its admission's restore runs on a
 // thread of its own while the batch loop
@@ -26,7 +26,7 @@
 // Host-only on purpose - the reads are plain file reads, and the worker's read is handed in as a function
 // (as mm3's park worker hands in its copies, mm3_park.hpp) - so the pool's rules (posted, landed, reaped;
 // a wait names one read, not the queue behind it; the read runs on the worker's thread and not the
-// caller's) are testable without a GPU or a model: tests/glm_restore_test.cpp.
+// caller's) are testable without a GPU or a model: tests/ik2_restore_test.cpp.
 #pragma once
 
 #include <atomic>
@@ -55,7 +55,7 @@ struct Fetch {
     std::atomic<bool> done{false};   // (set by the worker's thread when the read has landed)
 };
 
-/// The file's bytes in RAM, read whole - the read slot_take's Glm5Model::slot_load(path) did inline.
+/// The file's bytes in RAM, read whole - the read unpark's conv_read did inline (its fopen, now the worker's).
 inline bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& err) {
     std::ifstream f(path, std::ios::binary);
     if (!f) {
