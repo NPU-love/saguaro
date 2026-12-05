@@ -18,10 +18,11 @@
 //
 // This is that worker for the GLM engine (src/program/generate.cpp).  Pool posts a file's read and
 // returns at once; its one thread lands the bytes in host RAM; slot_take hands them to Glm5Model::slot_load
-// - the model's own RAM overload, the exact bytes the file version reads - so the state's copy into the
-// model stays on the serve thread (it writes the bound context's rows and must not run beside another
-// conversation's decode), and the bytes it gets are the same bytes the read here gave, so the state is
-// the same state.
+// - the model's own RAM overload, the exact bytes the file version reads (a slot of another layer split, which
+// the RAM overload's exact check rejects, falls back to the file overload's ANY_SPLIT path - generate.cpp's
+// slot_load_file) - so the state's copy into the model stays on the serve thread (it writes the bound context's
+// rows and must not run beside another conversation's decode), and the bytes it gets are the same bytes the
+// read here gave, so the state is the same state.
 //
 // Host-only on purpose - the reads are plain file reads, and the worker's read is handed in as a function
 // (as mm3's park worker hands in its copies, mm3_park.hpp) - so the pool's rules (posted, landed, reaped;

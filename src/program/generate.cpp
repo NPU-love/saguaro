@@ -1659,8 +1659,12 @@ static int glm_pack_generate(const Options& o) {
     // slot's file - a --parallel request deferred for its read arrives with its bytes there), else the read posted
     // to the worker and waited for here (one conversation's loop - nothing else runs beside this request; --parallel
     // defers the request in gen_admit so the read runs beside the others).  The disk read is the worker's - QFN's
-    // restore path ported - and Glm5Model::slot_load's RAM overload takes the same bytes the file read gave, the
-    // same state.  False: the read failed (slot_take drops the slot, as its own failure path does).
+    // restore path ported - and the state's copy into the model stays here.  The RAM overload takes the worker's
+    // bytes, but it is exact-split only (nh == the parts, each half's range this model's): a slot saved under
+    // another layer split - the cross-run case SAGUARO_GLM_SLOT_ANY_SPLIT exists for - is rejected by it, so a
+    // failed RAM load falls back to the file overload, the baseline's path: the file re-read on this thread (that
+    // rare slot only; the overload waits for any background save itself) and ANY_SPLIT's owner() remap.  False:
+    // the read failed, or both loads did (slot_take drops the slot, as its own failure path does).
     const auto slot_load_file = [&](const std::string& path, int64_t len, std::string& e) -> bool {
         auto it = fetched.find(path);
         if (it == fetched.end()) {
@@ -1671,11 +1675,13 @@ static int glm_pack_generate(const Options& o) {
                 e = f->err;
                 return false;
             }
-            return model.slot_load(f->bytes, len, e);
+            if (model.slot_load(f->bytes, len, e)) return true;
+            return model.slot_load(path, len, e);   // (exact-split only: the file's ANY_SPLIT path, as the baseline)
         }
         std::vector<uint8_t> bytes = std::move(it->second);
         fetched.erase(it);
-        return model.slot_load(bytes, len, e);
+        if (model.slot_load(bytes, len, e)) return true;
+        return model.slot_load(path, len, e);
     };
     // (the restore worker's deferral, --parallel: the slot slot_take would take back for this prompt - the longest
     //  it continues, its pictures agreeing (img_hash) - if it is a file slot whose bytes are not already landed.
@@ -1831,7 +1837,8 @@ static int glm_pack_generate(const Options& o) {
         const auto t0 = std::chrono::steady_clock::now();
         std::string e;
         // (the file's read is the restore worker's - QFN's restore path ported: the bytes land in host RAM on a
-        //  thread of its own, and only the copy into the model stays here, through slot_load's RAM overload)
+        //  thread of its own, and only the copy into the model stays here, through slot_load's RAM overload -
+        //  slot_load_file falls back to the file overload's ANY_SPLIT path for a slot of another split)
         const bool back = slots[best].data
                               ? model.slot_load(*slots[best].data, (int64_t) len, e)
                               : slot_load_file(slots[best].path, (int64_t) len, e);
