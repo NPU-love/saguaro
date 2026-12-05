@@ -1328,28 +1328,31 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
     };
     // (the restore worker's deferral, --parallel: a GEN whose best kept conversation is a file slot whose read
     //  has not landed - its bytes not in `fetched`, its read not in flight - has that read posted to the
-    //  worker and the request waits: its line stays at the head of `waiting`, and the serve loop goes on with
-    //  the other conversations.  When the read lands the worker's event (restore_land) puts the bytes by the
-    //  slot and admits the request again - slot_take then takes them from RAM, as it takes a RAM slot's.
-    //  Speculative: slot_best here, at no floor, may not be the slot slot_take picks (its floor comes from the
-    //  model's state) - then the read was for a file this request does not need (harmless: the bytes wait in
-    //  `fetched` for the request that does), or slot_take's own slot reads inline as before.  A picture's
-    //  request is not deferred (slot_best's picture check needs the prompt's pictures, read in prompt_begin);
-    //  a malformed line is no one's to defer - admit answers it ERR as before.)
-    const auto restore_wait = [&](const std::string& ln) -> bool {   // true: the request waits for its read
-        const bool geni = ln.rfind("GENI ", 0) == 0;
-        if (geni || ln.rfind("GEN ", 0) != 0) return false;
+    //  worker and the request waits: its line goes into the `deferred` list, out of `waiting` (as MM3's
+    //  deferred list does, mm3_main.cpp), so the scan never re-parses its prompt while the read is in flight
+    //  and the requests behind it are admitted - the serve loop goes on with the other conversations and with
+    //  the waiting queue.  When the read lands the worker's event (restore_land) puts the bytes by the slot,
+    //  moves the line back to `waiting` and admits the request again - slot_take then takes the bytes from
+    //  RAM, as it takes a RAM slot's.  Speculative: slot_best here, at no floor, may not be the slot slot_take
+    //  picks (its floor comes from the model's state) - then the read was for a file this request does not
+    //  need (harmless: the bytes wait in `fetched` for the request that does), or slot_take's own slot reads
+    //  inline as before.  A picture's request is not deferred (slot_best's picture check needs the prompt's
+    //  pictures, read in prompt_begin); a malformed line is no one's to defer - admit answers it ERR as
+    //  before.)
+    const auto restore_wait = [&](const std::string& ln) -> std::string {   // the file's path the request waits
+        const bool geni = ln.rfind("GENI ", 0) == 0;                        // for; empty: no deferral
+        if (geni || ln.rfind("GEN ", 0) != 0) return {};
         Req r;
-        if (!parse_gen(ln, r, false)) return false;
+        if (!parse_gen(ln, r, false)) return {};
         size_t len = 0;
         const size_t best = slot_best(r.ids, {}, 0, len);
-        if (best == SIZE_MAX) return false;
+        if (best == SIZE_MAX) return {};
         const std::string& path = slots[best].path;
-        if (slots[best].data || path.empty()) return false;   // (a RAM slot: nothing to read)
-        if (fetched.count(path)) return false;                // (its read landed: slot_take takes the bytes)
-        if (restores.in_flight(path)) return true;            // (its read is in flight: the request waits for it)
-        restores.post(path);                                  // (the read on the worker; its event lands it)
-        return true;
+        if (slots[best].data || path.empty()) return {};   // (a RAM slot: nothing to read)
+        if (fetched.count(path)) return {};                // (its read landed: slot_take takes the bytes)
+        if (restores.in_flight(path)) return path;         // (its read is in flight: the request waits for it)
+        restores.post(path);                               // (the read on the worker; its event lands it)
+        return path;
     };
     // SHARED STARTS (#607): the state at the end of a system prompt and its tools (the shared= restore point of a
     // prompt read from token 0) is also kept apart from its conversation, in RAM, so a NEW conversation behind the same
@@ -2461,6 +2464,16 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         uint64_t use_clock = 0;
         std::vector<std::unique_ptr<Act>> acts;
         std::deque<std::string> waiting;   // GEN lines no conversation is free for yet
+        // (the restore worker's deferrals: GEN lines whose kept conversation's file is still being read wait
+        //  here - the line and the file's path - out of `waiting`, so the scan below never re-parses their
+        //  prompts while the reads are in flight and the requests behind them are admitted (as MM3's deferred
+        //  list does, mm3_main.cpp).  When a read is done - landed in `fetched`, or failed and its slot
+        //  dropped - restore_land moves the line back to `waiting` and admits it.)
+        struct Deferred {
+            std::string line;
+            std::string path;
+        };
+        std::vector<Deferred> deferred;
         std::deque<Act*> read_line;        // the prompts being read, in turn: a piece each, then to the back
         const bool read_pieces = [] {
             const char* v = std::getenv("SAGUARO_DS4_READ_ORDER");
@@ -2716,13 +2729,21 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
             while (at != read_line.end() && one_piece(*at)) ++at;
             read_line.insert(at, a);
         };
+        // (the restore worker's deferral signal: admit sets it when it puts a request in `deferred` for its
+        //  read - out of `waiting`, so admit_waiting goes on with the requests behind it instead of breaking)
+        bool admit_deferred = false;
         // a GEN line into a free conversation: its prompt begun, and read in turn (arrival, or with pictures: whole now)
-        const auto admit = [&](const std::string& ln) -> bool {   // (false: it waits, put back first in line)
+        const auto admit = [&](const std::string& ln) -> bool {   // (false: it waits - deferred for its read,
+            //  out of `waiting`, or put back first in line for room)
             // (the restore worker: a request whose kept conversation's file is still being read waits for its
             //  own read - posted here, landed by the worker's event - while the loop goes on with the others;
-            //  its line goes back to the head of `waiting`, as an elastic wait's does)
-            if (restore_wait(ln)) {
-                waiting.push_front(ln);
+            //  its line goes into `deferred`, out of `waiting` (as MM3's deferred list does): the scan never
+            //  re-parses it while the read is in flight, and the requests behind it are admitted - restore_land
+            //  moves it back to `waiting` once its read is done)
+            const std::string rbin = restore_wait(ln);
+            if (!rbin.empty()) {
+                deferred.push_back({ln, rbin});
+                admit_deferred = true;
                 return false;
             }
             const bool geni = ln.rfind("GENI ", 0) == 0;
@@ -2859,7 +2880,11 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
             while (!quit && !waiting.empty() && std::find(seq_rid.begin(), seq_rid.end(), -1LL) != seq_rid.end()) {
                 const std::string g = waiting.front();
                 waiting.pop_front();
-                if (!admit(g)) break;   // (DS4_ELASTIC_CONV: no room yet - a running request's end tries again)
+                admit_deferred = false;
+                if (!admit(g)) {
+                    if (admit_deferred) continue;   // (deferred for its read - out of `waiting`: the ones behind go on)
+                    break;   // (DS4_ELASTIC_CONV: no room yet - a running request's end tries again)
+                }
                 beat();
             }
         };
@@ -3543,7 +3568,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                 eng.stop();
                 return;
             }
-            if (waiting.empty()) {
+            if (waiting.empty() && deferred.empty()) {
                 g_busy.store(false);   // (waiting for a request: no watchdog)
                 m.save_profile();
             }
@@ -3574,6 +3599,17 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                          ") - its slot goes, as a failed slot_load's goes");
                     slot_drop(at);
                 }
+            }
+            // (the requests deferred for a restore read, back to `waiting` once their read is done - landed in
+            //  `fetched`, or failed and its slot dropped: in_flight says neither.  Their reads ran while the
+            //  others decoded and the queue went on behind them; the scan below admits them now, and slot_take
+            //  takes the bytes from RAM.)
+            for (auto it = deferred.begin(); it != deferred.end();) {
+                if (!restores.in_flight(it->path)) {
+                    waiting.push_back(it->line);
+                    it = deferred.erase(it);
+                } else
+                    ++it;
             }
             admit_waiting();
             settle();
