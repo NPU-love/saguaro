@@ -192,12 +192,15 @@ private:
             f->ok = read(f->path, f->bytes, f->err);
             f->secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             f->done.store(true, std::memory_order_release);
+            // (the notify runs before busy_ clears - still outside the lock - so flush() cannot return while a
+            //  note is still pending: the engine's end clears set_notify and flushes, and the rig the note posts
+            //  to can go away right after, while a note the worker copied at the pop outlives the clear)
+            if (note) note();
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 busy_ = false;
             }
             cv_.notify_all();
-            if (note) note();
         }
     }
 
