@@ -38,6 +38,7 @@
 #include <condition_variable>
 #include <csignal>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -65,6 +66,7 @@
 #include "mm3_os.hpp"
 #include "mm3_pack.hpp"
 #include "mm3_park.hpp"
+#include "mm3_restore.hpp"
 #include "mm3_sample.hpp"
 #include "mm3_serve_wire.hpp"
 #include "mm3_slots.hpp"
@@ -480,6 +482,14 @@ struct SlotStore {
     mm3::ParkQueue queue;
     long long park_next = 1;
     bool park_on = false;
+    // ---- the restore worker (QFN's restore path ported, mm3_restore.hpp): the disk read of a saved
+    //  conversation off the serve thread - the mirror of the park worker above (a conversation set aside off
+    //  this thread; here the conversation read back off it).  The bytes land in `fetched` (by the slot's
+    //  file) until the request that continues them loads them; the state's copy into the model stays on the
+    //  serve thread (load_state) - the same bytes the read here gave, the same state.  Its thread is joined
+    //  by its own destructor (finish() flushes it first); its jobs hold no pointer into this store.
+    mm3::restore::Pool restores;
+    std::map<std::string, std::vector<uint8_t>> fetched;
     static uint64_t fnv(const std::vector<int>& t) {
         uint64_t h = 1469598103934665603ull;
         for (int x : t) {
@@ -610,6 +620,8 @@ struct SlotStore {
     }             //  its file landed - its pool block does not sit held until the next save or load)
     /// every park of this run on disk, then the worker's threads gone and the pool's RAM back (the engine's end)
     void finish() {
+        restores.flush();   // (the restore worker's reads in flight land first - a read asked for is a read
+                            //  that lands - then the park worker's, then both threads and the pool's RAM go)
         queue.flush();
         reap();
         queue.stop();
@@ -794,21 +806,13 @@ struct SlotStore {
                 break;
             }
         }
-        int best = -1;
         size_t bl = 0;   // (the shared start with the request: what is read back - the last token always read again)
-        for (size_t i = 0; i < slots.size(); ++i) {
-            const auto& t = slots[i].toks;
-            size_t n = 0;
-            while (n < t.size() && n + 1 < ids.size() && t[n] == ids[n]) ++n;
-            if (n > from + 256 && n >= min_tokens / 2 && n > bl) best = (int) i, bl = n;
-        }
+        const int best = pick(ids, from, bl);
         if (best < 0) return 0;
         const double t0 = now();
         Slot& sl = slots[(size_t) best];
         std::string err;
-        std::FILE* f = std::fopen(sl.bin.c_str(), "rb");
-        const bool ok = f != nullptr && m.state_load((int) bl, f, err, (int) sl.toks.size());
-        if (f != nullptr) std::fclose(f);
+        const bool ok = load_state(m, sl, bl, err);
         if (!ok) {
             note("a saved conversation not read (" + (err.empty() ? std::string("the file") : err) + "): removed");
             drop((size_t) best);
@@ -821,6 +825,83 @@ struct SlotStore {
         std::snprintf(msg, sizeof msg, "read back a saved conversation of %zu tokens in %.1f s", state.size(), now() - t0);
         note(msg);
         return 1;
+    }
+    /// the best slot this request continues past `from` (the pick load() makes): its index, or -1 (none); `bl` the
+    /// tokens it covers.  serve_multi's deferral asks it before admitting, so a request whose conversation's file is
+    /// still being read waits for its own read instead of blocking the loop.
+    int pick(const std::vector<int>& ids, size_t from, size_t& bl) const {
+        int best = -1;
+        bl = 0;
+        for (size_t i = 0; i < slots.size(); ++i) {
+            const auto& t = slots[i].toks;
+            size_t n = 0;
+            while (n < t.size() && n + 1 < ids.size() && t[n] == ids[n]) ++n;
+            if (n > from + 256 && n >= min_tokens / 2 && n > bl) best = (int) i, bl = n;
+        }
+        return best;
+    }
+    bool has_fetched(const std::string& bin) const { return fetched.count(bin) != 0; }
+    /// the landed reads applied: their bytes by their slot's file (until load() takes them), a failed read's slot
+    /// dropped, as load()'s failure path drops it.  The serve loop calls it each turn (there is no event rig here to
+    /// post from the worker's thread - the loop waits on the pool instead).
+    void reap_restores() {
+        for (const auto& f : restores.reap()) {
+            size_t at = SIZE_MAX;
+            for (size_t i = 0; i < slots.size(); ++i)
+                if (slots[i].bin == f->path) {
+                    at = i;
+                    break;
+                }
+            if (at == SIZE_MAX) continue;   // (the slot went while its file was read: nothing to land)
+            if (f->ok) {
+                fetched[f->path] = std::move(f->bytes);
+                char msg[200];
+                std::snprintf(msg, sizeof msg, "read a saved conversation's file (%.2f GB in %.1f s; off the serve thread)",
+                              (double) f->bytes.size() / 1e9, f->secs);
+                note(msg);
+            } else {
+                note("taking a conversation's file back failed (" +
+                     (f->err.empty() ? std::string("it did not read") : f->err) + "): removed");
+                drop(at);
+            }
+        }
+    }
+    /// the saved conversation's state into the model: the bytes the restore worker read, through a memory stream
+    /// (so the disk read is not this thread's - QFN's restore path ported; the same bytes the read here gave and the
+    /// same state), or - where there are no bytes or the platform's C has no memory stream (Windows) - the file read
+    /// here, as it always was.  No landed read for the file: the one in flight is waited for (one posted if there is
+    /// not even that) - the request waits for its own read.
+    bool load_state(mm3::Model& m, Slot& sl, size_t bl, std::string& err) {
+#if !defined(_WIN32)
+        std::vector<uint8_t> bytes;
+        const auto it = fetched.find(sl.bin);
+        if (it != fetched.end()) {
+            bytes = std::move(it->second);
+            fetched.erase(it);
+        } else {
+            std::shared_ptr<mm3::restore::Fetch> f = restores.find(sl.bin);
+            if (!f) f = restores.post(sl.bin);   // (a read in flight for this file: wait for it, not a second)
+            restores.wait(f);
+            if (f->ok) bytes = std::move(f->bytes);
+            else {
+                err = f->err;
+                return false;
+            }
+        }
+        if (!bytes.empty()) {
+            std::FILE* mf = fmemopen(bytes.data(), bytes.size(), "rb");
+            if (mf != nullptr) {
+                const bool ok = m.state_load((int) bl, mf, err, (int) sl.toks.size());
+                std::fclose(mf);
+                return ok;   // (the memory stream is the file's bytes: its result is the load's result)
+            }
+            // (fmemopen refused: the file below, as on Windows)
+        }
+#endif
+        std::FILE* f = std::fopen(sl.bin.c_str(), "rb");
+        const bool ok = f != nullptr && m.state_load((int) bl, f, err, (int) sl.toks.size());
+        if (f != nullptr) std::fclose(f);
+        return ok;
     }
 };
 
@@ -1383,6 +1464,15 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
     };
     std::vector<std::unique_ptr<Gen>> run;
     std::deque<std::string> waiting;   // GEN lines no idle sequence could take yet
+    // (the restore worker's deferrals: a GEN whose kept conversation's file is still being read waits here -
+    //  its line and the file's path - out of `waiting`, so the scan below never re-parses its prompt while the
+    //  read is in flight (the decode beside it keeps its speed).  When the read is done - landed in the store's
+    //  `fetched`, or failed and its slot dropped - the loop moves it back to `waiting` and the scan admits it.)
+    struct Deferred {
+        std::string line;
+        std::string bin;
+    };
+    std::vector<Deferred> deferred;
     const bool full_env = std::getenv("MM3_FULL_LOGITS") != nullptr;
     const int V = m.vocab();
     std::vector<float> lg, lg1((size_t) V);
@@ -1686,6 +1776,33 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
             waiting.push_back(line);
             return;
         }
+#if !defined(_WIN32)
+        // (the restore worker, QFN's restore path ported (mm3_restore.hpp): a request whose best kept conversation
+        //  is a file slot whose read has not landed has that read posted to the worker, and the request waits -
+        //  its line goes to the back of `waiting`, and the serve loop goes on with the others decoding.  When the
+        //  read lands the loop reaps it (reap_restores) and admits the request again - load() then takes the bytes
+        //  from RAM, as it takes them from a memory stream.  Speculative: the pick here may not be the one load()
+        //  makes (its `from` can move) - then the read was for a file this request does not need (harmless: the
+        //  bytes wait in `fetched` for the request that does), or load()'s own slot reads inline as before.  A
+        //  picture's request (GENI) and an abliterated one are not deferred: load() is not called for them.)
+        if (slots.on && r.file.empty() && !abl) {
+            size_t bl = 0;
+            const int sbest = slots.pick(r.ids, bfrom, bl);
+            if (sbest >= 0) {
+                const std::string& bin = slots.slots[(size_t) sbest].bin;
+                if (!slots.has_fetched(bin)) {
+                    if (!slots.restores.in_flight(bin))
+                        slots.restores.post(bin);   // (one read per file: a read in flight is waited for, not
+                                                    //  posted again - the request waits for its own either way)
+                    deferred.push_back({line, bin});   // (out of `waiting`: the scan never re-parses this prompt
+                                                       //  while the read is in flight; the loop moves it back
+                                                       //  when the read is done)
+                    return;
+                }
+                // (has_fetched: the bytes are there - go on, and load() takes them from RAM)
+            }
+        }
+#endif
         if (stages > 1) drain();   // (the pipeline empty: the prompt's forwards and its pictures use every GPU)
         if (run.empty()) {   // (a STOP for all before this request: nothing it could stop)
             in.stop.store(false);
@@ -1852,19 +1969,35 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
     };
     std::string line;
     while (!quit) {
-        if (run.empty() && waiting.empty() && !m.ctx_give(0.25)) {   // (idle: experts back, then wait for a line)
-            if (!in.next(line)) break;
-            handle(line);
+        if (run.empty() && waiting.empty() && deferred.empty() && !m.ctx_give(0.25)) {
+            if (!in.next(line)) break;   // (idle: experts back, then wait for a line - nothing running, waiting,
+            handle(line);                //  or deferred for a read)
         }
         while (!quit && in.try_next(line)) handle(line);
         if (quit) break;
+        slots.reap_restores();   // (the restore worker's landed reads: their bytes by their slot's file, a failed
+                                 //  read's slot dropped - before the requests waiting on them go back to `waiting`)
+        // (the requests deferred for a restore read, back to `waiting` once their read is done - landed in the
+        //  store's `fetched`, or failed and its slot dropped: in_flight says neither.  Their reads ran while the
+        //  others decoded; the scan below admits them now, and load() takes the bytes from RAM.)
+        for (auto it = deferred.begin(); it != deferred.end();) {
+            if (!slots.restores.in_flight(it->bin)) {
+                waiting.push_back(it->line);
+                it = deferred.erase(it);
+            } else
+                ++it;
+        }
         while (!waiting.empty() && idle_seq()) {
             line = std::move(waiting.front());
             waiting.pop_front();
             admit(line);
         }
         if (!run.empty()) stages > 1 ? pipe_step() : step();
-        else if (waiting.empty() && in.ended()) break;
+        else if (waiting.empty() && deferred.empty() && in.ended()) break;
+        else if (run.empty() && (!waiting.empty() || !deferred.empty()))
+            slots.restores.wait_any(25);   // (every request it holds waits for its own read: wait for the next
+                                           //  landing instead of spinning - the 25 ms re-polls the input, so a
+                                           //  STOP or a QUIT is never held past it by a read)
     }
     if (slots.on) {   // (the engine ends - the server's unload: each idle conversation's cache saved for the next start)
         if (stages > 1) drain();

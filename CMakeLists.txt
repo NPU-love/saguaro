@@ -1265,6 +1265,15 @@ int main() {
         target_link_libraries(mm3_park_test PRIVATE Threads::Threads)
         add_test(NAME mm3_park_test COMMAND mm3_park_test)
         set_tests_properties(mm3_park_test PROPERTIES TIMEOUT 120)
+        # the restore worker (mm3_restore.hpp): the disk read of a saved conversation on a thread of its own while
+        # the serve loop goes on - QFN's restore path ported, the mirror of the park worker above.  The pool's rules
+        # without a GPU or a model: the reads are file reads, and the worker's read is handed in as a function (a
+        # gated one), so the thread the read runs on is pinned, not timed
+        add_executable(mm3_restore_test tests/mm3_restore_test.cpp)
+        target_include_directories(mm3_restore_test PRIVATE src/mm3)
+        target_link_libraries(mm3_restore_test PRIVATE Threads::Threads)
+        add_test(NAME mm3_restore_test COMMAND mm3_restore_test)
+        set_tests_properties(mm3_restore_test PROPERTIES TIMEOUT 120)
       endif()
     endif()
     if(_mm3_filter)
