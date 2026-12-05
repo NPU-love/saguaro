@@ -1042,6 +1042,9 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
     // (`parked=`), and the Monitor's Context panel counts what sits parked in RAM outside the slots apart from
     // what is in them.  Every change to the RAM slots publishes here, so the beat re-prints on a park or a drop.
     const auto slot_publish = [&]() { m.set_parked_bytes(slot_ram_bytes()); };
+    std::map<std::string, std::vector<uint8_t>> fetched;   // (a landed read's bytes, by the slot's file, until
+                                                            //  its request loads them - transient: the slot
+                                                            //  stays the folder's; slot_drop clears it)
     const auto slot_drop = [&](size_t i) {
         if (slots[i].data)   // a RAM slot: its buffer simply dies
             slots[i].data.reset();
@@ -1049,6 +1052,9 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
             std::error_code ec;
             std::filesystem::remove(slots[i].path, ec);
             std::filesystem::remove(meta_of(slots[i].path), ec);
+            fetched.erase(slots[i].path);   // (a landed read's bytes for it go with it - the slot is gone,
+                                            //  nothing reads its file, and the entry would stay pinned for
+                                            //  the engine's life; GLM's slot_drop does the same)
         }
         slots.erase(slots.begin() + (long) i);
         slot_publish();
@@ -1223,9 +1229,6 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
     // setup thread, session_dir.cpp:531-563's preloader, q36's fetch_beside; qwen4-metal's worker read-back,
     // 5b1b0d9ad.  The a4 audit's S3.1 / Dropped work item 3.)
     maya::ds4::restore::Pool restores;
-    std::map<std::string, std::vector<uint8_t>> fetched;   // (a landed read's bytes, by the slot's file,
-                                                            //  until its request loads them - transient: the
-                                                            //  slot stays the folder's)
     // the slot's file's bytes in RAM: the worker's landed read if there is one; else (one conversation's loop -
     // nothing else runs beside this request) the read posted to the worker and waited for here, the request
     // waiting for its own; false: --parallel and no landed read - the caller reads inline, as it always did

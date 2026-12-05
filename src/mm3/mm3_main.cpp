@@ -544,6 +544,9 @@ struct SlotStore {
         std::error_code ec;
         std::filesystem::remove(slots[i].bin, ec);
         std::filesystem::remove(slots[i].bin.substr(0, slots[i].bin.size() - 4) + ".meta", ec);
+        fetched.erase(slots[i].bin);   // (a landed read's bytes for it go with it - the slot is gone, nothing
+                                       //  reads its file, and the entry would stay pinned for the engine's
+                                       //  life; GLM's slot_drop does the same)
         slots.erase(slots.begin() + (long) i);
     }
     void trim(const std::string& keep) {   // (least recently written first out while over the cap)
