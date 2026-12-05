@@ -36,6 +36,7 @@
 #include "ds4_iq.cuh"
 #include "ds4_model.hpp"
 #include "ds4_packinfo.hpp"
+#include "ds4_restore.hpp"
 #include "ds4_serve_wire.hpp"
 #include "ds4_watchdog.hpp"
 #include "maya/core/vram_mark.hpp"
@@ -1213,6 +1214,39 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         }
         return best;
     };
+    // ---- the restore worker (QFN's restore path ported, src/ds4/ds4_restore.hpp): the disk read of a saved
+    // conversation runs on a thread of its own while the serve loop goes on with the other conversations - only
+    // the request that wants the conversation waits for its own read.  The bytes land in host RAM (`fetched`,
+    // by the slot's file); the state's copy into the model (slot_load) stays on this thread - it writes the
+    // bound conversation's rows and must not run beside another conversation's decode, and the bytes it gets
+    // are the same bytes the read here gave, so the state is the same state.  (QFN: generate.cpp:19123-19172's
+    // setup thread, session_dir.cpp:531-563's preloader, q36's fetch_beside; qwen4-metal's worker read-back,
+    // 5b1b0d9ad.  The a4 audit's S3.1 / Dropped work item 3.)
+    maya::ds4::restore::Pool restores;
+    std::map<std::string, std::vector<uint8_t>> fetched;   // (a landed read's bytes, by the slot's file,
+                                                            //  until its request loads them - transient: the
+                                                            //  slot stays the folder's)
+    // the slot's file's bytes in RAM: the worker's landed read if there is one; else (one conversation's loop -
+    // nothing else runs beside this request) the read posted to the worker and waited for here, the request
+    // waiting for its own; false: --parallel and no landed read - the caller reads inline, as it always did
+    // (a picture's request, whose pictures slot_best could not check).  The bytes are the caller's (moved out).
+    const auto slot_bytes = [&](const std::string& path, std::vector<uint8_t>& file, std::string& err) -> bool {
+        const auto it = fetched.find(path);
+        if (it != fetched.end()) {
+            file = std::move(it->second);
+            fetched.erase(it);
+            return true;
+        }
+        if (m.seq_count() > 1) return false;
+        const auto f = restores.post(path);
+        restores.wait(f);
+        if (!f->ok) {
+            err = f->err;
+            return false;
+        }
+        file = std::move(f->bytes);
+        return true;
+    };
     const auto slot_take = [&](const std::vector<int>& prompt, const std::vector<Pic>& want, size_t floor,
                                bool& whole) -> size_t {
         whole = false;
@@ -1227,19 +1261,29 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         std::vector<maya::ds4::PicMark> marks;
         if (ram) back = m.slot_load(slots[best].data->data(), slots[best].data->size(), (int64_t) whole_len, e, &marks);
         else {
-            std::ifstream f(slots[best].path, std::ios::binary);
+            // (the file's read is the restore worker's - QFN's restore path ported: the bytes land in host RAM
+            //  on a thread of its own, and only the copy into the model stays here.  The worker's landed read
+            //  first (a request deferred for its read arrives with its bytes already there), then - one
+            //  conversation's loop, nothing else running beside it - the read posted and waited for here;
+            //  --parallel without a landed read (a picture's request, whose pictures slot_best could not
+            //  check) reads inline as it always did)
             std::vector<uint8_t> file;
-            if (f) {
-                f.seekg(0, std::ios::end);
-                const std::streamoff n = f.tellg();
-                f.seekg(0, std::ios::beg);
-                if (n > 0) {
-                    file.resize((size_t) n);
-                    if (f.read((char*) file.data(), n))
-                        back = m.slot_load(file.data(), file.size(), (int64_t) whole_len, e, &marks);
-                    else e = "reading " + slots[best].path + " failed";
-                } else e = slots[best].path + " is empty";
-            } else e = "cannot read " + slots[best].path;
+            if (slot_bytes(slots[best].path, file, e))
+                back = m.slot_load(file.data(), file.size(), (int64_t) whole_len, e, &marks);
+            else if (m.seq_count() > 1) {
+                std::ifstream f(slots[best].path, std::ios::binary);
+                if (f) {
+                    f.seekg(0, std::ios::end);
+                    const std::streamoff n = f.tellg();
+                    f.seekg(0, std::ios::beg);
+                    if (n > 0) {
+                        file.resize((size_t) n);
+                        if (f.read((char*) file.data(), n))
+                            back = m.slot_load(file.data(), file.size(), (int64_t) whole_len, e, &marks);
+                        else e = "reading " + slots[best].path + " failed";
+                    } else e = slots[best].path + " is empty";
+                } else e = "cannot read " + slots[best].path;
+            }
         }
         if (!back) {
             note("taking a conversation back failed (" + (e.empty() ? std::string("it did not load") : e) +
@@ -1274,6 +1318,31 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                       prompt.size() - len);
         note(msg);
         return len;
+    };
+    // (the restore worker's deferral, --parallel: a GEN whose best kept conversation is a file slot whose read
+    //  has not landed - its bytes not in `fetched`, its read not in flight - has that read posted to the
+    //  worker and the request waits: its line stays at the head of `waiting`, and the serve loop goes on with
+    //  the other conversations.  When the read lands the worker's event (restore_land) puts the bytes by the
+    //  slot and admits the request again - slot_take then takes them from RAM, as it takes a RAM slot's.
+    //  Speculative: slot_best here, at no floor, may not be the slot slot_take picks (its floor comes from the
+    //  model's state) - then the read was for a file this request does not need (harmless: the bytes wait in
+    //  `fetched` for the request that does), or slot_take's own slot reads inline as before.  A picture's
+    //  request is not deferred (slot_best's picture check needs the prompt's pictures, read in prompt_begin);
+    //  a malformed line is no one's to defer - admit answers it ERR as before.)
+    const auto restore_wait = [&](const std::string& ln) -> bool {   // true: the request waits for its read
+        const bool geni = ln.rfind("GENI ", 0) == 0;
+        if (geni || ln.rfind("GEN ", 0) != 0) return false;
+        Req r;
+        if (!parse_gen(ln, r, false)) return false;
+        size_t len = 0;
+        const size_t best = slot_best(r.ids, {}, 0, len);
+        if (best == SIZE_MAX) return false;
+        const std::string& path = slots[best].path;
+        if (slots[best].data || path.empty()) return false;   // (a RAM slot: nothing to read)
+        if (fetched.count(path)) return false;                // (its read landed: slot_take takes the bytes)
+        if (restores.in_flight(path)) return true;            // (its read is in flight: the request waits for it)
+        restores.post(path);                                  // (the read on the worker; its event lands it)
+        return true;
     };
     // SHARED STARTS (#607): the state at the end of a system prompt and its tools (the shared= restore point of a
     // prompt read from token 0) is also kept apart from its conversation, in RAM, so a NEW conversation behind the same
@@ -2642,6 +2711,13 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         };
         // a GEN line into a free conversation: its prompt begun, and read in turn (arrival, or with pictures: whole now)
         const auto admit = [&](const std::string& ln) -> bool {   // (false: it waits, put back first in line)
+            // (the restore worker: a request whose kept conversation's file is still being read waits for its
+            //  own read - posted here, landed by the worker's event - while the loop goes on with the others;
+            //  its line goes back to the head of `waiting`, as an elastic wait's does)
+            if (restore_wait(ln)) {
+                waiting.push_front(ln);
+                return false;
+            }
             const bool geni = ln.rfind("GENI ", 0) == 0;
             auto a = std::make_unique<Act>();
             Req& r = a->r;
@@ -3465,6 +3541,40 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                 m.save_profile();
             }
         };
+        // (the restore worker's landed reads, applied on this thread - the bytes by the slot that asked for
+        //  them (slot_take takes them from there, as from a RAM slot's), a failed read's slot dropped as
+        //  slot_take's failure path drops it - and the requests waiting on them admitted again.  The worker's
+        //  thread posts this as a line event (the rig's add is thread-safe, as the reader's lines are), so
+        //  the bytes and the slots are touched here and only here.)
+        const auto restore_land = [&] {
+            for (const auto& f : restores.reap()) {
+                size_t at = SIZE_MAX;
+                for (size_t i = 0; i < slots.size(); ++i)
+                    if (slots[i].path == f->path && !slots[i].data) {
+                        at = i;
+                        break;
+                    }
+                if (at == SIZE_MAX) continue;   // (the slot went while its file was read: nothing to land)
+                if (f->ok) {
+                    fetched[f->path] = std::move(f->bytes);
+                    char msg[220];
+                    std::snprintf(msg, sizeof msg, "read a saved conversation's file (%.2f GB in %.1f s; off the serve thread)",
+                                  (double) f->bytes.size() / 1e9, f->secs);
+                    note(msg);
+                } else {
+                    note("taking a conversation's file back failed (" +
+                         (f->err.empty() ? std::string("it did not read") : f->err) +
+                         ") - its slot goes, as a failed slot_load's goes");
+                    slot_drop(at);
+                }
+            }
+            admit_waiting();
+            settle();
+        };
+        // (the worker's reads land on their own thread: this posts the rig's line event from it - the rig's add
+        //  is thread-safe - so the bytes are applied on the serve thread.  Cleared at the engine's end, below,
+        //  before the rig it posts to is done with.)
+        restores.set_notify([&eng, &restore_land] { eng.add([&] { restore_land(); }, kLine); });
         // a line: a request (admitted when a conversation is free), QUIT (every request stopped, the engine's end once
         // they are), anything else answered at once (STOP <rid> is the reader's)
         const auto on_line = [&](const std::string& ln) {
@@ -3501,6 +3611,11 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         eng.run();
         reader.join();
         if (bg_th.joinable()) bg_th.join();
+        // (the engine's end: the restore worker's notify goes - the rig it posts to is done with - and the
+        //  reads it has in flight land here, before the slots are set aside: a read asked for is a read that
+        //  lands, and none is left for the pool's own end to meet)
+        restores.set_notify(nullptr);
+        restores.flush();
         // Each idle sequence still owns its conversation when the parallel scheduler exits.
         if (slot_max > 0) {
             for (int s = 0; s < nseq; ++s) {
