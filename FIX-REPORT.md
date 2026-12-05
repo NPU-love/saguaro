@@ -1,202 +1,248 @@
 # FIX-REPORT-p1-restore-off-serve-thread
 
-Fixes for `REVIEW-RESULT.md` (the review of this branch against `PLAN-p1-restore-off-serve-thread.md`).
-The review's verdict was FIX-FIRST: one blocking correctness bug (GLM, `SAGUARO_GLM_SLOT_FAST=1`) and
-seven nits. Every FIX-FIRST finding and every cheap nit is fixed here; each fix is its own commit. The
-one nit not changed (the report's commit count, nit 8) is explained below. No GPU was touched - no
-CUDA/HIP binary, no engine run, no `nvidia-smi`; the card runs stay with the manager (listed at the
-end). Everything ran inside the worktree, relative paths only, temp files and logs under `scratch/`.
+Response to the current `REVIEW-RESULT.md` (this branch's review against
+`PLAN-p1-restore-off-serve-thread.md`). The review's verdict was FIX-FIRST: one blocking finding
+(GLM's file-slot restore lost the model's default-on `ANY_SPLIT` support), one LOW (a DS4 shutdown
+use-after-free window), and three nits. Every finding is fixed here - the FIX-FIRST, the LOW (a real
+UAF, cheap to close), and all three nits; each fix is its own commit. No GPU was touched - no
+CUDA/HIP binary run, no engine run, no `nvidia-smi`; the card runs stay with the manager (listed at
+the end). Everything ran inside the worktree, relative paths only, temp files and logs under
+`scratch/`.
 
-The seven fix commits, oldest first, on top of the report commit `583bb01fc`:
+The five fix commits, oldest first, on top of the previous round's report `f803b8d08`:
 
-- `61fbb9785` glm: the FIX-FIRST (finding 1) + the REPORT card-run addition
-- `ec9998b8c` ds4, mm3: the one-conversation loop reaps the pool (finding 2)
-- `14b7548f5` ds4, mm3: a slot's landed read goes with it when the slot drops (finding 3)
-- `68b43db74` ik2: the read bytes are moved into the memory stream, not copied again (finding 6)
-- `11dd83cfc` mm3: the deferral comment says what the fallback does (finding 7)
-- `fb7aee199` ds4: a deferred request waits in its own list (findings 4-5)
-- `f0e6727fd` ds4, mm3, glm: the landed read's line prints the size it read (an additional bug, below)
+- `ae1c06023` glm: a file slot of another layer split falls back to the file overload's ANY_SPLIT path (finding 1, FIX-FIRST)
+- `b27352774` ds4: the worker's notify runs before the job clears `busy_`, so `flush()` covers it (finding 2, LOW)
+- `b5a0f5502` ik2: the pool header's comment names IK2's own path and test, not GLM's copy-paste (finding 3, nit)
+- `69022ab2b` mm3: `reap_restores` skips a husk fetch - no empty `fetched` entry, no 0.00 GB line (finding 4, nit)
+- `6116b79ac` glm: the three non-deferring `pending.push_back` sites name the empty `restore_bin` (finding 5, nit)
 
-## Finding 1 (FIX-FIRST, blocking): GLM - a restore racing the slot's own background save drops and cancels the slot
+The previous round's seven fixes (`61fbb9785`..`f0e6727fd`, documented in git history at `f803b8d08`)
+are verified sound by this review ("the seven FIX-REPORT commits and the additional-bug commit do what
+their reports say") and are not re-litigated here.
 
-**Changed** - `61fbb9785`, `src/program/generate.cpp`. The restore worker's read is handed to the pool
-as a function (`set_reader`, the seam the CPU test already pins). GLM now hands it a reader that calls
-`Glm5Model::slot_wait(path)` before `read_file`:
+## Finding 1 (FIX-FIRST, blocking): GLM - the file-slot restore loses ANY_SPLIT; a conversation saved under a different layer split is dropped instead of restored
+
+**Changed** - `ae1c06023`, `src/program/generate.cpp` (plus the `slot_load_file` / `slot_take`
+comments and `src/program/glm_restore.hpp`'s header comment).
+
+The port sent the file-slot branch of `slot_take` to `slot_load_file`, which handed the worker's bytes
+to `model.slot_load(f->bytes, ...)` / `model.slot_load(bytes, ...)` - the model's **RAM overload**
+(`Glm5Model::slot_load(const std::vector<uint8_t>&, ...)`, `glm_fast_path.cu:10539`). That overload is
+exact-split only: it requires `nh == halves.size()` (`:10556`) and an exact per-half
+`hdr[0] == m->l0_ && hdr[1] == m->l1_` (`:10578`) - no `any_split`, no `owner()` remap. The baseline
+sent file slots to the **file overload** (`Glm5Model::slot_load(const std::string&, ...)`,
+`glm_fast_path.cu:10202`; base `generate.cpp:1737`), which accepts `nh` in `[1,64]` and, with
+`SAGUARO_GLM_SLOT_ANY_SPLIT` on by default (`:10324-10326`), iterates the `nh` headers and remaps each
+layer to the part that runs it now via `owner(il)` - so a start that splits the layers differently
+still takes back the conversations kept before it. A slot file written by a run whose layer split
+differs from the current one therefore loaded through the file overload (baseline) but was **rejected**
+by the RAM overload (port); `slot_take`'s failure path then did `slot_drop(best)`, deleting the saved
+conversation from disk - silent conversation loss in a default-on path, and the report's "the same
+bytes the read gave, the same state" claim did not hold across the two overloads.
+
+The fix is the review's option (a), the smallest: `slot_load_file` now falls back to the file overload
+on the original path when the RAM overload fails, in both of its branches (the landed bytes in
+`fetched`, and the read posted and waited for here):
 
 ```cpp
-restores.set_reader([](const std::string& path, std::vector<uint8_t>& out, std::string& err) {
-    maya::core::Glm5Model::slot_wait(path);
-    return maya::program::restore::read_file(path, out, err);
-});
+if (model.slot_load(f->bytes, len, e)) return true;
+return model.slot_load(path, len, e);   // (exact-split only: the file's ANY_SPLIT path, as the baseline)
 ```
 
-`slot_wait` is the model's own wait for a slot's background write (`glm_fast_path.cu`'s
-`slot_writer().wait(path)`) - the same wait the baseline's `slot_load(path)` made first
-(`glm_fast_path.cu:10203`). With `SAGUARO_GLM_SLOT_FAST=1` the slot's file is written in the background
-and renamed in place when whole, so its path does not exist until the writer renames; the ported read
-(a plain `ifstream`) raced that write, failed ("cannot read"), and `slot_take` dropped the slot with
-`slot_cancel` aborting the in-flight save - the saved conversation was gone and the request was answered
-without it. Now the wait rides the worker's thread (as the baseline's serve thread carried it), the
-request that wants the conversation waits for its own read (`slot_load_file`'s wait, or `gen_admit`'s
-deferral), and the slot is not dropped under a write still running.
+The file overload re-reads the file on the serve thread, but only for the rare cross-split slot, and it
+reproduces the baseline exactly: it makes its own `slot_writer().wait(path)` first
+(`glm_fast_path.cu:10203`), so the `SAGUARO_GLM_SLOT_FAST` racing-save protection the previous round's
+FIX-FIRST added is preserved on this path too, and `ANY_SPLIT`'s `owner()` remap takes the conversation
+back instead of the slot being dropped.
 
-No write pending - the flag off, the write done, or the write cancelled by a `slot_drop` - `slot_wait`
-returns at once and the read is the read, so the default path is unchanged. A slot dropped under a
-waiting read: the writer removes the job when its write ends, the wait returns, the read fails, and the
-reap finds the slot gone - no re-post, no hang. The call `slot_take` already made after a successful load
-(`generate.cpp`'s "its .meta committed: slot_load waited too") holds again: the wait now happens in the
-worker's read, before the bytes reach the RAM overload.
+Why not option (b) (teach the RAM overload the file overload's `any_split`/`owner()` remap): that is the
+cleaner fix, but it is a `glm_fast_path.cu` (model-layer) change outside this plan's serve-wiring scope.
+Option (a) is smallest and reproduces the baseline. The trade-off option (a) accepts is noted here: for
+a cross-split slot the worker's off-thread read is wasted (the RAM overload rejects its bytes, and the
+file overload re-reads from disk), so such a slot is read twice - but cross-split restore is the rare
+case (the split only changes between a save and a later restore), and the review's option (a) accepted
+exactly this. If the card runs show cross-split restore is common, option (b) is the follow-up.
 
-The review's note that the report never mentions `SAGUARO_GLM_SLOT_FAST` and the GLM card runs do not set
-it is addressed in the same commit: `REPORT-p1-restore-off-serve-thread.md` item 3 now carries the race
-(displace a conversation and immediately continue it with the flag on). The wait itself has no CPU test -
-it is the model's `slot_wait`, engine-side - but the reader seam it rides is the one
-`tests/glm_restore_test.cpp` already pins (the read runs on the worker's thread).
+The comments that claimed the equivalence are corrected so the claim now holds: `slot_load_file`'s doc
+says the RAM overload is exact-split only and a failed RAM load falls back to the file overload's
+ANY_SPLIT path; `slot_take`'s comment names the fallback; `glm_restore.hpp`'s header says a slot of
+another layer split falls back to the file overload.
 
-## Finding 2 (nit): DS4 + MM3 - the pool's Fetch entries are never reaped in one-conversation mode
+This regression lives entirely in cross-run / cross-split restore, which none of the specified card runs
+exercise (the report's items 1-5 displace and continue within a run, where the split is fixed and the
+RAM overload's exact check passes). A new card run (item 6 below) restores a slot saved under a
+different split - the run that would have caught this finding; it must not be skipped.
 
-**Changed** - `ec9998b8c`. The worker keeps every posted read in its live list until `reap()` takes it
-out. In `--parallel` the loop reaps (DS4's `restore_land`, MM3's `reap_restores`); in the one-conversation
-mode the read is posted and waited for inline and the bytes moved out, but nothing reaped it - one stale
-entry (~150 B) accumulated per file restore for the engine's life.
+## Finding 2 (LOW): DS4 - a pending worker notify can fire after the rig it posts to is destroyed (shutdown UAF window)
 
-- DS4 (`src/ds4/ds4_main.cpp`, `slot_bytes`): reaps right after its wait. That path runs in
-  one-conversation mode only (`--parallel` returns false before posting), and `slot_bytes` is the only
-  poster there, so the reap takes the finished fetch and nothing else.
-- MM3 (`src/mm3/mm3_main.cpp`, `serve()`): reaps after the load block, for nothing else reaps for this
-  loop. The bare `reap()` discards the husks rather than `reap_restores()`, which would file their empty
-  bytes under `fetched` and log a 0.00 GB line (see the additional bug below).
+**Changed** - `b27352774`, `src/ds4/ds4_restore.hpp`.
 
-## Finding 3 (nit): DS4 + MM3 - `fetched` is not cleared when a slot drops
+`Pool::run` set `busy_ = false` and notified **before** calling the copied `note` (`if (note) note();`),
+and `Pool::flush` waits only on `q_.empty() && !busy_` - so `flush()` could return while a `note()` was
+still pending. At the engine's end (`ds4_main.cpp:3655-3670`): `eng.run()` returns,
+`restores.set_notify(nullptr)` clears the pool's member but **not** the `note` a worker already copied
+when it popped the job, `restores.flush()` returns on `busy_ == false`, then the slot-put loop runs and
+the parallel block ends, destroying `eng`. The pool `restores` is in `serve()`'s scope and outlives the
+block, so its destructor joins the worker only after `eng` is gone. If the worker was descheduled
+between `busy_ = false` and `note()` for the duration of that tail, `note()`
+(`eng.add([&]{ restore_land(); }, kLine)`) ran against a destroyed `eng` - a use-after-free.
 
-**Changed** - `14b7548f5`. A landed read's bytes wait in `fetched` under the slot's file until the request
-that continues them loads them; if the slot is dropped first (trimmed over the cap, superseded by a newer
-park, a failed read's slot going), the entry was never consumed (slot paths are unique per save) and a
-GB-scale buffer stayed pinned until engine end. GLM's `slot_drop` already erased the path's bytes; DS4's
-`slot_drop` and MM3's `SlotStore::drop` do it now. DS4's `fetched` map moved up beside the slots it keys
-(`slot_drop`, declared before it, now clears it); MM3's is a member, in scope where `drop` is.
+The fix is the review's first option, the smallest: the worker now calls `note()` **before** clearing
+`busy_` (still outside the lock), so `flush()` - which waits on `!busy_` - cannot return while a note is
+still pending:
 
-## Findings 4-5 (nits): DS4 - `restore_wait` re-parses per pass, and a deferred request blocks the queue
+```cpp
+f->done.store(true, std::memory_order_release);
+if (note) note();                       // (before busy_ clears: flush() then covers a pending note)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    busy_ = false;
+}
+cv_.notify_all();
+```
 
-**Changed** - `fb7aee199`, `src/ds4/ds4_main.cpp`. A `--parallel` request whose kept conversation's file is
-still being read had its line pushed back to the head of `waiting`, and `admit_waiting` broke on the first
-`admit` that returned false. Two costs: (4) every pass over that head during the seconds-long read re-ran
-`restore_wait`'s `parse_gen` + `slot_best` - a full prompt parse per pass, wasted work; (5) the requests
-behind it in `waiting` were not tried until its read landed, so the deferral blocked the queue (the report's
-"the loop goes on with the others" held for decoding conversations but not for the waiting queue).
+`note()` still runs outside the pool's mutex (the reader and the notify are both invoked outside it, so
+there is no nested acquire of a non-reentrant lock), and `eng.add` is non-blocking (it takes the rig's
+mutex briefly, checks `stopped_`, pushes, returns), so there is no deadlock: the worker calls `note()`
+without holding `mu_`, and `note()` never calls back into the pool. In the common case `note()` runs
+while `eng` is still alive, where `eng.add` sees `stopped_` and returns 0 (`ds4_evt.hpp:109`) - a safe
+no-op; the fix closes the narrow shutdown window where the worker was descheduled past the rig's
+destruction. Chosen over "give `Pool` a notify-drained flag `flush()` also waits on" and "join the
+pool's thread before the rig goes away" as the smallest change that keeps the pool's existing
+`flush()` / destructor contract.
 
-Now a deferred request's line goes into a `deferred` list (line + the file's path), out of `waiting` - as
-MM3's deferred list does (`mm3_main.cpp`'s `Deferred`). `admit` sets a flag when it defers, and
-`admit_waiting` goes on with the requests behind it instead of breaking (the no-room break -
-DS4_ELASTIC_CONV - is unchanged). `restore_land`, when a read is done (landed in `fetched`, or failed and
-its slot dropped - `in_flight` says neither), moves the line back to `waiting` and admits it; `slot_take`
-then takes the bytes from RAM as before. `restore_wait` returns the path it waits for (empty: no deferral).
-`settle`'s idle check counts the deferred list too (a deferred request keeps the engine busy as before, when
-the line sat in `waiting`).
+Only DS4 sets a notify - MM3, GLM and IK2 reap on their own loop and never post from the worker
+(`set_notify` is called only at `ds4_main.cpp:3621`), so their `note` is always null and
+`if (note) note();` never fires; only `ds4_restore.hpp` needs this, and the other three pools are
+untouched. Verified: `ds4_restore_test` passes (its "the notify fires on the worker's thread" and "the
+destructor drains then joins" cases both exercise this path). This is shutdown-only and narrow; no new
+card run is owed, though the existing DS4 card run (item 1) ends with a QUIT and so exercises the
+shutdown flush.
 
-The review notes this engine wiring has no CPU test - the pool's rules are unchanged and
-`ds4_restore_test` still passes, but the defer -> land -> re-admit path is covered by the manager's card
-runs (REPORT items 1 and the deferral checks), not by a host test.
+## Finding 3 (nit): `src/ik2/ik2_restore.hpp` header comment is copy-pasted from the GLM one
 
-## Finding 6 (nit): IK2 - the worker's bytes are copied again for the memory stream
+**Changed** - `b5a0f5502`, `src/ik2/ik2_restore.hpp`. The comment described IK2's path with GLM's names.
+It now names IK2's own: the inline read is "src/ik2/ik2_main.cu's `unpark` -> `conv_read`" (not
+"src/program/generate.cpp's `slot_take` -> `Glm5Model::slot_load(path)`"), the test is
+"`tests/ik2_restore_test.cpp`" (not "`tests/glm_restore_test.cpp`"), and `read_file`'s doc is "the read
+`unpark`'s `conv_read` did inline (its `fopen`, now the worker's)" (not "the read `slot_take`'s
+`Glm5Model::slot_load(path)` did inline"). The body is correct and unchanged; only the doc comment was
+wrong. `glm_restore.hpp` and `ds4_restore.hpp`'s comments are accurate for their engines and are
+untouched.
 
-**Changed** - `68b43db74`, `src/ik2/ik2_main.cu`. `conv_read` took the restore worker's bytes as a const
-pointer and copied them into its own buffer for `fmemopen` (`image = *bytes`) - a second full copy of a
-GB-scale conversation per unpark. The buffer must outlive the `FILE*`, but it could be moved in: `conv_read`
-is a local lambda, its only non-null-bytes caller is `conv_read_async` (the parse is the bytes' only further
-use, and the fetch is reaped right after the parse), and the two other callers pass null. The parameter is
-now a plain pointer and the bytes are moved. On an `fmemopen` failure the bytes are lost either way (the read
-is treated as failed and the parked conversation erased, as before) - the move changes no behaviour, only the
-copy.
+## Finding 4 (nit): MM3 - the serve_multi speculative-mismatch path can leave a husk fetch filed as an empty `fetched` entry and logged as "0.00 GB"
 
-## Finding 7 (nit): MM3 - a comment overstates the fallback
+**Changed** - `69022ab2b`, `src/mm3/mm3_main.cpp`. When `admit`'s pick and `load`'s pick differ (the
+`from` can move), `load_state`'s no-landed-read branch posts and waits for the other file and **moves
+the bytes out** of the fetch, leaving a done-but-empty `Fetch` in `live_`. The next `reap_restores()`
+filed those empty bytes under `fetched[bin]` and printed the "read a saved conversation's file (0.00 GB
+...)" line - the very symptom the previous round's additional-bug commit `f0e6727fd` fixed for the
+normal path, still reachable here. `has_fetched(bin)` then returned true on an empty entry, so the next
+request for that bin was not deferred and `load_state` fell through to an inline `fopen` - a one-shot
+loss of the off-thread benefit plus a misleading log line.
 
-**Changed** - `11dd83cfc`, `src/mm3/mm3_main.cpp`. The speculative-pick comment said a mismatch means
-"load()'s own slot reads inline as before". It does not: `load_state` posts the slot's read and waits for it
-- the read stays off the serve thread, but the request waits for its own, and the loop with it, for the read's
-duration (the baseline's inline read had it wait just as long, so this is no regression - the comment was).
-Rewritten to say that. The same phrasing in DS4's comment is accurate there and stays: DS4's `--parallel`
-`slot_take` does read a mismatched slot's file inline (`slot_bytes` returns false without a landed read).
+The fix: `reap_restores` now skips a husk - an `ok` fetch whose bytes are empty:
 
-## Finding 8 (nit): the report's commit count - not changed, and why
+```cpp
+if (f->ok) {
+    if (f->bytes.empty()) continue;   // (a husk: load_state took this read's bytes itself)
+    ...
+}
+```
 
-The review notes `REPORT-p1-restore-off-serve-thread.md`:4 says "Four commits" where the reviewed range
-holds five (four engine commits + the report commit). The report's sentence - "Four commits, one per engine:
-`d3b20afe3` (ds4), `2918230f6` (mm3), `eb19195ea` (glm), `3b077d5f6` (ik2)" - enumerates the four engine
-commits by hash, which is what "one per engine" counts; the fifth commit in the range is the report commit
-itself, which cannot carry its own hash. The sentence is accurate for what it describes, so the historical
-report is left as written rather than edited to chase a self-referential count. This FIX-REPORT and its
-commits are the follow-up the review's count was pointing at.
+This is safe because an `ok` read always has non-empty bytes (`read_file` rejects an empty file), so
+`ok` + empty can only be a husk (bytes moved out by `load_state`). No `fetched` entry is filed
+(`has_fetched` stays false, so the next request for that file posts its own read - off-thread, as it
+should be), and no 0.00 GB line is printed for a read the request already parsed. The one-conversation
+`serve()` loop is unaffected (its bare `reap()` discards husks rather than filing them). The review
+notes this is "not a correctness bug" (the inline fallback reads the file and gives the same state) -
+it is fixed because it is cheap, and because the card runs check that log line (REPORT items 1-3): with
+this fix, a 0.00 GB line on that path now means a real bug worth investigating, not a husk.
 
-## Additional bug found while fixing the nits (not a review finding): the landed read's line prints 0.00 GB
+## Finding 5 (nit): GLM - the port introduces three new `-Wmissing-field-initializers` warnings
 
-**Changed** - `f0e6727fd`, `src/ds4/ds4_main.cpp`, `src/mm3/mm3_main.cpp`, `src/program/generate.cpp`.
-Recorded here because it is real, cheap, safe, and in the exact functions the review's nits touch - but it is
-not one of the review's findings, so it is called out separately and is a trivial revert if the manager
-disagrees.
-
-The "read a saved conversation's file (%.2f GB in %.1f s; off the serve thread)" line read
-`f->bytes.size()` after `fetched[f->path] = std::move(f->bytes)` had moved the bytes out - a moved-from
-vector is empty, so the line printed 0.00 GB for every read, however large. The size is captured before the
-move now, in DS4's `restore_land`, MM3's `reap_restores` and GLM's `reap_restores`. This is the very line the
-review's card runs check (REPORT items 1-3: "the log's 'read a saved conversation's file (... off the serve
-thread)' line"), and a line that always prints 0.00 GB cannot serve that check. Nothing else changes; each
-engine's translation unit compiles clean on the build's own line.
+**Changed** - `6116b79ac`, `src/program/generate.cpp`. `Pending` gained the `restore_bin` field, but
+three of the four `pending.push_back({...})` sites still passed 14 of 15 initializers - the `reader`
+branch, the no-context branch and the elastic branch - so GCC warned under `-Wextra` (which
+`maya_warnings` carries, `CMakeLists.txt:335-343`). A `-Werror` build (`MAYA_WERROR=ON`) would break on
+them. The fix: pass an explicit empty `restore_bin` (`{}`) as the 15th initializer at the three sites.
+The fourth site (the defer branch) already passed `rbin`. Verified: the three `Pending::restore_bin`
+warnings are gone; only the pre-existing `Slot::data` warnings remain (those are in the base
+`e2ff0752`, not introduced by this branch).
 
 ## Tests run (CPU-only, one at a time)
 
 The plan names each engine's own restore test; the four were rebuilt fresh this session and run one at a
-time, all ok (each creates its temp dir under the cwd and removes it; no GPU):
+time, all ok (each creates its temp dir under the cwd - `scratch/` - and removes it; no GPU):
 
-- `ds4_restore_test` - ok (compiled directly on the CI g++ line `-std=c++20 -O2 -Wall -Wextra -Werror -pthread`).
-- `mm3_restore_test` - ok (rebuilt fresh).
-- `glm_restore_test` - ok (rebuilt fresh).
-- `ik2_restore_test` - ok (rebuilt fresh).
+- `ds4_restore_test` - ok.
+- `mm3_restore_test` - ok.
+- `glm_restore_test` - ok.
+- `ik2_restore_test` - ok.
 
-These pin the pool's rules (the read runs on the worker's thread, `wait` names one read, `find`/`in_flight`/
-`reap`/`flush`/`wait_any`, a failure propagates with its words, the notify fires on the worker's thread, the
-destructor drains then joins). They do NOT cover the engine wiring (defer -> land -> re-admit, the drop-on-
-failure path, `fetched` consumption, the DS4 deferred list, the GLM reader's wait) - that coverage is the
-manager's card runs only.
+These pin the pool's rules without a GPU or a model: the read runs on the worker's thread and not the
+caller's (a gated reader pins the thread, not a timing), `wait` names one read and not the queue behind
+it, `find`/`in_flight`/`reap`/`flush`/`wait_any`, a failure propagates with its words, the notify fires
+on the worker's thread, and the destructor drains then joins. They do NOT cover the engine wiring
+(defer -> land -> re-admit, the drop-on-failure path, `fetched` consumption, DS4's deferred list, the
+GLM reader's wait and its file-overload fallback, the MM3 husk skip) - that coverage is the manager's
+card runs only.
 
 ## Builds (compile-checked, no GPU run)
 
-Each changed translation unit recompiled clean on the build's own line (`scratch/build-ds4`, the box's
+Each changed translation unit was recompiled on the build's own line (`scratch/build-ds4`, the box's
 configured CUDA build - compiled, not run):
 
-- `src/program/generate.cpp` (GLM `maya`): compiles, only the pre-existing `-Wmissing-field-initializers`
-  warnings on `Pending::restore_bin` (introduced by the port commit `eb19195ea`, not by these fixes).
-- `src/ds4/ds4_main.cpp` (`maya-ds4`): compiles clean, no new warning.
-- `src/mm3/mm3_main.cpp` (`maya-mm3`): compiles clean, no new warning.
-- `src/ik2/ik2_main.cu` (`saguaro-ik2`, nvcc): compiles, exit 0, only the pre-existing #177-D warnings
-  outside the changed regions.
+- `src/program/generate.cpp` (GLM `maya`, fixes 1 and 5): compiles; the three new
+  `-Wmissing-field-initializers` warnings on `Pending::restore_bin` are cleared, only the pre-existing
+  `Slot::data` warnings remain. The `maya` link needs the CUDA driver for `libmaya_mmq.a`'s
+  `cuGetErrorString` - a pre-existing gap in this box's link line (noted in the REPORT's Open
+  questions; `maya-ds4` avoids it). The link was verified by adding the driver stub with
+  `--no-as-needed` temporarily and reverting it (environment-specific, not part of the fix). No engine
+  binary was executed.
+- `src/ds4/ds4_restore.hpp` (DS4, fix 2): included by `ds4_main.cpp`; `maya-ds4` compiles and links
+  (`saguaro-ds4`, build exit 0), no new warning.
+- `src/mm3/mm3_main.cpp` (MM3, fix 4): `maya-mm3` compiles and links (`saguaro-mm3`, build exit 0), no
+  new warning.
+- `src/ik2/ik2_restore.hpp` (IK2, fix 3): comment-only; `ik2_main.cu` compiles under the build's own
+  nvcc line (exit 0, 0 errors, only the pre-existing #177-D warnings outside the changed regions).
+- `src/program/glm_restore.hpp` (GLM, fix 1): comment-only; included by `generate.cpp` (`maya`),
+  compiles.
 
-The engine links themselves are not re-run here (the GLM `maya` link needs the CUDA driver for
-`libmaya_mmq.a`'s `cuGetErrorString` - a pre-existing gap in this box's link line, noted in the report's
-Open questions; the manager's build links every NVIDIA target). No engine binary was executed.
+## GPU card runs left to the manager
 
-## GPU runs left to the manager (unchanged from the report, plus the FIX-FIRST addition)
-
-The report's list (REPORT items 1-5) stands as written, and item 3 (GLM) now carries the `SAGUARO_GLM_SLOT_FAST=1`
-race the FIX-FIRST lives in. None done here - no GPU was touched:
+The report's list (REPORT items 1-5) stands, and the previous FIX-REPORT's additions stand (the DS4
+deferred-list check, the GLM `SAGUARO_GLM_SLOT_FAST=1` racing-save check, and the GLM parity with the
+flag on). None done here - no GPU was touched. The new run for finding 1 is item 6:
 
 1. **DS4** - a displaced 100K conversation restored beside four decoding chats (`--parallel`): the log's
-   "read a saved conversation's file (... off the serve thread)" line (now with the real size, not 0.00 GB),
-   the other chats' tok/s unchanged across the restore, the restored request's `DONE ... reused` unchanged,
-   a GENI (picture) request still reading inline, and - new from the deferred list (findings 4-5) - a second
-   request behind a deferred one admitted while the deferred read is in flight.
-2. **MM3** - the same beside `--parallel`, plus: a STOP and a QUIT during a deferred read are taken within
-   the 25 ms poll (not held past it by the read), and the Windows/inline path is not taken on Linux.
-3. **GLM** - the same beside `--parallel` / `SAGUARO_GLM_SEQS`, plus: a request whose snapshot or checkpoint
-   covers more than the slot is not needlessly deferred (the speculative pick), the none-running wait
-   (`wait_any`) does not spin or miss a line, and **with `SAGUARO_GLM_SLOT_FAST=1`: displace a conversation
-   and immediately continue it** (the restore racing the slot's background save - the window is the whole
-   write) - the worker's reader waits for that write first, as the baseline's `slot_load(path)` did, and the
-   conversation comes back instead of the slot being dropped with it. **This is the FIX-FIRST (finding 1); it
-   is the one card run that must not be skipped.**
+   "read a saved conversation's file (... off the serve thread)" line (with the real size, not 0.00 GB),
+   the other chats' tok/s unchanged across the restore, the restored request's `DONE ... reused`
+   unchanged, a GENI (picture) request still reading inline, a second request behind a deferred one
+   admitted while the deferred read is in flight, and - the engine ending on a QUIT with a restore read
+   in flight - a clean shutdown (finding 2's fix: the notify is covered by the flush, no UAF).
+2. **MM3** - the same beside `--parallel`, plus: a STOP and a QUIT during a deferred read are taken
+   within the 25 ms poll (not held past it by the read), and the Windows/inline path is not taken on
+   Linux. The "read a saved conversation's file" line carries the real size and never a husk's 0.00 GB
+   (finding 4's fix).
+3. **GLM** - the same beside `--parallel` / `SAGUARO_GLM_SEQS`, plus: a request whose snapshot or
+   checkpoint covers more than the slot is not needlessly deferred (the speculative pick), the
+   none-running wait (`wait_any`) does not spin or miss a line, and **with `SAGUARO_GLM_SLOT_FAST=1`:
+   displace a conversation and immediately continue it** (the restore racing the slot's background save
+   - the window is the whole write) - the worker's reader waits for that write first, as the baseline's
+   `slot_load(path)` did, and the conversation comes back instead of the slot being dropped with it.
 4. **IK2** - a displaced conversation restored on the one-conversation path: the read-back line, the
-   `DONE ... reused` unchanged. (The `--parallel` path keeps conversations resident and reads none back, so
-   there is no card run owed there for the restore.)
-5. Each engine's parity: the restored conversation's answer bit-for-bit what the inline read gave (the bytes
-   are the same bytes, so this should hold - it is the acceptance proof). For GLM, run the parity with
-   `SAGUARO_GLM_SLOT_FAST=1` as well, so the racing-save path is covered by the parity check too.
+   `DONE ... reused` unchanged. (The `--parallel` path keeps conversations resident and reads none
+   back, so there is no card run owed there for the restore.)
+5. Each engine's parity: the restored conversation's answer bit-for-bit what the inline read gave (the
+   bytes are the same bytes, so this should hold - it is the acceptance proof). For GLM, run the parity
+   with `SAGUARO_GLM_SLOT_FAST=1` as well, so the racing-save path is covered by the parity check too.
+6. **GLM cross-split restore (NEW - finding 1; this is the run that would have caught it, and it must
+   not be skipped if the RAM-overload path is kept).** Save a conversation to a slot under one layer
+   split, then restore it under a different split (e.g. change the free VRAM / split between the save
+   and the load, or set the split via the elastic path), and check the conversation comes back (the
+   baseline's `ANY_SPLIT` behaviour) rather than the slot being dropped with "taking a conversation back
+   failed". Pair it with the item-5 parity check under the same split change. This is the cross-run case
+   the port had lost: the RAM overload's exact-split check rejects such a slot, and finding 1's fix is
+   what makes `slot_load_file` fall back to the file overload's `ANY_SPLIT` path for it.
