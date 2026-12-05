@@ -3588,10 +3588,11 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                     }
                 if (at == SIZE_MAX) continue;   // (the slot went while its file was read: nothing to land)
                 if (f->ok) {
+                    const size_t nb = f->bytes.size();   // (before the move: the line prints what the read gave)
                     fetched[f->path] = std::move(f->bytes);
                     char msg[220];
                     std::snprintf(msg, sizeof msg, "read a saved conversation's file (%.2f GB in %.1f s; off the serve thread)",
-                                  (double) f->bytes.size() / 1e9, f->secs);
+                                  (double) nb / 1e9, f->secs);
                     note(msg);
                 } else {
                     note("taking a conversation's file back failed (" +
