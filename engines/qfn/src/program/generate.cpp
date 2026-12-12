@@ -8624,7 +8624,11 @@ int main(int argc, char** argv) {
         const auto& lay = strata::kernels::cpu::expert_layout();
         const int asked = o.expert_cache;
         const uint64_t budget = (uint64_t) asked * lay.max_blob;
-        size_t free_room = free_b > ((size_t) o.vram_reserve_mib << 20) ? free_b - ((size_t) o.vram_reserve_mib << 20) : 0;
+        // PLAN-p40-slot-budget-order step 2: the same reserve the auto sizing keeps above (vram_reserve + the prompt
+        // path's own buffers + the drafter's heads + the pipeline's first window), not the reserve alone - growing
+        // past the auto size with less would take the room those need after the cache
+        const size_t keep_free = (size_t) ((((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first);
+        size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         uint64_t sum = 0;
         for (int64_t l = 0; l < g.n_layers; ++l)
@@ -8653,7 +8657,12 @@ int main(int argc, char** argv) {
         // held one slot fewer than asked (--expert-cache 1: none)
         const uint64_t budget = (uint64_t) o.expert_cache * ((lay.max_blob + 255) / 256 * 256);
         uint64_t used = 0;
-        const size_t keep_free = ((size_t) o.vram_reserve_mib << 20) + (size_t) pipe_first;
+        // PLAN-p40-slot-budget-order step 2: the same reserve the auto sizing keeps above (vram_reserve + the prompt
+        // path's own buffers + the drafter's heads + the pipeline's first window), not the reserve alone - this is
+        // the branch that grew Paul's cache past the auto size (8681 -> 9581 slots), and the room it kept was short
+        // by prefill_mib and mtp_bind: what is allocated after the cache - the verify windows' graphs, the drafter's
+        // heads - came out of it
+        const size_t keep_free = (size_t) ((((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first);
         size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         for (const auto& pr : profile) {
