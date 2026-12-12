@@ -525,11 +525,11 @@ public:
     /// a round's first launch never captures a front).
     bool prepare(const std::vector<MtpDrafter*>& dr, int max_t, std::string& err);
     /// The round's uniform draft count if the participants carry passes - mtp_pass.hpp's rules (at least two
-    /// participants, at most max_rows, their bounds the same under the launch's cap) and the mode refusals
-    /// (a coupled drafter, a chain rule, the forcing graphs, the route-resident bias, mixed K/V formats or
-    /// cards) - and -1 when the window goes slot by slot, `why` naming the first reason (logged once by the
-    /// caller; slot by slot is the default, not an error).
-    int round_drafts(const std::vector<MtpDrafter*>& dr, int cap, std::string& why);
+    /// participants, at most max_rows, their chain bounds the same under the launch's cap `n_drafts`) and the
+    /// mode refusals (a coupled drafter, a chain rule, the forcing graphs, the route-resident bias, mixed K/V
+    /// formats, cards or attention windows) - and -1 when the window goes slot by slot, `why` naming the first
+    /// reason (logged once by the caller; slot by slot is the default, not an error).
+    int round_drafts(const Round& r, int cap, std::string& why);
     /// The round: every participant's window catch-up on its own drafter (draft_front, the appends in it)
     /// and the PLE read-ahead of the window's last token, then - queued behind the fronts' events on the
     /// pass stream - the seed copies and the first draft's pass.  The further passes launch from round_poll
@@ -553,17 +553,18 @@ public:
 private:
     struct Entry {
         std::vector<MtpDrafter*> parts;   ///< the participants' order (the cache key)
-        cudaGraphExec_t exec = nullptr;
+        cudaGraphExec_t seed_exec = nullptr;   ///< pass 0's graph (the rest over the seeded rows + the selects)
+        cudaGraphExec_t chain_exec = nullptr;  ///< passes 1..drafts-1's graph (the front + appends + rest + selects)
         std::vector<uint64_t> epochs;     ///< the participants' host-epoch stamps at the capture
     };
     bool stage_records(int j);                       ///< the mapped step/pos records of pass j (the rules' cells)
     bool launch_pass_at(int j, std::string& err);    ///< the gated launch of pass j's graph + its event
-    Entry* graph_for(const Round& r, std::string& err);   ///< the cache, keyed by the participants' order
+    Entry* graph_for(const Round& r, bool seed, std::string& err);   ///< the cache, keyed by the participants' order
     void drop_graphs();
     void prefetch_ple(int z, int32_t tok);
     bool live_ = false;
     Round round_;
-    int pass_j = 0;                    ///< the next pass to launch (1..drafts-1); 0: none queued yet
+    int pass_j = 0;                    ///< the pass in flight (0: the seed pass; 1..drafts-1: a chain pass)
     std::vector<std::vector<int32_t>> landed_;    ///< the landed drafts, row by row
     std::vector<std::vector<float>> landed_p_;    ///< the landed probabilities
     std::vector<std::array<int32_t, 2>> prev_ple_; ///< the PLE read-ahead's history, row by row
@@ -572,6 +573,7 @@ private:
     cudaEvent_t pass_ev_ = nullptr;       ///< after the queued pass work
     std::vector<Entry> cache_;
     int max_rows_ = 0;
+    int n_head_ = 0;
 };
 
 }  // namespace strata::core
