@@ -16213,7 +16213,10 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::vector<int32_t> ids;
             bool cached = false;           ///< idle, and its sessions still hold `ids`
             bool cvec = true;              ///< the control vector setting `ids` were read with
-            bool img = false;              ///< the conversation has pictures (never reused from the slot)
+            bool img = false;              ///< the conversation has pictures (never reused from the slot by tokens alone)
+            // the conversation's pictures' keys (what the main context keeps as live_imgs): its saves carry them, so a
+            // picture conversation comes back from disk only through the hash-checked restore, as the main's does
+            std::vector<ImgKey> imgs;
             // the checkpoint its prompt read took at the last turn boundary (the history before the new turn's
             // header): a client's next turn renders the history again WITHOUT this reply's thinking, so it matches
             // the slot's tokens only up to there - the slot's K/V up to it plus this state continue from it
@@ -17901,10 +17904,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::fflush(stdout);
             sl.active = sl.lane = sl.lane_ctl = sl.lane_tail = false;
             sl.lane_ids.clear();
-            sl.cached = keep && o.prompt_cache > 0 && !sl.img && !sl.tainted;
+            // a picture slot stays a cache too (its saves carry `imgs`; the reuse paths still refuse it by tokens alone)
+            sl.cached = keep && o.prompt_cache > 0 && !sl.tainted;
             if (keep) return;
             sl.draft_ready = false;
             sl.ids.clear();
+            sl.imgs.clear();
             for (ConvCheckpoint& c : sl.checks)
                 if (ckpt_pool.on()) ckpt_pool.give(std::move(c));
             sl.checks.clear();
@@ -19145,7 +19150,10 @@ vs.d_skip_usage = gs.d_skip_usage;
             BSlot& sl = bs[(size_t) b];
             std::vector<const std::vector<int32_t>*> others;   // the slots saved in their turn (at exit: the kept ones)
             for (size_t c = 0; c < bs.size(); ++c)
-                if ((int) c != b && (bs[c].cached || (!exiting && bs[c].active && !bs[c].tainted && !bs[c].img)))
+                // (a picture slot is not one of them: another slot "holding" its tokens proves nothing - two different
+                //  pictures share the placeholder tokens - so this slot's conversation is saved from here)
+                if ((int) c != b && ((bs[c].cached && !bs[c].img) ||
+                                     (!exiting && bs[c].active && !bs[c].tainted && !bs[c].img)))
                     others.push_back(&bs[c].ids);
             if (!turn && !strata::program::slot_persist_wanted(sl.cached && !sl.active, from_this_slot, sl.ids, next, others))
                 return true;
@@ -19156,7 +19164,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (!turn && sdir) {
                 const TurnHold& hold = turn_slot[(size_t) b];
                 if (hold.track && !hold.track->broken.load()) {
-                    if (sdir->already_saved(hold.track, sl.ids, {}, sl.cvec)) {
+                    if (sdir->already_saved(hold.track, sl.ids, sl.imgs, sl.cvec)) {
                         std::fprintf(stderr, "saguaro batch: slot %d's conversation already saved at %zu tokens: no write (%s)\n",
                                      b, sl.ids.size(), why);
                         if (skip) *skip = 1;
@@ -19192,13 +19200,14 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (!turn)
                 std::fprintf(stderr, "saguaro batch: saving slot %d's conversation (%zu tokens) before %s%s\n", b,
                              sl.ids.size(), why, light ? " (beside the groups in flight)" : "");
-            static const std::vector<ImgKey> no_imgs;   // a slot with pictures is never kept
             bool ok = true;
             ConvSyncScope sync_scope(light, &ls);   // (this thread only, for the save)
             try {
-                ok = turn ? turn_capture(ParkFrom{sl.ids, no_imgs, sl.checks, sl.cvec, 0, b}, turn_slot[(size_t) b],
-                                         "slot" + std::to_string(b))
-                          : park_body(ParkFrom{sl.ids, no_imgs, sl.checks, sl.cvec, 0, b}, 0, eidle);
+                // (the conversation's pictures go with it: its file carries their keys, and the restore matches by
+                //  tokens AND picture hashes - a picture slot is saved like any other, never reused by tokens alone)
+                ok = turn ? turn_capture(ParkFrom{sl.ids, sl.imgs, sl.checks, sl.cvec, 0, b}, turn_slot[(size_t) b],
+                                          "slot" + std::to_string(b))
+                          : park_body(ParkFrom{sl.ids, sl.imgs, sl.checks, sl.cvec, 0, b}, 0, eidle);
             } catch (const std::bad_alloc&) {
                 err = "allocation failed";
                 ok = false;
@@ -20401,6 +20410,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.img = false;   // (the slot holds this TEXT conversation now, not the picture one it may have held
                               //  before this read - adm_prepare never cleared the slot's own flag, and a slot marked
                               //  for pictures is never matched by a text prompt again)
+            sl.imgs.clear();
             sl.cvec = cvec_cached;
             turn_slot[(size_t) b].reset();          // PLAN-p124a2: what the slot holds now is its file's next whole write
             turn_slot[(size_t) b].adopt_clear();
@@ -20593,14 +20603,19 @@ vs.d_skip_usage = gs.d_skip_usage;
             bool disk = false;
         };
         // the deepest saved copy that holds more than `held` tokens of `ids`.  The slots go on decoding while a session
-        // file is read.  false: a window failed
-        auto adm_saved = [&](const std::vector<int32_t>& ids, bool plain, int64_t held, SavedStart& out) -> bool {
+        // file is read.  `imgs`: the request's pictures' keys - a picture conversation's copy matches by tokens AND
+        // picture hashes (the main context's restore's own match), so a saved picture conversation comes back only
+        // for the same picture, and a text request's lookup is unchanged (its keys are empty).  false: a window failed
+        auto adm_saved = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, bool plain, int64_t held,
+                             SavedStart& out) -> bool {
             if (o.prompt_cache <= 0 || nan_flush) return true;
             const std::vector<int64_t> ids64(ids.begin(), ids.end());
             if (sdir) {
                 for (auto& im : sdir->take_preloaded()) conversations.put(std::move(im), 0, park_clock(), true);
-                const int64_t beat = std::max(held, conversations.best(ids64, {}, cvec_cached, plain, 0).tokens);
+                const int64_t beat = std::max(held, conversations.best(ids64, imgs, cvec_cached, plain, 0).tokens);
                 strata::core::FetchJobPtr job = sdir->take_fetch_job(ids, cvec_cached);
+                // (the reader pool's pre-read is a text request's - a picture request's file is found by the inline
+                //  fetch below, which matches its pictures' keys)
                 if (!job && sdir->best_tokens(ids, {}, cvec_cached) > beat && sdir->submit_fetch(ids, cvec_cached, beat))
                     job = sdir->take_fetch_job(ids, cvec_cached);
                 bool in_ram = false;
@@ -20614,7 +20629,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     out.tokens = job->tokens;
                     in_ram = job->in_ram;
                 }
-                if (!out.image) out.image = sdir->fetch(ids, {}, cvec_cached, beat, out.tokens, &in_ram);
+                if (!out.image) out.image = sdir->fetch(ids, imgs, cvec_cached, beat, out.tokens, &in_ram);
                 if (out.image && (out.tokens <= beat || out.image->paused())) {
                     if (in_ram) conversations.put(std::move(*out.image), 0, park_clock());   // (it has no file)
                     out.image.reset();
@@ -20628,7 +20643,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
                 out.tokens = 0;
             }
-            const auto m = conversations.best(ids64, {}, cvec_cached, plain, 0);
+            const auto m = conversations.best(ids64, imgs, cvec_cached, plain, 0);
             if (m.tokens <= held) return true;
             const strata::core::SavedConversation* p = conversations.find(m.serial);
             if (p == nullptr || (p->paused() && m.tokens > p->pause_pos)) return true;   // (cells past a pause are half written)
@@ -20904,7 +20919,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     for (const ConvCheckpoint& c : sl.checks)
                         if (c.imgs.empty() && pre(c.ids)) held = std::max(held, (int64_t) c.ids.size());
                 }
-                if (!adm_saved(next, yarn_adm, held, saved)) return AdmEnd::fatal;
+                if (!adm_saved(next, j.imgs, yarn_adm, held, saved)) return AdmEnd::fatal;
                 note("its saved conversation looked for", t_sv);
             }
             if (sdir || conversations.enabled()) {
@@ -21623,6 +21638,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 rr->delta = j.pos3[(size_t) j.n * 3] - (int32_t) j.n;
                 strata::kernels::slot_rope_set(b, std::move(rr));
                 sl.img = true;   // (a picture's conversation: never reused from the slot by tokens alone)
+                sl.imgs = j.imgs;   // (its saves carry the picture's keys: the restore matches by hash, #2228)
             } else {
                 strata::kernels::slot_rope_set(b, nullptr);   // text: the identity
             }
@@ -23413,7 +23429,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             for (size_t b = 0; b < bs.size(); ++b) {
                 const BSlot& sl = bs[b];
                 TurnHold& h = turn_slot[b];
-                if (sl.active || sl.reading || sl.partial || !sl.cached || sl.img || sl.tainted || (int) b == admit_slot ||
+                if (sl.active || sl.reading || sl.partial || !sl.cached || sl.tainted || (int) b == admit_slot ||
                     adm_queued[b] || adm_paused[b] || adm_reading == (int) b || adm_stop_of[b] != nullptr || sl.ids.empty())
                     continue;
                 if (h.tokens == (int64_t) sl.ids.size() && h.ids == sl.ids) continue;   // saved as it stands
@@ -24840,7 +24856,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (o.prompt_cache > 0 && req_imgs.empty())
                 for (int b = 0; b < (int) bs.size(); ++b) {
                     const BSlot& sl = bs[(size_t) b];
-                    const bool idle_source = !sl.active && sl.cached;
+                    // (a picture slot is never a source by tokens alone: two different pictures share the placeholder
+                    //  tokens - its conversation comes back only through the hash-checked restore, as the main's does)
+                    const bool idle_source = !sl.active && sl.cached && !sl.img;
                     // (an active slot only where the drafter's rows come along or are not drafted from: the copy
                     // takes the main layers' cells, so the main drafter would keep another conversation's below it)
                     const bool active_source = sl.active && !sl.tainted && slot_ckpt_move_env() &&
@@ -28381,7 +28399,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                         sl.draft_ready = true;
                     }
                     sl.cvec = cvec_cached;
-                    sl.img = !live_imgs.empty();   // pictures: not matched again by tokens alone, so not cached
+                    sl.img = !live_imgs.empty();   // pictures: not matched again by tokens alone
+                    sl.imgs = live_imgs;           // (the conversation's pictures: its saves carry their keys, and the
+                                                   //  restore that brings it back matches by tokens AND hashes)
                     const ConvCheckpoint* best = nullptr;
                     size_t best_at = 0;   // its place in `checks` (SAGUARO_SLOT_CKPT_MOVE)
                     for (size_t i = 0; i < checks.size(); ++i) {
@@ -28867,7 +28887,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             uint64_t est_bytes = sdir->pending_bytes() + (live_how >= 2 ? to_write(turn_main, live) : 0);
             for (int b = 0; b < (int) bs.size(); ++b) {
                 const BSlot& sl = bs[(size_t) b];
-                if (!sl.cached || sl.active || sl.ids.empty() || sl.tainted || sl.img) continue;
+                // (a picture slot is saved too: its file carries the picture's keys, and the restore after a restart
+                //  matches by tokens AND hashes - 1.3.7-rc1's gate lost the picture conversation here)
+                if (!sl.cached || sl.active || sl.ids.empty() || sl.tainted) continue;
                 if (live_saveable && sl.ids == live) continue;   // (the same conversation as the live one)
                 if (on_disk(turn_slot[(size_t) b], sl.ids)) { ++slots_on_disk; continue; }
                 slot_save.push_back(b);
