@@ -247,8 +247,6 @@ public:
     /// caches it by the participants' order and stamps their host epochs (graph_epoch()) beside it - the appends
     /// bake their elastic host copies' bases.
     bool capture_pass(int S, const std::vector<MtpDrafter*>& parts, bool seed, cudaGraphExec_t& exec, std::string& err);
-    /// Launch a captured pass graph on this drafter's stream (the runner gates it: host_gated_launch).
-    bool launch_pass(cudaGraphExec_t exec, std::string& err);
     /// The pass runner's reads of the drafter's staging: the mapped draft/probability words the pass's
     /// selects land in, the mapped step/pos records it stages between passes, the PLE session its read-ahead
     /// follows, and the round's end state.
@@ -258,18 +256,16 @@ public:
     int32_t* mapped_pos() { return h_pos_; }
     SessionState* ple_session() { return ple_ss_; }
     void set_sure(int n) { sure_ = n; }
-    /// The pass rules' per-slot reads: the chain bound's inputs (max_drafts(), kv_max_cells()), the mode
-    /// refusals (coupled(), route_resident_set(), forcing()), the slot rope's resolution of a cell
-    /// (pass_resolve - stage_round's put()) and the session's rope offset (graph_rope_off()), the graph's
-    /// host-epoch stamp (graph_epoch()) and the host-copy backing a round's cells needs (pass_backed).
+    /// The pass rules' per-slot reads: the chain bound's inputs (max_drafts(), kv_max_cells()), the slot
+    /// rope's resolution of a cell (pass_resolve - stage_round's put()) and the session's rope offset
+    /// (graph_rope_off()), and the graph's host-epoch stamp (graph_epoch()).  The mode refusals the passes do
+    /// not carry read the drafter's own state through pass_compatible_with (coupled sampling, a chain rule,
+    /// the forcing graphs, the route-resident bias).
     int max_drafts() const { return max_drafts_; }
     int64_t kv_max_cells() const { return st_.max_cells; }
-    bool route_resident_set() const { return rr_res_ != nullptr; }
-    bool forcing() const { return force_on_; }
     void pass_resolve(int64_t cell, int32_t* c) const;
     int64_t graph_rope_off() const { return rope_off(); }
     uint64_t graph_epoch() const { return host_epoch_now(); }
-    bool pass_backed(int64_t end_cell, std::string& err) { return host_graphs_current(end_cell, err); }
     /// The attention's window and cap (window_ 0 = every cell; cap_ rounded up to 64 from the window or the
     /// session's max_cells).  The pass drafter's own must match the participants': record_pass_rest runs
     /// window_ids and qsa_decode_attn_batch_rows with the runner's drafter's window_/cap_ and its cap_-sized

@@ -83,8 +83,12 @@ bool MtpPassRunner::prepare(const std::vector<MtpDrafter*>& dr, int max_t, std::
 
 int MtpPassRunner::round_drafts(const Round& r, int cap, std::string& why) {
     const int n = (int) r.dr.size();
-    if (n < 2) { why = "fewer than two participants"; return -1; }
-    if (n > max_rows_) { why = "more participants than the passes carry"; return -1; }
+    // the count rule - mtp_pass.hpp's mtp_pass_no, the one the unit test pins (its drafts check rides in
+    // mtp_pass_drafts below, so the count call passes a nominal one)
+    if (mtp_pass_no(n, max_rows_, 1) != kMtpPassYes) {
+        why = n < 2 ? "fewer than two participants" : "more participants than the passes carry";
+        return -1;
+    }
     // every participant against the first: the same card, K/V format and attention window, and none in a mode
     // the passes do not carry (pass_compatible_with checks the callee's own modes and the pair's format/window)
     for (int z = 0; z < n; ++z)
@@ -113,7 +117,7 @@ int MtpPassRunner::round_drafts(const Round& r, int cap, std::string& why) {
 bool MtpPassRunner::round_begin(Round& r, std::string& err) {
     if (live_) { err = "mtp pass: a round is still in flight"; return false; }
     const int S = (int) r.dr.size();
-    if (S < 2 || S > max_rows_ || r.drafts < 1) { err = "mtp pass: round arguments out of range"; return false; }
+    if (mtp_pass_no(S, max_rows_, r.drafts) != kMtpPassYes) { err = "mtp pass: round arguments out of range"; return false; }
     const OnDevice on_device(drafter_.device());
     round_ = r;
     live_ = true;

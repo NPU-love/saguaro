@@ -1815,17 +1815,6 @@ bool MtpDrafter::capture_round_front(int T, std::string& err) {
     return finish_capture(cs_, ok, exec, "round front", err);
 }
 
-// Launch a captured pass graph on this drafter's stream (the runner gates it: host_gated_launch over the
-// participants' host gates).
-bool MtpDrafter::launch_pass(cudaGraphExec_t exec, std::string& err) {
-    if (exec == nullptr) { err = "mtp: no pass graph"; return false; }
-    if (cudaGraphLaunch(exec, cs_) != cudaSuccess) {
-        err = std::string("mtp pass: ") + cudaGetErrorString(cudaGetLastError());
-        return false;
-    }
-    return true;
-}
-
 // draft() without the wait, the front only: the window catch-up over T cells (the round's front, the appends in
 // it) on this drafter's stream, staged as draft_launch stages them, with the slot's own graphs and host gates.
 // The chain is NOT started - the runner's pass runs the rest.  `ev` (optional): an event recorded after the
