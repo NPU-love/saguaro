@@ -567,6 +567,11 @@ if(SAGUARO_BUILD_TESTS)
   add_executable(mtp_reserve_test tests/core/mtp_reserve_test.cpp)
   target_include_directories(mtp_reserve_test PRIVATE include)
   add_test(NAME mtp_reserve_test COMMAND mtp_reserve_test)
+  # SAGUARO_MTP_DRAFT_PASSES: the row-packing rules of the passes a batch round's MTP drafts run in over the
+  # drafting slots (mtp_pass.hpp) - the per-slot path's own arithmetic, header-only, no GPU
+  add_executable(mtp_pass_rows_test tests/core/mtp_pass_rows_test.cpp)
+  target_include_directories(mtp_pass_rows_test PRIVATE include)
+  add_test(NAME mtp_pass_rows_test COMMAND mtp_pass_rows_test)
 
   # X2 (SAGUARO_QFN_PREFETCH): the guess rule (recents, heat, caps, dedup, skip) and the ring's slot-reuse rule
   # (ring_pick_slot) - host bookkeeping only, no GPU and no CUDA.  std::mutex: the thread library on the strict
