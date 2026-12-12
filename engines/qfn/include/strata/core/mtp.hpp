@@ -93,6 +93,11 @@ public:
     bool bind(const WeightTable& wt, const NativeHead* head, const float* window_R, std::string& err,
               const MtpDrafter* shared = nullptr);
     void set_window_R(const float* window_R) { window_R_ = window_R; }
+    /// The head inputs bind() was given (null before it): the main model's weight table and the native head.  A
+    /// sharing drafter re-binds against them (a --batch slot's, a pass runner's: load shares the draft layer's
+    /// weights only - bind is the head side), as the slot drafters bind against the solo drafter's.
+    const WeightTable* bound_wt() const { return wt_; }
+    const NativeHead* bound_head() const { return head_; }
 
     /// Prompt cells [cell0, cell0 + n): residual rows `R_rows` (device, hc*n_embd each) and `next_tokens` (host,
     /// the token at position cell+1).  Runs in batches of up to max_t rows.  `sync` false: returns without waiting
@@ -515,8 +520,12 @@ public:
         int drafts = 0;                   ///< the uniform count (mtp_pass.hpp's mtp_pass_drafts)
     };
 
-    /// The pass drafter: loads it (the solo drafter's weights and head through `shared`, no K/V of its own),
-    /// sizes the attention's max_rows scratch, borrows `rope_from`'s rotary tables and creates the events.
+    /// The pass drafter: loads it with `rope_from`'s draft-layer weights shared (as every slot drafter's are) and
+    /// binds it against `rope_from`'s head - load shares the weights only; bind is the head side (wt_, head_,
+    /// n_vocab_, the logits carve, the subset head and the 2-bit copy, shared exactly as the slot drafters' are) -
+    /// with no K/V of its own; sizes the attention's max_rows scratch, borrows `rope_from`'s rotary tables and
+    /// creates the events.  `rope_from` must be bound by then (the wiring sets the runner up after the slot
+    /// drafters bind against the solo drafter).
     /// `max_rows`: the most chain rows a pass takes (a window's rows - at most kVerifyMaxT).  Before the
     /// participants' prepare_fronts.
     bool setup(const std::string& rt_dir, const ModelGeometry& g, SessionState& ss, int max_rows, int max_drafts,

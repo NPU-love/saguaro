@@ -47,10 +47,22 @@ bool MtpPassRunner::setup(const std::string& rt_dir, const ModelGeometry& g, Ses
                           int max_drafts, int64_t window, const MtpDrafter& rope_from, std::string& err) {
     max_rows_ = max_rows;
     n_head_ = g.n_head;
-    // The pass drafter: rope_from's weights and head shared (as every slot drafter's are), no K/V state of its
+    // The pass drafter: rope_from's weights shared (as every slot drafter's are), no K/V state of its
     // own, max_rows rows so the arena covers every pass (S <= max_rows <= kVerifyMaxT).
     drafter_.set_no_kv(true);
     if (!drafter_.load(rt_dir, g, ss, max_rows, err, window, &rope_from)) return false;
+    // The head side bind() gives (wt_, head_, n_vocab_, the head_logits_ carve, the shared subset head and the
+    // 2-bit copy): load's shared path shares the draft layer's weights only.  rope_from is bound by the time the
+    // runner is set up (the slot drafters bind against it), and bind(shared) shares its head exactly as the slot
+    // drafters' do.  window_R null: the pass drafter's own round/front graphs never capture (the fronts run on
+    // the participants), so the bound window_R is never read.
+    const WeightTable* wt = rope_from.bound_wt();
+    const NativeHead* head = rope_from.bound_head();
+    if (wt == nullptr || head == nullptr) {
+        err = "mtp pass: the shared drafter is not bound (no weight table / native head)";
+        return false;
+    }
+    if (!drafter_.bind(*wt, head, nullptr, err, &rope_from)) return false;
     drafter_.set_max_drafts(max_drafts);
     drafter_.pass_borrow_rope(rope_from);
     if (!drafter_.pass_setup(err)) return false;
