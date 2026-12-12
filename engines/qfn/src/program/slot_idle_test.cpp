@@ -1,5 +1,7 @@
 // slot_idle.hpp: when a --batch slot's idle stretch (SAGUARO_ELASTIC_IDLE) starts over.
+// slot_budget_order.hpp: the give decision SAGUARO_ELASTIC_IDLE's load-time budget shrink waits on.
 #include "strata/program/slot_idle.hpp"
+#include "strata/program/slot_budget_order.hpp"
 
 #include <cstdio>
 
@@ -42,6 +44,78 @@ int main() {
     CHECK(!slot_settles(2, false, false, 2, -1, -1) && !slot_settles(2, false, false, -1, 2, -1));
     CHECK(!slot_settles(2, false, false, -1, -1, 2));   // an admission is restoring into it (rc4's crash, 12-11)
     CHECK(slot_settles(3, false, false, -1, -1, 2));    // the other idle ones still give
+    // PLAN-p40-slot-budget-order step 4: the load-time ordering - SAGUARO_ELASTIC_IDLE's shrink of the slot budget
+    // made at load waits on the give decision (slot_budget_order.hpp), the arch/VMM call mocked as the conditions
+    // the load knows before the budget is carved.  The VMM hosts' order (give runs) keeps the shrink exactly as it
+    // was; Paul's P40 order (a --vram-elastic segmented cache, the give refusing it) keeps the budget whole.
+    using strata::program::slot_budget_order::GiveOrder;
+    using strata::program::slot_budget_order::give_runs;
+    auto vmm_host = [] {   // the order the VMM hosts run: give on, VMM cards, a residency table to serve
+        GiveOrder o;
+        o.give_env = true;
+        o.vmm_every_card = true;
+        o.profile_empty = false;
+        return o;
+    };
+    {
+        GiveOrder o;                                   // the defaults: SAGUARO_ELASTIC_SLOTS_GIVE off
+        std::string why = "stale";
+        CHECK(!give_runs(o, why));
+        CHECK(why == "SAGUARO_ELASTIC_SLOTS_GIVE is off");
+    }
+    {
+        GiveOrder o = vmm_host();
+        std::string why = "stale";
+        CHECK(give_runs(o, why));                      // the give runs: the load's shrink stands (the no-op)
+        CHECK(why.empty());
+    }
+    {
+        GiveOrder o = vmm_host();
+        o.cache_segmented = true;                      // Paul's P40: --vram-elastic's segmented cache
+        std::string why;
+        CHECK(!give_runs(o, why));                     // -> the budget stays whole at load, the cache sized around it
+        CHECK(why == "an expert cache is not in VMM");
+    }
+    {
+        GiveOrder o = vmm_host();
+        o.vmm_every_card = false;                      // a card without VMM: its cache is one cudaMalloc
+        std::string why;
+        CHECK(!give_runs(o, why));
+        CHECK(why == "an expert cache is not in VMM");
+    }
+    {
+        GiveOrder o = vmm_host();
+        o.adapt_async = true;
+        std::string why;
+        CHECK(!give_runs(o, why) && why == "--adapt-async is on");
+    }
+    {
+        GiveOrder o = vmm_host();
+        o.prefill_head_alias = true;
+        std::string why;
+        CHECK(!give_runs(o, why) && why == "--prefill-head-alias is on");
+    }
+    for (bool GiveOrder::* f : {&GiveOrder::no_pool, &GiveOrder::no_capture, &GiveOrder::no_token_graph,
+                                &GiveOrder::dump_layers, &GiveOrder::dump_halves, &GiveOrder::cache_empty}) {
+        GiveOrder o = vmm_host();
+        o.*f = true;                                   // each of these leaves the give decision without a table
+        std::string why;
+        CHECK(!give_runs(o, why));
+        CHECK(why == "there is no residency table");
+    }
+    {
+        GiveOrder o = vmm_host();
+        o.profile_empty = true;                        // no --expert-profile: nothing ranked, no table
+        std::string why;
+        CHECK(!give_runs(o, why) && why == "there is no residency table");
+    }
+    {
+        GiveOrder o = vmm_host();
+        o.adapt_async = true;
+        o.cache_segmented = true;                      // the first refusal names itself, in the give decision's order
+        std::string why;
+        CHECK(!give_runs(o, why) && why == "--adapt-async is on");
+    }
     if (fails == 0) std::printf("slot_idle_test: all passed\n");
     return fails == 0 ? 0 : 1;
 }
