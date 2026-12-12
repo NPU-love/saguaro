@@ -498,7 +498,8 @@ private:
 /// copies and the first draft's pass; round_poll (the pump's) lands each pass, reads its drafts and
 /// probabilities out of the mapped words, reads the landed drafts' PLE rows ahead, stages the next pass's
 /// records and launches it, and ends the round with the last pass's landings (every participant's sure_
-/// set).  The slots' own chains are not started (draft_launch is not called for them): the runner owns the
+/// set; a host-copy refusal ends it with the passes landed so far instead of an error, refused()).  The
+/// slots' own chains are not started (draft_launch is not called for them): the runner owns the
 /// round, and the caller reads the drafts with drafts(row)/probs(row) once round_poll returned 1.
 ///
 /// Exactness: the pass graph's kernels are the multi-row forms the window's rows already run through, each
@@ -553,17 +554,28 @@ public:
     /// pass stream - the seed copies and the first draft's pass.  The further passes launch from round_poll
     /// as each lands.  One round at a time: a second round_begin while one runs is an error (the caller's
     /// feasibility check keeps the groups' rounds apart; a busy runner sends the window slot by slot).
+    /// A launch the host gate refuses (a give-back landing under every recapture) ends the round with no
+    /// drafts - true returned, refused() true, as draft_launch's refusal ends the per-slot round - not an error.
     bool round_begin(Round& r, std::string& err);
-    /// The pump's poll: 1 when the round's last draft has landed (the caller reads drafts(row)/probs(row)
-    /// and ends the round), 0 while it runs, -1 on an error (the engine ends, as a failed draft_poll does).
+    /// The pump's poll: 1 when the round is over - its last draft landed, or a host-copy refusal ended it
+    /// short (refused() true then, drafts_n() the landed count) - 0 while it runs, -1 on an error (the engine
+    /// ends, as a failed draft_poll does).
     int round_poll(std::string& err);
     /// The round's drafts and probabilities, row by row (valid once round_poll returned 1; the runner's own
     /// buffers until the next round).
     const int32_t* drafts(int row) const { return landed_[(size_t) row].data(); }
     const float* probs(int row) const { return landed_p_[(size_t) row].data(); }
-    int drafts_n() const { return round_.drafts; }
+    /// The landed draft count: all of them when the round ran its full chain, fewer when a refusal ended it
+    /// short (refused()) - the caller copies this many.
+    int drafts_n() const { return landed_n_; }
     bool idle(std::string& err);
     bool live() const { return live_; }
+    /// Review #12 F1's shape on the passes: the round ended on a refused launch - a participant's host copy
+    /// could not be kept under every recapture (a give-back landing in each capture-gate gap).  The round
+    /// ended with the passes landed so far (refused at the first pass: none), every participant's sure_ set
+    /// to that count; the caller serves on without the rest instead of ending the engine, as a refused
+    /// per-slot chain does (MtpDrafter::chain_refused).
+    bool refused() const { return refused_; }
     cudaStream_t stream() const { return drafter_.stream(); }
     uint64_t vram_bytes() const { return drafter_.vram_bytes(); }
     MtpDrafter& drafter() { return drafter_; }
@@ -582,6 +594,8 @@ private:
     void drop_graphs();
     void prefetch_ple(int z, int32_t tok);
     bool live_ = false;
+    bool refused_ = false;             ///< the round ended on a refused launch: the passes landed so far are its drafts
+    int landed_n_ = 0;                 ///< the drafts landed so far (drafts_n())
     Round round_;
     int pass_j = 0;                    ///< the pass in flight (0: the seed pass; 1..drafts-1: a chain pass)
     std::vector<std::vector<int32_t>> landed_;    ///< the landed drafts, row by row

@@ -117,6 +117,8 @@ bool MtpPassRunner::round_begin(Round& r, std::string& err) {
     const OnDevice on_device(drafter_.device());
     round_ = r;
     live_ = true;
+    refused_ = false;
+    landed_n_ = 0;
     pass_j = 0;
     landed_.assign((size_t) S, std::vector<int32_t>((size_t) r.drafts, 0));
     landed_p_.assign((size_t) S, std::vector<float>((size_t) r.drafts, 0.0f));
@@ -157,6 +159,11 @@ bool MtpPassRunner::round_begin(Round& r, std::string& err) {
         return false;
     }
     if (!launch_pass_at(0, err)) {
+        if (refused_) {   // no draft could launch: the round ends with none, as draft_launch's refusal ends the per-slot round
+            for (int z = 0; z < S; ++z) round_.dr[z]->set_sure(0);
+            live_ = false;
+            return true;
+        }
         live_ = false;
         return false;
     }
@@ -183,8 +190,9 @@ int MtpPassRunner::round_poll(std::string& err) {
         landed_p_[z][(size_t) pass_j] = ((volatile float*) mp)[z];
         prefetch_ple(z, landed_[z][(size_t) pass_j]);
     }
+    landed_n_ = pass_j + 1;
     if (pass_j >= round_.drafts - 1) {   // the last draft has landed: the round is done
-        for (int z = 0; z < S; ++z) round_.dr[z]->set_sure(round_.drafts);
+        for (int z = 0; z < S; ++z) round_.dr[z]->set_sure(landed_n_);
         live_ = false;
         return 1;
     }
@@ -195,6 +203,11 @@ int MtpPassRunner::round_poll(std::string& err) {
         return -1;
     }
     if (!launch_pass_at(pass_j + 1, err)) {
+        if (refused_) {   // the round ends with the passes landed so far, as a refused per-slot chain ends early
+            for (int z = 0; z < S; ++z) round_.dr[z]->set_sure(landed_n_);
+            live_ = false;
+            return 1;
+        }
         live_ = false;
         return -1;
     }
@@ -260,7 +273,9 @@ bool MtpPassRunner::launch_pass_at(int j, std::string& err) {
         });
     if (hl == strata::core::HostLaunch::kFailed) return false;
     if (hl == strata::core::HostLaunch::kRefused) {
-        err = "mtp pass: the host copy was re-registered under every recapture";
+        // not an error: the caller ends the round with the passes landed so far (refused()), as the per-slot
+        // path's refused draft_launch ends its round with no drafts
+        refused_ = true;
         return false;
     }
     if (cudaEventRecord(pass_ev_, drafter_.stream()) != cudaSuccess) {
