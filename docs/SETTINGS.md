@@ -272,6 +272,7 @@ These settings change what the engine chooses (put them in the config with `--en
 | `SAGUARO_FAIR_SLICE_S` | 0 (off) | the server: an answer that has been decoding this many seconds while another request waits gives the engine to it and continues afterwards, from where it was (the engine keeps its state with what it wrote: one token is read again). Concurrent chats and an agent's side requests no longer wait for a whole answer (4x RTX 4090, a short question during a 3000-token answer: first token after 34 s -> 13-17 s at 15-20). Each switch sets a conversation aside on disk (0.1-1 s up to 100K tokens on a SATA SSD array), so a slow disk wants a longer slice |
 | `SAGUARO_LATE_CLOSE` | on | the server, GLM: after the thinking budget closed the thinking, the model's own second `</think>` in the answer (outside code, before any tool call) ends the thinking there - the tag is dropped, and a whole (non-streamed) Chat Completions reply moves the text before it to `reasoning_content`; a stream already sent it. `0` = off (the second close is dropped and its text stays in the answer). Upstream #1286. |
 | `SAGUARO_LOOP_GUARD` | on | the server, every model: an answer that falls into a loop (one block of tokens repeated back to back) is caught as it starts and steered out of it - see [The loop guard](#the-loop-guard). `0` = off (as `"loop_guard": false` in the config) |
+| `SAGUARO_LOOP_GUARD_HESITATION` | on | the server, every model: the hesitation half of the loop guard - a model stuck writing short prose lines again and again while it thinks ("Wait." / "Let me check." ...) is closed out of it: every 128 thinking tokens the last 16 non-empty lines are scored (15+ must be short prose - 56 characters or fewer, 9 words or fewer; code, JSON and list lines skipped), and past 0.65 the thinking closes with the model's own end-of-thinking token and it answers, the sampling never changing. Normal thinking, plans as lists, code, JSON and varied short lines score 0. See [The loop guard](#the-loop-guard). `0` = off (the exact loops keep `SAGUARO_LOOP_GUARD`) |
 | `SAGUARO_LOOP_GUARD_COLLAPSE_MAX` | 32000 | the server: how many characters of conversation (content, reasoning and tool calls, roughly tokens x 3.5) the loop guard may still rewrite history in. Above it the prompt is left whole - a collapse changes the prompt's prefix, so the engine's snapshot and checkpoints no longer match and the whole conversation is read again (a 126K-token prompt: 16 chunks, about 2 minutes). The generation-side protections (`stops_short`, `keep_going`, the repetition penalty) still apply there. `0` = no limit, the behaviour before this setting. See #702. |
 | `SAGUARO_THINK_RECLOSE_HOLD` | 400 | the server, DeepSeek: after the thinking closes, up to this many characters of the answer's first text are held back (a tool call or a new thinking releases them at once); a second close turns what was held into reasoning, and the reasoning token count follows. The tokens are the same, only their label moves. `0` = no hold. See #1392. |
 | `SAGUARO_MODEL_MANAGEMENT` | on | the server: llama.cpp's model management endpoints `POST /models/load`, `POST /models/unload` and `GET /models/sse`, for API clients and commands (load the model, free its GPU memory, watch its state). They need the API key when one is set. `0` = off (as `"model_management": false` in the config); off, they answer 404 |
@@ -654,6 +655,14 @@ model (GLM, DeepSeek, MiniMax) - beside the GLM engine's own check for short pat
   the next 2 x the block's length + 128 tokens; then the request's own sampling again.
 - **A third loop in the thinking:** the thinking is closed (the model's own end-of-thinking token) and it answers,
   with the same short penalty at first. The thinking is never ended any other way: the answer always follows.
+- **Hesitation (PolyStrata #674's score, MIT):** a model that is not looping exactly can still be stuck - short prose
+  lines again and again while it thinks ("Wait." / "Let me check." / "OK." ...; 8K-16K+ tokens of it on the small
+  quants). Every 128 thinking tokens the last 16 non-empty lines are scored: 15+ of them must be short prose (56
+  characters or fewer, 9 words or fewer; fenced and indented code, JSON, lists and tables are skipped), and the lines
+  must repeat with few distinct words (the score past 0.65). Then the thinking closes with the model's own
+  end-of-thinking token and it answers - nothing dropped, no penalty, the sampling never changing. Normal thinking, a
+  plan as a list, code, JSON and short lines that all differ score 0 (`serve/test_loop_guard.py`'s Hesitation pins
+  both sides). `SAGUARO_LOOP_GUARD_HESITATION=0` turns this half off alone.
 - **A second loop in the answer, or a fourth in all:** the answer ends there (`finish_reason` "stop"). When no answer
   text was written yet (a model without an end-of-thinking token, looping while it reasons), the answer says so in
   one line instead of ending empty.
@@ -710,7 +719,8 @@ on hover what it did) and counts the loops since the start, as do `/metrics` (`l
 same arguments and result: a note after it`, `maya:loop_guard_tool_repeats_total`).
 
 Off for the server: `SAGUARO_LOOP_GUARD=0`, or `"loop_guard": false` in the run config. A request can choose for itself
-with `"loop_guard": false` (or `true`) beside its sampling fields (Chat Completions, Anthropic Messages).
+with `"loop_guard": false` (or `true`) beside its sampling fields (Chat Completions, Anthropic Messages). The
+hesitation score alone: `SAGUARO_LOOP_GUARD_HESITATION=0`.
 
 ## Several requests at once
 
