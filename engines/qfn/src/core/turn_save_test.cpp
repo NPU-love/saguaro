@@ -472,6 +472,60 @@ int main() {
                   "env: SAGUARO_TURN_SAVE_MIN_TOKENS=3200 refuses the shorter turn");
         }
     }
+    {   // PLAN-slot-picture-saves: a batch slot's picture conversation is saved with its pictures' keys (the exit
+        // save writes it as it writes any other), and after a restart it comes back only through the hash-checked
+        // restore: the same picture's follow-up reuses it, another picture with the same placeholder tokens does
+        // not, and neither does a token-only lookup (two different pictures share those tokens).  The env block
+        // above leaks MIN_TOKENS/DELAY_S and the SessionDir ctor re-reads env at construction, so this block puts
+        // them back to their defaults (the production path a slot's picture conversation takes)
+        setenv("SAGUARO_TURN_SAVE_MIN_TOKENS", "0", 1);
+        setenv("SAGUARO_TURN_SAVE_DELAY_S", "0", 1);
+        const fs::path d = dir / "picture";
+        fs::create_directories(d);
+        SessionDir::Options o2 = so;
+        o2.dir = d.string();
+        Live pic;
+        pic.turn(0, 2000, 21);
+        const int64_t pad_at = 1500;
+        // the placeholder tokens ride the live state AND its checkpoint (the checkpoint is the same conversation going
+        // on), so a different picture's lookup is refused by its key alone - tokens and all matching - not by a token
+        // mismatch; that is the case the fix turns on (two pictures share these tokens, only the hash tells them apart)
+        for (int64_t i = pad_at; i < pad_at + 64; ++i) {
+            pic.s.live.ids[(size_t) i] = 151655;             // <|image_pad|>
+            pic.s.checkpoints[0].ids[(size_t) i] = 151655;
+        }
+        const ConversationImageKey key{pad_at, 0x9e3779b97f4a7c15ull};   // the picture: its grid and its embeddings' hash
+        pic.s.live.imgs = {key};
+        for (ConversationCheckpoint& c : pic.s.checkpoints) c.imgs = pic.s.live.imgs;
+        {
+            SessionDir sd(o2);
+            sd.open();
+            auto tr = std::make_shared<SessionTurnTrack>();
+            SessionTurnJob j;
+            j.turn = pic.capture(0); j.track = tr; j.seq = 1; j.base_seq = 0; j.label = "slot1";
+            sd.write_turn(std::move(j));
+            sd.flush();
+            check(sd.files() == 1 && tr->saved_tokens.load() == 2000,
+                  "the slot's picture conversation is saved at its turn, its pictures' keys with it");
+        }
+        {   // the restart: the follow-ups of the same picture and of another one
+            SessionDir sd(o2);
+            sd.open();
+            std::vector<int32_t> next = pic.s.live.ids;
+            next.push_back(7);   // the follow-up's first new token
+            int64_t t = 0;
+            auto same = sd.fetch(next, {key}, false, 0, t);
+            check(same && t == 2000 && same->live.ids == pic.s.live.ids && same->live.imgs == pic.s.live.imgs,
+                  "the same picture's conversation is restored after the restart, its keys matching");
+            const ConversationImageKey other{pad_at, 0xd6e8f8b9a4c2e91dull};   // the same tokens, another picture
+            t = 0;
+            check(!sd.fetch(next, {other}, false, 0, t),
+                  "another picture with the same placeholder tokens is NOT reused");
+            t = 0;
+            check(!sd.fetch(next, {}, false, 0, t),
+                  "a token-only lookup does not match the picture conversation either");
+        }
+    }
     fs::remove_all(dir);
     std::printf("turn_save_test: %d checks passed\n", checks);
     return 0;
