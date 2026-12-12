@@ -482,7 +482,9 @@ private:
 /// host rules in mtp_pass.hpp, their unit test mtp_pass_rows_test).  One runner per engine: the pass drafter
 /// (the solo drafter's weights and head shared, its own arena and staging, no K/V of its own - the
 /// participants' rings carry the drafts' K/V) and the pass graphs' cache, keyed by the participants' order
-/// the way the verifier's batch windows are keyed by their rows (verify.cpp capture_batch).
+/// the way the verifier's batch windows are keyed by their rows (verify.cpp capture_batch) and bounded the way
+/// that cache evicts: past the bound the least recently used composition's graphs are freed and captured again
+/// when needed (#997).
 ///
 /// A round: pm_verdict builds it (the window's drafting members, row order, their uniform draft count from
 /// mtp_pass.hpp's rules); round_begin launches every participant's window catch-up on its own drafter
@@ -565,10 +567,11 @@ private:
         cudaGraphExec_t seed_exec = nullptr;   ///< pass 0's graph (the rest over the seeded rows + the selects)
         cudaGraphExec_t chain_exec = nullptr;  ///< passes 1..drafts-1's graph (the front + appends + rest + selects)
         std::vector<uint64_t> epochs;     ///< the participants' host-epoch stamps at the capture
+        uint64_t used = 0;                ///< the last graph_for that used it (the eviction order: least recent first)
     };
     bool stage_records(int j);                       ///< the mapped step/pos records of pass j (the rules' cells)
     bool launch_pass_at(int j, std::string& err);    ///< the gated launch of pass j's graph + its event
-    Entry* graph_for(const Round& r, bool seed, std::string& err);   ///< the cache, keyed by the participants' order
+    Entry* graph_for(const Round& r, bool seed, std::string& err);   ///< the cache, keyed by the participants' order and bounded (kMaxCached, least recently used evicted)
     void drop_graphs();
     void prefetch_ple(int z, int32_t tok);
     bool live_ = false;
@@ -581,6 +584,14 @@ private:
     std::vector<cudaEvent_t> front_ev_;   ///< one per participant: after the front launch
     cudaEvent_t pass_ev_ = nullptr;       ///< after the queued pass work
     std::vector<Entry> cache_;
+    uint64_t use_clock_ = 0;              ///< the graph_for use counter (the Entry::used stamps)
+    /// The compositions cached at once: a pass carries at most kAttnRowsMax rows and a group's rounds reuse one
+    /// composition, so eight is comfortably more than the groups' live working set; past the bound the least
+    /// recently used composition's graphs are destroyed and captured again on its next round (the one-time cost a
+    /// first capture pays anyway), so the drafter card's VRAM stays flat under dynamic membership and regrouping
+    /// instead of growing with every composition a long --batch-mtp run sees (the verifier's batch cache frees
+    /// its least recently used layouts the same way, #997).
+    static constexpr size_t kMaxCached = 8;
     int max_rows_ = 0;
     int n_head_ = 0;
 };

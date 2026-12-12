@@ -7,11 +7,12 @@
 // each pass's drafts and probabilities out of the mapped words and reading the landed drafts' PLE rows ahead.
 //
 // The pass graphs are cached by the participants' order (the way the verifier's batch windows are keyed by
-// their rows) and replayed under every participant's host gate (the appends bake their elastic host copies'
-// bases): a graph found stale there is never launched - the gates are left, it re-captures outside them and
-// the launch is tried again (host_gated_launch, as the per-slot drafter's own replay).  A round whose
-// participants' chain bounds differ, or any of them in a mode the passes do not carry, is sent slot by slot
-// instead (round_drafts), so its drafts stay the per-slot path's exactly.
+// their rows) and bounded - past the bound the least recently used composition's graphs are freed and captured
+// again when needed, as the verifier's batch cache evicts (#997) - and replayed under every participant's host
+// gate (the appends bake their elastic host copies' bases): a graph found stale there is never launched - the
+// gates are left, it re-captures outside them and the launch is tried again (host_gated_launch, as the per-slot
+// drafter's own replay).  A round whose participants' chain bounds differ, or any of them in a mode the passes
+// do not carry, is sent slot by slot instead (round_drafts), so its drafts stay the per-slot path's exactly.
 
 #include "strata/core/mtp.hpp"
 #include "strata/core/mtp_pass.hpp"
@@ -265,11 +266,32 @@ MtpPassRunner::Entry* MtpPassRunner::graph_for(const Round& r, bool seed, std::s
     for (Entry& c : cache_)
         if (c.parts == r.dr) { e = &c; break; }
     if (e == nullptr) {
+        // the bound: past it the least recently used composition's graphs go - destroyed and captured again on
+        // its next round (the one-time cost a first capture pays anyway) - so the cache, and the drafter card's
+        // VRAM it holds, stays flat under dynamic membership and regrouping (the verifier's batch cache frees
+        // its least recently used layouts the same way, #997)
+        while (cache_.size() >= kMaxCached) {
+            size_t oldest = 0;
+            for (size_t i = 1; i < cache_.size(); ++i)
+                if (cache_[i].used < cache_[oldest].used) oldest = i;
+            // an evicted graph may be in flight (a previous round's last launch): synchronise first, as the
+            // verifier's eviction does (verify.cpp evict_batch_graph).  No reader gate is held here: graph_for
+            // runs before the gated launch and inside the recapture, which host_gated_launch runs outside them
+            if (drafter_.stream() != nullptr && cudaStreamSynchronize(drafter_.stream()) != cudaSuccess) {
+                err = "mtp pass: synchronizing before a pass graph eviction failed";
+                return nullptr;
+            }
+            Entry& victim = cache_[oldest];
+            if (victim.seed_exec != nullptr) cudaGraphExecDestroy(victim.seed_exec);
+            if (victim.chain_exec != nullptr) cudaGraphExecDestroy(victim.chain_exec);
+            cache_.erase(cache_.begin() + (long) oldest);
+        }
         cache_.push_back(Entry{});
         e = &cache_.back();
         e->parts = r.dr;
         e->epochs.assign((size_t) S, 0);
     }
+    e->used = ++use_clock_;
     cudaGraphExec_t& exec = seed ? e->seed_exec : e->chain_exec;
     if (exec == nullptr) {
         // stamp the participants' epochs BEFORE the capture bakes their host bases: a bump in the gap then reads
