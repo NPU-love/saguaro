@@ -19,6 +19,12 @@ DeepSeek, MiniMax) gets it alike, in the thinking and in the answer.
                      stop             the 2nd loop in the answer, or a 4th in all: the answer ends (finish "stop")
                    A loop in the thinking needs more copies (REPS_*_THINK, MIN_SPAN_THINK): reasoning that drafts a
                    plan again is not one.
+     hesitation       a model that is not looping exactly can still be stuck: short prose lines written again and
+                     again ("Wait." / "Let me check." ...) while it thinks - 8K-16K+ tokens of it on the small
+                     quants (PolyStrata #674's score, HES_* below).  Every HES_EVERY thinking tokens the last
+                     HES_WINDOW non-empty lines are scored; past HES_THRESHOLD the thinking closes the same way
+                     the 3rd exact loop does - with no penalty, the request's sampling never changing.
+                     SAGUARO_LOOP_GUARD_HESITATION=0 turns the score off (the exact loops keep their guard).
 
 Across turns, an agent can loop with every answer short and fine: it runs the same tool call, gets the same result
 and runs it again (GLM-5.3 ran two commands in turn 25 times over opencode, until the user wrote "stop repeating").
@@ -38,14 +44,14 @@ literal, a function name over and over, code lines alike - is not an exact block
 or more, which is what a loop is.
 
 Off: SAGUARO_LOOP_GUARD=0, "loop_guard": false in the run config, or "loop_guard": false in a request (true there turns
-it on for that request when the server has it off).
+it on for that request when the server has it off).  The hesitation score alone: SAGUARO_LOOP_GUARD_HESITATION=0.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
-from collections import Counter
+from collections import Counter, deque
 from typing import Callable, NamedTuple
 
 P_MIN = 8               # the shortest block: shorter loops (one token, "0, 0, 0") repeat a multiple of it in 8..15
@@ -67,6 +73,20 @@ PENALTY_MIN_N = 128     # its window (penalty_last_n): 2 x the period, at least 
 PENALTY_EXTRA = 128     # it applies to the next 2 x period + this many tokens, then the request's own sampling again
 PENALTY_N_MAX = 4096    # (the engines count at most this many: server.PENALTY_WINDOW_MAX)
 
+# Hesitation (PolyStrata #674's score, MIT - credited in NOTICE.md): a model that is not looping exactly can still
+# be stuck - short prose lines again and again ("Wait." / "Let me check." ...) while it thinks, 8K-16K+ tokens of
+# them on the small quants we ship.  Every HES_EVERY thinking tokens, the last HES_WINDOW non-empty lines are
+# scored: at least HES_SHORT_MIN of them must be short prose (<= HES_SHORT_CHARS characters, <= HES_SHORT_WORDS
+# words; fenced and indented code, JSON and list lines skipped), and the score - how much of the window repeats and
+# how few distinct words it carries - must reach HES_THRESHOLD.  Then the thinking closes (the guard's own
+# close-thinking path, with nothing dropped and no penalty).  Off: SAGUARO_LOOP_GUARD_HESITATION=0.
+HES_EVERY = 128         # thinking tokens between two looks
+HES_WINDOW = 16         # the last this many non-empty lines
+HES_SHORT_MIN = 15      # ... at least this many of them short prose (PolyStrata's window_lines - 1)
+HES_SHORT_CHARS = 56
+HES_SHORT_WORDS = 9
+HES_THRESHOLD = 0.65
+
 PENALTY, CLOSE_THINKING, STOP = "penalty", "close_thinking", "stop"
 
 
@@ -87,10 +107,14 @@ class Action(NamedTuple):
     drop: int           # the repeats to drop from the end (the first copy stays)
     where: str          # "thinking" or "answer"
     at: int             # the tokens written when it was seen (before the drop)
+    hesitation: bool = False   # the short-prose-line score fired it (HES_*): nothing dropped, no penalty - the
+    #                         # request's sampling never changes (PolyStrata #674 keeps it; so does this)
 
     def describe(self) -> str:
         what = {PENALTY: "repeats dropped, a short repetition penalty", CLOSE_THINKING: "thinking closed",
                 STOP: "answer ended"}[self.kind]
+        if self.hesitation:
+            return f"hesitation - short lines written again - in the {self.where} at token {self.at:,}: {what}"
         return (f"a {self.period}-token block {self.copies:.0f} times in the {self.where} at token {self.at:,}: "
                 f"{what}")
 
@@ -198,11 +222,12 @@ class LoopGuard:
 
     def resume(self, kept: list[int], act: Action) -> None:
         """After the repeats were dropped (and the thinking closed): check on from what is kept, with the temporary
-        penalty for the next 2 x period + PENALTY_EXTRA tokens."""
+        penalty for the next 2 x period + PENALTY_EXTRA tokens - none for a hesitation's close (PolyStrata #674 keeps
+        the request's sampling; so does this)."""
         if act.kind == CLOSE_THINKING:
             self.in_think = False
         self.det.reset(kept)
-        if act.kind != STOP:
+        if act.kind != STOP and not act.hesitation:
             self.window = penalty_window(act.period)
             self.until = len(kept) + 2 * act.period + PENALTY_EXTRA
 
@@ -231,6 +256,97 @@ class LoopGuard:
         return [a.describe() for a in self.events]
 
 
+# -------------------------------------------------------------------- hesitation: short prose lines again and again
+# PolyStrata #674's score (MIT - credited in NOTICE.md), for the loops that are not exact: a model stuck on stubs
+# ("Wait." / "Let me check." / "OK." ...) writes the same few short prose lines while it thinks.  The score looks at
+# the last HES_WINDOW non-empty lines of the thinking (earlier lines only say whether a code fence is open): at
+# least HES_SHORT_MIN of them must be short prose - <= HES_SHORT_CHARS characters, <= HES_SHORT_WORDS words, with a
+# letter in them; fenced and indented code, JSON, list and other structured lines are skipped.  Of those, how much
+# repeats (lines whose words came before) and how few distinct words they carry give the score; past HES_THRESHOLD
+# the thinking closes.  A varied plan, a table, code or a list scores 0.
+
+_HES_FENCE = re.compile(r"`{3,}|~{3,}")
+_HES_NON_PROSE = re.compile(r'[{}\[\]=<>|;:/\\`()"#$]|^[-*+•](?:\s|$)|^\d+[.)]|^(?:true|false|null|none),?$',
+                            re.IGNORECASE)
+_HES_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+
+
+def hesitation_score(text: str) -> float:
+    """The hesitation score of what was written (0..1; HES_THRESHOLD fires): PolyStrata #674's heuristic over the
+    last HES_WINDOW non-empty lines of `text` - short prose lines that repeat, with few distinct words, past
+    HES_SHORT_MIN of the window.  Anything structured (code, JSON, lists, tables) or varied scores 0."""
+    recent = deque(maxlen=HES_WINDOW)   # the window's lines: None for a fence's own (code inside is skipped)
+    fence = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if fence:
+            recent.append(None)
+            if stripped.startswith(fence) and not stripped.strip(fence[0]):
+                fence = ""
+        elif (m := _HES_FENCE.match(stripped)) is not None:
+            fence = m.group(0)
+            recent.append(None)
+        else:
+            recent.append(line)
+    if len(recent) < HES_WINDOW:
+        return 0.0
+    prose = []
+    for line in recent:
+        if line is None or line.expandtabs(4).startswith("    "):
+            continue
+        line = " ".join(line.split())
+        if len(line) > HES_SHORT_CHARS or _HES_NON_PROSE.search(line) or not any(c.isalpha() for c in line):
+            continue
+        words = tuple(_HES_WORD.findall(line.casefold().replace("\u2019", "'")))
+        if 1 <= len(words) <= HES_SHORT_WORDS:
+            prose.append(words)
+    if len(prose) < HES_SHORT_MIN:
+        return 0.0
+    counts = Counter(prose)
+    repeated = sum(n for n in counts.values() if n >= 2) / len(prose)
+    words = [w for line in prose for w in line]
+    distinct = len(set(words)) / len(words)
+    if repeated >= 0.75 and distinct <= 0.42:
+        return repeated
+    if repeated >= 0.50 and distinct <= 0.35:
+        return round(1.0 - distinct, 3)
+    return 0.0
+
+
+class Hesitation:
+    """One request's hesitation check: fed the thinking's text a token at a time (ToolSafeGuard, which has the
+    token's text), it scores what was written every HES_EVERY tokens.  `push` returns the score at a check and None
+    between them; the caller fires its own close-thinking path past the threshold.  `reset` starts the thinking over
+    (after the guard dropped a loop's repeats, what was written is no longer what the buffer holds)."""
+
+    def __init__(self, every: int = HES_EVERY, threshold: float = HES_THRESHOLD):
+        self.every, self.threshold = every, threshold
+        self.reset()
+
+    def reset(self) -> None:
+        self.text, self.since = "", 0
+
+    def push(self, piece: str) -> float | None:
+        """One thinking token's text; the score now and then (every `every` tokens), else None."""
+        self.text += piece
+        self.since += 1
+        if self.since < self.every:
+            return None
+        self.since = 0
+        return hesitation_score(self.text)
+
+
+def hesitation_on(env=None) -> bool:
+    """The hesitation half of the loop guard: on unless SAGUARO_LOOP_GUARD_HESITATION says 0 / off / false / no /
+    none (the guard itself off turns it off too - the server builds none then)."""
+    v = (os.environ if env is None else env).get("SAGUARO_LOOP_GUARD_HESITATION")
+    if v is None or not str(v).strip():
+        return True
+    return str(v).strip().lower() not in ("0", "off", "false", "no", "none")
+
+
 # ------------------------------------------------------------------ never inside a tool call
 # A tool call is written as text between the family's markers - `<tool_call>` ... `</tool_call>` (GLM, and MiniMax with
 # its namespace in front), DeepSeek's `<｜DSML｜ calls>` ... `</｜DSML｜ calls>` - and calls that repeat (three alike in
@@ -245,22 +361,24 @@ _TAIL = 48              # the text kept to find a marker split across tokens
 
 class ToolSafeGuard(LoopGuard):
     """LoopGuard that leaves tool calls alone.  `piece(id)` is the id's text (a server Detokenizer's push): without
-    it this is the plain LoopGuard."""
+    it this is the plain LoopGuard.  `hesitation` (a Hesitation, or None: off) gets the thinking's text fed to it and
+    its close fires when the short-prose-line score passes its threshold - nothing dropped, no penalty (HES_*)."""
 
     def __init__(self, think_end: int | None = None, in_think: bool = False, detector: LoopDetector | None = None,
-                 piece: Callable[[int], str] | None = None):
+                 piece: Callable[[int], str] | None = None, hesitation: Hesitation | None = None):
         super().__init__(think_end, in_think, detector)
         self.piece = piece
+        self.hesitation = hesitation
         self.in_tool = False
         self.tool_penalised = False             # (the penalty went to this call's loop already)
         self.call_n = 0                         # the tokens written in the tool call now
         self.since_tool = 1 << 60               # the tokens written since the last one in a tool call
         self.tail = ""
 
-    def _follow(self, t: int) -> bool:
-        """Read token t's text for the markers; True when it is in a tool call (or ends one)."""
+    def _follow(self, text: str) -> bool:
+        """Read a token's text for the markers; True when it is in a tool call (or ends one)."""
         was = self.in_tool
-        buf = self.tail + (self.piece(t) or "")
+        buf = self.tail + text
         while True:
             m = (_TOOL_CLOSE if self.in_tool else _TOOL_OPEN).search(buf)
             if m is None:
@@ -275,10 +393,19 @@ class ToolSafeGuard(LoopGuard):
     def push(self, t: int, written: int | None = None) -> Action | None:
         if self.piece is None:
             return super().push(t, written)
-        inside = self._follow(t)
+        text = self.piece(t) or ""
+        inside = self._follow(text)
         self.since_tool = 0 if inside else self.since_tool + 1
         self.call_n += self.in_tool
         act = super().push(t, written)
+        if act is None and self.hesitation is not None and self.in_think and not inside:
+            score = self.hesitation.push(text)     # (every HES_EVERY thinking tokens a score, else None)
+            if score is not None and score >= self.hesitation.threshold:
+                self.hits["thinking"] += 1
+                act = Action(CLOSE_THINKING, 0, 0.0, 0, "thinking",
+                             written if written is not None else 0, True)
+                self.events.append(act)
+                return act
         if act is None or (not inside and self.since_tool >= act.drop):
             return act                          # (no loop, or one wholly outside the tool calls: as ever)
         self.events.pop()                       # a loop that touches a tool call: not counted, nothing dropped
@@ -292,6 +419,8 @@ class ToolSafeGuard(LoopGuard):
 
     def resume(self, kept: list[int], act: Action) -> None:
         self.since_tool = max(0, self.since_tool - act.drop)
+        if self.hesitation is not None:
+            self.hesitation.reset()             # (the repeats dropped are no longer what the buffer holds)
         super().resume(kept, act)
 
 
