@@ -184,4 +184,11 @@ second engine beside one that has not ended) port the idea of Project Basalt's f
 720f7f35c and c9b7991e5; MIT License, Copyright (c) 2026 Jesús Gulfo -
 https://github.com/jesdga95/basalt): the shapes were re-implemented for this tree's drivers, no code copied.
 
+Qwen3.8-Flash-Next's MTP drafter's two speed knobs as run-config keys - serve/models.py's QFN_KEYS carrying
+"mtp_q4" (the engine's --mtp-q4: the draft layer's projections and/or draft head as 4-bit copies) and
+"spec_min_p" (the engine's --spec-min-p: the draft's confidence floor) - port Strata PR #9404's idea
+(MIT License, Copyright (c) 2026 Strata contributors - https://github.com/Niko1221/Strata). The engine flags
+are this tree's own; upstream's hardcoded 0.5 min-p default is not imported (an empty key falls back to the
+engine's 0.0), and the T4 / P40 card A/B decides any default before it moves.
+
 Names kept for compatibility: MAYA_* / STRATA_* settings, the engines' file names, session formats and version strings.

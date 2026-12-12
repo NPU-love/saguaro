@@ -107,7 +107,7 @@ MM3_KEYS = ("context", "images", "gpus", "env", "parallel", "draft", "tp", "kv_c
 # QFN's own field set (saguaro-qfn): its RAM tier is the engine argument --resident-budget-gib (the old Qwen path's
 # SAGUARO_EXPERT_RAM_GB does nothing here), several answers at once are the config's own "parallel" key
 QFN_KEYS = ("context", "images", "gpus", "reserve_mib", "env", "parallel", "draft", "expert_cache", "prefill",
-            "kv", "kv_resident", "ram_gib")
+            "kv", "kv_resident", "ram_gib", "mtp_q4", "spec_min_p")
 IK2_KEYS = ("context", "images", "gpus", "env", "prefill_chunk", "cpu_threads", "kv", "draft", "parallel")
 HY4_KEYS = ("context", "images", "gpus", "env", "draft", "tp", "reserve_gb", "prefill_chunk", "cpu_threads", "kv")
 LING_KEYS = ("context", "images", "gpus", "env", "kv", "draft", "prefill_chunk", "cpu_threads",
@@ -554,7 +554,8 @@ def _settings_of(cfg: dict) -> dict:
                    if flag(args, "--mtp") and flag(args, "--mtp-max-t") != "1" else "none",
                    expert_cache=None if ec == "auto" else _int(ec), prefill=None if pf == "auto" else _int(pf),
                    kv=flag(args, "--kv", "fp16"), kv_resident=_int(flag(args, "--kv-resident")),
-                   ram_gib=_int(flag(args, "--resident-budget-gib")))
+                   ram_gib=_int(flag(args, "--resident-budget-gib")),
+                   mtp_q4=flag(args, "--mtp-q4"), spec_min_p=_float(flag(args, "--spec-min-p")))
         return out
     if family(cfg) == "deepseek":
         dspark = flag(args, "--dspark")
@@ -879,6 +880,16 @@ def _apply(cfg: dict, settings: dict) -> dict:
         rg = _num(s, "ram_gib", 1, 4096, "RAM for the experts")
         args = set_flag(args, "--resident-budget-gib", rg) if rg is not None else \
             drop_flag(args, "--resident-budget-gib")
+        # (Strata #9404's two MTP-drafter keys: empty falls back to the engine's defaults - mtp_q4 unset (off),
+        #  spec_min_p 0.0 - and a flag the config does not have is written only when its value changes)
+        mq = s.get("mtp_q4")
+        if mq not in (None, "", "all", "proj", "head"):
+            raise ValueError("MTP 4-bit: all, proj or head, or empty for the engine's own")
+        if mq or "--mtp-q4" in args:
+            args = set_flag(args, "--mtp-q4", mq) if mq else drop_flag(args, "--mtp-q4")
+        sp = _dec(s, "spec_min_p", 0, 1, "Draft min-p")
+        if sp is not None or "--spec-min-p" in args:
+            args = set_flag(args, "--spec-min-p", f"{sp:g}") if sp is not None else drop_flag(args, "--spec-min-p")
     elif fam == "minimax":
         # (maya-mm3 --parallel: n conversations at once - each its own KV cache in VRAM, so no KV streaming and no DSpark
         #  while it is above 1; those two settings stay as chosen for the day it is 1 again; written where it changes;
