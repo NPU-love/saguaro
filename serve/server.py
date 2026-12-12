@@ -7914,9 +7914,14 @@ class Service:
                     engine's ERR says "non-finite") before the first token, the engine has dropped that conversation's
                     state and the request runs once more, its prompt read from token 0."""
                     for again in (False, True):
+                        # (serve/loop_guard.py; a fresh one for a run again; leaves tool calls alone; the hesitation
+                        # score - short prose lines again and again closing the thinking - behind
+                        # SAGUARO_LOOP_GUARD_HESITATION, on unless it says 0/off/false/no/none)
                         guard = loop_guard.ToolSafeGuard(self.think_end_id, parser.state == "reasoning",
-                                                         piece=self._guard_piece()) \
-                            if guard_on else None       # (serve/loop_guard.py; a fresh one for a run again; leaves tool calls alone)
+                                                         piece=self._guard_piece(),
+                                                         hesitation=loop_guard.Hesitation()
+                                                         if loop_guard.hesitation_on() else None) \
+                            if guard_on else None
                         guards[:] = [guard] if guard is not None else []
                         sliced, got = self._sliced(prompt, left, sampling, cancel, emb, hold, stat, guard), 0
                         try:
