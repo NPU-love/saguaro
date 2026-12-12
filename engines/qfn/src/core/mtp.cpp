@@ -2066,6 +2066,12 @@ bool MtpDrafter::record_pass_rest(int S, const std::vector<MtpDrafter*>& parts, 
             const char* v = std::getenv("SAGUARO_NO_MULTI_GR");
             return v != nullptr && v[0] != '\0' && v[0] != '0';
         }();
+        // the combine lands y_ BEFORE any write reads it: the multi combine is hoisted above the loop (record_rest
+        // keeps its order only because its T = 1 is hard-wired - there the loop's per-row combine runs first); at
+        // T > 1 with native combine on and SAGUARO_NO_MULTI_GR=1 the loop's gr_write would otherwise consume the
+        // uncombined y_.  The loop's per-row combine runs only when the multi combine did not (its own guard).
+        if (T > 1 && native_moe_combine_enabled())
+            native_moe_combine_multi(parts_, w_, shared_, y_, N, K, T, cs);
         for (int t = 0; t < T; ++t) {
             if (!(T > 1 && native_moe_combine_enabled())) {
                 if (native_moe_combine_enabled())
@@ -2076,8 +2082,6 @@ bool MtpDrafter::record_pass_rest(int S, const std::vector<MtpDrafter*>& parts, 
             if (!fuse_head_gr && no_multi_gr)
                 gr_write(R_ + (size_t) t * HC * N, y_ + t * N, inj2_ + t * HC, gs, R_ + (size_t) t * HC * N, cs);
         }
-        if (T > 1 && native_moe_combine_enabled())
-            native_moe_combine_multi(parts_, w_, shared_, y_, N, K, T, cs);
         if (!fuse_head_gr && !no_multi_gr)
             gr_write_multi(R_, y_, inj2_, gs, R_, T, cs);
         g_mp.stamp(12, cs);
