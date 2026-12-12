@@ -28,8 +28,9 @@ loops the rows and drafts each slot on **its own** drafter:
   slot's drafter and stream. The residual rows are copied per slot too (`generate.cpp:18547`,
   `slot_mtp_rows[b] ← vk.final_R_all()`).
 - `generate.cpp:7244-7267` — each batch slot owns an `MtpDrafter` (`slot_mtp[b]`), loaded with the solo drafter
-  `&mtp` shared (weights/head) but **its own** `QsaState`, arena and mapped staging; `set_rope_slot(b)`,
-  `prepare_rounds(o.spec)` per slot (`generate.cpp:12308-12313`).
+  `&mtp` shared (weights/head) but **its own** `QsaState`, arena and mapped staging; `set_rope_slot(b)` and the
+  bind against the solo drafter at `generate.cpp:12281-12288`, `prepare_rounds(o.spec)` per slot at
+  `generate.cpp:12308-12313`.
 - `engines/qfn/src/core/mtp.cpp` — the per-slot forward is one row at a time:
   - `record_forward` `mtp.cpp:1185`: *"the full layer runs one row at a time (its attention scratch is sized for
     one)"* — `if (full && T != 1) { err = …; return false; }`.
