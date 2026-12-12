@@ -71,6 +71,14 @@ LEGIT = {
         "the a model token answer loop guard server engine test of to and in on with for is are was".split(), k=3000)),
 }
 
+ACTION_STUBS = "\n\n".join([          # PolyStrata #674's stuck-on-stubs thinking: short prose lines again and again
+    "Let me run.", "Let me write it.", "Executing now.", "Let me do it.",
+    "I'll run the debug command.", "Let me write it.", "OK.", "Let me execute.",
+    "Let me do it.", "I'll run.", "Writing the command.", "Let me execute.",
+    "OK.", "Let me do it.", "I'll run the debug.", "Let me write it.",
+    "Executing.", "Let me do it.", "OK.", "Let me run the command.",
+])
+
 
 class Detection(unittest.TestCase):
     def test_real_loops_fire(self):
@@ -243,6 +251,110 @@ class Policy(unittest.TestCase):
         smp, _ = g.sampling({"penalty_last_n": 0}, len(kept), 5000)   # "no penalties": the guard's own window
         self.assertEqual(smp["penalty_last_n"], LG.PENALTY_MIN_N)
         self.assertEqual(LG.penalty_window(300), 600)
+
+
+class Hesitation(unittest.TestCase):
+    """The short-prose-line hesitation score (PolyStrata #674's idea, MIT): stubs written again and again in the
+    thinking close it through the guard's own close-thinking path, with nothing dropped and no penalty.  The score
+    side is PolyStrata's heuristic as ported; the false-fire side is what normal thinking, code, JSON and lists do
+    to it - the default is on only while this class says they never fire."""
+
+    NORMAL = {   # thinking that is normal: varied lines, a plan as a list, code, JSON, a table, short but new lines
+        "reasoning that varies its lines": (
+            "The module is offline, so the first thing to check is whether the service is running at all.\n"
+            "I recall the deploy yesterday touched the health check endpoint, and the metrics panel went quiet\n"
+            "right after it - that ordering is worth following before I conclude anything else.\n"
+            "Hmm.\n"
+            "Let me look at the service logs first; if the unit failed to start, the journal will say so in\n"
+            "one line and I can stop guessing.\n"
+            "The last change was a config edit, so I should diff it against the backup the installer keeps.\n"
+            "If the diff is clean, the next suspect is the port: something else may hold 8080 now.\n"),
+        "a plan as a numbered list": "".join(f"{i}. Read the report section {i} and note what it says\n"
+                                             for i in range(1, 20)),
+        "a plan as bullets": "".join(f"- check the {w} then record the result\n"
+                                     for w in ("logs", "config", "ports", "units") * 5),
+        "code in a fence": "```python\n" + "".join(f"result = process_item(items[{i}], options)\n"
+                                                   for i in range(16)) + "```\n",
+        "a JSON draft": json.dumps([{"id": i, "name": f"item {i}", "tags": ["a", "b"], "price": i * 3}
+                                    for i in range(20)], indent=2),
+        "a markdown table": numbers_table(20),
+        "short lines that all differ": "\n".join(f"Step {i}: the term at {i} is {i * i % 97}." for i in range(20)),
+        "an answer to the user": "Here are the numbers you asked for:\n1017, 245, 26, 100, 47, 187.\n",
+    }
+
+    def test_stub_loops_score_past_the_threshold(self):
+        for text in (ACTION_STUBS, "Wait.\n" * 16, "OK.\nWait.\nHmm.\n" * 8):
+            with self.subTest(text=text[:24]):
+                self.assertGreaterEqual(LG.hesitation_score(text), LG.HES_THRESHOLD)
+
+    def test_structured_text_scores_nothing(self):
+        cases = {
+            "a numbered plan": "\n".join(f"{i}. Check the build" for i in range(1, 25)),
+            "plus bullets": "+ Repeat the baseline test\n+ Record the baseline results\n" * 9,
+            "JSON strings": '[\n' + '"Wait.",\n' * 24 + '"OK."\n]',
+            "JSON literals": "[\n" + "true,\nfalse,\nnull,\n" * 9 + "true\n]",
+            "source code": "x = compute(val[0])\n" * 24,
+            "a closed fence": "```sh\n" + "git status\ngit diff\n" * 9 + "```",
+            "an open fence": "~~~sh\n" + "git status\ngit diff\n" * 9,
+            "indented code": "    git status\n    git diff\n" * 9,
+            "fourteen short prose lines": "Let me run.\n" * 14 + "+ Check the build\n1. Record the result",
+        }
+        for name, text in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(LG.hesitation_score(text), 0.0)
+        self.assertEqual(LG.hesitation_score("Let me run.\n" * 15 + "+ Check the build"), 1.0)
+
+    def test_varied_short_lines_score_nothing(self):
+        topics = ("logs", "build", "tests", "output")
+        prose = "\n".join(f"Check {first} and then review {second}." for first in topics for second in topics)
+        self.assertEqual(LG.hesitation_score(prose), 0.0)
+        self.assertEqual(LG.hesitation_score(prose + "\n\n" + prose), 0.0)
+
+    def test_normal_thinking_code_and_lists_never_fire(self):
+        for name, text in self.NORMAL.items():
+            with self.subTest(name=name):
+                self.assertEqual(LG.hesitation_score(text), 0.0)
+
+    def test_the_cadence_and_the_reset(self):
+        h = LG.Hesitation()
+        for _ in range(LG.HES_EVERY - 1):
+            self.assertIsNone(h.push("x"))
+        self.assertIsNotNone(h.push("y"))                    # (every HES_EVERY tokens a score, between them None)
+        self.assertIsNone(h.push("z"))
+        h.reset()
+        self.assertIsNone(h.push("w"))
+
+    def test_the_off_switch(self):
+        self.assertTrue(LG.hesitation_on({}))
+        self.assertTrue(LG.hesitation_on({"SAGUARO_LOOP_GUARD_HESITATION": ""}))
+        for v in ("0", "off", "false", "no", "none", "OFF", " False "):
+            self.assertFalse(LG.hesitation_on({"SAGUARO_LOOP_GUARD_HESITATION": v}), v)
+        for v in ("1", "on", "true"):
+            self.assertTrue(LG.hesitation_on({"SAGUARO_LOOP_GUARD_HESITATION": v}), v)
+
+    def test_the_guard_closes_the_thinking_and_keeps_the_sampling(self):
+        g = LG.ToolSafeGuard(think_end=7, in_think=True, piece=chr, hesitation=LG.Hesitation())
+        act = None
+        for i, c in enumerate(ACTION_STUBS * 2):
+            act = g.push(ord(c), i + 1)
+            if act is not None:
+                break
+        self.assertIsNotNone(act)
+        self.assertEqual((act.kind, act.where, act.hesitation, act.drop, act.at),
+                         (LG.CLOSE_THINKING, "thinking", True, 0, i + 1))
+        self.assertIn("hesitation", act.describe())
+        self.assertEqual(g.hits["thinking"], 1)
+        g.resume(list(range(50)), act)
+        self.assertFalse(g.in_think)
+        base = {"temperature": 0}
+        smp, n = g.sampling(base, 60, 500)                   # (no penalty: the request's own sampling at once)
+        self.assertIs(smp, base)
+        self.assertEqual(n, 500)
+
+    def test_a_tool_call_is_never_hesitation(self):
+        g = LG.ToolSafeGuard(think_end=7, in_think=True, piece=chr, hesitation=LG.Hesitation())
+        for i, c in enumerate("<tool_call>" + ACTION_STUBS * 2 + "</tool_call>"):
+            self.assertIsNone(g.push(ord(c), i + 1))
 
 
 def chars(text):
@@ -617,6 +729,50 @@ class Server(unittest.TestCase):
         self.assertEqual(done["finish"], "length")
         self.assertGreater(content.count(BLOCK), 15)
         self.assertEqual(len(eng.calls), 1)
+
+    def test_a_hesitating_thinking_is_closed(self):
+        # PolyStrata #674's stuck thinking: the stubs again and again, no exact block the detector could see - the
+        # hesitation score closes the thinking with the model's own token, and the answer follows
+        tok = Tok()
+        think_end = tok.encode("</think>", parse_special=True)[0]
+        eng = LoopingEngine(tok, ACTION_STUBS + "\n\n", "\n\n", answer="\n\nThe numbers: 1017, 245.",
+                            think_end=think_end)
+        svc = self.service(eng)
+        reasoning, content, done, _ = run(svc, thinking=True, max_new=600)
+        self.assertGreater(len(reasoning), 200)                  # (cut at the close - token 256 - mid-stub)
+        self.assertTrue((ACTION_STUBS + "\n\n").startswith(reasoning))
+        self.assertEqual(content.strip(), "The numbers: 1017, 245.")
+        self.assertEqual(done["finish"], "stop")
+        self.assertEqual(len(eng.calls), 2)
+        self.assertEqual(eng.calls[1][0][-1], think_end)           # (closed by the model's own end-of-thinking token)
+        self.assertEqual(eng.calls[1][2], eng.calls[0][2])         # (the sampling never changed: no penalty)
+        self.assertEqual(svc.loop_guard_counts["detected"], 1)
+        self.assertEqual(svc.loop_guard_counts["thinking_closed"], 1)
+        self.assertIn("hesitation", svc.metrics()["requests"][0]["loop_guard"][0])
+
+    def test_the_hesitation_off_switch_lets_it_run(self):
+        tok = Tok()
+        think_end = tok.encode("</think>", parse_special=True)[0]
+        eng = LoopingEngine(tok, ACTION_STUBS + "\n\n", "\n\n", think_end=think_end)
+        svc = self.service(eng)
+        with mock.patch.dict(os.environ, {"SAGUARO_LOOP_GUARD_HESITATION": "0"}):
+            reasoning, content, done, _ = run(svc, thinking=True, max_new=450)
+        self.assertEqual(done["finish"], "length")               # (no close: it runs to the cap - and the cap is
+        self.assertEqual(len(eng.calls), 1)                      # below the newline tail's own exact loop at ~502)
+        self.assertEqual(svc.loop_guard_counts["detected"], 0)
+        self.assertTrue(reasoning.startswith(ACTION_STUBS))
+
+    def test_the_answer_never_closes_on_hesitation(self):
+        # the score is the thinking's: short stubs written in the answer are the answer's own (a client's list,
+        # a confirmation) and close nothing
+        eng = LoopingEngine(Tok(), "", "", script=ACTION_STUBS + "\n\n" + ACTION_STUBS)
+        svc = self.service(eng)
+        reasoning, content, done, _ = run(svc, max_new=2000)
+        self.assertEqual(done["finish"], "stop")
+        self.assertEqual(reasoning, "")
+        self.assertIn("Let me run.", content)
+        self.assertEqual(len(eng.calls), 1)
+        self.assertEqual(svc.loop_guard_counts["detected"], 0)
 
 
 class Http(unittest.TestCase):
