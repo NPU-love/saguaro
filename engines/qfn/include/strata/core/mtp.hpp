@@ -270,6 +270,12 @@ public:
     int64_t graph_rope_off() const { return rope_off(); }
     uint64_t graph_epoch() const { return host_epoch_now(); }
     bool pass_backed(int64_t end_cell, std::string& err) { return host_graphs_current(end_cell, err); }
+    /// The attention's window and cap (window_ 0 = every cell; cap_ rounded up to 64 from the window or the
+    /// session's max_cells).  The pass drafter's own must match the participants': record_pass_rest runs
+    /// window_ids and qsa_decode_attn_batch_rows with the runner's drafter's window_/cap_ and its cap_-sized
+    /// scratch, so round_drafts checks them (the cap feeds the grid size and the page-table indexing).
+    int64_t attention_window() const { return window_; }
+    int64_t attention_cap() const { return cap_; }
     /// The pass round's attention compatibility with another drafter: the same attention window and cap (the
     /// pool indexing qsa_decode_attn_batch_rows reads), the same K/V format and card, and no mode the passes
     /// do not carry (coupled sampling, a chain rule, the forcing graphs, the route-resident bias).  `why` names
@@ -538,8 +544,9 @@ public:
     /// The round's uniform draft count if the participants carry passes - mtp_pass.hpp's rules (at least two
     /// participants, at most max_rows, their chain bounds the same under the launch's cap `n_drafts`) and the
     /// mode refusals (a coupled drafter, a chain rule, the forcing graphs, the route-resident bias, mixed K/V
-    /// formats, cards or attention windows) - and -1 when the window goes slot by slot, `why` naming the first
-    /// reason (logged once by the caller; slot by slot is the default, not an error).
+    /// formats, cards or attention windows), the runner's own drafter's window/cap matching the participants' -
+    /// and -1 when the window goes slot by slot, `why` naming the first reason (logged once by the caller;
+    /// slot by slot is the default, not an error).
     int round_drafts(const Round& r, int cap, std::string& why);
     /// The round: every participant's window catch-up on its own drafter (draft_front, the appends in it)
     /// and the PLE read-ahead of the window's last token, then - queued behind the fronts' events on the

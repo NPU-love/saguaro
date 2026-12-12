@@ -89,6 +89,16 @@ int MtpPassRunner::round_drafts(const Round& r, int cap, std::string& why) {
     // the passes do not carry (pass_compatible_with checks the callee's own modes and the pair's format/window)
     for (int z = 0; z < n; ++z)
         if (!r.dr[z]->pass_compatible_with(*r.dr[0], why)) return -1;
+    // the pass drafter's own attention window and cap against the participants': record_pass_rest runs
+    // window_ids and qsa_decode_attn_batch_rows with the runner's drafter's window_/cap_ and its cap_-sized
+    // scratch - a setup session whose window argument or max_cells differed from a participant's would compute
+    // the attention over the wrong cell range
+    for (int z = 0; z < n; ++z)
+        if (drafter_.attention_window() != r.dr[z]->attention_window() ||
+            drafter_.attention_cap() != r.dr[z]->attention_cap()) {
+            why = "the pass drafter's attention window differs from a participant's";
+            return -1;
+        }
     // the participants' own chain bounds under the launch's cap (mtp_pass.hpp's rules): a slot near its
     // context's end would draft fewer than the others, and the per-slot path gives each its own
     int bounds[strata::kernels::kAttnRowsMax];
