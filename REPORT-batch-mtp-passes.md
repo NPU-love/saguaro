@@ -54,9 +54,10 @@ slot's own drafter, and run the layer's **rest** for all the slots' rows in one 
 - **Per-slot front** (`MtpDrafter::draft_front`, `mtp.cpp`): the round's front — the window's `T` rows through the
   embedding, the `fc` projections, the attention hyper-connection read and the K/V appends into the slot's own ring
   — on the slot's own graphs and host gates. The slot's chain is **not** started.
-- **Pass 0 — the seed pass** (`capture_pass(…, seed=true)`): `pass_seed` copies each accepted row's five
-  intermediates (`R_`, `xq_`, `inj_`, `lo_`, `rs_` — the buffers the rest reads that the front wrote; `mixed_` is
-  overwritten by the rest's gr read before anything reads it) from the slot's arena row `a` into the pass drafter's
+- **Pass 0 — the seed pass** (`capture_pass(…, seed=true)`): `pass_seed` copies each accepted row's three
+  intermediates (`R_`, `xq_`, `inj_` — the buffers the rest reads that the front wrote; `mixed_` is
+  overwritten by the rest's gr read before anything reads it, and `lo_`/`rs_` are the gr kernels' workspace the
+  rest's own gr read writes before anything reads them) from the slot's arena row `a` into the pass drafter's
   arena row `z`, then `record_pass_rest(S)` runs the rest for all `S` rows at once and each row's `mtp_select`
   lands its draft and probability in the pass drafter's mapped words.
 - **Passes 1..D-1 — the chain passes** (`capture_pass(…, seed=false)`): `record_front(S, append=false)` over the

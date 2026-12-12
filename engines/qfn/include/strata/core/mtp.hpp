@@ -236,9 +236,10 @@ public:
     bool draft_front(int T, const int32_t* tokens, int64_t p, int a, std::string& err, cudaEvent_t* ev = nullptr);
     /// Capture the front graphs for T = 1..max_T now (the runner's setup, beside the slots' prepare_rounds).
     bool prepare_fronts(int max_T, std::string& err);
-    /// The accepted row's intermediates (row `a`) into this drafter's arena row `row` - the five buffers the
-    /// rest reads that the front wrote (R_, xq_, inj_, lo_, rs_) - on `cs` (the runner orders it behind the
-    /// slot's front, so the row it reads is the one the front left).
+    /// The accepted row's intermediates (row `a`) into this drafter's arena row `row` - the three buffers the
+    /// rest reads that the front wrote (R_, xq_, inj_; mixed_ is overwritten by the rest's gr read before any
+    /// reads it, and lo_/rs_ are the gr kernels' workspace the rest's own gr read writes) - on `cs` (the runner
+    /// orders it behind the slot's front, so the row it reads is the one the front left).
     void pass_seed(int row, const MtpDrafter& from, int64_t a, cudaStream_t cs);
     /// Capture a pass graph for S rows over `parts` (the participants, row order) into `exec`.  `seed` true:
     /// the first draft's graph - the rest for the S rows over the seeded rows (the accepted row's intermediates,

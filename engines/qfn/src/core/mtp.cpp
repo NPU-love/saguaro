@@ -1744,22 +1744,20 @@ bool MtpDrafter::pass_compatible_with(const MtpDrafter& o, std::string& why) con
     return true;
 }
 
-// The accepted row's intermediates into this drafter's arena row `row`: the five buffers the rest reads that the
-// front wrote (R_, xq_, inj_, lo_, rs_ - mixed_ is overwritten by the rest's gr read before any reads it).  On
+// The accepted row's intermediates into this drafter's arena row `row`: the three buffers the rest reads that the
+// front wrote (R_, xq_, inj_).  mixed_ is overwritten by the rest's gr read before any reads it, and lo_/rs_ are
+// the gr kernels' workspace (fused_gr.hpp: "workspace") - the rest's own gr read writes them before anything
+// reads them - so the per-slot path seeds neither (copy_row_to_first takes R_/inj_/mixed_ and re-quantizes).  On
 // `cs`, ordered behind the slot's front (the row it reads is the one the front left).  A device copy per buffer
 // (the arenas are this drafter's and the participant's own; the participant's row a is fixed for the round).
 void MtpDrafter::pass_seed(int row, const MtpDrafter& from, int64_t a, cudaStream_t cs) {
-    const int64_t N = g_->n_embd, HC = g_->hc, HCN = HC * N, HCLR = g_->hc_lr;
+    const int64_t N = g_->n_embd, HC = g_->hc, HCN = HC * N;
     const int64_t xq_row = (int64_t) strata::kernels::native_q8_1_bytes((int) N, 1);
     cudaMemcpyAsync(R_ + (size_t) row * HCN, from.R_ + (size_t) a * HCN, (size_t) HCN * sizeof(float),
                     cudaMemcpyDeviceToDevice, cs);
     cudaMemcpyAsync(xq_ + (size_t) row * xq_row, from.xq_ + (size_t) a * xq_row, (size_t) xq_row,
                     cudaMemcpyDeviceToDevice, cs);
     cudaMemcpyAsync(inj_ + (size_t) row * HC, from.inj_ + (size_t) a * HC, (size_t) HC * sizeof(float),
-                    cudaMemcpyDeviceToDevice, cs);
-    cudaMemcpyAsync(lo_ + (size_t) row * HCLR, from.lo_ + (size_t) a * HCLR, (size_t) HCLR * sizeof(float),
-                    cudaMemcpyDeviceToDevice, cs);
-    cudaMemcpyAsync(rs_ + (size_t) row * HC, from.rs_ + (size_t) a * HC, (size_t) HC * sizeof(float),
                     cudaMemcpyDeviceToDevice, cs);
 }
 
@@ -2085,7 +2083,10 @@ bool MtpDrafter::record_pass_rest(int S, const std::vector<MtpDrafter*>& parts, 
                 fa[t].w_up = bf16("hyper_connection_mixer.input_mix_weight_up.weight");
                 fa[t].w_inject = nullptr;
                 fa[t].eps = EPS; fa[t].lo = lo_ + t * g.hc_lr; fa[t].rs = rs_ + t * HC;
-                fa[t].inject_out = dummy_inj_; fa[t].mixed = sample_ + t * N;
+                // inject_out null: the gr read writes inject_out only when w_inject is set (fused_gr.hpp:
+                // "hc floats (when w_inject)", and every multi-row form guards on it), so the S rows share no
+                // dummy buffer (the per-slot T = 1 used one it never shared)
+                fa[t].inject_out = nullptr; fa[t].mixed = sample_ + t * N;
             }
             fused_gr_read_multi(fa, T, xn_, cs);
         } else if (head_mix_multi_on) {
