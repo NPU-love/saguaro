@@ -7,6 +7,7 @@
 // was before the fix, so no sampled request changes.  Header-only, CPU, no device.
 #include "strata/kernels/sampler.hpp"
 
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -36,7 +37,7 @@ int main() {
     const float qnan = std::numeric_limits<float>::quiet_NaN();
     const float snan = -std::numeric_limits<float>::quiet_NaN();
     const float inf = std::numeric_limits<float>::infinity();
-    constexpr float flt_min = 1.17549435e-38f;   // kSampleTempFloor's value, written out: the test pins the number too
+    constexpr float flt_min = FLT_MIN;   // <cfloat>'s FLT_MIN: the check below verifies the floor IS the smallest normal float
     check(strata::kernels::kSampleTempFloor == flt_min, "the floor is FLT_MIN, the smallest normal float");
 
     // the plan's pin - the decision half of "temperature 0, NaN, 1e-40 all argmax": with the greedy flag false

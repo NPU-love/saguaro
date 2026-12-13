@@ -1445,7 +1445,7 @@ int main(int argc, char** argv) {
         const float qnan = std::numeric_limits<float>::quiet_NaN();
         constexpr float subnormal = 1e-40f;              // below FLT_MIN: 1/t overflows float
         static_assert(subnormal > 0.0f, "the fixture's tiny temperature must be positive - it is the subnormal's guard");
-        static_assert(subnormal < 1.17549435e-38f, "and it must be below the floor, or it would sample");
+        static_assert(subnormal < strata::kernels::kSampleTempFloor, "and it must be below the floor, or it would sample");
         for (const float temp : {0.0f, qnan, subnormal}) {
             strata::kernels::SamplerParams p;
             p.top_k = 20; p.top_p = 0.95f; p.temperature = temp; p.greedy = false; p.seed = 19;
