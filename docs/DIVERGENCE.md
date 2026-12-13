@@ -596,12 +596,14 @@ since 1.3.x - Strata's own server and the generator that extracted the driver fr
     Switch and default: `SAGUARO_Q8_SM60` / `SAGUARO_MTP_Q8_SM60` are the engine's own Pascal defaults since PA9
     (on on cc 6.x, `=0` opts out, `=1` forces on any card; not bitwise - float rounding only, the manager's
     KL/greedy check on a Pascal card is the open card check), and the setup still writes them on all-sm_6x PCs;
-    `SAGUARO_DENSE_F32` stays opt-in, written only on GSQ IQ3_S.
+    `SAGUARO_DENSE_F32` was opt-in, written only on GSQ IQ3_S; since 1.3.8 the engine's sm_61 table
+    turns it on for every quant on a P40 (issue #14's measurement), so the setup's write is redundant there.
     Gain: reads +4.9 % (10.5K) / +1.9 % (33.9K) with DENSE_F32 on a P40 (ref/reports/REPORT-p40-batch.md:45-46).
     Bit-exact: `gemm_f32_parity` 5,201 sizes all bitwise against that cuBLAS 12.0
     (ref/reports/REPORT-p40-batch.md:34) - re-run it if CUDA changes.
-    The P40 (sm_61) has no defaults table of its own yet: `nv_default_env()` has the empty `mj == 6 && mn == 1` entry
-    (its off switch `SAGUARO_SM61_DEFAULTS=0`) and `tools/card_tests/p40_sweep.sh` is the sweep that fills it; the
+    The P40 (sm_61) defaults table holds two rows (`nv_default_env()`'s `mj == 6 && mn == 1` entry,
+    its off switch `SAGUARO_SM61_DEFAULTS=0`): `SAGUARO_PATTN_SM60` since 1.3.2 and `SAGUARO_DENSE_F32`
+    since 1.3.8; `tools/card_tests/p40_sweep.sh` is the sweep that fills the rest; the
     bit-exact Turing-side switches that work on Pascal got sm_61 twins behind their own opt-ins
     (`SAGUARO_ATTN_V3` on cc 6.x, `SAGUARO_ARGMAX_ROWS_SM61`, `SAGUARO_SM61_Q8ROWS1` - see the Pascal rows of
     `docs/SETTINGS.md`), all off by default until that sweep says otherwise.  The prompt side got its own int8 path
