@@ -323,6 +323,16 @@ Qwen3.8-Flash-Next's MTP drafter's two speed knobs as run-config keys - serve/mo
 are this tree's own; upstream's hardcoded 0.5 min-p default is not imported (an empty key falls back to the
 engine's 0.0), and the T4 / P40 card A/B decides any default before it moves.
 
+The engine key's logit-bias serialization - the `logit_bias=` fragment the GEN line carries, at both key sites
+(serve/server.py's StrataEngine.sampling_keys bias_key and serve/logit_bias.py's engine_key, its cached copy
+included) - prints nine significant digits (`.9g`) instead of the default `:g` - ports Basalt's commit 0f7ddf52
+(their PR #2439, fixing their issue #2438; https://github.com/jesdga95/basalt, MIT License, Copyright (c) 2026
+Jesús Gulfo), the one-token format change carried nearly as-is.  The default six digits round -99.99999 to -100,
+which the engine (as ours does - engines/qfn's logit_bias.hpp maps -100 to -inf) treats as a hard exclusion, so a
+client's heavy suppression silently became a token ban; an explicit -100 still prints -100 and still bans.  Our
+tree carries a second key site that upstream's single-file fix does not have (the cached engine_key); the test
+pins both sites' agreement (serve/test_server.py's test_logit_bias_key_nine_digits).
+
 Names kept for compatibility: MAYA_* / STRATA_* settings, the engines' file names, session formats and version strings.
 
 An agent's re-rendered reply (serve/qfn_engine.py's TurnReuse, serve/server.py's prepare): the serve-side

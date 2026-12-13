@@ -98,7 +98,11 @@ def engine_key(value):
     if not entry[0]:
         return ""
     if entry[1] is None:
-        entry[1] = " logit_bias=" + ",".join(f"{i}:{b:g}" for i, b in sorted(entry[0].items()))
+        # .9g, not the default :g: the default rounds -99.99999 to -100, which the engine maps to -inf - a hard
+        # exclusion, not the heavy suppression asked for (logit_bias.hpp); an explicit -100 still prints -100 and
+        # still bans.  StrataEngine.sampling_keys' bias_key (serve/server.py) formats the same way - the two sites
+        # move together (the cached copy below carries the same nine digits).
+        entry[1] = " logit_bias=" + ",".join(f"{i}:{b:.9g}" for i, b in sorted(entry[0].items()))
     return entry[1]
 
 
