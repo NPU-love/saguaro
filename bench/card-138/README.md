@@ -121,9 +121,8 @@ On the card box, inside the box's protocol (`--dry-run` prints it in full):
     # mortar - the HIP ports, on 8091+
     ./bench/card-138/run_batch.py --host mortar --config CFG.json --port 8091
 
-    # Paul's P40 - GPU 1 only; the 32K read may not fit five minutes there, so scope the arms
-    ./bench/card-138/run_batch.py --host p40 --config CFG.json --gpu 1 \
-      --arms read8k,decode512,chats2,resumed
+    # Paul's P40 - GPU 1 only; scope the arms if the box's real load runs past the assumption
+    ./bench/card-138/run_batch.py --host p40 --config CFG.json --gpu 1
 
 The server is started from the **install** (`--install DIR`, default: the tree this script lives in), because
 `cardrun`'s working directory and its state guards read the install's root: a copy of this folder inside the
@@ -132,11 +131,14 @@ the install's engine measures that engine.
 
 `--dry-run` on any of them runs nothing: no card, no server, no engine, no `/tmp`, no clock command.
 
-**Time.** The estimate is printed before anything runs: the model load (~3 min assumed) plus the arms, per
-load.  A load or an arm past the plan's five minutes is marked `OVER BUDGET` rather than hidden - an
-over-budget figure is still a figure, but the manager must know.  On a T4 a load carrying the 32K read runs
-about seven minutes at the assumed rates; on a P40 the 32K read alone can go past five minutes (the
-community reports read a 94K prompt at ~57 tok/s), so that box's schedule should scope `--arms`.
+**Time.** The estimate is printed before anything runs: the model load (**assumed** ~3 min - it is the
+dominant term and the only figure in the estimate that is not measured from this repo's own numbers) plus the
+arms (~120 s, taken from `docs/BENCHMARKS.md`'s own rows for these cards: the 4x T4 row reads 8K at 953
+tok/s and decodes at 45.4 tok/s, the single P40 row reads 8K at 990 tok/s).  That lands a load at about the
+plan's five minutes, and a load or an arm past it is marked `OVER BUDGET` rather than hidden - an over-budget
+figure is still a figure, but the manager must know.  `--arms` scopes a load when a box's real load runs
+longer than the assumption (a bigger model, a cold cache, a shared card): the reads are the expensive arms,
+so `--arms decode512,chats2,resumed` is the cheap half and `--arms read8k,read32k` the expensive one.
 
 ## What is left to the manager (the GPU list)
 

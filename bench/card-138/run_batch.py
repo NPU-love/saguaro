@@ -73,10 +73,14 @@ import ports           # noqa: E402
 import table           # noqa: E402
 import cardrun         # noqa: E402
 
-# the plan's five minutes, and what a load is expected to cost before it runs (the dry run's estimate)
+# the plan's five minutes, and what a load is expected to cost before it runs (the dry run's estimate).
+# The arm figures come from docs/BENCHMARKS.md's own rows for these cards - the 4x Tesla T4 row reads 8K at
+# 953 tok/s and decodes at 45.4 tok/s, the single Tesla P40 row reads 8K at 990 tok/s - with slack for the
+# answer and the queueing.  EST_LOAD_S is an ASSUMPTION (the model load: minutes, and it is the dominant term);
+# the dry run says so, and a real run replaces it with the measured load_s of the load before it.
 MAX_MIN_DEFAULT = 5.0
 EST_LOAD_S = 180.0
-EST_ARM_S = {"read8k": 40.0, "read32k": 120.0, "decode512": 40.0, "chats2": 40.0, "resumed": 30.0}
+EST_ARM_S = {"read8k": 15.0, "read32k": 45.0, "decode512": 20.0, "chats2": 25.0, "resumed": 15.0}
 PROD_PORTS = (8080,)                      # the production install's port on every box (mortar's :8080 is named)
 
 
@@ -466,10 +470,11 @@ def main(argv=None) -> int:
     print()
 
     per_load, total, over = estimate(schedule, args.reps, selected_arms(args))
-    print(f"estimate: ~{per_load / 60:.1f} min per load (the model load ~{EST_LOAD_S / 60:.1f} min + the "
-          f"arms), ~{total / 60:.1f} min for the batch"
+    print(f"estimate: ~{per_load / 60:.1f} min per load (the model load ~{EST_LOAD_S / 60:.1f} min ASSUMED + "
+          f"the arms ~{sum(EST_ARM_S.get(a['name'], 30.0) for a in selected_arms(args)) * args.reps:.0f} s from "
+          f"docs/BENCHMARKS.md's own card rows), ~{total / 60:.1f} min for the batch"
           + (f"; OVER the plan's {MAX_MIN_DEFAULT:.0f} min per run: {', '.join(over)} - scope it with --arms "
-             f"(one arm's own budget is --max-arm-s, {args.max_arm_s:.0f} s)" if over else ""))
+             f"(one request's own budget is --max-arm-s, {args.max_arm_s:.0f} s)" if over else ""))
     print(f"arms per load: {', '.join(a['name'] for a in selected_arms(args))} (rotated per rep)")
     print()
 
