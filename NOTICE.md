@@ -407,3 +407,12 @@ top-level `type`, not the anyOf / oneOf branches (#2371's machinery - an anyOf-d
 written); the streamed hold is per-parameter at value completion, where their #5493 holds every non-string parameter
 until the call closes (this tree's streamed shape differs - its clients assemble a call from the tool_args deltas
 and drop the final event); the log line is #4427's shape under this tree's prefix.
+The /slots save|restore HTTP surface - serve/server.py's POST /slots/<id>?action=save|restore {"filename": NAME}
+behind --slot-save-path / "slot_save_path" (off by default), and serve/test_slot_files.py - ports the server half of
+Strata's open PR #9483 (MIT License, Copyright (c) 2026 Strata contributors -
+https://github.com/Niko1221/Strata): the llama-server-compatible API shape (the filename in the body, the id_slot /
+n_saved / n_written / timings answer, the SERR kinds' status codes with the published flag), the 501s for an engine
+without session files or running parallel requests, and the wait-then-503 for a busy engine.  Their engine half is
+not ported: this tree has no strata-q4-lite - the Qwen4 engine (engines/qfn) already writes its own session files
+(SAVE / RESTORE, driven here by serve/qfn_engine.py's session_file) and refuses them with --batch, so the parallel
+half (/slots/N, /slots/auto into a named slot, BSAVE / BRESTORE) waits on that engine work.
