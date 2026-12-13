@@ -397,6 +397,9 @@ def main(argv=None) -> int:
     ap.add_argument("--only", help="comma-separated port names to keep")
     ap.add_argument("--except", dest="except_", help="comma-separated port names to drop")
     ap.add_argument("--json", action="store_true", help="the rows / schedule as JSON")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="accepted and meaningless: this script is the table, it runs nothing (the plan asks "
+                         "every script to take --dry-run; this one has nothing to not-run)")
     a = ap.parse_args(argv)
 
     only = {t.strip() for t in a.only.split(",")} if a.only else None

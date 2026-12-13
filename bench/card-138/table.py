@@ -179,6 +179,9 @@ def main(argv=None) -> int:
     ap.add_argument("--demo", action="store_true", help="the table's shape with dummy figures")
     ap.add_argument("--band", type=float, default=2.0, help="the neutral band, percent (default 2.0)")
     ap.add_argument("--results", help="a results file to update (the table also prints)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="accepted and meaningless: this script formats, it runs nothing (the plan asks every "
+                         "script to take --dry-run; this one has nothing to not-run)")
     a = ap.parse_args(argv)
 
     import sys
