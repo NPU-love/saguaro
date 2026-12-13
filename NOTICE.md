@@ -21,6 +21,18 @@ batch_poll in src/core/verify.cpp, and window_graph_test - ported from Strata PR
 launching the wrong graph while a prompt borrows expert slots; MIT License, Copyright (c) the Strata contributors,
 as above).
 
+Sampler NaN / tiny temperature greedy normalization (engines/qfn): a request whose temperature is NaN or
+subnormal - like <= 0 - is greedy at every decision site, not a uniform draw over top-k (inv_t = 0) or a
+softmax of overflowed logits: include/strata/kernels/sampler.hpp's kSampleTempFloor and
+sampler_greedy_request, read at the sampler's routing and its three inv_t guards (src/kernels/cuda/sampler.cu),
+the serve path's per-request greedy flag (src/program/generate.cpp), the verifier's sampled decision
+(src/core/verify.cpp), the MTP drafter's coupled gate (src/core/mtp.cpp) and the parity mirrors
+(src/kernels/sampler_parity.cpp), pinned by sampler_parity's NaN/tiny-temperature fixture and
+tests/core/sampler_greedy_temp_test - ported in idea from Strata PR #9485 (MIT License, Copyright (c) the Strata
+contributors - https://github.com/Niko1221/Strata). The PR's diff was unreachable from this tree (an open PR;
+the site list and the fix's framing came from the intake surveys' verification of it against this tree), so no
+Strata code was copied - the floor, the helper and the call sites are this tree's own.
+
 Strata #9295 (the Turing prompt path, engines/qfn): the prompt block scorer's per-call CTA range (scores_thread_br,
 SAGUARO_SCORES_THREAD_BR - qsa_select.cu) and the prompt attention's Turing conflict-free probability layout (Smem2T's
 p2 (even, odd) pairs and the rotated q.k partials - qsa_prompt_attn.cu) are ported from Strata (MIT License,

@@ -302,7 +302,7 @@ __global__ void sampler_kernel(const float* __restrict__ logits, int n_vocab, in
 
     // Temperature is needed by BOTH stages below, so it is computed here; the chain still APPLIES it after
     // the truncation filters - the survivors are chosen on the raw logits and only then scaled.
-    const float inv_t = p.temperature > 0.0f ? 1.0f / p.temperature : 0.0f;
+    const float inv_t = p.temperature > kSampleTempFloor ? 1.0f / p.temperature : 0.0f;   // #9485: the floor guards 1/t
 
     // The penalty window is the last `penalty_last_n` entries of this row's history (disabled at this
     // launch: `sample_tokens` refuses a non-zero `penalty_last_n` without a history buffer).
@@ -483,7 +483,7 @@ __device__ void sampled_tail_warp(const int* sel_ids, const float* sel_logit, in
                                   int* __restrict__ out, double* ex, float* prob_out = nullptr,
                                   const int32_t* __restrict__ sub_to_id = nullptr) {
     const int lane = (int) (threadIdx.x & 31);
-    const float inv_t = p.temperature > 0.0f ? 1.0f / p.temperature : 0.0f;
+    const float inv_t = p.temperature > kSampleTempFloor ? 1.0f / p.temperature : 0.0f;   // #9485: the floor guards 1/t
     int n_keep = k;
     float mx = sel_logit[0];
     for (int i = 1; i < k; ++i) mx = fmaxf(mx, sel_logit[i]);
@@ -865,7 +865,7 @@ coupled_merge_kernel(const int2* __restrict__ cand, int n_blocks, int nv, int kp
         if (lane == 0) { sel_ids[i] = id < nv ? id : 0; sel_logit[i] = v; }
     });
     __syncwarp();
-    if (p.greedy || p.temperature <= 0.0f) {   // never launched for greedy requests; the argmax, defensively
+    if (sampler_greedy_request(p)) {   // never launched for greedy requests; the argmax, defensively (#9485: NaN/tiny too)
         if (lane == 0) { pick[0] = sel_ids[0]; prob[0] = 1.0f; }
     } else {
         sampled_tail_warp<true>(sel_ids, sel_logit, k, p, 0, pick, ex, prob, sub_to_id);
@@ -888,7 +888,7 @@ coupled_merge_kernel(const int2* __restrict__ cand, int n_blocks, int nv, int kp
 // copy, not a refactor, so the sampler's own kernels keep their SASS.
 __device__ int sampled_probs_warp(const float* sel_logit, int k, const SamplerParams& p, double* ex) {
     const int lane = (int) (threadIdx.x & 31);
-    const float inv_t = p.temperature > 0.0f ? 1.0f / p.temperature : 0.0f;
+    const float inv_t = p.temperature > kSampleTempFloor ? 1.0f / p.temperature : 0.0f;   // #9485: the floor guards 1/t
     int n_keep = k;
     float mx = sel_logit[0];
     for (int i = 1; i < k; ++i) mx = fmaxf(mx, sel_logit[i]);
@@ -961,7 +961,7 @@ spec_draft_merge_kernel(const int2* __restrict__ cand, int n_blocks, int nv, int
     });
     __syncwarp();
     int n_keep = 1;
-    if (p.greedy || p.temperature <= 0.0f) {   // never launched for greedy requests; the argmax as a point mass
+    if (sampler_greedy_request(p)) {   // never launched for greedy requests; the argmax as a point mass (#9485: NaN/tiny too)
         if (lane == 0) { pick[0] = 0; prob[0] = 1.0f; ex[0] = 1.0; }
         __syncwarp();
     } else {
@@ -1249,7 +1249,7 @@ void sample_tokens(const float* logits, int n_tokens, int n_vocab, const int* hi
     const unsigned shmem = (history != nullptr && history_len > 0 && p.penalty_last_n > 0)
                                ? (unsigned) ((n_vocab + 31) / 32) * sizeof(unsigned)   // the penalty bitmap
                                : 0;
-    if (p.greedy || p.temperature <= 0.0f) {
+    if (sampler_greedy_request(p)) {   // #9485: greedy, or a temperature that is not usefully positive (NaN/tiny)
         // Without penalties (shmem == 0: no window) on sm_90+, a cluster of CTAs per token - the same token; see
         // `sampler_greedy_cluster_kernel`.  SAGUARO_ARGMAX_MULTI=0: always the one-block kernel.
         static const bool multi = [] {
@@ -1347,7 +1347,7 @@ void coupled_draft_sample(float* logits, int nv, const int32_t* sub_to_id, const
 bool sample_tokens_spec(const float* logits, int n_tokens, int n_vocab, const int* history, int history_len,
                         const SamplerParams& p, const int32_t* dtok, const int32_t* qbuf, int n_q, int* out,
                         void* stream) {
-    if (n_tokens <= 0 || n_vocab <= 0 || p.greedy || p.temperature <= 0.0f) return false;
+    if (n_tokens <= 0 || n_vocab <= 0 || sampler_greedy_request(p)) return false;   // #9485: NaN/tiny too - the caller's own sample_tokens
     if (p.penalty_last_n > 0 && (history == nullptr || history_len <= 0)) return false;
     const int k = sampled_k(p.top_k, n_vocab);
     const int n_blocks = (n_vocab + kSplitBlockSpan - 1) / kSplitBlockSpan;

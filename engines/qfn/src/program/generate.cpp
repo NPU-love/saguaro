@@ -9604,7 +9604,7 @@ int main(int argc, char** argv) {
     // what this run actually samples with (the speculative loop below gets the same parameters); serve samples
     // per request instead
     if (!o.serve) {
-        if (sp.greedy || sp.temperature <= 0.0f)
+        if (strata::kernels::sampler_greedy_request(sp))
             std::fprintf(stderr, "saguaro generate: sampling greedy\n");
         else
             std::fprintf(stderr, "saguaro generate: sampling temperature=%g top_k=%d top_p=%g seed=%llu\n",
@@ -19991,7 +19991,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             std::string pe;
             if (!parse_i64_list(e, r.ids, pe)) return false;
-            r.sp.greedy = temperature <= 0.0f;
+            r.sp.greedy = !(temperature > strata::kernels::kSampleTempFloor);   // #9485: NaN or subnormal is greedy
             r.sp.temperature = temperature;
             r.sp.top_p = top_p;
             r.sp.top_k = top_k;
@@ -26762,7 +26762,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             // per-request sampling for the verify window's head (greedy when temperature is absent)
             strata::kernels::SamplerParams req_sp;
-            req_sp.greedy = req_temperature <= 0.0f;
+            req_sp.greedy = !(req_temperature > strata::kernels::kSampleTempFloor);   // #9485: where a NaN temperature first takes effect
             req_sp.temperature = req_temperature;
             req_sp.top_p = req_top_p;
             req_sp.top_k = req_top_k;
@@ -29842,7 +29842,7 @@ vs.d_skip_usage = gs.d_skip_usage;
         // and the deferred rows reach the drafter's ring through context() (Strata 7afbfa4).  A sampled run is
         // never skipped: its windows differ, and the skip is a greedy-run speedup.
         const bool df2_fastdraft = [] { const char* e = std::getenv("SAGUARO_DF2_FASTDRAFT"); return e != nullptr && e[0] == '1'; }();
-        const bool df2_greedy_run = sp.greedy || sp.temperature <= 0.0f;
+        const bool df2_greedy_run = strata::kernels::sampler_greedy_request(sp);
         bool df2_deferred = false;   // a round's draft was skipped for a copy-ahead match: the round's start resolves it
         int dfr_n = 0;               // ... the rows it committed (1..kRows)
         int64_t dfr_pos = 0;         // ... their first position

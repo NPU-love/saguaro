@@ -35,7 +35,7 @@ void check(cudaError_t e, const char* what) {
 // `temp_first` swaps the first and last stages, which is the intuitive-but-wrong order.
 int reference_pick(const std::vector<float>& l, const strata::kernels::SamplerParams& p, bool temp_first) {
     const int nv = (int) l.size();
-    const float inv_t = p.temperature > 0.0f ? 1.0f / p.temperature : 0.0f;
+    const float inv_t = p.temperature > strata::kernels::kSampleTempFloor ? 1.0f / p.temperature : 0.0f;   // #9485
     auto val = [&](int v) { return temp_first ? l[(size_t) v] * inv_t : l[(size_t) v]; };
 
     std::vector<int> ids;
@@ -71,7 +71,7 @@ int reference_pick(const std::vector<float>& l, const strata::kernels::SamplerPa
 // The number of survivors AFTER top_p, in the given order - the quantity the order actually changes.
 int reference_cut(const std::vector<float>& l, const strata::kernels::SamplerParams& p, bool temp_first) {
     const int nv = (int) l.size();
-    const float inv_t = p.temperature > 0.0f ? 1.0f / p.temperature : 0.0f;
+    const float inv_t = p.temperature > strata::kernels::kSampleTempFloor ? 1.0f / p.temperature : 0.0f;   // #9485
     auto val = [&](int v) { return temp_first ? l[(size_t) v] * inv_t : l[(size_t) v]; };
     const int k = p.top_k > 0 ? p.top_k : nv;
     std::vector<int> ids;
@@ -218,7 +218,7 @@ int sampled_reference(const std::vector<float>& l, const std::vector<int>& hist,
         for (int i = 0; i < n_keep; ++i)
             if (sel_logit[(size_t) i] < thresh) { n_keep = i; break; }
     }
-    const float inv_t = p.temperature > 0.0f ? 1.0f / p.temperature : 0.0f;
+    const float inv_t = p.temperature > strata::kernels::kSampleTempFloor ? 1.0f / p.temperature : 0.0f;   // #9485
     auto scaled = [&](int i) { return sel_logit[(size_t) i] * inv_t; };   // one penalties stage, before (#53)
     float smx = scaled(0);
     for (int i = 1; i < n_keep; ++i) smx = std::fmax(smx, scaled(i));
@@ -348,7 +348,7 @@ int mirror_pick(const SelList& sel, int k, const strata::kernels::SamplerParams&
         for (int i = 0; i < n_keep; ++i)
             if (sel.logit[(size_t) i] < thresh) { n_keep = i; break; }
     }
-    const float inv_t = p.temperature > 0.0f ? 1.0f / p.temperature : 0.0f;
+    const float inv_t = p.temperature > strata::kernels::kSampleTempFloor ? 1.0f / p.temperature : 0.0f;   // #9485
     auto scaled = [&](int i) { return sel.logit[(size_t) i] * inv_t; };
     float smx = scaled(0);
     for (int i = 1; i < n_keep; ++i) smx = std::fmax(smx, scaled(i));
