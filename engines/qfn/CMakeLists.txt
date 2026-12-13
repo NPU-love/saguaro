@@ -581,6 +581,11 @@ if(SAGUARO_BUILD_TESTS)
   add_executable(mtp_reserve_test tests/core/mtp_reserve_test.cpp)
   target_include_directories(mtp_reserve_test PRIVATE include)
   add_test(NAME mtp_reserve_test COMMAND mtp_reserve_test)
+  # SAGUARO_MTP_DRAFT_PASSES: the row-packing rules of the passes a batch round's MTP drafts run in over the
+  # drafting slots (mtp_pass.hpp) - the per-slot path's own arithmetic, header-only, no GPU
+  add_executable(mtp_pass_rows_test tests/core/mtp_pass_rows_test.cpp)
+  target_include_directories(mtp_pass_rows_test PRIVATE include)
+  add_test(NAME mtp_pass_rows_test COMMAND mtp_pass_rows_test)
 
   # X2 (SAGUARO_QFN_PREFETCH): the guess rule (recents, heat, caps, dedup, skip) and the ring's slot-reuse rule
   # (ring_pick_slot) - host bookkeeping only, no GPU and no CUDA.  std::mutex: the thread library on the strict
@@ -884,7 +889,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   add_library(strata_engine STATIC src/core/layer.cpp src/core/session.cpp src/core/expert_source.cpp src/core/remote_experts.cpp
     src/core/qfn_prefetch.cpp   # X2 (SAGUARO_QFN_PREFETCH): the decode-side guess - host bookkeeping, no device calls
     src/core/remote_expert_opt.cu
-    src/core/expert_cache.cpp src/core/native_head.cpp src/core/native_dense.cpp src/core/verify.cpp src/core/mtp.cpp src/core/mtp_gguf.cpp src/core/dflash2.cpp src/core/dmtp.cpp
+    src/core/expert_cache.cpp src/core/native_head.cpp src/core/native_dense.cpp src/core/verify.cpp src/core/mtp.cpp src/core/mtp_pass.cpp src/core/mtp_gguf.cpp src/core/dflash2.cpp src/core/dmtp.cpp
     src/core/conversation_snapshot.cpp src/core/conversation_state.cpp src/core/conversation_memory.cpp src/core/peer_experts.cpp
     src/core/arch_defaults.cpp src/core/nv_defaults.cpp src/core/vmm.cpp src/core/devnotes.cpp src/core/conversation_file.cpp src/core/session_dir.cpp
     src/core/session_log.cpp)
