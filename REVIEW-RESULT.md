@@ -1,167 +1,59 @@
-# REVIEW-RESULT - slot-picture-saves (the 1.3.7-rc1 restart-saves / vision-smoke `disk` gate fix)
+# REVIEW-RESULT - port-toolcall-repair
 
-**Verdict: MERGE.**
+**Verdict: MERGE-WITH-NITS.**
 
-Scope note: REVIEW-BRIEF.md:2 names the base `c2791f85b8da77b6ca7d16b030b5771f3d7ce9c2` - that is HEAD itself (the
-branch's REPORT commit `c2791f85b8`), so the brief's stated range is empty. This review covers the feature range the
-plan and report name: `git diff da6bf91c61..HEAD` (3 commits: `2b2a634c54` the fix, `b32b7327ae` the test,
-`c2791f85b8` the REPORT; 4 files, +192/-19), read-only against PLAN-slot-picture-saves.md and
-REPORT-slot-picture-saves.md. **No correctness bug.** The fix ports the main context's picture-save/restore mechanism
-to batch slots exactly as the plan asks: the slot keeps its conversation's picture keys, every save path carries them,
-the save paths' `sl.img` skips are dropped, and every reuse path still refuses a picture slot by tokens alone. Text
-conversations' behaviour is byte-identical (their keys are empty at every changed site). The plan's two named test
-modules re-ran green here (131 + 191 checks, rc 0, CPU-only build), reproducing the report's counts including the 4
-new picture checks. No findings at nit level or above; three INFO observations (section 7), none a regression and
-none in the plan's scope. The manager's card list (section 8) stands as the report wrote it.
+Reviewed `git diff cde67168cba1de508992100b75664a22f5af2f84..HEAD` (4 commits: 4b848dd274 the fix, c9f5770aa3 NOTICE, 88c65ec320 the tests, c7228600f3 the REPORT; 5 files, +618/-16) read-only against PLAN-port-toolcall-repair.md and REPORT-port-toolcall-repair.md. No correctness bug found. The port is sound: the repair is additive (a call the schema already settles is untouched, pinned), the streamed view is pinned to the final call at whole/1-/3-char feeds, the no-op-when-matching invariant holds with and without a schema, and the rewriter models are a no-op by construction. Findings are one policy decision for the manager to ratify and nits; nothing blocks the merge.
 
-## 1. The fix, verified hunk by hunk (generate.cpp unless noted)
+## What was reviewed
 
-- **`BSlot.imgs` (16217-16219)** - the slot's conversation picture keys, what the main context keeps as `live_imgs`;
-  `ImgKey` is `strata::core::ConversationImageKey` (2465). Set at the two admission paths - `adm_admit`:
-  `sl.imgs = j.imgs` (21641, after the `sl = BSlot{}` reset at 21632) and the slot-takeover admit path:
-  `sl.imgs = live_imgs` (28403, beside `sl.img = !live_imgs.empty()`); cleared at the two release paths - `slot_end`'s
-  `!keep` (17912) and `keep_stopped_read` (20413, beside its pre-existing `sl.img = false` at 20410). The `keep`
-  path (17909) retains ids and keys together. A released slot can keep a stale `img = true` (pre-existing, unchanged)
-  but `imgs` is cleared and every consumer of the stale pair requires `cached` (false after release, 17908), so it is
-  inert; every re-admission resets both (21632, 20410-20413, 28402-28403).
-- **The saves carry the keys** - `persist_slot` passes `sl.imgs` to `turn_capture` / `park_body` (19208-19210, in place
-  of the removed `static no_imgs`) and to the `already_saved` evict-skip check (19167). `ParkFrom`'s field order
-  (12865-12872: ids, imgs, checks, cvec, loop_key, slot) matches the aggregate initialisers. `turn_capture` /
-  `park_body` feed `f.imgs` into the capture's `ConversationView`s, `h.adopt_imgs` (13295) and
-  `conversations.drop_superseded` (13369) - the main context's own proven mechanism (it passes `live_imgs` at 28584
-  and 28916), so the slot path now writes the same file shape 1.3.6's main-context picture saves wrote.
-  `already_saved` compares the file's `live.imgs` against the slot's (session_dir.cpp:885), so the evict-skip is
-  correct for picture slots (its only production caller, 19167, is the updated one).
-- **The save paths' `sl.img` skips are dropped** - the `sl.cached` computation (17908: a picture slot stays a cache),
-  `turn_tick` (23432), the exit save (28892) and the `persist_slot` `others` list (19155-19156). The `others` change
-  is the right direction: a picture slot is now *excluded* from `others` (`bs[c].cached && !bs[c].img`), because
-  another slot "holding" its tokens proves nothing - two pictures share the placeholder tokens (slot_persist.hpp:20-28;
-  the exclusion only makes saves more likely, the safe direction; for text slots `cached && !img` is `cached`, as
-  before). Exit-save accounting: `on_disk` tests the slot's own `TurnHold` (28867-28870, 28894), not a cross-slot
-  token search, so two same-token picture slots cannot shadow each other there; a picture slot whose ids equal the
-  live conversation is skipped at 28893 because the live path saves it with `live_imgs` (28916); `est_bytes` counts
-  picture slots (28896), so the exit budget covers them.
-- **Every reuse path still refuses a picture slot by tokens alone** - the slot-source scan's `idle_source` gains the
-  explicit `!sl.img` (24861; necessary because `cached` no longer implies it - and the scan is text-only anyway at
-  24856); `adm_deepest_slot`'s `usable` (20523) and `admit_reuse::pick`'s pictures rule (admit_reuse.hpp:75, :88);
-  `adm_held` (20555); `adm_prepare`'s `held` (20917) and `j.resume` (20966); the fast lane (`r.img` refused at
-  21734, `same_conv` at 21754); `slot_solo`'s park-skip (25164); `live_in_slot` (28881) and the main turn save's
-  `in_slot` (28574); the long-prompt fast path (21036). A full `.cached` sweep found no consumer where a now-cached
-  picture slot changes a reuse decision: the remaining `cached` readers are save paths (intended) or reset sites.
-- **`adm_saved` matches by tokens AND picture hashes** (20609-20654) - `conversations.best(ids64, imgs, ...)` (20615,
-  20646; conversation_cache.hpp:466-490 via `conversation_prefix` at :282-294: a saved conversation matches only when
-  every one of its keys is matched in order by the request's, so a token-only lookup never matches a picture file and
-  a different picture's key never does) and `sdir->fetch(ids, imgs, ...)` (20632; session_dir.cpp:1066-1077 via
-  `match` at :851-856, the same rule). The single call site passes the request's keys (`adm_saved(next, j.imgs, ...)`,
-  20922); `j.imgs` is empty for a text request (`adm_load_images` runs only for `j.r.img`, 20887-20890). The reader
-  pool's pre-read stays token-based and is safe: `prefetch_ids` refuses GENI/BGENI (session_dir.cpp:1021), and the
-  inline `submit_fetch` (20619) fires only when `best_tokens(ids, {}, ...)` beats `beat` - a text file's match, whose
-  prefix is causally valid for the picture request (the picture sits in the request's new part; `conversation_prefix`
-  skips request images starting at or past the conversation's end, :289). The job result resolves with `imgs = {}`
-  (session_dir.cpp:989) - recorded as INFO-3.
-- **Key construction is identical on both sides** - the slot path's `adm_load_images` (20832-20839) and the main
-  context's restore (24574-24581) both compute `fnv1a(grid)` then fold the server's `img_keys` (or the embeddings'
-  rows when the server sent none), so a slot save's keys and a follow-up request's keys are the same values - the
-  hash-checked restore matches what the save wrote.
-- **`slot_persist.hpp`** - comment-only: the contract line drops "pictures" from the reasons `cached` is false
-  (:16-17), which is exactly what 17908 now does. No code change.
+- `serve/frontend.py` (+291/-16): `repair_arguments` + helpers (:893-1078), `parse_tool_call`'s `notes` (:1080, both forms' returns at :1110/:1138), the streamed view's per-parameter hold (`OutputParser.notes` :1903, `_repair_hold` :2041, `_repaired_args` :2057, the scanner hold sites :2127/:2153, the raw-value completion :2235-2242, the close path :2258-2263, the parse site :2451).
+- `serve/server.py` (+10): `_say_repaired` (:7127-7134), called at the answer's end beside `_say_malformed` (:8585).
+- `serve/test_tools.py` (+152): `ArgumentRepair` (8 tests, :475-579) + `RepairOverHttp` (:581-608).
+- `NOTICE.md` (+16): the MIT credit, the adaptations named.
 
-## 2. Behaviour unchanged where the plan requires it
+## Findings
 
-- **Text conversations are byte-identical**: `sl.imgs` is empty for every text slot, so each changed site reduces to
-  the old code - `ParkFrom{sl.ids, {empty}, ...}` vs the old `no_imgs` (19208-19210), `already_saved(..., {}, ...)`
-  (19167), `conversations.best(ids64, {}, ...)` / `sdir->fetch(ids, {}, ...)` (20615, 20632, 20646), the `others`
-  condition for a text slot (`cached && !img` == `cached`), and the dropped skips are no-ops while `img == false`.
-- **No OFF switch exists and none is owed** - this is a bug fix, unconditional. With `--session-dir` off the save
-  paths are inert (`persist_slot` returns at 19149, `turn_tick` at 23417, the exit save needs `sdir` at 28846); with
-  `o.prompt_cache <= 0` `adm_saved` returns at once (20611). One deliberate new capability: a picture request's slot
-  admission can now restore the *same picture's* conversation from the RAM cache (20615/20646 with keys - before, the
-  `{}` lookup never matched a picture conversation, so picture conversations never came back in slot admission at
-  all); token-only lookups still never match, which the new test's third check pins.
-- **The plan's Bar** - "text conversations' saves unchanged (the 120 s delay, exit flush)": the delay/flush machinery
-  (SessionDir write-behind, `cancel_turn`) is untouched by the diff; the exit flush now also writes picture slots,
-  which is the fix's point. "Off-card tests green": section 5.
+**DECISION-1 (the manager's call, not a defect): no default-off switch.** The plan: "New behaviour behind a default-off switch unless it is a pure fix." The coder shipped it unconditional, taken as a pure fix (REPORT:79-85), for the manager to ratify. The justification holds on the evidence: the repair is additive - `repair_arguments` returns `args` unchanged when the schema declares no properties or the call matches (frontend.py:976-977), a matching call parses and streams byte for byte (pinned, test_tools.py:543-560, with and without a schema), the rewriter models are a no-op by construction (frontend.py:1892, `schemas = {}`), and one revert reverses it. The plan's switch requirement is conditional ("unless it is a pure fix"); the coder's reading is defensible, but it is a policy call the plan delegates - the manager should ratify it explicitly.
 
-## 3. Locks, threads, stdout
+**LOW-1: the tool-markup guard no longer covers a borrowed name's value.** Pre-fix, an undeclared `command` whose value carried serialized tool markup was rejected via `_raw_prefix` (frontend.py:2018-2026, called from the raw arm). Post-fix a borrowed name is held and emitted as the declared parameter with no markup check (frontend.py:2070-2073 checks `kind == "envelope"` only). Documented as adaptation 4 (REPORT:71-72), and the guard's own semantics (it guards *undeclared* fields; a borrowed name becomes a declared one) support it - but it is a real relaxation of the guard's coverage for the borrowed-name shape, and the manager should know it shipped.
 
-The diff adds no lock, no thread and no output line. `already_saved` / `turn_in_flight` (19167, 19173) and
-`submit_fetch` / `take_fetch_job` (20616-20620) take SessionDir's `mu_` from the serve thread with no other folder
-lock held - `persist_slot`'s `ConvSyncScope` (19204) comes after the `already_saved` call and is a stream-sync scope,
-not a folder lock; no nested acquire of a non-reentrant lock. `BSlot.imgs` is serve-thread-only: `bs` is touched by
-neither the stdin reader (which reaches only `in_shared` / `sdir`, 15358-15368) nor the folder's writer / reader-pool
-threads. No stdout interleaving change (no new lines; the `already saved` / `saving slot` lines are pre-existing).
+**NIT-1: duplicate JSON keys in the stream when a borrowed slip is written after the declared name.** The streamed view emits the repaired borrowed value, then the declared parameter's own raw value - a JSON object with two `"commands"` keys (frontend.py:2065-2082 + 2153-2156). A last-wins client agrees with the final call (the declared-first order is pinned, test_tools.py:566-570); the reverse order is pathological (the model writing both forms in one call) and is REPORT open question 2. Upstream's held-dict emits only the declared one.
 
-## 4. The generated-file rule
+**NIT-2: streaming timing changes for an undeclared `arguments` parameter even when no repair happens.** The name is now held until its value completes (frontend.py:2051-2052, 2153), where pre-fix (with `reject_tool_protocol` off) the name streamed immediately. The concatenated stream is byte-identical (name, then value); only when the client sees the name moves. The held envelope's markup check is preserved (frontend.py:2070-2073, same message as `_raw_prefix`).
 
-`serve/qfn_engine.py` is not in the diff (the report states it is untouched, and the 4-file stat confirms) - moot.
+**INFO-1: envelope-branch asymmetry.** Branch 1 (all keys declared, frontend.py:1002-1015) JSON-parses a string value for a declared non-string parameter; branch 2 (slip keys, :1017-1041) does not. Safe direction (a text the schema does not settle stays as written), but the two branches read differently.
 
-## 5. Tests - re-run here, one module at a time, CPU only
+**INFO-2: an incomplete call's held value is read as raw text.** The close path (frontend.py:2258-2261) passes the value as written, so a borrowed parameter whose value is valid JSON array text streams as a one-string array carrying that text, where the parse path would have read the array. Incomplete calls are best-effort by design (pre-fix streamed the value as a plain string too); the simple case is pinned (test_tools.py:572-579).
 
-Build `scratch/build-slot-picture-saves` (the report's; `ninja -n`: no work to do, binaries current with HEAD;
-`SAGUARO_ENABLE_CUDA/HIP/SYCL=OFF`, `GGML_CUDA=OFF`, `SAGUARO_BUILD_CONVERSATION_TESTS=ON` - no GPU touched).
+**INFO-3: the repaired line fires only at the answer's end** (server.py:8585); a cancelled/interrupted answer neither logs nor counts its repairs - consistent (the counter counts logged repairs), but unlike `_say_malformed`, which also fires per-feed (server.py:8333).
 
-- **`turn_save_test`: 131 checks passed, rc 0** - the report's count reproduces, the 4 new picture checks among them.
-  The new block (turn_save_test.cpp:475-528) pins the fix at the mechanism level: a 2000-token conversation whose
-  tokens [1500,1564) are `<|image_pad|>` and whose live state and checkpoint carry one `ConversationImageKey` at 1500
-  is saved at its turn (label "slot1", as the engine's slot saves do); a fresh SessionDir (the restart) then resolves
-  three follow-ups - the same picture's key restores it (2000 tokens, ids and imgs equal to what was saved), another
-  picture's key at the same placeholder start is NOT reused, and a token-only lookup does not match either. The
-  placeholders ride the live state AND its checkpoint (:494-497), so the another-picture refusal is pinned by the key
-  alone - tokens and all matching - which is the case the fix turns on (two pictures share those tokens). The block's
-  env reset (MIN_TOKENS/DELAY_S back to 0, :478-479) is necessary and correct: the preceding block leaks 3200/60
-  (:445-446) and the SessionDir ctor re-reads env (session_dir.cpp:145,149), which would otherwise refuse the
-  2000-token save as shorter than 3200.
-- **`session_dir_test`: 191 checks passed, rc 0** - the report's count reproduces.
-- **`slot_persist_test` not run**: the plan names the session/turn-save tests; the `slot_persist.hpp` change is
-  comment-only (verified: the whole diff is the two doc-comment lines at :16-17), so there is no behaviour the module
-  could report differently.
-- **Coverage boundary (disclosed in the report, not a finding)**: the test pins the SessionDir save/restore mechanism
-  the fix relies on; the engine-side wiring (`BSlot.imgs`, `persist_slot` / `adm_saved` passing the keys, the dropped
-  skips) is not exercised off-card - `generate.cpp` needs a GPU to build. The report's syntax-check claim
-  (CUDA 13.1 + fetched ggml headers, zero diagnostics) is taken as disclosed; the card box must compile it (section
-  8). The exit-save path writes through the same `turn_capture` / `write_turn` mechanism the test exercises.
+**INFO-4: `notes.insert(0, ...)`** for the held-JSON note (frontend.py:1053-1054) is cosmetic - the window line sorts the notes anyway (server.py:7134).
 
-## 6. Paths, secrets, commit hygiene
+## What was verified (no finding)
 
-No paths outside the repo and no secret-shaped strings in the diff (scanned: `/etc|/home|/root|/var|/data|/opt|/tmp|
-password|secret|api[_-]?key|PRIVATE KEY` - zero hits; the REPORT's prose cites no host path either - the mortar
-`/tmp` log path is the PLAN's, untracked). Per-part commits touch exactly their named files (`git show --stat`:
-`2b2a634c54` -> generate.cpp + slot_persist.hpp, `b32b7327ae` -> turn_save_test.cpp, `c2791f85b8` -> the REPORT
-only); no Co-Authored-By / Claude-Session / Assisted-by / Signed-off trailer in any of the three; the PLAN is
-untracked (excluded past info/exclude:1128) as the report states; the REPORT is force-added the house way.
+- **Correctness.** `repair_arguments` is conservative: each of the three slips fires only when the schema settles one reading, and the four guards (a declared name, two required parameters, a declared `arguments`, an ambiguous object) are left exactly as written (pinned, test_tools.py:527-542). The hold state machine is sequential (`sheld_name` cleared at the top of `_repaired_args`, frontend.py:2064); `sset` tracks both the written and the repaired names; the borrowed-keep rule agrees between the parse path (frontend.py:1056-1066) and the streamed path (frontend.py:2065-2069). The streamed pieces are pinned to the final call's arguments at whole/1-/3-char feeds for every shape (test_tools.py:481-491).
+- **Behaviour with the feature OFF / a matching call unchanged.** No schema → no repair (frontend.py:976-977 early return); the rewriter models (DS4.1/MiniMax/Inkling/ERNIE) carry no schemas (frontend.py:1892) → no-op; a matching call parses and streams byte for byte, unnoted (pinned, test_tools.py:543-560). The scanner's shared arms are untouched on the no-hold path (`_repair_hold` returns None → the pre-fix emit, frontend.py:2127-2135/:2153-2156).
+- **Locks / threads / stdout.** `_say_repaired` (server.py:7127-7134) takes `status_lock` (a non-reentrant `threading.Lock`, server.py:4193) exactly once, the `print` is outside it, and it is called only at the answer's end where no lock is held (server.py:8581-8588) - no nested acquire. One `print(..., flush=True)` per answer, the same shape as `_say_malformed`; `parser.notes` is per-request. No new thread.
+- **Generated file.** `serve/qfn_engine.py` untouched; nothing under `engines/` changed (the diff is serve/ + NOTICE.md only).
+- **Tests exercise the change.** `ArgumentRepair` exercises parse + streamed level at three feed sizes, the five envelope shapes, both array-of-objects forms, the four guards, the no-op pin, GLM's form, both-names-written, and the call ended inside the held value; `RepairOverHttp` drives a slip call over real HTTP and checks the OpenAI client's assembled call. Re-ran here (below) - green.
+- **Cited base file:line.** Spot-checked at the base: frontend.py:884 (`MalformedToolCall`) and :2193 (the catch), response_schema.py:6-8 (KEYWORDS) / :71 / :175-184 (strict-function validation), server.py:8849/:9060 (the streamed-call final-event drop) - all correct.
+- **Commits.** One per part, each naming exactly its files (fix: frontend.py+server.py; NOTICE; tests; REPORT); no Co-Authored-By / Assisted-by / Claude-Session trailers (grep clean).
+- **No paths outside the repo, no secrets.** The diff touches only serve/ and NOTICE.md; no absolute paths, no credentials.
 
-## 7. Observations (INFO - no action owed, nothing blocking)
+## Runs (off-card, CPU-only, one module at a time)
 
-- **INFO-1**: a *different* picture with *identical* placeholder tokens taking over a picture slot whose conversation
-  was never turn-saved loses the old one: the takeover save is skipped because `slot_ids_continue(next, sl.ids)` is
-  true by tokens alone (20930; slot_persist.hpp:24). Not a regression - before the fix every picture conversation was
-  lost the same way (the slot was skipped at every save path) - and out of the plan's scope ("drop the `sl.img` skips
-  on the SAVE paths only"; making the continuation check key-aware would extend it). The gate scenario (turn save,
-  restart, hash-checked restore) is covered.
-- **INFO-2**: `adm_decide`'s `own` now counts a picture slot's token overlap (20033 - before, picture slots were never
-  cached, so `own` was 0 for them). Routing-only: `slot_admit_direct` (batch_read.hpp:128-131) is a pure comparison,
-  the admission refuses token resume from a picture slot (20917, 20966) and restores only through the hash-checked
-  lookup, so no wrong-answer path; a same-picture follow-up's `own` is the genuine prefix.
-- **INFO-3**: the fetch job's result resolves with `imgs = {}` (session_dir.cpp:989) and the inline `submit_fetch`
-  passes `{}` (20619) - safe as analysed in section 1 (text-only prefetch, causally valid text prefixes), recorded
-  because the fix's comment at 20617-20618 depends on it.
+- `python -m unittest serve.test_tools` - **Ran 38 tests ... OK** (2.8 s) - reproduces the report's count.
+- Regression modules for the touched modules (the plan's off-card "the touched module's tests"), one at a time: `serve.test_qwen4_frontend` **14 OK**, `serve.test_deepseek_tool_block` **6 OK** (the dsml rewriter's no-op path), `serve.test_qwen4_tool_markup` **8 OK** (the markup guard), `serve.test_responses_tools` **15 OK** (the Responses API's strict path consumes the parser's output). All green - the scanner's shared arms did not regress.
+- `py_compile` clean: serve/frontend.py, serve/server.py, serve/test_tools.py.
+- `tools/check_non_linux.py` - rc 0, 30 of 31 checked, 1 skipped (core/mtp.cpp, the checker's own pre-existing skip - matches the report).
+- nvcc / hipcc `-fsyntax-only`: N/A - no GPU source file touched (serve/ Python only), as the report states.
 
-## 8. The manager's card list
+## The manager's card list
 
-The report's list (REPORT-slot-picture-saves.md:83-89) stands as written and complete: (1) the engine build
-(CUDA/HIP) must compile `generate.cpp` after the fix; (2) the vision-smoke `disk` step on a CUDA host, reporting the
-exact "read back" / "restored N tokens" lines and the per-request reuse for the same-picture and another-picture
-follow-ups (the read-back anchor - `sess_event=read`, session_dir.cpp:1204, rendered by serve/qfn_engine.py:870 as
-"reading ... conversation back from disk" - and the reuse line at generate.cpp:28625-28626 were both verified at the
-cited lines); (3) optionally the `release_gate.py` restart-saves step if the manager asks. This review adds nothing
-to it.
+No engine build and no card compute are owed for this port (serve/ Python only; the CPU tests pin every shape). The report's field check stands as written and complete - this review adds nothing to it:
 
----
+- **Arm 1 (regression, ~2 min):** on a card box, one ordinary tool-call request whose arguments match the schema; the call comes back byte-identical to pre-fix (the no-op pin is in the CPU tests; this arm confirms it on the real engine path).
+- **Arm 2 (field check, ~5 min):** an agent-shaped run with a tool declaring an array of strings; watch the server window for `[saguaro] N tool call argument(s) repaired: ...` and count client-side refusals. A/B = the same run on the base (cde67168cb) vs this branch.
+- Optional: GET /metrics shows `tool_args_repaired` in the totals.
 
-This review's runs, off-card CPU only, one at a time: `turn_save_test` 131 checks rc 0, `session_dir_test` 191 checks
-rc 0 (the build's binaries, current with HEAD per `ninja -n`). The C++ engine change was read, not compiled
-(`generate.cpp` needs the card box; the report's syntax-check claim stands as disclosed). No GPU touched (no CUDA/HIP
-binary, no engine, no `nvidia-smi`); no sub-agents; no questions asked; relative paths only, no `cd`, no `git stash`,
-no `git add -A`. REVIEW-RESULT.md is the only file written and committed (force-added past the shared info/exclude
-that names it at line 42, the house way); nothing else edited or committed; scratch files under `scratch/`
-(review_generate.diff, review_full.diff, review_turn_save.stderr, review_session_dir.stderr).
+REVIEW-RESULT.md is the only file written and committed; nothing else edited or committed; no GPU touched; no sub-agents; no questions asked; relative paths only, no cd, no git stash, no git add -A; scratch files under scratch/.
