@@ -1,167 +1,149 @@
-# REVIEW-RESULT - slot-picture-saves (the 1.3.7-rc1 restart-saves / vision-smoke `disk` gate fix)
+# REVIEW-RESULT - ckpt-reuse-workload
 
-**Verdict: MERGE.**
+**Verdict: MERGE-WITH-NITS**
 
-Scope note: REVIEW-BRIEF.md:2 names the base `c2791f85b8da77b6ca7d16b030b5771f3d7ce9c2` - that is HEAD itself (the
-branch's REPORT commit `c2791f85b8`), so the brief's stated range is empty. This review covers the feature range the
-plan and report name: `git diff da6bf91c61..HEAD` (3 commits: `2b2a634c54` the fix, `b32b7327ae` the test,
-`c2791f85b8` the REPORT; 4 files, +192/-19), read-only against PLAN-slot-picture-saves.md and
-REPORT-slot-picture-saves.md. **No correctness bug.** The fix ports the main context's picture-save/restore mechanism
-to batch slots exactly as the plan asks: the slot keeps its conversation's picture keys, every save path carries them,
-the save paths' `sl.img` skips are dropped, and every reuse path still refuses a picture slot by tokens alone. Text
-conversations' behaviour is byte-identical (their keys are empty at every changed site). The plan's two named test
-modules re-ran green here (131 + 191 checks, rc 0, CPU-only build), reproducing the report's counts including the 4
-new picture checks. No findings at nit level or above; three INFO observations (section 7), none a regression and
-none in the plan's scope. The manager's card list (section 8) stands as the report wrote it.
+Reviewed `git diff cde67168cba1de508992100b75664a22f5af2f84..HEAD` (3 commits, 4 files, +1482/-0:
+`scratch/ckpt-reuse/NOTES-firing-conditions.md`, `tools/qwen4/ckpt_reuse_bench.py`,
+`tools/qwen4/test_ckpt_reuse_bench.py`, `REPORT-ckpt-reuse-workload.md`) read-only against
+PLAN-ckpt-reuse-workload.md and REPORT-ckpt-reuse-workload.md. No code edited. The one MEDIUM finding
+is a log-capture assumption the manager must confirm before reading two of the A/B's four figures; it
+does not touch the figures that answer the plan's question, and the code itself is correct.
 
-## 1. The fix, verified hunk by hunk (generate.cpp unless noted)
+## Clean checks (what I verified, with file:line)
 
-- **`BSlot.imgs` (16217-16219)** - the slot's conversation picture keys, what the main context keeps as `live_imgs`;
-  `ImgKey` is `strata::core::ConversationImageKey` (2465). Set at the two admission paths - `adm_admit`:
-  `sl.imgs = j.imgs` (21641, after the `sl = BSlot{}` reset at 21632) and the slot-takeover admit path:
-  `sl.imgs = live_imgs` (28403, beside `sl.img = !live_imgs.empty()`); cleared at the two release paths - `slot_end`'s
-  `!keep` (17912) and `keep_stopped_read` (20413, beside its pre-existing `sl.img = false` at 20410). The `keep`
-  path (17909) retains ids and keys together. A released slot can keep a stale `img = true` (pre-existing, unchanged)
-  but `imgs` is cleared and every consumer of the stale pair requires `cached` (false after release, 17908), so it is
-  inert; every re-admission resets both (21632, 20410-20413, 28402-28403).
-- **The saves carry the keys** - `persist_slot` passes `sl.imgs` to `turn_capture` / `park_body` (19208-19210, in place
-  of the removed `static no_imgs`) and to the `already_saved` evict-skip check (19167). `ParkFrom`'s field order
-  (12865-12872: ids, imgs, checks, cvec, loop_key, slot) matches the aggregate initialisers. `turn_capture` /
-  `park_body` feed `f.imgs` into the capture's `ConversationView`s, `h.adopt_imgs` (13295) and
-  `conversations.drop_superseded` (13369) - the main context's own proven mechanism (it passes `live_imgs` at 28584
-  and 28916), so the slot path now writes the same file shape 1.3.6's main-context picture saves wrote.
-  `already_saved` compares the file's `live.imgs` against the slot's (session_dir.cpp:885), so the evict-skip is
-  correct for picture slots (its only production caller, 19167, is the updated one).
-- **The save paths' `sl.img` skips are dropped** - the `sl.cached` computation (17908: a picture slot stays a cache),
-  `turn_tick` (23432), the exit save (28892) and the `persist_slot` `others` list (19155-19156). The `others` change
-  is the right direction: a picture slot is now *excluded* from `others` (`bs[c].cached && !bs[c].img`), because
-  another slot "holding" its tokens proves nothing - two pictures share the placeholder tokens (slot_persist.hpp:20-28;
-  the exclusion only makes saves more likely, the safe direction; for text slots `cached && !img` is `cached`, as
-  before). Exit-save accounting: `on_disk` tests the slot's own `TurnHold` (28867-28870, 28894), not a cross-slot
-  token search, so two same-token picture slots cannot shadow each other there; a picture slot whose ids equal the
-  live conversation is skipped at 28893 because the live path saves it with `live_imgs` (28916); `est_bytes` counts
-  picture slots (28896), so the exit budget covers them.
-- **Every reuse path still refuses a picture slot by tokens alone** - the slot-source scan's `idle_source` gains the
-  explicit `!sl.img` (24861; necessary because `cached` no longer implies it - and the scan is text-only anyway at
-  24856); `adm_deepest_slot`'s `usable` (20523) and `admit_reuse::pick`'s pictures rule (admit_reuse.hpp:75, :88);
-  `adm_held` (20555); `adm_prepare`'s `held` (20917) and `j.resume` (20966); the fast lane (`r.img` refused at
-  21734, `same_conv` at 21754); `slot_solo`'s park-skip (25164); `live_in_slot` (28881) and the main turn save's
-  `in_slot` (28574); the long-prompt fast path (21036). A full `.cached` sweep found no consumer where a now-cached
-  picture slot changes a reuse decision: the remaining `cached` readers are save paths (intended) or reset sites.
-- **`adm_saved` matches by tokens AND picture hashes** (20609-20654) - `conversations.best(ids64, imgs, ...)` (20615,
-  20646; conversation_cache.hpp:466-490 via `conversation_prefix` at :282-294: a saved conversation matches only when
-  every one of its keys is matched in order by the request's, so a token-only lookup never matches a picture file and
-  a different picture's key never does) and `sdir->fetch(ids, imgs, ...)` (20632; session_dir.cpp:1066-1077 via
-  `match` at :851-856, the same rule). The single call site passes the request's keys (`adm_saved(next, j.imgs, ...)`,
-  20922); `j.imgs` is empty for a text request (`adm_load_images` runs only for `j.r.img`, 20887-20890). The reader
-  pool's pre-read stays token-based and is safe: `prefetch_ids` refuses GENI/BGENI (session_dir.cpp:1021), and the
-  inline `submit_fetch` (20619) fires only when `best_tokens(ids, {}, ...)` beats `beat` - a text file's match, whose
-  prefix is causally valid for the picture request (the picture sits in the request's new part; `conversation_prefix`
-  skips request images starting at or past the conversation's end, :289). The job result resolves with `imgs = {}`
-  (session_dir.cpp:989) - recorded as INFO-3.
-- **Key construction is identical on both sides** - the slot path's `adm_load_images` (20832-20839) and the main
-  context's restore (24574-24581) both compute `fnv1a(grid)` then fold the server's `img_keys` (or the embeddings'
-  rows when the server sent none), so a slot save's keys and a follow-up request's keys are the same values - the
-  hash-checked restore matches what the save wrote.
-- **`slot_persist.hpp`** - comment-only: the contract line drops "pictures" from the reasons `cached` is false
-  (:16-17), which is exactly what 17908 now does. No code change.
+1. **Feature OFF unchanged.** The diff is additions-only (`git diff --name-status`: four `A`, no
+   `M`/`R`/`D`). No engine or serve code touched; the switch's own read site
+   (`engines/qfn/src/core/session_dir.cpp:142`) and every path it gates are as they were. The bench is
+   a client + log reader: with it unused, nothing changes.
+2. **Generated file rule.** `serve/qfn_engine.py` and `serve/server.py` are not in the diff - the
+   source+generator rule is moot, satisfied.
+3. **The firing-conditions analysis is accurate.** Every cited line I spot-checked resolves as claimed:
+   the switch read `session_dir.cpp:142`; the byte-compare/reuse lambda `session_log.cpp:660-679`
+   (previous-commit live-state lookup at :661), the gate `session_log.cpp:691`
+   (`reuse && log.checkpoint_live_reuse && kCkState`), append-pass-only via `reuse=have` (the extend
+   path `session_dir.cpp:636-660`, `place` at `session_log.cpp:691`/`:734`); the 120 s write-behind
+   `generate.cpp:19504` + env override `session_dir.cpp:145-148`; the delta drop
+   `session_dir.cpp:608-627` (`it->due > now && (!only_deltas || it->turn->delta())`) called from
+   `TurnHold::begin` `generate.cpp:13028-13031`; the rebase `generate.cpp:13226-13244` +
+   `session_dir.cpp:636-642`; the deepest pick `session_dir.cpp:675` +
+   `conversation_file.cpp:1266-1268`; `turn_at` `generate.cpp:26812-26816`; the ckpt_use count
+   `generate.cpp:12835-12843`; `SAGUARO_CKPT_SPREAD` default off
+   `engines/qfn/include/strata/core/conversation_cache.hpp:75-81`; the pinning C++ test
+   `session_log_test.cpp:302-332`; the ~118 MB state figure in `docs/SETTINGS.md` (the
+   `SAGUARO_CKPT_LIVE_REUSE` entry). The plan's five candidates are answered consistently from these
+   lines (pending save = the breaker; eviction and resume-after-N-s not; stripped thinking yes; gap
+   length decided against the delay), and the "ckpt_use counts takes-over, not save-side reuse"
+   reading of the 12-12 A/B's 0 follows from `generate.cpp:12837`.
+4. **The parsers match the emitting printf formats** (each regex checked against the format string in
+   this tree): `CKPT_USE_RE` vs `generate.cpp:12837-12843`; `TURN_SAVE_RE` vs `session_dir.cpp:697-703`
+   incl. the `(whole capture)` suffix; `TURN_SAVE_BAD_RE` vs `session_dir.cpp:585`/`:594`/`:664`/`:713`;
+   `APPENDED_RE` vs `session_dir.cpp:751-753`; `RDONE_RE` vs `generate.cpp:27385`/`:28228`; `BRA_RE` vs
+   `generate.cpp:18497`/`:21664`/`:22520` (optional `stage_ms` correctly not required; the `BRA <slot> 0`
+   refusal shapes do not match - pinned by the test); `PP_RE` vs `generate.cpp:14160`/`:25918`/`:25998`/
+   `:27315` incl. the old four-field shape; `SESS_EVENT_RE` vs the INFO-prefixed lines
+   (`generate.cpp:13655`/`:20763`/`:23406`/`:25153`/`:25522`/`:25533`/`:25606`, and the event callback's
+   prefix at `generate.cpp:19497` + `session_dir.cpp:1278-1280`); the three human-line regexes vs
+   `serve/qfn_engine.py:851-863`.
+5. **Tests really exercise the change, and pass.** The plan names the log-parser unit module; I ran it
+   one at a time, CPU-only (`CUDA_VISIBLE_DEVICES=` empty, no GPU, no engine, no nvidia-smi):
+   `tools.qwen4.test_ckpt_reuse_bench` - **17/17 OK** (0.065 s), reproducing the report's count.
+   Coverage as claimed: each parser on its exact shape + a variant + junk; both scans over a multi-line
+   sample; the pure halves (nearest-rank percentiles, seeded gap schedule determinism/bounds, filler/
+   system builders, URL completion, `folder_bytes`); the dry run rc 0; the bad-shape rc 2 exits refused
+   before any HTTP; the report build/print; a `--report-only` round trip. The tests write only under
+   `scratch/ckpt-reuse/` and remove it (`test_ckpt_reuse_bench.py:296-309`, `:337-355`).
+6. **Locks / threads / stdout.** The tool takes no locks (nothing to nest); per-conversation threads
+   append to the shared `requests` list (`ckpt_reuse_bench.py:265`) - atomic under CPython; the
+   per-request progress print (`:719-723`) is one flushed line per call, cross-thread interleaving
+   there is cosmetic. The stream's first-content TTFT uses a per-call cell (`:184`, `:208-209`) - no
+   sharing. No engine-side code, so no new C++ locks or threads.
+7. **No paths outside the repo at runtime; no secrets.** The tool touches only user-supplied paths
+   (`--url`, `--engine-log`, `--serve-log`, `--sessions-dir`, `--out`, `--requests`,
+   `--api-key-file`); the `/opt/llm` mentions in the new files are documentation only (the house venv
+   interpreter and "the manager runs this" instructions - the production log is named, never read, by
+   this run and by the coder's). The API key is read from a file, sent only as a Bearer header
+   (`ckpt_reuse_bench.py:182-183`, `:225-226`), never printed and never written to `--out` (the payload
+   is `replay`+`report`, `:747`; the per-request record `:261-264` carries no key).
+8. **Commits.** Three named-path commits, one per plan step (analysis / tool+tests / report); no
+   attribution trailers (`git log` scanned); the recovered prior scripts stay uncommitted in the
+   gitignored `scratch/ckpt-reuse/` as stated; the PLAN stays uncommitted per both documents.
 
-## 2. Behaviour unchanged where the plan requires it
+## Findings by severity
 
-- **Text conversations are byte-identical**: `sl.imgs` is empty for every text slot, so each changed site reduces to
-  the old code - `ParkFrom{sl.ids, {empty}, ...}` vs the old `no_imgs` (19208-19210), `already_saved(..., {}, ...)`
-  (19167), `conversations.best(ids64, {}, ...)` / `sdir->fetch(ids, {}, ...)` (20615, 20632, 20646), the `others`
-  condition for a text slot (`cached && !img` == `cached`), and the dropped skips are no-ops while `img == false`.
-- **No OFF switch exists and none is owed** - this is a bug fix, unconditional. With `--session-dir` off the save
-  paths are inert (`persist_slot` returns at 19149, `turn_tick` at 23417, the exit save needs `sdir` at 28846); with
-  `o.prompt_cache <= 0` `adm_saved` returns at once (20611). One deliberate new capability: a picture request's slot
-  admission can now restore the *same picture's* conversation from the RAM cache (20615/20646 with keys - before, the
-  `{}` lookup never matched a picture conversation, so picture conversations never came back in slot admission at
-  all); token-only lookups still never match, which the new test's third check pins.
-- **The plan's Bar** - "text conversations' saves unchanged (the 120 s delay, exit flush)": the delay/flush machinery
-  (SessionDir write-behind, `cancel_turn`) is untouched by the diff; the exit flush now also writes picture slots,
-  which is the fix's point. "Off-card tests green": section 5.
+### MEDIUM-1 - the log-routing assumption can silently zero two of the plan's four figures (tools/qwen4/ckpt_reuse_bench.py:335-345, :438-476, :479-502; REPORT §3-§4)
 
-## 3. Locks, threads, stdout
+The bench reads the whole log files and assumes: `--engine-log` is a stderr+stdout mix (so the RDONE/
+BRA/PP stdout lines - the "re-read tokens" figure - are in it, `ckpt_reuse_bench.py:47-48`, `:335-345`,
+`:471-475`), and `--serve-log` carries the raw `INFO sess_event=` lines (`:349`, `:479-502`). In the
+standard cardrun/serve wiring neither holds:
 
-The diff adds no lock, no thread and no output line. `already_saved` / `turn_in_flight` (19167, 19173) and
-`submit_fetch` / `take_fetch_job` (20616-20620) take SessionDir's `mu_` from the serve thread with no other folder
-lock held - `persist_slot`'s `ConvSyncScope` (19204) comes after the `already_saved` call and is a stream-sync scope,
-not a folder lock; no nested acquire of a non-reentrant lock. `BSlot.imgs` is serve-thread-only: `bs` is touched by
-neither the stdin reader (which reaches only `in_shared` / `sdir`, 15358-15368) nor the folder's writer / reader-pool
-threads. No stdout interleaving change (no new lines; the `already saved` / `saving slot` lines are pre-existing).
+- The engine's stdout is a pipe into the server's pump, not a log file: `serve/server.py:1782-1783`
+  (`stdout=subprocess.PIPE, stderr=self.log`); the engine log (`cfg["log"]`, moved to `out/engine.log`
+  by `tools/card_tests/cardrun.py:218`, captured as the serve process's own stdout+stderr at
+  `cardrun.py:466-469`) therefore carries only the engine's **stderr** - the ckpt_use / turn save /
+  appended / dropped-skipped-failed lines (which is why those figures and the folder-growth figure are
+  sound). RDONE/BRA/PP are routed into the request/slot queues instead (`serve/server.py:2011`,
+  `serve/qfn_engine.py:1487-1493`; the in-tree pin itself feeds the BRA line through `slot_q`,
+  `serve/test_read_rate.py:372-374`), so they land in neither log - `reread_tokens` would read 0 with
+  no error.
+- The raw `INFO sess_event=` lines are consumed by the server's session-note handler and re-emitted as
+  human `[saguaro] sessions: ...` messages (`serve/qfn_engine.py:1403-1404`, `:1552-1554`), so
+  `SESS_EVENT_RE` (and the `ckpt_use_why` / `turn_saved` / `restored` / `parked` breakdown) matches
+  nothing in a cardrun `serve.log`. The three human-line counters (`HUMAN_*_RE`, `:354-356`) DO match
+  those messages, so the prior-A/B-style counts survive.
 
-## 4. The generated-file rule
+Unaffected: the engine-side `ckpt_use` kind/sub counts, the turn-save MiB figures (the reuse's own
+observable, `session_dir.cpp:697`), dropped/skipped/failed, appended, folder growth, and the
+client-side TTFT p50/p90 - i.e. the figures the report's reading rules and the "if arm B shows no
+growth" check order actually hinge on. The report already defers log verification to the manager
+(§6.3, §7.1), but this specific routing assumption deserves its own confirmation: before reading
+`re-read tokens` or the serve-side breakdown in the A/B, either point `--engine-log` at a true
+stdout+stderr capture of the engine or capture the engine's stdout into it; a 0 there is not evidence
+about the switch. (A zero-warning in `print_report`, or parsing RDONE/BRA from the streamed responses
+the tool already receives, would make the tool self-checking - a follow-up, not owed by this plan.)
+Uncertainty stated: I could not run the card stack (GPU), so this is from the wiring in this tree,
+not from an observed run; if the manager's harness already merges the engine's stdout, the finding is
+moot.
 
-`serve/qfn_engine.py` is not in the diff (the report states it is untouched, and the 4-file stat confirms) - moot.
+### LOW-1 - the plan's named test source was not used; fixtures are reconstructed (test_ckpt_reuse_bench.py:1-15; REPORT §7.1)
 
-## 5. Tests - re-run here, one module at a time, CPU only
+The plan says to unit-test the parser on lines copied from the production log; that log is outside the
+worktree (and the run rules refuse it), so the fixtures are reconstructed from the printf format
+strings - disclosed in the test's docstring and the report. I verified every fixture against the
+current tree's format strings (clean check 4), so the parsers are right for THIS tree; what remains
+unverified is the deployed engine's line shapes (an older build). The report's §6.3 production-log
+pass settles it - keep it on the list. Note the same routing question applies to the production log:
+if it is the engine's stderr log (as `cardrun.py:7-8`'s wording suggests), it never carried RDONE/
+BRA/PP lines to copy in the first place.
 
-Build `scratch/build-slot-picture-saves` (the report's; `ninja -n`: no work to do, binaries current with HEAD;
-`SAGUARO_ENABLE_CUDA/HIP/SYCL=OFF`, `GGML_CUDA=OFF`, `SAGUARO_BUILD_CONVERSATION_TESTS=ON` - no GPU touched).
+### LOW-2 - the HTTP replay path has no test coverage (ckpt_reuse_bench.py:172-234, :239-286)
 
-- **`turn_save_test`: 131 checks passed, rc 0** - the report's count reproduces, the 4 new picture checks among them.
-  The new block (turn_save_test.cpp:475-528) pins the fix at the mechanism level: a 2000-token conversation whose
-  tokens [1500,1564) are `<|image_pad|>` and whose live state and checkpoint carry one `ConversationImageKey` at 1500
-  is saved at its turn (label "slot1", as the engine's slot saves do); a fresh SessionDir (the restart) then resolves
-  three follow-ups - the same picture's key restores it (2000 tokens, ids and imgs equal to what was saved), another
-  picture's key at the same placeholder start is NOT reused, and a token-only lookup does not match either. The
-  placeholders ride the live state AND its checkpoint (:494-497), so the another-picture refusal is pinned by the key
-  alone - tokens and all matching - which is the case the fix turns on (two pictures share those tokens). The block's
-  env reset (MIN_TOKENS/DELAY_S back to 0, :478-479) is necessary and correct: the preceding block leaks 3200/60
-  (:445-446) and the SessionDir ctor re-reads env (session_dir.cpp:145,149), which would otherwise refuse the
-  2000-token save as shorter than 3200.
-- **`session_dir_test`: 191 checks passed, rc 0** - the report's count reproduces.
-- **`slot_persist_test` not run**: the plan names the session/turn-save tests; the `slot_persist.hpp` change is
-  comment-only (verified: the whole diff is the two doc-comment lines at :16-17), so there is no behaviour the module
-  could report differently.
-- **Coverage boundary (disclosed in the report, not a finding)**: the test pins the SessionDir save/restore mechanism
-  the fix relies on; the engine-side wiring (`BSlot.imgs`, `persist_slot` / `adm_saved` passing the keys, the dropped
-  skips) is not exercised off-card - `generate.cpp` needs a GPU to build. The report's syntax-check claim
-  (CUDA 13.1 + fetched ggml headers, zero diagnostics) is taken as disclosed; the card box must compile it (section
-  8). The exit-save path writes through the same `turn_capture` / `write_turn` mechanism the test exercises.
+`stream_chat`, `run_replay` and `model_id` are exercised only by real runs; the unit tests cover the
+parsers, the pure halves, the dry run and the pre-HTTP refusals. The plan asked only for the log
+parser's unit tests, so this is in-scope-faithful, but the SSE parsing (`:189-217` - `data:` framing,
+`[DONE]`, error chunks, content-only TTFT) is untested until the manager's first A/B run. A local
+`http.server`-based fixture test would close it cheaply; not owed now.
 
-## 6. Paths, secrets, commit hygiene
+### LOW-3 - nits (no action required)
 
-No paths outside the repo and no secret-shaped strings in the diff (scanned: `/etc|/home|/root|/var|/data|/opt|/tmp|
-password|secret|api[_-]?key|PRIVATE KEY` - zero hits; the REPORT's prose cites no host path either - the mortar
-`/tmp` log path is the PLAN's, untracked). Per-part commits touch exactly their named files (`git show --stat`:
-`2b2a634c54` -> generate.cpp + slot_persist.hpp, `b32b7327ae` -> turn_save_test.cpp, `c2791f85b8` -> the REPORT
-only); no Co-Authored-By / Claude-Session / Assisted-by / Signed-off trailer in any of the three; the PLAN is
-untracked (excluded past info/exclude:1128) as the report states; the REPORT is force-added the house way.
+- `stream_chat`'s `on_content` parameter is dead in the only caller (`ckpt_reuse_bench.py:260` passes
+  a no-op; TTFT is measured internally at `:208-209`) - keep or drop, cosmetic.
+- `--sessions-dir` growth (`:724-726`) can go negative when the folder cap or a compaction deletes
+  files mid-run; it is printed as "exact" growth (`:594-595`) - a negative value there means deleted
+  bytes, not a bug, but the label could say so.
+- `--report-only` exits 1 when the RECORDED run had errors (`:755`) - defensible, but a re-reporting
+  caller may read it as "this re-report failed".
+- `human_turn_dropped` is collected (`:554-556`) but never printed (`:588-593`) - the one human figure
+  the prior A/B's "went on" diagnosis needs is in the JSON only.
 
-## 7. Observations (INFO - no action owed, nothing blocking)
+## GPU / manager list (unchanged from REPORT §6, plus the MEDIUM-1 check)
 
-- **INFO-1**: a *different* picture with *identical* placeholder tokens taking over a picture slot whose conversation
-  was never turn-saved loses the old one: the takeover save is skipped because `slot_ids_continue(next, sl.ids)` is
-  true by tokens alone (20930; slot_persist.hpp:24). Not a regression - before the fix every picture conversation was
-  lost the same way (the slot was skipped at every save path) - and out of the plan's scope ("drop the `sl.img` skips
-  on the SAVE paths only"; making the continuation check key-aware would extend it). The gate scenario (turn save,
-  restart, hash-checked restore) is covered.
-- **INFO-2**: `adm_decide`'s `own` now counts a picture slot's token overlap (20033 - before, picture slots were never
-  cached, so `own` was 0 for them). Routing-only: `slot_admit_direct` (batch_read.hpp:128-131) is a pure comparison,
-  the admission refuses token resume from a picture slot (20917, 20966) and restores only through the hash-checked
-  lookup, so no wrong-answer path; a same-picture follow-up's `own` is the genuine prefix.
-- **INFO-3**: the fetch job's result resolves with `imgs = {}` (session_dir.cpp:989) and the inline `submit_fetch`
-  passes `{}` (20619) - safe as analysed in section 1 (text-only prefetch, causally valid text prefixes), recorded
-  because the fix's comment at 20617-20618 depends on it.
+I ran nothing that touches a GPU: only the plan's named CPU test module (17 OK) and source reads - no
+engine build, no engine binary, no nvidia-smi, nothing outside the worktree. Left to the manager, as
+the report lists them: (1) the 2-arm A/B of §4 on the 2-slot host; (2) the `SAGUARO_TRACE` /
+`--turns 6` leg if arm B shows no growth; (3) the read-only production-log parser pass. Add to (1):
+confirm the log capture per MEDIUM-1 before reading `re-read tokens` or the serve-side `sess_event`
+breakdown - the turn-save MiB growth and resume TTFT figures need no such confirmation.
 
-## 8. The manager's card list
-
-The report's list (REPORT-slot-picture-saves.md:83-89) stands as written and complete: (1) the engine build
-(CUDA/HIP) must compile `generate.cpp` after the fix; (2) the vision-smoke `disk` step on a CUDA host, reporting the
-exact "read back" / "restored N tokens" lines and the per-request reuse for the same-picture and another-picture
-follow-ups (the read-back anchor - `sess_event=read`, session_dir.cpp:1204, rendered by serve/qfn_engine.py:870 as
-"reading ... conversation back from disk" - and the reuse line at generate.cpp:28625-28626 were both verified at the
-cited lines); (3) optionally the `release_gate.py` restart-saves step if the manager asks. This review adds nothing
-to it.
-
----
-
-This review's runs, off-card CPU only, one at a time: `turn_save_test` 131 checks rc 0, `session_dir_test` 191 checks
-rc 0 (the build's binaries, current with HEAD per `ninja -n`). The C++ engine change was read, not compiled
-(`generate.cpp` needs the card box; the report's syntax-check claim stands as disclosed). No GPU touched (no CUDA/HIP
-binary, no engine, no `nvidia-smi`); no sub-agents; no questions asked; relative paths only, no `cd`, no `git stash`,
-no `git add -A`. REVIEW-RESULT.md is the only file written and committed (force-added past the shared info/exclude
-that names it at line 42, the house way); nothing else edited or committed; scratch files under `scratch/`
-(review_generate.diff, review_full.diff, review_turn_save.stderr, review_session_dir.stderr).
+REVIEW-RESULT.md is the only file written and committed; nothing else edited or committed; relative
+paths only, no cd, no git stash, no sub-agents, no questions asked.
