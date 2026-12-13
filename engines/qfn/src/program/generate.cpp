@@ -7222,6 +7222,23 @@ int main(int argc, char** argv) {
     draft_geometry.idx_key_dim = g.idx_key_dim;   // the trunk's indexer (Qwen4: 256 wide); the rest canonical
     draft_geometry.idx_q_heads = g.idx_q_heads;
     std::vector<std::unique_ptr<strata::core::MtpDrafter>> slot_mtp;
+    // SAGUARO_MTP_DRAFT_PASSES (default off): a batch round's MTP drafts run in passes over the drafting slots
+    // (MtpPassRunner - mtp_pass.hpp's rules; the runner's own refusals send a window slot by slot) instead of one
+    // weight re-read per slot a round.  The runner is set up beside the slot drafters' graphs; with the switch off
+    // it is never touched and the path is byte-for-byte the per-slot one.
+    static const bool mtp_passes_on = [] {
+        const char* v = std::getenv("SAGUARO_MTP_DRAFT_PASSES");
+        return v != nullptr && std::atoi(v) != 0;
+    }();
+    strata::core::MtpPassRunner mtp_pass_runner;
+    bool mtp_pass_why_logged = false;       // the per-slot fallback's first reason, logged once
+    bool mtp_pass_refused_logged = false;   // a refused pass launch (the round ended short), logged once
+    // The pass runner's idle where the slot drafters' idle is checked before a new round or a K/V save/restore:
+    // a round's last K/V writes land on the runner's own stream, which the slot drafters' idle does not cover.
+    // Off (or never set up): true without touching the runner.
+    auto mtp_pass_idle = [&](std::string& e) {
+        return !mtp_passes_on || mtp_pass_runner.idle(e);
+    };
     if (!o.mtp.empty()) {
         if (o.spec < 2) {
             std::fprintf(stderr, "saguaro generate: --mtp is ignored without --spec T (T >= 2)\n");
@@ -12440,6 +12457,27 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::fprintf(stderr, "saguaro serve: --batch-mtp slot %zu: %s\n", b, err.c_str());
                     return 1;
                 }
+            // SAGUARO_MTP_DRAFT_PASSES (default off): the pass runner - one per engine, set up beside the slot
+            // drafters' graphs.  The pass drafter shares the solo drafter's weights and head (bound by now - the
+            // slot drafters bind against it above) and is loaded against a participant's session with the same
+            // window, so its attention window and cap match the participants' (round_drafts refuses any mismatch
+            // anyway).  A setup failure ends the start: the switch asked for passes this card could not carry.
+            if (batch_mtp && mtp_passes_on) {
+                std::vector<strata::core::MtpDrafter*> slot_ptrs;
+                for (const auto& d : slot_mtp) slot_ptrs.push_back(d.get());
+                if (!mtp_pass_runner.setup(o.mtp, draft_geometry, *bslot_ss.back()[0],
+                                           strata::kernels::kVerifyMaxT,
+                                           std::max(plan_limits.mtp_alone, plan_limits.mtp_shared),
+                                           o.mtp_window, mtp, err) ||
+                    !mtp_pass_runner.prepare(slot_ptrs, o.spec, err)) {
+                    std::fprintf(stderr, "saguaro serve: SAGUARO_MTP_DRAFT_PASSES: %s%s\n", err.c_str(),
+                                 vram_free_note().c_str());
+                    return 1;
+                }
+                std::fprintf(stderr, "saguaro generate: SAGUARO_MTP_DRAFT_PASSES: the batch rounds' MTP drafts run in "
+                             "passes over the drafting slots (the pass drafter on CUDA%d, %.0f MiB of its own)\n",
+                             mtp.device(), (double) mtp_pass_runner.vram_bytes() / 1048576.0);
+            }
         }
         for (int st = 0; st < n_stages && n_stages > 1; ++st) {
             split_drive.plan[st] = stage_ver(st).plan_sink();
@@ -18168,7 +18206,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // kernel launch there.
                 const strata::core::OnDevice on_mtp(mtp.device());
                 strata::core::ConversationKv image;
-                if (!mtp.idle(e) || !slot_mtp[(size_t) b]->idle(e) ||
+                if (!mtp.idle(e) || !slot_mtp[(size_t) b]->idle(e) || !mtp_pass_idle(e) ||
                     !strata::core::conversation_kv_save(image, mtp.kv_state(), draft_geometry, upto, false, e) ||
                     !strata::core::conversation_kv_restore(image, slot_mtp[(size_t) b]->kv_state(),
                                                            draft_geometry, upto, false, e) ||
@@ -18218,7 +18256,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // A returning solo request resumes from its slot's draft KV (on the drafter's device, as above).
                 const strata::core::OnDevice on_mtp(mtp.device());
                 strata::core::ConversationKv image;
-                if (!slot_mtp[(size_t) b]->idle(e) || !mtp.idle(e) ||
+                if (!slot_mtp[(size_t) b]->idle(e) || !mtp.idle(e) || !mtp_pass_idle(e) ||
                     !strata::core::conversation_kv_save(image, slot_mtp[(size_t) b]->kv_state(),
                                                         draft_geometry, upto, false, e) ||
                     !strata::core::conversation_kv_restore(image, mtp.kv_state(), draft_geometry, upto, false, e) ||
@@ -18266,11 +18304,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const strata::core::OnDevice on_d(slot_mtp[(size_t) from]->device());
                 strata::core::ConversationKv image;
                 if (strata::core::device_sync() != cudaSuccess) { e = "batch slot copy: device sync failed"; return false; }
-                if (!slot_mtp[(size_t) from]->idle(e) || !slot_mtp[(size_t) to]->idle(e) ||
+                if (!slot_mtp[(size_t) from]->idle(e) || !slot_mtp[(size_t) to]->idle(e) || !mtp_pass_idle(e) ||
                     !strata::core::conversation_kv_save(image, slot_mtp[(size_t) from]->kv_state(), draft_geometry,
                                                         upto, false, e) ||
-                    !strata::core::conversation_kv_restore(image, slot_mtp[(size_t) to]->kv_state(), draft_geometry,
-                                                           upto, false, e) ||
+                    !strata::core::conversation_kv_restore(image, slot_mtp[(size_t) to]->kv_state(),
+                                                           draft_geometry, upto, false, e) ||
                     strata::core::device_sync() != cudaSuccess)
                     return false;
                 slot_mtp[(size_t) to]->set_prompt_len(upto);
@@ -18536,6 +18574,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             int round_kept = 0;
             int drafting = 0;               ///< slots whose drafts are running (dpend): its next window waits for them
             bool dpend[strata::kernels::kVerifyMaxT] = {};
+            bool dpass = false;             ///< SAGUARO_MTP_DRAFT_PASSES: its drafts in flight run as the runner's pass round
             Clock::time_point started, picked, landed{};   ///< first launch, picks in, drafts in
             bool lane = false;              ///< its window holds a prompt's rows (SAGUARO_FAST_LANE)
             double wait0 = 0.0, pool0 = 0.0;   ///< the verifier's clocks at the launch
@@ -18797,6 +18836,12 @@ vs.d_skip_usage = gs.d_skip_usage;
 #if !defined(SAGUARO_GPU_METAL)
             const size_t stride = (size_t) g.hc * (size_t) g.n_embd;
 #endif
+            // SAGUARO_MTP_DRAFT_PASSES: the window's drafting members gathered into one MtpPassRunner::Round -
+            // the layer's rest runs for every member's rows in one pass per draft step instead of one weight
+            // re-read per member (mtp_pass.hpp's rules).  The per-member residual-rows copy and the lane prefill
+            // stay as they are; the round launches after the loop (one round per window, the runner's).
+            strata::core::MtpPassRunner::Round pround;
+            std::vector<int> pt;
             for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t) {
                 const int b = G.slot[t];
                 if (L.first[t] < 0 || !bs[(size_t) b].active) continue;
@@ -18825,6 +18870,19 @@ vs.d_skip_usage = gs.d_skip_usage;
                     }
                     continue;
                 }
+                G.round_kept = keep[b];
+                if (mtp_passes_on && !mtp_pass_runner.live()) {
+                    // gathered: the round launches after the loop.  A runner with a round in flight (another
+                    // group's) is skipped here - the window goes slot by slot, the per-group arbitration
+                    pround.dr.push_back(&d);
+                    pround.slot.push_back(b);
+                    pround.tok.push_back(outb + L.first[t]);
+                    pround.p.push_back(L.pos[L.first[t]]);
+                    pround.a.push_back(keep[b] - 1);
+                    pround.t.push_back(L.n[t]);
+                    pt.push_back(t);
+                    continue;
+                }
                 // alone, a draft is made only while the one before it clears --spec-min-p; beside others all at once
                 if (!d.draft_launch(L.n[t], outb + L.first[t], L.pos[L.first[t]], keep[b] - 1,
                                     live == 1 ? plan_limits.mtp_alone : plan_limits.mtp_shared,
@@ -18832,9 +18890,47 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::printf("ERR batch MTP slot %d: %s\n", b, err.empty() ? "the draft launch failed" : err.c_str());
                     return false;
                 }
-                G.round_kept = keep[b];
                 G.dpend[t] = true;
                 ++G.drafting;
+            }
+            if (!pround.dr.empty()) {
+                // the round's uniform draft count, or -1: the window goes slot by slot (the per-slot path is the
+                // default, not an error - why logged once).  round_drafts' own refusals (the modes the passes do
+                // not carry, bounds that differ under the cap, one participant) land here.
+                const int cap = live == 1 ? plan_limits.mtp_alone : plan_limits.mtp_shared;
+                std::string why;
+                const int D = mtp_pass_runner.round_drafts(pround, cap, why);
+                if (D >= 1) {
+                    pround.drafts = D;
+                    if (!mtp_pass_runner.round_begin(pround, err)) {
+                        std::printf("ERR batch MTP passes: %s\n", err.c_str());
+                        return false;
+                    }
+                    G.dpass = true;
+                    for (int z = 0; z < (int) pround.slot.size(); ++z) {
+                        G.dpend[pt[(size_t) z]] = true;
+                        ++G.drafting;
+                    }
+                } else {
+                    if (!mtp_pass_why_logged) {
+                        mtp_pass_why_logged = true;
+                        std::fprintf(stderr, "saguaro batch: SAGUARO_MTP_DRAFT_PASSES: the window drafts slot by "
+                                     "slot (%s)\n", why.c_str());
+                    }
+                    for (int z = 0; z < (int) pround.slot.size(); ++z) {
+                        const int b = pround.slot[(size_t) z];
+                        // alone, a draft is made only while the one before it clears --spec-min-p; beside others all at once
+                        if (!slot_mtp[(size_t) b]->draft_launch(pround.t[(size_t) z], pround.tok[(size_t) z],
+                                                                pround.p[(size_t) z], pround.a[(size_t) z], cap,
+                                                                live == 1 ? (float) o.spec_min_p : 0.0f, err)) {
+                            std::printf("ERR batch MTP slot %d: %s\n", b,
+                                        err.empty() ? "the draft launch failed" : err.c_str());
+                            return false;
+                        }
+                        G.dpend[pt[(size_t) z]] = true;
+                        ++G.drafting;
+                    }
+                }
             }
             return true;
         };
@@ -18842,15 +18938,44 @@ vs.d_skip_usage = gs.d_skip_usage;
         auto pm_collect = [&]() -> bool {
             for (PGroup& G : pg) {
                 if (G.drafting == 0) continue;
-                for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t) {
-                    if (!G.dpend[t]) continue;
-                    BSlot& sl = bs[(size_t) G.slot[t]];
-                    const int r = slot_mtp[(size_t) G.slot[t]]->draft_poll(sl.draft.data(), &sl.n_draft, err);
-                    if (r < 0) { std::printf("ERR batch MTP slot %d: %s\n", G.slot[t], err.c_str()); return false; }
+                if (G.dpass) {
+                    // SAGUARO_MTP_DRAFT_PASSES: the runner owns this group's round - one poll lands every member's
+                    // drafts (the runner set each participant's sure_); a refused launch ended it with the passes
+                    // landed so far (refused(), logged once), as a refused per-slot chain ends early
+                    const int r = mtp_pass_runner.round_poll(err);
+                    if (r < 0) { std::printf("ERR batch MTP passes: %s\n", err.c_str()); return false; }
                     if (r == 0) continue;
-                    G.dpend[t] = false;
-                    --G.drafting;
-                    sl.draft_ready = true;
+                    if (mtp_pass_runner.refused() && !mtp_pass_refused_logged) {
+                        mtp_pass_refused_logged = true;
+                        std::fprintf(stderr, "saguaro batch: SAGUARO_MTP_DRAFT_PASSES: a pass launch was refused "
+                                     "(every recapture lost the give-back race): the round ended with the passes "
+                                     "landed so far (%d drafts)\n", mtp_pass_runner.drafts_n());
+                    }
+                    int z = 0;
+                    for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t) {
+                        if (!G.dpend[t]) continue;
+                        BSlot& sl = bs[(size_t) G.slot[t]];
+                        const int n = mtp_pass_runner.drafts_n();
+                        const int32_t* dr = mtp_pass_runner.drafts(z);
+                        for (int j = 0; j < n; ++j) sl.draft[(size_t) j] = dr[j];
+                        sl.n_draft = n;
+                        G.dpend[t] = false;
+                        --G.drafting;
+                        sl.draft_ready = true;
+                        ++z;
+                    }
+                    G.dpass = false;
+                } else {
+                    for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t) {
+                        if (!G.dpend[t]) continue;
+                        BSlot& sl = bs[(size_t) G.slot[t]];
+                        const int r = slot_mtp[(size_t) G.slot[t]]->draft_poll(sl.draft.data(), &sl.n_draft, err);
+                        if (r < 0) { std::printf("ERR batch MTP slot %d: %s\n", G.slot[t], err.c_str()); return false; }
+                        if (r == 0) continue;
+                        G.dpend[t] = false;
+                        --G.drafting;
+                        sl.draft_ready = true;
+                    }
                 }
                 if (G.drafting > 0) continue;
                 G.landed = Clock::now();
@@ -19385,6 +19510,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (e.empty() && use_mtp) {
                 const strata::core::OnDevice on_mtp(mtp.device());
                 if (!(batch_mtp ? slot_mtp[(size_t) b]->idle(e) : mtp.idle(e)) && e.empty()) e = "the drafter is busy";
+                if (e.empty() && !mtp_pass_idle(e) && e.empty()) e = "the pass runner is busy";
             }
             if (!e.empty()) {
                 if (!turn) std::fprintf(stderr, "saguaro batch: slot %d's conversation not saved (%s)\n", b, e.c_str());
@@ -19441,6 +19567,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const strata::core::OnDevice on_mtp(mtp.device());
                 std::string e2;
                 if (!mtp.idle(e2)) { e = e2; return false; }
+                if (!mtp_pass_idle(e2)) { e = e2; return false; }
                 if (!strata::core::conversation_kv_save(j.mtp_kv, mtp.kv_state(), draft_geometry,
                                                         (int64_t) ids.size(), false, e))
                     return false;
@@ -19467,7 +19594,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (batch_mtp) {
                 const strata::core::OnDevice on_mtp(slot_mtp[(size_t) j.slot]->device());
                 std::string e;
-                if (!slot_mtp[(size_t) j.slot]->idle(e) ||
+                if (!slot_mtp[(size_t) j.slot]->idle(e) || !mtp_pass_idle(e) ||
                     !strata::core::conversation_kv_restore(j.mtp_kv, slot_mtp[(size_t) j.slot]->kv_state(),
                                                             draft_geometry, upto, false, j.err))
                     return false;
@@ -22009,7 +22136,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 strata::core::MtpDrafter& dr = *slot_mtp[(size_t) b];
                 const strata::core::OnDevice on(dr.device());
                 std::string e;
-                if (!dr.idle(e)) {
+                if (!dr.idle(e) || !mtp_pass_idle(e)) {
                     std::printf("ERR batch MTP slot %d: %s\n", b, e.c_str());
                     std::fflush(stdout);
                     return false;
