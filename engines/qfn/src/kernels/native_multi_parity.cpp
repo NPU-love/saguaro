@@ -263,7 +263,7 @@ int main(int argc, char**) {
             cudaFree(d_dst); cudaFree(d_cnt); cudaFree(d_oa); cudaFree(d_ob); cudaFree(d_oc);
             cudaFreeHost(h_pin);
         }
-        std::printf("  %-52s %s (%d cases)\n", "combine hits-added == old path == host replay (fused + zero-copy)",
+        std::printf("  %-52s %s (%d cases)\n", "combine hits-added == old path == host replay",
                     hits_bad ? "*** NO ***" : "bitwise", hits_cases);
         bad += hits_bad;
     }
