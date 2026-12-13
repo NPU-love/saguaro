@@ -59,6 +59,16 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   experts fit in VRAM, and experts computed on the CPU round differently. Answers differ in wording, as they do
   run to run, not in quality.
   `SAGUARO_GFX12_DEFAULTS=0` turns the defaults off.
+- **Fixed: an RX 9070 XT could end the engine on a checkpoint restore beside a decoding slot** (the 12-13 mortar
+  crash, once in ~5 h of agent traffic): the four batch-stack switches of the entry above (`SAGUARO_CKPT_POOL`,
+  `SAGUARO_SLOT_CKPT_MOVE`, `SAGUARO_SLOT_COPY_DIRECT`, `SAGUARO_SLOT_COPY_BATCHSYNC`) are off by default on RDNA4
+  again. As defaults they take the host work out of every admission, so an admission's checkpoint restore waited a
+  decode slot's commit event at the moment the serve thread captured that slot's verify window - a wait HIP forbids
+  ("operation not permitted on an event last recorded in a capturing stream"), and the failed wait poisoned the
+  capture: the engine exited and both in-flight requests were lost. The switches stay opt-in and every byte they
+  move is the same; the entry above keeps the packed Q8_0 layout and the DFlash2 window cap, and gives back the four
+  rows' share - never measured apart - of its lone 12 % / 30K reads 13 %. The structural fix (the commit event
+  recorded on a stream no capture ever claims) is owed for 1.3.8.
 - **An agent's next question no longer makes the whole conversation be read again.** Agents (opencode, Hermes) send the chat back with
   the answer re-written - the reasoning left out, a tool call's arguments in another order - and the tokens stopped matching, so a long
   conversation was read from the start every turn: 48 s to the first token at 262K tokens, against 0.27 s when they matched. The answer
