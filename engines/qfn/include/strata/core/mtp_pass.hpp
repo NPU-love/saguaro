@@ -1,6 +1,6 @@
 // include/strata/core/mtp_pass.hpp - SAGUARO_MTP_DRAFT_PASSES (default off): the host-side rules of a batch
 // round's MTP drafts running in passes over the drafting slots, kept apart so they can be tested without a
-// GPU (unit test: tests/core/mtp_pass_rows_test.cpp).  The runner itself (mtp_pass_runner.hpp /
+// GPU (unit test: tests/core/mtp_pass_rows_test.cpp).  The runner itself (mtp.hpp /
 // src/core/mtp_pass.cpp) is the GPU half.
 //
 // The per-slot path (MtpDrafter::draft_launch, generate.cpp's pm_verdict) gives every drafting slot its own

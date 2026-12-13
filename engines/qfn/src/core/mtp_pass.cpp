@@ -46,6 +46,12 @@ MtpPassRunner::~MtpPassRunner() {
 
 bool MtpPassRunner::setup(const std::string& rt_dir, const ModelGeometry& g, SessionState& ss, int max_rows,
                           int max_drafts, int64_t window, const MtpDrafter& rope_from, std::string& err) {
+    // round_drafts' bounds array is kAttnRowsMax wide and the passes' rows never exceed it (the setup
+    // contract: at most kVerifyMaxT): refuse a wider max_rows here rather than overflow it at a round
+    if (max_rows > strata::kernels::kAttnRowsMax) {
+        err = "mtp pass: max_rows above kAttnRowsMax";
+        return false;
+    }
     max_rows_ = max_rows;
     n_head_ = g.n_head;
     // The pass drafter: rope_from's weights shared (as every slot drafter's are), no K/V state of its
