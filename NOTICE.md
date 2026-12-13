@@ -299,3 +299,12 @@ with the answer re-written does not make the whole prompt be read again.  Ported
 the stacked PR 9363 (https://github.com/Niko1221/Strata, MIT License, Copyright (c) 2026 the Strata contributors);
 the code here is our own, and the exactness rule (a mismatch beyond that turn falls back to the client's own
 prompt) is ours.
+
+The pipelined session-file save (engines/qfn): FileSink in src/core/conversation_file.cpp ping-pongs two 16 MiB
+write buffers with a lazily started writer thread - while the writer drains block N to the OS, the producer copies
+block N+1 out of the K/V sources - with the synchronous drain kept as the fallback when the writer thread cannot
+start, and the save RAM preflight reserving the two buffers.  The byte stream is unchanged (the blocks go down in
+the same fixed order; the golden format test passes untouched) and the progress reports stay on the caller's
+thread, following real movement.  Ported from Strata PR 4411 (https://github.com/Niko1221/Strata, MIT License,
+Copyright (c) 2026 the Strata contributors, as above), adapted to this tree's FileSink: its cancelled hook is
+checked on the producer's thread at every block boundary, where the serialized drain() checked it.
