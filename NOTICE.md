@@ -202,6 +202,15 @@ Copyright (c) the PolyStrata contributors - https://github.com/simplexai-labs/Po
 hold is an event-level filter over their parser's events, ours the parser's own hold at its malformed-call path;
 the file names its source in the comments.
 
+Response validation resolves a schema's local `$ref`s (serve/response_schema.py's compile_schema, behind
+SAGUARO_SCHEMA_REFS, default off), following Strata PR #9599 (open; MIT License, Copyright (c) 2026 Strata
+contributors - https://github.com/Niko1221/Strata): the URI fragment is percent-decoded before the JSON Pointer
+is split (RFC 6901) and array indices are followed as well as dictionary keys - their `_only_objects` pointer
+walk, re-implemented here inside compile_schema's bounded walk with this tree's ValueError reporting (no code
+copied); the `$ref`/`$defs`/`oneOf`/`allOf` keywords themselves ride behind the switch, this tree's
+compile_schema having rejected them while frontend.may_be_string has always read them. References that are not
+local, that cycle, or that select nothing still 400.
+
 The Windows serve-shutdown fixes in serve/qfn_engine.py and serve/server.py (never closing a pipe a reader thread
 still blocks on, waiting out a kill TerminateProcess refused on a child stuck in ExitProcess, and never starting a
 second engine beside one that has not ended) port the idea of Project Basalt's fixes (jesdga95/basalt, commits
