@@ -291,6 +291,17 @@ Without it, FindCUDAToolkit can resolve cudart/cuBLAS from a distribution packag
 nvcc, and the engine silently runs against the older cuBLAS - about half the prefill throughput in upstream's
 measurement (their issue #2280's body).
 
+The IQ kernels' register byte/halfword extraction - engines/qfn's include/strata/kernels/packed_byte.hpp, and the
+shift-and-mask reads that replace the byte/halfword pointer casts on the get_int_b2 results across
+engines/qfn's src/kernels/cuda/iq_kernels.cu (all 28 sites, the two IQ1_S paths included), src/prefill/moe_mmq.cu's
+strata_q2_kernel and src/kernels/cuda/s2_expert_grouped.cu's chunk_dot - port Basalt's commit ed2dc00b (their PR
+#2392; https://github.com/jesdga95/basalt, MIT License, Copyright (c) 2026 Jesús Gulfo).  CUDA 13.2's cicc
+miscompiles (const uint8_t *) &qs_packed after get_int_b2 - cvt.u32.u16 without the & 0xFF on the even bytes - so
+a table index built from the cast's bytes reaches past the table, and on the affected cards every batched prefill
+of 56+ tokens turns to gibberish.  The helper header is theirs as-is, minus pack_scale_min which no site here
+uses; the call sites' shift-and-mask reads are the same bits, keep the values in registers (the casts forced
+spills), and were +22.1% on their IQ1_S MMQ prefill (293 -> 240 us, RTX 5060 Ti, CUDA 13.2).
+
 Names kept for compatibility: MAYA_* / STRATA_* settings, the engines' file names, session formats and version strings.
 
 An agent's re-rendered reply (serve/qfn_engine.py's TurnReuse, serve/server.py's prepare): the serve-side
