@@ -17837,6 +17837,33 @@ vs.d_skip_usage = gs.d_skip_usage;
                     (void) strata::core::qsa_window_settle(u->qsa_states[u->qsa_ord0 + j], conv);
             }
         };
+        // the fewest cells a slot session's follow pools (page table, pooled keys) back now (INT64_MAX: none)
+        auto slot_follow_cells = [&](const strata::core::SessionState& u) -> int64_t {
+            int64_t n = std::numeric_limits<int64_t>::max();
+            for (int64_t j = 0; u.qsa_states != nullptr && j < u.qsa_alloc; ++j)
+                n = std::min(n, strata::core::qsa_follow_backed_cells(u.qsa_states[u.qsa_ord0 + j]));
+            return n;
+        };
+        // an idle slot that keeps its conversation was trimmed below what its K/V map may name: the map starts over
+        // (the host copy holds every cell; the next reads stage what they select).  A failed restart drops what it kept.
+        auto slot_residency_restart = [&](size_t k, size_t b, int64_t keep) {
+            BSlot& sl = bs[b];
+            strata::core::SessionState& u = *bslot_ss[k][b];
+            std::string we;
+            bool ok = true;
+            for (int64_t j = 0; ok && u.qsa_states != nullptr && j < u.qsa_alloc; ++j)
+                ok = strata::core::conversation_kv_wake(u.qsa_states[u.qsa_ord0 + j], g, (int64_t) sl.ids.size(), we);
+            if (ok) {
+                std::fprintf(stderr, "saguaro batch: slot %zu keeps its %zu tokens, trimmed to %lld cells on CUDA%d: its K/V "
+                                     "residency starts over\n", b, sl.ids.size(), (long long) keep, eslot_dev(k));
+                return;
+            }
+            std::fprintf(stderr, "saguaro batch: slot %zu: restarting its K/V residency after a trim failed (%s): it drops "
+                                 "the %zu tokens it kept\n", b, we.c_str(), sl.ids.size());
+            strata::core::session_zero(u, g, nullptr, nullptr);
+            sl.cached = false;   // (as slot_admit_fit's drop: its checkpoints stay - the host copy holds their cells)
+            sl.partial = false;
+        };
         auto elastic_idle = [&](size_t k, bool may_give, int skip) {
             BatchStallPhase _stp(stall_watch, "elastic idle settle");   // PLAN-no-hard-stalls: phase marker
             // (1.3.0 fix: with no elastic slots but the give path on - the context's VRAM-follow state, e.g. one 16 GB
@@ -17852,8 +17879,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const bool keeps = sl.cached || sl.partial;
                 const int64_t keep = keeps ? (int64_t) sl.ids.size() + 4 : 1;
                 if (u.slot_cells <= keep) continue;
+                const uint64_t vram0 = strata::core::session_slot_backed(u);
+                const int64_t follow0 = slot_follow_cells(u);
                 (void) strata::core::session_slot_fit(u, keep, true);
                 if (!keeps) strata::core::session_zero(u, g, nullptr, nullptr);   // its K/V map named page slots given back
+                else if (strata::core::slot_trim_restarts_residency(true, vram0, strata::core::session_slot_backed(u),
+                                                                    follow0, slot_follow_cells(u)))
+                    slot_residency_restart(k, b, keep);   // ... and so may a kept one's (slot_sizing.hpp)
             }
             // SAGUARO_KV_RESIDENT_ELASTIC: the window grows into free VRAM on the quiet settle - BEFORE the give
             // path, so the window is the first to give and the last to take (design 3.6's priority rule).
