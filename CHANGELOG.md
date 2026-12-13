@@ -19,7 +19,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.7 (release candidate rc7, 2026-12-13)
+### Saguaro 1.3.7 (release candidate rc8, 2026-12-13)
 
 - **Fixed: on a Mac, an answer that took longer than 60 s was cut off.** Since every chat decodes in a batch slot, the
   Mac's slot windows never told the stall watchdog (issue #29) they had finished, so it took a long answer for a stuck engine
@@ -59,16 +59,16 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   experts fit in VRAM, and experts computed on the CPU round differently. Answers differ in wording, as they do
   run to run, not in quality.
   `SAGUARO_GFX12_DEFAULTS=0` turns the defaults off.
-- **Fixed: an RX 9070 XT could end the engine on a checkpoint restore beside a decoding slot** (the 12-13 mortar
-  crash, once in ~5 h of agent traffic): the four batch-stack switches of the entry above (`SAGUARO_CKPT_POOL`,
-  `SAGUARO_SLOT_CKPT_MOVE`, `SAGUARO_SLOT_COPY_DIRECT`, `SAGUARO_SLOT_COPY_BATCHSYNC`) are off by default on RDNA4
-  again. As defaults they take the host work out of every admission, so an admission's checkpoint restore waited a
-  decode slot's commit event at the moment the serve thread captured that slot's verify window - a wait HIP forbids
-  ("operation not permitted on an event last recorded in a capturing stream"), and the failed wait poisoned the
-  capture: the engine exited and both in-flight requests were lost. The switches stay opt-in and every byte they
-  move is the same; the entry above keeps the packed Q8_0 layout and the DFlash2 window cap, and gives back the four
-  rows' share - never measured apart - of its lone 12 % / 30K reads 13 %. The structural fix (the commit event
-  recorded on a stream no capture ever claims) is owed for 1.3.8.
+- **Fixed: an RX 9070 XT (and any HIP card) could end the engine on a checkpoint restore beside a decoding slot**
+  ("operation not permitted on an event last recorded in a capturing stream" / "operation failed due to a previous
+  error during capture"; the engine exited and the in-flight requests were lost; about every 5 minutes under heavy
+  agent load with more conversations than slots). HIP rejects a wait on any event whose last record was on a stream
+  that is capturing at that moment, and the failed wait breaks the capture; CUDA only rejects events recorded inside a
+  capture, so NVIDIA cards never hit it. A slot's deferred-commit event is now recorded on a stream no capture uses
+  (same completion point, same tokens), and on HIP the five blocking copies that can run beside a capture (slot
+  pregrow, read fit, layer pause) are queued and waited instead. The four batch-stack switches
+  (`SAGUARO_CKPT_POOL`, `SAGUARO_SLOT_CKPT_MOVE`, `SAGUARO_SLOT_COPY_DIRECT`, `SAGUARO_SLOT_COPY_BATCHSYNC`) stay
+  opt-in on RDNA4: as defaults they measured no gain.
 - **An agent's next question no longer makes the whole conversation be read again.** Agents (opencode, Hermes) send the chat back with
   the answer re-written - the reasoning left out, a tool call's arguments in another order - and the tokens stopped matching, so a long
   conversation was read from the start every turn: 48 s to the first token at 262K tokens, against 0.27 s when they matched. The answer
