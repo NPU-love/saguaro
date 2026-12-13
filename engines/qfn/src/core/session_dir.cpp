@@ -891,12 +891,21 @@ bool SessionDir::already_saved(const std::shared_ptr<SessionTurnTrack>& track, c
 bool SessionDir::land_turn(const std::shared_ptr<SessionTurnTrack>& track) {
     if (!track) return false;
     std::lock_guard<std::mutex> lk(mu_);
-    size_t last = turn_jobs_.size();
-    for (size_t i = 0; i < turn_jobs_.size(); ++i)
-        if (turn_jobs_[i].track == track) last = i;
-    if (last == turn_jobs_.size()) return false;
+    // the track's saves go to the front, in their order, due now; the other places' saves keep their delay
+    // (the writer takes the front only: a save left behind a not-yet-due one would wait out that one's delay)
     const auto now = std::chrono::steady_clock::now();
-    for (size_t i = 0; i <= last; ++i) turn_jobs_[i].due = std::min(turn_jobs_[i].due, now);
+    const auto mid = std::stable_partition(turn_jobs_.begin(), turn_jobs_.end(),
+                                           [&](const SessionTurnJob& j) { return j.track == track; });
+    if (mid == turn_jobs_.begin()) return false;
+    double early_s = 0.0;
+    for (auto it = turn_jobs_.begin(); it != mid; ++it) {
+        if (it->due > now) early_s = std::max(early_s, std::chrono::duration<double>(it->due - now).count());
+        it->due = std::min(it->due, now);
+    }
+    char b[200];
+    std::snprintf(b, sizeof b, "turn save (%s) lands now: its place is taken (%zu queued, %.0f s before its delay)",
+                  turn_jobs_.front().label.c_str(), (size_t) (mid - turn_jobs_.begin()), early_s);
+    say(b);
     cv_.notify_all();
     return true;
 }

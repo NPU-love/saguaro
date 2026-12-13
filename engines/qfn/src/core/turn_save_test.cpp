@@ -368,19 +368,19 @@ int main() {
             sd.cancel_turn(tr.get(), "went on", true);
             sd.flush();
             check(tr->saved_tokens.load() == 3400 && !tr->gapped.load(), "go-on does not drop a whole capture");
-            // go-away drops every queued save of the track, whole included: a parked conversation's file is
-            // written by its park, a one-shot's is skipped whole (the delay's target)
+            // a park drops every queued save of the track, whole included: the parked image is written behind
+            // (TurnHold::reset_parked; a conversation that goes away UNparked lands its saves - land_turn, below)
             Live live3;
             live3.turn(0, 2000, 3);
             auto tr3 = std::make_shared<SessionTurnTrack>();
             SessionTurnJob j5;
             j5.turn = live3.capture(0); j5.track = tr3; j5.seq = 1; j5.base_seq = 0; j5.label = "slot3";
             sd.write_turn(std::move(j5));
-            sd.cancel_turn(tr3.get(), "went away");
+            sd.cancel_turn(tr3.get(), "parked");
             sd.flush();
             check(sd.files() == 1 && tr3->gapped.load() && tr3->saved_tokens.load() == -1,
-                  "go-away drops the one-shot's whole capture: its file is never written");
-            check(event_has("sess_why=went away"), "the go-away drop is noted");
+                  "a park drops the turn save's whole capture: its park's image stands for it");
+            check(event_has("sess_why=parked"), "the park's drop is noted");
             // a slot taken by another conversation: persist_slot lands the queued save (land_turn) instead of
             // writing, so the handover's go-away that follows must leave it - the conversation's only copy (the
             // 0-reused next turns of the 1.3.7-rc8 Mac load: the save was skipped for it, then dropped)
@@ -396,6 +396,48 @@ int main() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             check(!tr4->gapped.load() && tr4->saved_tokens.load() == 2500 && sd.files() == 2,
                   "land_turn: the handover's go-away leaves the landed save, written before its delay");
+            // 1.3.7 handover (the rc8 rotation, 1,485 drops in 3 h on mangonel): conversation A's turn 1 landed,
+            // its turn 2 a delta waiting out the delay, conversation B's save queued AHEAD of it.  Another
+            // conversation takes A's slot: persist_slot sees the queued save, TurnHold::reset lands it (land_turn;
+            // the old reset cancelled it as "went away" - nothing parked, nothing on disk, the next turn read from
+            // 0).  A's delta lands at once onto its file; B keeps its delay (the write-behind's purpose).
+            Live la, lb;
+            la.turn(0, 4000, 5);
+            auto ta = std::make_shared<SessionTurnTrack>();
+            SessionTurnJob a1;
+            a1.turn = la.capture(0); a1.track = ta; a1.seq = 1; a1.base_seq = 0; a1.label = "slot5";
+            sd.write_turn(std::move(a1));
+            sd.flush();
+            check(ta->saved_tokens.load() == 4000, "handover: A's first turn is on disk");
+            lb.turn(0, 1500, 6);
+            auto tb = std::make_shared<SessionTurnTrack>();
+            SessionTurnJob b1;
+            b1.turn = lb.capture(0); b1.track = tb; b1.seq = 1; b1.base_seq = 0; b1.label = "slot6";
+            sd.write_turn(std::move(b1));
+            la.turn(4000, 5200, 5);   // A's second turn: its prompt and reply appended
+            const SavedConversation a_turn2 = la.s;
+            SessionTurnJob a2;
+            a2.turn = la.capture(4000); a2.track = ta; a2.seq = 2; a2.base_seq = 1; a2.label = "slot5";
+            check(a2.turn->delta(), "handover: A's second turn save is a delta");
+            sd.write_turn(std::move(a2));
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            check(ta->saved_tokens.load() == 4000 && tb->saved_tokens.load() == -1, "handover: both saves wait out the delay");
+            check(sd.land_turn(ta), "handover: A's queued save is found (persist_slot writes nothing of its own)");
+            sd.cancel_turn(ta.get(), "went away");   // (a later cancel - the old reset's - leaves a landed save)
+            for (int i = 0; i < 200 && ta->saved_tokens.load() != 5200; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            check(ta->saved_tokens.load() == 5200 && !ta->gapped.load() && !ta->broken.load(),
+                  "handover: A's delta lands now, before its delay, onto its file");
+            check(file_is(ta->path, a_turn2), "handover: A's file holds its whole second turn");
+            std::vector<int32_t> a_next = a_turn2.live.ids;   // (its third prompt: the conversation and more)
+            for (int32_t i = 0; i < 300; ++i) a_next.push_back(9000 + i);
+            check(sd.best_tokens(a_next, {}, false) == 5200,
+                  "handover: A's next turn reuses all 5,200 tokens from the folder (not 0)");
+            check(tb->saved_tokens.load() == -1, "handover: B, queued ahead of A, keeps its delay");
+            check(heard("turn save (slot5) lands now: its place is taken"), "handover: the landing is logged");
+            check(!sd.land_turn(ta), "handover: nothing of A is queued any more");
+            sd.flush();
+            check(tb->saved_tokens.load() == 1500, "handover: B lands at its own time (here: the flush)");
         }
         {   // the minimum length: a shorter conversation is not saved at its turns
             SessionDir::Options o3 = o2;
