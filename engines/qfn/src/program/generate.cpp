@@ -130,6 +130,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/program/logits_selection.hpp"
 #include "strata/program/conv_cache.hpp"
 #include "strata/program/slot_idle.hpp"
+#include "strata/program/slot_budget_order.hpp"   // PLAN-p40-slot-budget-order: the give decision the load-time budget shrink waits on
 #include "strata/program/idle_reclaim.hpp"
 #include "strata/program/eidle_park.hpp"
 #include "strata/program/split_rules.hpp"
@@ -6949,6 +6950,41 @@ int main(int argc, char** argv) {
             }
             slot_buf[k].resize(keep);
         };
+        // PLAN-p40-slot-budget-order step 1: SAGUARO_ELASTIC_IDLE's shrink of the slot budget made at load is only
+        // sound when the give path (SAGUARO_ELASTIC_SLOTS_GIVE) will run to fill it back as the slots grow.  Without
+        // give-back the cache holds the rest forever, and the top-up below (the "SAGUARO_ELASTIC_IDLE needs
+        // SAGUARO_ELASTIC_SLOTS_GIVE" WARNING) makes the budget up out of the VRAM the verify windows need - Paul's
+        // P40: budget 124 MiB at load, the top-up ate the last free VRAM, the first request's window graph
+        // instantiate OOM'd at 2 MiB free.  Decide now, from what the load knows, with the give decision's own
+        // conditions (slot_budget_order.hpp): without give-back the budget stays whole and the expert cache is sized
+        // around it.  A no-op where the give runs (the shrink stands exactly as it was).
+        strata::program::slot_budget_order::GiveOrder give_order;
+        std::string give_order_why;
+        bool give_order_ok = false;
+        if (elastic_idle_env()) {
+            // the cache's shape at its open below: --vram-elastic's segments (the same downgrade the cache's open
+            // applies: serve, one GPU, no helper caches, a segment of at least 64 MiB, NVIDIA), and the VMM of every
+            // card a cache opens on (the primary's - xcache opens on the engine's own thread - and the stages')
+            bool segmented = o.vram_elastic && o.serve && !multi_gpu && !remote_caches && o.vram_segment_mib >= 64;
+#if defined(SAGUARO_USE_HIP)
+            segmented = false;   // a segmented expert cache is NVIDIA-only for now (expert_cache.cpp)
+#endif
+            bool vmm_every = strata::core::vmm_available(primary_device);
+            for (const auto& st : stages) vmm_every = vmm_every && strata::core::vmm_available(st->dev);
+            give_order.give_env = elastic_give_env();
+            give_order.adapt_async = o.adapt_async != 0;
+            give_order.prefill_head_alias = o.prefill_head_alias;
+            give_order.cache_segmented = segmented;
+            give_order.vmm_every_card = vmm_every;
+            give_order.no_pool = o.no_pool;
+            give_order.no_capture = o.no_capture;
+            give_order.no_token_graph = o.no_token_graph;
+            give_order.dump_layers = !o.dump_layers.empty();
+            give_order.dump_halves = !o.dump_halves.empty();
+            give_order.profile_empty = profile.empty();
+            give_order.cache_empty = o.expert_cache == 0;
+            give_order_ok = strata::program::slot_budget_order::give_runs(give_order, give_order_why);
+        }
         int fit = o.batch;   // the slots every stage could carve
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
             const int dev = k == 0 ? 0 : stages[k - 1]->dev;
@@ -7007,13 +7043,23 @@ int main(int argc, char** argv) {
                     std::min<uint64_t>((uint64_t) elastic_slots_env("SAGUARO_ELASTIC_SLOTS_MIB", 1024) << 20, reserved);
                 uint64_t want = full;
                 if (elastic_idle_env()) {   // SAGUARO_ELASTIC_IDLE: the first cells and a spare; the expert cache holds the rest
-                    uint64_t first = 0;
-                    for (auto& u : bslot_ss[k])
-                        first += (uint64_t) strata::core::session_slot_need(*u, 1) * strata::core::vmm_granularity(dev);
-                    want = std::min<uint64_t>(full, first + ((uint64_t) elastic_slots_env("SAGUARO_ELASTIC_IDLE_SPARE_MIB", 64) << 20));
-                    std::fprintf(stderr, "saguaro generate: SAGUARO_ELASTIC_IDLE: CUDA%d's slot budget is %.0f MiB at load "
-                                         "instead of %.0f MiB; the expert cache holds the rest until the slots need it\n",
-                                 dev, (double) want / 1048576.0, (double) full / 1048576.0);
+                    // PLAN-p40-slot-budget-order step 1: only when the give path will run (decided above, from the
+                    // load's own knowledge) - without give-back the budget stays whole and the cache is sized around it
+                    if (give_order_ok) {
+                        uint64_t first = 0;
+                        for (auto& u : bslot_ss[k])
+                            first += (uint64_t) strata::core::session_slot_need(*u, 1) * strata::core::vmm_granularity(dev);
+                        want = std::min<uint64_t>(full, first + ((uint64_t) elastic_slots_env("SAGUARO_ELASTIC_IDLE_SPARE_MIB", 64) << 20));
+                        std::fprintf(stderr, "saguaro generate: SAGUARO_ELASTIC_IDLE: CUDA%d's slot budget is %.0f MiB at load "
+                                             "instead of %.0f MiB; the expert cache holds the rest until the slots need it\n",
+                                     dev, (double) want / 1048576.0, (double) full / 1048576.0);
+                    } else {
+                        std::fprintf(stderr, "saguaro generate: SAGUARO_ELASTIC_IDLE is not taken at load on CUDA%d: %s; "
+                                             "the slot budget stays at %.0f MiB and the expert cache is sized around it "
+                                             "(without a give path to fill it back, making the budget up later would eat "
+                                             "the VRAM the verify windows need)\n",
+                                     dev, give_order_why.c_str(), (double) full / 1048576.0);
+                    }
                 }
                 budget = strata::core::qsa_slot_budget_add(dev, want);
                 for (size_t b = 0; b < bslot_ss[k].size(); ++b)
@@ -8578,7 +8624,11 @@ int main(int argc, char** argv) {
         const auto& lay = strata::kernels::cpu::expert_layout();
         const int asked = o.expert_cache;
         const uint64_t budget = (uint64_t) asked * lay.max_blob;
-        size_t free_room = free_b > ((size_t) o.vram_reserve_mib << 20) ? free_b - ((size_t) o.vram_reserve_mib << 20) : 0;
+        // PLAN-p40-slot-budget-order step 2: the same reserve the auto sizing keeps above (vram_reserve + the prompt
+        // path's own buffers + the drafter's heads + the pipeline's first window), not the reserve alone - growing
+        // past the auto size with less would take the room those need after the cache
+        const size_t keep_free = (size_t) ((((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first);
+        size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         uint64_t sum = 0;
         for (int64_t l = 0; l < g.n_layers; ++l)
@@ -8607,7 +8657,12 @@ int main(int argc, char** argv) {
         // held one slot fewer than asked (--expert-cache 1: none)
         const uint64_t budget = (uint64_t) o.expert_cache * ((lay.max_blob + 255) / 256 * 256);
         uint64_t used = 0;
-        const size_t keep_free = ((size_t) o.vram_reserve_mib << 20) + (size_t) pipe_first;
+        // PLAN-p40-slot-budget-order step 2: the same reserve the auto sizing keeps above (vram_reserve + the prompt
+        // path's own buffers + the drafter's heads + the pipeline's first window), not the reserve alone - this is
+        // the branch that grew Paul's cache past the auto size (8681 -> 9581 slots), and the room it kept was short
+        // by prefill_mib and mtp_bind: what is allocated after the cache - the verify windows' graphs, the drafter's
+        // heads - came out of it
+        const size_t keep_free = (size_t) ((((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first);
         size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         for (const auto& pr : profile) {
@@ -16751,11 +16806,87 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const uint64_t full =
                     std::min<uint64_t>((uint64_t) elastic_slots_env("SAGUARO_ELASTIC_SLOTS_MIB", 1024) << 20, reserved);
                 strata::core::qsa_slot_budget(eslot_dev(k), bt, bf);
+                // PLAN-p40-slot-budget-order step 1: the load kept the budget whole (no give path to fill it back),
+                // so there is nothing to make up - and no WARNING saying the top-up ate the windows' room
+                if (bt >= full) continue;
                 const uint64_t got = full > bt ? strata::core::qsa_slot_budget_add(eslot_dev(k), full - bt) : 0;
                 std::fprintf(stderr, "saguaro batch: WARNING: SAGUARO_ELASTIC_IDLE needs SAGUARO_ELASTIC_SLOTS_GIVE: CUDA%d's "
-                                     "slot budget made up to %.0f of %.0f MiB\n", eslot_dev(k),
-                             (double) (bt + got) / 1048576.0, (double) full / 1048576.0);
+                                      "slot budget made up to %.0f of %.0f MiB\n", eslot_dev(k),
+                              (double) (bt + got) / 1048576.0, (double) full / 1048576.0);
             }
+        // PLAN-p40-slot-budget-order step 3: a start-time check - if the verify windows cannot be instantiated in
+        // what is left on a card (the bars the "VRAM free with everything loaded" lines use: 256 MiB on CUDA0, 512
+        // on a later card, whose window graphs are captured on first use and need room too), the room comes back
+        // now, while nothing runs: CUDA0's cache when it is --vram-elastic's segmented one (its tail segments give
+        // back and the residency table follows them down, as the VRAM command does - an evicted expert answers from
+        // the source as any miss would), then the slot budget's free chunks (unmapped by definition, so releasing
+        // them never unmaps a slot's state).  Without this the first request's window graph instantiate OOMs -
+        // Paul's P40: 2 MiB free.  A no-op where the give path runs (the relief hook and the free-to-driver trim
+        // cover a running server there) and where every card has its room.
+        if (eslots_on && !give_on) {
+            for (size_t k = 0; k < bslot_ss.size(); ++k) {
+                const int dev = eslot_dev(k);
+                // CUDA0's reading is the engine's own card's, as the "everything loaded" line's is; a stage's is its own
+                const strata::core::OnDevice on(k == 0 ? -1 : dev);
+                const int64_t want_mib = k == 0 ? 256 : 512;
+                size_t free_b = 0, total_b = 0;
+                if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) { (void) cudaGetLastError(); continue; }
+                const int64_t short_b = (want_mib << 20) - (int64_t) free_b;
+                if (short_b <= 0) continue;
+                int64_t given_b = 0;
+                std::string how;
+                if (k == 0 && xcache.segmented()) {
+                    const int64_t floor_b = xcache.bytes_of(std::min<int64_t>(xcache.full_slots(), give_floor));
+                    const int64_t mapped = xcache.mapped_bytes();
+                    int64_t keep = mapped - short_b;
+                    if (keep < floor_b) keep = floor_b;
+                    std::string e;
+                    if (xcache.shrink(keep, e)) {
+                        const int64_t live = xcache.slots();
+                        for (size_t i = 0; i < host_res.size(); ++i)
+                            if (host_res[i] >= live) host_res[i] = strata::core::kNotResident;
+                        res_upload();
+                        given_b = mapped - xcache.mapped_bytes();
+                        if (given_b > 0) how = "the expert cache's tail";
+                    } else {
+                        std::fprintf(stderr, "saguaro serve: WARNING: CUDA0: the expert cache's tail would not give "
+                                             "room back at load: %s\n", e.c_str());
+                    }
+                }
+                const int64_t short_now = short_b - given_b;
+                const uint64_t G = strata::core::vmm_granularity(dev);
+                if (short_now > 0 && G != 0) {
+                    int64_t fr = 0, made = 0;
+                    strata::core::qsa_slot_budget_chunks(dev, &fr, &made);
+                    const int64_t n = std::min<int64_t>(fr, (short_now + (int64_t) G - 1) / (int64_t) G);
+                    if (n > 0) {
+                        const int64_t rel = strata::core::qsa_slot_budget_release(dev, n);
+                        // P124e round 9 (the free-to-driver's own wait): the released chunks' physical memory is
+                        // reclaimed when the card's work has drained
+                        if (rel > 0) strata::core::device_sync();
+                        given_b += rel * (int64_t) G;
+                        how += how.empty() ? "the slot budget's free chunks" : " and the slot budget's free chunks";
+                    }
+                }
+                size_t free_after = 0, total_after = 0;
+                const bool reread = cudaMemGetInfo(&free_after, &total_after) == cudaSuccess;
+                if (!reread) (void) cudaGetLastError();
+                const int64_t now_b = reread ? (int64_t) free_after : (int64_t) free_b + given_b;
+                if (given_b > 0) {
+                    std::fprintf(stderr, "saguaro serve: CUDA%d: %lld MiB of VRAM free with everything loaded was under "
+                                         "the %lld MiB the verify windows need: gave %lld MiB back at load (%s), %lld MiB "
+                                         "free now\n", dev, (long long) ((int64_t) free_b >> 20), (long long) want_mib,
+                                 (long long) (given_b >> 20), how.c_str(), (long long) (now_b >> 20));
+                }
+                if (now_b < (want_mib << 20))
+                    std::fprintf(stderr, "saguaro serve: WARNING: CUDA%d: %lld MiB of VRAM free with everything loaded "
+                                         "is under the %lld MiB the verify windows need%s: the first request's verify "
+                                         "window may not instantiate. Close other programs that use the GPU, lower "
+                                         "--max-context, or add --vram-reserve-mib to the config's args\n",
+                                 dev, (long long) (now_b >> 20), (long long) want_mib,
+                                 given_b > 0 ? " even after the room given back at load" : "");
+            }
+        }
         const bool eidle_on = eslots_on && give_on && elastic_idle_env();
         // per card, the slot budget, its free part and what the expert cache can still give it (SAGUARO_ELASTIC_SLOTS_GIVE,
         // down to give_floor) on stdout whenever they change (the server's context memory):
