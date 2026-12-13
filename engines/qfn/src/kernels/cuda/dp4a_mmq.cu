@@ -120,7 +120,7 @@ __global__ void quantize_scatter_kernel(const float* __restrict__ x, const int32
 // ---- the tile GEMM ----
 template <int KIND>
 __global__ void __launch_bounds__(256) tile_kernel(
-        const uint8_t* __restrict__ w, const void* const* __restrict__ tab, size_t expert_bytes,
+        const uint8_t* __restrict__ w, Tab tab, bool use_tab, size_t expert_bytes,
         int64_t row_bytes, int64_t w_rows, int64_t w_cols, const int32_t* __restrict__ bounds,
         const int32_t* __restrict__ ids, const uint8_t* __restrict__ xq, float* __restrict__ dst, int64_t ld_dst,
         int64_t xq_stride) {
@@ -146,7 +146,9 @@ __global__ void __launch_bounds__(256) tile_kernel(
     const int j = tok0 + lane;
     const bool live = j < col_high;
 
-    const uint8_t* base = tab ? (const uint8_t*) tab[e] : (const uint8_t*) w + (size_t) e * expert_bytes;
+    // the table comes IN as a kernel parameter (by value, issue #13): expert_base reads tab.p[e] from parameter
+    // space, never through a pointer into the host's memory
+    const uint8_t* base = expert_base(w, tab, use_tab, e, expert_bytes);
 
     float acc[ROWS_W];
 #pragma unroll
@@ -236,9 +238,10 @@ void run(const Launch& l, void* stream) {
                     (unsigned) ((l.max_rows + TILE_TOK - 1) / TILE_TOK));
     const int64_t xs = q8_row_bytes(l.w_cols);
     const cudaStream_t s = (cudaStream_t) stream;
-#define STRATA_DP4A_RUN(K)                                                        \
-    tile_kernel<K><<<grid, 256, 0, s>>>((const uint8_t*) l.w, l.tab, l.expert_bytes, rb, l.w_rows, l.w_cols,        \
-                                        l.bounds, l.ids, (const uint8_t*) l.xq, l.dst, l.ld_dst, xs)
+#define STRATA_DP4A_RUN(K)                                                                        \
+    tile_kernel<K><<<grid, 256, 0, s>>>((const uint8_t*) l.w, l.tab, l.has_tab, l.expert_bytes,   \
+                                        rb, l.w_rows, l.w_cols, l.bounds, l.ids,                   \
+                                        (const uint8_t*) l.xq, l.dst, l.ld_dst, xs)
     switch (kind) {
         case dp4a::KIND_Q4_K: STRATA_DP4A_RUN(dp4a::KIND_Q4_K); break;
         case dp4a::KIND_Q5_K: STRATA_DP4A_RUN(dp4a::KIND_Q5_K); break;
