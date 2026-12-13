@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""bench/card-138/table.py - the 1.3.8 card batch's OUTPUT: one results table per host and a keep/drop line
+per port.  Formatting and the verdict rule only - no card, no server, nothing run, so the rule can be read
+and checked off-card (and re-checked when a row is added to ports.py).
+
+    python3 bench/card-138/table.py --host mangonel --demo     # the table's shape with dummy figures
+    python3 bench/card-138/table.py --host p40 --figures F.json
+
+The plan (PLAN-card-prep-138.md) asks for exactly two outputs: "one results table per host + a keep/drop
+line per port".  The table's columns are the plan's arms - the 8K and 32K reads, the solo 512-token decode,
+the two chats at once, the resumed turn's TTFT - plus the switch, the exactness gate and the verdict.
+
+The keep/drop rule, and why it is what it is:
+
+  KEEP         the port's on-arm answers byte-for-byte what the off-arm answers (a port that claims exact)
+               AND the decode is at least `band` percent faster.  The house rule for a switch that may move
+               its default (zerocopy-combine's report: "default on only if exact AND faster"; int-138a's
+               table: "every new switch defaults off unless its report proved exact + faster").
+  KEEP-NEUTRAL exact, and the speed is inside the band: nothing to change, the port stands as shipped.
+  KEEP-SLOWER  exact, and the on-arm is more than `band` percent slower: the switch stays off (the figure
+               is the reason, and the row carries it).
+  DROP-DIFFERS the answers differ on a port that claims byte-equal: a bug, not a tuning difference.
+  NEEDS-KL     the port does not claim exact: the speed and the agreement are reported, the KL gate
+               (tools/qfn/kl.py, printed with the row) decides - the batch never calls this a keep.
+  NO-SWITCH    the port has no switch: nothing to A/B, its row rides the baseline load's numbers.
+  PLACEHOLDER  the Engram-table arm (plans/later/engram-table-bf16 is not in this tree): listed, planned,
+               never measured.
+
+A figure the run did not produce is "-" and the row says so; an over-budget load is marked in the note
+rather than hidden, because an over-budget figure is still a figure but the manager must know.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+
+ROW_HEAD = ("| port | host | switch | decode tok/s off->on (delta) | 8K read | 32K read | 2 chats total "
+            "tok/s | TTFT ms off->on | exactness | verdict | note |")
+ROW_SEP = "|" + "-" * (len(ROW_HEAD) - 2) + "|"
+
+VERDICTS = ("KEEP", "KEEP-NEUTRAL", "KEEP-SLOWER", "DROP-DIFFERS", "NEEDS-KL", "NO-SWITCH", "PLACEHOLDER",
+            "NOT-MEASURED")
+
+
+def _num(x, fmt="%s"):
+    return "-" if x is None else fmt % x
+
+
+def delta_pct(off, on):
+    if not off or on is None:
+        return None
+    return (on - off) / off * 100.0
+
+
+def verdict(fig, port, band=2.0):
+    """The keep/drop word for one port's figures (see the module docstring).  `fig` is None when the port was
+    not measured (a no-switch port, a placeholder, a load that failed)."""
+    if port["name"] == "engram-table-bf16":
+        return "PLACEHOLDER"
+    if port.get("read_at") == "none":
+        return "NO-SWITCH"
+    if fig is None:
+        return "NOT-MEASURED"
+    if port.get("exact") is False:
+        return "NEEDS-KL"
+    if fig.get("identical") is False:
+        return "DROP-DIFFERS"
+    d = fig.get("decode_delta")
+    if d is None:
+        return "NOT-MEASURED"
+    if d >= band:
+        return "KEEP"
+    if d <= -band:
+        return "KEEP-SLOWER"
+    return "KEEP-NEUTRAL"
+
+
+def row(port, host, fig, band=2.0, note=""):
+    """One results row.  `fig` is the port's {off: {...}, on: {...}, identical, decode_delta} or None."""
+    sw = port.get("switch") or ("- " if port.get("read_at") == "config" else "-")
+    v = verdict(fig, port, band)
+    if fig is None:
+        return ("| %s | %s | %s | - | - | - | - | - | %s | %s | %s |"
+                % (port["name"], host, sw, "-" if port.get("exact") is not False else "kl-owed", v,
+                   note or port.get("note", "-")))
+    off, on = fig.get("off") or {}, fig.get("on") or {}
+    decode = "-"
+    if off.get("decode_tps") is not None and on.get("decode_tps") is not None:
+        decode = "%s->%s (%+.1f%%)" % (off["decode_tps"], on["decode_tps"], fig.get("decode_delta") or 0.0)
+    if port.get("exact") is False:
+        exact = "kl-owed"
+    elif fig.get("identical") is False:
+        exact = "DIFFERS"
+    elif fig.get("identical") is True:
+        exact = "byte equal"
+    else:
+        exact = "?"
+    return ("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |"
+            % (port["name"], host, sw, decode,
+               _num(off.get("read8k_tps")), _num(off.get("read32k_tps")),
+               _num(on.get("chats_total_tps")),
+               "%s->%s" % (_num(off.get("ttft_ms")), _num(on.get("ttft_ms"))),
+               exact, v, note or "-"))
+
+
+def keep_drop_line(port, host, fig, band=2.0):
+    """The plan's second output: one line per port saying what to do with the switch."""
+    v = verdict(fig, port, band)
+    sw = port.get("switch")
+    if v == "PLACEHOLDER":
+        return "%s/%s: PLACEHOLDER - the Engram-table speed arm (plans/later/engram-table-bf16); nothing run" % (host, port["name"])
+    if v == "NO-SWITCH":
+        return "%s/%s: no switch - nothing to grade; its figures ride the baseline load" % (host, port["name"])
+    if v == "NOT-MEASURED":
+        return "%s/%s: NOT MEASURED - the load did not produce figures; re-run it" % (host, port["name"])
+    if v == "NEEDS-KL":
+        return ("%s/%s: NEEDS THE KL GATE - the port does not claim byte-equal answers; the speed and the "
+                "agreement are in the row, tools/qfn/kl.py decides" % (host, port["name"]))
+    if v == "DROP-DIFFERS":
+        return ("%s/%s: DROP - the answers differ on a port that claims byte-equal (%s); a bug, not a tuning "
+                "difference" % (host, port["name"], fig.get("first_diff") or "see the row"))
+    if v == "KEEP":
+        return ("%s/%s: KEEP and flip the default - exact and %+.1f%% on decode" %
+                (host, port["name"], fig.get("decode_delta") or 0.0))
+    if v == "KEEP-SLOWER":
+        return ("%s/%s: keep the switch OFF - exact but %+.1f%% on decode" %
+                (host, port["name"], fig.get("decode_delta") or 0.0))
+    return ("%s/%s: KEEP-NEUTRAL - exact and %+.1f%% on decode: nothing to change, it stands as shipped" %
+            (host, port["name"], fig.get("decode_delta") or 0.0))
+
+
+def render(host, rows, band=2.0, title=None):
+    """The host's table + its keep/drop lines.  `rows` is [(port, fig, note)]."""
+    out = [title or ("# card-138 on %s" % host), "", ROW_HEAD, ROW_SEP]
+    for port, fig, note in rows:
+        out.append(row(port, host, fig, band, note))
+    out.append("")
+    out.append("## keep / drop")
+    out.append("")
+    for port, fig, note in rows:
+        out.append("- " + keep_drop_line(port, host, fig, band))
+    return "\n".join(out) + "\n"
+
+
+def update_results(path, text):
+    """The host's table into a results file: the section under '## <host>' is replaced, the file is created
+    with a header when absent (the manager's per-host results file; port_batch.py's update_results shape)."""
+    from pathlib import Path
+    p = Path(path)
+    head = "# card-138 results - one table per host, one keep/drop line per port"
+    lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else [head]
+    marker = "## %s" % (text.splitlines()[0].split()[-1] if text else "")
+    start = next((i for i, ln in enumerate(lines) if ln.strip() == marker), None)
+    block = text.rstrip("\n").splitlines()
+    if start is None:
+        lines += [""] + block
+    else:
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+        lines[start:end] = block
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return p
+
+
+# ------------------------------------------------------------------------------------------------ demo
+def _demoFig(off_dec, on_dec, identical=True):
+    return {"off": {"decode_tps": off_dec, "read8k_tps": 900.0, "read32k_tps": 800.0, "ttft_ms": 42.0},
+            "on": {"decode_tps": on_dec, "read8k_tps": 905.0, "read32k_tps": 810.0, "ttft_ms": 40.0,
+                   "chats_total_tps": 120.0},
+            "identical": identical, "decode_delta": delta_pct(off_dec, on_dec),
+            "first_diff": "arm decode512: 'the' vs 'then'"}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", default="mangonel", help="the host class (the table's host column)")
+    ap.add_argument("--figures", help="a results.json the runner wrote (the figures come from it)")
+    ap.add_argument("--demo", action="store_true", help="the table's shape with dummy figures")
+    ap.add_argument("--band", type=float, default=2.0, help="the neutral band, percent (default 2.0)")
+    ap.add_argument("--results", help="a results file to update (the table also prints)")
+    a = ap.parse_args(argv)
+
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ports
+
+    rows = ports.in_scope(a.host)
+    figs = {}
+    if a.figures:
+        data = json.loads(Path(a.figures).read_text(encoding="utf-8"))
+        figs = data.get("figures") or {}
+    if a.demo:
+        figs = {p["name"]: _demoFig(90.0, 95.0) for p in rows if p.get("read_at") != "none"}
+        figs["schema-refs"] = _demoFig(90.0, 80.0, identical=False)
+        figs["mtp-q4-minp"] = _demoFig(88.0, 93.0)
+
+    out = []
+    for p in rows:
+        out.append((p, figs.get(p["name"]), ""))
+    text = render(a.host, out, a.band)
+    print(text)
+    if a.results:
+        print("updated", update_results(a.results, text))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
