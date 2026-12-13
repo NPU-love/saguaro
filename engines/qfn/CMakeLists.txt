@@ -1993,6 +1993,11 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(commit_watch_test tests/core/commit_watch_test.cpp)
   target_include_directories(commit_watch_test PRIVATE include)
   add_test(NAME commit_watch_test COMMAND commit_watch_test)
+  # opus-capture-fix2: a kept idle slot's trim restarts its K/V residency - the streamed map's resolve over a slot pool
+  # whose mapped page slots follow the grows and trims, replaying the 1.3.7 mortar soak's turns (CPU, no device)
+  add_executable(slot_residency_test tests/core/slot_residency_test.cpp)
+  target_include_directories(slot_residency_test PRIVATE include)
+  add_test(NAME slot_residency_test COMMAND slot_residency_test)
   # qe2 idea 9: the async log - the bounded line queue (order, the cut, drop-oldest with its count) and the whole
   # --serve path with a pipe for the journal: a stalled reader drops lines instead of stalling a step (CPU, threads)
   add_executable(async_log_test tests/core/async_log_test.cpp)
