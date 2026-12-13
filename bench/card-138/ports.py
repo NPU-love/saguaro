@@ -349,10 +349,12 @@ def loads(host: str, rows: list, pack: int = 1, reps: int = 1) -> list:
 
     # the on-loads: one toggle per load at pack 1, a chunk per load above it.  A port the table marks
     # independent=False keeps a load of its own even when packed - sharing is the table's licence, not a guess.
+    # At pack 1 EVERY switch port gets its own load (the independent flag only ever licenses sharing).
     solo = [p for p in switch_rows if not p["independent"]]
     packable = [p for p in switch_rows if p["independent"]]
-    chunks = [([p], f"{p['switch']}={p['on']}, every other switch at its off value") for p in solo]
+    chunks = [([p], f"{p['switch']}={p['on']}, every other switch at its off value") for p in switch_rows]
     if pack > 1:
+        chunks = [([p], f"{p['switch']}={p['on']}, every other switch at its off value") for p in solo]
         for i in range(0, len(packable), pack):
             chunk = packable[i:i + pack]
             mates = [q["name"] for q in chunk[1:]]
