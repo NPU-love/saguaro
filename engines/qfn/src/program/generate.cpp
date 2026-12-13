@@ -20521,16 +20521,22 @@ vs.d_skip_usage = gs.d_skip_usage;
         // resumes) beside the new ones; the solo path's hand-off to a slot copies the chain's kept ones.
         // SAGUARO_CKPT_SPREAD (off by default; Ken 12-02) replaces the bucket thinning with the SPREAD rule (core::spread_keep:
         // the newest two and one checkpoint every N tokens back to the START, Q11), which keeps a point near any cut.
+        // PLAN-turn3-reasoning-prefix: with BOTH knobs off the settle keeps one old point beside the new ones -
+        // the deepest the new prompt still starts with (slot_grid_settle_off): the previous turn's end-of-prompt
+        // restore point, so a re-render that drops an earlier turn's reasoning (the template keeps it only on and
+        // after the last user turn; an agent client often leaves it out of the history it sends back) still
+        // resumes at the last turn boundary before its divergence instead of from 0.
         const int slot_grid_buckets = slot_grid_buckets_env();
         const int64_t ckpt_spread = strata::core::checkpoint_spread_tokens();
         // the slot's checkpoints after an admission: its old ones the prompt still starts with (at or below `resume`)
-        // and the new grid ones, thinned; the rest go back to the pool (both knobs off: none are kept)
+        // and the new grid ones, thinned; the rest go back to the pool (both knobs off: the newest old one and the
+        // new ones are kept, slot_grid_settle_off)
         auto slot_grid_settle = [&](std::vector<ConvCheckpoint>& old, int64_t resume, const std::vector<int64_t>& ids,
                                     std::vector<ConvCheckpoint>& fresh) -> std::vector<ConvCheckpoint> {
             std::vector<ConvCheckpoint> cand, out;
             for (ConvCheckpoint& c : old) {
                 const int64_t L = (int64_t) c.ids.size();
-                bool ok = (ckpt_spread > 0 || slot_grid_buckets >= 2) && L > 0 && L <= resume &&
+                bool ok = L > 0 && L <= resume &&
                           L <= (int64_t) ids.size() && c.imgs.empty() &&
                           c.stage_parts.size() == stages.size();
                 for (int64_t i = 0; ok && i < L; ++i) ok = c.ids[(size_t) i] == (int32_t) ids[(size_t) i];
@@ -20542,23 +20548,27 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
             }
             old.clear();
+            const size_t fresh_from = cand.size();
             for (ConvCheckpoint& c : fresh) cand.push_back(std::move(c));
             fresh.clear();
             // spread_keep anchors its targets at the DEEPEST item, so it wants the lengths ascending - and the slot's
             // chain is not: a read appends its grid points and then the message / turn checkpoints unconditionally, so
             // the last item can be shallower than an older grid point, the walk stops at floor(lens[n-1]/spacing) and
             // that deeper point is dropped (a re-read gap of up to ~2x the spacing). The hand-off copy sorts for the
-            // same reason. The bucket rule works on the lengths, not their order: only the spread branch is ordered,
-            // so SAGUARO_CKPT_SPREAD=0 settles exactly as before.
+            // same reason. The bucket rule works on the lengths, not their order: only the spread branch is ordered.
             if (ckpt_spread > 0)
                 std::stable_sort(cand.begin(), cand.end(), [](const ConvCheckpoint& a, const ConvCheckpoint& b) {
                     return a.ids.size() < b.ids.size();
                 });
             std::vector<int64_t> lens;
             for (const ConvCheckpoint& c : cand) lens.push_back((int64_t) c.ids.size());
-            const std::vector<size_t> keep = ckpt_spread > 0
-                ? strata::core::spread_keep(lens.data(), lens.size(), ckpt_spread, 2)
-                : strata::program::slot_grid_keep(lens, (int64_t) ids.size(), o.prompt_cache_every, slot_grid_buckets);
+            std::vector<size_t> keep;
+            if (ckpt_spread > 0)
+                keep = strata::core::spread_keep(lens.data(), lens.size(), ckpt_spread, 2);
+            else if (slot_grid_buckets >= 2)
+                keep = strata::program::slot_grid_keep(lens, (int64_t) ids.size(), o.prompt_cache_every, slot_grid_buckets);
+            else
+                keep = strata::program::slot_grid_settle_off(lens, fresh_from);
             for (size_t i = 0; i < cand.size(); ++i) {
                 if (std::binary_search(keep.begin(), keep.end(), i)) out.push_back(std::move(cand[i]));
                 else if (ckpt_pool.on()) ckpt_pool.give(std::move(cand[i]));
