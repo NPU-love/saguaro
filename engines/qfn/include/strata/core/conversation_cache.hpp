@@ -665,10 +665,32 @@ public:
         if (!enabled() || held > budget_ || n > budget_ - held) return false;   // make_room's refusal, first
         drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec, image.loop_key);
         if (!make_room(n, held)) return false;
-        entries_.push_back(std::make_shared<SavedConversation>(std::move(image)));
-        serials_.push_back(next_serial_++);
-        stamps_.push_back(now);
-        disk_.push_back(on_disk ? 1 : 0);
+        // Published as one transaction (Strata #9486's port of #5530, aktalascloud d2fb1b9e4c), as upstream's put():
+        // the serial goes first and the image last, and every push is undone when a later allocation throws - a
+        // deque's push_back has no effect when its allocation throws, so the caller keeps its image - with
+        // next_serial_ advancing only when all four are in.  The image moves into the entry only after the entry's
+        // own push succeeded (the move assignment allocates nothing), so a bad_alloc in any push below leaves the
+        // four deques as they were and the caller's image whole, and a retry parks it.  Before, a bad_alloc after
+        // the first push left the deques out of step (list / index_of / find / the stamp and disk lines then read
+        // the wrong entry) with the image already moved.  Same state as before on success.
+        serials_.push_back(next_serial_);
+        int in = 0;   // the pushes already in below: 1 stamps_, 2 also disk_, 3 also entries_
+        try {
+            stamps_.push_back(now);
+            ++in;
+            disk_.push_back(on_disk ? 1 : 0);
+            ++in;
+            entries_.push_back(std::make_shared<SavedConversation>());
+            ++in;
+            *entries_.back() = std::move(image);
+        } catch (...) {
+            if (in == 3) entries_.pop_back();
+            if (in >= 2) disk_.pop_back();
+            if (in >= 1) stamps_.pop_back();
+            serials_.pop_back();
+            throw;
+        }
+        ++next_serial_;
         size_live_ = entries_.size();
         bytes_ += n;
         tokens_live_ += entries_.back()->live.ids.size();
