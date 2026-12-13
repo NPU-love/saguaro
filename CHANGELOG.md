@@ -36,7 +36,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Corrected: `SAGUARO_MMQ_DP4A` does not replace the FP16 dequant path on a P40** (docs/SETTINGS.md). On a compute-6.1 card
   the K-quant and Q8_0 experts already run through llama.cpp's MMQ, which on Pascal is itself an int8 dp4a kernel, so the
   switch trades one dp4a implementation for another and measured about 5x slower (2x Tesla P40, UD-Q6_K: an 8K read
-  1260 -> 250 tok/s). The FP16 dequant path it was aimed at is what a P100 (compute 6.0), `SAGUARO_MMQ_KQ=0` or an install
+  1260 -> 250 tok/s; one P40 with UD-Q4_K_XL: 8K and 32K reads about 4x slower, 10.8 -> 40.3 s and 39.0 -> 155.0 s). The FP16 dequant path it was aimed at is what a P100 (compute 6.0), `SAGUARO_MMQ_KQ=0` or an install
   without `libsaguaro_kq` takes. The switch stays off and the docs now say which path each configuration is on.
 - **The Maya engines (GLM, DeepSeek, Hy4, Inkling 2, Ling, MiniMax-M3) wait 120 s before writing a chat's save**
   (`SAGUARO_TURN_SAVE_DELAY_S`; `0` writes every save at once): a chat that goes on or comes back within the
