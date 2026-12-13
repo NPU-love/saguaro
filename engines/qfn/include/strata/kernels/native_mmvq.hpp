@@ -125,8 +125,10 @@ void native_q8_0_sm60_release(const void* weights);
 /// SAGUARO_Q8_SM60=1, one copy (Qwen4 by default - q8_one_copy_rule.hpp; SAGUARO_Q8_ONE_COPY=0 keeps both, =1 any model): the dense loader uploads only the
 /// packed planes of an eligible Q8_0 matrix and registers them under their own pointer, which becomes the matrix's
 /// native_data. Every reader of such a key takes the planes: native_q8_0_mmvq (the Pascal kernel, or where it declines
-/// a shape the exact packed kernel, bitwise the GGUF-layout kernels it replaces) and the prompt path's dequant_*
-/// (dequant_bf16.cu). false where a reader could still need the GGUF blocks (HIP, SAGUARO_B6_MMVQ_ROWS).
+/// a shape the exact packed kernel, bitwise the GGUF-layout kernels it replaces), the prompt path's dequant_*
+/// (dequant_bf16.cu) and native_mmvq_il, which declines the key and runs native_mmvq instead (#15: the interleaved
+/// Q8_0 kernel walks 34-byte GGUF Q80Blocks and would read the planes' int8 bytes as fp16 block scales).
+/// false where a reader could still need the GGUF blocks (HIP, SAGUARO_B6_MMVQ_ROWS).
 bool native_q8_0_one_copy();
 void native_q8_0_planes_register(const void* planes, int n_in, int n_out);
 struct Q8Planes { const int8_t* qs; const void* d; int n_in, n_out; };   // d: n_out x n_in / 32 fp16
@@ -186,7 +188,14 @@ void native_q8_1_interleave(const void* x_q8_1, void* x_il, int n_in, int ncols,
 // layout; Q8_0 too on sm_61 with SAGUARO_SM61_Q8IL=1, 2-8 columns).
 bool native_mmvq_il_supported(int ggml_type, int ncols, int n_out);
 // native_mmvq for 2..4 columns whose copy native_q8_1_interleave wrote, bitwise native_mmvq's output: kernels in which a
-// warp takes 1, 2 or 4 rows and reads the columns from the interleaved copy; native_mmvq (x_q8_1) when not supported.
+// warp takes 1, 2 or 4 rows and reads the columns from the interleaved copy; native_mmvq (x_q8_1) when not supported,
+// and - #15 - when `weights` is a one-copy Q8_0 key native_mmvq_il_declines_planes recognizes.
+// #15 (issue ksanislo/saguaro): the IL path's decline rule, pure - the registry query (native_q8_0_planes_of's answer
+// for `weights`) rides in as `planes_key`.  Only Q8_0 is ever registered as planes, and only a one-copy key is: a
+// two-copy GGUF key (SAGUARO_Q8_PACKED, or SAGUARO_Q8_ONE_COPY=0) keeps the interleaved kernel.  The interleaved
+// Q8_0 kernel walks 34-byte GGUF Q80Blocks; over the planes alone it reads the int8 bytes as fp16 block scales.
+// q8il_one_copy_select_test pins the rule without a GPU.
+inline bool native_mmvq_il_declines_planes(int ggml_type, bool planes_key) { return ggml_type == 8 && planes_key; }
 void native_mmvq_il(int ggml_type, const void* weights, const void* x_q8_1, const void* x_il, float* y, int n_in,
                     int n_out, int ncols, void* stream);
 // The table's rows a warp (0, 1, 2, 4; 0 = native_mmvq's kernels) for a card of compute capability `cc` (major * 10 + minor).

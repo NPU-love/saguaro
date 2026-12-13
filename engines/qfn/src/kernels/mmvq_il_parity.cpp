@@ -10,6 +10,11 @@
 // The same Q8_1 bytes feed both paths (quantize_q8_1_rows, then native_q8_1_interleave). Weights are random bytes with
 // the block scales rewritten as normal fp16 values, so every output is finite (a NaN would compare equal whatever
 // produced it). The bench cycles through enough copies of the weights to miss the L2 cache, as a layer's call does.
+//
+// Every Q8_0 case also runs the one-copy decline (#15): the packed planes alone, registered with
+// native_q8_0_planes_register as the matrix's pointer - native_mmvq_il must decline that key (the interleaved kernel
+// would walk the planes as GGUF Q80Blocks) and give native_mmvq's bits, with the kernel's counter untouched, while a
+// two-copy GGUF key beside it keeps taking the kernel (run_one_copy; the rule's pure half is q8il_one_copy_select_test).
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 
@@ -202,6 +207,133 @@ int run_case(const Case& c, bool bench, cudaStream_t s) {
     return bad;
 }
 
+// #15: the one copy (SAGUARO_Q8_ONE_COPY, native_dense.cpp): a dense Q8_0 matrix kept only as its packed planes,
+// the planes pointer registered with native_q8_0_planes_register and the matrix's native_data.  native_mmvq_il must
+// decline that key - the interleaved kernel walks 34-byte GGUF Q80Blocks and would read the planes' int8 bytes as
+// fp16 scales (the P40's non-finite logits) - and run native_mmvq instead: bitwise the fallback's outputs at every
+// T and every rows choice, finite, and the kernel's counter (native_mmvq_sm61_q8il_taken) must not move across the
+// call.  The GGUF key beside it (the two-copy layout's native_data, registered to the same planes) keeps taking the
+// kernel: where the IL path is live for the call, its counter moves.  Parity only, no bench.
+int run_one_copy(const Case& c, cudaStream_t s) {
+    if (!native_q8_0_packed_eligible(c.n_in, c.n_out)) {
+        std::printf("SKIP one-copy %s: the packed registry declines the shape on this card\n", c.name);
+        return 0;
+    }
+    const std::size_t wbytes = native_mmvq_weight_bytes(c.type, c.n_in, c.n_out);
+    std::mt19937 rng(77u + (unsigned) c.type * 31u + (unsigned) c.n_out);
+    std::vector<uint8_t> w(wbytes);
+    for (auto& b : w) b = (uint8_t) (rng() & 0xff);
+    const std::size_t n_blocks = (std::size_t) c.n_out * (std::size_t) (c.n_in / c.block_elems);
+    if (n_blocks * (std::size_t) c.block_bytes != wbytes) {
+        std::printf("%s: weight bytes mismatch\n", c.name);
+        return 1;
+    }
+    for (std::size_t k = 0; k < n_blocks; ++k)
+        for (int at : c.scale_at)
+            if (at >= 0) {
+                const uint16_t h = sane_half(rng);
+                std::memcpy(&w[k * (std::size_t) c.block_bytes + (std::size_t) at], &h, 2);
+            }
+    std::vector<uint8_t> planes(wbytes);
+    native_q8_0_pack_host(w.data(), planes.data(), c.n_in, c.n_out);
+    void *dw_gguf = nullptr, *dw_planes = nullptr;
+    if (!ck(cudaMalloc(&dw_gguf, wbytes), "malloc gguf") ||
+        !ck(cudaMemcpy(dw_gguf, w.data(), wbytes, cudaMemcpyHostToDevice), "copy gguf") ||
+        !ck(cudaMalloc(&dw_planes, wbytes), "malloc planes") ||
+        !ck(cudaMemcpy(dw_planes, planes.data(), wbytes, cudaMemcpyHostToDevice), "copy planes")) {
+        cudaFree(dw_gguf);
+        cudaFree(dw_planes);
+        return 1;
+    }
+    native_q8_0_planes_register(dw_planes, c.n_in, c.n_out);
+    native_q8_0_packed_register(dw_gguf, dw_planes, c.n_in, c.n_out);
+    Q8Planes pl;
+    int bad = 0;
+    if (!native_q8_0_planes_of(dw_planes, pl) || native_q8_0_planes_of(dw_gguf, pl)) {
+        std::printf("FAIL one-copy %s: planes_of answers wrongly\n", c.name);
+        ++bad;
+    }
+    const int t_max = std::getenv("MMVQ_IL_TMAX") ? std::atoi(std::getenv("MMVQ_IL_TMAX")) : 8;
+    for (int T = 1; T <= t_max; ++T) {
+        std::vector<float> x((std::size_t) T * c.n_in);
+        std::normal_distribution<float> nd(0.f, 1.f);
+        for (auto& v : x) v = nd(rng);
+        float* dx = nullptr;
+        void *xq = nullptr, *xil = nullptr;
+        float *yref = nullptr, *yil = nullptr;
+        const std::size_t ybytes = (std::size_t) T * c.n_out * 4;
+        if (!ck(cudaMalloc(&dx, x.size() * 4), "malloc x") ||
+            !ck(cudaMalloc(&xq, native_q8_1_bytes(c.n_in, T)), "malloc xq") ||
+            !ck(cudaMalloc(&xil, native_q8_1_il_bytes(c.n_in, T)), "malloc xil") ||
+            !ck(cudaMalloc((void**) &yref, ybytes), "malloc yref") || !ck(cudaMalloc((void**) &yil, ybytes), "malloc yil")) {
+            cudaFree(dx);
+            cudaFree(xq);
+            cudaFree(xil);
+            cudaFree(yref);
+            cudaFree(yil);
+            break;
+        }
+        ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "copy x");
+        quantize_q8_1_rows(dx, T, c.n_in, xq, s);
+        if (T >= 2) native_q8_1_interleave(xq, xil, c.n_in, T, s);
+        native_mmvq(c.type, dw_planes, xq, yref, c.n_in, c.n_out, T, s);   // the fallback's answer on the planes key
+        ck(cudaStreamSynchronize(s), "ref");
+        std::vector<uint32_t> a((std::size_t) T * c.n_out), b(a.size());
+        ck(cudaMemcpy(a.data(), yref, ybytes, cudaMemcpyDeviceToHost), "read ref");
+        for (int r : {0, 1, 2, 4}) {
+            native_mmvq_il_tune(r);
+            const bool il_live = native_mmvq_il_supported(c.type, T, c.n_out);
+            cudaMemset(yil, 0xff, ybytes);
+            const unsigned long long t0 = native_mmvq_sm61_q8il_taken();
+            native_mmvq_il(c.type, dw_planes, xq, xil, yil, c.n_in, c.n_out, T, s);
+            ck(cudaStreamSynchronize(s), "il one-copy");
+            const unsigned long long t1 = native_mmvq_sm61_q8il_taken();
+            ck(cudaMemcpy(b.data(), yil, ybytes, cudaMemcpyDeviceToHost), "read il");
+            long long diff = 0, nonfinite = 0;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                float fa;
+                std::memcpy(&fa, &a[i], 4);
+                if (!std::isfinite(fa)) ++nonfinite;
+                if (a[i] != b[i]) ++diff;
+            }
+            for (std::size_t i = 0; i < b.size(); ++i) {
+                float fb;
+                std::memcpy(&fb, &b[i], 4);
+                if (!std::isfinite(fb)) ++nonfinite;
+            }
+            if (diff != 0 || nonfinite != 0 || t1 != t0) {
+                ++bad;
+                std::printf("FAIL one-copy %-26s T=%d rows=%d: %lld bits differ, %lld non-finite, counter %llu -> %llu\n",
+                            c.name, T, r, diff, nonfinite, t0, t1);
+            }
+            if (il_live) {   // the control: the two-copy GGUF key keeps the kernel
+                cudaMemset(yil, 0xff, ybytes);
+                native_mmvq_il(c.type, dw_gguf, xq, xil, yil, c.n_in, c.n_out, T, s);
+                ck(cudaStreamSynchronize(s), "il gguf control");
+                if (native_mmvq_sm61_q8il_taken() == t1) {
+                    ++bad;
+                    std::printf("FAIL one-copy %-26s T=%d rows=%d: the decline swallowed the GGUF key too\n", c.name, T, r);
+                }
+            }
+        }
+        native_mmvq_il_tune(0);
+        cudaFree(dx);
+        cudaFree(xq);
+        cudaFree(xil);
+        cudaFree(yref);
+        cudaFree(yil);
+    }
+    native_q8_0_packed_unregister(dw_planes);
+    native_q8_0_packed_unregister(dw_gguf);
+    if (native_q8_0_planes_of(dw_planes, pl)) {
+        std::printf("FAIL one-copy %s: unregister left the planes key\n", c.name);
+        ++bad;
+    }
+    cudaFree(dw_gguf);
+    cudaFree(dw_planes);
+    return bad;
+}
+
 // the table as kIlRows prints it: per (type, ncols, n_out class) the fastest rows count if >= 3% under native_mmvq, else 0.
 // A cell with several measured shapes takes the worst (smallest) gain of the best choice, as the shipped table does for
 // two cards; a class with no measured shape prints the value of its neighbour below it (or 0).
@@ -330,8 +462,12 @@ int main(int argc, char** argv) {
     bad += check_tables();
     const char* only = std::getenv("MMVQ_IL_ONLY");   // 143-dense: only the cases whose name contains this
     for (const Case& c : CASES)
-        if (only == nullptr || std::strstr(c.name, only) != nullptr) bad += run_case(c, bench, s);
+        if (only == nullptr || std::strstr(c.name, only) != nullptr) {
+            bad += run_case(c, bench, s);
+            if (c.type == 8) bad += run_one_copy(c, s);   // #15: the one-copy decline, per Q8_0 shape
+        }
     if (emit) emit_table();
-    std::printf("%s\n", bad ? "mmvq_il_parity: FAIL" : "mmvq_il_parity: OK (every case, T 1-8, rows 1/2/4 and the table, bitwise)");
+    std::printf("%s\n", bad ? "mmvq_il_parity: FAIL"
+                             : "mmvq_il_parity: OK (every case, T 1-8, rows 1/2/4, the table and the one-copy decline, bitwise)");
     return bad ? 1 : 0;
 }

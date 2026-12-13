@@ -19,6 +19,24 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
+### Saguaro 1.3.8 (unreleased)
+
+- **Fixed: `SAGUARO_SM61_Q8IL=1` made the P40's logits non-finite at every position (issue #15)** - the interleaved
+  Q8_0 kernel walked *one-copy* packed Q8_0 matrices (`SAGUARO_Q8_ONE_COPY`, the Qwen4 default on Pascal: only the
+  packed planes are uploaded, and that pointer is the matrix's `native_data`) as GGUF blocks - reading the planes'
+  int8 quant bytes as fp16 block scales, so every dot was garbage. The kernel's arithmetic was never the problem
+  (bitwise the per-row kernel's, `q8il_rows_test`; the reporter's own `mmvq_il_parity` passed - it feeds GGUF-layout
+  weights only): the 1.3.6 note blaming "this card's execution of the batched kernel" was wrong, the pointer was.
+  `native_mmvq_il` now declines any pointer `native_q8_0_planes_of` recognizes (the pure rule
+  `native_mmvq_il_declines_planes`) and runs `native_mmvq`'s packed kernel instead - bitwise the non-IL path's
+  outputs - logging the decline once ("the interleaved Q8_0 kernel declines the one-copy matrices"); the two-copy
+  GGUF layout (`SAGUARO_Q8_PACKED=1`, or `SAGUARO_Q8_ONE_COPY=0`) keeps the kernel. The switch therefore does
+  nothing for one-copy matrices - their rows run the packed kernel whatever it says - and `=1` only opts Q8_0 rows
+  in where the weights are two-copy; the sm_61 default stays off until the manager's P40 check says otherwise.
+  Tests: `q8il_one_copy_select_test` (the decline rule's truth table, off-card, green) and `mmvq_il_parity`'s new
+  one-copy case (bitwise the fallback's at every T and rows choice, the kernel's counter untouched, with the GGUF
+  key beside it keeping the kernel - on-card). An IL variant over the planes is a follow-up idea, not this fix.
+
 ### Saguaro 1.3.7 (2026-12-13)
 
 - **Fixed: a full card, a missing Python package or a drafter on the wrong card could end the engine instead of one request** - a
