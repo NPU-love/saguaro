@@ -1424,6 +1424,56 @@ int main(int argc, char** argv) {
         bad += flag_bad;
     }
 
+    // ---- fixture 19: NaN AND TINY TEMPERATURES ARE GREEDY (Strata #9485).  A NaN temperature used to take the
+    // sampling branch - the greedy tests read `temperature <= 0.0f`, false for NaN - with inv_t = 0: a uniform draw
+    // over top-k where greedy was intended.  A subnormal one (1e-40) overflowed 1/t to inf and the scaled logits
+    // were softmax garbage.  Both now normalize to greedy at every site (kSampleTempFloor in sampler.hpp), so with
+    // greedy = false - what a client's NaN leaks past - every temperature at or below the floor must return the
+    // argmax.  The rows are fixture 5's: token 0 is the WORST token in every row, so a uniform or a garbage draw
+    // cannot pass, and the parameters are a sampled request's (top_k 20, top_p 0.95) - the shape the bug's uniform
+    // draw ran over.
+    {
+        const int NV3 = 512, NT3 = 4;
+        std::vector<float> l((size_t) NV3 * NT3, -5.0f);
+        std::vector<int> want((size_t) NT3);
+        for (int t = 0; t < NT3; ++t) {
+            const int best = 100 + t;                    // the argmax is never token 0
+            l[(size_t) t * NV3 + best] = 3.0f;
+            l[(size_t) t * NV3 + 0] = -9.0f;             // token 0 is the worst in the row
+            want[(size_t) t] = best;
+        }
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        constexpr float subnormal = 1e-40f;              // below FLT_MIN: 1/t overflows float
+        static_assert(subnormal > 0.0f, "the fixture's tiny temperature must be positive - it is the subnormal's guard");
+        static_assert(subnormal < 1.17549435e-38f, "and it must be below the floor, or it would sample");
+        for (const float temp : {0.0f, qnan, subnormal}) {
+            strata::kernels::SamplerParams p;
+            p.top_k = 20; p.top_p = 0.95f; p.temperature = temp; p.greedy = false; p.seed = 19;
+            char name[64];
+            std::snprintf(name, sizeof name, "T=%g greedy=false is the argmax", (double) temp);
+            bad += run(name, l, NT3, p, want);
+        }
+        // The two neighbours of the fix's domain stay as they were: greedy at a normal temperature (fixture 5's
+        // T=1 case) and a normal temperature that samples (every sampled fixture) are pinned elsewhere in this
+        // file; here the boundary just above the floor must still SAMPLE - a draw that is not the argmax on at
+        // least one row, or the floor would have swallowed the sampled path.
+        strata::kernels::SamplerParams hot;
+        hot.top_k = 20; hot.top_p = 0.95f; hot.temperature = 2.5f; hot.greedy = false; hot.seed = 19;
+        std::vector<float> hl((size_t) NV3 * NT3, 0.0f);
+        for (int t = 0; t < NT3; ++t) hl[(size_t) t * NV3 + (100 + t)] = 0.5f;   // flat with a small leader: the draw moves
+        DeviceRows hrows(hl, NT3, {}, 0);
+        int argmax_picks = 0;
+        for (int rep = 0; rep < 64; ++rep) {
+            hot.counter = (uint64_t) rep;
+            const std::vector<int> got = hrows.sample(hot, nullptr);
+            for (int t = 0; t < NT3; ++t) argmax_picks += got[(size_t) t] == 100 + t;
+        }
+        const bool still_samples = argmax_picks < 64 * NT3;   // a hot draw is not the argmax every time
+        std::printf("  %-34s %s (argmax picked %d of %d hot draws)\n", "above the floor still samples",
+                    still_samples ? "yes" : "*** NO ***", argmax_picks, 64 * NT3);
+        if (!still_samples) ++bad;
+    }
+
     std::printf("\nsampler: %d failures\n", bad);
     if (bad) return 1;
     if (selftest) std::printf("sampler_parity OK\n");

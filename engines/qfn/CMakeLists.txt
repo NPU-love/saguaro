@@ -1977,6 +1977,11 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(nonfinite_scan_test tests/core/nonfinite_scan_test.cpp)
   target_include_directories(nonfinite_scan_test PRIVATE include)
   add_test(NAME nonfinite_scan_test COMMAND nonfinite_scan_test)
+  # Strata #9485: the sampler's greedy normalization - T=0, NaN and subnormal temperatures are greedy, above
+  # kSampleTempFloor the decision is unchanged (header-only, CPU; the kernel's argmax is sampler_parity's fixture 19)
+  add_executable(sampler_greedy_temp_test tests/core/sampler_greedy_temp_test.cpp)
+  target_include_directories(sampler_greedy_temp_test PRIVATE include)
+  add_test(NAME sampler_greedy_temp_test COMMAND sampler_greedy_temp_test)
   # the serve watchdog's decision (progress.hpp's WatchdogState: the quiet limit, the file tier's allowance #1407,
   # a blocking step's allowance; header-only, CPU)
   add_executable(watchdog_test tests/core/watchdog_test.cpp)
