@@ -10549,8 +10549,9 @@ def make_handler(svc: Service):
             engine's SAVE / RESTORE lines and reads SAVED / RESTORED / SERR; an engine without them (the line driver,
             the mock) or running parallel requests - the QFN engine refuses session files with --batch, and this tree
             has no BSAVE / BRESTORE for its slots - is told 501 without a line being sent.  A request in flight is
-            waited for first (the FIFO), then 503.  Nothing is written without --slot-save-path: the feature is off
-            by default."""
+            waited for first (the FIFO), then 503; an engine ended between requests (an idle unload, /models/unload)
+            gets the same 503 - the next request starts it again.  Nothing is written without --slot-save-path: the
+            feature is off by default."""
             from serve import qfn_engine as QE
 
             def error(code, kind, message):
@@ -10592,11 +10593,18 @@ def make_handler(svc: Service):
                 error(503, "server_error", "a request is still running; try again when it has finished")
                 return
             try:
-                r = svc.engine.session_file(action, path)
-                out = ((200, {"id_slot": 0, "filename": filename, "n_saved": r["tokens"], "n_written": r["bytes"],
-                              "timings": {"save_ms": r["ms"]}}) if action == "save" else
-                       (200, {"id_slot": 0, "filename": filename, "n_restored": r["tokens"], "n_read": r["bytes"],
-                              "timings": {"restore_ms": r["ms"]}}))
+                if hasattr(svc.engine, "alive") and not svc.engine.alive():
+                    # ended between requests (an idle unload, /models/unload - Service.unload closes the engine
+                    # holding this FIFO, so never mid-exchange): the driver's write would meet proc = None, so
+                    # answer the dead engine's 503 instead - the next request starts the engine again
+                    out = (503, {"error": {"type": "server_error",
+                                           "message": "the engine is not running; the next request restarts it"}})
+                else:
+                    r = svc.engine.session_file(action, path)
+                    out = ((200, {"id_slot": 0, "filename": filename, "n_saved": r["tokens"], "n_written": r["bytes"],
+                                  "timings": {"save_ms": r["ms"]}}) if action == "save" else
+                           (200, {"id_slot": 0, "filename": filename, "n_restored": r["tokens"], "n_read": r["bytes"],
+                                  "timings": {"restore_ms": r["ms"]}}))
             except QE.SessionRefused as e:                 # the engine refused or failed the file and is still in step
                 body = error_body(e, "invalid_request_error" if e.status < 500 else "server_error")
                 if e.published:

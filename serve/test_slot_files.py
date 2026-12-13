@@ -162,6 +162,30 @@ class SlotFiles(unittest.TestCase):
         self.assertEqual(s, 503)
         self.assertIn("restarts", b["error"]["message"])
 
+    def test_a_closed_engine_is_503_not_400(self):
+        """An idle unload or /models/unload ended the engine while the server serves (close(): proc = None): a save
+        / restore answers the dead engine's 503 ("the next request restarts it"), never the 400 a write to
+        proc = None would raise.  The real QFN driver, lazy - nothing is spawned (the review's probe:
+        scratch/review_unloaded_probe.py)."""
+        engine = QE.StrataEngine("/nonexistent/engine", ["--max-context", "4096"], lazy=True)
+        self.assertFalse(engine.alive())
+        d = ROOT / "scratch" / "test-slot-files-closed"
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "a.bin").write_bytes(b"x")                   # the restore's 404 gate passes: the guard sits behind it
+        tok = ByteTokenizer()
+        svc = Service(engine, tok, ChatTemplate(ROOT / "serve" / "chat_template.jinja"))
+        svc.slot_save_path = str(d)
+        httpd = serve(svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        self.base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        for action in ("save", "restore"):
+            s, b = self.post("0", action)
+            self.assertEqual(s, 503, action)
+            self.assertIn("restarts", b["error"]["message"], action)
+
     def test_a_busy_engine_is_waited_for_then_503(self):
         self.start()
         self.assertTrue(self.svc.fifo.acquire())
