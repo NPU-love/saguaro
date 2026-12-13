@@ -19,7 +19,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.7 (release candidate rc6, 2026-12-13)
+### Saguaro 1.3.7 (release candidate rc7, 2026-12-13)
 
 - **Fixed: on a Mac, an answer that took longer than 60 s was cut off.** Since every chat decodes in a batch slot, the
   Mac's slot windows never told the stall watchdog (issue #29) they had finished, so it took a long answer for a stuck engine
