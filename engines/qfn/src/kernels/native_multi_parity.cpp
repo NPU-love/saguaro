@@ -8,9 +8,14 @@
 //     output, k = 9 and a null shared row take the scalar one) against a host replay of the documented contract:
 //     the first product rounds to F32, the next ones accumulate with FMA in expert order, the shared row is added
 //     once: memcmp.
+//   * native_moe_combine_multi_hits_added (port-zerocopy-combine, Strata PR #9539) against that old path (hit rows
+//     zeroed + moe_hit_add + native_moe_combine_multi) and the same host replay, from both sources: the fused
+//     path's zeroed VRAM parts, and the zero-copy one's mapped pinned block whose hit rows hold NaN the kernel
+//     must never read: memcmp.
 #include "strata/kernels/native_moe.hpp"
 #include "strata/kernels/native_router.hpp"
 #include "strata/kernels/router_top10.hpp"
+#include "strata/kernels/s2_expert_grouped.hpp"
 
 #include <cuda_runtime.h>
 
@@ -182,6 +187,85 @@ int main(int argc, char**) {
         }
         std::printf("  %-52s %s (%d cases)\n", (std::string("combine ") + c.name).c_str(), cfg_bad ? "*** NO ***" : "bitwise", cases);
         bad += cfg_bad;
+    }
+
+    // ---- port-zerocopy-combine (Strata PR #9539): native_moe_combine_multi_hits_added, bitwise against the
+    // window's old path (hit rows zeroed, moe_hit_add, native_moe_combine_multi) from both of its sources: the
+    // fused path's zeroed VRAM parts, and the zero-copy one's mapped pinned block like m_ymiss_ - whose hit rows
+    // hold NaN (the kernel must never read them; one read would poison the sum) and whose miss rows it reads in place
+    {
+        const int K = 10;   // the hits kernel is the k = 10 vec4 one (a standalone test loads no model)
+        int hits_bad = 0, hits_cases = 0;
+        for (int n = 1; n <= 8; ++n) {
+            std::vector<float> parts((size_t) n * K * N), hits((size_t) n * K * N), w((size_t) n * K), sh((size_t) n * N);
+            for (auto& v : parts) v = gauss(rng);
+            for (auto& v : hits) v = gauss(rng);
+            for (auto& v : w) v = (float) (1 + rng() % 1000) / 1000.0f;   // never 0: a dropped pick's row is never read
+            for (auto& v : sh) v = gauss(rng);
+            std::vector<int32_t> dst;
+            std::vector<uint8_t> is_hit((size_t) n * K, 0);
+            for (int t = 0; t < n; ++t)
+                for (int e = 0; e < K; ++e)
+                    if (rng() % 2) { is_hit[(size_t) t * K + e] = 1; dst.push_back(t * K + e); }
+            const int32_t cnt = (int32_t) dst.size();
+            int32_t *d_dst = nullptr, *d_cnt = nullptr;
+            check(cudaMalloc(&d_dst, (dst.empty() ? 1 : dst.size()) * 4), "dst");
+            check(cudaMalloc(&d_cnt, 4), "cnt");
+            if (!dst.empty()) check(cudaMemcpy(d_dst, dst.data(), dst.size() * 4, cudaMemcpyHostToDevice), "dst h2d");
+            check(cudaMemcpy(d_cnt, &cnt, 4, cudaMemcpyHostToDevice), "cnt h2d");
+            float *d_hits = up(hits), *d_w = up(w), *d_s = up(sh);
+            // the old path: the hit rows zeroed (what the copy kernel left), moe_hit_add, then the plain combine
+            std::vector<float> pa = parts;
+            for (size_t r = 0; r < pa.size() / (size_t) N; ++r)
+                if (is_hit[r]) std::fill(pa.begin() + (long) r * N, pa.begin() + ((long) r + 1) * N, 0.0f);
+            float *d_pa = up(pa), *d_pc = up(pa);
+            float *d_oa = nullptr, *d_ob = nullptr, *d_oc = nullptr;
+            check(cudaMalloc(&d_oa, (size_t) n * N * 4 + 64), "oa");
+            check(cudaMalloc(&d_ob, (size_t) n * N * 4 + 64), "ob");
+            check(cudaMalloc(&d_oc, (size_t) n * N * 4 + 64), "oc");
+            moe_hit_add(d_pa, d_hits, d_dst, d_cnt, (int64_t) n * K, N, st);
+            native_moe_combine_multi(d_pa, d_w, d_s, d_oa, N, K, n, st);
+            // the fused path's kernel: the same zeroed VRAM parts, the add folded in
+            native_moe_combine_multi_hits_added(d_pc, d_hits, d_dst, d_cnt, d_w, d_s, d_oc, N, K, n, st);
+            // the zero-copy source: a mapped pinned block like m_ymiss_ - miss rows real, hit rows NaN
+            void* h_pin = nullptr;
+            void* d_pin = nullptr;
+            check(cudaHostAlloc(&h_pin, parts.size() * sizeof(float), cudaHostAllocMapped), "pin");
+            check(cudaHostGetDevicePointer(&d_pin, h_pin, 0), "pin dev");
+            std::memcpy(h_pin, parts.data(), parts.size() * sizeof(float));
+            for (size_t r = 0; r < parts.size() / (size_t) N; ++r)
+                if (is_hit[r])
+                    for (int col = 0; col < N; ++col) ((float*) h_pin)[r * N + col] = std::nanf("");
+            native_moe_combine_multi_hits_added((const float*) d_pin, d_hits, d_dst, d_cnt, d_w, d_s, d_ob, N, K, n, st);
+            check(cudaDeviceSynchronize(), "sync");
+            const auto got_a = down(d_oa, (size_t) n * N);
+            const auto got_b = down(d_ob, (size_t) n * N);
+            const auto got_c = down(d_oc, (size_t) n * N);
+            std::vector<float> want((size_t) n * N);
+            for (int t = 0; t < n; ++t)
+                for (int col = 0; col < N; ++col) {
+                    auto part = [&](int e) -> float {
+                        const size_t r = (size_t) t * K + e;
+                        return is_hit[r] ? 0.0f + hits[r * (size_t) N + col] : parts[r * (size_t) N + col];
+                    };
+                    float s = part(0) * w[(size_t) t * K];
+                    for (int e = 1; e < K; ++e) s = std::fmaf(part(e), w[(size_t) t * K + e], s);
+                    want[(size_t) t * N + col] = s + sh[(size_t) t * N + col];
+                }
+            ++hits_cases;
+            if (std::memcmp(got_a.data(), want.data(), got_a.size() * sizeof(float)) != 0
+                || std::memcmp(got_b.data(), want.data(), got_b.size() * sizeof(float)) != 0
+                || std::memcmp(got_c.data(), want.data(), got_c.size() * sizeof(float)) != 0) {
+                std::printf("    *** native_moe_combine_multi_hits_added n=%d differs from the old path / the host replay ***\n", n);
+                ++hits_bad;
+            }
+            cudaFree(d_pa); cudaFree(d_pc); cudaFree(d_hits); cudaFree(d_w); cudaFree(d_s);
+            cudaFree(d_dst); cudaFree(d_cnt); cudaFree(d_oa); cudaFree(d_ob); cudaFree(d_oc);
+            cudaFreeHost(h_pin);
+        }
+        std::printf("  %-52s %s (%d cases)\n", "combine hits-added == old path == host replay (fused + zero-copy)",
+                    hits_bad ? "*** NO ***" : "bitwise", hits_cases);
+        bad += hits_bad;
     }
 
     std::printf("\nnative_multi: %d failures\n", bad);
