@@ -126,7 +126,9 @@ PLE reader robustness (engines/qfn/src/ngram/ple_reader.cpp and its selftest): p
 fixes - the row cache inserts with a single lookup, a row straddling two pages is planned as one slice per page so
 its second page coalesces with the rows starting there and is read once, `open`'s table-size check is in difference
 form and cannot wrap 64 bits, and the I/O worker naps until a fault-injected completion is due (no busy spin) and
-unwinds in-flight tickets if the read wait ever ends early.
+unwinds in-flight tickets if the read wait ever ends early - and commit edd09ff3f's re-open hang fix (a re-open that
+fails its size check no longer has close() drain slots it never issued; `max_inflight` is set only once every slot
+is free and is reset at close; Strata PR #9493, open).
 
 engines/qfn's draft policy carries two ports from jesdga95/basalt (MIT License, Copyright (c) 2026 Jesús Gulfo -
 https://github.com/jesdga95/basalt): the calibrated draft-acceptance bins (draft_cum.hpp's a6052564, as the optional
