@@ -888,12 +888,30 @@ bool SessionDir::already_saved(const std::shared_ptr<SessionTurnTrack>& track, c
     return false;
 }
 
-bool SessionDir::turn_in_flight(const std::shared_ptr<SessionTurnTrack>& track) const {
+bool SessionDir::land_turn(const std::shared_ptr<SessionTurnTrack>& track) {
     if (!track) return false;
     std::lock_guard<std::mutex> lk(mu_);
-    for (const auto& j : turn_jobs_)
-        if (j.track == track) return true;
-    return false;
+    // the track's saves go to the front, in their order, due now; the other places' saves keep their delay
+    // (the writer takes the front only: a save left behind a not-yet-due one would wait out that one's delay)
+    const auto now = std::chrono::steady_clock::now();
+    const auto mid = std::stable_partition(turn_jobs_.begin(), turn_jobs_.end(),
+                                           [&](const SessionTurnJob& j) { return j.track == track; });
+    if (mid == turn_jobs_.begin()) return false;
+    double early_s = 0.0;
+    size_t moved = 0;
+    for (auto it = turn_jobs_.begin(); it != mid; ++it) {
+        if (it->due <= now) continue;
+        early_s = std::max(early_s, std::chrono::duration<double>(it->due - now).count());
+        it->due = now;
+        ++moved;
+    }
+    cv_.notify_all();
+    if (moved == 0) return true;   // (landed already: persist_slot's call, then the handover's reset)
+    char b[200];
+    std::snprintf(b, sizeof b, "turn save (%s) lands now: its place is taken (%zu queued, %.0f s before its delay)",
+                  turn_jobs_.front().label.c_str(), moved, early_s);
+    say(b);
+    return true;
 }
 
 // F10: the reader pool (submit_fetch / take_fetch_job / fetch_loop).  A returning conversation's file is read on a

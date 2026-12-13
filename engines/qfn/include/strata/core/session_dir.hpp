@@ -204,8 +204,9 @@ public:
     void write_turn(SessionTurnJob job);
     // save-tuning (SAGUARO_TURN_SAVE_DELAY_S): drop the track's write-behind saves that are not due yet - the
     // conversation went on (begin: `only_deltas`, a whole capture still lands - it births the file, and dropping
-    // it would force a whole recapture on the serve thread next turn) or away (reset: every queued save goes -
-    // a parked conversation's file is written by its park, a one-shot's is skipped whole, the delay's target).
+    // it would force a whole recapture on the serve thread next turn), was parked (its park's own image is
+    // written behind), or a newer whole capture of the same conversation replaces it.  A conversation that goes
+    // away unparked lands its saves instead (land_turn): they are its only copy.
     // A due or running save is never touched (what is queued lands).  Each dropped save marks the track gapped:
     // the conversation's next capture re-bases its keep mask on the file's last landed save.
     void cancel_turn(SessionTurnTrack* track, const char* why, bool only_deltas = false);
@@ -239,9 +240,13 @@ public:
     // A park of a conversation this returns true for writes nothing - its file is already there, turn save or not.
     bool already_saved(const std::shared_ptr<SessionTurnTrack>& track, const std::vector<int32_t>& ids,
                        const std::vector<ConversationImageKey>& imgs, bool cvec) const;
-    // Whether a turn save for `track` is still queued for the writer (queued only: a save already mid-write is not
-    // reported, and such a persist_slot falls through to a redundant-but-harmless write).
-    bool turn_in_flight(const std::shared_ptr<SessionTurnTrack>& track) const;
+    // A turn save for `track` still queued for the writer is the conversation's only copy once its place is
+    // overwritten (a batch slot or the main session taken by another conversation): its queued saves move to the
+    // front of the writer's queue, in their order, due now (the other places' saves keep their delay), and a
+    // cancel_turn after that leaves them (it drops only saves not yet due).  Returns whether one was queued (the
+    // caller then writes nothing itself).  Queued only: a save already mid-write is not reported, and such a
+    // persist_slot falls through to a redundant-but-harmless write.
+    bool land_turn(const std::shared_ptr<SessionTurnTrack>& track);
     // F10: queue the file a request's prompt continues for the reader pool (the stdin reader calls this when a
     // text GEN/BGEN line arrives, so several returning conversations' files read together while the serve loop is
     // still on another request).  nullptr when the folder has no reader pool (fetch_threads 0) or the ids are

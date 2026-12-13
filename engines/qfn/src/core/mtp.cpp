@@ -1629,7 +1629,7 @@ bool MtpDrafter::capture_round(int T, bool coupled, std::string& err) {
     // one graph per step (`capture_step`) so the host can stop it when a draft is unlikely
     const int ra = 2 * max_t_ - 1;
     const int64_t N = g_->n_embd, NH = g_->n_head;
-#if defined(SAGUARO_USE_HIP)   // AMD keeps its separate copies
+#if defined(SAGUARO_USE_HIP) || defined(SAGUARO_GPU_METAL)   // AMD and Metal keep their separate copies
     copy_i32_from_mapped(tok_, m_tok_, T, cs_);
     copy_i32_from_mapped(step_, m_step_, (int64_t) 2 * T * 4, cs_);
     copy_i32_from_mapped(pos_, m_pos_, (int64_t) 2 * T * NH, cs_);
@@ -1674,7 +1674,7 @@ bool MtpDrafter::capture_step(int j, bool coupled, std::string& err) {
     const int row = max_t_ + j - 1;
     g_mp.init();
     if (strata::core::begin_capture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { err = "mtp: begin capture"; return false; }
-#if defined(SAGUARO_USE_HIP)
+#if defined(SAGUARO_USE_HIP) || defined(SAGUARO_GPU_METAL)
     copy_i32_from_mapped(step_ + row * 4, m_step_ + row * 4, 4, cs_);
     copy_i32_from_mapped(pos_ + row * g_->n_head, m_pos_ + row * g_->n_head, g_->n_head, cs_);
 #else
@@ -2203,6 +2203,10 @@ static bool prefill_per_group_sync() {
 }
 
 bool MtpDrafter::reserve_prefill(int64_t n, std::string& err) {
+#if defined(SAGUARO_GPU_METAL)
+    (void) n; (void) err;
+    return true;   // (Metal's drafter reads its prompt through metal_engine: no prefill graphs to reserve)
+#endif
     const OnDevice on_device(device_);
     if (prefill_per_group_sync()) {
         for (int T = 1; T <= max_t_; ++T)
@@ -2492,6 +2496,10 @@ bool MtpDrafter::stage_round(int& T, const int32_t* tokens, int64_t p, int a, bo
 }
 
 bool MtpDrafter::prepare_rounds(int max_T, std::string& err) {
+#if defined(SAGUARO_GPU_METAL)
+    (void) max_T; (void) err;
+    return true;   // (Metal drafts through metal_engine::mtp_draft: no rounds to capture)
+#endif
     const OnDevice on_device(device_);
     for (int T = 1; T <= std::min(max_T, max_t_); ++T)
         if (!capture_round(T, false, err)) return false;

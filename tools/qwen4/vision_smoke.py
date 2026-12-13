@@ -151,6 +151,8 @@ FILLER = ("You are a careful assistant who reads pictures closely. " + " ".join(
 ASK_NUM = "What number is written in this picture? Answer with the number only."
 ASK_ADD = "Add 8 to that number. Answer with the number only."
 READS = re.compile(r"prompt (\d+) tokens = (\d+) reused \+ (\d+) read")
+# (a picture read straight into its slot, 1.3.7 on: "slot N admitted ...: P prompt tokens (R reused)")
+SLOT_READS = re.compile(r"slot \d+ admitted [^:]*: (\d+) prompt tokens \((\d+) reused\)")
 
 
 def pic_conv(img: bytes, first: str | None = None) -> list:
@@ -168,6 +170,8 @@ def reads_after(log: pathlib.Path, anchor: str, start: int = 0, wait_s: float = 
         text = log_since(log, 0)
         at = text.find(anchor, start) if anchor else start
         got = [tuple(map(int, m)) for m in READS.findall(text[at:])] if at >= 0 else []
+        if not got and at >= 0:
+            got = [(int(p), int(r), int(p) - int(r)) for p, r in SLOT_READS.findall(text[at:])]
         if got or time.time() > end:
             return got, len(text)
         time.sleep(0.5)

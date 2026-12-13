@@ -19,7 +19,11 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.7 (release candidate rc1, 2026-12-12)
+### Saguaro 1.3.7 (release candidate rc9, 2026-12-13)
+
+- **Fixed: on a Mac, an answer that took longer than 60 s was cut off.** Since every chat decodes in a batch slot, the
+  Mac's slot windows never told the stall watchdog (issue #29) they had finished, so it took a long answer for a stuck engine
+  and restarted it. Each finished Mac window now counts as progress, as NVIDIA and AMD windows always did.
 
 - **Fixed: a full card, a missing Python package or a drafter on the wrong card could end the engine instead of one request** - a
   layer split's later card keeps a priced workspace for the windows it captures on first use and refuses at start, naming the card
@@ -27,6 +31,17 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   stage thread returns its failure and the plain recurrence answers the request instead; the start names the Python package the
   model's tokenizer could not import, with the install line; and the DFlash2/DMTP drafters load on SAGUARO_PRIMARY_DEVICE, not
   device 0 (Strata #9240).
+- **Fixed: `SAGUARO_MMQ_DP4A=1` together with `SAGUARO_MMQ_DIRECT=1` ended the engine on a Pascal card** (issue #13) - the
+  prompt path's per-expert weight table is a host array, and the dp4a tiles were handed its ADDRESS while the llama.cpp MMQ
+  branch beside them copies the addresses into the kernel argument; the first direct-mode product then read a host virtual
+  address from the GPU (Xid 31 `FAULT_PDE`, `prefill copy_i32: an illegal memory access`). The tiles now take the table by
+  value, as a kernel parameter, and refuse a group larger than the table (`dp4a_tab_test` pins it CPU-side). The kernel reads
+  the same addresses, so nothing else changes.
+- **Corrected: `SAGUARO_MMQ_DP4A` does not replace the FP16 dequant path on a P40** (docs/SETTINGS.md). On a compute-6.1 card
+  the K-quant and Q8_0 experts already run through llama.cpp's MMQ, which on Pascal is itself an int8 dp4a kernel, so the
+  switch trades one dp4a implementation for another and measured about 5x slower (2x Tesla P40, UD-Q6_K: an 8K read
+  1260 -> 250 tok/s; one P40 with UD-Q4_K_XL: 8K and 32K reads about 4x slower, 10.8 -> 40.3 s and 39.0 -> 155.0 s). The FP16 dequant path it was aimed at is what a P100 (compute 6.0), `SAGUARO_MMQ_KQ=0` or an install
+  without `libsaguaro_kq` takes. The switch stays off and the docs now say which path each configuration is on.
 - **The Maya engines (GLM, DeepSeek, Hy4, Inkling 2, Ling, MiniMax-M3) wait 120 s before writing a chat's save**
   (`SAGUARO_TURN_SAVE_DELAY_S`; `0` writes every save at once): a chat that goes on or comes back within the
   window never pays for a write its next turn would have stolen - where the engine can serve the chat from RAM the
@@ -34,7 +49,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   and MM3's writers are FIFO: beside another slot's still-delayed write the return can wait that write out - bounded
   by the delay itself). The same tokens; the Qwen engines keep their delta/re-base policy and the same 120 s default
   1.3.6 gave them.
-- **Qwen4: the DFlash2 drafter gets two lossless speedups (`SAGUARO_DF2_FASTDRAFT=1`, default off).** Strata's PR #9326 (commits `7afbfa4` and `2824b77`; the copy-ahead gate and the vocab band are adapted from GPTware TensorFold, Apache-2.0 - credited in NOTICE.md), ported onto the Qwen4 DFlash2 path: (a) a copy-ahead skip - when the suffix drafter can already propose the next window from history (a match of at least 8 tokens), the round's neural drafter forward pass is skipped and the copied continuation takes the window, the deferred rows reaching the drafter's KV ring through `context()`; (b) a dynamic restricted vocab band - on Qwen4's 248,320-row head with no static draft-vocabulary file, the draft head scores `[0, 131072)` plus the 276-token special tail `[248044, 248320)` (about 47% less head traffic a round, no vocab file, no extra VRAM), an anchor token in the unscored middle band falling back to the full head for a few rounds. Both change only which tokens are drafted - the target's verify window decides every committed token, so the greedy answer is identical on and off (Strata measured +11.7% spec decode on an RTX 3090, 100% bit-exact greedy); the skip is a greedy-run speedup, a sampled run is never skipped. Off (the default) every round runs the full-head neural drafter as before. The acceptance, A/B and VRAM figures on a card are the manager's.
+- **Qwen4: the DFlash2 drafter gets two lossless speedups (`SAGUARO_DF2_FASTDRAFT=1`, default off).** Strata's PR #9326 (commits `7afbfa4` and `2824b77`; the copy-ahead gate and the vocab band are adapted from GPTware TensorFold, Apache-2.0 - credited in NOTICE.md), ported onto the Qwen4 DFlash2 path: (a) a copy-ahead skip - when the suffix drafter can already propose the next window from history (a match of at least 8 tokens), the round's neural drafter forward pass is skipped and the copied continuation takes the window, the deferred rows reaching the drafter's KV ring through `context()`; (b) a dynamic restricted vocab band - on Qwen4's 248,320-row head with no static draft-vocabulary file, the draft head scores `[0, 131072)` plus the 276-token special tail `[248044, 248320)` (about 47% less head traffic a round, no vocab file, no extra VRAM), an anchor token in the unscored middle band falling back to the full head for a few rounds. Both change only which tokens are drafted - the target's verify window decides every committed token, so the greedy answer is identical on and off (Strata measured +11.7% spec decode on an RTX 3090, 100% bit-exact greedy); the skip is a greedy-run speedup, a sampled run is never skipped. Off (the default) every round runs the full-head neural drafter as before. Not yet measured on a card, so it stays off.
 - **The RX 9070 XT (RDNA4) drafts and serves slots faster out of the box:** the DFlash2
   drafter's verify window is capped at 4 tokens and pruned at a draft confidence of 0.10 on Linux RDNA4, and the
   checkpoint-pool / slot-copy batch stack plus the packed Q8_0 decode layout join the architecture's default
@@ -44,6 +59,25 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   experts fit in VRAM, and experts computed on the CPU round differently. Answers differ in wording, as they do
   run to run, not in quality.
   `SAGUARO_GFX12_DEFAULTS=0` turns the defaults off.
+- **Fixed: an RX 9070 XT (and any HIP card) could end the engine on a checkpoint restore beside a decoding slot**
+  ("operation not permitted on an event last recorded in a capturing stream" / "operation failed due to a previous
+  error during capture"; the engine exited and the in-flight requests were lost; about every 5 minutes under heavy
+  agent load with more conversations than slots). HIP rejects a wait on any event whose last record was on a stream
+  that is capturing at that moment, and the failed wait breaks the capture; CUDA only rejects events recorded inside a
+  capture, so NVIDIA cards never hit it. A slot's deferred-commit event is now recorded on a stream no capture uses
+  (same completion point, same tokens), and on HIP the five blocking copies that can run beside a capture (slot
+  pregrow, read fit, layer pause) are queued and waited instead. The four batch-stack switches
+  (`SAGUARO_CKPT_POOL`, `SAGUARO_SLOT_CKPT_MOVE`, `SAGUARO_SLOT_COPY_DIRECT`, `SAGUARO_SLOT_COPY_BATCHSYNC`) stay
+  opt-in on RDNA4: as defaults they measured no gain.
+- **Fixed: a batch slot could read unmapped K/V memory after a shorter conversation followed a longer one** ("verify
+  batch: layer N never rang (an illegal memory access was encountered)", the engine exited). When an idle slot that
+  keeps its conversation is trimmed, its streamed K/V residency now starts over, as a rested slot's wake does; the
+  host copy holds every cell, so the same tokens come out. Shared code: CUDA and HIP.
+- **Fixed: with more conversations than slots, a conversation that left its slot could be neither parked nor saved,
+  so its next turn read the whole conversation again.** A turn save waiting behind the 120 s write delay was treated as
+  already written when another conversation took the slot, then cancelled; now the taken slot's queued save is written
+  at once (only that slot's; the others keep their delay), and a cancel on a conversation that goes on in place keeps
+  its purpose. Since 1.3.6.
 - **An agent's next question no longer makes the whole conversation be read again.** Agents (opencode, Hermes) send the chat back with
   the answer re-written - the reasoning left out, a tool call's arguments in another order - and the tokens stopped matching, so a long
   conversation was read from the start every turn: 48 s to the first token at 262K tokens, against 0.27 s when they matched. The answer
@@ -66,8 +100,8 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   / Q5_K / Q6_K downs; `SAGUARO_PF_FUSED_SM75_DN`, on, `0` rolls those downs back).  `SAGUARO_PF_FUSED_W8=1` (off) runs
   a Turing card's gate/up and down launches in a warp-specialized form instead - producer warps decode the weights to
   int8 in shared memory while consumer warps run the same int8 products, bit-identical to the plain form and a few
-  percent faster (Strata PR #9283, measured on their Quadro RTX 6000); other cards ignore it.  The card A/B is owed,
-  and with the switches off nothing changes.
+  percent faster (Strata PR #9283, measured on their Quadro RTX 6000); other cards ignore it.  Not yet measured on
+  our cards; with the switches off nothing changes.
 - **Two chats at once on a Mac draft for each other:** `--batch-mtp` now runs on the Mac build (it was refused there - its batch slots
   took one row a window, so a slot had nothing to draft). Each chat's MTP head proposes tokens the other verifies, as on CUDA and HIP;
   the answers are the ones greedy decoding gives with drafting off.
@@ -79,7 +113,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   tables). The tail's residency entries are retired with the segments - those experts become CPU misses, as any expert
   outside the cache is, and a grow that maps the tail again puts them back - a new admission never takes a dead slot,
   and the prompt path that meets one says so by name instead of reading through it. `expert_cache_segmented_test`'s
-  new checks pin the shrink/grow behaviour (the run needs a card: the manager's).
+  new checks pin the shrink/grow behaviour (the run needs a GPU).
 - **Fixed: a deleted engine-log folder no longer keeps the server from restarting the engine.** Opening the log
   creates the file but not its folder, and a restart relaunches the engine with its stored command - so with the
   log's folder deleted from under the server (a cleanup, a moved folder) every start failed and the server answered
@@ -102,7 +136,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   cuBLAS does not know the architecture at all. The toolkit root now defaults to the CUDA compiler's own toolkit;
   an explicit `-DCUDAToolkit_ROOT` or the environment variable still wins, and on a single-toolkit host nothing
   changes - the fix moves no arithmetic (Basalt's fix for their issue #2280, commit fb5aba0a).
-- **Fixed: a returning chat is answered at once, not after another chat's long read.** A chat coming back with a few new messages (96757 of its 96802 tokens reused on mangonel 12-11) had its read wait for the round already running - and when the front of the request line was a request the engine serves only after the round (an older-style request), it waited for the whole round: 45 new tokens waited 24.6 s behind another chat's 382744-token read, then took 345 ms itself. A turn whose new tokens are small (fast-lane sized, or a restore plus a short tail) now goes ahead of a line the run cannot take and is read on its own - answered at once; the long read keeps going, its time unchanged. One shared path, no new switch; the engine logs each such turn ("its N new tokens ... go ahead of the line the run cannot take").
+- **Fixed: a returning chat is answered at once, not after another chat's long read.** A chat coming back with a few new messages (96757 of its 96802 tokens reused) had its read wait for the round already running - and when the front of the request line was a request the engine serves only after the round (an older-style request), it waited for the whole round: 45 new tokens waited 24.6 s behind another chat's 382744-token read, then took 345 ms itself. A turn whose new tokens are small (fast-lane sized, or a restore plus a short tail) now goes ahead of a line the run cannot take and is read on its own - answered at once; the long read keeps going, its time unchanged. One shared path, no new switch; the engine logs each such turn ("its N new tokens ... go ahead of the line the run cannot take").
 - **One decode path for everything:** the main context's old solo loop is gone - every request is answered by a batch
   slot, and a single-place install runs its one slot in turn (drafting, the measured PCIe share and the tail-skip
   default as before).  A request a slot could not hold waits for a running request to end and tries the slot again,

@@ -21,6 +21,12 @@
 #include <cstring>
 
 namespace strata::prefill::mmq {
+#if !defined(GGML_USE_HIP)
+// The dp4a tiles' kernel-parameter table holds exactly this many addresses (issue #13); a mismatch would silently
+// drop experts or overrun the parameter.
+static_assert(kGatherGroupMax == strata::kernels::dp4a::kTabMax,
+              "the dp4a tile table and the MMQ pointer table must hold the same number of experts");
+#endif
 namespace {
 // The Gyro trellis types (ids 144-146) are outside the type table of an upstream ggml (indexed by the id): their block
 // geometry is known here (128 weights; 34 / 26 / 30 bytes), everything else asks ggml.
@@ -595,7 +601,15 @@ void Context::run(const Product& p, void* stream) {
         }
         strata::kernels::dp4a::Launch l;
         l.w = p.w;
-        l.tab = p.tab ? (const void* const*) p.tab->p : nullptr;
+        if (p.tab) {
+            // the same capacity rule as the pointer-table launch below: the tile's table is a kernel parameter and
+            // holds exactly kTabMax addresses
+            if (p.n > kGatherGroupMax) {
+                std::fprintf(stderr, "prefill mmq: a pointer table holds at most %d experts (got %d)\n", kGatherGroupMax, p.n);
+                std::exit(1);
+            }
+            strata::kernels::dp4a::set_tab(l, p.tab->p, p.n);
+        }
         l.expert_bytes = p.expert_bytes;
         l.type = p.type;
         l.w_rows = p.w_rows;

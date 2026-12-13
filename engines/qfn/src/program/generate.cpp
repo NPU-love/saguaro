@@ -130,6 +130,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/program/logits_selection.hpp"
 #include "strata/program/conv_cache.hpp"
 #include "strata/program/slot_idle.hpp"
+#include "strata/program/slot_budget_order.hpp"   // PLAN-p40-slot-budget-order: the give decision the load-time budget shrink waits on
 #include "strata/program/idle_reclaim.hpp"
 #include "strata/program/eidle_park.hpp"
 #include "strata/program/split_rules.hpp"
@@ -6949,6 +6950,41 @@ int main(int argc, char** argv) {
             }
             slot_buf[k].resize(keep);
         };
+        // PLAN-p40-slot-budget-order step 1: SAGUARO_ELASTIC_IDLE's shrink of the slot budget made at load is only
+        // sound when the give path (SAGUARO_ELASTIC_SLOTS_GIVE) will run to fill it back as the slots grow.  Without
+        // give-back the cache holds the rest forever, and the top-up below (the "SAGUARO_ELASTIC_IDLE needs
+        // SAGUARO_ELASTIC_SLOTS_GIVE" WARNING) makes the budget up out of the VRAM the verify windows need - Paul's
+        // P40: budget 124 MiB at load, the top-up ate the last free VRAM, the first request's window graph
+        // instantiate OOM'd at 2 MiB free.  Decide now, from what the load knows, with the give decision's own
+        // conditions (slot_budget_order.hpp): without give-back the budget stays whole and the expert cache is sized
+        // around it.  A no-op where the give runs (the shrink stands exactly as it was).
+        strata::program::slot_budget_order::GiveOrder give_order;
+        std::string give_order_why;
+        bool give_order_ok = false;
+        if (elastic_idle_env()) {
+            // the cache's shape at its open below: --vram-elastic's segments (the same downgrade the cache's open
+            // applies: serve, one GPU, no helper caches, a segment of at least 64 MiB, NVIDIA), and the VMM of every
+            // card a cache opens on (the primary's - xcache opens on the engine's own thread - and the stages')
+            bool segmented = o.vram_elastic && o.serve && !multi_gpu && !remote_caches && o.vram_segment_mib >= 64;
+#if defined(SAGUARO_USE_HIP)
+            segmented = false;   // a segmented expert cache is NVIDIA-only for now (expert_cache.cpp)
+#endif
+            bool vmm_every = strata::core::vmm_available(primary_device);
+            for (const auto& st : stages) vmm_every = vmm_every && strata::core::vmm_available(st->dev);
+            give_order.give_env = elastic_give_env();
+            give_order.adapt_async = o.adapt_async != 0;
+            give_order.prefill_head_alias = o.prefill_head_alias;
+            give_order.cache_segmented = segmented;
+            give_order.vmm_every_card = vmm_every;
+            give_order.no_pool = o.no_pool;
+            give_order.no_capture = o.no_capture;
+            give_order.no_token_graph = o.no_token_graph;
+            give_order.dump_layers = !o.dump_layers.empty();
+            give_order.dump_halves = !o.dump_halves.empty();
+            give_order.profile_empty = profile.empty();
+            give_order.cache_empty = o.expert_cache == 0;
+            give_order_ok = strata::program::slot_budget_order::give_runs(give_order, give_order_why);
+        }
         int fit = o.batch;   // the slots every stage could carve
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
             const int dev = k == 0 ? 0 : stages[k - 1]->dev;
@@ -7007,13 +7043,23 @@ int main(int argc, char** argv) {
                     std::min<uint64_t>((uint64_t) elastic_slots_env("SAGUARO_ELASTIC_SLOTS_MIB", 1024) << 20, reserved);
                 uint64_t want = full;
                 if (elastic_idle_env()) {   // SAGUARO_ELASTIC_IDLE: the first cells and a spare; the expert cache holds the rest
-                    uint64_t first = 0;
-                    for (auto& u : bslot_ss[k])
-                        first += (uint64_t) strata::core::session_slot_need(*u, 1) * strata::core::vmm_granularity(dev);
-                    want = std::min<uint64_t>(full, first + ((uint64_t) elastic_slots_env("SAGUARO_ELASTIC_IDLE_SPARE_MIB", 64) << 20));
-                    std::fprintf(stderr, "saguaro generate: SAGUARO_ELASTIC_IDLE: CUDA%d's slot budget is %.0f MiB at load "
-                                         "instead of %.0f MiB; the expert cache holds the rest until the slots need it\n",
-                                 dev, (double) want / 1048576.0, (double) full / 1048576.0);
+                    // PLAN-p40-slot-budget-order step 1: only when the give path will run (decided above, from the
+                    // load's own knowledge) - without give-back the budget stays whole and the cache is sized around it
+                    if (give_order_ok) {
+                        uint64_t first = 0;
+                        for (auto& u : bslot_ss[k])
+                            first += (uint64_t) strata::core::session_slot_need(*u, 1) * strata::core::vmm_granularity(dev);
+                        want = std::min<uint64_t>(full, first + ((uint64_t) elastic_slots_env("SAGUARO_ELASTIC_IDLE_SPARE_MIB", 64) << 20));
+                        std::fprintf(stderr, "saguaro generate: SAGUARO_ELASTIC_IDLE: CUDA%d's slot budget is %.0f MiB at load "
+                                             "instead of %.0f MiB; the expert cache holds the rest until the slots need it\n",
+                                     dev, (double) want / 1048576.0, (double) full / 1048576.0);
+                    } else {
+                        std::fprintf(stderr, "saguaro generate: SAGUARO_ELASTIC_IDLE is not taken at load on CUDA%d: %s; "
+                                             "the slot budget stays at %.0f MiB and the expert cache is sized around it "
+                                             "(without a give path to fill it back, making the budget up later would eat "
+                                             "the VRAM the verify windows need)\n",
+                                     dev, give_order_why.c_str(), (double) full / 1048576.0);
+                    }
                 }
                 budget = strata::core::qsa_slot_budget_add(dev, want);
                 for (size_t b = 0; b < bslot_ss[k].size(); ++b)
@@ -8578,7 +8624,11 @@ int main(int argc, char** argv) {
         const auto& lay = strata::kernels::cpu::expert_layout();
         const int asked = o.expert_cache;
         const uint64_t budget = (uint64_t) asked * lay.max_blob;
-        size_t free_room = free_b > ((size_t) o.vram_reserve_mib << 20) ? free_b - ((size_t) o.vram_reserve_mib << 20) : 0;
+        // PLAN-p40-slot-budget-order step 2: the same reserve the auto sizing keeps above (vram_reserve + the prompt
+        // path's own buffers + the drafter's heads + the pipeline's first window), not the reserve alone - growing
+        // past the auto size with less would take the room those need after the cache
+        const size_t keep_free = (size_t) ((((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first);
+        size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         uint64_t sum = 0;
         for (int64_t l = 0; l < g.n_layers; ++l)
@@ -8607,7 +8657,12 @@ int main(int argc, char** argv) {
         // held one slot fewer than asked (--expert-cache 1: none)
         const uint64_t budget = (uint64_t) o.expert_cache * ((lay.max_blob + 255) / 256 * 256);
         uint64_t used = 0;
-        const size_t keep_free = ((size_t) o.vram_reserve_mib << 20) + (size_t) pipe_first;
+        // PLAN-p40-slot-budget-order step 2: the same reserve the auto sizing keeps above (vram_reserve + the prompt
+        // path's own buffers + the drafter's heads + the pipeline's first window), not the reserve alone - this is
+        // the branch that grew Paul's cache past the auto size (8681 -> 9581 slots), and the room it kept was short
+        // by prefill_mib and mtp_bind: what is allocated after the cache - the verify windows' graphs, the drafter's
+        // heads - came out of it
+        const size_t keep_free = (size_t) ((((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first);
         size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         for (const auto& pr : profile) {
@@ -12998,9 +13053,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             // save-tuning (SAGUARO_TURN_SAVE_DELAY_S): the folder, to drop a write-behind save the conversation
             // went past - begin() (a request goes on in place): a delta only, a whole capture still lands (it
             // births the file, and dropping it would force a whole recapture on the serve thread next turn);
-            // reset() (another conversation takes the place): every queued save goes - a parked conversation's
-            // file is written by its park, a one-shot's is skipped whole, the delay's target.  Null until the
-            // folder exists (the serve loop wires it where sdir is made); a due or running save is never touched.
+            // reset_parked() (its park's image is written behind) and reset_for() of the same conversation (a
+            // newer whole capture follows): every queued save goes.  reset() (another conversation takes the
+            // place, unparked) LANDS the queued saves now instead (land_turn): they are the conversation's only
+            // copy - dropping them lost every rotated-out conversation of 1.3.7-rc8 (its next turn read from 0).
+            // Null until the folder exists (the serve loop wires it where sdir is made); a due or running save is
+            // never touched.
             strata::core::SessionDir* dir = nullptr;
             uint64_t seq = 0;
             int64_t tokens = -1;            // the tokens of the last capture
@@ -13026,12 +13084,22 @@ vs.d_skip_usage = gs.d_skip_usage;
             bool adopt_live = false;
             void adopt_clear() { adopt_cap.reset(); adopt_ids.clear(); adopt_cvec = false; adopt_loop = 0; adopt_imgs = false; adopt_live = false; }
             void begin(int64_t at) {   // a request goes on in place from `at`
-                if (dir && track) dir->cancel_turn(track.get(), "went on", true);   // (save-tuning: the write-behind save is stolen)
+                if (dir && track) dir->cancel_turn(track.get(), "went-on", true);   // (save-tuning: the write-behind save is stolen)
                 dirty = std::min(dirty, at); adopt_clear();
             }
-            void reset() {   // another conversation
-                if (dir && track) dir->cancel_turn(track.get(), "went away");   // (save-tuning: the place is taken)
-                track.reset(); tokens = -1; dirty = INT64_MAX; ids.clear(); seq = 0;
+            void forget() { track.reset(); tokens = -1; dirty = INT64_MAX; ids.clear(); seq = 0; }
+            void reset() {   // another conversation, or the place starts over: what is queued lands now
+                if (dir && track) dir->land_turn(track);
+                forget();
+            }
+            void reset_parked() {   // the conversation was parked and its image handed to the writer
+                if (dir && track) dir->cancel_turn(track.get(), "parked");
+                forget();
+            }
+            void reset_for(const std::vector<int32_t>& next) {   // a whole capture of `next` follows at once
+                const bool same = !ids.empty() && ids.size() <= next.size() && std::equal(ids.begin(), ids.end(), next.begin());
+                if (same && dir && track) { dir->cancel_turn(track.get(), "superseded"); forget(); }
+                else reset();
             }
         };
         TurnHold turn_main;
@@ -13234,7 +13302,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     const int64_t landed = h.track->saved_tokens.load();
                     if (h.track->gapped.load() && landed < h.tokens) {
                         if (landed < 0) {
-                            h.reset();
+                            h.reset_for(f.ids);
                             lim = 0;
                         } else {
                             lim = std::min(lim, landed);
@@ -13243,7 +13311,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     }
                     while (same < lim && h.ids[(size_t) same] == f.ids[(size_t) same]) ++same;
                 } else {
-                    h.reset();
+                    h.reset_for(f.ids);
                 }
                 if (!h.track) h.track = std::make_shared<strata::core::SessionTurnTrack>();
                 const int64_t idx_block = strata::kernels::qsa_real_shapes().idx_block;
@@ -13643,7 +13711,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                     ckpt_usage.w_park_bytes += snapshot_bytes;
                 }
                 if (stored && sdir && !parked_paused) sdir->write(conversations.newest());   // written behind, after its delay
-                if (stored) (f.slot < 0 ? turn_main : turn_slot[(size_t) f.slot]).reset();   // (its file moves on without the track)
+                if (stored) {   // (its file moves on without the track)
+                    TurnHold& th = f.slot < 0 ? turn_main : turn_slot[(size_t) f.slot];
+                    // the park's image is written behind: the queued turn save is superseded - unless the image
+                    // never goes to the folder (a paused read's), when the turn save is the only disk copy
+                    if (sdir && !parked_paused) th.reset_parked(); else th.reset();
+                }
                 const double park_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
                 if (stored) {   // the server's log: a conversation going out, to RAM
                     // (X3: with SAGUARO_PARK_NUMA on, the parked-segment pool's own counters ride the line -
@@ -16751,11 +16824,87 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const uint64_t full =
                     std::min<uint64_t>((uint64_t) elastic_slots_env("SAGUARO_ELASTIC_SLOTS_MIB", 1024) << 20, reserved);
                 strata::core::qsa_slot_budget(eslot_dev(k), bt, bf);
+                // PLAN-p40-slot-budget-order step 1: the load kept the budget whole (no give path to fill it back),
+                // so there is nothing to make up - and no WARNING saying the top-up ate the windows' room
+                if (bt >= full) continue;
                 const uint64_t got = full > bt ? strata::core::qsa_slot_budget_add(eslot_dev(k), full - bt) : 0;
                 std::fprintf(stderr, "saguaro batch: WARNING: SAGUARO_ELASTIC_IDLE needs SAGUARO_ELASTIC_SLOTS_GIVE: CUDA%d's "
-                                     "slot budget made up to %.0f of %.0f MiB\n", eslot_dev(k),
-                             (double) (bt + got) / 1048576.0, (double) full / 1048576.0);
+                                      "slot budget made up to %.0f of %.0f MiB\n", eslot_dev(k),
+                              (double) (bt + got) / 1048576.0, (double) full / 1048576.0);
             }
+        // PLAN-p40-slot-budget-order step 3: a start-time check - if the verify windows cannot be instantiated in
+        // what is left on a card (the bars the "VRAM free with everything loaded" lines use: 256 MiB on CUDA0, 512
+        // on a later card, whose window graphs are captured on first use and need room too), the room comes back
+        // now, while nothing runs: CUDA0's cache when it is --vram-elastic's segmented one (its tail segments give
+        // back and the residency table follows them down, as the VRAM command does - an evicted expert answers from
+        // the source as any miss would), then the slot budget's free chunks (unmapped by definition, so releasing
+        // them never unmaps a slot's state).  Without this the first request's window graph instantiate OOMs -
+        // Paul's P40: 2 MiB free.  A no-op where the give path runs (the relief hook and the free-to-driver trim
+        // cover a running server there) and where every card has its room.
+        if (eslots_on && !give_on) {
+            for (size_t k = 0; k < bslot_ss.size(); ++k) {
+                const int dev = eslot_dev(k);
+                // CUDA0's reading is the engine's own card's, as the "everything loaded" line's is; a stage's is its own
+                const strata::core::OnDevice on(k == 0 ? -1 : dev);
+                const int64_t want_mib = k == 0 ? 256 : 512;
+                size_t free_b = 0, total_b = 0;
+                if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) { (void) cudaGetLastError(); continue; }
+                const int64_t short_b = (want_mib << 20) - (int64_t) free_b;
+                if (short_b <= 0) continue;
+                int64_t given_b = 0;
+                std::string how;
+                if (k == 0 && xcache.segmented()) {
+                    const int64_t floor_b = xcache.bytes_of(std::min<int64_t>(xcache.full_slots(), give_floor));
+                    const int64_t mapped = xcache.mapped_bytes();
+                    int64_t keep = mapped - short_b;
+                    if (keep < floor_b) keep = floor_b;
+                    std::string e;
+                    if (xcache.shrink(keep, e)) {
+                        const int64_t live = xcache.slots();
+                        for (size_t i = 0; i < host_res.size(); ++i)
+                            if (host_res[i] >= live) host_res[i] = strata::core::kNotResident;
+                        res_upload();
+                        given_b = mapped - xcache.mapped_bytes();
+                        if (given_b > 0) how = "the expert cache's tail";
+                    } else {
+                        std::fprintf(stderr, "saguaro serve: WARNING: CUDA0: the expert cache's tail would not give "
+                                             "room back at load: %s\n", e.c_str());
+                    }
+                }
+                const int64_t short_now = short_b - given_b;
+                const uint64_t G = strata::core::vmm_granularity(dev);
+                if (short_now > 0 && G != 0) {
+                    int64_t fr = 0, made = 0;
+                    strata::core::qsa_slot_budget_chunks(dev, &fr, &made);
+                    const int64_t n = std::min<int64_t>(fr, (short_now + (int64_t) G - 1) / (int64_t) G);
+                    if (n > 0) {
+                        const int64_t rel = strata::core::qsa_slot_budget_release(dev, n);
+                        // P124e round 9 (the free-to-driver's own wait): the released chunks' physical memory is
+                        // reclaimed when the card's work has drained
+                        if (rel > 0) strata::core::device_sync();
+                        given_b += rel * (int64_t) G;
+                        how += how.empty() ? "the slot budget's free chunks" : " and the slot budget's free chunks";
+                    }
+                }
+                size_t free_after = 0, total_after = 0;
+                const bool reread = cudaMemGetInfo(&free_after, &total_after) == cudaSuccess;
+                if (!reread) (void) cudaGetLastError();
+                const int64_t now_b = reread ? (int64_t) free_after : (int64_t) free_b + given_b;
+                if (given_b > 0) {
+                    std::fprintf(stderr, "saguaro serve: CUDA%d: %lld MiB of VRAM free with everything loaded was under "
+                                         "the %lld MiB the verify windows need: gave %lld MiB back at load (%s), %lld MiB "
+                                         "free now\n", dev, (long long) ((int64_t) free_b >> 20), (long long) want_mib,
+                                 (long long) (given_b >> 20), how.c_str(), (long long) (now_b >> 20));
+                }
+                if (now_b < (want_mib << 20))
+                    std::fprintf(stderr, "saguaro serve: WARNING: CUDA%d: %lld MiB of VRAM free with everything loaded "
+                                         "is under the %lld MiB the verify windows need%s: the first request's verify "
+                                         "window may not instantiate. Close other programs that use the GPU, lower "
+                                         "--max-context, or add --vram-reserve-mib to the config's args\n",
+                                 dev, (long long) (now_b >> 20), (long long) want_mib,
+                                 given_b > 0 ? " even after the room given back at load" : "");
+            }
+        }
         const bool eidle_on = eslots_on && give_on && elastic_idle_env();
         // per card, the slot budget, its free part and what the expert cache can still give it (SAGUARO_ELASTIC_SLOTS_GIVE,
         // down to give_floor) on stdout whenever they change (the server's context memory):
@@ -17706,6 +17855,33 @@ vs.d_skip_usage = gs.d_skip_usage;
                     (void) strata::core::qsa_window_settle(u->qsa_states[u->qsa_ord0 + j], conv);
             }
         };
+        // the fewest cells a slot session's follow pools (page table, pooled keys) back now (INT64_MAX: none)
+        auto slot_follow_cells = [&](const strata::core::SessionState& u) -> int64_t {
+            int64_t n = std::numeric_limits<int64_t>::max();
+            for (int64_t j = 0; u.qsa_states != nullptr && j < u.qsa_alloc; ++j)
+                n = std::min(n, strata::core::qsa_follow_backed_cells(u.qsa_states[u.qsa_ord0 + j]));
+            return n;
+        };
+        // an idle slot that keeps its conversation was trimmed below what its K/V map may name: the map starts over
+        // (the host copy holds every cell; the next reads stage what they select).  A failed restart drops what it kept.
+        auto slot_residency_restart = [&](size_t k, size_t b, int64_t keep) {
+            BSlot& sl = bs[b];
+            strata::core::SessionState& u = *bslot_ss[k][b];
+            std::string we;
+            bool ok = true;
+            for (int64_t j = 0; ok && u.qsa_states != nullptr && j < u.qsa_alloc; ++j)
+                ok = strata::core::conversation_kv_wake(u.qsa_states[u.qsa_ord0 + j], g, (int64_t) sl.ids.size(), we);
+            if (ok) {
+                std::fprintf(stderr, "saguaro batch: slot %zu keeps its %zu tokens, trimmed to %lld cells on CUDA%d: its K/V "
+                                     "residency starts over\n", b, sl.ids.size(), (long long) keep, eslot_dev(k));
+                return;
+            }
+            std::fprintf(stderr, "saguaro batch: slot %zu: restarting its K/V residency after a trim failed (%s): it drops "
+                                 "the %zu tokens it kept\n", b, we.c_str(), sl.ids.size());
+            strata::core::session_zero(u, g, nullptr, nullptr);
+            sl.cached = false;   // (as slot_admit_fit's drop: its checkpoints stay - the host copy holds their cells)
+            sl.partial = false;
+        };
         auto elastic_idle = [&](size_t k, bool may_give, int skip) {
             BatchStallPhase _stp(stall_watch, "elastic idle settle");   // PLAN-no-hard-stalls: phase marker
             // (1.3.0 fix: with no elastic slots but the give path on - the context's VRAM-follow state, e.g. one 16 GB
@@ -17721,8 +17897,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const bool keeps = sl.cached || sl.partial;
                 const int64_t keep = keeps ? (int64_t) sl.ids.size() + 4 : 1;
                 if (u.slot_cells <= keep) continue;
+                const uint64_t vram0 = strata::core::session_slot_backed(u);
+                const int64_t follow0 = slot_follow_cells(u);
                 (void) strata::core::session_slot_fit(u, keep, true);
                 if (!keeps) strata::core::session_zero(u, g, nullptr, nullptr);   // its K/V map named page slots given back
+                else if (strata::core::slot_trim_restarts_residency(true, vram0, strata::core::session_slot_backed(u),
+                                                                    follow0, slot_follow_cells(u)))
+                    slot_residency_restart(k, b, keep);   // ... and so may a kept one's (slot_sizing.hpp)
             }
             // SAGUARO_KV_RESIDENT_ELASTIC: the window grows into free VRAM on the quiet settle - BEFORE the give
             // path, so the window is the first to give and the last to take (design 3.6's priority rule).
@@ -18609,17 +18790,26 @@ vs.d_skip_usage = gs.d_skip_usage;
             const int live = active_total();
             if (!strata::program::window_plan::drafting(plan_limits, live)) return true;
             // the drafts: each slot's residual rows copied on its drafter's stream, so a round waits for no commit
+            // (Metal: no copy, no event - the slot drafter reads this window's own rows in place at mtp_row0,
+            // metal_engine::mtp_draft, exactly as the solo path's MtpDrafter::prefill / ::draft do ("the rows are
+            // the decode window's own"); the verifier's final_R_all() is null there - its init stops at the Metal
+            // window and never carves the arena R_ lives in - so the copy below would read address 0x0)
+#if !defined(SAGUARO_GPU_METAL)
             const size_t stride = (size_t) g.hc * (size_t) g.n_embd;
+#endif
             for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t) {
                 const int b = G.slot[t];
                 if (L.first[t] < 0 || !bs[(size_t) b].active) continue;
                 strata::core::MtpDrafter& d = *slot_mtp[(size_t) b];
+#if !defined(SAGUARO_GPU_METAL)
                 cudaEvent_t& ev = rows_ev[(size_t) b];
                 const strata::core::OnDevice on_d(d.device());
+#endif
                 if (!d.idle(err)) {   // (its last round's final write, queued before this window ran)
                     std::printf("ERR batch MTP slot %d: %s\n", b, err.c_str());
                     return false;
                 }
+#if !defined(SAGUARO_GPU_METAL)
                 if ((ev == nullptr && cudaEventCreateWithFlags(&ev, cudaEventDisableTiming) != cudaSuccess) ||
                     cudaMemcpyAsync(slot_mtp_rows[(size_t) b].get(), vk.final_R_all() + (size_t) L.first[t] * stride,
                                     (size_t) L.n[t] * stride * sizeof(float), cudaMemcpyDeviceToDevice, d.stream()) != cudaSuccess ||
@@ -18627,6 +18817,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::printf("ERR batch MTP slot %d: the residual rows copy failed\n", b);
                     return false;
                 }
+#endif
                 if (lane_w[t]) {   // SAGUARO_FAST_LANE: the draft layer's K/V over the prompt rows, no drafts
                     if (!d.prefill(slot_mtp_rows[(size_t) b].get(), lane_next[t], L.n[t], L.pos[L.first[t]], err, false)) {
                         std::printf("ERR batch MTP slot %d: %s\n", b, err.empty() ? "the lane catch-up failed" : err.c_str());
@@ -19170,9 +19361,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                         if (skip) *skip = 1;
                         return true;
                     }
-                    if (sdir->turn_in_flight(hold.track)) {
-                        std::fprintf(stderr, "saguaro batch: slot %d's conversation turn save in flight: no write (%s)\n",
-                                     b, why);
+                    // (its queued turn save lands now: the handover's TurnHold::reset would drop a write-behind
+                    //  save, and the conversation would then be neither parked nor on disk - the 0-reused turns)
+                    if (sdir->land_turn(hold.track)) {
+                        std::fprintf(stderr, "saguaro batch: slot %d's conversation turn save in flight: it lands now, "
+                                             "no write (%s)\n", b, why);
                         if (skip) *skip = 2;
                         return true;
                     }
@@ -25133,9 +25326,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                                                                                 prev_prompt_n, 1024);
             if (own_rewind_hit) ckpt_usage.rewind++;
             // (turn saves: the same conversation going on in place from `resume`, or another one taking the session)
-            if (!incoming && !borrow && slot_source < 0 && resume > 0 && live_ok) turn_main.begin(resume);
+            // (a switch: the outgoing conversation's queued turn save waits for the park below - a park handed to
+            //  the folder supersedes it (park_body: reset_parked); with no park it lands, after the park block)
+            const bool turn_switch = !(!incoming && !borrow && slot_source < 0 && resume > 0 && live_ok);
+            if (!turn_switch) turn_main.begin(resume);
             else {
-                turn_main.reset();
                 // PLAN-p124a2: a switch keeps the outgoing conversation's capture for its park below; a restart of
                 // the SAME session (a full re-read, a zeroed session) does not keep a capture that its re-read is
                 // about to overwrite.
@@ -25212,6 +25407,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
             }
             spill_skip_rewind = false;
+            if (turn_switch) turn_main.reset();   // (no-op when the park took the track; else what is queued lands)
             if (!park_ok) {
                 std::printf("ERR %s\n", err.c_str());
                 return 1;

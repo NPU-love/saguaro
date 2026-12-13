@@ -401,7 +401,7 @@ int main() {
     //     folder's file for exactly these tokens and picture hashes (its head confirmed: identity, tokens,
     //     pictures) -> already_saved; longer / shorter / different tokens / different pictures / a foreign
     //     file / no folder -> not; a write of exactly it queued or running -> saved (it lands, QFN's
-    //     turn_in_flight) and, once landed, saved by the file
+    //     land_turn) and, once landed, saved by the file
     {
         const fs::path d10 = dir / "skip";
         fs::create_directories(d10);

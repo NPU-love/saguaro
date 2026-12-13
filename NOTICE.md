@@ -27,11 +27,14 @@ p2 (even, odd) pairs and the rotated q.k partials - qsa_prompt_attn.cu) are port
 Copyright (c) 2026 Strata contributors - https://github.com/Niko1221/Strata); the same bits as the code they replace,
 and qsa_scores_parity now covers the scorer's new small-context range.
 gfx12 (RDNA4) defaults (engines/qfn): the --draft dflash2 window cap of 4 and draft-confidence default of 0.10 on
-Linux RDNA4 (src/program/generate.cpp's dflash2 load block), and the arch_defaults table's SAGUARO_Q8_PACKED plus
-the SAGUARO_CKPT_POOL / SAGUARO_SLOT_CKPT_MOVE / SAGUARO_SLOT_COPY_DIRECT / SAGUARO_SLOT_COPY_BATCHSYNC batch-stack
-rows for gfx1200 / gfx1201 (src/core/arch_defaults.cpp, pinned by arch_defaults_test): ported from Strata PR 9169
-and PR 9165 (CyberZenSec; the +14.9..64.8% and +15..65% bit-exact decode measurements are theirs - MIT License,
-Copyright (c) the Strata contributors, as above).
+Linux RDNA4 (src/program/generate.cpp's dflash2 load block), and the arch_defaults table's SAGUARO_Q8_PACKED for
+gfx1200 / gfx1201 (src/core/arch_defaults.cpp, pinned by arch_defaults_test): ported from Strata PR 9169 and PR
+9165 (CyberZenSec; the +14.9..64.8% and +15..65% bit-exact decode measurements are theirs - MIT License,
+Copyright (c) the Strata contributors, as above). PR 9165's four batch-stack rows (SAGUARO_CKPT_POOL /
+SAGUARO_SLOT_CKPT_MOVE / SAGUARO_SLOT_COPY_DIRECT / SAGUARO_SLOT_COPY_BATCHSYNC) came out of the gfx12 defaults
+again in 1.3.7 - as defaults they put an admission's checkpoint restore's commit-event wait beside the serve
+thread's window captures on the verifier's stream, which HIP forbids and which ended the engine (the 12-13 mortar
+crash; REPORT-gfx12-ckpt-capture.md); the switches stay opt-in, the same bytes move.
 
 The QFN engine's --expert-cache auto slot cap (engines/qfn's include/strata/core/expert_cache.hpp's cap_auto_cache_slots, src/program/generate.cpp's auto-sizing branch, and expert_cache_cap_test) ports Strata #9449 (MIT License, Copyright (c) 2026 Strata contributors - https://github.com/Niko1221/Strata): the auto cache's slot count is now capped unconditionally at the model's n_layers * n_experts - one slot per (layer, expert) pair - and at a loaded profile's pair count when there is one (the tighter ceiling, #831's shape), so the no-profile path no longer sizes the cache for phantom slots the model has no expert to fill. Strata's 5090: the cache fell 23.67 -> 16.88 GiB and prefill gained up to +26.8% from the headroom. The cap is pure arithmetic in a host-only header (the residency_report.hpp pattern) that a CPU test pins; the per-layer caps and Metal's auto cap are untouched.
 

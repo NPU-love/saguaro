@@ -758,6 +758,8 @@ Verifier::~Verifier() {
     for (float* p : dsave_) cudaFree(p);
     for (auto& kv : dcommit_ev_)
         if (kv.second) cudaEventDestroy(kv.second);
+    if (watch_ev_) cudaEventDestroy(watch_ev_);
+    if (watch_) cudaStreamDestroy(watch_);
     if (h_commitb_) strata::core::host_free_guarded(h_commitb_);
     if (qcnt_) cudaFree(qcnt_);
     if (d_spec_) cudaFree(d_spec_);
@@ -3637,7 +3639,13 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
 #if defined(SAGUARO_GPU_METAL)
     (void) pool;
     (void) user;
-    return strata::metal_engine::window_run(metal_, T, tokens, pos0, head_sampling_, out, err);
+    if (!strata::metal_engine::window_run(metal_, T, tokens, pos0, head_sampling_, out, err)) return false;
+    // PLAN-metal-slot-watchdog: issue #29's beat where the window ends, as run()'s CUDA tail gives it (verify.cpp's
+    // progress_at("decode") + progress_beat below).  A Metal window is the whole model's - there is no layer split's
+    // earlier stage that hands off above without one - so every finished window beats here, not per token.
+    progress_at("decode");
+    progress_beat();
+    return true;
 #endif
     using namespace strata::kernels;
     const OnDevice on_device(device_);
@@ -5117,11 +5125,38 @@ bool Verifier::commit_deferred(int hbase, const int* keep, std::string& err) {
         }
         if (attempt >= 2) { err = "verify: the deferred batch commit found the host copies re-registered since capture"; return false; }
     }
-    if (le == cudaSuccess && (le = cudaEventRecord(ev, cs_)) != cudaSuccess)
-        (void) cudaStreamSynchronize(cs_);   // no event follows this commit: it ends before its input words are reused
+    // ckpt-commit-event: the dcommit event is recorded on watch_, a stream no capture ever claims, not on cs_ itself.
+    // An admission's checkpoint restore waits these events without the capture lock (ConvStreams::run, generate.cpp),
+    // and a wait of an event whose recording stream is capturing is rejected - the 1.3.7 RX 9070 XT crash: the failed
+    // wait poisoned the window capture that was open on cs_ and ended the engine.  The watch path keeps the same
+    // completion order: watch_ev_ marks the commit graph's end on cs_ - recorded here, outside any capture (every
+    // capture of cs_ is a begin/end pair on this serving thread, closed before this call runs) - watch_ waits it
+    // stream-ordered (no host wait), and the dcommit event is recorded on watch_ behind the wait: it completes exactly
+    // when the commit does, same bytes, same tokens.  A watch path that cannot be made waits the commit out here
+    // instead (no event on cs_ at all).
+    if (le == cudaSuccess && watch_ == nullptr && cudaStreamCreateWithFlags(&watch_, cudaStreamNonBlocking) != cudaSuccess) {
+        cudaGetLastError();
+        watch_ = nullptr;   // (the commit is then waited out below)
+    }
+    if (le == cudaSuccess && watch_ != nullptr && watch_ev_ == nullptr &&
+        cudaEventCreateWithFlags(&watch_ev_, cudaEventDisableTiming) != cudaSuccess) {
+        cudaGetLastError();
+        watch_ev_ = nullptr;
+    }
+    bool watched = false;
+    if (le == cudaSuccess && watch_ != nullptr && watch_ev_ != nullptr) {
+        cudaError_t w = cudaEventRecord(watch_ev_, cs_);
+        if (w == cudaSuccess) w = cudaStreamWaitEvent(watch_, watch_ev_, 0);
+        if (w == cudaSuccess) w = cudaEventRecord(ev, watch_);
+        watched = (w == cudaSuccess);
+        if (!watched) cudaGetLastError();   // (the fallback below: the commit is waited out, no event)
+    }
+    // no watch path: the commit ends here, and ev is NOT recorded on cs_ (HIP rejects another thread's wait of an event
+    // whose last record was on a stream that is capturing at the wait, ROCm <= 7.1); its old record, if any, is done
+    if (le == cudaSuccess && !watched) le = cudaStreamSynchronize(cs_);
     if (le != cudaSuccess) { err = std::string("verify: deferred batch commit: ") + cudaGetErrorString(le); return false; }
     (void) cudaStreamQuery(cs_);
-    dcommit_live_[hbase] = true;
+    dcommit_live_[hbase] = watched;
     if (ple_stage())
         for (int t = 0; t < S;) {
             const int first = t;
@@ -5201,8 +5236,13 @@ int Verifier::batch_serve(PoolMultiFn pool, void* user) {
 int Verifier::batch_poll(PoolMultiFn pool, void* user, std::string& err, bool wait) {
     if (!b_running_) return 1;
 #if defined(SAGUARO_GPU_METAL)
+    // PLAN-metal-slot-watchdog: the window ran (batch_launch_rows above runs it to the end synchronously), so this
+    // is where it finished - the beat where batch_poll's CUDA tail gives it (verify.cpp's progress_beat below), one
+    // a finished window, not per token.  Without it a Metal slot's decode never beat and issue #29's watchdog ended
+    // every reply longer than the limit (the 1.3.7-rc5 Mac: a lone chat killed at 60 s of decoding at 52 tok/s).
     ++windows;
     batch_ended();
+    progress_beat();
     return 1;
 #endif
     // set_external_serve: another thread serves the doorbells (batch_serve) and this one only checks for a window that
