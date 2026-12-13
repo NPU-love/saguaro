@@ -69,6 +69,10 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   pregrow, read fit, layer pause) are queued and waited instead. The four batch-stack switches
   (`SAGUARO_CKPT_POOL`, `SAGUARO_SLOT_CKPT_MOVE`, `SAGUARO_SLOT_COPY_DIRECT`, `SAGUARO_SLOT_COPY_BATCHSYNC`) stay
   opt-in on RDNA4: as defaults they measured no gain.
+- **Fixed: a batch slot could read unmapped K/V memory after a shorter conversation followed a longer one** ("verify
+  batch: layer N never rang (an illegal memory access was encountered)", the engine exited). When an idle slot that
+  keeps its conversation is trimmed, its streamed K/V residency now starts over, as a rested slot's wake does; the
+  host copy holds every cell, so the same tokens come out. Shared code: CUDA and HIP.
 - **An agent's next question no longer makes the whole conversation be read again.** Agents (opencode, Hermes) send the chat back with
   the answer re-written - the reasoning left out, a tool call's arguments in another order - and the tokens stopped matching, so a long
   conversation was read from the start every turn: 48 s to the first token at 262K tokens, against 0.27 s when they matched. The answer
