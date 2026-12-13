@@ -69,6 +69,8 @@ REVIEW: dict[str, str] = {
     "SAGUARO_FAST_LANE_MAX": 'inert: the fast lane never runs',
     "SAGUARO_FAST_LANE_MAX_ROWS": 'inert: the fast lane never runs',
     "SAGUARO_GEMM_AUTOTUNE": 'forced off: the sweep changes which kernel answers a shape and its candidates are not bit-identical (autotune_switch, gemm.cu)',
+    "SAGUARO_MTP_DRAFT_PASSES": 'inert: --repeatable pins batch 1, and one slot never forms a pass round (the passes '
+                                'need at least two participants - round_drafts sends the window slot by slot, generate.cpp)',
     "SAGUARO_MTP_VRAM_RESERVE": 'forced off: the start\'s reserve/chunk/slots stay as given, byte-identical (mtp_reserve_plan_env, generate.cpp)',
     "SAGUARO_PCIE_FAST_LINK": 'inert: pcie_frac is pinned 0, so the default/auto block never runs',
     "SAGUARO_PCIE_FRAC_DEFAULT": 'inert: pcie_frac is pinned 0, so the default/auto block never runs',
