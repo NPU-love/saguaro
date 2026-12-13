@@ -1,167 +1,159 @@
-# REVIEW-RESULT - slot-picture-saves (the 1.3.7-rc1 restart-saves / vision-smoke `disk` gate fix)
+# REVIEW-RESULT - port-convcache-publish (1.3.8, Strata #9486's transactional ConversationCache::put)
 
 **Verdict: MERGE.**
 
-Scope note: REVIEW-BRIEF.md:2 names the base `c2791f85b8da77b6ca7d16b030b5771f3d7ce9c2` - that is HEAD itself (the
-branch's REPORT commit `c2791f85b8`), so the brief's stated range is empty. This review covers the feature range the
-plan and report name: `git diff da6bf91c61..HEAD` (3 commits: `2b2a634c54` the fix, `b32b7327ae` the test,
-`c2791f85b8` the REPORT; 4 files, +192/-19), read-only against PLAN-slot-picture-saves.md and
-REPORT-slot-picture-saves.md. **No correctness bug.** The fix ports the main context's picture-save/restore mechanism
-to batch slots exactly as the plan asks: the slot keeps its conversation's picture keys, every save path carries them,
-the save paths' `sl.img` skips are dropped, and every reuse path still refuses a picture slot by tokens alone. Text
-conversations' behaviour is byte-identical (their keys are empty at every changed site). The plan's two named test
-modules re-ran green here (131 + 191 checks, rc 0, CPU-only build), reproducing the report's counts including the 4
-new picture checks. No findings at nit level or above; three INFO observations (section 7), none a regression and
-none in the plan's scope. The manager's card list (section 8) stands as the report wrote it.
+Scope: `git diff cde67168cba1de508992100b75664a22f5af2f84..HEAD` (4 commits: `74d1738b91` the fix, `bfd7909f47`
+the test + CMake, `073050a4e1` NOTICE, `83da38c2e5` the REPORT; 5 files, +239/-4), read-only against
+PLAN-port-convcache-publish.md and REPORT-port-convcache-publish.md. **No correctness bug.** The fix ports Strata
+#9486 (open on Niko1221/Strata - I fetched its diff with `gh pr diff 9486`, scratch/review_upstream_9486.diff, and
+it matches the report's description: +114/-2 over CMakeLists, conversation_cache.hpp, the new publication test)
+and adapts it correctly to this tree's two differences: `entries_` is a `deque<shared_ptr<SavedConversation>>`
+(the two-step default-construct-then-move-assign at conversation_cache.hpp:683-685 is genuinely needed - the naive
+`push_back(make_shared(std::move(image)))` moves the image before the deque's block allocation is attempted, which
+is exactly what the negative control catches) and this tree keeps `stamps_`/`disk_` beside `entries_`/`serials_`
+(all four published under one counted undo, :676-693). Behaviour with the cache disabled is unchanged (the change
+is inside `put()`'s publish section, after the `enabled()`/budget refusals at :665); with the cache on, the success
+path stores the same state as before (section 2). Every test module the report names re-ran green here, one at a
+time, CPU-only, reproducing its counts exactly, including the negative control on the pre-fix header (section 5).
+Three INFO observations (section 6), none blocking. The manager's card list (section 7) stands as the report wrote
+it.
 
-## 1. The fix, verified hunk by hunk (generate.cpp unless noted)
+## 1. The fix, verified hunk by hunk (conversation_cache.hpp, put() at :662-698)
 
-- **`BSlot.imgs` (16217-16219)** - the slot's conversation picture keys, what the main context keeps as `live_imgs`;
-  `ImgKey` is `strata::core::ConversationImageKey` (2465). Set at the two admission paths - `adm_admit`:
-  `sl.imgs = j.imgs` (21641, after the `sl = BSlot{}` reset at 21632) and the slot-takeover admit path:
-  `sl.imgs = live_imgs` (28403, beside `sl.img = !live_imgs.empty()`); cleared at the two release paths - `slot_end`'s
-  `!keep` (17912) and `keep_stopped_read` (20413, beside its pre-existing `sl.img = false` at 20410). The `keep`
-  path (17909) retains ids and keys together. A released slot can keep a stale `img = true` (pre-existing, unchanged)
-  but `imgs` is cleared and every consumer of the stale pair requires `cached` (false after release, 17908), so it is
-  inert; every re-admission resets both (21632, 20410-20413, 28402-28403).
-- **The saves carry the keys** - `persist_slot` passes `sl.imgs` to `turn_capture` / `park_body` (19208-19210, in place
-  of the removed `static no_imgs`) and to the `already_saved` evict-skip check (19167). `ParkFrom`'s field order
-  (12865-12872: ids, imgs, checks, cvec, loop_key, slot) matches the aggregate initialisers. `turn_capture` /
-  `park_body` feed `f.imgs` into the capture's `ConversationView`s, `h.adopt_imgs` (13295) and
-  `conversations.drop_superseded` (13369) - the main context's own proven mechanism (it passes `live_imgs` at 28584
-  and 28916), so the slot path now writes the same file shape 1.3.6's main-context picture saves wrote.
-  `already_saved` compares the file's `live.imgs` against the slot's (session_dir.cpp:885), so the evict-skip is
-  correct for picture slots (its only production caller, 19167, is the updated one).
-- **The save paths' `sl.img` skips are dropped** - the `sl.cached` computation (17908: a picture slot stays a cache),
-  `turn_tick` (23432), the exit save (28892) and the `persist_slot` `others` list (19155-19156). The `others` change
-  is the right direction: a picture slot is now *excluded* from `others` (`bs[c].cached && !bs[c].img`), because
-  another slot "holding" its tokens proves nothing - two pictures share the placeholder tokens (slot_persist.hpp:20-28;
-  the exclusion only makes saves more likely, the safe direction; for text slots `cached && !img` is `cached`, as
-  before). Exit-save accounting: `on_disk` tests the slot's own `TurnHold` (28867-28870, 28894), not a cross-slot
-  token search, so two same-token picture slots cannot shadow each other there; a picture slot whose ids equal the
-  live conversation is skipped at 28893 because the live path saves it with `live_imgs` (28916); `est_bytes` counts
-  picture slots (28896), so the exit budget covers them.
-- **Every reuse path still refuses a picture slot by tokens alone** - the slot-source scan's `idle_source` gains the
-  explicit `!sl.img` (24861; necessary because `cached` no longer implies it - and the scan is text-only anyway at
-  24856); `adm_deepest_slot`'s `usable` (20523) and `admit_reuse::pick`'s pictures rule (admit_reuse.hpp:75, :88);
-  `adm_held` (20555); `adm_prepare`'s `held` (20917) and `j.resume` (20966); the fast lane (`r.img` refused at
-  21734, `same_conv` at 21754); `slot_solo`'s park-skip (25164); `live_in_slot` (28881) and the main turn save's
-  `in_slot` (28574); the long-prompt fast path (21036). A full `.cached` sweep found no consumer where a now-cached
-  picture slot changes a reuse decision: the remaining `cached` readers are save paths (intended) or reset sites.
-- **`adm_saved` matches by tokens AND picture hashes** (20609-20654) - `conversations.best(ids64, imgs, ...)` (20615,
-  20646; conversation_cache.hpp:466-490 via `conversation_prefix` at :282-294: a saved conversation matches only when
-  every one of its keys is matched in order by the request's, so a token-only lookup never matches a picture file and
-  a different picture's key never does) and `sdir->fetch(ids, imgs, ...)` (20632; session_dir.cpp:1066-1077 via
-  `match` at :851-856, the same rule). The single call site passes the request's keys (`adm_saved(next, j.imgs, ...)`,
-  20922); `j.imgs` is empty for a text request (`adm_load_images` runs only for `j.r.img`, 20887-20890). The reader
-  pool's pre-read stays token-based and is safe: `prefetch_ids` refuses GENI/BGENI (session_dir.cpp:1021), and the
-  inline `submit_fetch` (20619) fires only when `best_tokens(ids, {}, ...)` beats `beat` - a text file's match, whose
-  prefix is causally valid for the picture request (the picture sits in the request's new part; `conversation_prefix`
-  skips request images starting at or past the conversation's end, :289). The job result resolves with `imgs = {}`
-  (session_dir.cpp:989) - recorded as INFO-3.
-- **Key construction is identical on both sides** - the slot path's `adm_load_images` (20832-20839) and the main
-  context's restore (24574-24581) both compute `fnv1a(grid)` then fold the server's `img_keys` (or the embeddings'
-  rows when the server sent none), so a slot save's keys and a follow-up request's keys are the same values - the
-  hash-checked restore matches what the save wrote.
-- **`slot_persist.hpp`** - comment-only: the contract line drops "pictures" from the reasons `cached` is false
-  (:16-17), which is exactly what 17908 now does. No code change.
+- **Serial first, outside the try** (:676): `serials_.push_back(next_serial_)` - if this allocation throws, nothing
+  else has been pushed, so no undo is owed and the exception propagates with the cache and the caller's image
+  untouched. Correct.
+- **The counted undo** (:677-692): `in` counts 1 stamps_, 2 also disk_, 3 also entries_; the catch pops exactly what
+  went in (entry, disk, stamp, serial) and rethrows. Each case checks out: a throw in `stamps_.push_back` leaves
+  `in == 0` -> pops the serial only; a throw in `disk_.push_back` -> `in == 1` -> pops stamp + serial; a throw in
+  `entries_.push_back` - whether from `make_shared`'s allocation (the shared_ptr was never pushed) or the deque's
+  own block (push_back's strong guarantee: no effect) -> `in == 2` -> pops disk + stamp + serial. `pop_back` on all
+  four deques is noexcept, so the catch cannot rethrow-during-unwind. `next_serial_` advances only at :693, after
+  all four are in - a failed put leaves the counter unburned, so the retry (which the test exercises, test.cpp:73)
+  parks under the same serial. Before the fix, `serials_.push_back(next_serial_++)` burned the serial on the throw
+  path too, and the deques were left out of step with the already-moved image.
+- **The image moves last** (:683-685): the entry is pushed default-constructed and the image is move-assigned into
+  it only after the push succeeded. This is the adaptation upstream's tree does not need (its `entries_` holds
+  values, so `push_back(std::move(image))` moves during in-place construction, after the allocation). Here the
+  naive form would move the image inside `make_shared` *before* the deque's block allocation is attempted - the
+  report's negative control (before=31 nth=2, the 32-entry libstdc++ block boundary) proves the test catches that
+  shape, and I reproduced it: the pre-fix header fails at exactly `before=31 nth=2`, rc 1.
+- **The move-assignment cannot throw here**: `SavedConversation` (:234-279) declares no destructor and no copy/move
+  operations, so its implicit move assignment moves every member; the members are `std::array`/scalars/`std::vector`
+  and `ConversationBuffer`s whose move assignment is explicitly noexcept (conversation_buffer.hpp:177). A future
+  member with a throwing move assignment would be caught by the `in == 3` undo for the deques (only the caller's
+  image would be partially moved) - the report records this in its Open questions, correctly.
+- **Success path** (:693-697): unchanged shape - `size_live_`, `bytes_ += n`, `tokens_live_ += entries_.back()...`
+  read the just-pushed entry, same as before.
 
-## 2. Behaviour unchanged where the plan requires it
+## 2. Behaviour with the feature OFF / unchanged-output requirement (the plan's switch rule)
 
-- **Text conversations are byte-identical**: `sl.imgs` is empty for every text slot, so each changed site reduces to
-  the old code - `ParkFrom{sl.ids, {empty}, ...}` vs the old `no_imgs` (19208-19210), `already_saved(..., {}, ...)`
-  (19167), `conversations.best(ids64, {}, ...)` / `sdir->fetch(ids, {}, ...)` (20615, 20632, 20646), the `others`
-  condition for a text slot (`cached && !img` == `cached`), and the dropped skips are no-ops while `img == false`.
-- **No OFF switch exists and none is owed** - this is a bug fix, unconditional. With `--session-dir` off the save
-  paths are inert (`persist_slot` returns at 19149, `turn_tick` at 23417, the exit save needs `sdir` at 28846); with
-  `o.prompt_cache <= 0` `adm_saved` returns at once (20611). One deliberate new capability: a picture request's slot
-  admission can now restore the *same picture's* conversation from the RAM cache (20615/20646 with keys - before, the
-  `{}` lookup never matched a picture conversation, so picture conversations never came back in slot admission at
-  all); token-only lookups still never match, which the new test's third check pins.
-- **The plan's Bar** - "text conversations' saves unchanged (the 120 s delay, exit flush)": the delay/flush machinery
-  (SessionDir write-behind, `cancel_turn`) is untouched by the diff; the exit flush now also writes picture slots,
-  which is the fix's point. "Off-card tests green": section 5.
+- The plan owes a default-off switch only for output-changing parts. There are none: on success the four deques
+  hold the same values and `next_serial_` the same value as before (the entry's content is identical - default
+  construction applies the same default member initialisers the move assignment then overwrites for every member,
+  and the move assignment of a member with no user-declared operations equals the move construction's end state).
+  The only behavioural change is under a real `bad_alloc` inside the publish: corrupted deques + a moved-out image
+  -> a clean throw with all four deques, the serial counter and the caller's image whole. That is the bug being
+  fixed, not a feature; upstream says the same ("Nothing. Always on." - the report quotes it, and the fetched PR
+  diff shows the unconditional form). With `--conversation-cache` off, `put()` returns false at :665 before any of
+  the changed code. No switch is owed - the report's argument holds.
+- The test target is registered under `SAGUARO_BUILD_CONVERSATION_TESTS` (engines/qfn/CMakeLists.txt:165, option
+  default OFF at :159), so the default build is untouched by the diff except the header itself.
 
 ## 3. Locks, threads, stdout
 
-The diff adds no lock, no thread and no output line. `already_saved` / `turn_in_flight` (19167, 19173) and
-`submit_fetch` / `take_fetch_job` (20616-20620) take SessionDir's `mu_` from the serve thread with no other folder
-lock held - `persist_slot`'s `ConvSyncScope` (19204) comes after the `already_saved` call and is a stream-sync scope,
-not a folder lock; no nested acquire of a non-reentrant lock. `BSlot.imgs` is serve-thread-only: `bs` is touched by
-neither the stdin reader (which reaches only `in_shared` / `sdir`, 15358-15368) nor the folder's writer / reader-pool
-threads. No stdout interleaving change (no new lines; the `already saved` / `saving slot` lines are pre-existing).
+- The diff adds no lock, no thread and no output line to library code. `put()` takes no mutex before or after (the
+  class's cross-thread figures - `size_live_`, `budget_live_`, `hold_growth_` - are atomics, unchanged at :727-728);
+  no nested acquire of a non-reentrant lock anywhere in the change.
+- The new push order is *safer* for the class's concurrent readers than the old one, an incidental improvement
+  worth recording: every reader (`list` :441-442, `best` :471-484, `index_of` :524-526, `find` :537-539) bounds its
+  loop by `entries_.size()` and then reads `serials_[i]`/`stamps_[i]`/`disk_[i]`. Before, a reader interleaving
+  between `entries_.push_back` and `serials_.push_back` read `serials_[i]` out of bounds (the transient window);
+  now `serials_`/`stamps_`/`disk_` are always at least as long as `entries_`, so those reads are in bounds even
+  mid-put. `size_live_` still updates only after the full publish, so the beat thread's count never sees a partial
+  put (as before).
+- No stdout interleaving change: the only new `printf`s are the test's own failure lines (test.cpp), which run in a
+  standalone test binary.
 
 ## 4. The generated-file rule
 
-`serve/qfn_engine.py` is not in the diff (the report states it is untouched, and the 4-file stat confirms) - moot.
+`serve/qfn_engine.py` is not in the diff (the 5-file stat: NOTICE.md, the REPORT, CMakeLists.txt,
+conversation_cache.hpp, the new test) - nothing regenerated, nothing owed.
 
 ## 5. Tests - re-run here, one module at a time, CPU only
 
-Build `scratch/build-slot-picture-saves` (the report's; `ninja -n`: no work to do, binaries current with HEAD;
-`SAGUARO_ENABLE_CUDA/HIP/SYCL=OFF`, `GGML_CUDA=OFF`, `SAGUARO_BUILD_CONVERSATION_TESTS=ON` - no GPU touched).
+The report's build (`scratch/build-convcache`, configured from this worktree's `engines/qfn`,
+`SAGUARO_BUILD_CONVERSATION_TESTS=ON`, `SAGUARO_ENABLE_CUDA=OFF`; `ninja` on the six targets: no work to do,
+binaries current with HEAD) - I also compiled the publication test fresh from HEAD's source with
+`g++ -std=c++20 -O2 -I engines/qfn/include` and re-ran it: same result.
 
-- **`turn_save_test`: 131 checks passed, rc 0** - the report's count reproduces, the 4 new picture checks among them.
-  The new block (turn_save_test.cpp:475-528) pins the fix at the mechanism level: a 2000-token conversation whose
-  tokens [1500,1564) are `<|image_pad|>` and whose live state and checkpoint carry one `ConversationImageKey` at 1500
-  is saved at its turn (label "slot1", as the engine's slot saves do); a fresh SessionDir (the restart) then resolves
-  three follow-ups - the same picture's key restores it (2000 tokens, ids and imgs equal to what was saved), another
-  picture's key at the same placeholder start is NOT reused, and a token-only lookup does not match either. The
-  placeholders ride the live state AND its checkpoint (:494-497), so the another-picture refusal is pinned by the key
-  alone - tokens and all matching - which is the case the fix turns on (two pictures share those tokens). The block's
-  env reset (MIN_TOKENS/DELAY_S back to 0, :478-479) is necessary and correct: the preceding block leaks 3200/60
-  (:445-446) and the SessionDir ctor re-reads env (session_dir.cpp:145,149), which would otherwise refuse the
-  2000-token save as shorter than 3200.
-- **`session_dir_test`: 191 checks passed, rc 0** - the report's count reproduces.
-- **`slot_persist_test` not run**: the plan names the session/turn-save tests; the `slot_persist.hpp` change is
-  comment-only (verified: the whole diff is the two doc-comment lines at :16-17), so there is no behaviour the module
-  could report differently.
-- **Coverage boundary (disclosed in the report, not a finding)**: the test pins the SessionDir save/restore mechanism
-  the fix relies on; the engine-side wiring (`BSlot.imgs`, `persist_slot` / `adm_saved` passing the keys, the dropped
-  skips) is not exercised off-card - `generate.cpp` needs a GPU to build. The report's syntax-check claim
-  (CUDA 13.1 + fetched ggml headers, zero diagnostics) is taken as disclosed; the card box must compile it (section
-  8). The exit-save path writes through the same `turn_capture` / `write_turn` mechanism the test exercises.
+- `conversation_cache_publication_test`: **PASS** - "1120 cases, 148 injected failures, all consistent", rc 0. The
+  report's numbers reproduce exactly. The test really exercises the change: a global `operator new` fails the nth
+  allocation of each `put` in turn (140 cache sizes x 8 failure points, past the deques' 32/64-per-block libstdc++
+  boundaries), then checks the cache (size, bytes), the caller's image (ids, gdn) and a working retry, plus that
+  every earlier entry still answers under its own serial via `best`/`find` (test.cpp:64-96).
+- **Negative control, reproduced independently**: the same HEAD test source compiled against the pre-fix header
+  (`scratch/prefix-include/strata/core/conversation_cache.hpp`, which I verified is byte-identical to
+  `cde67168:engines/qfn/include/strata/core/conversation_cache.hpp`) **FAILS** rc 1 at `before=31 nth=2` - exactly
+  the report's claim, exactly the deque-of-shared_ptr case the port's two-step publish exists for.
+- `conversation_cache_test`: **4864 checks passed**, rc 0 (report: reproduces).
+- `session_save_reclaim_test`: **124 checks passed**, rc 0 (reproduces).
+- `park_release_test`: **25 checks passed**, rc 0 (reproduces).
+- `host_pressure_test`: **92 checks passed**, rc 0 (reproduces).
+- `loop_adapter_test`: **344 checks, 0 failed**, rc 0 (reproduces).
+- `tools/check_non_linux.py`: **rc 0** - "30 of 31 source(s) checked, 1 skipped"; the skip is mtp.cpp's
+  pre-existing ggml.h/llama.cpp-checkout skip, unrelated (reproduces).
+- Coverage completeness: grepping the test sources for `.put(` finds exactly these six modules - the report's claim
+  that they are every test source exercising the touched function holds.
+- `nvcc`/`hipcc` `-fsyntax-only`: not applicable, as the report states - neither compiler exists on this box
+  (`command -v` finds neither) and no `.cu`/`.cuh` includes `conversation_cache.hpp` (grepped); I re-ran the
+  report's include-chain check myself: a TU including `strata/program/admit_reuse.hpp` (which includes the touched
+  header at admit_reuse.hpp:18) passes `g++ -std=c++20 -fsyntax-only`, rc 0.
 
 ## 6. Paths, secrets, commit hygiene
 
-No paths outside the repo and no secret-shaped strings in the diff (scanned: `/etc|/home|/root|/var|/data|/opt|/tmp|
-password|secret|api[_-]?key|PRIVATE KEY` - zero hits; the REPORT's prose cites no host path either - the mortar
-`/tmp` log path is the PLAN's, untracked). Per-part commits touch exactly their named files (`git show --stat`:
-`2b2a634c54` -> generate.cpp + slot_persist.hpp, `b32b7327ae` -> turn_save_test.cpp, `c2791f85b8` -> the REPORT
-only); no Co-Authored-By / Claude-Session / Assisted-by / Signed-off trailer in any of the three; the PLAN is
-untracked (excluded past info/exclude:1128) as the report states; the REPORT is force-added the house way.
+- No paths outside the repo and no secret-shaped strings in the diff (scanned `/etc|/home|/root|/var|/opt|password|
+  secret|api[_-]?key|PRIVATE KEY|token=` - zero hits; the only URLs are the two GitHub project links the NOTICE and
+  the test header credit, which the plan asks for).
+- Per-part commits touch exactly their named files (`git show --stat`: `74d1738b91` -> the header only,
+  `bfd7909f47` -> the test + CMakeLists only, `073050a4e1` -> NOTICE.md only, `83da38c2e5` -> the REPORT only); no
+  Co-Authored-By / Claude-Session / Assisted-by / Signed-off trailer in any of the four (grepped the log messages);
+  the REPORT was force-added past the shared info/exclude the house way, as its commit says.
+- The MIT credit is in NOTICE.md beside the #9449 entry in the house style (the plan's "Credit MIT code in NOTICE"
+  requirement - met, and the credit names both #9486 and the #5530/aktalascloud origin the fetched PR confirms).
 
 ## 7. Observations (INFO - no action owed, nothing blocking)
 
-- **INFO-1**: a *different* picture with *identical* placeholder tokens taking over a picture slot whose conversation
-  was never turn-saved loses the old one: the takeover save is skipped because `slot_ids_continue(next, sl.ids)` is
-  true by tokens alone (20930; slot_persist.hpp:24). Not a regression - before the fix every picture conversation was
-  lost the same way (the slot was skipped at every save path) - and out of the plan's scope ("drop the `sl.img` skips
-  on the SAVE paths only"; making the continuation check key-aware would extend it). The gate scenario (turn save,
-  restart, hash-checked restore) is covered.
-- **INFO-2**: `adm_decide`'s `own` now counts a picture slot's token overlap (20033 - before, picture slots were never
-  cached, so `own` was 0 for them). Routing-only: `slot_admit_direct` (batch_read.hpp:128-131) is a pure comparison,
-  the admission refuses token resume from a picture slot (20917, 20966) and restores only through the hash-checked
-  lookup, so no wrong-answer path; a same-picture follow-up's `own` is the genuine prefix.
-- **INFO-3**: the fetch job's result resolves with `imgs = {}` (session_dir.cpp:989) and the inline `submit_fetch`
-  passes `{}` (20619) - safe as analysed in section 1 (text-only prefetch, causally valid text prefixes), recorded
-  because the fix's comment at 20617-20618 depends on it.
+- **INFO-1**: the publication test does not directly pin the `stamps_`/`disk_` rollback - those two deques have no
+  accessor the test reads (`Match.parked_at` carries a stamp but no check asserts its value), so a hypothetically
+  wrong undo of those two would pass the test. Inherent to porting upstream's test shape (its tree has only
+  entries_/serials_) to this tree's four deques; the rollback code at :687-690 is symmetric and correct by review,
+  and the retry + per-entry serial checks would catch any desync that reaches `entries_`/`serials_`.
+- **INFO-2**: the REPORT's "The fix is the pattern `put_exchanged()` already had" refers to upstream's
+  `put_exchanged` (the fetched PR's comment says "as put_exchanged below"); our tree has no `put_exchanged`
+  (grepped). Read in context the sentence is about the upstream pattern and is accurate; noted only because a
+  reader of our tree alone would look for a function that is not here.
+- **INFO-3**: upstream #9486 is still open (verified via `gh pr view 9486 -R Niko1221/Strata`); the report's
+  "re-diff if it is revised" note stands. Our port's adaptations (the shared_ptr two-step, the stamps_/disk_ undo)
+  are ours and would survive an upstream revision; the port stands on its own audit either way.
 
 ## 8. The manager's card list
 
-The report's list (REPORT-slot-picture-saves.md:83-89) stands as written and complete: (1) the engine build
-(CUDA/HIP) must compile `generate.cpp` after the fix; (2) the vision-smoke `disk` step on a CUDA host, reporting the
-exact "read back" / "restored N tokens" lines and the per-request reuse for the same-picture and another-picture
-follow-ups (the read-back anchor - `sess_event=read`, session_dir.cpp:1204, rendered by serve/qfn_engine.py:870 as
-"reading ... conversation back from disk" - and the reuse line at generate.cpp:28625-28626 were both verified at the
-cited lines); (3) optionally the `release_gate.py` restart-saves step if the manager asks. This review adds nothing
-to it.
+The report's list (REPORT-port-convcache-publish.md:86-94) stands as written and complete for an off-card port:
+(1) the engine build (CUDA/HIP) after the fix - the touched header is host-only and in `generate.cpp`'s include
+chain (admit_reuse.hpp:18, verified), so a clean card-side build is the only compile check owed, and neither
+nvcc nor hipcc exists on this box; (2) the two conversation tests on the card box's build (CPU-only, seconds
+each): `conversation_cache_publication_test` (expect "1120 cases, 148 injected failures, all consistent: PASS",
+rc 0) and `conversation_cache_test` (expect "4864 checks passed", rc 0) - both reproduce here, so on the card box
+they are a formality. Nothing beyond this is owed: no card test changes behaviour on the success path.
 
 ---
 
-This review's runs, off-card CPU only, one at a time: `turn_save_test` 131 checks rc 0, `session_dir_test` 191 checks
-rc 0 (the build's binaries, current with HEAD per `ninja -n`). The C++ engine change was read, not compiled
-(`generate.cpp` needs the card box; the report's syntax-check claim stands as disclosed). No GPU touched (no CUDA/HIP
-binary, no engine, no `nvidia-smi`); no sub-agents; no questions asked; relative paths only, no `cd`, no `git stash`,
-no `git add -A`. REVIEW-RESULT.md is the only file written and committed (force-added past the shared info/exclude
-that names it at line 42, the house way); nothing else edited or committed; scratch files under `scratch/`
-(review_generate.diff, review_full.diff, review_turn_save.stderr, review_session_dir.stderr).
+This review's runs, off-card CPU only, one at a time: the six test modules above (rc 0 each, counts reproduced),
+`tools/check_non_linux.py` (rc 0), the negative control (rc 1 at before=31 nth=2, as claimed), a fresh
+`g++ -std=c++20` compile + run of the publication test against HEAD's headers (rc 0), and an
+`admit_reuse.hpp` include-chain syntax check (rc 0). The upstream PR was fetched read-only with `gh pr diff/view`.
+No GPU touched (no CUDA/HIP binary - none exists here - no engine, no `nvidia-smi`); no sub-agents; no questions
+asked; relative paths only, no `cd`, no `git stash`, no `git add -A`. REVIEW-RESULT.md is the only file written and
+committed; nothing else edited or committed; scratch files under `scratch/` (review_upstream_9486.diff,
+review-prefix-header.hpp, review_admit_tu.cpp, review_pub_test_head, review_pub_test_prefix).
