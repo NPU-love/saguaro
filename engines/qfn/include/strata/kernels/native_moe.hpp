@@ -17,7 +17,9 @@ void native_moe_combine(const float* parts, const float* weights, const float* s
                         float* output, int64_t n_embd, int64_t k, void* stream);
 /// n_tok rows (parts [n,k,N], weights [n,k], shared/output [n,N]) in one launch, each as the single call.
 /// 143-amdk: native_moe_combine_multi with moe_hit_add folded in: for the rows listed in dst[0, *count) (entry index = token * k + expert,
-/// relative to `parts` and `hits`) the expert's part is parts + hits (the add moe_hit_add made in place), then the combine as before.
+/// relative to `parts` and `hits`) the expert's part is 0.0f + hits (bitwise the zeroed part row plus moe_hit_add's
+/// add), then the combine as before.  port-zerocopy-combine (Strata PR #9539): `parts` may be the pinned m_ymiss_
+/// block (SAGUARO_ZERO_COPY_COMBINE) - the hit rows listed in dst are never read from it, the misses are read in place.
 /// Only the k = 10 vec4 case; `native_moe_combine_hits_supported` says whether a call may use it.
 bool native_moe_combine_hits_supported(const float* parts, const float* shared, const float* output, int64_t n_embd, int64_t k, int n_tok);
 void native_moe_combine_multi_hits_added(const float* parts, const float* hits, const int32_t* dst, const int32_t* count,
