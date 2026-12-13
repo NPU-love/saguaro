@@ -2660,9 +2660,13 @@ of kernel switches measured exact (bitwise) there, each unless the environment a
 `SAGUARO_Q6_PACKED`, `SAGUARO_MMVF_ROWS`, `SAGUARO_ATTN_LANECELL`, `SAGUARO_EXPERT_V2`, `SAGUARO_TSUM`, `SAGUARO_LFUSE`,
 `SAGUARO_GDN_SPLIT`, `SAGUARO_QFUSE`, `SAGUARO_PLE_BATCH`, `SAGUARO_SH_STREAM` (and a few more in that file).
 `SAGUARO_GFX1151_DEFAULTS=0` leaves the whole set off. RDNA 4 (gfx1200 / gfx1201) gets those five prompt switches
-plus five more Strata measured bit-exact and faster on Linux RDNA4 (PR 9165): `SAGUARO_Q8_PACKED`,
-`SAGUARO_CKPT_POOL`, `SAGUARO_SLOT_CKPT_MOVE`, `SAGUARO_SLOT_COPY_DIRECT`, `SAGUARO_SLOT_COPY_BATCHSYNC` (the rest
-of the decode half measured slower on an R9700); `SAGUARO_GFX12_DEFAULTS=0` leaves them all off. On that arch the
+plus 9165's packed Q8_0 decode layout (the rest of the decode half measured slower on an R9700);
+`SAGUARO_GFX12_DEFAULTS=0` leaves them all off. PR 9165's four batch-stack switches (`SAGUARO_CKPT_POOL`,
+`SAGUARO_SLOT_CKPT_MOVE`, `SAGUARO_SLOT_COPY_DIRECT`, `SAGUARO_SLOT_COPY_BATCHSYNC`) are opt-in only on this arch
+since 1.3.7: as gfx12 defaults they took the host work out of every admission, so an admission's checkpoint restore
+waited a decode slot's commit event while the serve thread captured that slot's verify window - a wait HIP forbids,
+and the failed wait ended the engine (the 12-13 mortar crash; REPORT-gfx12-ckpt-capture.md). The same bytes move
+with the switches on; the 9070 XT A/B that would price them apart is owed. On that arch the
 DFlash2 drafter's window is also capped at 4 tokens and pruned at a draft confidence of 0.10 unless
 `--draft-cap` / `--draft-conf` says otherwise or `SAGUARO_GFX12_DEFAULTS=0` (Strata PR 9169, bit-exact).
 
