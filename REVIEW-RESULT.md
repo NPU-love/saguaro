@@ -1,167 +1,156 @@
-# REVIEW-RESULT - slot-picture-saves (the 1.3.7-rc1 restart-saves / vision-smoke `disk` gate fix)
+# REVIEW-RESULT - engram-table-bf16
 
-**Verdict: MERGE.**
+**VERDICT: MERGE-WITH-NITS**
 
-Scope note: REVIEW-BRIEF.md:2 names the base `c2791f85b8da77b6ca7d16b030b5771f3d7ce9c2` - that is HEAD itself (the
-branch's REPORT commit `c2791f85b8`), so the brief's stated range is empty. This review covers the feature range the
-plan and report name: `git diff da6bf91c61..HEAD` (3 commits: `2b2a634c54` the fix, `b32b7327ae` the test,
-`c2791f85b8` the REPORT; 4 files, +192/-19), read-only against PLAN-slot-picture-saves.md and
-REPORT-slot-picture-saves.md. **No correctness bug.** The fix ports the main context's picture-save/restore mechanism
-to batch slots exactly as the plan asks: the slot keeps its conversation's picture keys, every save path carries them,
-the save paths' `sl.img` skips are dropped, and every reuse path still refuses a picture slot by tokens alone. Text
-conversations' behaviour is byte-identical (their keys are empty at every changed site). The plan's two named test
-modules re-ran green here (131 + 191 checks, rc 0, CPU-only build), reproducing the report's counts including the 4
-new picture checks. No findings at nit level or above; three INFO observations (section 7), none a regression and
-none in the plan's scope. The manager's card list (section 8) stands as the report wrote it.
+Range reviewed: `git diff cde67168cba1de508992100b75664a22f5af2f84..HEAD` - 2 commits, 2 files:
+`47b7be747a` adds `tools/qwen4/engram_check.py` (+186, the step-1 dry-check tool), `4583261209` adds
+`REPORT-engram-table-bf16.md` (+261). Read against `PLAN-engram-table-bf16.md` and the report. Worktree
+was clean at review start; nothing else touched; `serve/qfn_engine.py` not in the diff (the generated-file
+rule is moot - no engine change was made or needed).
 
-## 1. The fix, verified hunk by hunk (generate.cpp unless noted)
+The change is a new standalone header-only checker plus its report. Its core contract mirroring is
+faithful and verified line-by-line against the loader below; the six findings are all off the plan's
+actual path (Qwen4 @ 128 wide, IQ4_NL/Q8_0/BF16 companions, route A's two pinned downloads), so the
+merge stands with nits to fix before the tool is leaned on for Flash-Next/NVFP4 or exact loader parity.
 
-- **`BSlot.imgs` (16217-16219)** - the slot's conversation picture keys, what the main context keeps as `live_imgs`;
-  `ImgKey` is `strata::core::ConversationImageKey` (2465). Set at the two admission paths - `adm_admit`:
-  `sl.imgs = j.imgs` (21641, after the `sl = BSlot{}` reset at 21632) and the slot-takeover admit path:
-  `sl.imgs = live_imgs` (28403, beside `sl.img = !live_imgs.empty()`); cleared at the two release paths - `slot_end`'s
-  `!keep` (17912) and `keep_stopped_read` (20413, beside its pre-existing `sl.img = false` at 20410). The `keep`
-  path (17909) retains ids and keys together. A released slot can keep a stale `img = true` (pre-existing, unchanged)
-  but `imgs` is cleared and every consumer of the stale pair requires `cached` (false after release, 17908), so it is
-  inert; every re-admission resets both (21632, 20410-20413, 28402-28403).
-- **The saves carry the keys** - `persist_slot` passes `sl.imgs` to `turn_capture` / `park_body` (19208-19210, in place
-  of the removed `static no_imgs`) and to the `already_saved` evict-skip check (19167). `ParkFrom`'s field order
-  (12865-12872: ids, imgs, checks, cvec, loop_key, slot) matches the aggregate initialisers. `turn_capture` /
-  `park_body` feed `f.imgs` into the capture's `ConversationView`s, `h.adopt_imgs` (13295) and
-  `conversations.drop_superseded` (13369) - the main context's own proven mechanism (it passes `live_imgs` at 28584
-  and 28916), so the slot path now writes the same file shape 1.3.6's main-context picture saves wrote.
-  `already_saved` compares the file's `live.imgs` against the slot's (session_dir.cpp:885), so the evict-skip is
-  correct for picture slots (its only production caller, 19167, is the updated one).
-- **The save paths' `sl.img` skips are dropped** - the `sl.cached` computation (17908: a picture slot stays a cache),
-  `turn_tick` (23432), the exit save (28892) and the `persist_slot` `others` list (19155-19156). The `others` change
-  is the right direction: a picture slot is now *excluded* from `others` (`bs[c].cached && !bs[c].img`), because
-  another slot "holding" its tokens proves nothing - two pictures share the placeholder tokens (slot_persist.hpp:20-28;
-  the exclusion only makes saves more likely, the safe direction; for text slots `cached && !img` is `cached`, as
-  before). Exit-save accounting: `on_disk` tests the slot's own `TurnHold` (28867-28870, 28894), not a cross-slot
-  token search, so two same-token picture slots cannot shadow each other there; a picture slot whose ids equal the
-  live conversation is skipped at 28893 because the live path saves it with `live_imgs` (28916); `est_bytes` counts
-  picture slots (28896), so the exit budget covers them.
-- **Every reuse path still refuses a picture slot by tokens alone** - the slot-source scan's `idle_source` gains the
-  explicit `!sl.img` (24861; necessary because `cached` no longer implies it - and the scan is text-only anyway at
-  24856); `adm_deepest_slot`'s `usable` (20523) and `admit_reuse::pick`'s pictures rule (admit_reuse.hpp:75, :88);
-  `adm_held` (20555); `adm_prepare`'s `held` (20917) and `j.resume` (20966); the fast lane (`r.img` refused at
-  21734, `same_conv` at 21754); `slot_solo`'s park-skip (25164); `live_in_slot` (28881) and the main turn save's
-  `in_slot` (28574); the long-prompt fast path (21036). A full `.cached` sweep found no consumer where a now-cached
-  picture slot changes a reuse decision: the remaining `cached` readers are save paths (intended) or reset sites.
-- **`adm_saved` matches by tokens AND picture hashes** (20609-20654) - `conversations.best(ids64, imgs, ...)` (20615,
-  20646; conversation_cache.hpp:466-490 via `conversation_prefix` at :282-294: a saved conversation matches only when
-  every one of its keys is matched in order by the request's, so a token-only lookup never matches a picture file and
-  a different picture's key never does) and `sdir->fetch(ids, imgs, ...)` (20632; session_dir.cpp:1066-1077 via
-  `match` at :851-856, the same rule). The single call site passes the request's keys (`adm_saved(next, j.imgs, ...)`,
-  20922); `j.imgs` is empty for a text request (`adm_load_images` runs only for `j.r.img`, 20887-20890). The reader
-  pool's pre-read stays token-based and is safe: `prefetch_ids` refuses GENI/BGENI (session_dir.cpp:1021), and the
-  inline `submit_fetch` (20619) fires only when `best_tokens(ids, {}, ...)` beats `beat` - a text file's match, whose
-  prefix is causally valid for the picture request (the picture sits in the request's new part; `conversation_prefix`
-  skips request images starting at or past the conversation's end, :289). The job result resolves with `imgs = {}`
-  (session_dir.cpp:989) - recorded as INFO-3.
-- **Key construction is identical on both sides** - the slot path's `adm_load_images` (20832-20839) and the main
-  context's restore (24574-24581) both compute `fnv1a(grid)` then fold the server's `img_keys` (or the embeddings'
-  rows when the server sent none), so a slot save's keys and a follow-up request's keys are the same values - the
-  hash-checked restore matches what the save wrote.
-- **`slot_persist.hpp`** - comment-only: the contract line drops "pictures" from the reasons `cached` is false
-  (:16-17), which is exactly what 17908 now does. No code change.
+## Findings
 
-## 2. Behaviour unchanged where the plan requires it
+### Nit - correctness
 
-- **Text conversations are byte-identical**: `sl.imgs` is empty for every text slot, so each changed site reduces to
-  the old code - `ParkFrom{sl.ids, {empty}, ...}` vs the old `no_imgs` (19208-19210), `already_saved(..., {}, ...)`
-  (19167), `conversations.best(ids64, {}, ...)` / `sdir->fetch(ids, {}, ...)` (20615, 20632, 20646), the `others`
-  condition for a text slot (`cached && !img` == `cached`), and the dropped skips are no-ops while `img == false`.
-- **No OFF switch exists and none is owed** - this is a bug fix, unconditional. With `--session-dir` off the save
-  paths are inert (`persist_slot` returns at 19149, `turn_tick` at 23417, the exit save needs `sdir` at 28846); with
-  `o.prompt_cache <= 0` `adm_saved` returns at once (20611). One deliberate new capability: a picture request's slot
-  admission can now restore the *same picture's* conversation from the RAM cache (20615/20646 with keys - before, the
-  `{}` lookup never matched a picture conversation, so picture conversations never came back in slot admission at
-  all); token-only lookups still never match, which the new test's third check pins.
-- **The plan's Bar** - "text conversations' saves unchanged (the 120 s delay, exit flush)": the delay/flush machinery
-  (SessionDir write-behind, `cancel_turn`) is untouched by the diff; the exit flush now also writes picture slots,
-  which is the fix's point. "Off-card tests green": section 5.
+**NIT-1 `tools/qwen4/engram_check.py:66` - the NVFP4 shape check demands the row's WIDTH, the loader
+demands the row's BYTE COUNT.** `check()` refuses any table whose `shape[0] != width` (128, or 160 with
+`--flash-next`). But for an I8 tensor marked `strata.ple.format = nvfp4x16` the loader wants
+`shape[0] == PLE_ROW_BYTES_NVFP4` (`engines/qfn/src/kernels/ngram.cpp:277-279`, `want_ne0 = nvfp4x16 ?
+PLE_ROW_BYTES_NVFP4 : PLE_HEAD_DIM`), i.e. 90 at 160 (`engines/qfn/include/strata/kernels/ngram.hpp:54`,
+`w/2 + w/16`; the format table's own comment at `ngram.cpp:196-198`: "The tensor is [90, rows]: ne0 is
+the row's byte count"). A real NVFP4 table - the only NVFP4 producer the code names is
+Qwen3.8-Flash-Next-FP4-Local - is therefore refused by `--flash-next` where the engine would take it.
+Confirmed with a synthetic `[90, 512]` I8+nvfp4x16+scale file: the tool prints "expected [160, rows]",
+the loader's contract accepts. The tool advertises nvfp4x16 (docstring `:17-18`, `I8_FORMATS :53`) but
+the selftest covers only the f8_e4m3 arm (`:134-141`), so the buggy arm is the untested one. The
+divergence holds at both geometries (at 128 the loader would want `shape[0] == 72` for such a file).
+Scope: cannot fire in this plan's flow - `--flash-next` is Flash-Next geometry, a model the compiled
+engine refuses outright (`tools/qwen4/models.json:2`), and route A's files are Q8_0/BF16 at 128.
 
-## 3. Locks, threads, stdout
+**NIT-2 `tools/qwen4/engram_check.py:76` - the scale check is stricter than the loader: floats only.**
+The tool requires `isinstance(scale, float)`; the loader accepts any positive numeric -
+`MetaValue::num()` casts u/i payloads to double (`engines/qfn/include/strata/artifact/gguf_reader.hpp:314`)
+and `PleTable::open` tests `s->num() > 0.0` (`ngram.cpp:297`). An I8+f8_e4m3 table carrying its scale as
+u32/u64/i64 is refused by the tool, accepted by the engine (confirmed with a synthetic u64 scale=1
+file). Hypothetical for real files today: the packers the code names for the I8 forms
+(`tools/ple_fp8_pack.py`, `tools/nvfp4_local_pack.py`, cited at `ngram.cpp:194,196-197`) are not in
+this tree, so no in-repo writer's scale type can be checked here.
 
-The diff adds no lock, no thread and no output line. `already_saved` / `turn_in_flight` (19167, 19173) and
-`submit_fetch` / `take_fetch_job` (20616-20620) take SessionDir's `mu_` from the serve thread with no other folder
-lock held - `persist_slot`'s `ConvSyncScope` (19204) comes after the `already_saved` call and is a stream-sync scope,
-not a folder lock; no nested acquire of a non-reentrant lock. `BSlot.imgs` is serve-thread-only: `bs` is touched by
-neither the stdin reader (which reaches only `in_shared` / `sdir`, 15358-15368) nor the folder's writer / reader-pool
-threads. No stdout interleaving change (no new lines; the `already saved` / `saving slot` lines are pre-existing).
+**NIT-3 `tools/qwen4/engram_check.py:62-65` - duplicate tensor names: the tool takes the first, the
+loader refuses the file.** The engine's reader rejects a file holding two tensors of one name at parse
+(`gguf_reader.hpp:477-482`, the throw names both), so `PleTable::open` fails on such a file; the tool
+uses `found[0]` and can pass it. Malformed-input edge only - no real producer emits duplicates - but
+the checker is momentarily more permissive than the thing it mirrors.
 
-## 4. The generated-file rule
+### Nit - report accuracy
 
-`serve/qfn_engine.py` is not in the diff (the report states it is untouched, and the 4-file stat confirms) - moot.
+**NIT-4 `REPORT-engram-table-bf16.md:72` - "NVFP4 90 at 128" mixes geometries.** By the loader's own
+formula (`ngram.hpp:54`) NVFP4 rows are 72 B at 128; 90 B is the 160-wide value, the geometry NVFP4 is
+used at (`ngram.cpp:196-198`). Every other figure in that parenthetical is correct at 128.
 
-## 5. Tests - re-run here, one module at a time, CPU only
+**NIT-5 `REPORT-engram-table-bf16.md:60` - keep_args cited "~:11929"; the `--ple-io` keep in the
+qwen4 config writer is at `saguaro.py:11911`** (the same comment block the report paraphrases sits at
+11907-11910; the claim itself - setup writes no `--ple-io`, a hand-set one survives setups - is correct).
 
-Build `scratch/build-slot-picture-saves` (the report's; `ninja -n`: no work to do, binaries current with HEAD;
-`SAGUARO_ENABLE_CUDA/HIP/SYCL=OFF`, `GGML_CUDA=OFF`, `SAGUARO_BUILD_CONVERSATION_TESTS=ON` - no GPU touched).
+**NIT-6 `REPORT-engram-table-bf16.md:231-233` - the qwen4_entry call list is incomplete.** A fifth
+call site exists at `saguaro.py:12109` (mmproj, `need=False`), besides the four named (11621, 12070,
+12081, 12086). The claim stands - all five are quant/mmproj/mtp/dmtp, and "engram" has no call site
+(grep clean; the `engram` hits in saguaro.py at 612/829/8239-8358 are DeepSeek/HY4's, a different
+family) - but the list says "only ... (11621, 12070, 12081, 12086)" as if exhaustive.
 
-- **`turn_save_test`: 131 checks passed, rc 0** - the report's count reproduces, the 4 new picture checks among them.
-  The new block (turn_save_test.cpp:475-528) pins the fix at the mechanism level: a 2000-token conversation whose
-  tokens [1500,1564) are `<|image_pad|>` and whose live state and checkpoint carry one `ConversationImageKey` at 1500
-  is saved at its turn (label "slot1", as the engine's slot saves do); a fresh SessionDir (the restart) then resolves
-  three follow-ups - the same picture's key restores it (2000 tokens, ids and imgs equal to what was saved), another
-  picture's key at the same placeholder start is NOT reused, and a token-only lookup does not match either. The
-  placeholders ride the live state AND its checkpoint (:494-497), so the another-picture refusal is pinned by the key
-  alone - tokens and all matching - which is the case the fix turns on (two pictures share those tokens). The block's
-  env reset (MIN_TOKENS/DELAY_S back to 0, :478-479) is necessary and correct: the preceding block leaks 3200/60
-  (:445-446) and the SessionDir ctor re-reads env (session_dir.cpp:145,149), which would otherwise refuse the
-  2000-token save as shorter than 3200.
-- **`session_dir_test`: 191 checks passed, rc 0** - the report's count reproduces.
-- **`slot_persist_test` not run**: the plan names the session/turn-save tests; the `slot_persist.hpp` change is
-  comment-only (verified: the whole diff is the two doc-comment lines at :16-17), so there is no behaviour the module
-  could report differently.
-- **Coverage boundary (disclosed in the report, not a finding)**: the test pins the SessionDir save/restore mechanism
-  the fix relies on; the engine-side wiring (`BSlot.imgs`, `persist_slot` / `adm_saved` passing the keys, the dropped
-  skips) is not exercised off-card - `generate.cpp` needs a GPU to build. The report's syntax-check claim
-  (CUDA 13.1 + fetched ggml headers, zero diagnostics) is taken as disclosed; the card box must compile it (section
-  8). The exit-save path writes through the same `turn_capture` / `write_turn` mechanism the test exercises.
+### Info
 
-## 6. Paths, secrets, commit hygiene
+**INFO-1 `tools/qwen4/engram_check.py:39` puts `engines/qfn/tools` at `sys.path[0]` on import.** This
+is the convention of `tools/qwen4/detok.py:10` (which the report cites as precedent), but
+`tools/qwen4/test_qwen4_tools.py:23-27` deliberately loads the reader by file location to avoid
+exactly that shadowing (iq_pack.py, strata_tokenizer.py would shadow the tools' own modules for the
+rest of a suite). Harmless today - nothing imports engram_check (grep clean) - worth knowing if the
+tool ever joins a test suite.
 
-No paths outside the repo and no secret-shaped strings in the diff (scanned: `/etc|/home|/root|/var|/data|/opt|/tmp|
-password|secret|api[_-]?key|PRIVATE KEY` - zero hits; the REPORT's prose cites no host path either - the mortar
-`/tmp` log path is the PLAN's, untracked). Per-part commits touch exactly their named files (`git show --stat`:
-`2b2a634c54` -> generate.cpp + slot_persist.hpp, `b32b7327ae` -> turn_save_test.cpp, `c2791f85b8` -> the REPORT
-only); no Co-Authored-By / Claude-Session / Assisted-by / Signed-off trailer in any of the three; the PLAN is
-untracked (excluded past info/exclude:1128) as the report states; the REPORT is force-added the house way.
+**INFO-2 the committed test surface is the 9-case `--selftest`; the 233-check C++ driver stays in
+scratch.** `scratch/ple_dry/ple_dry_check.cpp` (real `PleTable::open` + dequantizers, CPU-only g++
+build) is gitignored by design and disclosed as such by the report; it is not part of the change.
+Within the committed tool, the multi-tensor "fits at its own offset" branch (`engram_check.py:89-98`)
+has no test - all 9 selftest cases are single-tensor files. The shard case matters for the report's
+own discovery story (shard 2 of a split file), so one multi-tensor case would round it out.
 
-## 7. Observations (INFO - no action owed, nothing blocking)
+## What was verified correct (the bulk of the review)
 
-- **INFO-1**: a *different* picture with *identical* placeholder tokens taking over a picture slot whose conversation
-  was never turn-saved loses the old one: the takeover save is skipped because `slot_ids_continue(next, sl.ids)` is
-  true by tokens alone (20930; slot_persist.hpp:24). Not a regression - before the fix every picture conversation was
-  lost the same way (the slot was skipped at every save path) - and out of the plan's scope ("drop the `sl.img` skips
-  on the SAVE paths only"; making the continuation check key-aware would extend it). The gate scenario (turn save,
-  restart, hash-checked restore) is covered.
-- **INFO-2**: `adm_decide`'s `own` now counts a picture slot's token overlap (20033 - before, picture slots were never
-  cached, so `own` was 0 for them). Routing-only: `slot_admit_direct` (batch_read.hpp:128-131) is a pure comparison,
-  the admission refuses token resume from a picture slot (20917, 20966) and restores only through the hash-checked
-  lookup, so no wrong-answer path; a same-picture follow-up's `own` is the genuine prefix.
-- **INFO-3**: the fetch job's result resolves with `imgs = {}` (session_dir.cpp:989) and the inline `submit_fetch`
-  passes `{}` (20619) - safe as analysed in section 1 (text-only prefetch, causally valid text prefixes), recorded
-  because the fix's comment at 20617-20618 depends on it.
+* **Contract mirror, line by line.** Exact-name first-match find (`ngram.cpp:268` +
+  `gguf_reader.hpp:396-400` == `engram_check.py:62-65`); the format set and the I8 marker rules
+  (`ngram.cpp:184-199,276-303` == `engram_check.py:45-53,71-84`, including I8-without-marker refusing
+  via the loader's first-I8-entry-then-needs_scale path); every row-bytes formula at both geometries
+  (`ngram.hpp:49-54`, `ngram.cpp:186,190,192,195` == `engram_check.py:45-53`: IQ4_NL/Q4_0 (w/32)*18,
+  Q5_0 (w/32)*22, Q5_1 (w/32)*24, Q8_0 (w/32)*34, BF16 2w, F8 w, NVFP4 w/2+w/16); the #865 overflow
+  guard identical (`ngram.cpp:321-326` == `engram_check.py:85`); the size/offset/alone arithmetic
+  identical including the longer/shorter split (`ngram.cpp:327-343` == `engram_check.py:87-95`);
+  data_start/alignment and the truncated-file cases refuse on both sides (`gguf_reader.hpp:491-503`
+  vs `qfn_gguf_reader.py:109-113` - C++ throws or clamps, Python's `have` goes negative and refuses;
+  same verdict).
+* **Type-id maps agree where it matters.** This fork's GGML numbering is not upstream llama.cpp's
+  (20=IQ4_NL, 8=Q8_0, 24=I8, 30=BF16), and the selftest's synthetic ids match the repo's reader
+  (`qfn_gguf_reader.py:20-30` == `gguf_reader.hpp:56-130` for every type in play; metadata ids
+  string=8/f32=6 match `gguf_reader.hpp:303`'s MetaType). The selftest files are consistent with the
+  reader the tool uses and with the engine's reader.
+* **Catalog arithmetic, re-derived independently.** All 25 pinned single-tensor table files equal
+  192 + 160,003,584 x row bytes: 15 IQ4_NL shards @ 11,520,258,240 (sha 419b9385...), 3 Q5_1 @
+  15,360,344,256, 3 Q8_0 @ 21,760,487,616 (sha 537fac73...), engram x4; ggml-org's `engram_bytes`
+  11,520,258,048 = rows x 72 (`tools/qwen4/models.json:384,462-481`). Route A's two pins (sizes +
+  sha256) match `models.json` exactly; the revision 400b9113... is the catalog's unsloth pin
+  (`models.json:62`); open question 1's provenance shas match. The report's RAM table and GiB
+  figures recompute (10.73/20.27/38.15 GiB; +9.54/+27.42 deltas; cache and ceiling columns; 94.1 GB
+  = 1.5 x 62.7).
+* **Citations spot-checked, essentially all exact.** generate.cpp:1163/3449/4305-4327/4352-4362/
+  4379-4381/5230-5233/5249/6719-6720 (discovery by name, strata-ple exclusion, mutual exclusion,
+  ple-io modes, the load line); CMakeLists.txt:1687 (ngram.cpp host-only note) and :1787-1790 with
+  the `SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP` guard at :619 - the "needs a GPU configure" claim
+  is true; docs/MODELS.md:355,377; tools/qwen4_dayone.py:112-113 (token on curl's stdin - the report's
+  download block follows it); tools/hy4/download.json:40 (.gguf_file convention); iq_pack.py:60
+  (NOT_IN_PACK) and its docstring's "the disk-backed PLE table stay unchanged" (~:40-42); iq_pack.py:82
+  (ple_key/ple_value BF16); dequant.hpp:81-85 (Q8_0 34-byte block); ple_auto.hpp's decide rule and the
+  [65536, 2^26] cache clamp; compiled_geo.hpp:53-62 (kPleRow 128 for Qwen4); ngram.hpp:34,48-54;
+  qwen4_fit.py METAL_SHARE 0.78; maya_quants.py:393; saguaro.py:5165/5168-5189/5214-5221
+  (sources.json = sizes+times, tools hash added at :11708-11710, pack_stale compares size/mtime only)
+  and "the engine never reads sources.json" (no hit in engines/qfn/src); gguf_writer.py Q2_0-only;
+  ple_reader_test.cpp:4-6. Misses are NIT-4/5/6 above.
+* **Feature OFF is unchanged by construction.** The diff adds one standalone tool and one report; no
+  engine, setup, serve or CI file changes; nothing imports engram_check (grep clean); the tool reads
+  only a path given to it and writes only under `--dir`. No behaviour path exists to change.
+* **Locks/threads/stdout:** the tool is single-threaded, takes no lock, prints one line per run -
+  nothing to interleave. N/A beyond that.
+* **No paths outside the repo in the change; no secrets.** The tool carries no absolute path; the
+  report's absolute paths are the manager's shell instructions (the plan itself mandates /opt/llm
+  work) and are disclosed as such; HF_TOKEN stays on curl's stdin, never echoed.
+* **Commits:** one per step, files added by name, no Co-Authored-By/Claude-Session/Assisted-by
+  trailers; the report's force-add past the shared info/exclude (lines 27-28, REPORT-*.md) matches
+  the branch's own prior reports (1b18131dcb, 68922a53a7).
 
-## 8. The manager's card list
+## Tests run by this review (CPU-only, in-worktree, one at a time)
 
-The report's list (REPORT-slot-picture-saves.md:83-89) stands as written and complete: (1) the engine build
-(CUDA/HIP) must compile `generate.cpp` after the fix; (2) the vision-smoke `disk` step on a CUDA host, reporting the
-exact "read back" / "restored N tokens" lines and the per-request reuse for the same-picture and another-picture
-follow-ups (the read-back anchor - `sess_event=read`, session_dir.cpp:1204, rendered by serve/qfn_engine.py:870 as
-"reading ... conversation back from disk" - and the reuse line at generate.cpp:28625-28626 were both verified at the
-cited lines); (3) optionally the `release_gate.py` restart-saves step if the manager asks. This review adds nothing
-to it.
+1. `python3 tools/qwen4/engram_check.py --selftest --dir scratch/review/selftest` - **9/9, rc 0**,
+   reproducing the report's claim; output cross-read against the loader's refusal reasons.
+2. Two synthetic edge probes under `scratch/review/edge/` (the NIT-1 nvfp4x16 shape case and the
+   NIT-2 integer-scale case) - both confirm the tool/refusal divergences above.
 
----
+The plan names no test module (the report says so and its step-1 verification is the dry check); no
+GPU test was built or run here, no engine run, no nvidia-smi.
 
-This review's runs, off-card CPU only, one at a time: `turn_save_test` 131 checks rc 0, `session_dir_test` 191 checks
-rc 0 (the build's binaries, current with HEAD per `ninja -n`). The C++ engine change was read, not compiled
-(`generate.cpp` needs the card box; the report's syntax-check claim stands as disclosed). No GPU touched (no CUDA/HIP
-binary, no engine, no `nvidia-smi`); no sub-agents; no questions asked; relative paths only, no `cd`, no `git stash`,
-no `git add -A`. REVIEW-RESULT.md is the only file written and committed (force-added past the shared info/exclude
-that names it at line 42, the house way); nothing else edited or committed; scratch files under `scratch/`
-(review_generate.diff, review_full.diff, review_turn_save.stderr, review_session_dir.stderr).
+## Left to the manager (GPU / outside the worktree - the report's list A-F stands as written)
+
+* The card-host build and `ple_reader_selftest` / `ple_reader_test --gguf <companion>` (needs a
+  CUDA/HIP-configured build; CMakeLists.txt:619 guard) - optional pre-check per report D.
+* The engine A/B itself (report D): the load line `PLE on, table 160003584 rows of <path>`
+  (generate.cpp:6719-6720) is the byte-level confirmation this header-only review cannot give.
+* Route A's downloads + `df /opt/llm` (report A/B) and the checksum runs - outside this worktree by
+  the plan's own design.
+* This review adds nothing to the manager's list.
+
+REVIEW-RESULT.md is the only file written and committed by this review (tracked already; the shared
+info/exclude names it at line 42, the house way). Nothing else edited or committed; no GPU touched;
+no sub-agents; no questions asked; relative paths only, no cd, no git stash, no git add -A; scratch
+files under scratch/review/.
