@@ -1,11 +1,19 @@
 """Bounded, post-generation JSON Schema validation. This is not constrained decoding."""
 import json
+import os
 import time
 from contextvars import ContextVar
+from urllib.parse import unquote
 
 KEYWORDS = {"type", "properties", "required", "additionalProperties", "items", "enum", "const", "anyOf",
             "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum",
             "exclusiveMaximum", "multipleOf", "description", "title"}
+# SAGUARO_SCHEMA_REFS (off): accept local $ref/$defs and oneOf/allOf branches - the keywords frontend.may_be_string
+# already reads - instead of rejecting them, resolving each local pointer the way Strata #9599 does: the URI
+# fragment is percent-decoded before the JSON Pointer is split (RFC 6901), and array indices are followed as well
+# as dictionary keys.
+SCHEMA_REFS = os.environ.get("SAGUARO_SCHEMA_REFS", "") not in ("", "0")
+REF_KEYWORDS = {"$ref", "$defs", "oneOf", "allOf"}
 MAX_BYTES = 4 * 1024 * 1024
 VALIDATION_CONTEXT = ContextVar("responses_validation_context", default=None)
 _VALIDATOR_TYPE = None
@@ -58,17 +66,41 @@ def _load(text):
     return value
 
 
+def _resolve_ref(root, ref):
+    """The schema the local JSON Pointer `ref` selects (Strata #9599): the URI fragment is decoded before the
+    pointer is split (RFC 6901), and array indices are followed as well as dictionary keys. A pointer that
+    selects nothing raises."""
+    target = root
+    # Decode the URI fragment before following the JSON Pointer (RFC 6901).
+    for part in unquote(ref[1:], errors="strict").split("/")[1:]:
+        part = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, list):
+            try:
+                index = int(part)
+            except ValueError:
+                raise ValueError(f"$ref does not resolve: {ref}") from None
+            if str(index) != part or not 0 <= index < len(target):
+                raise ValueError(f"$ref does not resolve: {ref}") from None
+            target = target[index]
+        elif isinstance(target, dict) and part in target:
+            target = target[part]
+        else:
+            raise ValueError(f"$ref does not resolve: {ref}") from None
+    return target
+
+
 def compile_schema(schema, strict=False):
     global _VALIDATOR_TYPE
     if not isinstance(schema, dict) or schema.get("type") != "object":
         raise ValueError("schema root must be an object")
-    stack, nodes = [(schema, 0)], 0
+    keywords = KEYWORDS | REF_KEYWORDS if SCHEMA_REFS else KEYWORDS
+    stack, nodes = [(schema, 0, frozenset())], 0
     while stack:
-        node, depth = stack.pop()
+        node, depth, seen = stack.pop()
         nodes += 1
         if nodes > 512 or depth > 24 or not isinstance(node, dict):
             raise ValueError("schema exceeds supported node/depth limits or contains a non-object schema")
-        unsupported = set(node) - KEYWORDS
+        unsupported = set(node) - keywords
         if unsupported:
             raise ValueError("unsupported schema keywords: " + ", ".join(sorted(unsupported)))
         props = node.get("properties", {})
@@ -77,15 +109,27 @@ def compile_schema(schema, strict=False):
         if strict and (node.get("type") == "object" or "properties" in node):
             if node.get("additionalProperties") is not False or set(node.get("required", [])) != set(props):
                 raise ValueError("strict object schemas require additionalProperties=false and every property required")
-        stack.extend((child, depth + 1) for child in props.values())
+        stack.extend((child, depth + 1, seen) for child in props.values())
         if "items" in node:
-            stack.append((node["items"], depth + 1))
+            stack.append((node["items"], depth + 1, seen))
         if "additionalProperties" in node and not isinstance(node["additionalProperties"], bool):
             raise ValueError("additionalProperties must be a boolean")
         branches = node.get("anyOf", [])
         if not isinstance(branches, list):
             raise ValueError("anyOf must be an array")
-        stack.extend((child, depth + 1) for child in branches)
+        stack.extend((child, depth + 1, seen) for child in branches)
+        ref = node.get("$ref")
+        if ref is not None:
+            if not isinstance(ref, str) or not ref.startswith("#"):
+                raise ValueError("$ref must be a local JSON Pointer starting with #")
+            if ref in seen:
+                raise ValueError("$ref cycle: " + ref)
+            stack.append((_resolve_ref(schema, ref), depth + 1, seen | {ref}))
+        for key in ("oneOf", "allOf"):
+            branches = node.get(key, [])
+            if not isinstance(branches, list):
+                raise ValueError(f"{key} must be an array")
+            stack.extend((child, depth + 1, seen) for child in branches)
     if len(json.dumps(schema).encode()) > 65536:
         raise ValueError("schema exceeds 64 KiB")
     try:
