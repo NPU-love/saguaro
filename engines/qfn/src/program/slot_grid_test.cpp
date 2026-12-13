@@ -73,6 +73,20 @@ int main() {
         eq(spread_grid_new(0, 16000, E, 32768), {}, "shorter than the first target: none");
         eq(spread_grid_new(32768, 100000, E, 32768, {65536}), {98304}, "a held point is not offered twice");
     }
+    {   // PLAN-turn3-reasoning-prefix: both knobs off - the fresh ones and the single deepest old candidate.
+        // The 3-turn case: the slot holds t1's end-of-prompt checkpoint (144), the admission reads t2 and saves
+        // its own (253): both are kept, so t3 can resume at 144 when its re-render diverges below 253.
+        auto i64 = [](const std::vector<size_t>& v) { return std::vector<int64_t>(v.begin(), v.end()); };
+        eq(i64(slot_grid_settle_off({144, 253}, 1)), {0, 1}, "settle off: the old point and the new one");
+        // three old candidates and one fresh: the deepest old (200) is kept beside the fresh one (300)
+        eq(i64(slot_grid_settle_off({100, 144, 200, 300}, 3)), {2, 3}, "settle off: the deepest old, the fresh");
+        // no old candidates: only the fresh ones; no fresh ones: only the deepest old; nothing: nothing
+        eq(i64(slot_grid_settle_off({300}, 0)), {0}, "settle off: fresh only");
+        eq(i64(slot_grid_settle_off({144}, 1)), {0}, "settle off: old only");
+        eq(i64(slot_grid_settle_off({}, 0)), {}, "settle off: empty");
+        // an old candidate at the same depth as a shallower one keeps the first seen (ties do not duplicate)
+        eq(i64(slot_grid_settle_off({144, 144, 253}, 2)), {0, 2}, "settle off: equal lengths keep one");
+    }
     if (bad) return 1;
     std::printf("slot_grid_test OK (%d checks)\n", checks);
 }

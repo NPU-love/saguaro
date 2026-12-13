@@ -80,4 +80,26 @@ inline std::vector<int64_t> spread_grid_new(int64_t from, int64_t end, int64_t e
     return out;
 }
 
+/// PLAN-turn3-reasoning-prefix: the keep set of a settle with BOTH grid knobs off (SAGUARO_SLOT_GRID < 2 and
+/// SAGUARO_CKPT_SPREAD = 0): the fresh checkpoints (the indexes at or past `fresh_from`) and beside them the
+/// single deepest OLD candidate.  The candidates are the ones the caller's token check passed - an old
+/// checkpoint whose ids the new prompt still starts with, at or below the admission's resume - the ok old ones
+/// first in order, then the fresh ones; `lens` their token counts.  The old one kept is the previous turn's
+/// end-of-prompt restore point - the turn checkpoint a read takes at the prompt's last <|im_start|>, before the
+/// reply/reasoning opens.  A re-render that drops an earlier turn's reasoning (the chat template keeps it only
+/// on and after the last user turn, and an agent client often leaves it out of the history it sends back)
+/// diverges below the NEW turn's checkpoint - the GDN recurrence cannot be rewound, only restored - and still
+/// matches up to this one, so the read goes on from there instead of from 0.  One old point only: with the
+/// knobs off the chain stays at the new checkpoints plus this one (the knobs' own rules bound theirs).
+inline std::vector<size_t> slot_grid_settle_off(const std::vector<int64_t>& lens, size_t fresh_from) {
+    std::vector<size_t> out;
+    ptrdiff_t best = -1;
+    for (size_t i = 0; i < lens.size() && i < fresh_from; ++i)
+        if (best < 0 || lens[i] > lens[best]) best = (ptrdiff_t) i;
+    if (best >= 0) out.push_back((size_t) best);
+    for (size_t i = fresh_from; i < lens.size(); ++i) out.push_back(i);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 }  // namespace strata::program
