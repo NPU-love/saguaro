@@ -299,3 +299,13 @@ with the answer re-written does not make the whole prompt be read again.  Ported
 the stacked PR 9363 (https://github.com/Niko1221/Strata, MIT License, Copyright (c) 2026 the Strata contributors);
 the code here is our own, and the exactness rule (a mismatch beyond that turn falls back to the client's own
 prompt) is ours.
+
+The /slots save|restore HTTP surface - serve/server.py's POST /slots/<id>?action=save|restore {"filename": NAME}
+behind --slot-save-path / "slot_save_path" (off by default), and serve/test_slot_files.py - ports the server half of
+Strata's open PR #9483 (MIT License, Copyright (c) 2026 Strata contributors -
+https://github.com/Niko1221/Strata): the llama-server-compatible API shape (the filename in the body, the id_slot /
+n_saved / n_written / timings answer, the SERR kinds' status codes with the published flag), the 501s for an engine
+without session files or running parallel requests, and the wait-then-503 for a busy engine.  Their engine half is
+not ported: this tree has no strata-q4-lite - the Qwen4 engine (engines/qfn) already writes its own session files
+(SAVE / RESTORE, driven here by serve/qfn_engine.py's session_file) and refuses them with --batch, so the parallel
+half (/slots/N, /slots/auto into a named slot, BSAVE / BRESTORE) waits on that engine work.
