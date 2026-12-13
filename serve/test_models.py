@@ -507,6 +507,11 @@ class Settings(unittest.TestCase):
         cleared = M.apply(M.apply(cfg, {"mtp_q4": "head"}), {"mtp_q4": None})
         self.assertIsNone(M.flag(cleared["args"], "--mtp-q4"))          # (empty: the engine's own - off, no flag)
         self.assertIsNone(M.settings_of(cleared)["mtp_q4"])
+        # (the review's nit 3: the replace-in-place path - a config that ALREADY carries --mtp-q4 changing its
+        #  value replaces the flag, it does not append a second one)
+        replaced = M.apply(M.apply(cfg, {"mtp_q4": "all"}), {"mtp_q4": "head"})
+        self.assertEqual((M.flag(replaced["args"], "--mtp-q4"), replaced["args"].count("--mtp-q4")),
+                         ("head", 1))
         for bad in ({"mtp_q4": "full"}, {"mtp_q4": "HEAD"}, {"mtp_q4": "q4"}, {"mtp_q4": 4}, {"mtp_q4": True}):
             with self.assertRaises(ValueError, msg=bad):
                 M.apply(cfg, bad)
