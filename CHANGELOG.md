@@ -19,11 +19,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.7 (release candidate rc10, 2026-12-13)
-
-- **Fixed: on a Mac, an answer that took longer than 60 s was cut off.** Since every chat decodes in a batch slot, the
-  Mac's slot windows never told the stall watchdog (issue #29) they had finished, so it took a long answer for a stuck engine
-  and restarted it. Each finished Mac window now counts as progress, as NVIDIA and AMD windows always did.
+### Saguaro 1.3.7 (2026-12-13)
 
 - **Fixed: a full card, a missing Python package or a drafter on the wrong card could end the engine instead of one request** - a
   layer split's later card keeps a priced workspace for the windows it captures on first use and refuses at start, naming the card
@@ -66,9 +62,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   that is capturing at that moment, and the failed wait breaks the capture; CUDA only rejects events recorded inside a
   capture, so NVIDIA cards never hit it. A slot's deferred-commit event is now recorded on a stream no capture uses
   (same completion point, same tokens), and on HIP the five blocking copies that can run beside a capture (slot
-  pregrow, read fit, layer pause) are queued and waited instead. The four batch-stack switches
-  (`SAGUARO_CKPT_POOL`, `SAGUARO_SLOT_CKPT_MOVE`, `SAGUARO_SLOT_COPY_DIRECT`, `SAGUARO_SLOT_COPY_BATCHSYNC`) stay
-  opt-in on RDNA4: as defaults they measured no gain.
+  pregrow, read fit, layer pause) are queued and waited instead.
 - **Fixed: a batch slot could read unmapped K/V memory after a shorter conversation followed a longer one** ("verify
   batch: layer N never rang (an illegal memory access was encountered)", the engine exited). When an idle slot that
   keeps its conversation is trimmed, its streamed K/V residency now starts over, as a rested slot's wake does; the
