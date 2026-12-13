@@ -16,7 +16,7 @@ struct SamplerParams {
     int top_k = 20;              // sampled path: 1..64 as given; 0 (off) or more than 64 keep the widest list, 64
     float top_p = 0.95f;         // 1.0 disables the filter
     float min_p = 0.0f;          // 0 disables; keeps tokens with p >= min_p * p_max (a prefix of the top_k list)
-    float temperature = 1.0f;    // <= 0 means greedy
+    float temperature = 1.0f;    // <= 0, NaN or subnormal means greedy - see kSampleTempFloor below
     int min_keep = 1;            // top_p keeps at least this many
     int penalty_last_n = 0;      // 0 disables; the window over `history` to count occurrences in
     float penalty_repeat = 1.0f;
@@ -28,6 +28,27 @@ struct SamplerParams {
     const float* logit_bias = nullptr; // optional device array [n_vocab], added BEFORE penalties/filters; -inf bans
     bool gumbel = false;         // SAGUARO_SPEC_GUMBEL=1: Gumbel-max pick keyed by (seed, counter, token id) - see sampler.cu
 };
+
+// ---- Strata #9485: NaN and tiny temperatures are greedy - the one normalization every site reads ----
+//
+// A request is greedy when its temperature is not usefully positive: NaN (which fails every comparison), <= 0,
+// or a subnormal - a subnormal's 1/t overflows float and the scaled logits are softmax garbage, and a NaN used
+// to reach the sampling branch with inv_t = 0, a uniform draw over top-k where greedy was intended.  Every
+// temperature decision in the engine - the kernels' routing, the serve path's per-request flag, the verifier's
+// sampled decision, the drafter's coupled gate, the parity mirrors - reads this one floor and this one test, so
+// no site can drift from the others.  Above the floor the sampler is byte for byte what it was.
+inline constexpr float kSampleTempFloor = 1.17549435e-38f;   // FLT_MIN, the smallest normal float
+
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#define STRATA_SAMPLER_HD __host__ __device__
+#else
+#define STRATA_SAMPLER_HD
+#endif
+
+// The greedy test: `p.greedy`, or a temperature at or below the floor (NaN included - it fails `>`).
+STRATA_SAMPLER_HD inline bool sampler_greedy_request(const SamplerParams& p) {
+    return p.greedy || !(p.temperature > kSampleTempFloor);
+}
 
 // logits (n_tokens, n_vocab) -> one sampled token id per row in `out`.
 //
