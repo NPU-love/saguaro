@@ -1,14 +1,19 @@
 """tools/release_gate.py - the deployment gate (docs/RELEASE-CHECKS.md): a real stock deployment of the candidate
-on the four test hosts before any release.  Every release - hotfixes included - starts as a prerelease
-(vX.Y.Z-rcN, VERSION X.Y.Z-rcN, `gh release create --prerelease`); this tool deploys it with the STOCK commands
-into the beta install (/opt/llm/saguaro-beta - a second install beside production: around the steps that load a
-model production is stopped and ALWAYS restored - the plan gate-prod-stop - but the gate never writes into the
-production install, nor uses its ports), runs the gate's per-host steps over ssh, and records a PASS / FAIL / AWAY table.
+on the four test hosts before any release.  Every release - hotfixes included - starts as a prerelease, and the
+early test builds are BETAS: vX.Y.Z-beta.N (VERSION X.Y.Z-beta.N, `gh release create --prerelease`) is where a
+build under test goes, while an rc (vX.Y.Z-rcN) is only a build we would ship as-is if it passes.  This tool
+deploys a candidate with the STOCK commands into the beta install (/opt/llm/saguaro-beta - a second install beside
+production: around the steps that load a model production is stopped and ALWAYS restored - the plan gate-prod-stop
+- but the gate never writes into the production install, nor uses its ports), runs the gate's per-host steps over
+ssh, and records a PASS / FAIL / AWAY table with which kind of prerelease ran recorded in every row.  The
+release-ready check (--release, and the table's release-ready line) requires an RC whose full gate - the soak step
+included - passed on every host: a beta is refused.
 
     python tools/release_gate.py <host> <ref> [--dry-run]        # the gate's steps on one host, over ssh
     python tools/release_gate.py <host> <ref> --away "reason"    # record the host AWAY, run nothing
     python tools/release_gate.py --table [ref]                   # the recorded PASS / FAIL / AWAY table
-    python tools/release_gate.py --release <rc-tag>              # the release commands - ONLY for a passing rc
+    python tools/release_gate.py --release <rc-tag>              # the release commands - ONLY for an rc whose
+                                                                 # full gate (the soak included) passed
 
 `<host> <ref>` is also the "test release": any ref (a feature branch, a commit) is deployed into the beta install
 with the stock commands on every host to verify it is operational - card tests run against the beta install's
@@ -36,6 +41,14 @@ Each host, in order (each step's exit code is its verdict; a FAIL stops the host
                 for the watchdog's "no progress for" line (PLAN-metal-slot-watchdog's gate step: the 1.3.7-rc5
                 Mac's lone chat killed 4 times mid-answer, every answer longer than the limit dying with it)
   load          (--load only, for the engines that changed) tools/parity_load.py --steady-s <n>
+  soak          (rc tags by default; --soak forces it on any ref, --no-soak skips it; --soak-min N, 15-30,
+                default 20) the install's own server started like the other steps, then
+                tools/qwen4/ckpt_reuse_bench.py in a loop for N minutes: the host's slot count + 2
+                conversations at once (overloaded on purpose), 12K-token system prompts, 1.5K tool results,
+                5-40 s gaps, 8 turns, 1024-token answers, plus the long answer (the long_answer_check step's
+                prompt, thinking on) - PASS = no request error, no engine exit/restart, no "no progress for" /
+                FATAL / illegal / out of memory / signal line in the engine log, every conversation finished;
+                the report carries TTFT p50/p90 first-turn vs resume and the total answers
 
 Around the steps that load a model - served-smoke, monitor, page, restart-saves, long-answer and the load step (1.3.4: its mangonel rc1 and
 mortar rc2 failed served-smoke because production was loaded beside the beta engine; Paul had to stop his Qwen4
@@ -131,7 +144,23 @@ REPO_URL = "https://github.com/ksanislo/saguaro.git"
 BETA_DEFAULT = "/opt/llm/saguaro-beta"
 PRODUCTION = "/opt/llm/saguaro"          # the gate never touches it, nor its ports
 GATE_JSONL = "scratch/release-gate.jsonl"
+# The two prerelease tag forms (the plan gate-soak-betas): a beta (vX.Y.Z-beta.N, VERSION X.Y.Z-beta.N) is an
+# early test build; an rc (vX.Y.Z-rcN) is only a build we would ship as-is if it passes.  The gate deploys and
+# gates both kinds and records which ran in every row; only an rc - its full gate, the soak step included,
+# passed on every host - is released (soak_gaps / release_ready_line / release_plan below).
 RC_TAG = re.compile(r"^v(\d+\.\d+\.\d+)-rc\d+$")
+BETA_TAG = re.compile(r"^v(\d+\.\d+\.\d+)-beta\.(\d+)$")
+
+
+def tag_kind(ref: str) -> str:
+    """Which kind of prerelease a ref is: "rc" (a build we would ship as-is if it passes), "beta" (an early test
+    build), or "" (a branch, a commit, a release tag - anything else).  The gate's record carries the kind with
+    the run (run_host's rows, --away's), and the table's release-ready line reads it."""
+    if RC_TAG.match(ref or ""):
+        return "rc"
+    if BETA_TAG.match(ref or ""):
+        return "beta"
+    return ""
 
 # the four test hosts (docs/RELEASE-CHECKS.md): desc = what it is, note = the release notes' check line's words,
 # said = how the table and the refusal lines name it.  The ssh alias is the host's name (the owner's ~/.ssh/config).
@@ -151,7 +180,25 @@ HOSTS = {
 
 # The steps that load the model (the plan gate-prod-stop): around them the gate claims the cards, stops
 # production and ALWAYS restores it.  The Mac runs its own gate locally: never wrapped.
-MODEL_STEPS = ("served-smoke", "monitor", "page", "restart-saves", "long-answer", "load")   # monitor/page start the server when none is up
+MODEL_STEPS = ("served-smoke", "monitor", "page", "restart-saves", "long-answer", "load", "soak")   # monitor/page/soak start the server when none is up
+# The soak step's minutes (the plan gate-soak-betas: every RC that looks ready to go gets a 15-30 minute load
+# test): --soak-min N, allowed 15-30, default 20.  The step runs for rc tags by default; --soak forces it on
+# any ref (a beta's run), --no-soak skips it (a beta run, or a quick rc re-check - which then makes the rc
+# release-unready: release_plan requires the soak step's PASS in every host's row).
+SOAK_MIN_DEFAULT = 20
+SOAK_MIN_LOW, SOAK_MIN_HIGH = 15, 30
+
+
+def soak_wanted(ref: str, a) -> bool:
+    """Whether the soak step runs for this ref: rc tags by default (an rc is the build we would ship as-is if it
+    passes - the plan's load test is for those), --soak forces it on any ref, --no-soak skips it."""
+    if getattr(a, "no_soak", False):
+        return False
+    if getattr(a, "soak", False):
+        return True
+    return tag_kind(ref) == "rc"
+
+
 MANGONEL_LOG = "/opt/llm/saguaro/saguaro-qwen4-35b-a3b-ud-q4_k_xl.log"   # read only: the quiet wait before the stop
 STATUS_FILE = "/tmp/gpu-status"    # the host's card log: one CLAIM line per run, removed after
 AWAY_RC = 254                      # a step's "cannot run here now" verdict: the host is recorded AWAY with the script's reason
@@ -205,6 +252,8 @@ def steps_for(host: str, ref: str, a) -> list:
              ("long-answer", _step_long_answer(beta, a))]
     if a.load:
         steps.append(("load", _step_load(beta, a)))
+    if soak_wanted(ref, a):
+        steps.append(("soak", _step_soak(beta, a)))
     return [(name, _clear_around(host, ref, a, name, script)) for name, script in steps]
 
 
@@ -709,6 +758,309 @@ if [ ! -f tools/parity_load.py ]; then echo "SKIP load: tools/parity_load.py is 
 """
 
 
+# ---------------------------------------------------------------- the soak step (the plan gate-soak-betas)
+#
+# The python the step writes to the host is these constants (plain strings: their braces are literal, and the
+# generated script interpolates them - the Linux step through heredocs, the win step through PS here-strings),
+# and the pass/fail parsing they call lives in this module too (soak_stop_lines / soak_pass_verdict /
+# soak_summary): the beta install is a checkout of this tree, so the step imports release_gate the way the other
+# steps import config_names / page_check, and the gate and the hosts read the verdict one way.  The bench itself
+# is tools/qwen4/ckpt_reuse_bench.py (brought over from saguaro/q1-ckpt-reuse-workload with its tests): it
+# exits 1 on any request error and records every request (ttft_s, resume, err) in --out's JSON.
+
+SOAK_WAIT_PY = '''import json, os, sys, time, urllib.request
+# the model loaded: /v1/models lists it (it stays empty while the model loads), bounded by SOAK_WAIT_S
+port = int(os.environ.get("SOAK_PORT", "0"))
+key = ""
+kf = os.environ.get("SOAK_KEY_FILE", "")
+if kf and os.path.exists(kf):
+    with open(kf, encoding="utf-8") as f:
+        key = f.read().strip()
+deadline = time.time() + float(os.environ.get("SOAK_WAIT_S", "600"))
+while time.time() < deadline:
+    try:
+        req = urllib.request.Request("http://127.0.0.1:%d/v1/models" % port)
+        if key:
+            req.add_header("Authorization", "Bearer " + key)
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.loads(r.read()).get("data") or []
+        if data:
+            print("the model is loaded: %s" % data[0].get("id"))
+            sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(5)
+print("the model did not load within %s s: /v1/models stays empty" % os.environ.get("SOAK_WAIT_S", "600"))
+sys.exit(1)
+'''
+
+SOAK_LONG_PY = '''# the long answer (the plan gate-soak-betas: "plus at least one long answer (> 90 s, the long_answer_check
+# step's prompt)"): the long_answer_check step's own request - its LONG_PROMPT verbatim, thinking on,
+# max_tokens 6000 (tools/qwen4/long_answer_check.py, the metal-slot-watchdog gate step) - non-streaming; its
+# verdict is the answer's own: finish_reason stop/length.  The step starts it before the bench loop, so it
+# decodes under the load (the > 90 s of decoding the plan names is the slow hosts' case; a fast host passes
+# trivially, as long_answer_check itself says).
+import json, os, sys, time, urllib.request
+LONG_PROMPT = ("Think step by step, and be exhaustive: explain the complete history of how mathematics developed, "
+               "from ancient counting and measurement through Euclid, calculus, and the 19th century's rigor, to "
+               "modern set theory and computation - reason through every era and its key ideas carefully before "
+               "you answer.")
+port = int(os.environ.get("SOAK_PORT", "0"))
+key = ""
+kf = os.environ.get("SOAK_KEY_FILE", "")
+if kf and os.path.exists(kf):
+    with open(kf, encoding="utf-8") as f:
+        key = f.read().strip()
+headers = {"Content-Type": "application/json"}
+if key:
+    headers["Authorization"] = "Bearer " + key
+model = "qwen4"                      # the fallback; the server's first model when it answers
+try:
+    req = urllib.request.Request("http://127.0.0.1:%d/v1/models" % port)
+    if key:
+        req.add_header("Authorization", "Bearer " + key)
+    with urllib.request.urlopen(req, timeout=10) as r:
+        data = json.loads(r.read()).get("data") or []
+    if data:
+        model = data[0].get("id") or model
+except Exception:
+    pass
+body = {"model": model, "messages": [{"role": "user", "content": LONG_PROMPT}],
+        "temperature": 0, "max_tokens": 6000, "chat_template_kwargs": {"enable_thinking": True}}
+t0 = time.time()
+req = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % port,
+                             data=json.dumps(body).encode(), headers=headers)
+try:
+    with urllib.request.urlopen(req, timeout=1800) as r:
+        resp = json.loads(r.read())
+except Exception as e:
+    print("the long answer did not come back (%s: %s) after %.0f s" % (type(e).__name__, e, time.time() - t0))
+    sys.exit(1)
+c = (resp.get("choices") or [{}])[0]
+finish = c.get("finish_reason")
+toks = (resp.get("usage") or {}).get("completion_tokens")
+print("the long answer (the long_answer_check step's prompt, thinking on, max_tokens 6000): "
+      "finish=%s, %s tokens, %.0f s" % (finish, toks, time.time() - t0))
+sys.exit(0 if finish in ("stop", "length") else 1)
+'''
+
+SOAK_VERDICT_PY = '''# every pass's recorded traffic: no request error, every conversation finished (convs x turns requests - a
+# failed request ends that conversation, the bench's own rule); then the soak's report line - the passes'
+# pooled TTFT p50/p90, first-turn vs resume, and the total answers.  The parsing is release_gate's own.
+import glob, json, sys
+sys.path.insert(0, "tools")
+import release_gate as RG
+bad, replays = [], []
+for p in sorted(glob.glob(sys.argv[1] + "/pass-*.json")):
+    try:
+        with open(p, encoding="utf-8") as f:
+            replay = json.load(f).get("replay") or {}
+    except (OSError, ValueError) as e:
+        bad.append("%s: cannot be read (%s)" % (p, e))
+        continue
+    why = RG.soak_pass_verdict(replay)
+    if why:
+        bad.append("%s: %s" % (p, why))
+    replays.append(replay)
+if not replays:
+    bad.append("no pass recorded traffic")
+print(RG.soak_summary(replays))
+for b in bad:
+    print("soak FAIL: " + b)
+sys.exit(1 if bad else 0)
+'''
+
+SOAK_LOG_PY = '''# the engine log since the soak began (the offset the step recorded): the plan's stop lines - "no progress
+# for" (the watchdog), FATAL / illegal / out of memory, and the signal / exit-restart lines - through
+# release_gate's own parser (SOAK_STOP_RE), so the gate and the hosts read them one way.
+import sys
+sys.path.insert(0, "tools")
+import release_gate as RG
+try:
+    with open(sys.argv[1], "rb") as f:
+        f.seek(int(sys.argv[2]))
+        text = f.read().decode("utf-8", "replace")
+except OSError as e:
+    print("soak NOTE: the log cannot be read (%s); its verdict is skipped" % e)
+    sys.exit(0)
+bad = RG.soak_stop_lines(text)
+if bad:
+    print("the engine log carries %d stop line(s) since the soak began:" % len(bad))
+    for ln in bad[:5]:
+        print("  " + ln[:200])
+else:
+    print("the engine log is clean since the soak began")
+sys.exit(1 if bad else 0)
+'''
+
+# The soak's pass/fail parsing - pure, and pinned by tools/test_release_gate.py with real engine-log lines.
+SOAK_STOP_RE = re.compile(r"no progress for|fatal|illegal|out of memory|killed by signal|"
+                          r"the engine had stopped|stopped unexpectedly|the engine exited", re.IGNORECASE)
+
+
+def soak_stop_lines(text: str) -> list:
+    """The engine-log lines that fail a soak: the watchdog's "no progress for" (the line that ended the 1.3.7-rc5
+    Mac's lone chat four times, issue #29), the plan's fault words (FATAL / illegal / out of memory), and the
+    signal / exit-restart lines - serve/server.py's death marks, the house set tools/soak_report.py reads.  One
+    entry per offending line (the line itself, for the step's report)."""
+    return [ln.strip() for ln in text.splitlines() if SOAK_STOP_RE.search(ln)]
+
+
+def soak_pass_verdict(replay: dict) -> str | None:
+    """None when a bench pass is clean; the reason when it is not: a request error (the bench's own exit 1
+    catches it too - this pins the recorded traffic), or a conversation that did not finish every turn."""
+    if not replay:
+        return "no recorded traffic"
+    errors = int(replay.get("errors") or 0)
+    reqs = replay.get("requests") or []
+    convs, turns = int(replay.get("convs") or 0), int(replay.get("turns") or 0)
+    if errors:
+        return f"{errors} request error(s)"
+    if convs and turns and len(reqs) != convs * turns:
+        return f"only {len(reqs)} of {convs * turns} requests: a conversation did not finish"
+    return None
+
+
+def soak_summary(replays: list) -> str:
+    """The soak's report line: passes, total answers, and the pooled TTFT p50/p90 first-turn vs resume (the
+    bench's nearest-rank rule, pooled over every pass's error-free requests - the plan's "report TTFT p50/p90
+    first-turn vs resume and total answers")."""
+    first, ret, total = [], [], 0
+    for r in replays:
+        for q in r.get("requests") or []:
+            total += 1
+            if q.get("err"):
+                continue
+            (ret if q.get("resume") else first).append(float(q.get("ttft_s") or 0.0))
+
+    def pct(vals, q):
+        if not vals:
+            return 0.0
+        s = sorted(vals)
+        return s[max(0, min(len(s) - 1, int(round(q * (len(s) - 1)))))]
+
+    return (f"soak: {len(replays)} pass(es), {total} answer(s); TTFT first-turn p50/p90 "
+            f"{pct(first, 0.5):.2f}/{pct(first, 0.9):.2f} s, resume {pct(ret, 0.5):.2f}/{pct(ret, 0.9):.2f} s")
+
+
+def _step_soak(beta: str, a) -> str:
+    """The soak step (the plan gate-soak-betas): the 15-30 minute load test every RC that looks ready to go
+    gets.  The install's own server is started like the monitor/page steps (_server_up/_server_down), the model
+    load is waited for (/v1/models lists it once loaded), then tools/qwen4/ckpt_reuse_bench.py runs in a loop
+    until the deadline - the host's slot count (the config's parallel) + 2 conversations at once, overloaded on
+    purpose, 12K-token system prompts, 1.5K tool results, 5-40 s gaps, 8 turns, 1024-token answers - while the
+    long answer (the long_answer_check step's prompt, thinking on, max_tokens 6000) decodes under the load.
+    PASS = no request error (the bench's exit), every conversation finished (the passes' recorded traffic), the
+    engine log clean of the plan's stop lines (soak_stop_lines, read from the offset the step recorded), the
+    server still answering after the load.  It replaces the manual soak's bench
+    (/data/llm/bench/soak-137rc7/load.sh, the 12-13 soak - outside the worktree, not read)."""
+    return f"""BETA={beta}
+cd "$BETA" || exit 1
+{_config_pick(a)}{_server_up(a)}
+SOAK_DIR=scratch/gate-soak
+rm -rf "$SOAK_DIR" && mkdir -p "$SOAK_DIR"
+soak_cleanup() {{
+  rm -f "$SOAK_DIR/key"
+{_server_down()}
+}}
+# the host's slot count (the config's parallel: the engine's --batch), the log, and the install's own API key
+# (read from its own config on this host into a 0600 file the bench and the long answer send as Bearer; never
+# printed, removed by soak_cleanup)
+SLOTS=$("$BETA/.venv/bin/python" -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("parallel") or 1))' "$CFG" 2>/dev/null)
+case "$SLOTS" in ''|*[!0-9]*) SLOTS=1;; esac
+CONVS=$((SLOTS + 2))     # the plan: the host's slot count + 2 - overloaded on purpose
+LOG=$("$BETA/.venv/bin/python" -c 'import json,sys; v=json.load(open(sys.argv[1])).get("log"); print(v if isinstance(v, str) else "")' "$CFG" 2>/dev/null)
+KEY=$("$BETA/.venv/bin/python" -c 'import json,sys; v=json.load(open(sys.argv[1])).get("api_key"); print(v if isinstance(v, str) else (v[0] if isinstance(v, list) and v else ""))' "$CFG" 2>/dev/null)
+KEYFILE=""
+KEYFILE_ARGS=""
+if [ -n "$KEY" ]; then
+  umask 077; printf '%s' "$KEY" > "$SOAK_DIR/key"; umask 022
+  KEYFILE="$SOAK_DIR/key"
+  KEYFILE_ARGS="--api-key-file $KEYFILE"
+fi
+unset KEY
+LOG_OFFSET=0
+if [ -n "$LOG" ] && [ -f "$LOG" ]; then
+  LOG_OFFSET=$(stat -c %s "$LOG" 2>/dev/null || stat -f %z "$LOG" 2>/dev/null || echo 0)
+fi
+echo "the soak ({a.soak_min} min): $CONVS conversations at once (the host's $SLOTS slots + 2, overloaded), 8 turns, 5-40 s tool gaps, ~12000-token system prompts, ~1500-token tool results, 1024-token answers - tools/qwen4/ckpt_reuse_bench.py in a loop, plus the long answer (the long_answer_check step's prompt)"
+# the model loaded: /v1/models lists it (it stays empty while the model loads), bounded by the gate's start timeout
+SOAK_PORT="$PORT" SOAK_KEY_FILE="$KEYFILE" SOAK_WAIT_S={a.start_timeout} "$BETA/.venv/bin/python" - <<'SOAKWAIT'
+{SOAK_WAIT_PY}
+SOAKWAIT
+if [ $? -ne 0 ]; then
+  echo "soak FAIL: the model did not load (or the server is not answering on $PORT); the soak cannot start"
+  soak_cleanup
+  exit 1
+fi
+# the long answer starts now, in the background: it decodes under the load (its own verdict is the answer's:
+# finish_reason stop/length)
+SOAK_PORT="$PORT" SOAK_KEY_FILE="$KEYFILE" "$BETA/.venv/bin/python" - > "$SOAK_DIR/long.out" 2>&1 <<'SOAKLONG' &
+{SOAK_LONG_PY}
+SOAKLONG
+LONG_PID=$!
+# the bench loop: a pass at a time until the deadline (a pass may outlast it - the pass in flight always
+# finishes; the bench's default seed makes every pass resume the same conversations: sustained load, the
+# reuse path's own traffic)
+END=$(( $(date +%s) + {a.soak_min} * 60 ))
+pass=0
+while [ "$(date +%s)" -lt "$END" ]; do
+  pass=$((pass + 1))
+  if [ -n "$LOG" ]; then
+    "$BETA/.venv/bin/python" tools/qwen4/ckpt_reuse_bench.py --url "http://127.0.0.1:$PORT" $KEYFILE_ARGS --convs "$CONVS" --turns 8 --gap-min 5 --gap-max 40 --sys-tokens 12000 --turn-tokens 1500 --max-tokens 1024 --timeout 1800 --engine-log "$LOG" --out "$SOAK_DIR/pass-$pass.json"
+  else
+    "$BETA/.venv/bin/python" tools/qwen4/ckpt_reuse_bench.py --url "http://127.0.0.1:$PORT" $KEYFILE_ARGS --convs "$CONVS" --turns 8 --gap-min 5 --gap-max 40 --sys-tokens 12000 --turn-tokens 1500 --max-tokens 1024 --timeout 1800 --out "$SOAK_DIR/pass-$pass.json"
+  fi
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "soak FAIL: pass $pass ended with request errors (the bench exits 1 on any); its report is above"
+    kill "$LONG_PID" 2>/dev/null
+    soak_cleanup
+    exit 1
+  fi
+done
+# the long answer's verdict (it ran under the load; its answer must have come back finished)
+wait "$LONG_PID"
+if [ $? -ne 0 ]; then
+  cat "$SOAK_DIR/long.out"
+  echo "soak FAIL: the long answer did not finish"
+  soak_cleanup
+  exit 1
+fi
+cat "$SOAK_DIR/long.out"
+# every conversation finished, and the soak's report: the passes' recorded traffic, pooled
+"$BETA/.venv/bin/python" - "$SOAK_DIR" <<'SOAKVERDICT'
+{SOAK_VERDICT_PY}
+SOAKVERDICT
+if [ $? -ne 0 ]; then
+  soak_cleanup
+  exit 1
+fi
+# the engine log since the soak began: no "no progress for" / FATAL / illegal / out of memory / signal /
+# exit-restart line (the plan's words; the house set tools/soak_report.py reads - release_gate's own parser)
+if [ -n "$LOG" ] && [ -f "$LOG" ]; then
+  "$BETA/.venv/bin/python" - "$LOG" "$LOG_OFFSET" <<'SOAKLOG'
+{SOAK_LOG_PY}
+SOAKLOG
+  if [ $? -ne 0 ]; then
+    soak_cleanup
+    exit 1
+  fi
+else
+  echo "soak NOTE: the config names no log file; the verdict is the bench's and the server's"
+fi
+# the server still answering after the load (an engine that died mid-soak says so here or in the log scan)
+if ! curl -fsS -o /dev/null --max-time 10 "http://127.0.0.1:$PORT/health" 2>/dev/null; then
+  echo "soak FAIL: the install's server is not answering after the soak"
+  soak_cleanup
+  exit 1
+fi
+soak_cleanup
+echo "soak PASS: {a.soak_min} min of agent-style load, every conversation finished, the engine log clean"
+exit 0
+"""
+
+
 # ----------------------------------------------------------------- the Windows host (the win11 VM on mortar)
 #
 # The VM has no GPU passthrough yet, so these are the steps that hold without a card: the stock PC check, the
@@ -890,6 +1242,8 @@ def steps_for_win(ref: str, a) -> list:
              ("long-answer", _step_long_answer_win(beta, a))]
     if a.load:
         steps.append(("load", _step_load_win(beta, a)))
+    if soak_wanted(ref, a):
+        steps.append(("soak", _step_soak_win(beta, a)))
     return steps
 
 
@@ -1161,6 +1515,98 @@ def _step_load_win(beta: str, a) -> str:
             + "exit $LASTEXITCODE\n")
 
 
+def _step_soak_win(beta: str, a) -> str:
+    """The soak step on the Windows VM: the same flow as the Linux hosts, in PowerShell - the card gate first
+    (SKIP while nvidia-smi does not answer: the VM has no GPU passthrough yet, and a SKIP is a pass, not a
+    failed release), the install's own server started as the monitor/page steps do, the model load waited for,
+    the bench in a loop with the long answer beside it (the same python the Linux step writes, here as files -
+    PS here-strings @'...'@ are literal), the log scan and the verdict through this tree's own parsers
+    (release_gate's soak_stop_lines / soak_pass_verdict / soak_summary), the server stopped as
+    _win_server_down does."""
+    cleanup = ("& $soakCleanup\n" + _win_server_down())
+    return (f"BETA={_psq(beta)}\n"
+            + "Set-Location $BETA\n"
+            + _win_gpu_gate("soak") + _win_config_pick(a) + _win_server_up(a)
+            + f"""$py = Join-Path $BETA ".venv\\Scripts\\python.exe"
+$soakDir = Join-Path $BETA "scratch\\gate-soak"
+if (Test-Path $soakDir) {{ Remove-Item -Recurse -Force $soakDir }}
+New-Item -ItemType Directory -Force -Path $soakDir | Out-Null
+$soakCleanup = {{ Remove-Item -Force (Join-Path $soakDir "key") -ErrorAction SilentlyContinue }}
+# the host's slot count (the config's parallel), the log, and the install's own API key (never printed; a file
+# the tools send as Bearer, removed by the cleanup)
+$SLOTS = & $py -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("parallel") or 1))' "$CFG" 2>$null
+if (-not $SLOTS -or "$SLOTS" -notmatch '^\\d+$') {{ $SLOTS = 1 }}
+$CONVS = [int]$SLOTS + 2
+$LOG = & $py -c 'import json,sys; v=json.load(open(sys.argv[1])).get("log"); print(v if isinstance(v, str) else "")' "$CFG" 2>$null
+$KEY = & $py -c 'import json,sys; v=json.load(open(sys.argv[1])).get("api_key"); print(v if isinstance(v, str) else (v[0] if isinstance(v, list) and v else ""))' "$CFG" 2>$null
+$KEYFILE = ""
+if ($KEY) {{ Set-Content -Path (Join-Path $soakDir "key") -Value $KEY -NoNewline -Encoding ASCII; $KEYFILE = Join-Path $soakDir "key"; $KEY = $null }}
+$LOG_OFFSET = 0
+if ($LOG -and (Test-Path $LOG)) {{ $LOG_OFFSET = (Get-Item $LOG).Length }}
+Write-Output "the soak ({a.soak_min} min): $CONVS conversations at once (the host's $SLOTS slots + 2, overloaded), 8 turns, 5-40 s tool gaps, ~12000-token system prompts, ~1500-token tool results, 1024-token answers - tools\\qwen4\\ckpt_reuse_bench.py in a loop, plus the long answer (the long_answer_check step's prompt)"
+# the model load's wait, the long answer, the verdict and the log scan: the same python the Linux step writes
+@'
+{SOAK_WAIT_PY}
+'@ | Set-Content -Path (Join-Path $soakDir "wait.py") -Encoding UTF8
+$env:SOAK_PORT = "$PORT"; $env:SOAK_KEY_FILE = "$KEYFILE"; $env:SOAK_WAIT_S = "{a.start_timeout}"
+& $py (Join-Path $soakDir "wait.py")
+if ($LASTEXITCODE -ne 0) {{
+  Write-Output "soak FAIL: the model did not load (or the server is not answering on $PORT); the soak cannot start"
+{cleanup}
+  exit 1
+}}
+@'
+{SOAK_LONG_PY}
+'@ | Set-Content -Path (Join-Path $soakDir "long.py") -Encoding UTF8
+$long = Start-Process -FilePath $py -ArgumentList (Join-Path $soakDir "long.py") -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $soakDir "long.out") -RedirectStandardError (Join-Path $soakDir "long.err")
+# the bench loop: a pass at a time until the deadline (a pass may outlast it - the pass in flight finishes)
+$end = (Get-Date).AddMinutes({a.soak_min})
+$pass = 0
+$rcAll = 0
+while ((Get-Date) -lt $end) {{
+  $pass++
+  $bench = @("--url", "http://127.0.0.1:$PORT", "--convs", "$CONVS", "--turns", "8", "--gap-min", "5", "--gap-max", "40", "--sys-tokens", "12000", "--turn-tokens", "1500", "--max-tokens", "1024", "--timeout", "1800", "--out", (Join-Path $soakDir "pass-$pass.json"))
+  if ($LOG) {{ $bench += @("--engine-log", $LOG) }}
+  if ($KEYFILE) {{ $bench += @("--api-key-file", $KEYFILE) }}
+  & $py "tools\\qwen4\\ckpt_reuse_bench.py" @bench
+  if ($LASTEXITCODE -ne 0) {{
+    Write-Output "soak FAIL: pass $pass ended with request errors (the bench exits 1 on any); its report is above"
+    $rcAll = 1
+    break
+  }}
+}}
+$long.WaitForExit()
+Get-Content (Join-Path $soakDir "long.out") -ErrorAction SilentlyContinue
+if ($long.ExitCode -ne 0) {{
+  Write-Output "soak FAIL: the long answer did not finish"
+  $rcAll = 1
+}}
+@'
+{SOAK_VERDICT_PY}
+'@ | Set-Content -Path (Join-Path $soakDir "verdict.py") -Encoding UTF8
+& $py (Join-Path $soakDir "verdict.py") $soakDir
+if ($LASTEXITCODE -ne 0) {{ $rcAll = 1 }}
+@'
+{SOAK_LOG_PY}
+'@ | Set-Content -Path (Join-Path $soakDir "logscan.py") -Encoding UTF8
+if ($LOG -and (Test-Path $LOG)) {{
+  & $py (Join-Path $soakDir "logscan.py") $LOG $LOG_OFFSET
+  if ($LASTEXITCODE -ne 0) {{ $rcAll = 1 }}
+}} else {{
+  Write-Output "soak NOTE: the config names no log file; the verdict is the bench's and the server's"
+}}
+curl.exe -fsS -o NUL --max-time 10 "http://127.0.0.1:$PORT/health" 2>$null | Out-Null
+if ($LASTEXITCODE -ne 0) {{
+  Write-Output "soak FAIL: the install's server is not answering after the soak"
+  $rcAll = 1
+}}
+{cleanup}
+if ($rcAll -ne 0) {{ exit 1 }}
+Write-Output "soak PASS: {a.soak_min} min of agent-style load, every conversation finished, the engine log clean"
+exit 0
+""")
+
+
 # ------------------------------------------------------------------------------------------------ the record
 def jsonl_path(a) -> Path:
     return Path(a.jsonl) if a.jsonl else ROOT / GATE_JSONL
@@ -1237,23 +1683,65 @@ def table_text(ref: str | None, rows: list) -> str:
         counts = " ".join(f"{w}: {sum(1 for v in verdicts.values() if v == w)}"
                           for w in ("PASS", "FAIL", "AWAY", "NOT RUN"))
         lines.append(f"  gate: {verdict} ({counts})")
+        ready = release_ready_line(r, latest, verdict)
+        if ready:
+            lines.append(ready)
     if not lines:
         lines.append("no gate runs recorded yet")
     return "\n".join(lines)
 
 
 # ------------------------------------------------------------------------------------------------ the release
+def soak_gaps(ref: str, latest: dict) -> list:
+    """The hosts whose PASS row does not carry a passed soak step: an rc's release needs the FULL gate, the soak
+    step included (a --no-soak quick re-check, or a run recorded before the soak step existed, leaves a host
+    here).  Pure, like the rest of the release section."""
+    gaps = []
+    for host in HOSTS:
+        row = latest.get((ref, host))
+        if row is not None and row.get("verdict") == "PASS" \
+                and (row.get("steps") or {}).get("soak") != "PASS":
+            gaps.append(host)
+    return gaps
+
+
+def release_ready_line(ref: str, latest: dict, verdict: str) -> str:
+    """The table's release-ready line for a prerelease ref ("" for anything else): the full gate - the soak step
+    included - passed on every host that ran.  The same rule --release enforces."""
+    kind = tag_kind(ref)
+    if not kind:
+        return ""
+    if kind == "beta":
+        return ("  release-ready: no - a beta is an early test build, not a release candidate; cut an rc from it "
+                "and run the full gate on the rc")
+    gaps = soak_gaps(ref, latest)
+    if verdict == "PASS" and not gaps:
+        return "  release-ready: yes - the full gate, the soak step included, passed on every host that ran"
+    if verdict != "PASS":
+        return "  release-ready: no - the gate is not PASS on every host that ran"
+    return "  release-ready: no - the soak step did not pass on: " + ", ".join(gaps)
+
+
 def release_plan(ref: str, latest: dict) -> tuple:
-    """(ok, lines): the release commands for the rc - printed ONLY when the rc passed on every host that was
-    available to run it (every host PASS or AWAY with its reason, at least one PASS); otherwise the refusal says
-    why.  Pure: the lines are the commands and the release notes' check line (which hosts the rc passed on)."""
+    """(ok, lines): the release commands for the rc - printed ONLY when the rc's FULL gate passed: every host PASS
+    or AWAY with its reason, at least one PASS, and the soak step passed on every host that ran (soak_gaps).  A
+    beta is refused - it is an early test build, not a release candidate.  Otherwise the refusal says why.  Pure:
+    the lines are the commands and the release notes' check line (which hosts the rc passed on)."""
+    if tag_kind(ref) == "beta":
+        return False, [f"refused: {ref} is a beta - an early test build, not a release candidate.",
+                       "The naming rule: early test builds are betas (vX.Y.Z-beta.N, VERSION X.Y.Z-beta.N, gh "
+                       "prerelease); an rc (vX.Y.Z-rcN) is only a build we would ship as-is if it passes.  Tag "
+                       "this beta's commit vX.Y.Z-rcN (VERSION X.Y.Z-rcN), gh release create --prerelease, and run "
+                       "the FULL gate on the rc - the soak step included - on every test host; only after that "
+                       "gate passes is the SAME commit tagged vX.Y.Z (VERSION bump commit only) and released."]
     m = RC_TAG.match(ref or "")
     if not m:
-        return False, [f"refused: {ref} is not a prerelease tag (vX.Y.Z-rcN).",
-                       "The first rule: every release - hotfixes included - starts as a PRERELEASE: tag the "
-                       "candidate vX.Y.Z-rcN (VERSION X.Y.Z-rcN), gh release create --prerelease, run the gate on "
-                       "it (tools/release_gate.py <host> <ref> on every test host); only after the gate passes is "
-                       "the SAME commit tagged vX.Y.Z (VERSION bump commit only) and released."]
+        return False, [f"refused: {ref} is not a prerelease tag (vX.Y.Z-beta.N or vX.Y.Z-rcN).",
+                       "The first rule: every release - hotfixes included - starts as a PRERELEASE: an early test "
+                       "build is a beta (vX.Y.Z-beta.N), a build we would ship as-is if it passes is an rc "
+                       "(vX.Y.Z-rcN).  Tag the candidate, gh release create --prerelease, run the gate on it "
+                       "(tools/release_gate.py <host> <ref> on every test host); only an rc whose full gate - the "
+                       "soak step included - passed is tagged vX.Y.Z (VERSION bump commit only) and released."]
     version = m.group(1)
     bad, away, passed = [], [], []
     for host, info in HOSTS.items():
@@ -1271,6 +1759,14 @@ def release_plan(ref: str, latest: dict) -> tuple:
     if bad:
         return False, [f"refused: the rc {ref} has no passing gate table:", *bad,
                        "run the gate on every host (or record an AWAY with its reason: --away), then ask again."]
+    gaps = soak_gaps(ref, latest)
+    if gaps:
+        return False, [f"refused: the rc {ref} has no passing gate table - the soak step did not pass on: "
+                       + ", ".join(gaps),
+                       "an rc's release needs the FULL gate, the soak step included (15-30 min of agent-style "
+                       "load; it runs for rc tags by default, and --no-soak skips it on purpose, which makes the "
+                       "run release-unready).  Re-run the gate on the hosts it is missing from "
+                       "(tools/release_gate.py <host> <ref>), then ask again."]
     if not passed:
         return False, [f"refused: no test host ran the rc {ref} - every host is AWAY. A release needs basic "
                        "checks that ran; bring a host back and run the gate on it."]
@@ -1346,13 +1842,13 @@ def run_host(host: str, ref: str, a, path: Path) -> int:
                 ssh_run(hold[0], f"rm -f {hold[1]}")
         if rc == AWAY_RC:
             why = out.strip().splitlines()[-1] if out.strip() else "the step refused to run here"
-            record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "AWAY",
+            record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "AWAY", "kind": tag_kind(ref),
                           "reason": why, "steps": results})
             print(f"AWAY {host}: {why}")
             return 2
         if rc == 255:
             why = out.strip().splitlines()[-1] if out.strip() else "ssh could not reach the host"
-            record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "AWAY",
+            record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "AWAY", "kind": tag_kind(ref),
                           "reason": f"unreachable: {why}", "steps": results})
             print(f"AWAY {host}: unreachable ({why})")
             return 2
@@ -1365,11 +1861,12 @@ def run_host(host: str, ref: str, a, path: Path) -> int:
         print(f"PASS {name}", flush=True)
     if failed:
         lines = tail.strip().splitlines()
-        record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "FAIL",
+        record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "FAIL", "kind": tag_kind(ref),
                       "reason": failed + (f": {lines[-1]}" if lines else ""),
                       "steps": results})
         return 1
-    record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "PASS", "reason": "", "steps": results})
+    record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "PASS", "kind": tag_kind(ref),
+                  "reason": "", "steps": results})
     print(f"PASS {host}: the gate's steps all passed")
     return 0
 
@@ -1377,7 +1874,8 @@ def run_host(host: str, ref: str, a, path: Path) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("host", nargs="?", help="the test host: " + ", ".join(HOSTS))
-    ap.add_argument("ref", nargs="?", help="the candidate: an rc tag (vX.Y.Z-rcN), a branch or a commit")
+    ap.add_argument("ref", nargs="?", help="the candidate: an rc tag (vX.Y.Z-rcN), a beta tag (vX.Y.Z-beta.N), "
+                                           "a branch or a commit")
     ap.add_argument("--dry-run", action="store_true", help="print the host's step commands, run nothing")
     ap.add_argument("--away", default=None, metavar="REASON",
                     help="record the host AWAY with the reason (unreachable, on hold by its owner, hardware down), "
@@ -1385,7 +1883,8 @@ def main(argv=None) -> int:
     ap.add_argument("--table", action="store_true", help="the recorded PASS / FAIL / AWAY table (all refs, or the "
                                                          "ref given)")
     ap.add_argument("--release", default=None, metavar="REF",
-                    help="the release commands for the rc REF - refused unless its gate table passed")
+                    help="the release commands for the rc REF - refused unless its FULL gate (the soak step "
+                         "included) passed on every host; a beta is refused")
     ap.add_argument("--beta", default=BETA_DEFAULT, help=f"the beta install on the host (default {BETA_DEFAULT}; "
                                                          "never the production install)")
     ap.add_argument("--gguf", default=None, help="(ignored since 1.3.3: the steps run the install's own config)")
@@ -1407,6 +1906,14 @@ def main(argv=None) -> int:
     ap.add_argument("--load", action="store_true", help="the short load run, for the engines that changed "
                                                         "(tools/parity_load.py)")
     ap.add_argument("--steady-s", type=int, default=120, help="--load's steady window (seconds)")
+    ap.add_argument("--soak", action="store_true",
+                    help="run the soak step even for a non-rc ref (it runs for rc tags by default; --no-soak "
+                         "skips it)")
+    ap.add_argument("--no-soak", action="store_true",
+                    help="skip the soak step (a beta's run, or an rc's quick re-check: the run is then "
+                         "release-unready - --release requires the soak step's PASS in every host's row)")
+    ap.add_argument("--soak-min", type=int, default=SOAK_MIN_DEFAULT,
+                    help=f"the soak's minutes ({SOAK_MIN_LOW}-{SOAK_MIN_HIGH}, default {SOAK_MIN_DEFAULT})")
     ap.add_argument("--saves-items", default="disk", help="the restart-saves step's items (saves_check.py)")
     ap.add_argument("--long-tokens", type=int, default=6000,
                     help="the long-answer step's token budget (the plan: ~6000 - an answer that decodes past the "
@@ -1423,6 +1930,11 @@ def main(argv=None) -> int:
                          "the host; --dry-run prints it masked)")
     ap.add_argument("--jsonl", default=None, help=f"the gate's record (default {GATE_JSONL})")
     a = ap.parse_args(argv)
+
+    if a.soak and a.no_soak:
+        ap.error("--soak and --no-soak contradict")
+    if not SOAK_MIN_LOW <= a.soak_min <= SOAK_MIN_HIGH:
+        ap.error(f"--soak-min must be {SOAK_MIN_LOW}-{SOAK_MIN_HIGH} (got {a.soak_min})")
 
     if a.release:
         if a.host or a.table:
@@ -1455,7 +1967,8 @@ def main(argv=None) -> int:
             return 2
     path = jsonl_path(a)
     if a.away is not None:
-        record(path, {"ts": now(), "ref": a.ref, "host": a.host, "verdict": "AWAY", "reason": a.away, "steps": {}})
+        record(path, {"ts": now(), "ref": a.ref, "host": a.host, "verdict": "AWAY", "kind": tag_kind(a.ref),
+                      "reason": a.away, "steps": {}})
         print(f"AWAY {a.host}: {a.away} (recorded)")
         return 0
     steps = steps_for(a.host, a.ref, a)
@@ -1463,7 +1976,8 @@ def main(argv=None) -> int:
         print(f"the gate on {a.host} ({HOSTS[a.host]['desc']}): {a.ref}")
         print(f"beta install: {a.beta} - the gate never writes into the production install, nor uses its ports")
         if a.host != "mac":
-            print("around the model steps (served-smoke, monitor, page, restart-saves, long-answer, load): the cards are claimed "
+            print("around the model steps (served-smoke, monitor, page, restart-saves, long-answer, load, soak): the cards "
+                  "are claimed "
                   f"(a CLAIM line in the host's {STATUS_FILE}, removed after), production is stopped once its own "
                   "/metrics says nothing is in flight (live.active / live.queued at 0 / 0 - up to "
                   f"{INFLIGHT_MIN} min after the hold, then AWAY, never a stop that cuts an answer; the log quiet "

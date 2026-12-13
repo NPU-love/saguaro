@@ -14,7 +14,7 @@ A fourth (section 4) keeps a load from holding memory that no context is using.
 | `tools/refresh_prices.py` | before cutting the release: refill the shipped Saved-line price fallback `data/api-prices.json` from OpenRouter's public model list (the file's `match`, `api`, `peak` and ids stay as written; docs/SETTINGS.md) | no |
 | `tools/check_pre75.py` | do the CUDA sources the Pascal builds compile (saguaro-ik2, engines/qfn) keep every sm_70+ device intrinsic (`__nanosleep`, wmma, mma.sync / cp.async PTX, ...) inside a guard that excludes `__CUDA_ARCH__ < 700` - run it in CI (every push, `tests.yml`), and build QFN and ik2 for sm_61 on the P40 box before cutting a release: GitHub's runners cannot build CUDA for sm_61, and 1.2.5 shipped an unguarded `__nanosleep` in saguaro-ik2 that way | no |
 | `tools/check_non_linux.py` | do the Mac build's host sources keep their non-Linux stubs in step with the Linux definitions - the `platform/` and `core/` sources of `engines/qfn/metal`'s host list compiled twice (the Linux world, and `-U__linux__`, the world a Mac compiles) with the Metal build's own flags, the strong `strata::` symbols compared: a Linux-only signature change whose stub drifted (12-05's `numa_bind` broke the macOS link and was found only on the Mac) fails here before the merge; `tools/release_gate.py` runs it as a pre-check on the checkout it deploys from | no |
-| `tools/release_gate.py <host> <ref>` | the deployment gate (below) on one test host: the candidate installed/updated with the STOCK commands into `/opt/llm/saguaro-beta` over ssh, the per-host steps run, a PASS / FAIL / AWAY table; `--release <ref>` prints the release commands only for a commit whose rc passed the gate on every host | no (it drives the hosts; the steps run there) |
+| `tools/release_gate.py <host> <ref>` | the deployment gate (below) on one test host: the candidate installed/updated with the STOCK commands into `/opt/llm/saguaro-beta` over ssh, the per-host steps run, a PASS / FAIL / AWAY table; `--release <ref>` prints the release commands only for an rc whose full gate - the soak step included - passed on every host (a beta is refused) | no (it drives the hosts; the steps run there) |
 | `tools/card_tests/stall_gate.sh [config]` | the no-hard-stalls gate (PLAN-no-hard-stalls step 3): an agent-like run on the cards - 8-16 slots with 3-120 s pauses, a ~90K-token read, one mid-run restart - FAILS if any all-slot gap exceeds 2 s; the engine's stall detector (SAGUARO_STALL_WARN_MS) names every gap in the run's report | yes (the manager runs it) |
 
 The first three sit on `./saguaro.sh --bench` (the speed-test standard: quiet machine, GPU lock, warm-up, 3 answers of
@@ -24,16 +24,19 @@ that section) and on the config the setup wrote - never a hand-written one.
 
 ## The deployment gate: every release is a prerelease first, and passes on the four hosts before it ships
 
-**The first rule:** every release - hotfixes included - starts as a PRERELEASE. Tag the candidate `vX.Y.Z-rcN`
-(VERSION `X.Y.Z-rcN`), `gh release create --prerelease`, and let the gate below deploy it onto the four test hosts'
-`/opt/llm/saguaro-beta` with the stock commands. Only after the gate passes is the SAME commit tagged `vX.Y.Z` (a
-VERSION bump commit only) and released. The About/Update path offers prereleases only to installs on the beta
-channel - a production install never sees an rc. `tools/release_gate.py` **refuses to print a release command for a
-commit with no passing rc**.
+**The first rule:** every release - hotfixes included - starts as a PRERELEASE, and the early test builds are
+BETAS: tag the candidate `vX.Y.Z-beta.N` (VERSION `X.Y.Z-beta.N`), `gh release create --prerelease`, and let the
+gate below deploy it onto the four test hosts' `/opt/llm/saguaro-beta` with the stock commands. An RC
+(`vX.Y.Z-rcN`, VERSION `X.Y.Z-rcN`) is only a build we would ship as-is if it passes: when a beta is that build,
+tag its commit `vX.Y.Z-rcN` and let the FULL gate below run on it - the soak step included. Only after that gate
+passes is the SAME commit tagged `vX.Y.Z` (a VERSION bump commit only) and released. The About/Update path offers
+prereleases only to installs on the beta channel - a production install never sees an rc.
+`tools/release_gate.py` **refuses to print a release command for anything but an rc whose full gate passed** (a
+beta is refused; so is an rc whose soak step did not pass).
 
-The candidate (a branch or an rc tag) is installed/updated with the STOCK commands into `/opt/llm/saguaro-beta` -
-a second install beside production (around the steps that load a model production is stopped and ALWAYS restored,
-but the gate never writes into it, nor uses its ports) - on every test host:
+The candidate (a branch, a beta tag or an rc tag) is installed/updated with the STOCK commands into
+`/opt/llm/saguaro-beta` - a second install beside production (around the steps that load a model production is
+stopped and ALWAYS restored, but the gate never writes into it, nor uses its ports) - on every test host:
 
 | Host | What it is |
 |---|---|
@@ -63,11 +66,19 @@ Each host, in order:
 6. a restart with saves - the server comes back and the saved (picture) conversation does
    (`tools/qwen4/vision_smoke.py --config <the run config> --saves`),
 7. for the engines that changed, a short load run (`--load`: `tools/parity_load.py --steady-s 120`, SKIP where the
-   tree has no such tool).
+   tree has no such tool),
+8. the soak - for rc tags by default (`--soak` forces it on any ref, `--no-soak` skips it; `--soak-min N`,
+   15-30, default 20): the install's own server, then `tools/qwen4/ckpt_reuse_bench.py` in a loop for N
+   minutes - the host's slot count + 2 conversations at once (overloaded on purpose), 12K-token system
+   prompts, 1.5K tool results, 5-40 s gaps, 8 turns, 1024-token answers - plus the long answer (the
+   `long_answer_check` step's prompt, thinking on, max_tokens 6000). PASS = no request error, no engine
+   exit/restart, no "no progress for" / FATAL / illegal / out of memory / signal line in the engine log,
+   every conversation finished; the report carries TTFT p50/p90 first-turn vs resume and the total answers.
 
 **Production comes off the cards before the model steps** (the plan gate-prod-stop: 1.3.4's mangonel rc1 and
-mortar rc2 failed served-smoke because production was loaded beside the beta engine). Around served-smoke,
-restart-saves and the load step, per host: the cards are claimed (a `CLAIM release-gate: <ref> <date>` line in the
+mortar rc2 failed served-smoke because production was loaded beside the beta engine). Around the model steps
+(served-smoke, monitor, page, restart-saves, long-answer, load, soak), per host: the cards are claimed (a
+`CLAIM release-gate: <ref> <date>` line in the
 host's `/tmp/gpu-status`, removed after), production is stopped - mangonel: its model unloaded through llama-swap, which
 itself stays up (with `/tmp/mangonel.hold` holding its agents), mortar: the `saguaro` service, stopped only if it was active,
 Paul's box: ONLY its production Qwen4 server process (SIGTERM, once its own log shows no request for 5 min; never
@@ -102,6 +113,8 @@ python tools/release_gate.py mangonel v1.3.0-rc8             # run the gate on m
 python tools/release_gate.py mortar v1.3.0-rc8 --away "hardware down"   # record an AWAY, run nothing
 python tools/release_gate.py --table v1.3.0-rc8              # the recorded PASS / FAIL / AWAY table
 python tools/release_gate.py --release v1.3.0-rc8            # the release commands - only with a passing rc
+python tools/release_gate.py mangonel v1.3.0-beta.2          # a beta: the gate runs (the soak step is rc-only by default)
+python tools/release_gate.py mangonel v1.3.0-rc8 --no-soak   # a quick rc re-check: no soak - the run stays release-unready
 ```
 
 ## 1. What changed -> what to test

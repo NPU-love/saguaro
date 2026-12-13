@@ -46,7 +46,8 @@ PROD_RE = re.compile(re.escape(RG.PRODUCTION) + r"(?![\w-])")
 def knobs(**kw) -> argparse.Namespace:
     d = dict(beta=BETA, gguf=GGUF, exe=None, port=8091, gpu="0", mtp="3", split_gpus=0, engine_args="",
              ctx=16384, config=None, load=False, steady_s=120, saves_items="disk", start_timeout=600,
-             metrics_url=None, prod_key="", cuda_arch="86", long_tokens=6000)
+             metrics_url=None, prod_key="", cuda_arch="86", long_tokens=6000,
+             soak=False, no_soak=False, soak_min=20)
     d.update(kw)
     return argparse.Namespace(**d)
 
@@ -64,8 +65,10 @@ def win_steps(**kw) -> dict:
 
 
 def row(ref, host, verdict, reason="", steps=None, ts="2026-12-05T01:00:00+00:00"):
+    # (a full gate run's recorded rows carry the soak step too: an rc's release-ready check - --release, and the
+    #  table's release-ready line - requires it; the dedicated beta/rc and soak tests are the plan's step 3)
     return {"ts": ts, "ref": ref, "host": host, "verdict": verdict, "reason": reason,
-            "steps": steps if steps is not None else {k: "PASS" for k in STEP_NAMES}}
+            "steps": steps if steps is not None else {k: "PASS" for k in STEP_NAMES + ("soak",)}}
 
 
 def run_main(*argv) -> tuple:
@@ -92,17 +95,21 @@ class Hosts(unittest.TestCase):
 
 class StepOrder(unittest.TestCase):
     def test_the_default_steps_in_order(self):
-        self.assertEqual([name for name, _ in RG.steps_for("mangonel", "v1.3.0-rc8", knobs())], list(STEP_NAMES))
+        # (an rc tag gets the soak step by default - the plan gate-soak-betas: every RC that looks ready to go
+        #  gets the 15-30 minute load test)
+        self.assertEqual([name for name, _ in RG.steps_for("mangonel", "v1.3.0-rc8", knobs())],
+                         list(STEP_NAMES) + ["soak"])
 
     def test_load_is_the_extra_step_and_only_with_load(self):
         self.assertNotIn("load", steps())
         self.assertEqual([name for name, _ in RG.steps_for("mangonel", "v1.3.0-rc8", knobs(load=True))],
-                         list(STEP_NAMES) + ["load"])
+                         list(STEP_NAMES) + ["load", "soak"])
 
     def test_the_win_steps_in_order(self):
-        self.assertEqual([name for name, _ in RG.steps_for("win", "v1.3.0-rc8", knobs())], list(WIN_STEP_NAMES))
+        self.assertEqual([name for name, _ in RG.steps_for("win", "v1.3.0-rc8", knobs())],
+                         list(WIN_STEP_NAMES) + ["soak"])
         self.assertEqual([name for name, _ in RG.steps_for("win", "v1.3.0-rc8", knobs(load=True))],
-                         list(WIN_STEP_NAMES) + ["load"])
+                         list(WIN_STEP_NAMES) + ["load", "soak"])
 
 
 class UpdateStep(unittest.TestCase):
@@ -338,7 +345,7 @@ class ProdClear(unittest.TestCase):
         for host in ("mangonel", "mortar", "paul"):
             for name, script in RG.steps_for(host, "v1.3.0-rc8", knobs()):
                 self.assertEqual("CLAIM release-gate" in script,
-                                 name in ("served-smoke", "monitor", "page", "restart-saves", "long-answer"),
+                                 name in ("served-smoke", "monitor", "page", "restart-saves", "long-answer", "soak"),
                                  (host, name))
             d = dict(RG.steps_for(host, "v1.3.0-rc8", knobs(load=True)))
             self.assertIn("CLAIM release-gate", d["load"])
@@ -433,7 +440,7 @@ class InflightWait(unittest.TestCase):
             self.assertIn('live.get("queued")', s, host)                   #  plan reads, not the log's silence)
             self.assertLess(s.index("gate_metrics_idle() {"), s.index(stop), host)
         d = dict(RG.steps_for("mangonel", "v1.3.0-rc8", knobs()))
-        for name in ("served-smoke", "monitor", "page", "restart-saves", "long-answer"):   # (every model step, not only the smoke)
+        for name in ("served-smoke", "monitor", "page", "restart-saves", "long-answer", "soak"):   # (every model step, not only the smoke)
             self.assertIn("gate_metrics_idle", d[name], name)
 
     def test_the_wait_is_ten_minutes_then_away_never_a_stop(self):
@@ -526,9 +533,9 @@ class RunHost(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(rows[-1]["verdict"], "PASS")
         holds = [s for h, s in self.calls if h == "mangonel"]
-        self.assertEqual(holds, ["touch /tmp/paul.hold", "rm -f /tmp/paul.hold"] * 6)   # (6 model steps: smoke, monitor, page, saves, long-answer, load)
+        self.assertEqual(holds, ["touch /tmp/paul.hold", "rm -f /tmp/paul.hold"] * 7)   # (7 model steps: smoke, monitor, page, saves, long-answer, load, soak)
         # (the hold pairs around each model step, in order)
-        for tool in ("served_smoke.py", "vision_smoke.py", "long_answer_check.py", "parity_load.py"):
+        for tool in ("served_smoke.py", "vision_smoke.py", "long_answer_check.py", "parity_load.py", "ckpt_reuse_bench.py"):
             i = next(i for i, (h, s) in enumerate(self.calls) if h == "paul" and tool in s)
             self.assertEqual(self.calls[i - 1], ("mangonel", "touch /tmp/paul.hold"), tool)
             self.assertEqual(self.calls[i + 1], ("mangonel", "rm -f /tmp/paul.hold"), tool)
@@ -749,7 +756,7 @@ class WinModelSteps(unittest.TestCase):
     passes) while nvidia-smi does not answer, so a cardless VM never pays for a model load."""
 
     def test_the_card_gate_skips_before_anything_else(self):
-        for name in ("served-smoke", "monitor", "page", "restart-saves", "long-answer"):
+        for name in ("served-smoke", "monitor", "page", "restart-saves", "long-answer", "soak"):
             s = win_steps()[name]
             self.assertIn("Get-Command nvidia-smi", s)
             self.assertIn(f"SKIP {name}:", s)
@@ -999,6 +1006,285 @@ class ReleasePlan(unittest.TestCase):
             self.assertIn(f"git tag v{want}", "\n".join(lines))
 
 
+class SoakStep(unittest.TestCase):
+    """The soak step's command building (the plan gate-soak-betas): the bench's loop with the plan's numbers,
+    the long answer beside it, the install's own server started and stopped like the monitor step's, the model
+    load waited for, and the verdict wired to release_gate's own parsers (the install is a checkout of this
+    tree, so the step imports them the way the other steps import config_names / page_check)."""
+
+    def test_the_bench_runs_with_the_plans_numbers(self):
+        s = steps()["soak"]
+        self.assertIn("tools/qwen4/ckpt_reuse_bench.py", s)
+        self.assertIn('--url "http://127.0.0.1:$PORT"', s)            # (the install's own server, the gate's port)
+        self.assertIn("CONVS=$((SLOTS + 2))", s)                      # (the host's slot count + 2: overloaded on purpose)
+        self.assertIn('.get("parallel")', s)                          # (the slot count: the config's parallel, the engine's --batch)
+        self.assertIn("--convs \"$CONVS\"", s)
+        self.assertIn("--turns 8", s)
+        self.assertIn("--gap-min 5 --gap-max 40", s)
+        self.assertIn("--sys-tokens 12000", s)
+        self.assertIn("--turn-tokens 1500", s)
+        self.assertIn("--max-tokens 1024", s)
+
+    def test_the_loop_runs_until_the_deadline_from_soak_min(self):
+        self.assertIn("END=$(( $(date +%s) + 20 * 60 ))", steps()["soak"])          # (the default 20 min)
+        self.assertIn("END=$(( $(date +%s) + 15 * 60 ))", steps(soak_min=15)["soak"])
+        self.assertIn("END=$(( $(date +%s) + 30 * 60 ))", steps(soak_min=30)["soak"])
+        self.assertIn('while [ "$(date +%s)" -lt "$END" ]', steps()["soak"])         # (a pass at a time until it)
+        self.assertIn("--out \"$SOAK_DIR/pass-$pass.json\"", steps()["soak"])        # (each pass's recorded traffic)
+
+    def test_the_long_answer_is_the_long_answer_checks_prompt(self):
+        s = steps()["soak"]
+        self.assertIn("Think step by step, and be exhaustive: explain the complete history of how mathematics "
+                      "developed", s)                            # (long_answer_check.py's LONG_PROMPT, verbatim)
+        self.assertIn('"max_tokens": 6000', s)
+        self.assertIn('"enable_thinking": True', s)
+        self.assertIn('finish in ("stop", "length")', s)          # (the answer's own verdict, long_answer_check's rule)
+        self.assertIn("<<'SOAKLONG' &", s)                        # (it decodes under the load: started before the loop)
+        self.assertIn('wait "$LONG_PID"', s)
+
+    def test_the_server_is_the_install_own_started_and_stopped_like_the_monitor_step(self):
+        s = steps()["soak"]
+        self.assertIn('setsid nohup ./saguaro.sh --config "$CFG" > saguaro-gate-server.log 2>&1 &', s)
+        self.assertIn("os.setsid(); os.execvp", s)                 # (the macOS path: no setsid(1))
+        self.assertIn('kill -- -"$started"', s)
+        self.assertIn("lsof -ti \":$PORT\"", s)                    # (the port verified free after the stop)
+        self.assertIn("/v1/models", s)                             # (the model load's wait: it lists the model once loaded)
+        self.assertIn("SOAK_WAIT_S", s)
+
+    def test_the_verdict_is_the_benches_the_logs_and_the_server(self):
+        s = steps()["soak"]
+        self.assertIn("import release_gate as RG", s)              # (the parsers are release_gate's own, on the host)
+        self.assertIn("soak_pass_verdict", s)                      # (every conversation finished: convs x turns, no error)
+        self.assertIn("soak_stop_lines", s)                        # (the engine log's stop lines since the offset)
+        self.assertIn("soak_summary", s)                           # (the report: TTFT p50/p90 first-turn vs resume, answers)
+        self.assertIn("LOG_OFFSET=$(stat -c %s", s)                # (the log's size before the load: only the soak's lines)
+        self.assertIn("f.seek(int(sys.argv[2]))", s)
+        self.assertIn("http://127.0.0.1:$PORT/health", s)          # (the server still answering after the load)
+        self.assertIn("soak PASS:", s)
+
+    def test_the_key_rides_a_scratch_file_never_a_message(self):
+        s = steps()["soak"]
+        self.assertIn("KEYFILE_ARGS=\"--api-key-file $KEYFILE\"", s)
+        self.assertIn("umask 077", s)                              # (the install's own key: a 0600 file, its own host)
+        self.assertIn("rm -f \"$SOAK_DIR/key\"", s)                # (removed by the cleanup, however the step ends)
+        self.assertIn("unset KEY", s)
+        for line in s.splitlines():
+            if line.lstrip().startswith(("#", "echo")):
+                self.assertNotIn("$KEY", line)                     # (never in an echo or a comment)
+
+    def test_the_step_runs_for_rc_tags_by_default_and_the_flags_move_it(self):
+        self.assertIn("soak", steps())                             # (steps() runs an rc tag: the default)
+        self.assertNotIn("soak", dict(RG.steps_for("mangonel", "v1.3.0-beta.1", knobs())))
+        self.assertIn("soak", dict(RG.steps_for("mangonel", "v1.3.0-beta.1", knobs(soak=True))))
+        self.assertNotIn("soak", dict(RG.steps_for("mangonel", "v1.3.0-rc8", knobs(no_soak=True))))
+        self.assertNotIn("soak", dict(RG.steps_for("mangonel", "some/branch", knobs())))
+        self.assertIn("soak", dict(RG.steps_for("mangonel", "some/branch", knobs(soak=True))))
+        self.assertIn("soak", RG.MODEL_STEPS)                      # (a model step: prod-clear around it, the holds, the win card gate)
+
+    def test_the_win_soak_skips_without_a_card_and_carries_the_flow(self):
+        s = win_steps()["soak"]
+        self.assertIn("SKIP soak:", s)                             # (the VM has no GPU passthrough yet)
+        self.assertIn("tools\\qwen4\\ckpt_reuse_bench.py", s)
+        self.assertIn("@bench", s)                                 # (the bench's arguments, splatted)
+        self.assertIn("wait.py", s)                                # (the same python as the Linux step, as files)
+        self.assertIn("long.py", s)
+        self.assertIn("verdict.py", s)
+        self.assertIn("logscan.py", s)
+        self.assertEqual(s.count("@'"), s.count("'@ |"))           # (every here-string closed)
+
+
+class SoakParsing(unittest.TestCase):
+    """The soak's pass/fail parsing over real engine-log lines (the plan step 3: "copy real engine-log lines" -
+    tools/test_soak_report.py's LOG, serve/test_server.py's and serve/test_load_crash.py's fault lines): the
+    plan's words - "no progress for" / FATAL / illegal / out of memory / signal - and the engine exit/restart
+    lines (serve/server.py's death marks, the house set tools/soak_report.py reads)."""
+
+    def test_the_stop_lines(self):
+        bad = RG.soak_stop_lines(
+            "2026-12-10 12:08:00.000 saguaro serve: no progress for 30 s during a request (decode) - "
+            "stopping the engine so the server starts it again (issue #29)\n"
+            "2026-12-10 12:09:00.000 [saguaro] the engine stopped unexpectedly (killed by signal 6 "
+            "(SIGABRT, Aborted))\n"
+            "2026-12-10 12:11:00.000 saguaro generate: out of memory at the start (some MiB needed)\n"
+            "2026-12-10 10:00:00.000 [saguaro] the engine had stopped (exit code 1); starting it again "
+            "(a minute or two) ...\n"
+            "saguaro ds4: CUDA0: an illegal memory access was encountered - the device's state is unknown\n"
+            "saguaro fake: FATAL: could not allocate 61 GB\n")
+        self.assertEqual(len(bad), 6)
+        joined = "\n".join(bad)
+        self.assertIn("no progress for 30 s", joined)              # (the watchdog's line - issue #29's)
+        self.assertIn("killed by signal 6", joined)                # (the signal line)
+        self.assertIn("out of memory", joined)
+        self.assertIn("the engine had stopped", joined)            # (the exit/restart line)
+        self.assertIn("illegal memory access", joined)
+        self.assertIn("FATAL", joined)
+
+    def test_the_harmless_lines_stay_harmless(self):
+        """The plan's list is the plan's: a done line's "error" end reason is the bench's verdict (the request
+        error), not a log stop line; the batch stall detector's line is the other detector's; a start-up line
+        names neither."""
+        bad = RG.soak_stop_lines(
+            "2026-12-10 12:06:00.000 [req e conv f slot 1] [saguaro] done: 0 tokens in 1 s (0.0 tok/s) "
+            "(error, cancel=False)\n"
+            "2026-12-10 12:10:00.000 saguaro batch: stall 6200 ms: elastic-idle park\n"
+            "2026-12-10 12:03:00.000 saguaro generate: session is up (engine 0.1.66)\n"
+            "2026-12-10 08:01:00.000 saguaro batch: stall detector on: a batch window that has not run for "
+            "1500 ms while slots decode is said as 'saguaro batch: stall N ms: <the step>' "
+            "(SAGUARO_STALL_WARN_MS)\n")
+        self.assertEqual(bad, [])
+
+    def test_the_pass_verdict(self):
+        clean = {"convs": 4, "turns": 8, "errors": 0,
+                 "requests": [{"err": None, "resume": i % 8 != 0, "ttft_s": 1.0 + i} for i in range(32)]}
+        self.assertIsNone(RG.soak_pass_verdict(clean))
+        self.assertIn("1 request error", RG.soak_pass_verdict({**clean, "errors": 1}))
+        why = RG.soak_pass_verdict({**clean, "requests": clean["requests"][:31]})
+        self.assertIn("a conversation did not finish", why)
+        self.assertIn("31 of 32", why)
+        self.assertEqual(RG.soak_pass_verdict({}), "no recorded traffic")
+
+    def test_the_summary_pools_the_ttfts_first_turn_vs_resume(self):
+        replays = [{"requests": [{"err": None, "resume": False, "ttft_s": 1.0},
+                                 {"err": None, "resume": True, "ttft_s": 3.0},
+                                 {"err": "timeout", "resume": True, "ttft_s": 0.0}]}]
+        line = RG.soak_summary(replays)
+        self.assertIn("1 pass(es), 3 answer(s)", line)
+        self.assertIn("first-turn p50/p90 1.00/1.00 s", line)
+        self.assertIn("resume 3.00/3.00 s", line)                  # (the error request is counted, not pooled)
+
+
+class TagRules(unittest.TestCase):
+    """The beta/rc tag rules (the plan gate-soak-betas): early test builds are betas (vX.Y.Z-beta.N, VERSION
+    X.Y.Z-beta.N, gh prerelease); an rc (vX.Y.Z-rcN) is only a build we would ship as-is if it passes.  The
+    gate deploys both kinds, records which ran, and only an rc's full gate - the soak step included - is
+    release-ready."""
+
+    def test_tag_kind(self):
+        self.assertEqual(RG.tag_kind("v1.3.7-rc1"), "rc")
+        self.assertEqual(RG.tag_kind("v1.3.7-rc12"), "rc")
+        self.assertEqual(RG.tag_kind("v1.3.7-beta.1"), "beta")
+        self.assertEqual(RG.tag_kind("v1.3.7-beta.12"), "beta")
+        for other in ("v1.3.7", "1.3.7", "main", "some/branch", "cde67168cb", "", None,
+                      "v1.3.7-rc", "v1.3.7-beta", "v1.3.7-BETA.1", "v1.3.7-rc1-beta.1", "beta.1"):
+            self.assertEqual(RG.tag_kind(other), "", repr(other))
+
+    def test_the_run_records_the_kind(self):
+        """run_host with ssh_run mocked: every recorded row carries the kind of prerelease that ran."""
+        def fake_ssh_run(host, script):
+            return 0, ""
+        orig = RG.ssh_run
+        RG.ssh_run = fake_ssh_run
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                j = Path(t) / "gate.jsonl"
+                for ref in ("v1.3.0-rc8", "v1.3.0-beta.1", "some/branch"):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        RG.run_host("mangonel", ref, knobs(), j)
+                rows = RG.load_rows(j)
+        finally:
+            RG.ssh_run = orig
+        self.assertEqual([r["ref"] for r in rows], ["v1.3.0-rc8", "v1.3.0-beta.1", "some/branch"])
+        self.assertEqual([r["kind"] for r in rows], ["rc", "beta", ""])
+        self.assertEqual([r["verdict"] for r in rows], ["PASS"] * 3)
+
+    def test_soak_gaps_names_the_hosts_without_a_passed_soak(self):
+        rows = [row("v1.3.7-rc1", h, "PASS") for h in RG.HOSTS]
+        self.assertEqual(RG.soak_gaps("v1.3.7-rc1", RG.latest_by_host(rows)), [])
+        # (a --no-soak quick re-check's row: PASS but no soak step - the host is in the gaps)
+        quick = [{"ts": "t", "ref": "v1.3.7-rc1", "host": h, "verdict": "PASS", "reason": "",
+                  "steps": {"update": "PASS"}} for h in ("mangonel", "mortar")]
+        self.assertEqual(RG.soak_gaps("v1.3.7-rc1", RG.latest_by_host(quick)), ["mangonel", "mortar"])
+        # (an AWAY or a FAIL row ran no soak and is not a gap: the release rule for them is the table's own)
+        mixed = [row("v1.3.7-rc1", "mangonel", "PASS", steps={"update": "PASS"}),
+                 row("v1.3.7-rc1", "mortar", "AWAY", "hardware down"),
+                 row("v1.3.7-rc1", "paul", "FAIL", "build-log")]
+        self.assertEqual(RG.soak_gaps("v1.3.7-rc1", RG.latest_by_host(mixed)), ["mangonel"])
+
+    def test_the_release_ready_line(self):
+        rows = [row("v1.3.7-rc1", h, "PASS") for h in RG.HOSTS]
+        latest = RG.latest_by_host(rows)
+        self.assertIn("release-ready: yes", RG.release_ready_line("v1.3.7-rc1", latest, "PASS"))
+        self.assertEqual(RG.release_ready_line("v1.3.7-rc1", latest, "FAIL"),
+                         "  release-ready: no - the gate is not PASS on every host that ran")
+        quick = [{"ts": "t", "ref": "v1.3.7-rc1", "host": h, "verdict": "PASS", "reason": "",
+                  "steps": {"update": "PASS"}} for h in RG.HOSTS]
+        self.assertIn("the soak step did not pass on: " + ", ".join(RG.HOSTS),
+                      RG.release_ready_line("v1.3.7-rc1", RG.latest_by_host(quick), "PASS"))
+        self.assertIn("a beta is an early test build",
+                      RG.release_ready_line("v1.3.7-beta.1", latest, "PASS"))
+        self.assertEqual(RG.release_ready_line("some/branch", latest, "PASS"), "")
+
+    def test_the_table_says_release_ready(self):
+        text = RG.table_text("v1.3.7-beta.1", [row("v1.3.7-beta.1", h, "PASS") for h in RG.HOSTS])
+        self.assertIn("release-ready: no - a beta is an early test build", text)
+        text = RG.table_text("v1.3.7-rc1", [row("v1.3.7-rc1", h, "PASS") for h in RG.HOSTS])
+        self.assertIn("release-ready: yes", text)
+        quick = [{"ts": "t", "ref": "v1.3.7-rc1", "host": h, "verdict": "PASS", "reason": "",
+                  "steps": {"update": "PASS"}} for h in RG.HOSTS]
+        text = RG.table_text("v1.3.7-rc1", quick)
+        self.assertIn("release-ready: no - the soak step did not pass on", text)
+
+
+class ReleaseRefusesBeta(unittest.TestCase):
+    """--release refuses a beta (it is an early test build, not a release candidate) and an rc whose full gate
+    - the soak step included - did not pass on every host that ran."""
+
+    def test_a_beta_is_refused_even_with_a_passing_table(self):
+        rows = [row("v1.3.7-beta.1", h, "PASS") for h in RG.HOSTS]   # (row(): a full gate's rows, soak included)
+        ok, lines = RG.release_plan("v1.3.7-beta.1", RG.latest_by_host(rows))
+        self.assertFalse(ok)
+        text = "\n".join(lines)
+        self.assertIn("is a beta - an early test build, not a release candidate", text)
+        self.assertIn("vX.Y.Z-rcN", text)                           # (the naming rule: cut an rc, run the full gate)
+        self.assertIn("the soak step included", text)
+
+    def test_an_rc_whose_soak_did_not_pass_is_refused_by_host(self):
+        quick = [{"ts": "t", "ref": "v1.3.7-rc1", "host": h, "verdict": "PASS", "reason": "",
+                  "steps": {"update": "PASS"}} for h in RG.HOSTS]
+        ok, lines = RG.release_plan("v1.3.7-rc1", RG.latest_by_host(quick))
+        self.assertFalse(ok)
+        text = "\n".join(lines)
+        self.assertIn("the soak step did not pass on", text)
+        for h in RG.HOSTS:
+            self.assertIn(h, text)
+
+    def test_main_release_refuses_a_beta(self):
+        with tempfile.TemporaryDirectory() as t:
+            j = str(Path(t) / "gate.jsonl")
+            for h in RG.HOSTS:
+                RG.record(Path(j), row("v1.3.7-beta.1", h, "PASS"))
+            rc, out = run_main("--release", "v1.3.7-beta.1", "--jsonl", j)
+            self.assertEqual(rc, 2)
+            self.assertIn("refused", out)
+            self.assertIn("beta", out)
+
+
+class SoakFlags(unittest.TestCase):
+    """The CLI's soak knobs: --soak-min 15-30 (default 20), --soak forces the step on any ref, --no-soak skips
+    it; the two contradict."""
+
+    def test_soak_min_is_15_to_30(self):
+        for bad in ("10", "14", "31", "60"):
+            with self.assertRaises(SystemExit):
+                run_main("mangonel", "v1.3.0-rc8", "--dry-run", "--soak-min", bad)
+        for good in ("15", "20", "30"):
+            rc, out = run_main("mangonel", "v1.3.0-rc8", "--dry-run", "--soak-min", good)
+            self.assertEqual(rc, 0)
+            self.assertIn(f"+ {good} * 60", out)                    # (the deadline: soak_min * 60 s)
+
+    def test_soak_and_no_soak_contradict(self):
+        with self.assertRaises(SystemExit):
+            run_main("mangonel", "v1.3.0-rc8", "--dry-run", "--soak", "--no-soak")
+
+    def test_the_soak_step_follows_the_flags(self):
+        rc, out = run_main("mangonel", "v1.3.0-rc8", "--dry-run", "--no-soak")
+        self.assertEqual(rc, 0)
+        self.assertNotIn("--- soak ---", out)
+        rc, out = run_main("mangonel", "v1.3.0-beta.1", "--dry-run", "--soak")
+        self.assertEqual(rc, 0)
+        self.assertIn("--- soak ---", out)
+
+
 class MainModes(unittest.TestCase):
     """The CLI's pure modes (no ssh, no GPU): the refusals, --dry-run, --away, --table and --release."""
 
@@ -1015,7 +1301,7 @@ class MainModes(unittest.TestCase):
     def test_dry_run_prints_every_step_and_runs_nothing(self):
         rc, out = run_main("mangonel", "v1.3.0-rc8", "--dry-run", "--gguf", GGUF)
         self.assertEqual(rc, 0)
-        for name in STEP_NAMES:
+        for name in STEP_NAMES + ("soak",):
             self.assertIn(f"--- {name} ---", out)
         self.assertIn(f"the gate on mangonel ({RG.HOSTS['mangonel']['desc']}): v1.3.0-rc8", out)
         self.assertIn("the gate never writes into the production install, nor uses its ports", out)
@@ -1061,7 +1347,7 @@ class MainModes(unittest.TestCase):
     def test_win_dry_run_prints_every_step_and_runs_nothing(self):
         rc, out = run_main("win", "v1.3.0-rc8", "--dry-run", "--beta", WIN_BETA)
         self.assertEqual(rc, 0)
-        for name in WIN_STEP_NAMES:
+        for name in WIN_STEP_NAMES + ("soak",):
             self.assertIn(f"--- {name} ---", out)
         self.assertIn(f"the gate on win ({RG.HOSTS['win']['desc']}): v1.3.0-rc8", out)
         self.assertIn("the gate never writes into the production install, nor uses its ports", out)
