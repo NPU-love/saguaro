@@ -257,7 +257,8 @@ class Hesitation(unittest.TestCase):
     """The short-prose-line hesitation score (PolyStrata #674's idea, MIT): stubs written again and again in the
     thinking close it through the guard's own close-thinking path, with nothing dropped and no penalty.  The score
     side is PolyStrata's heuristic as ported; the false-fire side is what normal thinking, code, JSON and lists do
-    to it - the default is on only while this class says they never fire."""
+    to it - the score is off by default (the integration's flip), and when on, this class pins that they never
+    fire it."""
 
     NORMAL = {   # thinking that is normal: varied lines, a plan as a list, code, JSON, a table, short but new lines
         "reasoning that varies its lines": (

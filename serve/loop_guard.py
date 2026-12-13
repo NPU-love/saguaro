@@ -24,7 +24,8 @@ DeepSeek, MiniMax) gets it alike, in the thinking and in the answer.
                      quants (PolyStrata #674's score, HES_* below).  Every HES_EVERY thinking tokens the last
                      HES_WINDOW non-empty lines are scored; past HES_THRESHOLD the thinking closes the same way
                      the 3rd exact loop does - with no penalty, the request's sampling never changing.
-                     SAGUARO_LOOP_GUARD_HESITATION=0 turns the score off (the exact loops keep their guard).
+                     SAGUARO_LOOP_GUARD_HESITATION=1 turns the score on - off by default (the exact loops keep
+                     their guard).
 
 Across turns, an agent can loop with every answer short and fine: it runs the same tool call, gets the same result
 and runs it again (GLM-5.3 ran two commands in turn 25 times over opencode, until the user wrote "stop repeating").
