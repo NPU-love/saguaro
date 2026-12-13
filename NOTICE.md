@@ -299,3 +299,19 @@ with the answer re-written does not make the whole prompt be read again.  Ported
 the stacked PR 9363 (https://github.com/Niko1221/Strata, MIT License, Copyright (c) 2026 the Strata contributors);
 the code here is our own, and the exactness rule (a mismatch beyond that turn falls back to the client's own
 prompt) is ours.
+
+The serve frontend's tool-call argument repair (serve/frontend.py's repair_arguments and the streamed view's
+per-parameter hold that makes the streamed call the one the final event carries; serve/server.py's repaired line)
+ports Strata PR #6315 (open; MIT License, Copyright (c) 2026 Strata contributors -
+https://github.com/Niko1221/Strata)'s fix for #6285: a tool call written in a shape its tool's declared schema does
+not settle - a parameter named without its plural `s` (`command` for a declared `commands`), the call's parameters
+inside an undeclared `arguments` envelope (an object, plain text, a list, or JSON text within it), or an array of
+strings written as an array of objects - is read as the call the model meant, each only when the schema settles one
+reading; anything unsettled stays as written, and a call the schema already settles is untouched.  Their measured
+loss (the two agentic runs of #6285): 7 refusals in 270 tool calls and 9 in 330.  Adapted for this tree: the
+envelope's string values for declared non-string parameters read as JSON when they parse (this tree's parse
+vocabulary), not through their coerce_value (#5493's lenient-JSON machinery, not ported); the type reader covers the
+top-level `type`, not the anyOf / oneOf branches (#2371's machinery - an anyOf-declared parameter is left as
+written); the streamed hold is per-parameter at value completion, where their #5493 holds every non-string parameter
+until the call closes (this tree's streamed shape differs - its clients assemble a call from the tool_args deltas
+and drop the final event); the log line is #4427's shape under this tree's prefix.
