@@ -1,12 +1,17 @@
 // src/prefill/gemm_f32_parity.cu - Pascal: Gemm::f16's opt-in FP32 route (cublasSgemm on FP32 copies of the FP16
 // operands, SAGUARO_DENSE_F32=1) against the cuBLAS FP16-operand call it replaces, bitwise, over the dense projections'
 // shapes and a sweep of chunk sizes T (GPU, synthetic, no model).  Whether the two agree is a property of the cuBLAS
-// build (measured: 12.4.5.8 on a Tesla P40, 5,201 sizes): run this before setting SAGUARO_DENSE_F32=1.
+// build (measured: 12.4.5.8 on a Tesla P40, 5,201 sizes over Flash-Next's shapes): run this before setting
+// SAGUARO_DENSE_F32=1.  Two shape sets: Flash-Next's, and Qwen4-35B-A3B's like shapes (issue #14: 8192x2048,
+// 4096x2048, 2048x4096 - dense_f32_min_t's kQwen4 gate, "not yet measured on a P40"; a P40 run of this test is
+// the measurement of those shapes).
 //
-//     build/gemm_f32_parity [--quick | --full] [--bench]
-// default: every 7th T from the route's first to 8192, every T of 7000-7100 and around the powers of two, 8192;
-// --quick: every 251st T; --full: every T.  --bench prints both times for a few T.  Exit 0: every output bitwise
-// equal (or the route is not built here: not the experimental CUDA 12 engine).
+//     build/gemm_f32_parity [--quick | --full] [--bench] [--qwen4]
+// default: both sets, Flash-Next's then Qwen4's (--qwen4: the Qwen4 set alone).  Every 7th T from the route's first
+// to 8192, every T of 7000-7100 and around the powers of two, 8192; --quick: every 251st T; --full: every T.
+// --bench prints both times for a few T.  Exit 0: every output bitwise equal (or the route is not built here: not
+// the experimental CUDA 12 engine).
+#include "strata/core/compiled_geo.hpp"
 #include "strata/prefill/gemm.hpp"
 
 #include <cuda_fp16.h>
@@ -36,15 +41,15 @@ bool ok(cudaError_t e, const char* what) {
     if (e != cudaSuccess) std::printf("FAIL: %s: %s\n", what, cudaGetErrorString(e));
     return e == cudaSuccess;
 }
-struct Shape { const char* what; int64_t N, K, t_min; };
+struct Shape { const char* what; int64_t N, K, t_min; bool qwen4; };
 }  // namespace
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    bool quick = false, full = false, bench = false;
+    bool quick = false, full = false, bench = false, only_qwen4 = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        quick |= a == "--quick"; full |= a == "--full"; bench |= a == "--bench";
+        quick |= a == "--quick"; full |= a == "--full"; bench |= a == "--bench"; only_qwen4 |= a == "--qwen4";
     }
     int dev = 0, maj = 0, min = 0;
     cudaGetDevice(&dev);
@@ -56,9 +61,16 @@ int main(int argc, char** argv) {
     strata::prefill::Gemm gemm;
     std::string err;
     if (!gemm.init(st, 0, err)) { std::printf("FAIL: %s\n", err.c_str()); return 1; }
-    // the shapes the route takes and its first T for each (gemm.cu, dense_f32_min_t)
-    const Shape shapes[] = {{"gdn qkv", 10240, 2560, 256}, {"qsa query", 12288, 2560, 256}, {"gdn gate", 6144, 2560, 512},
-                            {"gdn out", 2560, 6144, 4096}, {"qsa out", 2560, 4096, 4096}};
+    // the shapes the route takes and its first T for each (gemm.cu, dense_f32_min_t).  The Qwen4 set runs under
+    // geo::select(true) below: dense_f32_min_t reads kQwen4, and a set run under the wrong geo takes min_t 0 for
+    // every shape - both arms then the same FP16 call and the parity check would pass vacuously.
+    const Shape shapes[] = {{"gdn qkv", 10240, 2560, 256, false}, {"qsa query", 12288, 2560, 256, false},
+                            {"gdn gate", 6144, 2560, 512, false}, {"gdn out", 2560, 6144, 4096, false},
+                            {"qsa out", 2560, 4096, 4096, false},
+                            // Qwen4-35B-A3B's like shapes (qkv and query share 8192 x 2048): the same thresholds
+                            // as Flash-Next's, not yet measured on a P40 (gemm.cu, dense_f32_min_t) - issue #14
+                            {"qwen4 qkv", 8192, 2048, 256, true}, {"qwen4 gate", 4096, 2048, 512, true},
+                            {"qwen4 out", 2048, 4096, 4096, true}};
     const int64_t TMAX = 8192;
     unsigned* cnt = nullptr;
     if (!ok(cudaMalloc((void**) &cnt, 4), "counter")) return 1;
@@ -67,6 +79,9 @@ int main(int argc, char** argv) {
     cudaEventCreate(&e1);
     long long cases = 0, bad_cases = 0;
     for (const Shape& s : shapes) {
+        if (only_qwen4 && !s.qwen4) continue;
+        // the route's shape gate reads geo::kQwen4 (gemm.cu, dense_f32_min_t): each shape runs under its own geo
+        if (strata::geo::kQwen4 != s.qwen4) strata::geo::select(s.qwen4);
         const int64_t N = s.N, K = s.K;
         uint16_t *W = nullptr, *X = nullptr;
         float *Ya = nullptr, *Yb = nullptr;
@@ -123,6 +138,7 @@ int main(int argc, char** argv) {
         }
         cudaFree(W); cudaFree(X); cudaFree(Ya); cudaFree(Yb);
     }
+    strata::geo::select(false);
     strata::prefill::gemm_set_dense_f32(-1);
     std::printf("gemm_f32_parity: %lld sizes, %s\n", cases, bad_cases ? "FAILED" : "OK (bitwise)");
     return bad_cases ? 1 : 0;
