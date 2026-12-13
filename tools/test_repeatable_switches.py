@@ -756,6 +756,7 @@ NEUTRAL: frozenset[str] = frozenset({
     "SAGUARO_YARN_ELASTIC",
        "SAGUARO_YARN_ELASTIC_THR",
     "SAGUARO_YARN_PLAIN_REUSE",
+    "SAGUARO_ZERO_COPY_COMBINE",
 })
 
 

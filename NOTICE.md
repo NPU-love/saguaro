@@ -383,3 +383,12 @@ the same fixed order; the golden format test passes untouched) and the progress 
 thread, following real movement.  Ported from Strata PR 4411 (https://github.com/Niko1221/Strata, MIT License,
 Copyright (c) 2026 the Strata contributors, as above), adapted to this tree's FileSink: its cancelled hook is
 checked on the producer's thread at every block boundary, where the serialized drain() checked it.
+
+Strata #9539's combine half (the zero-copy combine, engines/qfn): combine_topk_vec4_hits' hit-row read - a hit
+row's part is 0.0f + hit and parts4 is never read for it (src/kernels/cuda/native_moe.cu) - and the verify
+window's SAGUARO_ZERO_COPY_COMBINE (their STRATA_ZERO_COPY_COMBINE; src/core/verify.cpp's zc_here: the combine
+reads the CPU's missed rows from the pinned m_ymiss_ in place, the window's copy launch and the parts_out
+round-trips are dropped) port the combine half of Strata PR 9539 (https://github.com/Niko1221/Strata, MIT
+License, Copyright (c) the Strata contributors); their DMA half (STRATA_ADAPT_FETCH_DMA) is N/A - this tree has
+no ADAPT_FETCH.  The kernel's hit-row form is bitwise what the zeroed row plus moe_hit_add's add gave, and the
+0-ULP and +1.9-6.2% decode measurements on VRAM-constrained cards are theirs (r17-confirm-ab.log, their PR).
