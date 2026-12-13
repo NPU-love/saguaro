@@ -2403,7 +2403,17 @@ void native_q8_0_packed_unregister(const void* gguf_weights) {
 
 bool native_q8_0_one_copy() {
 #if defined(__HIPCC__)
-    return false;
+    // gfx12 / RDNA4 (HIP): opt-in only - SAGUARO_Q8_ONE_COPY=1, and the packed kernel (SAGUARO_Q8_PACKED, the gfx12
+    // default) must be the decode reader: the planes are the matrix's only copy and native_q8_0_packed_kernel reads
+    // them (q8_packed_mmvq), the prompt path's dequant reads them through native_q8_0_planes_of (dequant_bf16.cu).
+    // The default stays off because the prompt path's quantized MMQ (SAGUARO_DENSE_MMQ, HIP-only) multiplies on the
+    // GGUF blocks with no planes reader - native_dense.cpp's per-matrix guard (q8_one_copy_rule.hpp) keeps a matrix
+    // two-copy while that switch is on.  See REPORT-gfx12-q8-onecopy.md.
+    static const bool on = [] {
+        const char* v = std::getenv("SAGUARO_Q8_ONE_COPY");
+        return v && v[0] == '1' && native_q8_0_packed_enabled();
+    }();
+    return on;
 #else
     static const bool on = [] {
         const char* v = std::getenv("SAGUARO_Q8_ONE_COPY");
