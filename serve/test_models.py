@@ -439,7 +439,7 @@ class Settings(unittest.TestCase):
         self.assertEqual(s, {"context": 65536, "gpus": [0], "images": False, "reserve_mib": 700, "env":
                              {"SAGUARO_NO_LARGEPAGES": "1", "SAGUARO_YARN_ELASTIC": "1", "SAGUARO_MMQ_KQ": "1"},
                              "parallel": 1, "draft": "mtp", "expert_cache": None, "prefill": None, "kv": "int8",
-                             "kv_resident": 32768, "ram_gib": 71})
+                             "kv_resident": 32768, "ram_gib": 71, "mtp_q4": None, "spec_min_p": 0.7})
         self.assertEqual(set(s), set(M.QFN_KEYS))
         self.assertNotIn("ram_gb", M.QFN_KEYS)                    # (SAGUARO_EXPERT_RAM_GB: QFN ignores it)
         self.assertEqual(M.choices(cfg), {"draft": ["mtp", "none"], "images": False})
@@ -491,6 +491,43 @@ class Settings(unittest.TestCase):
                 M.apply(cfg, bad)
         with self.assertRaisesRegex(ValueError, "not a setting of this model: ram_gb"):
             M.apply(cfg, {"ram_gb": 8})      # (the CYBER-FROST RAM knob: QFN reads nothing of it)
+
+    def test_qfn_mtp_q4_and_spec_min_p(self):
+        """Strata #9404's two MTP-drafter run-config keys: --mtp-q4 (all, proj or head - the draft layer's 4-bit
+        copies) and --spec-min-p (the draft's confidence floor, 0 to 1).  Both read from the config's args and
+        written back; empty falls back to the engine's own defaults (mtp_q4 unset, spec_min_p 0.0 - upstream's
+        hardcoded 0.5 is NOT imported), and a flag the config does not have is written only when its value changes."""
+        cfg = M.read(qfn_cfg(self.d))
+        s = M.settings_of(cfg)
+        self.assertEqual((s["mtp_q4"], s["spec_min_p"]), (None, 0.7))   # (the fixture's --spec-min-p 0.7, no --mtp-q4)
+        for how in ("all", "proj", "head"):                             # (each of the engine's three values)
+            new = M.apply(cfg, {"mtp_q4": how})
+            self.assertEqual(M.flag(new["args"], "--mtp-q4"), how)
+            self.assertEqual(M.settings_of(new)["mtp_q4"], how)
+        cleared = M.apply(M.apply(cfg, {"mtp_q4": "head"}), {"mtp_q4": None})
+        self.assertIsNone(M.flag(cleared["args"], "--mtp-q4"))          # (empty: the engine's own - off, no flag)
+        self.assertIsNone(M.settings_of(cleared)["mtp_q4"])
+        for bad in ({"mtp_q4": "full"}, {"mtp_q4": "HEAD"}, {"mtp_q4": "q4"}, {"mtp_q4": 4}, {"mtp_q4": True}):
+            with self.assertRaises(ValueError, msg=bad):
+                M.apply(cfg, bad)
+        for val, want in ((0.5, "0.5"), (0, "0"), (1, "1"), (0.25, "0.25"), (0.7, "0.7")):
+            new = M.apply(cfg, {"spec_min_p": val})                     # (0 to 1, written as the engine reads a double)
+            self.assertEqual(M.flag(new["args"], "--spec-min-p"), want)
+            self.assertEqual(M.settings_of(new)["spec_min_p"], float(val))
+        dropped = M.apply(cfg, {"spec_min_p": None})
+        self.assertIsNone(M.flag(dropped["args"], "--spec-min-p"))      # (empty: the engine's own 0.0, no flag)
+        self.assertIsNone(M.settings_of(dropped)["spec_min_p"])
+        for bad in ({"spec_min_p": 1.5}, {"spec_min_p": -0.1}, {"spec_min_p": "high"}, {"spec_min_p": True}):
+            with self.assertRaises(ValueError, msg=bad):
+                M.apply(cfg, bad)
+        bare = M.read(qfn_cfg(self.d, "maya-qfn-plain.json"))           # (a config with neither flag)
+        a = bare["args"]
+        bare["args"] = a[:a.index("--spec-min-p")] + a[a.index("--spec-min-p") + 2:]
+        self.assertIsNone(M.flag(bare["args"], "--spec-min-p"))
+        self.assertEqual((M.settings_of(bare)["mtp_q4"], M.settings_of(bare)["spec_min_p"]), (None, None))
+        self.assertEqual(M.apply(bare, M.settings_of(bare))["args"], bare["args"])   # (as it is: nothing moves)
+        self.assertEqual(M.flag(M.apply(bare, {"spec_min_p": 0.3})["args"], "--spec-min-p"), "0.3")
+        self.assertEqual(M.flag(M.apply(bare, {"mtp_q4": "head"})["args"], "--mtp-q4"), "head")
 
     def test_qfn_context_keeps_the_yarn_scale_in_step(self):
         """C18: a past-256K Context size on the Models page moves --rope-scale with it - the elastic YaRN's
