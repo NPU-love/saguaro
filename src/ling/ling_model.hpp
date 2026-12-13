@@ -354,6 +354,8 @@ private:
         cudaStream_t s = nullptr;
         cudaStream_t s_copy = nullptr;
         cudaStream_t s_d2h = nullptr;
+        cudaStream_t s_xfer = nullptr;   // the pipelined prefill's cross-GPU host-bounce copies' own stream (never the
+                                         // neighbour's s_copy, which stages its experts)
         cublasHandle_t blas = nullptr;
         cudaEvent_t ev_xfer = nullptr;
         cudaEvent_t ev_route = nullptr;
@@ -572,10 +574,12 @@ private:
     MtpWeights mtp_;
     bool any_host_unpinned_ = false;
     std::vector<std::string> vocab_tokens_;
-    unsigned long long cpu_lane_picks_ = 0;
-    unsigned long long cpu_admitted_ = 0;
-    mutable unsigned long long ram_fetch_picks_ = 0;
-    mutable unsigned long long ssd_fetch_picks_ = 0;
+    // (the fetch/admit counters: the 2-GPU pipelined prefill's stage_worker threads - one a GPU - all fetch and
+    //  admit, so these are the shared ones; atomics, relaxed - they only ever feed stats())
+    std::atomic<unsigned long long> cpu_lane_picks_{0};
+    std::atomic<unsigned long long> cpu_admitted_{0};
+    mutable std::atomic<unsigned long long> ram_fetch_picks_{0};
+    mutable std::atomic<unsigned long long> ssd_fetch_picks_{0};
     unsigned long long graph_captures_ = 0;
     unsigned long long launches_per_tok_ = 0;
     int tok_promo_budget_ = 0;
@@ -630,7 +634,7 @@ private:
     void gb_tick();
     void gb_stop();
     std::atomic<bool> warmup_done_{true};
-    std::string last_kernel_;
+    std::atomic<const char*> last_kernel_{""};   // (the stage_worker threads share it: a fault names the last kernel)
     // --parallel (L9): the conversations.  bound_conv_'s host-side state lives in the live fields above (the
     // parked ones in convs_[s]); solo is conversation 0, convs_ one entry, and nothing ever swaps.
     std::vector<ConvState> convs_;
