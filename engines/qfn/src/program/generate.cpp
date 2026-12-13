@@ -13053,9 +13053,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             // save-tuning (SAGUARO_TURN_SAVE_DELAY_S): the folder, to drop a write-behind save the conversation
             // went past - begin() (a request goes on in place): a delta only, a whole capture still lands (it
             // births the file, and dropping it would force a whole recapture on the serve thread next turn);
-            // reset() (another conversation takes the place): every queued save goes - a parked conversation's
-            // file is written by its park, a one-shot's is skipped whole, the delay's target.  Null until the
-            // folder exists (the serve loop wires it where sdir is made); a due or running save is never touched.
+            // reset_parked() (its park's image is written behind) and reset_for() of the same conversation (a
+            // newer whole capture follows): every queued save goes.  reset() (another conversation takes the
+            // place, unparked) LANDS the queued saves now instead (land_turn): they are the conversation's only
+            // copy - dropping them lost every rotated-out conversation of 1.3.7-rc8 (its next turn read from 0).
+            // Null until the folder exists (the serve loop wires it where sdir is made); a due or running save is
+            // never touched.
             strata::core::SessionDir* dir = nullptr;
             uint64_t seq = 0;
             int64_t tokens = -1;            // the tokens of the last capture
@@ -13081,12 +13084,22 @@ vs.d_skip_usage = gs.d_skip_usage;
             bool adopt_live = false;
             void adopt_clear() { adopt_cap.reset(); adopt_ids.clear(); adopt_cvec = false; adopt_loop = 0; adopt_imgs = false; adopt_live = false; }
             void begin(int64_t at) {   // a request goes on in place from `at`
-                if (dir && track) dir->cancel_turn(track.get(), "went on", true);   // (save-tuning: the write-behind save is stolen)
+                if (dir && track) dir->cancel_turn(track.get(), "went-on", true);   // (save-tuning: the write-behind save is stolen)
                 dirty = std::min(dirty, at); adopt_clear();
             }
-            void reset() {   // another conversation
-                if (dir && track) dir->cancel_turn(track.get(), "went away");   // (save-tuning: the place is taken)
-                track.reset(); tokens = -1; dirty = INT64_MAX; ids.clear(); seq = 0;
+            void forget() { track.reset(); tokens = -1; dirty = INT64_MAX; ids.clear(); seq = 0; }
+            void reset() {   // another conversation, or the place starts over: what is queued lands now
+                if (dir && track) dir->land_turn(track);
+                forget();
+            }
+            void reset_parked() {   // the conversation was parked and its image handed to the writer
+                if (dir && track) dir->cancel_turn(track.get(), "parked");
+                forget();
+            }
+            void reset_for(const std::vector<int32_t>& next) {   // a whole capture of `next` follows at once
+                const bool same = !ids.empty() && ids.size() <= next.size() && std::equal(ids.begin(), ids.end(), next.begin());
+                if (same && dir && track) { dir->cancel_turn(track.get(), "superseded"); forget(); }
+                else reset();
             }
         };
         TurnHold turn_main;
@@ -13289,7 +13302,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     const int64_t landed = h.track->saved_tokens.load();
                     if (h.track->gapped.load() && landed < h.tokens) {
                         if (landed < 0) {
-                            h.reset();
+                            h.reset_for(f.ids);
                             lim = 0;
                         } else {
                             lim = std::min(lim, landed);
@@ -13298,7 +13311,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     }
                     while (same < lim && h.ids[(size_t) same] == f.ids[(size_t) same]) ++same;
                 } else {
-                    h.reset();
+                    h.reset_for(f.ids);
                 }
                 if (!h.track) h.track = std::make_shared<strata::core::SessionTurnTrack>();
                 const int64_t idx_block = strata::kernels::qsa_real_shapes().idx_block;
@@ -13698,7 +13711,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                     ckpt_usage.w_park_bytes += snapshot_bytes;
                 }
                 if (stored && sdir && !parked_paused) sdir->write(conversations.newest());   // written behind, after its delay
-                if (stored) (f.slot < 0 ? turn_main : turn_slot[(size_t) f.slot]).reset();   // (its file moves on without the track)
+                if (stored) {   // (its file moves on without the track)
+                    TurnHold& th = f.slot < 0 ? turn_main : turn_slot[(size_t) f.slot];
+                    // the park's image is written behind: the queued turn save is superseded - unless the image
+                    // never goes to the folder (a paused read's), when the turn save is the only disk copy
+                    if (sdir && !parked_paused) th.reset_parked(); else th.reset();
+                }
                 const double park_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
                 if (stored) {   // the server's log: a conversation going out, to RAM
                     // (X3: with SAGUARO_PARK_NUMA on, the parked-segment pool's own counters ride the line -
@@ -25308,9 +25326,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                                                                                 prev_prompt_n, 1024);
             if (own_rewind_hit) ckpt_usage.rewind++;
             // (turn saves: the same conversation going on in place from `resume`, or another one taking the session)
-            if (!incoming && !borrow && slot_source < 0 && resume > 0 && live_ok) turn_main.begin(resume);
+            // (a switch: the outgoing conversation's queued turn save waits for the park below - a park handed to
+            //  the folder supersedes it (park_body: reset_parked); with no park it lands, after the park block)
+            const bool turn_switch = !(!incoming && !borrow && slot_source < 0 && resume > 0 && live_ok);
+            if (!turn_switch) turn_main.begin(resume);
             else {
-                turn_main.reset();
                 // PLAN-p124a2: a switch keeps the outgoing conversation's capture for its park below; a restart of
                 // the SAME session (a full re-read, a zeroed session) does not keep a capture that its re-read is
                 // about to overwrite.
@@ -25387,6 +25407,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
             }
             spill_skip_rewind = false;
+            if (turn_switch) turn_main.reset();   // (no-op when the park took the track; else what is queued lands)
             if (!park_ok) {
                 std::printf("ERR %s\n", err.c_str());
                 return 1;
