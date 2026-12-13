@@ -1,167 +1,202 @@
-# REVIEW-RESULT - slot-picture-saves (the 1.3.7-rc1 restart-saves / vision-smoke `disk` gate fix)
+# REVIEW-RESULT - batch-mtp-wiring (1.3.8, the MTP draft passes' wiring)
 
-**Verdict: MERGE.**
+**Verdict: FIX-FIRST.**
 
-Scope note: REVIEW-BRIEF.md:2 names the base `c2791f85b8da77b6ca7d16b030b5771f3d7ce9c2` - that is HEAD itself (the
-branch's REPORT commit `c2791f85b8`), so the brief's stated range is empty. This review covers the feature range the
-plan and report name: `git diff da6bf91c61..HEAD` (3 commits: `2b2a634c54` the fix, `b32b7327ae` the test,
-`c2791f85b8` the REPORT; 4 files, +192/-19), read-only against PLAN-slot-picture-saves.md and
-REPORT-slot-picture-saves.md. **No correctness bug.** The fix ports the main context's picture-save/restore mechanism
-to batch slots exactly as the plan asks: the slot keeps its conversation's picture keys, every save path carries them,
-the save paths' `sl.img` skips are dropped, and every reuse path still refuses a picture slot by tokens alone. Text
-conversations' behaviour is byte-identical (their keys are empty at every changed site). The plan's two named test
-modules re-ran green here (131 + 191 checks, rc 0, CPU-only build), reproducing the report's counts including the 4
-new picture checks. No findings at nit level or above; three INFO observations (section 7), none a regression and
-none in the plan's scope. The manager's card list (section 8) stands as the report wrote it.
+Scope: `git diff cde67168cba1de508992100b75664a22f5af2f84..HEAD` (base = q1-rel-137 / 1.3.7-rc7) against
+PLAN-batch-mtp-wiring.md and REPORT-batch-mtp-wiring.md. The range is the merge of the reviewed branch
+(`eac051467f`, branch tip `e428f00756`, itself MERGE-WITH-NITS), the two merge-1 nits (`d39b56e465`), the wiring
+(`595db062fe`), the switch table + classification (`f9ac07ac63`) and the two REPORT commits. The branch machinery
+(mtp_pass.hpp/mtp_pass.cpp, the MtpDrafter pass half) was reviewed separately to MERGE-WITH-NITS and is taken as
+reviewed here except for the merge's fidelity (verified, section 4). This review covers the wiring - the new code -
+and the brief's checklist. One HIGH finding: the wiring marks the group's pending drafts at the wrong index, which
+deadlocks the group (and in an edge case writes out of bounds) whenever the switch is ON - the feature's own path.
+The switch-OFF path is unchanged (verified, section 3), so 1.3.7's baseline is safe; the fix is small and should
+land before the manager's card A/B.
 
-## 1. The fix, verified hunk by hunk (generate.cpp unless noted)
+## 1. HIGH-1 - `G.dpend` is marked at the member's ROW COUNT, not its window position (generate.cpp:18718, 18737)
 
-- **`BSlot.imgs` (16217-16219)** - the slot's conversation picture keys, what the main context keeps as `live_imgs`;
-  `ImgKey` is `strata::core::ConversationImageKey` (2465). Set at the two admission paths - `adm_admit`:
-  `sl.imgs = j.imgs` (21641, after the `sl = BSlot{}` reset at 21632) and the slot-takeover admit path:
-  `sl.imgs = live_imgs` (28403, beside `sl.img = !live_imgs.empty()`); cleared at the two release paths - `slot_end`'s
-  `!keep` (17912) and `keep_stopped_read` (20413, beside its pre-existing `sl.img = false` at 20410). The `keep`
-  path (17909) retains ids and keys together. A released slot can keep a stale `img = true` (pre-existing, unchanged)
-  but `imgs` is cleared and every consumer of the stale pair requires `cached` (false after release, 17908), so it is
-  inert; every re-admission resets both (21632, 20410-20413, 28402-28403).
-- **The saves carry the keys** - `persist_slot` passes `sl.imgs` to `turn_capture` / `park_body` (19208-19210, in place
-  of the removed `static no_imgs`) and to the `already_saved` evict-skip check (19167). `ParkFrom`'s field order
-  (12865-12872: ids, imgs, checks, cvec, loop_key, slot) matches the aggregate initialisers. `turn_capture` /
-  `park_body` feed `f.imgs` into the capture's `ConversationView`s, `h.adopt_imgs` (13295) and
-  `conversations.drop_superseded` (13369) - the main context's own proven mechanism (it passes `live_imgs` at 28584
-  and 28916), so the slot path now writes the same file shape 1.3.6's main-context picture saves wrote.
-  `already_saved` compares the file's `live.imgs` against the slot's (session_dir.cpp:885), so the evict-skip is
-  correct for picture slots (its only production caller, 19167, is the updated one).
-- **The save paths' `sl.img` skips are dropped** - the `sl.cached` computation (17908: a picture slot stays a cache),
-  `turn_tick` (23432), the exit save (28892) and the `persist_slot` `others` list (19155-19156). The `others` change
-  is the right direction: a picture slot is now *excluded* from `others` (`bs[c].cached && !bs[c].img`), because
-  another slot "holding" its tokens proves nothing - two pictures share the placeholder tokens (slot_persist.hpp:20-28;
-  the exclusion only makes saves more likely, the safe direction; for text slots `cached && !img` is `cached`, as
-  before). Exit-save accounting: `on_disk` tests the slot's own `TurnHold` (28867-28870, 28894), not a cross-slot
-  token search, so two same-token picture slots cannot shadow each other there; a picture slot whose ids equal the
-  live conversation is skipped at 28893 because the live path saves it with `live_imgs` (28916); `est_bytes` counts
-  picture slots (28896), so the exit budget covers them.
-- **Every reuse path still refuses a picture slot by tokens alone** - the slot-source scan's `idle_source` gains the
-  explicit `!sl.img` (24861; necessary because `cached` no longer implies it - and the scan is text-only anyway at
-  24856); `adm_deepest_slot`'s `usable` (20523) and `admit_reuse::pick`'s pictures rule (admit_reuse.hpp:75, :88);
-  `adm_held` (20555); `adm_prepare`'s `held` (20917) and `j.resume` (20966); the fast lane (`r.img` refused at
-  21734, `same_conv` at 21754); `slot_solo`'s park-skip (25164); `live_in_slot` (28881) and the main turn save's
-  `in_slot` (28574); the long-prompt fast path (21036). A full `.cached` sweep found no consumer where a now-cached
-  picture slot changes a reuse decision: the remaining `cached` readers are save paths (intended) or reset sites.
-- **`adm_saved` matches by tokens AND picture hashes** (20609-20654) - `conversations.best(ids64, imgs, ...)` (20615,
-  20646; conversation_cache.hpp:466-490 via `conversation_prefix` at :282-294: a saved conversation matches only when
-  every one of its keys is matched in order by the request's, so a token-only lookup never matches a picture file and
-  a different picture's key never does) and `sdir->fetch(ids, imgs, ...)` (20632; session_dir.cpp:1066-1077 via
-  `match` at :851-856, the same rule). The single call site passes the request's keys (`adm_saved(next, j.imgs, ...)`,
-  20922); `j.imgs` is empty for a text request (`adm_load_images` runs only for `j.r.img`, 20887-20890). The reader
-  pool's pre-read stays token-based and is safe: `prefetch_ids` refuses GENI/BGENI (session_dir.cpp:1021), and the
-  inline `submit_fetch` (20619) fires only when `best_tokens(ids, {}, ...)` beats `beat` - a text file's match, whose
-  prefix is causally valid for the picture request (the picture sits in the request's new part; `conversation_prefix`
-  skips request images starting at or past the conversation's end, :289). The job result resolves with `imgs = {}`
-  (session_dir.cpp:989) - recorded as INFO-3.
-- **Key construction is identical on both sides** - the slot path's `adm_load_images` (20832-20839) and the main
-  context's restore (24574-24581) both compute `fnv1a(grid)` then fold the server's `img_keys` (or the embeddings'
-  rows when the server sent none), so a slot save's keys and a follow-up request's keys are the same values - the
-  hash-checked restore matches what the save wrote.
-- **`slot_persist.hpp`** - comment-only: the contract line drops "pictures" from the reasons `cached` is false
-  (:16-17), which is exactly what 17908 now does. No code change.
+`PGroup::dpend` is indexed by the window position `t` (0..kVerifyMaxT-1) everywhere else: the per-slot path sets
+`G.dpend[t] = true` at generate.cpp:18700, and `pm_collect` reads `G.dpend[t]` at 18763/18777 (the declaration is
+generate.cpp:18395, `bool dpend[kVerifyMaxT]`). But the wiring's two new branches index it by `pround.t[z]`:
 
-## 2. Behaviour unchanged where the plan requires it
+- the pass branch (`D >= 1`), generate.cpp:18718: `G.dpend[pround.t[(size_t) z]] = true;`
+- the per-slot fallback (`-1`), generate.cpp:18737: `G.dpend[pround.t[(size_t) z]] = true;`
 
-- **Text conversations are byte-identical**: `sl.imgs` is empty for every text slot, so each changed site reduces to
-  the old code - `ParkFrom{sl.ids, {empty}, ...}` vs the old `no_imgs` (19208-19210), `already_saved(..., {}, ...)`
-  (19167), `conversations.best(ids64, {}, ...)` / `sdir->fetch(ids, {}, ...)` (20615, 20632, 20646), the `others`
-  condition for a text slot (`cached && !img` == `cached`), and the dropped skips are no-ops while `img == false`.
-- **No OFF switch exists and none is owed** - this is a bug fix, unconditional. With `--session-dir` off the save
-  paths are inert (`persist_slot` returns at 19149, `turn_tick` at 23417, the exit save needs `sdir` at 28846); with
-  `o.prompt_cache <= 0` `adm_saved` returns at once (20611). One deliberate new capability: a picture request's slot
-  admission can now restore the *same picture's* conversation from the RAM cache (20615/20646 with keys - before, the
-  `{}` lookup never matched a picture conversation, so picture conversations never came back in slot admission at
-  all); token-only lookups still never match, which the new test's third check pins.
-- **The plan's Bar** - "text conversations' saves unchanged (the 120 s delay, exit flush)": the delay/flush machinery
-  (SessionDir write-behind, `cancel_turn`) is untouched by the diff; the exit flush now also writes picture slots,
-  which is the fix's point. "Off-card tests green": section 5.
+and `pround.t[z]` is the member's row count, not its window position: the gather pushes
+`pround.t.push_back(L.n[t])` at generate.cpp:18690, `Plan::n[t]` is "... and its rows"
+(window_plan.hpp:88), and `Round::t` is documented as "each front's rows (the window's kept count)"
+(mtp.hpp:529) - the runner itself uses it correctly as the row count (`draft_front(r.t[z], ...)`,
+mtp_pass.cpp:146; the fallback's `draft_launch(pround.t[z], ...)` at generate.cpp:18729 is likewise correct).
+The window position `t` is simply not carried in `Round`, so both branches mark the wrong entry.
 
-## 3. Locks, threads, stdout
+Consequences, all with `SAGUARO_MTP_DRAFT_PASSES=1`:
 
-The diff adds no lock, no thread and no output line. `already_saved` / `turn_in_flight` (19167, 19173) and
-`submit_fetch` / `take_fetch_job` (20616-20620) take SessionDir's `mu_` from the serve thread with no other folder
-lock held - `persist_slot`'s `ConvSyncScope` (19204) comes after the `already_saved` call and is a stream-sync scope,
-not a folder lock; no nested acquire of a non-reentrant lock. `BSlot.imgs` is serve-thread-only: `bs` is touched by
-neither the stdin reader (which reaches only `in_shared` / `sdir`, 15358-15368) nor the folder's writer / reader-pool
-threads. No stdout interleaving change (no new lines; the `already saved` / `saving slot` lines are pre-existing).
+- **Group deadlock (the common case).** Two or more members with equal row counts - e.g. all `L.n == 1`, the
+  steady-state window - all write the same `dpend[1]`. `G.drafting` is incremented per member (generate.cpp:18719)
+  but `pm_collect` decrements once per true `dpend` entry (18763-18772), so `G.drafting` never reaches 0: the
+  group's next window waits forever (`drafting == 0` gate) and the conversation hangs, with one member's drafts
+  copied into another member's `BSlot` (`G.slot[t]` at the row-count index) and `draft_ready` set on the wrong
+  slot. A 2-chat `--batch-mtp` run - the card A/B's first parity arm - hangs on its first drafting window.
+- **Wrong-slot drafts / cross-group state (mixed row counts).** `L.n = [1, 2]` in a 2-member group marks
+  `dpend[1]` and `dpend[2]`; position 2 is not a member of the group, and `G.slot[]` is zero-initialized
+  (generate.cpp:18390), so `bs[G.slot[2]]` is slot 0's BSlot - possibly another group's slot - receives the
+  round's drafts with `draft_ready = true`. The real members never get their `dpend` cleared, their drafts are
+  lost, and the next window plans them without drafts. (Verification is exact, so output stays correct, but the
+  drafts are garbage-consumed and the state is corrupt.)
+- **Out-of-bounds write (edge, reachable).** A lone drafting member whose window holds all `kMaxRows = 8` rows
+  (one token row + 7 draft rows: `plan()` gives `n[t] = 1 + give[t]`, `give <= kMaxRows - 1`, window_plan.hpp:99
+  and the budget loop) makes `mtp_pass_drafts` return -1 (`kMtpPassTooFew`) -> the fallback branch ->
+  `G.dpend[8] = true` - one past the array, onto the adjacent `PGroup::dpass` byte (generate.cpp:18396). The
+  group's per-slot round then runs with `dpass` spuriously true: `pm_collect` takes the runner branch, polls a
+  runner that may be idle (`round_poll` returns 1 when `!live_`, mtp_pass.cpp:184) or carrying another group's
+  round, and copies `drafts(z)` - `landed_[z].data()` on a possibly-empty `landed_` (mtp.hpp:567) - which is
+  undefined behaviour; meanwhile the member's own `dpend[0]` was never set, so its launched per-slot drafts are
+  never polled and its next `draft_launch` hits a busy drafter.
 
-## 4. The generated-file rule
+The report's claim that the `-1` fallback is "the per-slot path exactly" (REPORT section 2, the `pm_verdict`
+bullet) does not hold because of 18737 - the fallback launches the same drafts with the same cap and `min_p`
+(verified: 18729-18733 matches the original call at 18694-18697) but marks `dpend` at the wrong index.
 
-`serve/qfn_engine.py` is not in the diff (the report states it is untouched, and the 4-file stat confirms) - moot.
+**Fix sketch (small, wiring-only).** Carry the window position alongside the round - e.g. a parallel
+`std::vector<int> pt` in `pm_verdict` pushed with `t` at each gather (18684-18691) - and set
+`G.dpend[pt[z]]` in both branches (18718, 18737). `Round`/the runner need no change (`Round::t` stays the row
+count). With `dpend` at the gathered members' positions, the `pm_collect` copy aligns: the gather and the collect
+loop both walk `t` ascending and the runner's `drafts(z)` are in gather (row) order, so the z-th `dpend`-true
+position is the z-th runner row. The rest of the pass path checked out around this bug (section 3).
 
-## 5. Tests - re-run here, one module at a time, CPU only
+Note on coverage: the plan's named CPU test (`mtp_pass_rows_test`) pins the host rules of mtp_pass.hpp only - it
+cannot see this - and the wiring is otherwise exercised only on-card. The card A/B would have caught HIGH-1 (the
+2-chat parity arm hangs), but it is a wiring-level defect cheap to fix before the manager spends a card run.
 
-Build `scratch/build-slot-picture-saves` (the report's; `ninja -n`: no work to do, binaries current with HEAD;
-`SAGUARO_ENABLE_CUDA/HIP/SYCL=OFF`, `GGML_CUDA=OFF`, `SAGUARO_BUILD_CONVERSATION_TESTS=ON` - no GPU touched).
+## 2. Findings below the line (none blocking on their own)
 
-- **`turn_save_test`: 131 checks passed, rc 0** - the report's count reproduces, the 4 new picture checks among them.
-  The new block (turn_save_test.cpp:475-528) pins the fix at the mechanism level: a 2000-token conversation whose
-  tokens [1500,1564) are `<|image_pad|>` and whose live state and checkpoint carry one `ConversationImageKey` at 1500
-  is saved at its turn (label "slot1", as the engine's slot saves do); a fresh SessionDir (the restart) then resolves
-  three follow-ups - the same picture's key restores it (2000 tokens, ids and imgs equal to what was saved), another
-  picture's key at the same placeholder start is NOT reused, and a token-only lookup does not match either. The
-  placeholders ride the live state AND its checkpoint (:494-497), so the another-picture refusal is pinned by the key
-  alone - tokens and all matching - which is the case the fix turns on (two pictures share those tokens). The block's
-  env reset (MIN_TOKENS/DELAY_S back to 0, :478-479) is necessary and correct: the preceding block leaks 3200/60
-  (:445-446) and the SessionDir ctor re-reads env (session_dir.cpp:145,149), which would otherwise refuse the
-  2000-token save as shorter than 3200.
-- **`session_dir_test`: 191 checks passed, rc 0** - the report's count reproduces.
-- **`slot_persist_test` not run**: the plan names the session/turn-save tests; the `slot_persist.hpp` change is
-  comment-only (verified: the whole diff is the two doc-comment lines at :16-17), so there is no behaviour the module
-  could report differently.
-- **Coverage boundary (disclosed in the report, not a finding)**: the test pins the SessionDir save/restore mechanism
-  the fix relies on; the engine-side wiring (`BSlot.imgs`, `persist_slot` / `adm_saved` passing the keys, the dropped
-  skips) is not exercised off-card - `generate.cpp` needs a GPU to build. The report's syntax-check claim
-  (CUDA 13.1 + fetched ggml headers, zero diagnostics) is taken as disclosed; the card box must compile it (section
-  8). The exit-save path writes through the same `turn_capture` / `write_turn` mechanism the test exercises.
+- **INFO-1 - the plan's "Exact" line no longer holds after the wiring, as the report discloses.** The plan's
+  Exact criterion says "the feature-off binary carries zero of the runner's symbols"; that was true of the merged
+  branch (nothing constructed `MtpPassRunner`) but not of the wiring: `strata::core::MtpPassRunner
+  mtp_pass_runner;` is constructed unconditionally in `main` (generate.cpp:7187), so the off binary carries the
+  runner's symbols. REPORT section 6 states this plainly ("the binary carries the runner's symbols even with the
+  switch off (the runner object is constructed in main); the off behaviour is unchanged"). Behaviour with the
+  switch off is unchanged (section 3), so this is a wording deviation, disclosed - a `unique_ptr` behind the
+  switch would have kept the plan's literal criterion. Not a defect; noted so the 1.3.8 Exact record is honest.
+- **INFO-2 - the `--repeatable` classification is true for decode behaviour, not literally for stderr.**
+  `tools/test_repeatable_switches.py:72-73` classifies `SAGUARO_MTP_DRAFT_PASSES` inert because `--repeatable`
+  pins batch to 1 and one participant never forms a pass round (`kMtpPassTooFew`). Correct for the drafts - but
+  with the switch ON under the mode, two stderr lines still appear that a `=0` run does not: the setup-success
+  line at start (generate.cpp:12422-12424; setup runs, `batch_mtp` stays on) and the one-shot why line on the
+  first drafting window (18722-18726, "fewer than two participants"). The classification tool is static (5 OK
+  here), so nothing fails; flagged for the manager's harness if it ever diffs stderr across switch values under
+  `--repeatable`.
+- **INFO-3 - the takeover_save runner-idle check is conservative.** generate.cpp:19375 adds `mtp_pass_idle(e2)`
+  before saving the SOLO drafter's KV (`mtp.kv_state()`, 19376-19378). The runner's stream writes only the
+  participants' (slot drafters') pools - the pass drafter is `set_no_kv` (mtp_pass.cpp:59) and the solo drafter
+  is only `rope_from` - so nothing on the runner's stream touches that KV. Harmless (the check short-circuits to
+  true when the runner is idle or unset); the report counts it among the seven sites (REPORT section 2). The
+  restore site's check (19402) is the load-bearing one of the pair, as the report argues.
 
-## 6. Paths, secrets, commit hygiene
+## 3. The brief's checklist, verified
 
-No paths outside the repo and no secret-shaped strings in the diff (scanned: `/etc|/home|/root|/var|/data|/opt|/tmp|
-password|secret|api[_-]?key|PRIVATE KEY` - zero hits; the REPORT's prose cites no host path either - the mortar
-`/tmp` log path is the PLAN's, untracked). Per-part commits touch exactly their named files (`git show --stat`:
-`2b2a634c54` -> generate.cpp + slot_persist.hpp, `b32b7327ae` -> turn_save_test.cpp, `c2791f85b8` -> the REPORT
-only); no Co-Authored-By / Claude-Session / Assisted-by / Signed-off trailer in any of the three; the PLAN is
-untracked (excluded past info/exclude:1128) as the report states; the REPORT is force-added the house way.
+- **Feature OFF unchanged (byte-identical paths): yes.** With `mtp_passes_on == false`: the setup block is
+  skipped (12405 `if (batch_mtp && mtp_passes_on)`); the gather branch is skipped (18681) and `pround` stays
+  empty, so the round block (18702) never runs; `G.dpass` stays false, so `pm_collect` takes the else branch
+  (18774-18784) - the original per-slot loop verbatim; every `mtp_pass_idle` call short-circuits on
+  `!mtp_passes_on` (7193-7195) without touching the runner. The one textual move - `G.round_kept = keep[b]`
+  now set before the (skipped) gather check instead of after `draft_launch` (18680 vs the old position) - is
+  observable only on the `draft_launch`-failure path, which returns false and ends the run either way. The
+  runner's default construction is inert (`cs_ = nullptr`, mtp.hpp:414). The 18126-18128 rewrap is cosmetic
+  (same arguments). The switch read is `getenv` + `atoi`, once, `static const` (7183-7186) - the same shape as
+  `SAGUARO_KV_VERIFY`/`SAGUARO_PCIE_AUTO_SPLIT`, default off.
+- **Locks: no nested acquire of a non-reentrant lock, and the wiring adds none.** The runner is launched from
+  the serve thread only (`pm_verdict`/`pm_collect` run in `pump`); the idle sites that run on the worker thread
+  (takeover, 19360-19380's "worker thread's body") call only `idle()`, which reads the immutable-after-setup
+  `drafter_.stream()` and does a `cudaStreamSynchronize` (mtp_pass.cpp:228-234) - thread-safe, no runner state
+  touched. The report's INFO-1 re-verification matches the code: the participant reader gates are taken one per
+  participant in ascending row order under one hold (mtp_pass.cpp:263-265), the hold body blocks on nothing
+  (atomic epoch fold, async `cudaGraphLaunch`), the eviction sync runs before the gated launch and inside the
+  recapture, both outside the gates (mtp_pass.cpp:312-317 - the report cites 312-314, one line off, the sync is
+  at 315), and no `g_host_mu` is taken inside a guard. `refused_` is reset per round (mtp_pass.cpp:131), so the
+  log-once flag cannot misfire on a later good round.
+- **Threads / stdout interleaving: consistent with the tree.** New informational lines all go to stderr, each
+  logged once (setup 12422, why 18722-18726, refused 18755-18760); the two `ERR batch MTP passes` printfs
+  (18712, 18751) are stdout in the existing ERR style (unflushed, like the per-slot ERR at 18697-18698). No
+  new interleaving surface beyond the tree's existing pattern.
+- **Generated file: correct.** `serve/qfn_engine.py` and `serve/server.py` are untouched by the range (and in
+  this tree `qfn_engine.py` is the source - "This file is the source: edit it directly" - so the extract
+  generator does not apply; the new switch is an engine-side read with no serve-side counterpart needed). The
+  one generated file touched, `serve/env_switches.py`, carries exactly the one new name and
+  `tools/gen_env_switch_table.py --check` is rc 0 here - the table is what the scan gives (1880 switches,
+  counted).
+- **Tests that exercise the change: partly, by nature.** `mtp_pass_rows_test` (the plan's named test) pins the
+  host rules of mtp_pass.hpp - green here (section 5) - but cannot see the wiring; the classification test
+  covers the switch table. The wiring's gather/dpass/dpend logic has no CPU coverage (see HIGH-1's note) and is
+  exercised only by the manager's card A/B, which the report specifies (section 6 of the REPORT; re-listed in
+  section 6 below, now gated on the HIGH-1 fix).
+- **No paths outside the repo, no secrets.** The code diff carries no absolute paths and no credentials; the
+  only outside path in the range is the venv python the report names for the serve suite - the brief's stated
+  exception. The merge commit's tree is byte-identical to int-138a's merge 1 (`git diff eac051467f 258c57a88e`
+  empty - the report's claim verified), the machinery files differ from the branch tip `e428f00756` by exactly
+  the two nits (`d39b56e465`: the header comment, NIT-1, and the `setup` bounds refusal, NIT-2 - both present at
+  mtp_pass.cpp:50-55), and the NIT-3 decision comment is at mtp.cpp:1882-1887 as cited. No attribution trailers
+  on any commit in the range (checked). Commits are named-path, never `-A`; `PLAN-batch-mtp-wiring.md` and
+  `REVIEW-BRIEF.md` stay uncommitted per the shared `info/exclude`.
+- **The pass path around HIGH-1 checked out:** the round's row order (gather ascending `t`, `pm_collect`
+  ascending `t`, `drafts(z)` in gather order) aligns once `dpend` is right; the `sure_` plumbing is consistent
+  (the runner sets each participant's `sure_` via `set_sure`, mtp_pass.cpp:203/219/225; the window plan reads
+  `slot_mtp[b]->sure_drafts()`, generate.cpp:16508); the refused shapes end the round with the landed passes and
+  the engine goes on (round_begin's first-pass refusal returns true with `sure_` 0, mtp_pass.cpp:170-174;
+  round_poll's mid-round refusal returns 1, 222-226); the cross-group arbitration holds (`live()` is constant
+  within one `pm_verdict` pass - `round_begin` runs after the gather loop - so a window gathers all-or-none, and
+  a busy runner sends the next group slot by slot); `idle()` on a never-set-up runner is safe (`stream()` null,
+  mtp_pass.cpp:229) for the switch-ON-without-`--batch-mtp` cases (persist_slot, 19318); the copy length
+  `drafts_n() <= cap` matches the per-slot path's bound on `sl.draft`.
 
-## 7. Observations (INFO - no action owed, nothing blocking)
+## 4. The merge's fidelity
 
-- **INFO-1**: a *different* picture with *identical* placeholder tokens taking over a picture slot whose conversation
-  was never turn-saved loses the old one: the takeover save is skipped because `slot_ids_continue(next, sl.ids)` is
-  true by tokens alone (20930; slot_persist.hpp:24). Not a regression - before the fix every picture conversation was
-  lost the same way (the slot was skipped at every save path) - and out of the plan's scope ("drop the `sl.img` skips
-  on the SAVE paths only"; making the continuation check key-aware would extend it). The gate scenario (turn save,
-  restart, hash-checked restore) is covered.
-- **INFO-2**: `adm_decide`'s `own` now counts a picture slot's token overlap (20033 - before, picture slots were never
-  cached, so `own` was 0 for them). Routing-only: `slot_admit_direct` (batch_read.hpp:128-131) is a pure comparison,
-  the admission refuses token resume from a picture slot (20917, 20966) and restores only through the hash-checked
-  lookup, so no wrong-answer path; a same-picture follow-up's `own` is the genuine prefix.
-- **INFO-3**: the fetch job's result resolves with `imgs = {}` (session_dir.cpp:989) and the inline `submit_fetch`
-  passes `{}` (20619) - safe as analysed in section 1 (text-only prefetch, causally valid text prefixes), recorded
-  because the fix's comment at 20617-20618 depends on it.
+`eac051467f`'s tree == `258c57a88e`'s (int-138a's merge 1): `git diff` empty. The 98-file delta between the
+branch tip and the merge is the 1.3.6->1.3.7 base change (the branch was written against 1.3.6 - the plan's
+"the branch's wiring spec was written against 1.3.6"), not resolution drift; the machinery files themselves
+carry only the two nits on top of the reviewed branch tip (verified above). The CMake side of the merge adds the
+`mtp_pass_rows_test` target and `src/core/mtp_pass.cpp` to `strata_engine` under the CUDA-or-HIP gate
+(engines/qfn/CMakeLists.txt:584-588, 892) - both arms get the file. The report's account of the merge (section
+1) matches.
 
-## 8. The manager's card list
+## 5. Tests run in this review (CPU only, one at a time, off-card)
 
-The report's list (REPORT-slot-picture-saves.md:83-89) stands as written and complete: (1) the engine build
-(CUDA/HIP) must compile `generate.cpp` after the fix; (2) the vision-smoke `disk` step on a CUDA host, reporting the
-exact "read back" / "restored N tokens" lines and the per-request reuse for the same-picture and another-picture
-follow-ups (the read-back anchor - `sess_event=read`, session_dir.cpp:1204, rendered by serve/qfn_engine.py:870 as
-"reading ... conversation back from disk" - and the reuse line at generate.cpp:28625-28626 were both verified at the
-cited lines); (3) optionally the `release_gate.py` restart-saves step if the manager asks. This review adds nothing
-to it.
+- `mtp_pass_rows_test` - direct `g++ -Wall -Wextra` under C++17 and C++20, fresh binaries under `scratch/bin`:
+  both build with zero warnings and print "mtp_pass_rows_test: ok" (rc 0). The CMake-target form was not run -
+  `third_party/llama.cpp` is absent on this host, as the report says (verified).
+- `tools.test_repeatable_switches`: 5 OK (the new read classified, no overlap, nothing stale).
+- `serve.test_legacy_env_warn`: 13 OK - includes the table-is-what-the-scan-gives check, on
+  `/opt/llm/saguaro/.venv/bin/python` (the system python lacks jinja2, as the report says).
+- `tools/gen_env_switch_table.py --check`: rc 0 (the regenerated `serve/env_switches.py` is exactly the scan's
+  output; 1880 switches counted).
+
+No GPU was touched by this review: no CUDA/HIP binary run, no engine built or started, no `nvidia-smi`.
+
+## 6. The manager's card list (owed; unchanged from REPORT section 6, now gated on the HIGH-1 fix)
+
+Fix HIGH-1 first, rebuild, then run the report's gate - each run <= 5 min:
+
+1. First start + the standing gate: the engine starts; the `SAGUARO_MTP_DRAFT_PASSES` stderr line appears with
+   `=1` and not with `=0`; the on-card smoke decodes.
+2. A/B parity (the gate): 2, 4 and 8 chats (`--batch-mtp`, greedy) with `=0` and `=1` - accepted tokens
+   identical arm for arm. **This is the arm that would have caught HIGH-1 (the 2-chat run hangs); after the fix
+   it must pass, and a hang or a stall on any multi-slot run is the bug, not tuning.**
+3. Draft/probability parity: per-slot drafts and probabilities against `drafts(z)`/`probs(z)` for the same
+   window - bit-identical where the harness exposes them.
+4. The fallback: differing chain bounds, coupled / chain-rule / forcing slots go slot by slot with the switch on
+   (the `why` logged once) and decode identically - including the LOW-5 refusal shapes (`refused()` logged once,
+   the engine goes on) and the lone-participant chat (`live == 1`, the `why` logged once, `--spec-min-p` gating
+   unchanged).
+5. Throughput: draft-phase time and aggregate tok/s at 2/4/8 slots, off vs on - Basalt #2022's neighbourhood is
+   +1.32 / +3.23 / +6.66 %.
+6. The combination arms: `SAGUARO_QSA_SPLIT_ATTN=1` (a divergence with it on is the known unsplit-vs-split
+   caveat, REPORT section 7.2, not a new bug), `SAGUARO_MTP_HEAD2`, the lane-cell.
+7. HIP on the AMD box (the same parity gate as 2; `hipcc` is not on this host, so the HIP arm is uncompiled here).
+8. The VRAM watch at `kMaxCached` 8: a long `--batch-mtp` run under dynamic membership / `SAGUARO_REGROUP` keeps
+   the drafter card's VRAM flat (LRU eviction recaptures, it does not grow).
 
 ---
 
-This review's runs, off-card CPU only, one at a time: `turn_save_test` 131 checks rc 0, `session_dir_test` 191 checks
-rc 0 (the build's binaries, current with HEAD per `ninja -n`). The C++ engine change was read, not compiled
-(`generate.cpp` needs the card box; the report's syntax-check claim stands as disclosed). No GPU touched (no CUDA/HIP
-binary, no engine, no `nvidia-smi`); no sub-agents; no questions asked; relative paths only, no `cd`, no `git stash`,
-no `git add -A`. REVIEW-RESULT.md is the only file written and committed (force-added past the shared info/exclude
-that names it at line 42, the house way); nothing else edited or committed; scratch files under `scratch/`
-(review_generate.diff, review_full.diff, review_turn_save.stderr, review_session_dir.stderr).
+This review supersedes the prior REVIEW-RESULT.md (the slot-picture-saves review, kept in history); named-path
+commit of this file only; read-only otherwise - no code edited, no GPU touched, no paths outside the worktree
+(the venv python for the serve suite is the brief's stated exception); temp files under `scratch/`.
