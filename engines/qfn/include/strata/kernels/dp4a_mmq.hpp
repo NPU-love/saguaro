@@ -35,6 +35,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <type_traits>
 
 #ifndef STRATA_HD
 #if defined(__CUDACC__) || defined(__HIPCC__)
@@ -279,6 +280,58 @@ STRATA_HD inline void block_walk(int kind, const uint8_t* blk, const uint8_t* aq
     else block_qk(kind, blk, aqs, acc);
 }
 
+// ---- the launch (host and device: the CPU test at src/kernels/dp4a_tab_test.cpp includes this header and pins
+// what the launch holds, so these types stay outside the CUDA-only block below) ----
+
+/// The pointer table's capacity - the same 16 as strata::prefill::mmq::kGatherGroupMax (moe_mmq.cu static_asserts
+/// the two agree; a group is at most MMQ_GROUP experts and a group never exceeds that).
+constexpr int kTabMax = 16;
+
+/// SAGUARO_MMQ_DIRECT's per-expert base addresses, carried BY VALUE in the launch (issue #13).  A kernel argument is
+/// copied into the launch's parameter buffer, so the device reads tab.p[e] from parameter space; a pointer to a HOST
+/// array would be dereferenced on the device and fault (Xid 31 FAULT_PDE, "prefill copy_i32: an illegal memory
+/// access" - the prompt path's table is a stack local, prefill.cpp's `mmq::WeightTab tgu, td`).  The llama.cpp MMQ
+/// branch has always copied it the same way (moe_mmq.cu's `mmq_x_tab tab{}`); the dp4a tiles now do too.  128 bytes
+/// of kernel parameter - nowhere near the 4 KB parameter limit of sm_61.
+struct Tab {
+    const void* p[kTabMax] = {};
+};
+static_assert(std::is_trivially_copyable<Tab>::value, "the dp4a expert table is a kernel parameter: it must copy");
+
+/// One launch over n experts: expert e's bounds[e] .. bounds[e+1] activation rows (xq, pad512-strided) times its
+/// [w_rows, w_cols] matrix into dst rows ids[row] (ld_dst floats apart).  With `has_tab`, expert e's matrix starts at
+/// tab.p[e] instead of w + e * expert_bytes.
+struct Launch {
+    const void* w = nullptr;
+    Tab tab{};
+    bool has_tab = false;
+    size_t expert_bytes = 0;
+    int type = -1;
+    int64_t w_rows = 0, w_cols = 0;
+    int n = 0;
+    const int32_t* bounds = nullptr;
+    const int32_t* ids = nullptr;
+    const void* xq = nullptr;
+    float* dst = nullptr;
+    int64_t ld_dst = 0;
+    int64_t max_rows = 0;
+};
+
+/// Copy the caller's table into `l` BY VALUE - `l.tab.p[z] = p[z]` for z < n, `has_tab = true` - so the kernel
+/// parameter holds the addresses and nothing points into the caller's array (issue #13).  `p` may be any lifetime:
+/// the prompt path's is a stack local that dies before the launch is read.  n > kTabMax is a caller error (the mmq
+/// layer refuses p.n > kGatherGroupMax before it gets here); entries n .. kTabMax keep their previous value.
+STRATA_HD inline void set_tab(Launch& l, const void* const* p, int n) {
+    for (int z = 0; z < n && z < kTabMax; ++z) l.tab.p[z] = p[z];
+    l.has_tab = n > 0;
+}
+
+/// Expert `e`'s weight matrix base: `tab.p[e]` under SAGUARO_MMQ_DIRECT, else `w + e * expert_bytes`.  The tile
+/// kernel calls THIS, so the CPU test pins the addressing expression the device runs and not a copy of it.
+STRATA_HD inline const uint8_t* expert_base(const uint8_t* w, Tab tab, bool use_tab, int e, size_t expert_bytes) {
+    return use_tab ? (const uint8_t*) tab.p[e] : w + (size_t) e * expert_bytes;
+}
+
 }  // namespace dp4a
 }  // namespace strata::kernels
 
@@ -305,23 +358,6 @@ void quantize(const float* x, const int32_t* ids, void* xq, int ggml_type, int64
 void quantize_scatter(const float* x, const int32_t* slot, const int32_t* src, void* xq, int ggml_type, int64_t cols,
                       int64_t ld, int64_t tokens, int k_used, int64_t pad512, void* stream);
 
-/// One launch over n experts: expert e's bounds[e] .. bounds[e+1] activation rows (xq, pad512-strided) times its
-/// [w_rows, w_cols] matrix into dst rows ids[row] (ld_dst floats apart).  With `tab`, expert z's matrix starts at
-/// tab[z] instead of w + z * expert_bytes.
-struct Launch {
-    const void* w = nullptr;
-    const void* const* tab = nullptr;
-    size_t expert_bytes = 0;
-    int type = -1;
-    int64_t w_rows = 0, w_cols = 0;
-    int n = 0;
-    const int32_t* bounds = nullptr;
-    const int32_t* ids = nullptr;
-    const void* xq = nullptr;
-    float* dst = nullptr;
-    int64_t ld_dst = 0;
-    int64_t max_rows = 0;
-};
 void run(const Launch& l, void* stream);
 
 }  // namespace strata::kernels::dp4a

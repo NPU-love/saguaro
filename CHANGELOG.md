@@ -27,6 +27,17 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   stage thread returns its failure and the plain recurrence answers the request instead; the start names the Python package the
   model's tokenizer could not import, with the install line; and the DFlash2/DMTP drafters load on SAGUARO_PRIMARY_DEVICE, not
   device 0 (Strata #9240).
+- **Fixed: `SAGUARO_MMQ_DP4A=1` together with `SAGUARO_MMQ_DIRECT=1` ended the engine on a Pascal card** (issue #13) - the
+  prompt path's per-expert weight table is a host array, and the dp4a tiles were handed its ADDRESS while the llama.cpp MMQ
+  branch beside them copies the addresses into the kernel argument; the first direct-mode product then read a host virtual
+  address from the GPU (Xid 31 `FAULT_PDE`, `prefill copy_i32: an illegal memory access`). The tiles now take the table by
+  value, as a kernel parameter, and refuse a group larger than the table (`dp4a_tab_test` pins it CPU-side). The kernel reads
+  the same addresses, so nothing else changes.
+- **Corrected: `SAGUARO_MMQ_DP4A` does not replace the FP16 dequant path on a P40** (docs/SETTINGS.md). On a compute-6.1 card
+  the K-quant and Q8_0 experts already run through llama.cpp's MMQ, which on Pascal is itself an int8 dp4a kernel, so the
+  switch trades one dp4a implementation for another and measured about 5x slower (2x Tesla P40, UD-Q6_K: an 8K read
+  1260 -> 250 tok/s). The FP16 dequant path it was aimed at is what a P100 (compute 6.0), `SAGUARO_MMQ_KQ=0` or an install
+  without `libsaguaro_kq` takes. The switch stays off and the docs now say which path each configuration is on.
 - **The Maya engines (GLM, DeepSeek, Hy4, Inkling 2, Ling, MiniMax-M3) wait 120 s before writing a chat's save**
   (`SAGUARO_TURN_SAVE_DELAY_S`; `0` writes every save at once): a chat that goes on or comes back within the
   window never pays for a write its next turn would have stolen - where the engine can serve the chat from RAM the
