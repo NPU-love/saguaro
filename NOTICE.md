@@ -299,3 +299,12 @@ with the answer re-written does not make the whole prompt be read again.  Ported
 the stacked PR 9363 (https://github.com/Niko1221/Strata, MIT License, Copyright (c) 2026 the Strata contributors);
 the code here is our own, and the exactness rule (a mismatch beyond that turn falls back to the client's own
 prompt) is ours.
+
+Strata #9539's combine half (the zero-copy combine, engines/qfn): combine_topk_vec4_hits' hit-row read - a hit
+row's part is 0.0f + hit and parts4 is never read for it (src/kernels/cuda/native_moe.cu) - and the verify
+window's SAGUARO_ZERO_COPY_COMBINE (their STRATA_ZERO_COPY_COMBINE; src/core/verify.cpp's zc_here: the combine
+reads the CPU's missed rows from the pinned m_ymiss_ in place, the window's copy launch and the parts_out
+round-trips are dropped) port the combine half of Strata PR 9539 (https://github.com/Niko1221/Strata, MIT
+License, Copyright (c) the Strata contributors); their DMA half (STRATA_ADAPT_FETCH_DMA) is N/A - this tree has
+no ADAPT_FETCH.  The kernel's hit-row form is bitwise what the zeroed row plus moe_hit_add's add gave, and the
+0-ULP and +1.9-6.2% decode measurements on VRAM-constrained cards are theirs (r17-confirm-ab.log, their PR).
