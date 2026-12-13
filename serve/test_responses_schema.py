@@ -85,10 +85,11 @@ class StructuredResponses(ResponseCase):
                     "additionalProperties": False},
                    {"type": "object", "properties": {"a": {"allOf": [claim]}}, "required": ["a"],
                     "additionalProperties": False}]
-        for schema in schemas:
-            with self.subTest(schema=schema):
-                status, out = self.post(text={"format": {"type": "json_schema", "name": "refs", "schema": schema}})
-                self.assertEqual(status, 400, out)
+        with patch("serve.response_schema.SCHEMA_REFS", False):
+            for schema in schemas:
+                with self.subTest(schema=schema):
+                    status, out = self.post(text={"format": {"type": "json_schema", "name": "refs", "schema": schema}})
+                    self.assertEqual(status, 400, out)
         self.assertEqual(self.engine.last_prompt, [])
 
     def test_refs_resolve_through_encoded_names_and_arrays_when_enabled(self):
