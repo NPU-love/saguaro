@@ -10566,9 +10566,13 @@ def make_handler(svc: Service):
             if not isinstance(req, dict):
                 error(400, "invalid_request_error", "the request body must be a JSON object")
                 return
-            if not svc.slot_save_path or not hasattr(svc.engine, "session_file"):
+            if not svc.slot_save_path:
                 error(501, "invalid_request_error",
                       "slot save/restore is disabled (start the server with --slot-save-path DIR)")
+                return
+            if not hasattr(svc.engine, "session_file"):
+                error(501, "invalid_request_error",
+                      "slot save/restore is not available with this engine (only the QFN engine writes session files)")
                 return
             if int(getattr(svc.engine, "batch", 0) or 0):
                 error(501, "invalid_request_error",

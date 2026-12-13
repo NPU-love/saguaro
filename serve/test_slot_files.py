@@ -98,14 +98,17 @@ class SlotFiles(unittest.TestCase):
 
     def test_off_without_the_save_folder(self):
         self.start(save_path=False)
-        s, _ = self.post("0", "save")
+        s, b = self.post("0", "save")
         self.assertEqual(s, 501)
+        self.assertIn("--slot-save-path", b["error"]["message"])   # the fix is the server's own switch
         self.assertEqual(self.engine.sent, [])
 
     def test_an_engine_without_session_files_is_never_sent_the_line(self):
         self.start(files=False)
         for slot in ("0", "auto"):
-            self.assertEqual(self.post(slot, "save")[0], 501)
+            s, b = self.post(slot, "save")
+            self.assertEqual(s, 501)
+            self.assertIn("this engine", b["error"]["message"])    # the fix is the engine, not --slot-save-path
         self.assertEqual(self.engine.sent, [])
 
     def test_parallel_requests_are_refused(self):
