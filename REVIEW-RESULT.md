@@ -1,167 +1,238 @@
-# REVIEW-RESULT - slot-picture-saves (the 1.3.7-rc1 restart-saves / vision-smoke `disk` gate fix)
+# REVIEW-RESULT - gfx12-q8-onecopy (the Q8 one copy made safe on RDNA4: opt-in, per-matrix, default off)
 
-**Verdict: MERGE.**
+**Verdict: MERGE-WITH-NITS.**
 
-Scope note: REVIEW-BRIEF.md:2 names the base `c2791f85b8da77b6ca7d16b030b5771f3d7ce9c2` - that is HEAD itself (the
-branch's REPORT commit `c2791f85b8`), so the brief's stated range is empty. This review covers the feature range the
-plan and report name: `git diff da6bf91c61..HEAD` (3 commits: `2b2a634c54` the fix, `b32b7327ae` the test,
-`c2791f85b8` the REPORT; 4 files, +192/-19), read-only against PLAN-slot-picture-saves.md and
-REPORT-slot-picture-saves.md. **No correctness bug.** The fix ports the main context's picture-save/restore mechanism
-to batch slots exactly as the plan asks: the slot keeps its conversation's picture keys, every save path carries them,
-the save paths' `sl.img` skips are dropped, and every reuse path still refuses a picture slot by tokens alone. Text
-conversations' behaviour is byte-identical (their keys are empty at every changed site). The plan's two named test
-modules re-ran green here (131 + 191 checks, rc 0, CPU-only build), reproducing the report's counts including the 4
-new picture checks. No findings at nit level or above; three INFO observations (section 7), none a regression and
-none in the plan's scope. The manager's card list (section 8) stands as the report wrote it.
+Scope: `git diff cde67168cba1de508992100b75664a22f5af2f84..HEAD` (4 commits: `ef91731d47` the selection rules +
+their test, `45e2c7a629` the wiring, `fac327253e` the SETTINGS.md row, `1aad3c0c33` the REPORT; 7 files, +400/-21),
+read-only against PLAN-gfx12-q8-onecopy.md and REPORT-gfx12-q8-onecopy.md. **No correctness bug.** The change does
+what the plan asks: the coverage inventory (DO 1) is real and I re-verified every row against the code; the
+per-matrix one-copy decision is now safe on gfx12 by construction (DO 2) - every reader of the 50 dense Q8_0
+matrices on HIP has a planes/packed path, and the one reader that does not (the opt-in prompt MMQ,
+SAGUARO_DENSE_MMQ) keeps every matrix two-copy while it is on; and the gfx12 default stays OFF (DO 3), which the
+plan allows because step 1 does not show unconditional full coverage. The feature-OFF path is byte-identical on
+both backends (section 4, modulo NIT-2's log-ordering nuance). The plan's named off-card tests re-ran green here
+(section 6). Two nit-level findings (section 7); nothing blocking.
 
-## 1. The fix, verified hunk by hunk (generate.cpp unless noted)
+## 1. The change, verified hunk by hunk
 
-- **`BSlot.imgs` (16217-16219)** - the slot's conversation picture keys, what the main context keeps as `live_imgs`;
-  `ImgKey` is `strata::core::ConversationImageKey` (2465). Set at the two admission paths - `adm_admit`:
-  `sl.imgs = j.imgs` (21641, after the `sl = BSlot{}` reset at 21632) and the slot-takeover admit path:
-  `sl.imgs = live_imgs` (28403, beside `sl.img = !live_imgs.empty()`); cleared at the two release paths - `slot_end`'s
-  `!keep` (17912) and `keep_stopped_read` (20413, beside its pre-existing `sl.img = false` at 20410). The `keep`
-  path (17909) retains ids and keys together. A released slot can keep a stale `img = true` (pre-existing, unchanged)
-  but `imgs` is cleared and every consumer of the stale pair requires `cached` (false after release, 17908), so it is
-  inert; every re-admission resets both (21632, 20410-20413, 28402-28403).
-- **The saves carry the keys** - `persist_slot` passes `sl.imgs` to `turn_capture` / `park_body` (19208-19210, in place
-  of the removed `static no_imgs`) and to the `already_saved` evict-skip check (19167). `ParkFrom`'s field order
-  (12865-12872: ids, imgs, checks, cvec, loop_key, slot) matches the aggregate initialisers. `turn_capture` /
-  `park_body` feed `f.imgs` into the capture's `ConversationView`s, `h.adopt_imgs` (13295) and
-  `conversations.drop_superseded` (13369) - the main context's own proven mechanism (it passes `live_imgs` at 28584
-  and 28916), so the slot path now writes the same file shape 1.3.6's main-context picture saves wrote.
-  `already_saved` compares the file's `live.imgs` against the slot's (session_dir.cpp:885), so the evict-skip is
-  correct for picture slots (its only production caller, 19167, is the updated one).
-- **The save paths' `sl.img` skips are dropped** - the `sl.cached` computation (17908: a picture slot stays a cache),
-  `turn_tick` (23432), the exit save (28892) and the `persist_slot` `others` list (19155-19156). The `others` change
-  is the right direction: a picture slot is now *excluded* from `others` (`bs[c].cached && !bs[c].img`), because
-  another slot "holding" its tokens proves nothing - two pictures share the placeholder tokens (slot_persist.hpp:20-28;
-  the exclusion only makes saves more likely, the safe direction; for text slots `cached && !img` is `cached`, as
-  before). Exit-save accounting: `on_disk` tests the slot's own `TurnHold` (28867-28870, 28894), not a cross-slot
-  token search, so two same-token picture slots cannot shadow each other there; a picture slot whose ids equal the
-  live conversation is skipped at 28893 because the live path saves it with `live_imgs` (28916); `est_bytes` counts
-  picture slots (28896), so the exit budget covers them.
-- **Every reuse path still refuses a picture slot by tokens alone** - the slot-source scan's `idle_source` gains the
-  explicit `!sl.img` (24861; necessary because `cached` no longer implies it - and the scan is text-only anyway at
-  24856); `adm_deepest_slot`'s `usable` (20523) and `admit_reuse::pick`'s pictures rule (admit_reuse.hpp:75, :88);
-  `adm_held` (20555); `adm_prepare`'s `held` (20917) and `j.resume` (20966); the fast lane (`r.img` refused at
-  21734, `same_conv` at 21754); `slot_solo`'s park-skip (25164); `live_in_slot` (28881) and the main turn save's
-  `in_slot` (28574); the long-prompt fast path (21036). A full `.cached` sweep found no consumer where a now-cached
-  picture slot changes a reuse decision: the remaining `cached` readers are save paths (intended) or reset sites.
-- **`adm_saved` matches by tokens AND picture hashes** (20609-20654) - `conversations.best(ids64, imgs, ...)` (20615,
-  20646; conversation_cache.hpp:466-490 via `conversation_prefix` at :282-294: a saved conversation matches only when
-  every one of its keys is matched in order by the request's, so a token-only lookup never matches a picture file and
-  a different picture's key never does) and `sdir->fetch(ids, imgs, ...)` (20632; session_dir.cpp:1066-1077 via
-  `match` at :851-856, the same rule). The single call site passes the request's keys (`adm_saved(next, j.imgs, ...)`,
-  20922); `j.imgs` is empty for a text request (`adm_load_images` runs only for `j.r.img`, 20887-20890). The reader
-  pool's pre-read stays token-based and is safe: `prefetch_ids` refuses GENI/BGENI (session_dir.cpp:1021), and the
-  inline `submit_fetch` (20619) fires only when `best_tokens(ids, {}, ...)` beats `beat` - a text file's match, whose
-  prefix is causally valid for the picture request (the picture sits in the request's new part; `conversation_prefix`
-  skips request images starting at or past the conversation's end, :289). The job result resolves with `imgs = {}`
-  (session_dir.cpp:989) - recorded as INFO-3.
-- **Key construction is identical on both sides** - the slot path's `adm_load_images` (20832-20839) and the main
-  context's restore (24574-24581) both compute `fnv1a(grid)` then fold the server's `img_keys` (or the embeddings'
-  rows when the server sent none), so a slot save's keys and a follow-up request's keys are the same values - the
-  hash-checked restore matches what the save wrote.
-- **`slot_persist.hpp`** - comment-only: the contract line drops "pictures" from the reasons `cached` is false
-  (:16-17), which is exactly what 17908 now does. No code change.
+- **The decision, in one place** (`engines/qfn/include/strata/kernels/q8_one_copy_rule.hpp`): `q8_one_copy_model_ok`
+  (:18-21) is unchanged; `q8_one_copy_prompt_safe` (:28-31) is inert on CUDA (`!hip` -> true) and false on HIP only
+  while `dense_mmq[0] == '1'`; `q8_one_copy_matrix_ok` (:39-43) is `packable && one_copy_mode &&
+  not_merged_parent && model gate && prompt guard` - with `hip` false exactly the condition native_dense.cpp used
+  before. The guard's prefix-'1' parse matches the reader it guards (gemm.cu:1621-1622, `e && e[0] == '1'`) and the
+  one-copy env convention elsewhere in the tree; it is conservative in the safe direction (it also fires on a HIP
+  build without SAGUARO_PREFILL_MMQ, which never compiles the path - gemm.cu:1615 - forgoing the one copy, never
+  risking it).
+- **The HIP one-copy branch** (`engines/qfn/src/kernels/cuda/native_mmvq.cu:2404-2425`): was `return false`, now
+  opt-in only - `SAGUARO_Q8_ONE_COPY` prefix-'1' AND `native_q8_0_packed_enabled()` (:2305-2311, the packed kernel
+  must be the decode reader; on gfx12 that is the arch default, arch_defaults.cpp:41). The CUDA branch (:2417-2424)
+  is untouched. Function-local static, thread-safe init (C++11), load is single-threaded.
+- **The wiring** (`engines/qfn/src/core/native_dense.cpp`): `kHipBuild` from `SAGUARO_USE_HIP` (:43-51, the same
+  define hc_q8_env() reads); the per-matrix decision at :395-397; a one-copy matrix's planes replace its GGUF
+  upload 1:1 (:398-412, same `bytes`), its Pending carries no packed allocation (:416-419), so the second
+  allocation (:420-437) runs only for two-copy packables; registration splits correctly - one-copy keys the planes
+  pointer through `native_q8_0_planes_register` (:546-551, native_mmvq.cu:2427-2430, which registers the packed
+  registry AND planes_only under the planes pointer), two-copy keys the GGUF pointer (:552-560). `packed_copies_`
+  counts only the second allocations (:558), so `tensor_count()` stays right. The destructor unregisters every
+  key, one-copy included (:268; native_mmvq.cu:2399-2402 erases both registries). The load log: HIP line
+  (:584-588), CUDA line (:589-593), and HIP-only "asked for but no matrix took it" (:595-604) - all stderr, all
+  single-threaded load.
+- **The `M` in "N of M"** (:583, `packable_count = one_copy_count + packed_count`) is correct: every tensor that
+  reaches the `packable` computation (:386-389; ineligible/out-of-range tensors never get there, :355-357) is
+  either one-copy (continue at :418) or, if packable, gets a packed copy (:423-436, error on failure) - so
+  M = the packable count, exactly as the comment says.
+- **Docs** (`engines/qfn/include/strata/kernels/native_mmvq.hpp:125-134`, `docs/SETTINGS.md:2487`): both describe
+  the HIP opt-in, the guard and the log line accurately; the old "false ... (HIP, ...)" sentence is gone, as the
+  report says.
 
-## 2. Behaviour unchanged where the plan requires it
+## 2. The coverage table and the bitwise proof (report §2, §5) - re-verified against the code
 
-- **Text conversations are byte-identical**: `sl.imgs` is empty for every text slot, so each changed site reduces to
-  the old code - `ParkFrom{sl.ids, {empty}, ...}` vs the old `no_imgs` (19208-19210), `already_saved(..., {}, ...)`
-  (19167), `conversations.best(ids64, {}, ...)` / `sdir->fetch(ids, {}, ...)` (20615, 20632, 20646), the `others`
-  condition for a text slot (`cached && !img` == `cached`), and the dropped skips are no-ops while `img == false`.
-- **No OFF switch exists and none is owed** - this is a bug fix, unconditional. With `--session-dir` off the save
-  paths are inert (`persist_slot` returns at 19149, `turn_tick` at 23417, the exit save needs `sdir` at 28846); with
-  `o.prompt_cache <= 0` `adm_saved` returns at once (20611). One deliberate new capability: a picture request's slot
-  admission can now restore the *same picture's* conversation from the RAM cache (20615/20646 with keys - before, the
-  `{}` lookup never matched a picture conversation, so picture conversations never came back in slot admission at
-  all); token-only lookups still never match, which the new test's third check pins.
-- **The plan's Bar** - "text conversations' saves unchanged (the 120 s delay, exit flush)": the delay/flush machinery
-  (SessionDir write-behind, `cancel_turn`) is untouched by the diff; the exit flush now also writes picture slots,
-  which is the fix's point. "Off-card tests green": section 5.
+Every row of the report's §2 table checks out at the cited lines:
 
-## 3. Locks, threads, stdout
+- **Row 1-2, decode** - layer.cpp:206-207 (`native_mmvq`, ncols 1) and verify.cpp:1320 (`mmvq_columns`) +
+  :1745/:1747, :1758/:1760 (the nm/mm lambdas) -> native_mmvq case 8 (native_mmvq.cu:3352) ->
+  `native_q8_0_mmvq` (:3273) -> `q8_packed_mmvq` (:2123) -> `native_q8_0_packed_kernel` (:2037-2093, HIP's
+  streaming load at :2027-2031). The registry holds the matrix either way (two-copy: GGUF pointer -> packed copy;
+  one-copy: planes pointer -> planes), so one copy changes nothing here - and the kernel is the very one 1.3.7's
+  gfx12 default already ships (the bitwise-equal-by-construction property at :2016-2026; CHANGELOG.md:42-43
+  "measured these token-for-token identical"). `ncols > 8` throws on both layouts (packed :2163, `small_mmvq`
+  entry :1837); `g_multi_exact` defaults true (:1160) and its only setter is the parity test
+  (mmvq_multi_parity.cpp:178/:295).
+- **Row 3, prompt default** - prefill.cpp:3130-3140 (`native_proj` -> `Gemm::native`, gemm.cu:1710-1774) ->
+  dequant launch (dequant_bf16.cu:369-403): the planes branch (:384-396) takes any planes-only key at any row
+  slice, refusing a shape it cannot serve (:385-389, exit); otherwise the GGUF kernel (:304-323). The two kernels
+  are bitwise equal: same int8 bytes (pack_host memcpy's them, native_mmvq.cu:2379-2388 - no requantization), the
+  same fp16 scale widened to float, one multiply per output (`(float)(int8_t)(w & 0xFF) * d` vs `(float) q[k] * d`,
+  dequant_bf16.cu:317-318 vs :341), and both fill v[0..7] in value order. dequant_bf16.cu is shared by both
+  backends (strata_kernels, CMakeLists.txt:708).
+- **Row 4, the gap** - gemm.cu:1615-1679: `native_mmq` is compiled only under `SAGUARO_PREFILL_MMQ &&
+  __HIPCC__`, switched by SAGUARO_DENSE_MMQ (:1620-1623), and multiplies on `p.w = W` as GGUF blocks (:1662-1676)
+  with no planes reader - confirmed, and it is the only getenv reader of the switch outside the new guard/log
+  (grep). The guard keeps every matrix two-copy while it is on: the safe direction. Nothing in the tree, the setup
+  or the configs sets it (serve/env_switches.py:96 only forwards; tools/test_repeatable_switches.py:101/:172
+  already classify both switches).
+- **Row 5, shared expert** - shared_expert.cu:252-257: the pair path declines a registered key
+  (native_mmvq.cu:3254; type-8-only at :3250) and falls back to two `native_mmvq` calls (:255-256) -> the packed
+  kernel. Confirmed.
+- **Rows 6-9, drafter / vision / PLE / head** - none reads the 50: `eligible()` drops layers >= n_layers
+  (native_dense.cpp:163; Qwen4 kLayers 40, compiled_geo.hpp:54, so the MTP blk.40 never uploads); the drafter's own
+  Q8_0 packing is Pascal-only (mtp.cpp:100-103, native_mmvq.cu:2336-2338 - both false on HIP); dflash2.cpp:612-615
+  and dmtp.cpp:687 read their own head blobs; vision is the mrope table + PLE only (generate.cpp:1001,
+  :5132-5155); the PLE key is excluded from packing (native_dense.cpp:386) and its value is the separate `hc_q8`
+  upload (:439-468; generate.cpp:5369-5383, ple.cu:312/:328); the head is NativeHead's own upload
+  (native_head.cpp:80-83/:101, a Q8_0 head's pack a no-op on HIP).
+- **Row 10, merged views** - excluded by design twice over: the parent is not packable (native_dense.cpp:386-387)
+  and `q8_one_copy_matrix_ok`'s `not_merged_parent` refuses it; the views' row-offset arithmetic
+  (native_dense.cpp:568-578) is valid only for the GGUF layout.
+- **Row 11, interleaved rows** - CUDA-only; on HIP `native_mmvq_il_supported` returns false and `native_mmvq_il`
+  forwards to `native_mmvq` (native_mmvq.cu:3769-3785).
 
-The diff adds no lock, no thread and no output line. `already_saved` / `turn_in_flight` (19167, 19173) and
-`submit_fetch` / `take_fetch_job` (20616-20620) take SessionDir's `mu_` from the serve thread with no other folder
-lock held - `persist_slot`'s `ConvSyncScope` (19204) comes after the `already_saved` call and is a stream-sync scope,
-not a folder lock; no nested acquire of a non-reentrant lock. `BSlot.imgs` is serve-thread-only: `bs` is touched by
-neither the stdin reader (which reaches only `in_shared` / `sdir`, 15358-15368) nor the folder's writer / reader-pool
-threads. No stdout interleaving change (no new lines; the `already saved` / `saving slot` lines are pre-existing).
+The bitwise proof (report §5) holds from the code: point 1 (same bytes) verified at native_mmvq.cu:2379-2388 and
+checked on CUDA by q8_one_copy_parity.cpp:102-117; point 2 (same kernel, same bits) is the 1.3.7-shipped property
+above; point 3 (dequant bitwise) verified kernel-to-kernel above, with q8_one_copy_parity.cpp:147-201 checking
+dequant_f16/bf16/f32 whole, row-sliced and padded-stride bitwise plus an FP32-vs-CPU reference - CUDA-only
+(CMakeLists.txt:1364/:1378-1382) and 5 of its 14 shapes eligible on gfx12 (shape list :73-74 against
+`q8_packed_shape` :2118-2121 with WARPS/WARP 4/32 at :63-64: 1024 <= n_in <= 4096, n_out >= 2048) - matching the
+report's open question 4 exactly. Point 4 (no silent misread): a one-copy key reaching a kernel with no packed
+path throws (native_mmvq.cu:3276-3277 decode; :3296-3297 f32 - which has no callers at all, grep: declaration +
+definition only). What the change alters is only WHICH copy is uploaded; the math, kernels and order are the
+two-copy gfx12 ones throughout.
 
-## 4. The generated-file rule
+## 3. The default decision (report §4)
 
-`serve/qfn_engine.py` is not in the diff (the report states it is untouched, and the 4-file stat confirms) - moot.
+OFF on gfx12, and the plan allows it ("make it the gfx12 default only if 1) shows full coverage, else leave default
+off and say what is missing"): row 4 is a real call site with no planes reader, so step 1 does not show
+unconditional coverage; the report says what is missing (the card test, a planes reader for `Gemm::native_mmq`, a
+CHANGELOG line) and why a default flip is premature. arch_defaults.cpp is untouched in the diff (the default stays
+off; arch_defaults_test.cpp needs no change until a flip - the report's open question 1). Consistent.
 
-## 5. Tests - re-run here, one module at a time, CPU only
+## 4. Behaviour with the feature OFF
 
-Build `scratch/build-slot-picture-saves` (the report's; `ninja -n`: no work to do, binaries current with HEAD;
-`SAGUARO_ENABLE_CUDA/HIP/SYCL=OFF`, `GGML_CUDA=OFF`, `SAGUARO_BUILD_CONVERSATION_TESTS=ON` - no GPU touched).
+- **CUDA, any env**: unchanged. `native_q8_0_one_copy()`'s CUDA branch untouched; with `hip` false the prompt guard
+  is always true, so `q8_one_copy_matrix_ok` reduces to the old condition (same operands, same order); with the
+  feature off (`one_copy_count == 0`) no log line prints. The only CUDA-visible change is the feature-ON log line
+  gaining "N of M" (:590-592) - disclosed in the report's behaviour matrix.
+- **HIP, 1.3.7 defaults (no SAGUARO_Q8_ONE_COPY)**: `native_q8_0_one_copy()` returns false (env unset) exactly as
+  the old `return false`; the decision stays false; the "asked for but none" note stays silent (:596). Byte-identical
+  paths.
+- **HIP + SAGUARO_Q8_ONE_COPY=1 + SAGUARO_DENSE_MMQ=1**: every matrix stays two-copy (the guard) plus one
+  explanatory line - the safe direction, verified.
+- One nuance, NIT-2 below: `native_q8_0_one_copy()` is now evaluated eagerly for every uploaded tensor, which can
+  move a pre-existing one-shot log line of a DIFFERENT switch earlier within the same load loop on CUDA/Pascal.
+  No decision, no kernel, no byte of model data changes.
 
-- **`turn_save_test`: 131 checks passed, rc 0** - the report's count reproduces, the 4 new picture checks among them.
-  The new block (turn_save_test.cpp:475-528) pins the fix at the mechanism level: a 2000-token conversation whose
-  tokens [1500,1564) are `<|image_pad|>` and whose live state and checkpoint carry one `ConversationImageKey` at 1500
-  is saved at its turn (label "slot1", as the engine's slot saves do); a fresh SessionDir (the restart) then resolves
-  three follow-ups - the same picture's key restores it (2000 tokens, ids and imgs equal to what was saved), another
-  picture's key at the same placeholder start is NOT reused, and a token-only lookup does not match either. The
-  placeholders ride the live state AND its checkpoint (:494-497), so the another-picture refusal is pinned by the key
-  alone - tokens and all matching - which is the case the fix turns on (two pictures share those tokens). The block's
-  env reset (MIN_TOKENS/DELAY_S back to 0, :478-479) is necessary and correct: the preceding block leaks 3200/60
-  (:445-446) and the SessionDir ctor re-reads env (session_dir.cpp:145,149), which would otherwise refuse the
-  2000-token save as shorter than 3200.
-- **`session_dir_test`: 191 checks passed, rc 0** - the report's count reproduces.
-- **`slot_persist_test` not run**: the plan names the session/turn-save tests; the `slot_persist.hpp` change is
-  comment-only (verified: the whole diff is the two doc-comment lines at :16-17), so there is no behaviour the module
-  could report differently.
-- **Coverage boundary (disclosed in the report, not a finding)**: the test pins the SessionDir save/restore mechanism
-  the fix relies on; the engine-side wiring (`BSlot.imgs`, `persist_slot` / `adm_saved` passing the keys, the dropped
-  skips) is not exercised off-card - `generate.cpp` needs a GPU to build. The report's syntax-check claim
-  (CUDA 13.1 + fetched ggml headers, zero diagnostics) is taken as disclosed; the card box must compile it (section
-  8). The exit-save path writes through the same `turn_capture` / `write_turn` mechanism the test exercises.
+## 5. Locks, threads, stdout
 
-## 6. Paths, secrets, commit hygiene
+No new lock, no new thread, no nested acquire anywhere in the diff. The new statics (`native_q8_0_one_copy()`'s
+HIP branch, native_mmvq.cu:2412-2415) are function-local - C++11 thread-safe init - and are first touched in the
+single-threaded `NativeDense::load`; the registries they consult are read-only after load (the only post-load
+writers, `native_q8_0_sm60_pack_impl`, are Pascal-CUDA load-time code). All new output goes to stderr like every
+other load-time line (native_dense.cpp:580, :585, :590, :600); no stdout writes, no interleaving change.
 
-No paths outside the repo and no secret-shaped strings in the diff (scanned: `/etc|/home|/root|/var|/data|/opt|/tmp|
-password|secret|api[_-]?key|PRIVATE KEY` - zero hits; the REPORT's prose cites no host path either - the mortar
-`/tmp` log path is the PLAN's, untracked). Per-part commits touch exactly their named files (`git show --stat`:
-`2b2a634c54` -> generate.cpp + slot_persist.hpp, `b32b7327ae` -> turn_save_test.cpp, `c2791f85b8` -> the REPORT
-only); no Co-Authored-By / Claude-Session / Assisted-by / Signed-off trailer in any of the three; the PLAN is
-untracked (excluded past info/exclude:1128) as the report states; the REPORT is force-added the house way.
+## 6. The generated-file rule
 
-## 7. Observations (INFO - no action owed, nothing blocking)
+`serve/qfn_engine.py` is not in the diff (7-file stat confirms) - moot, as the report says; and the generator pair
+no longer exists in this tree (docs/DIVERGENCE.md:715-716: "serve/qfn_engine.py is now the source"). No server
+change was needed (no switch added; SAGUARO_Q8_ONE_COPY / SAGUARO_DENSE_MMQ both pre-exist and are already
+classified in tools/test_repeatable_switches.py:101/:172).
 
-- **INFO-1**: a *different* picture with *identical* placeholder tokens taking over a picture slot whose conversation
-  was never turn-saved loses the old one: the takeover save is skipped because `slot_ids_continue(next, sl.ids)` is
-  true by tokens alone (20930; slot_persist.hpp:24). Not a regression - before the fix every picture conversation was
-  lost the same way (the slot was skipped at every save path) - and out of the plan's scope ("drop the `sl.img` skips
-  on the SAVE paths only"; making the continuation check key-aware would extend it). The gate scenario (turn save,
-  restart, hash-checked restore) is covered.
-- **INFO-2**: `adm_decide`'s `own` now counts a picture slot's token overlap (20033 - before, picture slots were never
-  cached, so `own` was 0 for them). Routing-only: `slot_admit_direct` (batch_read.hpp:128-131) is a pure comparison,
-  the admission refuses token resume from a picture slot (20917, 20966) and restores only through the hash-checked
-  lookup, so no wrong-answer path; a same-picture follow-up's `own` is the genuine prefix.
-- **INFO-3**: the fetch job's result resolves with `imgs = {}` (session_dir.cpp:989) and the inline `submit_fetch`
-  passes `{}` (20619) - safe as analysed in section 1 (text-only prefetch, causally valid text prefixes), recorded
-  because the fix's comment at 20617-20618 depends on it.
+## 7. Findings
 
-## 8. The manager's card list
+**NIT-1 - trailing newlines dropped.** `engines/qfn/include/strata/kernels/q8_one_copy_rule.hpp:45` and
+`engines/qfn/src/core/q8_one_copy_rule_test.cpp` (end of file) now end without a newline; both base versions ended
+with one (verified with `xxd` on `git show cde67168...:...`; `git diff` marks `\ No newline at end of file` on the
+new side only). Cosmetic, but POSIX text hygiene and some tools concatenate without it - restore the newlines.
 
-The report's list (REPORT-slot-picture-saves.md:83-89) stands as written and complete: (1) the engine build
-(CUDA/HIP) must compile `generate.cpp` after the fix; (2) the vision-smoke `disk` step on a CUDA host, reporting the
-exact "read back" / "restored N tokens" lines and the per-request reuse for the same-picture and another-picture
-follow-ups (the read-back anchor - `sess_event=read`, session_dir.cpp:1204, rendered by serve/qfn_engine.py:870 as
-"reading ... conversation back from disk" - and the reuse line at generate.cpp:28625-28626 were both verified at the
-cited lines); (3) optionally the `release_gate.py` restart-saves step if the manager asks. This review adds nothing
-to it.
+**NIT-2 - the one-copy decision is now evaluated eagerly for every uploaded tensor.**
+`engines/qfn/src/core/native_dense.cpp:395-397` passes `native_q8_0_one_copy()` as an argument, so C++ evaluates
+it for EVERY tensor that reaches the decision - including non-type-8 tensors (a Q4_K/Q6_K `attn_qkv`, an
+ineligible-shape Q8_0) - where the old code short-circuited it behind `packable`
+(`packable && native_q8_0_one_copy() && ...`). The decision result is identical (the function is a cached static,
+pure w.r.t. env; `q8_one_copy_matrix_ok`'s internal `&&` no longer guards anything), but the first call now
+initialises `native_q8_0_one_copy()`'s static earlier: on CUDA that evaluates `q8_sm60_on()`
+(native_mmvq.cu:1973-2009), which queries the device per device and emits the one-shot "saguaro q8 sm60: ... on by
+default on this Pascal card" line (:1999-2004) - so on a Pascal box with SAGUARO_Q8_SM60 unset, when an eligible
+non-type-8 tensor precedes the first type-8 tensor in file order (pack-dependent), that pre-existing line can now
+print at an earlier tensor within the same load loop. Log ordering only; this feature's own output is unchanged
+(feature off: nothing prints). If byte-stream purity on the OFF path is wanted, keep the decision in the header
+but let the caller short-circuit: `const bool one_copy = packable && strata::kernels::q8_one_copy_matrix_ok(...)`
+(the first operand is already `packable`, so the call stays lazy) - or reorder the parameters. Not blocking.
+
+**INFO-1** - the CUDA feature-ON log line's wording changed ("N of M", :590-592): the only user-visible CUDA
+change, disclosed in the report's behaviour matrix; feature-off is silent as before. No action.
+
+**INFO-2** - report §3 calls the implemented log line "the plan's line"; the plan's literal wording was "Q8
+one-copy: N of 50 matrices, +X MiB experts". The implemented line (:585-588) carries the same information (N of M,
+X MiB of VRAM freed for the expert cache, plus the =0 hint). Wording deviation only.
+
+**INFO-3** - off-card coverage boundary: the unit test pins the decision functions (29 checks); the wiring in
+native_dense.cpp and the HIP branch of native_mmvq.cu have no committed automated off-card test (the coder's
+scratch parse check is scratch-only by design). Disclosed in the report (§7, §9) and consistent with the plan's
+off-card scope - this box has no ROCm (verified: no `hipcc`, no `/opt/rocm`; tools/hip_syntax_check.py needs
+ROCm's clang, tools/check_hip_compat.py scans the top tree's MAYA_USE_HIP names, not engines/qfn). The HIP compile
+is card-list item 1 below.
+
+**INFO-4** - a third "asked for but none took it" case stays silent: HIP, SAGUARO_Q8_ONE_COPY=1, but the packed
+kernel is off (SAGUARO_Q8_PACKED=0 or SAGUARO_GFX12_DEFAULTS=0) -> `native_q8_0_one_copy()` false (:596) -> no
+note, no one-copy line. An operator-contradictory configuration (one copy needs the packed kernel as its decode
+reader), so acceptable; recorded because the note's stated purpose (:597-598) is exactly to prevent a silent
+no-op.
+
+## 8. Tests - re-run here, one at a time, CPU only (the plan's named modules)
+
+- **`q8_one_copy_rule_test`** (the plan's "unit tests for the selection logic"): rebuilt from the committed source
+  (`g++ -std=c++20 -Wall -Wextra -Iengines/qfn/include engines/qfn/src/core/q8_one_copy_rule_test.cpp`, binary in
+  scratch/review-q8oc/), run: `q8_one_copy_rule_test: ok`, rc 0, zero warnings. The 29 checks count out in the
+  diff: 7 model-gate (unchanged) + 8 prompt-guard + 14 combined-decision, including the two invariants that matter
+  (CUDA == HIP whenever the MMQ path is off; the guard fires only on HIP with SAGUARO_DENSE_MMQ=1). The target is
+  registered in the build (CMakeLists.txt:1863-1865).
+- **`tools/check_non_linux.py`**: "30 of 31 source(s) checked ..., 1 skipped", rc 0 - the report's numbers
+  reproduce. The skip is mtp.cpp, pre-existing (no third_party/llama.cpp checkout on this box; the tool names it).
+  native_dense.cpp is among the 30 (engines/qfn/metal/CMakeLists.txt:97), so the committed file compiles in both
+  worlds and its strata:: symbols match.
+- **The plan's HIP syntax check**: NOT available here - `hipcc -fsyntax-only` impossible (no hipcc, no /opt/rocm;
+  verified), and the repo's engine-internal HIP compile check is tools/qfn/build_hip.sh (docs/DIVERGENCE.md:736-738,
+  the qfn-hip-compile CI job's own check), which needs ROCm. Left to the manager, card-list item 1. The report's
+  account of why (mangonel is the 4x T4 CUDA host) is accurate.
+- Not run: `tools/test_settings_doc.py` (the plan names no doc test; the SETTINGS.md row was verified by eye -
+  well-formed, accurate, matches the implemented log line). No GPU test binary, no engine, no nvidia-smi: nothing
+  that touches a card was run (section 9 lists what is owed on a card).
+
+## 9. The manager's card list (GPU tests left to the manager - none run here)
+
+1. **HIP compile of this branch**: `tools/qfn/build_hip.sh scratch/qfn-hip-gfx12` (or the qfn-hip-compile CI job);
+   must print `QFN HIP BUILD OK`. The first compile of native_mmvq.cu's HIP branch (:2404-2425) and native_dense.cpp's
+   HIP log branch (:584-588, :595-604) off a CUDA box.
+2. **Mortar A/B on the RX 9070 XT** (report §8 steps 2-4): arm A (1.3.7 defaults, two-copy) vs arm B
+   (`SAGUARO_Q8_ONE_COPY=1`, SAGUARO_DENSE_MMQ unset), same greedy prompt. Expect in B:
+   `saguaro: Q8 one-copy: 50 of 50 dense Q8_0 matrices kept as packed planes only ... 510.0 MiB of VRAM freed for
+   the expert cache` and the expert-cache line (generate.cpp:8465-8467) back at ~3922 slots (from ~3658); no
+   `native MMVQ: a one-copy Q8_0 matrix ... has no kernel` / `native_q8_0_f32: ... has no GGUF blocks` throw;
+   coherent answer. Wording may differ from A where an expert flips VRAM<->CPU (report §6) - expected, not a fail.
+3. **Negative check** (report §8 step 5): `SAGUARO_Q8_ONE_COPY=1 SAGUARO_DENSE_MMQ=1` -> the "asked for but no
+   matrix took it (SAGUARO_DENSE_MMQ=1: ...)" line and the cache unchanged - the guard holds.
+4. **Optional**: q8_one_copy_parity adapted for HIP (report open question 4 - build under HIP, set both switches,
+   skip the 9 shapes `native_q8_0_packed_eligible` declines; the 5 remaining are the Qwen4-relevant ones) for a
+   synthetic bitwise A/B on gfx12.
+5. **(Unchanged from 1.3.7)** the 9070 XT stack A/B the gfx12 defaults owe (arch_defaults.cpp:38-40): one copy does
+   not touch it, but a run with SAGUARO_Q8_ONE_COPY=1 would re-measure it with the expert cache at ~3922 slots.
+
+## 10. Paths, secrets, commit hygiene
+
+No paths outside the repo and no secret-shaped strings in the diff (scanned `/data|/tmp|/home|/opt|password|secret|
+api[_-]?key|PRIVATE KEY` - the only hits are the prose word "token(s)" in the REPORT and SETTINGS.md context).
+Per-part commits touch exactly their named files (`git show --stat`: `ef91731d47` -> the rule header + its test,
+`45e2c7a629` -> native_mmvq.cu + native_dense.cpp + native_mmvq.hpp, `fac327253e` -> docs/SETTINGS.md,
+`1aad3c0c33` -> the REPORT only, force-added past the shared info/exclude that names it, the house way); no
+Co-Authored-By / Claude-Session / Assisted-by / Signed-off trailer in any of the four; PLAN-gfx12-q8-onecopy.md
+left untracked (excluded past info/exclude:1148) as the plan says. `git diff --check` clean.
 
 ---
 
-This review's runs, off-card CPU only, one at a time: `turn_save_test` 131 checks rc 0, `session_dir_test` 191 checks
-rc 0 (the build's binaries, current with HEAD per `ninja -n`). The C++ engine change was read, not compiled
-(`generate.cpp` needs the card box; the report's syntax-check claim stands as disclosed). No GPU touched (no CUDA/HIP
-binary, no engine, no `nvidia-smi`); no sub-agents; no questions asked; relative paths only, no `cd`, no `git stash`,
-no `git add -A`. REVIEW-RESULT.md is the only file written and committed (force-added past the shared info/exclude
-that names it at line 42, the house way); nothing else edited or committed; scratch files under `scratch/`
-(review_generate.diff, review_full.diff, review_turn_save.stderr, review_session_dir.stderr).
+This review's runs, off-card CPU only, one at a time: `q8_one_copy_rule_test` 29 checks rc 0 (fresh build from the
+committed source), `tools/check_non_linux.py` 30 of 31 rc 0. The C++ engine change was read, not compiled (no
+ROCm here; the report's parse-check claim stands as disclosed, the card box must compile - item 1 above). No GPU
+touched (no CUDA/HIP binary, no engine, no nvidia-smi); no sub-agents; no questions asked; relative paths only, no
+`cd`, no `git stash`, no `git add -A`. REVIEW-RESULT.md is the only file written and committed (force-added past
+the shared info/exclude that names it at line 42, the house way); nothing else edited or committed; scratch files
+under `scratch/review-q8oc/`.
