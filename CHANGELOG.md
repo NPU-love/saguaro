@@ -19,7 +19,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.7 (release candidate rc4, 2026-12-12)
+### Saguaro 1.3.7 (release candidate rc5, 2026-12-12)
 
 - **Fixed: a full card, a missing Python package or a drafter on the wrong card could end the engine instead of one request** - a
   layer split's later card keeps a priced workspace for the windows it captures on first use and refuses at start, naming the card
