@@ -451,6 +451,16 @@ bool fuse_hits_on() {
 #endif
 }
 
+// port-zerocopy-combine (Strata PR #9539, combine half - upstream's STRATA_ZERO_COPY_COMBINE, our prefix):
+// SAGUARO_ZERO_COPY_COMBINE - the combine kernel reads the CPU's missed rows straight from the pinned m_ymiss_
+// block and the GPU's hit rows from hit_out, so the window's copy_rows_from_mapped launch and the parts_out
+// VRAM round-trips are gone.  Opt-in, 0-ULP per upstream's measurement on VRAM-constrained cards; the fused
+// hits path's values are unchanged (a hit row's part is 0.0f + hit, bitwise the zeroed row plus the add).
+bool zero_copy_combine_on() {
+    static const bool on = [] { const char* v = std::getenv("SAGUARO_ZERO_COPY_COMBINE"); return v != nullptr && std::atoi(v) != 0; }();
+    return on;
+}
+
 bool one_token_self_commit() {
 #if defined(SAGUARO_USE_HIP)
     static const bool on = [] {
@@ -2627,12 +2637,25 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             // pcie_frac 0), so its launch is kPcieGroupRows block rows striding over the groups, not cap of them
             grouped(p_ptr2, p_start2, p_counts + 2, kPcieGroupRows, hit_out);
             stamp(l, 22, grp);
+            // port-zerocopy-combine (Strata PR #9539, combine half): with SAGUARO_ZERO_COPY_COMBINE the combine
+            // that follows reads the CPU's missed rows straight from the pinned m_ymiss_ block and the GPU's hit
+            // rows from hit_out, so this window's copy launch and the parts_out VRAM round-trips are gone.  0-ULP:
+            // a hit row's part is 0.0f + hit (bitwise the zeroed row plus moe_hit_add's add), a miss row the same
+            // values the copy moved.
+            const bool fuse_rows = fuse_rows_on() && !prof_on_ && !remote_opt_ && dec_batch && m_bal_ == nullptr;   // 143-amdk
+            const bool combine_hits_ok = !prof_on_ && !remote_opt_ && !sg_gated_[grp] && dec_batch && n > 1 &&
+                                         native_moe_combine_enabled() && (((uintptr_t) hit_out) & 15u) == 0;
+            const bool zc_here = zero_copy_combine_on() && combine_hits_ok && m_ymiss_ != nullptr && !device_plan_ && !fuse_rows &&
+                                 native_moe_combine_hits_supported(m_ymiss_ + (size_t) tb * K * N, shared_ + tb * N, bo_ + tb * N, N, K, n);
+            // 143-amdk: the add of the GPU's hit rows is done by the combine that follows (one launch fewer)
+            hits_in_combine = zc_here ||
+                              (fuse_hits_on() && combine_hits_ok && n <= 8 &&
+                               native_moe_combine_hits_supported(parts_ + (size_t) tb * K * N, shared_ + tb * N, bo_ + tb * N, N, K, n));
             if (device_plan_) {   // no CPU share when the device planned the group: its rows are zeros
                 wait_flag_ge_or(m_flag_, ring, skip_ + grp, cs);
                 copy_or_zero_from_mapped(parts_out, m_ymiss_ + (size_t) tb * K * N, (long long) n * K * N,
                                          skip_ + grp, ring, cs);
             } else {
-                const bool fuse_rows = fuse_rows_on() && !prof_on_ && !remote_opt_ && dec_batch && m_bal_ == nullptr;   // 143-amdk
                 if (!fuse_rows) {
                     if (m_bal_ != nullptr)   // set_pcie_balance: ... and ends as it waits for the CPU's rows
                         wait_flag_ge_stamped(m_flag_, ring, m_bal_ + ((int64_t) sidx * 2 + grp) * 4 + 2, nullptr, cs);
@@ -2640,7 +2663,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         wait_flag_ge(m_flag_, ring, cs);           // the CPU's share is in the mapped rows
                 }
                 stamp(l, 23, grp);
-                if (remote_opt_)   // #578: the helper's rows come back reduced; skip them as well
+                if (zc_here) {   // zero-copy combine: combine_k10_vec4_hits reads CPU misses directly from m_ymiss_ and GPU hits from hit_out
+                } else if (remote_opt_)   // #578: the helper's rows come back reduced; skip them as well
                     remote_opt_->copy_rows(parts_out, m_ymiss_ + (size_t) tb * K * N, tb, n, p_dst, p_counts + 1, cs);
                 else if (fuse_rows)   // the wait folded into the copy's blocks
                     copy_rows_from_mapped_after(m_flag_, ring, parts_out, m_ymiss_ + (size_t) tb * K * N, (int64_t) n * K, N,
@@ -2651,11 +2675,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 else
                     copy_from_mapped(parts_out, m_ymiss_ + (size_t) tb * K * N, (int64_t) n * K * N, cs);
             }
-            // 143-amdk: the add of the GPU's hit rows is done by the combine that follows (one launch fewer)
-            hits_in_combine = fuse_hits_on() && !prof_on_ && !remote_opt_ && !sg_gated_[grp] && dec_batch && n > 1 &&
-                              native_moe_combine_enabled() && n <= 8 &&
-                              native_moe_combine_hits_supported(parts_ + (size_t) tb * K * N, shared_ + tb * N, bo_ + tb * N, N, K, n);
             if (!hits_in_combine) moe_hit_add(parts_out, hit_out, p_dst, p_counts + 1, cap, N, cs);
+            if (zc_here) parts_out = m_ymiss_ + (size_t) tb * K * N;   // the combine reads the CPU's rows in place
         }
         // Same condition as `sh_fork` above, which is per group and out of scope here: wait only when the fork
         // actually ran (a wait on an event never recorded is a no-op, but saying it outright reads better).
@@ -2669,7 +2690,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         } else
         if (hits_in_combine) {
             try {
-                native_moe_combine_multi_hits_added(parts_ + (size_t) tb * K * N, hit_out, p_dst, p_counts + 1, w_ + tb * K,
+                native_moe_combine_multi_hits_added(parts_out, hit_out, p_dst, p_counts + 1, w_ + tb * K,
                                                     shared_ + tb * N, bo_ + tb * N, N, K, n, cs);
             } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
         } else
