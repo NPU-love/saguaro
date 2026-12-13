@@ -44,7 +44,8 @@ literal, a function name over and over, code lines alike - is not an exact block
 or more, which is what a loop is.
 
 Off: SAGUARO_LOOP_GUARD=0, "loop_guard": false in the run config, or "loop_guard": false in a request (true there turns
-it on for that request when the server has it off).  The hesitation score alone: SAGUARO_LOOP_GUARD_HESITATION=0.
+it on for that request when the server has it off).  The hesitation score alone: off by default (1.3.8's
+integration default), SAGUARO_LOOP_GUARD_HESITATION=1 turns it on.
 """
 from __future__ import annotations
 
@@ -80,7 +81,8 @@ PENALTY_N_MAX = 4096    # (the engines count at most this many: server.PENALTY_W
 # scored: at least HES_SHORT_MIN of them must be short prose (<= HES_SHORT_CHARS characters, <= HES_SHORT_WORDS
 # words; fenced and indented code, JSON and list lines skipped), and the score - how much of the window repeats and
 # how few distinct words it carries - must reach HES_THRESHOLD.  Then the thinking closes (the guard's own
-# close-thinking path, with nothing dropped and no penalty).  Off: SAGUARO_LOOP_GUARD_HESITATION=0.
+# close-thinking path, with nothing dropped and no penalty).  Off by default (1.3.8's integration default);
+# SAGUARO_LOOP_GUARD_HESITATION=1 turns it on.
 HES_EVERY = 128         # thinking tokens between two looks
 HES_WINDOW = 16         # the last this many non-empty lines
 HES_SHORT_MIN = 15      # ... at least this many of them short prose (PolyStrata's window_lines - 1)
@@ -340,12 +342,14 @@ class Hesitation:
 
 
 def hesitation_on(env=None) -> bool:
-    """The hesitation half of the loop guard: on unless SAGUARO_LOOP_GUARD_HESITATION says 0 / off / false / no /
-    none (the guard itself off turns it off too - the server builds none then)."""
+    """The hesitation half of the loop guard: off unless SAGUARO_LOOP_GUARD_HESITATION says 1 / on / true (the
+    guard itself off turns it off too - the server builds none then).  Default off per the 1.3.8 integration:
+    the port proved no false fire off-card, not exact + faster on the card - the card A/B decides the default
+    before it moves."""
     v = (os.environ if env is None else env).get("SAGUARO_LOOP_GUARD_HESITATION")
     if v is None or not str(v).strip():
-        return True
-    return str(v).strip().lower() not in ("0", "off", "false", "no", "none")
+        return False
+    return str(v).strip().lower() in ("1", "on", "true")
 
 
 # ------------------------------------------------------------------ never inside a tool call

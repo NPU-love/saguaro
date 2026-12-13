@@ -8067,7 +8067,7 @@ class Service:
                     for again in (False, True):
                         # (serve/loop_guard.py; a fresh one for a run again; leaves tool calls alone; the hesitation
                         # score - short prose lines again and again closing the thinking - behind
-                        # SAGUARO_LOOP_GUARD_HESITATION, on unless it says 0/off/false/no/none)
+                        # SAGUARO_LOOP_GUARD_HESITATION, off by default (1.3.8's integration default), 1 turns it on)
                         guard = loop_guard.ToolSafeGuard(self.think_end_id, parser.state == "reasoning",
                                                          piece=self._guard_piece(),
                                                          hesitation=loop_guard.Hesitation()

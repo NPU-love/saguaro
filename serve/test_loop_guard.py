@@ -325,8 +325,8 @@ class Hesitation(unittest.TestCase):
         self.assertIsNone(h.push("w"))
 
     def test_the_off_switch(self):
-        self.assertTrue(LG.hesitation_on({}))
-        self.assertTrue(LG.hesitation_on({"SAGUARO_LOOP_GUARD_HESITATION": ""}))
+        self.assertFalse(LG.hesitation_on({}))                   # (1.3.8's integration default: off until the card
+        self.assertFalse(LG.hesitation_on({"SAGUARO_LOOP_GUARD_HESITATION": ""}))   # A/B proves it)
         for v in ("0", "off", "false", "no", "none", "OFF", " False "):
             self.assertFalse(LG.hesitation_on({"SAGUARO_LOOP_GUARD_HESITATION": v}), v)
         for v in ("1", "on", "true"):
@@ -743,7 +743,8 @@ class Server(unittest.TestCase):
         eng = LoopingEngine(tok, ACTION_STUBS + "\n\n", "\n\n", answer="\n\nThe numbers: 1017, 245.",
                             think_end=think_end)
         svc = self.service(eng)
-        reasoning, content, done, _ = run(svc, thinking=True, max_new=600)
+        with mock.patch.dict(os.environ, {"SAGUARO_LOOP_GUARD_HESITATION": "1"}):   # (off by default: on for the test)
+            reasoning, content, done, _ = run(svc, thinking=True, max_new=600)
         self.assertGreater(len(reasoning), 200)                  # (cut at the close - token 256 - mid-stub)
         self.assertTrue((ACTION_STUBS + "\n\n").startswith(reasoning))
         self.assertEqual(content.strip(), "The numbers: 1017, 245.")
@@ -770,6 +771,21 @@ class Server(unittest.TestCase):
         self.assertEqual(svc.loop_guard_counts["detected"], 0)
         self.assertTrue(reasoning.startswith(ACTION_STUBS))
 
+    def test_the_hesitation_default_off_lets_it_run(self):
+        # (1.3.8's integration default: no switch set, the score is off - the same stub thinking the on-test
+        # closes runs to the cap here; the default is the card A/B's to move, not a serve-side one)
+        tok = Tok()
+        think_end = tok.encode("</think>", parse_special=True)[0]
+        eng = LoopingEngine(tok, ACTION_STUBS + "\n\n", "\n\n", think_end=think_end)
+        svc = self.service(eng)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SAGUARO_LOOP_GUARD_HESITATION", None)
+            reasoning, content, done, _ = run(svc, thinking=True, max_new=450)
+        self.assertEqual(done["finish"], "length")
+        self.assertEqual(len(eng.calls), 1)
+        self.assertEqual(svc.loop_guard_counts["detected"], 0)
+        self.assertTrue(reasoning.startswith(ACTION_STUBS))
+
     def test_the_hesitation_off_switch_reaches_through_the_config_env(self):
         # (the review's MEDIUM-1 route: the config's "env" block - the way docs/SETTINGS.md's table says to pass
         # settings, and how SAGUARO_LOOP_GUARD itself works - reaches the score's own read, the name being in
@@ -792,8 +808,9 @@ class Server(unittest.TestCase):
         # a confirmation) and close nothing
         eng = LoopingEngine(Tok(), "", "", script=ACTION_STUBS + "\n\n" + ACTION_STUBS)
         svc = self.service(eng)
-        reasoning, content, done, _ = run(svc, max_new=2000)
-        self.assertEqual(done["finish"], "stop")
+        with mock.patch.dict(os.environ, {"SAGUARO_LOOP_GUARD_HESITATION": "1"}):   # (the score on: the answer's
+            reasoning, content, done, _ = run(svc, max_new=2000)                    # stubs are what is tested, not
+        self.assertEqual(done["finish"], "stop")                                     # the switch's default)
         self.assertEqual(reasoning, "")
         self.assertIn("Let me run.", content)
         self.assertEqual(len(eng.calls), 1)
