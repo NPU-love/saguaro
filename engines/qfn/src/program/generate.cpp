@@ -18654,6 +18654,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // re-read per member (mtp_pass.hpp's rules).  The per-member residual-rows copy and the lane prefill
             // stay as they are; the round launches after the loop (one round per window, the runner's).
             strata::core::MtpPassRunner::Round pround;
+            std::vector<int> pt;
             for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t) {
                 const int b = G.slot[t];
                 if (L.first[t] < 0 || !bs[(size_t) b].active) continue;
@@ -18688,6 +18689,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     pround.p.push_back(L.pos[L.first[t]]);
                     pround.a.push_back(keep[b] - 1);
                     pround.t.push_back(L.n[t]);
+                    pt.push_back(t);
                     continue;
                 }
                 // alone, a draft is made only while the one before it clears --spec-min-p; beside others all at once
@@ -18715,7 +18717,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     }
                     G.dpass = true;
                     for (int z = 0; z < (int) pround.slot.size(); ++z) {
-                        G.dpend[pround.t[(size_t) z]] = true;
+                        G.dpend[pt[(size_t) z]] = true;
                         ++G.drafting;
                     }
                 } else {
@@ -18734,7 +18736,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                         err.empty() ? "the draft launch failed" : err.c_str());
                             return false;
                         }
-                        G.dpend[pround.t[(size_t) z]] = true;
+                        G.dpend[pt[(size_t) z]] = true;
                         ++G.drafting;
                     }
                 }
