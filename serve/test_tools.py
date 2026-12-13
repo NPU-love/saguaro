@@ -455,5 +455,157 @@ class CallEndRescan(unittest.TestCase):
         self.assertEqual([e.kind for e in out].count("tool_call"), 1)
 
 
+# ---- the arguments a call wrote in a shape its schema does not declare (Strata #6315, #6285) ----------------------
+RUN_COMMANDS = {"name": "run_commands", "parameters": {"type": "object",
+                "properties": {"commands": {"type": "array", "items": {"type": "string"}}}, "required": ["commands"]}}
+SEARCH_QUERIES = {"name": "search", "parameters": {"type": "object",
+                   "properties": {"queries": {"type": "array", "items": {"type": "string"}}}, "required": ["queries"]}}
+COMMAND_AND_TIMEOUT = {"name": "job", "parameters": {"type": "object",
+                       "properties": {"command": {"type": "string"}, "timeout": {"type": "integer"}},
+                       "required": ["command", "timeout"]}}
+DECLARED_ARGUMENTS = {"name": "note", "parameters": {"type": "object",
+                       "properties": {"arguments": {"type": "object"}}, "required": ["arguments"]}}
+TWO_REQUIRED = {"name": "run_commands", "parameters": {"type": "object",
+                "properties": {"commands": {"type": "array", "items": {"type": "string"}},
+                               "timeout": {"type": "integer"}}, "required": ["commands", "timeout"]}}
+# the call forms' closing tags, in pieces so this text carries no literal one (the editing wrappers close on one)
+PE, FE, CE, AVE = "</" + "parameter>", "</" + "function>", "</" + "tool_call>", "</" + "arg_value>"
+
+
+class ArgumentRepair(unittest.TestCase):
+    """Strata #6315 (#6285): a call written in a shape its tool's schema does not declare is read as the call it
+    meant - the final call and the streamed pieces alike - and a call the schema already settles is untouched."""
+
+    def shape(self, text, tools, pieces=(None, 1, 3)):
+        """The parser's view of one call at each feed size: (the final call's arguments, the streamed JSON).  Every
+        split must stream what the final call carries - a client assembles the call from the pieces and never sees
+        the final event's own."""
+        views = []
+        for step in pieces:
+            ev = run(text, step, tools=tools)
+            got = calls(ev)
+            self.assertEqual(len(got), 1, step)
+            views.append((got[0].arguments, json.loads("".join(e.text for e in ev if e.kind == "tool_args"))))
+        for view in views[1:]:
+            self.assertEqual(view, views[0], text)
+        return views[0]
+
+    def test_missing_plural_s(self):
+        """#6285 row 1: `command` for a declared, required array of strings `commands` - the text is the array of
+        one string, in the final call and in the streamed pieces; the ies plural the same (`query` for `queries`)."""
+        body = "<function=run_commands><parameter=command>ls -la" + PE + FE
+        notes = []
+        c = parse_tool_call(body, RUN_COMMANDS, notes)
+        self.assertEqual((c.name, c.arguments), ("run_commands", {"commands": ["ls -la"]}))
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(self.shape("<tool_call>" + body + CE, [RUN_COMMANDS]),
+                         ({"commands": ["ls -la"]}, {"commands": ["ls -la"]}))
+        self.assertEqual(self.shape("<tool_call><function=search><parameter=query>x" + PE + FE + CE,
+                                    [SEARCH_QUERIES]), ({"queries": ["x"]}, {"queries": ["x"]}))
+
+    def test_arguments_envelope(self):
+        """#6285 row 2 and the PR's rounds: the call's parameters inside one `arguments` object, or the envelope
+        carrying the declared array's content itself - as an object, plain text, a list, or JSON text within; an
+        envelope nothing settles stays as written."""
+        for value, want in [('{"commands": ["ls"]}', {"commands": ["ls"]}),
+                            ("docker compose up -d", {"commands": ["docker compose up -d"]}),
+                            ('["ls"]', {"commands": ["ls"]}),
+                            (json.dumps(json.dumps({"commands": ["id"]})), {"commands": ["id"]}),
+                            ('{"foo": "x"}', {"arguments": {"foo": "x"}})]:
+            self.assertEqual(self.shape("<tool_call><function=run_commands><parameter=arguments>" + value + PE + FE
+                                        + CE, [RUN_COMMANDS]), (want, want), value)
+
+    def test_array_of_objects(self):
+        """#6285 rows 3-4: an array of strings written as an array of objects - each object's field named the
+        parameter's singular, or the one string field it carries."""
+        self.assertEqual(self.shape('<tool_call><function=run_commands><parameter=commands>[{"cmd":"ls",'
+                                    '"is_background":false}]' + PE + FE + CE, [RUN_COMMANDS]),
+                         ({"commands": ["ls"]}, {"commands": ["ls"]}))
+        self.assertEqual(self.shape('<tool_call><function=search><parameter=queries>[{"query":"x","path":"y"}]'
+                                    + PE + FE + CE, [SEARCH_QUERIES]), ({"queries": ["x"]}, {"queries": ["x"]}))
+
+    def test_guards_are_left_alone(self):
+        """A write the schema does not settle as a slip stays exactly as written."""
+        # a tool that declares `command` itself has no slip to guess (bash's own declared command)
+        self.assertEqual(self.shape("<tool_call><function=bash><parameter=command>ls" + PE + FE + CE, [TOOLS[1]]),
+                         ({"command": "ls"}, {"command": "ls"}))
+        # a tool with two required parameters: one reading is not settled
+        self.assertEqual(self.shape("<tool_call><function=run_commands><parameter=command>ls" + PE + FE + CE,
+                                    [TWO_REQUIRED]), ({"command": "ls"}, {"command": "ls"}))
+        # a tool that really declares `arguments` keeps it
+        self.assertEqual(self.shape('<tool_call><function=note><parameter=arguments>{"a": "b"}' + PE + FE + CE,
+                                    [DECLARED_ARGUMENTS]), ({"arguments": {"a": "b"}}, {"arguments": {"a": "b"}}))
+        # two strings and no singular field leave the reading open
+        self.assertEqual(self.shape('<tool_call><function=search><parameter=queries>[{"first":"x","second":"y"}]'
+                                    + PE + FE + CE, [SEARCH_QUERIES]),
+                         ({"queries": [{"first": "x", "second": "y"}]}, {"queries": [{"first": "x", "second": "y"}]}))
+
+    def test_no_op_when_matching(self):
+        """The pin: a call the schema already settles parses and streams byte for byte as before, unnoted - with
+        and without a schema."""
+        text = ("<tool_call><function=get_weather><parameter=city>Paris" + PE + "<parameter=days>3" + PE + FE + CE)
+        p = OutputParser(thinking=False, tools=[TOOLS[0]], stream_tools=True)
+        ev = p.feed(text) + p.finish()
+        self.assertEqual(calls(ev)[0].arguments, {"city": "Paris", "days": 3})
+        self.assertEqual(json.loads("".join(e.text for e in ev if e.kind == "tool_args")),
+                         {"city": "Paris", "days": 3})
+        self.assertEqual(p.notes, [])
+        notes = []
+        c = parse_tool_call("<function=get_weather><parameter=city>Paris" + PE + "<parameter=days>3" + PE + FE,
+                            TOOLS[0], notes)
+        self.assertEqual(c.arguments, {"city": "Paris", "days": 3})
+        self.assertEqual(notes, [])
+        self.assertEqual(parse_tool_call("bash<arg_key>command</arg_key><arg_value>ls</arg_value>").arguments,
+                         {"command": "ls"})
+
+    def test_glm_form(self):
+        """GLM's form takes the same repair (the borrowed name between arg_key and arg_value)."""
+        text = "<tool_call>run_commands<arg_key>command</arg_key><arg_value>ls -la" + AVE + CE
+        self.assertEqual(self.shape(text, [RUN_COMMANDS]), ({"commands": ["ls -la"]}, {"commands": ["ls -la"]}))
+
+    def test_both_names_written(self):
+        """A call that also wrote the declared name keeps its own write; the borrowed one goes out as nothing."""
+        text = ("<tool_call><function=run_commands><parameter=commands>[\"a\"]" + PE
+                + "<parameter=command>ls" + PE + FE + CE)
+        self.assertEqual(self.shape(text, [RUN_COMMANDS]), ({"commands": ["a"]}, {"commands": ["a"]}))
+
+    def test_call_ended_inside_the_value(self):
+        """The output ended inside the held parameter's value: the close streams the repair's reading of the text
+        the call has, as it streams any parameter that ended incomplete."""
+        p = OutputParser(thinking=False, tools=[RUN_COMMANDS], stream_tools=True)
+        ev = p.feed("<tool_call><function=run_commands><parameter=command>ls -la") + p.finish()
+        self.assertEqual(json.loads("".join(e.text for e in ev if e.kind == "tool_args")),
+                         {"commands": ["ls -la"]})
+
+
+class RepairOverHttp(unittest.TestCase):
+    """#6315 end to end: an OpenAI client's call carries the repaired arguments - assembled from the streamed
+    pieces, the final event's own (server.py drops the latter for a streamed call)."""
+
+    @classmethod
+    def setUpClass(cls):
+        tok = ByteTokenizer()
+        slip = "<tool_call><function=run_commands><parameter=command>ls -la" + PE + FE + CE
+        cls.svc = Service(MockEngine(tok, "Let me look.</think>\n\n" + slip, max_context=8192), tok,
+                          ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        cls.httpd = serve(cls.svc, port=0)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    post = HttpToolCalls.post
+
+    def test_openai(self):
+        tools = [{"type": "function", "function": RUN_COMMANDS}]
+        code, b = self.post("/v1/chat/completions", {"tools": tools,
+                                                      "messages": [{"role": "user", "content": "ls"}]})
+        self.assertEqual(code, 200, b)
+        fn = b["choices"][0]["message"]["tool_calls"][0]["function"]
+        self.assertEqual((fn["name"], json.loads(fn["arguments"])), ("run_commands", {"commands": ["ls -la"]}))
+
+
 if __name__ == "__main__":
     unittest.main()

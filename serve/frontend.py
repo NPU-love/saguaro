@@ -890,11 +890,201 @@ class MalformedToolCall(ValueError):
         self.body = body
 
 
-def parse_tool_call(body: str, schema: dict | None = None) -> ToolCall:
+def _tool_params(schema):
+    """#6315: the (properties, required) a tool's schema declares; ({}, []) when it declares none."""
+    params = schema.get("parameters") if isinstance(schema, dict) else None
+    if not isinstance(params, dict):
+        return {}, []
+    props = params.get("properties")
+    required = params.get("required")
+    return (props if isinstance(props, dict) else {}), (required if isinstance(required, list) else [])
+
+
+def declared_type(prop):
+    """#6315: a parameter's declared JSON type - its "type", a string or a list of them; None when it names none
+    (an open schema).  (Strata's reads the anyOf / oneOf branches' types too - #2371's machinery; this tree's parser
+    reads the top-level "type" only, so the repair settles a schema only as far as that type names - the safe
+    direction: an anyOf-declared parameter is left as written.)"""
+    if not isinstance(prop, dict):
+        return None
+    t = prop.get("type")
+    return t if isinstance(t, (str, list)) else None
+
+
+def _declares(declared, kind: str) -> bool:
+    return declared == kind or (isinstance(declared, list) and kind in declared)
+
+
+def without_plural(name):
+    """#6315: the parameter name a model writes when it drops the plural of a declared one (`commands` -> `command`,
+    `queries` -> `query`); None when `name` carries no plural to drop."""
+    if not isinstance(name, str) or len(name) < 2 or name.endswith("ss"):
+        return None
+    if name.endswith("ies") and len(name) > 3:
+        return name[:-3] + "y"
+    if name.endswith("s"):
+        return name[:-1]
+    return None
+
+
+def is_string_array(prop):
+    """#6315: a parameter declared `array` whose items are strings."""
+    if not isinstance(prop, dict) or declared_type(prop) != "array":
+        return False
+    items = prop.get("items")
+    return isinstance(items, dict) and _declares(declared_type(items), "string")
+
+
+def borrowed_parameter(written, props, required):
+    """#6315: the declared parameter a `<parameter=WRITTEN>` opener means when the model wrote its name without the
+    plural `s`: only when the tool declares exactly one required parameter, that parameter is an array of strings, and
+    WRITTEN is its name minus the `s` (`command` for `commands`, `file` for `files`).  Any other write is left alone: a
+    tool that declares `command` itself has no slip to guess, and neither has one with two required parameters."""
+    if not isinstance(written, str) or not written or written in props or len(required) != 1:
+        return None
+    name = required[0]
+    if not isinstance(name, str) or not is_string_array(props.get(name)) or without_plural(name) != written:
+        return None
+    return name
+
+
+def string_items(value, name):
+    """#6315: an array of strings a model wrote as an array of objects: the object's field named the parameter's
+    singular (`{"query": "x", ...}` for `queries`), or the one string field it carries (`{"cmd": "ls",
+    "is_background": false}`); a string member stays itself.  None when a member leaves the reading open (no such field,
+    or more than one string field)."""
+    singular = without_plural(name)
+    out = []
+    for item in value:
+        if isinstance(item, str):
+            out.append(item)
+            continue
+        if not isinstance(item, dict):
+            return None
+        if singular is not None and isinstance(item.get(singular), str):
+            out.append(item[singular])
+            continue
+        strings = [v for v in item.values() if isinstance(v, str)]
+        if len(strings) != 1:
+            return None
+        out.append(strings[0])
+    return out
+
+
+def repair_arguments(args, schema=None, notes=None):
+    """#6315: the arguments a call wrote in a shape the tool's schema does not declare, read as the call it meant.
+    Three slips, each only when the schema settles the reading:
+      * the call's parameters inside one JSON object under an undeclared `arguments` (the OpenAI call shape),
+      * a parameter named without its plural `s` (borrowed_parameter), its text read as the array of one string,
+      * an array of strings written as an array of objects (string_items).
+    The envelope itself can carry the slips: the parameters inside an undeclared `arguments` object are read with the
+    same rules (the envelope unwraps only when the schema then settles every key), and an envelope that holds a plain
+    string or list is the content of the one declared array-of-strings parameter. A string in the envelope that itself
+    parses as JSON is read as that JSON first: an object or list then settles by the same rules (so the JSON text never
+    becomes a command's own text), and a string it parses to is the array's one string - JSON-level quoting at the
+    envelope's outer level comes off (a quoted command is the same bytes whether it was JSON text or plain text written
+    with stray quotes; quotes further inside parse as nothing and stay). Anything the schema does not settle stays as
+    written; each repair is noted in `notes` (the server's repaired-line, Strata #4427's shape)."""
+    props, required = _tool_params(schema)
+    if not props or not isinstance(args, dict) or not args:
+        return args
+    out = dict(args)
+    inner = out.get("arguments")
+    if inner is not None and "arguments" not in props:
+        held_json = False
+        if isinstance(inner, str):
+            try:
+                parsed = json.loads(inner)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, (dict, list, str)):
+                inner, held_json = parsed, True    # the envelope held JSON text: read it as that JSON
+        if isinstance(inner, dict) and inner and all(k in props for k in inner):
+            del out["arguments"]
+            for k, v in inner.items():
+                declared = declared_type(props.get(k))
+                if isinstance(v, str) and declared is not None and not _declares(declared, "string"):
+                    # (this tree reads a non-string parameter's text as JSON when it parses - parse_tool_call's own
+                    # reading; Strata's coerce_value also reads Python-form numbers and damaged JSON, #5493's
+                    # machinery, not ported: a text the schema does not settle as JSON stays as written)
+                    try:
+                        v = json.loads(v)
+                    except ValueError:
+                        pass
+                out[k] = v
+            if notes is not None:
+                notes.append("an `arguments` object was read as the call's own parameters")
+        elif isinstance(inner, dict) and inner:
+            # the envelope's own parameters written in the slips the call itself makes (the runs behind #6285: most of
+            # its refused calls carried {"arguments": {"command": ...}}): the same rules read the inner mapping, and
+            # the envelope unwraps only when the schema then settles every key of the result
+            cand = dict(inner)
+            for k in [k for k in inner if k not in props]:
+                name = borrowed_parameter(k, props, required)
+                if name is None or name in cand:
+                    cand = None
+                    break
+                v = cand[k]
+                del cand[k]
+                cand[name] = [v] if isinstance(v, str) else v    # borrowed_parameter: the text is the one-string array
+            if cand is not None:
+                for k, v in list(cand.items()):
+                    if isinstance(v, list) and v and any(not isinstance(x, str) for x in v) and is_string_array(props.get(k)):
+                        flat = string_items(v, k)
+                        if flat is None:
+                            cand = None
+                            break
+                        cand[k] = flat
+            if cand is not None and all(k in props for k in cand):
+                out = cand
+                if notes is not None:
+                    notes.append("the slips inside the `arguments` object were read as the call's parameters")
+        elif isinstance(inner, (str, list)) and len(required) == 1 and is_string_array(props.get(required[0])):
+            # the envelope carries the declared array's content itself: its text is the array's one string, its list
+            # is the array (its objects read as the strings they carry); otherwise it stays as written
+            v = [inner] if isinstance(inner, str) else inner
+            if not all(isinstance(x, str) for x in v):
+                flat = string_items(v, required[0])
+                v = flat if flat is not None else None
+            if v is not None:
+                out = {required[0]: v}
+                if notes is not None:
+                    notes.append("the `arguments` envelope carried the declared array's own content")
+        if held_json and out != args and notes is not None:
+            notes.insert(0, "the JSON text in the `arguments` envelope was read as that JSON")
+    borrowed = False
+    for k in [k for k in out if k not in props]:
+        name = borrowed_parameter(k, props, required)
+        if name is None:
+            continue
+        v = out.pop(k)
+        if isinstance(v, str):
+            v = [v]                    # the text is the one-string array the parameter was declared to be
+        if name not in out:            # a call that also wrote the declared name keeps its own write
+            out[name] = v
+            borrowed = True
+    if borrowed and notes is not None:
+        notes.append("a parameter named without its plural `s` was read as the declared one")
+    flattened = 0
+    for k, v in out.items():
+        if isinstance(v, list) and v and any(not isinstance(x, str) for x in v) and is_string_array(props.get(k)):
+            flat = string_items(v, k)
+            if flat is not None:
+                out[k] = flat
+                flattened += 1
+    if flattened and notes is not None:
+        notes.append("an array of objects was read as the strings it carries")
+    return out
+
+
+def parse_tool_call(body: str, schema: dict | None = None, notes: list | None = None) -> ToolCall:
     """A call body -> ToolCall, in GLM's form (`NAME<arg_key>K</arg_key><arg_value>V</arg_value>...`, what GLM-5.x
     writes: issue #5) or Qwen's (`<function=NAME>\\n<parameter=P>\\nVALUE\\n</parameter>...</function>`).  Values are
     JSON-decoded when the tool's schema says the parameter is not a string (or, without a schema, when they parse as
-    JSON objects/arrays/numbers/booleans)."""
+    JSON objects/arrays/numbers/booleans).  #6315: arguments the schema settles a slip on (a parameter named without
+    its plural `s`, an `arguments` envelope, an array of objects read as the strings it carries) are read as the call
+    the model meant - repair_arguments; each repair is noted in `notes` (the server's repaired-line).  A call the
+    schema already settles is untouched."""
     body = body.strip()
     props = ((schema or {}).get("parameters") or {}).get("properties") or {}
     if not body.startswith(FUNC_START):
@@ -917,7 +1107,7 @@ def parse_tool_call(body: str, schema: dict | None = None) -> ToolCall:
             value = rest[:end] if end >= 0 else rest
             rest = rest[end + len(ARG_VAL_END):] if end >= 0 else ""
             args[key] = _arg_value(value, (props.get(key) or {}).get("type"))
-        return ToolCall(name=name, arguments=args)
+        return ToolCall(name=name, arguments=repair_arguments(args, schema, notes))
     if ">" not in body:
         raise MalformedToolCall(body)
     name = body[len(FUNC_START):body.index(">")]
@@ -945,7 +1135,7 @@ def parse_tool_call(body: str, schema: dict | None = None) -> ToolCall:
                 args[pname] = json.loads(value)
             except ValueError:
                 args[pname] = value
-    return ToolCall(name=name, arguments=args)
+    return ToolCall(name=name, arguments=repair_arguments(args, schema, notes))
 
 
 DSML = "｜DSML｜"
@@ -1710,6 +1900,8 @@ class OutputParser:
         # fence, the current line, and the backticks of the current paragraph
         self.fence, self.line, self.ticks = "", "", 0
         self.malformed: list[str] = []   # the bodies of calls that did not parse (#613), for the server's log
+        self.notes: list[str] = []       # #6315 (Strata #4427's line): what the argument repair read of the calls
+        #                               that parsed, for the server's log
         # a call written as markup the parser cannot read (Qwen4's <function> without the '=', PolyStrata PR 598):
         # held here instead of going out as content, so a real call that follows in the same reply drops it rather
         # than the client rendering the dead XML beside a call it already made.  Released as content when the reply
@@ -1797,6 +1989,11 @@ class OutputParser:
         self.sunknown = None
         self.sjval = None            # pieces of an undeclared jstr value, held with its prefix (see _jval)
         self.glm = False             # the call is in GLM's form (NAME<arg_key>..), not Qwen's (<function=NAME>..)
+        self.sschema = None          # #6315: the tool dict of the call being streamed (the repair reads its schema)
+        self.sprops, self.srequired = {}, []
+        self.sset = set()            # #6315: the parameter names this call has written (the borrowed repair's keep)
+        self.sheld_name = None       # #6315: a parameter whose streamed name waits for its value: (kind, written, declared)
+        self.sraw_pname = None       # #6315: the parameter name of the value being streamed raw (the flattening reads it)
         self.vend = "</parameter>"   # what ends the value being streamed
 
     def _start_call(self, name: str, out: list, args) -> None:
@@ -1809,6 +2006,9 @@ class OutputParser:
         parameters = (self.schemas.get(name) or {}).get("parameters") or {}
         props = parameters.get("properties") or {}
         self.sdeclared = {k: (v or {}).get("type") for k, v in props.items()}
+        self.sschema = self.schemas.get(name)   # #6315: the repair's schema - the tool dict as the request declared it
+        self.sprops, self.srequired = _tool_params(self.sschema)
+        self.sset, self.sheld_name, self.sraw_pname = set(), None, None
         self.scheck_unknown = (self.reject_tool_protocol and bool(props)
                                and parameters.get("additionalProperties", False) is False
                                and not parameters.get("patternProperties"))
@@ -1837,6 +2037,49 @@ class OutputParser:
         except ValueError:
             v = whole
         return self._raw_prefix(v) + pieces
+
+    def _repair_hold(self, pname):
+        """#6315: whether a streamed parameter's name waits for its value - one the schema reads differently (a
+        borrowed name, written without the declared plural's `s`, emitted as the declared parameter when its value
+        arrives; an undeclared `arguments`, the envelope a repair can unwrap) - or None when the name streams as
+        written.  A tool whose schema the request did not declare never holds: the repair is a no-op without one."""
+        if not self.sprops or pname in self.sprops:
+            return None
+        borrowed = borrowed_parameter(pname, self.sprops, self.srequired)
+        if borrowed is not None:
+            self.sheld_name = ("borrowed", pname, borrowed)
+        elif pname == "arguments":
+            self.sheld_name = ("envelope", pname, None)
+        else:
+            return None
+        return self.sheld_name
+
+    def _repaired_args(self, v):
+        """#6315: the streamed JSON of a held parameter now that its value has arrived (`v` as the scanner parsed it,
+        or as written when the call ended inside the value): repair_arguments over the one parameter - the borrowed
+        name's declared one, the envelope's unwrapped - emitted as the call's parameters, so the streamed call is the
+        call the final event carries.  The name(s) written join the call's set; a name the schema does not settle
+        streams as written."""
+        kind, pname, declared = self.sheld_name
+        self.sheld_name = None
+        if kind == "borrowed" and declared in self.sset:
+            # the call wrote the declared parameter too: the repair keeps that write (repair_arguments' own rule),
+            # so the borrowed one goes out as nothing here
+            self.sset.add(pname)
+            return ""
+        if kind == "envelope" and self.scheck_unknown and pname not in self.sdeclared \
+                and isinstance(v, str) and _TOOL_PROTOCOL_MARKUP.search(v):
+            raise ValueError("Generated tool call does not match the expected arguments: "
+                             f"undeclared field {pname[:80]!r} contains serialized tool markup")
+        written = {pname: v}
+        fixed = repair_arguments(written, self.sschema)
+        pieces = []
+        for k, val in fixed.items():
+            lead = ("" if self.sfirst else ",") if not pieces else ","
+            pieces.append(lead + json.dumps(k) + ":" + json.dumps(val, ensure_ascii=False))
+            self.sset.add(k)
+        self.sfirst = False
+        return "".join(pieces)
 
     def _scan(self) -> list[Event]:
         """Advance the streaming view of the call body in self.buf (see stream_tools)."""
@@ -1880,20 +2123,23 @@ class OutputParser:
                 if not after[v0:].startswith(ARG_VAL):
                     return out
                 pname = stripped[len(ARG_KEY):k1].strip()
-                prefix = ("" if self.sfirst else ",") + json.dumps(pname) + ":"
-                if self.scheck_unknown and pname not in self.sdeclared:
-                    # Wait for the value before sending an undeclared field to the client.
-                    self.sunknown = (pname, prefix)
-                else:
-                    args(prefix)
-                self.sfirst = False
                 self.sp += (len(rest) - len(stripped)) + k1 + len(ARG_KEY_END) + v0 + len(ARG_VAL)
+                if self._repair_hold(pname) is None:   # #6315: a name the repair rewrites waits for its value
+                    prefix = ("" if self.sfirst else ",") + json.dumps(pname) + ":"
+                    if self.scheck_unknown and pname not in self.sdeclared:
+                        # Wait for the value before sending an undeclared field to the client.
+                        self.sunknown = (pname, prefix)
+                    else:
+                        args(prefix)
+                    self.sfirst = False
+                self.sset.add(pname)
                 if self.sdeclared.get(pname) == "string":
                     args('"')
                     self.ss, self.sval_started = "str", True     # GLM's values are written as they are
                 elif self.dsml is not None:   # DeepSeek's: a string="true" value arrives JSON-quoted, piece by piece
                     self.ss, self.sval_started = "jstr", False
                 else:
+                    self.sraw_pname = pname            # (#6315: the flattening reads the value's parameter)
                     self.ss = "raw"
             elif self.ss == "between":
                 stripped = rest.lstrip()
@@ -1903,13 +2149,16 @@ class OutputParser:
                     if b < 0:
                         return out
                     pname = stripped[11:b]
-                    args(("" if self.sfirst else ",") + json.dumps(pname) + ":")
-                    self.sfirst = False
                     self.sp += b + 1
+                    if self._repair_hold(pname) is None:   # #6315: a name the repair rewrites waits for its value
+                        args(("" if self.sfirst else ",") + json.dumps(pname) + ":")
+                        self.sfirst = False
+                    self.sset.add(pname)
                     if self.sdeclared.get(pname) == "string":
                         args('"')
                         self.ss, self.sval_started = "str", False
                     else:
+                        self.sraw_pname = pname            # (#6315: the flattening reads the value's parameter)
                         self.ss = "raw"
                 elif stripped.startswith("</function>"):
                     args("}")
@@ -1983,7 +2232,14 @@ class OutputParser:
                     v = json.loads(value)
                 except ValueError:
                     v = value
-                args(self._raw_prefix(v) + json.dumps(v, ensure_ascii=False))
+                if self.sheld_name is not None:
+                    args(self._repaired_args(v))       # #6315: the name(s) and value the schema settles
+                elif isinstance(v, list) and v and any(not isinstance(x, str) for x in v) \
+                        and is_string_array(self.sprops.get(self.sraw_pname)):
+                    flat = string_items(v, self.sraw_pname)   # #6315: an array of objects read as its strings
+                    args(self._raw_prefix(v) + json.dumps(flat if flat is not None else v, ensure_ascii=False))
+                else:
+                    args(self._raw_prefix(v) + json.dumps(v, ensure_ascii=False))
                 self.sp += end + len(self.vend)
                 self.ss = "between"
             else:
@@ -2001,7 +2257,10 @@ class OutputParser:
             tail += (self._jval('"') if self.sunknown is not None else "") + '"'
         elif self.ss in ("raw", "jstr"):
             value = self.buf[self.sp:].strip("\n")
-            tail += self._raw_prefix(value) + json.dumps(value)
+            if self.sheld_name is not None:
+                tail += self._repaired_args(value)   # #6315: the held name + the value's text, as the repair reads it
+            else:
+                tail += self._raw_prefix(value) + json.dumps(value)
         tail += "}"
         out.append(Event("tool_args", tail, call=self.scall))
         self.ss = "done"
@@ -2189,7 +2448,7 @@ class OutputParser:
                 body = self.buf[:i]
                 self.buf = self.buf[i + len(self.call_end):]
                 try:
-                    call = parse_tool_call(body, self.schemas.get(call_name(body)))
+                    call = parse_tool_call(body, self.schemas.get(call_name(body)), self.notes)
                 except MalformedToolCall as e:
                     # a call that does not parse never fails the whole answer (#613: 24K tokens lost to one): one
                     # already announced goes out as written so far, marked incomplete (as one the output ended
