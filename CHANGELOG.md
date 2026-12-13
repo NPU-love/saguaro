@@ -36,6 +36,13 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   Tests: `q8il_one_copy_select_test` (the decline rule's truth table, off-card, green) and `mmvq_il_parity`'s new
   one-copy case (bitwise the fallback's at every T and rows choice, the kernel's counter untouched, with the GGUF
   key beside it keeping the kernel - on-card). An IL variant over the planes is a follow-up idea, not this fix.
+- **The Tesla P40's Qwen4 prompt reads get the dense projections' FP16 GEMMs on cuBLAS's FP32 kernel (issue #14;
+  `SAGUARO_DENSE_F32=1` joins the sm_61 defaults table).** On a Pascal card cuBLAS answers the FP16-operand GEMM with
+  its slow `maxwell_sgemm_fp16_64x64` for most chunk sizes; the switch runs the measured dense shapes - Qwen4's
+  8192x2048, 4096x2048 and 2048x4096, from T 256 / 512 / 4096 - as `cublasSgemm` on exact FP32 copies of the FP16
+  operands. The reporter measured it (2x Tesla P40, Qwen4 UD-Q6_K): 8K reads 1295 -> 1328 and 32K 1433 -> 1511 tok/s
+  (+4-5 %), identical greedy answers. The equality belongs to the cuBLAS build, and `gemm_f32_parity` now covers the
+  Qwen4 shapes to pin it on yours; `SAGUARO_SM61_DEFAULTS=0` or `SAGUARO_DENSE_F32=0` keeps the FP16 call.
 
 ### Saguaro 1.3.7 (2026-12-13)
 
