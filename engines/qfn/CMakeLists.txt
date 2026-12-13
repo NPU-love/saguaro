@@ -1968,6 +1968,12 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(q8il_rows_test src/kernels/q8il_rows_test.cpp)
   target_include_directories(q8il_rows_test PRIVATE include)
   add_test(NAME q8il_rows_test COMMAND q8il_rows_test)
+  # the Pascal dp4a tiles' expert table is a kernel parameter carried BY VALUE (issue #13: the dp4a branch used to
+  # hand tile_kernel the address of the prompt path's HOST WeightTab, which the device then dereferenced).  What the
+  # launch holds, pinned on CPU - header-only, no CUDA, no device (header-only, CPU)
+  add_executable(dp4a_tab_test src/kernels/dp4a_tab_test.cpp)
+  target_include_directories(dp4a_tab_test PRIVATE include)
+  add_test(NAME dp4a_tab_test COMMAND dp4a_tab_test)
   # the batch window's row layout (a slot's group of proposed rows, the layer split's hand-off capacity; header-only, CPU)
   add_executable(batch_rows_test tests/core/batch_rows_test.cpp)
   target_include_directories(batch_rows_test PRIVATE include)
