@@ -14,7 +14,7 @@ inline bool slot_ids_continue(const std::vector<int32_t>& ids, const std::vector
 }
 
 /// A slot's conversation `held` is saved before `next` overwrites the slot, unless it is not kept (`cached` false:
-/// running, tainted, pictures, half written), the request writing the slot continues from this slot
+/// running, tainted, half written), the request writing the slot continues from this slot
 /// (`from_this_slot`: the same conversation, perhaps from its turn checkpoint), `next` continues it, or one of
 /// `others` (the other slots that will be saved in their turn) holds it or more.
 inline bool slot_persist_wanted(bool cached, bool from_this_slot, const std::vector<int32_t>& held,
