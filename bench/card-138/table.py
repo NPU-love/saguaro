@@ -103,7 +103,7 @@ def row(port, host, fig, band=2.0, note=""):
                exact, v, note or "-"))
 
 
-def keep_drop_line(port, host, fig, band=2.0):
+def keep_drop_line(port, host, fig, band=2.0, planned=False):
     """The plan's second output: one line per port saying what to do with the switch."""
     v = verdict(fig, port, band)
     sw = port.get("switch")
@@ -112,6 +112,9 @@ def keep_drop_line(port, host, fig, band=2.0):
     if v == "NO-SWITCH":
         return "%s/%s: no switch - nothing to grade; its figures ride the baseline load" % (host, port["name"])
     if v == "NOT-MEASURED":
+        if planned:
+            return ("%s/%s: PLANNED - the batch has not run; the schedule above is what would produce its "
+                    "figures" % (host, port["name"]))
         return "%s/%s: NOT MEASURED - the load did not produce figures; re-run it" % (host, port["name"])
     if v == "NEEDS-KL":
         return ("%s/%s: NEEDS THE KL GATE - the port does not claim byte-equal answers; the speed and the "
@@ -129,7 +132,7 @@ def keep_drop_line(port, host, fig, band=2.0):
             (host, port["name"], fig.get("decode_delta") or 0.0))
 
 
-def render(host, rows, band=2.0, title=None):
+def render(host, rows, band=2.0, title=None, planned=False):
     """The host's table + its keep/drop lines.  `rows` is [(port, fig, note)]."""
     out = [title or ("# card-138 on %s" % host), "", ROW_HEAD, ROW_SEP]
     for port, fig, note in rows:
@@ -138,7 +141,7 @@ def render(host, rows, band=2.0, title=None):
     out.append("## keep / drop")
     out.append("")
     for port, fig, note in rows:
-        out.append("- " + keep_drop_line(port, host, fig, band))
+        out.append("- " + keep_drop_line(port, host, fig, band, planned))
     return "\n".join(out) + "\n"
 
 

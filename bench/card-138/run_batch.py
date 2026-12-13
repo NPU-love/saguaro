@@ -457,7 +457,9 @@ def main(argv=None) -> int:
         print()
 
     planned = [(p, None, "") for p in rows]
-    print(table.render(host, planned, args.band, title=None))
+    print(table.render(host, planned, args.band,
+                       title="# card-138 on %s - PLANNED (dry run: nothing measured yet)" % host,
+                       planned=True))
 
     if args.dry_run:
         print("dry-run: nothing built, nothing run, no card touched, no /tmp written, no clock command.")
