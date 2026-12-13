@@ -7,6 +7,10 @@
 
 Endpoints: POST /v1/chat/completions and /v1/responses (OpenAI, stream and non-stream), POST /v1/messages (Anthropic, stream and
 non-stream), POST /tokenize and /detokenize, GET /v1/models, GET /models, GET /props, GET /slots, GET /health, GET /mcp. One sequence at a time behind a FIFO (plan: one resident sequence).
+With --slot-save-path DIR (also "slot_save_path" in the config): POST /slots/0?action=save|restore {"filename": NAME} (llama-server's
+disk-session API, Strata PR #9483's server half) - the conversation the engine holds goes to or comes back from DIR/NAME between
+two requests; an engine without session files (the line driver, the mock) or running parallel requests (the QFN engine refuses
+session files with --batch) answers 501.
 Tools from MCP servers (serve/mcp.py, `"mcp_servers"` in the config or --mcp-config) are offered only to requests that
 ask for them with `"strata_mcp": true` - the web app does; other clients see exactly the API they always saw.
 Images (optional, when the config has a "vision" entry): OpenAI image_url parts and Anthropic image blocks (base64
@@ -287,6 +291,9 @@ IM_END = "<|im_end|>"
 IMAGE_PAD = "<|image_pad|>"
 VISION_START = "<|vision_start|>"
 CTX_SLACK = 8               # `saguaro-glm --serve` rejects prompt + max_new + 8 > context: keep the same margin here
+# POST /slots save|restore waits the engine this long for its FIFO to free (a request in flight finishes first, as
+# everywhere else); past that the answer is a 503 the client may retry (Strata PR #9483's CONTROL_WAIT_S shape).
+SLOT_FILE_WAIT_S = 30.0
 # PLAN-context-panel-idle: the conversation-row states that are not what the engine holds now - a released row it
 # parked or saved on disk and gave its K/V back (the panel counts neither in Used).  PLAN-context-panel-held: the
 # rows carry an explicit `held` figure now, and these states are the fallback for rows built without it (an "idle"
@@ -957,6 +964,19 @@ def error_body(e: Exception, kind: str = "invalid_request_error") -> dict:
     if getattr(e, "code", None):
         err["code"] = e.code
     return {"error": err}
+
+
+def slot_filename_problem(name) -> str | None:
+    """POST /slots save|restore's "filename" (llama-server's): a plain file name inside the save folder - the server
+    joins it to --slot-save-path itself, so a path, a ".." or a control character is refused here, not sent to the
+    engine.  None when the name is one."""
+    if not isinstance(name, str) or not name.strip():
+        return 'the request must name the file ("filename": NAME inside the save folder)'
+    if len(name) > 255 or any(ord(c) < 32 for c in name):
+        return "an invalid file name"
+    if name in (".", "..") or "/" in name or "\\" in name or os.path.isabs(name):
+        return "the file name must be a plain name inside the save folder (no path, no \"..\")"
+    return None
 
 
 # saguaro-ik2's ERR after which it ends (a GPU failure in a request: cu_fail), so the server starts a fresh one
@@ -4135,6 +4155,8 @@ class Service:
         # pages on OTHER origins allowed to call /v1/* from a browser (CORS; the config's "cors_origins"): exact origins
         # like "http://127.0.0.1:8090", or "*" for every page.  Empty = no CORS headers at all.
         self.cors_origins: list[str] = []
+        self.slot_save_path = None                       # --slot-save-path / "slot_save_path": POST /slots save|restore
+        #                                             #  (llama-server's disk-session API) is off without it (501)
         self.status = {"busy": False, "queued": 0}      # GET /status: what the model is doing right now
         self.active = 0                                 # requests with the engine now (several: READY multi=<n>)
         self.current_requests: set[RequestStat] = set()  # the requests decoding now: first token to the end of run()
@@ -10327,6 +10349,9 @@ def make_handler(svc: Service):
                 if path == "/v1/strata/cancel":
                     self._job_cancel()
                     return
+                if path.startswith("/slots/") and len(path) > 7:
+                    self._slot_file(path[7:])            # POST /slots/<0|auto>?action=save|restore (below)
+                    return
                 # under a supervisor (llama-swap: it starts, stops and switches the models, and owns their configs):
                 # what would restart this server, move it or rewrite a config is refused - said, not attempted
                 # (F7: /api/savings/live is NOT here - the live-prices switch needs no restart: it applies at once,
@@ -10516,6 +10541,74 @@ def make_handler(svc: Service):
                 # a field of the wrong shape (Strata: a 400 with the traceback in the log, not a dropped connection)
                 traceback.print_exc()
                 self._fail(400, "invalid_request_error", f"malformed request ({type(e).__name__}: {e})")
+
+        def _slot_file(self, slot_id: str):
+            """POST /slots/<0|auto>?action=save|restore {"filename": NAME} - llama-server's disk-session API (the
+            server half of Strata PR #9483): the conversation the engine holds is written to, or read back from,
+            --slot-save-path/NAME between two requests.  The QFN driver's session_file (serve/qfn_engine.py) sends the
+            engine's SAVE / RESTORE lines and reads SAVED / RESTORED / SERR; an engine without them (the line driver,
+            the mock) or running parallel requests - the QFN engine refuses session files with --batch, and this tree
+            has no BSAVE / BRESTORE for its slots - is told 501 without a line being sent.  A request in flight is
+            waited for first (the FIFO), then 503.  Nothing is written without --slot-save-path: the feature is off
+            by default."""
+            from serve import qfn_engine as QE
+
+            def error(code, kind, message):
+                self._json(code, {"error": {"type": kind, "message": message}})
+
+            action = (parse_qs(urlsplit(self.path).query).get("action") or [""])[0]
+            try:
+                req = json.loads(self._body() or b"{}")
+            except ValueError:
+                error(400, "invalid_request_error", "the request body must be a JSON object")
+                return
+            if not isinstance(req, dict):
+                error(400, "invalid_request_error", "the request body must be a JSON object")
+                return
+            if not svc.slot_save_path or not hasattr(svc.engine, "session_file"):
+                error(501, "invalid_request_error",
+                      "slot save/restore is disabled (start the server with --slot-save-path DIR)")
+                return
+            if int(getattr(svc.engine, "batch", 0) or 0):
+                error(501, "invalid_request_error",
+                      'slot save/restore is not available with parallel requests ("parallel" / --batch)')
+                return
+            if slot_id not in ("0", "auto"):
+                error(400, "invalid_request_error", "this server has one slot: 0")
+                return
+            if action not in ("save", "restore"):
+                error(400, "invalid_request_error", "action must be save or restore")
+                return
+            why = slot_filename_problem(req.get("filename"))
+            if why:
+                error(400, "invalid_request_error", why)
+                return
+            filename = req["filename"]
+            path = os.path.join(svc.slot_save_path, filename)
+            if action == "restore" and not os.path.isfile(path):
+                error(404, "invalid_request_error", f"no session file {filename}")
+                return
+            if not svc.fifo.acquire(timeout=SLOT_FILE_WAIT_S):
+                error(503, "server_error", "a request is still running; try again when it has finished")
+                return
+            try:
+                r = svc.engine.session_file(action, path)
+                out = ((200, {"id_slot": 0, "filename": filename, "n_saved": r["tokens"], "n_written": r["bytes"],
+                              "timings": {"save_ms": r["ms"]}}) if action == "save" else
+                       (200, {"id_slot": 0, "filename": filename, "n_restored": r["tokens"], "n_read": r["bytes"],
+                              "timings": {"restore_ms": r["ms"]}}))
+            except QE.SessionRefused as e:                 # the engine refused or failed the file and is still in step
+                body = error_body(e, "invalid_request_error" if e.status < 500 else "server_error")
+                if e.published:
+                    body["error"]["published"] = True
+                out = (e.status, body)
+            except (QE.EngineDied, EngineDied) as e:
+                out = (503, {"error": {"type": "server_error", "message": f"{e}; the next request restarts it"}})
+            except ValueError as e:
+                out = (400, error_body(e))
+            finally:
+                svc.fifo.release()
+            self._json(out[0], out[1])
 
         def _props(self):
             model = parse_qs(urlsplit(self.path).query).get("model", [svc.model])[0]
@@ -12464,6 +12557,11 @@ def main() -> int:
     ap.add_argument("--fit-max-tokens", action="store_true",
                     help="clamp max_tokens to the remaining context instead of rejecting the request "
                          "(default: reject with 400, like llama.cpp; also \"fit_max_tokens\": true in the config)")
+    ap.add_argument("--slot-save-path", default=None, metavar="DIR",
+                    help="enable POST /slots/0?action=save|restore {\"filename\": NAME} (llama-server's API): the "
+                         "conversation the engine holds, to or from DIR/NAME between two requests (also "
+                         "\"slot_save_path\" in the config; the QFN engine only - an engine without session files, "
+                         "or one running parallel requests, answers 501)")
     ap.add_argument("--api-key", default=os.environ.get("SAGUARO_API_KEY", ""),
                     help="require this key on /v1/* (Authorization: Bearer ... or x-api-key); several separated by "
                          "commas; also $SAGUARO_API_KEY")
@@ -12674,6 +12772,9 @@ def main() -> int:
     if getattr(engine, "multi", 0) > 1:                 # n conversations at once: n places in the FIFO
         svc.fifo.set_capacity(engine.multi)
         print(f"[saguaro] {engine.multi} conversations at once (--parallel)", flush=True)
+    svc.slot_save_path = a.slot_save_path or cfg.get("slot_save_path")   # POST /slots save|restore (off without it)
+    if svc.slot_save_path:
+        print(f"[saguaro] slot save/restore: on (POST /slots/0?action=save|restore -> {svc.slot_save_path})", flush=True)
     svc.start_vision_idle()                              # (the elastic QFN encoder's idle stop; a no-op for the rest)
     if "reasoning_effort" not in cfg and a.engine == "maya":   # (a config without one: the model's own level)
         cfg = dict(cfg, reasoning_effort=maya_quants.model_defaults(cfg)[1])
