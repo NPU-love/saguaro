@@ -423,6 +423,7 @@ int main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
             check(ta->saved_tokens.load() == 4000 && tb->saved_tokens.load() == -1, "handover: both saves wait out the delay");
             check(sd.land_turn(ta), "handover: A's queued save is found (persist_slot writes nothing of its own)");
+            check(sd.land_turn(ta) || ta->saved_tokens.load() == 5200, "handover: the reset's second land_turn");
             sd.cancel_turn(ta.get(), "went away");   // (a later cancel - the old reset's - leaves a landed save)
             for (int i = 0; i < 200 && ta->saved_tokens.load() != 5200; ++i)
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -435,6 +436,12 @@ int main() {
                   "handover: A's next turn reuses all 5,200 tokens from the folder (not 0)");
             check(tb->saved_tokens.load() == -1, "handover: B, queued ahead of A, keeps its delay");
             check(heard("turn save (slot5) lands now: its place is taken"), "handover: the landing is logged");
+            {
+                std::lock_guard<std::mutex> g(said_mu);
+                size_t n = 0;
+                for (const auto& m : said) n += m.find("turn save (slot5) lands now") != std::string::npos;
+                check(n == 1, "handover: logged once, though land_turn may run twice (persist_slot, then reset)");
+            }
             check(!sd.land_turn(ta), "handover: nothing of A is queued any more");
             sd.flush();
             check(tb->saved_tokens.load() == 1500, "handover: B lands at its own time (here: the flush)");
