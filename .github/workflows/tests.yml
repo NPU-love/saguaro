@@ -109,7 +109,7 @@ jobs:
         run: '"$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tools -p "test_*.py"'
 
   # The C++ test suite that needs no GPU: the top-level ctest's CPU registrations (CMakeLists.txt's host-code
-  # blocks - 76 on a Linux runner), configured with no CUDA/HIP and run with the GPU hidden.  The GPU parity
+  # blocks - 84 on a Linux runner), configured with no CUDA/HIP and run with the GPU hidden.  The GPU parity
   # tests, the engine gates and the device selftests stay on the maintainers' cards (CONTRIBUTING.md); this job
   # never configures a toolkit, so it cannot reach them.  engines/qfn's own CPU suite is a follow-up: it builds
   # and runs GPU-free, but its two NUMA-split pool tests (pool_tasks_test, pool_cores_test) assume a single-node

@@ -141,6 +141,7 @@ struct Lane::Impl {
     std::vector<std::thread> th;
     std::vector<int> wnode;   // each worker's node
     int n_nodes = 1, caller_node = 0, caller_core = -1;
+    std::mutex call_mu;   // serializes concurrent callers (e.g. multi-GPU stage_worker threads)
     std::mutex mu;
     std::condition_variable cv;
     const std::function<void(int)>* f = nullptr;
@@ -488,6 +489,7 @@ void Lane::parallel_for(int n, const std::function<void(int)>& f, const std::vec
         for (int i = 0; i < n; ++i) f(i);
         return;
     }
+    std::lock_guard<std::mutex> call_lk(p->call_mu);
     if (p->reserve_mode == LaneReserve::kMeasured) p->watch_load(std::chrono::steady_clock::now());
     if (p->n_nodes == 1 && !node_of) {
         p->direct_n = n;
