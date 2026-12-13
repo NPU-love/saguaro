@@ -888,12 +888,17 @@ bool SessionDir::already_saved(const std::shared_ptr<SessionTurnTrack>& track, c
     return false;
 }
 
-bool SessionDir::turn_in_flight(const std::shared_ptr<SessionTurnTrack>& track) const {
+bool SessionDir::land_turn(const std::shared_ptr<SessionTurnTrack>& track) {
     if (!track) return false;
     std::lock_guard<std::mutex> lk(mu_);
-    for (const auto& j : turn_jobs_)
-        if (j.track == track) return true;
-    return false;
+    size_t last = turn_jobs_.size();
+    for (size_t i = 0; i < turn_jobs_.size(); ++i)
+        if (turn_jobs_[i].track == track) last = i;
+    if (last == turn_jobs_.size()) return false;
+    const auto now = std::chrono::steady_clock::now();
+    for (size_t i = 0; i <= last; ++i) turn_jobs_[i].due = std::min(turn_jobs_[i].due, now);
+    cv_.notify_all();
+    return true;
 }
 
 // F10: the reader pool (submit_fetch / take_fetch_job / fetch_loop).  A returning conversation's file is read on a

@@ -418,7 +418,7 @@ public:
     // and no more.  The write is skipped and the entry stands as saved.  `head` (when given): the file's
     // head, its snapshots' places included - what a read-back matches against, for a caller that must put
     // the file back into the table.  True also when a write of exactly it is queued or running in the
-    // writer (QFN's turn_in_flight: this write is skipped and the in-flight one lands).  False: no file,
+    // writer (QFN's land_turn: this write is skipped and the in-flight one lands).  False: no file,
     // a foreign or damaged one, or a file of another conversation that carries the same name (its head's
     // tokens or picture hashes say so - the name is the tokens' hash only).
     bool already_saved(const std::vector<int>& hist, const std::vector<uint64_t>& sig, Conv* head = nullptr) {

@@ -19343,9 +19343,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                         if (skip) *skip = 1;
                         return true;
                     }
-                    if (sdir->turn_in_flight(hold.track)) {
-                        std::fprintf(stderr, "saguaro batch: slot %d's conversation turn save in flight: no write (%s)\n",
-                                     b, why);
+                    // (its queued turn save lands now: the handover's TurnHold::reset would drop a write-behind
+                    //  save, and the conversation would then be neither parked nor on disk - the 0-reused turns)
+                    if (sdir->land_turn(hold.track)) {
+                        std::fprintf(stderr, "saguaro batch: slot %d's conversation turn save in flight: it lands now, "
+                                             "no write (%s)\n", b, why);
                         if (skip) *skip = 2;
                         return true;
                     }

@@ -239,9 +239,13 @@ public:
     // A park of a conversation this returns true for writes nothing - its file is already there, turn save or not.
     bool already_saved(const std::shared_ptr<SessionTurnTrack>& track, const std::vector<int32_t>& ids,
                        const std::vector<ConversationImageKey>& imgs, bool cvec) const;
-    // Whether a turn save for `track` is still queued for the writer (queued only: a save already mid-write is not
-    // reported, and such a persist_slot falls through to a redundant-but-harmless write).
-    bool turn_in_flight(const std::shared_ptr<SessionTurnTrack>& track) const;
+    // A turn save for `track` still queued for the writer becomes the conversation's only copy: its place is about to
+    // be overwritten (a batch slot taken by another conversation), so its queued saves are made due now - with
+    // every save queued ahead of them, the order kept - and the cancel_turn that follows the handover (TurnHold::
+    // reset, "went away") leaves them to the writer.  Returns whether one was queued (the caller then writes
+    // nothing itself).  Queued only: a save already mid-write is not reported, and such a persist_slot falls
+    // through to a redundant-but-harmless write.
+    bool land_turn(const std::shared_ptr<SessionTurnTrack>& track);
     // F10: queue the file a request's prompt continues for the reader pool (the stdin reader calls this when a
     // text GEN/BGEN line arrives, so several returning conversations' files read together while the serve loop is
     // still on another request).  nullptr when the folder has no reader pool (fetch_threads 0) or the ids are

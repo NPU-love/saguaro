@@ -381,6 +381,21 @@ int main() {
             check(sd.files() == 1 && tr3->gapped.load() && tr3->saved_tokens.load() == -1,
                   "go-away drops the one-shot's whole capture: its file is never written");
             check(event_has("sess_why=went away"), "the go-away drop is noted");
+            // a slot taken by another conversation: persist_slot lands the queued save (land_turn) instead of
+            // writing, so the handover's go-away that follows must leave it - the conversation's only copy (the
+            // 0-reused next turns of the 1.3.7-rc8 Mac load: the save was skipped for it, then dropped)
+            Live live4;
+            live4.turn(0, 2500, 4);
+            auto tr4 = std::make_shared<SessionTurnTrack>();
+            SessionTurnJob j6;
+            j6.turn = live4.capture(0); j6.track = tr4; j6.seq = 1; j6.base_seq = 0; j6.label = "slot0";
+            sd.write_turn(std::move(j6));
+            check(sd.land_turn(tr4), "land_turn: a queued save of the track -> true (no write of its own)");
+            sd.cancel_turn(tr4.get(), "went away");
+            for (int i = 0; i < 100 && tr4->saved_tokens.load() != 2500; ++i)   // (lands without the 60 s delay)
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            check(!tr4->gapped.load() && tr4->saved_tokens.load() == 2500 && sd.files() == 2,
+                  "land_turn: the handover's go-away leaves the landed save, written before its delay");
         }
         {   // the minimum length: a shorter conversation is not saved at its turns
             SessionDir::Options o3 = o2;
