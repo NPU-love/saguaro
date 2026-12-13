@@ -1,14 +1,19 @@
 """tools/release_gate.py - the deployment gate (docs/RELEASE-CHECKS.md): a real stock deployment of the candidate
-on the four test hosts before any release.  Every release - hotfixes included - starts as a prerelease
-(vX.Y.Z-rcN, VERSION X.Y.Z-rcN, `gh release create --prerelease`); this tool deploys it with the STOCK commands
-into the beta install (/opt/llm/saguaro-beta - a second install beside production: around the steps that load a
-model production is stopped and ALWAYS restored - the plan gate-prod-stop - but the gate never writes into the
-production install, nor uses its ports), runs the gate's per-host steps over ssh, and records a PASS / FAIL / AWAY table.
+on the four test hosts before any release.  Every release - hotfixes included - starts as a prerelease, and the
+early test builds are BETAS: vX.Y.Z-beta.N (VERSION X.Y.Z-beta.N, `gh release create --prerelease`) is where a
+build under test goes, while an rc (vX.Y.Z-rcN) is only a build we would ship as-is if it passes.  This tool
+deploys a candidate with the STOCK commands into the beta install (/opt/llm/saguaro-beta - a second install beside
+production: around the steps that load a model production is stopped and ALWAYS restored - the plan gate-prod-stop
+- but the gate never writes into the production install, nor uses its ports), runs the gate's per-host steps over
+ssh, and records a PASS / FAIL / AWAY table with which kind of prerelease ran recorded in every row.  The
+release-ready check (--release, and the table's release-ready line) requires an RC whose full gate - the soak step
+included - passed on every host: a beta is refused.
 
     python tools/release_gate.py <host> <ref> [--dry-run]        # the gate's steps on one host, over ssh
     python tools/release_gate.py <host> <ref> --away "reason"    # record the host AWAY, run nothing
     python tools/release_gate.py --table [ref]                   # the recorded PASS / FAIL / AWAY table
-    python tools/release_gate.py --release <rc-tag>              # the release commands - ONLY for a passing rc
+    python tools/release_gate.py --release <rc-tag>              # the release commands - ONLY for an rc whose
+                                                                 # full gate (the soak included) passed
 
 `<host> <ref>` is also the "test release": any ref (a feature branch, a commit) is deployed into the beta install
 with the stock commands on every host to verify it is operational - card tests run against the beta install's
@@ -127,7 +132,23 @@ REPO_URL = "https://github.com/ksanislo/saguaro.git"
 BETA_DEFAULT = "/opt/llm/saguaro-beta"
 PRODUCTION = "/opt/llm/saguaro"          # the gate never touches it, nor its ports
 GATE_JSONL = "scratch/release-gate.jsonl"
+# The two prerelease tag forms (the plan gate-soak-betas): a beta (vX.Y.Z-beta.N, VERSION X.Y.Z-beta.N) is an
+# early test build; an rc (vX.Y.Z-rcN) is only a build we would ship as-is if it passes.  The gate deploys and
+# gates both kinds and records which ran in every row; only an rc - its full gate, the soak step included,
+# passed on every host - is released (soak_gaps / release_ready_line / release_plan below).
 RC_TAG = re.compile(r"^v(\d+\.\d+\.\d+)-rc\d+$")
+BETA_TAG = re.compile(r"^v(\d+\.\d+\.\d+)-beta\.(\d+)$")
+
+
+def tag_kind(ref: str) -> str:
+    """Which kind of prerelease a ref is: "rc" (a build we would ship as-is if it passes), "beta" (an early test
+    build), or "" (a branch, a commit, a release tag - anything else).  The gate's record carries the kind with
+    the run (run_host's rows, --away's), and the table's release-ready line reads it."""
+    if RC_TAG.match(ref or ""):
+        return "rc"
+    if BETA_TAG.match(ref or ""):
+        return "beta"
+    return ""
 
 # the four test hosts (docs/RELEASE-CHECKS.md): desc = what it is, note = the release notes' check line's words,
 # said = how the table and the refusal lines name it.  The ssh alias is the host's name (the owner's ~/.ssh/config).
@@ -1207,23 +1228,65 @@ def table_text(ref: str | None, rows: list) -> str:
         counts = " ".join(f"{w}: {sum(1 for v in verdicts.values() if v == w)}"
                           for w in ("PASS", "FAIL", "AWAY", "NOT RUN"))
         lines.append(f"  gate: {verdict} ({counts})")
+        ready = release_ready_line(r, latest, verdict)
+        if ready:
+            lines.append(ready)
     if not lines:
         lines.append("no gate runs recorded yet")
     return "\n".join(lines)
 
 
 # ------------------------------------------------------------------------------------------------ the release
+def soak_gaps(ref: str, latest: dict) -> list:
+    """The hosts whose PASS row does not carry a passed soak step: an rc's release needs the FULL gate, the soak
+    step included (a --no-soak quick re-check, or a run recorded before the soak step existed, leaves a host
+    here).  Pure, like the rest of the release section."""
+    gaps = []
+    for host in HOSTS:
+        row = latest.get((ref, host))
+        if row is not None and row.get("verdict") == "PASS" \
+                and (row.get("steps") or {}).get("soak") != "PASS":
+            gaps.append(host)
+    return gaps
+
+
+def release_ready_line(ref: str, latest: dict, verdict: str) -> str:
+    """The table's release-ready line for a prerelease ref ("" for anything else): the full gate - the soak step
+    included - passed on every host that ran.  The same rule --release enforces."""
+    kind = tag_kind(ref)
+    if not kind:
+        return ""
+    if kind == "beta":
+        return ("  release-ready: no - a beta is an early test build, not a release candidate; cut an rc from it "
+                "and run the full gate on the rc")
+    gaps = soak_gaps(ref, latest)
+    if verdict == "PASS" and not gaps:
+        return "  release-ready: yes - the full gate, the soak step included, passed on every host that ran"
+    if verdict != "PASS":
+        return "  release-ready: no - the gate is not PASS on every host that ran"
+    return "  release-ready: no - the soak step did not pass on: " + ", ".join(gaps)
+
+
 def release_plan(ref: str, latest: dict) -> tuple:
-    """(ok, lines): the release commands for the rc - printed ONLY when the rc passed on every host that was
-    available to run it (every host PASS or AWAY with its reason, at least one PASS); otherwise the refusal says
-    why.  Pure: the lines are the commands and the release notes' check line (which hosts the rc passed on)."""
+    """(ok, lines): the release commands for the rc - printed ONLY when the rc's FULL gate passed: every host PASS
+    or AWAY with its reason, at least one PASS, and the soak step passed on every host that ran (soak_gaps).  A
+    beta is refused - it is an early test build, not a release candidate.  Otherwise the refusal says why.  Pure:
+    the lines are the commands and the release notes' check line (which hosts the rc passed on)."""
+    if tag_kind(ref) == "beta":
+        return False, [f"refused: {ref} is a beta - an early test build, not a release candidate.",
+                       "The naming rule: early test builds are betas (vX.Y.Z-beta.N, VERSION X.Y.Z-beta.N, gh "
+                       "prerelease); an rc (vX.Y.Z-rcN) is only a build we would ship as-is if it passes.  Tag "
+                       "this beta's commit vX.Y.Z-rcN (VERSION X.Y.Z-rcN), gh release create --prerelease, and run "
+                       "the FULL gate on the rc - the soak step included - on every test host; only after that "
+                       "gate passes is the SAME commit tagged vX.Y.Z (VERSION bump commit only) and released."]
     m = RC_TAG.match(ref or "")
     if not m:
-        return False, [f"refused: {ref} is not a prerelease tag (vX.Y.Z-rcN).",
-                       "The first rule: every release - hotfixes included - starts as a PRERELEASE: tag the "
-                       "candidate vX.Y.Z-rcN (VERSION X.Y.Z-rcN), gh release create --prerelease, run the gate on "
-                       "it (tools/release_gate.py <host> <ref> on every test host); only after the gate passes is "
-                       "the SAME commit tagged vX.Y.Z (VERSION bump commit only) and released."]
+        return False, [f"refused: {ref} is not a prerelease tag (vX.Y.Z-beta.N or vX.Y.Z-rcN).",
+                       "The first rule: every release - hotfixes included - starts as a PRERELEASE: an early test "
+                       "build is a beta (vX.Y.Z-beta.N), a build we would ship as-is if it passes is an rc "
+                       "(vX.Y.Z-rcN).  Tag the candidate, gh release create --prerelease, run the gate on it "
+                       "(tools/release_gate.py <host> <ref> on every test host); only an rc whose full gate - the "
+                       "soak step included - passed is tagged vX.Y.Z (VERSION bump commit only) and released."]
     version = m.group(1)
     bad, away, passed = [], [], []
     for host, info in HOSTS.items():
@@ -1241,6 +1304,14 @@ def release_plan(ref: str, latest: dict) -> tuple:
     if bad:
         return False, [f"refused: the rc {ref} has no passing gate table:", *bad,
                        "run the gate on every host (or record an AWAY with its reason: --away), then ask again."]
+    gaps = soak_gaps(ref, latest)
+    if gaps:
+        return False, [f"refused: the rc {ref} has no passing gate table - the soak step did not pass on: "
+                       + ", ".join(gaps),
+                       "an rc's release needs the FULL gate, the soak step included (15-30 min of agent-style "
+                       "load; it runs for rc tags by default, and --no-soak skips it on purpose, which makes the "
+                       "run release-unready).  Re-run the gate on the hosts it is missing from "
+                       "(tools/release_gate.py <host> <ref>), then ask again."]
     if not passed:
         return False, [f"refused: no test host ran the rc {ref} - every host is AWAY. A release needs basic "
                        "checks that ran; bring a host back and run the gate on it."]
@@ -1316,13 +1387,13 @@ def run_host(host: str, ref: str, a, path: Path) -> int:
                 ssh_run(hold[0], f"rm -f {hold[1]}")
         if rc == AWAY_RC:
             why = out.strip().splitlines()[-1] if out.strip() else "the step refused to run here"
-            record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "AWAY",
+            record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "AWAY", "kind": tag_kind(ref),
                           "reason": why, "steps": results})
             print(f"AWAY {host}: {why}")
             return 2
         if rc == 255:
             why = out.strip().splitlines()[-1] if out.strip() else "ssh could not reach the host"
-            record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "AWAY",
+            record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "AWAY", "kind": tag_kind(ref),
                           "reason": f"unreachable: {why}", "steps": results})
             print(f"AWAY {host}: unreachable ({why})")
             return 2
@@ -1335,11 +1406,12 @@ def run_host(host: str, ref: str, a, path: Path) -> int:
         print(f"PASS {name}", flush=True)
     if failed:
         lines = tail.strip().splitlines()
-        record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "FAIL",
+        record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "FAIL", "kind": tag_kind(ref),
                       "reason": failed + (f": {lines[-1]}" if lines else ""),
                       "steps": results})
         return 1
-    record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "PASS", "reason": "", "steps": results})
+    record(path, {"ts": now(), "ref": ref, "host": host, "verdict": "PASS", "kind": tag_kind(ref),
+                  "reason": "", "steps": results})
     print(f"PASS {host}: the gate's steps all passed")
     return 0
 
@@ -1347,7 +1419,8 @@ def run_host(host: str, ref: str, a, path: Path) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("host", nargs="?", help="the test host: " + ", ".join(HOSTS))
-    ap.add_argument("ref", nargs="?", help="the candidate: an rc tag (vX.Y.Z-rcN), a branch or a commit")
+    ap.add_argument("ref", nargs="?", help="the candidate: an rc tag (vX.Y.Z-rcN), a beta tag (vX.Y.Z-beta.N), "
+                                           "a branch or a commit")
     ap.add_argument("--dry-run", action="store_true", help="print the host's step commands, run nothing")
     ap.add_argument("--away", default=None, metavar="REASON",
                     help="record the host AWAY with the reason (unreachable, on hold by its owner, hardware down), "
@@ -1355,7 +1428,8 @@ def main(argv=None) -> int:
     ap.add_argument("--table", action="store_true", help="the recorded PASS / FAIL / AWAY table (all refs, or the "
                                                          "ref given)")
     ap.add_argument("--release", default=None, metavar="REF",
-                    help="the release commands for the rc REF - refused unless its gate table passed")
+                    help="the release commands for the rc REF - refused unless its FULL gate (the soak step "
+                         "included) passed on every host; a beta is refused")
     ap.add_argument("--beta", default=BETA_DEFAULT, help=f"the beta install on the host (default {BETA_DEFAULT}; "
                                                          "never the production install)")
     ap.add_argument("--gguf", default=None, help="(ignored since 1.3.3: the steps run the install's own config)")
@@ -1422,7 +1496,8 @@ def main(argv=None) -> int:
             return 2
     path = jsonl_path(a)
     if a.away is not None:
-        record(path, {"ts": now(), "ref": a.ref, "host": a.host, "verdict": "AWAY", "reason": a.away, "steps": {}})
+        record(path, {"ts": now(), "ref": a.ref, "host": a.host, "verdict": "AWAY", "kind": tag_kind(a.ref),
+                      "reason": a.away, "steps": {}})
         print(f"AWAY {a.host}: {a.away} (recorded)")
         return 0
     steps = steps_for(a.host, a.ref, a)

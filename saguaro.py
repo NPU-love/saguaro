@@ -14916,7 +14916,8 @@ def main() -> int:
     ap.add_argument("--ref", metavar="REF",
                     help="with --update or --setup: the tag, branch or commit to move to (default: the latest "
                          "release tag; a beta / development branch updates and sets up exactly like a release - "
-                         "only the ref differs)")
+                         "only the ref differs; a prerelease tag - vX.Y.Z-beta.N or vX.Y.Z-rcN - is any other "
+                         "ref: it checks out and updates the same way)")
     ap.add_argument("--configs-dir", type=Path, metavar="DIR",
                     help="with --update: also rebuild the engines of the configs in DIR (a supervisor's own folder)")
     a = ap.parse_args()

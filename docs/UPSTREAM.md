@@ -13,7 +13,8 @@ and 5 apply to the parts a triage takes, not to whole releases.
 ## 1. Branches
 - `upstream/main` + upstream tags: a read-only mirror (git remote `origin` = mw00/project-maya).
 - `main` on GitHub ksanislo/saguaro (the git remote `saguaro` in a working clone) is our main. Releases are tags on
-  it (v1.3.1, ...); prereleases are `vX.Y.Z-rcN` tags ([RELEASE-CHECKS.md](RELEASE-CHECKS.md)).
+  it (v1.3.1, ...); prereleases are `vX.Y.Z-beta.N` (early test builds) and `vX.Y.Z-rcN` (release candidates) tags
+  ([RELEASE-CHECKS.md](RELEASE-CHECKS.md)).
 - Our work: one topic branch per change, merged into main (fork-branch-layout rule). The integration branch for a
   release (today saguaro/dev) collects them before main.
 

@@ -326,8 +326,8 @@ sudo systemctl restart saguaro   # ... or restart the supervised servers (llama-
 ```
 
 - **`./saguaro.sh --update [--ref <tag|branch|commit>]`** moves the checkout (default: the latest release tag; a host
-  that tracks a branch passes `--ref <branch>` - a beta / development branch updates exactly like a release, only the
-  ref differs) and then rebuilds the engines and picture readers of **every installed config** whose source changed:
+  that tracks a branch passes `--ref <branch>`, a prerelease tag its `vX.Y.Z-beta.N` / `vX.Y.Z-rcN` - these update
+  exactly like a release, only the ref differs) and then rebuilds the engines and picture readers of **every installed config** whose source changed:
   the `saguaro-*.json` files at the root, plus any config a supervisor names (`--config` repeated, `--configs-dir
   DIR`). A Qwen4 config written by 1.3.1 (engine `saguaro-qfn-qwen4`) is rewritten to `saguaro-qfn` first, the one
   engine both Qwen models run on since 1.3.2. It compiles in the install's own build dirs, prints what changed and
@@ -342,7 +342,10 @@ sudo systemctl restart saguaro   # ... or restart the supervised servers (llama-
 - **Channels.** The dashboard's About shows which channel the install is on - `release` (at a release tag),
   `beta <branch>` (on a branch) or `commit` - and updates within it: a beta folder's Update button fast-forwards to
   the branch's tip, a release folder's to the latest release tag. A prerelease says so in its `VERSION` line
-  (e.g. `1.2.17-rc1`, `1.3.0-dev`). A beta install is set up like any other: `./saguaro.sh --setup --ref <branch>`
+  (e.g. `1.3.7-beta.1`, `1.2.17-rc1`, `1.3.0-dev`). The flow is beta -> rc -> release: early test builds are betas
+  (`vX.Y.Z-beta.N`); an rc (`vX.Y.Z-rcN`) is a build we would ship as-is if it passes, and it runs the full gate -
+  the soak step included; only then is the commit tagged `vX.Y.Z` and released (docs/RELEASE-CHECKS.md).
+  A beta install is set up like any other: `./saguaro.sh --setup --ref <branch>`
   moves the checkout there first, or clone fresh at that ref and run the normal setup.
 - **A second install side by side** (a beta box next to production, e.g. `/opt/llm/saguaro-beta`): a fresh clone at
   that ref plus the normal setup, with its own configs, build dirs, `var/` sessions, ports and llama-swap / systemd

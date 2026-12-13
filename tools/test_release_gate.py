@@ -64,8 +64,10 @@ def win_steps(**kw) -> dict:
 
 
 def row(ref, host, verdict, reason="", steps=None, ts="2026-12-05T01:00:00+00:00"):
+    # (a full gate run's recorded rows carry the soak step too: an rc's release-ready check - --release, and the
+    #  table's release-ready line - requires it; the dedicated beta/rc and soak tests are the plan's step 3)
     return {"ts": ts, "ref": ref, "host": host, "verdict": verdict, "reason": reason,
-            "steps": steps if steps is not None else {k: "PASS" for k in STEP_NAMES}}
+            "steps": steps if steps is not None else {k: "PASS" for k in STEP_NAMES + ("soak",)}}
 
 
 def run_main(*argv) -> tuple:
