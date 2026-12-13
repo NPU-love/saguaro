@@ -400,6 +400,8 @@ class ToolSafeGuard(LoopGuard):
         self.call_n += self.in_tool
         act = super().push(t, written)
         if act is None and self.hesitation is not None and self.in_think and not inside:
+            # (in_think never re-arms: a later thinking phase a continuation re-opens goes unscored here - the
+            # exact detector's inherited shape, its tokens counting as answer loops, which fire sooner)
             score = self.hesitation.push(text)     # (every HES_EVERY thinking tokens a score, else None)
             if score is not None and score >= self.hesitation.threshold:
                 self.hits["thinking"] += 1

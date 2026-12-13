@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve import loop_guard as LG  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
-from serve.server import (IM_END, LOOP_STOP_NOTE, THINK_NOTE, THINK_RESTARTS, THINK_STOP_NOTE, ByteTokenizer, Service, check_request_sampling,  # noqa: E402
+from serve.server import (IM_END, LOOP_STOP_NOTE, THINK_NOTE, THINK_RESTARTS, THINK_STOP_NOTE, ByteTokenizer, Service, apply_server_env, check_request_sampling,  # noqa: E402
                           loop_guard_setting, serve)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -767,6 +767,23 @@ class Server(unittest.TestCase):
             reasoning, content, done, _ = run(svc, thinking=True, max_new=450)
         self.assertEqual(done["finish"], "length")               # (no close: it runs to the cap - and the cap is
         self.assertEqual(len(eng.calls), 1)                      # below the newline tail's own exact loop at ~502)
+        self.assertEqual(svc.loop_guard_counts["detected"], 0)
+        self.assertTrue(reasoning.startswith(ACTION_STUBS))
+
+    def test_the_hesitation_off_switch_reaches_through_the_config_env(self):
+        # (the review's MEDIUM-1 route: the config's "env" block - the way docs/SETTINGS.md's table says to pass
+        # settings, and how SAGUARO_LOOP_GUARD itself works - reaches the score's own read, the name being in
+        # SERVER_ENV; the same stub thinking the process-environment test runs keeps running to the cap)
+        tok = Tok()
+        think_end = tok.encode("</think>", parse_special=True)[0]
+        eng = LoopingEngine(tok, ACTION_STUBS + "\n\n", "\n\n", think_end=think_end)
+        svc = self.service(eng)
+        with mock.patch.dict(os.environ):
+            apply_server_env({"env": {"SAGUARO_LOOP_GUARD_HESITATION": "0"}})
+            self.assertEqual(os.environ["SAGUARO_LOOP_GUARD_HESITATION"], "0")
+            reasoning, content, done, _ = run(svc, thinking=True, max_new=450)
+        self.assertEqual(done["finish"], "length")
+        self.assertEqual(len(eng.calls), 1)
         self.assertEqual(svc.loop_guard_counts["detected"], 0)
         self.assertTrue(reasoning.startswith(ACTION_STUBS))
 
