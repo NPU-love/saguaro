@@ -153,6 +153,14 @@ formats' gate/up on the int8 tensor cores at 2 warps a row. PolyStrata is MIT (C
 Strata contributors / VecSzn and the PolyStrata contributors - https://github.com/simplexai-labs/PolyStrata); the
 kernels are this project's own - the source commit is not reachable from this tree, so no code was copied.
 
+The loop guard's hesitation score (serve/loop_guard.py - hesitation_score, Hesitation, the HES_* constants,
+SAGUARO_LOOP_GUARD_HESITATION) ports PolyStrata PR #674 ("serve: add opt-in reasoning_loop_recovery \"wrap\" mode")'s
+short-prose-line detector: the last 16 non-empty lines of the reasoning, the short-prose lines (56 characters or
+fewer, 9 words or fewer, fenced/indented code, JSON and list lines skipped by their regexes), the repeated-line and
+distinct-word fractions and the 0.65 threshold are theirs; what fires on them - this tree's own close-thinking path,
+no penalty, every 128 thinking tokens - is this tree's. PolyStrata is MIT (Copyright (c) the PolyStrata contributors
+- https://github.com/simplexai-labs/PolyStrata); their PR is open and the port was made from its public diff.
+
 Qwen4-35B-A3B's DFlash2 drafter (`--draft dflash2`) runs Strata's Dflash2Drafter and its CUDA kernels (MIT, credited above) on the RadixArk/Qwen4-35B-A3B-Dflash2 block-drafter checkpoint (Apache License 2.0 - https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2, revision e2d573467f835d61d460885e34eb2b0fdd52f187), packed from its config.json and model.safetensors into the DF2P v1 format the Flash-Next drafter reads.
 
 DeepSeek's `--mmap-experts auto` part copy carries Project Maya's PR 1649 (router0mail;
