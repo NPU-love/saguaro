@@ -223,6 +223,10 @@ def run_load(args, load, out, python):
         rec["load_s"] = round(time.time() - t0, 1)
         prompts = arms.build_prompts(srv, args.port)
         names = [a["name"] for a in selected_arms(args)]
+        why = context_check(args.port, prompts, names)
+        if why:
+            rec["notes"].append(why)
+            raise SystemExit(why)
         for rep in range(args.reps):
             for a in arms.run_arms(names, args.port, prompts, max_new_of=max_new_of,
                                    rotate=rep, timeout=args.arm_timeout):
@@ -274,6 +278,29 @@ def run_kl(args, out, rows, python):
                 print(f"KL: rc {r.returncode} - the gate stopped here; the speed and agreement figures stand",
                       flush=True)
                 return
+
+
+def context_check(port, prompts, arm_names):
+    """'' when every arm's prompt fits the context the server reports, the reason when one does not - said
+    BEFORE the request is sent (cardrun.context_guard's rule: raise --ctx / --max-context, never shrink it; a
+    prompt that is truncated answers about something else and the figure would be a lie).  The count and the
+    limit are the server's own (/tokenize: the same template and tokenizer the request itself uses)."""
+    for name in arm_names:
+        msgs = {"chats2": [prompts["chat1"], prompts["chat2"]],
+                "resumed": [prompts["resumed1"]]}.get(name, [prompts.get(name) or prompts["decode512"]])
+        max_new = max_new_of(name)
+        for m in msgs:
+            try:
+                n, max_model_len = cardrun.tokenize_count(port, m)
+            except Exception as e:
+                return f"the server's /tokenize did not answer for the {name} prompt ({e}): the batch will not " \
+                       f"send a prompt whose size it could not count"
+            if not max_model_len:
+                continue
+            why = cardrun.context_guard(max_model_len, n, max_new)
+            if why:
+                return f"arm {name}: {why}"
+    return ""
 
 
 def max_new_of(name):
@@ -353,6 +380,11 @@ def main(argv=None) -> int:
                                      "under --out)")
     ap.add_argument("--exe", help="the engine build: a full path, or a build folder the config's exe is "
                                   "looked up in (SAGUARO_TEST_EXE, as every other card tool takes it)")
+    ap.add_argument("--install", help="the install the batch measures: the folder that holds serve/ and the "
+                                      "run config (the server is started from it, and cardrun's state guards "
+                                      "read it).  Default: the tree this script lives in - so a copy of this "
+                                      "folder inside the beta install measures the install, and a run from a "
+                                      "dev tree with --exe pointing at the install's engine measures that")
     ap.add_argument("--out", help="the run's folder (default scratch/card-138-<host>)")
     ap.add_argument("--port", type=int, default=8091, help="the batch's own port (default 8091; never "
                                                            "production's, and on mortar 8091 and up)")
@@ -386,6 +418,10 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     host = args.host
+    if args.install:
+        # the server is started from the install (cardrun's cwd and its state guards read cardrun.ROOT), so
+        # a batch run from a dev tree against the beta install points this at the install
+        cardrun.ROOT = Path(args.install).resolve()
     out = Path(args.out) if args.out else Path("scratch") / f"card-138-{host}"
     only = {t.strip() for t in args.only.split(",")} if args.only else None
     drop = {t.strip() for t in args.except_.split(",")} if args.except_ else set()
@@ -394,7 +430,7 @@ def main(argv=None) -> int:
 
     print(f"card-138: host={host}  {ports.HOSTS[host]['cards']}")
     print(f"config={args.config or '(owed)'}  exe={args.exe or os.environ.get('SAGUARO_TEST_EXE') or '(owed)'}"
-          f"  out={out}  port={args.port}  reps={args.reps}  pack={args.pack}")
+          f"  install={cardrun.ROOT}  out={out}  port={args.port}  reps={args.reps}  pack={args.pack}")
     print()
     for ln in protocol_lines(host):
         print(ln)

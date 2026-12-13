@@ -125,6 +125,11 @@ On the card box, inside the box's protocol (`--dry-run` prints it in full):
     ./bench/card-138/run_batch.py --host p40 --config CFG.json --gpu 1 \
       --arms read8k,decode512,chats2,resumed
 
+The server is started from the **install** (`--install DIR`, default: the tree this script lives in), because
+`cardrun`'s working directory and its state guards read the install's root: a copy of this folder inside the
+beta install measures the install, and a run from a dev tree with `--exe` (or `SAGUARO_TEST_EXE`) pointing at
+the install's engine measures that engine.
+
 `--dry-run` on any of them runs nothing: no card, no server, no engine, no `/tmp`, no clock command.
 
 **Time.** The estimate is printed before anything runs: the model load (~3 min assumed) plus the arms, per

@@ -38,9 +38,6 @@ ROW_HEAD = ("| port | host | switch | decode tok/s off->on (delta) | 8K read | 3
             "tok/s | TTFT ms off->on | exactness | verdict | note |")
 ROW_SEP = "|" + "-" * (len(ROW_HEAD) - 2) + "|"
 
-VERDICTS = ("KEEP", "KEEP-NEUTRAL", "KEEP-SLOWER", "DROP-DIFFERS", "NEEDS-KL", "NO-SWITCH", "PLACEHOLDER",
-            "NOT-MEASURED")
-
 
 def _num(x, fmt="%s"):
     return "-" if x is None else fmt % x

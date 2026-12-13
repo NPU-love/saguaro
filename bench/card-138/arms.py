@@ -47,9 +47,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# the corpus: this tree's own docs, deterministic (sorted), the same source bench/hy4/make_prompts.py reads
-CORPUS_GLOBS = ("docs/*.md",)
-CORPUS_EXTRA = ("CHANGELOG.md",)
+# the corpus: this tree's own docs, then its CHANGELOG (docs/*.md then CHANGELOG.md, sorted - the same source
+# bench/hy4/make_prompts.py uses); corpus_text() reads it
 CHARS_PER_TOKEN = 4.0            # the first guess; the runner measures the real one and rescales once
 
 # the arms, in the order the plan lists them.  `figure` is what the load's row reads out of the arm.
@@ -347,17 +346,18 @@ def port_records(load_results, port_name, arm_of) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ the KL gate
-def kl_commands(cfg_path, set_path, out_root, python=None) -> list:
-    """The three tools/qfn/kl.py lines for a port's KL gate (the ports that do NOT claim byte-equal answers).
-    Printed with the row and run by --kl: the batch measures speed and agreement, the KL is the quality gate
-    and needs the lead's own prompt set (tools/qfn/kl-set.json), so it is the manager's command, not a
-    figure this batch invents."""
+def kl_commands(cfg_base, cfg_on, set_path, out_dir, python=None) -> list:
+    """The tools/qfn/kl.py lines for one port's KL gate (the ports that do NOT claim byte-equal answers):
+    the prompt set built once, the engine run once per arm (the base config, and the copy with the port's
+    switch on), then the comparison.  Printed with the row and run by --kl: the batch measures speed and
+    agreement, the KL is the quality gate and needs the lead's own prompt set (tools/qfn/kl-set.json), so it
+    is the manager's command, not a figure this batch invents."""
     py = python or os.environ.get("PYTHON") or "python3"
     kl = str(ROOT / "tools" / "qfn" / "kl.py")
     return [f"{py} {kl} build --out {set_path}",
-            f"{py} {kl} run --config {cfg_path} --set {set_path} --out {out_root}/base",
-            f"{py} {kl} run --config {cfg_path} --set {set_path} --out {out_root}/on",
-            f"{py} {kl} compare {out_root}/base {out_root}/on --json {out_root}/kl.json"]
+            f"{py} {kl} run --config {cfg_base} --set {set_path} --out {out_dir}/base",
+            f"{py} {kl} run --config {cfg_on} --set {set_path} --out {out_dir}/on",
+            f"{py} {kl} compare {out_dir}/base {out_dir}/on --json {out_dir}/kl.json"]
 
 
 def budget_check(wall_s, limit_s, label):
