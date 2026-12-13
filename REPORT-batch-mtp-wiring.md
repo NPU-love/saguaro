@@ -127,6 +127,15 @@ only possible drafting member - `live == 1`, and the passes need at least two pa
 batch-slot family precedent (`SAGUARO_BATCH_MTP`, `SAGUARO_FAST_LANE*`, `SAGUARO_SLOT_TAKEOVER*`) puts these in
 REVIEW with the mode's pinning as the reason, not in the frozen NEUTRAL baseline.
 
+**NOTICE: no credit owed.** The plan's closing line credits NOTICE "when MIT code is ported". The pass machinery
+is not a port: `MtpPassRunner`/`record_pass_rest` are this tree's own implementation of the shape Basalt #2022
+describes (the branch's only Basalt reference is the idea's credit, a comment at `mtp_pass.hpp:8`; the kernels
+are the multi-row forms the window path already runs; `record_pass_rest` is "a deliberate copy of record_rest's
+body" - our own). The wiring ports no Basalt code either. `ref/basalt` is the Gemma-4 adapter reference (the
+n3b roadmap's), not #2022's code, and the branch - reviewed to MERGE-WITH-NITS - touched no NOTICE.md; this run
+keeps that. (The tree's existing Basalt credits - the suffix drafter, the PLE reader, the draft-acceptance bins
+- are real code ports and are untouched.)
+
 ## 5. Tests run and their results (off-card, CPU only, one at a time)
 
 - `mtp_pass_rows_test` (the plan's named test) green via direct `g++ -Wall -Wextra` under **C++17 and C++20**
