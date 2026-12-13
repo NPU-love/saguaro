@@ -2412,7 +2412,10 @@ class StrataEngine:
             if isinstance(sn, int) and not isinstance(sn, bool) and 0 <= sn <= 15:
                 tune_keys += f" spec_n_min={sn}"
         bias = sampling.get("logit_bias")      # {id: bias}, checked by the handler (logit_bias_of)
-        bias_key = (" logit_bias=" + ",".join(f"{int(i)}:{float(b):g}" for i, b in sorted(bias.items()))
+        # .9g, not the default :g: the default rounds -99.99999 to -100, which the engine maps to -inf - a hard
+        # exclusion, not the heavy suppression asked for (logit_bias.hpp); an explicit -100 still prints -100 and
+        # still bans.  The cached engine_key (serve/logit_bias.py) formats the same way - the two sites move together.
+        bias_key = (" logit_bias=" + ",".join(f"{int(i)}:{float(b):.9g}" for i, b in sorted(bias.items()))
                     if isinstance(bias, dict) and bias else "")
         penalty_keys = StrataEngine.penalty_keys(sampling)
         if isinstance(t, (int, float)) and not isinstance(t, bool) and float(t) <= 0.0:

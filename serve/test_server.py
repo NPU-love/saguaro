@@ -768,6 +768,33 @@ class SamplingKeys(unittest.TestCase):
         self.assertIn("logit_bias=3:1", self.keys(temperature=0, logit_bias={3: 1.0}))     # greedy keeps it too
         self.assertFalse([k for k in self.keys(temperature=0.7, logit_bias={}) if k.startswith("logit_bias")])
 
+    def test_logit_bias_key_nine_digits(self):
+        # Basalt #2439 (0f7ddf52): the key carries nine significant digits, not the default six - :g rounds
+        # -99.99999 to -100, which the engine maps to -inf (logit_bias.hpp): the client's heavy suppression silently
+        # became a token ban.  Both key sites format the same way (server.py's bias_key and logit_bias.py's
+        # engine_key move together); an explicit -100 still prints -100 and still bans.
+        from serve import logit_bias
+        bias = {7: -99.99999, 42: 2.5}
+        sent = [k for k in self.keys(temperature=0.7, logit_bias=bias) if k.startswith("logit_bias")]
+        self.assertEqual(sent, ["logit_bias=7:-99.99999,42:2.5"])
+        self.assertEqual(logit_bias.engine_key(bias), " logit_bias=7:-99.99999,42:2.5")   # the two sites agree
+        # the round-trip: the engine reads the value with strtof and bans on exactly -100, so what the key carries
+        # must parse back to the client's value - -99.99999 stays heavy suppression, not the ban
+        parsed = {int(i): float(b) for i, b in (p.split(":") for p in sent[0].split("=", 1)[1].split(","))}
+        self.assertEqual(parsed, bias)
+        # an explicit -100 keeps the ban marker at both sites
+        self.assertIn("logit_bias=7:-100", self.keys(temperature=0.7, logit_bias={7: -100.0}))
+        self.assertEqual(logit_bias.engine_key({7: -100.0}), " logit_bias=7:-100")
+        # the cached-key copy: a list of _CACHE_MIN or more entries has its key computed once and cached; the copies
+        # (the same object again, then an equal list found by its JSON text) carry the same nine digits
+        logit_bias._cache.clear()
+        logit_bias._last = None
+        standing = [[i, -99.99999] for i in range(800000, 800000 + logit_bias._CACHE_MIN)]
+        want = " logit_bias=" + ",".join(f"{i}:-99.99999" for i in range(800000, 800000 + logit_bias._CACHE_MIN))
+        self.assertEqual(logit_bias.engine_key(standing), want)                      # computed and cached
+        self.assertEqual(logit_bias.engine_key(standing), want)                      # the _last copy
+        self.assertEqual(logit_bias.engine_key([list(e) for e in standing]), want)   # the JSON-cache copy
+
 
 class RequestChecks(unittest.TestCase):
     """A request's sampling fields are read as the run config reads them - numbers sent as strings included - or
