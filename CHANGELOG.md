@@ -19,7 +19,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.8 (unreleased)
+### Saguaro 1.3.9 (beta.1, unreleased)
 
 - **Fixed: `SAGUARO_SM61_Q8IL=1` made the P40's logits non-finite at every position (issue #15)** - the interleaved
   Q8_0 kernel walked *one-copy* packed Q8_0 matrices (`SAGUARO_Q8_ONE_COPY`, the Qwen4 default on Pascal: only the
@@ -43,6 +43,47 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   operands. The reporter measured it (2x Tesla P40, Qwen4 UD-Q6_K): 8K reads 1295 -> 1328 and 32K 1433 -> 1511 tok/s
   (+4-5 %), identical greedy answers. The equality belongs to the cuBLAS build, and `gemm_f32_parity` now covers the
   Qwen4 shapes to pin it on yours; `SAGUARO_SM61_DEFAULTS=0` or `SAGUARO_DENSE_F32=0` keeps the FP16 call.
+- **Port: non-strict tool-call arguments are repaired against the tool's declared schema before the client sees them
+  (Strata #6315, for their #6285)** - a call written in a shape the schema does not settle - the dominant one, a
+  parameter name missing its plural `s` (`command` for a declared, required array-of-strings `commands`; `query` for
+  `queries`) - reached the client as written, and a client that validates the arguments against the schema dropped the
+  call: one lost turn each. Upstream measured the loss at 7 refusals in 270 tool calls and 9 in 330 (~3 % of agent
+  turns, two agentic runs); on our cards it is not yet measured - the manager's agent-shaped smoke run is the field
+  check. The repair runs on the final parse AND the streamed `tool_args` view, so the streamed call is the call the
+  final event carries (an OpenAI/Anthropic client assembles a call from the deltas and never sees the final event's
+  arguments). No switch: the repair only rewrites arguments the schema already rejects, and the review's
+  DECISION-1 (whether a default-off switch is owed) is the manager's call.
+- **Port: `POST /slots/<id>?action=save|restore` saves and restores a conversation's engine session over HTTP
+  (Strata #9483's server half)** - the engine side already existed (`engines/qfn`'s `SAVE`/`RESTORE` lines and
+  `serve/qfn_engine.py`'s `session_file()` driver, which had no caller); the port adds the missing surface on top of
+  it. It is off unless the operator passes `--slot-save-path DIR` (or the config's `slot_save_path`): without it the
+  surface answers 501 and nothing is ever written; a filename that is a path, holds `..` or a control character, or
+  runs past 255 bytes is refused with a 400 before the engine sees it. The q4lite engine half and the parallel
+  (`BSAVE`/`BRESTORE`) half do not apply - this tree has no strata-q4-lite, and `engines/qfn` refuses session files
+  with `--batch`, so a batch engine's save/restore answers 501 (the same answer upstream gives an engine without
+  `slot_files=1`). Tests: `serve/test_slot_files.py`, 14 OK.
+- **Fixed: a conversation's third turn could re-read the whole prompt from 0 when both grid knobs were off** - with
+  `SAGUARO_SLOT_GRID` below 2 and `SAGUARO_CKPT_SPREAD` at 0 the slot's settle kept no old checkpoint, so a third
+  turn whose re-rendered prompt dropped an earlier turn's reasoning (the chat template keeps it only on and after the
+  last user turn, and an agent client often leaves it out of the history it sends back) diverged below the only
+  checkpoint the turn save keeps and re-read from 0 - the Mac's 12-13 rc9 report, and the same in 1.3.6, not a
+  regression. The GDN recurrence cannot be rewound, only restored, and the re-render still matches up to the previous
+  turn's end-of-prompt point, so the read now goes on from there. Off-card: `slot_grid_test`'s pins and
+  `serve/test_turn3_reasoning_prefix.py`; the card effect (the third turn no longer re-reads) is not yet measured.
+- **Wired: `SAGUARO_MTP_DRAFT_PASSES`, the batched MTP draft passes (Basalt #2022's `MtpPassRunner`), default off** -
+  the machinery merged in 1.3.8's first integration pass was dead code; the switch is now read (default off), the
+  runner is set up beside the slot drafters', `pm_verdict`/`pm_collect` and the idle sites are carried out against
+  1.3.7's one shared decode step, and `refused()` is logged once. Upstream measured +1.32/+3.23/+6.66 % aggregate at
+  2/4/8/16 slots; ours is not yet measured - the manager's card A/B (parity first, then throughput) decides the
+  default. Off-card: `mtp_pass_rows_test`, and the switch is in `serve/env_switches.py` and classified in
+  `tools/test_repeatable_switches.py`.
+- **The release gate grows a soak step, for rc tags by default, and `tools/qwen4/ckpt_reuse_bench.py`** -
+  `--soak` forces it on any ref, `--no-soak` skips it, `--soak-min N` (15-30, default 20): the install's own server,
+  then the bench in a loop for N minutes - the host's slot count + 2 conversations at once (overloaded on purpose),
+  12K-token system prompts, 1.5K tool results, 5-40 s gaps, 8 turns, 1024-token answers - plus the long answer
+  beside it; PASS = no request error, every conversation finished, the engine log clean of the plan's stop lines, the
+  server still answering after the load. `--release` now refuses an rc whose soak step did not pass on every host.
+  Release tooling and docs only - no engine change, no card owed for the port itself.
 
 ### Saguaro 1.3.7 (2026-12-13)
 
