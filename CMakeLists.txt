@@ -2441,6 +2441,18 @@ if(MAYA_NATIVE_EXPERTS)
       target_link_libraries(ling_gu_clamp_test PRIVATE maya_kernels_cpu)
       add_test(NAME ling_gu_clamp_test COMMAND ling_gu_clamp_test)
     endif()
+    # hy4::Lane::parallel_for's thread safety under concurrent callers (e.g. Ling's 2-GPU stage_worker threads
+    # staging unpinned experts at once; src/hy4/hy4_lane.cpp over the CPU rows; no GPU, no model)
+    add_executable(hy4_lane_concurrent_test tests/hy4_lane_concurrent_test.cpp src/hy4/hy4_lane.cpp
+                        src/hy4/ds4/ds4_iq_cpu.cpp src/hy4/ds4/ds4_gguf_cpu.cpp)
+    target_include_directories(hy4_lane_concurrent_test PRIVATE include src/hy4 src/hy4/ds4 src/ds4 third_party/ggml)
+    find_package(Threads REQUIRED)
+    target_link_libraries(hy4_lane_concurrent_test PRIVATE maya_kernels_cpu Threads::Threads)
+    target_compile_definitions(hy4_lane_concurrent_test PRIVATE MAYA_DS4_IQ_ONLY DS4_IQ_MIN_FORMS)
+    add_test(NAME hy4_lane_concurrent_test COMMAND hy4_lane_concurrent_test)
+    # (the pre-fix race's test-side failure mode is a hang - a caller's `done` crossing another's job - so a
+    # regression that removes the lock fails here as a timeout, not as a six-hour CI job)
+    set_tests_properties(hy4_lane_concurrent_test PROPERTIES TIMEOUT 120)
   endif()
   if(MAYA_BUILD_TESTS AND (MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP))
     # the dense GEMV for several conversations at once (mv_nt) against the one-conversation GEMV, bit for bit; the
