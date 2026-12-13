@@ -3717,6 +3717,16 @@ void q8il_note() {
         std::fprintf(stderr, "saguaro q8 rows %s: %llu calls\n", card, n);
     std::fflush(stderr);
 }
+// #15: the IL path's one-copy decline (native_mmvq_il below), logged once - the X11 idiom's counter, the first line
+// only: a decline is a fact about the loaded matrices, not a per-call event, and for a one-copy load it is the line
+// that explains why q8il_note's "on" line never prints (the kernel takes no call there).
+std::atomic<unsigned long long> g_q8il_declined{0};
+void q8il_decline_note() {
+    if (g_q8il_declined.fetch_add(1, std::memory_order_relaxed) != 0) return;
+    std::fprintf(stderr, "saguaro q8 rows: the interleaved Q8_0 kernel declines the one-copy matrices (packed planes "
+                         "only, #15): their rows run native_mmvq's packed kernel (SAGUARO_Q8_ONE_COPY=0 keeps both)\n");
+    std::fflush(stderr);
+}
 }  // namespace
 
 bool native_mmvq_il_supported(int ggml_type, int ncols, int n_out) {
@@ -3729,6 +3739,18 @@ bool native_mmvq_il_supported(int ggml_type, int ncols, int n_out) {
 void native_mmvq_il(int ggml_type, const void* weights, const void* x_q8_1, const void* x_il, float* y, int n_in,
                     int n_out, int ncols, void* stream) {
     if (!native_mmvq_il_supported(ggml_type, ncols, n_out)) {
+        native_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream);
+        return;
+    }
+    // #15: a one-copy Q8_0 matrix (SAGUARO_Q8_ONE_COPY, native_dense.cpp) keeps only its packed planes, and that
+    // pointer is the matrix's native_data: the interleaved kernel below walks 34-byte GGUF Q80Blocks and would read
+    // the planes' int8 bytes as fp16 block scales (the P40's non-finite logits at every position).  Decline any key
+    // native_q8_0_planes_of() recognizes and run native_mmvq instead: its q8_packed_mmvq reads the planes, bitwise
+    // the non-IL path's outputs.  A two-copy GGUF key (SAGUARO_Q8_PACKED, or SAGUARO_Q8_ONE_COPY=0) is not in that
+    // registry and keeps the kernel.
+    Q8Planes planes;
+    if (native_mmvq_il_declines_planes(ggml_type, native_q8_0_planes_of(weights, planes))) {
+        q8il_decline_note();
         native_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream);
         return;
     }
