@@ -250,6 +250,17 @@ serve/loop_guard.py), the answer-room reserve (bf6d03395f; serve/server.py), the
 (open PR #1667's 1f103646ca, sleep-backoff half; src/core/glm_fast_state.hpp, src/core/glm_window.cu) and the Ling
 one-pass top-k (e0f2f25154's #1521; src/ling/ling_main.cu).
 
+The multi-GPU lane-serialization fix - hy4::Lane::parallel_for's call mutex, Ling's atomic fetch/admit
+counters and last_kernel_, and the per-GPU s_xfer stream for the pipelined prefill's cross-GPU host-bounce
+copies (src/hy4/hy4_lane.cpp, src/ling/ling_model.hpp/.cu, tests/hy4_lane_concurrent_test.cpp) - ports Project
+Maya's commit ac58f5ce41 (Peasant Smith; mw00/project-maya - the project this fork is built on; MIT License,
+credited above), merged to Maya main in-window: with 2+ GPUs' stage_worker threads running one pipelined
+prefill over unpinned host/SSD experts, the callers used to enter the lane's parallel_for at once and race
+its single job slot - one caller clearing p->f while another's workers dereferenced it (a SIGSEGV).  The port
+keeps upstream's shapes; this tree's adaptations are the (!o_.tp || l.dev_idx == 0) guard on the fault
+message's last-kernel name (our writes keep it, upstream's lack it) and the <algorithm> include the
+concurrent test's std::fill needs.
+
 Turing fused prompt experts (engines/qfn/src/prefill/moe_fused_iq.cu): the sm_75 fused prompt-expert kernels - the
 Turing format set and pair check (kT75Formats, t75_setup, t75_pair_ok, t75_ww), the PR 9285 down-projection kernels
 (IQ3_S, IQ4_XS, Q4_K, Q5_K, Q6_K) and the PR 9283 W8 warp-specialized form (behind SAGUARO_PF_FUSED_W8) - are ported
