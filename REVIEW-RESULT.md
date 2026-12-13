@@ -1,167 +1,127 @@
-# REVIEW-RESULT - slot-picture-saves (the 1.3.7-rc1 restart-saves / vision-smoke `disk` gate fix)
+# REVIEW-RESULT-dp4a-tab-byvalue
 
-**Verdict: MERGE.**
+**Verdict: MERGE-WITH-NITS**
 
-Scope note: REVIEW-BRIEF.md:2 names the base `c2791f85b8da77b6ca7d16b030b5771f3d7ce9c2` - that is HEAD itself (the
-branch's REPORT commit `c2791f85b8`), so the brief's stated range is empty. This review covers the feature range the
-plan and report name: `git diff da6bf91c61..HEAD` (3 commits: `2b2a634c54` the fix, `b32b7327ae` the test,
-`c2791f85b8` the REPORT; 4 files, +192/-19), read-only against PLAN-slot-picture-saves.md and
-REPORT-slot-picture-saves.md. **No correctness bug.** The fix ports the main context's picture-save/restore mechanism
-to batch slots exactly as the plan asks: the slot keeps its conversation's picture keys, every save path carries them,
-the save paths' `sl.img` skips are dropped, and every reuse path still refuses a picture slot by tokens alone. Text
-conversations' behaviour is byte-identical (their keys are empty at every changed site). The plan's two named test
-modules re-ran green here (131 + 191 checks, rc 0, CPU-only build), reproducing the report's counts including the 4
-new picture checks. No findings at nit level or above; three INFO observations (section 7), none a regression and
-none in the plan's scope. The manager's card list (section 8) stands as the report wrote it.
+Reviewed `git diff cde67168cba1de508992100b75664a22f5af2f84..HEAD` (4 commits: `f1c9f6d7f2` fix, `a2b9fce640` test,
+`ba039976fe` docs, `6966ecaa03` report) against `PLAN-dp4a-tab-byvalue.md` and `REPORT-dp4a-tab-byvalue.md`.
+Read-only review: no code edited, no GPU touched, nothing outside the worktree read, written or listed.
 
-## 1. The fix, verified hunk by hunk (generate.cpp unless noted)
+## Findings
 
-- **`BSlot.imgs` (16217-16219)** - the slot's conversation picture keys, what the main context keeps as `live_imgs`;
-  `ImgKey` is `strata::core::ConversationImageKey` (2465). Set at the two admission paths - `adm_admit`:
-  `sl.imgs = j.imgs` (21641, after the `sl = BSlot{}` reset at 21632) and the slot-takeover admit path:
-  `sl.imgs = live_imgs` (28403, beside `sl.img = !live_imgs.empty()`); cleared at the two release paths - `slot_end`'s
-  `!keep` (17912) and `keep_stopped_read` (20413, beside its pre-existing `sl.img = false` at 20410). The `keep`
-  path (17909) retains ids and keys together. A released slot can keep a stale `img = true` (pre-existing, unchanged)
-  but `imgs` is cleared and every consumer of the stale pair requires `cached` (false after release, 17908), so it is
-  inert; every re-admission resets both (21632, 20410-20413, 28402-28403).
-- **The saves carry the keys** - `persist_slot` passes `sl.imgs` to `turn_capture` / `park_body` (19208-19210, in place
-  of the removed `static no_imgs`) and to the `already_saved` evict-skip check (19167). `ParkFrom`'s field order
-  (12865-12872: ids, imgs, checks, cvec, loop_key, slot) matches the aggregate initialisers. `turn_capture` /
-  `park_body` feed `f.imgs` into the capture's `ConversationView`s, `h.adopt_imgs` (13295) and
-  `conversations.drop_superseded` (13369) - the main context's own proven mechanism (it passes `live_imgs` at 28584
-  and 28916), so the slot path now writes the same file shape 1.3.6's main-context picture saves wrote.
-  `already_saved` compares the file's `live.imgs` against the slot's (session_dir.cpp:885), so the evict-skip is
-  correct for picture slots (its only production caller, 19167, is the updated one).
-- **The save paths' `sl.img` skips are dropped** - the `sl.cached` computation (17908: a picture slot stays a cache),
-  `turn_tick` (23432), the exit save (28892) and the `persist_slot` `others` list (19155-19156). The `others` change
-  is the right direction: a picture slot is now *excluded* from `others` (`bs[c].cached && !bs[c].img`), because
-  another slot "holding" its tokens proves nothing - two pictures share the placeholder tokens (slot_persist.hpp:20-28;
-  the exclusion only makes saves more likely, the safe direction; for text slots `cached && !img` is `cached`, as
-  before). Exit-save accounting: `on_disk` tests the slot's own `TurnHold` (28867-28870, 28894), not a cross-slot
-  token search, so two same-token picture slots cannot shadow each other there; a picture slot whose ids equal the
-  live conversation is skipped at 28893 because the live path saves it with `live_imgs` (28916); `est_bytes` counts
-  picture slots (28896), so the exit budget covers them.
-- **Every reuse path still refuses a picture slot by tokens alone** - the slot-source scan's `idle_source` gains the
-  explicit `!sl.img` (24861; necessary because `cached` no longer implies it - and the scan is text-only anyway at
-  24856); `adm_deepest_slot`'s `usable` (20523) and `admit_reuse::pick`'s pictures rule (admit_reuse.hpp:75, :88);
-  `adm_held` (20555); `adm_prepare`'s `held` (20917) and `j.resume` (20966); the fast lane (`r.img` refused at
-  21734, `same_conv` at 21754); `slot_solo`'s park-skip (25164); `live_in_slot` (28881) and the main turn save's
-  `in_slot` (28574); the long-prompt fast path (21036). A full `.cached` sweep found no consumer where a now-cached
-  picture slot changes a reuse decision: the remaining `cached` readers are save paths (intended) or reset sites.
-- **`adm_saved` matches by tokens AND picture hashes** (20609-20654) - `conversations.best(ids64, imgs, ...)` (20615,
-  20646; conversation_cache.hpp:466-490 via `conversation_prefix` at :282-294: a saved conversation matches only when
-  every one of its keys is matched in order by the request's, so a token-only lookup never matches a picture file and
-  a different picture's key never does) and `sdir->fetch(ids, imgs, ...)` (20632; session_dir.cpp:1066-1077 via
-  `match` at :851-856, the same rule). The single call site passes the request's keys (`adm_saved(next, j.imgs, ...)`,
-  20922); `j.imgs` is empty for a text request (`adm_load_images` runs only for `j.r.img`, 20887-20890). The reader
-  pool's pre-read stays token-based and is safe: `prefetch_ids` refuses GENI/BGENI (session_dir.cpp:1021), and the
-  inline `submit_fetch` (20619) fires only when `best_tokens(ids, {}, ...)` beats `beat` - a text file's match, whose
-  prefix is causally valid for the picture request (the picture sits in the request's new part; `conversation_prefix`
-  skips request images starting at or past the conversation's end, :289). The job result resolves with `imgs = {}`
-  (session_dir.cpp:989) - recorded as INFO-3.
-- **Key construction is identical on both sides** - the slot path's `adm_load_images` (20832-20839) and the main
-  context's restore (24574-24581) both compute `fnv1a(grid)` then fold the server's `img_keys` (or the embeddings'
-  rows when the server sent none), so a slot save's keys and a follow-up request's keys are the same values - the
-  hash-checked restore matches what the save wrote.
-- **`slot_persist.hpp`** - comment-only: the contract line drops "pictures" from the reasons `cached` is false
-  (:16-17), which is exactly what 17908 now does. No code change.
+### Nits (no action required to merge)
 
-## 2. Behaviour unchanged where the plan requires it
+1. **`engines/qfn/src/kernels/dp4a_tab_test.cpp:150`** - the file has no trailing newline (the diff carries
+   `\ No newline at end of file`; the file ends `...return 0;}`). Cosmetic.
+2. **`REPORT-dp4a-tab-byvalue.md:91`** cites `gemm.cu:1123-1126` for `hgemm_sm60_for`; the file is
+   `engines/qfn/src/prefill/gemm.cu:1123-1126` (line numbers right, directory missing). Related: the report's
+   recipe at `:113` for the host-branch syntax check ("-D__HIPCC__ with `__host__`/`__device__`/`__global__`
+   stubbed") is incomplete - `dp4a.hpp:49-55` also needs `__forceinline__` and `__nanosleep` stubbed (I added
+   both to reproduce a clean compile; the check itself is clean).
+3. **`docs/DIVERGENCE.md:613`** still says the tiles are "aimed at the FP16-dequant read path the sm_61 audit
+   found compute-bound", which the corrected `docs/SETTINGS.md:2461` now walks back for a P40. The report
+   discloses this and the plan named only SETTINGS.md and the CHANGELOG, so it is in scope as left - but the
+   two documents now read differently on the same switch.
 
-- **Text conversations are byte-identical**: `sl.imgs` is empty for every text slot, so each changed site reduces to
-  the old code - `ParkFrom{sl.ids, {empty}, ...}` vs the old `no_imgs` (19208-19210), `already_saved(..., {}, ...)`
-  (19167), `conversations.best(ids64, {}, ...)` / `sdir->fetch(ids, {}, ...)` (20615, 20632, 20646), the `others`
-  condition for a text slot (`cached && !img` == `cached`), and the dropped skips are no-ops while `img == false`.
-- **No OFF switch exists and none is owed** - this is a bug fix, unconditional. With `--session-dir` off the save
-  paths are inert (`persist_slot` returns at 19149, `turn_tick` at 23417, the exit save needs `sdir` at 28846); with
-  `o.prompt_cache <= 0` `adm_saved` returns at once (20611). One deliberate new capability: a picture request's slot
-  admission can now restore the *same picture's* conversation from the RAM cache (20615/20646 with keys - before, the
-  `{}` lookup never matched a picture conversation, so picture conversations never came back in slot admission at
-  all); token-only lookups still never match, which the new test's third check pins.
-- **The plan's Bar** - "text conversations' saves unchanged (the 120 s delay, exit flush)": the delay/flush machinery
-  (SessionDir write-behind, `cancel_turn`) is untouched by the diff; the exit flush now also writes picture slots,
-  which is the fix's point. "Off-card tests green": section 5.
+### Observations (verified, not defects)
 
-## 3. Locks, threads, stdout
+4. **The new capacity check is unreachable today** (`engines/qfn/src/prefill/moe_mmq.cu:607-610`):
+   `MMQ_GROUP = 16` (`engines/qfn/src/prefill/prefill.cpp:1361`) `== kGatherGroupMax == kTabMax`, and the
+   pointer-table launch below makes the same refusal (`moe_mmq.cu:638-641`). Defensive, consistent, and exactly
+   what the plan asked for ("apply the same p.n <= kGatherGroupMax check").
+5. **`set_tab` truncates silently at `kTabMax`** (`engines/qfn/include/strata/kernels/dp4a_mmq.hpp:325`); the
+   only caller checks capacity first (`moe_mmq.cu:607-611`) and the doc comment (`dp4a_mmq.hpp:322-323`) states
+   the contract. Fine as is.
+6. **Inherent test gap, disclosed**: `dp4a_tab_test` pins `set_tab`/`expert_base`/shape - the functions the
+   kernel calls - but cannot pin that `tile_kernel` takes `Tab` by value or that `moe_mmq.cu` passes it; that
+   half is the manager's compile check (GPU list 1). The `static_assert` at `moe_mmq.cu:27-28` ties the
+   capacities, and the branch's host half compiles clean under g++ (verified, below).
 
-The diff adds no lock, no thread and no output line. `already_saved` / `turn_in_flight` (19167, 19173) and
-`submit_fetch` / `take_fetch_job` (20616-20620) take SessionDir's `mu_` from the serve thread with no other folder
-lock held - `persist_slot`'s `ConvSyncScope` (19204) comes after the `already_saved` call and is a stream-sync scope,
-not a folder lock; no nested acquire of a non-reentrant lock. `BSlot.imgs` is serve-thread-only: `bs` is touched by
-neither the stdin reader (which reaches only `in_shared` / `sdir`, 15358-15368) nor the folder's writer / reader-pool
-threads. No stdout interleaving change (no new lines; the `already saved` / `saving slot` lines are pre-existing).
+## What I verified (with file:line)
 
-## 4. The generated-file rule
+**The bug is real, at the base commit.** `engines/qfn/src/kernels/cuda/dp4a_mmq.cu:149` (base) dereferenced
+`tab[e]` on the device; `engines/qfn/src/prefill/moe_mmq.cu:598` (base) handed it `p.tab->p` - the address of
+the prompt path's host stack local (`engines/qfn/src/prefill/prefill.cpp:5813` `mmq::WeightTab tgu, td;`,
+filled at `:5863-5870`, attached at `:5946`/`:5975` only under `direct`). The llama.cpp branch beside it copies
+into a by-value argument (`moe_mmq.cu:643-644`, `moe_mmq_tab.cuh:76-87`). The reporter's analysis checks out.
 
-`serve/qfn_engine.py` is not in the diff (the report states it is untouched, and the 4-file stat confirms) - moot.
+**The fix is correct and complete.**
+- `Launch` now owns `Tab { const void* p[16]; }` + `has_tab`
+  (`engines/qfn/include/strata/kernels/dp4a_mmq.hpp:288-318`), moved outside the CUDA-only block;
+  `Tab` is `static_assert`ed trivially copyable (`:299`).
+- `set_tab` copies the addresses by value (`dp4a_mmq.hpp:324-327`); `expert_base` is the one addressing
+  expression, called by the kernel itself (`dp4a_mmq.hpp:331-333`, `dp4a_mmq.cu:151`).
+- `tile_kernel` takes `Tab tab, bool use_tab` by value (`dp4a_mmq.cu:123`); `run()` passes `l.tab, l.has_tab`
+  (`dp4a_mmq.cu:242`). 13 arguments against 13 parameters, in order (counted both sides); ~224 bytes of kernel
+  parameter including the 128-byte table - far under any sm_61 limit.
+- The dp4a branch copies through `set_tab` with the same capacity refusal as the pointer-table launch
+  (`moe_mmq.cu:604-612` vs `:638-641`); `kTabMax == kGatherGroupMax` is `static_assert`ed
+  (`moe_mmq.cu:27-28`, HIP-guarded like the include at `:14-16` and the branch at `:594`).
+- HIP stubs still see `Launch` (`dp4a_mmq.cu:22-31`); the only production constructor is `moe_mmq.cu:602`
+  (the CPU test constructs one too, via a namespace alias - it never launches).
 
-## 5. Tests - re-run here, one module at a time, CPU only
+**Feature OFF is byte-identical.** The branch is guarded by `dp4a::active() && supported(p.type)`
+(`moe_mmq.cu:595`; `active()` is env + all-cards-cc-6.x, `dp4a_mmq.cu:259-275`); with the switch unset the
+code below runs exactly as at base. The header move is additive (pure data, no CUDA names), the static_assert
+is compile-time, the CMake change only adds a test target (`engines/qfn/CMakeLists.txt:1971-1976`), and the
+docs/CHANGELOG have no runtime effect. With DIRECT off, `has_tab == false` takes the `w + e * expert_bytes`
+arm - the old `tab == nullptr` arm, same addresses.
 
-Build `scratch/build-slot-picture-saves` (the report's; `ninja -n`: no work to do, binaries current with HEAD;
-`SAGUARO_ENABLE_CUDA/HIP/SYCL=OFF`, `GGML_CUDA=OFF`, `SAGUARO_BUILD_CONVERSATION_TESTS=ON` - no GPU touched).
+**No other host-pointer table reaches a kernel** (plan step 2 - I re-ran the coder's scan independently):
+`scratch/scan_kernel_tables.py` finds 40 pointer-to-pointer kernel parameters, 39 in `src/ik2/`
+(`ik2_kernels.cu`, `ik2_off.cu`) + 1 in `tests/ik2_pascal_bench.cu`, **zero in `engines/`** - and the scan
+regex does match the old dp4a signature (tested). The ik2 tables are safe by construction: built on the device
+(`src/ik2/ik2_kernels.cu:9009` `grp_fill_kernel`) or `cudaMemcpy`'d up before the launch
+(`src/ik2/ik2_main.cu:2692`, `Layer::tab_blob`). Every pointer-table struct elsewhere is passed by value:
+`GroupArgs` (`moe_mmq.cu:89-93`), `GuardTab` (`moe_mmq.cu:312`), `mmq_x_tab` unrolled into 16 `const char*`
+parameters (`moe_mmq_tab.cuh:76-87`). The dp4a branch was the only offender, as the report says.
 
-- **`turn_save_test`: 131 checks passed, rc 0** - the report's count reproduces, the 4 new picture checks among them.
-  The new block (turn_save_test.cpp:475-528) pins the fix at the mechanism level: a 2000-token conversation whose
-  tokens [1500,1564) are `<|image_pad|>` and whose live state and checkpoint carry one `ConversationImageKey` at 1500
-  is saved at its turn (label "slot1", as the engine's slot saves do); a fresh SessionDir (the restart) then resolves
-  three follow-ups - the same picture's key restores it (2000 tokens, ids and imgs equal to what was saved), another
-  picture's key at the same placeholder start is NOT reused, and a token-only lookup does not match either. The
-  placeholders ride the live state AND its checkpoint (:494-497), so the another-picture refusal is pinned by the key
-  alone - tokens and all matching - which is the case the fix turns on (two pictures share those tokens). The block's
-  env reset (MIN_TOKENS/DELAY_S back to 0, :478-479) is necessary and correct: the preceding block leaks 3200/60
-  (:445-446) and the SessionDir ctor re-reads env (session_dir.cpp:145,149), which would otherwise refuse the
-  2000-token save as shorter than 3200.
-- **`session_dir_test`: 191 checks passed, rc 0** - the report's count reproduces.
-- **`slot_persist_test` not run**: the plan names the session/turn-save tests; the `slot_persist.hpp` change is
-  comment-only (verified: the whole diff is the two doc-comment lines at :16-17), so there is no behaviour the module
-  could report differently.
-- **Coverage boundary (disclosed in the report, not a finding)**: the test pins the SessionDir save/restore mechanism
-  the fix relies on; the engine-side wiring (`BSlot.imgs`, `persist_slot` / `adm_saved` passing the keys, the dropped
-  skips) is not exercised off-card - `generate.cpp` needs a GPU to build. The report's syntax-check claim
-  (CUDA 13.1 + fetched ggml headers, zero diagnostics) is taken as disclosed; the card box must compile it (section
-  8). The exit-save path writes through the same `turn_capture` / `write_turn` mechanism the test exercises.
+**The docs' second-finding claims check out** against the pinned llama.cpp checkout the configure fetched
+(`scratch/build-dp4a-tab/_deps/strata_llamacpp-src`, inside the worktree):
+- `mmq-config-pascal-dp4a.cuh` carries tile configs for Q4_K/Q5_K (22 CASE lines), Q5_1 (`:62-72`), Q6_K
+  (`:136+`), Q8_0 (`:74-84`) - the five types `dp4a::kind_of()` covers (`dp4a_mmq.cu:61-70`).
+- `mmq.cuh:255-257` selects it for `cc >= GGML_CUDA_CC_DP4A` (= 610, `common.cuh:51`).
+- The Q6_K Pascal config is nthreads 256 / I 64 / J 8..64 per the `CASE` macro signature (`mmq.cuh:206`).
+- `hgemm_sm60_for` defaults to `cc == 60` (`engines/qfn/src/prefill/gemm.cu:1123-1126`); `SAGUARO_MMQ_KQ`
+  defaults on (`moe_mmq.cu:54-57`); a missing `libsaguaro_kq` is logged and sends those experts to the FP16
+  path (`engines/qfn/src/prefill/mmq_kq_loader.cpp:114-116`); K-quants ride `kq::run` under the standard build
+  (`moe_mmq.cu:680-688`, `SAGUARO_KQ_DSO` at `engines/qfn/CMakeLists.txt:2456`), Q8_0 through the engine's own
+  instance (`moe_mmq.cu:668`). So on a P40 the defaults are MMQ (itself dp4a on Pascal), not the FP16 dequant
+  path - the corrected SETTINGS.md row and CHANGELOG entries are right.
 
-## 6. Paths, secrets, commit hygiene
+**Housekeeping.** `serve/qfn_engine.py` untouched (absent from the diff). No secrets, no paths outside the
+repo (the test uses synthetic `0x7f00...` addresses and never dereferences them). `scratch/` is git-ignored
+(0 tracked files). Commits are scoped per step (fix / test / docs; step 2 - the scan - produced no code
+change), each `git add`ing only its files; no Co-Authored-By/Assisted-by lines. The working tree is clean.
 
-No paths outside the repo and no secret-shaped strings in the diff (scanned: `/etc|/home|/root|/var|/data|/opt|/tmp|
-password|secret|api[_-]?key|PRIVATE KEY` - zero hits; the REPORT's prose cites no host path either - the mortar
-`/tmp` log path is the PLAN's, untracked). Per-part commits touch exactly their named files (`git show --stat`:
-`2b2a634c54` -> generate.cpp + slot_persist.hpp, `b32b7327ae` -> turn_save_test.cpp, `c2791f85b8` -> the REPORT
-only); no Co-Authored-By / Claude-Session / Assisted-by / Signed-off trailer in any of the three; the PLAN is
-untracked (excluded past info/exclude:1128) as the report states; the REPORT is force-added the house way.
+## Tests I ran (the plan's modules, one at a time, CPU-only)
 
-## 7. Observations (INFO - no action owed, nothing blocking)
+| check | result |
+|---|---|
+| `cmake` configure + `ninja dp4a_tab_test` in `scratch/build-dp4a-tab` | clean, up to date |
+| `ctest -R ^dp4a_tab_test$` | **Passed** - test #67, 97 checks, rc 0 (matches the report) |
+| the test under `g++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined` | clean, 97 checks (reproduces the report's sanitizer run) |
+| `g++ -fsyntax-only` on `dp4a_tile_parity.cpp`, `dp4a_tile_bench.cpp` (the changed header's other consumers) | clean |
+| `g++ -fsyntax-only` on `scratch/moe_mmq_dp4a_branch_check.cpp` (the branch's host half, `-D__HIPCC__` + stubs) | clean |
+| `python3 tools/check_non_linux.py` | **rc 0** - 30 of 31 sources, 1 skipped (`src/core/mtp.cpp`: no llama.cpp checkout) - matches the report |
+| `python3 scratch/scan_kernel_tables.py` (re-run of the coder's scan) | 40 hits, none in `engines/` - matches the report |
 
-- **INFO-1**: a *different* picture with *identical* placeholder tokens taking over a picture slot whose conversation
-  was never turn-saved loses the old one: the takeover save is skipped because `slot_ids_continue(next, sl.ids)` is
-  true by tokens alone (20930; slot_persist.hpp:24). Not a regression - before the fix every picture conversation was
-  lost the same way (the slot was skipped at every save path) - and out of the plan's scope ("drop the `sl.img` skips
-  on the SAVE paths only"; making the continuation check key-aware would extend it). The gate scenario (turn save,
-  restart, hash-checked restore) is covered.
-- **INFO-2**: `adm_decide`'s `own` now counts a picture slot's token overlap (20033 - before, picture slots were never
-  cached, so `own` was 0 for them). Routing-only: `slot_admit_direct` (batch_read.hpp:128-131) is a pure comparison,
-  the admission refuses token resume from a picture slot (20917, 20966) and restores only through the hash-checked
-  lookup, so no wrong-answer path; a same-picture follow-up's `own` is the genuine prefix.
-- **INFO-3**: the fetch job's result resolves with `imgs = {}` (session_dir.cpp:989) and the inline `submit_fetch`
-  passes `{}` (20619) - safe as analysed in section 1 (text-only prefetch, causally valid text prefixes), recorded
-  because the fix's comment at 20617-20618 depends on it.
+`nvcc` is not on this box (checked), so the plan's `nvcc -fsyntax-only` could not be run here - as the report
+says; it is GPU-list item 1 below. `tools/test_settings_doc.py` and `tools/test_qfn_cmake.py` were not run:
+the plan does not name them (same reason as the report's note).
 
-## 8. The manager's card list
+## GPU tests left to the manager (none run here)
 
-The report's list (REPORT-slot-picture-saves.md:83-89) stands as written and complete: (1) the engine build
-(CUDA/HIP) must compile `generate.cpp` after the fix; (2) the vision-smoke `disk` step on a CUDA host, reporting the
-exact "read back" / "restored N tokens" lines and the per-request reuse for the same-picture and another-picture
-follow-ups (the read-back anchor - `sess_event=read`, session_dir.cpp:1204, rendered by serve/qfn_engine.py:870 as
-"reading ... conversation back from disk" - and the reuse line at generate.cpp:28625-28626 were both verified at the
-cited lines); (3) optionally the `release_gate.py` restart-saves step if the manager asks. This review adds nothing
-to it.
-
----
-
-This review's runs, off-card CPU only, one at a time: `turn_save_test` 131 checks rc 0, `session_dir_test` 191 checks
-rc 0 (the build's binaries, current with HEAD per `ninja -n`). The C++ engine change was read, not compiled
-(`generate.cpp` needs the card box; the report's syntax-check claim stands as disclosed). No GPU touched (no CUDA/HIP
-binary, no engine, no `nvidia-smi`); no sub-agents; no questions asked; relative paths only, no `cd`, no `git stash`,
-no `git add -A`. REVIEW-RESULT.md is the only file written and committed (force-added past the shared info/exclude
-that names it at line 42, the house way); nothing else edited or committed; scratch files under `scratch/`
-(review_generate.diff, review_full.diff, review_turn_save.stderr, review_session_dir.stderr).
+1. **The engine build** - `nvcc -fsyntax-only -arch=sm_61` (or the real build) on
+   `engines/qfn/src/kernels/cuda/dp4a_mmq.cu` and `engines/qfn/src/prefill/moe_mmq.cu`. The kernel signature,
+   the 13-argument launch and the host half are hand- and g++-checked here, but only the card box compiles the
+   device half.
+2. **The crash is gone** - the reporter's failing configuration: 2x Tesla P40, UD-Q6_K, context 1048576,
+   `SAGUARO_MMQ_DIRECT=1 SAGUARO_SIDE_MIXER=2 SAGUARO_ARGMAX_ROWS_SM61=1 SAGUARO_MMQ_DP4A=1`, then a >= 2K-token
+   prompt. Expect the `saguaro: prompt expert products on int8 dp4a tiles` line, no `prefill copy_i32`, no Xid 31
+   in `dmesg`. Then the same with `SAGUARO_MMQ_DIRECT=0`.
+3. **The per-quant A/B** from the report's tables A/B on Paul's P40 (the plan's second finding): the five covered
+   quants with DP4A on/off under DIRECT=1 and DIRECT=0, plus the FP16-path cases (`SAGUARO_MMQ_KQ=0`,
+   `SAGUARO_PREFILL_MMQ=0`, a P100 if one is to hand).
+4. Optionally `dp4a_tile_parity` on the card box (regression check; the arithmetic is unchanged by this run).
+5. Optionally `tools/test_settings_doc.py` and `tools/test_qfn_cmake.py` (the report flagged both as worth a
+   pass; they cover the two doc/build files this run edited).
