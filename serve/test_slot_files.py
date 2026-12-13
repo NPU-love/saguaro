@@ -136,9 +136,12 @@ class SlotFiles(unittest.TestCase):
     def test_the_filename_is_a_plain_name(self):
         self.start()
         (self.d / "a.bin").write_bytes(b"x")
-        for name in (None, "", 5, ".", "..", "../x", "a/b", "a\\b", "a\0b", "x" * 256, "a\nb"):
+        for name in (None, "", 5, ".", "..", "../x", "a/b", "a\\b", "a\0b", "x" * 256, "a\nb",
+                     "会" * 86,          # 258 UTF-8 bytes: the limit counts bytes, not characters
+                     "会" * 255):        # the review's case: 255 characters are 765 bytes
             body = {} if name is None else {"filename": name}
             self.assertEqual(self.post("0", "restore", body=body)[0], 400, repr(name))
+        self.assertEqual(self.post("0", "restore", name="会" * 85)[0], 404)   # exactly 255 bytes: past the check
         self.assertEqual(self.engine.sent, [])
 
     def test_a_missing_file_is_404_and_never_reaches_the_engine(self):

@@ -969,10 +969,11 @@ def error_body(e: Exception, kind: str = "invalid_request_error") -> dict:
 def slot_filename_problem(name) -> str | None:
     """POST /slots save|restore's "filename" (llama-server's): a plain file name inside the save folder - the server
     joins it to --slot-save-path itself, so a path, a ".." or a control character is refused here, not sent to the
-    engine.  None when the name is one."""
+    engine.  At most 255 UTF-8 bytes: a file name's limit is in bytes, not characters (surrogatepass: JSON can carry
+    a lone surrogate, which encode() would raise on).  None when the name is one."""
     if not isinstance(name, str) or not name.strip():
         return 'the request must name the file ("filename": NAME inside the save folder)'
-    if len(name) > 255 or any(ord(c) < 32 for c in name):
+    if len(name.encode("utf-8", "surrogatepass")) > 255 or any(ord(c) < 32 for c in name):
         return "an invalid file name"
     if name in (".", "..") or "/" in name or "\\" in name or os.path.isabs(name):
         return "the file name must be a plain name inside the save folder (no path, no \"..\")"
