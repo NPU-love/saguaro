@@ -1,167 +1,154 @@
-# REVIEW-RESULT - slot-picture-saves (the 1.3.7-rc1 restart-saves / vision-smoke `disk` gate fix)
+# REVIEW-RESULT - port-iq1s-shiftmask (the Basalt ed2dc00b shift-and-mask port, 1.3.8 shortlist-138 item 4)
 
-**Verdict: MERGE.**
+**Verdict: MERGE-WITH-NITS.**
 
-Scope note: REVIEW-BRIEF.md:2 names the base `c2791f85b8da77b6ca7d16b030b5771f3d7ce9c2` - that is HEAD itself (the
-branch's REPORT commit `c2791f85b8`), so the brief's stated range is empty. This review covers the feature range the
-plan and report name: `git diff da6bf91c61..HEAD` (3 commits: `2b2a634c54` the fix, `b32b7327ae` the test,
-`c2791f85b8` the REPORT; 4 files, +192/-19), read-only against PLAN-slot-picture-saves.md and
-REPORT-slot-picture-saves.md. **No correctness bug.** The fix ports the main context's picture-save/restore mechanism
-to batch slots exactly as the plan asks: the slot keeps its conversation's picture keys, every save path carries them,
-the save paths' `sl.img` skips are dropped, and every reuse path still refuses a picture slot by tokens alone. Text
-conversations' behaviour is byte-identical (their keys are empty at every changed site). The plan's two named test
-modules re-ran green here (131 + 191 checks, rc 0, CPU-only build), reproducing the report's counts including the 4
-new picture checks. No findings at nit level or above; three INFO observations (section 7), none a regression and
-none in the plan's scope. The manager's card list (section 8) stands as the report wrote it.
+Scope note: REVIEW-BRIEF.md:2 names the range `git diff cde67168cba1de508992100b75664a22f5af2f84..HEAD` - 2 commits
+(`f482858be9` step 1, the port; `cf313cff8e` the REPORT), 6 files, +184/-78: NOTICE.md, the new
+engines/qfn/include/strata/kernels/packed_byte.hpp, engines/qfn/src/kernels/cuda/iq_kernels.cu,
+engines/qfn/src/kernels/cuda/s2_expert_grouped.cu, engines/qfn/src/prefill/moe_mmq.cu and REPORT-port-iq1s-shiftmask.md.
+Read-only against PLAN-port-iq1s-shiftmask.md and REPORT-port-iq1s-shiftmask.md. **No correctness bug.** All 30
+replacement sites (the 28 iq_kernels.cu casts + moe_mmq.cu's strata_q2_kernel + s2_expert_grouped.cu's chunk_dot) read
+the same bits by shift that the pointer casts read on little-endian hardware; the helper header is upstream's as-is
+minus pack_scale_min (diffed against the saved upstream copy); no arithmetic moved; the report's every cited file:line
+checks out at this tree, including all 28 base line numbers (the base file extracted from git and each line printed).
+One nit (a missing trailing newline in the new header) and four INFO observations (section 5), none blocking. The
+three named test modules are GPU tests - built, not run here (the run ban), and they remain the manager's card list;
+this review re-verified the off-card claims it could: check_non_linux 31/31 rc 0 (reproduced) and an independent
+recompile of the three touched TUs (rc 0). The manager's card list (REPORT section 4) stands as written; section 5's
+INFO-1 offers one optional addition.
 
-## 1. The fix, verified hunk by hunk (generate.cpp unless noted)
+## 1. The port, verified site by site
 
-- **`BSlot.imgs` (16217-16219)** - the slot's conversation picture keys, what the main context keeps as `live_imgs`;
-  `ImgKey` is `strata::core::ConversationImageKey` (2465). Set at the two admission paths - `adm_admit`:
-  `sl.imgs = j.imgs` (21641, after the `sl = BSlot{}` reset at 21632) and the slot-takeover admit path:
-  `sl.imgs = live_imgs` (28403, beside `sl.img = !live_imgs.empty()`); cleared at the two release paths - `slot_end`'s
-  `!keep` (17912) and `keep_stopped_read` (20413, beside its pre-existing `sl.img = false` at 20410). The `keep`
-  path (17909) retains ids and keys together. A released slot can keep a stale `img = true` (pre-existing, unchanged)
-  but `imgs` is cleared and every consumer of the stale pair requires `cached` (false after release, 17908), so it is
-  inert; every re-admission resets both (21632, 20410-20413, 28402-28403).
-- **The saves carry the keys** - `persist_slot` passes `sl.imgs` to `turn_capture` / `park_body` (19208-19210, in place
-  of the removed `static no_imgs`) and to the `already_saved` evict-skip check (19167). `ParkFrom`'s field order
-  (12865-12872: ids, imgs, checks, cvec, loop_key, slot) matches the aggregate initialisers. `turn_capture` /
-  `park_body` feed `f.imgs` into the capture's `ConversationView`s, `h.adopt_imgs` (13295) and
-  `conversations.drop_superseded` (13369) - the main context's own proven mechanism (it passes `live_imgs` at 28584
-  and 28916), so the slot path now writes the same file shape 1.3.6's main-context picture saves wrote.
-  `already_saved` compares the file's `live.imgs` against the slot's (session_dir.cpp:885), so the evict-skip is
-  correct for picture slots (its only production caller, 19167, is the updated one).
-- **The save paths' `sl.img` skips are dropped** - the `sl.cached` computation (17908: a picture slot stays a cache),
-  `turn_tick` (23432), the exit save (28892) and the `persist_slot` `others` list (19155-19156). The `others` change
-  is the right direction: a picture slot is now *excluded* from `others` (`bs[c].cached && !bs[c].img`), because
-  another slot "holding" its tokens proves nothing - two pictures share the placeholder tokens (slot_persist.hpp:20-28;
-  the exclusion only makes saves more likely, the safe direction; for text slots `cached && !img` is `cached`, as
-  before). Exit-save accounting: `on_disk` tests the slot's own `TurnHold` (28867-28870, 28894), not a cross-slot
-  token search, so two same-token picture slots cannot shadow each other there; a picture slot whose ids equal the
-  live conversation is skipped at 28893 because the live path saves it with `live_imgs` (28916); `est_bytes` counts
-  picture slots (28896), so the exit budget covers them.
-- **Every reuse path still refuses a picture slot by tokens alone** - the slot-source scan's `idle_source` gains the
-  explicit `!sl.img` (24861; necessary because `cached` no longer implies it - and the scan is text-only anyway at
-  24856); `adm_deepest_slot`'s `usable` (20523) and `admit_reuse::pick`'s pictures rule (admit_reuse.hpp:75, :88);
-  `adm_held` (20555); `adm_prepare`'s `held` (20917) and `j.resume` (20966); the fast lane (`r.img` refused at
-  21734, `same_conv` at 21754); `slot_solo`'s park-skip (25164); `live_in_slot` (28881) and the main turn save's
-  `in_slot` (28574); the long-prompt fast path (21036). A full `.cached` sweep found no consumer where a now-cached
-  picture slot changes a reuse decision: the remaining `cached` readers are save paths (intended) or reset sites.
-- **`adm_saved` matches by tokens AND picture hashes** (20609-20654) - `conversations.best(ids64, imgs, ...)` (20615,
-  20646; conversation_cache.hpp:466-490 via `conversation_prefix` at :282-294: a saved conversation matches only when
-  every one of its keys is matched in order by the request's, so a token-only lookup never matches a picture file and
-  a different picture's key never does) and `sdir->fetch(ids, imgs, ...)` (20632; session_dir.cpp:1066-1077 via
-  `match` at :851-856, the same rule). The single call site passes the request's keys (`adm_saved(next, j.imgs, ...)`,
-  20922); `j.imgs` is empty for a text request (`adm_load_images` runs only for `j.r.img`, 20887-20890). The reader
-  pool's pre-read stays token-based and is safe: `prefetch_ids` refuses GENI/BGENI (session_dir.cpp:1021), and the
-  inline `submit_fetch` (20619) fires only when `best_tokens(ids, {}, ...)` beats `beat` - a text file's match, whose
-  prefix is causally valid for the picture request (the picture sits in the request's new part; `conversation_prefix`
-  skips request images starting at or past the conversation's end, :289). The job result resolves with `imgs = {}`
-  (session_dir.cpp:989) - recorded as INFO-3.
-- **Key construction is identical on both sides** - the slot path's `adm_load_images` (20832-20839) and the main
-  context's restore (24574-24581) both compute `fnv1a(grid)` then fold the server's `img_keys` (or the embeddings'
-  rows when the server sent none), so a slot save's keys and a follow-up request's keys are the same values - the
-  hash-checked restore matches what the save wrote.
-- **`slot_persist.hpp`** - comment-only: the contract line drops "pictures" from the reasons `cached` is false
-  (:16-17), which is exactly what 17908 now does. No code change.
+- **packed_byte.hpp (new, 32 lines)** - diffed against the report's saved upstream copy
+  (scratch/upstream-packed_byte.hpp): the helper bodies (packed_byte/packed_s8/packed_u16 + the int2/uint2 overloads)
+  are byte-identical to Basalt ed2dc00b's; only the comment block is rewritten (provenance, the 13.2 cicc why, the
+  include-order note) and `pack_scale_min` is dropped, exactly as the report says. The extraction semantics are right:
+  little-endian byte 0 is the least significant byte, which is what `(const uint8_t*) &word` read on every card this
+  engine runs on (CUDA and HIP are both little-endian); the int2/uint2 overloads walk x-then-y at the offsets the cast
+  walked (index<4 -> .x else .y, then index&3; packed_u16's index<2 -> .x else .y, index&1). `packed_s8` has no caller
+  in the tree (part of the as-is header; the header comment documents the port) - dead but harmless.
+- **The 28 iq_kernels.cu sites** - the report's list of base line numbers (:116, :142, :173/:176, :206, :232/:235,
+  :260, :283, :891, :959, :985/:988, :1014, :1064/:1067, :1116, :1150, :3668/:3671, :3709/:3712, :5479/:5482, :5514,
+  :5546/:5549, :5581) was checked mechanically: the base file extracted from git (cde67168cb) and each of the 28 lines
+  printed - every one is exactly a cast-on-register line (`(const uint8_t*) &q2/qs/q3/signs_packed_32/qs_packed` or
+  `(const uint16_t*) &q2_packed`), and every one is replaced at HEAD. The two IQ1_S paths are among them (base :260 ->
+  current :262 in `vec_dot_iq1_s_q8_1`; base :1116 -> current :1115 in `Split<19>::load`), and both IQ2_XS paths
+  (base :142/:959 -> `packed_u16`). Type safety at the call sites: `get_int_b2`/`get_int_b4`/`ldb2` all return `int`
+  (:50/:56/:3640), the implicit int->uint32_t conversion is bit-preserving (two's complement), and the old casts read
+  the bytes of the same register - identical values, including for negative intermediates. Index ranges are in bounds
+  at every site (0..3 for the uint32_t overloads, 0..7 for the int2/uint2 ones; `packed_u16` gets 0..3). The sign
+  plumbing is value-identical: `nib_mask` takes `uint32_t` (:5459), so `sp`'s uint32_t matches the old uint8_t->int
+  promotion; `unpack_ksigns(const uint8_t)` (:57) receives `q2l >> 9` <= 0x7F (q2l <= 0xFFFF), as before; the
+  `sp`/`q2l` locals are pure substitutions - no arithmetic moved anywhere.
+- **The exclusion holds** - the `(const uint8_t*)` casts that remain in iq_kernels.cu (e.g. :3046's
+  `(const uint8_t*) q2` where `q2 = x[ibs].qs + 4*ib`, a block-field memory pointer, and the :3059-:3082 dequant
+  writers) cast MEMORY pointers, not register values - the survey's exclusion the report claims, verified. A grep for
+  `(const uint8_t*) &` / `(const uint16_t*) &` / `(const int8_t*) &` across the three touched files finds zero
+  remaining.
+- **moe_mmq.cu's strata_q2_kernel** (base :135's `qh` cast -> current :136-143's eight explicit stores) - upstream's
+  exact form; the stores equal the little-endian `qh[0..7]` read the cast made (out[1]=q.x&0xffff ... out[8]=q.w>>16),
+  and out[0..8] matches the 9-halfwords-per-block stride (`out = gu + i*9` at :125, `dn + j*9` at :130). The
+  `*(const uint4*) codes` load is unchanged from the base (its alignment requirement is pre-existing).
+- **s2_expert_grouped.cu's chunk_dot** (base :842's `cbytes` cast -> current :848's `packed_byte(cb, j)`, j 0..7 over
+  the uint2 parameter) - the same 8 bytes in the same order. Its callers are `gu_grouped_kernel` (:908) and
+  `down_grouped_kernel` (:963), both launched from `moe_grouped_s2` (:1176, launches at :1193/:1234) - see section 4
+  for the test that reaches them.
+- **Includes** - packed_byte.hpp sits after `<cuda_runtime.h>` in iq_kernels.cu (:21) and s2_expert_grouped.cu (:30),
+  as its own comment and the report say; moe_mmq.cu needs no include (explicit stores). The qwen4 shapes inherit it
+  (`iq_kernels_qwen4.cu:3` / `s2_expert_grouped_qwen4.cu:3` #include the base .cu). HIP: both layers provide int2/uint2
+  before the header is parsed - the gfx906 compat shim (engines/qfn/include/strata/platform/hip_compat/cuda_runtime.h
+  -> strata_hip.h -> hip/hip_runtime.h) and wave32's force-included shared shim (include/maya/hip_compat/cuda_runtime.h
+  -> hip/hip_runtime.h, wired at cmake/hip_backend.cmake:104-124). No hipcc here to prove it; the card box's HIP build
+  is the check, as the report says.
 
-## 2. Behaviour unchanged where the plan requires it
+## 2. The report's claims, checked at this tree
 
-- **Text conversations are byte-identical**: `sl.imgs` is empty for every text slot, so each changed site reduces to
-  the old code - `ParkFrom{sl.ids, {empty}, ...}` vs the old `no_imgs` (19208-19210), `already_saved(..., {}, ...)`
-  (19167), `conversations.best(ids64, {}, ...)` / `sdir->fetch(ids, {}, ...)` (20615, 20632, 20646), the `others`
-  condition for a text slot (`cached && !img` == `cached`), and the dropped skips are no-ops while `img == false`.
-- **No OFF switch exists and none is owed** - this is a bug fix, unconditional. With `--session-dir` off the save
-  paths are inert (`persist_slot` returns at 19149, `turn_tick` at 23417, the exit save needs `sdir` at 28846); with
-  `o.prompt_cache <= 0` `adm_saved` returns at once (20611). One deliberate new capability: a picture request's slot
-  admission can now restore the *same picture's* conversation from the RAM cache (20615/20646 with keys - before, the
-  `{}` lookup never matched a picture conversation, so picture conversations never came back in slot admission at
-  all); token-only lookups still never match, which the new test's third check pins.
-- **The plan's Bar** - "text conversations' saves unchanged (the 120 s delay, exit flush)": the delay/flush machinery
-  (SessionDir write-behind, `cancel_turn`) is untouched by the diff; the exit flush now also writes picture slots,
-  which is the fix's point. "Off-card tests green": section 5.
+- The plan's cited lines: moe_mmq.cu:135 (the `qh` cast) and s2_expert_grouped.cu:842 (the `cbytes` cast) - both
+  confirmed in the base via the diff hunks; `mmq_load_tiles.cuh` has no twin anywhere outside third_party/scratch
+  (find); prefill.cpp:4884 is `(*(const uint32_t*) &hw[i])` on a host `std::vector<float>` - host-side, untouched;
+  the IQ1_S comment was at base iq_kernels.cu:255 (extracted and printed; now :253).
+- The test-side claims: mmq_qwen4_parity.cpp:111 is the IQ1_S/IQ1_M/IQ2_XS/IQ3_XXS product loop, the 1e-6 bound is at
+  :8; moe_mmq.cu:661 is `mul_mat_q_case<GGML_TYPE_IQ1_S>` (llama.cpp's kernel - the port does not touch it, so the
+  report's "the prompt number cannot move here" is right); iq_multi_parity.cpp:444's list {16,17,18,20,21,22,23,29,42,
+  12,13,7,8} and :448's gu list carry no 19 (IQ1_S=19, third_party/llama.cpp/ggml/include/ggml.h:409), and neither do
+  the :324/:348 bench lists; iq_parity.cpp:30's name list is the 10 formats, no IQ1_S. The report's "26 of the 28
+  sites' formats" arithmetic holds (28 sites - the 2 IQ1_S sites).
+- The build claims: the three binaries exist under scratch/build-iq1s-shiftmask/qfn/ at the report's sizes (iq_parity
+  26.8 MB, iq_multi_parity 26.9 MB, mmq_qwen4_parity 66.2 MB); `ninja -n strata_kernels strata_mmq` says "no work to
+  do" - the built objects are from exactly these sources. tools/iq_fixture.py exists (engines/qfn/tools/) and the
+  ctest fixture wiring is as described (CMakeLists.txt:1340-1346). VERSION stays 1.3.7-rc1; CHANGELOG untouched
+  (neither in the diff).
+- check_non_linux.py: re-ran here - **31 of 31, rc 0**, reproducing the report's count.
+- An independent recompile: touched the three sources (mtime only - `git status` stayed clean, contents untouched) and
+  rebuilt `strata_kernels strata_mmq` with the build tree's exact flags: **rc 0**, 7 steps (iq_kernels.cu + its qwen4
+  shape, s2_expert_grouped.cu + its qwen4 shape, moe_mmq.cu, two library links). The warnings are the pre-existing
+  class the report documents (e.g. #20058-D in the native_gu_amd_kernel region, iq_kernels.cu:5293); none is new or
+  in edited code. Compile only - nothing was run.
 
-## 3. Locks, threads, stdout
+## 3. The brief's checklist
 
-The diff adds no lock, no thread and no output line. `already_saved` / `turn_in_flight` (19167, 19173) and
-`submit_fetch` / `take_fetch_job` (20616-20620) take SessionDir's `mu_` from the serve thread with no other folder
-lock held - `persist_slot`'s `ConvSyncScope` (19204) comes after the `already_saved` call and is a stream-sync scope,
-not a folder lock; no nested acquire of a non-reentrant lock. `BSlot.imgs` is serve-thread-only: `bs` is touched by
-neither the stdin reader (which reaches only `in_shared` / `sdir`, 15358-15368) nor the folder's writer / reader-pool
-threads. No stdout interleaving change (no new lines; the `already saved` / `saving slot` lines are pre-existing).
+- **Feature OFF unchanged**: there is no feature flag - the port is an unconditional source-level replacement, and it
+  is bit-exact by construction (section 1: same bits, same arithmetic, same indices). There is no OFF path whose
+  behaviour could drift; this matches the plan's own posture ("bit-exact by construction", REPORT section 4 item 5).
+- **Locks / threads / stdout**: the diff adds no lock, no thread and no output line anywhere - it touches device kernel
+  sources, one header, NOTICE.md and the REPORT. Nothing to check; no interleaving surface.
+- **Generated file**: serve/qfn_engine.py is untouched (absent from the diff stat); serve/server.py untouched; and
+  tools/saguaro/extract_qfn_engine.py does not exist in this tree (the report's note is correct) - the generated-file
+  rule is moot, as the report says.
+- **Tests that really exercise the change**: see section 4 - the two parity tests reach 26 of the 28 sites' formats and
+  chunk_dot on-card; mmq_qwen4_parity is the only IQ1_S signal (prompt path); the strata_q2_kernel hunk's only suite
+  coverage is prefill_fused_moe_test (INFO-1).
+- **Paths outside the repo / secrets**: the diff touches six repo files, all relative. The one external write the
+  report discloses (the pinned llama.cpp zip via setup.get_llama_cpp into third_party/llama.cpp) is gitignored
+  (check-ignore rc 0) and absent from the diff; the gh reads are disclosed (REPORT section 6). A scan of the diff for
+  key/token/password/private-key patterns is clean; the only URL is the public upstream repo's credit line.
 
-## 4. The generated-file rule
+## 4. What this review ran, and what the card must
 
-`serve/qfn_engine.py` is not in the diff (the report states it is untouched, and the 4-file stat confirms) - moot.
+Ran here (off-card, CPU-only): tools/check_non_linux.py (31/31 rc 0) and the touched-TU recompile of section 2. The
+three named test modules were **not** run - all three are GPU tests (cudaMalloc / kernel launches throughout:
+iq_parity.cpp:31-32, iq_multi_parity.cpp:49-50, mmq_qwen4_parity.cpp:68-89), so the run ban applies; they are the
+manager's list (REPORT section 4 items 1-5), which stands as written. On-card, the coverage maps as: iq_parity ->
+`native_mmvq` + `iq_dequant_f32` over its 10 formats (26 of the 28 sites' formats, minus IQ1_S); iq_multi_parity ->
+`iq_mmvq` old-vs-new bitwise (its type list) plus `check_grouped` -> `native_expert_grouped` -> `moe_grouped_s2` ->
+gu/down_grouped_kernel -> **chunk_dot** (so the s2 hunk is covered there); mmq_qwen4_parity -> the prompt MMQ path
+(llama.cpp's mul_mat_q, untouched - a regression gate on the rebuilt strata_mmq and the suite's only IQ1_S parity
+signal). The IQ1_S decode sites (current :262, :1115) carry the iq_mmvq<19> decode path and have no synthetic parity
+test (INFO-2); the timing note (REPORT section 4 item 4) is the right instrument for them.
 
-## 5. Tests - re-run here, one module at a time, CPU only
+## 5. Findings
 
-Build `scratch/build-slot-picture-saves` (the report's; `ninja -n`: no work to do, binaries current with HEAD;
-`SAGUARO_ENABLE_CUDA/HIP/SYCL=OFF`, `GGML_CUDA=OFF`, `SAGUARO_BUILD_CONVERSATION_TESTS=ON` - no GPU touched).
+**NIT-1** - engines/qfn/include/strata/kernels/packed_byte.hpp:32: the file has no trailing newline (the diff shows
+"\ No newline at end of file"). Upstream's include/basalt/kernels/packed_byte.hpp ends with one, and every sibling
+header checked (lane_xor.hpp, dp4a.hpp, cvec.hpp) ends with one too. Cosmetic; no compile effect (the rc 0 builds
+cover it). One character whenever convenient.
 
-- **`turn_save_test`: 131 checks passed, rc 0** - the report's count reproduces, the 4 new picture checks among them.
-  The new block (turn_save_test.cpp:475-528) pins the fix at the mechanism level: a 2000-token conversation whose
-  tokens [1500,1564) are `<|image_pad|>` and whose live state and checkpoint carry one `ConversationImageKey` at 1500
-  is saved at its turn (label "slot1", as the engine's slot saves do); a fresh SessionDir (the restart) then resolves
-  three follow-ups - the same picture's key restores it (2000 tokens, ids and imgs equal to what was saved), another
-  picture's key at the same placeholder start is NOT reused, and a token-only lookup does not match either. The
-  placeholders ride the live state AND its checkpoint (:494-497), so the another-picture refusal is pinned by the key
-  alone - tokens and all matching - which is the case the fix turns on (two pictures share those tokens). The block's
-  env reset (MIN_TOKENS/DELAY_S back to 0, :478-479) is necessary and correct: the preceding block leaks 3200/60
-  (:445-446) and the SessionDir ctor re-reads env (session_dir.cpp:145,149), which would otherwise refuse the
-  2000-token save as shorter than 3200.
-- **`session_dir_test`: 191 checks passed, rc 0** - the report's count reproduces.
-- **`slot_persist_test` not run**: the plan names the session/turn-save tests; the `slot_persist.hpp` change is
-  comment-only (verified: the whole diff is the two doc-comment lines at :16-17), so there is no behaviour the module
-  could report differently.
-- **Coverage boundary (disclosed in the report, not a finding)**: the test pins the SessionDir save/restore mechanism
-  the fix relies on; the engine-side wiring (`BSlot.imgs`, `persist_slot` / `adm_saved` passing the keys, the dropped
-  skips) is not exercised off-card - `generate.cpp` needs a GPU to build. The report's syntax-check claim
-  (CUDA 13.1 + fetched ggml headers, zero diagnostics) is taken as disclosed; the card box must compile it (section
-  8). The exit-save path writes through the same `turn_capture` / `write_turn` mechanism the test exercises.
+**INFO-1** - the strata_q2_kernel hunk (moe_mmq.cu:136-143) is exercised by none of the plan's three named tests:
+mmq_qwen4_parity runs the prompt product (moe_mmq.cu:661's mul_mat_q path), not the blob gather. The suite's coverage
+exists - engines/qfn/tests/cuda/prefill_fused_moe_test.cpp:158 calls `mmq::gather_strata_q2` (moe_mmq.cu:850-854) -
+and it is a registered CTest (CMakeLists.txt:2518-2521, SKIP_RETURN_CODE 77 without a GPU), but it is neither on the
+plan's named list nor on the report's card list. The report does not overclaim (it scopes mmq_qwen4_parity to gating
+"the rebuilt strata_mmq ... links and runs"), and the hunk is bit-identical by construction; the manager may want to
+add prefill_fused_moe_test to the card list for direct coverage of this one hunk.
 
-## 6. Paths, secrets, commit hygiene
+**INFO-2** - the two IQ1_S decode sites have no synthetic parity test, confirmed: type 19 (IQ1_S, ggml.h:409) is in
+none of iq_parity.cpp:30's names or iq_multi_parity.cpp's lists (:324/:348/:444/:448). The report discloses exactly
+this (REPORT section 5 open question 3) and leaves the fix (adding type 19 to iq_multi_parity's lists) to the
+manager; the live UD-IQ1_S run (REPORT section 4 item 4) is the only end-to-end gate for those two sites until then.
+Accurate as written - recorded so the gap is not lost.
 
-No paths outside the repo and no secret-shaped strings in the diff (scanned: `/etc|/home|/root|/var|/data|/opt|/tmp|
-password|secret|api[_-]?key|PRIVATE KEY` - zero hits; the REPORT's prose cites no host path either - the mortar
-`/tmp` log path is the PLAN's, untracked). Per-part commits touch exactly their named files (`git show --stat`:
-`2b2a634c54` -> generate.cpp + slot_persist.hpp, `b32b7327ae` -> turn_save_test.cpp, `c2791f85b8` -> the REPORT
-only); no Co-Authored-By / Claude-Session / Assisted-by / Signed-off trailer in any of the three; the PLAN is
-untracked (excluded past info/exclude:1128) as the report states; the REPORT is force-added the house way.
+**INFO-3** - PLAN-port-iq1s-shiftmask.md:1 labels the base "saguaro/q1-rel-137 (v1.3.7-rc7)"; the tree's VERSION is
+1.3.7-rc1 and branch saguaro/q1-rel-137 points at cde67168cb (verified) - the report's base description ("1.3.7-rc1 +
+the slot-picture-saves fix") is the accurate one and the brief's range is authoritative. A labelling drift in the plan,
+not in the port; no action.
 
-## 7. Observations (INFO - no action owed, nothing blocking)
+## 6. Review compliance
 
-- **INFO-1**: a *different* picture with *identical* placeholder tokens taking over a picture slot whose conversation
-  was never turn-saved loses the old one: the takeover save is skipped because `slot_ids_continue(next, sl.ids)` is
-  true by tokens alone (20930; slot_persist.hpp:24). Not a regression - before the fix every picture conversation was
-  lost the same way (the slot was skipped at every save path) - and out of the plan's scope ("drop the `sl.img` skips
-  on the SAVE paths only"; making the continuation check key-aware would extend it). The gate scenario (turn save,
-  restart, hash-checked restore) is covered.
-- **INFO-2**: `adm_decide`'s `own` now counts a picture slot's token overlap (20033 - before, picture slots were never
-  cached, so `own` was 0 for them). Routing-only: `slot_admit_direct` (batch_read.hpp:128-131) is a pure comparison,
-  the admission refuses token resume from a picture slot (20917, 20966) and restores only through the hash-checked
-  lookup, so no wrong-answer path; a same-picture follow-up's `own` is the genuine prefix.
-- **INFO-3**: the fetch job's result resolves with `imgs = {}` (session_dir.cpp:989) and the inline `submit_fetch`
-  passes `{}` (20619) - safe as analysed in section 1 (text-only prefetch, causally valid text prefixes), recorded
-  because the fix's comment at 20617-20618 depends on it.
-
-## 8. The manager's card list
-
-The report's list (REPORT-slot-picture-saves.md:83-89) stands as written and complete: (1) the engine build
-(CUDA/HIP) must compile `generate.cpp` after the fix; (2) the vision-smoke `disk` step on a CUDA host, reporting the
-exact "read back" / "restored N tokens" lines and the per-request reuse for the same-picture and another-picture
-follow-ups (the read-back anchor - `sess_event=read`, session_dir.cpp:1204, rendered by serve/qfn_engine.py:870 as
-"reading ... conversation back from disk" - and the reuse line at generate.cpp:28625-28626 were both verified at the
-cited lines); (3) optionally the `release_gate.py` restart-saves step if the manager asks. This review adds nothing
-to it.
-
----
-
-This review's runs, off-card CPU only, one at a time: `turn_save_test` 131 checks rc 0, `session_dir_test` 191 checks
-rc 0 (the build's binaries, current with HEAD per `ninja -n`). The C++ engine change was read, not compiled
-(`generate.cpp` needs the card box; the report's syntax-check claim stands as disclosed). No GPU touched (no CUDA/HIP
-binary, no engine, no `nvidia-smi`); no sub-agents; no questions asked; relative paths only, no `cd`, no `git stash`,
-no `git add -A`. REVIEW-RESULT.md is the only file written and committed (force-added past the shared info/exclude
-that names it at line 42, the house way); nothing else edited or committed; scratch files under `scratch/`
-(review_generate.diff, review_full.diff, review_turn_save.stderr, review_session_dir.stderr).
+Read-only on the code: the only file written is this REVIEW-RESULT.md, and the only commit is its own. The one tree
+mutation was `touch`ing the three touched sources to force the independent recompile of section 2 - mtime only,
+contents untouched (git status clean before and after); ninja wrote only under scratch/build-iq1s-shiftmask. No GPU
+touched: no test binary run (the three are GPU tests and stay the manager's), no engine, no nvidia-smi; every run here
+was a compile or a repo tool. No sub-agents; relative paths only; no cd, no git stash, no git add -A; the one scratch
+file this review added is scratch/iq1s-review-base.cu (the base extract for the 28-line check). No attribution
+trailers. The manager's card list stands as the report wrote it (REPORT section 4), plus optionally prefill_fused_moe_test
+per INFO-1.
