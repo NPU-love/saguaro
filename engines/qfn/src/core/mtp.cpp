@@ -1879,6 +1879,11 @@ bool MtpDrafter::capture_pass(int S, const std::vector<MtpDrafter*>& parts, bool
         return false;
     }
     const OnDevice on_device(device_);
+    // NIT-3 (the branch review's, decided at the wiring): the pass graphs stay UNPROFILLED under
+    // SAGUARO_MTP_PROFILE - kMpGraphs' 17 slots are all taken (the round graph 0, the steps 1..16), and giving
+    // the seed/chain passes slots of their own needs MtpProf's collect/report to grow with them and a collect
+    // hook in the runner's round lifecycle: a debug-only follow-up if the passes are ever profiled.  The
+    // g_mp.stamp calls record_pass_rest makes are no-ops here - g_mp.base is -1 outside a capture.
     host_epoch_stamp();   // the appends bake the participants' elastic host copies as they record
     std::optional<strata::kernels::MropeScope> no_table;
     if (strata::kernels::slot_rope_enabled()) no_table.emplace(nullptr);   // the positions are staged resolved
