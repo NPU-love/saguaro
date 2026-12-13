@@ -46,7 +46,7 @@ PROD_RE = re.compile(re.escape(RG.PRODUCTION) + r"(?![\w-])")
 def knobs(**kw) -> argparse.Namespace:
     d = dict(beta=BETA, gguf=GGUF, exe=None, port=8091, gpu="0", mtp="3", split_gpus=0, engine_args="",
              ctx=16384, config=None, load=False, steady_s=120, saves_items="disk", start_timeout=600,
-             metrics_url=None, prod_key="", cuda_arch="86")
+             metrics_url=None, prod_key="", cuda_arch="86", soak=False, no_soak=False, soak_min=20)
     d.update(kw)
     return argparse.Namespace(**d)
 
@@ -94,17 +94,21 @@ class Hosts(unittest.TestCase):
 
 class StepOrder(unittest.TestCase):
     def test_the_default_steps_in_order(self):
-        self.assertEqual([name for name, _ in RG.steps_for("mangonel", "v1.3.0-rc8", knobs())], list(STEP_NAMES))
+        # (an rc tag gets the soak step by default - the plan gate-soak-betas: every RC that looks ready to go
+        #  gets the 15-30 minute load test)
+        self.assertEqual([name for name, _ in RG.steps_for("mangonel", "v1.3.0-rc8", knobs())],
+                         list(STEP_NAMES) + ["soak"])
 
     def test_load_is_the_extra_step_and_only_with_load(self):
         self.assertNotIn("load", steps())
         self.assertEqual([name for name, _ in RG.steps_for("mangonel", "v1.3.0-rc8", knobs(load=True))],
-                         list(STEP_NAMES) + ["load"])
+                         list(STEP_NAMES) + ["load", "soak"])
 
     def test_the_win_steps_in_order(self):
-        self.assertEqual([name for name, _ in RG.steps_for("win", "v1.3.0-rc8", knobs())], list(WIN_STEP_NAMES))
+        self.assertEqual([name for name, _ in RG.steps_for("win", "v1.3.0-rc8", knobs())],
+                         list(WIN_STEP_NAMES) + ["soak"])
         self.assertEqual([name for name, _ in RG.steps_for("win", "v1.3.0-rc8", knobs(load=True))],
-                         list(WIN_STEP_NAMES) + ["load"])
+                         list(WIN_STEP_NAMES) + ["load", "soak"])
 
 
 class UpdateStep(unittest.TestCase):
@@ -321,7 +325,8 @@ class ProdClear(unittest.TestCase):
     def test_only_the_model_steps_are_wrapped(self):
         for host in ("mangonel", "mortar", "paul"):
             for name, script in RG.steps_for(host, "v1.3.0-rc8", knobs()):
-                self.assertEqual("CLAIM release-gate" in script, name in ("served-smoke", "monitor", "page", "restart-saves"),
+                self.assertEqual("CLAIM release-gate" in script,
+                                 name in ("served-smoke", "monitor", "page", "restart-saves", "soak"),
                                  (host, name))
             d = dict(RG.steps_for(host, "v1.3.0-rc8", knobs(load=True)))
             self.assertIn("CLAIM release-gate", d["load"])
@@ -416,7 +421,7 @@ class InflightWait(unittest.TestCase):
             self.assertIn('live.get("queued")', s, host)                   #  plan reads, not the log's silence)
             self.assertLess(s.index("gate_metrics_idle() {"), s.index(stop), host)
         d = dict(RG.steps_for("mangonel", "v1.3.0-rc8", knobs()))
-        for name in ("served-smoke", "monitor", "page", "restart-saves"):   # (every model step, not only the smoke)
+        for name in ("served-smoke", "monitor", "page", "restart-saves", "soak"):   # (every model step, not only the smoke)
             self.assertIn("gate_metrics_idle", d[name], name)
 
     def test_the_wait_is_ten_minutes_then_away_never_a_stop(self):
@@ -509,9 +514,9 @@ class RunHost(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(rows[-1]["verdict"], "PASS")
         holds = [s for h, s in self.calls if h == "mangonel"]
-        self.assertEqual(holds, ["touch /tmp/paul.hold", "rm -f /tmp/paul.hold"] * 5)   # (5 model steps: smoke, monitor, page, saves, load)
+        self.assertEqual(holds, ["touch /tmp/paul.hold", "rm -f /tmp/paul.hold"] * 6)   # (6 model steps: smoke, monitor, page, saves, load, soak)
         # (the hold pairs around each model step, in order)
-        for tool in ("served_smoke.py", "vision_smoke.py", "parity_load.py"):
+        for tool in ("served_smoke.py", "vision_smoke.py", "parity_load.py", "ckpt_reuse_bench.py"):
             i = next(i for i, (h, s) in enumerate(self.calls) if h == "paul" and tool in s)
             self.assertEqual(self.calls[i - 1], ("mangonel", "touch /tmp/paul.hold"), tool)
             self.assertEqual(self.calls[i + 1], ("mangonel", "rm -f /tmp/paul.hold"), tool)
@@ -732,7 +737,7 @@ class WinModelSteps(unittest.TestCase):
     passes) while nvidia-smi does not answer, so a cardless VM never pays for a model load."""
 
     def test_the_card_gate_skips_before_anything_else(self):
-        for name in ("served-smoke", "monitor", "page", "restart-saves"):
+        for name in ("served-smoke", "monitor", "page", "restart-saves", "soak"):
             s = win_steps()[name]
             self.assertIn("Get-Command nvidia-smi", s)
             self.assertIn(f"SKIP {name}:", s)
@@ -993,7 +998,7 @@ class MainModes(unittest.TestCase):
     def test_dry_run_prints_every_step_and_runs_nothing(self):
         rc, out = run_main("mangonel", "v1.3.0-rc8", "--dry-run", "--gguf", GGUF)
         self.assertEqual(rc, 0)
-        for name in STEP_NAMES:
+        for name in STEP_NAMES + ("soak",):
             self.assertIn(f"--- {name} ---", out)
         self.assertIn(f"the gate on mangonel ({RG.HOSTS['mangonel']['desc']}): v1.3.0-rc8", out)
         self.assertIn("the gate never writes into the production install, nor uses its ports", out)
@@ -1039,7 +1044,7 @@ class MainModes(unittest.TestCase):
     def test_win_dry_run_prints_every_step_and_runs_nothing(self):
         rc, out = run_main("win", "v1.3.0-rc8", "--dry-run", "--beta", WIN_BETA)
         self.assertEqual(rc, 0)
-        for name in WIN_STEP_NAMES:
+        for name in WIN_STEP_NAMES + ("soak",):
             self.assertIn(f"--- {name} ---", out)
         self.assertIn(f"the gate on win ({RG.HOSTS['win']['desc']}): v1.3.0-rc8", out)
         self.assertIn("the gate never writes into the production install, nor uses its ports", out)
