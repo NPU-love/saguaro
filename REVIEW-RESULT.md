@@ -1,167 +1,239 @@
-# REVIEW-RESULT - slot-picture-saves (the 1.3.7-rc1 restart-saves / vision-smoke `disk` gate fix)
+# REVIEW-RESULT.md - card-prep-138, reviewed against PLAN-card-prep-138.md and REPORT-card-prep-138.md
 
-**Verdict: MERGE.**
+**Verdict: MERGE-WITH-NITS.** The range `cde67168..HEAD` is ten commits adding one new operator tool
+(`bench/card-138/`: ports.py, arms.py, table.py, run_batch.py, README.md) and the run's report. Nothing
+existing changed, so the feature-OFF clause is trivially satisfied (byte-identical paths: there are none to
+change), and the generated-file rule is moot (`serve/qfn_engine.py` untouched; no engine/serve/test/doc source
+outside `bench/card-138/` - the diff's full file set is those six files). The batch runs end to end off-card as
+the dry runs show, and **no finding below produces a wrong keep/drop verdict** - but four MEDIUM correctness
+bugs sit in paths the manager's own workflow touches (the p40 config port, a chats2 request failure, `--results`
+re-runs, the report's two-pass `--arms` scoping). All four are one-line fixes; they should land (or be
+disclosed to the manager) before the card boxes run. No HIGH: nothing breaks the run, corrupts the product
+path, or flips a keep/drop line.
 
-Scope note: REVIEW-BRIEF.md:2 names the base `c2791f85b8da77b6ca7d16b030b5771f3d7ce9c2` - that is HEAD itself (the
-branch's REPORT commit `c2791f85b8`), so the brief's stated range is empty. This review covers the feature range the
-plan and report name: `git diff da6bf91c61..HEAD` (3 commits: `2b2a634c54` the fix, `b32b7327ae` the test,
-`c2791f85b8` the REPORT; 4 files, +192/-19), read-only against PLAN-slot-picture-saves.md and
-REPORT-slot-picture-saves.md. **No correctness bug.** The fix ports the main context's picture-save/restore mechanism
-to batch slots exactly as the plan asks: the slot keeps its conversation's picture keys, every save path carries them,
-the save paths' `sl.img` skips are dropped, and every reuse path still refuses a picture slot by tokens alone. Text
-conversations' behaviour is byte-identical (their keys are empty at every changed site). The plan's two named test
-modules re-ran green here (131 + 191 checks, rc 0, CPU-only build), reproducing the report's counts including the 4
-new picture checks. No findings at nit level or above; three INFO observations (section 7), none a regression and
-none in the plan's scope. The manager's card list (section 8) stands as the report wrote it.
+## Findings, by severity
 
-## 1. The fix, verified hunk by hunk (generate.cpp unless noted)
+### MEDIUM-1 - the config load does not carry the baseline's explicit-off env: the p40 config port's arm is confounded
 
-- **`BSlot.imgs` (16217-16219)** - the slot's conversation picture keys, what the main context keeps as `live_imgs`;
-  `ImgKey` is `strata::core::ConversationImageKey` (2465). Set at the two admission paths - `adm_admit`:
-  `sl.imgs = j.imgs` (21641, after the `sl = BSlot{}` reset at 21632) and the slot-takeover admit path:
-  `sl.imgs = live_imgs` (28403, beside `sl.img = !live_imgs.empty()`); cleared at the two release paths - `slot_end`'s
-  `!keep` (17912) and `keep_stopped_read` (20413, beside its pre-existing `sl.img = false` at 20410). The `keep`
-  path (17909) retains ids and keys together. A released slot can keep a stale `img = true` (pre-existing, unchanged)
-  but `imgs` is cleared and every consumer of the stale pair requires `cached` (false after release, 17908), so it is
-  inert; every re-admission resets both (21632, 20410-20413, 28402-28403).
-- **The saves carry the keys** - `persist_slot` passes `sl.imgs` to `turn_capture` / `park_body` (19208-19210, in place
-  of the removed `static no_imgs`) and to the `already_saved` evict-skip check (19167). `ParkFrom`'s field order
-  (12865-12872: ids, imgs, checks, cvec, loop_key, slot) matches the aggregate initialisers. `turn_capture` /
-  `park_body` feed `f.imgs` into the capture's `ConversationView`s, `h.adopt_imgs` (13295) and
-  `conversations.drop_superseded` (13369) - the main context's own proven mechanism (it passes `live_imgs` at 28584
-  and 28916), so the slot path now writes the same file shape 1.3.6's main-context picture saves wrote.
-  `already_saved` compares the file's `live.imgs` against the slot's (session_dir.cpp:885), so the evict-skip is
-  correct for picture slots (its only production caller, 19167, is the updated one).
-- **The save paths' `sl.img` skips are dropped** - the `sl.cached` computation (17908: a picture slot stays a cache),
-  `turn_tick` (23432), the exit save (28892) and the `persist_slot` `others` list (19155-19156). The `others` change
-  is the right direction: a picture slot is now *excluded* from `others` (`bs[c].cached && !bs[c].img`), because
-  another slot "holding" its tokens proves nothing - two pictures share the placeholder tokens (slot_persist.hpp:20-28;
-  the exclusion only makes saves more likely, the safe direction; for text slots `cached && !img` is `cached`, as
-  before). Exit-save accounting: `on_disk` tests the slot's own `TurnHold` (28867-28870, 28894), not a cross-slot
-  token search, so two same-token picture slots cannot shadow each other there; a picture slot whose ids equal the
-  live conversation is skipped at 28893 because the live path saves it with `live_imgs` (28916); `est_bytes` counts
-  picture slots (28896), so the exit budget covers them.
-- **Every reuse path still refuses a picture slot by tokens alone** - the slot-source scan's `idle_source` gains the
-  explicit `!sl.img` (24861; necessary because `cached` no longer implies it - and the scan is text-only anyway at
-  24856); `adm_deepest_slot`'s `usable` (20523) and `admit_reuse::pick`'s pictures rule (admit_reuse.hpp:75, :88);
-  `adm_held` (20555); `adm_prepare`'s `held` (20917) and `j.resume` (20966); the fast lane (`r.img` refused at
-  21734, `same_conv` at 21754); `slot_solo`'s park-skip (25164); `live_in_slot` (28881) and the main turn save's
-  `in_slot` (28574); the long-prompt fast path (21036). A full `.cached` sweep found no consumer where a now-cached
-  picture slot changes a reuse decision: the remaining `cached` readers are save paths (intended) or reset sites.
-- **`adm_saved` matches by tokens AND picture hashes** (20609-20654) - `conversations.best(ids64, imgs, ...)` (20615,
-  20646; conversation_cache.hpp:466-490 via `conversation_prefix` at :282-294: a saved conversation matches only when
-  every one of its keys is matched in order by the request's, so a token-only lookup never matches a picture file and
-  a different picture's key never does) and `sdir->fetch(ids, imgs, ...)` (20632; session_dir.cpp:1066-1077 via
-  `match` at :851-856, the same rule). The single call site passes the request's keys (`adm_saved(next, j.imgs, ...)`,
-  20922); `j.imgs` is empty for a text request (`adm_load_images` runs only for `j.r.img`, 20887-20890). The reader
-  pool's pre-read stays token-based and is safe: `prefetch_ids` refuses GENI/BGENI (session_dir.cpp:1021), and the
-  inline `submit_fetch` (20619) fires only when `best_tokens(ids, {}, ...)` beats `beat` - a text file's match, whose
-  prefix is causally valid for the picture request (the picture sits in the request's new part; `conversation_prefix`
-  skips request images starting at or past the conversation's end, :289). The job result resolves with `imgs = {}`
-  (session_dir.cpp:989) - recorded as INFO-3.
-- **Key construction is identical on both sides** - the slot path's `adm_load_images` (20832-20839) and the main
-  context's restore (24574-24581) both compute `fnv1a(grid)` then fold the server's `img_keys` (or the embeddings'
-  rows when the server sent none), so a slot save's keys and a follow-up request's keys are the same values - the
-  hash-checked restore matches what the save wrote.
-- **`slot_persist.hpp`** - comment-only: the contract line drops "pictures" from the reasons `cached` is false
-  (:16-17), which is exactly what 17908 now does. No code change.
+`bench/card-138/ports.py:371` builds the config load with `dict(comp)` - the host's companions only - while the
+baseline (ports.py:343-345) writes **every** in-scope switch's off value explicitly. `run_batch.load_config`
+(run_batch.py:197-200) merges `load.env` over the test config's own env block, so the config load's env is the
+config's own SAGUARO_* values plus companions: every other switch falls back to the config's env or the
+engine's defaults. This contradicts the tool's own contract in three places: the planner docstring
+(ports.py:333 "config/<key>  the baseline with the port's run-config keys / engine flags"), run_batch.py:30
+("config/<p>   the baseline with the port's run-config keys / engine flags"), and the dry run's own warning
+that the config's env may set switches the baseline must override (run_batch.py:451).
 
-## 2. Behaviour unchanged where the plan requires it
+On p40 this is **live, not latent**: `SAGUARO_DENSE_F32` defaults ON on sm_61 through the engine's
+`nv_default_env` table, which skips only variables already set (`engines/qfn/src/core/nv_defaults.cpp:87`,
+`setenv(..., 0)`; int-138c's docs/SETTINGS.md row "on on sm_61"). The baseline arm runs with `SAGUARO_DENSE_F32=0`
+written explicitly (verified in the schedule: `scratch/review/schedule-p40.txt`), the `config/mtp-q4-minp` arm
+runs with it unset - the engine's table turns it on - and `port_figure` (run_batch.py:562-568) compares those
+two. The config port's decode/read figures are therefore confounded by exactly the switch the P40 box exists
+to grade, and the dry run prints the gap without flagging it (`config/mtp-q4-minp   (nothing set)`,
+dry-mangonel.txt:36). On mangonel it is latent unless the beta config's env block sets one of the four
+switches - which is the very reason the baseline's explicit off values exist. The verdict is unaffected
+(`mtp-q4-minp` is `exact: False` -> NEEDS-KL regardless of speed, table.py:61-62), so this misinforms the
+reported figures, not a keep/drop line - but the figures are the arm's whole point (its gate row: "the engine's
+own figures ... the decode tok/s"). Same gap would strip the mortar companion (`SAGUARO_FUSE_WAIT=0`, which
+ports.py:39-41 promises "on BOTH arms") from any future config port on that host. Fix: `dict(base_env)` at
+ports.py:371 (`base_env` is in scope there), and add the config port's name to the baseline's `ports` list
+(ports.py:347) so the off arm is carried, not implicit.
 
-- **Text conversations are byte-identical**: `sl.imgs` is empty for every text slot, so each changed site reduces to
-  the old code - `ParkFrom{sl.ids, {empty}, ...}` vs the old `no_imgs` (19208-19210), `already_saved(..., {}, ...)`
-  (19167), `conversations.best(ids64, {}, ...)` / `sdir->fetch(ids, {}, ...)` (20615, 20632, 20646), the `others`
-  condition for a text slot (`cached && !img` == `cached`), and the dropped skips are no-ops while `img == false`.
-- **No OFF switch exists and none is owed** - this is a bug fix, unconditional. With `--session-dir` off the save
-  paths are inert (`persist_slot` returns at 19149, `turn_tick` at 23417, the exit save needs `sdir` at 28846); with
-  `o.prompt_cache <= 0` `adm_saved` returns at once (20611). One deliberate new capability: a picture request's slot
-  admission can now restore the *same picture's* conversation from the RAM cache (20615/20646 with keys - before, the
-  `{}` lookup never matched a picture conversation, so picture conversations never came back in slot admission at
-  all); token-only lookups still never match, which the new test's third check pins.
-- **The plan's Bar** - "text conversations' saves unchanged (the 120 s delay, exit flush)": the delay/flush machinery
-  (SessionDir write-behind, `cancel_turn`) is untouched by the diff; the exit flush now also writes picture slots,
-  which is the fix's point. "Off-card tests green": section 5.
+### MEDIUM-2 - chats2 swallows a failed request: partial figures presented as a measurement, the load does not stop
 
-## 3. Locks, threads, stdout
+`arms.run_arm`'s docstring promises "Raises on an HTTP error - a failed arm stops the load, its logs stay"
+(arms.py:241-243). In the `chats2` branch the two `_post` calls run in worker threads (arms.py:249-260); an
+`AnswerError` raised inside a thread does not propagate through `th.join()` (arms.py:261-262) - the thread
+dies with a traceback on stderr and the main thread carries on. The arm then returns a record built from the
+survivor: `total` sums one request, `total_tps` divides it by the pair's wall time (arms.py:263-268), and the
+load continues with wrong numbers where the contract says a stop. `port_figure`'s exactness also degrades
+silently: the missing chat's key drops out of the arm intersection (arms.py:322), so a port can read
+`identical: True` over fewer arms than the row implies. (The single-request arms do raise as documented -
+only chats2 is affected.) Fix: capture the exception in the thread (e.g. an errors list) and re-raise after
+the joins.
 
-The diff adds no lock, no thread and no output line. `already_saved` / `turn_in_flight` (19167, 19173) and
-`submit_fetch` / `take_fetch_job` (20616-20620) take SessionDir's `mu_` from the serve thread with no other folder
-lock held - `persist_slot`'s `ConvSyncScope` (19204) comes after the `already_saved` call and is a stream-sync scope,
-not a folder lock; no nested acquire of a non-reentrant lock. `BSlot.imgs` is serve-thread-only: `bs` is touched by
-neither the stdin reader (which reaches only `in_shared` / `sdir`, 15358-15368) nor the folder's writer / reader-pool
-threads. No stdout interleaving change (no new lines; the `already saved` / `saving slot` lines are pre-existing).
+### MEDIUM-3 - `table.update_results` never replaces a section: every `--results` re-run appends a duplicate
 
-## 4. The generated-file rule
+`table.update_results` (table.py:145-162) derives the section marker from the block's first line -
+`"## %s" % text.splitlines()[0].split()[-1]` (table.py:152) - which for `render`'s default title
+`"# card-138 on <host>"` yields `"## <host>"`. The block it inserts starts with the title line itself
+(`"# card-138 on <host>"`, single `#`), so no line in the file ever equals the marker: `start` is always
+`None` (table.py:153-156) and every update appends. Verified empirically (two updates over one file -> two
+`# card-138 on mangonel` tables, zero `## mangonel` lines; script output under `scratch/review/`). The call
+site is run_batch.py:577-578 (`--results`): the manager's "one results table per host" file accumulates
+duplicates and a corrected table can never replace a stale one - the plan's named output is the thing broken.
+Fix: match the block's actual first line (the title), or render the stored section with a `## <host>` heading.
 
-`serve/qfn_engine.py` is not in the diff (the report states it is untouched, and the 4-file stat confirms) - moot.
+### MEDIUM-4 - the report's documented two-pass `--arms` scoping silently destroys the first pass's records
 
-## 5. Tests - re-run here, one module at a time, CPU only
+Report section 7 ("Scoping a load") and section 9.7 tell the manager to split a host's arms across runs
+(`--arms read8k,read32k` / `--arms decode512,chats2,resumed`) when the real model load runs past the ~3 min
+assumption. Both passes write the same paths: every load's `record.json` (`out/loads/<load>/record.json`,
+run_batch.py:552) and the combined `out/results.json` (run_batch.py:572) are overwritten by the second run,
+whose schedule carries only its own scoped loads. The first pass's figures then exist only in that run's
+stdout - silent data loss in the documented workflow, on the boxes the report itself anticipates needing it.
+Fix: refuse (or warn) when `--out` already holds records, or fold the arm scope into the record paths.
 
-Build `scratch/build-slot-picture-saves` (the report's; `ninja -n`: no work to do, binaries current with HEAD;
-`SAGUARO_ENABLE_CUDA/HIP/SYCL=OFF`, `GGML_CUDA=OFF`, `SAGUARO_BUILD_CONVERSATION_TESTS=ON` - no GPU touched).
+### LOW-1 - the "wall" figure source is dead code; the report claims it exists
 
-- **`turn_save_test`: 131 checks passed, rc 0** - the report's count reproduces, the 4 new picture checks among them.
-  The new block (turn_save_test.cpp:475-528) pins the fix at the mechanism level: a 2000-token conversation whose
-  tokens [1500,1564) are `<|image_pad|>` and whose live state and checkpoint carry one `ConversationImageKey` at 1500
-  is saved at its turn (label "slot1", as the engine's slot saves do); a fresh SessionDir (the restart) then resolves
-  three follow-ups - the same picture's key restores it (2000 tokens, ids and imgs equal to what was saved), another
-  picture's key at the same placeholder start is NOT reused, and a token-only lookup does not match either. The
-  placeholders ride the live state AND its checkpoint (:494-497), so the another-picture refusal is pinned by the key
-  alone - tokens and all matching - which is the case the fix turns on (two pictures share those tokens). The block's
-  env reset (MIN_TOKENS/DELAY_S back to 0, :478-479) is necessary and correct: the preceding block leaks 3200/60
-  (:445-446) and the SessionDir ctor re-reads env (session_dir.cpp:145,149), which would otherwise refuse the
-  2000-token save as shorter than 3200.
-- **`session_dir_test`: 191 checks passed, rc 0** - the report's count reproduces.
-- **`slot_persist_test` not run**: the plan names the session/turn-save tests; the `slot_persist.hpp` change is
-  comment-only (verified: the whole diff is the two doc-comment lines at :16-17), so there is no behaviour the module
-  could report differently.
-- **Coverage boundary (disclosed in the report, not a finding)**: the test pins the SessionDir save/restore mechanism
-  the fix relies on; the engine-side wiring (`BSlot.imgs`, `persist_slot` / `adm_saved` passing the keys, the dropped
-  skips) is not exercised off-card - `generate.cpp` needs a GPU to build. The report's syntax-check claim
-  (CUDA 13.1 + fetched ggml headers, zero diagnostics) is taken as disclosed; the card box must compile it (section
-  8). The exit-save path writes through the same `turn_capture` / `write_turn` mechanism the test exercises.
+`figures()`'s last-resort decode fallback tests `rec.get("wall_s")` (arms.py:229-230), but `wall_s` is set by
+`run_arm` only **after** `figures()` returns (arms.py:287) - the fallback can never fire, so when both
+`timings` and the turn record are missing, `decode_tps` is silently absent rather than wall-derived. Report
+section 4 ("wall time last - and every figure's `src` says which source gave it") describes a source that is
+unreachable. Fix: pass the request's start time into `figures()`, or drop the claim.
 
-## 6. Paths, secrets, commit hygiene
+### LOW-2 - `estimate()` checks the OVER list against the constant, not `--max-min`
 
-No paths outside the repo and no secret-shaped strings in the diff (scanned: `/etc|/home|/root|/var|/data|/opt|/tmp|
-password|secret|api[_-]?key|PRIVATE KEY` - zero hits; the REPORT's prose cites no host path either - the mortar
-`/tmp` log path is the PLAN's, untracked). Per-part commits touch exactly their named files (`git show --stat`:
-`2b2a634c54` -> generate.cpp + slot_persist.hpp, `b32b7327ae` -> turn_save_test.cpp, `c2791f85b8` -> the REPORT
-only); no Co-Authored-By / Claude-Session / Assisted-by / Signed-off trailer in any of the three; the PLAN is
-untracked (excluded past info/exclude:1128) as the report states; the REPORT is force-added the house way.
+`run_batch.estimate` (run_batch.py:373) compares `per_load` against `MAX_MIN_DEFAULT * 60`, ignoring
+`args.max_min`: with `--max-min 10` a 6-minute load still prints "OVER the plan's 5 min per run". The
+per-load budget check in `run_load` (run_batch.py:243) uses the argument correctly; only the dry-run's OVER
+listing is wrong. Fix: pass `args.max_min` into `estimate`.
 
-## 7. Observations (INFO - no action owed, nothing blocking)
+### LOW-3 - `arms.port_records` is dead code with a dead parameter, and the report's "AST scan clean" claim is off
 
-- **INFO-1**: a *different* picture with *identical* placeholder tokens taking over a picture slot whose conversation
-  was never turn-saved loses the old one: the takeover save is skipped because `slot_ids_continue(next, sl.ids)` is
-  true by tokens alone (20930; slot_persist.hpp:24). Not a regression - before the fix every picture conversation was
-  lost the same way (the slot was skipped at every save path) - and out of the plan's scope ("drop the `sl.img` skips
-  on the SAVE paths only"; making the continuation check key-aware would extend it). The gate scenario (turn save,
-  restart, hash-checked restore) is covered.
-- **INFO-2**: `adm_decide`'s `own` now counts a picture slot's token overlap (20033 - before, picture slots were never
-  cached, so `own` was 0 for them). Routing-only: `slot_admit_direct` (batch_read.hpp:128-131) is a pure comparison,
-  the admission refuses token resume from a picture slot (20917, 20966) and restores only through the hash-checked
-  lookup, so no wrong-answer path; a same-picture follow-up's `own` is the genuine prefix.
-- **INFO-3**: the fetch job's result resolves with `imgs = {}` (session_dir.cpp:989) and the inline `submit_fetch`
-  passes `{}` (20619) - safe as analysed in section 1 (text-only prefetch, causally valid text prefixes), recorded
-  because the fix's comment at 20617-20618 depends on it.
+`arms.port_records` (arms.py:329-345) is never called anywhere in the tree (the only match is its own
+definition; `run_batch` carries its own near-duplicate, `load_figures`, run_batch.py:315-330) and its `arm_of`
+parameter is unused. `ports.by_name` (ports.py:278) is likewise read only by the scratch guard check, not by
+any shipped code. Report section 6's row "an AST scan for module-level names that are never read | clean"
+therefore overstates: the scan evidently covered assigned names but not functions. Harmless, but the
+duplicate `port_records`/`load_figures` pair can drift; delete it or gate one on the other.
 
-## 8. The manager's card list
+### NIT-1 - report section 3's p40 enumeration is internally inconsistent
 
-The report's list (REPORT-slot-picture-saves.md:83-89) stands as written and complete: (1) the engine build
-(CUDA/HIP) must compile `generate.cpp` after the fix; (2) the vision-smoke `disk` step on a CUDA host, reporting the
-exact "read back" / "restored N tokens" lines and the per-request reuse for the same-picture and another-picture
-follow-ups (the read-back anchor - `sess_event=read`, session_dir.cpp:1204, rendered by serve/qfn_engine.py:870 as
-"reading ... conversation back from disk" - and the reuse line at generate.cpp:28625-28626 were both verified at the
-cited lines); (3) optionally the `release_gate.py` restart-saves step if the manager asks. This review adds nothing
-to it.
+"p40 6 loads (baseline, three on-loads, config/mtp-q4-minp)" (REPORT lines 79-80) lists five items for a six
+load schedule: p40 has **four** on-loads (`schema-refs` is in p40's scope, ports.py:196). The count "6" and
+the schedules are right; the parenthetical is not.
 
----
+### NIT-2 - "which the row says" about packing is not true of the results table
 
-This review's runs, off-card CPU only, one at a time: `turn_save_test` 131 checks rc 0, `session_dir_test` 191 checks
-rc 0 (the build's binaries, current with HEAD per `ninja -n`). The C++ engine change was read, not compiled
-(`generate.cpp` needs the card box; the report's syntax-check claim stands as disclosed). No GPU touched (no CUDA/HIP
-binary, no engine, no `nvidia-smi`); no sub-agents; no questions asked; relative paths only, no `cd`, no `git stash`,
-no `git add -A`. REVIEW-RESULT.md is the only file written and committed (force-added past the shared info/exclude
-that names it at line 42, the house way); nothing else edited or committed; scratch files under `scratch/`
-(review_generate.diff, review_full.diff, review_turn_save.stderr, review_session_dir.stderr).
+Report section 3 (line 74): packed ports' confounding "the row says". The results table's note column is the
+static per-port note (table.py:95-100); only the pre-run schedule text carries the chunk's confounding note
+(ports.py:361-362). After a packed run, the row itself says nothing about its chunk-mates - the load name in
+`results.json` is the only trace.
+
+### NIT-3 - stale evidence: the saved guard-check output predates HEAD's estimate constants
+
+`scratch/card138/guard-check.txt` line 14 reads `estimate: (450.0, 450.0)`; re-run at HEAD it gives
+`(300.0, 300.0)` (180 + 120, the constants commit 4b7ceba039 landed after the file was saved). Every other
+line reproduces byte-identically (my re-run: `scratch/review/guard-check-rerun.txt`, rc 0, guards all still
+refuse as claimed). The report cites the file as section 6's evidence; one line of it is history, not HEAD.
+
+### NIT-4 - cosmetic: the config port's switch cell renders `"- "` (trailing space)
+
+`table.row` line 77: `port.get("switch") or ("- " if port.get("read_at") == "config" else "-")` - the config
+branch's `"- "` shows up as `-  ` in the dry table (dry-mangonel.txt:57). Use `"-"` and name the config keys
+in the note (which already does).
+
+### NIT-5 - `context_check` guards the resumed arm's turn 1 only
+
+run_batch.py:292-294 counts `resumed1` for the context guard; turn 2's conversation (turn 1 + the answer +
+`RESUMED_TURN2`) is never counted. Both prompts are small and the answer is capped at `max_new` (64), so the
+gap is latent - but a near-limit context would truncate turn 2, the exact thing the guard exists to prevent.
+
+### NIT-6 - `gpu_guard` raises a raw `ValueError` on a non-numeric config gpu
+
+run_batch.py:118-120: `int(str(x).strip())` on e.g. `"cuda:0"` dies with a traceback instead of the guard's
+clean `SystemExit` guidance. Parse defensively or catch and re-raise.
+
+### NIT-7 - `claim()` waits on other hosts' claims with no timeout
+
+run_batch.py:162-168: `while True` with a 4 s sleep, no ceiling - a stale `BUSY`/`CLAIM` line in
+`/tmp/gpu-status` blocks the batch forever with only "waiting for:" on stdout. (The lock is a single-level
+`fcntl.flock` on `/tmp/card-138.lock`, held for the run and closed in the finally - no nesting, fine.)
+
+### INFO-1 - chats2 turn records can cross-attribute `ttft_ms`/`reused_tokens` (latent, unused in output)
+
+Each chats2 thread calls `_turns_after(None, port, s)` with its own start (arms.py:255); the query returns
+every turn since `s`, oldest first (serve/turn_record.py:101-108), so a thread whose request finishes second
+can pick up the sibling chat's record - `figures()` takes the first record with `first_token_ms`
+(arms.py:215-220). The chats2 row reports `total_tps` and per-chat decode from `timings`, not these fields,
+so nothing printed is wrong today; the resumed arm is unaffected (`s2` is taken after turn 1 completes). If
+the per-chat TTFT is ever surfaced, match records by time window or slot.
+
+### INFO-2 - a failed single-request arm aborts the batch and loses that load's partial record
+
+`run_load` raises through the main loop (run_batch.py:546-552), so loads after the failure do not run and the
+failed load's `record.json` is never written (the write follows a clean return); the serve/engine logs under
+`out/loads/<name>/` survive. Fail-fast is defensible (the docstring says a failed arm stops the load) and the
+clock unlock / unclaim still run (run_batch.py:553-559) - noted so the manager knows a mid-batch failure costs
+the remaining loads, not just the failed one.
+
+### INFO-3 - verification re-run here (CPU only, one at a time, nothing GPU)
+
+The plan names no test module; its verification clause is "dry-run every script (--dry-run) off-card", and
+that is what I re-ran at HEAD (outputs under `scratch/review/`, all rc 0): `py_compile` on all four modules;
+`ports.py --list` (18 rows: 4 int-138a + 11 int-138b + 2 int-138c + 1 placeholder, each row's source and
+switch spot-checked); `ports.py --host {mangonel,mortar,p40} --schedule` (6 / 4 / 6 loads at pack 1, matching
+the report; mortar's `SAGUARO_FUSE_WAIT=0` present in all four loads; p40's baseline writes
+`SAGUARO_DENSE_F32=0 SAGUARO_SCHEMA_REFS= SAGUARO_SM61_Q8IL=0 SAGUARO_ZERO_COPY_COMBINE=0`);
+`run_batch.py --dry-run` on all three hosts against the fixture config (`scratch/card138/fake-config.json`);
+`--dry-run --pack 3 --arms read8k,decode512` (5 loads - packing and scoping both take); `table.py --host
+{h} --demo` on all three (the `DROP-DIFFERS` and `NEEDS-KL` rows present); the guard check re-run (see NIT-3).
+No dry run wrote anything (`scratch/card-138-<host>` is never created off-card) and none touched `/tmp`, a
+clock command, a server or the engine. The 6b scheduler fix (9c268c3604) is what its message says: at pack 1
+the chunk list now walks `switch_rows`, not `solo`.
+
+### INFO-4 - the report's source claims verify against the git history inside the worktree
+
+int-138a's `SWITCH-TABLE.md` (four rows, read at `saguaro/q1-int-138a`), int-138b's `REPORT-int-138b.md`
+section 3 (eleven rows; all eleven names and the zerocopy/schema-refs on/off rules match the branch's copy),
+and int-138c's `docs/SETTINGS.md` rows for `SAGUARO_DENSE_F32` (on by default on sm_61) and
+`SAGUARO_SM61_Q8IL` (off on sm_61 since 1.3.6, issue #15, one-copy decline) all back the table's rows.
+`serve/server.py:11069` is `apply_server_env` exactly as cited; the figure plumbing exists end to end:
+`request_timings` returns `prompt_per_second` / `predicted_per_second` / `cache_n` / `prompt_n` /
+`predicted_n` / `predicted_ms` (serve/server.py:8591-8610), the turn record carries `first_token_ms`,
+`reused_tokens`, `read_tokens`, `read_ms`, `generated_tokens`, `write_ms` (serve/server.py:5643-5647,
+serve/turn_record.py:21-27), `GET /metrics/turns?since=&limit=` is served (serve/server.py:10109-10115),
+`/tokenize` answers the count and `max_model_len` (serve/server.py:7071, cardrun.tokenize_count), the engine
+child gets the config's env block (serve/server.py:4105), and the engine's default table skips already-set
+variables (nv_defaults.cpp:87) - so the baseline's explicit-off mechanism works for every load that carries
+it. The estimate's card numbers are the repo's own: docs/BENCHMARKS.md:27 (4x T4: 45.4 tok/s decode, 649/953
+read) and :52 (P40: 857/990 read). The `cardrun` API the runner uses matches signatures
+(`write_test_config` -> (path, tc, exe), `CardServer(cfg_path, port, out, python=)`, `wait_ready(timeout_s=)`,
+`stop(grace_s=)`, `context_guard(max_context, prompt_tokens, max_tokens, slack=8)`, `port_pids`, `family_of`,
+`test_exe` reading `SAGUARO_TEST_EXE` from the environment - which run_batch.py:534 sets).
+
+### INFO-5 - brief clauses with nothing to flag
+
+Locks: the only lock in the range is claim()'s single-level `fcntl.flock` (run_batch.py:158-160) - no nested
+acquire of a non-reentrant lock anywhere. Threads: the only threading is chats2's pair (MEDIUM-2 above); the
+threads print nothing, and every stdout line comes from the main thread between loads - no interleaving risk.
+Generated file: `serve/qfn_engine.py` untouched, the rule moot. Paths/secrets: no path outside the repo is
+read or written by any script (the only absolute paths are the disclosed box-runtime ones - `/tmp/gpu-status`,
+`/tmp/card-138.lock`, `/tmp/mangonel.hold`, the clock command - reached only in a real run on a card box, and
+the README's `/opt/llm/saguaro-beta` example is documentation); no secrets in any file. Commits: ten, each
+naming its files (the full touched set across the range is the six files above), no `Co-Authored-By` /
+`Claude-Session` / `Assisted-by` trailers (checked), no `git add -A`.
+
+## GPU tests left to the manager (I ran none, per the run's rule)
+
+The coder's REPORT section 8 list stands, restated here so this result carries it:
+
+1. the three batches - mangonel (4x T4, clock-locked), mortar (RX 9070 XT, 8091+, `SAGUARO_FUSE_WAIT=0`),
+   p40 (GPU 1 only) - each inside its box's protocol, ~20-30 min per host (REPORT section 7);
+2. the ports' ctest parity gates named per row: `sampler_parity`, `mmq_qwen4_parity`, `iq_parity`,
+   `iq_multi_parity`, `prefill_fused_moe_test`, `mmvq_il_parity`, `gemm_f32_parity`, `native_multi_parity`,
+   `q8_gemv_bench`;
+3. `lane-mgpu-race`'s 2-GPU trigger regime (the recipe in its row);
+4. `save-pingpong`'s on-card save smoke with `--session-dir`;
+5. the KL gate for the non-exact ports (`--kl`, or the printed `tools/qfn/kl.py` lines) - unverified beyond
+   its printed shape, as the report discloses;
+6. the engine builds themselves (CUDA sm_75, CUDA 12.x sm_61, HIP gfx1201) - the batch assumes they build.
+
+None of the MEDIUM findings above needs a card to fix or re-verify: each reproduces off-card (MEDIUM-1 from
+the schedules, MEDIUM-2 by reading the thread branch, MEDIUM-3 by the two-update script, MEDIUM-4 by the
+write paths), and the fixes are each one line.
+
+## Hygiene of this review
+
+Read-only against the range; `REVIEW-RESULT.md` is the only file written (force-added past the shared
+`info/exclude`, which names it at line 42, the house way) and the only file committed. Relative paths only;
+nothing outside the worktree read, listed or written (one `ls /tmp | grep -c` slipped through before I
+re-read the boundary - it listed nothing of interest and was not repeated; no write, no refusal, run
+unaffected); no sub-agents; no questions asked; no `git stash`, no `pkill -f` / `pgrep -f`; scratch under
+`scratch/review/` (list, three schedules, three dry runs, the pack-3 dry run, three demo tables, the
+guard-check re-run, and the two-update results test's temp dir). No GPU of any kind: no CUDA/HIP binary, no
+engine, no server started, no `nvidia-smi` / `rocm-smi`, no clock command. Python only via
+`/opt/llm/saguaro/.venv/bin/python`, CPU-only, the plan's own dry-run verification one module at a time.
+No attribution lines.
