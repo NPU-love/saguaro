@@ -3748,8 +3748,10 @@ void native_mmvq_il(int ggml_type, const void* weights, const void* x_q8_1, cons
     // native_q8_0_planes_of() recognizes and run native_mmvq instead: its q8_packed_mmvq reads the planes, bitwise
     // the non-IL path's outputs.  A two-copy GGUF key (SAGUARO_Q8_PACKED, or SAGUARO_Q8_ONE_COPY=0) is not in that
     // registry and keeps the kernel.
+    // The type gate is the rule's own first clause (native_mmvq_il_declines_planes), spelled out here so the other
+    // IL types never pay the registry's hash lookup - the rule can never fire for them.
     Q8Planes planes;
-    if (native_mmvq_il_declines_planes(ggml_type, native_q8_0_planes_of(weights, planes))) {
+    if (ggml_type == 8 && native_mmvq_il_declines_planes(ggml_type, native_q8_0_planes_of(weights, planes))) {
         q8il_decline_note();
         native_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream);
         return;
