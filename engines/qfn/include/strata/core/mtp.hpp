@@ -33,6 +33,7 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include <array>
 
 namespace strata::core {
 
@@ -92,6 +93,11 @@ public:
     bool bind(const WeightTable& wt, const NativeHead* head, const float* window_R, std::string& err,
               const MtpDrafter* shared = nullptr);
     void set_window_R(const float* window_R) { window_R_ = window_R; }
+    /// The head inputs bind() was given (null before it): the main model's weight table and the native head.  A
+    /// sharing drafter re-binds against them (a --batch slot's, a pass runner's: load shares the draft layer's
+    /// weights only - bind is the head side), as the slot drafters bind against the solo drafter's.
+    const WeightTable* bound_wt() const { return wt_; }
+    const NativeHead* bound_head() const { return head_; }
 
     /// Prompt cells [cell0, cell0 + n): residual rows `R_rows` (device, hc*n_embd each) and `next_tokens` (host,
     /// the token at position cell+1).  Runs in batches of up to max_t rows.  `sync` false: returns without waiting
@@ -203,11 +209,96 @@ public:
         return true;
     }
 
+    // ---- SAGUARO_MTP_DRAFT_PASSES (default off): the passes a batch round's MTP drafts run in over the
+    // drafting slots (mtp_pass.cpp; the host rules in mtp_pass.hpp, their unit test mtp_pass_rows_test).
+    // The runner (MtpPassRunner) owns a round: every drafting slot's window catch-up stays on the slot's own
+    // drafter (draft_front - the round's front, the appends in it), and the layer's REST runs for all slots'
+    // rows in one graph per draft step: the first draft from one pass over the seeded rows (each accepted
+    // row's intermediates), each further draft from one pass over the rows the previous pass picked.  The
+    // kernels are the multi-row forms the window's T rows already run through (the mmvq / router-multi /
+    // grouped-expert / combine-multi / gr-read-multi / head forms, the attention's qsa_decode_attn_batch_rows
+    // over the participants' own pools - bit-identical per query), each row bitwise what the one-row call
+    // gives it, so the drafts, the probabilities and the K/V cells written are MtpDrafter::draft_launch's.
+    /// Before load: the drafter allocates no K/V state of its own (the runner's drafter never appends or
+    /// attends through its own - the participants' rings carry the drafts' K/V; its front's non-native rope
+    /// reads the tables pass_borrow_rope takes from a slot drafter).
+    void set_no_kv(bool on) { no_kv_ = on; }
+    /// After load (a no-KV drafter): the rotary tables the front's non-native rope reads, from a slot
+    /// drafter's state (read-only device tables, the same for every slot of the geometry).
+    void pass_borrow_rope(const MtpDrafter& from);
+    /// The pass drafter's extra scratch: the attention's, for S rows (load sizes attn_scratch_ for one - the
+    /// full layer runs one row at a time).  Before the first pass.
+    bool pass_setup(std::string& err);
+    /// The window catch-up alone (the round's front: the K/V appends over the window's rows, staged as
+    /// draft_launch stages them, the slot's own graphs and host gates), launched on this drafter's stream -
+    /// the per-slot half of a pass round.  The slot's chain is NOT started.  `ev` (optional): an event
+    /// recorded after the launch (the runner orders the pass stream behind the fronts' events).
+    bool draft_front(int T, const int32_t* tokens, int64_t p, int a, std::string& err, cudaEvent_t* ev = nullptr);
+    /// Capture the front graphs for T = 1..max_T now (the runner's setup, beside the slots' prepare_rounds).
+    bool prepare_fronts(int max_T, std::string& err);
+    /// The accepted row's intermediates (row `a`) into this drafter's arena row `row` - the three buffers the
+    /// rest reads that the front wrote (R_, xq_, inj_; mixed_ is overwritten by the rest's gr read before any
+    /// reads it, and lo_/rs_ are the gr kernels' workspace the rest's own gr read writes) - on `cs` (the runner
+    /// orders it behind the slot's front, so the row it reads is the one the front left).
+    void pass_seed(int row, const MtpDrafter& from, int64_t a, cudaStream_t cs);
+    /// Capture a pass graph for S rows over `parts` (the participants, row order) into `exec`.  `seed` true:
+    /// the first draft's graph - the rest for the S rows over the seeded rows (the accepted row's intermediates,
+    /// copied in by pass_seed) and each row's select.  `seed` false: a chain draft's graph - the front for the
+    /// arena's rows (no appends), each participant's K/V append, the rest, and each row's select.  The caller
+    /// caches it by the participants' order and stamps their host epochs (graph_epoch()) beside it - the appends
+    /// bake their elastic host copies' bases.
+    bool capture_pass(int S, const std::vector<MtpDrafter*>& parts, bool seed, cudaGraphExec_t& exec, std::string& err);
+    /// The pass runner's reads of the drafter's staging: the mapped draft/probability words the pass's
+    /// selects land in, the mapped step/pos records it stages between passes, the PLE session its read-ahead
+    /// follows, and the round's end state.
+    int32_t* mapped_out() { return h_out_; }
+    float* mapped_prob() { return h_prob_; }
+    int32_t* mapped_step() { return h_step_; }
+    int32_t* mapped_pos() { return h_pos_; }
+    SessionState* ple_session() { return ple_ss_; }
+    void set_sure(int n) { sure_ = n; }
+    /// The pass rules' per-slot reads: the chain bound's inputs (max_drafts(), kv_max_cells()), the slot
+    /// rope's resolution of a cell (pass_resolve - stage_round's put()) and the session's rope offset
+    /// (graph_rope_off()), and the graph's host-epoch stamp (graph_epoch()).  The mode refusals the passes do
+    /// not carry read the drafter's own state through pass_compatible_with (coupled sampling, a chain rule,
+    /// the forcing graphs, the route-resident bias).
+    int max_drafts() const { return max_drafts_; }
+    int64_t kv_max_cells() const { return st_.max_cells; }
+    void pass_resolve(int64_t cell, int32_t* c) const;
+    int64_t graph_rope_off() const { return rope_off(); }
+    uint64_t graph_epoch() const { return host_epoch_now(); }
+    /// The attention's window and cap (window_ 0 = every cell; cap_ rounded up to 64 from the window or the
+    /// session's max_cells).  The pass drafter's own must match the participants': record_pass_rest runs
+    /// window_ids and qsa_decode_attn_batch_rows with the runner's drafter's window_/cap_ and its cap_-sized
+    /// scratch, so round_drafts checks them (the cap feeds the grid size and the page-table indexing).
+    int64_t attention_window() const { return window_; }
+    int64_t attention_cap() const { return cap_; }
+    /// The pass round's attention compatibility with another drafter: the same attention window and cap (the
+    /// pool indexing qsa_decode_attn_batch_rows reads), the same K/V format and card, and no mode the passes
+    /// do not carry (coupled sampling, a chain rule, the forcing graphs, the route-resident bias).  `why` names
+    /// the first difference (the runner's round_drafts sends the window slot by slot on any of them).
+    bool pass_compatible_with(const MtpDrafter& o, std::string& why) const;
+
 private:
     bool record_forward(int T, int step_row0, cudaStream_t cs, std::string& err);
     /// The layer's front for T rows at step rows [row0, +T): the embedding, the fc projections, the attention
-    /// hyper-connection read (R_, inj_, mixed_) and the K/V appended.
-    bool record_front(int T, int row0, cudaStream_t cs, std::string& err);
+    /// hyper-connection read (R_, inj_, mixed_) and the K/V appended.  `append` false (the pass front): the
+    /// K/V append is left out - the pass's appends go into the participants' own rings, one per participant.
+    bool record_front(int T, int row0, cudaStream_t cs, std::string& err, bool append = true);
+    /// The pass graph's rest for S rows over `parts`: record_rest's own kernels at S rows (the multi-row
+    /// forms), the attention over the participants' pools (qsa_decode_attn_batch_rows), and each row's
+    /// select into the mapped words.  A deliberate copy of record_rest's body at S rows - the per-slot path
+    /// stays untouched (its T = 1 is the exactness the passes reproduce, not a limit to lift here).
+    bool record_pass_rest(int S, const std::vector<MtpDrafter*>& parts, cudaStream_t cs, std::string& err);
+    /// One participant's K/V append (its ring, the arena's step record of the row): the front's append block
+    /// at this drafter's kcur_/vcur_ row and the participant's state.
+    void pass_append(const MtpDrafter& part, int row, cudaStream_t cs);
+    bool capture_round_front(int T, std::string& err);
+    // SAGUARO_MTP_DRAFT_PASSES: the no-KV pass drafter (set_no_kv before load), its front graphs (one per
+    // width, beside the round graphs) and the attention's S-row scratch (pass_setup).
+    bool no_kv_ = false;
+    cudaGraphExec_t roundf_exec_[9] = {};
+    float* pass_attn_scratch_ = nullptr;
     /// The rest for row 0 at step row `step_row`: the attention from the q projection, the MLP, the final mixer,
     /// the head, the draft and its probability.  Needs row 0's R_, inj_ and mixed_ (its q8_1 rows in xq_).
     bool record_rest(int step_row, cudaStream_t cs, std::string& err);
@@ -392,6 +483,139 @@ private:
     float* head_logits_ = nullptr;
     float* dummy_inj_ = nullptr;
     int64_t cap_ = 0, attn_scratch_floats_ = 0;
+};
+
+/// SAGUARO_MTP_DRAFT_PASSES (default off): one pass round of a batch round's MTP drafts (mtp_pass.cpp; the
+/// host rules in mtp_pass.hpp, their unit test mtp_pass_rows_test).  One runner per engine: the pass drafter
+/// (the solo drafter's weights and head shared, its own arena and staging, no K/V of its own - the
+/// participants' rings carry the drafts' K/V) and the pass graphs' cache, keyed by the participants' order
+/// the way the verifier's batch windows are keyed by their rows (verify.cpp capture_batch) and bounded the way
+/// that cache evicts: past the bound the least recently used composition's graphs are freed and captured again
+/// when needed (#997).
+///
+/// A round: pm_verdict builds it (the window's drafting members, row order, their uniform draft count from
+/// mtp_pass.hpp's rules); round_begin launches every participant's window catch-up on its own drafter
+/// (draft_front - the appends in it) and queues, behind the fronts' events on the pass stream, the seed
+/// copies and the first draft's pass; round_poll (the pump's) lands each pass, reads its drafts and
+/// probabilities out of the mapped words, reads the landed drafts' PLE rows ahead, stages the next pass's
+/// records and launches it, and ends the round with the last pass's landings (every participant's sure_
+/// set; a host-copy refusal ends it with the passes landed so far instead of an error, refused()).  The
+/// slots' own chains are not started (draft_launch is not called for them): the runner owns the
+/// round, and the caller reads the drafts with drafts(row)/probs(row) once round_poll returned 1.
+///
+/// Exactness: the pass graph's kernels are the multi-row forms the window's rows already run through, each
+/// row bitwise what the one-row call gives it (qsa_decode_attn_batch_rows' contract, the mmvq / router /
+/// grouped-expert / combine / gr-read / head multi-row forms' contracts), the records the pass stages are
+/// stage_round's put()'s, and the K/V cells written are the per-slot steps' cells - so the drafts, the
+/// probabilities and the accepted tokens are the per-slot path's.  A round whose participants' chain bounds
+/// differ, or any of them in a mode the passes do not carry (coupled sampling, a chain rule, the forcing
+/// graphs, the route-resident bias, mixed K/V formats or cards), goes slot by slot instead.
+class MtpPassRunner {
+public:
+    MtpPassRunner() = default;
+    ~MtpPassRunner();
+    MtpPassRunner(const MtpPassRunner&) = delete;
+    MtpPassRunner& operator=(const MtpPassRunner&) = delete;
+
+    /// A round as pm_verdict builds it: the participants in row order (the window's drafting members), each
+    /// window's argmax tokens and its first cell and accepted row, each front's rows, and the uniform draft
+    /// count (round_drafts' answer, >= 1).
+    struct Round {
+        std::vector<MtpDrafter*> dr;      ///< the participants (the slot drafters), row order
+        std::vector<int> slot;            ///< their slot numbers (the caller's bookkeeping)
+        std::vector<const int32_t*> tok;  ///< each window's argmax tokens (the front's rows)
+        std::vector<int64_t> p;           ///< each window's first cell
+        std::vector<int64_t> a;           ///< each accepted row (the front catches up to p + a)
+        std::vector<int> t;               ///< each front's rows (the window's kept count)
+        int drafts = 0;                   ///< the uniform count (mtp_pass.hpp's mtp_pass_drafts)
+    };
+
+    /// The pass drafter: loads it with `rope_from`'s draft-layer weights shared (as every slot drafter's are) and
+    /// binds it against `rope_from`'s head - load shares the weights only; bind is the head side (wt_, head_,
+    /// n_vocab_, the logits carve, the subset head and the 2-bit copy, shared exactly as the slot drafters' are) -
+    /// with no K/V of its own; sizes the attention's max_rows scratch, borrows `rope_from`'s rotary tables and
+    /// creates the events.  `rope_from` must be bound by then (the wiring sets the runner up after the slot
+    /// drafters bind against the solo drafter).
+    /// `max_rows`: the most chain rows a pass takes (a window's rows - at most kVerifyMaxT).  Before the
+    /// participants' prepare_fronts.
+    bool setup(const std::string& rt_dir, const ModelGeometry& g, SessionState& ss, int max_rows, int max_drafts,
+               int64_t window, const MtpDrafter& rope_from, std::string& err);
+    /// The participants' front graphs, captured now (the runner's setup: prepare_fronts per participant, so
+    /// a round's first launch never captures a front).
+    bool prepare(const std::vector<MtpDrafter*>& dr, int max_t, std::string& err);
+    /// The round's uniform draft count if the participants carry passes - mtp_pass.hpp's rules (at least two
+    /// participants, at most max_rows, their chain bounds the same under the launch's cap `n_drafts`) and the
+    /// mode refusals (a coupled drafter, a chain rule, the forcing graphs, the route-resident bias, mixed K/V
+    /// formats, cards or attention windows), the runner's own drafter's window/cap matching the participants' -
+    /// and -1 when the window goes slot by slot, `why` naming the first reason (logged once by the caller;
+    /// slot by slot is the default, not an error).
+    int round_drafts(const Round& r, int cap, std::string& why);
+    /// The round: every participant's window catch-up on its own drafter (draft_front, the appends in it)
+    /// and the PLE read-ahead of the window's last token, then - queued behind the fronts' events on the
+    /// pass stream - the seed copies and the first draft's pass.  The further passes launch from round_poll
+    /// as each lands.  One round at a time: a second round_begin while one runs is an error (the caller's
+    /// feasibility check keeps the groups' rounds apart; a busy runner sends the window slot by slot).
+    /// A launch the host gate refuses (a give-back landing under every recapture) ends the round with no
+    /// drafts - true returned, refused() true, as draft_launch's refusal ends the per-slot round - not an error.
+    bool round_begin(Round& r, std::string& err);
+    /// The pump's poll: 1 when the round is over - its last draft landed, or a host-copy refusal ended it
+    /// short (refused() true then, drafts_n() the landed count) - 0 while it runs, -1 on an error (the engine
+    /// ends, as a failed draft_poll does).
+    int round_poll(std::string& err);
+    /// The round's drafts and probabilities, row by row (valid once round_poll returned 1; the runner's own
+    /// buffers until the next round).
+    const int32_t* drafts(int row) const { return landed_[(size_t) row].data(); }
+    const float* probs(int row) const { return landed_p_[(size_t) row].data(); }
+    /// The landed draft count: all of them when the round ran its full chain, fewer when a refusal ended it
+    /// short (refused()) - the caller copies this many.
+    int drafts_n() const { return landed_n_; }
+    bool idle(std::string& err);
+    bool live() const { return live_; }
+    /// Review #12 F1's shape on the passes: the round ended on a refused launch - a participant's host copy
+    /// could not be kept under every recapture (a give-back landing in each capture-gate gap).  The round
+    /// ended with the passes landed so far (refused at the first pass: none), every participant's sure_ set
+    /// to that count; the caller serves on without the rest instead of ending the engine, as a refused
+    /// per-slot chain does (MtpDrafter::chain_refused).
+    bool refused() const { return refused_; }
+    cudaStream_t stream() const { return drafter_.stream(); }
+    uint64_t vram_bytes() const { return drafter_.vram_bytes(); }
+    MtpDrafter& drafter() { return drafter_; }
+
+private:
+    struct Entry {
+        std::vector<MtpDrafter*> parts;   ///< the participants' order (the cache key)
+        cudaGraphExec_t seed_exec = nullptr;   ///< pass 0's graph (the rest over the seeded rows + the selects)
+        cudaGraphExec_t chain_exec = nullptr;  ///< passes 1..drafts-1's graph (the front + appends + rest + selects)
+        std::vector<uint64_t> epochs;     ///< the participants' host-epoch stamps at the capture
+        uint64_t used = 0;                ///< the last graph_for that used it (the eviction order: least recent first)
+    };
+    bool stage_records(int j);                       ///< the mapped step/pos records of pass j (the rules' cells)
+    bool launch_pass_at(int j, std::string& err);    ///< the gated launch of pass j's graph + its event
+    Entry* graph_for(const Round& r, bool seed, std::string& err);   ///< the cache, keyed by the participants' order and bounded (kMaxCached, least recently used evicted)
+    void drop_graphs();
+    void prefetch_ple(int z, int32_t tok);
+    bool live_ = false;
+    bool refused_ = false;             ///< the round ended on a refused launch: the passes landed so far are its drafts
+    int landed_n_ = 0;                 ///< the drafts landed so far (drafts_n())
+    Round round_;
+    int pass_j = 0;                    ///< the pass in flight (0: the seed pass; 1..drafts-1: a chain pass)
+    std::vector<std::vector<int32_t>> landed_;    ///< the landed drafts, row by row
+    std::vector<std::vector<float>> landed_p_;    ///< the landed probabilities
+    std::vector<std::array<int32_t, 2>> prev_ple_; ///< the PLE read-ahead's history, row by row
+    MtpDrafter drafter_;
+    std::vector<cudaEvent_t> front_ev_;   ///< one per participant: after the front launch
+    cudaEvent_t pass_ev_ = nullptr;       ///< after the queued pass work
+    std::vector<Entry> cache_;
+    uint64_t use_clock_ = 0;              ///< the graph_for use counter (the Entry::used stamps)
+    /// The compositions cached at once: a pass carries at most kAttnRowsMax rows and a group's rounds reuse one
+    /// composition, so eight is comfortably more than the groups' live working set; past the bound the least
+    /// recently used composition's graphs are destroyed and captured again on its next round (the one-time cost a
+    /// first capture pays anyway), so the drafter card's VRAM stays flat under dynamic membership and regrouping
+    /// instead of growing with every composition a long --batch-mtp run sees (the verifier's batch cache frees
+    /// its least recently used layouts the same way, #997).
+    static constexpr size_t kMaxCached = 8;
+    int max_rows_ = 0;
+    int n_head_ = 0;
 };
 
 }  // namespace strata::core

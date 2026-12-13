@@ -185,6 +185,9 @@ MtpDrafter::~MtpDrafter() {
     for (auto& e : step_exec_) if (e) cudaGraphExecDestroy(e);
     for (auto& e : round_exec_c_) if (e) cudaGraphExecDestroy(e);
     for (auto& e : step_exec_c_) if (e) cudaGraphExecDestroy(e);
+    // SAGUARO_MTP_DRAFT_PASSES: the front graphs and the pass drafter's attention scratch
+    for (auto& e : roundf_exec_) if (e) cudaGraphExecDestroy(e);
+    if (pass_attn_scratch_) cudaFree(pass_attn_scratch_);
     if (cparams_) cudaFree(cparams_);
     if (cring_) cudaFree(cring_);
     if (dinv_) cudaFree(dinv_);
@@ -515,6 +518,11 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     // ---- the layer's own K/V (dense attention: no indexer state is read)
     const strata::kernels::QsaShapes s = shapes_of(g);
     const int64_t max_cells = ss.qsa_states[ss.qsa_primary()].max_cells;
+    // SAGUARO_MTP_DRAFT_PASSES: the pass drafter (set_no_kv) allocates no K/V state of its own - it never
+    // appends or attends through its own (the participants' rings carry the drafts' K/V); its window_/cap_
+    // and the arena below are still its own, and its front's non-native rope reads the tables
+    // pass_borrow_rope took from a slot drafter.
+    if (!no_kv_) {
     // KV streaming: the drafter only reads its last `window` cells, so with streaming on its K/V is a ring of the
     // window (plus the cells a round writes ahead of its queries) over a host copy, refilled on a resume. The host copy
     // is pinned after the expert arena has pinned what it could: if it does not fit, the K/V stays whole in VRAM.
@@ -558,6 +566,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     qsa_state_zero(st_, g, nullptr);
     strata::core::device_sync();
     vram_ += sb;
+    }   // (SAGUARO_MTP_DRAFT_PASSES: the no-KV pass drafter skips the state's carve)
 
     // ---- buffers
     window_ = (window > 0 && window < max_cells) ? window : 0;
@@ -1181,7 +1190,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
     return !full || record_rest(step_row0, cs, err);
 }
 
-bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err) {
+bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err, bool append) {
     using namespace strata::kernels;
     const ModelGeometry& g = *g_;
     const int64_t N = g.n_embd, HC = g.hc, NH = g.n_head, HD = g.head_dim, NKV = g.n_head_kv;
@@ -1268,6 +1277,13 @@ bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err
             fwht256_inplace_cuda(vcur_, (int64_t) T * NKV, cs);
         }
         // stored in the state's own format (#293 appended rotated INT8 K/V as Q4_0, into pools INT8 never has)
+        // (SAGUARO_MTP_DRAFT_PASSES: the pass front's `append` false - the appends go into the participants'
+        // own rings, one per participant, after the front; the rotation above stays with the state's own
+        // format, and the pass graph redoes it on the participants' format before its appends)
+        if (!append) {
+            g_mp.stamp(4, cs);
+            return true;
+        }
         if (!no_batch_kv && st_.kv_q4)
             kv_append_q4_steps(st_.k_q4, st_.v_q4, st_.page_table, step, 4, T, kcur_, vcur_, s, cs, &st_.host);
         else if (!no_batch_kv && st_.kv_int8)
@@ -1678,6 +1694,460 @@ bool MtpDrafter::capture_step(int j, bool coupled, std::string& err) {
     return finish_capture(cs_, ok, exec, coupled ? "step (coupled)" : "step", err);
 }
 
+// ---- SAGUARO_MTP_DRAFT_PASSES (default off): the MtpDrafter half of a pass round (the runner is mtp_pass.cpp).
+// The per-slot path above is untouched - these are the pass drafter's own methods, reproducing record_rest's
+// one-row arithmetic for S rows at once over the participants' pools.
+
+// stage_round's put() rope resolution: the slot's (t, h, w) for a cell (c[0] the position every head reads).
+void MtpDrafter::pass_resolve(int64_t cell, int32_t* c) const {
+    c[0] = (int32_t) cell;
+    c[1] = (int32_t) cell;
+    c[2] = (int32_t) cell;
+    const auto rr = rope_slot_ >= 0 && strata::kernels::slot_rope_enabled() ? strata::kernels::slot_rope_get(rope_slot_)
+                                                                           : nullptr;
+    if (rr != nullptr) rr->at(cell, c);
+}
+
+// The pass drafter's front reads no K/V state of its own (set_no_kv), so its non-native rope's tables come from
+// a slot drafter's state: the same read-only device tables for every slot of the geometry (a shared rope table,
+// a grown VMM table whose address never moves, or null on the native rope path - all fine to borrow).
+void MtpDrafter::pass_borrow_rope(const MtpDrafter& from) {
+    st_.cos_tab = from.st_.cos_tab;
+    st_.sin_tab = from.st_.sin_tab;
+}
+
+// The attention's S-row scratch: load sizes attn_scratch_ for one row (the full layer runs one row at a time),
+// and qsa_decode_attn_batch_rows takes n_q times the single-query size.  max_t_ rows cover every pass (S <= max_t_).
+bool MtpDrafter::pass_setup(std::string& err) {
+    const OnDevice on_device(device_);
+    if (pass_attn_scratch_ != nullptr) return true;
+    const int64_t floats = (int64_t) max_t_ * attn_scratch_floats_;
+    if (cudaMalloc((void**) &pass_attn_scratch_, (size_t) floats * sizeof(float)) != cudaSuccess) {
+        (void) cudaGetLastError();
+        err = "mtp: the pass attention scratch does not fit";
+        return false;
+    }
+    return true;
+}
+
+// The pass round's compatibility with another drafter (the runner's round_drafts): the same card, K/V format and
+// attention window (the pool indexing qsa_decode_attn_batch_rows reads), and no mode the passes do not carry.
+bool MtpDrafter::pass_compatible_with(const MtpDrafter& o, std::string& why) const {
+    if (device_ != o.device_) { why = "different cards"; return false; }
+    if (st_.kv_q4 != o.st_.kv_q4 || st_.kv_int8 != o.st_.kv_int8 || st_.kv_rot != o.st_.kv_rot ||
+        st_.kv_mode != o.st_.kv_mode || st_.kv_hybrid != o.st_.kv_hybrid) {
+        why = "different K/V formats";
+        return false;
+    }
+    if (window_ != o.window_ || cap_ != o.cap_) { why = "different attention windows"; return false; }
+    if (coupled_active_) { why = "coupled draft sampling"; return false; }
+    if (chain_rule_ != nullptr) { why = "a chain rule"; return false; }
+    if (force_on_) { why = "the forcing graphs"; return false; }
+    if (rr_res_ != nullptr) { why = "the route-resident bias"; return false; }
+    return true;
+}
+
+// The accepted row's intermediates into this drafter's arena row `row`: the three buffers the rest reads that the
+// front wrote (R_, xq_, inj_).  mixed_ is overwritten by the rest's gr read before any reads it, and lo_/rs_ are
+// the gr kernels' workspace (fused_gr.hpp: "workspace") - the rest's own gr read writes them before anything
+// reads them - so the per-slot path seeds neither (copy_row_to_first takes R_/inj_/mixed_ and re-quantizes).  On
+// `cs`, ordered behind the slot's front (the row it reads is the one the front left).  A device copy per buffer
+// (the arenas are this drafter's and the participant's own; the participant's row a is fixed for the round).
+void MtpDrafter::pass_seed(int row, const MtpDrafter& from, int64_t a, cudaStream_t cs) {
+    const int64_t N = g_->n_embd, HC = g_->hc, HCN = HC * N;
+    const int64_t xq_row = (int64_t) strata::kernels::native_q8_1_bytes((int) N, 1);
+    cudaMemcpyAsync(R_ + (size_t) row * HCN, from.R_ + (size_t) a * HCN, (size_t) HCN * sizeof(float),
+                    cudaMemcpyDeviceToDevice, cs);
+    cudaMemcpyAsync(xq_ + (size_t) row * xq_row, from.xq_ + (size_t) a * xq_row, (size_t) xq_row,
+                    cudaMemcpyDeviceToDevice, cs);
+    cudaMemcpyAsync(inj_ + (size_t) row * HC, from.inj_ + (size_t) a * HC, (size_t) HC * sizeof(float),
+                    cudaMemcpyDeviceToDevice, cs);
+}
+
+// One participant's K/V append: this drafter's front K/V row `row` (kcur_/vcur_, rotated by capture_pass on the
+// participant's format) into the participant's own ring at the arena's step record of the row.  The participant's
+// state holds the format and the pools; the pass drafter holds no K/V of its own.
+void MtpDrafter::pass_append(const MtpDrafter& part, int row, cudaStream_t cs) {
+    using namespace strata::kernels;
+    const int64_t NKV = g_->n_head_kv, HD = g_->head_dim;
+    const QsaShapes s = shapes_of(*g_);
+    const int32_t* step = step_ + (int64_t) row * 4;
+    const float* kc = kcur_ + (size_t) row * NKV * HD;
+    const float* vc = vcur_ + (size_t) row * NKV * HD;
+    if (part.st_.kv_q4)
+        kv_append_q4_step(part.st_.k_q4, part.st_.v_q4, part.st_.page_table, step, kc, vc, s, cs, &part.st_.host);
+    else if (part.st_.kv_int8)
+        kv_append_q8_step(part.st_.k_q, part.st_.v_q, part.st_.k_scale, part.st_.v_scale, part.st_.page_table, step, kc,
+                          vc, s, cs, &part.st_.host);
+    else
+        kv_append_step(part.st_.k_pool, part.st_.v_pool, part.st_.page_table, step, kc, vc, s, cs, &part.st_.host);
+}
+
+// The window catch-up alone (the round's front, the appends in it): capture_round's front for T rows, with the
+// round's mapped staging copied in at launch (the records stage_round put there).  One graph per width, beside
+// the round graphs, dropped with them on a pool bump.  The slot's chain is not captured or launched here.
+bool MtpDrafter::capture_round_front(int T, std::string& err) {
+    cudaGraphExec_t& exec = roundf_exec_[T];
+    if (exec != nullptr) return true;
+    host_epoch_stamp();   // P125z2: the body bakes st_.host as it records
+    std::optional<strata::kernels::MropeScope> no_table;
+    if (rope_slot_ >= 0 && strata::kernels::slot_rope_enabled()) no_table.emplace(nullptr);
+    using namespace strata::kernels;
+    const int64_t NH = g_->n_head, HCN = g_->hc * g_->n_embd;
+    g_mp.init();
+    if (strata::core::begin_capture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+        err = "mtp: begin capture";
+        return false;
+    }
+    g_mp.base = 0;
+#if defined(SAGUARO_USE_HIP)
+    copy_i32_from_mapped(tok_, m_tok_, T, cs_);
+    copy_i32_from_mapped(step_, m_step_, (int64_t) T * 4, cs_);
+    copy_i32_from_mapped(pos_, m_pos_, (int64_t) T * NH, cs_);
+    copy_from_mapped(Rin_, window_R_, (int64_t) T * HCN, cs_);
+#else
+    const MappedCopy in[4] = {{tok_, m_tok_, T},           {step_, m_step_, (int64_t) T * 4},
+                              {pos_, m_pos_, (int64_t) T * NH}, {Rin_, window_R_, (int64_t) T * HCN}};
+    copy_from_mapped_multi(in, 4, cs_);
+#endif
+    const bool ok = record_front(T, 0, cs_, err, true);
+    if (ok) g_mp.stamp(16, cs_);
+    g_mp.base = -1;
+    return finish_capture(cs_, ok, exec, "round front", err);
+}
+
+// draft() without the wait, the front only: the window catch-up over T cells (the round's front, the appends in
+// it) on this drafter's stream, staged as draft_launch stages them, with the slot's own graphs and host gates.
+// The chain is NOT started - the runner's pass runs the rest.  `ev` (optional): an event recorded after the
+// launch (the runner orders the pass stream behind the fronts' events).  Returns false on an error; a graph the
+// gate refuses is not an error here (the front has nothing to gate but its own appends - it always launches).
+bool MtpDrafter::draft_front(int T, const int32_t* tokens, int64_t p, int a, std::string& err, cudaEvent_t* ev) {
+    const OnDevice on_device(device_);
+    if (T < 1 || T > max_t_ || a < 0 || a >= T) { err = "mtp: draft_front arguments out of range"; return false; }
+    if (live_ || chain_live_) { err = "mtp: a draft is still in flight"; return false; }
+    // stage the round's records (the front's inputs) exactly as draft_launch does; the round/step graphs it
+    // captures beside them are cached no-ops once prepare_rounds ran, and a pass round never launches them
+    int max_steps = 0;
+    int Ts = T;
+    if (!stage_round(Ts, tokens, p, a, coupled_active_, max_steps, err)) return false;
+    if (!capture_round_front(Ts, err)) return false;
+    const strata::core::HostLaunch hl =
+        strata::core::host_gated_launch(kHostRecaptureTries,
+                                        [&](auto&& f) {
+                                            strata::core::HostGateGuard hg(st_.host_gate);
+                                            f();
+                                        },
+                                        [&] { return host_graphs_stale(); },
+                                        [&] {
+                                            drop_host_graphs();
+                                            return capture_round_front(Ts, err);
+                                        },
+                                        [&] {
+                                            if (cudaGraphLaunch(roundf_exec_[Ts], cs_) != cudaSuccess) {
+                                                err = std::string("mtp draft front: ") + cudaGetErrorString(cudaGetLastError());
+                                                return false;
+                                            }
+                                            return true;
+                                        });
+    if (hl == strata::core::HostLaunch::kFailed) return false;
+    if (ev != nullptr && cudaEventRecord(*ev, cs_) != cudaSuccess) {
+        err = "mtp: the draft front's event failed";
+        return false;
+    }
+    return true;
+}
+
+// Capture the front graphs for T = 1..max_T now (the runner's setup, beside the slots' prepare_rounds): a
+// pass round's first front launch never captures one.
+bool MtpDrafter::prepare_fronts(int max_T, std::string& err) {
+    const OnDevice on_device(device_);
+    for (int T = 1; T <= std::min(max_T, max_t_); ++T)
+        if (!capture_round_front(T, err)) return false;
+    return true;
+}
+
+// The pass graph for S rows over `parts` into `exec` (the runner caches it by the participants' order).  `seed`
+// true: the first draft's graph - the rest over the seeded rows and each row's select.  `seed` false: a chain
+// draft's graph - the front (no appends), each participant's K/V append, the rest, and each row's select.  The
+// step/pos records (the draft cells) are copied from the mapped staging at launch, so one graph serves every
+// pass of a round: the runner stages the next pass's records between launches.  The selects land each row's
+// draft and probability in this drafter's mapped words (row_ stays 0: the select's zero source index).
+bool MtpDrafter::capture_pass(int S, const std::vector<MtpDrafter*>& parts, bool seed, cudaGraphExec_t& exec,
+                              std::string& err) {
+    if (S < 1 || S > max_t_ || S > strata::kernels::kAttnRowsMax || (int) parts.size() != S) {
+        err = "mtp: pass rows out of range";
+        return false;
+    }
+    const OnDevice on_device(device_);
+    host_epoch_stamp();   // the appends bake the participants' elastic host copies as they record
+    std::optional<strata::kernels::MropeScope> no_table;
+    if (strata::kernels::slot_rope_enabled()) no_table.emplace(nullptr);   // the positions are staged resolved
+    using namespace strata::kernels;
+    const int64_t NH = g_->n_head, NKV = g_->n_head_kv, HCN = g_->hc * g_->n_embd;
+    if (strata::core::begin_capture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+        err = "mtp: begin capture";
+        return false;
+    }
+#if defined(SAGUARO_USE_HIP)
+    copy_i32_from_mapped(step_, m_step_, (int64_t) S * 4, cs_);
+    copy_i32_from_mapped(pos_, m_pos_, (int64_t) S * NH, cs_);
+#else
+    const MappedCopy in[2] = {{step_, m_step_, (int64_t) S * 4}, {pos_, m_pos_, (int64_t) S * NH}};
+    copy_from_mapped_multi(in, 2, cs_);
+#endif
+    bool ok = true;
+    if (!seed) {
+        // the chain draft's front over the arena's rows (the previous pass's picks), no appends - the
+        // participants' own follow; then the rotation on the first participant's format and the appends
+        ok = record_front(S, 0, cs_, err, false);
+        const bool kv_rot = parts[0]->st_.kv_rot;
+        if (ok && kv_rot) {
+            fwht256_inplace_cuda(kcur_, (int64_t) S * NKV, cs_);
+            fwht256_inplace_cuda(vcur_, (int64_t) S * NKV, cs_);
+        }
+        if (ok)
+            for (int z = 0; z < S; ++z) pass_append(*parts[z], z, cs_);
+    }
+    if (ok) ok = record_pass_rest(S, parts, cs_, err);
+    if (ok)   // each row's select into this drafter's mapped draft and probability words
+        for (int z = 0; z < S; ++z)
+            mtp_select(R_ + (size_t) z * HCN, HCN, out_ids_ + z, row_, Rin_ + (size_t) z * HCN, tok_ + z, m_out_, z,
+                       cs_, probs_ + z, m_prob_);
+    return finish_capture(cs_, ok, exec, seed ? "pass (seed)" : "pass (chain)", err);
+}
+
+// record_rest's own kernels at S rows over `parts`: a deliberate copy of record_rest's body (its T = 1 is the
+// exactness the passes reproduce, not a limit to lift there), with the multi-row forms live (T > 1), the
+// attention over the participants' own pools (qsa_decode_attn_batch_rows, bit-identical per query) and the
+// rotation on the first participant's format.  The coupled branch is left out (the passes refuse a coupled
+// drafter).  The selects are capture_pass's (after this).
+bool MtpDrafter::record_pass_rest(int S, const std::vector<MtpDrafter*>& parts, cudaStream_t cs, std::string& err) {
+    using namespace strata::kernels;
+    const ModelGeometry& g = *g_;
+    SessionState& ss = *ss_;
+    const int T = S;
+    const int64_t N = g.n_embd, HC = g.hc, K = ss.k, NH = g.n_head, HD = g.head_dim;
+    const QsaShapes s = shapes_of(g);
+    const GrShapes gs{g.n_embd, g.hc, g.hc_lr};
+    const int32_t* step = step_;
+    const int32_t* pos = pos_;
+    const bool kv_rot = !parts.empty() && parts[0]->st_.kv_rot;
+    int wt_q_proj, wt_o_proj;
+    const void* wp_q_proj = wq("self_attn.q_proj.weight", wt_q_proj);
+    const void* wp_o_proj = wq("self_attn.o_proj.weight", wt_o_proj);
+    const bool fuse_nr = native_rope_enabled() && native_norm_rope_usable((int) HD, (int) s.n_rot);
+    try {
+        // ---- dense attention over every cell
+        native_mmvq(wt_q_proj, wp_q_proj, xq_, qfull_, (int) N, (int) (NH * 2 * HD), T, cs);
+        if (fuse_nr) {
+            native_qsa_rms_norm_rope(qfull_, (int) (2 * HD), f32("self_attn.q_norm.weight"), qcur_, (int) (T * NH),
+                                     (int) HD, (int) s.n_rot, EPS, rope_scaling(), pos, cs);
+        } else {
+            if (cudaMemcpy2DAsync(qcur_, (size_t) HD * 4, qfull_, (size_t) HD * 2 * 4, (size_t) HD * 4,
+                                  (size_t) (T * NH), cudaMemcpyDeviceToDevice, cs) != cudaSuccess) {
+                err = "mtp: q split failed";
+                return false;
+            }
+            norm_rope(qcur_, f32("self_attn.q_norm.weight"), (int) (T * NH), (int) HD, pos, cs);
+        }
+        if (kv_rot) fwht256_inplace_cuda(qcur_, (int64_t) T * NH, cs);
+        g_mp.stamp(5, cs);
+        QsaAttnPoolsRows rows;
+        rows.n = T;
+        for (int z = 0; z < T; ++z) rows.p[z] = qsa_attn_pools(parts[z]->kv_state_rw());
+        if (window_ > 0) window_ids(const_cast<int32_t*>(step), T, (int) window_, ident_, cap_, cs);
+        qsa_decode_attn_batch_rows(qcur_, rows, ident_, step, cap_, s, pass_attn_scratch_, attn_, T, cs);
+        if (kv_rot) fwht256_inplace_cuda(attn_, (int64_t) T * NH, cs);
+        g_mp.stamp(6, cs);
+        native_qsa_gate_apply(attn_, qfull_, attn32_, (int) (T * NH), (int) HD, cs);
+        native_quantize_q8_1(attn32_, xq_, (int) (NH * HD), T, cs);
+        native_mmvq(wt_o_proj, wp_o_proj, xq_, bo_, (int) (NH * HD), (int) N, T, cs);
+        g_mp.stamp(7, cs);
+        // ---- the MLP hyper-connection (the attention write folded in)
+        {
+            FusedGrArgs fa[kFusedGrMaxT];
+            for (int t = 0; t < T; ++t) {
+                fa[t].R = R_ + (size_t) t * HC * N; fa[t].R_out = R_ + (size_t) t * HC * N; fa[t].apply = true;
+                fa[t].bo_prev = bo_ + t * N; fa[t].inj_prev = inj_ + t * HC;
+                fa[t].w_norm = f32("mlp_hyper_connection.hc_norm.weight");
+                fa[t].w_down = bf16("mlp_hyper_connection.input_mix_weight_down.weight");
+                fa[t].w_up = bf16("mlp_hyper_connection.input_mix_weight_up.weight");
+                fa[t].w_inject = bf16("mlp_hyper_connection.block_inject_weight.weight");
+                fa[t].eps = EPS; fa[t].lo = lo_ + t * g.hc_lr; fa[t].rs = rs_ + t * HC;
+                fa[t].inject_out = inj2_ + t * HC; fa[t].mixed = mixed_ + t * N;
+            }
+            fused_gr_read_multi(fa, T, xn_, cs);
+        }
+        g_mp.stamp(8, cs);
+        // ---- MoE: router, the resident experts, the shared expert (a branch beside them on CUDA), the combine,
+        // the write - the multi-row forms, each row bitwise the single-row call's
+        NativeSharedWeights nsw;
+        nsw.gate_data = wq("mlp.shared_expert.gate_proj.weight", nsw.gate_type);
+        nsw.up_data = wq("mlp.shared_expert.up_proj.weight", nsw.up_type);
+        nsw.down_data = wq("mlp.shared_expert.down_proj.weight", nsw.down_type);
+        nsw.q8_1 = xq_;
+        const SForm none{};
+        const bool need_bf16_x = !shared_expert_native_bf16_enabled();
+        static const bool fuse_head_gr = [] {
+            const char* v = std::getenv("SAGUARO_FUSE_HEAD_GR");
+            return v != nullptr && std::atoi(v) != 0;
+        }();
+        static const bool head_mix_multi_on = [] {
+#if defined(SAGUARO_USE_HIP)
+            const char* v = std::getenv("SAGUARO_HEAD_MIX_MULTI");   // HIP: opt-in (=1)
+            return v != nullptr && std::atoi(v) != 0;
+#else
+            const char* v = std::getenv("SAGUARO_HEAD_MIX_MULTI");
+            return v == nullptr || std::atoi(v) != 0;
+#endif
+        }();
+        static const bool branch_on = [] {
+#if defined(SAGUARO_USE_HIP)
+            return false;
+#else
+            const char* v = std::getenv("SAGUARO_MTP_SHARED_BRANCH");
+            return v == nullptr || std::atoi(v) != 0;
+#endif
+        }();
+        cudaStream_t sh_cs = cs;
+        if (branch_on) {
+            if (cudaEventRecord(sh_fork_, cs) != cudaSuccess || cudaStreamWaitEvent(side_, sh_fork_, 0) != cudaSuccess) {
+                err = "mtp: the shared expert's branch";
+                return false;
+            }
+            sh_cs = side_;
+        }
+        auto shared_rows = [&]() {
+            for (int t = 0; t < T; ++t) {
+                if (need_bf16_x) f32_to_bf16_bulk(mixed_ + t * N, x_bf16_, N, sh_cs);
+                shared_expert(nullptr, nullptr, x_bf16_, none, nullptr, nullptr, nullptr, none, nullptr, nullptr, nullptr,
+                              none, nullptr, nullptr, nullptr, bf16("mlp.shared_expert_gate.weight"), sh_scratch_,
+                              shared_ + t * N, N, g.n_ff, 32, sh_cs, mixed_ + t * N, &nsw);
+            }
+        };
+        if (branch_on) {
+            shared_rows();
+            if (cudaEventRecord(sh_join_, side_) != cudaSuccess) { err = "mtp: the shared expert's branch"; return false; }
+        }
+        if (T > 1 && native_router_enabled() && native_router_geo_fits(g.n_expert, K)) {
+            bf16_gemv_fp32_mmvf_multi(mixed_, N, bf16("mlp.gate.weight"), logits_, g.n_expert, (int) N, (int) g.n_expert, T, cs);
+            native_router_geo_multi(logits_, ids_, w_, T, cs);
+        } else {
+            for (int t = 0; t < T; ++t) {
+                bf16_gemv_fp32_mmvf(mixed_ + t * N, bf16("mlp.gate.weight"), logits_ + t * g.n_expert, (int) N, (int) g.n_expert, cs);
+                if (native_router_enabled() && native_router_geo_fits(g.n_expert, K)) native_router_geo(logits_ + t * g.n_expert, ids_ + t * K, w_ + t * K, cs);
+                else router_top10(logits_ + t * g.n_expert, 1, (int) g.n_expert, (int) K, ids_ + t * K, w_ + t * K, cs);
+            }
+        }
+        g_mp.stamp(9, cs);
+        moe_group_resident(ids_, (int) (T * K), (int) K, experts_, (int64_t) strata::kernels::cpu::BLOB, grp_ptr_,
+                           grp_start_, grp_counts_, hit_dst_, hit_slot_, cs);
+        quantize_q8_0_scaled(mixed_, hit_xq_, hit_xs_, (int64_t) T * N, cs);
+        moe_grouped_s2(grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, (int64_t) T * K, (int64_t) T * K, hit_xq_,
+                       hit_xs_, hit_scratch_, parts_, cs);
+        g_mp.stamp(10, cs);
+        if (branch_on) {
+            if (cudaStreamWaitEvent(cs, sh_join_, 0) != cudaSuccess) { err = "mtp: the shared expert's join"; return false; }
+        } else {
+            shared_rows();
+        }
+        g_mp.stamp(11, cs);
+        static const bool no_multi_gr = [] {
+            const char* v = std::getenv("SAGUARO_NO_MULTI_GR");
+            return v != nullptr && v[0] != '\0' && v[0] != '0';
+        }();
+        // the combine lands y_ BEFORE any write reads it: the multi combine is hoisted above the loop (record_rest
+        // keeps its order only because its T = 1 is hard-wired - there the loop's per-row combine runs first); at
+        // T > 1 with native combine on and SAGUARO_NO_MULTI_GR=1 the loop's gr_write would otherwise consume the
+        // uncombined y_.  The loop's per-row combine runs only when the multi combine did not (its own guard).
+        if (T > 1 && native_moe_combine_enabled())
+            native_moe_combine_multi(parts_, w_, shared_, y_, N, K, T, cs);
+        for (int t = 0; t < T; ++t) {
+            if (!(T > 1 && native_moe_combine_enabled())) {
+                if (native_moe_combine_enabled())
+                    native_moe_combine(parts_ + (size_t) t * K * N, w_ + t * K, shared_ + t * N, y_ + t * N, N, K, cs);
+                else
+                    moe_combine(parts_ + (size_t) t * K * N, w_ + t * K, shared_ + t * N, y_ + t * N, N, K, cs);
+            }
+            if (!fuse_head_gr && no_multi_gr)
+                gr_write(R_ + (size_t) t * HC * N, y_ + t * N, inj2_ + t * HC, gs, R_ + (size_t) t * HC * N, cs);
+        }
+        if (!fuse_head_gr && !no_multi_gr)
+            gr_write_multi(R_, y_, inj2_, gs, R_, T, cs);
+        g_mp.stamp(12, cs);
+        // ---- the final mixer and the head
+        if (fuse_head_gr) {
+            FusedGrArgs fa[kFusedGrMaxT];
+            for (int t = 0; t < T; ++t) {
+                fa[t].R = R_ + (size_t) t * HC * N; fa[t].R_out = R_ + (size_t) t * HC * N; fa[t].apply = true;
+                fa[t].bo_prev = y_ + t * N; fa[t].inj_prev = inj2_ + t * HC;
+                fa[t].w_norm = f32("hyper_connection_mixer.hc_norm.weight");
+                fa[t].w_down = bf16("hyper_connection_mixer.input_mix_weight_down.weight");
+                fa[t].w_up = bf16("hyper_connection_mixer.input_mix_weight_up.weight");
+                fa[t].w_inject = nullptr;
+                fa[t].eps = EPS; fa[t].lo = lo_ + t * g.hc_lr; fa[t].rs = rs_ + t * HC;
+                // inject_out null: the gr read writes inject_out only when w_inject is set (fused_gr.hpp:
+                // "hc floats (when w_inject)", and every multi-row form guards on it), so the S rows share no
+                // dummy buffer (the per-slot T = 1 used one it never shared)
+                fa[t].inject_out = nullptr; fa[t].mixed = sample_ + t * N;
+            }
+            fused_gr_read_multi(fa, T, xn_, cs);
+        } else if (head_mix_multi_on) {
+            FusedGrArgs fa[kFusedGrMaxT];
+            for (int t = 0; t < T; ++t) {
+                fa[t].R = R_ + (size_t) t * HC * N; fa[t].R_out = R_ + (size_t) t * HC * N; fa[t].apply = false;
+                fa[t].w_norm = f32("hyper_connection_mixer.hc_norm.weight");
+                fa[t].w_down = bf16("hyper_connection_mixer.input_mix_weight_down.weight");
+                fa[t].w_up = bf16("hyper_connection_mixer.input_mix_weight_up.weight");
+                fa[t].eps = EPS; fa[t].lo = lo_ + t * g.hc_lr; fa[t].rs = rs_ + t * HC; fa[t].mixed = sample_ + t * N;
+            }
+            fused_gr_read_multi(fa, T, xn_, cs);
+        } else {
+            for (int t = 0; t < T; ++t)
+                gr_read(R_ + (size_t) t * HC * N, f32("hyper_connection_mixer.hc_norm.weight"),
+                        bf16("hyper_connection_mixer.input_mix_weight_down.weight"),
+                        bf16("hyper_connection_mixer.input_mix_weight_up.weight"), nullptr, EPS, gs, own_gr_,
+                        sample_ + t * N, dummy_inj_, cs);
+        }
+        g_mp.stamp(13, cs);
+#if !defined(SAGUARO_GPU_METAL)
+        if (head2_ != nullptr) {
+            for (int t = 0; t < T; ++t)
+                strata::kernels::mtp_head2_pick(head2_, head_->weights(), sample_ + (size_t) t * N, head2_rows_,
+                                                head2_scratch_, (strata::kernels::MtpHead2Guess*) head2_guess_ + t, cs);
+            g_mp.stamp(14, cs);
+            strata::kernels::mtp_head2_write((const strata::kernels::MtpHead2Guess*) head2_guess_, out_ids_, probs_, T, cs);
+            g_mp.stamp(15, cs);
+        } else {
+#endif
+        native_quantize_q8_1(sample_, xq_, (int) N, T, cs);
+        const bool sub = dhead_ != nullptr;
+        const int64_t nv = sub ? n_dvocab_ : n_vocab_;
+        native_mmvq(sub ? dhead_type_ : head_->type(), sub ? dhead_ : head_->weights(), xq_, head_logits_, (int) N,
+                    (int) nv, T, cs);
+        g_mp.stamp(14, cs);
+        if (argmax_rows_wanted()) {
+            argmax_rows(head_logits_, T, (int) nv, arg_scratch_, out_ids_, cs);
+        } else {
+            SamplerParams sp;
+            sp.greedy = true;
+            sp.temperature = 0.0f;
+            sample_tokens(head_logits_, T, (int) nv, nullptr, 0, sp, out_ids_, cs);
+        }
+        if (multi_block_head_ops()) row_top_prob_split(head_logits_, T, (int) nv, out_ids_, probs_, top_scratch_, cs);
+        else row_top_prob(head_logits_, T, (int) nv, out_ids_, probs_, cs);
+        if (sub) map_ids(out_ids_, dvocab_, T, cs);
+        g_mp.stamp(15, cs);
+#if !defined(SAGUARO_GPU_METAL)
+        }
+#endif
+    } catch (const std::exception& e) {
+        err = std::string("mtp: ") + e.what();
+        return false;
+    }
+    return true;
+}
+
 void MtpDrafter::kv_restore(int64_t upto) {
     const OnDevice on_device(device_);
     if (st_.kv_mode != 2 || upto <= 0) return;
@@ -1923,8 +2393,11 @@ void MtpDrafter::drop_host_graphs() {
         if (round_exec_c_[t] != nullptr) cudaGraphExecDestroy(round_exec_c_[t]);
         if (step_exec_[t] != nullptr) cudaGraphExecDestroy(step_exec_[t]);
         if (step_exec_c_[t] != nullptr) cudaGraphExecDestroy(step_exec_c_[t]);
+        // SAGUARO_MTP_DRAFT_PASSES: the front graphs go with them (a pool bump staled them too)
+        if (roundf_exec_[t] != nullptr) cudaGraphExecDestroy(roundf_exec_[t]);
         prefill_exec_[t] = prefill_dev_exec_[t] = round_exec_[t] = nullptr;
         round_exec_c_[t] = step_exec_[t] = step_exec_c_[t] = nullptr;
+        roundf_exec_[t] = nullptr;
     }
     host_epoch_stamp();
 }
