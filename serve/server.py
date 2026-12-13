@@ -7124,6 +7124,15 @@ class Service:
             print(f"[saguaro] a malformed tool call, sent on as written instead of failing the answer "
                   f"({len(body)} characters): {body!r}", flush=True)
 
+    def _say_repaired(self, parser):
+        """#6315 (Strata #4427's line): what the argument repair read of the answer's calls that parsed - the shapes
+        named, once per answer; the counter rides /metrics' totals."""
+        if getattr(parser, "notes", None):
+            with self.status_lock:
+                self.totals["tool_args_repaired"] = self.totals.get("tool_args_repaired", 0) + len(parser.notes)
+            print(f"[saguaro] {len(parser.notes)} tool call argument(s) repaired: "
+                  f"{'; '.join(sorted(set(parser.notes)))}", flush=True)
+
     def _note(self, n, evs, stat):
         with self.status_lock:
             s = self.status
@@ -8573,6 +8582,7 @@ class Service:
         for ev in with_lp(parser.finish(), was):
             yield "event", ev
         self._say_malformed(parser)
+        self._say_repaired(parser)
         yield "done", {"finish": finish, "completion_tokens": n, "reasoning_tokens": reasoning_tokens,
                        "reused": (timings or {}).get("cache_n", 0),
                        "timings": timings, "stop_sequence": matched if finish == "stop" else None}
