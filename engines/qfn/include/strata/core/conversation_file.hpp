@@ -156,11 +156,17 @@ struct SessionWriteOptions {
     // SAGUARO_CKPT_SPREAD on the spread set), and the same ones of every stage image; none when the stages'
     // checkpoint lists do not line up.  A parked image holds its whole chain; a file needs the kept set.
     bool deepest_checkpoint_only = false;
-    SessionProgress progress;
+    SessionProgress progress;      // called on the caller's thread; during a pipelined write a report follows real
+                                   // movement and may lag the bytes already handed off by at most the blocks in flight
     // "flush" (the file's flush, `bytes` = the file) and "publish" (rename and folder flush), before each starts
     SessionPhase phase;
-    // tests: return an errno value to make a step fail ("write", "file_flush", "rename", "dir_flush"), 0 to go on
+    // tests: return an errno value to make a step fail ("write", "file_flush", "writer_thread", "rename",
+    // "dir_flush"), 0 to go on; "writer_thread" forces the synchronous draining fallback
     std::function<int(const char* step)> fault;
+    // tests only: one call per FULL block written to the OS by the write path; `byte_end` is the file bytes
+    // written so far and (begin_ns, end_ns) are steady_clock nanoseconds bracketing the block's write_all.
+    // Called on the writer thread - or the caller's thread when the writer could not start.
+    std::function<void(uint64_t byte_end, uint64_t begin_ns, uint64_t end_ns)> block_span;
     // asked before each block is written and before the file's flush: true stops the write there (it fails with
     // ECANCELED and its temporary file is removed, as any failure before the rename).  --session-dir: the
     // conversation was taken back while its file was being written, so the file is not needed (session_dir.cpp)
