@@ -79,8 +79,9 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             // issue #14, 2 x P40, Qwen4 UD-Q6_K - the reporter's numbers: the dense projections' FP16 GEMMs as
             // cublasSgemm on FP32 copies, 8K reads 1295 -> 1328, 32K 1433 -> 1511 tok/s (+4-5 %), identical greedy
             // answers; bitwise the FP16 call at the taken sizes (the reporter's 3218; gemm_f32_parity's Qwen4 shapes
-            // pin it on the cuBLAS a build runs).  The manager's card A/B (Paul's P40, UD-Q4_K_XL) is the row's go:
-            // a failure drops this row, its own commit.
+            // pin it on the cuBLAS a build runs).  The manager's card A/B (Paul's P40, UD-Q4_K_XL) was the row's
+            // go: card batch 12-13 (card-139) ran it - reads +6.8 % at 8K / +7.3 % at 32K, greedy answers
+            // byte-equal - so the row stays (int-138d).
             {"SAGUARO_DENSE_F32", "1"},
         };
     }
