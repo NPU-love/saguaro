@@ -100,6 +100,15 @@ int main() {
     check(mtp_pass_no(4, 8, 0) == kMtpPassBounds, "nothing to draft: slot by slot");
     check(mtp_pass_no(8, 8, 3) == kMtpPassYes, "eight slots, three drafts: passes");
 
+    // ---- the gather gate (mtp_pass_gather): the switch, the runner's setup and a round in flight.  The
+    // decision the multi-card fix turns on: the runner is set up on the shared weights' card (a layer split's
+    // last stage), and a setup that failed there leaves every round slot by slot - the server still starts.
+    check(mtp_pass_gather(true, true, false), "the switch on, the runner set up, no round in flight: gather");
+    check(!mtp_pass_gather(false, true, false), "the switch off: the runner is never touched, slot by slot");
+    check(!mtp_pass_gather(true, false, false), "a failed setup fell back: slot by slot, the start goes on");
+    check(!mtp_pass_gather(true, true, true), "another group's round in flight: this window goes slot by slot");
+    check(!mtp_pass_gather(false, false, true), "switch off and a round somehow in flight: still slot by slot");
+
     if (fails != 0) {
         std::fprintf(stderr, "mtp_pass_rows_test: %d failure(s)\n", fails);
         return 1;
