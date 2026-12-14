@@ -8418,10 +8418,15 @@ class Service:
                         # sequence on an empty answer keeps its old meaning: an empty answer, not this note)
                         salvaged = False
                         thought = "".join(reason_said)
-                        if not called and thought.rstrip().endswith(CALL_END):
+                        if not called and thought.rstrip().endswith(CALL_END) \
+                                and not (self.call_marks and THINK_END in thought):
                             # only a call the reasoning ENDS with: one it wrote and then went on reasoning past is a
                             # draft it thought better of (or a quoted example of this server's own syntax), not a call
-                            # it meant to make - and never one the loop guard just blocked (blocked's own key)
+                            # it meant to make - and never one the loop guard just blocked (blocked's own key).
+                            # (#8073: on a mark-reading engine (Qwen4) a written end marker in the reasoning means the
+                            #  parser has already read a call written directly after it during streaming - `called`
+                            #  would be set - so a trailing call it did NOT read is one after prose between the marker
+                            #  and the call: a draft or a quote that stays the model's text, not a call to read out.)
                             last = None
                             for ev in new_parser(False, marks=False).feed(thought):   # (the reasoning's text: tags)
                                 if ev.kind == "tool_call":

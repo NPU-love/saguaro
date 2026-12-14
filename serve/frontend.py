@@ -2307,10 +2307,43 @@ class OutputParser:
                 self.buf = self.buf.replace(THINK_AGAIN, "")    # (already reasoning; in a call: not an opening)
             if self.state == "reasoning":
                 if self.token_only_end:
-                    if self.buf:
-                        out.append(Event("reasoning", self.buf))
-                        self.buf = ""
-                    return out
+                    # (#8073: Qwen4 sometimes ends its thinking by writing the end marker as ordinary text and
+                    #  putting the call on the same line, inside the thinking.  The token rule alone would keep
+                    #  that call as reasoning - the turn ends with no call and the agent's edit is silently lost.
+                    #  A written marker keys a hold-back (only where calls are read by marks - call_marks: the
+                    #  mark is the model's own token, never text it can quote): the marker and what follows it
+                    #  are held until the next piece decides.  A call mark directly after the marker (only
+                    #  whitespace between) closes the reasoning and reads the call; any other text releases the
+                    #  held piece as reasoning - the marker was a quote or a draft, and a call after prose
+                    #  between it and the call stays text.)
+                    if not self.call_marks:
+                        if self.buf:
+                            out.append(Event("reasoning", self.buf))
+                            self.buf = ""
+                        return out
+                    i = self.buf.find(THINK_END)
+                    if i < 0:
+                        keep = self._hold(self.buf, (THINK_END,))
+                        if len(self.buf) > keep:
+                            out.append(Event("reasoning", self.buf[:len(self.buf) - keep]))
+                            self.buf = self.buf[len(self.buf) - keep:]
+                        return out
+                    if i:
+                        out.append(Event("reasoning", self.buf[:i]))
+                        self.buf = self.buf[i:]
+                    after = self.buf[len(THINK_END):]
+                    tail = after.lstrip()
+                    if tail.startswith(self.call_start):
+                        # (the marker sits directly before a call mark: the reasoning ends here, the call is read)
+                        self.buf = after
+                        self.state, self.lead = "content", True
+                        self.fence, self.line, self.ticks = "", "", 0
+                        continue
+                    if not tail and not final:
+                        return out          # (nothing but whitespace after the marker so far: hold it back)
+                    out.append(Event("reasoning", THINK_END))
+                    self.buf = after
+                    continue
                 i = self.buf.find(THINK_END)
                 if i < 0:
                     keep = self._hold(self.buf, (THINK_END,))
