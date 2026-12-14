@@ -49,7 +49,7 @@ inline unsigned grid_pad_slots(int multi_processor_count, int max_threads_per_mu
 /// below a multiple keeps its geometry.  The extra workgroups return at the kernel's entry guard, so the padded
 /// launch computes the same bits as the unpadded one.
 inline unsigned grid_pad_blocks(unsigned blocks, unsigned slots, unsigned window = 2) {
-    if (blocks == 0 || slots == 0 || slots > blocks) return blocks;
+    if (blocks == 0 || slots == 0) return blocks;
     const unsigned rem = blocks % slots;
     if (rem != 0 && rem < slots - window) return blocks;
     const unsigned to_multiple = rem == 0 ? 0 : slots - rem;
