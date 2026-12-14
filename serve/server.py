@@ -6,7 +6,8 @@
                                                                  config, the line driver for every other engine)
 
 Endpoints: POST /v1/chat/completions and /v1/responses (OpenAI, stream and non-stream), POST /v1/messages (Anthropic, stream and
-non-stream), POST /tokenize and /detokenize, GET /v1/models, GET /models, GET /props, GET /slots, GET /health, GET /mcp. One sequence at a time behind a FIFO (plan: one resident sequence).
+non-stream), POST /tokenize and /detokenize, POST /v1/cache/clear (empties this server's conversation cache while the engine
+runs - off without SAGUARO_CACHE_CLEAR_API=1), GET /v1/models, GET /models, GET /props, GET /slots, GET /health, GET /mcp. One sequence at a time behind a FIFO (plan: one resident sequence).
 With --slot-save-path DIR (also "slot_save_path" in the config): POST /slots/0?action=save|restore {"filename": NAME} (llama-server's
 disk-session API, Strata PR #9483's server half) - the conversation the engine holds goes to or comes back from DIR/NAME between
 two requests; an engine without session files (the line driver, the mock) or running parallel requests (the QFN engine refuses
@@ -6397,6 +6398,33 @@ class Service:
             out["capped"] = True
         return out
 
+    def clear_conversation_cache(self) -> dict:
+        """(Basalt #2576's shape - POST /v1/cache/clear, the ops idea for the long-running serve) Empty this
+        server's conversation cache while the engine runs: the Conversations rows and the client sessions'
+        records go, so the Monitor starts its table over and the next turn re-labels under the sidecar's rule
+        (PLAN-conv-titles step 3 - the sidecar itself, the labels kept between starts, is not this cache and
+        stays).  A row with a turn in the engine stays (its request is still reading or writing, and the engine
+        holds its K/V anyway): it is counted and left, and it leaves with the cache like any other row when its
+        turn ends and a clear comes after.  What the ENGINE holds is the engine's own - the slots' K/V on its
+        idle policy (its BIDLE), the session folder on its cap - and no wire command from here forces either:
+        the figures say what was held at the clear, so the caller sees what this did not empty.
+        (status_lock held throughout.)"""
+        with self.status_lock:
+            cleared = in_flight = held = 0
+            for k in list(self.convs.keys()):
+                c = self.convs[k]
+                if self._conv_held(c):
+                    held += 1
+                if c.stat is not None:
+                    in_flight += 1
+                    continue
+                del self.convs[k]
+                cleared += 1
+            sessions = len(self.conv_sessions)
+            self.conv_sessions.clear()
+        return {"cleared": {"conversations": cleared, "sessions": sessions},
+                "in_flight": in_flight, "engine_held": held}
+
     def _engine_context(self, convs: list) -> dict | None:
         """The Monitor's Context panel as the ENGINE's context (PLAN-context-panel): what the engine holds NOW.
         Used counts the conversations the engine holds - the rows with a turn, and the idle rows the engine still
@@ -10373,6 +10401,9 @@ def make_handler(svc: Service):
                 if path == "/v1/strata/cancel":
                     self._job_cancel()
                     return
+                if path == "/v1/cache/clear":
+                    self._cache_clear()
+                    return
                 if path.startswith("/slots/") and len(path) > 7:
                     self._slot_file(path[7:])            # POST /slots/<0|auto>?action=save|restore (below)
                     return
@@ -10645,6 +10676,23 @@ def make_handler(svc: Service):
             finally:
                 svc.fifo.release()
             self._json(out[0], out[1])
+
+        def _cache_clear(self):
+            """POST /v1/cache/clear - Basalt #2576's shape (merged upstream; the ops idea for the long-running
+            serve): empty the conversation cache while the engine runs.  Off without SAGUARO_CACHE_CLEAR_API=1
+            (501 naming the switch, like the disk-session API without --slot-save-path); on, the answer is what
+            Service.clear_conversation_cache emptied - the Conversations rows and the sessions' records - plus
+            the two figures that are the ENGINE's to give (in_flight: rows kept because a turn is running;
+            engine_held: conversations the engine still held at the clear - the slots' K/V goes on the engine's
+            idle policy and its session folder on its cap; there is no wire command from here to force either).
+            A body, if the client sends one, is read and set aside: the call takes no fields."""
+            if os.environ.get("SAGUARO_CACHE_CLEAR_API") != "1":
+                self._json(501, {"error": {"type": "invalid_request_error",
+                                           "message": "the cache clear API is disabled "
+                                                      "(set SAGUARO_CACHE_CLEAR_API=1 to enable it)"}})
+                return
+            self._body()
+            self._json(200, svc.clear_conversation_cache())
 
         def _props(self):
             model = parse_qs(urlsplit(self.path).query).get("model", [svc.model])[0]
