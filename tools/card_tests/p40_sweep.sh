@@ -52,12 +52,14 @@
 # 21.25 tok/s: the card ran the sweep in TWO clock states and with PAIRS=2 that swing was every "result"
 # (FUSE_DECODE -47%, FUSE_WAIT +27%) while the NOISE arm claimed +-4%.  So every run records the card's own state in
 # runs.jsonl (tools/card_tests/p40_gpu_state.py: sm/mem clocks, the maximum clocks, pstate, power draw and limit,
-# temperature and clocks_throttle_reasons.*, sampled before its server starts, once with the measured requests done
-# and once at the end of the run), and the table only compares runs that measured in the same state: a delta is the
-# mean of the pair deltas over same-state pairs, the pairs it had to drop are printed with both states quoted, the
-# noise floor is the NOISE arm's own worst same-state pair, a switch that won on some same-state pairs and lost on
-# others is marked SIGN-SPLIT, and every run's state is printed with a state letter.  The sweep never changes the
-# card: --warm and --lock-clocks are the operator's call, and the table only prints the sudo nvidia-smi -lgc hint
+# temperature and clocks_throttle_reasons.*, sampled after its warm-up request - a between-runs sample catches the
+# resting card's idle clocks (sm=544 mem=405) and never pairs with the hot state the figures belong to - once with
+# the measured requests done and once at the end of the run), and the table only compares runs that measured in the
+# same state: a delta is the mean of the pair deltas over same-state pairs, the pairs it had to drop are printed
+# with both states quoted, the noise floor is the NOISE arm's own worst same-state pair, a switch that won on some
+# same-state pairs and lost on others is marked SIGN-SPLIT, and every run's state is printed with a state letter.  The
+# sweep never changes the card: --warm and --lock-clocks are the operator's call, and the table only prints the sudo
+# nvidia-smi -lgc hint
 # (with this card's own maximum clocks) when the sweep could not keep one state.
 #
 # Night 2 (ref/run2-TABLE.txt + ref/run2-runs.jsonl, the sweep of this very tool) is why the tool now pairs on TWO
@@ -1191,17 +1193,20 @@ json.dump(cfg, open(dst, "w", encoding="utf-8"), indent=1)
 PY
 }
 
-measure() {   # measure <switch> <pair> <arm> <card-state-before> [record=1]: warm-up, the measured requests, the
+measure() {   # measure <switch> <pair> <arm> [record=1]: warm-up, the measured requests, the
               # identity probes; the card's own state before / during / after (EVERY card of a split); one jsonl
               # line.  record=0 runs the SAME requests and writes NOTHING - it is a --warm pass (night 2: only a
               # full pass through the request sequence reorders the page cache the way a measured run does; a
-              # 16-token touch does not)
+              # 16-token touch does not).  The "before" sample is taken HERE, after the warm-up request - not
+              # between runs, where the resting card is at its idle clocks (sm=544 mem=405 on a P40) and a run
+              # recorded in that state never pairs with the hot state its figures belong to (issue #4's box:
+              # idle-clock befores fed the table drift drops and SIGN-SPLIT rows)
     "$PYTHON" - "$PORT" "$ELOG" "$DIR/probes" "$CONTEXTS" "$READ_CTX" "$DECODE" "$ID_TOKENS" "$1" "$2" "$3" \
               "$RUNS" "$(IFS=,; printf '%s' "${GPU_INDEXES[*]}")" "$(IFS=,; printf '%s' "${GPU_NAMES[*]}")" \
-              "$4" "${5:-1}" <<'PY' || return 1
+              "${4:-1}" <<'PY' || return 1
 import hashlib, json, os, re, sys, time, urllib.request
-port, elog, probes, contexts, read_ctx, decode, id_tok, sw, pair, arm, runs_path, gpu, gname, state0, record \
-    = sys.argv[1:16]
+port, elog, probes, contexts, read_ctx, decode, id_tok, sw, pair, arm, runs_path, gpu, gname, record \
+    = sys.argv[1:15]
 gpus = [g for g in gpu.split(",") if g != ""]
 contexts = contexts.split()
 decode, id_tok = int(decode), int(id_tok)
@@ -1264,6 +1269,10 @@ def wait_summary(off, what, limit=1800):
 fig = {}
 ask("P40 sweep warm-up.", 16)                    # the first launches, the routers' first reads
 wait_summary(0, "warm-up")                       # its own line, before the measured requests' offsets
+# this run's "before" sample: taken once the warm-up request has the card up at its working clocks.  Between two
+# runs the card rests at its idle clocks (sm=544 mem=405 on a P40), and a run recorded in that state never pairs
+# with the hot state its measured figures belong to - the drift drops and SIGN-SPLIT rows issue #4's box saw
+state_before = card_sample()
 time.sleep(2)
 # a twin that never fired measures the OFF path and prints a quiet off==on row, so the on arm of these three must see
 # the engine name the switch in its log (a typo in the switch name, or for SAGUARO_SM61_Q8ROWS1 a model whose Q8_0
@@ -1301,10 +1310,6 @@ card_after = card_sample()       # the end of the run, server still up: the run'
                                  # samples that disagree is a run that drifted mid-run - see p40_gpu_state.run_sig)
 gate = "parity" if sw.startswith("SAGUARO_PATTN_SM60") else (
        "KL" if sw.startswith("SAGUARO_GDN_CHUNK") else "bitwise")
-try:
-    state_before = json.loads(state0) if state0.strip() else {}
-except Exception:
-    state_before = {"error": "unreadable before-state sample: %r" % (state0[:120],)}
 line = {"switch": sw, "pair": int(pair), "arm": arm, "fig": fig, "gate": gate,
         "ident": hashlib.sha256("\n".join(ids).encode()).hexdigest()[:16],
         "gpu": f"{gpu}:{gname}",
@@ -1318,6 +1323,7 @@ else:
     print("   warm pass done (its figures and its ident are NOT recorded): "
           + "  ".join(f"{k}={v}" for k, v in sorted(fig.items())))
 if gs is not None:
+    print("   card before: " + gs.fmt_state(state_before))   # (after the warm-up request: the card is up, not resting)
     print("   card during: " + gs.fmt_state(card_during))
     print("   card after:  " + gs.fmt_state(card_after))
 PY
@@ -1356,8 +1362,9 @@ run_one() {   # run_one <spec> <index> <pair> <arm>
     fi
     busy_check                                   # production may have woken up between two runs
     local cf="$DIR/cfg/run$idx-$pair-$arm.json" slog="$DIR/serve-$idx-$pair-$arm.log"
-    local before_state                           # the card at rest, before this run's server starts
-    before_state=$(gpu_state_json)
+    # (no card sample here any more: between two runs the card rests at its idle clocks - sm=544 mem=405 on a P40 -
+    #  and a run recorded in that state never pairs with the hot state its figures belong to.  measure() takes the
+    #  "before" sample after this run's warm-up request, when the card is up at its working clocks)
     # every run gets its OWN engine log: the request figures are read by byte offset, and an offset only means
     # "this run's first request" in a file that starts empty
     ELOG="$DIR/engine-$idx-$pair-$arm.log"
@@ -1365,9 +1372,8 @@ run_one() {   # run_one <spec> <index> <pair> <arm>
     local sess="$DIR/sessions.$$-$(date -u +%Y%m%d-%H%M%S)-$RANDOM"
     write_cfg "$cf" "$arm" "$name" "$val" "$off" "$sess"
     echo "-- $sw pair $pair arm=$arm on :$PORT (card $(IFS=,; printf '%s' "${GPU_INDEXES[*]}") $(IFS=,; printf '%s' "${GPU_NAMES[*]}")), log $slog"
-    echo "   card before: $(gpu_state_show "$before_state")"
     serve_start "$cf" "$slog" "$sw pair $pair $arm"
-    measure "$sw" "$pair" "$arm" "$before_state" || fail "$sw pair $pair $arm: the measurement failed (a line goes to runs.jsonl only on success, so a finished run is kept and this one is simply redone on the next start)"
+    measure "$sw" "$pair" "$arm" || fail "$sw pair $pair $arm: the measurement failed (a line goes to runs.jsonl only on success, so a finished run is kept and this one is simply redone on the next start)"
     cleanup
     rm -f "$DIR/serve.pid"
     sleep 5
@@ -1400,11 +1406,10 @@ warm_run() {   # warm_run <spec> <index> <pair> <arm>: --warm's predecessor of O
     local sess="$DIR/sessions.$$-$(date -u +%Y%m%d-%H%M%S)-$RANDOM-w$arm"
     write_cfg "$cf" "$arm" "$name" "$val" "$off" "$sess"   # the arm's own environment: the run behind it must match
     echo "-- warm-up for $spec pair $pair arm=$arm (throwaway FULL pass: its figures are not recorded), log $slog"
-    echo "   card before: $(gpu_state_show "$(gpu_state_json)")"
     busy_check
     serve_start "$cf" "$slog" "warm-up for $spec pair $pair $arm"
-    measure "$spec" "$pair" "$arm" "{}" 0 || echo "NOTE: the warm-up pass failed; the measured run runs anyway"
-    echo "   card after:  $(gpu_state_show "$(gpu_state_json)")"
+    measure "$spec" "$pair" "$arm" 0 || echo "NOTE: the warm-up pass failed; the measured run runs anyway"
+    echo "   card after:  $(gpu_state_show "$(gpu_state_json)")"   # (the card at rest once the pass's server is down)
     cleanup
     rm -f "$DIR/serve.pid"
     sleep 5
