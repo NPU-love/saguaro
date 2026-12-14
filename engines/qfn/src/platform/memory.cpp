@@ -18,6 +18,7 @@
 #include <unistd.h>
 #endif
 #include <atomic>
+#include <system_error>
 #include <thread>
 
 namespace strata::platform {
@@ -299,8 +300,16 @@ void prefault_writable(void* p, uint64_t bytes, int threads) {
             touch(lo, bytes - lo < kChunk ? bytes : lo + kChunk);
         }
     };
-    pool.reserve((size_t) threads - 1);
-    for (int t = 1; t < threads; ++t) pool.emplace_back(worker);
+    // NIT-2: a thread-creation failure (std::system_error, thread exhaustion) must not unwind through the
+    // pool's joinable threads - their destructors would std::terminate, breaking the header's promise that
+    // the region is left populated whatever the outcome.  Catch here: the threads already created stay in
+    // the pool and are joined below, worker() drains whatever chunks are left (this thread included), so
+    // the region is still left populated - the serial touch is the fallback.
+    try {
+        pool.reserve((size_t) threads - 1);
+        for (int t = 1; t < threads; ++t) pool.emplace_back(worker);
+    } catch (const std::system_error&) {
+    }
     worker();
     for (std::thread& th : pool) th.join();
 }
