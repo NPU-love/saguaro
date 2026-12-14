@@ -19,7 +19,14 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.9 (release candidate rc2, 2026-12-13)
+### Saguaro 1.3.9 (release candidate rc3, 2026-12-13)
+
+- **Fixed: a Qwen4 tool call written inside the thinking was lost.** When the model ended its thinking by writing
+  the end marker as plain text and put the call on the same line, the server kept the call as reasoning: the turn
+  ended with no call (`stop_reason: "stop"`) and the agent's edit was silently dropped. The call is now read as a
+  call. Engines whose end marker is a token of its own (the Qwen4 configs); a plain-text mention of the marker in
+  ordinary reasoning still stays reasoning. Port of Strata #8073.
+
 
 - **Fixed: `SAGUARO_MTP_DRAFT_PASSES=1` refused to start on a multi-card layer split** - the pass runner's setup ran
   on the engine thread's device (the primary's) while the shared dense weights, the expert blobs and the head live on
