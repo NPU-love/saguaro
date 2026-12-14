@@ -58,9 +58,11 @@ inline unsigned grid_pad_blocks(unsigned blocks, unsigned slots, unsigned window
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
 /// `blocks` padded when SAGUARO_GRID_PAD=1 and this device is gfx12 (RDNA4); otherwise `blocks` unchanged - the
-/// switch off, a CUDA build (gcnArchName is empty there), another arch, or a geometry query that fails.  The slots
-/// are queried once per device (the dev_class idiom of native_mmvq.cu): state 0 unknown, -1 no padding, >0 slots.
+/// switch off, a CUDA build (the gcnArchName probe is a ROCm extension, so the device query is HIP-only and a CUDA
+/// build keeps its geometry), another arch, or a geometry query that fails.  The slots are queried once per device
+/// (the dev_class idiom of native_mmvq.cu): state 0 unknown, -1 no padding, >0 slots.
 inline unsigned grid_pad_apply(unsigned blocks) {
+#if defined(__HIPCC__)
     if (!grid_pad_on()) return blocks;
     static int state[16];
     int dev = 0;
@@ -73,6 +75,9 @@ inline unsigned grid_pad_apply(unsigned blocks) {
         cudaGetLastError();
     }
     return state[dev] > 0 ? grid_pad_blocks(blocks, static_cast<unsigned>(state[dev])) : blocks;
+#else
+    return blocks;   // CUDA build: cudaDeviceProp has no gcnArchName (a ROCm extension) - the geometry stays as launched
+#endif
 }
 #endif
 
