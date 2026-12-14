@@ -115,6 +115,10 @@ identical - no merge dropped content on either side.
   slip past the pattern) would contradict the reviewed beta.1 decision and the CHANGELOG; neither was done.
   **For the manager** (open question 1): add `bench` to the grep's exclusion list, or name the removal
   explicitly and the files come out.
+- At the final HEAD the grep also lists REPORT-int-1310b.md itself (this report - the run's record, committed
+  per the task's instruction and force-added past the shared info/exclude that names it, the house way). It is
+  the same named class as the two files untracked above: the 1.3.10-beta.1 pattern is that the integration
+  commits its report and the release step untracks it (as this run untracked 1.3.10-beta.1's).
 
 ## Tests run (CPU-only, one module at a time; results reproduce every branch REPORT's counts)
 
