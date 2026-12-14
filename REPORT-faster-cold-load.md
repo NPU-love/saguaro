@@ -18,6 +18,9 @@ their 8/8-identical gate is our parity gate").
 
 ### 1.1 Prefault threads (M-a): PORTED - commit 78a5a01a52
 
+(NOTE: this section's line numbers cite the tree at 78a5a01a52; the review fixes - MEDIUM-1 3c6cf03f7c and
+NIT-2 68f45f841e - shifted some of them.  FIX-REPORT.md maps finding to change.)
+
 The technique was genuinely absent (zero hits for prefault/POPULATE_WRITE/interleav in the cited files,
 re-verified this run).  It is now ported in upstream's shape, opt-in:
 
@@ -36,11 +39,16 @@ re-verified this run).  It is now ported in upstream's shape, opt-in:
   SERIAL-POPULATE paths only:
   - the UMA / working-set lock of the whole arena (register_now's arena_no_register arm, :528),
   - the sliced-registration tail lock (:590) and the refused-registration whole-arena lock (:619) - both
-    gated on register_now's new `fresh` parameter (include/strata/core/pinned.hpp:108-111): the three
-    constructors pass true (the arena is pre-load, its bytes meaningless), register_filled passes false
+    gated on register_now's new `fresh` parameter (include/strata/core/pinned.hpp:108-111).  NIT-3 correction
+    (the original text said "the three constructors pass true"): of the constructors only the FIVE-ARGUMENT
+    one passes it - the (bytes, slice) overload delegates to it, and the ByNeed constructor does not go
+    through register_now at all (it prefaults its holes directly, :711-714).  What the five-argument
+    constructor passes is not an unconditional true but reserve()'s freshness out-param (MEDIUM-1 fix,
+    commit 3c6cf03f7c): a re-bound shared-file arena is NOT fresh - a peer engine may be serving live
+    expert data from its pages.  register_filled passes false
     (:517 - its arena already holds expert data, and writing it would corrupt the load),
   - the pin-by-need holes before their lock_resident_ranges (:711-714 - that constructor also runs before
-    the load).
+    the load; the MEDIUM-1 fix gates the prefault on the same freshness flag).
   - register_slices' tail lock is deliberately NOT wired (:757-758 carry the comment): that thread runs
     beside the load's readers, which may be writing the very pages - a prefault's writes would race the
     fill.
@@ -157,9 +165,10 @@ generator's own check.  No GPU, no engine run, no full suite.
    - arms: SAGUARO_ARENA_PREFAULT=0 vs =1, optionally the width via SAGUARO_ARENA_PREFAULT_THREADS
      (1 / 8 / 32);
    - shape: cold start (fresh process, cold page cache - drop_caches or a first run), the engine's own
-     startup timing (server-ready), and the arena note line, which must carry
-     "prefaulted X.X GiB on N threads (SAGUARO_ARENA_PREFAULT)" in the =1 arm and nothing of the kind in
-     the =0 arm;
+     startup timing (server-ready), and the arena note line, which must carry (NIT-1: this is the string the
+     code actually emits, pinned.cu's prefault_before_lock - the original text omitted "before the lock")
+     "; prefaulted X.X GiB on N threads before the lock (SAGUARO_ARENA_PREFAULT)" in the =1 arm - "thread"
+     singular at width 1 - and nothing of the kind in the =0 arm;
    - bar: server-ready equal or better in the =1 arm (upstream's class of win: seconds off a serial
      populate), and the greedy 8/8 answers IDENTICAL across the two arms - the plan's parity gate.  The
      byte-neutral zero-write makes the identity structural; the gate is still run to confirm it.
