@@ -40,10 +40,11 @@ until no saguaro-qfn compute app is on any card (nvidia-smi), re-checked before 
 request for 5 min - never llama-swap's unload API, GPU 0 never touched; the clock lock on mangonel
 (llm-gpu-clocks lock, the plan's clause), and the batch's own port - never production's, and on mortar 8091
 and up as the plan says.  The engine is the beta install's (SAGUARO_TEST_EXE or --exe, the way every other
-card tool takes it: a full path or a build folder); the run config
-is only ever READ - the test copy's log, session folder and learned-state files all move under --out
-(tools/card_tests/cardrun.py), and a copy that would still write into the install is refused before it
-starts.
+card tool takes it: a full path or a build folder; both default to nothing and --exe then defaults to the
+config's own exe - the plan); --python defaults to the install's .venv/bin/python (the system python lacks
+jinja2); the run config is only ever READ - the test copy's log, session folder and learned-state files all
+move under --out (tools/card_tests/cardrun.py), and a copy that would still write into the install is
+refused before it starts.
 
 GUARDS, all of them before a card is touched: the config must exist; the port must be free and must not be
 production's or the config's own; --out must not be inside an install (the 12-02 sweep filled one with 189 GB
@@ -67,8 +68,10 @@ a port that wins reads by >= 3 % beyond the noise band with decode flat is KEEP-
 the band is the DROP candidate.  The rule itself is bench/card-138/table.py's, and its unit tests are in
 bench/card-138/test_card138.py.
 
---dry-run runs nothing: no card, no server, no engine, no /tmp, no clock command.  It prints the protocol,
-the schedule, the estimate, the planned table and the KL commands.
+--dry-run runs nothing: no card, no server, no engine, no /tmp, no clock command.  It prints the protocol
+STEP BY STEP (the plan: --dry-run shows each protocol step - claim, the host's production-off steps, the
+re-check before every load, the clock lock, the loads, the restore, the unclaim), the schedule, the
+estimate, the planned table and the KL commands.
 """
 from __future__ import annotations
 
@@ -130,16 +133,28 @@ REQUEST_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} [\d:.]+) (?:\[saguaro\] done:|sa
 
 # ------------------------------------------------------------------------------------------------ guards
 def owed(args) -> list:
-    """What a real run is owed before it can measure (the dry run prints them; a real run stops on them)."""
+    """What a real run is owed before it can measure (the dry run prints them; a real run stops on them).
+    --exe is NOT owed any more (the plan): it defaults to the config's own exe - SAGUARO_TEST_EXE still names
+    a candidate build when one is wanted."""
     owed = []
     if not args.config:
         owed.append("--config CFG.json (the beta install's run config; it is only read)")
     elif not Path(args.config).is_file():
         owed.append(f"--config {args.config} is not a file")
-    if not args.exe and not os.environ.get("SAGUARO_TEST_EXE"):
-        owed.append("--exe PATH|DIR or SAGUARO_TEST_EXE (the beta install's engine build - one build for the "
-                    "whole batch)")
     return owed
+
+
+def pick_python(root, given=None):
+    """(the python that runs serve.server, a NOTE when it is not the install's).  The plan: --python defaults
+    to <install>/.venv/bin/python - the system python lacks jinja2 and the server dies at start.  A tree
+    without the venv falls back to the running interpreter, and says so."""
+    if given:
+        return given, ""
+    v = Path(root) / ".venv" / "bin" / "python"
+    if v.is_file():
+        return str(v), ""
+    return sys.executable, (f"NOTE: {v} is not there: the server runs on {sys.executable} - the system python "
+                            f"lacks jinja2 and may die at start (--python names one)")
 
 
 def port_guard(args, cfg):
@@ -881,7 +896,8 @@ def main(argv=None) -> int:
     ap.add_argument("--config", help="the beta install's run config JSON (read-only; the test copy moves "
                                      "under --out)")
     ap.add_argument("--exe", help="the engine build: a full path, or a build folder the config's exe is "
-                                  "looked up in (SAGUARO_TEST_EXE, as every other card tool takes it)")
+                                  "looked up in (SAGUARO_TEST_EXE, as every other card tool takes it).  "
+                                  "Default: the config's own exe - the install's engine")
     ap.add_argument("--install", help="the install the batch measures: the folder that holds serve/ and the "
                                       "run config (the server is started from it, and cardrun's state guards "
                                       "read it).  Default: the tree this script lives in - so a copy of this "
@@ -904,8 +920,8 @@ def main(argv=None) -> int:
     ap.add_argument("--only", help="comma-separated port names to keep")
     ap.add_argument("--except", dest="except_", help="comma-separated port names to drop")
     ap.add_argument("--gpu", type=int, default=1, help="Paul's box: the one card (default 1 - never GPU 0)")
-    ap.add_argument("--python", help="the python that runs serve.server (default: this one; the beta "
-                                      "install's venv on the card boxes)")
+    ap.add_argument("--python", help="the python that runs serve.server (default: <install>/.venv/bin/python "
+                                     "- the system python lacks jinja2 and the server dies at start)")
     ap.add_argument("--api-key-file", dest="api_key_file",
                     help="the production server's key file (mangonel's llama-swap key, mortar's :8080 key): "
                          "read into a variable, sent as Authorization: Bearer, never printed")
@@ -928,14 +944,19 @@ def main(argv=None) -> int:
         # a batch run from a dev tree against the beta install points this at the install
         cardrun.ROOT = Path(args.install).resolve()
     out = Path(args.out) if args.out else Path("scratch") / f"card-138-{host}"
+    python, py_note = pick_python(cardrun.ROOT, args.python)
     only = {t.strip() for t in args.only.split(",")} if args.only else None
     drop = {t.strip() for t in args.except_.split(",")} if args.except_ else set()
     rows = ports.in_scope(host, only, drop)
     schedule = ports.loads(host, rows, args.pack, args.reps)
 
     print(f"card-138: host={host}  {ports.HOSTS[host]['cards']}")
-    print(f"config={args.config or '(owed)'}  exe={args.exe or os.environ.get('SAGUARO_TEST_EXE') or '(owed)'}"
-          f"  install={cardrun.ROOT}  out={out}  port={args.port}  reps={args.reps}  pack={args.pack}")
+    exe_shown = args.exe or os.environ.get("SAGUARO_TEST_EXE") or "(the config's own)"
+    print(f"config={args.config or '(owed)'}  exe={exe_shown}"
+          f"  install={cardrun.ROOT}  out={out}  port={args.port}  reps={args.reps}  pack={args.pack}"
+          f"  python={python}")
+    if py_note:
+        print(py_note)
     print()
     for ln in protocol_lines(host):
         print(ln)
@@ -981,7 +1002,7 @@ def main(argv=None) -> int:
 
     non_exact = [p for p in rows if p.get("exact") is False]
     if non_exact:
-        py = args.python or sys.executable
+        py = python
         set_path = out / "kl-set.json"
         print("the KL gate (the ports that do not claim byte-equal answers; --kl runs these):")
         for p in non_exact:
@@ -1005,19 +1026,19 @@ def main(argv=None) -> int:
 
     if args.dry_run:
         print("dry-run: nothing built, nothing run, no card touched, no /tmp written, no clock command.")
-        print("a real run would, in this order:")
-        if not args.no_claim:
-            print("  claim the cards (the /tmp/gpu-status line above), then production off them")
-        if not args.no_clocks and ports.HOSTS[host]["clocks"]:
-            print(f"  {ports.HOSTS[host]['clock_cmd']} lock")
+        print("a real run would, in this order - the protocol, step by step (the plan: --dry-run shows each "
+              "protocol step; the 12-13 runs found it printed and never ran):")
+        pre, post = protocol_steps(host, args)
+        for s in pre:
+            print(f"  {s}")
         for ld in schedule:
             print(f"  load {ld.name}: the test copy of the config with {ld.env_text()}, serve.server up on "
                   f":{args.port}, the {len(selected_arms(args))} arms through it x{args.reps}, then down")
         if args.kl:
             print("  the KL gate's kl.py lines for the ports that do not claim exact (--kl)")
-        if not args.no_clocks and ports.HOSTS[host]["clocks"]:
-            print(f"  {ports.HOSTS[host]['clock_cmd']} unlock")
-        print("  production back, the CLAIM line removed, the table and the keep/drop lines printed")
+        for s in post:
+            print(f"  {s}")
+        print("  the table and the keep/drop lines printed")
         return 0
 
     if owed_list:
@@ -1042,7 +1063,8 @@ def main(argv=None) -> int:
     # EVERY load, the restore at the end and on any failure.  prod is created before prod_off so a restore
     # has something to say even when the off steps die half-way (the hold touched, the unload refused).
     prod = {"host": host, "hold": False, "off_started": False, "key": ""}
-    results = {"host": host, "config": args.config, "exe": args.exe or os.environ.get("SAGUARO_TEST_EXE"),
+    results = {"host": host, "config": args.config,
+               "exe": args.exe or os.environ.get("SAGUARO_TEST_EXE") or "(the config's own)",
                "port": args.port, "reps": args.reps, "pack": args.pack, "loads": []}
     figures = {}
     locked = False
@@ -1056,7 +1078,7 @@ def main(argv=None) -> int:
             print(f"load {ld.name}: {ld.env_text()} ...", flush=True)
             PROD_RECHECK[host](prod, args, print)
             try:
-                rec = run_load(args, ld, out, args.python)
+                rec = run_load(args, ld, out, python)
             except (Exception, SystemExit) as e:      # the plan's gap 2: FAIL-LOAD, and the batch goes on
                 rec = failed_record(args, ld, out, e)
                 print(f"  load {ld.name}: FAIL-LOAD - {rec['error']}", flush=True)
@@ -1084,7 +1106,7 @@ def main(argv=None) -> int:
         on_fig = by_load.get(on_load.name) if on_load else None
         figures[p["name"]] = port_figure(base, on_fig, p)
     if args.kl:
-        run_kl(args, out, rows, args.python)
+        run_kl(args, out, rows, python)
 
     (out / "results.json").write_text(json.dumps({"host": host, "loads": results["loads"],
                                                   "figures": figures}, indent=1), encoding="utf-8")
