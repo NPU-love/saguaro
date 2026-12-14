@@ -1978,6 +1978,11 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(q8il_rows_test src/kernels/q8il_rows_test.cpp)
   target_include_directories(q8il_rows_test PRIVATE include)
   add_test(NAME q8il_rows_test COMMAND q8il_rows_test)
+  # the Pascal packed kernel's per-32 order against the exact kernels' walk - the SAGUARO_SM61_Q8IL not-token-
+  # identical fact, q8_sm60.cuh:20-22's claim pinned numerically (header-only, CPU)
+  add_executable(q8sm60_order_test src/kernels/q8sm60_order_test.cpp)
+  target_include_directories(q8sm60_order_test PRIVATE include)
+  add_test(NAME q8sm60_order_test COMMAND q8sm60_order_test)
   # the Pascal dp4a tiles' expert table is a kernel parameter carried BY VALUE (issue #13: the dp4a branch used to
   # hand tile_kernel the address of the prompt path's HOST WeightTab, which the device then dereferenced).  What the
   # launch holds, pinned on CPU - header-only, no CUDA, no device (header-only, CPU)
