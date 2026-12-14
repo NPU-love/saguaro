@@ -12,6 +12,9 @@ the two chats at once, the resumed turn's TTFT - plus the switch, the exactness 
 
 The keep/drop rule, and why it is what it is:
 
+  FAIL-LOAD    a load the port rides FAILED (the plan's gap 2: one failed load - a switch that refuses to
+               start - no longer aborts the whole batch; that port is recorded FAIL-LOAD with the failure's
+               words and the batch goes on with the next load).
   KEEP         the port's on-arm answers byte-for-byte what the off-arm answers (a port that claims exact)
                AND the decode is at least `band` percent faster.  The house rule for a switch that may move
                its default (zerocopy-combine's report: "default on only if exact AND faster"; int-138a's
@@ -49,9 +52,12 @@ def delta_pct(off, on):
     return (on - off) / off * 100.0
 
 
-def verdict(fig, port, band=2.0):
+def verdict(fig, port, band=2.0, fail=""):
     """The keep/drop word for one port's figures (see the module docstring).  `fig` is None when the port was
-    not measured (a no-switch port, a placeholder, a load that failed)."""
+    not measured (a no-switch port, a placeholder, a load that failed); `fail` is the failure's words when a
+    load the port rides FAILED (the plan: record that port as FAIL-LOAD and go on with the next load)."""
+    if fail:
+        return "FAIL-LOAD"
     if port["name"] == "engram-table-bf16":
         return "PLACEHOLDER"
     if port.get("read_at") == "none":
@@ -72,14 +78,15 @@ def verdict(fig, port, band=2.0):
     return "KEEP-NEUTRAL"
 
 
-def row(port, host, fig, band=2.0, note=""):
-    """One results row.  `fig` is the port's {off: {...}, on: {...}, identical, decode_delta} or None."""
+def row(port, host, fig, band=2.0, note="", fail=""):
+    """One results row.  `fig` is the port's {off: {...}, on: {...}, identical, decode_delta} or None;
+    `fail` is the failure's words when a load the port rides failed (the row then says FAIL-LOAD)."""
     sw = port.get("switch") or ("- " if port.get("read_at") == "config" else "-")
-    v = verdict(fig, port, band)
+    v = verdict(fig, port, band, fail)
     if fig is None:
         return ("| %s | %s | %s | - | - | - | - | - | %s | %s | %s |"
                 % (port["name"], host, sw, "-" if port.get("exact") is not False else "kl-owed", v,
-                   note or port.get("note", "-")))
+                   note or fail or port.get("note", "-")))
     off, on = fig.get("off") or {}, fig.get("on") or {}
     decode = "-"
     if off.get("decode_tps") is not None and on.get("decode_tps") is not None:
@@ -100,10 +107,13 @@ def row(port, host, fig, band=2.0, note=""):
                exact, v, note or "-"))
 
 
-def keep_drop_line(port, host, fig, band=2.0, planned=False):
+def keep_drop_line(port, host, fig, band=2.0, planned=False, fail=""):
     """The plan's second output: one line per port saying what to do with the switch."""
-    v = verdict(fig, port, band)
+    v = verdict(fig, port, band, fail)
     sw = port.get("switch")
+    if v == "FAIL-LOAD":
+        return ("%s/%s: FAIL-LOAD - %s; the batch went on with the next load (the load's record.json and its "
+                "serve/engine logs are under --out)" % (host, port["name"], fail))
     if v == "PLACEHOLDER":
         return "%s/%s: PLACEHOLDER - the Engram-table speed arm (plans/later/engram-table-bf16); nothing run" % (host, port["name"])
     if v == "NO-SWITCH":
@@ -129,16 +139,18 @@ def keep_drop_line(port, host, fig, band=2.0, planned=False):
             (host, port["name"], fig.get("decode_delta") or 0.0))
 
 
-def render(host, rows, band=2.0, title=None, planned=False):
-    """The host's table + its keep/drop lines.  `rows` is [(port, fig, note)]."""
+def render(host, rows, band=2.0, title=None, planned=False, fails=None):
+    """The host's table + its keep/drop lines.  `rows` is [(port, fig, note)]; `fails` is {port: the
+    failure's words} for the ports a FAILED load carries (the plan: FAIL-LOAD, and the batch goes on)."""
+    fails = fails or {}
     out = [title or ("# card-138 on %s" % host), "", ROW_HEAD, ROW_SEP]
     for port, fig, note in rows:
-        out.append(row(port, host, fig, band, note))
+        out.append(row(port, host, fig, band, note, fails.get(port["name"], "")))
     out.append("")
     out.append("## keep / drop")
     out.append("")
     for port, fig, note in rows:
-        out.append("- " + keep_drop_line(port, host, fig, band, planned))
+        out.append("- " + keep_drop_line(port, host, fig, band, planned, fails.get(port["name"], "")))
     return "\n".join(out) + "\n"
 
 

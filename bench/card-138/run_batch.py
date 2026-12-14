@@ -56,6 +56,11 @@ EVERY RUN IS CHECKED AGAINST THE PLAN'S FIVE MINUTES: a load or an arm that goes
 OVER BUDGET in its row rather than hidden - an over-budget figure is still a figure, but the manager must
 know the clocks or the box's load moved.
 
+A LOAD THAT FAILS IS A FAIL-LOAD, NOT A DEAD BATCH (the plan's gap 2): the load's record.json says so (the
+failure's words, the two logs' paths), the ports it carried are graded FAIL-LOAD in the table and the
+keep/drop lines, and the next load runs.  (The review's INFO-2 - a mid-batch failure used to cost the
+remaining loads - is what this fixes.)
+
 --dry-run runs nothing: no card, no server, no engine, no /tmp, no clock command.  It prints the protocol,
 the schedule, the estimate, the planned table and the KL commands.
 """
@@ -703,6 +708,32 @@ def run_load(args, load, out, python):
     return rec
 
 
+def failed_record(args, ld, out, exc):
+    """The record of a load that FAILED (the plan's gap 2: one failed load - a switch that refuses to start -
+    marks the ports it carries FAIL-LOAD and the batch goes on with the next load).  The same shape as a
+    clean record, the failure said, and the two logs' paths named for the manager (they stay under
+    out/loads/<load>/ whatever happened)."""
+    d = out / "loads" / ld.name
+    tc = d / "config.json"
+    return {"load": ld.name, "kind": ld.kind, "env": ld.env, "load_ports": ld.ports,
+            "config": str(tc) if tc.is_file() else None, "exe": None,
+            "arms": [], "notes": [], "failed": True,
+            "error": f"{type(exc).__name__}: {exc}",
+            "serve_log": str(d / "serve.log"), "engine_log": str(d / "engine.log")}
+
+
+def fail_by_port(loads):
+    """{port: the failure's words} for every port a FAILED load carries (the plan: record that port as
+    FAIL-LOAD).  A port on more than one failed load keeps the first failure."""
+    out = {}
+    for r in loads:
+        if not r.get("failed"):
+            continue
+        for n in r.get("load_ports") or []:
+            out.setdefault(n, r.get("error") or "the load failed")
+    return out
+
+
 def run_kl(args, out, rows, python):
     """The KL gate for the ports that do not claim byte-equal answers: tools/qfn/kl.py's own build/run/compare,
     one pair of runs per port (the config as given, and a copy with that port's switch on).  The gate needs
@@ -1012,7 +1043,12 @@ def main(argv=None) -> int:
         for ld in schedule:
             print(f"load {ld.name}: {ld.env_text()} ...", flush=True)
             PROD_RECHECK[host](prod, args, print)
-            rec = run_load(args, ld, out, args.python)
+            try:
+                rec = run_load(args, ld, out, args.python)
+            except (Exception, SystemExit) as e:      # the plan's gap 2: FAIL-LOAD, and the batch goes on
+                rec = failed_record(args, ld, out, e)
+                print(f"  load {ld.name}: FAIL-LOAD - {rec['error']}", flush=True)
+                print("  going on with the next load", flush=True)
             results["loads"].append(rec)
             for n in rec["notes"]:
                 print("  " + n, flush=True)
@@ -1026,7 +1062,8 @@ def main(argv=None) -> int:
         if lock is not None:
             lock.close()
 
-    by_load = {r["load"]: load_figures(r) for r in results["loads"]}
+    by_load = {r["load"]: load_figures(r) for r in results["loads"] if not r.get("failed")}
+    fails = fail_by_port(results["loads"])
     base = by_load.get("baseline")
     for p in rows:
         if p.get("read_at") == "none":
@@ -1039,7 +1076,7 @@ def main(argv=None) -> int:
 
     (out / "results.json").write_text(json.dumps({"host": host, "loads": results["loads"],
                                                   "figures": figures}, indent=1), encoding="utf-8")
-    text = table.render(host, [(p, figures.get(p["name"]), "") for p in rows], args.band)
+    text = table.render(host, [(p, figures.get(p["name"]), "") for p in rows], args.band, fails=fails)
     print()
     print(text)
     if args.results:
