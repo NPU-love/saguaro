@@ -418,6 +418,26 @@ class BenchStandard(unittest.TestCase):
         # (drafts offered but no line naming the drafter: drafting was on)
         self.assertEqual(MB.drafting_choice([], {}, [], a, "hy4"), "drafting on, 75% of drafts accepted")
 
+    def test_drafting_choice_of_ernie_drafts_are_the_lookups(self):
+        # (issue #9: ERNIE runs DSpark off (the engine turns it off; the pack has no mtp.* blocks) and the
+        #  prompt lookup on by default (--suffix-draft 3): the engine's per-request line carries DSpark's own
+        #  share - zero - plus its lookup line, and the bench said DSpark for any '(dspark <digit' (the 2x P40
+        #  reports: "DSpark, 33% / 81% of drafts accepted").  Name what actually drafted.)
+        a = [MB.parse_done("DONE 256 9 1 2 length 84 256 0".split())]   # 84 of 256 kept: 33%
+        ernie = ["saguaro ds4 serve: drafts 84 of 256 kept (DSpark 0 of 0); 1.3 tokens a round",
+                 "saguaro ds4 serve: prompt lookup: 31 rounds, 84 of its 256 drafts kept (in the above)"]
+        self.assertEqual(MB.drafting_choice([], {}, ernie, a, "deepseek"), "prompt lookup, 33% of drafts accepted")
+        # (the lookup's rounds alone say it too: the drafts offered are the lookup's)
+        self.assertEqual(MB.drafting_choice([], {}, ernie[1:], a, "deepseek"), "prompt lookup, 33% of drafts accepted")
+        # (DSpark's own share over zero - DeepSeek's default: DSpark, as before)
+        ds = ["maya ds4 serve: drafts 150 of 200 kept (DSpark 150 of 200); 1.6 tokens a round"]
+        self.assertEqual(MB.drafting_choice([], {}, ds, a, "deepseek"), "DSpark, 33% of drafts accepted")
+        # (both ran: DSpark is there, so the line names it - the lookup's share rides in the sums)
+        self.assertEqual(MB.drafting_choice([], {}, ds + ernie[1:], a, "deepseek"), "DSpark, 33% of drafts accepted")
+        # (the lookup off and DSpark off: nothing drafted, nothing said)
+        self.assertEqual(MB.drafting_choice(["--suffix-draft", "0"], {},
+                                            ["saguaro ds4 serve: ready"], [], "deepseek"), "no drafting")
+
     def test_bench_header_names_the_version_file(self):
         # (the header's "Saguaro v..." must be the installed VERSION file's line, never a stale or upstream string)
         ver = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()

@@ -170,7 +170,16 @@ def drafting_choice(args, env: dict, engine_lines, answers, family: str = "") ->
         if family in ("glm", ""):
             said = "MTP" if "glm mtp:" in text else "DFlash2" if "glm dflash" in text else ""
         elif family == "deepseek":           # (the CLI's 'dspark: ...' line, the server's '... (DSpark 12 of 20)')
-            said = "DSpark" if re.search(r"^dspark|\(dspark \d", text, re.M) else ""
+            # (issue #9: the per-request line's DSpark share is the drafter's own - zero when the prompt lookup
+            #  drafts alone (ERNIE: the engine turns DSpark off, the suffix drafter runs by default,
+            #  --suffix-draft) - and a line merely carrying '(dspark 0 of 0)' made the bench say DSpark for
+            #  lookup drafts (the 2x P40 reports: "DSpark, 33% / 81% of drafts accepted").  Name what drafted.)
+            m_ds = re.search(r"\(dspark (\d+) of (\d+)", text)
+            m_lk = re.search(r"prompt lookup: (\d+) rounds", text)
+            if (m_ds is not None and int(m_ds.group(1)) + int(m_ds.group(2)) > 0) or re.search(r"^dspark", text, re.M):
+                said = "DSpark"
+            elif (m_lk is not None and int(m_lk.group(1)) > 0) or m_ds is not None:
+                said = "prompt lookup"
         elif family == "qfn":                # (QFN's INFO line: mtp=1 when its --mtp folder loaded a drafter;
             #  mtp_max=1 when its drafts are off (--mtp-max-t 1: windows of one token, prompt-lookup drafts only);
             #  no INFO line seen: what the config's args say.  Which drafter --mtp names is the folder: CYBER-FROST's
