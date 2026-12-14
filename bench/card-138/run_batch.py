@@ -61,6 +61,12 @@ failure's words, the two logs' paths), the ports it carried are graded FAIL-LOAD
 keep/drop lines, and the next load runs.  (The review's INFO-2 - a mid-batch failure used to cost the
 remaining loads - is what this fixes.)
 
+THE GRADE READS ALL FOUR FIGURES (the plan's gap 3): decode AND the 8K/32K reads AND the resumed TTFT -
+a port that wins reads by >= 3 % beyond the noise band with decode flat is KEEP-WIN (Dense F32 on the P40,
++7 % reads and decode flat, read neutral under the decode-only rule), and one that loses ANY of them beyond
+the band is the DROP candidate.  The rule itself is bench/card-138/table.py's, and its unit tests are in
+bench/card-138/test_card138.py.
+
 --dry-run runs nothing: no card, no server, no engine, no /tmp, no clock command.  It prints the protocol,
 the schedule, the estimate, the planned table and the KL commands.
 """
@@ -818,7 +824,9 @@ def load_figures(rec):
 
 def port_figure(base_fig, on_fig, port):
     """One port's figures over its two arms: the off arm from the baseline load, the on arm from the load that
-    carries it switched on, the exactness over the arms both carry, and the decode's delta."""
+    carries it switched on, the exactness over the arms both carry, and the deltas the verdict grades - the
+    decode AND the 8K/32K reads AND the resumed TTFT (the plan's gap 3: the decode-only rule graded Dense
+    F32 on the P40 - +7 % reads, decode flat - neutral)."""
     if base_fig is None or on_fig is None:
         return None
     off = {"decode_tps": (base_fig.get("decode512") or {}).get("decode_tps"),
@@ -836,6 +844,10 @@ def port_figure(base_fig, on_fig, port):
            "decode_delta": table.delta_pct(off["decode_tps"], on["decode_tps"]),
            "first_diff": (ex["differs"][0].get("arm") + ": " + ex["differs"][0].get("off_at", "")[:20]
                           + " vs " + ex["differs"][0].get("on_at", "")[:20]) if ex["differs"] else None}
+    # the deltas the verdict grades beyond the decode (the plan's gap 3), for the record's own reading
+    fig["read8k_delta"] = table.delta_pct(off["read8k_tps"], on["read8k_tps"])
+    fig["read32k_delta"] = table.delta_pct(off["read32k_tps"], on["read32k_tps"])
+    fig["ttft_delta"] = table.delta_pct(off["ttft_ms"], on["ttft_ms"])
     return fig
 
 

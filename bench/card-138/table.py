@@ -19,9 +19,16 @@ The keep/drop rule, and why it is what it is:
                AND the decode is at least `band` percent faster.  The house rule for a switch that may move
                its default (zerocopy-combine's report: "default on only if exact AND faster"; int-138a's
                table: "every new switch defaults off unless its report proved exact + faster").
-  KEEP-NEUTRAL exact, and the speed is inside the band: nothing to change, the port stands as shipped.
-  KEEP-SLOWER  exact, and the on-arm is more than `band` percent slower: the switch stays off (the figure
-               is the reason, and the row carries it).
+  KEEP-WIN     exact, the decode FLAT (inside the band), and a READ wins: the 8K or the 32K read is at
+               least 3 percent faster (the plan's gap 3 - the grade reads decode AND the 8K/32K reads AND
+               the resumed TTFT, not decode alone; Dense F32 on the P40 - +7 % reads, decode flat - read
+               neutral under the decode-only rule).  The win threshold is max(3 %, band): a win inside the
+               noise band is noise.
+  KEEP-NEUTRAL exact, and every graded figure is inside the band: nothing to change, the port stands as
+               shipped.
+  KEEP-SLOWER  exact, and the on-arm LOSES beyond the band on ANY graded figure - decode, the 8K read, the
+               32K read or the resumed TTFT (a TTFT past the band is a loss): the DROP candidate - the
+               switch stays off, the figure is the reason, and the row carries it.
   DROP-DIFFERS the answers differ on a port that claims byte-equal: a bug, not a tuning difference.
   NEEDS-KL     the port does not claim exact: the speed and the agreement are reported, the KL gate
                (tools/qfn/kl.py, printed with the row) decides - the batch never calls this a keep.
@@ -30,7 +37,8 @@ The keep/drop rule, and why it is what it is:
                never measured.
 
 A figure the run did not produce is "-" and the row says so; an over-budget load is marked in the note
-rather than hidden, because an over-budget figure is still a figure but the manager must know.
+rather than hidden, because an over-budget figure is still a figure but the manager must know.  A metric
+neither arm measured grades nothing (None): a reads-only --arms pass still grades its reads.
 """
 from __future__ import annotations
 
@@ -41,6 +49,8 @@ ROW_HEAD = ("| port | host | switch | decode tok/s off->on (delta) | 8K read | 3
             "tok/s | TTFT ms off->on | exactness | verdict | note |")
 ROW_SEP = "|" + "-" * (len(ROW_HEAD) - 2) + "|"
 
+READ_WIN_PCT = 3.0               # the plan: a port that wins reads by >= 3 % beyond the noise band, decode flat, is KEEP-WIN
+
 
 def _num(x, fmt="%s"):
     return "-" if x is None else fmt % x
@@ -50,6 +60,30 @@ def delta_pct(off, on):
     if not off or on is None:
         return None
     return (on - off) / off * 100.0
+
+
+def metric_deltas(fig):
+    """The four graded deltas, off -> on, percent: the decode, the 8K read, the 32K read and the resumed
+    TTFT (the plan's gap 3 grades ALL FOUR, not decode alone).  A metric one side did not measure is None -
+    it grades nothing.  The TTFT's sign is the server's: a HIGHER TTFT is a loss."""
+    off = fig.get("off") or {}
+    on = fig.get("on") or {}
+    return {"decode": delta_pct(off.get("decode_tps"), on.get("decode_tps")),
+            "read8k": delta_pct(off.get("read8k_tps"), on.get("read8k_tps")),
+            "read32k": delta_pct(off.get("read32k_tps"), on.get("read32k_tps")),
+            "ttft": delta_pct(off.get("ttft_ms"), on.get("ttft_ms"))}
+
+
+def lost_metrics(fig, band):
+    """The graded metrics the on-arm lost beyond the band (the plan: one that loses ANY of them beyond the
+    band is a DROP candidate).  A None delta (unmeasured) is never a loss."""
+    lost = []
+    for name, v in metric_deltas(fig).items():
+        if v is None:
+            continue
+        if (v >= band) if name == "ttft" else (v <= -band):
+            lost.append((name, v))
+    return lost
 
 
 def verdict(fig, port, band=2.0, fail=""):
@@ -68,13 +102,17 @@ def verdict(fig, port, band=2.0, fail=""):
         return "NEEDS-KL"
     if fig.get("identical") is False:
         return "DROP-DIFFERS"
-    d = fig.get("decode_delta")
-    if d is None:
+    d = metric_deltas(fig)
+    if all(v is None for v in d.values()):
         return "NOT-MEASURED"
-    if d >= band:
-        return "KEEP"
-    if d <= -band:
+    if lost_metrics(fig, band):                       # a loss on ANY graded figure: the DROP candidate
         return "KEEP-SLOWER"
+    if d["decode"] is not None and d["decode"] >= band:
+        return "KEEP"
+    win = max(READ_WIN_PCT, band)                     # the plan's KEEP-WIN: reads beyond the noise band, decode flat
+    if (d["read8k"] is not None and d["read8k"] >= win) or \
+       (d["read32k"] is not None and d["read32k"] >= win):
+        return "KEEP-WIN"
     return "KEEP-NEUTRAL"
 
 
@@ -131,12 +169,19 @@ def keep_drop_line(port, host, fig, band=2.0, planned=False, fail=""):
                 "difference" % (host, port["name"], fig.get("first_diff") or "see the row"))
     if v == "KEEP":
         return ("%s/%s: KEEP and flip the default - exact and %+.1f%% on decode" %
-                (host, port["name"], fig.get("decode_delta") or 0.0))
+                (host, port["name"], metric_deltas(fig)["decode"] or 0.0))
     if v == "KEEP-SLOWER":
-        return ("%s/%s: keep the switch OFF - exact but %+.1f%% on decode" %
-                (host, port["name"], fig.get("decode_delta") or 0.0))
-    return ("%s/%s: KEEP-NEUTRAL - exact and %+.1f%% on decode: nothing to change, it stands as shipped" %
-            (host, port["name"], fig.get("decode_delta") or 0.0))
+        lost = ", ".join("%s %+.1f%%" % (name, value) for name, value in lost_metrics(fig, band))
+        return ("%s/%s: keep the switch OFF - a DROP candidate: exact but beyond the band on %s (the decode "
+                "or a read or the TTFT lost; the figure is the reason, and the row carries it)" %
+                (host, port["name"], lost))
+    if v == "KEEP-WIN":
+        d = metric_deltas(fig)
+        return ("%s/%s: KEEP-WIN - exact, decode flat (%+.1f%%), and the reads win: 8K %+.1f%% / 32K %+.1f%% "
+                "(the plan's read clause - the decode-only rule graded this neutral)" %
+                (host, port["name"], d["decode"] or 0.0, d["read8k"] or 0.0, d["read32k"] or 0.0))
+    return ("%s/%s: KEEP-NEUTRAL - exact and inside the band on decode, the reads and the TTFT: nothing to "
+            "change, it stands as shipped" % (host, port["name"]))
 
 
 def render(host, rows, band=2.0, title=None, planned=False, fails=None):
@@ -175,9 +220,12 @@ def update_results(path, text):
 
 
 # ------------------------------------------------------------------------------------------------ demo
-def _demoFig(off_dec, on_dec, identical=True):
-    return {"off": {"decode_tps": off_dec, "read8k_tps": 900.0, "read32k_tps": 800.0, "ttft_ms": 42.0},
-            "on": {"decode_tps": on_dec, "read8k_tps": 905.0, "read32k_tps": 810.0, "ttft_ms": 40.0,
+def _demoFig(off_dec, on_dec, identical=True, reads=None):
+    """A dummy figure: `reads` is (off8k, on8k, off32k, on32k) when the demo wants a read's own delta (the
+    plan's KEEP-WIN case: reads up, decode flat)."""
+    r8o, r8n, r32o, r32n = reads or (900.0, 905.0, 800.0, 810.0)
+    return {"off": {"decode_tps": off_dec, "read8k_tps": r8o, "read32k_tps": r32o, "ttft_ms": 42.0},
+            "on": {"decode_tps": on_dec, "read8k_tps": r8n, "read32k_tps": r32n, "ttft_ms": 40.0,
                    "chats_total_tps": 120.0},
             "identical": identical, "decode_delta": delta_pct(off_dec, on_dec),
             "first_diff": "arm decode512: 'the' vs 'then'"}
@@ -210,6 +258,10 @@ def main(argv=None) -> int:
         figs = {p["name"]: _demoFig(90.0, 95.0) for p in rows if p.get("read_at") != "none"}
         figs["schema-refs"] = _demoFig(90.0, 80.0, identical=False)
         figs["mtp-q4-minp"] = _demoFig(88.0, 93.0)
+        # the plan's KEEP-WIN case: Dense F32 on the P40 - +7 % reads, decode flat (the decode-only rule
+        # graded it neutral; the read clause does not)
+        if any(p["name"] == "p40-dense-f32" for p in rows):
+            figs["p40-dense-f32"] = _demoFig(90.0, 90.2, reads=(900.0, 963.0, 800.0, 856.0))
 
     out = []
     for p in rows:
