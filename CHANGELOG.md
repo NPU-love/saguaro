@@ -85,6 +85,18 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   server still answering after the load. `--release` now refuses an rc whose soak step did not pass on every host.
   Release tooling and docs only - no engine change, no card owed for the port itself.
 
+### Saguaro 1.3.8 (2026-12-13)
+
+- **Fixed (Mac): a long conversation was refused when macOS was short of memory.** With the experts mapped in place
+  (`SAGUARO_METAL_STREAM=0`), nothing gave way, so once other programs held part of the memory kept for macOS, any
+  growth of the K/V was refused ("this conversation needs 131208 tokens of context (0.0 GB more K/V); this Mac has room
+  for 131072 tokens now"). The K/V now grows anyway while the engine's own memory stays under the cap it already plans
+  by (the lesser of the GPU working set and the RAM less macOS's share); macOS pages other programs and the mapped
+  model out for it, which is slower but keeps working. Refused only past that cap, with a message saying so. M2 Max
+  32 GB, Qwen4-35B-A3B UD-IQ3_XXS: a 137,262-token turn with 1.7 GB available served at 34.6 tok/s (refused before);
+  a 42.8K prompt on a fresh server with 6.3 GB available served (refused before at 32,768); a lone answer unchanged.
+  Metal only.
+
 ### Saguaro 1.3.7 (2026-12-13)
 
 - **Fixed: a full card, a missing Python package or a drafter on the wrong card could end the engine instead of one request** - a
