@@ -60,7 +60,10 @@ Verified against OUR tree before porting, per the plan's rule:
 - Deliberately NOT padded (noted so the A/B reads honestly): the packed Q8_0 / Q6_K kernels
   (`native_q8_0_packed_kernel` etc. - our tree's own family, `SAGUARO_Q8_PACKED=1` is a gfx12 DEFAULT, so
   attention and the shared expert's Q8_0 matvecs take those, not the generic MMVQ); the gfx906 wave kernel
-  (not gfx12); the interleaved IL kernels (CUDA-only); `b6_mmvq_rows_kernel` (lab, `SAGUARO_B6_MMVQ_ROWS`
+  (not gfx12); the interleaved IL kernels (CUDA-only); `q2_0_warp_rows_kernel` (CUDA-only - the
+  `#if !defined(__HIPCC__)` Q2_0 rows path at native_mmvq.cu:2757-2774) and `q8g_kernel` (the Turing row
+  Q8_0 kernel, `SAGUARO_SM75_Q8G`, device-gated to sm75 at native_mmvq.cu:3006-3036 - neither can run on
+  gfx12, so the A/B is unaffected); `b6_mmvq_rows_kernel` (lab, `SAGUARO_B6_MMVQ_ROWS`
   default off); the quantize/pack setup launches (not matvecs). If the A/B shows the gain but short of
   upstream's, padding the packed family is the first follow-up.
 
