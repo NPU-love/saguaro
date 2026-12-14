@@ -163,6 +163,13 @@ generator's own check.  No GPU, no engine run, no full suite.
    - bar: server-ready equal or better in the =1 arm (upstream's class of win: seconds off a serial
      populate), and the greedy 8/8 answers IDENTICAL across the two arms - the plan's parity gate.  The
      byte-neutral zero-write makes the identity structural; the gate is still run to confirm it.
+   - **Shared-arena exclusion (added by the MEDIUM-1 fix)**: the A/B above runs WITHOUT
+     --shared-expert-arena on an EXISTING backing file - a re-bound shared arena is not fresh (reserve's
+     freshness out-param; pinned.cu's switch doc says so), so with SAGUARO_ARENA_PREFAULT=1 the prefault is
+     a no-op there and the arm would measure nothing.  Optionally add the preservation arm instead: engine A
+     fills the shared file and serves from it (pinned_shared_test's 0x5a contract), engine B starts on the
+     same file with =1 - B's arena note must carry NO prefault text, and A's answers must stay correct
+     throughout.
 2. **Feature-off no-op check**: a default start (no new env) on any host - the arena note carries no
    prefault text and the start timing matches the base build's (the switch reads once, off, and no call
    site fires).

@@ -108,6 +108,9 @@ uint64_t free_huge_bytes() {
 // fallbacks, the pin-by-need holes.  SAGUARO_ARENA_PREFAULT_THREADS sets the width (default 8, clamped 1..32;
 // =1 touches serially, upstream's restore shape).  Only regions of 8 GiB or more (upstream's threshold); the
 // fill registers its arena first (register_filled), whose pages the readers already hold - never prefaulted.
+// A SHARED-FILE arena that already existed (re-bound to a pack another engine filled) is never prefaulted:
+// its pages may hold a peer's live expert data, and the prefault writes a zero per page (reserve's freshness
+// out-param carries the distinction; the constructors pass it to register_now / gate the pin-by-need holes).
 constexpr uint64_t kPrefaultMinBytes = 8ull << 30;
 
 bool arena_prefault_on() {
@@ -141,10 +144,16 @@ void prefault_before_lock(void* base, uint64_t bytes, std::string& note) {
 // A non-empty shared_file instead maps one file whose first 4 KiB identify the pack and whose remaining bytes
 // are the resident arena.  This shared-file layout is intended for tmpfs (/dev/shm); hugetlbfs would need
 // hugepage-aligned file size and arena offset rather than the 4 KiB header layout used here.
+// `fresh_arena` (optional out): whether the arena's bytes are meaningless yet - true for an anonymous mapping
+// and for a shared file THIS call creates, false for a shared file that already existed: a peer engine may be
+// serving live expert data from those very pages, and the #I9 prefault (which WRITES a zero per page) must
+// never touch them.
 void* reserve(uint64_t bytes, PageBacking& got, std::string& note, const std::string& shared_file,
-              uint64_t shared_pack_hash, void*& mapping_base, uint64_t& mapping_bytes) {
+              uint64_t shared_pack_hash, void*& mapping_base, uint64_t& mapping_bytes,
+              bool* fresh_arena = nullptr) {
     mapping_base = nullptr;
     mapping_bytes = 0;
+    if (fresh_arena) *fresh_arena = shared_file.empty();
 
 #ifdef _WIN32
     if (!shared_file.empty()) {
@@ -223,6 +232,7 @@ void* reserve(uint64_t bytes, PageBacking& got, std::string& note, const std::st
         }
 
         const bool fresh = st.st_size == 0;
+        if (fresh_arena) *fresh_arena = fresh;   // a shared file that already existed is NOT fresh (a peer may serve from it)
         if (fresh) {
             if (ftruncate(fd, (off_t) file_bytes) != 0) {
                 const int e = errno;
@@ -490,7 +500,11 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
                          uint64_t max_pinned_bytes, const std::string& shared_file,
                          uint64_t shared_pack_hash) : capacity(bytes) {
     if (bytes == 0) return;
-    base = reserve(bytes, backing, note, shared_file, shared_pack_hash, mapping_base, mapping_bytes);
+    // MEDIUM-1 fix: a shared-file arena that ALREADY EXISTED (re-bound to a pack another engine filled - the
+    // documented multi-process shape) is not fresh: its pages may hold a peer's live expert data, and the
+    // prefault's zero-writes would corrupt it under the peer's feet.  reserve reports the distinction.
+    bool arena_fresh = false;
+    base = reserve(bytes, backing, note, shared_file, shared_pack_hash, mapping_base, mapping_bytes, &arena_fresh);
     if (base != nullptr && mapping_base == nullptr) {
         mapping_base = base;
         mapping_bytes = bytes;
@@ -499,7 +513,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
 
     // Register with CUDA BEFORE any page is touched: cudaHostRegister pins what is resident now, and a region
     // that has already been faulted in page by page is far more expensive to register and may fail outright.
-    register_now(bounds, max_pinned_bytes, /*fresh=*/true);
+    register_now(bounds, max_pinned_bytes, arena_fresh);
 }
 
 PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds, FillFirst, uint64_t max_pinned_bytes)
@@ -632,7 +646,8 @@ PinnedArena::PinnedArena(uint64_t bytes, ByNeed, const std::vector<std::pair<uin
                          uint64_t shared_pack_hash) : capacity(bytes) {
     by_need = true;
     if (bytes == 0) return;
-    base = reserve(bytes, backing, note, shared_file, shared_pack_hash, mapping_base, mapping_bytes);
+    bool arena_fresh = false;   // MEDIUM-1 fix: a re-bound shared file is not fresh (a peer may serve from it)
+    base = reserve(bytes, backing, note, shared_file, shared_pack_hash, mapping_base, mapping_bytes, &arena_fresh);
     if (base != nullptr && mapping_base == nullptr) {
         mapping_base = base;
         mapping_bytes = bytes;
@@ -710,8 +725,9 @@ PinnedArena::PinnedArena(uint64_t bytes, ByNeed, const std::vector<std::pair<uin
     } else {
         for (const auto& r : locked_ranges) holes.emplace_back((uint8_t*) base + r.first, r.second);
         // #I9: this constructor runs before the load - the holes are fresh, so the serial mlock's pages may be
-        // touched from several threads first (prefault_before_lock gates on the switch and the 8 GiB floor)
-        for (const auto& h : holes) prefault_before_lock(h.first, h.second, note);
+        // touched from several threads first (prefault_before_lock gates on the switch and the 8 GiB floor).
+        // A re-bound shared file is NOT fresh (MEDIUM-1: a peer engine may be serving from its pages): no prefault.
+        if (arena_fresh) for (const auto& h : holes) prefault_before_lock(h.first, h.second, note);
         const strata::platform::LockResult lr = strata::platform::lock_resident_ranges(holes);
         locked_bytes = lr.locked_bytes;
         note = lr.note + " (" + std::to_string(hole_bytes >> 20) + " MiB of holes); " + note;

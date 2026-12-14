@@ -107,7 +107,8 @@ struct PinnedArena {
 private:
     /// `fresh`: the arena's bytes are not meaningful yet (a constructor, before the load fills it), so
     /// SAGUARO_ARENA_PREFAULT may prefault its pages before the serial lock walks them (#I9).  register_filled
-    /// passes false: its arena already holds expert data.
+    /// passes false: its arena already holds expert data.  A shared-file arena that already existed (re-bound
+    /// to a pack another engine filled) also passes false: its pages may hold a peer's live expert data.
     void register_now(const std::vector<uint64_t>& bounds, uint64_t max_pinned_bytes, bool fresh = false);
     uint64_t fill_first_cap_ = 0;
 public:
