@@ -29,15 +29,21 @@ The schedule, for the ports in scope on the host:
     on/<port>    the baseline plus that port's switch on.
     config/<p>   the baseline with the port's run-config keys / engine flags.
 
-RUNNING IT.  The manager's card box, inside the box's own card protocol, which this script prints in full
-with --dry-run and follows in a real run: the CLAIM line in the host's /tmp/gpu-status, production off the
-cards (mangonel: its model unloaded through llama-swap; mortar: the saguaro service, then :8080 unloaded;
-Paul's P40: only its production Qwen4 process, re-checked before every run), the clock lock on mangonel
+RUNNING IT.  The manager's card box, inside the box's own card protocol, which this script prints step by
+step with --dry-run AND RUNS in a real run (the 12-13 runs found it PRINTED the protocol and never ran it -
+on mangonel production stayed loaded and the test load failed for room): the CLAIM line in the host's
+/tmp/gpu-status; production off the cards - mangonel: POST /api/models/unload/<model> through llama-swap with
+the key from --api-key-file (read into a variable, never printed), /tmp/mangonel.hold touched, then a wait
+until no saguaro-qfn compute app is on any card (nvidia-smi), re-checked before EVERY load and restored
+(rm hold + one keyed request) at the end and on any failure; mortar: only if :8080 has a model loaded, POST
+/models/unload with its key; Paul's P40: SIGTERM only the llm-owned serve/server.py once its log shows no
+request for 5 min - never llama-swap's unload API, GPU 0 never touched; the clock lock on mangonel
 (llm-gpu-clocks lock, the plan's clause), and the batch's own port - never production's, and on mortar 8091
 and up as the plan says.  The engine is the beta install's (SAGUARO_TEST_EXE or --exe, the way every other
-card tool takes it: a full path or a build folder); the run config is only ever READ - the test copy's log,
-session folder and learned-state files all move under --out (tools/card_tests/cardrun.py), and a copy that
-would still write into the install is refused before it starts.
+card tool takes it: a full path or a build folder); the run config
+is only ever READ - the test copy's log, session folder and learned-state files all move under --out
+(tools/card_tests/cardrun.py), and a copy that would still write into the install is refused before it
+starts.
 
 GUARDS, all of them before a card is touched: the config must exist; the port must be free and must not be
 production's or the config's own; --out must not be inside an install (the 12-02 sweep filled one with 189 GB
@@ -58,9 +64,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import signal
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -82,6 +92,29 @@ MAX_MIN_DEFAULT = 5.0
 EST_LOAD_S = 180.0
 EST_ARM_S = {"read8k": 15.0, "read32k": 45.0, "decode512": 20.0, "chats2": 25.0, "resumed": 15.0}
 PROD_PORTS = (8080,)                      # the production install's port on every box (mortar's :8080 is named)
+
+# The card protocol's own facts - the hosts' facts, the ones tools/release_gate.py carries for the same boxes.
+# The plan's gap 1: the batch PRINTED the protocol and never ran it (on mangonel production stayed loaded and
+# the test load failed for room), so these steps are RUN by a real run, step by step, and printed by --dry-run.
+MANGONEL_SWAP = "http://127.0.0.1:8080"                        # llama-swap's port (the host's fact)
+MANGONEL_UNLOAD = MANGONEL_SWAP + "/api/models/unload/Qwen4-35B-A3B-UD-Q4_K_XL"
+MANGONEL_RELOAD = MANGONEL_SWAP + "/v1/models"                 # the restore's one keyed request
+MANGONEL_HOLD = "/tmp/mangonel.hold"                           # the agents' hold (docs/RELEASE-CHECKS.md)
+MORTAR_PORT = 8080                                             # the saguaro service's port (the setup's default)
+MORTAR_LIST = f"http://127.0.0.1:{MORTAR_PORT}/v1/models"
+MORTAR_UNLOAD = f"http://127.0.0.1:{MORTAR_PORT}/models/unload"
+ENGINE_NEEDLE = "saguaro-qfn"            # the plan's wait: production's saguaro-qfn off every card
+PROD_OFF_WAIT_S = 120.0                  # the wait's ceiling (the engine's release takes seconds; the gate sleeps 5)
+PROD_OFF_EVERY_S = 2.0
+P40_LOG = "/opt/llm/saguaro/saguaro-qwen4-35b-a3b-ud-q4_k_xl.log"   # the production server's own log (read-only)
+P40_CFG = "saguaro-qwen4-35b-a3b-ud-q4_k_xl.json"
+P40_USER = "llm"                         # the plan: the llm-owned serve/server.py, never anything else's
+P40_QUIET_S = 300.0                      # the plan's 5 min without a request before the SIGTERM
+P40_QUIET_CAP_S = 600.0                  # then the batch stops - an answer is never cut (the gate's INFLIGHT_MIN)
+P40_TERM_S = 90.0                        # SIGTERM's wait, then SIGKILL (the gate's p40_stop's shape)
+# a production log's REQUEST lines (release_gate's Paul fallback's own pattern: the housekeeping lines - RAM
+# pressure etc. - are not use)
+REQUEST_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} [\d:.]+) (?:\[saguaro\] done:|saguaro serve: prompt )", re.M)
 
 
 # ------------------------------------------------------------------------------------------------ guards
@@ -184,6 +217,428 @@ def clocks(cmd, what):
         return
     r = subprocess.run(cmd.split() + [what], capture_output=True, text=True)
     print(f"clocks {what}: rc {r.returncode} {r.stdout.strip()[:120]}{r.stderr.strip()[:120]}", flush=True)
+
+
+# ------------------------------------------------- production off the cards, RUN (the plan's gap 1)
+# The protocol the 12-13 runs found missing: the batch printed these steps and never ran them.  Every step
+# below is a thin I/O wrapper over a pure decision (the parsers, the filters, the waits' conditions), and the
+# unit tests (bench/card-138/test_card138.py) pin the decisions; --dry-run prints the same steps (protocol_steps).
+
+def read_key(path):
+    """The production key, read into a variable and NEVER printed (the plan: --api-key-file, read into a
+    variable, never printed - it goes out as a header, into no URL, into no exception's words).  '' when no
+    file is named: the requests then go unkeyed, and a 401/403 says so."""
+    if not path:
+        return ""
+    p = Path(path)
+    if not p.is_file():
+        raise SystemExit(f"--api-key-file {path} is not a file")
+    return p.read_text(encoding="utf-8").strip()
+
+
+def http_request(method, url, key="", timeout=30, body=None):
+    """One HTTP call to a production endpoint, the key as 'Authorization: Bearer' when there is one (the
+    server's own reading: serve/server.py accepts Bearer or x-api-key).  Returns (status, body text); a
+    connection that fails is status 0 with the reason.  The key is a header only - never in the URL, never
+    in what comes back."""
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        try:
+            text = e.read().decode("utf-8", "replace")
+        except Exception:                                    # noqa: BLE001 - the body is a bonus, not the verdict
+            text = ""
+        return e.code, text
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return 0, str(e)
+
+
+def compute_apps_rows(text):
+    """nvidia-smi's --query-compute-apps answer as [(pid, name, used)] rows; a row that does not parse is
+    skipped (the plan's wait reads this, so a malformed row never reads as 'clear')."""
+    rows = []
+    for ln in (text or "").splitlines():
+        parts = [p.strip() for p in ln.split(",")]
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        rows.append((int(parts[0]), parts[1], parts[2] if len(parts) > 2 else ""))
+    return rows
+
+
+def compute_apps():
+    """The box's compute apps now.  A box whose nvidia-smi does not answer FAILS CLOSED: the plan's wait
+    condition cannot be verified, and running beside production is the 12-13 failure this protocol exists to
+    prevent."""
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
+                            "--format=csv,noheader"], capture_output=True, text=True, timeout=25)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SystemExit(f"nvidia-smi does not run here ({e}): the protocol's 'production off the cards' wait "
+                         f"cannot be verified - the batch stops")
+    if r.returncode != 0:
+        raise SystemExit(f"nvidia-smi refused the compute-apps query (rc {r.returncode}): {r.stderr.strip()[:200]}")
+    return compute_apps_rows(r.stdout)
+
+
+def prod_engine_rows(rows):
+    """The compute-app rows that are a production engine (the plan's wait: no saguaro-qfn on any card).  At
+    the wait and at the re-checks the batch's own engine is not on the cards (the previous load's server is
+    stopped before its load is done), so a saguaro-qfn row IS production's."""
+    return [row for row in rows if ENGINE_NEEDLE in row[1]]
+
+
+def wait_cards_clear(say, timeout_s=PROD_OFF_WAIT_S, every_s=PROD_OFF_EVERY_S):
+    """The plan's wait: until no saguaro-qfn compute app is on any card.  The ceiling passes with production
+    still on: the batch stops (the caller's finally restores)."""
+    t0 = time.time()
+    while True:
+        hit = prod_engine_rows(compute_apps())
+        if not hit:
+            say(f"production off: no {ENGINE_NEEDLE} on any card - the cards are clear")
+            return
+        if time.time() - t0 > timeout_s:
+            raise SystemExit(f"production's engine is still on the cards after {timeout_s:.0f} s: {hit} - the "
+                             f"batch stops (restore runs; production is back on the cards either way)")
+        say(f"waiting for production's engine to leave the cards: {hit}")
+        time.sleep(every_s)
+
+
+def user_uid(name):
+    """The uid of a user name, None when the box has no such user (the P40 protocol's owner check fails
+    closed without it)."""
+    import pwd
+    try:
+        return pwd.getpwnam(name).pw_uid
+    except KeyError:
+        return None
+
+
+def scan_procs():
+    """[(pid, cmdline, uid)] for every process this run can read (/proc; one that vanished mid-scan is
+    skipped).  The uid is the /proc entry's owner - the process's own user."""
+    out = []
+    try:
+        names = [n for n in os.listdir("/proc") if n.isdigit()]
+    except OSError:
+        return out
+    for n in names:
+        try:
+            cmd = (Path("/proc") / n / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+            uid = (Path("/proc") / n).stat().st_uid
+        except OSError:
+            continue
+        if cmd:
+            out.append((int(n), cmd, uid))
+    return out
+
+
+def prod_server_pids(entries, cfg_stem, uid, exclude=()):
+    """The production Qwen4 server's pids (the plan: SIGTERM ONLY the llm-owned serve/server.py): the cmdline
+    names serve/server.py AND the production config, the process is owned by `uid`, and no exclude token is
+    in the cmdline (the install root, this batch's out folder and port, the beta install - the batch never
+    stops its own).  GPU 0 is never touched: the choice is by name and owner, never by card, and the card
+    guard keeps the batch on GPU 1."""
+    pids = []
+    for pid, cmd, owner in entries:
+        if "serve/server.py" not in cmd or cfg_stem not in cmd:
+            continue
+        if owner != uid:
+            continue
+        if any(tok and tok in cmd for tok in exclude):
+            continue
+        pids.append(pid)
+    return sorted(pids)
+
+
+def log_quiet_s(text, now=None):
+    """Seconds since the log's last REQUEST line (the plan's rule: the SIGTERM only once the log shows no
+    request for 5 min - release_gate's Paul fallback's own pattern).  None when the log carries no request
+    line (or does not exist): nothing in flight, the gate's own reading."""
+    now = now if now is not None else time.time()
+    last = None
+    for m in REQUEST_LINE.finditer(text or ""):
+        last = m
+    if last is None:
+        return None
+    try:
+        ts = time.mktime(time.strptime(last.group(1).split(".")[0], "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+    return max(0.0, now - ts)
+
+
+def prod_log_tail(path, nbytes=4_000_000):
+    """The production log's last `nbytes` (release_gate reads the same tail: the log only grows)."""
+    try:
+        size = Path(path).stat().st_size
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - nbytes))
+            return fh.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def wait_log_quiet(say, path, quiet_s=P40_QUIET_S, cap_s=P40_QUIET_CAP_S, every_s=10.0):
+    """The plan's wait: SIGTERM only once the production log shows no request for 5 min.  A log still being
+    written keeps the wait going up to cap_s - then the batch stops: an answer is never cut (the gate's
+    INFLIGHT_MIN's own reading)."""
+    t0 = time.time()
+    while True:
+        age = log_quiet_s(prod_log_tail(path))
+        if age is None or age >= quiet_s:
+            return age
+        if time.time() - t0 >= cap_s:
+            raise SystemExit(f"production's log has had a request within the last {quiet_s / 60:.0f} min after "
+                             f"{cap_s / 60:.0f} min of waiting - the batch stops; an answer is never cut")
+        say(f"production's log shows a request {age:.0f} s ago - waiting for {quiet_s:.0f} s of quiet")
+        time.sleep(every_s)
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
+
+
+def stop_pids(pids, say, term_s=P40_TERM_S):
+    """SIGTERM the pids and wait, SIGKILL what stands (release_gate's p40_stop's shape).  Returns the pids
+    still alive after it - the caller's fail-closed condition."""
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError) as e:
+            say(f"  pid {pid}: {e}")
+    t0 = time.time()
+    while time.time() - t0 < term_s:
+        if not [pid for pid in pids if pid_alive(pid)]:
+            return []
+        time.sleep(2)
+    for pid in [pid for pid in pids if pid_alive(pid)]:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    time.sleep(3)
+    return [pid for pid in pids if pid_alive(pid)]
+
+
+def models_loaded(listing):
+    """True when a /v1/models answer lists a model whose status is 'loaded' (the plan's mortar condition:
+    unload ONLY if a model is loaded on :8080 - the server's own status field, serve/server.py's listing)."""
+    for m in (listing or {}).get("data") or []:
+        st = m.get("status") or {}
+        value = st.get("value") if isinstance(st, dict) else st
+        if value == "loaded":
+            return True
+    return False
+
+
+def mangonel_unload(prod, say):
+    """llama-swap's keyed unload call (the plan; llama-swap itself stays up - it also carries live sessions
+    to the other hosts, and it loads the model again on the next request)."""
+    say(f"production off (mangonel): POST {MANGONEL_UNLOAD}"
+        + (" (keyed)" if prod.get("key") else " (unkeyed: no --api-key-file)"))
+    code, body = http_request("POST", MANGONEL_UNLOAD, key=prod.get("key", ""), timeout=180)
+    if code not in (200, 201, 202, 204):
+        raise SystemExit(f"llama-swap refused the unload (HTTP {code}): {body[:200]}"
+                         + ("" if prod.get("key") else "  (name the key file: --api-key-file)"))
+
+
+def prod_off_mangonel(prod, args, say):
+    """The plan's mangonel steps, in order: hold the agents, unload the model through llama-swap's keyed
+    call, then wait until production's saguaro-qfn is off every card."""
+    prod["off_started"] = True
+    say(f"production off (mangonel): holding the agents ({MANGONEL_HOLD})")
+    try:
+        with open(MANGONEL_HOLD, "a"):
+            pass
+        prod["hold"] = True
+    except OSError as e:
+        raise SystemExit(f"could not touch {MANGONEL_HOLD} ({e}): the agents would reload production mid-batch")
+    mangonel_unload(prod, say)
+    wait_cards_clear(say)
+
+
+def mortar_has_model(prod, say, why="production off (mortar)"):
+    """:8080's own listing answers whether a model is loaded (the plan's condition).  A service that does
+    not answer has nothing to unload; a 401/403 is the missing key, said as such."""
+    code, body = http_request("GET", MORTAR_LIST, key=prod.get("key", ""))
+    if code in (401, 403):
+        raise SystemExit(f"mortar's :8080 refused the request without a working key (HTTP {code}): name it "
+                         f"(--api-key-file)")
+    if code != 200:
+        say(f"{why}: NOTE - :8080 does not answer (HTTP {code}): no model to unload")
+        return False
+    try:
+        return models_loaded(json.loads(body))
+    except ValueError:
+        say(f"{why}: NOTE - :8080's /v1/models answer is not JSON: treating :8080 as idle")
+        return False
+
+
+def mortar_unload(prod, say):
+    say(f"production off (mortar): POST {MORTAR_UNLOAD} (keyed)")
+    code, body = http_request("POST", MORTAR_UNLOAD, key=prod.get("key", ""), body={})
+    if code not in (200, 201, 202, 204):
+        raise SystemExit(f"mortar's :8080 refused the unload (HTTP {code}): {body[:200]}")
+
+
+def prod_off_mortar(prod, args, say):
+    """The plan's mortar step: ONLY if :8080 has a model loaded, POST /models/unload with its key.  The
+    service stays up and reloads on the next request, so nothing is owed at the end."""
+    prod["off_started"] = True
+    if not mortar_has_model(prod, say):
+        return
+    mortar_unload(prod, say)
+
+
+def p40_prod_pids(args):
+    """The production Qwen4 server's pids on Paul's box (the plan: ONLY the llm-owned serve/server.py).  The
+    owner check fails closed when the box has no 'llm' user.  The excludes are defence in depth for the
+    batch's own server (its command line says '-m serve.server', so the serve/server.py filter already
+    passes it by; the out folder and the port are named here too, in both spellings - relative and resolved,
+    because --out may be either)."""
+    uid = user_uid(P40_USER)
+    if uid is None:
+        raise SystemExit(f"no user '{P40_USER}' on this box: the P40 protocol's owner check cannot run - the "
+                         f"batch stops (the plan names the llm-owned serve/server.py, nothing else)")
+    out = Path(args.out) if args.out else Path("scratch") / f"card-138-{args.host}"
+    exclude = [str(out), str(out.resolve()), f"--port {args.port}", "saguaro-beta"]
+    return prod_server_pids(scan_procs(), Path(P40_CFG).stem, uid, exclude)
+
+
+def prod_off_p40(prod, args, say):
+    """The plan's P40 steps: SIGTERM ONLY the llm-owned serve/server.py production Qwen4 process, once its
+    own log shows no request for 5 min.  llama-swap's unload API is NEVER used and GPU 0 is NEVER touched:
+    the choice is by name and owner (prod_server_pids), and the card guard keeps the batch on GPU 1."""
+    prod["off_started"] = True
+    pids = p40_prod_pids(args)
+    if not pids:
+        say("production off (p40): no production Qwen4 server process running - nothing to stop")
+        return
+    say(f"production off (p40): waiting for {P40_QUIET_S / 60:.0f} min of quiet in {P40_LOG}")
+    wait_log_quiet(say, P40_LOG)
+    say(f"production off (p40): SIGTERM {pids} - llama-swap's unload API is never used, GPU 0 is never touched")
+    alive = stop_pids(pids, say)
+    if alive:
+        raise SystemExit(f"the production Qwen4 server survived the stop: {alive} - the batch stops")
+
+
+def prod_recheck_mangonel(prod, args, say):
+    """Before EVERY load (the plan): production must still be off the cards.  Back on: the unload runs again
+    and the wait again; the wait's ceiling is the batch stopping."""
+    hit = prod_engine_rows(compute_apps())
+    if not hit:
+        return
+    say(f"recheck before the load: production's engine is back on the cards {hit} - unloading again")
+    mangonel_unload(prod, say)
+    wait_cards_clear(say)
+
+
+def prod_recheck_mortar(prod, args, say):
+    if not mortar_has_model(prod, say, why="recheck before the load"):
+        return
+    say("recheck before the load: :8080 has a model loaded again - unloading again")
+    mortar_unload(prod, say)
+    if mortar_has_model(prod, say, why="recheck before the load"):
+        raise SystemExit("mortar's :8080 still has a model loaded after the second unload - the batch stops "
+                         "(measuring beside production is the 12-13 failure)")
+
+
+def prod_recheck_p40(prod, args, say):
+    pids = p40_prod_pids(args)
+    if not pids:
+        return
+    say("recheck before the load: the production Qwen4 server is back (llama-swap reloads for an in-flight "
+        "request) - waiting for quiet and stopping it again")
+    wait_log_quiet(say, P40_LOG)
+    alive = stop_pids(pids, say)
+    if alive:
+        raise SystemExit(f"the production Qwen4 server survived the second stop: {alive} - the batch stops")
+
+
+PROD_OFF = {"mangonel": prod_off_mangonel, "mortar": prod_off_mortar, "p40": prod_off_p40}
+PROD_RECHECK = {"mangonel": prod_recheck_mangonel, "mortar": prod_recheck_mortar, "p40": prod_recheck_p40}
+
+
+def prod_restore(host, prod, args, say):
+    """At the end and on ANY failure (the plan): mangonel - rm /tmp/mangonel.hold, then ONE keyed request so
+    llama-swap reloads the model on demand (best effort: a failure is a NOTE, the hold is out either way).
+    mortar and Paul's box owe nothing: the service / llama-swap reloads on the next request.  Never raises -
+    the caller's finally is the last word and must not be taken down by a restore that failed."""
+    if not prod.get("off_started"):
+        return
+    try:
+        if host == "mangonel":
+            if prod.get("hold"):
+                try:
+                    Path(MANGONEL_HOLD).unlink()
+                    say(f"restore: {MANGONEL_HOLD} removed")
+                except OSError as e:
+                    say(f"restore: NOTE - {MANGONEL_HOLD} could not be removed: {e}")
+            code, _body = http_request("GET", MANGONEL_RELOAD, key=prod.get("key", ""), timeout=60)
+            if code == 0:
+                say("restore: NOTE - the keyed request did not reach llama-swap (it reloads on the next "
+                    "request anyway)")
+            else:
+                say(f"restore: one keyed request sent (HTTP {code}) - llama-swap reloads the model on demand")
+    except Exception as e:                                    # noqa: BLE001 - the restore is best effort
+        say(f"restore: NOTE - {e}")
+
+
+def protocol_steps(host, args):
+    """(pre, post): every protocol step a real run takes around the loads, in order - the plan: --dry-run
+    shows each protocol step (the 12-13 runs found the batch printed the protocol and never ran it).  The
+    strings name the URLs, files, signals and waits; prod_off_*/prod_recheck_*/prod_restore run them."""
+    pre, post = [], []
+    if not args.no_claim:
+        pre.append(f"claim: a 'CLAIM card-138: {host} <date>' line in /tmp/gpu-status (others' CLAIM/BUSY "
+                   f"lines waited out; the line removed at the end)")
+    if host == "mangonel":
+        pre.append(f"production off: touch {MANGONEL_HOLD} (the agents held while the cards are the batch's)")
+        pre.append(f"production off: POST {MANGONEL_UNLOAD} - the key from --api-key-file, read into a "
+                   f"variable, never printed (llama-swap itself stays up)")
+        pre.append(f"production off: wait until no {ENGINE_NEEDLE} compute app is on any card (nvidia-smi "
+                   f"--query-compute-apps, every {PROD_OFF_EVERY_S:.0f} s, up to {PROD_OFF_WAIT_S:.0f} s; a box "
+                   f"whose nvidia-smi does not answer stops the batch)")
+        pre.append("before EVERY load: the same wait re-checked - production back on the cards: the unload "
+                   "runs again; still there: the batch stops")
+        if not args.no_clocks and ports.HOSTS[host]["clocks"]:
+            pre.append(f"clock lock: {ports.HOSTS[host]['clock_cmd']} lock   (unlocked at the end)")
+        post.append(f"clock unlock: {ports.HOSTS[host]['clock_cmd']} unlock")
+        post.append(f"restore (at the end and on ANY failure): rm {MANGONEL_HOLD}, then ONE keyed request "
+                    f"(GET {MANGONEL_RELOAD}) so llama-swap reloads the model on demand")
+    elif host == "mortar":
+        pre.append("production off: GET " + MORTAR_LIST + " (keyed) - the server's own status field")
+        pre.append("  ONLY if a model is loaded: POST " + MORTAR_UNLOAD + " with the production key (never "
+                   "printed); nothing loaded: nothing to do; the service stays up and reloads on the next "
+                   "request")
+        pre.append("before EVERY load: the same check - :8080 loaded again: the unload runs again; still "
+                   "loaded: the batch stops")
+        post.append("restore: nothing owed (the service reloads the model on the next request)")
+    else:
+        pre.append("production off: find the llm-owned serve/server.py production Qwen4 process (the "
+                   "production config's name in its command line; the install root, this batch's out folder "
+                   "and port and the beta install are excluded - the batch never stops its own)")
+        pre.append(f"  wait until its log shows no request for {P40_QUIET_S / 60:.0f} min (up to "
+                   f"{P40_QUIET_CAP_S / 60:.0f} min, then the batch stops - an answer is never cut)")
+        pre.append(f"  SIGTERM it (wait {P40_TERM_S:.0f} s, then SIGKILL); llama-swap's unload API is NEVER "
+                   f"used; GPU 0 is NEVER touched - the choice is by name and owner, and the card guard keeps "
+                   f"the batch on GPU 1")
+        pre.append("before EVERY load: the process is re-checked (llama-swap may reload for an in-flight "
+                   "request): back: the quiet wait and the stop run again; still there: the batch stops")
+        post.append("restore: nothing owed - llama-swap reloads Paul's pinned model on demand")
+    if not args.no_claim:
+        post.append("unclaim: the CLAIM line removed")
+    return pre, post
 
 
 # ------------------------------------------------------------------------------------------------ the config copy
@@ -407,7 +862,10 @@ def main(argv=None) -> int:
     ap.add_argument("--except", dest="except_", help="comma-separated port names to drop")
     ap.add_argument("--gpu", type=int, default=1, help="Paul's box: the one card (default 1 - never GPU 0)")
     ap.add_argument("--python", help="the python that runs serve.server (default: this one; the beta "
-                                     "install's venv on the card boxes)")
+                                      "install's venv on the card boxes)")
+    ap.add_argument("--api-key-file", dest="api_key_file",
+                    help="the production server's key file (mangonel's llama-swap key, mortar's :8080 key): "
+                         "read into a variable, sent as Authorization: Bearer, never printed")
     ap.add_argument("--load-timeout", type=int, default=1800, help="the model load's wait, seconds")
     ap.add_argument("--arm-timeout", type=int, default=1800, help="one request's wait, seconds")
     ap.add_argument("--no-claim", action="store_true", help="skip the /tmp/gpu-status claim (a queue that "
@@ -536,23 +994,33 @@ def main(argv=None) -> int:
     lock = status = None
     if not args.no_claim:
         lock, status = claim(host, args.config or "batch")
-    if not args.no_clocks and ports.HOSTS[host]["clocks"]:
-        clocks(ports.HOSTS[host]["clock_cmd"], "lock")
 
+    # The protocol, RUN (the plan's gap 1): production off the cards before the first load, the check before
+    # EVERY load, the restore at the end and on any failure.  prod is created before prod_off so a restore
+    # has something to say even when the off steps die half-way (the hold touched, the unload refused).
+    prod = {"host": host, "hold": False, "off_started": False, "key": ""}
     results = {"host": host, "config": args.config, "exe": args.exe or os.environ.get("SAGUARO_TEST_EXE"),
                "port": args.port, "reps": args.reps, "pack": args.pack, "loads": []}
     figures = {}
+    locked = False
     try:
+        prod["key"] = read_key(args.api_key_file)
+        PROD_OFF[host](prod, args, print)
+        if not args.no_clocks and ports.HOSTS[host]["clocks"]:
+            clocks(ports.HOSTS[host]["clock_cmd"], "lock")
+            locked = True
         for ld in schedule:
             print(f"load {ld.name}: {ld.env_text()} ...", flush=True)
+            PROD_RECHECK[host](prod, args, print)
             rec = run_load(args, ld, out, args.python)
             results["loads"].append(rec)
             for n in rec["notes"]:
                 print("  " + n, flush=True)
             (out / "loads" / ld.name / "record.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
     finally:
-        if not args.no_clocks and ports.HOSTS[host]["clocks"]:
+        if locked:
             clocks(ports.HOSTS[host]["clock_cmd"], "unlock")
+        prod_restore(host, prod, args, print)
         if status:
             unclaim(status)
         if lock is not None:
