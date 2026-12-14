@@ -107,6 +107,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/core/native_head.hpp"
 #include "strata/core/verify.hpp"
 #include "strata/core/mtp.hpp"
+#include "strata/core/mtp_pass.hpp"
 #include "strata/core/mtp_reserve.hpp"
 #if defined(SAGUARO_HAVE_DFLASH2)
 #include "strata/core/dflash2.hpp"
@@ -7231,6 +7232,7 @@ int main(int argc, char** argv) {
         return v != nullptr && std::atoi(v) != 0;
     }();
     strata::core::MtpPassRunner mtp_pass_runner;
+    bool mtp_pass_ok = false;               // the runner is set up (the switch on and its setup succeeded); false: every round goes slot by slot
     bool mtp_pass_why_logged = false;       // the per-slot fallback's first reason, logged once
     bool mtp_pass_refused_logged = false;   // a refused pass launch (the round ended short), logged once
     // The pass runner's idle where the slot drafters' idle is checked before a new round or a K/V save/restore:
@@ -12461,22 +12463,31 @@ vs.d_skip_usage = gs.d_skip_usage;
             // drafters' graphs.  The pass drafter shares the solo drafter's weights and head (bound by now - the
             // slot drafters bind against it above) and is loaded against a participant's session with the same
             // window, so its attention window and cap match the participants' (round_drafts refuses any mismatch
-            // anyway).  A setup failure ends the start: the switch asked for passes this card could not carry.
+            // anyway).  Under a layer split the shared weights are the last stage's card's and the engine's
+            // thread is the primary's, so the setup runs under the same OnDevice guard the solo drafter's load
+            // had (the on_mtp above - "a layer split's last stage on another GPU: the drafter lives there",
+            // mtp.cpp's load; the slot drafters' bind sits under the same guard just above): MtpDrafter::load
+            // takes the drafter's device from the current one, and the shared-weights check compares it with
+            // the solo drafter's.  A setup failure falls back to the per-slot drafting with one line instead of
+            // ending the start: a default-off speed switch never stops a server from starting.
             if (batch_mtp && mtp_passes_on) {
                 std::vector<strata::core::MtpDrafter*> slot_ptrs;
                 for (const auto& d : slot_mtp) slot_ptrs.push_back(d.get());
+                const strata::core::OnDevice on_pass(mtp.device());
                 if (!mtp_pass_runner.setup(o.mtp, draft_geometry, *bslot_ss.back()[0],
                                            strata::kernels::kVerifyMaxT,
                                            std::max(plan_limits.mtp_alone, plan_limits.mtp_shared),
                                            o.mtp_window, mtp, err) ||
                     !mtp_pass_runner.prepare(slot_ptrs, o.spec, err)) {
-                    std::fprintf(stderr, "saguaro serve: SAGUARO_MTP_DRAFT_PASSES: %s%s\n", err.c_str(),
-                                 vram_free_note().c_str());
-                    return 1;
+                    std::fprintf(stderr, "saguaro serve: SAGUARO_MTP_DRAFT_PASSES: %s - the passes are off for this "
+                                 "start: the batch rounds' MTP drafts run slot by slot instead%s\n",
+                                 err.c_str(), vram_free_note().c_str());
+                } else {
+                    mtp_pass_ok = true;
+                    std::fprintf(stderr, "saguaro generate: SAGUARO_MTP_DRAFT_PASSES: the batch rounds' MTP drafts run in "
+                                 "passes over the drafting slots (the pass drafter on CUDA%d, %.0f MiB of its own)\n",
+                                 mtp.device(), (double) mtp_pass_runner.vram_bytes() / 1048576.0);
                 }
-                std::fprintf(stderr, "saguaro generate: SAGUARO_MTP_DRAFT_PASSES: the batch rounds' MTP drafts run in "
-                             "passes over the drafting slots (the pass drafter on CUDA%d, %.0f MiB of its own)\n",
-                             mtp.device(), (double) mtp_pass_runner.vram_bytes() / 1048576.0);
             }
         }
         for (int st = 0; st < n_stages && n_stages > 1; ++st) {
@@ -18871,7 +18882,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     continue;
                 }
                 G.round_kept = keep[b];
-                if (mtp_passes_on && !mtp_pass_runner.live()) {
+                if (strata::core::mtp_pass_gather(mtp_passes_on, mtp_pass_ok, mtp_pass_runner.live())) {
                     // gathered: the round launches after the loop.  A runner with a round in flight (another
                     // group's) is skipped here - the window goes slot by slot, the per-group arbitration
                     pround.dr.push_back(&d);

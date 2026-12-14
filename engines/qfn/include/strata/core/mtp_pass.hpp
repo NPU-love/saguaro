@@ -79,4 +79,15 @@ inline int mtp_pass_no(int participants, int max_rows, int drafts) {
     return kMtpPassYes;
 }
 
+/// Whether a window's drafting members gather into a pass round (the engine's gather gate, generate.cpp's
+/// pm_verdict): the switch on, the runner set up, and no round in flight (another group's).  The runner is
+/// "set up" only when its setup AND prepare succeeded - and its setup runs on the shared weights' card (a
+/// layer split's last stage, where the solo drafter's dense weights and experts live, not wherever the
+/// engine's thread happens to be: MtpDrafter::load takes the drafter's device from the current one and its
+/// shared-weights check compares the two).  A setup that failed leaves the runner unset and every round
+/// slot by slot: a default-off speed switch never stops a server from starting.
+inline bool mtp_pass_gather(bool passes_on, bool runner_ok, bool runner_live) {
+    return passes_on && runner_ok && !runner_live;
+}
+
 }  // namespace strata::core
