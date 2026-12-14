@@ -7733,8 +7733,14 @@ def bench(cfg_path: Path, version: str, compare: str | None = None, rounds: int 
                 "model": bench_model_name(cfg), "date": time.strftime("%Y-%m-%d")}
         choices = MB.choice_files(ROOT, cfg) if tokens_file else {}   # (the saved per-PC choices this run starts from)
         if not compare:
-            cmd, env = bench_start_command(cfg, tok)  # (QFN's batch driver as its server starts it; the rest: SV's)
-            here = start(cfg, cmd, env, "")
+            # (issue #9: the fixed bench prompts must never be read back as a kept conversation - a previous
+            #  --bench on the same pack saved them and the engine keeps conversations by default, so this run
+            #  "read" a handful of new tokens per prompt and printed 9 / 8 tok/s with "prompt reuse seen".
+            #  The session starts with empty kept conversations in a throwaway folder, as --compare's do;
+            #  the user's own folder is neither read nor written by the bench.)
+            bcfg = MB.bench_session_conversations(cfg, config_family(cfg), ROOT)
+            cmd, env = bench_start_command(bcfg, tok)  # (QFN's batch driver as its server starts it; the rest: SV's)
+            here = start(bcfg, cmd, env, "")
             before = MB.learned_listing(ROOT, cfg)
             run = MB.run_session(here, chats, prompts, warm, "", say,
                                  MB.SMOKE_TOKENS if smoke else MB.DECODE_TOKENS,
@@ -7783,6 +7789,7 @@ def bench(cfg_path: Path, version: str, compare: str | None = None, rounds: int 
         fail(str(e), "fix that, then run --bench again")
     finally:
         MB.release_locks(locks, note)
+        shutil.rmtree(ROOT / MB.BENCH_CONV_DIR, ignore_errors=True)   # (the session's throwaway conversations go with the run)
     out = ROOT / "saguaro-bench.txt"
     # (issue #4: the report says what the machine held - the small holders noted instead of refused, and, with
     #  --bench-anyway, what the check found that would have refused)
@@ -9547,8 +9554,11 @@ def ernie_recommended_context(vram: float, ram: float, need: float, parallel: in
 def write_config_ernie(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path, d: Path, quant: str) -> Path:
     """saguaro-ernie55.json and run-saguaro-ernie55.sh: the same saguaro-ds4 as DeepSeek's, reading the pack
     tools/ds4/pack_ernie55.py wrote.  A setup again keeps what the config before says that this one does not ask.
-    No drafter and no vision tower: ERNIE-5.5-Flash-Preview drafts nothing and reads text only; the sampling is
-    baidu's (ERNIE_SAMPLING, its generation_config.json - docs/ERNIE55.md says what happens without it)."""
+    No DSpark drafter and no vision tower (the engine turns DSpark off for ERNIE - the pack has no mtp.* blocks -
+    and ERNIE-5.5-Flash-Preview reads text only); the prompt-lookup (suffix) drafter runs unless --suffix-draft 0
+    turns it off (issue #9: docs/ERNIE55.md said ERNIE drafts nothing - its bench line's drafts are the lookup's).
+    The sampling is baidu's (ERNIE_SAMPLING, its generation_config.json - docs/ERNIE55.md says what happens
+    without it)."""
     step(8, "the configuration and the start script")
     port = a.port or 8080
     hip = pc.get("backend") == "hip"
@@ -9625,8 +9635,8 @@ def set_up_ernie(a, prev: dict, quant: str | None = None) -> Path | None:
     """ERNIE-5.5-Flash's steps 1-8: the PC (saguaro-ds4's reach: NVIDIA from Pascal 6.1 on - the P40 path - AMD,
     Linux), the quant this
     PC's VRAM + RAM hold, the context (up to 1M on the elastic caches, docs/ERNIE55.md), the engine (the DeepSeek
-    build), the GGUFs, the pack, the config.  No tuning and no drafter: the engine balances its own split, and the
-    model drafts nothing."""
+    build), the GGUFs, the pack, the config.  No tuning and no DSpark drafter: the engine balances its own split,
+    and what the model drafts is the prompt lookup's alone (docs/ERNIE55.md)."""
     prev_args = prev.get("args") or []
     prev_ctx = int(prev_args[prev_args.index("--max-context") + 1]) if "--max-context" in prev_args[:-1] else None
     quant = quant or choose_ernie_quant(a, prev)

@@ -13691,6 +13691,17 @@ struct Model::Impl {
     }
 
     void cpu_experts_iq(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx, const int* ord) {
+        // (DS4_CPU_STATS: the phases as the EXL3 lane's dispatcher times them - the timing takes the flow off, as
+        //  the dispatcher's does, so the steps' batches are the phases' walls.  ERNIE's IQ experts ran the flow with
+        //  no counters here, so the CPU lane's line printed zeros for every phase (issue #9))
+        static const bool stats = std::getenv("SAGUARO_DS4_CPU_STATS") != nullptr;
+        double tph = stats ? now_ms() : 0.0;
+        auto phase = [&](int i) {
+            if (!stats) return;
+            const double t = now_ms();
+            cpu_ph_ms[i] += t - tph;
+            tph = t;
+        };
         const int E = g.edim(), FF = g.ff, FFh = FF / NH, Eh = E / NH, ne = (int) ents.size();
         const int RB = lane_rows(ne * FFh, 8), RD = lane_rows(ne * Eh, 8);   // rows a job: gate / up, down
         const int GB = (FFh + RB - 1) / RB, DB = (Eh + RD - 1) / RD;
@@ -13743,8 +13754,9 @@ struct Model::Impl {
                     gg::iq_cpu_quant(fm.gu_act, x + (size_t) t * ldx, E, x_act(en, i));
                 }
         }
+        // DS4_CPU_STATS times the phases, so it takes the steps as steps too (as the EXL3 lane's dispatcher does)
         static const bool flow =
-            std::getenv("SAGUARO_DS4_CPU_FLOW") == nullptr || std::atoi(std::getenv("SAGUARO_DS4_CPU_FLOW")) != 0;
+            !stats && (std::getenv("SAGUARO_DS4_CPU_FLOW") == nullptr || std::atoi(std::getenv("SAGUARO_DS4_CPU_FLOW")) != 0);
         static const bool flow_check = flow && std::getenv("SAGUARO_DS4_CPU_FLOW_CHECK") != nullptr;
         const int J0 = ne * GB, J2 = ne * DB;
         // step 0: entry (ord ? ord[j / GB] : j / GB)'s gate / up band j % GB over node X's rows (part X's rows of
@@ -13784,9 +13796,13 @@ struct Model::Impl {
             std::function<void(int)> f[4];
             for (int X = 0; X < NH; ++X) f[X] = [&, X](int j) { step0(X, j); };
             run_nodes(J0, f);
+            phase(0);   // (gate / up)
             for (int j = 0; j < ne; ++j) step1(j);
+            phase(1);   // (the h quantized for the down - the line's "bands" is this step for an IQ expert, whose
+                        //  gate / up writes h whole; phase 3, the EXL3 lane's down bands, an IQ expert has none)
             for (int X = 0; X < NH; ++X) f[X] = [&, X](int j) { step2(X, j); };
             run_nodes(J2, f);
+            phase(2);   // (down)
         };
         if (!flow || ne > kSlots) {
             run_steps();
@@ -27597,6 +27613,10 @@ struct Model::Impl {
         const int D = g.dim, FI = g.inter;
         if (!mv(d, {job(l.dw1, d.x, d.e_dg, T, D, FI), job(l.dw3, d.x, d.e_du, T, D, FI)}, err)) return false;
         situ_mul(d.e_dg, d.e_du, (size_t) T * FI, g.situ_b, g.situ_l, d.e_dh, d.st);
+        // (DS4_PROF: the gate / up and the SiTU in 3's; no routing, no shared expert and no CPU lane - 2 and 4 stay
+        //  empty, the down and the post fall in 5's (issue #9: ERNIE's decode path called prof_mark nowhere))
+        prof_mark(d, 3);
+        prof_mark(d, 4);
         return mv(d, {job(l.dw2, d.e_dh, d.moe_out, T, FI, D)}, err);
     }
     // the latent MoE, host-routed: the routers and fc1 on the device, the picks to the host, the shared expert while the
@@ -27620,6 +27640,8 @@ struct Model::Impl {
         const double tw = now_ms();
         CK(cudaEventSynchronize(d.ev));
         st.gpu_wait_ms += now_ms() - tw;
+        // (DS4_PROF: the routing and the shared expert, the picks' wait for the host included - 2's)
+        prof_mark(d, 2);
         ErnieCombine cm;
         ErnieGather ga;
         uint32_t* pr = prof.data() + (size_t) l.il * g.n_exp;
@@ -27728,6 +27750,8 @@ struct Model::Impl {
                                 vn[i], FF, E));
             if (!mv_n(d, j.data(), (int) j.size(), err)) return false;
         }
+        // (DS4_PROF: the VRAM experts' gate / up, SiTU and down, the picks' grouping on the host before them - 3's)
+        prof_mark(d, 3);
         if (!ents.empty() || rx_go) {
             const double tc = now_ms();
             std::fill(h_part, h_part + (size_t) T * E, 0.0f);
@@ -27780,6 +27804,8 @@ struct Model::Impl {
             }
             CK(cudaMemcpyAsync(d.e_cpu, h_part, (size_t) T * E * 4, cudaMemcpyHostToDevice, s));
         }
+        // (DS4_PROF: the CPU lane's and the helper's calls - ERNIE's decode waits for them here, 4's)
+        prof_mark(d, 4);
         ernie_combine(d.e_ed, cm, ents.empty() && !rx_go ? nullptr : d.e_cpu, T, E, d.e_latsum, s);
         Finish fl;
         fl.w = l.lat_norm;
@@ -27804,6 +27830,10 @@ struct Model::Impl {
             err = "ERNIE-5.5: a tensor-parallel layer, a multi step or a draft block is not covered yet";
             return false;
         }
+        // (DS4_PROF's stages where the DeepSeek layer's sit - 0 between layers, 1 after the attention, 5 after the
+        //  down and the post; 2-4 inside ernie_moe / ernie_dense.  This path called prof_mark nowhere, so ERNIE's
+        //  decode printed zeros for every stage (issue #9))
+        prof_mark(d, 0);
         // the attention: this block's pre / post / comb from the streams (the RMS's epsilon outside the root: -eps)
         hc_mix(d.h, l.hca_fn, H * D, (2 + H) * H, T, -g.eps, d.mix, s);
         hc_split(d.mix, l.hca_scale, l.hca_base, H, g.sinkhorn, g.hc_eps, T, d.a_pre, d.a_post, d.a_comb, s);
@@ -27812,6 +27842,7 @@ struct Model::Impl {
         hc_post(d.ao, d.h, d.a_post, d.a_comb, D, H, T, d.h2, s);
         std::swap(d.h, d.h2);
         if (dump_l != nullptr) dump_layer(d, d.h, 1000 + l.il, p0, T);   // (DS4_DUMP_L: after the attention)
+        prof_mark(d, 1);
         // the FFN
         hc_mix(d.h, l.hcf_fn, H * D, (2 + H) * H, T, -g.eps, d.mix, s);
         hc_split(d.mix, l.hcf_scale, l.hcf_base, H, g.sinkhorn, g.hc_eps, T, d.f_pre, d.f_post, d.f_comb, s);
@@ -27819,6 +27850,7 @@ struct Model::Impl {
         if (!(l.n_exp == 0 ? ernie_dense(l, d, T, err) : ernie_moe(l, d, T, err))) return false;
         hc_post(d.moe_out, d.h, d.f_post, d.f_comb, D, H, T, d.h2, s);
         std::swap(d.h, d.h2);
+        prof_mark(d, 5);
         return true;
     }
 
