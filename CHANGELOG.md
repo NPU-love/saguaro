@@ -19,113 +19,73 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.9 (release candidate rc3, 2026-12-13)
+### Saguaro 1.3.9 (2026-12-14)
 
-- **Fixed: a Qwen4 tool call written inside the thinking was lost.** When the model ended its thinking by writing
-  the end marker as plain text and put the call on the same line, the server kept the call as reasoning: the turn
-  ended with no call (`stop_reason: "stop"`) and the agent's edit was silently dropped. The call is now read as a
-  call. Engines whose end marker is a token of its own (the Qwen4 configs); a plain-text mention of the marker in
-  ordinary reasoning still stays reasoning. Port of Strata #8073.
+**Fixes**
 
+- **Fixed: a Qwen4 tool call written inside the thinking was lost.** When the model ended its thinking by writing the
+  end marker as plain text and put the call on the same line, the server kept the call as reasoning: the turn ended
+  with no call and the agent's edit was silently dropped. The call is now read as a call; a plain-text mention of the
+  marker in ordinary reasoning still stays reasoning. Port of Strata #8073.
+- **Fixed: `SAGUARO_SM61_Q8IL=1` made a Tesla P40's logits non-finite at every position (issue #15).** The interleaved
+  Q8_0 kernel read the one-copy packed Q8_0 matrices (the Qwen4 default on Pascal) as GGUF blocks, so every dot was
+  garbage. The kernel now declines those matrices and they run the packed kernel, bit for bit the switch-off path,
+  with one log line. With the switch on, the output head still uses a different summation order from the default, so
+  answers are not token-identical to the default; speed was flat on a P40 (decode -0.2 %), so the switch stays off
+  by default. Tests: `q8il_one_copy_select_test`, and a one-copy case in `mmvq_il_parity`.
+- **Fixed: a conversation's third turn could re-read the whole prompt from 0** when `SAGUARO_SLOT_GRID` was below 2 and
+  `SAGUARO_CKPT_SPREAD` was 0, if the client left an earlier turn's reasoning out of the history it sent back. The
+  read now goes on from the previous turn's end-of-prompt point.
+- **Fixed: re-opening a per-layer-embedding (PLE) table that lies past the end of its file hung in `close()`**
+  (port of Strata #9493; `ple_reader_test` covers both reader modes).
+- **Fixed: a NaN or near-zero temperature now samples greedily** instead of producing undefined probabilities (port of
+  Strata #9485).
+- **Fixed: a `logit_bias` of -99.99999 was rounded to -100, which bans the token outright.** The engine key now
+  keeps nine significant digits (port of Basalt #2439).
+- **Fixed: a race in the Hy4 / Ling CPU lane when several GPUs called it at once** (port of Project Maya ac58f5ce41;
+  `hy4_lane_concurrent_test`).
+- **IQ1_S and IQ2_XS kernels read packed bytes by shift-and-mask instead of pointer casts** (port of Basalt #2392).
+- **Fixed: a failed conversation-cache write can no longer leave a half-published entry** (port of Strata #9486).
+- **Fixed: `SAGUARO_MTP_DRAFT_PASSES=1` refused to start on a multi-card layer split** ("mtp: incompatible shared
+  weights"). The pass drafter now loads on the card that holds its shared weights, and if its setup still fails the
+  server starts anyway with per-slot MTP drafts and one log line.
 
-- **Fixed: `SAGUARO_MTP_DRAFT_PASSES=1` refused to start on a multi-card layer split** - the pass runner's setup ran
-  on the engine thread's device (the primary's) while the shared dense weights, the expert blobs and the head live on
-  the last stage's card under `--split-layers`, so the drafter's shared-weights check failed ("mtp: incompatible
-  shared weights") and the start ended - mangonel's 4x T4 split refused the switch. The setup now runs under the same
-  `OnDevice` guard the solo drafter's load and the slot drafters' bind already use, so the pass drafter loads where
-  its shared weights are; and a setup that still fails (or a prepare that fails) no longer ends the start - one log
-  line names it and the batch rounds' MTP drafts run slot by slot, a default-off speed switch never stopping a server
-  starting. Single-card and Metal paths are unchanged (the guard is a no-op when the weights are already on the
-  current device). The default stays off; the parity A/B (decode 2/4/8 chats, `=0` vs `=1`, the accepted tokens
-  identical arm for arm) and the split's own load check are the manager's card list.
-- **Card batch 12-13 (card-139), P40 (sm_61): `SAGUARO_DENSE_F32` keeps its sm_61 default - on.** The read A/B the
-  row waited on (Paul's P40, UD-Q4_K_XL): reads +6.8 % at 8K and +7.3 % at 32K, greedy answers byte-equal - on top
-  of the reporter's +4-5 % on UD-Q6_K in beta.1's bullet. `SAGUARO_SM61_DEFAULTS=0` or `SAGUARO_DENSE_F32=0` still
-  keeps the FP16 call.
-- **Card batch 12-13, P40 (sm_61): `SAGUARO_SM61_Q8IL=1` - the sm_61 default stays off.** The batch's one differing
-  answer - with `=1` a two-chat greedy run's chat 0 answers where the default is still thinking - is not the #15
-  garbage (fixed in beta.1; every other arm byte-equal) but the output head's reduction order: at T 2..8 the `=1`
-  arm runs the exact-order IL kernel on the head's separate packed copy while the default arm runs the Pascal packed
-  kernel on the same key (the head is no one-copy key, so the decline does not drop it), and the two orders differ
-  in the last bits - a greedy argmax flips only on a near-tie, which is why exactly one of the batch's answers
-  differed. Speed was flat (decode -0.2 %, reads -0.5/-1.9 %), so the house rule - off unless proved exact AND
-  faster - keeps it off. `docs/SETTINGS.md`'s row and the switch table's "bitwise the per-row kernel" wording gains
-  its missing qualifier (the default on a registered key is the Pascal kernel, not the per-row kernel's) with the
-  q8il-not-exact branch's merge.
-- **Card batch 12-13, mortar (RX 9070 XT): all byte-equal** - `SAGUARO_MTP_DRAFT_PASSES` decode +0.2 %,
-  `SAGUARO_SCHEMA_REFS` decode +0.1 %, `SAGUARO_ZERO_COPY_COMBINE` decode +1.1 % (with `SAGUARO_FUSE_WAIT=0` on
-  both arms, its companion on this box). All three keep their shipped defaults - off - until a second box's figures
-  move them.
-- **Card batch 12-13, the `mtp_q4` / `spec_min_p` run-config keys (the batch's `mtp_q4=head` + `spec_min_p=0.5`
-  arm): -0.8 % decode, not byte-equal.** The keys stay available as opt-in config keys and no default moves - the
-  port never changed one (an empty key drops the flag to the engine's own defaults), and the figure only confirms
-  the keys stay a choice, not a default.
+**Faster**
 
-### Saguaro 1.3.9 (beta.1, unreleased)
+- **Tesla P40 (sm_61): Qwen4 prompt reads use cuBLAS's FP32 kernel for the dense projections (issue #14;
+  `SAGUARO_DENSE_F32=1` joins the sm_61 defaults).** Measured on a P40 with UD-Q4_K_XL: 8K reads 894.6 -> 955.4 tok/s
+  (+6.8 %), 32K reads 908.4 -> 974.3 tok/s (+7.3 %), decode unchanged, greedy answers byte-identical. The issue's
+  reporter measured +4-5 % on 2x P40 with UD-Q6_K. `SAGUARO_DENSE_F32=0` or `SAGUARO_SM61_DEFAULTS=0` turns it off.
+- **Session-file saves are pipelined:** two write buffers and a writer thread, so filling the next block overlaps
+  writing the last (port of Strata #4411).
 
-- **Fixed: `SAGUARO_SM61_Q8IL=1` made the P40's logits non-finite at every position (issue #15)** - the interleaved
-  Q8_0 kernel walked *one-copy* packed Q8_0 matrices (`SAGUARO_Q8_ONE_COPY`, the Qwen4 default on Pascal: only the
-  packed planes are uploaded, and that pointer is the matrix's `native_data`) as GGUF blocks - reading the planes'
-  int8 quant bytes as fp16 block scales, so every dot was garbage. The kernel's arithmetic was never the problem
-  (bitwise the per-row kernel's, `q8il_rows_test`; the reporter's own `mmvq_il_parity` passed - it feeds GGUF-layout
-  weights only): the 1.3.6 note blaming "this card's execution of the batched kernel" was wrong, the pointer was.
-  `native_mmvq_il` now declines any pointer `native_q8_0_planes_of` recognizes (the pure rule
-  `native_mmvq_il_declines_planes`) and runs `native_mmvq`'s packed kernel instead - bitwise the non-IL path's
-  outputs - logging the decline once ("the interleaved Q8_0 kernel declines the one-copy matrices"); the two-copy
-  GGUF layout (`SAGUARO_Q8_PACKED=1`, or `SAGUARO_Q8_ONE_COPY=0`) keeps the kernel. The switch therefore does
-  nothing for one-copy matrices - their rows run the packed kernel whatever it says - and `=1` only opts Q8_0 rows
-  in where the weights are two-copy; the sm_61 default stays off until the manager's P40 check says otherwise.
-  Tests: `q8il_one_copy_select_test` (the decline rule's truth table, off-card, green) and `mmvq_il_parity`'s new
-  one-copy case (bitwise the fallback's at every T and rows choice, the kernel's counter untouched, with the GGUF
-  key beside it keeping the kernel - on-card). An IL variant over the planes is a follow-up idea, not this fix.
-- **The Tesla P40's Qwen4 prompt reads get the dense projections' FP16 GEMMs on cuBLAS's FP32 kernel (issue #14;
-  `SAGUARO_DENSE_F32=1` joins the sm_61 defaults table).** On a Pascal card cuBLAS answers the FP16-operand GEMM with
-  its slow `maxwell_sgemm_fp16_64x64` for most chunk sizes; the switch runs the measured dense shapes - Qwen4's
-  8192x2048, 4096x2048 and 2048x4096, from T 256 / 512 / 4096 - as `cublasSgemm` on exact FP32 copies of the FP16
-  operands. The reporter measured it (2x Tesla P40, Qwen4 UD-Q6_K): 8K reads 1295 -> 1328 and 32K 1433 -> 1511 tok/s
-  (+4-5 %), identical greedy answers. The equality belongs to the cuBLAS build, and `gemm_f32_parity` now covers the
-  Qwen4 shapes to pin it on yours; `SAGUARO_SM61_DEFAULTS=0` or `SAGUARO_DENSE_F32=0` keeps the FP16 call.
-- **Port: non-strict tool-call arguments are repaired against the tool's declared schema before the client sees them
-  (Strata #6315, for their #6285)** - a call written in a shape the schema does not settle - the dominant one, a
-  parameter name missing its plural `s` (`command` for a declared, required array-of-strings `commands`; `query` for
-  `queries`) - reached the client as written, and a client that validates the arguments against the schema dropped the
-  call: one lost turn each. Upstream measured the loss at 7 refusals in 270 tool calls and 9 in 330 (~3 % of agent
-  turns, two agentic runs); on our cards it is not yet measured - the manager's agent-shaped smoke run is the field
-  check. The repair runs on the final parse AND the streamed `tool_args` view, so the streamed call is the call the
-  final event carries (an OpenAI/Anthropic client assembles a call from the deltas and never sees the final event's
-  arguments). No switch: the repair only rewrites arguments the schema already rejects, and the review's
-  DECISION-1 (whether a default-off switch is owed) is the manager's call.
-- **Port: `POST /slots/<id>?action=save|restore` saves and restores a conversation's engine session over HTTP
-  (Strata #9483's server half)** - the engine side already existed (`engines/qfn`'s `SAVE`/`RESTORE` lines and
-  `serve/qfn_engine.py`'s `session_file()` driver, which had no caller); the port adds the missing surface on top of
-  it. It is off unless the operator passes `--slot-save-path DIR` (or the config's `slot_save_path`): without it the
-  surface answers 501 and nothing is ever written; a filename that is a path, holds `..` or a control character, or
-  runs past 255 bytes is refused with a 400 before the engine sees it. The q4lite engine half and the parallel
-  (`BSAVE`/`BRESTORE`) half do not apply - this tree has no strata-q4-lite, and `engines/qfn` refuses session files
-  with `--batch`, so a batch engine's save/restore answers 501 (the same answer upstream gives an engine without
-  `slot_files=1`). Tests: `serve/test_slot_files.py`, 14 OK.
-- **Fixed: a conversation's third turn could re-read the whole prompt from 0 when both grid knobs were off** - with
-  `SAGUARO_SLOT_GRID` below 2 and `SAGUARO_CKPT_SPREAD` at 0 the slot's settle kept no old checkpoint, so a third
-  turn whose re-rendered prompt dropped an earlier turn's reasoning (the chat template keeps it only on and after the
-  last user turn, and an agent client often leaves it out of the history it sends back) diverged below the only
-  checkpoint the turn save keeps and re-read from 0 - the Mac's 12-13 rc9 report, and the same in 1.3.6, not a
-  regression. The GDN recurrence cannot be rewound, only restored, and the re-render still matches up to the previous
-  turn's end-of-prompt point, so the read now goes on from there. Off-card: `slot_grid_test`'s pins and
-  `serve/test_turn3_reasoning_prefix.py`; the card effect (the third turn no longer re-reads) is not yet measured.
-- **Wired: `SAGUARO_MTP_DRAFT_PASSES`, the batched MTP draft passes (Basalt #2022's `MtpPassRunner`), default off** -
-  the machinery merged in 1.3.8's first integration pass was dead code; the switch is now read (default off), the
-  runner is set up beside the slot drafters', `pm_verdict`/`pm_collect` and the idle sites are carried out against
-  1.3.7's one shared decode step, and `refused()` is logged once. Upstream measured +1.32/+3.23/+6.66 % aggregate at
-  2/4/8/16 slots; ours is not yet measured - the manager's card A/B (parity first, then throughput) decides the
-  default. Off-card: `mtp_pass_rows_test`, and the switch is in `serve/env_switches.py` and classified in
-  `tools/test_repeatable_switches.py`.
-- **The release gate grows a soak step, for rc tags by default, and `tools/qwen4/ckpt_reuse_bench.py`** -
-  `--soak` forces it on any ref, `--no-soak` skips it, `--soak-min N` (15-30, default 20): the install's own server,
-  then the bench in a loop for N minutes - the host's slot count + 2 conversations at once (overloaded on purpose),
-  12K-token system prompts, 1.5K tool results, 5-40 s gaps, 8 turns, 1024-token answers - plus the long answer
-  beside it; PASS = no request error, every conversation finished, the engine log clean of the plan's stop lines, the
-  server still answering after the load. `--release` now refuses an rc whose soak step did not pass on every host.
-  Release tooling and docs only - no engine change, no card owed for the port itself.
+**Agents and the API**
+
+- **Tool-call arguments are repaired against the tool's declared schema before the client sees them** (port of
+  Strata #6315 and #9599, including JSON Schema `$ref`). The common case is a parameter name missing its plural `s`
+  (`command` for a required `commands` array), which a validating client would drop. Only arguments the schema
+  already rejects are rewritten, on both the streamed and the final view of the call.
+- **`POST /slots/<id>?action=save|restore`** saves and restores a conversation's engine session over HTTP (port of
+  Strata #9483's server half). Off unless the server is started with `--slot-save-path DIR`; filenames that are
+  paths, hold `..` or control characters, or run past 255 bytes are refused.
+
+**New switches, all off by default**
+
+- **`SAGUARO_MTP_DRAFT_PASSES`**: batched MTP draft passes (Basalt #2022's pass runner) inside the shared decode step.
+  Measured: +0.2 % decode on an RX 9070 XT, output byte-identical.
+- **`SAGUARO_ZERO_COPY_COMBINE`**: the zero-copy combine half of Strata #9539. Measured: +1.1 % decode on an RX 9070 XT
+  and +0.6 % on 4x T4, within noise on a P40, output byte-identical on all three.
+- **`mtp_q4` and `spec_min_p` run-config keys** (port of Strata #9404). Measured: -0.8 % decode with
+  `mtp_q4=head` + `spec_min_p=0.5`, and the output changes, so they stay opt-in.
+
+**Release tooling**
+
+- **The release gate runs a load soak for every release candidate** (`--soak`, `--no-soak`, `--soak-min 15-30`,
+  default 20 minutes): more conversations than the host has slots, long agent-style prompts with gaps between turns,
+  plus one long answer. It passes only with no request errors, every conversation finished, a clean engine log and
+  the server still answering. `--release` refuses a candidate whose soak did not pass on every host. Load generator:
+  `tools/qwen4/ckpt_reuse_bench.py`.
+- Test builds are now tagged `vX.Y.Z-beta.N`; `-rcN` is kept for real release candidates.
 
 ### Saguaro 1.3.8 (2026-12-13)
 
