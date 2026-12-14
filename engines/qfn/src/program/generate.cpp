@@ -7182,6 +7182,15 @@ int main(int argc, char** argv) {
         plan_limits.mtp_active_max = piped_mtp_max;
         plan_limits.copy_drafts = o.suffix_draft > 0 ? std::min(o.spec, (int) strata::kernels::kVerifyMaxT) - 1 : 0;
         plan_limits.copy_active_max = 1;
+        // SAGUARO_SFX_SKIP=1 (default off; Basalt #2403's port): a round whose prompt lookup holds a long reliable
+        // match (SuffixDrafter::replaces_launch) skips the slot's next MTP drafter launch, and the lookup carries
+        // the window instead (window_plan's sfx_skip).  Verification is exact for any window size, so the greedy
+        // tokens are identical on vs off - it moves speed only (the skip's own shape: Basalt measured 87-93% of
+        // windows skipped on copy-heavy traffic).  Needs --suffix-draft's copy drafts to carry the window.
+        plan_limits.sfx_skip = plan_limits.copy_drafts > 0 &&
+                               [] { const char* v = std::getenv("SAGUARO_SFX_SKIP"); return v != nullptr && std::atoi(v) == 1; }()
+                                   ? 1
+                                   : 0;
     }
     if (batch_mtp && o.batch > 0)
         std::fprintf(stderr, "saguaro generate: --batch-mtp: %d group%s of %d slots: up to %d drafts for a conversation alone, %d each "
@@ -16586,15 +16595,19 @@ vs.d_skip_usage = gs.d_skip_usage;
                 m.n_prompt = (int64_t) sl.lane_ids.size() - sl.p;
                 return m;
             }
-            if (!batch_mtp || !sl.draft_ready) return m;
-            m.draft = sl.draft.data();
-            m.n_draft = sl.n_draft;
-            m.n_sure = std::min(sl.n_draft, slot_mtp[(size_t) b]->sure_drafts());
-            if (plan_limits.copy_drafts > 0 && active_total() <= plan_limits.copy_active_max) {
+            if (!batch_mtp) return m;
+            // the text is followed even while no drafts are ready: a launch the lookup skipped (SAGUARO_SFX_SKIP)
+            // leaves the slot without drafts and the lookup carries its window (window_plan's sfx_skip)
+            if (plan_limits.copy_drafts > 0 && active_total() <= plan_limits.copy_active_max &&
+                (sl.draft_ready || plan_limits.sfx_skip > 0)) {
                 slot_text[(size_t) b].follow(sl.ids, sl.x, sl.t0.time_since_epoch().count());
                 m.text = &slot_text[(size_t) b].drafter();
                 m.text->set_burst_active(policy.burst_active());
             }
+            if (!sl.draft_ready) return m;
+            m.draft = sl.draft.data();
+            m.n_draft = sl.n_draft;
+            m.n_sure = std::min(sl.n_draft, slot_mtp[(size_t) b]->sure_drafts());
             return m;
         };
         // a window of one conversation as the draft policy learns from it: its rows and what they cost.  Not one beside a
@@ -16613,7 +16626,13 @@ vs.d_skip_usage = gs.d_skip_usage;
             PlanRound u;
             bool reading = in_prompt_read;
             for (const BSlot& b : bs) reading = reading || b.reading;
-            if (reading || active_total() != 1 || bs[(size_t) L.rows[0]].lane || !bs[(size_t) L.rows[0]].draft_ready) return u;
+            // Basalt #2403's shape: the policy learns from a window whose launch the lookup skipped too (its copy
+            // rows), or the lookup rate freezes at the value that started the skipping and a bad decision can never
+            // be unlearned - a lookup window is a window the rate must see.  The switch off, only a drafted window
+            // is learned from, as before.
+            if (reading || active_total() != 1 || bs[(size_t) L.rows[0]].lane ||
+                !(bs[(size_t) L.rows[0]].draft_ready || (plan_limits.sfx_skip > 0 && L.copy[member])))
+                return u;
             u.rows = L.n[member];
             u.match = L.match[member];
             u.copy = L.copy[member];
@@ -18633,6 +18652,7 @@ vs.d_skip_usage = gs.d_skip_usage;
         int64_t pm_prop = 0, pm_acc = 0;   // drafts verified, accepted
         int64_t pm_rowsum = 0, pm_drafts_n = 0, pm_gaps = 0;
         double pm_win_ms = 0.0, pm_draft_ms = 0.0, pm_gap_ms = 0.0;   // launch -> picks, picks -> drafts in, drafts in -> next launch
+        int64_t sfx_skips = 0, sfx_launches = 0;   // SAGUARO_SFX_SKIP: drafter launches the lookup skipped / made
         // per slot: the last window's residual rows are copied for its drafter (the last stage's next window, which
         // overwrites them, waits for it)
         std::vector<cudaEvent_t> rows_ev(bs.size(), nullptr);
@@ -18853,9 +18873,30 @@ vs.d_skip_usage = gs.d_skip_usage;
             // stay as they are; the round launches after the loop (one round per window, the runner's).
             strata::core::MtpPassRunner::Round pround;
             std::vector<int> pt;
+            bool sfx_skipped = false;   // SAGUARO_SFX_SKIP: a slot's launch the lookup replaced this round
             for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t) {
                 const int b = G.slot[t];
                 if (L.first[t] < 0 || !bs[(size_t) b].active) continue;
+                // SAGUARO_SFX_SKIP (Basalt #2403's port): the next window's drafter launch is skipped when prompt
+                // lookup already holds a long reliable match at the new tail - the window is carried by the lookup
+                // (window_plan's sfx_skip), the group's next window starts at once, and the policy still learns from
+                // this round below.  Verification is exact for any window size: the greedy tokens are identical.
+                if (plan_limits.sfx_skip > 0 && !lane_w[t] && plan_limits.copy_drafts > 0 &&
+                    live <= plan_limits.copy_active_max) {
+                    BSlot& sl = bs[(size_t) b];
+                    slot_text[(size_t) b].follow(sl.ids, sl.x, sl.t0.time_since_epoch().count());
+                    strata::spec::SuffixDrafter& td = slot_text[(size_t) b].drafter();
+                    int32_t sbuf[strata::kernels::kVerifyMaxT] = {};
+                    const int k = td.propose(strata::spec::SuffixDrafter::fill_tokens(plan_limits.rows), sbuf);
+                    const int m = td.last_match();
+                    if (strata::spec::SuffixDrafter::replaces_launch(m, k, plan_limits.rows,
+                                                                     policy.lookup_rate(m) >= 0.90, false)) {
+                        sfx_skipped = true;
+                        G.round_kept = keep[b];
+                        ++sfx_skips;
+                        continue;   // no residual copy, no launch: the drafter's cells resume at the next window
+                    }
+                }
                 strata::core::MtpDrafter& d = *slot_mtp[(size_t) b];
 #if !defined(SAGUARO_GPU_METAL)
                 cudaEvent_t& ev = rows_ev[(size_t) b];
@@ -18892,6 +18933,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                     pround.a.push_back(keep[b] - 1);
                     pround.t.push_back(L.n[t]);
                     pt.push_back(t);
+                    ++sfx_launches;   // the round launches after the loop (one launch per member either way: the
+                                      // runner's passes when round_drafts carries the window, slot by slot when not)
                     continue;
                 }
                 // alone, a draft is made only while the one before it clears --spec-min-p; beside others all at once
@@ -18903,6 +18946,16 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
                 G.dpend[t] = true;
                 ++G.drafting;
+                ++sfx_launches;
+            }
+            // Basalt #2403's shape: a round whose launch the lookup skipped is a window the policy learns from too
+            // (its own rows and accepts, as a landed round's lesson), or the lookup rate freezes at the value that
+            // started the skipping and a bad decision can never be unlearned.  Nothing is in flight for the group,
+            // so the lesson is taken here rather than at pm_collect's landing.
+            if (sfx_skipped && G.drafting == 0) {
+                G.landed = Clock::now();
+                learn_round(G.round, G.round_kept,
+                            std::chrono::duration<double, std::milli>(G.landed - G.started).count());
             }
             if (!pround.dr.empty()) {
                 // the round's uniform draft count, or -1: the window goes slot by slot (the per-slot path is the
@@ -19385,6 +19438,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                                  100.0 * (double) pm_acc / (double) std::max<int64_t>(pm_prop, 1), (long long) bt_windows,
                                  (double) pm_rowsum / w, pm_win_ms / w, pm_draft_ms / (double) std::max<int64_t>(pm_drafts_n, 1),
                                  (double) (pm_rowsum - pm_prop + pm_acc) / w);
+                if (plan_limits.sfx_skip > 0 && sfx_skips + sfx_launches > 0)   // SAGUARO_SFX_SKIP's skip rate
+                    std::fprintf(stderr, "saguaro batch (pipelined): SAGUARO_SFX_SKIP: %lld of %lld drafter launches "
+                                         "skipped by prompt lookup (%.1f%%)\n", (long long) sfx_skips,
+                                 (long long) (sfx_skips + sfx_launches),
+                                 100.0 * (double) sfx_skips / (double) (sfx_skips + sfx_launches));
                 const double e_vram = (double) (drive.d.cache_hits - bt_hits0), e_pcie = (double) (drive.d.offload_entries - bt_off_ent0),
                              e_cpu = (double) (drive.d.multi_entries - bt_cpu_ent0), e_all = std::max(e_vram + e_pcie + e_cpu, 1.0);
                 std::fprintf(stderr, "saguaro batch: ms/window: launch to picks %.2f (CUDA0 GPU-reach wait %.2f + CPU experts %.2f), "
@@ -19397,6 +19455,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                              (long long) bt_adapt_rounds, (long long) bt_adapt_swaps);
                 pm_acc = pm_prop = pm_rowsum = pm_drafts_n = pm_gaps = 0;
                 pm_win_ms = pm_draft_ms = pm_gap_ms = 0.0;
+                sfx_skips = sfx_launches = 0;
                 bt_adapt_rounds = bt_adapt_swaps = 0;
                 for (PGroup& G : pg) G.landed = {};
                 for (int k = 0; k < n_pipe; ++k) {

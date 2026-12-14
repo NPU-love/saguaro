@@ -79,6 +79,8 @@ REVIEW: dict[str, str] = {
     "SAGUARO_ROUTE_PRIOR": "forced off: the router's top-10 stands, never re-picked (turbo_repick_on)",
     "SAGUARO_ROUTE_RESIDENT": 'forced off: the same re-pick (turbo_repick_on)',
     "SAGUARO_ROUTE_RESIDENT_MTP": "forced off: the MTP draft's router residency bias - it changes the output (generate.cpp)",
+    "SAGUARO_SFX_SKIP": 'inert: --repeatable pins batch 0, so no batch slots exist and the pump that reads it never '
+                        'runs (the skip lives in the batch pump alone)',
     "SAGUARO_SLOT_ADMIT_MULTI": 'inert: no slots for admitted reads to go beside',
     "SAGUARO_SLOT_TAKEOVER": 'inert: --repeatable pins batch 0, so no batch slots exist and no read ever hands one '
                              'over (the takeover, its parallel gives and its worker never run)',

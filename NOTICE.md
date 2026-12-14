@@ -138,6 +138,12 @@ include/maya/spec/suffix_drafter.hpp (with src/spec/suffix_drafter_test.cpp's un
 (MIT License, Copyright (c) 2026 Jesús Gulfo - https://github.com/jesdga95/basalt, commits 97bf1f16, d7558e4e and
 f790236b).
 
+The drafter-launch skip (SAGUARO_SFX_SKIP, default off) ports Basalt PR #2403's shape - the window-room fill test
+(SuffixDrafter::fill_tokens), the shared replaces_launch() predicate with its grammar gate, and the policy learning
+from skipped rounds - from jesdga95/basalt (MIT License, Copyright (c) 2026 Jesús Gulfo, commits 269f5f2154,
+c762ada1d3 and 0f76aa5c8a): engines/qfn's include/strata/spec/suffix_drafter.hpp, include/strata/program/
+window_plan.hpp and src/program/generate.cpp's batch pump.
+
 PLE reader robustness (engines/qfn/src/ngram/ple_reader.cpp and its selftest): ported from Basalt
 (https://github.com/jesdga95/basalt, MIT License, Copyright (c) 2026 Jesús Gulfo), commit ce7c648a's PLE reader
 fixes - the row cache inserts with a single lookup, a row straddling two pages is planned as one slice per page so
