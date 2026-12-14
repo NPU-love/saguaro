@@ -143,6 +143,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/program/prefill_plan.hpp"
 #include "strata/program/draft_kv_plan.hpp"
 #include "strata/program/message_boundary.hpp"
+#include "strata/program/root_boundary.hpp"   // Strata #9729: the system-prompt root's leading-run end
 #include "strata/program/read_progress.hpp"
 #include "strata/program/tier_stats.hpp"
 #include "strata/program/slot_grid.hpp"
@@ -14162,6 +14163,14 @@ vs.d_skip_usage = gs.d_skip_usage;
             // #3090).  Its length comes from the conversation itself (conv_cache.hpp), scanned once, and only
             // when something must leave
             int64_t root_len = -1;
+            // SAGUARO_CACHE_ROOT_RUN (Strata #9729, on by default; =0 for the first-boundary scan): the same switch
+            // the read-side root scan takes, so the root retention PINS is the root the read SAVED - the end of the
+            // run of leading same-role turns rather than merely the first boundary (Qwen4's segment encoder writes
+            // the client's system prompt as its own turn after the header + tools; see root_boundary.hpp).
+            static const bool root_run = [] {
+                const char* e = std::getenv("SAGUARO_CACHE_ROOT_RUN");
+                return e == nullptr || std::atoi(e) != 0;
+            }();
             // SAGUARO_CKPT_SPREAD (off by default; Ken 12-02): Q11 - keep the chain SPREAD (the newest two message starts, one
             // checkpoint every N tokens back to the start, the pins and the root) instead of the newest few, so a
             // prompt that diverges anywhere re-reads ~N tokens, not the conversation.  Off: the cap + victim rules.
@@ -14175,8 +14184,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                         for (size_t i = 0; i < checks.size(); ++i) pin_flags[i] = checks[i].pinned;
                         break;
                     }
-                const int64_t chain_root = strata::program::conv_cache::root_length(cur.data(), cur.size(),
-                                                                                     o.turn_token, o.prompt_cache_root);
+                const int64_t chain_root = strata::program::conv_cache::root_length(
+                    cur.data(), cur.size(), o.turn_token, o.prompt_cache_root, root_run);
                 const size_t root_i = strata::program::conv_cache::root_index(lens.data(), lens.size(), chain_root);
                 const std::vector<size_t> keep =
                     strata::core::spread_keep(lens.data(), lens.size(), spread, 2, pin_flags.get(), root_i);
@@ -14214,7 +14223,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 for (const ConvCheckpoint& k : checks) lens.push_back((int64_t) k.ids.size());
                 if (root_len < 0)
                     root_len = strata::program::conv_cache::root_length(cur.data(), cur.size(), o.turn_token,
-                                                                        o.prompt_cache_root);
+                                                                        o.prompt_cache_root, root_run);
                 const size_t root_i = strata::program::conv_cache::root_index(lens.data(), lens.size(), root_len);
                 const size_t victim = o.prompt_cache_spread
                     ? strata::program::conv_cache::spread_victim(lens.data(), stamps.data(), stamps.size(),
@@ -27187,15 +27196,30 @@ vs.d_skip_usage = gs.d_skip_usage;
             // which the retention policy pins (conv_cache.hpp), so the next new chat reads only what comes after it.
             // (PR #65, code-martin.)  Only for a system prompt of --prompt-cache-root tokens or more: a small one
             // is cheaper to read again than the extra part costs (~0.3 s).
+            // SAGUARO_CACHE_ROOT_RUN (Strata #9729, on by default; =0 for the first-boundary scan): the root is the
+            // end of the run of LEADING SAME-ROLE turns, not merely the first boundary.  A template that folds the
+            // client's system prompt into the header turn (serve/chat_golden.json's shape) has one leading turn, so
+            // this is that turn's one boundary - the same root as before.  Qwen4-35B-A3B's segment encoder
+            // (serve/qwen4_encoding.py) instead writes the client's system prompt as its OWN turn after the header +
+            // tools turn, and the first boundary would leave it out of the root for every new chat to re-read
+            // (Strata #7919); leading_run_end (root_boundary.hpp) walks past the whole run.  The retention policy's
+            // root_length takes the same switch, so the root this read saves and the root retention pins agree.
+            static const bool root_run = [] {
+                const char* e = std::getenv("SAGUARO_CACHE_ROOT_RUN");
+                return e == nullptr || std::atoi(e) != 0;
+            }();
             const int64_t last_turn = turn_at;   // ckpt=0 drops the split there, the root is still looked for before it
             if (!req_ckpt) turn_at = -1;
             int64_t root_at = -1;
-            if (o.prompt_cache > 0 && o.turn_token >= 0 && o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0))
-                for (int64_t i = 1; i < last_turn; ++i)
-                    if (ids[(size_t) i] == o.turn_token) {
-                        if (i >= o.prompt_cache_root) root_at = i;
-                        break;
-                    }
+            if (o.prompt_cache > 0 && o.turn_token >= 0 && o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0)) {
+                int64_t found = -1;
+                if (root_run)
+                    found = strata::program::leading_run_end(ids.data(), ids.size(), o.turn_token, last_turn);
+                else
+                    for (int64_t i = 1; i < last_turn; ++i)
+                        if (ids[(size_t) i] == o.turn_token) { found = i; break; }
+                if (found >= o.prompt_cache_root) root_at = found;
+            }
             static const bool message_checkpoint = [] {
                 const char* e = std::getenv("SAGUARO_CACHE_MESSAGE_BOUNDARY");
                 return e != nullptr && std::atoi(e) != 0;
