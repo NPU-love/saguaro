@@ -17,6 +17,8 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
+#include <atomic>
+#include <thread>
 
 namespace strata::platform {
 
@@ -264,6 +266,44 @@ void advise_willneed(int fd, uint64_t offset, uint64_t bytes) {
 #endif
 }
 #endif
+
+void prefault_writable(void* p, uint64_t bytes, int threads) {
+    if (p == nullptr || bytes == 0) return;
+#if defined(_WIN32)
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    const uint64_t page = si.dwPageSize != 0 ? si.dwPageSize : 4096;
+#else
+    const long ps = sysconf(_SC_PAGE_SIZE);
+    const uint64_t page = ps > 0 ? (uint64_t) ps : 4096;
+#endif
+    uint8_t* const base = (uint8_t*) p;
+    // 8 MiB chunks - the loader's own chunk size - taken from one counter, so uneven threads cost nothing.
+    // The byte is zero: a fresh mapping reads zero, so the region's bytes are what they were (see the header).
+    constexpr uint64_t kChunk = 8ull << 20;
+    const uint64_t chunks = (bytes + kChunk - 1) / kChunk;
+    auto touch = [&](uint64_t lo, uint64_t hi) {
+        for (uint64_t at = lo; at < hi; at += page) base[at] = 0;
+    };
+    if (threads < 2 || chunks < 2) {
+        touch(0, bytes);
+        return;
+    }
+    std::atomic<uint64_t> next{0};
+    std::vector<std::thread> pool;
+    auto worker = [&] {
+        for (;;) {
+            const uint64_t c = next.fetch_add(1, std::memory_order_relaxed);
+            if (c >= chunks) break;
+            const uint64_t lo = c * kChunk;
+            touch(lo, bytes - lo < kChunk ? bytes : lo + kChunk);
+        }
+    };
+    pool.reserve((size_t) threads - 1);
+    for (int t = 1; t < threads; ++t) pool.emplace_back(worker);
+    worker();
+    for (std::thread& th : pool) th.join();
+}
 
 ProcIo proc_io_sample() {
     ProcIo r;

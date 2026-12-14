@@ -422,3 +422,20 @@ without session files or running parallel requests, and the wait-then-503 for a 
 not ported: this tree has no strata-q4-lite - the Qwen4 engine (engines/qfn) already writes its own session files
 (SAVE / RESTORE, driven here by serve/qfn_engine.py's session_file) and refuses them with --batch, so the parallel
 half (/slots/N, /slots/auto into a named slot, BSAVE / BRESTORE) waits on that engine work.
+
+Pinned-arena prefault (engines/qfn): SAGUARO_ARENA_PREFAULT / SAGUARO_ARENA_PREFAULT_THREADS - a fresh expert
+arena of 8 GiB or more is populated by touching its pages from several threads before the serial lock (mlock /
+VirtualLock) walks it: include/strata/platform/memory.hpp's prefault_writable and src/platform/memory.cpp's
+implementation, wired into the arena's serial-lock paths in src/core/pinned.cu (the UMA working-set lock, the
+sliced and refused-registration fallbacks, the pin-by-need holes; register_now's `fresh` flag keeps the
+fill-then-register path - whose pages the readers already hold - out of it), pinned by platform_memory_test -
+ported in idea from ikawrakow/ik_llama.cpp PR #3096 (commit 3fb19c50e710; ik_llama.cpp is a llama.cpp fork -
+MIT License, Copyright (c) the ggml authors, https://github.com/ggml-org/llama.cpp): upstream measured a single
+MADV_POPULATE_WRITE-style populate serialising at ~40 GB/s whatever the thread count against ~120 GB/s for
+pages touched from several (387 GiB: 10.7 s -> 3.4 s).  No upstream code was copied - the helper, the switch
+and the wiring are this tree's, and the switch is opt-in (default off): this tree's default load path already
+faults the arena's pages in through the parallel load readers, so the switch is for the serial-lock paths.
+The same PR's second half - 8-thread interleaved 64 MiB O_DIRECT split reads of tensors >= 16 GiB - has no
+counterpart to port: this tree's expert loader reads no single range that large (the bulk loads run per layer,
+per expert and per NUMA node on several threads, and the 26.8 GiB PLE table is read row by row through
+platform::DirectFile's O_DIRECT pool), so neither half was taken (REPORT-faster-cold-load.md).

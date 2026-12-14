@@ -98,6 +98,45 @@ uint64_t free_huge_bytes() {
 }
 #endif
 
+// #I9 (ik_llama #3096, ported in idea): SAGUARO_ARENA_PREFAULT=1 prefaults a FRESH arena's pages from several
+// threads before the serial lock (mlock / VirtualLock) walks it - upstream measured that serial populate
+// (MADV_POPULATE_WRITE and its kin) at ~40 GB/s whatever the thread count, against ~120 GB/s for pages touched
+// from several (387 GiB: 10.7 s -> 3.4 s); the lock that follows then finds the pages resident and only pins
+// them.  Opt-in like SAGUARO_PARALLEL_LOAD: the default path's pages are already faulted in by the parallel
+// readers, and the registration's own walk is paced behind the fill (SAGUARO_PARALLEL_LOAD_REGISTER=overlap),
+// so this is for the arena's serial-lock paths - the UMA/working-set lock, the sliced and refused-registration
+// fallbacks, the pin-by-need holes.  SAGUARO_ARENA_PREFAULT_THREADS sets the width (default 8, clamped 1..32;
+// =1 touches serially, upstream's restore shape).  Only regions of 8 GiB or more (upstream's threshold); the
+// fill registers its arena first (register_filled), whose pages the readers already hold - never prefaulted.
+constexpr uint64_t kPrefaultMinBytes = 8ull << 30;
+
+bool arena_prefault_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("SAGUARO_ARENA_PREFAULT");
+        return v != nullptr && v[0] == '1';
+    }();
+    return on;
+}
+
+int arena_prefault_threads() {
+    static const int n = [] {
+        const char* v = std::getenv("SAGUARO_ARENA_PREFAULT_THREADS");
+        const int x = v != nullptr && v[0] != '\0' ? std::atoi(v) : 8;
+        return x < 1 ? 1 : (x > 32 ? 32 : x);
+    }();
+    return n;
+}
+
+void prefault_before_lock(void* base, uint64_t bytes, std::string& note) {
+    if (base == nullptr || bytes < kPrefaultMinBytes || !arena_prefault_on()) return;
+    const int n = arena_prefault_threads();
+    strata::platform::prefault_writable(base, bytes, n);
+    char buf[192];
+    std::snprintf(buf, sizeof buf, "; prefaulted %.1f GiB on %d %s before the lock (SAGUARO_ARENA_PREFAULT)",
+                  (double) bytes / 1073741824.0, n, n == 1 ? "thread" : "threads");
+    note += buf;
+}
+
 // A 2 MB-aligned reservation.  Large pages first, then the largest alignment the OS will give us for free.
 // A non-empty shared_file instead maps one file whose first 4 KiB identify the pack and whose remaining bytes
 // are the resident arena.  This shared-file layout is intended for tmpfs (/dev/shm); hugetlbfs would need
@@ -460,7 +499,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
 
     // Register with CUDA BEFORE any page is touched: cudaHostRegister pins what is resident now, and a region
     // that has already been faulted in page by page is far more expensive to register and may fail outright.
-    register_now(bounds, max_pinned_bytes);
+    register_now(bounds, max_pinned_bytes, /*fresh=*/true);
 }
 
 PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds, FillFirst, uint64_t max_pinned_bytes)
@@ -477,7 +516,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds, Fi
 
 void PinnedArena::register_filled() { register_now(bounds_, fill_first_cap_); }
 
-void PinnedArena::register_now(const std::vector<uint64_t>& bounds, uint64_t max_pinned_bytes) {
+void PinnedArena::register_now(const std::vector<uint64_t>& bounds, uint64_t max_pinned_bytes, bool fresh) {
     const uint64_t bytes = capacity;
     if (base && arena_no_register()) {
         // 153-igpu (UMA mode): nothing is registered; the whole arena stays resident through the working-set lock instead
@@ -486,6 +525,7 @@ void PinnedArena::register_now(const std::vector<uint64_t>& bounds, uint64_t max
         if (backing == PageBacking::LargePages) {
             note = "large pages are resident without a lock; " + note;
         } else if (env == nullptr || std::string(env) != "0") {
+            if (fresh) prefault_before_lock(base, bytes, note);   // #I9: the serial mlock's pages, touched in parallel first
             const strata::platform::LockResult lr = strata::platform::lock_resident((uint8_t*) base, bytes);
             locked_bytes = lr.locked_bytes;
             note = lr.note + "; " + note;
@@ -547,6 +587,7 @@ void PinnedArena::register_now(const std::vector<uint64_t>& bounds, uint64_t max
                 if (backing == PageBacking::LargePages) {   // #779: large pages cannot be paged out: nothing to lock
                     note = "large pages are resident without a lock; " + note;
                 } else if (env == nullptr || std::string(env) != "0") {
+                    if (fresh) prefault_before_lock((uint8_t*) base + registered_bytes, bytes - registered_bytes, note);   // #I9
                     const strata::platform::LockResult lr =
                         strata::platform::lock_resident((uint8_t*) base + registered_bytes, bytes - registered_bytes);
                     locked_bytes = lr.locked_bytes;
@@ -575,6 +616,7 @@ void PinnedArena::register_now(const std::vector<uint64_t>& bounds, uint64_t max
             if (backing == PageBacking::LargePages) {       // #779: large pages cannot be paged out: nothing to lock
                 note = "large pages are resident without a lock; " + note;
             } else if (env == nullptr || std::string(env) != "0") {
+                if (fresh) prefault_before_lock(base, bytes, note);   // #I9
                 const strata::platform::LockResult lr = strata::platform::lock_resident(base, bytes);
                 locked_bytes = lr.locked_bytes;
                 note = lr.note + "; " + note;
@@ -667,6 +709,9 @@ PinnedArena::PinnedArena(uint64_t bytes, ByNeed, const std::vector<std::pair<uin
         locked_ranges.clear();
     } else {
         for (const auto& r : locked_ranges) holes.emplace_back((uint8_t*) base + r.first, r.second);
+        // #I9: this constructor runs before the load - the holes are fresh, so the serial mlock's pages may be
+        // touched from several threads first (prefault_before_lock gates on the switch and the 8 GiB floor)
+        for (const auto& h : holes) prefault_before_lock(h.first, h.second, note);
         const strata::platform::LockResult lr = strata::platform::lock_resident_ranges(holes);
         locked_bytes = lr.locked_bytes;
         note = lr.note + " (" + std::to_string(hole_bytes >> 20) + " MiB of holes); " + note;
@@ -709,6 +754,8 @@ void PinnedArena::register_slices(std::atomic<int>& ready) {
         if (backing == PageBacking::LargePages) {           // #779: large pages cannot be paged out: nothing to lock
             note = "large pages are resident without a lock; " + note;
         } else if (env == nullptr || std::string(env) != "0") {
+            // no #I9 prefault here: this thread runs beside the load's readers, which may be writing these very
+            // pages - a prefault's writes would race the fill's
             const strata::platform::LockResult lr =
                 strata::platform::lock_resident((uint8_t*) base + registered_bytes, capacity - registered_bytes);
             locked_bytes = lr.locked_bytes;
