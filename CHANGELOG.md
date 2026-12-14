@@ -19,6 +19,43 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
+### Saguaro 1.3.10 (beta.1, unreleased)
+
+- **New opt-in `SAGUARO_Q8_ONE_COPY=1` on RDNA4 (gfx12): the packed Q8_0 copy becomes the only copy of the eligible
+  dense Q8_0 matrices.** The gfx12 packed-kernel default keeps a second, packed copy of Qwen4's 50 dense Q8_0
+  matrices (+510 MiB), which cut the expert cache 3922 -> 3658 slots; with the switch the loader uploads only the
+  packed planes and gives that VRAM back to the expert cache. Per-matrix, and opt-in only on the HIP path; the
+  prompt path's quantized MMQ (`SAGUARO_DENSE_MMQ=1`) has no planes reader, so matrices stay two-copy while it is
+  on. Default off; the card A/B is not yet measured.
+- **New opt-in `SAGUARO_SFX_SKIP=1`: the batch pump can skip an MTP draft launch when the prompt-lookup drafter
+  holds a long reliable match** (port of Basalt #2403). A slot whose lookup match clears the floor (the 2xLONG_ORDER
+  match floor, the window's own room, the policy's trust at lookup_rate >= 0.90) replaces its next neural draft
+  launch with the lookup's proposal; the plan follows the text while drafts are not ready, a skipped round's lesson
+  is taken at the verdict, and the idle line reports the skip rate. Only fires at copy_active_max 1; default off;
+  the four-arm card A/B (skip off/on crossed with `SAGUARO_MTP_DRAFT_PASSES` off/on, greedy answers byte-equal,
+  decode not slower) is not yet measured.
+- **New opt-in `SAGUARO_GRID_PAD=1`: the native MMVQ and bf16 launch grids pad on RDNA4** (port of Strata #2492).
+  A grid that sits just under a whole multiple of the device's wave slots (a 4095-block decode grid on a 4096-slot
+  device, for one) pads up, and the padded workgroups exit before row indexing, so greedy answers stay
+  byte-identical; the packed Q8_0/Q6_K family is deliberately left unpadded. Upstream measured +14.6-22 % on these
+  launches on RDNA4 cards; not yet measured on our stack. Default off.
+- **Fixed: every new chat re-read the client's system prompt.** The prompt cache's root checkpoint - the point a new
+  chat of the same client mounts through instead of re-reading - was named by the first turn boundary after token 0,
+  but Qwen4's segment encoder writes the client's system prompt as its OWN turn after the header + tools turn, so
+  the root left it out (Strata #9729). The root is now the end of the run of leading same-role turns, and the
+  retention policy pins the same root the read saved; `SAGUARO_CACHE_ROOT_RUN=0` restores the first-boundary scan.
+  The card effect (the re-read saved) is not yet measured.
+- **Tools: the card batch runner (`bench/card-138/`) runs the card A/B batch end to end.** It turns production off
+  per host before the first load, re-checks before every load and restores it at the end or on any failure; a
+  failed load marks its ports FAIL-LOAD instead of ending the batch; and the keep/drop verdict reads all four
+  figures - decode, the 8K/32K reads and the resumed TTFT: a port that wins reads by >= 3 % beyond the noise band
+  with decode flat is KEEP-WIN, one that loses any figure beyond the band is the DROP candidate. Its 36-check unit
+  test runs CPU-only.
+- **Tools: `tools/qwen4/engram_check.py` checks a PLE-table GGUF against the engine loader's contract** (header-only
+  Python, no engine, no GPU): the exact-name lookup, the format set, the row-byte geometry at both widths and the
+  file's size/offset arithmetic as `PleTable::open` demands them. `--flash-next` checks the 160-wide geometry and
+  `--selftest` runs synthetic accept/refusal cases.
+
 ### Saguaro 1.3.9 (2026-12-14)
 
 **Fixes**
