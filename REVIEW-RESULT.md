@@ -1,135 +1,161 @@
-# REVIEW-RESULT - faster-cold-load
+# REVIEW-RESULT - faster-cold-load (round 2, after the fixes)
 
-**VERDICT: FIX-FIRST** - one correctness bug in the new wiring (MEDIUM-1: the prefault zeroes a re-bound
-shared arena, which a peer engine may be serving from). The port itself is otherwise sound: the feature-off
-path is byte-identical, the report's DOES-NOT-APPLY verdicts are corroborated by the cited code, and every
-named test re-ran green here. The fix is one line; everything else is a nit or an info.
+**VERDICT: MERGE** - every round-1 finding is fixed and verified in the tree: MEDIUM-1 (the prefault
+zeroing a re-bound shared arena) by propagating reserve()'s freshness (3c6cf03f7c), NIT-2 (std::terminate on
+thread-creation failure) by the try/catch serial-touch fallback (68f45f841e), NIT-1 (the report's note string)
+and NIT-3 (the "three constructors" phrasing) in 942e2a1e22. No new correctness findings; the feature-off path
+stays byte-identical and every CPU-only test reproduces here. Two INFOs below, neither needing action.
 
-Reviewed `git diff bb4060d8ad..HEAD` (2 commits: 78a5a01a52 the code, c106061cad the report; 9 files,
-+415/-4) read-only against PLAN-faster-cold-load.md and REPORT-faster-cold-load.md. No GPU touched: no CUDA/HIP
-test binary, no engine, no nvidia-smi; the platform TUs were built with g++ only.
+Reviewed `git diff bb4060d8ad9b2a6fd36d512b2cfeb6c4be53054b..HEAD` (7 commits: 78a5a01a52 the port,
+c106061cad the report, c8a501a262 the round-1 review, 3c6cf03f7c + 68f45f841e + 942e2a1e22 the fixes,
+befb78c3ba FIX-REPORT; 11 files, +717/-166) read-only against PLAN-faster-cold-load.md,
+REPORT-faster-cold-load.md and FIX-REPORT.md. No GPU touched: no CUDA/HIP test binary, no engine, no
+nvidia-smi; the platform TUs were built with g++ only (no nvcc in this container, as round 1 recorded).
 
-## FIX-FIRST
+## Round-1 findings - verification
 
-### MEDIUM-1  The prefault zeroes a RE-BOUND shared arena - corrupting a peer engine's live expert data
+### MEDIUM-1 (FIX-FIRST) - FIXED (3c6cf03f7c), verified
 
-The five-argument PinnedArena constructor passes `/*fresh=*/true` unconditionally
-(engines/qfn/src/core/pinned.cu:502), and `reserve()` distinguishes a newly created shared file from a
-re-bound existing one (`const bool fresh = st.st_size == 0`, pinned.cu:224) but never propagates that to
-`register_now`. With SAGUARO_ARENA_PREFAULT=1, the wired sites then write one zero byte per page across the
-arena before the lock:
+* `reserve()` gained the freshness out-param: `*fresh_arena = shared_file.empty()` up front
+  (engines/qfn/src/core/pinned.cu:156), overwritten on the POSIX shared-file path by
+  `st.st_size == 0` (pinned.cu:234-235) - a re-bound existing file is NOT fresh, a file THIS call creates
+  is (the round-1 review's "propagating form"). The Windows path returns nullptr for any shared file
+  (pinned.cu:159-162), so the up-front value (false for a non-empty shared_file) is the only one that
+  matters there - conservative, correct.
+* The five-argument constructor passes it through instead of the hard-coded true
+  (pinned.cu:506-507, :516), so all three register_now prefault arms are gated on it: UMA whole-arena
+  (pinned.cu:542), sliced/rejected tail (pinned.cu:604), refused-registration whole-arena (pinned.cu:633) -
+  each `if (fresh) prefault_before_lock(...)`.
+* The ByNeed constructor gates its pin-by-need holes on the same flag (pinned.cu:649-650, :730) - same bug
+  class, closed.
+* `register_filled` keeps the old behaviour through the defaulted `fresh = false`
+  (engines/qfn/include/strata/core/pinned.hpp:108-112, pinned.cu:531/:533); the FillFirst and Deferred
+  constructors never pass the out-param (pinned.cu:522, :742) and never prefault.
+* Failure paths are safe: if reserve() returns nullptr after setting arena_fresh (e.g. header mismatch at
+  pinned.cu:257-283, mmap failure :289-292), every prefault site is behind a non-null `base` check
+  (pinned.cu:535, :552; ByNeed returns at :656) and prefault_before_lock itself null-checks (pinned.cu:134).
+* The shared-arena scenario the round-1 review traced is now excluded: the loader hands a shared file to
+  exactly the five-arg constructor (engines/qfn/src/core/expert_source.cpp:6812-6816; the other modes require
+  `shared_arena_file.empty()`, :6742/:6794/:6802/:6808), so with SAGUARO_ARENA_PREFAULT=1 +
+  --shared-expert-arena on a file a peer filled, B's constructor takes fresh=false and no prefault fires.
+  The switch doc (pinned.cu:111-113), register_now's doc (pinned.hpp:109-112) and REPORT §4.1's owed card
+  list (REPORT-faster-cold-load.md:175-181) all state the exclusion / preservation arm. The 0x5a
+  preservation contract (engines/qfn/src/core/pinned_shared_test.cpp:31-36) is no longer at risk from this
+  port.
 
-* the UMA / no-register arm prefaults the WHOLE arena (pinned.cu:528) - SAGUARO_ARENA_PIN_GIB=none or the
-  engine's UMA flag, no other condition,
-* the sliced/rejected-registration tail arm prefaults the unregistered tail (pinned.cu:590) - the expert
-  loader always passes per-layer bounds (expert_source.cpp:6729-6735), so this is the arm a shared-file
-  arena takes whenever cudaHostRegister is capped or refuses on the MAP_SHARED mapping (tail >= 8 GiB);
-* (the refused-registration WHOLE-arena fallback at pinned.cu:619 needs bounds.size() < 2, which the expert
-  loader never presents with a shared file - not a shared-arena path, listed for completeness.)
+### NIT-1 - FIXED (942e2a1e22), verified
 
-But a shared arena's existing bytes ARE meaningful, by design and by test:
+REPORT-faster-cold-load.md:168-171 now carries the string the code emits -
+`; prefaulted X.X GiB on N threads before the lock (SAGUARO_ARENA_PREFAULT)` (pinned.cu:138-139, "thread"
+singular at width 1) - so a manager grepping the log for the report's string finds the line. The code's
+string was left as-is (the round-1 review offered either side).
 
-* `--shared-expert-arena` exists to "back the resident arena with one MAP_SHARED file" shared by processes
-  (engines/qfn/src/program/generate.cpp:803, help text at :1480-1482: "A small header binds an EXISTING
-  backing file to the same pack"); the loader itself says such an arena "may already be in RAM for another
-  engine: not checked" (expert_source.cpp:6698) and passes the file into exactly this constructor
-  (expert_source.cpp:6815-6816; by_need/fill_first/deferred all require `shared_arena_file.empty()`,
-  :6742/:6802/:6808, so the shared-file case always lands on the fresh=true path);
-* the selftest asserts the preservation contract: the first arena writes 0x5a at offset 123 and the second
-  arena over the same file must see it (engines/qfn/src/core/pinned_shared_test.cpp:31-36).
+### NIT-2 - FIXED (68f45f841e), verified
 
-Consequence: engine B starts with SAGUARO_ARENA_PREFAULT=1 + --shared-expert-arena on a file engine A
-already filled and is serving from (expert reads at inference go to these very pages); B's constructor zeroes
-every page (or the tail) of the shared mapping while A reads -> silent wrong outputs or crashes in A. B's own
-subsequent fill overwrites the zeros, so nothing logs an error. The `fresh` parameter's doc
-(engines/qfn/include/strata/core/pinned.hpp:109-111, "the arena's bytes are not meaningful yet") is false for
-a re-bound shared file, and REPORT-faster-cold-load.md does not consider the --shared-expert-arena
-interaction at all.
+engines/qfn/src/platform/memory.cpp:308-312: `pool.reserve` + the `emplace_back` loop are wrapped in
+try/catch(std::system_error) with `<system_error>` included (:20). On exhaustion the already-created
+joinable threads stay in the pool (no unwind through joinable threads -> no terminate), the calling thread
+drains the remaining chunks via `worker()` (:313) and the pool is joined (:314) - the serial touch is the
+fallback, so the header's "the region is left populated whatever the outcome"
+(engines/qfn/include/strata/platform/memory.hpp:41-42) now holds. The 4/1/64-thread prefault cases still
+pass on the rebuilt standalone binary (below).
 
-Fix (one line, then re-run the named tests): treat a non-empty shared file as not fresh at pinned.cu:502 -
-e.g. `register_now(bounds, max_pinned_bytes, /*fresh=*/shared_file.empty())`, or propagate `reserve()`'s
-`fresh` (pinned.cu:224) so a newly created shared file may still prefault - and add the combination to the
-owed card list (or to the switch's doc) so the manager's A/B knows the exclusion. The single-process restart
-case (stale tmpfs file, no peer) is harmless either way, since this process's fill overwrites it; the peer
-case is the bug.
+### NIT-3 - FIXED (942e2a1e22), verified
 
-## NITs
+REPORT-faster-cold-load.md:40-51 now says only the five-argument constructor passes register_now's `fresh`
+flag, the (bytes, slice) overload delegates to it, and the ByNeed constructor prefaults its holes directly -
+and records the MEDIUM-1 fix's freshness propagation. The §1.1 line-number caveat (REPORT:21-22) is
+accurate: the fix commits did shift the cited lines.
 
-### NIT-1  The report's expected note string does not match the code
+## New findings
 
-REPORT-faster-cold-load.md:160-162 says the arena note "must carry
-`prefaulted X.X GiB on N threads (SAGUARO_ARENA_PREFAULT)`" in the card arm; the code emits
-`; prefaulted %.1f GiB on %d threads before the lock (SAGUARO_ARENA_PREFAULT)` (pinned.cu:135-136). A
-manager grepping the log for the report's string finds nothing. Correct the report's string (or the code's)
-before the card run.
+None at FIX-FIRST or NIT level. Two INFOs, no action owed:
 
-### NIT-2  prefault_writable can std::terminate on thread-creation failure
+* **memory.cpp:309 - `pool.reserve` could throw std::bad_alloc, which the catch does not cover.** At the
+  only call site the width is clamped to 1..32 (pinned.cu:124-131), so the reservation is <= 31 thread
+  objects and bad_alloc is not reachable in practice; a future caller passing a huge `threads` would see the
+  exception propagate (pool empty at that point, so no terminate - but the header's "whatever the outcome"
+  promise would be broken for that caller). Inherent to the API shape; noting it, not fixing it.
+* **The freshness decision is a per-process check at reserve() time (pinned.cu:234).** Two engines starting
+  concurrently on a NOT-yet-created shared file would both see st_size == 0 and both treat it as fresh. That
+  race predates this diff (both would ftruncate/fill the same file regardless of the prefault) and the
+  shared-arena protocol serialises creation in practice; the prefault's zero-writes add no new failure mode
+  inside that window. Out of scope, recorded for completeness.
 
-engines/qfn/src/platform/memory.cpp:299-306: if `pool.emplace_back(worker)` throws (std::system_error,
-thread exhaustion), the already-created joinable threads are destroyed during unwinding -> std::terminate.
-Extremely rare at arena-construction time, and it contradicts the header's "the region is left populated
-whatever the outcome" (memory.hpp:41-42); a try/catch that falls back to the serial touch would close it.
+## Verified clean (evidence, this run)
 
-### NIT-3  Report phrasing: "the three constructors pass true"
+* **Feature OFF is byte-identical.** Every new statement is gated: prefault_before_lock returns before
+  touching `note` (pinned.cu:134), the four call sites sit behind `if (fresh)` / `if (arena_fresh)`
+  (pinned.cu:542, :604, :633, :730), register_filled keeps the defaulted false (pinned.hpp:112,
+  pinned.cu:531), reserve() writes the out-param only when the caller passes one (pinned.cu:156, :235), and
+  memory.cpp only ADDS a function (:271-316) plus includes. serve/qfn_engine.py and
+  engines/qfn/serve/server.py are untouched (diff stat) - the generated-file rule is moot;
+  serve/env_switches.py:30-31 is generator output and `tools/gen_env_switch_table.py --check` -> rc 0 here.
+* **Locks / threads / stdout.** prefault_writable takes no locks (no nested-acquire surface); its threads
+  only write zero bytes and print nothing (no stdout interleaving); all are joined before return
+  (memory.cpp:313-314), including on the NIT-2 fallback path. The register_slices tail deliberately carries
+  no prefault and says why (pinned.cu:773-774): that thread runs beside the fill's readers. The ByNeed
+  holes' prefault runs before their lock_resident_ranges on the constructor thread (pinned.cu:730-731),
+  before any reader exists.
+* **Tests really exercise the change, and every named CPU-only run reproduces here, one at a time:**
+  1. standalone g++ build (memory.cpp + memory_test.cpp, -std=c++20 -Wall -Wextra -pthread; the CMake
+     target links the GPU runtime, not touched): build rc 0, the only warning the PRE-EXISTING
+     -Wparentheses at memory_test.cpp:190. The new prefault cases PASS (memory_test.cpp:112-180): 4 threads
+     - bytes untouched (zero), pages all resident, fresh region 0-of-16384 resident before; 1-thread
+     (serial) and 64-thread (more threads than 8 MiB chunks) paths pass the same checks; the null/zero
+     no-ops do not crash. The module's standing lock_resident check fails on this container's 8 MiB
+     RLIMIT_MEMLOCK - PRE-EXISTING, re-verified here by building bb4060d8ad's untouched pair the same way
+     (identical failure, identical line). The NIT-2 catch branch and the pinned.cu wiring are not
+     reachable off-card (thread-exhaustion injection / CUDA types) - read-reviewed, disclosed, card-listed.
+  2. tools.test_repeatable_switches: 5 tests OK (the two new switches NEUTRAL,
+     tools/test_repeatable_switches.py:121-122; lists clean, nothing stale).
+  3. serve.test_legacy_env_warn: 13 tests OK (/opt/llm/saguaro/.venv/bin/python - the system python lacks
+     jinja2, pre-existing), i.e. serve/env_switches.py is current with the scan.
+  4. tools.test_settings_doc: 5 tests OK (the new names are engine-side development switches; no
+     docs/SETTINGS.md row owed).
+  5. tools/check_hip_compat.py: rc 0 (no CUDA name added to the HIP-compiled sources; the tool's
+     SyntaxWarning is pre-existing).
+  6. tools/gen_env_switch_table.py --check: rc 0.
+* **The report's verdicts stand, corroborated by the cited code** (round-1 evidence re-checked): the
+  split-read half has no single >= 16 GiB read unit to split (the bulk loads run per layer/expert/NUMA node,
+  expert_source.cpp:6839 area; the 26.8 GiB PLE table is read row by row), and ple_reader delegates to
+  platform::DirectFile (engines/qfn/src/ngram/ple_reader.cpp:109/:166 -> O_DIRECT open
+  engines/qfn/src/platform/direct_file.cpp:313, 16-thread pool :319-320) - the plan's "PLE reader has NO
+  O_DIRECT" premise does not hold on this tree, so the DOES-NOT-APPLY / ALREADY-HAVE verdicts and the
+  ranking-correction note (REPORT §1.2, §1.3, §5 item 2) are the right call. Round-1's INFO on open
+  question 3 (threads-vs-readers on the Linux experts.bin fallback) is untouched, still flagged-not-taken.
+* **The pinned.cu change is not compiled in this container** (no nvcc; round-1 INFO stands): the MEDIUM-1
+  edit is mechanically small (one out-param, two call sites, one gate) and was read-reviewed here; the nvcc
+  compile heads the manager's build list below.
+* **Attribution**: NOTICE.md:425-441 credits ikawrakow/ik_llama.cpp PR #3096 (3fb19c50e710; llama.cpp fork,
+  MIT, (c) the ggml authors), states no upstream code was copied, and records the second half's absence -
+  per the plan's credit rule.
+* **Hygiene**: each fix commit touches only its own finding's files (3c6cf03f7c: pinned.cu/pinned.hpp +
+  REPORT; 68f45f841e: memory.cpp; 942e2a1e22: REPORT; befb78c3ba: FIX-REPORT.md); named-path adds, no
+  attribution trailers, nothing under scratch/ committed; no paths outside the repo and no secrets in the
+  diff (the report's /data/llm/saguaro-q1-up-forks-1213 reference is the plan's own citation of the source
+  audit, not a path the code reads).
 
-REPORT:40-41 says three constructors pass `fresh=true`; only the five-argument constructor does
-(pinned.cu:502) - the (bytes, slice) overload delegates to it (:485-487), and the ByNeed constructor does
-not go through register_now at all (it prefaults its holes directly, :712-714). Cosmetic.
+## GPU tests owed - left to the manager (none run here)
 
-## INFO
+1. **Compile**: pinned.cu under nvcc (the MEDIUM-1 edit was not compiled in either container - no nvcc
+   here), ahead of the card items on the build list; then the full CMake/ctest build.
+2. **Prefault A/B on a host whose arena takes a serial lock** (REPORT §4.1 item 1, as amended): shape A
+   (sliced tail: SAGUARO_ARENA_PIN_GIB=4, arena >= ~12 GiB) or shape B (whole-arena UMA lock:
+   SAGUARO_ARENA_PIN_GIB=none); arms SAGUARO_ARENA_PREFAULT=0 vs =1, optionally width 1/8/32; cold start,
+   server-ready timing + the arena note line carrying the NIT-1 string in the =1 arm and nothing of the
+   kind in the =0 arm; bar: server-ready equal-or-better in the =1 arm AND the greedy 8/8 answers
+   IDENTICAL across the arms. Runs WITHOUT --shared-expert-arena on an existing file (there the prefault
+   is a no-op by design and the arm would measure nothing).
+3. **Shared-arena preservation arm** (MEDIUM-1): engine A fills the shared file and serves from it
+   (pinned_shared_test's 0x5a contract); engine B starts on the same file with SAGUARO_ARENA_PREFAULT=1 -
+   B's arena note carries NO prefault text, A's answers stay correct throughout.
+4. **Feature-off no-op check** (REPORT §4 item 2): default start, no new env - no prefault text, start
+   timing matches the base build.
+5. **The up-forks §9 item 5 repro** (REPORT §4 item 3) with the correction: only the prefault half is
+   reproducible here (the split-read half has no counterpart on this tree); the serial-lock arms above,
+   not the default registration-succeeds path.
 
-* **The nvcc compile claim is not reproducible in this container** (no nvcc on PATH); accepted as stated in
-  REPORT §3.2. The pinned.cu change was reviewed by reading; the changed platform TUs compile warning-clean
-  under g++ -std=c++20 -Wall -Wextra apart from the PRE-EXISTING `-Wparentheses` pattern at
-  memory_test.cpp:190 (the `!(...) | fail` form predates the diff; the diff only appended `| fail_pref`).
-* **The pinned.cu wiring has no off-card test** (switch parsing, the `fresh` gating, the 8 GiB floor
-  pinned.cu:111/:131, the four call sites, the register_slices skip at :757-758) - inherent (CUDA types),
-  disclosed in the report, and the owed card tests cover it. The card list should additionally gain a
-  shared-arena arm once MEDIUM-1 is fixed (or the exclusion documented).
-* **Env-switch style is consistent**: `arena_prefault_on` accepts a leading '1' (pinned.cu:113-118), the
-  same shape as SAGUARO_PARALLEL_LOAD's reader (expert_source.cpp:6500-6502).
-* The report's open question 3 (the Linux experts.bin fallback passing `threads` where the decision computed
-  `readers`, expert_source.cpp:6839 vs :6936, and load_experts_direct being Windows-only, pinned.hpp:182-183)
-  is real as described and correctly flagged-not-taken; out of this plan's scope.
-
-## Verified clean (evidence)
-
-* **Feature OFF is byte-identical.** Every new statement is gated on `arena_prefault_on()` or the `fresh`
-  flag (pinned.cu:130-131); with the switch off `prefault_before_lock` returns before touching `note`
-  (:131), `register_filled` keeps its old behaviour through the defaulted parameter
-  (pinned.hpp:111, pinned.cu:517), memory.cpp only adds a function, and the ByNeed/Deferred/FillFirst paths
-  are otherwise unchanged. serve/qfn_engine.py and engines/qfn/serve/server.py are untouched (diff stat) -
-  the generated-file rule is moot, and serve/env_switches.py's +2 lines are generator output, re-verified
-  with `tools/gen_env_switch_table.py --check` -> rc 0 here.
-* **Locks / threads / stdout.** prefault_writable takes no locks (no nested-acquire surface), its threads
-  only write memory and print nothing (no interleaving), and all are joined (memory.cpp:305). The
-  register_slices skip comment (pinned.cu:757-758) is correct: that thread runs beside the fill's readers.
-* **Tests really exercise the change, and all named runs reproduce here, one at a time, CPU-only:**
-  standalone g++ build of memory.cpp+memory_test.cpp - the prefault cases PASS (4/1/64-thread paths: bytes
-  zero, mincore 0-of-16384 resident before -> all resident after, null/zero no-ops safe); the module's
-  standing lock_resident check fails on this container's 8 MiB RLIMIT_MEMLOCK and the failure is PRE-EXISTING
-  - verified by building bb4060d8ad's untouched memory.cpp+memory_test.cpp pair the same way (identical
-  failure, identical line). tools.test_repeatable_switches 5 OK (the two new switches NEUTRAL, lists clean).
-  serve.test_legacy_env_warn 13 OK. tools.test_settings_doc 5 OK. tools.check_hip_compat rc 0 (the tool's
-  SyntaxWarning is pre-existing).
-* **The report's verdicts are corroborated by the cited code.** (1.2) No single >= 16 GiB read unit exists
-  to split: the GGUF bulk load runs per layer on `readers` (expert_source.cpp:6839), the runtime O_DIRECT
-  tier is batched, and the 26.8 GiB PLE table (direct_file.hpp:3) is read row by row. (1.3) ple_reader
-  delegates: `DirectFile file` member (ple_reader.cpp:109), every read through `file.submit`
-  (ple_reader.cpp:166), O_DIRECT open (direct_file.cpp:313), a 16-thread pread pool
-  (direct_file.cpp:319-320, SAGUARO_IO_THREADS), F_NOCACHE on macOS (:311), FILE_FLAG_NO_BUFFERING on
-  Windows - the plan's "PLE reader has NO O_DIRECT" premise does not hold on this tree, and the
-  DOES-NOT-APPLY/ALREADY-HAVE verdict with the ranking-correction note is the right call.
-* **Attribution**: NOTICE.md credits ikawrakow/ik_llama.cpp PR #3096 (3fb19c50e710, MIT, ggml authors),
-  states no upstream code was copied, and records the second half's absence - per the plan's credit rule.
-* **Hygiene**: no paths outside the repo and no secrets in the diff; the added-files list matches REPORT §2
-  exactly (8 code/doc files + the report); nothing under scratch/ is committed; no attribution trailers.
-* **The owed card tests** (REPORT §4: the prefault A/B on a serial-lock arm - SAGUARO_ARENA_PIN_GIB=4 sliced
-  tail or =none UMA, =0 vs =1, optional width, cold start, server-ready + the note line, bar = equal-or-better
-  ready and greedy 8/8 IDENTICAL; the feature-off no-op check; the §9-item-5 repro with the prefault-only
-  correction) are the right shape and bar; they stand, with NIT-1's string fix and MEDIUM-1's shared-arena
-  exclusion (or arm) added.
-
-REVIEW-RESULT.md is the only file written and committed (named-path force-add past the shared info/exclude,
-the house way). No GPU, no engine, no full suite; no sub-agents; no questions asked; relative paths only, no
-cd, no git stash, no git add -A; scratch under scratch/review-fcl/.
+REVIEW-RESULT.md is the only file written and committed (named-path add; nothing under scratch/ committed -
+the base-pair build outputs live there, gitignored). No GPU, no engine, no full suite; no sub-agents; no
+questions asked; relative paths only, no cd, no git stash, no git add -A; scratch under scratch/review-fcl/.
