@@ -19,7 +19,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.9 (release candidate rc1, 2026-12-13)
+### Saguaro 1.3.9 (release candidate rc2, 2026-12-13)
 
 - **Fixed: `SAGUARO_MTP_DRAFT_PASSES=1` refused to start on a multi-card layer split** - the pass runner's setup ran
   on the engine thread's device (the primary's) while the shared dense weights, the expert blobs and the head live on
