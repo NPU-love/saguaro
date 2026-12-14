@@ -367,9 +367,9 @@ def scan_procs():
 def prod_server_pids(entries, cfg_stem, uid, exclude=()):
     """The production Qwen4 server's pids (the plan: SIGTERM ONLY the llm-owned serve/server.py): the cmdline
     names serve/server.py AND the production config, the process is owned by `uid`, and no exclude token is
-    in the cmdline (the install root, this batch's out folder and port, the beta install - the batch never
-    stops its own).  GPU 0 is never touched: the choice is by name and owner, never by card, and the card
-    guard keeps the batch on GPU 1."""
+    in the cmdline (this batch's out folder and port, the beta install - defence in depth: the batch's own
+    server says '-m serve.server', so the serve/server.py filter passes it by already).  GPU 0 is never
+    touched: the choice is by name and owner, never by card, and the card guard keeps the batch on GPU 1."""
     pids = []
     for pid, cmd, owner in entries:
         if "serve/server.py" not in cmd or cfg_stem not in cmd:
@@ -652,8 +652,8 @@ def protocol_steps(host, args):
         post.append("restore: nothing owed (the service reloads the model on the next request)")
     else:
         pre.append("production off: find the llm-owned serve/server.py production Qwen4 process (the "
-                   "production config's name in its command line; the install root, this batch's out folder "
-                   "and port and the beta install are excluded - the batch never stops its own)")
+                   "production config's name in its command line; this batch's out folder and port and the "
+                   "beta install are excluded - the batch never stops its own)")
         pre.append(f"  wait until its log shows no request for {P40_QUIET_S / 60:.0f} min (up to "
                    f"{P40_QUIET_CAP_S / 60:.0f} min, then the batch stops - an answer is never cut)")
         pre.append(f"  SIGTERM it (wait {P40_TERM_S:.0f} s, then SIGKILL); llama-swap's unload API is NEVER "
