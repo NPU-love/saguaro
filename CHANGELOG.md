@@ -19,7 +19,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.10 (beta.1, unreleased)
+### Saguaro 1.3.10 (unreleased)
 
 - **New opt-in `SAGUARO_Q8_ONE_COPY=1` on RDNA4 (gfx12): the packed Q8_0 copy becomes the only copy of the eligible
   dense Q8_0 matrices.** The gfx12 packed-kernel default keeps a second, packed copy of Qwen4's 50 dense Q8_0
@@ -55,6 +55,36 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   Python, no engine, no GPU): the exact-name lookup, the format set, the row-byte geometry at both widths and the
   file's size/offset arithmetic as `PleTable::open` demands them. `--flash-next` checks the 160-wide geometry and
   `--selftest` runs synthetic accept/refusal cases.
+- **Fixed: `--bench`'s prompt figures were the run's own saved prompts read back one token at a time.** The engine
+  keeps conversations by default and a `--bench` run saved its own fixed prompts there with the per-prompt
+  checkpoint, so the next run on the same pack read them back: a 2x P40 split printed 9 / 8 tok/s prompt lines with
+  "prompt reuse seen" where the reads themselves ran 67 tok/s (a first run on a fresh folder read 76 / 63). The
+  plain `--bench` now starts from a fresh throwaway conversations folder, as `--compare`'s have. The bench line
+  also names what drafted - the split's prompt-lookup drafts (33 % / 81 % accepted; ERNIE runs the engine's DSpark
+  off) were labelled DSpark and now say "prompt lookup" - and ERNIE's decode profiling reports real stage times
+  instead of 0.00 ms everywhere (its layer path marked no stages and the CPU lane's IQ path counted no phases, both
+  behind the existing profiling switches, off unchanged). The fix's card effect is not yet measured.
+- **Fixed: the P40 sweep's "before" card sample was taken between runs, catching the resting card at its idle
+  clocks** (sm=544 mem=405 on a P40), and the idle-clock befores fed the table's drift drops and SIGN-SPLIT rows;
+  the sample is taken after the load's warm-up request has the card up, so a run pairs with the hot state its
+  figures belong to. The sweep's default run folder also resolves with no `HOME` (a `systemd-run` unit gets neither
+  `HOME` nor `XDG_CACHE_HOME`): `XDG_CACHE_HOME`, else `$HOME/.cache`, else the passwd database's home for this
+  uid, else a named stop; `--out` unchanged. `docs/MODELS.md` records the updated MTP weights: +5-7 % decode on
+  the 2x P40 split, measured with the standalone file and no retuning.
+- **New opt-in `SAGUARO_ARENA_PREFAULT=1`: a fresh expert arena of 8 GiB or more is populated by touching its
+  pages from several threads before the serial lock (mlock / VirtualLock) walks it** (idea ported from
+  ik_llama.cpp #3096, credited in NOTICE.md; no code copied): one zero byte per page, so the region
+  stays byte-identical to a fresh mapping; the width is `SAGUARO_ARENA_PREFAULT_THREADS` (default 8, clamped 1..32).
+  Upstream measured the serial populate at ~40 GB/s whatever the thread count against ~120 GB/s for pages touched
+  from several (387 GiB: 10.7 s -> 3.4 s); not yet measured on our stack. The switch is for the arena's serial-lock
+  paths only - the default load path already populates through the parallel load readers - and a re-bound
+  shared-file arena (another engine serving from it) is never prefaulted. Default off.
+- **New `POST /v1/cache/clear` (opt-in `SAGUARO_CACHE_CLEAR_API=1`): the server's conversation cache can be
+  emptied while the engine runs** - the Monitor's conversation rows and the client sessions' records, keeping a row
+  with a turn running and answering what the engine still holds (`engine_held`) rather than claiming it (no wire
+  command from the server forces the engine's own tiers). An ops lever for the long-running serve instead of a
+  restart (the idea of Basalt #2576, no code copied, credited in NOTICE.md). Default off; not yet witnessed on a
+  real engine.
 
 ### Saguaro 1.3.9 (2026-12-14)
 
