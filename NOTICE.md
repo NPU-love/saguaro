@@ -439,3 +439,14 @@ The same PR's second half - 8-thread interleaved 64 MiB O_DIRECT split reads of 
 counterpart to port: this tree's expert loader reads no single range that large (the bulk loads run per layer,
 per expert and per NUMA node on several threads, and the 26.8 GiB PLE table is read row by row through
 platform::DirectFile's O_DIRECT pool), so neither half was taken (REPORT-faster-cold-load.md).
+
+POST /v1/cache/clear - serve/server.py's cache-clear endpoint (Service.clear_conversation_cache, behind
+SAGUARO_CACHE_CLEAR_API, default off) and serve/test_cache_clear.py - follows the idea of Basalt PR #2576
+(merged; jesdga95/basalt, MIT License, Copyright (c) 2026 Jesús Gulfo - https://github.com/jesdga95/basalt):
+an HTTP route that empties the conversation cache's tiers while the engine runs, an ops lever for the
+long-running serve instead of a restart.  No Basalt code is copied; the shape is re-implemented for this
+tree's own cache - the server's Conversations rows and client-session records (their LRU table and registry),
+with the engine's own tiers (the slots' K/V, the session folder) left to the engine's idle policy and folder
+cap, which no server wire command forces, and reported back (engine_held) rather than claimed.  Their endpoint
+empties the engine's RAM and disk tiers in one call; ours empties what this server owns and says what it does
+not, since this tree splits the cache across the server and the engine the way the Context panel already does.
