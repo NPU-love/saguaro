@@ -176,7 +176,19 @@ cd "$ROOT_DIR" || exit 1
 # the run's folder lives OUTSIDE the tree the script runs from: a sweep run from an install wrote 189 GB of
 # session folders into engines/qfn/p40-sweep and took the box to 99% (12-02).  --out moves it, --out-inside
 # allows an --out inside an install anyway; resume and --report-only then name the folder the plan printed.
-OUT=${XDG_CACHE_HOME:-$HOME/.cache}/saguaro-sweep/$(date -u +%Y%m%d-%H%M%S)
+# The default resolves under `set -u` with NO environment at all: a systemd-run unit gets neither HOME nor
+# XDG_CACHE_HOME, and a bare $HOME in the fallback stopped the sweep with "HOME: unbound variable" before it
+# wrote anything (issue #4's box).  The chain: XDG_CACHE_HOME, else $HOME/.cache, else the home directory the
+# passwd database gives this uid - the same place $HOME/.cache would have pointed.  None resolvable: OUT stays
+# empty and the check after the argument loop stops the sweep saying so (never a guessed folder for the
+# hundreds of GB an arm can write).  --out still works: it is parsed after this.
+CACHE_HOME=${XDG_CACHE_HOME:-}
+if [ -z "$CACHE_HOME" ]; then
+    HOME_DIR=${HOME:-}
+    [ -n "$HOME_DIR" ] || HOME_DIR=$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)
+    [ -n "$HOME_DIR" ] && [ -d "$HOME_DIR" ] && CACHE_HOME=$HOME_DIR/.cache
+fi
+OUT=${CACHE_HOME:+$CACHE_HOME/saguaro-sweep/$(date -u +%Y%m%d-%H%M%S)}
 OUT_INSIDE=${OUT_INSIDE:-0}
 PAIRS=${PAIRS:-5}
 PORT=${PORT:-8091}
@@ -213,6 +225,7 @@ while [ $# -gt 0 ]; do
         *) echo "unknown argument: $1 (see the header)"; exit 1 ;;
     esac
 done
+[ -n "$OUT" ] || { echo "STOP: cannot resolve a default run folder: XDG_CACHE_HOME and HOME are both unset and the passwd database has no home directory for uid $(id -u) - set XDG_CACHE_HOME (systemd-run: -p Environment=XDG_CACHE_HOME=<folder>) or pass --out DIR"; exit 1; }
 case "$OUT" in ""|.|..) echo "--out wants a dedicated folder, not '$OUT'"; exit 1 ;; esac
 
 is_install_tree() {   # saguaro.py with a saguaro-*.json beside it: that is an install - the tree Paul's box
