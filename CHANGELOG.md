@@ -19,6 +19,41 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
+### Saguaro 1.3.9 (beta.2, unreleased)
+
+- **Fixed: `SAGUARO_MTP_DRAFT_PASSES=1` refused to start on a multi-card layer split** - the pass runner's setup ran
+  on the engine thread's device (the primary's) while the shared dense weights, the expert blobs and the head live on
+  the last stage's card under `--split-layers`, so the drafter's shared-weights check failed ("mtp: incompatible
+  shared weights") and the start ended - mangonel's 4x T4 split refused the switch. The setup now runs under the same
+  `OnDevice` guard the solo drafter's load and the slot drafters' bind already use, so the pass drafter loads where
+  its shared weights are; and a setup that still fails (or a prepare that fails) no longer ends the start - one log
+  line names it and the batch rounds' MTP drafts run slot by slot, a default-off speed switch never stopping a server
+  starting. Single-card and Metal paths are unchanged (the guard is a no-op when the weights are already on the
+  current device). The default stays off; the parity A/B (decode 2/4/8 chats, `=0` vs `=1`, the accepted tokens
+  identical arm for arm) and the split's own load check are the manager's card list.
+- **Card batch 12-13 (card-139), P40 (sm_61): `SAGUARO_DENSE_F32` keeps its sm_61 default - on.** The read A/B the
+  row waited on (Paul's P40, UD-Q4_K_XL): reads +6.8 % at 8K and +7.3 % at 32K, greedy answers byte-equal - on top
+  of the reporter's +4-5 % on UD-Q6_K in beta.1's bullet. `SAGUARO_SM61_DEFAULTS=0` or `SAGUARO_DENSE_F32=0` still
+  keeps the FP16 call.
+- **Card batch 12-13, P40 (sm_61): `SAGUARO_SM61_Q8IL=1` - the sm_61 default stays off.** The batch's one differing
+  answer - with `=1` a two-chat greedy run's chat 0 answers where the default is still thinking - is not the #15
+  garbage (fixed in beta.1; every other arm byte-equal) but the output head's reduction order: at T 2..8 the `=1`
+  arm runs the exact-order IL kernel on the head's separate packed copy while the default arm runs the Pascal packed
+  kernel on the same key (the head is no one-copy key, so the decline does not drop it), and the two orders differ
+  in the last bits - a greedy argmax flips only on a near-tie, which is why exactly one of the batch's answers
+  differed. Speed was flat (decode -0.2 %, reads -0.5/-1.9 %), so the house rule - off unless proved exact AND
+  faster - keeps it off. `docs/SETTINGS.md`'s row and the switch table's "bitwise the per-row kernel" wording gains
+  its missing qualifier (the default on a registered key is the Pascal kernel, not the per-row kernel's) with the
+  q8il-not-exact branch's merge.
+- **Card batch 12-13, mortar (RX 9070 XT): all byte-equal** - `SAGUARO_MTP_DRAFT_PASSES` decode +0.2 %,
+  `SAGUARO_SCHEMA_REFS` decode +0.1 %, `SAGUARO_ZERO_COPY_COMBINE` decode +1.1 % (with `SAGUARO_FUSE_WAIT=0` on
+  both arms, its companion on this box). All three keep their shipped defaults - off - until a second box's figures
+  move them.
+- **Card batch 12-13, the `mtp_q4` / `spec_min_p` run-config keys (the batch's `mtp_q4=head` + `spec_min_p=0.5`
+  arm): -0.8 % decode, not byte-equal.** The keys stay available as opt-in config keys and no default moves - the
+  port never changed one (an empty key drops the flag to the engine's own defaults), and the figure only confirms
+  the keys stay a choice, not a default.
+
 ### Saguaro 1.3.9 (beta.1, unreleased)
 
 - **Fixed: `SAGUARO_SM61_Q8IL=1` made the P40's logits non-finite at every position (issue #15)** - the interleaved
