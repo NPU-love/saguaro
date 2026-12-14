@@ -7733,8 +7733,14 @@ def bench(cfg_path: Path, version: str, compare: str | None = None, rounds: int 
                 "model": bench_model_name(cfg), "date": time.strftime("%Y-%m-%d")}
         choices = MB.choice_files(ROOT, cfg) if tokens_file else {}   # (the saved per-PC choices this run starts from)
         if not compare:
-            cmd, env = bench_start_command(cfg, tok)  # (QFN's batch driver as its server starts it; the rest: SV's)
-            here = start(cfg, cmd, env, "")
+            # (issue #9: the fixed bench prompts must never be read back as a kept conversation - a previous
+            #  --bench on the same pack saved them and the engine keeps conversations by default, so this run
+            #  "read" a handful of new tokens per prompt and printed 9 / 8 tok/s with "prompt reuse seen".
+            #  The session starts with empty kept conversations in a throwaway folder, as --compare's do;
+            #  the user's own folder is neither read nor written by the bench.)
+            bcfg = MB.bench_session_conversations(cfg, config_family(cfg), ROOT)
+            cmd, env = bench_start_command(bcfg, tok)  # (QFN's batch driver as its server starts it; the rest: SV's)
+            here = start(bcfg, cmd, env, "")
             before = MB.learned_listing(ROOT, cfg)
             run = MB.run_session(here, chats, prompts, warm, "", say,
                                  MB.SMOKE_TOKENS if smoke else MB.DECODE_TOKENS,
@@ -7783,6 +7789,7 @@ def bench(cfg_path: Path, version: str, compare: str | None = None, rounds: int 
         fail(str(e), "fix that, then run --bench again")
     finally:
         MB.release_locks(locks, note)
+        shutil.rmtree(ROOT / MB.BENCH_CONV_DIR, ignore_errors=True)   # (the session's throwaway conversations go with the run)
     out = ROOT / "saguaro-bench.txt"
     # (issue #4: the report says what the machine held - the small holders noted instead of refused, and, with
     #  --bench-anyway, what the check found that would have refused)

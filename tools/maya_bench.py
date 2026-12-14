@@ -1468,6 +1468,26 @@ def throwaway_conversations(cfg: dict, folder: Path, family: str = "") -> dict:
     return c
 
 
+# the one throwaway folder a plain --bench run's session keeps its conversations in (under .bench-builds, git-
+# ignored, removed with the run)
+BENCH_CONV_DIR = Path(".bench-builds") / "conversations" / "bench"
+
+
+def bench_session_conversations(cfg: dict, family: str, root: Path) -> dict:
+    """The config one plain --bench session starts with: throwaway_conversations pointed at a fresh folder under
+    root/.bench-builds - leftovers of a crashed run removed first, so the session reads no conversation at all.
+    A plain --bench ran on the config's own kept-conversation folder, and the engine keeps conversations by
+    default (SAGUARO_DS4_SLOT_KEEP, the pack's slots): a run saved the bench's own fixed prompts there, and the
+    next run on the same pack took them back - the prompts "read" the conversation's pre-last-token checkpoint
+    and one new token, ~7-9 tok/s prompt lines and "prompt reuse seen" (issue #9: the 2x P40 split's --bench
+    read its 2K / 8K prompts back from the folder the one-card run kept, 9 / 8 tok/s where the read itself ran
+    67).  --compare got throwaway folders on 12-01 (defect 1); the plain run gets them too, and the user's own
+    conversations are neither read by a bench nor written to it.  The caller removes the folder with the run."""
+    conv = root / BENCH_CONV_DIR
+    shutil.rmtree(conv, ignore_errors=True)   # (a crashed run's leftovers: never read back)
+    return throwaway_conversations(cfg, conv, family)
+
+
 def start_command(root: Path, cfg: dict, cfg_file: Path):
     """[cmd, env] the build in `root` starts this config's engine with - its own serve/server.py (engine_args,
     engine_environment), run as a separate Python so its modules never mix with this build's."""
