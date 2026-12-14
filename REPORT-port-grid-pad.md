@@ -1,7 +1,8 @@
 # REPORT - port-grid-pad (RDNA4 GRID_PAD, Strata #2492, 1.3.10, from up-sweep-1213b)
 
 Base: saguaro/q1-rel-139 (= v1.3.9), branch `saguaro/q1-port-grid-pad`. Plan: PLAN-port-grid-pad.md.
-Commits: `f76dc22068` (the port), `d22d8d5dd4` (the tests), this report's commit.
+Commits: `f76dc22068` (the port), `d22d8d5dd4` (the tests), `4c8aa7b938` (the grid_pad_blocks below-one-slot fix),
+this report's commit.
 
 ## 1. Audit - the claim applies (DOES-APPLY)
 
