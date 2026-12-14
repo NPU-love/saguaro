@@ -1,301 +1,216 @@
-# REVIEW-RESULT - int-138c (the third 1.3.8 merge, code-only, host q4)
+# REVIEW-RESULT - mtp-passes-multicard (SAGUARO_MTP_DRAFT_PASSES on a multi-card layer split, code-only)
 
 **Verdict: MERGE-WITH-NITS.**
 
-No correctness bug and nothing blocking. The 138c integration is sound: the seven port merges land faithfully, the two
-no-code branches are correctly skipped, the v1.3.7 rebase-check merge is in, and the version/CHANGELOG ride to
-1.3.9-beta.1. Every off-card test the report names re-runs green here, one module at a time, and every count
-reproduces. The findings below are all NIT/info level: three judgement calls the coder disclosed and I confirm are
-reasonable (JC1, DECISION-1, JC3) and one false commit-message claim the report already retracted (JC2). None owes a
-code change; the verdict is "merge, with these disclosed items on the manager's plate", not "fix first".
+Reviewed `git diff cde67168cba1de508992100b75664a22f5af2f84..HEAD` read-only against
+PLAN-mtp-passes-multicard.md and REPORT-mtp-passes-multicard.md (here). No correctness bug found;
+nothing blocking. One NIT (the report's recorded syntax-check command is not reproducible as written -
+the substance it claims is true, re-verified here). Five INFO items (two are the report's own disclosed
+judgement calls, confirmed reasonable; the rest are notes for the manager). No GPU touched in this
+review: the test module re-run (CPU-only, one at a time), the syntax checks, the nvcc-option probe and
+check_hip_compat.py are all off-card; the card checks stay the manager's (section 6 of the report -
+confirmed sound and complete, section below). This file replaces the tree's prior REVIEW-RESULT.md
+(int-138c's record, MERGE-WITH-NITS, stays in history at 416b65b07f); it is the only file written and
+committed by this review.
 
-Reviewed `git diff cde67168cba1de508992100b75664a22f5af2f84..HEAD` read-only against PLAN-int-138c.md and
-REPORT-int-138c.md. No code edited, nothing committed but this file; no GPU of any kind touched; no sub-agents; no
-questions asked; relative paths only; no `cd ..`, no `git stash`, no `git add -A`; scratch under `scratch/`.
+## 0. The range's structure (what is new, what is record)
 
-## 0. Scope - what the brief's range carries, and what this review is about
+The range spans 214 commits in two parts:
 
-The brief's range `cde67168..HEAD` spans two integrations, and the review is scoped to the second:
+- **cde67168..f929de19cf (211 commits) - the base, disclosed, not this run's work.** The branch stood
+  at cde67168cb (the 1.3.7-rc1 era, pre-switch) and was fast-forwarded to the plan's stated base
+  f929de19cf (REPORT section 0; the reflog confirms: `merge saguaro/q1-int-138c: Fast-forward`,
+  commit-free, `saguaro/q1-int-138c` = f929de19cf, cde67168cb verified an ancestor). The int-138b/138c
+  portion of that range is recorded in the tree's prior REVIEW-RESULT.md (int-138c, MERGE-WITH-NITS).
+  The v1.3.8 merge f929de19cf (parents 416b65b07f + f0411da932, tag v1.3.8) rides in with the base;
+  light-checked here only: a real merge whose combined diff is CHANGELOG.md +12 and
+  engines/qfn/metal/src/engine/window.cpp +40/-6 (the Mac K/V give-way hotfix) and nothing else, no
+  conflict markers anywhere in the tree, VERSION = 1.3.9-beta.1 exactly as the plan names it.
+- **f929de19cf..HEAD (3 commits) - this run's work, the review's subject:** 28c6f49f48 (generate.cpp,
+  mtp_pass.hpp: +30/-8), 1172276477 (mtp_pass_rows_test.cpp: +9), f6f452e095 (REPORT: +268). Total
+  code/test: 3 files, +39/-8 - the report's figure (REPORT section 3) reproduces exactly. Each commit
+  carries only its named paths (verified per commit); no attribution trailers in any of the three.
 
-- `cde67168..93ab48d277` (77 files, +5428/-592) is **int-138b's** work, which reached this branch by the fast-forward
-  the report discloses (section 0): the worktree branch was created from `saguaro/q1-rel-137` (= cde67168cb) and FF'd
-  onto `saguaro/q1-int-138b` (93ab48d277) before any merge. I verified `cde67168` IS an ancestor of `93ab48d277`, so
-  the FF is real and lost nothing. 138b was reviewed in its own run; its record is the tree's `REVIEW-RESULT.md`
-  (committed at 93ab48d277, "int-138b: REVIEW-RESULT - MERGE"), which this file replaces - its content stays in
-  history. The report's standing note holds: the two unreviewed 138b branches and the other standing findings of
-  138a/138b "stand as those reports left them" (REPORT-int-138c.md:215-217). I re-checked 138b's portion is present
-  and unaltered at HEAD (the base merge 80bd64e2d4 sits on top of it cleanly); nothing in it was re-touched by 138c.
-- `93ab48d277..HEAD` (13 commits, 35 files, +3788/-144 - the report's 34/+3515/-144 plus its own REPORT commit
-  +273) is **int-138c's** work, the subject of PLAN-int-138c.md and REPORT-int-138c.md. This is what I reviewed line
-  by line below.
+## 1. The change, and why it is correct (file:line throughout)
 
-The 13 first-parent commits: the v1.3.7 base merge `80bd64e2d4`, the seven `--no-ff` port merges (`cb78816da4`,
-`3ed4e6369b`, `e3918332f0`, `06582a898b`, `34c890974d`, `297519a09b`, `321f16a5d8`), the merge-1 nit commit
-`bd08fda717`, the merge-2 row commit `1d9c0dc251`, the merge-2 docs follow-up `745214ef95`, the VERSION/CHANGELOG
-bump `2c5580694e`, and the REPORT `59264b081d`. The report says "12 commits on top of the base" - that is the 12 work
-commits before its own REPORT commit; the range carries 13 including the REPORT. Consistent, not a discrepancy.
+The bug (REPORT section 1, verified): `MtpDrafter::load` takes the drafter's device from the current
+one (`cudaGetDevice(&device_)`, engines/qfn/src/core/mtp.cpp:361) and its shared-weights check
+compares it with the solo drafter's (mtp.cpp:368-373, "mtp: incompatible shared weights" at :371);
+under --split-layers the solo drafter and the slot drafters live on the last stage's GPU (the
+`on_mtp` guard, generate.cpp:7255-7256, scoping mtp.load at :7264 and the slot drafters' loads at
+:7359-7383), while the pass runner's setup ran unguarded on the engine thread's device - the primary's
+(the only unscoped cudaSetDevice is the SAGUARO_PRIMARY_DEVICE pick, generate.cpp:4619-4633; every
+other switch is a save/restore OnDevice, on_device.hpp:10-20). On mangonel's 4x T4 split that is
+CUDA0 vs CUDA3 -> the check fails -> the old code `return 1`: the server refused to start. On one card
+both are 0, which is why the switch loads on mortar.
 
-## 1. The plan's structure, verified
+The fix (28c6f49f48), checked line by line:
 
-- **Base / rebase-check.** `git merge-base --is-ancestor v1.3.7 HEAD` is TRUE (v1.3.7 = 60d7fdb7b8, the merge-base is
-  itself). The plan's clause "v1.3.7 (tag) must be an ancestor" holds. The base merge `80bd64e2d4` (5 files:
-  CHANGELOG, VERSION, `engines/qfn/metal/src/engine/window.cpp`, `engines/qfn/src/prefill/prefill.cpp`,
-  `engines/qfn/src/program/generate.cpp`) is the rc10 lineage (the Metal prompt-beside-decode fix, the batch-read
-  double count, the `--batch` window chunking) the report's section 0 says 138b lacked. Verified present.
-- **The nine branches, in the plan's order.** Seven merged, two skipped. I re-verified the two skips carry no code:
-  `git diff --stat <merge-base> saguaro/q1-audit-hip-rdna3` and `... saguaro/q1-topk-reg-minblocks` each touch only
-  their own `REPORT-*.md` and `REVIEW-RESULT.md` (2 and 2 files, no source). The plan qualifies both "only if it
-  changed code" / "only if code" (PLAN-int-138c.md:4-5); the skips are correct. `SAGUARO_TOPK_REG_MIN_BLOCKS`
-  (branch 8's subject) is a pre-existing switch, carried in the report's combined table (REPORT-int-138c.md:250), not
-  a new code change - the skip is right.
-- **The sm_61 row in its OWN commit.** The plan (PLAN-int-138c.md:3) says "keep its sm_61 default row in its OWN
-  commit - the manager card-tests it before release". The row landed as its own commit `1d9c0dc251`
-  (`engines/qfn/src/core/nv_defaults.cpp:79-84`), revertable in one `git revert`, with the manager's P40 A/B named in
-  the row's own comment as its go. See JC1 below.
-- **Nits fixed in the same pass.** Only merge 1 carried fix-owed code nits; fixed in `bd08fda717` (NIT-3's type gate
-  `native_mmvq.cu:3754`, NIT-2's trailing newline). The rest were fixed by the branches before the merge or are
-  disclosed with no code fix owed (section 4). Confirmed against each branch's review record (read from git, the
-  plan's review worktrees being off-limits - the report's section 0 disclosure, section 5).
-- **VERSION / CHANGELOG.** VERSION is `1.3.9-beta.1`; the CHANGELOG opens `### Saguaro 1.3.9 (beta.1, unreleased)`
-  (CHANGELOG.md:22) listing every merged change, measured claims marked, "not yet measured" where so (the toolcall
-  field check, the MTP throughput, the turn3 card effect). `serve.test_update`'s VERSION/CHANGELOG agreement test
-  passes at 1.3.9 (31 OK, re-run). See JC3.
-- **No REPORT/PLAN/REVIEW of the branches committed.** The tree tracks only the three integration reports
-  (`REPORT-int-138a/b/c.md`, the house way) and this `REVIEW-RESULT.md`; the merged branches' REPORT/PLAN/FIX-REPORT
-  files are dropped (copies under `scratch/inputs/`). `git ls-files` confirms no branch report file is tracked. The
-  plan's "Do NOT commit REPORT/PLAN/REVIEW files" (PLAN-int-138c.md:6) is about the branches' files; this run's own
-  REPORT and this REVIEW-RESULT are the house deliverables (138a/138b committed theirs the same way). Consistent.
+- **The guard**: `const strata::core::OnDevice on_pass(mtp.device());` at generate.cpp:12476, scoped
+  to the setup block (12473-12491) - the same pattern the solo drafter's load (on_mtp, :7256) and the
+  slot drafters' bind (on_slot_mtp, :12417) already use. OnDevice saves the previous device only when
+  it switches and restores only what it saved (on_device.hpp:12-17); a negative device is a no-op
+  (on_device.hpp:14), so Metal - where `load` returns before setting `device_` (mtp.cpp:351-359's
+  METAL early return; `device_` defaults to -1, mtp.hpp:381) - and the single-card path (current ==
+  target) are unchanged no-ops, exactly as the report claims. Nesting composes correctly: `prepare`'s
+  own `OnDevice(drafter_.device())` (mtp_pass.cpp:84) finds the device already current under on_pass
+  and does nothing. The guard is destroyed at the block's end, so everything after :12491 runs on the
+  primary as before - no device leak.
+- **The fix is complete for the failure mode**: under on_pass the pass drafter's `device_` equals the
+  solo drafter's, so mtp.cpp:368's device comparison passes; the other four conditions cannot fail
+  here (the same static `draft_geometry`, `dense_`/`experts_` non-null - the solo load succeeded at
+  :7264 or the start ended there - the same `rt_dir_`). The runner's later allocations land on the
+  same card: `bind`'s own guard (mtp.cpp:895, shared-head re-check at :909-913), `pass_setup`'s
+  self-guard (mtp.cpp:1721-1722), and every round-time method re-guards (mtp_pass.cpp:84, :127,
+  :185, :229). The setup session `*bslot_ss.back()[0]` (generate.cpp:12477) is the last stage's slot
+  session - the same card the guard selects.
+- **The fallback** (the report's disclosed judgement call, INFO-1): a setup/prepare failure now prints
+  ONE line (generate.cpp:12482-12484, stderr, single fprintf, single `\n`) and leaves
+  `mtp_pass_ok` (new, :7235) false instead of `return 1`. Every downstream path was checked safe with
+  the runner NOT set up:
+  - the gather gate `strata::core::mtp_pass_gather(mtp_passes_on, mtp_pass_ok, mtp_pass_runner.live())`
+    (generate.cpp:18885; the rule, mtp_pass.hpp:89-91) is false without `mtp_pass_ok`, so no window
+    gathers: every member takes the per-slot `draft_launch` path (:18898) - the default path, byte for
+    byte. `pround` stays empty, so `round_drafts`/`round_begin` (:18913-18916), `round_poll` (:18956)
+    and the `refused()`/`drafts_n()`/`drafts()` reads (:18959-18970) are unreachable - the round never
+    reaches a half-loaded runner (the report's stated reason for the flag, confirmed).
+  - `live_` defaults false (mtp.hpp:597, `MtpPassRunner() = default` at :515), so `live()` on a
+    never-set-up runner is a plain false read - the gather gate's third argument is side-effect-free.
+  - the seven `mtp_pass_idle` sites (generate.cpp:18220, :18270, :18318, :19524, :19581, :19608,
+    :22150) call `idle()` whenever the switch is on, set-up or not: on a never-set-up runner
+    `idle()`'s OnDevice(-1) is a no-op and `drafter_.stream()` is nullptr (mtp.hpp:414), so it
+    returns true without touching the GPU (mtp_pass.cpp:228-235). With setup-but-prepare-failed the
+    runner IS loaded and idle() syncs its real stream on its own card - also safe.
+  - `mtp_pass_ok` is written once at start-up before any engine thread runs and read thereafter - the
+    same plain-bool pattern as the existing `mtp_pass_why_logged`/`mtp_pass_refused_logged` (:7236-
+    7237); no lock, no race.
+- **Feature-OFF is unchanged** (the brief's byte-identical check): switch off -> the setup block is
+  skipped (:12473), `mtp_pass_ok` stays false, and the gate at :18885 is false exactly as the old
+  `mtp_passes_on && !mtp_pass_runner.live()` was. The only runtime delta is that `live()` is now
+  evaluated where the old `&&` short-circuited past it - a pure bool member read, no side effect, no
+  behaviour change. The new include (generate.cpp:110) adds header-only inline functions; nothing
+  under serve/ or tools/ is touched (no new env switch - SAGUARO_MTP_DRAFT_PASSES is already
+  registered, serve/env_switches.py:1472).
+- **Locks/threads/stdout** (the brief's checklist): no new locks anywhere in the diff (OnDevice is
+  not a lock; the runner's only synchronisation is the pre-existing atomic fence, mtp_pass.cpp:249);
+  no new threads; both new log lines are one stderr fprintf each, mutually exclusive branches - no
+  interleaving, no partial lines. The success line's text is character-identical to the old one
+  (verified in the diff; it only moved into the else branch). The fallback line's `vram_free_note()`
+  (generate.cpp:246-257) now reads the drafter card's free VRAM rather than the primary's under the
+  guard - strictly more accurate than the figure that made the original mangonel log line misleading.
 
-## 2. Findings, by severity
+The test (1172276477): five checks pin `mtp_pass_gather` (engines/qfn/tests/core/mtp_pass_rows_test.cpp
+:106-110, under the :103-105 comment): gather on switch+set-up+no-round-in-flight; no gather with the
+switch off, with a failed setup (the fallback), with another group's round in flight, and with the
+switch off and a round somehow in flight - 5 of the 8 combinations, every meaningful one (the three
+unpinned are false by `passes_on` alone). The module is registered at engines/qfn/CMakeLists.txt:589-
+593 as before. INFO-3 notes what the pin does not cover.
 
-### NIT-1 (JC2) - merge 3's commit message claims a fix that was not made; the report retracts it. No code action.
+## 2. The report's factual claims, spot-checked
 
-The message of `e3918332f0` (merge 3, toolcall-repair) says, at its lines 28-29: "NIT-1 (duplicate JSON keys in the
-stream when a borrowed slip is written AFTER the declared name) is fixed in the next commit." **It was not fixed in
-any commit of this run.** I confirmed the claim is false (no later commit touches the duplicate-key path) and that the
-report retracts it accurately (REPORT-int-138c.md:189-202, JC2). The underlying NIT-1 is **inert**, for the reasons
-the branch's own review gives: when a borrowed slip (`command`) is written before the declared name (`commands`), the
-stream carries `{"commands":[<borrowed>],"commands":[<declared>]}`; a last-wins `json.loads` (every JSON client's
-behaviour) yields the declared value - the final call - so the duplicate changes nothing. The code already drops the
-borrowed write when the declared name came FIRST (`serve/frontend.py:2065-2069`, the `declared in self.sset` guard),
-and the declared-first order is pinned (`serve/test_tools.py:566-570`). A correct dedup would have to defer the
-borrowed emission until the stream closes, restructuring the scanner's hot path for a pathological case; the review
-rates NIT-1 "pathological" and files it as the report's open question 2 - the manager's call. The commit is a made
-merge commit and history is not rewritten, so the claim stands retracted in the report rather than amended. **No code
-change is owed; this is a history-accuracy note the manager should be aware of when reading `e3918332f0`'s message.**
+Every file:line the report cites was checked against the tree and is accurate: mtp.cpp:361/:368-373/
+:371/:895/:909-913/:1722 and the required-weights list at :493-496 and the expert blobs at :449-460;
+generate.cpp:246-257/:5667/:5672-5673 (`mtp_first` requires `o.batch == 0`, so in batch mode the
+drafter is never on the first card - confirmed at :5673)/:7235/:7255-7256/:7264/:7355-7393/:7132-
+7138/:7652/:12417/:12473-12491/:12482-12489/:18885 and the runtime OnDevice sites (:18218 et al.);
+mtp_pass.hpp:89-91; mtp_pass.cpp:47-81/:60/:84/:127/:185/:229; CMakeLists.txt:589-593/:894-899
+(the .cpp files ride the host-compiler `strata`/`strata_engine` targets - confirmed: none of the
+touched files is a .cu)/:1140; test_repeatable_switches.py:72's --repeatable classification still
+holds - its rationale is `mtp_pass_no`'s n < 2 refusal (mtp_pass.hpp:75-80, unchanged) plus
+round_drafts' call (mtp_pass.cpp:94), true with or without this fix. The base disclosure (section 0)
+and the engine-log absence (bench/card-139 not in the worktree - confirmed) are both accurate. The
+ctest module number (#33) matches what REPORT-int-138c.md:116 recorded. "No ROCm on this host"
+re-verified (no hipcc, no /opt/rocm). One inaccuracy: NIT-1 below.
 
-### Judgement calls for the manager to ratify (disclosed by the coder; I confirm each is reasonable)
+## 3. Tests and checks re-run here (CPU-only, one at a time, per the plan's step 3)
 
-- **JC1 - the P40 sm_61 `SAGUARO_DENSE_F32` row was landed, in its own commit.** The branch shipped the row only as
-  a prepared, verified patch, gated "ONLY behind the manager's card A/B" so a no-GPU run could not flip it. The coder
-  landed it as a dedicated commit `1d9c0dc251` (`engines/qfn/src/core/nv_defaults.cpp:79-84`, the sm_61 table gains
-  `{"SAGUARO_DENSE_F32","1"}`, plus the test and CHANGELOG bullet), revertable in one `git revert`. This honours the
-  plan's "own commit, card-tests before release" clause (PLAN-int-138c.md:3): the row is isolated so the manager's
-  P40 card A/B (UD-Q4_K_XL) is its go, and a failure drops it with a single revert. **This is a default-ON change on
-  sm_61 hardware** (issue #14's feature), supported by the reporter's measurement (2x P40, Qwen4 UD-Q6_K: 8K reads
-  1295 -> 1328, 32K 1433 -> 1511 tok/s, identical greedy). It is gated to sm_61, isolated, and disclosed
-  (REPORT-int-138c.md:181-188). The feature-OFF path (`SAGUARO_DENSE_F32=0`, or `SAGUARO_SM61_DEFAULTS=0`) is
-  unchanged - `nv_defaults.cpp:87`'s "the user's setting wins" and the table's `off()` guard both hold. Reasonable;
-  the manager's card A/B decides it. Not a defect.
-- **DECISION-1 - toolcall-repair shipped with no default-off switch.** The coder took the plan's "unless it is a pure
-  fix" clause and shipped the repair unconditional. The justification holds on the evidence: the repair is additive (a
-  call the schema already settles is untouched, pinned by the no-op test `serve/test_tools.py`), one `git revert`
-  reverses it, and upstream ships it switch-free. The branch's review left whether a default-off switch is owed to the
-  manager (REPORT-int-138c.md:205-208). **The manager's call to ratify; not a defect.** The field check (the
-  recovered-call rate on our cards) is the manager's agent-shaped smoke run, marked "not yet measured" in the
-  CHANGELOG.
-- **JC3 - the version number is 1.3.9, not 1.3.8.** The plan's bump line says `1.3.9-beta.1` and that is what was
-  done (VERSION, CHANGELOG.md:22). The coder's reasoning (REPORT-int-138c.md:203-204): the `v1.3.8-rc1` tag is a
-  separate, non-ancestor lineage (I confirmed it is not an ancestor of HEAD), so the 1.3.8 number is already carried
-  by that rc line and this integration line takes 1.3.9. The plan was followed literally. `serve.test_update` passes
-  at 1.3.9. Compliant; disclosed.
-
-### INFO - confirmations, nothing action-owed
-
-- **INFO-1** The report's "12 commits" vs the range's 13 is the REPORT commit itself (section 0). Not a discrepancy.
-- **INFO-2** The merge-6 (batch-mtp-wiring) HIGH-1 (the dpend index) and its two pre-range nits were fixed on the
-  branch before the merge (`10fde1d9b8`, `d39b56e465`); I verified the fix is present at HEAD - `pm_verdict` carries
-  the gathered members' window positions in a parallel `pt` (`engines/qfn/src/program/generate.cpp:18844`), and both
-  new branches mark `G.dpend[pt[z]]` (the pass branch :18911, the -1 fallback :18930), not `G.dpend[pround.t[z]]`.
-  The re-reviewed MERGE verdict stands.
-- **INFO-3** `turn_save_test`'s flakiness (int-138b's finding 1) is untouched by any merge here (REPORT-int-138c.md:215).
-  It was not in the plan's named modules, so I did not run it; it is the manager's CI decision, as 138b left it.
-
-## 3. The brief's checklist, item by item (file:line)
-
-- **Correctness bugs - none found.** Each merge's logic checked in place:
-  - Merge 1 (q8il one-copy decline, issue #15): the pure rule `native_mmvq_il_declines_planes`
-    (`engines/qfn/include/strata/kernels/native_mmvq.hpp:198`, `ggml_type == 8 && planes_key`) is consulted in
-    `native_mmvq_il` AFTER the `supported()` fallback and BEFORE any launch
-    (`engines/qfn/src/kernels/cuda/native_mmvq.cu:3754-3758`); the decline runs `native_mmvq`'s packed kernel and
-    returns, so no path bypasses it. The NIT-3 type gate (`ggml_type == 8 &&` spelled out in front of the lookup,
-    `native_mmvq.cu:3754`) means the non-Q8_0 IL types (23/12/13/14/11) never pay the registry hash lookup. The
-    once-only stderr note (`q8il_decline_note`, `native_mmvq.cu:3724-3728`, an atomic fetch_add first-call gate) is
-    the codebase's own idiom.
-  - Merge 2 (dense F32, issue #14): the sm_61 row (`nv_defaults.cpp:79-84`) and the parity test's Qwen4 shape set
-    under `geo::select(true)` (`engines/qfn/src/prefill/gemm_f32_parity.cu`, the vacuity trap - a wrong-geo set takes
-    min_t 0 and both arms become the same FP16 call - documented and avoided).
-  - Merge 3 (toolcall-repair): `repair_arguments` (`serve/frontend.py:974`) is additive - it returns `args` unchanged
-    when the schema declares no params or `args` is empty, and every branch is guarded by "the schema settles the
-    reading"; the streamed view's hold state machine is sequential (`_repaired_args`, `serve/frontend.py:2057`,
-    `sheld_name` cleared at its top; the borrowed-keep rule :2065-2069 agrees with the parse path).
-  - Merge 4 (slots-save-restore): `_slot_file` (`serve/server.py:10564`) validates the filename before touching the
-    engine (`slot_filename_problem`, `serve/server.py:969-979`: 255 UTF-8 bytes with `surrogatepass`, no path/`..`/
-    control char), waits the FIFO (`svc.fifo.acquire(timeout=SLOT_FILE_WAIT_S)`, :10615) and releases it in a `finally`
-    (:10642), and guards `alive()` INSIDE the FIFO (:10620) - race-free because `Service.unload` closes the engine
-    holding the FIFO. The `SessionRefused` mapping uses the driver's `.status`/`.published`
-    (`serve/qfn_engine.py:393-407`, present and unchanged).
-  - Merge 5 (turn3-reasoning-prefix): `slot_grid_settle_off` (`engines/qfn/include/strata/program/slot_grid.hpp:94`)
-    keeps the single deepest OLD candidate beside the fresh ones; the settle lambda
-    (`engines/qfn/src/program/generate.cpp:20678-2069`) routes to it only when BOTH grid knobs are off
-    (`ckpt_spread <= 0 && slot_grid_buckets < 2`), leaving the spread and bucket branches untouched.
-  - Merge 6 (batch-mtp-wiring): see INFO-2; the feature-OFF path is byte-for-byte the per-slot one (section 3, below).
-  - Merge 9 (gate-soak-betas): `MODEL_STEPS` gains `soak` after `load` and keeps `long-answer`
-    (`tools/release_gate.py:183`); the six conflict hunks (the base's `long-answer` vs the branch's `soak`) are both
-    kept everywhere - the dry-run line, the `knobs()` defaults, the step-list pins and the paul-holds test all carry
-    both. `docs/RELEASE-CHECKS.md:80`'s model-steps enumeration matches the merged code.
-
-- **Behaviour with the feature OFF unchanged (byte-identical paths) - confirmed for every switch:**
-  - `SAGUARO_MTP_DRAFT_PASSES` (default off): read once into a `static const bool mtp_passes_on`
-    (`engines/qfn/src/program/generate.cpp:7229`); with it off the runner is never set up (the setup is behind
-    `if (batch_mtp && mtp_passes_on)`, :12461), the gather branch is skipped (`mtp_passes_on && !live()`, :18874),
-    `G.dpass` stays false so `pm_collect`'s else branch is the original per-slot loop verbatim, and `mtp_pass_idle`
-    (`:7239`) returns true without touching the runner (`!mtp_passes_on || ...`), so every idle site short-circuits.
-    The runner is constructed unconditionally in main (the report's INFO-1, disclosed) so the off binary carries its
-    symbols - a graded "not a defect", the disclosure honest.
-  - `SAGUARO_DENSE_F32`: `=0` (or `SAGUARO_SM61_DEFAULTS=0`) keeps the FP16 call - `nv_defaults.cpp:87`'s
-    "the user's setting wins, whatever it is" and the table's `off()` guard. The sm_61 default-ON is the feature
-    (JC1), gated to sm_61 and revertable.
-  - q8il decline: fires only for a one-copy Q8_0 key the registry recognises; a two-copy GGUF key keeps the kernel,
-    and no other IL type is ever registered as planes (pinned by `q8il_one_copy_select_test`).
-  - slots-save-restore: off by default - `self.slot_save_path = None` (`serve/server.py:4162`), and the surface
-    answers 501 without `--slot-save-path` (`serve/server.py:10588-10590`), nothing ever written.
-  - toolcall-repair: additive - a call the schema already settles is untouched (the no-op pin,
-    `serve/test_tools.py`); no schema -> no repair.
-  - turn3-reasoning-prefix: an unconditional fix (no switch), so "feature OFF" does not apply - it changes the
-    both-knobs-off settle, which is the point (the Mac's rc9 third-turn re-read). The fix is pinned by
-    `slot_grid_test`'s new pins and `serve/test_turn3_reasoning_prefix.py`.
-
-- **Locks (no nested acquire of a non-reentrant lock) - confirmed:**
-  - `_say_repaired` (`serve/server.py:7153-7158`) takes `self.status_lock` (`threading.Lock`, non-reentrant,
-    `serve/server.py:4219`) exactly ONCE, does the `totals` increment inside it, and the `print` OUTSIDE it; it is
-    called only at the answer's end (`serve/server.py:8616`, beside `_say_malformed`) where no lock is held. No nested
-    acquire.
-  - `_slot_file` uses only `svc.fifo` (acquire :10615, release in `finally` :10642); it never takes `status_lock`.
-  - The MTP wiring adds no lock; the pass runner stays serve-thread-only (the worker-thread idle sites touch only the
-    immutable-after-setup stream + `cudaStreamSynchronize`), per the branch's re-reviewed verdict.
-
-- **Threads and stdout line interleaving - confirmed:** no new thread is introduced anywhere in the 138c diff.
-  `_say_repaired` emits one `flush=True` line per answer (the `_say_malformed` shape); the q8il decline note is
-  stderr-only and once-only; the MTP wiring's lines are stderr (the setup/why/refused notes) or the existing stdout
-  `ERR`/`printf` idiom. No interleaving risk introduced.
-
-- **Generated file (serve/qfn_engine.py) changed only via source + generator - moot, confirmed:** `serve/qfn_engine.py`
-  has an EMPTY diff over the range (unchanged). The generator's source (`engines/qfn/serve/server.py`) and the
-  extractor (`tools/saguaro/extract_qfn_engine.py`) are also untouched, so no regeneration is owed. The slots-save-restore
-  port rides the driver's ALREADY-PRESENT `session_file` (`serve/qfn_engine.py:3246`) - no driver change needed. The
-  one generated file that IS touched is `serve/env_switches.py` (the switch registry), regenerated via
-  `tools/gen_env_switch_table.py` for the wiring's one new engine read (`SAGUARO_MTP_DRAFT_PASSES`,
-  `serve/env_switches.py:1472`); `--check` is rc 0 (re-run). The rule is satisfied.
-
-- **Tests that really exercise the change - confirmed (section 4).** Each merge's named module re-runs green here and
-  pins the change: `q8il_one_copy_select_test` (the decline rule's truth table), `nv_defaults_test` (the sm_61 row),
-  `serve.test_tools` (the repair, parse + streamed + HTTP), `serve.test_slot_files` (the surface),
-  `serve.test_turn3_reasoning_prefix` (the third-turn repro with assertions), `slot_grid_test` (the settle keep-set),
-  `mtp_pass_rows_test` (the row-packing rules), `tools.test_release_gate` (the gate + soak), and the registry/doc
-  gates. The GPU halves (`mmvq_il_parity`'s one-copy case, `gemm_f32_parity`'s Qwen4 shapes) are the manager's.
-
-- **No paths outside the repo, no secrets - confirmed.** The diff introduces no read/write outside the repo by the
-  reviewed code. `tools/release_gate.py`'s `/opt/llm/saguaro-beta`, `/tmp/gpu-status` and friends are the gate's
-  PRE-EXISTING deployment targets (it drives test hosts over ssh by design), not new escapes; `BETA_DEFAULT`/
-  `PRODUCTION` predate this range. `tools/qwen4/ckpt_reuse_bench.py` names `/opt/llm/saguaro/.venv/bin/python` only in
-  its usage docstring. The install's API key is read from its config into a `0600` scratch file and sent as Bearer,
-  never echoed and removed after (`tools/release_gate.py:973`, `:1536-1541`); no hardcoded token/key/secret anywhere
-  in the diff.
-
-- **v1.3.7 is an ancestor - confirmed** (section 1). **No conflict markers** - `git grep` over the tree is clean (the
-  only `<<<<<<<` is an assertion string in `tools/card_tests/test_port_batch.py:194`, not a marker). **Commits one per
-  step, named files, no attribution trailers** - the 13 commits each name their files; no `Co-Authored-By`,
-  `Claude-Session`, `Assisted-by` or `Generated with` line in any of them (the one grep hit was "re**generated with**"
-  in a body, a false positive).
-
-## 4. Off-card tests re-run here (CPU-only, one module at a time) - every count reproduces the report
-
-Interpreters: `/opt/llm/saguaro/.venv/bin/python` for the serve/tools suites; g++ 14.2.0 and nvcc 13.1
-(`/usr/local/cuda/bin/nvcc`, off-PATH) for the C++ modules. Builds/outputs under `scratch/build/`. No ROCm on this
-host (no `/opt/rocm*`, no hipcc) - the report's section 3 disclosure stands; the ROCm-7.1 clang half and the real HIP
-compile are the manager's engine build.
-
-**C++ CPU tests** (rebuilt through the project's own cmake, `scratch/build/cmake-cpu`,
-`-DSAGUARO_BUILD_TESTS=ON -DSAGUARO_ENABLE_CUDA=OFF`, configure clean - which also proves the merged
-`engines/qfn/CMakeLists.txt` is well-formed - then `ctest`, `CUDA_VISIBLE_DEVICES=`):
-
-| module | result |
+| check | result |
 | --- | --- |
-| `q8il_one_copy_select_test` (the #15 decline rule's truth table) | passed |
-| `nv_defaults_test` (the sm_61 defaults table, incl. the landed DENSE_F32 row) | passed |
-| `slot_grid_test` (merge 5's settle keep-set) | passed |
-| `mtp_pass_rows_test` (merge 6's row-packing rules) | passed |
-| `q8il_rows_test`, `dp4a_tab_test`, `q8_one_copy_rule_test`, `gdn_conv_fuse_test`, `batch_rows_test` | all passed |
+| `mtp_pass_rows_test` standalone: `g++ -std=c++20 -Wall -Wextra -Iengines/qfn/include` then run | "mtp_pass_rows_test: ok", rc 0, zero warnings |
+| the same module via the plan's CPU build (cmake -DSAGUARO_ENABLE_CUDA=OFF -DSAGUARO_BUILD_TESTS=ON, `ctest -R "^mtp_pass_rows_test$"`) | Test #33 Passed, 1/1, rc 0 |
+| `g++ -fsyntax-only` on engines/qfn/src/program/generate.cpp and engines/qfn/src/core/mtp_pass.cpp, with the build's own macro form `-DSTRATA_VERSION='"0.1.49.2"'` (CMakeLists.txt:33) | rc 0, zero diagnostics on both |
+| `nvcc -fsyntax-only` probe (scratch/review/probe.cu) | "nvcc fatal: Unknown option '-fsyntax-only'" - the report's claim confirmed (nvcc 13.1); the report's g++ -fsyntax-only / nvcc -c equivalents are the right substitutes (the int-138c table, REPORT-int-138c.md:122) |
+| `/opt/llm/saguaro/.venv/bin/python tools/check_hip_compat.py` | rc 0, output identical to the report's (the `<string>:1` SyntaxWarning is the tool's own pre-existing output) |
 
-ctest over the nine: **100% passed, 0 failed** (reproduces the report's section 3).
+The coder's own run is corroborated by its artifacts under scratch/build/ (empty *-syntax.txt and
+*-nvcc.txt diagnostic files, the two .o objects, hip-compat.txt, all dated this run). The nvcc -c
+half was not re-run here (not a plan-named test module; the artifacts and the g++ half suffice). No
+GPU: no engine, no CUDA/HIP test binary, no nvidia-smi. Review scratch under scratch/review/.
 
-**nvcc / host-compiler compile-only checks on the touched files** (no GPU touched; nvcc has no `-fsyntax-only`, so
-`-c` to an object is the equivalent):
+## 4. Findings, by severity
 
-| file | check | result |
-| --- | --- | --- |
-| `engines/qfn/src/kernels/cuda/native_mmvq.cu` | nvcc 13.1 `-c` | rc 0, 0 errors (only the pre-existing line-1260 unreachable-loop warnings) |
-| `engines/qfn/src/prefill/gemm_f32_parity.cu` | nvcc 13.1 `-c` | rc 0, 0 errors |
-| `engines/qfn/src/core/mtp.cpp` | g++ `-fsyntax-only` | rc 0 |
-| `engines/qfn/src/program/generate.cpp` | g++ `-fsyntax-only -DSTRATA_VERSION` | rc 0 |
-| `engines/qfn/src/prefill/prefill.cpp` | g++ `-fsyntax-only` | rc 0 |
-| `engines/qfn/src/core/nv_defaults.cpp` | g++ `-fsyntax-only` | rc 0 |
-| `engines/qfn/src/kernels/mmvq_il_parity.cpp` | g++ `-fsyntax-only` | rc 0 |
+**None blocking, no correctness bug found.**
 
-**Repo checks:** `tools/check_non_linux.py --ggml-dir scratch/llama-cpp` **31 of 31** rc 0; `tools/check_hip_compat.py`
-rc 0 (the `<string>:1` SyntaxWarning is the tool's own pre-existing output); `tools/gen_env_switch_table.py --check`
-rc 0. All reproduce.
+- **NIT-1 (report accuracy, no code impact).** REPORT section 4's recorded command
+  `g++ -fsyntax-only -std=c++20 -DSTRATA_VERSION -Iengines/qfn/include -I/usr/local/cuda/include` is
+  not reproducible as written: bare `-DSTRATA_VERSION` defines the macro as 1, which breaks the string
+  concatenation at generate.cpp:15677 (`engine=" STRATA_VERSION "`) - run as recorded it fails rc 1
+  (reproduced here, scratch/review/syntax-generate.txt). The build defines it as a string
+  (CMakeLists.txt:33, `"${PROJECT_VERSION}"` = "0.1.49.2"); with that form both touched files pass
+  rc 0 (re-verified here). The coder's empty diagnostic files show the actual runs were clean, and
+  REPORT-int-138c.md:129 carries the same shorthand - the recorded command line is imprecise, the
+  claim's substance is true. No action owed beyond the manager noting it.
+- **INFO-1 (the disclosed judgement call - ratify or revert, REPORT sections 2 and 7.3).** The
+  fallback goes beyond the plan's conditional clause ("If that is not possible in this release") -
+  the fix WAS possible - resting on the plan's unconditional principle ("a default-off speed switch
+  must never stop a server starting"). Confirmed reasonable: an off-card-unverifiable fix should not
+  turn the speed switch back into a start hazard, and every post-fallback path is safe (section 1).
+  One revert of 28c6f49f48's else-branch restores the old hard-fail. The manager's call.
+- **INFO-2 (residual, disclosed - REPORT section 7.4).** Setup succeeds but prepare fails -> the
+  runner keeps its own allocations (mapped staging, arena rows, the head-logits carve, the pass
+  scratch) until shutdown; MtpPassRunner has no teardown and adding one was out of scope. Nothing
+  downstream is squeezed (the sessions and the expert arena are sized/opened earlier - generate.cpp:
+  7132-7138, :7652 - and the mangonel failure mode fails at mtp.cpp:368, before any allocation).
+  Note for the record: ~MtpDrafter (mtp.cpp:178-...) frees without an OnDevice guard - the same
+  pre-existing pattern the slot drafters (also on the last stage's card, also destroyed at shutdown
+  without a guard) already ride; the pass drafter joins that set with this fix, but the pattern is
+  not new here.
+- **INFO-3 (test scope).** The five new checks pin the pure rule `mtp_pass_gather`; they do not pin
+  the call-site wiring at generate.cpp:18885 (a future edit dropping `mtp_pass_ok` from the gate
+  would not fail the module). That is the house pattern for every mtp_pass.hpp rule this module pins
+  (int-138c accepted the same), and the OnDevice fix itself is GPU behaviour no CPU test can reach -
+  the manager's card check (section 5) is its test.
+- **INFO-4 (base/fast-forward - REPORT section 7.1).** The fast-forward is commit-free and reversible
+  by moving the branch pointer if the manager expected the old cde67168cb; the reflog shows exactly
+  the disclosed sequence (branch created from saguaro/q1-rel-137 at cde67168cb, fast-forwarded to
+  f929de19cf, then the three commits). The plan's base line ("saguaro/q1-int-138c (= v1.3.9-beta.1)")
+  was followed literally.
+- **INFO-5 (pre-existing staleness, not this run's).** SWITCH-TABLE.md:12's
+  SAGUARO_MTP_DRAFT_PASSES row still reads "nowhere yet ... no getenv of the name exists in the
+  tree" - stale since int-138c wired the switch (the row predates the wiring; this run changes neither
+  the switch's name nor its default). The parity gate the row prescribes is exactly what the report's
+  GPU list item 1 carries, so nothing is lost - but the row deserves a refresh whenever the table is
+  next touched.
 
-**serve/ and tools/ Python tests** (venv python):
+## 5. The manager's GPU list (report section 6) - confirmed, nothing to add
 
-| module | result |
-| --- | --- |
-| `serve.test_tools` (merge 3's repair: ArgumentRepair + RepairOverHttp) | 38 OK |
-| `serve.test_slot_files` (merge 4's surface) | 14 OK |
-| `serve.test_turn3_reasoning_prefix` (merge 5's repro) | 1 OK |
-| `serve.test_server` (the server suite, server.py touched by merge 4) | 248 OK |
-| `serve.test_update` (VERSION/CHANGELOG agreement) | 31 OK |
-| `tools.test_release_gate` (merge 9's gate, after the VERSION bump) | 135 OK |
-| `tools.qwen4.test_ckpt_reuse_bench` (merge 9's bench) | 17 OK |
-| `tools.test_repeatable_switches` (the env-switch registry, merge 6) | 5 OK |
-| `tools.test_settings_doc` (the settings doc gate) | 5 OK |
+The list stands as written and complete: (1) mangonel, the failing batch's own config (4x T4,
+--split-layers, --batch-mtp, --mtp) with SAGUARO_MTP_DRAFT_PASSES=1, one load <= 5 min - the plan's
+check; expected: READY with the success line naming the last stage's card, or the one-line fallback
+and still READY (either outcome is the fix working; the old code refused to start on both); (2) the
+SWITCH-TABLE parity gate - decode 2/4/8 chats greedy, =0 vs =1, accepted tokens identical arm for arm;
+(3) the throughput spot (draft-phase time / aggregate tok/s at 2/4 slots, off vs on); (4) one switch-OFF
+load to confirm the default path on the split; (5) mortar (RX 9070 XT, HIP) rebuild + one load with
+the switch on (the guard is a no-op on one card - regression check); (6) an AMD box's real HIP compile
+of generate.cpp / mtp_pass.cpp plus the passes on HIP if the batch asks; (7) the card boxes' full CUDA
+engine builds and on-card test suite (this run did syntax checks only). Optional, if convenient while
+the box is up: one artificially VRAM-starved start (e.g. --vram-reserve-mib near the limit) to see the
+fallback line itself - the gate's logic is pinned off-card (INFO-3), the line's real-card shape is the
+only thing no test covers. The report's open question 6 (a tight last T4) is the scenario that would
+produce it.
 
-Every count matches the report's section 3 exactly. The tests genuinely exercise the changes (section 3, above); the
-turn3 repro is a real assertion-bearing reproduction (it pins that before the fix no checkpoint the slot holds is a
-prefix of t3's prompt, and after the fix the deepest held prefix ends at t1's prompt), not a smoke.
+## 6. House-rule compliance
 
-## 5. What the manager owes (GPU / card work - none of it run here)
-
-The report's section 7 list stands as written and complete; I add nothing to it and remove nothing. Restated for
-convenience (REPORT-int-138c.md:252-268):
-
-1. **The P40 (paul, sm_61) card batch:** the `SAGUARO_DENSE_F32` row's A/B (JC1 - parity gate first on the box's
-   cuBLAS, then the read sweep; a failure drops row `1d9c0dc251`), and the `SAGUARO_SM61_Q8IL` default decision
-   (issue #15's five-step P40 check). The on-card halves of `mmvq_il_parity` (the #15 decline's bitwise outputs +
-   counter) and `gemm_f32_parity`'s Qwen4 shapes (issue #14's equality on the box's cuBLAS).
-2. **The MTP draft passes' card A/B** (`SAGUARO_MTP_DRAFT_PASSES`): the review's section 6 gate - first start + the
-   stderr line, the 2/4/8-chat parity (the 2-chat arm catches the HIGH-1 class), the draft/probability parity, the
-   fallback incl. the refusal shapes, throughput at 2/4/8 slots vs Basalt's +1.32/+3.23/+6.66%, the
-   switch-combination arms, HIP on the AMD box, the VRAM watch at `kMaxCached` 8.
-3. **The toolcall-repair field check** (DECISION-1 ratification + the agent-shaped smoke, <=5 min an arm).
-4. **The T4 (mangonel) + P40 arms** for `mtp_q4`/`spec_min_p` and the **9070 XT (mortar)** arms for
-   `SAGUARO_ZERO_COPY_COMBINE` and `SAGUARO_TOPK_REG_MIN_BLOCKS`.
-5. **The real HIP compile** of the touched engine files (ROCm is absent on this host) and the full engine build.
-6. **The next rc's full gate** per host (mangonel first), now including the soak step (merge 9), and the win VM's
-   PowerShell soak on a GPU-armed VM.
-
-No GPU of any kind was run in this review (no CUDA/HIP test binary, no engine, no nvidia-smi/rocm-smi). No sub-agents.
-No questions asked. Relative paths only (the one interpreter/toolchain outside the worktree is
-`/opt/llm/saguaro/.venv/bin/python` and `/usr/local/cuda/bin/nvcc`, as the plan allows). No `cd ..`, no `git stash`,
-no `git add -A`. This `REVIEW-RESULT.md` is the only file written; nothing else edited or committed.
+- serve/qfn_engine.py: EMPTY diff across the whole range (the generated-file rule moot, as the report
+  states); no serve/ or tools/ file in any of the three commits; env_switches.py unchanged and needs
+  to be (no new env switch).
+- No paths outside the repo in the diff; no secrets (the only grep hit is the word "tokens" in the
+  report's GPU-list text). The report's references to bench/card-139 (absent, disclosed) and the venv
+  python (the house interpreter) are both in order.
+- Commits: named paths only (2 files / 1 file / 1 file - verified per commit), no `git add -A`
+  signatures, no Co-Authored-By / Claude-Session / Assisted-by trailers; the REPORT is force-added
+  past the shared info/exclude the house way (the branch's own reports, int-137a/b's and int-138a/b/c's
+  all did the same; the PLAN stays excluded/untracked).
+- This review: read-only against the tree; REVIEW-RESULT.md is the only file written and committed;
+  no code edited; no GPU touched; no sub-agents; relative paths only; no cd .., no git stash; review
+  scratch under scratch/review/.
