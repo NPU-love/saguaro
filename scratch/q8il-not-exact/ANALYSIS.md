@@ -79,3 +79,108 @@ The evidence it is Q8_0: the one-copy audit's item 5 and the merge review's MEDI
 kernel even on a one-copy load - the head is GGUF (separate packed copy)"), both written against those records; and
 the inference above (decline logged + a divergence observed + the enumeration leaves the head as the only candidate
 class). The REPORT's P40 check confirms the mechanism without depending on the pack.
+## Step 2 - is IL's reduction order the same as the default's? (not just the per-row kernel's)
+
+The three orders in play on the P40, quoted from the tree:
+
+**1. The IL kernel's order** (what SAGUARO_SM61_Q8IL=1 runs for a non-declined Q8_0 key). The per-column body is
+IlQ8_0::apply (native_mmvq.cu:1689-1702):
+
+    struct IlQ8_0 {
+        using F = SmallTraits<Q80Block, 8>;
+        ...
+        for (int c = 0; c < NC; ++c) out[c] = q8il_dot(r.v[0], r.v[1], u0[c], u1[c], r.d0, d8[c]);
+
+with q8il_dot (q8il.hpp:64-68) - "small_q8_dot(Q80Block*, Q81Block*, iqs) verbatim" (q8il.hpp:11-12):
+
+    STRATA_HD inline float q8il_dot(int w0, int w1, int u0, int u1, float d0, float d1) {
+        int sumi = STRATA_Q8IL_DP4A(w0, u0, 0);
+        sumi = STRATA_Q8IL_DP4A(w1, u1, sumi);
+        return d0 * d1 * (float) sumi;
+    }
+
+one 8-value int32 dot per call, times the two fp16 scales. The walk (native_mmvq_il_kernel, :1717-1753): a warp
+takes R rows, lane l reads weight blocks kbx = SUB*(m0+v) + l/F::T (SUB = 8), four per-virtual-warp accumulators
+`acc[v][i][c] += o[c]` (:1738), then `s = acc[0]; s += acc[1]; s += acc[2]; s += acc[3]; s = warp_sum(s)`
+(:1747-1751) - a 32-lane xor tree.
+
+**2. The exact kernels' order** (the per-row kernel IL is claimed bitwise-equal to; also what the default runs for
+a key the registry does not know - small_mmvq<Q80Block, 8>, native_mmvq.cu:3269). The multi-column exact kernel's
+walk, as q8il_rows_test.cpp:62-91 emulates it (native_mmvq_multi_kernel, exact layout): 4 warps, warp w lane l on
+kbx = 8w + l/4 + 32m, four per-warp partials s[wp] of the same q8il_dot body, `v[l] = ((s[0]+s[1])+s[2])+s[3]`,
+then the xor tree. The IL walk's acc[i] covers exactly the blocks kbx = 8i + l/4 (mod 32) - the same residue
+classes as the exact kernel's warp i - summed in the same order, same tree; that is the bitwise equality
+q8il_rows_test pins off-card for every column count 2..8 and every blocks-per-row shape (q8il_rows_test.cpp:1-12,
+:143-166), and mmvq_il_parity's Q8_0 cases pin the whole call on the card, T 1..8, every rows choice, head shape
+2560x151936 included (mmvq_il_parity.cpp:79-86). The exact PACKED kernel (native_q8_0_packed_kernel, reached when
+q8sm60 declines a shape and the key is planes-only or the shape was measured, native_mmvq.cu:2137-2139) is also
+bitwise the GGUF-layout kernels (native_mmvq.hpp:103-106) - same order as IL.
+
+**3. The Pascal kernel's order** (what the default runs for every REGISTERED key whose shape q8sm60::launch takes
+- q8_sm60.cuh:54-83): TPR threads own a row (32 for n_in >= 2048, 16 for >= 1024, 8 below - :113-117), each lane
+strides the row's 16-byte chunks (c = lane; c += TPR), and per chunk:
+
+    int s = STRATA_DP4A(wv.x, xv.x, 0);
+    s = STRATA_DP4A(wv.y, xv.y, s);
+    s = STRATA_DP4A(wv.z, xv.z, s);
+    s = STRATA_DP4A(wv.w, xv.w, s);
+    acc[j] += dw * sd[j * nb + (c >> 1)] * float(s);
+
+then one xor tree over the TPR lanes (:77-81). The kernel's own header says it outright (q8_sm60.cuh:20-22):
+
+    // The per-32 products are added in another order than the exact kernels', so outputs are not bitwise
+    // theirs (float rounding only; the int8 dots are exact).
+
+The orders differ structurally, not just in tie-breaking: granularity (Pascal sums a 16-value half-block term -
+two float terms per 32-value block, each a 16-value dp4a chain times the scales; exact/IL sum four 8-value lane
+terms per 32-value block, q8il_dot's own expression), lane partition (Pascal's lane owns chunks c = lane mod TPR,
+i.e. blocks (lane mod TPR)>>1 and neighbours; exact/IL's lane owns blocks kbx = 8wp + l/4 mod 32), and combination
+(one accumulator per lane + a TPR-wide tree, vs four ordered sub-accumulators + a 32-lane tree; TPR itself varies
+with n_in while the exact tree is fixed at 4 warps + 32 lanes).
+
+**The verdicts, per class from step 1:**
+
+- Row 1 (one-copy dense, declined): both arms make the identical native_mmvq call - same kernel, same order,
+  trivially bitwise. The decline's own log line says it: "their rows run native_mmvq's packed kernel"
+  (native_mmvq.cu:3726-3728).
+- Rows 2-3 (the qkv/gate views, a non-eligible dense): the default runs small_mmvq - the exact kernels - and IL
+  runs IlQ8_0, bitwise the exact kernels' walk. SAME order, bitwise (q8il_rows_test off-card, mmvq_il_parity
+  on-card).
+- Row 4 (two-copy packed dense) and row 5 at T 2..8 (the head): the default runs q8sm60::launch - the Pascal
+  kernel - and IL runs IlQ8_0. DIFFERENT orders, structurally (above). On the P40 this is every registered key the
+  shape check takes: SM60's packed_eligible admits every n_in >= 128, n_in % 32 == 0 shape at load
+  (native_mmvq.cu:2313-2316) and q8sm60::launch takes n_in >= 128, % 32 == 0, ncols 1..8, smem-fits
+  (q8_sm60.cuh:122) - the head's n_in (2048 or 2560) fits at every ncols (smem 18-23 KiB against the 48 KiB
+  limit), so the head runs Pascal at EVERY T in the default arm and exact-order IL at T 2..8 in the Q8IL arm. The
+  exact packed kernel - the one registered-key kernel whose order IS IL's - runs on the P40 only where Pascal
+  declines (smem overflow at large n_in x high ncols), and for the head never.
+- Rows 6-10: no IL caller - the order question does not arise; both arms run the same call.
+
+**Why the two true claims did not entail IL == default.** "The IL arm is bitwise the per-row kernel" is about the
+per-row EXACT kernel (order 2 above). "The decline is bitwise native_mmvq" is about the declined call - true, and
+it makes row 1 identical. But the card batch's DEFAULT arm for the head is NOT the per-row kernel: the head is
+registered (the separate packed copy, native_head.cpp:82-83), so native_mmvq on it is the Pascal kernel (order 3),
+whose per-32 order the kernel's own header says is not the exact kernels'. The per-row kernel runs only for keys
+the registry does not know. The gap between the two claims is exactly the registered-not-declined class - row 5 at
+T 2..8 - and that is where the batch's one diverging two-chat answer comes from: last-bit head logits, a greedy
+argmax flip on a near-tie.
+
+**Why no existing test caught it.** mmvq_il_parity's run_case compares IL against native_mmvq on UNregistered
+weights - the exact kernel (order 2) - and passes; run_one_copy compares the declined IL against native_mmvq on
+the planes key - the same call in both arms - and passes; and its GGUF control (mmvq_il_parity.cpp:305-318) checks
+only that the kernel RUNS on a two-copy registered key (the taken counter), never comparing its bits against the
+registered key's native_mmvq answer - which on the P40 would differ (exact vs Pascal). No test in the tree compares
+the IL kernel's bits against the Pascal kernel's bits on the same matrix. The card batch's greedy A/B is the first
+comparison that does - and it found the divergence.
+
+**The contraction caveat, kept honest** (q8il.hpp:16-22): the CPU pins cannot see the card's FMA contraction
+choice - the per-row kernel adds in place (`tmp[j][i] += F::apply(...)`, a mul+add pair nvcc's default may fuse)
+while the IL kernel adds a materialized `float o[NC]` - so "the bitwise claim is gated on the card - mmvq_il_parity's
+Q8_0 cases and the engine's identity gate - not here". This does not touch the finding: the Pascal-vs-exact
+difference is structural (different summand sets, different trees), not a contraction artifact, and the observed
+divergence is consistent with it. The card's exact bits remain the manager's gate (the REPORT's P40 check).
+
+Consequence (step 3's decision): making IL's order match the Pascal kernel's is not free - it would mean rewriting
+the IL kernel as the Pascal kernel (TPR-threads-per-row, chunk-strided, shared-memory-staged activations), which
+gives up the interleaved kernel's whole point (one weight-block load dp4a'd against every column). The plan's
+other branch - document Q8IL as not token-identical - is what step 3 does.
