@@ -708,18 +708,29 @@ def run_load(args, load, out, python):
         rec["load_s"] = round(time.time() - t0, 1)
         prompts = arms.build_prompts(srv, args.port)
         names = [a["name"] for a in selected_arms(args)]
-        why = context_check(args.port, prompts, names)
+        # the context guard counts the prompts the batch ACTUALLY sends: the rep-0 nonces are on them
+        why = context_check(args.port, arms.rep_prompts(prompts, 0), names)
         if why:
             rec["notes"].append(why)
             raise SystemExit(why)
+        rec["reused_per_rep"] = []
         for rep in range(args.reps):
+            # bug 1's assertion rides the engine's own per-request line: this rep's slice of the engine
+            # log, from the mark the rep started at (the logs only ever grow)
+            mark = cardrun.log_mark(srv.engine_log)
             for a in arms.run_arms(names, args.port, prompts, max_new_of=max_new_of,
-                                   rotate=rep, timeout=args.arm_timeout):
+                                   rotate=rep, timeout=args.arm_timeout, rep=rep):
                 rec["arms"].append(a)
                 note = arms.budget_check(a.get("wall_s") or 0, args.max_arm_s,
                                          f"arm {a['arm']} of load {load.name}")
                 if note:
                     rec["notes"].append(note)
+            counts = arms.reused_counts(cardrun.read_log(srv.engine_log, mark))
+            rec["reused_per_rep"].append(counts)
+            why = arms.reused_check(rep, counts, resumed="resumed" in names)
+            if why:
+                rec["notes"].append(why)
+                raise SystemExit(why)
         rec["wall_s"] = round(time.time() - t0, 1)
         note = arms.budget_check(rec["wall_s"], args.max_min * 60, f"load {load.name}")
         if note:
@@ -997,7 +1008,9 @@ def main(argv=None) -> int:
           f"docs/BENCHMARKS.md's own card rows), ~{total / 60:.1f} min for the batch"
           + (f"; OVER the plan's {MAX_MIN_DEFAULT:.0f} min per run: {', '.join(over)} - scope it with --arms "
              f"(one request's own budget is --max-arm-s, {args.max_arm_s:.0f} s)" if over else ""))
-    print(f"arms per load: {', '.join(a['name'] for a in selected_arms(args))} (rotated per rep)")
+    print(f"arms per load: {', '.join(a['name'] for a in selected_arms(args))} (rotated per rep; every rep "
+          f"sends a fresh nonced prompt - no reused conversation, and the engine log's '0 reused' is "
+          f"asserted per rep)")
     print()
 
     non_exact = [p for p in rows if p.get("exact") is False]

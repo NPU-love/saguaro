@@ -19,8 +19,13 @@ adds:
   * the 1.3.10 ARM KINDS (Arm1310Test): the cross load kind - a port crossed with a partner switch (the
     baseline / on / pon / cross arms of sfx-skip's and grid-pad's 2x2, q8-onecopy's negative arm, and the
     collapse of two crosses that share one partner-alone server state) - and the four mode verdicts
-    (TOOL-ARM / FUNCTIONAL / CONFIG-AB / NOT-RUNNABLE) with their keep/drop lines.  The 1.3.10 table's own
-    shape (the nine rows, their modes, the hosts each is owed on) is pinned too.
+     (TOOL-ARM / FUNCTIONAL / CONFIG-AB / NOT-RUNNABLE) with their keep/drop lines.  The 1.3.10 table's own
+     shape (the nine rows plus the manager's two p40 rows, their modes, the hosts each is owed on) is
+     pinned too;
+   * the FRESH-PROMPT decisions (FreshPromptTest, ReusedAssertTest - bug 1): the per-rep nonce at the
+     very start of every prompt (unique per rep and per decode run, stable across loads so the exactness
+     compare stays valid), the engine log's per-request reused parse, and the '0 reused' assertion (the
+     resumed arm's turn 2 the one request allowed a nonzero).
 
 Every temp file stays under the worktree's git-ignored scratch/ (the house _scratch_root rule), and every
 I/O the decisions touch is stubbed or pointed at scratch/: no test reaches /tmp, a port, a card or a
@@ -43,6 +48,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "tools" / "card_tests"))
 
+import arms             # noqa: E402
 import ports            # noqa: E402
 import run_batch as rb  # noqa: E402
 import table            # noqa: E402
@@ -535,6 +541,64 @@ class Arm1310Test(unittest.TestCase):
         self.assertTrue(ports.by_name("ckpt-live-reuse")["separate_long"])
         self.assertEqual(ports.by_name("cache-clear-api")["mode"], "functional")
         self.assertEqual(ports.by_name("engram-table")["mode"], "config_ab")
+
+
+# ------------------------------------------------------------------------------------------------ the fresh prompts (bug 1)
+class FreshPromptTest(unittest.TestCase):
+    """Bug 1: with --reps > 1 every rep must send a FRESH prompt - a unique nonce at the very start - so
+    rep 2+ never reuses rep 1's saved conversation, and the load asserts '0 reused' from the engine log."""
+
+    PROMPTS = {"read8k": [{"role": "user", "content": "Passage x, about 8192 tokens.\nbody\nSummarize."}],
+               "resumed1": [{"role": "user", "content": "turn one"}]}
+
+    def test_nonce_at_the_very_start(self):
+        out = arms.rep_prompts(self.PROMPTS, 2)
+        self.assertTrue(out["read8k"][0]["content"].startswith(f"{arms.NONCE_PREFIX} rep 2 run 0\n"))
+        self.assertTrue(out["read8k"][0]["content"].endswith("Summarize."))
+        self.assertEqual(self.PROMPTS["read8k"][0]["content"],
+                         "Passage x, about 8192 tokens.\nbody\nSummarize.")     # the input is untouched
+        self.assertEqual(out["resumed1"][0]["content"], f"{arms.NONCE_PREFIX} rep 2 run 0\nturn one")
+
+    def test_unique_per_rep_stable_across_loads(self):
+        # the nonce is a function of the rep (and the decode arm's run) alone: the same rep of ANOTHER
+        # load sends the SAME prompt, so the exactness compare across a port's off and on arms stays
+        # valid; a different rep (or a different decode run) is a different prompt
+        a = arms.rep_prompts(self.PROMPTS, 1)
+        self.assertEqual(a, arms.rep_prompts(self.PROMPTS, 1))
+        self.assertNotEqual(a, arms.rep_prompts(self.PROMPTS, 2))
+        self.assertNotEqual(arms.rep_prompts(self.PROMPTS, 1, 0), arms.rep_prompts(self.PROMPTS, 1, 1))
+
+    def test_every_prompt_key_carries_the_nonce(self):
+        prompts = arms.build_prompts()               # the dry-run shape: no server, nominal slices
+        out = arms.rep_prompts(prompts, 0)
+        self.assertEqual(set(out), set(prompts))
+        for msgs in out.values():
+            self.assertTrue(msgs[0]["content"].startswith(arms.NONCE_PREFIX))
+
+
+class ReusedAssertTest(unittest.TestCase):
+    """Bug 1's assertion: the engine's own per-request line, parsed from the rep's slice of the engine
+    log, must show 0 reused - the resumed arm's turn 2 (the request that MEASURES the reuse) the one
+    exception."""
+
+    def test_reused_counts_parse(self):
+        log = ("saguaro serve: prompt 8192 tokens = 0 reused + 8192 read in 9000 ms (910.2 tok/s), "
+               "512 generated in 6000 ms (85.3 tok/s)\n"
+               "a housekeeping line\n"
+               "saguaro serve: prompt 32768 tokens = 32768 reused + 0 of 32768 read in 800 ms (0.0 tok/s)\n"
+               "RHB rid=0 stage=read done=5 new=100 reused=95 pass=0/1 ms=10\n")   # not the prompt line
+        self.assertEqual(arms.reused_counts(log), [0, 32768])
+        self.assertEqual(arms.reused_counts(""), [])
+        self.assertEqual(arms.reused_counts(None), [])
+
+    def test_reused_check_verdicts(self):
+        self.assertEqual(arms.reused_check(1, [0, 0, 0]), "")
+        self.assertEqual(arms.reused_check(1, [0, 512], resumed=True), "")    # the resumed turn 2 measures it
+        self.assertNotEqual(arms.reused_check(1, [0, 512]), "")               # no resumed arm: any reuse is the bug
+        self.assertNotEqual(arms.reused_check(2, [0, 512, 8192], resumed=True), "")
+        why = arms.reused_check(2, [0, 8192])
+        self.assertIn("rep 2", why)
+        self.assertIn("cache hits", why)
 
 
 if __name__ == "__main__":

@@ -41,6 +41,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import threading
 import time
 from pathlib import Path
@@ -171,6 +172,27 @@ def _rescale(port, messages, want_tokens, seed, corpus):
     return [{"role": "user", "content": f"{head}\n{text[:chars]}\n{SUMMARIZE}"}]
 
 
+# the rep's nonce (the 12-15 lesson, bug 1): with --reps > 1 the read arm's rep 2+ re-sent rep 1's saved
+# conversation and measured the cache at 20-40K tok/s 'reads'.  Every rep therefore sends a FRESH prompt:
+# a unique nonce line at the VERY START of the prompt, so nothing the engine kept (the KV prefix, the
+# conversation cache, the saved conversation) can match it.  The nonce is a function of the rep (and the
+# decode arm's run) alone - NEVER of the load - so the same rep of another load sends the SAME prompt and
+# the exactness compare across a port's off and on arms stays valid.
+NONCE_PREFIX = "card1310-nonce"
+
+
+def rep_prompts(prompts: dict, rep: int, run: int = 0) -> dict:
+    """This rep's (and, for the decode arm's repeated answers, this run's) prompts: a deep copy with a
+    unique nonce line at the very start of every prompt's first message.  The input is not touched."""
+    tag = f"{NONCE_PREFIX} rep {rep} run {run}"
+    out = {}
+    for name, msgs in prompts.items():
+        m = [dict(x) for x in msgs]
+        m[0]["content"] = f"{tag}\n{m[0]['content']}"
+        out[name] = m
+    return out
+
+
 # ------------------------------------------------------------------------------------------------ requests
 def _post(port, body, timeout):
     import sys
@@ -289,18 +311,46 @@ def run_arm(name, port, prompts, max_new, timeout=1800):
             "src": rec.get("read_src") or rec.get("decode_src") or "wall"}
 
 
-def run_arms(names, port, prompts, max_new_of, rotate=0, timeout=1800):
+def run_arms(names, port, prompts, max_new_of, rotate=0, timeout=1800, rep=0):
     """The load's arms, in the given order ROTATED by `rotate` (the interleave: docs/BENCHMARKING.md's
     rotate-the-order clause - a load's arms are not always run in the same order, so a drift over the load
-    does not land on one arm every time).  Each arm's wall time is checked against the budget."""
+    does not land on one arm every time).  Each arm's wall time is checked against the budget.  `rep` is
+    the load's repetition this pass measures: every prompt it sends carries the rep's nonce
+    (rep_prompts), so rep 2+ never re-reads rep 1's saved conversation (bug 1)."""
     order = list(names)
     if rotate:
         k = rotate % len(order)
         order = order[k:] + order[:k]
     out = []
     for name in order:
-        out.append(run_arm(name, port, prompts, max_new_of(name), timeout=timeout))
+        out.append(run_arm(name, port, rep_prompts(prompts, rep), max_new_of(name), timeout=timeout))
     return out
+
+
+# the engine's own per-request line (engines/qfn/src/program/generate.cpp's "saguaro serve: prompt N
+# tokens = R reused + ... read in ..."): the 20-40K tok/s 'reads' the nonce exists to prevent show up here
+# as a large R.  Pure parsing - the load's engine log is read from the mark its rep started at.
+REUSED_LINE = re.compile(r"saguaro serve: prompt \d+ tokens = (\d+) reused")
+
+
+def reused_counts(log_text: str) -> list:
+    """The reused count of every 'saguaro serve: prompt N tokens = R reused' line, in order."""
+    return [int(m.group(1)) for m in REUSED_LINE.finditer(log_text or "")]
+
+
+def reused_check(rep: int, counts: list, resumed: bool = False) -> str:
+    """'' when the rep's engine-log lines carry no reuse the batch did not ask for, the words when they do
+    (bug 1's assertion).  Every request of a rep sends a fresh nonced prompt, so every one must show
+    0 reused - the ONE exception is the resumed arm's turn 2, the request that MEASURES the reuse, which
+    may carry one nonzero.  A second nonzero is a rep re-reading a kept conversation: its figures are
+    cache hits, not measurements, and the load must not report them."""
+    allowed = 1 if resumed else 0
+    bad = [c for c in counts if c > 0]
+    if len(bad) > allowed:
+        return (f"rep {rep}: the engine log shows {len(bad)} request(s) with reused > 0 {bad} and the "
+                f"resumed arm's turn 2 accounts for at most {allowed} - a rep reused a kept conversation "
+                f"(the 20-40K tok/s 'reads'); the figures are cache hits, not measurements")
+    return ""
 
 
 # ------------------------------------------------------------------------------------------------ exactness
