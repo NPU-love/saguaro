@@ -83,6 +83,19 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             // go: card batch 12-13 (card-139) ran it - reads +6.8 % at 8K / +7.3 % at 32K, greedy answers
             // byte-equal - so the row stays (int-138d).
             {"SAGUARO_DENSE_F32", "1"},
+            // The staged / decode-once expert family - the sm_75 table's three expert rows (above) - for Qwen4's
+            // 2048 / 512 shape.  Every member is bitwise the per-entry kernel it replaces (the same dot order:
+            // iq_multi_parity) and runs on dp4a, native on sm_61 (dp4a.hpp: __dp4a from compute 6.1, the vmad
+            // fallback is sm_60-only).  Their gates admit cc 6.1: KQ_SPLIT's launchers key on n_embd == kGeoN
+            // (2048 for Qwen4, kernel_geo.hpp:17) and the V2K gate's q36geo is exactly 2048 / 512
+            // (iq_kernels.cu:6059); neither has an arch test beyond the env.  The Q8_0 one-row GEMV rule's gate was
+            // the one that excluded 6.1 - dev_class read SAGUARO_SM75_Q8ROWS1 only behind is_sm75 - so native_mmvq.cu's
+            // dev_class now reads it on sm_6x as well (the Pascal twin SAGUARO_SM61_Q8ROWS1 keeps working; p40_sweep.sh
+            // uses it and its identity gate checks its log line).  Not yet measured on a P40: the combined card load
+            // (table off / on) is the A/B that admits them; a member drops with NAME=0.
+            {"SAGUARO_KQ_SPLIT", "1"},       // Q4_K / Q5_K / Q6_K / Q8_0 experts decoded once per window, not once per entry
+            {"SAGUARO_EXPERT_V2K", "1"},     // Q4_K | Q5_K gate/up + Q5_1 | Q8_0 down (Qwen4's 2048 / 512 is q36geo): 4 rows a warp, activations in LDS
+            {"SAGUARO_SM75_Q8ROWS1", "1"},   // dense Q8_0 GEMVs: one row per block at n_out >= 2048 (sm_86's rule)
         };
     }
     return t;
