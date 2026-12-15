@@ -235,6 +235,8 @@ public:
     void pressure_tick();   // macOS's memory pressure: the streamed arena gives back (warn / critical), grows back once normal
     double press_t_ = 0;    // (the last give-back or the pressure's return to normal, ms)
     int press_was_ = 0;     // (the level pressure_tick last acted on: 0 normal, 1 warn, 2 critical)
+    double press_pct_ = -1;     // (macOS's available share at the last give-back, %)
+    double press_floor_ = -1;   // (macOS's available share when it last said warn, %; -1: not yet)
     void kv_fit(int64_t cells, bool trim = true);   // the K/V's capacity (and the RoPE / M-RoPE tables, the scores) made to hold `cells`
     void set_max_t(int t) { max_t_ = std::min(t, MAXT); }
     // ---- the MTP draft layer (mtp.hpp's math on mac-kern's kernels; the MTP GGUF from tools/mtp_pack.py)
@@ -3292,45 +3294,66 @@ double mac_avail_now() {
     return arena_avail(vs.free_count * pg, vs.purgeable_count * pg, vs.inactive_count * pg, vs.speculative_count * pg,
                        vs.external_page_count * pg);
 }
-// macOS's memory-pressure level (kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical), read at most every
-// 0.5 s; SAGUARO_METAL_PRESSURE=0: never (a dispatch memory-pressure source delivered nothing here: the M2 Max at warn
-// and critical by this sysctl, no event in 60 s)
-int mem_pressure_level() {
+// macOS's memory-pressure level (kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical) and its share of the
+// RAM available (kern.memorystatus_level, %; -1 unknown), read at most every 0.5 s; SAGUARO_METAL_PRESSURE=0: never (a
+// dispatch memory-pressure source delivered nothing here: the M2 Max at warn and critical by this sysctl, no event in 60 s)
+struct MemPressure { int level = 0; double pct = -1; };
+MemPressure mem_pressure() {
     static double t = -1e9;
-    static int lv = 0;
+    static MemPressure mp;
     static const bool off = [] { const char* e = std::getenv("SAGUARO_METAL_PRESSURE"); return e && std::atoi(e) == 0; }();
-    if (off) return 0;
+    if (off) return MemPressure{};
     const double n = now_ms();
-    if (n - t < 500) return lv;
+    if (n - t < 500) return mp;
     t = n;
     int v = 1;
     size_t len = sizeof v;
     if (sysctlbyname("kern.memorystatus_vm_pressure_level", &v, &len, nullptr, 0) != 0) v = 1;
-    lv = v >= 4 ? 2 : v >= 2 ? 1 : 0;
-    return lv;
+    mp.level = v >= 4 ? 2 : v >= 2 ? 1 : 0;
+    int pct = -1;
+    len = sizeof pct;
+    mp.pct = sysctlbyname("kern.memorystatus_level", &pct, &len, nullptr, 0) == 0 ? (double) pct : -1;
+    return mp;
 }
 }  // namespace
 
 // Shared-machine mode (1.3.4): when macOS says memory is short, the streamed arena gives back - 1.5 GB a warn, half
-// of it at a critical, at most every 2 s - and grows back (arena_regrow's rule) once the pressure has been normal 10 s.
-// Between windows only (give_way unmaps slots the GPU may read). Only where bytes come from changes: same tokens.
+// of it at a critical - and grows back, once the pressure has been normal 10 s, what keeps macOS's available share a
+// 1.5 GB step above where it last said warn (arena_budget.h pressure_step), while the engine's footprint stays under its
+// cap (pressure_regrow_fits).  Between windows only (give_way unmaps slots the GPU may read).  Only where bytes come
+// from changes: same tokens.
+// Measured on the M2 Max 32 GB (Qwen4 UD-Q4_K_XL, the configured 14.4 GB arena, 2 slots): the old grow-back (arena_grow's
+// rule, macOS's 7 GB keep beside the arena) never held there, so every warn was for good - the arena went 14.4 -> 3.1 GB
+// in 8 minutes of 4 conversations and stayed there: a lone chat after them ran 14.2 tok/s against 32 before.  A grow-back
+// by a timer alone (10 s normal) was no better: under that load each one brought a warn within a second and two
+// give-backs (the arena 5.4 GB at the end).
 void Window::pressure_tick() {
     if (!stream_) return;
-    const int lv = mem_pressure_level();
+    const MemPressure mp = mem_pressure();
+    const ArenaMem am = kv_mem();
     const double t = now_ms();
-    if (lv == 0 && press_was_ != 0) press_was_ = 0, press_t_ = t;   // (back to normal: the grow-back's 10 s start now)
-    const PressureStep ps = pressure_step(lv, press_was_, t - press_t_, (double) st_->arena_used_bytes(), (double) st_->given_bytes());
+    if (mp.level == 0 && press_was_ != 0) press_was_ = 0, press_t_ = t;   // (back to normal: the grow-back's wait starts now)
+    if (mp.level > 0 && press_was_ == 0 && mp.pct >= 0) press_floor_ = mp.pct;
+    const PressureStep ps = pressure_step(mp.level, press_was_, t - press_t_, (double) st_->arena_used_bytes(),
+                                          (double) st_->given_bytes(), am.phys, mp.pct, press_pct_, press_floor_);
     if (ps.give > 0) {
         int n = 0;
-        const uint64_t freed = st_->give_way((uint64_t) ps.give, &n);
-        press_t_ = t, press_was_ = lv;
+        const uint64_t freed = st_->give_way((uint64_t) ps.give, &n, true);
+        press_t_ = t, press_was_ = mp.level, press_pct_ = mp.pct;
         if (n > 0)
-            std::fprintf(stderr, "strata metal stream: macOS's memory pressure is %s - the expert arena gave back %d slots "
-                                 "(%.2f GB of RAM); the arena is %.2f GB now\n", lv == 2 ? "critical" : "warn", n, freed / 1e9,
-                         st_->arena_used_bytes() / 1e9);
-    } else if (ps.grow) {
-        arena_regrow("macOS's memory pressure is normal again", false);
-        press_t_ = t;   // (the next try in 10 s)
+            std::fprintf(stderr, "strata metal stream: macOS's memory pressure is %s (%.0f%% of the RAM available) - the expert "
+                                 "arena gave back %d slots (%.2f GB of RAM); the arena is %.2f GB now\n",
+                         mp.level == 2 ? "critical" : "warn", mp.pct, n, freed / 1e9, st_->arena_used_bytes() / 1e9);
+    } else if (ps.grow > 0) {
+        const double foot = proc_mem().footprint;
+        int n = 0;
+        const uint64_t back = st_->grow_back([&](uint64_t b) { return pressure_regrow_fits(am, foot, (double) b, ps.grow); }, &n);
+        press_t_ = t;   // (the next look in 10 s)
+        if (back > 0)
+            std::fprintf(stderr, "strata metal stream: the expert arena grew back %.2f GB (%d slots) - macOS's memory pressure is "
+                                 "normal, %.0f%% of the RAM available (warn came at %.0f%%); the arena is %.2f GB now%s\n",
+                         back / 1e9, n, mp.pct, press_floor_, st_->arena_used_bytes() / 1e9,
+                         st_->given_bytes() ? " (the rest when macOS has the memory)" : "");
     }
 }
 
