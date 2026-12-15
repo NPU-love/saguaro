@@ -21,6 +21,18 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 
 ### Saguaro 1.3.10 (unreleased)
 
+- **The DeepSeek engine's background prompt reader is on by default** (`SAGUARO_DS4_READER`, `=0` off): a long
+  prompt's run of chunks goes through the cards beside the running answers - the other chat during a 61K read
+  9.9-10.5 tok/s (41-49 % of solo, was 0.15), that read's first token +23 %, arrivals during a 61K read 39-46 s
+  vs 74-83 s; exact with no concurrency (docs/DIVERGENCE.md's DS4 #2). The engine turns it off with the reason
+  where the model does not fit it (one conversation, a tensor-parallel layer, no chunked prompt path).
+- **The DeepSeek setup writes the live 4x T4 + 2-socket box's tuning by the hardware it detects**: every card
+  compute capability 7.5 gets the box's per-card tuning (the indexer's and the router's int8 tensor cores, the T4's
+  sparse attention, and the launch-fusion / kernel-shape family - each the same bits checked at the load), a
+  two-socket-or-more Linux host the NUMA staging and the copy/pin tuning (load 96.5 -> 79 s, reads -3.4 %), and a
+  several-card GGUF install the read helper, the borrow and the flow's trio (a 28K read 88.4 -> 66.0 s).
+  `--parallel` defaults to the cards' own count, capped at 4 and lowered while the conversations' caches do not
+  fit; `--prefill-chunk` stays the engine's own RAM/VRAM rule. A config's or `--env`'s own settings always win.
 - **New opt-in `SAGUARO_Q8_ONE_COPY=1` on RDNA4 (gfx12): the packed Q8_0 copy becomes the only copy of the eligible
   dense Q8_0 matrices.** The gfx12 packed-kernel default keeps a second, packed copy of Qwen4's 50 dense Q8_0
   matrices (+510 MiB), which cut the expert cache 3922 -> 3658 slots; with the switch the loader uploads only the

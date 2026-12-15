@@ -2784,12 +2784,16 @@ struct Model::Impl {
     std::vector<Held> held_list;
     int held_seq = -1, held_k = -1, held_per = 0;   // (the plan it belongs to: its conversation, next chunk, chunk)
     int64_t held_at = -1;
-    // ---- DS4_READER=1: a prompt's device run (run_dev_chunks on every card) beside decode, the rest of the read
-    // exclusive (the serve loop's gate) - logs/maya/PLAN-ds4-reader.md
+    // ---- DS4_READER: a prompt's device run (run_dev_chunks on every card) beside decode, the rest of the read
+    // exclusive (the serve loop's gate) - logs/maya/PLAN-ds4-reader.md.  On by default since 1.3.10 (the live
+    // box's background reader, docs/DIVERGENCE.md's DS4 #2: exact with no concurrency - reads are not bit-
+    // repeatable even alone, the KV hash - and the other chat during a 61K read 0.15 -> 9.9-10.5 tok/s); the
+    // load gates it (rd_setup: --parallel 2 or more, a chunked prompt path, no tensor-parallel layer, and the
+    // streams and buffers must make) and says the reason when it turns off.  SAGUARO_DS4_READER=0 off.
     static bool reader_env() {
         static const bool on = [] {
             const char* v = saguaro_env("DS4_READER");
-            return v != nullptr && std::atoi(v) != 0;
+            return v == nullptr || std::atoi(v) != 0;
         }();
         return on;
     }
