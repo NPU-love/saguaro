@@ -57,6 +57,21 @@ EVERY RUN IS CHECKED AGAINST THE PLAN'S FIVE MINUTES: a load or an arm that goes
 OVER BUDGET in its row rather than hidden - an over-budget figure is still a figure, but the manager must
 know the clocks or the box's load moved.
 
+THE 12-14/15 RUNS' THREE BUGS (PLAN-card-runner-fixes2.md), fixed:
+  1. reads: with --reps > 1 a read arm's rep 2+ used to re-send rep 1's saved conversation and measure
+     the cache at 20-40K tok/s 'reads'.  Every rep now sends a FRESH prompt - a unique nonce at the very
+     start (arms.rep_prompts, a function of the rep alone so the exactness compare across loads stays
+     valid) - and each rep's slice of the engine log is asserted '0 reused' (arms.reused_check; the
+     resumed arm's turn 2, the request that MEASURES the reuse, is the one allowed nonzero).
+  2. --only/--except: out-of-scope switches stay UNSET in every load (ports.loads writes the in-scope
+     rows' own switches and no row's off value outside the selection - the mortar run's GFX12_DEFAULTS=0
+     in every load; a cross partner that is no row's switch keeps its off pin, the cross's (0,x) arm).
+  3. decode: one 512-token answer is +-47 % on an unlocked card (the P40's two clock states), so
+     --decode-reps N (default 3) answers the decode arm N times per run - the row grades the MEDIAN and
+     the record and the table carry the spread - and --interleave alternates the baseline and the on-loads
+     A B A B, each on-load bracketed by its own baseline instance (ports._interleaved; the figures pair
+     each on-load with the baseline beside it, run_batch.baseline_for).
+
 A LOAD THAT FAILS IS A FAIL-LOAD, NOT A DEAD BATCH (the plan's gap 2): the load's record.json says so (the
 failure's words, the two logs' paths), the ports it carried are graded FAIL-LOAD in the table and the
 keep/drop lines, and the next load runs.  (The review's INFO-2 - a mid-batch failure used to cost the
@@ -708,8 +723,9 @@ def run_load(args, load, out, python):
         rec["load_s"] = round(time.time() - t0, 1)
         prompts = arms.build_prompts(srv, args.port)
         names = [a["name"] for a in selected_arms(args)]
-        # the context guard counts the prompts the batch ACTUALLY sends: the rep-0 nonces are on them
-        why = context_check(args.port, arms.rep_prompts(prompts, 0), names)
+        # the context guard counts the prompts the batch ACTUALLY sends: the rep-0 nonces are on them, in
+        # their longest form (the decode arm's last run - every other prompt is shorter or equal)
+        why = context_check(args.port, arms.rep_prompts(prompts, 0, max(0, args.decode_reps - 1)), names)
         if why:
             rec["notes"].append(why)
             raise SystemExit(why)
@@ -719,7 +735,8 @@ def run_load(args, load, out, python):
             # log, from the mark the rep started at (the logs only ever grow)
             mark = cardrun.log_mark(srv.engine_log)
             for a in arms.run_arms(names, args.port, prompts, max_new_of=max_new_of,
-                                   rotate=rep, timeout=args.arm_timeout, rep=rep):
+                                   rotate=rep, timeout=args.arm_timeout, rep=rep,
+                                   decode_reps=args.decode_reps):
                 rec["arms"].append(a)
                 note = arms.budget_check(a.get("wall_s") or 0, args.max_arm_s,
                                          f"arm {a['arm']} of load {load.name}")
@@ -856,10 +873,12 @@ def port_figure(base_fig, on_fig, port):
     if base_fig is None or on_fig is None:
         return None
     off = {"decode_tps": (base_fig.get("decode512") or {}).get("decode_tps"),
+           "decode_samples": (base_fig.get("decode512") or {}).get("decode_samples"),
            "read8k_tps": (base_fig.get("read8k") or {}).get("read_tps"),
            "read32k_tps": (base_fig.get("read32k") or {}).get("read_tps"),
            "ttft_ms": (base_fig.get("resumed") or {}).get("ttft_ms")}
     on = {"decode_tps": (on_fig.get("decode512") or {}).get("decode_tps"),
+          "decode_samples": (on_fig.get("decode512") or {}).get("decode_samples"),
           "read8k_tps": (on_fig.get("read8k") or {}).get("read_tps"),
           "read32k_tps": (on_fig.get("read32k") or {}).get("read_tps"),
           "ttft_ms": (on_fig.get("resumed") or {}).get("ttft_ms"),
@@ -890,12 +909,33 @@ def selected_arms(args):
     return [a for a in arms.ARMS if a["name"] in want]
 
 
-def estimate(schedule, reps, arm_list):
-    """The dry run's time estimate: a load's seconds x the loads, against the plan's five minutes."""
-    per_load = EST_LOAD_S + sum(EST_ARM_S.get(a["name"], 30.0) for a in arm_list) * reps
+def estimate(schedule, reps, arm_list, decode_reps=1):
+    """The dry run's time estimate: a load's seconds x the loads, against the plan's five minutes.  The
+    decode arm's estimate counts its --decode-reps answers (bug 3: the arm answers decode_reps times per
+    run), so the interleaved/repped schedule's estimate stays honest."""
+    per_load = EST_LOAD_S + sum(EST_ARM_S.get(a["name"], 30.0)
+                                * (decode_reps if a["name"] == "decode512" else 1)
+                                for a in arm_list) * reps
     total = per_load * len(schedule)
     over = [ld.name for ld in schedule if per_load > MAX_MIN_DEFAULT * 60]
     return per_load, total, over
+
+
+def baseline_for(schedule, on_load_name):
+    """The baseline load that brackets `on_load_name` in the schedule (bug 3's --interleave: the on-load's
+    off arm is the baseline nearest it in time - the load right before it when it is a baseline, so a clock
+    drift lands on both arms of the A/B alike).  The schedule's first baseline otherwise - the plain
+    schedule's one baseline, and a cross/ or config/ load's bracket in the interleaved schedule."""
+    first, prev = None, None
+    for ld in schedule:
+        if ld.kind == "baseline" and first is None:
+            first = ld.name
+        if ld.name == on_load_name:
+            if prev is not None and prev.kind == "baseline":
+                return prev.name
+            return first
+        prev = ld
+    return first
 
 
 def main(argv=None) -> int:
@@ -918,6 +958,14 @@ def main(argv=None) -> int:
     ap.add_argument("--port", type=int, default=8091, help="the batch's own port (default 8091; never "
                                                            "production's, and on mortar 8091 and up)")
     ap.add_argument("--reps", type=int, default=1, help="the arms' repetitions per load (default 1)")
+    ap.add_argument("--decode-reps", dest="decode_reps", type=int, default=3,
+                    help="the decode arm's 512-token answers per run (default 3): the row grades the "
+                         "MEDIAN and the record and the table carry the spread - one answer is +-47 %% on "
+                         "an unlocked card (the P40's two clock states, bug 3)")
+    ap.add_argument("--interleave", action="store_true",
+                    help="alternate the baseline and the on-loads A B A B (bug 3: each on-load bracketed "
+                         "by its own baseline instance - the clock drift lands on both arms alike; the "
+                         "baselines are extra server starts, the interleave's cost)")
     ap.add_argument("--arms", help="comma-separated arm names to run (default all: "
                                    + ",".join(arms.ARM_NAMES) + ").  Scope it when one arm cannot fit the "
                                    "plan's five minutes on the box - on a P40 the 32K read alone can")
@@ -959,12 +1007,13 @@ def main(argv=None) -> int:
     only = {t.strip() for t in args.only.split(",")} if args.only else None
     drop = {t.strip() for t in args.except_.split(",")} if args.except_ else set()
     rows = ports.in_scope(host, only, drop)
-    schedule = ports.loads(host, rows, args.pack, args.reps)
+    schedule = ports.loads(host, rows, args.pack, args.reps, args.interleave)
 
     print(f"card-1310: host={host}  {ports.HOSTS[host]['cards']}")
     exe_shown = args.exe or os.environ.get("SAGUARO_TEST_EXE") or "(the config's own)"
     print(f"config={args.config or '(owed)'}  exe={exe_shown}"
           f"  install={cardrun.ROOT}  out={out}  port={args.port}  reps={args.reps}  pack={args.pack}"
+          f"  decode-reps={args.decode_reps}  interleave={'on' if args.interleave else 'off'}"
           f"  python={python}")
     if py_note:
         print(py_note)
@@ -1002,15 +1051,22 @@ def main(argv=None) -> int:
         print(f"    carries: {', '.join(ld.ports) or '-'}")
     print()
 
-    per_load, total, over = estimate(schedule, args.reps, selected_arms(args))
+    per_load, total, over = estimate(schedule, args.reps, selected_arms(args), args.decode_reps)
+    arm_s = sum(EST_ARM_S.get(a["name"], 30.0)
+                * (args.decode_reps if a["name"] == "decode512" else 1)
+                for a in selected_arms(args)) * args.reps
     print(f"estimate: ~{per_load / 60:.1f} min per load (the model load ~{EST_LOAD_S / 60:.1f} min ASSUMED + "
-          f"the arms ~{sum(EST_ARM_S.get(a['name'], 30.0) for a in selected_arms(args)) * args.reps:.0f} s from "
-          f"docs/BENCHMARKS.md's own card rows), ~{total / 60:.1f} min for the batch"
+          f"the arms ~{arm_s:.0f} s from docs/BENCHMARKS.md's own card rows), ~{total / 60:.1f} min for the batch"
           + (f"; OVER the plan's {MAX_MIN_DEFAULT:.0f} min per run: {', '.join(over)} - scope it with --arms "
              f"(one request's own budget is --max-arm-s, {args.max_arm_s:.0f} s)" if over else ""))
     print(f"arms per load: {', '.join(a['name'] for a in selected_arms(args))} (rotated per rep; every rep "
           f"sends a fresh nonced prompt - no reused conversation, and the engine log's '0 reused' is "
-          f"asserted per rep)")
+          f"asserted per rep; the decode arm answers {args.decode_reps}x per run and the row grades its "
+          f"median, the record and the table its spread)")
+    if args.interleave:
+        print("interleave: the baseline and the on-loads alternate A B A B - each on-load bracketed by its "
+              "own baseline instance (baseline, baseline-2, ...; the extra server starts are the cost); "
+              "the cross/ and config/ loads follow")
     print()
 
     non_exact = [p for p in rows if p.get("exact") is False]
@@ -1046,7 +1102,8 @@ def main(argv=None) -> int:
             print(f"  {s}")
         for ld in schedule:
             print(f"  load {ld.name}: the test copy of the config with {ld.env_text()}, serve.server up on "
-                  f":{args.port}, the {len(selected_arms(args))} arms through it x{args.reps}, then down")
+                  f":{args.port}, the {len(selected_arms(args))} arms through it x{args.reps} (the decode "
+                  f"arm's {args.decode_reps} answers per run, its median graded), then down")
         if args.kl:
             print("  the KL gate's kl.py lines for the ports that do not claim exact (--kl)")
         for s in post:
@@ -1078,7 +1135,8 @@ def main(argv=None) -> int:
     prod = {"host": host, "hold": False, "off_started": False, "key": ""}
     results = {"host": host, "config": args.config,
                "exe": args.exe or os.environ.get("SAGUARO_TEST_EXE") or "(the config's own)",
-               "port": args.port, "reps": args.reps, "pack": args.pack, "loads": []}
+               "port": args.port, "reps": args.reps, "pack": args.pack,
+               "decode_reps": args.decode_reps, "interleave": args.interleave, "loads": []}
     figures = {}
     locked = False
     try:
@@ -1111,13 +1169,16 @@ def main(argv=None) -> int:
 
     by_load = {r["load"]: load_figures(r) for r in results["loads"] if not r.get("failed")}
     fails = fail_by_port(results["loads"])
-    base = by_load.get("baseline")
     for p in rows:
         if p.get("read_at") == "none":
             continue
         on_load = next((ld for ld in schedule if p["name"] in ld.ports and ld.kind in ("on", "config")), None)
         on_fig = by_load.get(on_load.name) if on_load else None
-        figures[p["name"]] = port_figure(base, on_fig, p)
+        # the off arm is the baseline that BRACKETS the on-load (--interleave: the baseline beside it in
+        # time, so a clock drift lands on both arms alike); the plain schedule's one baseline otherwise
+        base_fig = by_load.get(baseline_for(schedule, on_load.name)) if on_load \
+            else by_load.get("baseline")
+        figures[p["name"]] = port_figure(base_fig, on_fig, p)
     if args.kl:
         run_kl(args, out, rows, python)
 

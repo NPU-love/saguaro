@@ -158,6 +158,13 @@ def row(port, host, fig, band=2.0, note="", fail=""):
     decode = "-"
     if off.get("decode_tps") is not None and on.get("decode_tps") is not None:
         decode = "%s->%s (%+.1f%%)" % (off["decode_tps"], on["decode_tps"], fig.get("decode_delta") or 0.0)
+        # bug 3: the decode arm answers --decode-reps times and the row grades the MEDIAN - the table says
+        # so and carries the spread (the single answer is +-47 % on an unlocked card)
+        for side in (off, on):
+            good = [x for x in (side.get("decode_samples") or []) if x is not None]
+            if len(good) > 1:
+                decode += " [decode median of %d, spread %.1f-%.1f]" % (len(good), min(good), max(good))
+                break
     if port.get("exact") is False:
         exact = "kl-owed"
     elif fig.get("identical") is False:

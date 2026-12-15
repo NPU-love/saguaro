@@ -25,6 +25,10 @@ adds:
    * the SELECTION decisions (OutOfScopeTest - bug 2): --only/--except leaves a switch outside the
      selection UNSET in every load; a cross partner that is no row's switch keeps its off pin, and a
      partner that IS a row follows that row's own scope;
+   * the DECODE REPS and the INTERLEAVE (FoldDecodeTest, InterleaveTest - bug 3): the decode arm's
+     repeated answers folded to the median with every sample and the spread riding along, the A B A B
+     schedule (every on-load bracketed by its own baseline instance, the cross/ and config/ loads
+     following) and the figure pairing (each on-load graded against the baseline beside it);
    * the FRESH-PROMPT decisions (FreshPromptTest, ReusedAssertTest - bug 1): the per-rep nonce at the
      very start of every prompt (unique per rep and per decode run, stable across loads so the exactness
      compare stays valid), the engine log's per-request reused parse, and the '0 reused' assertion (the
@@ -603,6 +607,90 @@ class OutOfScopeTest(unittest.TestCase):
         sched = ports.loads("mortar", rows)
         for ld in sched:
             self.assertNotIn("SAGUARO_SFX_SKIP", ld.env)
+
+
+# ------------------------------------------------------------------------------------------------ the decode reps and the interleave (bug 3)
+class FoldDecodeTest(unittest.TestCase):
+    """Bug 3: the decode arm answers --decode-reps times per run; the row grades the MEDIAN and the
+    record and the table carry the spread (one 512-token answer is +-47 % on an unlocked card)."""
+
+    @staticmethod
+    def _rec(tps, sha="abc"):
+        return {"arm": "decode512", "wall_s": 20.0, "src": "timings",
+                "request": {"decode_tps": tps, "sha": sha, "text": "t"}}
+
+    def test_median_and_spread(self):
+        folded = arms.fold_decode([self._rec(90.0), self._rec(80.0), self._rec(100.0)])
+        req = folded["request"]
+        self.assertEqual(req["decode_tps"], 90.0)            # the median, not the mean (90, not 93.33)
+        self.assertEqual(req["decode_samples"], [90.0, 80.0, 100.0])
+        self.assertEqual((req["decode_min"], req["decode_max"]), (80.0, 100.0))
+        self.assertAlmostEqual(req["decode_spread_pct"], round((100.0 - 80.0) / 90.0 * 100.0, 2), places=2)
+        self.assertEqual(req["decode_reps"], 3)
+        self.assertEqual(req["sha"], "abc")                  # run 0's answer stays the exactness anchor
+        self.assertEqual(folded["wall_s"], 60.0)
+
+    def test_a_sample_that_is_none_does_not_break_the_median(self):
+        folded = arms.fold_decode([self._rec(None), self._rec(90.0), self._rec(110.0)])
+        self.assertEqual(folded["request"]["decode_tps"], 100.0)
+        self.assertEqual(folded["request"]["decode_samples"], [None, 90.0, 110.0])
+
+    def test_no_sample_at_all_keeps_the_first_record(self):
+        folded = arms.fold_decode([self._rec(None)])
+        self.assertIsNone(folded["request"]["decode_tps"])
+        self.assertEqual(folded["request"]["decode_reps"], 1)
+
+
+class InterleaveTest(unittest.TestCase):
+    """Bug 3's --interleave: the baseline and the on-loads alternate A B A B - every on-load bracketed by
+    its own baseline instance - and the figures pair each on-load with the baseline beside it."""
+
+    def test_mortar_alternates(self):
+        rows = ports.in_scope("mortar")
+        sched = ports.loads("mortar", rows, interleave=True)
+        names = [ld.name for ld in sched]
+        self.assertEqual(names[0], "baseline")
+        for i, ld in enumerate(sched):
+            if ld.kind == "on":                              # every on-load (on/ and pon/) is bracketed
+                self.assertEqual(sched[i - 1].kind, "baseline", ld.name)
+        baselines = [ld for ld in sched if ld.kind == "baseline"]
+        on = [ld for ld in sched if ld.kind == "on"]
+        self.assertEqual(len(baselines), len(on))            # one baseline instance per on-load ...
+        self.assertEqual(len({ld.name for ld in baselines}), len(baselines))   # ... distinct server starts
+        self.assertEqual(names[-1], "cross/grid-pad")        # the cross/ loads follow, in order
+        self.assertEqual([ld.name for ld in sched if ld.kind == "cross"],
+                         ["cross/q8-onecopy", "cross/sfx-skip", "cross/grid-pad"])
+
+    def test_plain_schedule_unchanged_and_single_on_untouched(self):
+        rows = ports.in_scope("mortar")
+        plain = ports.loads("mortar", rows)
+        self.assertEqual(sum(1 for ld in plain if ld.kind == "baseline"), 1)
+        # one on-load: the schedule is already A B - the interleave leaves it alone
+        one = ports.loads("mortar", ports.in_scope("mortar", only={"arena-prefault"}), interleave=True)
+        self.assertEqual([ld.name for ld in one], ["baseline", "on/arena-prefault"])
+
+    def test_baseline_for_pairs_the_on_load_with_its_bracket(self):
+        rows = ports.in_scope("mortar")
+        sched = ports.loads("mortar", rows, interleave=True)
+        self.assertEqual(rb.baseline_for(sched, "on/q8-onecopy"), "baseline")
+        self.assertEqual(rb.baseline_for(sched, "on/sfx-skip"), "baseline-2")
+        self.assertEqual(rb.baseline_for(sched, "pon/sfx-skip"), "baseline-6")
+        # a cross/ load's bracket is the first baseline (the interleaved block ends before it)
+        self.assertEqual(rb.baseline_for(sched, "cross/q8-onecopy"), "baseline")
+        # the plain schedule: every load pairs with the one baseline
+        plain = ports.loads("mortar", rows)
+        self.assertEqual(rb.baseline_for(plain, "on/sfx-skip"), "baseline")
+        self.assertEqual(rb.baseline_for(plain, "cross/grid-pad"), "baseline")
+
+    def test_table_row_carries_the_median_and_spread(self):
+        fig = _fig(90.0, 92.0, 900, 905, 800, 810)
+        fig["off"]["decode_samples"] = [90.0, 80.0, 100.0]
+        row = table.row(ports.by_name("cache-root-run"), "p40", fig, 2.0)
+        self.assertIn("decode median of 3", row)
+        self.assertIn("80.0-100.0", row)
+        # no samples: the cell is the plain off->on (delta)
+        row = table.row(ports.by_name("cache-root-run"), "p40", _fig(90.0, 92.0, 900, 905, 800, 810), 2.0)
+        self.assertNotIn("median", row)
 
 
 # ------------------------------------------------------------------------------------------------ the fresh prompts (bug 1)

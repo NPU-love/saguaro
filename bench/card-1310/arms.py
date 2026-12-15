@@ -17,6 +17,18 @@ The arms, exactly the plan's list (PLAN-card-prep-1310.md):
               off and on arms - byte equal for a port that claims exact, a first-difference report for one
               that does not (agreement), and the KL commands printed for the KL gate
 
+The 12-15 runs' bugs (PLAN-card-runner-fixes2.md), on this side:
+  * every rep sends a FRESH nonced prompt (rep_prompts): with --reps > 1 the read arm's rep 2+ used to
+    re-send rep 1's saved conversation and measure the cache at 20-40K tok/s 'reads'; the nonce is a
+    function of the rep (and the decode arm's run) alone, so the same rep of another load sends the SAME
+    prompt and the exactness compare stays valid.  reused_counts / reused_check are the engine log's own
+    '0 reused' assertion (the resumed arm's turn 2 - the request that MEASURES the reuse - the one
+    allowed nonzero).
+  * the decode arm answers --decode-reps times per run (default 3, run_batch's knob): fold_decode folds
+    the n records into one - the MEDIAN decode_tps the row grades, every sample, min/max and the spread's
+    percent riding with it (one 512-token answer is +-47 % on an unlocked card, the P40's two clock
+    states).
+
 Every request is greedy (temperature 0): the arms compare settings, and a sampled answer cannot be compared
 byte for byte.
 
@@ -42,6 +54,7 @@ import json
 import os
 import random
 import re
+import statistics
 import threading
 import time
 from pathlib import Path
@@ -311,19 +324,52 @@ def run_arm(name, port, prompts, max_new, timeout=1800):
             "src": rec.get("read_src") or rec.get("decode_src") or "wall"}
 
 
-def run_arms(names, port, prompts, max_new_of, rotate=0, timeout=1800, rep=0):
+def fold_decode(recs: list) -> dict:
+    """The decode arm's n records folded into ONE (bug 3: one 512-token answer is +-47 % on an unlocked
+    card - the P40's two clock states): the MEDIAN decode_tps becomes the figure the row grades, and every
+    sample rides with it - decode_samples, decode_median, decode_min, decode_max, decode_spread_pct (the
+    spread's percent of the median) and decode_reps.  The first record's request keeps its sha and text:
+    run 0's answer is the exactness compare's anchor (every load's run 0 sends the same prompt)."""
+    samples = [(r.get("request") or {}).get("decode_tps") for r in recs]
+    good = [s for s in samples if s is not None]
+    folded = dict(recs[0])
+    req = dict(folded.get("request") or {})
+    folded["request"] = req
+    folded["wall_s"] = round(sum(r.get("wall_s") or 0 for r in recs), 1)
+    folded["decode_samples"] = samples
+    req["decode_reps"] = len(recs)
+    if good:
+        med = statistics.median(good)
+        req["decode_tps"] = round(med, 2)
+        req["decode_samples"] = list(samples)
+        req["decode_median"] = round(med, 2)
+        req["decode_min"] = min(good)
+        req["decode_max"] = max(good)
+        req["decode_spread_pct"] = round((max(good) - min(good)) / med * 100.0, 2) if med else None
+    return folded
+
+
+def run_arms(names, port, prompts, max_new_of, rotate=0, timeout=1800, rep=0, decode_reps=1):
     """The load's arms, in the given order ROTATED by `rotate` (the interleave: docs/BENCHMARKING.md's
     rotate-the-order clause - a load's arms are not always run in the same order, so a drift over the load
     does not land on one arm every time).  Each arm's wall time is checked against the budget.  `rep` is
     the load's repetition this pass measures: every prompt it sends carries the rep's nonce
-    (rep_prompts), so rep 2+ never re-reads rep 1's saved conversation (bug 1)."""
+    (rep_prompts), so rep 2+ never re-reads rep 1's saved conversation (bug 1).  `decode_reps` (bug 3) is
+    the decode arm's repeated answers: each a fresh nonced prompt (the run index is on the nonce, so run
+    2+ is not a cache hit either), folded into ONE record - the median the row grades, every sample and
+    the spread riding with it (fold_decode)."""
     order = list(names)
     if rotate:
         k = rotate % len(order)
         order = order[k:] + order[:k]
     out = []
     for name in order:
-        out.append(run_arm(name, port, rep_prompts(prompts, rep), max_new_of(name), timeout=timeout))
+        if name == "decode512" and decode_reps > 1:
+            recs = [run_arm("decode512", port, rep_prompts(prompts, rep, run), max_new_of(name),
+                            timeout=timeout) for run in range(decode_reps)]
+            out.append(fold_decode(recs))
+        else:
+            out.append(run_arm(name, port, rep_prompts(prompts, rep), max_new_of(name), timeout=timeout))
     return out
 
 

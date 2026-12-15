@@ -94,7 +94,12 @@ The load schedule (planner `loads`), and the one fact that shapes it:
               (1,1) arm (sfx-skip, grid-pad) / the negative arm (q8-onecopy).
     config/<port>  the baseline with the port's run-config keys / engine flags (engram-table's --ple-gguf).
     (a mode="tool" / "functional" / "not_runnable" port carries NO standard load: it is a planned row the
-     manager runs its own way; schedule_text lists it as planned so the schedule still says it is owed.)
+     manager runs their own way; schedule_text lists it as planned so the schedule still says it is owed.)
+
+  --interleave (the plan's bug 3) re-orders the A/B arms A B A B: every on-load (on/, pon/) is bracketed
+  by its own baseline instance (baseline, baseline-2, ... - extra server starts, the interleave's cost),
+  so a clock drift on an unlocked card lands on both arms of an A/B alike (the P40's +-47 % two-clock-
+  state decode).  The cross/ and config/ loads follow in the planner's order.
 """
 from __future__ import annotations
 
@@ -394,7 +399,7 @@ def _graded(rows: list) -> list:
     return [p for p in rows if p.get("mode") not in PLANNED_MODES]
 
 
-def loads(host: str, rows: list, pack: int = 1, reps: int = 1) -> list:
+def loads(host: str, rows: list, pack: int = 1, reps: int = 1, interleave: bool = False) -> list:
     """The load schedule for `rows` on `host`.
 
     baseline  every in-scope switch at its off value, every cross partner that is no row's switch at its
@@ -410,7 +415,13 @@ def loads(host: str, rows: list, pack: int = 1, reps: int = 1) -> list:
 
     A port whose companion must stand on both arms costs no extra load: its companion is in `companions`, so
     it is in the baseline and in every on-load already.  A mode=tool/functional/not_runnable port carries no
-    load here (it is a planned row; schedule_text lists it)."""
+    load here (it is a planned row; schedule_text lists it).
+
+    `interleave` (the plan's --interleave, bug 3) re-orders the schedule A B A B - the baseline and the
+    on-loads ALTERNATE, every on-load bracketed by its own baseline instance (baseline, baseline-2, ...):
+    on an unlocked card the clocks drift, and a baseline beside each on-load in time takes the same drift
+    as the on-load (the P40's +-47 % two-clock-state decode).  The baselines are extra server starts -
+    the interleave's cost.  The cross/ and config/ loads follow in the planner's order."""
     pack = max(1, int(pack))
     graded = _graded(rows)
     comp = companions(host, graded)
@@ -505,13 +516,39 @@ def loads(host: str, rows: list, pack: int = 1, reps: int = 1) -> list:
         else:
             seen[key] = ld
             deduped.append(ld)
+    if interleave:
+        deduped = _interleaved(deduped)
     return deduped
 
 
-def schedule_text(host: str, rows: list, pack: int = 1, reps: int = 1) -> str:
+def _interleaved(sched: list) -> list:
+    """A B A B (the plan's --interleave, bug 3): the baseline and the on-loads ALTERNATE - every on-load
+    (on/ and pon/) is bracketed by its own baseline instance (baseline, baseline-2, ... - distinct loads,
+    one server start each: the interleave's cost), so a clock drift on an unlocked card lands on both arms
+    of an A/B alike (the P40's +-47 % two-clock-state decode).  The cross/ and config/ loads follow in the
+    planner's order.  A schedule with no baseline or fewer than two on-loads is already A B and comes back
+    unchanged."""
+    base = next((ld for ld in sched if ld.kind == "baseline"), None)
+    on = [ld for ld in sched if ld.kind == "on"]
+    if base is None or len(on) < 2:
+        return sched
+
+    def named(ld, name):
+        return Load(name, ld.kind, ld.env, ld.config_keys, ld.config_args, ld.ports, ld.note)
+
+    out = []
+    for i, ld in enumerate(on):
+        out.append(named(base, "baseline" if i == 0 else f"baseline-{i + 1}"))
+        out.append(ld)
+    out += [ld for ld in sched if ld.kind not in ("baseline", "on")]
+    return out
+
+
+def schedule_text(host: str, rows: list, pack: int = 1, reps: int = 1, interleave: bool = False) -> str:
     """The schedule as the manager reads it: one line per load, then the planned (no-standard-load) rows."""
-    sched = loads(host, rows, pack, reps)
-    lines = [f"schedule for {host}: {len(sched)} loads (pack {pack}, {reps} rep(s) of the arms per load)"]
+    sched = loads(host, rows, pack, reps, interleave)
+    lines = [f"schedule for {host}: {len(sched)} loads (pack {pack}, {reps} rep(s) of the arms per load"
+             + (", interleaved A B A B" if interleave else "") + ")"]
     for ld in sched:
         lines.append(f"  {ld.name:28s} {ld.env_text()}")
         lines.append(f"      carries: {', '.join(ld.ports) or '-'}")
@@ -536,6 +573,9 @@ def main(argv=None) -> int:
     ap.add_argument("--schedule", action="store_true", help="the load schedule for --host")
     ap.add_argument("--pack", type=int, default=1, help="switches set at once per load (default 1: clean)")
     ap.add_argument("--reps", type=int, default=1, help="the arms' repetitions per load (default 1)")
+    ap.add_argument("--interleave", action="store_true",
+                    help="alternate the baseline and the on-loads A B A B (bug 3: each on-load bracketed "
+                         "by its own baseline instance - the clock drift lands on both arms alike)")
     ap.add_argument("--only", help="comma-separated port names to keep")
     ap.add_argument("--except", dest="except_", help="comma-separated port names to drop")
     ap.add_argument("--json", action="store_true", help="the rows / schedule as JSON")
@@ -566,9 +606,9 @@ def main(argv=None) -> int:
 
     rows = in_scope(a.host, only, drop)
     if a.json:
-        print(json.dumps([ld.as_dict() for ld in loads(a.host, rows, a.pack, a.reps)], indent=1))
+        print(json.dumps([ld.as_dict() for ld in loads(a.host, rows, a.pack, a.reps, a.interleave)], indent=1))
     else:
-        print(schedule_text(a.host, rows, a.pack, a.reps))
+        print(schedule_text(a.host, rows, a.pack, a.reps, a.interleave))
     return 0
 
 
