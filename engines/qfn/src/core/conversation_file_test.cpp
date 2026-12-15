@@ -405,6 +405,9 @@ int main() {
         same_len.push_back(checkpoint(300, 7));
         same_len.push_back(checkpoint(300, 8));
         check(session_checkpoint_indexes(same_len, 0).size() == 1, "two at the same depth: one written");
+        // the read limits' bound accepts what the writer writes: with the rule off a file carries the pair, however
+        // few --prompt-cache keeps in RAM (a slot's chain holds both)
+        check(spread_max_checkpoints(1000000) == 2, "the read limit's bound: the file's pair with the rule off");
     }
     // Q11 (SAGUARO_CKPT_SPREAD on): the file carries the SPREAD set - the newest two, one every `spacing` tokens
     // back to the start, and every pinned prefix - so a restored conversation re-reads at most ~spacing

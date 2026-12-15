@@ -403,8 +403,10 @@ int slot_grid_buckets_env() {
     }();
     return v;
 }
-// Q11: the most checkpoints one conversation's session file can hold - --prompt-cache's cap when SAGUARO_CKPT_SPREAD
-// is off, the spread set's bound when it is on.  The session read limits must accept what the writer writes.
+// Q11: the most checkpoints one conversation's session file can hold - the spread set's bound when
+// SAGUARO_CKPT_SPREAD is on, else the off rule's pair (the deepest checkpoint and its floor, however few
+// --prompt-cache keeps in RAM - a slot's chain carries both), --prompt-cache's cap beside them.  The session read
+// limits must accept what the writer writes.
 uint64_t session_max_ckpt_count(int64_t prompt_cache, int64_t max_context) {
     return (uint64_t) std::max<int64_t>(prompt_cache,
                                         (int64_t) strata::core::spread_max_checkpoints(
