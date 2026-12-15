@@ -5,9 +5,9 @@ rate and the decode speed out of the engine's own log lines - the arm that answe
 pays on the box (1017's GSQ pack ran its own DSpark at SAGUARO_DS4_DRAFT_VRAM=32 / SAGUARO_DS4_DRAFT_COST=1, solo
 +12..40 %; 1214 solo without its drafter is -28 % vs 1017's).
 
-    ./tools/card_tests/dspark1214_arms.py CONFIG --port 8091 [--max-tokens 256] [--parallel-list 1,2,4]
-                                                 [--drafting-list off,on] [--draft-env K=V ...]
-                                                 [--out scratch/dspark1214-arms]
+     ./tools/card_tests/dspark1214_arms.py CONFIG --port 8091 [--max-tokens 256] [--parallel-list 1,2,4]
+                                                  [--drafting-list none,on] [--draft-env K=V ...]
+                                                  [--out scratch/dspark1214-arms]
 
 One arm = one server start (the engine's --parallel and --dspark are read at start): a test copy of the config
 (cardrun: its own log and slot folder, no api_key, the TEST build's exe when SAGUARO_TEST_EXE names one) with
@@ -28,11 +28,17 @@ never written there) - and from the server's own state (src/ds4/ds4_main.cpp, ds
   * and the natural-stop gate: the HTTP answers' finish_reason (this tool's own), not a DONE line's.
 
 PASS (one line): every arm answered its chats to a natural stop; every ON arm loaded and actually drafted (DSpark
-drafts offered above 0, no no-drafter warning); every OFF arm offered no DSpark drafts (the prompt lookup's own
-drafts, --suffix-draft, may ride along and are told apart).  The tok/s, the acceptance (DSpark accepted / offered),
-the answers' agreement across the OFF/ON pair (a drafter only proposes - a near-tie can still take another word,
-the DeepSeek drafter's own note) and the drafter's VRAM / CPU-lane figures ride along as the evidence; whether the
-drafter WINS is the number the manager reads, not a gate here.
+drafts offered above 0, no no-drafter warning); every other arm (off / none) offered no DSpark drafts (the prompt
+lookup's own drafts, --suffix-draft, may ride along and are told apart).  The tok/s, the acceptance (DSpark
+accepted / offered), the answers' agreement across each pair (a drafter only proposes - a near-tie can still take
+another word, the DeepSeek drafter's own note) and the drafter's VRAM / CPU-lane figures ride along as the
+evidence; whether the drafter WINS is the number the manager reads, not a gate here.
+
+The default baseline is 'none', not 'off' (MEDIUM-1): the engine tells the two apart - '--dspark none' does not
+load the drafter at all (src/ds4/ds4_main.cpp:5389, "none: not even loaded"), while 'off' loads the mtp blocks and
+their VRAM with speculation off (ds4_model.cu:4959) - so 'none' is the plan's "without it" and the engine's own
+speed calibration's baseline (tools/calibrate_ds4.py:111 compares none vs on).  'off' still runs when
+--drafting-list carries it, for the loaded-but-idle footprint the arm's --draft-env figures show.
 
 The drafter's keys (--draft-env) go to BOTH arms of the pair, so the pair differs by --dspark alone:
 SAGUARO_DS4_DRAFT_VRAM (the most VRAM experts each block keeps - 1017's GSQ precedent: 32) and
@@ -296,7 +302,11 @@ def main(argv: list) -> int:
     a = cardrun.parse_common("dspark1214-arms", argv, desc=__doc__, extra=[
         (["--max-tokens"], {"type": int, "default": 256, "help": "each chat's answer cap"}),
         (["--parallel-list"], {"default": "1,2,4", "help": "the concurrent-chat counts (comma-separated)"}),
-        (["--drafting-list"], {"default": "off,on", "help": "the arms' --dspark values (comma-separated)"}),
+        (["--drafting-list"], {"default": "none,on",
+                               "help": "the arms' --dspark values (comma-separated; the first is the baseline - "
+                                       "'none': the drafter not even loaded, ds4_main.cpp:5389 - the engine's own "
+                                       "speed calibration's and the plan's 'without it'; 'off' loads the drafter "
+                                       "idle and carries its VRAM)"}),
         (["--draft-env"], {"nargs": "*", "default": [], "metavar": "K=V",
                            "help": "the drafter's env keys on BOTH arms of a pair (SAGUARO_DS4_DRAFT_VRAM=32 "
                                    "SAGUARO_DS4_DRAFT_COST=1 - 1017's GSQ precedent)"})

@@ -110,13 +110,20 @@ ones to quote.
 ## 4. The arm script (plan item 4)
 
 `./tools/card_tests/dspark1214_arms.py CONFIG --port 8091 [--max-tokens 256] [--parallel-list 1,2,4]
-[--drafting-list off,on] [--draft-env K=V ...] [--out scratch/dspark1214-arms]` - on the `cardrun` helper the other
+[--drafting-list none,on] [--draft-env K=V ...] [--out scratch/dspark1214-arms]` - on the `cardrun` helper the other
 card checks share (test copy of the run config: its own log and slot folder, no api_key, the TEST build's exe via
 `SAGUARO_TEST_EXE`; the config itself only ever read).
 
 * **One arm = one server start** (the engine's `--parallel` and `--dspark` are read at start): a test copy with
   `--parallel N` and `--dspark off|none|on` set, asked **N concurrent single-turn greedy chats** (the conversations
-  the engine's `--parallel` serves at once), stopped. The default schedule is the plan's six arms: 1/2/4 x off/on.
+  the engine's `--parallel` serves at once), stopped. The default schedule is the plan's six arms: 1/2/4 x none/on.
+* **The baseline arm is `none`, not `off`** (REVIEW-RESULT's MEDIUM-1): the engine tells the two apart -
+  `--dspark none` does not load the drafter at all (`ds4_main.cpp:5389`, "none: not even loaded"), while `off`
+  loads the mtp blocks and their VRAM with speculation off (`ds4_model.cu:4959`, `:4884-4888`) - so `none` is the
+  plan's "without it" (the -28 %-vs-1017 reference) and the engine's own speed calibration's baseline
+  (`tools/calibrate_ds4.py:111` compares none vs on); an `off` baseline would carry the ~2.5 GB drafter footprint
+  of §3 and underestimate the drafter's gain by its own VRAM pressure. `--drafting-list off,on` still runs the
+  loaded-but-idle baseline when that is what the manager wants to see; `grade` reads the list's own modes (NIT-1).
 * **`--draft-env` puts the drafter's keys on BOTH arms of a pair** (`SAGUARO_DS4_DRAFT_VRAM=32
   SAGUARO_DS4_DRAFT_COST=1` - 1017's GSQ precedent), so the pair differs by `--dspark` alone. The geometry is the
   pack's own (§1), not an arm key.
@@ -129,8 +136,9 @@ card checks share (test copy of the run config: its own log and slot folder, no 
   `GET /metrics`' `gpu_map` (the server's own copy of the panel) and the natural-stop gate is the HTTP answers'
   `finish_reason`.
 * **PASS gates on soundness only**: every arm answered to a natural stop; every ON arm loaded and drafted (DSpark
-  offered > 0, no refusal); every OFF arm offered no DSpark drafts (the prompt lookup's own drafts, `--suffix-draft`,
-  are told apart via the splits). The tok/s, the acceptance (DSpark accepted/offered), the pairs' answer agreement
+  offered > 0, no refusal); every other arm (off / none) offered no DSpark drafts (the prompt lookup's own drafts,
+  `--suffix-draft`, are told apart via the splits). The tok/s, the acceptance (DSpark accepted/offered), the pairs'
+  answer agreement
   (a near-tie can differ - the DeepSeek drafter's own note, `ref/dspark-README.md` - reported, never gated) and the
   drafter's VRAM / CPU-lane figures ride along as the evidence; **whether the drafter wins is the manager's read** -
   that is the -28 %-vs-1017 question the plan exists for.
@@ -177,9 +185,9 @@ Everything below needs the real file / pack / cards; none was run or needed here
    on the box - the tool's figures replace §3's residual estimate.
 4. **The arm itself** (§4), on the 4x T4 box with the 1214 config:
    `./tools/card_tests/dspark1214_arms.py <config> --port 8091 --draft-env SAGUARO_DS4_DRAFT_VRAM=32
-   SAGUARO_DS4_DRAFT_COST=1` - the six arms (1/2/4 x off/on), the acceptance and the tok/s per arm, the drafter's
-   VRAM bytes and CPU-lane picks; then the same without `--draft-env` (the engine's own default placement: the
-   profile's 99 % rule) to see what the cap buys. The speed calibration (`./saguaro.sh --config <cfg>
+   SAGUARO_DS4_DRAFT_COST=1` - the six arms (1/2/4 x none/on, the default), the acceptance and the tok/s per arm,
+   the drafter's VRAM bytes and CPU-lane picks; then the same without `--draft-env` (the engine's own default
+   placement: the profile's 99 % rule) to see what the cap buys. The speed calibration (`./saguaro.sh --config <cfg>
    --speed-calibration`) measures the solo none-vs-on figure the plan's -28 % context asks about; the arm generalises
    it to 1/2/4 chats and records the acceptance.
 5. **Optional A/Bs** the arm's `--draft-env` carries: `SAGUARO_DS4_MARKOV_Q8=1` (half the markov bytes),
