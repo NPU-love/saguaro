@@ -31,7 +31,8 @@ harness and synthetic GGUFs - and what only the real files can settle is named a
 `DS4_1214_MODEL_NAME = "deepseek-v4.1-flash-1214"`; `ds4_manifest`, `ds4_gguf_model`, `ds4_memory_gb`,
 `ds4_own_table`, `ds4_dir`, `ds4_model_step` all take a backward-compatible `model` parameter; `import_catalog`
 emits 1214's 6 shards under `DeepSeek-V4.1-Flash-1214-GGUF/UD-IQ2_XXS/` and the drafter under
-`DeepSeek-V4.1-Flash-1214-GGUF/dspark/`; `choose_family` maps `DS4_1214` to `"deepseek"`; `model_option` resolves
+`DeepSeek-V4.1-Flash-1214-GGUF/UD-IQ2_XXS/dspark/` (the model folder's own `dspark/`, where `ds4_1214_drafter_step`
+looks for it); `choose_family` maps `DS4_1214` to `"deepseek"`; `model_option` resolves
 `--model DeepSeek-V4.1-Flash-1214` (and refuses a contradictory `--ds4-quant`), setting `a.ds4_quant`;
 `set_up_ds4` threads `model` through and keeps 1214's own table shard; `write_config_ds4` writes `model_name`
 `deepseek-v4.1-flash-1214`. `tools/maya_quants.py`: `DS4_1214` + `DS4_1214_IDS`, `resolve()` returns

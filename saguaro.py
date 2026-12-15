@@ -4647,8 +4647,8 @@ def import_catalog(models: Path) -> list:
         d = ds4_dir(nsa, models, {}, DS4_1214_QUANT, DS4_1214)
         entry(d.relative_to(models).as_posix(), d.relative_to(models).as_posix(), m)
         dr = (tolerant(read_json, DS4_GGUF_MANIFEST) or {}).get(DS4_1214_SECTION, {}).get("drafter") or {}
-        if dr.get("files"):                                 # (its dflash drafter GGUF, into the dspark/ the pack step reads)
-            base = (d.parent / "dspark").relative_to(models).as_posix()
+        if dr.get("files"):                                 # (its dflash drafter GGUF, into the model folder's own dspark/
+            base = (d / "dspark").relative_to(models).as_posix()   #  - where ds4_1214_drafter_step looks for it)
             add(base, base, {k: v[1] for k, v in dr["files"].items()}, {k: v[0] for k, v in dr["files"].items()})
     for spec in DS4_EXL3.values():
         files = (read_json(spec["manifest"]).get("files") or {})

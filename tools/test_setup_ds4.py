@@ -2035,7 +2035,8 @@ class Model1214(unittest.TestCase):
                 self.assertIsNotNone(e, name)
                 self.assertEqual(e["size"], size)
                 self.assertIn(sha, e["sha"])
-            drafter_rel = "DeepSeek-V4.1-Flash-1214-GGUF/dspark/" + DS4_1214_DRAFTER[0]
+            drafter_rel = folder + "/dspark/" + DS4_1214_DRAFTER[0]   # (the model folder's own dspark/ - where
+            #  ds4_1214_drafter_step looks for the dflash GGUF, so --import-model's copy is the one the setup reads)
             e = by_rel.get(drafter_rel)
             self.assertIsNotNone(e)
             self.assertEqual(e["size"], DS4_1214_DRAFTER[1])
