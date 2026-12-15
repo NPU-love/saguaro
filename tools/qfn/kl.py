@@ -9,6 +9,9 @@
 #   kl.py build --out kl-set.json [--tokenizer DIR]   tokenize the prompt set (CPU; run once, the ids are frozen)
 #   kl.py run --config CFG.json --set kl-set.json --out DIR   one engine, every prompt once (GPUs: the lead only)
 #   kl.py compare REF_DIR RUN_DIR [...] [--json F]    the table + verdict per run against REF (the base arm)
+# run: the engine's split of a prompt is pinned (--batch 1, SAGUARO_CACHE_MESSAGE_BOUNDARY=0 - see FIXED/FIXED_ENV) so
+# it scores exactly the set's planned tail; a prompt that still fails (the engine's answer, or its scored count
+# differing from the set) is marked in meta.json and the run goes on - compare reads the rest, and the run exits 1.
 #
 # build's prompt sources are a FIXED LIST OF FILES IN THE REPO (OPS_DOCS / YAML_DOCS / NOTE_DOCS below, the engine's
 # own sources in agent_prompt), so every host at the same commit builds the same set; the chat-boundary ids
@@ -29,11 +32,20 @@ YAML_DOCS = [".github/workflows/tests.yml", ".github/workflows/macos.yml",
              ".github/workflows/windows.yml", ".github/workflows/badges.yml"]
 NOTE_DOCS = ["DESIGN-qwen4-dflash2.md", "DESIGN-qwen4-dflash2-metal.md",
              "docs/design/burst-edit.md", "docs/design/kv-vram-elastic.md"]
-# determinism: what the windows compute must not depend on timing (PCIe share probes, adaptive expert moves, CPU share)
+# determinism: what the windows compute must not depend on timing (PCIe share probes, adaptive expert moves, CPU share),
+# nor on how the prompt is split.  --batch is pinned to 1: since 1.3.7 the solo decode loop is gone and --serve answers
+# in batch slots (generate.cpp's "--serve needs --batch 1 or more" gate), so a run without it never reaches READY; one
+# slot also keeps every window carrying a single request (generate.cpp's SAGUARO_ROUTE_TAIL_SKIP / PCIe-share note).
+# SAGUARO_CACHE_MESSAGE_BOUNDARY is pinned to 0: with it on, the engine also cuts a fresh prompt at the last complete
+# message boundary within max_tail (1024) of the turn (message_checkpoint_boundary), and that segment - the agent
+# transcript's short final <tool_call> turn, 64 tokens before agent-tools' turn - is itself <= --short-read, so the
+# verify windows score it too and the prompt writes more positions than the set planned (1092 not 1028 on Paul's P40).
+# The harness scores one tail per prompt (cuts() below); a chat-cache checkpoint placement must not add a second.
 DROP_VALUE = {"--expert-profile-save", "--conversation-cache-mib", "--conversation-cache-slots", "--short-read",
-              "--adapt-every", "--pcie-frac", "--suffix-draft", "--prompt-cache"}
-FIXED = ["--adapt-every", "100000", "--pcie-frac", "0", "--suffix-draft", "0", "--prompt-cache", "6"]
-FIXED_ENV = {"SAGUARO_ROUTE_TAIL_SKIP": "0", "SAGUARO_PREFILL_CPU_SHARE": "0"}
+              "--adapt-every", "--pcie-frac", "--suffix-draft", "--prompt-cache", "--batch", "--slots"}
+FIXED = ["--adapt-every", "100000", "--pcie-frac", "0", "--suffix-draft", "0", "--prompt-cache", "6",
+         "--batch", "1"]
+FIXED_ENV = {"SAGUARO_ROUTE_TAIL_SKIP": "0", "SAGUARO_PREFILL_CPU_SHARE": "0", "SAGUARO_CACHE_MESSAGE_BOUNDARY": "0"}
 # pass rule (vs base): upstream accepted summation-order switches at mean KL ~0.01 (BF16_TC #540: 8.4e-3 on V100;
 # SELECT_SIMT #2071: 0.01); a rounding change may only flip near-ties, never a confident top token
 RULE = {"kl": 0.01, "top1": 0.98, "top1_conf": 0.995, "conf_gap": 0.5, "ppl": 0.005, "first_kl": 0.01}
@@ -136,7 +148,12 @@ def agent_prompt(tok, im_start, im_end):
 
 def cuts(ids, short_read, im_start, root=2048):
     """The engine's split of a fresh prompt (generate.cpp: root_at, turn_at, n - 1) and whether each part goes through
-    the windows (<= short_read tokens) - the head must be batched, the tail windowed."""
+    the windows (<= short_read tokens) - the head must be batched, the tail windowed.  cmd_run pins
+    SAGUARO_CACHE_MESSAGE_BOUNDARY=0, so the engine adds no message_at cut here either (with it on, a complete message
+    boundary within 1024 of the turn - the agent transcript's final <tool_call> turn - would be cut and windowed too,
+    scoring positions this plan does not count); root_at matches generate.cpp's first-boundary scan (the run-end scan
+    of SAGUARO_CACHE_ROOT_RUN gives the same root for these prompts: a single leading turn, or one under --prompt-cache-
+    root's 2048)."""
     n = len(ids)
     turn_at = max(i for i in range(1, n) if ids[i] == im_start)
     root_at = -1
