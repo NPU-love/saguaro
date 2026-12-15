@@ -19328,7 +19328,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 stage_group[(size_t) k] = -1;
                 if (eslots_on) eidle_due[(size_t) k] = 1;
                 PGroup& G = pg[(size_t) gi];
-                if (k < 2) {
+                if (spec_pipe && k < 2) {
                     st_ms[k][G.lay.S] += std::chrono::duration<double, std::milli>(Clock::now() - st_t0[k]).count();
                     ++st_n[k][G.lay.S];
                 }
@@ -19662,7 +19662,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     continue;
                 }
                 stage_group[(size_t) k] = pick;
-                if (k < 2) st_t0[k] = Clock::now();
+                if (spec_pipe && k < 2) st_t0[k] = Clock::now();
                 // X2b (the prefetch's solo gate): the group's conversations decode from this first stage's launch
                 if (k == 0 && drive.d.pf != nullptr)
                     drive.d.pf->decoding.fetch_add(G.lay.active, std::memory_order_relaxed);
@@ -19696,7 +19696,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::fprintf(stderr, "saguaro batch: SAGUARO_SPEC_PIPE: %lld windows started ahead (%lld from copied text), "
                                          "%lld kept (%.0f%%)\n", sp_launched, sp_copy, sp_kept,
                                  100.0 * (double) sp_kept / (double) std::max<long long>(sp_launched, 1));
-                for (int k = 0; k < 2; ++k) {
+                if (spec_pipe) for (int k = 0; k < 2; ++k) {
                     std::string m;
                     for (int r = 1; r <= 8; ++r)
                         if (st_n[k][r] > 0) m += " " + std::to_string(r) + "r:" + std::to_string(st_ms[k][r] / (double) st_n[k][r]).substr(0, 5) + "ms(x" + std::to_string(st_n[k][r]) + ")";
