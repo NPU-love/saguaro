@@ -638,7 +638,7 @@ DS4_QUANTS = {"gguf-q8": "UD-Q8_K_XL", "gguf-q4": "UD-Q4_K_XL", "maya-s": "Maya-
 # deepseek41 architecture, the same engine (saguaro-ds4) and the same UD-IQ2_XXS layout (6 shards, the Engram tables
 # Q5_K in the last shard), a new checkpoint's weights, its own chat template (it changed tool calling: parallel tool
 # calls, so the pack writes the GGUF's own tokenizer.chat_template for it) and its own DSpark drafter (a dflash GGUF,
-# converted to dspark.bin + dspark.json by tools/ds4/drafter_gguf_pack.py).  Its own model id: --model
+# converted to dspark.bin + dspark.json by tools/ds4/drafter_pack_gguf.py).  Its own model id: --model
 # DeepSeek-V4.1-Flash-1214; its files pinned in download_gguf.json's "DeepSeek-V4.1-Flash-1214" section (the manager's
 # at /opt/llm/models/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS, --model-dir).  One quant: UD-IQ2_XXS (--ds4-quant
 # gguf-iq2_xxs, the same key 1017's uses; the manifest section and the model folder tell the two checkpoints apart).
