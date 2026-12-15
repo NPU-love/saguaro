@@ -1,7 +1,9 @@
-// SAGUARO_SM61_EXPERT_GRP=1 (off by default): the Qwen4 experts' gate/up and down products for Q5_K and Q6_K on a P40.
+// SAGUARO_SM61_EXPERT_GRP=1 (off by default): the Qwen4 experts' gate/up and down products for Q4_K, Q5_K, Q6_K and
+// Q8_0 on a P40.
 // RB rows of an expert are copied to shared memory with 16-byte loads, W lanes work on each row.  A lane takes 16 weights
 // of one scale group at a time: four dp4a into one int32, then one float conversion and one scale.  The activation sums
-// that Q6_K's -32 offset and Q5_K's mins need are computed once per token, when the activations are staged.
+// that Q6_K's -32 offset and the mins of Q4_K and Q5_K need are computed once per token, when the activations are staged
+// (Q8_0 needs neither: one scale per 32 weights, no activation sums).
 // Not row_dot's summation tree: the same terms, rounded in another order, so answers are not token-identical.
 // The copies assume that the expert's base pointer and down_off are 16-byte aligned.
 //
@@ -18,10 +20,16 @@
 //     table: 41/41 gate/up, its downs Q6_K + Q5_K already covered): the proposal's Q5_K branch without the fifth
 //     bit - Q4_K and Q5_K share the qs packing (a byte's low nibble the value, its high nibble the value 32 on, as
 //     vec_dot_q4_K_q8_1's and S27<12>'s indexing has it) and the 12-byte scale/min format k_scale_min decodes.
+//     The reporter's second patch version (issue #16 comment 2) carries their own Q4_K, instruction for instruction
+//     this one's; only its static_assert differs, this tree's pinning the exact dm / scales / qs offsets.
+//   - the Q8_0 instance (T == 8) from that second version: the 34-byte blocks read with funnel shifts, one scale per
+//     32 weights and no activation sums (the T != 8 guard on s_b), with the 64-bit shift form of the Q6_K branch
+//     instead of __funnelshift_r - a CUDA-only intrinsic the HIP build does not have (5d990bee00) - and the alignment
+//     check and fallback above applying to it unchanged.  UD-Q6_K's Q8_0 layer and a Q8_0 quant's experts join.
 //   - the engine log line when the switch is read on (the sweep's "took effect" pattern, sm61_q8rows1_env's).
 // Compiled only for the Qwen4 geo (the include site's #if SAGUARO_KGEO_QWEN4), and sm61_grp_launch only takes the
 // shape the guard below names: n_embd 2048, n_ff 512, no tail.  The parity test is sm61_expert_grp_parity.cpp.
-template<int T> inline constexpr int kSm61GrpBlk = T == 14 ? 210 : T == 12 ? 144 : 176;
+template<int T> inline constexpr int kSm61GrpBlk = T == 8 ? 8 * 34 : T == 14 ? 210 : T == 12 ? 144 : 176;   // bytes per 256 weights
 // GU: the gate rows then the up rows, input x[ent[e]]; otherwise the down rows, input x[e], output out[ent[e]]
 static_assert(sizeof(block_q8_1) == 36 && offsetof(block_q8_1, qs) == 4, "q8_1");
 template<int T, bool GU, int W, int RB>
@@ -58,7 +66,7 @@ __global__ void __launch_bounds__(W * RB) sm61_grp_kernel(const unsigned long lo
                 int4 v; v.x = p[0]; v.y = p[1]; v.z = p[2]; v.w = p[3];
                 s_d[tid] = __low2float(xb->ds);
                 reinterpret_cast<int4*>(s_q)[tid] = v;
-                s_b[tid] = STRATA_DP4A(v.x, 0x01010101, STRATA_DP4A(v.y, 0x01010101, STRATA_DP4A(v.z, 0x01010101, STRATA_DP4A(v.w, 0x01010101, 0))));
+                if constexpr (T != 8) s_b[tid] = STRATA_DP4A(v.x, 0x01010101, STRATA_DP4A(v.y, 0x01010101, STRATA_DP4A(v.z, 0x01010101, STRATA_DP4A(v.w, 0x01010101, 0))));
             }
             __syncthreads();
             float s = 0.0f;
@@ -92,6 +100,26 @@ __global__ void __launch_bounds__(W * RB) sm61_grp_kernel(const unsigned long lo
                     const int8_t* sc = reinterpret_cast<const int8_t*>(bb) + 192 + 8 * h + 2 * c + q;
                     s += __half2float(*reinterpret_cast<const __half*>(bb + 208)) *
                          (s_d[h0] * ((float) a0 * (float) sc[0]) + s_d[h1] * ((float) a1 * (float) sc[4]));
+                } else if constexpr (T == 8) {
+                    // 32 weights, one scale; the blocks are 34 bytes, so every second one starts in the middle of a word
+                    static_assert(sizeof(block_q8_0) == 34 && offsetof(block_q8_0, qs) == 2, "q8_0");
+                    const int o = bo + 34 * (k & 7), odd = ((o + 2) & 2) << 3;
+                    const uint32_t* lp = s_w + ((o + 2) >> 2);
+                    const int4 y0 = reinterpret_cast<const int4*>(s_q)[2 * k], y1 = reinterpret_cast<const int4*>(s_q)[2 * k + 1];
+                    const int u[8] = { y0.x, y0.y, y0.z, y0.w, y1.x, y1.y, y1.z, y1.w };
+                    uint32_t l = lp[0];
+                    int a = 0;
+#pragma unroll
+                    for (int j = 0; j < 8; ++j) {
+                        // the last word of an aligned block is not followed by one of its own: its upper half is not used (shift 0)
+                        const uint32_t l1 = j == 7 && !odd ? 0u : lp[j + 1];
+                        // 64-bit shifts, not __funnelshift_r (a CUDA-only intrinsic): the HIP build compiles this
+                        // source too (the Q6_K branch above, s2_expert_grouped.cu's load_x_chunk); odd is 0 or 16, < 32.
+                        const uint32_t vw = (uint32_t) ((((unsigned long long) l1 << 32) | l) >> odd);
+                        a = STRATA_DP4A((int) vw, u[j], a);
+                        l = l1;
+                    }
+                    s += __half2float(*reinterpret_cast<const __half*>(reinterpret_cast<const uint8_t*>(s_w) + o)) * s_d[2 * k] * (float) a;
                 } else if constexpr (T == 12) {
                     static_assert(sizeof(block_q4_K) == 144 && offsetof(block_q4_K, dm) == 0 && offsetof(block_q4_K, scales) == 4 && offsetof(block_q4_K, qs) == 16, "q4_K");
                     const block_q4_K* b = reinterpret_cast<const block_q4_K*>(bb);
@@ -152,7 +180,7 @@ inline bool sm61_expert_grp_on() {
     static const bool on = [] {
         const char* v = std::getenv("SAGUARO_SM61_EXPERT_GRP");
         const bool yes = v != nullptr && v[0] == '1';
-        if (yes) std::fprintf(stderr, "saguaro sm61-expert-grp: Qwen4 Q4_K/Q5_K/Q6_K expert products on the grouped dp4a kernel where the sm_61 and shape guards allow (SAGUARO_SM61_EXPERT_GRP=1)\n");
+        if (yes) std::fprintf(stderr, "saguaro sm61-expert-grp: Qwen4 Q4_K/Q5_K/Q6_K/Q8_0 expert products on the grouped dp4a kernel where the sm_61 and shape guards allow (SAGUARO_SM61_EXPERT_GRP=1)\n");
         return yes;
     }();
     return on;

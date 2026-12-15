@@ -1,6 +1,6 @@
 // src/kernels/sm61_expert_grp_parity.cpp - SAGUARO_SM61_EXPERT_GRP's grouped dp4a expert kernel (sm61_expert_grp.cuh,
 // issue #16's port) against the kernels it replaces, on Qwen4's own shape (n_embd 2048, n_ff 512): random Q4_K / Q5_K /
-// Q6_K gate/up and Q5_K / Q6_K downs, synthetic blobs, no model.
+// Q6_K / Q8_0 gate/up and Q4_K / Q5_K / Q6_K / Q8_0 downs, synthetic blobs, no model.
 //
 //     build/sm61_expert_grp_parity <ref file> dump    the switch OFF arm: run the calls, write the reference
 //                                                     (ctest sm61_expert_grp_parity_ref, SAGUARO_SM61_EXPERT_GRP=0)
@@ -84,6 +84,7 @@ int block_values(int t) { return t == 42 ? 64 : t == 8 ? 32 : 256; }
 
 // `rows` rows of `n` values of format t: random bytes, then a finite fp16 scale in every block - Q6_K's is the
 // block's LAST two bytes (d @ 208: ql@0 qh@128 scales@192 d@208), the Q4_K / Q5_K ones its first two plus dmin
+// (@ 2, whose scales start at 4), Q8_0's its first two (d @ 0 - offset 2 is its qs, left random)
 std::vector<uint8_t> random_rows(int t, int64_t rows, int64_t n, std::mt19937& rng) {
     const size_t rb = k::iq_row_bytes(t, n), bs = k::iq_row_bytes(t, block_values(t));
     std::vector<uint8_t> w((size_t) rows * rb);
@@ -347,11 +348,11 @@ int main(int argc, char** argv) {
 
     struct Case { int gu, dt; int64_t H, FF; int kind; int base; std::vector<int> sizes; int64_t gy; };
     std::vector<Case> cases;
-    const std::vector<int> types = {12, 13,
+    const std::vector<int> types = {8, 12, 13,
 #ifdef SAGUARO_Q6K_EXPERTS
                                     14,
 #endif
-                                                               };
+                                                       };
     for (int gu : types)
         for (int dt : types) {
             cases.push_back({gu, dt, 2048, 512, 0, 0, {1, 2, 3, 4}, 0});   // tolerance: plan A

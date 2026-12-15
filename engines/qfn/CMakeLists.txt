@@ -1483,8 +1483,8 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   target_link_libraries(mmvf_rows_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME mmvf_rows_parity COMMAND mmvf_rows_parity)
   set_tests_properties(mmvf_rows_parity PROPERTIES ENVIRONMENT "SAGUARO_MMVF_ROWS=1" TIMEOUT 120)
-  # SAGUARO_SM61_EXPERT_GRP's grouped dp4a expert kernel (issue #16's port): Qwen4's 2048x512 shape, the Q4_K/Q5_K/Q6_K
-  # gate/up and Q5_K/Q6_K downs against the kernels they replace - the off arm dumps the reference, the on arm compares
+  # SAGUARO_SM61_EXPERT_GRP's grouped dp4a expert kernel (issue #16's port): Qwen4's 2048x512 shape, the Q4_K/Q5_K/
+  # Q6_K/Q8_0 gate/up and downs against the kernels they replace - the off arm dumps the reference, the on arm compares
   # (the switch is read once per process, so the arms are one binary and two ctest entries, each setting it); the bound
   # is the house activation-rounding one (relative L1 3e-2, native_expert_parity's - the fused call requantizes the
   # SwiGLU output to q8_1 between the two products, so a last-bit gate/up difference can flip a code), the declined
