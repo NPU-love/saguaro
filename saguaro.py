@@ -8601,12 +8601,14 @@ def ds4_vision_blocker(pc: dict) -> str | None:
     return None
 
 
-def ds4_vision_step(a, pc: dict, d: Path, mmproj: bool = False) -> bool:
+def ds4_vision_step(a, pc: dict, d: Path, mmproj: bool = False, model: str = DS4) -> bool:
     """Step 7 for a GGUF: the vision tower in ds4_vision_dir(d) - downloaded when it is not there (shard 1 of
     DeepSeek's checkpoint, 0.97 GB, and its config.json), then made the GGUF path's file (tools/ds4/vision_pack.py:
     vision.bin, with the picture markers read from shard 2 by a 30 KB range request); the shard is removed after
     that.  mmproj (unsloth's UD quants): unsloth's mmproj-BF16.gguf (0.97 GB) instead, made into the same vision.bin.
-    False: no vision tower (skipped, cannot run here, or not downloaded): the model reads text only."""
+    model: DS4 or DS4_1214 - 1214's own tower is not pinned yet (the manifest's vision/mmproj pins are 1017's
+    checkpoint's), so its setup refuses the step rather than pack another model's tower.  False: no vision tower
+    (skipped, cannot run here, not downloaded, or 1214's unpinned): the model reads text only."""
     step(7, "images (the vision tower)")
     if a.no_vision:
         ok("skipped (--no-vision): the model reads text only")
@@ -8615,6 +8617,10 @@ def ds4_vision_step(a, pc: dict, d: Path, mmproj: bool = False) -> bool:
     if why:
         warn(f"{why}: the model reads text only - the vision tower's weights (~1 GB) are held in pinned RAM while the "
              f"model runs; with 16 GB of RAM or more {ME} --setup turns pictures on")
+        return False
+    if model == DS4_1214:                                 # (review finding 3: whether 1214's tower is 1017's is
+        warn("1214's own vision tower is not pinned yet (download_gguf.json's vision/mmproj pins are 1017's "   # unverified, and a
+             "checkpoint's): the model reads text only - pin 1214's tower in download_gguf.json to turn pictures on")
         return False
     v = ds4_vision_dir(d)
     if (v / "vision.bin").is_file() and (v / "vision.json").is_file():
@@ -9469,7 +9475,8 @@ def set_up_ds4(a, prev: dict) -> Path | None:
         dj = dspark / own["json"] if own is not None and drafter else None
     pack = ds4_pack_step(a, d, gguf, engram=engram, files=files, drafter=dj, without=without, model=model)   # 6
     if gguf:                                           # 7 (DeepSeek's checkpoint's tower, added to the pack)
-        vision = ds4_vision_step(a, pc, d, mmproj=quant in DS4_UD)   # (UD quants: unsloth's mmproj, the same tower)
+        vision = ds4_vision_step(a, pc, d, mmproj=quant in DS4_UD, model=model)   # (UD quants: unsloth's mmproj, the
+        #  same tower; 1214: refused until its own tower is pinned - the manifest's pins are 1017's)
         if vision and not ds4_pack_has_vision(pack):
             pack = ds4_pack_step(a, d, gguf, announce=False, engram=engram, files=files, drafter=dj, without=without, model=model)
         vision = vision and ds4_pack_has_vision(pack)

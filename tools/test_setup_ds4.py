@@ -1360,6 +1360,13 @@ class Vision(unittest.TestCase):
             self.assertFalse(maya.ds4_vision_step(args(no_vision=True), {}, self.d))
         self.assertFalse(self.v.exists())
 
+    def test_1214_refuses_until_its_own_tower_is_pinned(self):
+        """The manifest's vision/mmproj pins are 1017's checkpoint's, and whether 1214's tower is the same is
+        unverified - 1214's setup refuses the step (text only) rather than silently pack another model's tower."""
+        with patch.object(maya, "offer_download", side_effect=AssertionError("asked")):
+            self.assertFalse(maya.ds4_vision_step(args(), {}, self.d, model=maya.DS4_1214))
+        self.assertFalse(self.v.exists())
+
     def test_already_there(self):
         self.v.mkdir()
         (self.v / "vision.bin").write_bytes(b"x")

@@ -170,6 +170,11 @@ arms `on` (the bringup's §3.4, §4).
 5. **The card test** (the bringup's §4). Nothing here touches a GPU: the load-based parity test (agent_bench, lost_read,
    park, save_restore, stall_gate against docs/BENCHMARKS.md's measured 4x T4 bar), the drafter's acceptance rate, and
    the real 1214 header/template/drafter reads are the manager's.
+6. **1214's vision tower** (review finding 3). The manifest's `vision`/`mmproj` pins are 1017's checkpoint's
+   (`deepseek-ai/DeepSeek-V4.1-Flash-1017` + unsloth's mmproj of it), and whether 1214's tower is the same cannot be
+   checked in the worktree - so 1214's setup now REFUSES the vision step (the model reads text only) rather than
+   silently downloading and packing another model's tower. Confirm 1214's tower (same as 1017's, or its own) and pin
+   it in `download_gguf.json`'s 1214 section to turn pictures on (`--no-vision` says the same thing explicitly).
 
 ## Tests and commits
 
