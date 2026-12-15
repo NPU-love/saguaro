@@ -150,6 +150,9 @@ struct Stats {
     int64_t ahead_picks = 0, ahead_hit_k = 0, ahead_hit = 0, ahead_hit2 = 0;
     int64_t ahead_cold = 0, ahead_cold_hit = 0, ahead_pf = 0;
     int64_t ahead_rank_n[16] = {}, ahead_rank_hit[16] = {};   // the next-layer guesses by rank, and how many were picked
+    // SAGUARO_DS4_PREFETCH_RECENT: the recent-pick guesses handed (the lookahead's prefetches, the store's guesses,
+    // the ring's copies), and the picks at the layers they led that were theirs (the signal's own recall)
+    int64_t pf_recent = 0, pf_recent_hit = 0;
     int64_t drafts_offered = 0, drafts_accepted = 0, drafts_rounds = 0;
     // per draft position (the 1st .. 8th of a round): verified with all the drafts before it accepted, and accepted
     int64_t draft_reached[8] = {}, draft_kept[8] = {};

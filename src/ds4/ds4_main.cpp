@@ -5924,6 +5924,10 @@ int main(int argc, char** argv) {
         }
         std::fprintf(stderr, "%s\n", rk.c_str());
     }
+    if (s.pf_recent > s0.pf_recent) {   // SAGUARO_DS4_PREFETCH_RECENT
+        std::fprintf(stderr, "recent-pick guesses: %lld handed, %lld of the picks at the layers they led were theirs\n",
+                     (long long) (s.pf_recent - s0.pf_recent), (long long) (s.pf_recent_hit - s0.pf_recent_hit));
+    }
     prof_line(s0, s);   // DS4_PROF
     if (df != nullptr) std::fclose(df);
     }

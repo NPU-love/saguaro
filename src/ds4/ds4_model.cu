@@ -44,6 +44,7 @@
 #include "ds4_q6k.cuh"
 #include "ds4_pool.hpp"
 #include "ds4_path_policy.hpp"
+#include "ds4_prefetch_recent.hpp"   // (SAGUARO_DS4_PREFETCH_RECENT: the conversation's recent picks lead the guesses)
 #include "ds4_prefill_stats.hpp"
 #include "ds4_prompt_mem.hpp"
 #include "ds4_read_group.hpp"        // (SAGUARO_DS4_READ_GROUP: the layer-major chunk groups - the order and the byte maths)
@@ -2272,8 +2273,22 @@ struct Model::Impl {
     int ahead_extra = std::getenv("SAGUARO_DS4_AHEAD_EXTRA") ? std::atoi(std::getenv("SAGUARO_DS4_AHEAD_EXTRA")) : 0;
     // (DS4_AHEAD_ORDER=0: the CPU lane computes a layer's experts in expert order, not the ones asked for early first)
     bool ahead_order = std::getenv("SAGUARO_DS4_AHEAD_ORDER") == nullptr || std::atoi(std::getenv("SAGUARO_DS4_AHEAD_ORDER")) != 0;
+    // SAGUARO_DS4_PREFETCH_RECENT=<n> (0 / unset: off - the gate-only guesses): n the conversation's most recent
+    // picks a layer keeps for the guesses (1..64; ds4_prefetch_recent.hpp, QFN's recent-pick signal ported -
+    // qfn_prefetch.cpp's record / list_locked): the recents - then the profile's heat - lead the gate's guesses in
+    // the lookahead's prefetches (ahead_ask) and DS4_PREFETCH's ring copies (xp_ask).  A pick one token old is this
+    // conversation's expert; the gate's guesses are wrong by a whole window too (qfn_prefetch.cpp:40).  The same
+    // experts are computed either way - only fetched / staged earlier or on another lane (the placement class)
+    int pf_recent = [] {
+        const char* v = saguaro_env("DS4_PREFETCH_RECENT");
+        const int n = v != nullptr ? std::atoi(v) : 0;
+        return n <= 0 ? 0 : std::min(n, 64);
+    }();
+    RecentPicks pf_rec;   // (the service thread's: record at each request's picks, list at the next layers' guesses)
+    std::vector<int> pf_ids, pf_heatv, pf_cand;   // (the service thread's scratch: the picks, a layer's heat, its candidates)
     std::vector<uint8_t> ahead_fl;     // [layer][1024]: 1 the top-k guess, 2 any guess, a layer before; 4 two layers before;
-                                       // 8 asked for (prefetch)
+                                       // 8 asked for (prefetch); 16 DISK_SKIP_AUTO read it cold; 32 a recent-pick guess
+                                       // (SAGUARO_DS4_PREFETCH_RECENT)
     std::vector<uint8_t> ahead_rank;   // [layer][1024]: 1 + the expert's rank in the guess a layer before (0: not guessed)
     std::vector<unsigned> ahead_for;   // [layer]: the request (seq) its flags are for
     std::thread pf_th;
@@ -5842,6 +5857,14 @@ struct Model::Impl {
         // the experts: VRAM slots in what each device has left (after the PCIe lane's staging slots), the rest on the host
         if (!lane_alloc(err)) return false;
         if (!xp_alloc(err)) return false;   // (DS4_PREFETCH's rings: off, nothing)
+        if (pf_recent > 0 && ahead_mode <= 0 && xp_dist <= 0) {   // (no guesses to lead: the signal has nothing to order)
+            std::fprintf(stderr, "saguaro ds4: DS4_PREFETCH_RECENT off: neither DS4_AHEAD nor DS4_PREFETCH is on\n");
+            pf_recent = 0;
+        } else if (pf_recent > 0)
+            std::fprintf(stderr, "saguaro ds4: DS4_PREFETCH_RECENT=%d: the conversation's %d recent picks a layer (newest first) "
+                                 "lead the lookahead's prefetches and the ring's copies - then the profile's heat, then the "
+                                 "gate's guesses; the same experts are computed, only fetched / staged earlier or on another lane\n",
+                         pf_recent, pf_recent);
         if (!ep_reserve(err)) return false;   // (DS4_EP: the partners' pools out of the expert room)
         if (!place_experts(err)) return false;
         if (ep_on && !ep_select(err)) return false;
@@ -6037,6 +6060,11 @@ struct Model::Impl {
             ahead_fl.assign(L.size() * 1024, 0);
             ahead_rank.assign(L.size() * 1024, 0);
             ahead_for.assign(L.size(), 0);
+            if (pf_recent > 0) {   // (SAGUARO_DS4_PREFETCH_RECENT: the recents ring, one per layer of L)
+                std::vector<int> pf_nexp(L.size());
+                for (size_t i = 0; i < L.size(); ++i) pf_nexp[i] = L[i].n_exp;
+                pf_rec.init(pf_nexp, pf_recent);
+            }
             if (hc_fuse && !hc_fuse_win && !hc_fuse_check(err)) return false;   // (no request yet)
             if (hc_fuse_win && !(hc_fuse_check(err, 1, true) && hc_fuse_check(err, kWin, true)))   // (=2: a window too)
                 return false;
@@ -15307,6 +15335,33 @@ struct Model::Impl {
             if (file_read(n, e)) return &n;
         return nullptr;
     }
+    // (SAGUARO_DS4_PREFETCH_RECENT) a layer's heat candidates: the profile's hottest of it (the top pf_recent by
+    // routed count, the lower expert first among equals) - the fallback behind the recents in the guess order
+    // (qfn_prefetch.cpp's heat step; prof stands in for the profile file)
+    void pf_heat(int j, std::vector<int>& out) {
+        out.clear();
+        if (pf_recent <= 0 || j < 0 || j >= (int) L.size()) return;
+        const Layer& n = L[(size_t) j];
+        const int ne = std::min(n.n_exp, g.n_exp);
+        const uint32_t* pr = prof.data() + (size_t) j * g.n_exp;
+        for (int e = 0; e < ne; ++e) {
+            const uint32_t c = pr[e];
+            if (c == 0) continue;
+            size_t k = 0;
+            while (k < out.size()) {   // (the kept, hottest first: e takes the first place below it)
+                const int o = out[k];
+                if (pr[o] > c || (pr[o] == c && o < e)) {
+                    ++k;
+                    continue;
+                }
+                break;
+            }
+            if ((int) k < (int) out.size() || (int) out.size() < pf_recent) {
+                if ((int) k < (int) out.size()) out.insert(out.begin() + (ptrdiff_t) k, e);
+                if ((int) out.size() > pf_recent) out.pop_back();
+            }
+        }
+    }
     // lookahead on the CPU lane: request r (layer li, seq) carries the device's guesses for the next layers - the
     // guessed experts read from the files asked for now (each once a window), the guesses kept for the hit counts
     std::vector<std::pair<const void*, size_t>> pf_want;
@@ -15322,6 +15377,30 @@ struct Model::Impl {
                 std::memset(fl, 0, 1024);
                 std::memset(rk, 0, 1024);
                 ahead_for[(size_t) j] = seq + (unsigned) a;
+            }
+            // (SAGUARO_DS4_PREFETCH_RECENT: the conversation's recent picks of this layer - then the profile's
+            //  heat - lead the gate's guesses: a pick one token old is this conversation's expert.  The same
+            //  filters as the gate's below; the recents get no rank and no gate hit bit, so the gate's counts
+            //  stay the gate's - their own recall rides ahead_fl's bit 32)
+            if (pf_recent > 0 && a <= ahead_mode) {
+                pf_heat(j, pf_heatv);
+                prefetch_candidates(pf_rec, (size_t) j, pf_heatv, pf_cand);
+                for (int e : pf_cand) {
+                    if (e < 0 || e >= n.n_exp || e >= (int) n.slot.size()) continue;
+                    if ((fl[e] & 8) || !file_read(n, e)) continue;   // (asked for already this request; not from the files)
+                    const bool sto = store && store->covers(j);
+                    if (sto && !store_ahead) continue;   // (the RAM store's experts: DS4_STORE_AHEAD's rule, as the gate's)
+                    fl[e] |= 8 | 32;
+                    if (disk_skip_auto && j < g.nl && sk_auto.on.load(std::memory_order_relaxed) && !in_ram(n, e))
+                        fl[e] |= 16;
+                    ++st.pf_recent;
+                    if (sto) {
+                        store->guess(j, e);   // (the store's guess queue takes them in this order)
+                        continue;
+                    }
+                    for (int q = 0; q < 3; ++q) pf_want.push_back({mx_mat(n, e, q), mx_part_bytes(n, q)});
+                    ip_note_expert(n, e);   // (the Windows trimmer: prefetched pages enter this process's working set)
+                }
             }
             for (int t = 0; t < T; ++t)
                 for (int i = 0; i < m; ++i) {
@@ -15446,11 +15525,27 @@ struct Model::Impl {
             std::lock_guard<std::mutex> lk(xp_mu);
             for (int a = 1; a <= xp_dist && n < xp_max; ++a) {
                 const int m = std::min(std::min(r.na[a - 1], a == 1 ? kAhead1 : kPicks), xp_rank), j = li + a;
-                if (m <= 0 || j >= (int) L.size()) continue;
+                if (j >= (int) L.size()) continue;
                 const Layer& nx = L[(size_t) j];
                 if (!xp_layer_ok(nx) || nx.dev != L[(size_t) li].dev || xp_dev[(size_t) nx.dev].n == 0 || nx.ram.empty() ||
                     nx.vram_tab == nullptr)
                     continue;
+                // (SAGUARO_DS4_PREFETCH_RECENT: the conversation's recent picks of this layer - then the profile's
+                //  heat - lead the gate's guesses in the queue, the same filters; the recents get no rank bit)
+                if (pf_recent > 0) {
+                    pf_heat(j, pf_heatv);
+                    prefetch_candidates(pf_rec, (size_t) j, pf_heatv, pf_cand);
+                    for (int e : pf_cand) {
+                        if (n >= xp_max) break;
+                        if (e < 0 || e >= nx.n_exp || !ep_swappable(ep_owned(nx, e)) || nx.slot[(size_t) e] >= 0 ||
+                            nx.ram[(size_t) e] < 0 || e == nx.sw_in || xp_held(j, e))
+                            continue;
+                        xp_q.push_back({j, e, a, seq});
+                        ++n;
+                        ++st.pf_recent;
+                    }
+                }
+                if (m <= 0) continue;
                 for (int i = 0; i < m && n < xp_max; ++i)
                     for (int t = 0; t < T && n < xp_max; ++t) {
                         const int e = r.ahead[t][(a - 1) * kAhead1 + i];
@@ -18962,6 +19057,7 @@ struct Model::Impl {
                             st.ahead_hit_k += fl[e] & 1;
                             st.ahead_hit += (fl[e] & 6) != 0;
                             st.ahead_hit2 += (fl[e] >> 2) & 1;
+                            st.pf_recent_hit += (fl[e] >> 5) & 1;   // (SAGUARO_DS4_PREFETCH_RECENT: the recent-pick guess's own recall)
                         }
                         const bool light = dsk && r.w[t][i] < disk_skip_w * wsum;
                         if (aon && !light) ++heavy;
@@ -19053,6 +19149,17 @@ struct Model::Impl {
                         ++st.ahead_rank_n[rk[e] - 1];
                         st.ahead_rank_hit[rk[e] - 1] += hit;
                     }
+                }
+                if (pf_recent > 0) {   // (SAGUARO_DS4_PREFETCH_RECENT: this request's picks - the conversation's
+                                       //  latest at this layer, stamped with the request's seq - before the guesses
+                                       //  for the next layers, as qfn_prefetch's record goes before its ask)
+                    pf_ids.clear();
+                    for (int t = 0; t < T; ++t)
+                        for (int i = 0; i < l.k_exp; ++i) {
+                            const int e = r.ids[t][i];
+                            if (e >= 0 && e < l.n_exp) pf_ids.push_back(e);
+                        }
+                    pf_rec.record((size_t) li, pf_ids.data(), (int) pf_ids.size(), next);
                 }
                 if (ahead_mode > 0 && !ahead_for.empty()) ahead_ask(li, r, next, T);
                 if (xp_dist > 0) xp_ask(li, r, next, T);
