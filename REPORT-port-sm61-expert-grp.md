@@ -219,8 +219,13 @@ constant in `sm61_grp_cc_ok()` (.cuh:157-173), and the parity test's cc skip fol
   `launch_gu` :4653-4655 (`TG == 12 || TG == 13 || TG == 14`), `launch_down` :4747-4749 (`TD == 12 || TD ==
   13 || TD == 14`).
 - Placement: ahead of every existing gate (NT512, kSplit, s27/V2K, EXPDEC) - with the switch off the first
-  test returns false and the off path is byte-identical by construction; with it on, a covered Qwen4 call
-  never reaches the older kernels.
+  test returns false and the off path is byte-identical by construction; with it on, under the default P40
+  config a covered Qwen4 call never reaches the older kernels (V2K/KQL/EXPDEC default off or decline
+  Qwen4's shape on Pascal - v2k env-only on CUDA :6053-6066, kql Turing-default :4378). Not under
+  non-default switch combinations: native_expert_grouped sits above launch_gu/launch_down, so with
+  SAGUARO_KQL / SAGUARO_EXPERT_V2K / SAGUARO_EXPDEC set a half can route to those kernels ahead of the sm61
+  heads (V2K's q36geo path runs s27 for gate/up and only launch_down<13> below, :6074-6089) - correct
+  kernels either way, no correctness issue, but the new kernel is not guaranteed to take every half.
 - The geo dispatch note (found while designing the test): `native_expert_grouped` is an entry point defined
   in the Flash-Next copy and dispatching on `::strata::geo::kQwen4` (kernel_geo.hpp:86-87's
   SAGUARO_KGEO_DISPATCH) - the kernel exists only in the Qwen4 copy (iq_kernels_qwen4.cu includes this file
