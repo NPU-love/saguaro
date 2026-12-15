@@ -403,8 +403,10 @@ int slot_grid_buckets_env() {
     }();
     return v;
 }
-// Q11: the most checkpoints one conversation's session file can hold - --prompt-cache's cap when SAGUARO_CKPT_SPREAD
-// is off, the spread set's bound when it is on.  The session read limits must accept what the writer writes.
+// Q11: the most checkpoints one conversation's session file can hold - the spread set's bound when
+// SAGUARO_CKPT_SPREAD is on, else the off rule's pair (the deepest checkpoint and its floor, however few
+// --prompt-cache keeps in RAM - a slot's chain carries both), --prompt-cache's cap beside them.  The session read
+// limits must accept what the writer writes.
 uint64_t session_max_ckpt_count(int64_t prompt_cache, int64_t max_context) {
     return (uint64_t) std::max<int64_t>(prompt_cache,
                                         (int64_t) strata::core::spread_max_checkpoints(
@@ -12998,14 +13000,16 @@ vs.d_skip_usage = gs.d_skip_usage;
         // restored after a restart then re-reads at most ~the spacing wherever its client diverged, instead of the
         // whole conversation again (Q11: the default turn-save/spill flow is what a --session-dir box restarts into).
         // The spill is the low-RAM path and the set is ~T/spacing checkpoints (~118 MB each), so it is asked for
-        // through the same RAM preflight a SAVE runs; when the host cannot hold it the file still gets the deepest
-        // checkpoint alone - the old choice, better than no file at all.  Knob off: exactly the old one-checkpoint
-        // write, with no preflight; an empty chain (a layer-split park holds its checkpoints in the split while it
-        // runs) writes none, as before.
+        // through the same RAM preflight a SAVE runs; when the host cannot hold it the file still gets the knob-off
+        // pair - better than no file at all.  Knob off: the deepest checkpoint and its floor (the next deepest -
+        // in a slot the previous turn's end-of-prompt point, session_floor_checkpoint), with no preflight: a
+        // conversation that comes back from disk with an earlier turn's reasoning dropped from its history resumes
+        // at the floor instead of from 0.  An empty chain (a layer-split park holds its checkpoints in the split
+        // while it runs) writes none, as before.
         auto disk_checks_of = [&](const ParkFrom& f, const char* who) {
             std::vector<ConvCheckpoint> out;
             const auto one = [&] {
-                if (const ConvCheckpoint* d = strata::core::session_deepest_checkpoint(f.checks)) out.push_back(*d);
+                for (const size_t i : strata::core::session_checkpoint_indexes(f.checks, 0)) out.push_back(f.checks[i]);
                 return out;
             };
             if (f.checks.empty() || strata::core::checkpoint_spread_tokens() <= 0) return one();
@@ -13044,7 +13048,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             };
             std::string why;
             if (!strata::core::session_save_checkpoints(f.checks, sl, admit, out, why)) {
-                std::fprintf(stderr, "saguaro serve: session dir: %s carries the deepest checkpoint of %zu (%s)\n",
+                std::fprintf(stderr, "saguaro serve: session dir: %s carries the deepest checkpoint and its floor of %zu (%s)\n",
                              who, f.checks.size(), why.c_str());
                 out.clear();
                 return one();
@@ -28934,6 +28938,36 @@ vs.d_skip_usage = gs.d_skip_usage;
                         std::sort(sl.checks.begin(), sl.checks.end(), [](const ConvCheckpoint& a, const ConvCheckpoint& b) {
                             return a.ids.size() < b.ids.size();
                         });
+                    } else if (handoff_spread <= 0 && slot_grid_buckets < 2 && !sl.checks.empty() && !sl.img) {
+                        // both knobs off: the slot settle's rule (slot_grid_settle_off) for the hand-off too - beside
+                        // this turn's checkpoint the slot gets the one old point the conversation holds below where
+                        // this read began: the previous turn's end-of-prompt.  A later turn whose history drops an
+                        // earlier reply's reasoning diverges below this turn's checkpoint and still matches up to
+                        // there, in the slot and - its turn save carries it as the file's floor - from disk.
+                        std::vector<int64_t> lens;
+                        std::vector<const ConvCheckpoint*> cand;
+                        for (const ConvCheckpoint& c : checks)
+                            if ((int64_t) c.ids.size() <= resume && c.ids.size() < live.size() && c.imgs.empty() &&
+                                c.stage_parts.size() == stages.size() &&
+                                std::equal(c.ids.begin(), c.ids.end(), live.begin())) {
+                                cand.push_back(&c);
+                                lens.push_back((int64_t) c.ids.size());
+                            }
+                        const ptrdiff_t old_at =
+                            strata::program::handoff_old_point(lens, (int64_t) sl.checks.front().ids.size());
+                        if (old_at >= 0) {
+                            if (ckpt_pool.on()) {
+                                ConvCheckpoint c = ckpt_pool.take();
+                                c = *cand[(size_t) old_at];
+                                c.pinned = false;
+                                c.msg_tail = false;
+                                sl.checks.insert(sl.checks.begin(), std::move(c));
+                            } else {
+                                sl.checks.insert(sl.checks.begin(), *cand[(size_t) old_at]);
+                                sl.checks.front().pinned = false;
+                                sl.checks.front().msg_tail = false;
+                            }
+                        }
                     }
                     const auto tc4 = Clock::now();
                     if (!takeover) {
