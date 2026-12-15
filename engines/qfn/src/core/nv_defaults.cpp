@@ -69,8 +69,9 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
     } else if (mj == 6 && mn == 1) {
         // Pascal GP102 (Tesla P40 / P4, GTX 10): the sm_60 stack above never fires on 6.1.  tools/card_tests/p40_sweep.sh
         // measures the other candidates (the sm_60 stack's seven, QSA_ROWS, ATTN_V3, ARGMAX_ROWS_SM61, SM61_Q8ROWS1,
-        // GDN_CHUNK); a switch joins only when it is faster on a P40 AND its greedy tokens equal the default's (GDN_CHUNK
-        // changes bits, so never).  A member is dropped with NAME=0.
+        // GDN_CHUNK); a switch joins only when it is faster or equal on the card AND its output stays within the rounding
+        // spread - the KL against the default's is within the run-to-run noise, not necessarily bit-identical, and Q8_0 is
+        // exact.  A member is dropped with NAME=0.
         if (off("SAGUARO_SM61_DEFAULTS")) return t;   // =0 turns the table off, as the other tables' switches do
         t = {
             // issue #4, 2 x P40, Qwen4 Q8_0: reads +4.4 .. +5.8 % (2K - 41K), writing unchanged; bit for bit the

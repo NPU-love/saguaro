@@ -2486,7 +2486,7 @@ manager's card confirmation (the card checks are on his list).
 **Pascal (Tesla P40 / P100, GTX 10; compute capability 6.0 and 6.1) tuning switches.** These are the exact
 (SIMT/`__dp4a`, no tensor cores) paths that exist for a Turing or newer card and got an sm_61 twin, so they are
 opt-in on Pascal until a P40 measures them - `tools/card_tests/p40_sweep.sh` is that measurement (5 interleaved
-on/off pairs per switch, a noise arm, and a greedy-token identity gate); the rest of the Pascal family
+on/off pairs per switch, a noise arm, and a KL / rounding-spread gate - a switch joins when it is faster or equal on the card and its output stays within the rounding spread (the KL against the default's within the run-to-run noise), Q8_0 exact); the rest of the Pascal family
 (`SAGUARO_Q8_SM60` (on by default, below), `SAGUARO_MTP_Q8_SM60` (on by default, below), `SAGUARO_DENSE_F32` (on by default on sm_61, below), `SAGUARO_PATTN_SM60` (on by default, below), `SAGUARO_GDN_CHUNK`,
 `SAGUARO_SM61_TABLE`) needs the pre-Turing build: an engines/qfn build whose `CMAKE_CUDA_ARCHITECTURES` names the sm_60/61/70 archs (CUDA 12.x) - a supported tier since 1.2.5, no extra flag - and is
 described in `docs/DIVERGENCE.md` items 14 and 4.
