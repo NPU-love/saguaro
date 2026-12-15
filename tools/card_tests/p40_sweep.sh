@@ -116,11 +116,17 @@
 #   SAGUARO_QSA_ROWS=1  SAGUARO_ATTN_V3=1  SAGUARO_GDN_CHUNK=2          (the GDN / QSA kernels)
 #   SAGUARO_ADAPT_NOWAIT=1  SAGUARO_ADAPT_LAG=2  SAGUARO_SIDE_MIXER=2  SAGUARO_FUSE_WAIT=2
 #   SAGUARO_FUSE_DECODE=1  SAGUARO_GR_UP75=1  SAGUARO_ARGMAX_ROWS_SM61=1
+#   SAGUARO_KQ_SPLIT=1  SAGUARO_EXPERT_V2K=1                            (the K-quant expert-pack switches: the
+#    decode-once SplitK multi kernels and the staged s27 kernels - their gates are shape-based (q36geo: n_embd
+#    2048, n_ff 512, dn 13) and kSplit<14> is the Qwen4 build, so both act on Qwen4's expert path on a P40;
+#    bitwise, the identity gate applies.  The note below called them Flash-Next-ONLY - stale for Qwen4, found
+#    while porting issue #16's kernel; they join the list here, no default changes)
 #
-# What is Flash-Next-ONLY is not in either list: the K-quant expert-pack switches (SAGUARO_KQ_SPLIT,
-# SAGUARO_EXPERT_V2K, SAGUARO_SM75_Q8ROWS1 - the Turing table's members, for Flash-Next's UD-Q4_K_XL / Q8_0
-# packs) and SAGUARO_HC_Q8 ("not a switch on a Qwen4 GGUF": Qwen4's hyper-connection projections are the GGUF's
-# own Q8_0 rows).  --prefill-pipe is the split's ENGINE ARG (auto, or the measured 500 on a 2x P40 box), not a
+# What is Flash-Next-ONLY is not in either list: SAGUARO_SM75_Q8ROWS1 (the Turing table's dense Q8_0 GEMV row
+# rule - native_mmvq.cu's sm_75 mapping; a P40's Pascal twin SAGUARO_SM61_Q8ROWS1 is in both lists) and
+# SAGUARO_HC_Q8 ("not a switch on a Qwen4 GGUF": Qwen4's hyper-connection projections are the GGUF's own Q8_0
+# rows).  (SAGUARO_KQ_SPLIT and SAGUARO_EXPERT_V2K were listed here as Flash-Next-ONLY until 1.3.10: their gates
+# are shape-based and match Qwen4's expert path, so the Qwen4 list now carries them.)  --prefill-pipe is the split's ENGINE ARG (auto, or the measured 500 on a 2x P40 box), not a
 # switch: the sweep leaves it to the config and measures whatever the config runs - sweep a split with the pipe
 # the box serves, and change the pipe with the config, not with the sweep.
 #
@@ -291,7 +297,9 @@ SAGUARO_ADAPT_NOWAIT=1
 SAGUARO_ADAPT_LAG=2
 SAGUARO_SIDE_MIXER=2
 SAGUARO_FUSE_WAIT=2
-SAGUARO_ARGMAX_ROWS_SM61=1"
+SAGUARO_ARGMAX_ROWS_SM61=1
+SAGUARO_KQ_SPLIT=1
+SAGUARO_EXPERT_V2K=1"
 
 switch_off_value() {   # the switch's DOCUMENTED off value - what its off arm sets explicitly, never unset (an unset
                        # off arm takes the engine's default, and the sm_6x table turns SAGUARO_PATTN_SM60 ON there).
@@ -305,6 +313,7 @@ switch_off_value() {   # the switch's DOCUMENTED off value - what its off arm se
         SAGUARO_ATTN_V3|SAGUARO_ARGMAX_ROWS_SM61|SAGUARO_SM61_Q8ROWS1) printf '0' ;;
         SAGUARO_PATTN_SM60) printf '0' ;;   # qsa_pattn.cu: unset compiles off; the sm_6x table is what turns it on
         SAGUARO_Q8_SM60|SAGUARO_MTP_Q8_SM60|SAGUARO_MMQ_DIRECT|SAGUARO_MMQ_KQ) printf '0' ;;
+        SAGUARO_KQ_SPLIT|SAGUARO_EXPERT_V2K) printf '0' ;;   # iq_kernels.cu: unset keeps the per-entry kernels on a P40
         *) printf '' ;;
     esac
 }
