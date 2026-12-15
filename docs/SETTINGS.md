@@ -1957,6 +1957,26 @@ until it is measured.
 | `SAGUARO_DS4_UMA_FREE` | off | `1`: an integrated NVIDIA GPU on Linux places by MemAvailable less `SAGUARO_DS4_UMA_HEADROOM_GIB` when that is larger than the driver's free memory |
 | `SAGUARO_DS4_UMA_HEADROOM_GIB` | 6 | with `SAGUARO_DS4_UMA_FREE=1`: the RAM left to the rest of the system (GiB) |
 
+## DeepSeek: the per-architecture defaults tables
+
+`saguaro-ds4` applies a per-architecture table of exact speed switches at start - the shape of Qwen4's `SAGUARO_SM75_STACK` /
+`SAGUARO_SM61_DEFAULTS` tables (`src/ds4/ds4_arch_defaults.cpp`, PLAN-ds4-arch-tables.md): one table per architecture the engine
+owns a box of - sm_61 (Tesla P40), sm_75 (Tesla T4, the EP box) and gfx12 (RDNA4, the RX 9070 XT) - applied only when every
+visible device has that one architecture (a mixed box keeps the old defaults), before the model's load reads any switch. A
+switch the user set (to anything, `0` included) always wins; a member drops with `NAME=0`; the start-up line names what was set.
+A switch joins a table only when it is measured exact (the same greedy tokens as the default's) AND faster on that architecture
+- Qwen4's admission rule. The tables are empty today: every DS4 candidate in the tree is either already the shipped default (the
+indexer's int8 TC on gfx11, `SAGUARO_DS4_ATTN_V7` on 7.x, `SAGUARO_DS4_ATTN_WMMA` on gfx11 / gfx12), documented answer-changing
+in the last bits (the int8-TC indexer family, `SAGUARO_DS4_ATTN_V7_T4`), or byte-identical by its load-time check but unmeasured
+for speed per arch (the `SAGUARO_DS4_ROUTE_FUSE` launch-fusion family) - the per-arch members are the manager's per-arch card
+loads' result. While a table is empty its off-switch changes nothing either way.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `SAGUARO_DS4_SM61_DEFAULTS` | on | `0`: turn the sm_61 (Tesla P40) switch table off. The table is empty today (the candidates and their classes are in the source's row comments); a per-arch card load fills it and the start-up line names what was set |
+| `SAGUARO_DS4_SM75_DEFAULTS` | on | `0`: turn the sm_75 (Tesla T4, the EP box) switch table off. Empty today; the EP box's tuned set is the card measurement's result |
+| `SAGUARO_DS4_GFX12_DEFAULTS` | on | `0`: turn the gfx12 (RDNA4, RX 9070 XT) switch table off. Empty today; `SAGUARO_DS4_INDEX_TC_GFX12` (opt-in today, not byte-identical) is the row's candidate |
+
 ## DeepSeek: Engram prompt read-ahead
 
 On one GPU with a nonzero `SAGUARO_DS4_ENGRAM_CACHE_MB`, `SAGUARO_DS4_ENGRAM_PREFETCH=1` reads a prompt's Engram rows into the ordinary

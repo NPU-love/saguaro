@@ -10,11 +10,6 @@
 namespace maya::ds4 {
 
 namespace {
-// nv_defaults.cpp's off(): the arch's table is off when its switch is set to a value starting with 0
-bool off(const char* name) {
-    const char* v = std::getenv(name);
-    return v != nullptr && v[0] == '0';
-}
 // gfx_arch_is's semantics (engines/qfn/include/strata/kernels/gfx_arch.hpp): `gcn` is
 // hipDeviceProp_t::gcnArchName ("gfx1201", or "gfx1201:sramecc-:xnack-" with the feature suffix): true when
 // it is exactly `name`, the suffix out ("gfx12010" is not a match).  Pure string matching (no HIP headers),
@@ -46,8 +41,12 @@ std::vector<std::pair<std::string, std::string>> ds4_default_env(int major, int 
         // (SAGUARO_DS4_ROUTE_FUSE and neighbours: byte-identical by their load-time check, speed unmeasured
         // per arch, and ROUTE_FUSE refuses a wave64 build).  A member joins when it is measured exact AND
         // faster on a P40 (the manager's combined card load, open question 3 of the study); drop one with
-        // NAME=0.
-        if (off("SAGUARO_DS4_SM61_DEFAULTS")) return t;
+        // NAME=0.  (The off switch is read by its literal name here, arch_defaults.cpp:23-24's shape and not
+        // nv_defaults.cpp's off() helper: the scan in tools/gen_env_switch_table.py sees a literal getenv
+        // only, and the name must reach serve/env_switches.py or the server's start warning calls a config
+        // carrying it an old name the engine ignores.)
+        const char* off61 = std::getenv("SAGUARO_DS4_SM61_DEFAULTS");
+        if (off61 != nullptr && off61[0] == '0') return t;
     } else if (major == 7 && minor == 5) {
         // Tesla T4 (Turing) - the EP box's card.  Empty today; the candidates and their classes, for the
         // card load to settle: SAGUARO_DS4_INDEX_TC_SM75 (the indexer's int8 TC, docs/DIVERGENCE.md #7:
@@ -56,8 +55,9 @@ std::vector<std::pair<std::string, std::string>> ds4_default_env(int major, int 
         // v7's tensor-core sums against the packed kernel's FP32 per row - a rounding class), the
         // launch-fusion family (as the sm_61 row: load-check exact, speed unmeasured per arch).  The EP
         // box's tuned set is the manager's card measurement; sm_70 (V100) is no arch we own a box of and
-        // stays out of the table.
-        if (off("SAGUARO_DS4_SM75_DEFAULTS")) return t;
+        // stays out of the table.  (The off switch is read by its literal name, as the sm_61 row's note says.)
+        const char* off75 = std::getenv("SAGUARO_DS4_SM75_DEFAULTS");
+        if (off75 != nullptr && off75[0] == '0') return t;
     }
     return t;
 }
@@ -71,8 +71,9 @@ std::vector<std::pair<std::string, std::string>> ds4_default_env(const char* gcn
     // the same class as the sm_75 row's candidate, not byte-identical) and the launch-fusion family (as the
     // sm_61 row).  SAGUARO_DS4_ATTN_WMMA and the indexer's TC need no row here: they are already on by
     // default on gfx11 / gfx12 in ds4_kernels.cu.  A member joins when it is measured exact AND faster on a
-    // 9070 XT; drop one with NAME=0.
-    if (off("SAGUARO_DS4_GFX12_DEFAULTS")) return t;
+    // 9070 XT; drop one with NAME=0.  (The off switch is read by its literal name, as the sm_61 row's note says.)
+    const char* off12 = std::getenv("SAGUARO_DS4_GFX12_DEFAULTS");
+    if (off12 != nullptr && off12[0] == '0') return t;
     return t;
 }
 
