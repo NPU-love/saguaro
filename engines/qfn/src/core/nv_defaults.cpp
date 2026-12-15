@@ -89,7 +89,7 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             // iq_multi_parity) and runs on dp4a, native on sm_61 (dp4a.hpp: __dp4a from compute 6.1, the vmad
             // fallback is sm_60-only).  Their gates admit cc 6.1: KQ_SPLIT's launchers key on n_embd == kGeoN
             // (2048 for Qwen4, kernel_geo.hpp:17) and the V2K gate's q36geo is exactly 2048 / 512
-            // (iq_kernels.cu:6059); neither has an arch test beyond the env.  The Q8_0 one-row GEMV rule's gate was
+            // (iq_kernels.cu:6078); neither has an arch test beyond the env.  The Q8_0 one-row GEMV rule's gate was
             // the one that excluded 6.1 - dev_class read SAGUARO_SM75_Q8ROWS1 only behind is_sm75 - so native_mmvq.cu's
             // dev_class now reads it on sm_6x as well (the Pascal twin SAGUARO_SM61_Q8ROWS1 keeps working; p40_sweep.sh
             // uses it and its identity gate checks its log line).  Not yet measured on a P40: the combined card load
