@@ -178,7 +178,13 @@ int main() {
         auto rewritten = std::vector<int32_t>(a2v.begin(), a2v.begin() + 3000); rewritten.push_back(-5); rewritten.push_back(6);
         got = sd.fetch(rewritten, {}, false, 0, t);
         check(got && t == (int64_t) a2v.size() / 2, "fetch: from the deepest checkpoint after a rewritten tail");
-        check(got->checkpoints.size() == 1, "files hold the deepest checkpoint only");
+        check(got->checkpoints.size() == 2, "files hold the deepest checkpoint and its floor");
+        // PLAN-turn3-reasoning-prefix: the history re-rendered below the deepest checkpoint (an earlier turn's
+        // reasoning dropped) - the floor still matches, so the file is found and the read resumes there, not at 0
+        auto below = std::vector<int32_t>(a2v.begin(), a2v.begin() + 1500); below.push_back(-7); below.push_back(8);
+        check(sd.best_tokens(below, {}, false) == (int64_t) a2v.size() / 4, "the folder index finds the floor");
+        got = sd.fetch(below, {}, false, 0, t);
+        check(got && t == (int64_t) a2v.size() / 4, "fetch: from the floor after a re-render below the deepest");
         check(!sd.fetch(tokens(70000, 100), {}, false, 0, t), "fetch: no match for an unknown conversation");
         check(!sd.fetch(prompt, {}, true, 0, t), "fetch: another steering mode does not match");
 
@@ -297,8 +303,8 @@ int main() {
         int64_t t = 0;
         auto p = a; p.push_back(3);
         auto got = sd.fetch(p, {}, false, 0, t);
-        check(got && got->stage_images.size() == 3 && got->stage_images[2].checkpoints.size() == 1,
-              "split: every stage comes back with its deepest checkpoint");
+        check(got && got->stage_images.size() == 3 && got->stage_images[2].checkpoints.size() == 2,
+              "split: every stage comes back with its deepest checkpoint and its floor");
     }
     // low RAM: a conversation written NOW from streamed sources (no image copy), then fetched as a mapped view
     {
@@ -705,7 +711,7 @@ int main() {
             got = sd.fetch(prompt, {}, false, 0, t);
             const SavedConversation want = grown(a2v, 1);
             check(got && got->live.ids == a2v && t == (int64_t) a2v.size() && got->kv[0].k == want.kv[0].k &&
-                      !got->kv[0].k.external() && got->checkpoints.size() == 1, "fetch reads the extended file back whole");
+                      !got->kv[0].k.external() && got->checkpoints.size() == 2, "fetch reads the extended file back whole");
             SessionDir::Options mo = lo;   // a request's mapped read: the appended chunks are several runs of one view
             mo.limits.admit_mapped = [](uint64_t, std::string&) { return true; };
             SessionDir md(mo);
