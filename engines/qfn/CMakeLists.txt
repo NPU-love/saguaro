@@ -1509,7 +1509,9 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   # is the house activation-rounding one (relative L1 3e-2, native_expert_parity's - the fused call requantizes the
   # SwiGLU output to q8_1 between the two products, so a last-bit gate/up difference can flip a code), the declined
   # shape and uncovered type bitwise, and an unaligned expert base takes the kernel's byte-copy path to the same bits
-  # (GPU, synthetic, no model; skips 77 off compute capability 6.1, where the kernel is gated off)
+  # (GPU, synthetic, no model; skips 77 off compute capability 6.1 / 7.5 - 7.5 (the T4) runs only with
+  # SAGUARO_SM61_EXPERT_GRP_SM75=1, which the check arm's ENVIRONMENT and the binary itself set, and a P40's
+  # precedence is unchanged by the switch)
   add_executable(sm61_expert_grp_parity src/kernels/sm61_expert_grp_parity.cpp)
   target_include_directories(sm61_expert_grp_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(sm61_expert_grp_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
@@ -1518,7 +1520,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
                        ENVIRONMENT "SAGUARO_SM61_EXPERT_GRP=0")
   add_test(NAME sm61_expert_grp_parity COMMAND sm61_expert_grp_parity ${CMAKE_CURRENT_BINARY_DIR}/sm61_grp_ref.bin check)
   set_tests_properties(sm61_expert_grp_parity PROPERTIES FIXTURES_REQUIRED sm61_grp_ref SKIP_RETURN_CODE 77 TIMEOUT 300
-                       ENVIRONMENT "SAGUARO_SM61_EXPERT_GRP=1")
+                       ENVIRONMENT "SAGUARO_SM61_EXPERT_GRP=1;SAGUARO_SM61_EXPERT_GRP_SM75=1")
   if(SAGUARO_HIP_GFX906)
     add_test(NAME native_grouped_fused_parity COMMAND native_grouped_parity)
     set_tests_properties(native_grouped_fused_parity PROPERTIES
