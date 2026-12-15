@@ -53,8 +53,13 @@ What changed:
 Backend reach: the gate and the router are shared C++ (`route_window.hpp`, `layer.cpp`, `verify.cpp`); the
 kernels they call (`bf16_gemv`, `router_top10`) are in `strata_kernels`, built for CUDA and HIP alike, and
 `--native-bf16` is a backend-neutral flag - so the router compiles and runs on every backend the engine does,
-Metal excepted from the startup line only (the card query is CUDA/HIP-specific; the Metal engine stubs the
-kernels the gate would need, and the gate falls back to the per-token calls whatever the switch says). The
+Metal excepted from the startup line only (the card query is CUDA/HIP-specific). On Metal the batched path is
+**unreachable because `--native` does not run on Metal**: `--native`'s projection kernel
+(`bf16_gemv_fp32_mmvf`) is a stop-the-engine stub there (`metal/src/engine/stubs.cpp:137`), so a --native
+Metal run halts long before verify - and the gate has no Metal condition, so were the batched path ever
+reached it would not fall back to the per-token calls either: the kernels it needs
+(`bf16_gemv_fp32_mmvf_cols`, `router_top10`) are stop-the-engine stubs too (`stubs.cpp:138, 317`), and the
+engine would halt with "missing ...". The
 parity test `route_window_parity` (`engines/qfn/src/kernels/route_window_parity.cpp`, registered at
 `engines/qfn/CMakeLists.txt:1600-1603` under `SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP`) checks the batched
 read against the per-token calls bit for bit on a card.
