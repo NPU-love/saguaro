@@ -45,10 +45,38 @@ inline bool route_window_on() {
 /// The batched path's own gate (moe_route_window, layer.cpp): the native BF16 projections on (the projection
 /// kernel's contract), the native router NOT taking this (n_expert, k) - a native-shaped model routes through
 /// the native multi-row launch instead - SAGUARO_ROUTE_PER_TOKEN unset, and more than one row to route (a
-/// one-row window takes the per-token call; one row is what the per-token loop already does).  The startup
-/// line reads the same predicate, so what it says and what the window runs cannot drift.
+/// one-row window takes the per-token call; one row is what the per-token loop already does).
 inline bool route_window_batched(bool native_bf16, bool native_router_fits, bool route_per_token, int n) {
     return native_bf16 && !native_router_fits && !route_per_token && n > 1;
+}
+
+/// Why the verify window's routing does or does not take moe_route_window's batched path.  generate.cpp's
+/// startup line prints this run's answer and route_window_test pins every case, so what the line says and
+/// what the window runs cannot drift.  The order mirrors verify.cpp's branch order: the switch; then the
+/// decode batch (SAGUARO_DEC_BATCH=0 turns off both batched window branches - the rows route per token);
+/// then the native router taking the model's (n_expert, k) (verify.cpp's native multi-row branch runs
+/// instead, and it does not need the projections flag); then route_window_batched's own conditions.
+/// `native_router_fits` is the runtime predicate - native_router_enabled() && native_router_geo_fits on the
+/// MODEL's geometry (a pruned variant differs from the compiled shape) - not the compiled shape's.
+enum class route_window_status {
+    kSwitchOff,        ///< SAGUARO_ROUTE_WIN off (the line stays silent)
+    kDecBatchOff,      ///< SAGUARO_DEC_BATCH=0: verify.cpp's batched branches never run
+    kNativeRouterFits, ///< the native router takes (n_expert, k): its multi-row routing runs instead
+    kNoNativeBf16,     ///< the native BF16 projections off: moe_route_window's gate sends the rows per token
+    kPerToken,         ///< SAGUARO_ROUTE_PER_TOKEN set: the per-token calls
+    kOneRow,           ///< a one-row window: the per-token call
+    kActive,           ///< the batched path: one BF16 projection + one top-k for the whole window
+};
+
+inline route_window_status route_window_status_of(bool win_on, bool dec_batch, bool native_bf16,
+                                                  bool native_router_fits, bool route_per_token, int n) {
+    if (!win_on) return route_window_status::kSwitchOff;
+    if (!dec_batch) return route_window_status::kDecBatchOff;
+    if (native_router_fits) return route_window_status::kNativeRouterFits;
+    if (!native_bf16) return route_window_status::kNoNativeBf16;
+    if (route_per_token) return route_window_status::kPerToken;
+    if (n <= 1) return route_window_status::kOneRow;
+    return route_window_status::kActive;
 }
 
 }  // namespace strata::core
