@@ -14,8 +14,12 @@ mtp.N.markov_head.embed.weight BF16 (ds4_packinfo.cpp:293), so a Q8_0 one is deq
 rounds; it biases drafts only, the target verifies every draft).
 
 Names: the dflash file's `blk.N.<name>` map the way pack_gguf.py maps the trunk's - its LAYER table (attn_q_a.weight ->
-attn.wq_a.weight, ffn_gate_exps.weight -> ffn.experts.w1, stacked, split an expert an entry here) - under `mtp.N.` rather
+attn.wq_a.weight, ffn_gate_exps.weight -> ffn.experts.w1, stacked, split an expert an entry here) under `mtp.N.` rather
 than `layers.N.`, plus the two drafter-only heads (markov_head, confidence_head) the trunk's table has no entry for.
+The grouped output projection `attn_output_a.weight` maps to `mtp.N.attn.wo_a.weight` - the name pack_gguf.py's
+drafter path splits into the engine's `mtp.N.attn.wo_a.slice.<gi>` entries (a 3-D [groups][o_lora][in] flattened to
+2-D first, as the trunk path does); its LAYER spelling `attn.wo_a.slice` is the trunk's post-split name, not one the
+drafter's blocks load under.
 The dflash file was outside the worktree when this was written, so its own tensor spellings are the one thing not
 verified here: a name this does not map is REFUSED and listed, never guessed - run `--list` against the file and add
 anything unexpected to map_name().
@@ -45,11 +49,15 @@ HEADS = ("markov_head", "confidence_head")
 
 def map_name(rest: str, block: int):
     """The dflash `blk.<block>.<rest>` -> the engine's name under `mtp.<block>.`, or None when unmapped.  (target, kind):
-    kind "experts" is a role's stacked tensor (split an expert an entry by the caller), "plain" a single tensor."""
+    kind "experts" a role's stacked tensor (split an expert an entry by the caller), "wo_a" the grouped output
+    projection (pack_gguf.py's drafter path splits `*.attn.wo_a.weight` into the engine's `attn.wo_a.slice.<gi>`
+    entries), "plain" a single tensor."""
     if rest in pg.LAYER:
         mapped = pg.LAYER[rest]
         if mapped.startswith("ffn.experts."):                 # (ffn_gate/up/down_exps: the role's stacked experts)
             return "mtp.%d.ffn.experts.%s" % (block, mapped.rsplit(".", 1)[1]), "experts"
+        if mapped == "attn.wo_a.slice":                       # (attn_output_a: the drafter carries the one grouped
+            return "mtp.%d.attn.wo_a.weight" % block, "wo_a"  #  tensor; the pack's drafter path splits it)
         return "mtp.%d.%s" % (block, mapped), "plain"
     if rest.split(".")[0] in HEADS:                           # (markov_head.embed.weight, confidence_head.weight, ...)
         return "mtp.%d.%s" % (block, rest), "plain"
@@ -126,6 +134,8 @@ def convert(dflash: pathlib.Path, out: pathlib.Path, trunk: pathlib.Path | None 
                     tensors["mtp.%d.ffn.experts.%d.%s.weight" % (int(m.group(1)), e, role)] = \
                         (tname, shape[1:], part, data[e * part:(e + 1) * part])
             else:
+                if kind == "wo_a" and len(shape) == 3:      # ([groups][o_lora][in] -> [groups * o_lora][in], as the
+                    shape = [shape[0] * shape[1], shape[2]]  #  trunk path flattens it; the pack's split takes it from there)
                 tensors[target] = (tname, shape, nbytes, data)
     if unmapped:
         raise SystemExit("%s: %d tensors this does not map (refused, not guessed): %s - run --list and add them to "

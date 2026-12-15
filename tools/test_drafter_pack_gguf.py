@@ -68,13 +68,15 @@ def write_dflash(path: pathlib.Path, tensors) -> pathlib.Path:
 
 
 def synthetic_dflash(tensors=None):
-    """Two blocks; each an attn_q_a (F32, the engine's block counter), a stacked ffn_gate_exps (MXFP4, 2 experts) and a
-    markov_head.embed (BF16) - the shapes a 1214 dflash file's blocks have, small."""
+    """Two blocks; each an attn_q_a (F32, the engine's block counter), a grouped attn_output_a (F32, 2-D here), a
+    stacked ffn_gate_exps (MXFP4, 2 experts) and a markov_head.embed (BF16) - the shapes a 1214 dflash file's blocks
+    have, small."""
     if tensors is not None:
         return tensors
     out = []
     for b in (0, 1):
         out.append(("blk.%d.attn_q_a.weight" % b, GGML["F32"], [4, 8], bytes(range(128))))
+        out.append(("blk.%d.attn_output_a.weight" % b, GGML["F32"], [8, 8], bytes(256)))
         out.append(("blk.%d.ffn_gate_exps.weight" % b, GGML["MXFP4"], [32, 32, 2], bytes(1088)))
         out.append(("blk.%d.markov_head.embed.weight" % b, GGML["BF16"], [8, 16], bytes(256)))
     return out
@@ -109,6 +111,22 @@ class DrafterPackGguf(unittest.TestCase):
         while ("mtp.%d.attn.wq_a.weight" % blocks) in names:
             blocks += 1
         self.assertEqual(blocks, 2)
+
+    def test_the_grouped_output_projection_maps_to_the_packs_split_name(self):
+        """attn_output_a -> mtp.N.attn.wo_a.weight - the one name pack_gguf.py's drafter path splits into the engine's
+        mtp.N.attn.wo_a.slice.<gi>.weight entries (its LAYER spelling attn.wo_a.slice is the trunk's post-split name;
+        writing it unsplitted left the drafter unable to load).  A 3-D [groups][o_lora][in] is flattened to 2-D first,
+        as pack_gguf.py's trunk path does."""
+        out, info = self.convert()
+        entries = {t[0]: t for t in info["tensors"]}
+        self.assertIn("mtp.0.attn.wo_a.weight", entries)          # (the default synthetic block's is 2-D)
+        self.assertEqual(entries["mtp.0.attn.wo_a.weight"][4], [8, 8])
+        # a 3-D one: ggml dims [in, o_lora, groups] = [8, 4, 2] -> torch [2, 4, 8] -> flattened [8, 8]
+        tensors = [("blk.0.attn_output_a.weight", GGML["F32"], [8, 4, 2], bytes(256))]
+        _, info3 = self.convert(tensors)
+        e = {t[0]: t for t in info3["tensors"]}["mtp.0.attn.wo_a.weight"]
+        self.assertEqual(e[4], [8, 8])
+        self.assertEqual(e[3], 256)
 
     def test_geometry_falls_back_to_v41_flash(self):
         """No trunk given and the dflash file carries no dspark.* keys: DeepSeek-V4.1-Flash's own geometry - 1214's
