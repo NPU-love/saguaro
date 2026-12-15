@@ -158,7 +158,11 @@ arms `on` (the bringup's §3.4, §4).
 
 1. **The dflash tensor spellings** (step 3). The converter maps `blk.N.<name>` via `pack_gguf.LAYER` + the two heads
    and refuses anything else; run `--list` on the real file and add any `UNMAPPED` name to `map_name()`. Until then
-   the conversion is proven on a synthetic dflash GGUF, not the real one.
+   the conversion is proven on a synthetic dflash GGUF, not the real one. Note: besides the spellings, the engine also
+   wants `mtp.0.main_proj.weight` / `mtp.0.main_norm.weight` and `mtp.<last>.norm.weight`
+   (`src/ds4/ds4_model.cu:8508-8509`, `:4985`, `:8456`), for which `map_name()` has no entries yet - so the stock
+   command's drafter step REFUSES the real file (naming what it does not map) until those entries are added; `--list`
+   shows them as `UNMAPPED`.
 2. **The repo revision** (step 1). `REVISION-PENDING` in the manifest; pin the exact `unsloth/DeepSeek-V4.1-Flash-1214-GGUF`
    revision before a fresh download (the files are pinned by size + sha256 regardless).
 3. **The encoder against 1214's own** (step 2). `serve/ds41_encoding.py` is vendored from 1017 and handles parallel
