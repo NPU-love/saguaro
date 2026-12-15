@@ -750,6 +750,15 @@ class ReusedAssertTest(unittest.TestCase):
         self.assertIn("rep 2", why)
         self.assertIn("cache hits", why)
 
+    def test_reused_note_says_when_the_assertion_checked_nothing(self):
+        # LOW-1: an empty/unparseable slice makes reused_check pass vacuously - the record must SAY so
+        self.assertEqual(arms.reused_check(0, []), "")                        # vacuous, by itself
+        note = arms.reused_note(0, [], sent=True)
+        self.assertIn("rep 0", note)
+        self.assertIn("checked nothing", note)
+        self.assertEqual(arms.reused_note(0, [0, 0], sent=True), "")          # lines parsed: nothing to say
+        self.assertEqual(arms.reused_note(1, [], sent=False), "")             # a rep that sent nothing
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

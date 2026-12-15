@@ -399,6 +399,18 @@ def reused_check(rep: int, counts: list, resumed: bool = False) -> str:
     return ""
 
 
+def reused_note(rep: int, counts: list, sent: bool) -> str:
+    """'' except when a rep that SENT requests parsed ZERO lines from its engine-log slice: reused_check
+    then passes vacuously and the '0 reused' assertion checked NOTHING - a release that rewords the line
+    (this module's docstring warns the wording changes between releases), or an arm shape whose requests
+    emit no per-request line.  The note says so in the record; the run still stands (the nonce - the real
+    fix - is on the prompts either way, and reused_per_rep carries the empty list)."""
+    if sent and not counts:
+        return (f"rep {rep}: the engine log's '0 reused' line was not found - the assertion checked nothing "
+                f"(the release may have reworded the line, or the arm shape emitted no per-request line)")
+    return ""
+
+
 # ------------------------------------------------------------------------------------------------ exactness
 def agreement(off_text: str, on_text: str) -> dict:
     """Where two greedy answers first differ: the common prefix's length in characters and the two sides of

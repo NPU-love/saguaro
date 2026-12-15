@@ -734,9 +734,10 @@ def run_load(args, load, out, python):
             # bug 1's assertion rides the engine's own per-request line: this rep's slice of the engine
             # log, from the mark the rep started at (the logs only ever grow)
             mark = cardrun.log_mark(srv.engine_log)
-            for a in arms.run_arms(names, args.port, prompts, max_new_of=max_new_of,
-                                   rotate=rep, timeout=args.arm_timeout, rep=rep,
-                                   decode_reps=args.decode_reps):
+            arm_recs = arms.run_arms(names, args.port, prompts, max_new_of=max_new_of,
+                                     rotate=rep, timeout=args.arm_timeout, rep=rep,
+                                     decode_reps=args.decode_reps)
+            for a in arm_recs:
                 rec["arms"].append(a)
                 note = arms.budget_check(a.get("wall_s") or 0, args.max_arm_s,
                                          f"arm {a['arm']} of load {load.name}")
@@ -744,6 +745,9 @@ def run_load(args, load, out, python):
                     rec["notes"].append(note)
             counts = arms.reused_counts(cardrun.read_log(srv.engine_log, mark))
             rec["reused_per_rep"].append(counts)
+            note = arms.reused_note(rep, counts, sent=bool(arm_recs))
+            if note:
+                rec["notes"].append(note)
             why = arms.reused_check(rep, counts, resumed="resumed" in names)
             if why:
                 rec["notes"].append(why)
