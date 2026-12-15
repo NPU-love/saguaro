@@ -739,8 +739,12 @@ def run_load(args, load, out, python):
                                      decode_reps=args.decode_reps)
             for a in arm_recs:
                 rec["arms"].append(a)
-                note = arms.budget_check(a.get("wall_s") or 0, args.max_arm_s,
-                                         f"arm {a['arm']} of load {load.name}")
+                # the folded decode arm's wall_s is the SUM of its N answers (fold_decode) - the note says
+                # so, so an OVER BUDGET on it is not read as a one-request breach (LOW-2)
+                label = f"arm {a['arm']} of load {load.name}"
+                if a.get("decode_samples"):
+                    label += f" (the SUM of {len(a['decode_samples'])} answers, not one request's wall)"
+                note = arms.budget_check(a.get("wall_s") or 0, args.max_arm_s, label)
                 if note:
                     rec["notes"].append(note)
             counts = arms.reused_counts(cardrun.read_log(srv.engine_log, mark))
