@@ -4643,10 +4643,16 @@ void kql_down(int64_t gy, cudaStream_t s, const unsigned long long* grp_ptr, con
 #undef STRATA_KQL_D
 }
 
+#if SAGUARO_KGEO_QWEN4
+#include "sm61_expert_grp.cuh"
+#endif
 template<int TG>
 void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
                const int32_t* n_groups, const int32_t* ent_tok, const block_q8_1* X, const NativeExpertLayout& L,
                float* gate, float* up) {
+#if SAGUARO_KGEO_QWEN4
+    if constexpr (TG == 12 || TG == 13 || TG == 14) if (sm61_grp_launch<TG, true>(grid.y, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up)) return;
+#endif
     // SAGUARO_GU_NT512 (the port of Niko1221/Strata's c0120dde4): its gate - n_embd 2048 and a K-quant / Q8_0
     // gate/up (kSplit is false for these, so below is the kernel they run): the same rows over 16 warps a block,
     // bit-identical; the grid's x is the kernel's own, its per-row guard taking any remainder
@@ -4738,6 +4744,9 @@ template<int TD>
 void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
                  const int32_t* n_groups, const int32_t* ent_dst, const block_q8_1* hq, const NativeExpertLayout& L,
                  float* out) {
+#if SAGUARO_KGEO_QWEN4
+    if constexpr (TD == 12 || TD == 13 || TD == 14) if (sm61_grp_launch<TD, false>(grid.y, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, nullptr)) return;
+#endif
     // SAGUARO_GU_NT512 (the port): its gate - n_embd 2048 and a K-quant / Q8_0 down (kSplit is false for these, so
     // below is the kernel they run; the Q5_1 is not in its gate): the same rows over 16 warps a block, bit-identical
     if constexpr (kGuNt512Type<TD>) {
