@@ -79,7 +79,10 @@ __global__ void __launch_bounds__(W * RB) sm61_grp_kernel(const unsigned long lo
 #pragma unroll
                     for (int j = 0; j < 4; ++j) {
                         const uint32_t l1 = lp[j + 1], m1 = hp[j + 1];
-                        const uint32_t vl = __funnelshift_r(l, l1, odd), vh = __funnelshift_r(m, m1, odd) >> (2 * c);
+                        // 64-bit shifts, not __funnelshift_r (a CUDA-only intrinsic): the HIP build compiles this
+                        // source too (s2_expert_grouped.cu's load_x_chunk does the same); odd is 0 or 16, < 32.
+                        const uint32_t vl = (uint32_t) ((((unsigned long long) l1 << 32) | l) >> odd);
+                        const uint32_t vh = (uint32_t) ((((unsigned long long) m1 << 32) | m) >> odd) >> (2 * c);
                         l = l1; m = m1;
                         a0 = STRATA_DP4A((int) ((vl & 0x0F0F0F0Fu) | ((vh << 4) & 0x30303030u)), u0[j], a0);
                         a1 = STRATA_DP4A((int) (((vl >> 4) & 0x0F0F0F0Fu) | (vh & 0x30303030u)), u1[j], a1);
