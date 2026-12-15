@@ -190,7 +190,9 @@ compiles has a mapping; the changed files add no CUDA calls - the new code is pl
 
 No GPU use anywhere: builds are nvcc compiles only (explicit -DCMAKE_CUDA_ARCHITECTURES=75, no native
 detection), every test run carried CUDA_VISIBLE_DEVICES= (empty), no engine started, no nvidia-smi.
-Stayed inside the worktree (relative paths only, no cd, no git stash, no git add -A, no sub-agents, no
-questions asked); scratch/ holds every build dir and log (gitignored). serve/qfn_engine.py untouched.
+Stayed inside the worktree (relative paths only, no git stash, no git add -A, no sub-agents, no
+questions asked; one relative `cd scratch/build-qfn-cuda` inside a single command to run the test
+binaries directly for their check counts, every other command from the worktree root); scratch/ holds
+every build dir and log (gitignored). serve/qfn_engine.py untouched.
 Commits named-paths, no attribution lines. PLAN file stays untracked per the house rule; this REPORT
 is force-added past the shared info/exclude that names it, the house way.
