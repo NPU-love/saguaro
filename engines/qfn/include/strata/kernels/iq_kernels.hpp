@@ -118,6 +118,16 @@ void native_expert_set_expdec_params(const NativeExpertExpdecParams& p);
 NativeExpertExpdecParams native_expert_expdec_params();
 /// Whether EXPDEC has kernels for this layout's gate/up and down (the bench's check).
 bool native_expert_expdec_takes(const NativeExpertLayout& L, bool& gu, bool& down);
+/// SAGUARO_SM75_EXPERT_MMA (default off; docs/SETTINGS.md): a group with >= SAGUARO_SM75_EXPERT_MMA_MIN entries
+/// (default 8) of a native_expert_grouped call runs its Q4_K / Q5_K / Q6_K / Q8_0 gate/up and down on the INT8
+/// tensor cores (mma m8n8k16, compute capability 7.5+; CUDA only), the smaller groups on the dp4a kernels' bit-for-bit
+/// row dot in the same launch.  The float scale step regroups against the dp4a path - NOT bitwise (the integer side
+/// is exact; include/strata/kernels/sm75_mma.hpp's header comment says exactly which roundings differ), the opt-in
+/// class SAGUARO_MMQ_DP4A is.  Set before graph capture; captured graphs keep the kernels they captured.
+void native_expert_set_sm75_mma(int on);
+int native_expert_sm75_mma();
+/// Whether this switch has kernels for this layout (the bench's / the parity harness's check).
+bool native_expert_sm75_mma_takes(const NativeExpertLayout& L);
 /// `iq_mmvq` and `native_expert_grouped` decode each weight part once and apply it to every column / entry;
 /// true selects the older kernels that decode it again per column (SAGUARO_OLD_IQ_MMVQ=1 at startup).  Both give
 /// bitwise the same results.  Set before graph capture; captured graphs keep the kernels they captured.

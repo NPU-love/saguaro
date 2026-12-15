@@ -11,6 +11,7 @@
 #include "strata/core/sm120_series.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/dp4a.hpp"
+#include "strata/kernels/sm75_mma.hpp"   // the INT8 tensor-core decode experts' shared arithmetic (SAGUARO_SM75_EXPERT_MMA)
 #include "strata/kernels/lane_xor.hpp"
 #include "strata/kernels/q8_1_finite.hpp"
 #include "s26_tsum.cuh"
@@ -4686,6 +4687,339 @@ void kql_down(int64_t gy, cudaStream_t s, const unsigned long long* grp_ptr, con
 #undef STRATA_KQL_D
 }
 
+// ---------------------------------------------------------------- SAGUARO_SM75_EXPERT_MMA: the INT8 tensor-core decode
+// experts (include/strata/kernels/sm75_mma.hpp's arithmetic).  A group with >= SAGUARO_SM75_EXPERT_MMA_MIN entries
+// (default 8: MTP --spec 3 over 2-4 chats routes that many rows an expert a step) runs its gate/up and down on
+// m8n8k16 s8.s8.s32 tiles - the weights read as their GGUF blocks' codes, the activations the decode quantizer's own
+// q8_1 blocks, every 32-value chunk accumulated in exact int32, the float scale step the header's.  The float step
+// is NOT bitwise the dp4a kernels' (the header comment's EXACTNESS says where it differs): opt-in, the class
+// SAGUARO_MMQ_DP4A is, judged with tools/qfn/kl.py.  Smaller groups in the same call keep row_dot's bit-for-bit row
+// dot (the lane-strided calls + warp_sum every staged kernel reproduces), so one launch serves the whole group mix.
+// Off by default; a compute capability 7.5+ card (SAGUARO_EMULATE_CC counts, as the sm75 series' checks do); the
+// mma itself is guarded to __CUDA_ARCH__ >= 750 and HIP never takes the branch.
+int g_sm75_mma = -1;   // native_expert_set_sm75_mma (the bench / the parity harness); -1 = SAGUARO_SM75_EXPERT_MMA
+bool sm75_mma_mode() {
+    if (g_sm75_mma >= 0) return g_sm75_mma != 0;
+    static const bool on = env_on("SAGUARO_SM75_EXPERT_MMA");
+    return on;
+}
+int sm75_mma_min() {
+    static const int v = env_int_or("SAGUARO_SM75_EXPERT_MMA_MIN", 8);
+    return v >= 1 ? v : 8;
+}
+bool sm75_mma_type(int ty) { return ty == 12 || ty == 13 || ty == 14 || ty == 8; }
+bool sm75_mma_device() {
+#if defined(__HIPCC__)
+    return false;
+#else
+    static int per_dev[64];   // 0 unknown, 1 no, 2 yes
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
+    if (!per_dev[dev]) {
+        int major = 0, minor = 0;
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
+        cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
+        (void) cudaGetLastError();
+        per_dev[dev] = 1 + (strata::cc_major_of(major) > 7 || (strata::cc_major_of(major) == 7 && strata::cc_minor_of(minor) >= 5) ? 1 : 0);
+    }
+    return per_dev[dev] == 2;
+#endif
+}
+// One line on stderr the first time the branch fires - the card test's proof it ran, with the choices in force (the
+// plan's step 4; expdec_note's pattern).
+void sm75_mma_note(const NativeExpertLayout& L, cudaStream_t s) {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    int dev = -1;
+    cudaGetDevice(&dev);
+    cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
+    if (s != nullptr) cudaStreamIsCapturing(s, &cs);
+    std::fprintf(stderr, "saguaro sm75-mma: CUDA%d expert decode: INT8 tensor cores (mma m8n8k16, SAGUARO_SM75_EXPERT_MMA) "
+                         "for groups of >= %d entries (SAGUARO_SM75_EXPERT_MMA_MIN); gate/up and down Q4_K / Q5_K / Q6_K / "
+                         "Q8_0 at n_embd %lld n_ff %lld (gu %d, down %d); smaller groups keep the dp4a kernels' bits; the "
+                         "float scale step regroups (not bitwise)%s\n",
+                 dev, sm75_mma_min(), (long long) L.n_embd, (long long) L.n_ff, L.gu_type, L.d_type,
+                 cs != cudaStreamCaptureStatusNone ? ", captured into a graph" : "");
+}
+// The compiled geometry only (n_embd kGeoN, n_ff kGeoFF), the four types, whole 256-value super-blocks for the
+// K-quant downs (Flash-Next's 640 cannot hold them - such a layout never exists there), no NVFP4 tail and no APR
+// Hadamard (their hq / rotated inputs are not this path's q8_1 reads).
+bool sm75_mma_fits(const NativeExpertLayout& L, cudaStream_t s) {
+    if (!sm75_mma_mode() || g_old_kernels) return false;
+    if (L.n_embd != kGeoN || L.n_ff != kGeoFF || L.tail_off != 0 || L.had_block > 0) return false;
+    if (!sm75_mma_type(L.gu_type) || !sm75_mma_type(L.d_type)) return false;
+    if (sm75mma::superblocked(L.d_type) && L.n_ff % 256 != 0) return false;
+    if (!sm75_mma_device()) return false;
+    if (s != nullptr) sm75_mma_note(L, s);   // takes()'s query (s == nullptr) must not eat the one-shot line: the
+    return true;                             // card test's proof is the launch's, not the query's
+}
+
+void native_expert_set_sm75_mma(int on) { g_sm75_mma = on != 0; }
+int native_expert_sm75_mma() { return sm75_mma_mode() ? 1 : 0; }
+bool native_expert_sm75_mma_takes(const NativeExpertLayout& L) { return sm75_mma_fits(L, nullptr); }
+
+#if !defined(__HIPCC__)
+namespace {
+
+constexpr int kSm75Wave = 16;    // entries staged a wave (two m8 tiles)
+constexpr int kSm75Rows = 128;   // output rows a block owns (8 warps x 16)
+
+static_assert(sizeof(block_q4_K) == sm75mma::block_bytes(sm75mma::TY_Q4_K), "sm75-mma: the Q4_K block");
+static_assert(sizeof(block_q5_K) == sm75mma::block_bytes(sm75mma::TY_Q5_K), "sm75-mma: the Q5_K block");
+static_assert(sizeof(block_q6_K) == sm75mma::block_bytes(sm75mma::TY_Q6_K), "sm75-mma: the Q6_K block");
+static_assert(sizeof(block_q8_0) == sm75mma::block_bytes(sm75mma::TY_Q8_0), "sm75-mma: the Q8_0 block");
+static_assert(sizeof(block_q8_1) == 36, "sm75-mma: the q8_1 block");
+static_assert((2 * kGeoFF) % kSm75Rows == 0 && kGeoN % kSm75Rows == 0, "sm75-mma: the blocks' rows tile the geometry");
+
+// d = A (8 entries x 16 k, row) * B (16 k x 8 rows, col) + d, int32 - the PTX ISA's m8n8k16, the fragment layouts
+// src/prefill/moe_fused.cu's sm_75 branch documents for the m16n8k32 it decomposes into (a lane: A entry lane/4 at
+// k 4*tig.., B row lane/4 at k 4*tig.., D entry lane/4 at rows 2*tig and 2*tig+1).  A build below 750 gets a trap,
+// not silence: the host gate (a 7.5+ card, emulated included) must never launch this, and if one does the card
+// says so.
+__device__ __forceinline__ void mma8_s8(int& c0, int& c1, uint32_t a, uint32_t b) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
+    asm("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0,%1}, {%2}, {%3}, {%0,%1};\n"
+        : "+r"(c0), "+r"(c1) : "r"(a), "r"(b));
+#else
+    (void) c0; (void) c1; (void) a; (void) b;
+    __trap();
+#endif
+}
+
+// the gate/up row's byte offset inside the blob (row < n_ff: gate; else up - native_expert_layout's up_off)
+__device__ __forceinline__ size_t sm75_gu_off(int rw, const NativeExpertLayout& L, size_t rb) {
+    const int nf = (int) L.n_ff;
+    const bool is_up = rw >= nf;
+    return (is_up ? (size_t) L.up_off : 0) + (size_t) (is_up ? rw - nf : rw) * rb;
+}
+
+// One half (GU: gate | up, n_ff rows each, entry e's activation at ent_tok[e]'s X row; down: the n_embd outputs,
+// entry e's activation at the entry slot's hq row, the store to ent_dst[e]'s row), one type.  A block owns 128 rows
+// of one group, a warp 16 of them (two n8 tiles: B reads row n0 + 8*t8 + g, the float step's D rows are
+// n0 + 8*t8 + 2*t + j), a wave 16 entries' activations staged in shared memory (rows past the wave's count clone
+// the last - their stores are masked).  The staged row's pad (XW % 32 == 4) makes the A reads' banks (4g + t)
+// conflict-free across the quad's 8 entries and 4 k positions.
+template<int TY, bool GU>
+__global__ void __launch_bounds__(256) sm75_mma_kernel(const unsigned long long* __restrict__ grp_ptr,
+                                                       const int32_t* __restrict__ grp_start,
+                                                       const int32_t* __restrict__ n_groups,
+                                                       const int32_t* __restrict__ ent_tok,
+                                                       const int32_t* __restrict__ ent_dst,
+                                                       const block_q8_1* __restrict__ xq,
+                                                       const block_q8_1* __restrict__ hq, NativeExpertLayout L,
+                                                       float* __restrict__ gate, float* __restrict__ up,
+                                                       float* __restrict__ out, int min_rows) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
+    constexpr int RW = GU ? kGeoN : kGeoFF;   // the row's values (gate/up: n_embd; down: n_ff)
+    constexpr int XB = RW / 32;               // 32-value chunks (= q8_1 blocks) a row
+    constexpr int BB = sm75mma::block_bytes(TY);
+    constexpr int NB = sm75mma::superblocked(TY) ? RW / 256 : RW / 32;   // weight blocks a row (= row_dot's nb)
+    constexpr int RB = NB * BB;               // bytes a row (iq_row_bytes's own product)
+    constexpr int PADW = ((4 - XB * 9) % 32 + 32) % 32;
+    constexpr int XW = XB * 9 + PADW;         // words a staged row
+    constexpr int XS = XW * 4;
+    static_assert(kSm75Wave * XS <= 48 * 1024, "sm75-mma: the staged activations fit the static shared memory");
+    __shared__ __align__(16) uint8_t s_x[kSm75Wave * XS];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, t = lane & 3;
+    const int n0 = (int) blockIdx.x * kSm75Rows + warp * 16;
+    const int ng = *n_groups;
+    size_t offB[2], offS[2][2];   // this lane's B row / its two D rows' byte offsets (the rows are the block's)
+#pragma unroll
+    for (int t8 = 0; t8 < 2; ++t8) {
+        const int rwB = n0 + 8 * t8 + g;
+        offB[t8] = GU ? sm75_gu_off(rwB, L, RB) : (size_t) L.down_off + (size_t) rwB * RB;
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const int rwS = n0 + 8 * t8 + 2 * t + j;
+            offS[t8][j] = GU ? sm75_gu_off(rwS, L, RB) : (size_t) L.down_off + (size_t) rwS * RB;
+        }
+    }
+    for (int gi = blockIdx.y; gi < ng; gi += gridDim.y) {
+        const int e0 = grp_start[gi], e1 = grp_start[gi + 1];
+        const uint8_t* p = (const uint8_t*) grp_ptr[gi];
+        if (e1 - e0 < min_rows) {   // the dp4a kernels' bit-for-bit row dot: row_dot's own calls, lane-strided, + warp_sum
+            for (int rr = 0; rr < 16; ++rr) {
+                const int row = n0 + rr;
+                const uint8_t* wrow = p + (GU ? sm75_gu_off(row, L, RB) : (size_t) L.down_off + (size_t) row * RB);
+                for (int e = e0; e < e1; ++e) {
+                    const block_q8_1* x = GU ? xq + (size_t) ent_tok[e] * XB : hq + (size_t) e * XB;
+                    const float s = row_dot<TY>(wrow, x, NB, lane);
+                    if (lane == 0) {
+                        if (GU) {
+                            const int nf = (int) L.n_ff;
+                            const bool is_up = row >= nf;
+                            (is_up ? up : gate)[(size_t) e * nf + (is_up ? row - nf : row)] = s;
+                        } else {
+                            out[(size_t) ent_dst[e] * L.n_embd + row] = s;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        for (int w0 = e0; w0 < e1; w0 += kSm75Wave) {
+            const int wr = min(kSm75Wave, e1 - w0);
+            int* sx = (int*) s_x;
+            for (int i = tid; i < kSm75Wave * XB * 9; i += 256) {   // the wave's q8_1 rows, word a thread (4-byte loads:
+                const int r = i / (XB * 9), j = i % (XB * 9);       // the rows are 36 * XB bytes, a multiple of 4)
+                const int e = w0 + min(r, wr - 1);
+                const int* src = GU ? (const int*) (xq + (size_t) ent_tok[e] * XB) : (const int*) (hq + (size_t) e * XB);
+                sx[r * XW + j] = src[j];
+            }
+            __syncthreads();
+            float row_sum[2][2][2], acc_d[2][2][2], acc_m[2][2][2];
+            int dd[2][2][2][2];   // [mi][t8][Q6_K's k half][j] - the mma's int32 D, reset per chunk (or per group)
+#pragma unroll
+            for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+                for (int t8 = 0; t8 < 2; ++t8)
+#pragma unroll
+                    for (int j = 0; j < 2; ++j) {
+                        row_sum[mi][t8][j] = 0.0f;
+                        acc_d[mi][t8][j] = 0.0f;
+                        acc_m[mi][t8][j] = 0.0f;
+                        dd[mi][t8][0][j] = 0;
+                        dd[mi][t8][1][j] = 0;
+                    }
+            for (int c = 0; c < XB; ++c) {
+                const int sb = c >> 3, gg = c & 7;   // the super-block and the 32-value group (Q8_0: the block IS the chunk)
+                const size_t boff = sm75mma::superblocked(TY) ? (size_t) sb * BB : (size_t) c * BB;
+                int aw[2][2], sad[2][2];   // [mi][ks]: the lane's A word and its 4-code sum, then the quad's
+#pragma unroll
+                for (int mi = 0; mi < 2; ++mi) {
+                    const int xr = mi * 8 + g;   // the staged wave row of this lane's mma entry
+#pragma unroll
+                    for (int ks = 0; ks < 2; ++ks) aw[mi][ks] = sx[xr * XW + c * 9 + 1 + 4 * ks + t];
+                    sad[mi][0] = sm75mma::sum4(aw[mi][0]);
+                    sad[mi][1] = sm75mma::sum4(aw[mi][1]);
+#pragma unroll
+                    for (int ks = 0; ks < 2; ++ks) {
+                        int v = sad[mi][ks];
+                        v += __shfl_xor_sync(0xffffffffu, v, 1);
+                        v += __shfl_xor_sync(0xffffffffu, v, 2);
+                        sad[mi][ks] = v;
+                    }
+                }
+#pragma unroll
+                for (int t8 = 0; t8 < 2; ++t8) {
+                    const uint8_t* blkB = p + offB[t8] + boff;
+                    const uint8_t* blkS0 = p + offS[t8][0] + boff;
+                    const uint8_t* blkS1 = p + offS[t8][1] + boff;
+#pragma unroll
+                    for (int mi = 0; mi < 2; ++mi) {
+                        const float d8 = sm75mma::ld_h(s_x + (mi * 8 + g) * XS + c * 36);   // the entry's activation d
+#pragma unroll
+                        for (int ks = 0; ks < 2; ++ks) {
+                            uint32_t b;
+                            if constexpr (TY == sm75mma::TY_Q6_K) b = sm75mma::frag_q6(blkB, 2 * gg + ks, 4 * t);
+                            else if constexpr (TY == sm75mma::TY_Q8_0) b = sm75mma::frag_q8(blkB, 16 * ks + 4 * t);
+                            else b = sm75mma::frag_qk45(blkB, TY == sm75mma::TY_Q5_K, gg, 16 * ks + 4 * t);
+                            const int dk = (TY == sm75mma::TY_Q6_K) ? ks : 0;   // Q6_K: the two k halves are two
+                            mma8_s8(dd[mi][t8][dk][0], dd[mi][t8][dk][1], (uint32_t) aw[mi][ks], b);   // groups, apart
+                        }
+                        if constexpr (TY == sm75mma::TY_Q6_K) {
+#pragma unroll
+                            for (int ks = 0; ks < 2; ++ks) {
+                                const int gg16 = 2 * gg + ks;
+#pragma unroll
+                                for (int j = 0; j < 2; ++j) {
+                                    const uint8_t* bs = j ? blkS1 : blkS0;
+                                    sm75mma::step_q6(acc_d[mi][t8][j], d8, dd[mi][t8][ks][j], sad[mi][ks],
+                                                     (int) (int8_t) bs[192 + gg16]);
+                                    dd[mi][t8][ks][j] = 0;
+                                }
+                            }
+                            if (gg == 7) {   // the super-block's d (LAST in the 210-byte block) folds into the row sum
+#pragma unroll
+                                for (int j = 0; j < 2; ++j) {
+                                    const uint8_t* bs = j ? blkS1 : blkS0;
+                                    sm75mma::super_q6(row_sum[mi][t8][j], sm75mma::ld_h(bs + 208), acc_d[mi][t8][j]);
+                                    acc_d[mi][t8][j] = 0.0f;
+                                }
+                            }
+                        } else if constexpr (TY == sm75mma::TY_Q8_0) {
+#pragma unroll
+                            for (int j = 0; j < 2; ++j) {
+                                const uint8_t* bs = j ? blkS1 : blkS0;
+                                sm75mma::step_q8(row_sum[mi][t8][j], sm75mma::ld_h(bs), d8,
+                                                 dd[mi][t8][0][j] + dd[mi][t8][1][j]);
+                                dd[mi][t8][0][j] = 0;
+                                dd[mi][t8][1][j] = 0;
+                            }
+                        } else {   // Q4_K / Q5_K: the q and min terms ride to the super-block's d / dmin fold
+#pragma unroll
+                            for (int j = 0; j < 2; ++j) {
+                                const uint8_t* bs = j ? blkS1 : blkS0;
+                                int sc, mn;
+                                sm75mma::qk_scale_min(bs + 4, gg, sc, mn);
+                                sm75mma::step_qk45(acc_d[mi][t8][j], acc_m[mi][t8][j], d8, dd[mi][t8][0][j] + dd[mi][t8][1][j],
+                                                   sad[mi][0] + sad[mi][1], sc, mn);
+                                dd[mi][t8][0][j] = 0;
+                                dd[mi][t8][1][j] = 0;
+                            }
+                            if (gg == 7) {
+#pragma unroll
+                                for (int j = 0; j < 2; ++j) {
+                                    const uint8_t* bs = j ? blkS1 : blkS0;
+                                    sm75mma::super_qk45(row_sum[mi][t8][j], sm75mma::ld_h(bs), sm75mma::ld_h(bs + 2),
+                                                        acc_d[mi][t8][j], acc_m[mi][t8][j]);
+                                    acc_d[mi][t8][j] = 0.0f;
+                                    acc_m[mi][t8][j] = 0.0f;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+#pragma unroll
+            for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+                for (int t8 = 0; t8 < 2; ++t8) {
+                    const int e_abs = w0 + mi * 8 + g;
+                    if (e_abs < e1) {
+                        const int row = n0 + 8 * t8 + 2 * t;
+#pragma unroll
+                        for (int j = 0; j < 2; ++j) {
+                            if (GU) {
+                                const int nf = (int) L.n_ff;
+                                const bool is_up = row + j >= nf;
+                                (is_up ? up : gate)[(size_t) e_abs * nf + (is_up ? row + j - nf : row + j)] =
+                                    row_sum[mi][t8][j];
+                            } else {
+                                out[(size_t) ent_dst[e_abs] * L.n_embd + row + j] = row_sum[mi][t8][j];
+                            }
+                        }
+                    }
+                }
+            __syncthreads();   // the wave's s_x is read until here; the next wave stages over it
+        }
+    }
+#else
+    __trap();
+#endif
+}
+
+template<int TY>
+void sm75_mma_gu(int64_t cap_groups, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
+                 const int32_t* n_groups, const int32_t* ent_tok, const block_q8_1* X, const NativeExpertLayout& L,
+                 float* gate, float* up) {
+    const dim3 grid((unsigned) (2 * L.n_ff / kSm75Rows), (unsigned) cap_groups);
+    sm75_mma_kernel<TY, true><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, nullptr, X, nullptr, L, gate,
+                                                   up, nullptr, sm75_mma_min());
+}
+template<int TY>
+void sm75_mma_down(int64_t cap_groups, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
+                   const int32_t* n_groups, const int32_t* ent_dst, const block_q8_1* hq, const NativeExpertLayout& L,
+                   float* out) {
+    const dim3 grid((unsigned) (L.n_embd / kSm75Rows), (unsigned) cap_groups);
+    sm75_mma_kernel<TY, false><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, nullptr, ent_dst, nullptr, hq, L,
+                                                    nullptr, nullptr, out, sm75_mma_min());
+}
+
+}  // namespace
+#endif  // !__HIPCC__
+
 #if SAGUARO_KGEO_QWEN4
 #include "sm61_expert_grp.cuh"
 #endif
@@ -6047,6 +6381,34 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         check("native_expert_grouped (v2)");
         return;
     }
+    // SAGUARO_SM75_EXPERT_MMA (sm75_mma_kernel above): the groups of >= sm75_mma_min() entries on the INT8 tensor
+    // cores, the smaller ones on row_dot's bits in the same launch; the SwiGLU / q8_1 passes the KQL branch runs
+    // (v1: the separate two, else the fused one - had_block is 0 in the gate, so no rotated h), the bench's phases.
+#if !defined(__HIPCC__)
+    if (sm75_mma_fits(L, s)) {
+        const long long nh = (long long) cap_entries * L.n_ff;
+        if (g_exp_phase != 2) {
+#define STRATA_SM75_GU(T) if (L.gu_type == T) { sm75_mma_gu<T>(cap_groups, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); }
+#define STRATA_SM75_D(T) if (L.d_type == T) { sm75_mma_down<T>(cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); }
+            STRATA_SM75_GU(12) else STRATA_SM75_GU(13) else STRATA_SM75_GU(14) else STRATA_SM75_GU(8)
+#undef STRATA_SM75_GU
+            check("native_expert_grouped/gu (sm75 mma)");
+            if (g_grouped_v1) {   // the default path's SwiGLU + q8_1 passes, unchanged
+                swiglu_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, nh);
+                quantize_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(h, hq, nh);
+            } else {
+                swiglu_q8_1_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, grp_start, n_groups,
+                                                                                        (int) L.n_ff, hq);
+            }
+            check("native_expert_grouped/swiglu (sm75 mma)");
+        }
+        if (g_exp_phase == 1) return;
+        STRATA_SM75_D(12) else STRATA_SM75_D(13) else STRATA_SM75_D(14) else STRATA_SM75_D(8)
+#undef STRATA_SM75_D
+        check("native_expert_grouped/down (sm75 mma)");
+        return;
+    }
+#endif
     // SAGUARO_KQL (kql_gu_kernel above): either half alone, the other on the kernels below; bitwise the same outputs
     const bool kgu = kql_gu_fits(L), kdn = kql_down_fits(L);
     if (kgu || kdn) {
@@ -6750,6 +7112,9 @@ namespace strata::kernels {
     KGX(void, native_expert_set_expdec_params, (const NativeExpertExpdecParams& p), (p)) \
     KGX(NativeExpertExpdecParams, native_expert_expdec_params, (), ()) \
     KGX(bool, native_expert_expdec_takes, (const NativeExpertLayout& L, bool& gu, bool& down), (L, gu, down)) \
+    KGX(void, native_expert_set_sm75_mma, (int on), (on)) \
+    KGX(int, native_expert_sm75_mma, (), ()) \
+    KGX(bool, native_expert_sm75_mma_takes, (const NativeExpertLayout& L), (L)) \
     KGX(bool, gemm_iq_f16_grouped, (int ty, const void* W, size_t expert_bytes, int n_out, int K, const void* X, int ldx, const int32_t* bounds, int n_experts, int max_rows, float* Y, int ldy, void* stream), (ty, W, expert_bytes, n_out, K, X, ldx, bounds, n_experts, max_rows, Y, ldy, stream)) \
     KGX(void, iq_set_old_kernels, (bool old), (old)) \
     KGX(bool, iq_old_kernels, (), ())

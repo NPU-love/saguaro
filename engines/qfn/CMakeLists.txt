@@ -1311,6 +1311,16 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   target_include_directories(dp4a_tile_parity PRIVATE include)
   target_compile_options(dp4a_tile_parity PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
   add_test(NAME dp4a_tile_parity COMMAND dp4a_tile_parity)
+  # the INT8 tensor-core decode experts' arithmetic (include/strata/kernels/sm75_mma.hpp): header-only CPU check -
+  # the value/byte orders against dequant.hpp, the m8n8k16 fragment words against them, the integer bounds the
+  # float steps' (float) conversions need, and the row sum against the canonical lane-strided + warp_sum walk and
+  # a double reference within bounds (the float scale step regroups - not bitwise; SAGUARO_SM75_EXPERT_MMA's
+  # step 3).  -ffp-contract=off as dp4a_tile_parity's (the fmaf chain is explicit; a stray mul+add must not
+  # contract into a different one).
+  add_executable(sm75_mma_test src/kernels/sm75_mma_test.cpp)
+  target_include_directories(sm75_mma_test PRIVATE include)
+  target_compile_options(sm75_mma_test PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
+  add_test(NAME sm75_mma_test COMMAND sm75_mma_test)
   add_executable(dp4a_tile_bench EXCLUDE_FROM_ALL src/kernels/dp4a_tile_bench.cpp)
   target_include_directories(dp4a_tile_bench PRIVATE include)
 
@@ -1429,6 +1439,10 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   set_tests_properties(iq_multi_parity_kq_swiglu PROPERTIES ENVIRONMENT "SAGUARO_KQ_SPLIT=1;SAGUARO_GU_SWIGLU=1")
   add_test(NAME iq_multi_parity_kq_nosub16 COMMAND iq_multi_parity)
   set_tests_properties(iq_multi_parity_kq_nosub16 PROPERTIES ENVIRONMENT "SAGUARO_KQ_SPLIT=1;SAGUARO_NO_SUB16_GU=1")
+  # SAGUARO_SM75_EXPERT_MMA's gate and tolerance check (Qwen4's geometry, the switch set in-process; GPU, an sm_75+
+  # card - it skips itself on older ones).  No ENVIRONMENT: the harness reads SAGUARO_SM75_EXPERT_MMA_MIN like the
+  # kernel does, and the switch itself it toggles through native_expert_set_sm75_mma
+  add_test(NAME iq_multi_parity_sm75_mma COMMAND iq_multi_parity --sm75-mma)
   # the prompt path's DeltaNet recurrence: gdn_rec_kh_kernel against gdn_rec_cols_pipe_kernel, bitwise (GPU,
   # synthetic, no model; --bench adds timings).  NVIDIA only: cp.async and the CUDA occupancy API (not on gfx906)
   if(SAGUARO_ENABLE_CUDA AND NOT SAGUARO_HIP_GFX906)
