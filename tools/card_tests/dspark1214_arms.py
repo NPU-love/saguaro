@@ -250,33 +250,45 @@ def run_arm(name: str, cfg: dict, out: Path, port: int, exe: str, max_tokens: in
 
 
 def grade(results: dict, pars: list, modes: list) -> tuple:
-    """(ok, the table's lines) over the arms: every arm answered, every ON arm loaded and drafted, every OFF arm
-    offered no DSpark drafts.  The speeds, the acceptance and the pairs' answer agreement ride along."""
+    """(ok, the table's lines) over the arms: every arm answered, every 'on' arm loaded and drafted, every other
+    arm (--drafting-list's own off / none values) offered no DSpark drafts.  The modes are the arms' own - the
+    first is the baseline each of the rest is compared against (NIT-1: grade reads --drafting-list, so the
+    'none' baseline MEDIUM-1 asks for grades, and a longer list grades every arm it ran).  The speeds, the
+    acceptance and the pairs' answer agreement ride along."""
     bad, lines = [], []
+    base = modes[0]
     for par in pars:
-        off, on = results.get((par, "off")), results.get((par, "on"))
-        for tag, f in ((f"p{par} off", off), (f"p{par} on", on)):
+        for mode in modes:
+            tag, f = f"p{par} {mode}", results.get((par, mode))
             if f is None:
                 bad.append(f"{tag}: the arm did not run")
                 continue
             if not f["answered"]:
                 bad.append(f"{tag}: did not answer its chats to a natural stop")
-        if on is not None:
-            if on["no_drafter"]:
-                bad.append(f"p{par} on: the engine refused the drafter (no mtp.* blocks in the pack) - check the "
-                           f"pack was built with --drafter")
-            if on["ds_offered"] <= 0:
-                bad.append(f"p{par} on: no DSpark drafts offered - the drafter loaded but never proposed")
-        if off is not None and off["ds_offered"] > 0:
-            bad.append(f"p{par} off: DSpark drafts offered with --dspark off - the two arms are the same run")
-        if off is not None and on is not None and off["answered"] and on["answered"]:
-            same = off["answers"] == on["answers"]
-            lines.append(f"p{par}: " + arm_facts_line("off", off) + "  |  " + arm_facts_line("on ", on) +
-                         f"  |  answers {'match' if same else 'differ (a near-tie can: the model verifies)'}")
-        else:
-            for tag, f in ((f"p{par} off", off), (f"p{par} on", on)):
+            if mode == "on":
+                if f["no_drafter"]:
+                    bad.append(f"p{par} on: the engine refused the drafter (no mtp.* blocks in the pack) - check "
+                               f"the pack was built with --drafter")
+                if f["ds_offered"] <= 0:
+                    bad.append(f"p{par} on: no DSpark drafts offered - the drafter loaded but never proposed")
+            elif f["ds_offered"] > 0:
+                bad.append(f"p{par} {mode}: DSpark drafts offered with --dspark {mode} - the two arms are the "
+                           f"same run")
+        base_f = results.get((par, base))
+        for mode in (modes[1:] or [base]):
+            f = results.get((par, mode))
+            if mode == base:                     # (a single-mode run: each arm's line on its own)
                 if f is not None:
-                    lines.append(f"{tag}: " + arm_facts_line(tag, f))
+                    lines.append(f"p{par} {base}: " + arm_facts_line(f"p{par} {base}", f))
+                continue
+            if base_f is not None and f is not None and base_f["answered"] and f["answered"]:
+                same = base_f["answers"] == f["answers"]
+                lines.append(f"p{par}: " + arm_facts_line(base, base_f) + "  |  " + arm_facts_line(mode, f) +
+                             f"  |  answers {'match' if same else 'differ (a near-tie can: the model verifies)'}")
+            else:
+                for tag, f2 in ((f"p{par} {base}", base_f), (f"p{par} {mode}", f)):
+                    if f2 is not None:
+                        lines.append(f"{tag}: " + arm_facts_line(tag, f2))
     return (not bad, ("; ".join(bad) + " || " + " ;; ".join(lines)) if bad else " ;; ".join(lines))
 
 

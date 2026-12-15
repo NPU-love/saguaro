@@ -173,6 +173,31 @@ class Grade(unittest.TestCase):
         self.assertTrue(ok, line)
         self.assertIn("differ", line)
 
+    def test_none_on_is_the_baseline_the_grader_reads(self):
+        # (NIT-1: grade reads --drafting-list's own modes - the 'none' baseline MEDIUM-1 asks for grades, and the
+        # stock config's own 'none,on' does not fail spuriously)
+        results = {(1, "none"): self.facts(on=False), (1, "on"): self.facts(on=True)}
+        ok, line = arms.grade(results, [1], ["none", "on"])
+        self.assertTrue(ok, line)
+        self.assertIn("150/600 (25%)", line)
+        self.assertIn("answers match", line)
+
+    def test_a_longer_list_grades_every_arm(self):
+        # (a longer --drafting-list runs and pays a server start for arms grade must not drop silently)
+        results = {(1, "none"): self.facts(on=False), (1, "off"): self.facts(on=False),
+                   (1, "on"): self.facts(on=True)}
+        ok, line = arms.grade(results, [1], ["none", "off", "on"])
+        self.assertTrue(ok, line)
+        self.assertIn("p1: none: drafts none offered", line)     # (the baseline's line, vs off AND vs on)
+        self.assertIn("|  off:", line)
+        self.assertIn("|  on:", line)
+        self.assertIn("150/600 (25%)", line)
+
+    def test_a_missing_arm_still_fails(self):
+        ok, line = arms.grade({(1, "none"): self.facts(on=False)}, [1], ["none", "on"])
+        self.assertFalse(ok)
+        self.assertIn("the arm did not run", line)
+
 
 if __name__ == "__main__":
     unittest.main()
