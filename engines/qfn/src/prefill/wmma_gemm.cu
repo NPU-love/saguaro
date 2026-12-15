@@ -367,6 +367,10 @@ bool strata_wmma_gemm_bf16(const uint16_t* X, const uint16_t* W, float* Y,
     return strata_wmma_gemm_dispatch<__bf16>(X, W, Y, T, N, K, ldy, beta, stream);
 }
 
+// The startup line's answer (wmma_gemm.h): this build compiled the real kernels (the SAGUARO_WMMA_GFX11 /
+// _GFX12 macros), so the question is only the device's - the same gate the dispatch checks.
+int strata_wmma_gemm_status() { return strata_wmma_device() ? 1 : 2; }
+
 // ===========================================================================
 // S23 (opt-in SAGUARO_PF_GEMM=1): the prompt projections' FP16 GEMM on gfx11 (gfx1151: 30-33 TFLOPS on the 16K-row
 // projection shapes where the tuned hipBLASLt reaches 25-27; s23/gemm_probe4.hip).  Block 128 x BN (BN 256 or 128),
@@ -818,4 +822,8 @@ bool strata_wmma_gemm_bf16(const uint16_t*, const uint16_t*, float*,
                            void*) {
     return false;
 }
+
+// The startup line's answer (wmma_gemm.h): this build compiled the stub (no gfx11 / gfx12 target), so no device
+// can run the kernels.
+int strata_wmma_gemm_status() { return 0; }
 #endif
