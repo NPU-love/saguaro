@@ -317,7 +317,8 @@ public:
     int seq_count() const;
     void seq_bind(int s);
     int seq_bound() const;
-    /// DS4_READER=1 (--parallel): a long prompt's run of chunks goes through the cards beside the running answers.
+    /// DS4_READER (on by default since 1.3.10, =0 off; --parallel): a long prompt's run of chunks goes through the
+    /// cards beside the running answers.
     /// set_reader_gate: for the duration of a background read the reading thread passes the serve loop's gate - feed*
     /// calls release() once the run's device part is under way and acquire() (the gate back, the read's conversation
     /// bound again) before the rest; null: every run exclusive, as without it.  reader_live: a device run in flight.

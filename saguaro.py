@@ -9260,6 +9260,137 @@ def ds4_model_for(a, prev: dict) -> str:
     return DS4_1214 if (prev.get("installer") or {}).get("quant") == DS4_1214 else DS4
 
 
+# The live 4x T4 + 2-socket box's tuning by the hardware class it was measured on (PLAN-ds4-stock-config-parity:
+# ref/live-1017-mangonel.json against ref/stock-1214-mangonel.json; the shape is qfn_fit's plan - a stock --setup on
+# the box a setting was measured on writes it, and no other box gets it: QFN's T4_ENV gate's own rule).  What stays
+# out and why (REPORT-ds4-stock-config-parity.md's table has every key): the engine's own defaults already (EP and
+# its pairs above, SLOT_KEEP and ELASTIC_CONV since 1.2.5, --prefill-chunk's RAM/VRAM rule at the load, SETTLE_MS
+# 0), the drafter's keys (DRAFT_VRAM / DRAFT_COST: the stock config runs --dspark none until the calibration finds
+# drafting pays, and DECODE_TRIM's bit 8 is the drafter's hand-off), the settings the server or this function writes
+# already (CUDA_DEVICE_ORDER, SLOT_DIR), and the answer-changing general ones the live box waived for itself alone
+# (SAGUARO_DS4_PREFETCH, SAGUARO_DS4_PICK_MAX - open questions for the manager, not this setup's to write).  A
+# setting the config before or --env carries wins over every class (merge_env's order in write_config_ds4).
+DS4_T4_ENV = {
+    # Every chosen card compute capability 7.5 (the Tesla T4's): the live box's per-card tuning.  The indexer's int8
+    # tensor cores on the prompt's slabs and the T4's sparse attention (docs/DIVERGENCE.md's DS4 #7 and #9: the
+    # answer shifts they carry - KL 0.0151 accepted, v7's sums against the packed kernel's FP32 - are the live box's
+    # own accepted class), then the decode's launch fusions and kernel shapes, each the same bits checked at the load
+    # (docs/SETTINGS.md's rows; src/ds4/ds4_arch_defaults.cpp's sm_75 audit: byte-identical by their load-time check,
+    # speed unmeasured per arch - which is why they are a class here and not engine defaults): the router stage and
+    # the HC split+norm fused, the HC mix+split in one launch on the side stream too, the decode's last trims
+    # (DECODE_TRIM 1|2|4 = 7, not 8 - the drafter's hand-off), the few-queries attention's rows two heads a block
+    # (the same bits at any G), the prompt's router rows 16 a block and 2 a warp, the GGUF head's activations 16 a
+    # pass, the router's BF16 weights as they are (half the bytes, gemv_f32 widens each value exactly - AMD's own
+    # default; NVIDIA's is the F32 copy), and the prompt ring at the 400 MB it was before (the unset rule sizes it
+    # from the card's link and caps it at the same figure).
+    "SAGUARO_DS4_INDEX_TC_SM75": "1",
+    "SAGUARO_DS4_ATTN_V7_T4": "1",
+    "SAGUARO_DS4_ATTN_GH": "2",
+    "SAGUARO_DS4_ROUTER_T": "16",
+    "SAGUARO_DS4_ROUTER_RW": "2",
+    "SAGUARO_DS4_HEAD_COLS": "16",
+    "SAGUARO_DS4_HC_FUSE": "2",
+    "SAGUARO_DS4_HC_MIX_SPLIT": "2",
+    "SAGUARO_DS4_ROUTE_FUSE": "2",
+    "SAGUARO_DS4_DECODE_TRIM": "7",
+    "SAGUARO_DS4_ROUTER_BF16": "1",
+    "SAGUARO_DS4_RING_MB": "400",
+}
+DS4_HOST_ENV = {
+    # A host of two sockets or more (Linux: qfn_cpu_info reads /sys, so nothing fires elsewhere): the live box's
+    # load and copy tuning (docs/DIVERGENCE.md's DS4 #4 and #10) - every card's pinned hand-off and staging buffers
+    # on its own NUMA node (solo +4.4 %, n2 +6.3 %, reads +1.5 %), the copies one part interleaved over the nodes
+    # with one pool over every core, the copies pinned while they are filled (load 96.5 -> 79 s, reads -3.4 %), the
+    # lending devices' shadows pinned, the expert data read through the direct-I/O descriptors (the engine's own
+    # Linux-only path), and no MADV_HUGEPAGE on the copies (no compaction at each fault - the same bits either way).
+    # SAGUARO_DS4_PIN_THREADS goes with it, computed: the engine's 8, the live box's 16 - the host's physical cores,
+    # capped at the engine's 32 (the cores' own figure is qfn_cpu_info's; unread: the engine's 8 stands).
+    "SAGUARO_DS4_NUMA_STAGE": "1",
+    "SAGUARO_DS4_COPY_INTERLEAVE": "1",
+    "SAGUARO_DS4_PIN_OVERLAP": "1",
+    "SAGUARO_DS4_LEND_SHADOW": "1",
+    "SAGUARO_DS4_COPY_DIRECT": "1",
+    "SAGUARO_DS4_COPY_THP": "0",
+}
+DS4_SPLIT_ENV = {
+    # Two or more cards' GGUF prompt path and lent experts (the live box's; docs/DIVERGENCE.md's DS4 #1 and #10):
+    # the prompt path's borrow of the experts' VRAM slots (7.2 GB more experts in VRAM from it alone) with the lent
+    # experts taking the fat path's sums, and the flow's own trio - the pinned copy DMA'd in place from its NUMA
+    # parts (a 28K read 88.4 -> 66.0 s on 4x T4 with the other two), the layer split's skip on the flow, and the
+    # chunk's expert outputs added over the set's own tokens (the same sums in the same order).  SAGUARO_DS4_READ_HELP
+    # goes with it, computed: the cards paired in turn i:i+n//2 - the live 0:2,1:3's own shape on four, 0:1 on two,
+    # an odd last card left without a helper (the engine skips a device no pair names, as EP_PAIRS does) - with the
+    # helper running half the prompt's streamed experts.  Measured on the 4x T4 box; wider measurement is owed
+    # (REPORT's open question) - the gate is the cards', not the model's.
+    "SAGUARO_DS4_BORROW": "1",
+    "SAGUARO_DS4_FAT_LENT": "1",
+    "SAGUARO_DS4_READ_HELP_SHARE": "0.5",
+    "SAGUARO_DS4_FLOW_DIRECT": "1",
+    "SAGUARO_DS4_YOCO_FLOW": "1",
+    "SAGUARO_DS4_COMBINE_ROWS": "1",
+}
+
+
+def ds4_tuning_env(pc: dict, gguf: bool, cpu: dict) -> dict:
+    """The live box's tuning (the classes above) for this PC's hardware: the T4 class where every chosen card is
+    compute capability 7.5 (qfn_fit.sm75_only's rule), the host class on a two-socket-or-more Linux CPU (its
+    PIN_THREADS the host's physical cores, capped at the engine's 32), the split class on two or more cards' GGUF
+    packs.  AMD gets no T4 or split class (the flow, the read helper and the T4 kernels are the live NVIDIA box's);
+    the host class is the host's own, a vendor aside.  EXL3 quants get the T4 and host classes (kernel shapes and
+    the RAM copies are theirs too; HEAD_COLS and ROUTER_BF16 are no-ops where the pack has no BF16 tensors or no
+    GGUF head) and no split class (the flow and the lent experts are a GGUF's)."""
+    env: dict = {}
+    gpus = pc.get("gpus") or []
+    hip = pc.get("backend") == "hip"
+    if not hip and QF.sm75_only(gpus):
+        env.update(DS4_T4_ENV)
+    if int(cpu.get("sockets") or 0) >= 2:
+        env.update(DS4_HOST_ENV)
+        cores = int(cpu.get("cores") or 0)
+        if cores > 0:
+            env["SAGUARO_DS4_PIN_THREADS"] = str(min(cores, 32))
+    if not hip and gguf and len(gpus) >= 2:
+        n = len(gpus)
+        env.update(DS4_SPLIT_ENV)
+        env["SAGUARO_DS4_READ_HELP"] = ",".join(f"{i}:{i + n // 2}" for i in range(n // 2))
+    return env
+
+
+DS4_PAR_MAX = 4   # (--parallel 8 measured no gain over 4 on the live 4x T4 box - docs/DIVERGENCE.md's DS4 #17)
+
+
+def ds4_parallel_default(pc: dict, quant: str) -> int:
+    """The --parallel a multi-GPU NVIDIA box's setup writes when neither --parallel nor the config before names one:
+    the cards' own count capped at DS4_PAR_MAX, lowered while that many conversations' smallest-context caches do not
+    fit what VRAM + RAM hold beyond the model's files (the same spare ds4_recommended_context counts - the engine
+    backs the caches as they grow, DS4_ELASTIC_CONV).  One GPU, AMD, a card's or the RAM's size unread: 1 - nothing
+    written, the engine's own."""
+    gpus = pc.get("gpus") or []
+    if pc.get("backend") == "hip" or len(gpus) < 2:
+        return 1
+    vrams = [float(g.get("vram_gb") or 0) for g in gpus]
+    ram = mem_gb()[0]
+    if min(vrams) <= 0 or ram <= 0:
+        return 1
+    spare = sum(vrams) + ram - ds4_memory_gb(quant)
+    n = min(len(gpus), DS4_PAR_MAX)
+    while n > 1 and n * ds4_kv_gb(DS4_CONTEXTS[0], len(gpus)) > spare:
+        n -= 1
+    return n
+
+
+def ds4_parallel(a, pc: dict, prev_args: list, quant: str) -> int:
+    """The setup's --parallel: what --parallel gives now, else what the config before wrote (1 included - it is a
+    choice), else the multi-GPU default (ds4_parallel_default).  1: nothing written."""
+    par = getattr(a, "parallel", None)
+    if par:
+        return max(1, int(par))
+    v = flag_value([str(x) for x in prev_args], "--parallel")
+    if v is not None:
+        return max(1, int(v))
+    return ds4_parallel_default(pc, quant)
+
+
 def write_config_ds4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path, d: Path,
                      quant: str = "exl3", vision: bool | None = None, model: str | None = None) -> Path:
     """saguaro-ds4.json and run-saguaro-ds4.sh (an install from before 1.2.2: maya-ds4.json, found either way).  A
@@ -9296,6 +9427,12 @@ def write_config_ds4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path
     if getattr(a, "parallel", None):   # given now: written, and a later setup keeps it
         set_arg(args, "--parallel", a.parallel)
         ok(f"answers at once: {a.parallel} (--parallel; each its own context's caches in VRAM)")
+    elif not flag_value(args, "--parallel"):   # (neither given now nor kept from the config before: the rule)
+        par = ds4_parallel_default(pc, quant)
+        if par > 1:
+            set_arg(args, "--parallel", par)
+            ok(f"answers at once: {par} (--parallel; each its own context's caches in VRAM - the cards' own count, "
+               f"capped at {DS4_PAR_MAX}: --parallel 8 measured no gain over 4 on the live 4x T4 box)")
     if not same_gpus and flag_value(old.get("args") or [], "--tp") not in (None, flag_value(args, "--tp")):
         ok(f"--tp {flag_value(args, '--tp')} for the GPU{'s' if gpus != 1 else ''} chosen now (the config before had "
            f"--tp {flag_value(old['args'], '--tp')} for GPUs {old.get('gpu')})")
@@ -9340,7 +9477,12 @@ def write_config_ds4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path
         if old.get(k) is not None:
             cfg[k] = old[k]
             kept.append(k)
-    env = merge_env(ds4_ram_env(old.get("env"), a), parse_env(a.env))   # (--env KEY= drops a key the config before carries)
+    tuning = ds4_tuning_env(pc, quant not in DS4_EXL3, qfn_cpu_info())
+    env = merge_env(tuning, ds4_ram_env(old.get("env"), a), parse_env(a.env))   # (--env KEY= drops a key the config before carries)
+    if tuning:
+        ok("the live box's tuning for this PC's hardware: " +
+           ", ".join(sorted(k.removeprefix("SAGUARO_DS4_") for k in tuning)) +
+           " (SAGUARO_DS4_*; a setting the config before or --env carries wins)")
     ep = ds4_ep_pairs(pc, quant not in DS4_EXL3, hip, env)   # (the engine's own EP preconditions: the rule's comment)
     if ep is not None:
         env["SAGUARO_DS4_EP"] = "1"
@@ -9415,7 +9557,7 @@ def set_up_ds4(a, prev: dict) -> Path | None:
                                                  " (unsloth's GGUF)" if gguf else
                                                  f" (LibertAIDAI's EXL3 quant at {DS4_EXL3[quant]['bits']} bits)"))
     vram = sum(g.get("vram_gb", 0) for g in pc["gpus"])
-    par = getattr(a, "parallel", None) or int(flag_value(prev_args, "--parallel") or 1)   # (--parallel: kept)
+    par = ds4_parallel(a, pc, prev_args, quant)         # (--parallel: given, kept, or the multi-GPU default)
     rec = ds4_recommended_context(vram, mem_gb()[0], ds4_memory_gb(quant, model), len(pc["gpus"]), par)
     ctx = choose_context(a, prev_ctx, DS4_CONTEXTS, rec)
     ok(f"context: {ctx} tokens" + (" (recommended for this PC's memory)" if ctx == rec else "") +

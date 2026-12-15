@@ -237,9 +237,13 @@ GPUS3 = [{"index": i, "name": "RTX 5060 Ti", "vram_gb": 15.9} for i in range(3)]
 
 
 def fake_pc(root: Path) -> list:
-    """The patches of a PC with GPUS3 and a calibration store of its own (root / calibration.json)."""
+    """The patches of a PC with GPUS3 and a calibration store of its own (root / calibration.json).  The CPU's facts
+    and the RAM are pinned too (one socket, cores unread, 183 GB): the setup's hardware classes (PLAN-ds4-stock-
+    config-parity) read them, and the tests' configs stay the same on any host."""
     return [patch.object(maya.S, "gpus", return_value=GPUS3), patch.object(maya.S, "cpu_info", return_value=("Xeon",)),
-            patch.object(maya.S, "ram_gb", return_value=183.0), patch.object(maya, "CAL_STORE", root / "cal.json")]
+            patch.object(maya.S, "ram_gb", return_value=183.0), patch.object(maya, "CAL_STORE", root / "cal.json"),
+            patch.object(maya, "qfn_cpu_info", return_value={"sockets": 0, "cores": 0}),
+            patch.object(maya, "mem_gb", return_value=(183.0, 150.0))]
 
 
 class Config(unittest.TestCase):
@@ -582,6 +586,174 @@ class ExpertParallel(unittest.TestCase):
         c = self.write(n_gpus=2, quant="ernie-s", ernie=True)
         self.assertEqual((self.ep(c), c["env"]["SAGUARO_DS4_EP_PAIRS"]), ("1", "0:1"))
         self.assertIsNone(self.ep(self.write(n_gpus=1, quant="ernie-s", ernie=True)))
+
+
+class LiveBoxParity(unittest.TestCase):
+    """PLAN-ds4-stock-config-parity: a stock --setup on the live 4x Tesla T4 + 2-socket host's profile writes the
+    live config's tuning by hardware class (ref/live-1017-mangonel.json against ref/stock-1214-mangonel.json - both
+    untracked, the figures pinned here), and boxes of other hardware get neither the T4's, the host's nor the
+    split's class.  The profile: 4x Tesla T4 (15 GB, compute capability 7.5), a two-socket 16-core Linux host,
+    256 GB of RAM, UD-IQ2_XXS (the live quant's family; its manifest's 166 GB).  No GPU, no engine."""
+
+    T4 = {"name": "Tesla T4", "vram_gb": 15.0, "arch": "75"}
+    CPU2 = {"sockets": 2, "cores": 16}
+
+    # ref/live-1017-mangonel.json's env: every SAGUARO_DS4_* key of it (its SLOT_DIR is an install's own folder and
+    # its CUDA_DEVICE_ORDER the server's child_env writes - neither is a setting a class carries).
+    LIVE = {"SAGUARO_DS4_SETTLE_MS": "0", "SAGUARO_DS4_SLOT_KEEP": "1", "SAGUARO_DS4_SLOT_GB": "64",
+            "SAGUARO_DS4_RING_MB": "400", "SAGUARO_DS4_COPY_INTERLEAVE": "1", "SAGUARO_DS4_ATTN_GH": "2",
+            "SAGUARO_DS4_ROUTE_FUSE": "2", "SAGUARO_DS4_HC_FUSE": "2", "SAGUARO_DS4_HEAD_COLS": "16",
+            "SAGUARO_DS4_DECODE_TRIM": "7", "SAGUARO_DS4_HC_MIX_SPLIT": "2", "SAGUARO_DS4_ROUTER_BF16": "1",
+            "SAGUARO_DS4_FLOW_DIRECT": "1", "SAGUARO_DS4_YOCO_FLOW": "1", "SAGUARO_DS4_COMBINE_ROWS": "1",
+            "SAGUARO_DS4_ATTN_V7_T4": "1", "SAGUARO_DS4_COPY_DIRECT": "1", "SAGUARO_DS4_COPY_THP": "0",
+            "SAGUARO_DS4_DRAFT_VRAM": "32", "SAGUARO_DS4_DRAFT_COST": "1", "SAGUARO_DS4_RESTORE_POINTS": "16",
+            "SAGUARO_DS4_REWIND": "1", "SAGUARO_DS4_BORROW": "1", "SAGUARO_DS4_FAT_LENT": "1",
+            "SAGUARO_DS4_READ_HELP": "0:2,1:3", "SAGUARO_DS4_READ_HELP_SHARE": "0.5", "SAGUARO_DS4_LEND_SHADOW": "1",
+            "SAGUARO_DS4_PIN_OVERLAP": "1", "SAGUARO_DS4_PIN_THREADS": "16", "SAGUARO_DS4_INDEX_TC_SM75": "1",
+            "SAGUARO_DS4_ROUTER_T": "16", "SAGUARO_DS4_ROUTER_RW": "2", "SAGUARO_DS4_ELASTIC_CONV": "1",
+            "SAGUARO_DS4_PICK_MAX": "128", "SAGUARO_DS4_READER": "1", "SAGUARO_DS4_PREFETCH": "1",
+            "SAGUARO_DS4_NUMA_STAGE": "1", "SAGUARO_DS4_EP": "1"}
+
+    # The live config's keys a stock setup does NOT write, and why (REPORT-ds4-stock-config-parity.md's table has
+    # each): the engine's own default already (SETTLE_MS 0, SLOT_KEEP, ELASTIC_CONV's auto - the live 1 forces what
+    # the auto turns on there), the drafter's (DRAFT_VRAM / DRAFT_COST: the stock config runs --dspark none until
+    # the calibration finds drafting pays), the box's own caps and behaviour answers (SLOT_GB, RESTORE_POINTS,
+    # REWIND - exact but unmeasured, the manager's), the answer-changing general ones the live box waived for
+    # itself alone (PREFETCH, PICK_MAX) and READER - the engine's default since this plan's step 3, so a config
+    # need not carry it.
+    NOT_WRITTEN = ("SAGUARO_DS4_SETTLE_MS", "SAGUARO_DS4_SLOT_KEEP", "SAGUARO_DS4_SLOT_GB",
+                   "SAGUARO_DS4_ELASTIC_CONV", "SAGUARO_DS4_DRAFT_VRAM", "SAGUARO_DS4_DRAFT_COST",
+                   "SAGUARO_DS4_RESTORE_POINTS", "SAGUARO_DS4_REWIND", "SAGUARO_DS4_PICK_MAX",
+                   "SAGUARO_DS4_READER", "SAGUARO_DS4_PREFETCH")
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.patches = [patch.object(maya, "ROOT", self.root), patch.object(maya, "say", lambda *a: None),
+                        patch.object(maya, "ok", lambda *a: None), patch.object(maya, "step", lambda *a: None),
+                        patch.object(maya, "warn", lambda *a: None),
+                        patch.object(maya, "mem_gb", return_value=(256.0, 220.0))]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    def write(self, n_gpus=4, quant="gguf-iq2_xxs", cpu=None, backend="cuda", old=None, a=None, card=None):
+        for name in ("maya-ds4.json", "saguaro-ds4.json"):
+            (self.root / name).unlink(missing_ok=True)   # (each call a fresh setup unless it names the config before)
+        if old is not None:
+            (self.root / "maya-ds4.json").write_text(json.dumps(old))
+        g = dict(card or self.T4)
+        pc = {"backend": backend, "gpus": [{**g, "index": i} for i in range(n_gpus)]}
+        with patch.object(maya, "qfn_cpu_info", return_value=dict(cpu or self.CPU2)):
+            p = maya.write_config_ds4(a or args(), pc, {}, Path("/m/G/maya-ds4"), 131072,
+                                      Path("/models"), Path("/m/G"), quant)
+        return json.loads(p.read_text())
+
+    def test_the_live_box_gets_the_live_tuning(self):
+        """The plan's profile: the config a stock setup writes on the live box's hardware carries every one of the
+        live config's tuning keys at its live value - and exactly those (the classes' 26, EP and its pairs, the
+        slot folder): nothing the engine defaults, the drafter or the box's own answers sneaks in."""
+        c = self.write()
+        env = c["env"]
+        written = {k: v for k, v in self.LIVE.items() if k not in self.NOT_WRITTEN and k != "SAGUARO_DS4_EP"}
+        self.assertEqual(len(written), 26)                        # (12 the T4's, 7 the host's, 7 the split's)
+        self.assertEqual(env, {**written,
+                               "SAGUARO_DS4_EP": "1", "SAGUARO_DS4_EP_PAIRS": "0:1,2:3",
+                               "SAGUARO_DS4_SLOT_DIR": env["SAGUARO_DS4_SLOT_DIR"]})
+        for k in self.NOT_WRITTEN:
+            self.assertNotIn(k, env, k)
+        self.assertNotIn("CUDA_DEVICE_ORDER", env)                # (the server's child_env writes it)
+        a = c["args"]
+        self.assertEqual(a[a.index("--parallel") + 1], "4")       # (the live box's own: the 4 cards' conversations)
+        self.assertNotIn("--prefill-chunk", a)                    # (the engine's own RAM/VRAM rule: 8192 on this class)
+
+    def test_a_single_t4_gets_the_cards_class_alone(self):
+        """One T4: the per-card kernels (and the ring) are the card's own; the helper, the borrow and the flow's
+        trio are several cards'; and one card answers one at a time (--parallel unwritten)."""
+        c = self.write(n_gpus=1)
+        env = c["env"]
+        self.assertEqual(env.get("SAGUARO_DS4_INDEX_TC_SM75"), "1")
+        self.assertEqual(env.get("SAGUARO_DS4_RING_MB"), "400")
+        self.assertEqual(env.get("SAGUARO_DS4_NUMA_STAGE"), "1")   # (the host's class is the host's)
+        for k in ("SAGUARO_DS4_READ_HELP", "SAGUARO_DS4_BORROW", "SAGUARO_DS4_FLOW_DIRECT"):
+            self.assertNotIn(k, env, k)
+        self.assertNotIn("--parallel", c["args"])
+
+    def test_other_cards_get_no_t4_class(self):
+        """Compute capability 8.0: no sm_75 tuning - the split's and the host's classes are the cards' count and
+        the host's sockets, not the model's."""
+        env = self.write(card={**self.T4, "arch": "80", "name": "A100"})["env"]
+        for k in ("SAGUARO_DS4_INDEX_TC_SM75", "SAGUARO_DS4_ATTN_V7_T4", "SAGUARO_DS4_ATTN_GH", "SAGUARO_DS4_RING_MB"):
+            self.assertNotIn(k, env, k)
+        self.assertEqual(env.get("SAGUARO_DS4_BORROW"), "1")
+        self.assertEqual(env.get("SAGUARO_DS4_NUMA_STAGE"), "1")
+
+    def test_one_socket_gets_no_host_class(self):
+        """A one-socket host: no NUMA staging, no interleaved copies, no pin threads - and the T4's own class
+        rides regardless."""
+        env = self.write(cpu={"sockets": 1, "cores": 16})["env"]
+        for k in ("SAGUARO_DS4_NUMA_STAGE", "SAGUARO_DS4_COPY_INTERLEAVE", "SAGUARO_DS4_PIN_OVERLAP",
+                  "SAGUARO_DS4_PIN_THREADS", "SAGUARO_DS4_COPY_DIRECT", "SAGUARO_DS4_COPY_THP"):
+            self.assertNotIn(k, env, k)
+        self.assertEqual(env.get("SAGUARO_DS4_INDEX_TC_SM75"), "1")
+
+    def test_amd_gets_no_cards_or_split_class(self):
+        """AMD: the T4 kernels and the flow's/read helper's tuning are the live NVIDIA box's - unwritten there;
+        the host's class is the host's own, a vendor aside."""
+        env = self.write(backend="hip", card={"name": "RX 9070 XT", "arch": "gfx1201", "vram_gb": 16})["env"]
+        for k in ("SAGUARO_DS4_INDEX_TC_SM75", "SAGUARO_DS4_ATTN_V7_T4", "SAGUARO_DS4_BORROW",
+                  "SAGUARO_DS4_READ_HELP", "SAGUARO_DS4_FLOW_DIRECT"):
+            self.assertNotIn(k, env, k)
+        self.assertEqual(env.get("SAGUARO_DS4_NUMA_STAGE"), "1")
+
+    def test_exl3_gets_no_split_class(self):
+        """The EXL3 quants are not GGUF packs: the flow and the lent experts are a GGUF's - unwritten; the kernels'
+        and the host's classes are the cards' and the host's, a quant aside."""
+        env = self.write(quant="exl3")["env"]
+        for k in ("SAGUARO_DS4_BORROW", "SAGUARO_DS4_FAT_LENT", "SAGUARO_DS4_READ_HELP", "SAGUARO_DS4_FLOW_DIRECT",
+                  "SAGUARO_DS4_YOCO_FLOW", "SAGUARO_DS4_COMBINE_ROWS"):
+            self.assertNotIn(k, env, k)
+        self.assertEqual(env.get("SAGUARO_DS4_INDEX_TC_SM75"), "1")
+        self.assertEqual(env.get("SAGUARO_DS4_NUMA_STAGE"), "1")
+
+    def test_the_config_before_and_env_win_over_the_classes(self):
+        """A setting the config before carries (a hand's tweak) or --env gives keeps its value over the class."""
+        env = self.write(old={"args": [], "env": {"SAGUARO_DS4_RING_MB": "800", "SAGUARO_DS4_BORROW": "0"}})["env"]
+        self.assertEqual((env["SAGUARO_DS4_RING_MB"], env["SAGUARO_DS4_BORROW"]), ("800", "0"))
+        env = self.write(a=args(env=["SAGUARO_DS4_PIN_THREADS=4"]))["env"]
+        self.assertEqual(env["SAGUARO_DS4_PIN_THREADS"], "4")
+
+    def test_parallel_given_or_kept_wins_over_the_default(self):
+        c = self.write(a=args(parallel=2))
+        self.assertEqual(c["args"][c["args"].index("--parallel") + 1], "2")
+        c = self.write(old={"args": ["--pack", "/old/maya-ds4", "--max-context", "65536", "--parallel", "1"]})
+        self.assertEqual(c["args"][c["args"].index("--parallel") + 1], "1")   # (a choice, kept: not the default's)
+
+    def test_parallel_follows_the_memory(self):
+        """--parallel 4 stands while the 4 conversations' smallest-context caches fit the VRAM + RAM beyond the
+        model's files; 40 GB of RAM beside 4x T4 and UD-IQ2_XXS do not hold them - nothing written.  Eight cards
+        still cap at DS4_PAR_MAX (the live box's measurement: 8 no gain over 4)."""
+        with patch.object(maya, "mem_gb", return_value=(40.0, 30.0)):
+            self.assertNotIn("--parallel", self.write()["args"])
+        gpus = [{**self.T4, "index": i} for i in range(8)]
+        self.assertEqual(maya.ds4_parallel_default({"gpus": gpus}, "gguf-iq2_xxs"), maya.DS4_PAR_MAX)
+        self.assertEqual(maya.ds4_parallel_default({"gpus": gpus[:2]}, "gguf-iq2_xxs"), 2)
+
+    def test_pin_threads_follow_the_cores(self):
+        """PIN_THREADS is the host's physical cores capped at the engine's 32 (the live box's 16 on 16 cores);
+        cores unread: the engine's 8 stands, nothing written."""
+        self.assertEqual(self.write(cpu={"sockets": 2, "cores": 24})["env"]["SAGUARO_DS4_PIN_THREADS"], "24")
+        self.assertEqual(self.write(cpu={"sockets": 2, "cores": 64})["env"]["SAGUARO_DS4_PIN_THREADS"], "32")
+        self.assertNotIn("SAGUARO_DS4_PIN_THREADS", self.write(cpu={"sockets": 2, "cores": 0})["env"])
+
+    def test_read_help_pairs_the_cards_in_turn(self):
+        """READ_HELP pairs the cards i:i+n//2 - the live 0:2,1:3's own shape on four, 0:1 on two and three (an
+        odd last card without a helper, as EP_PAIRS leaves it)."""
+        self.assertEqual(self.write(n_gpus=2)["env"]["SAGUARO_DS4_READ_HELP"], "0:1")
+        self.assertEqual(self.write(n_gpus=3)["env"]["SAGUARO_DS4_READ_HELP"], "0:1")
+        self.assertEqual(self.write(n_gpus=6)["env"]["SAGUARO_DS4_READ_HELP"], "0:3,1:4,2:5")
 
 
 class Calibrate(unittest.TestCase):
