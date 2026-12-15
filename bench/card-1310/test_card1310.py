@@ -82,7 +82,8 @@ class GradingTest(unittest.TestCase):
         # a 1.3.10 row that is a clean exact switch A/B (mode None): the grade rule is the card-138 one and
         # is pinned here over it (the card-138 example was p40-dense-f32, which 1.3.10 does not carry)
         self.port = ports.by_name("cache-root-run")         # exact: True, mode None, read_at engine
-        # no 1.3.10 row claims exact=False (the KL gate), so the NEEDS-KL arm is a test-only row
+        # the p40 rows (sm61-table, sm61-expert-grp) do claim exact=False (the KL gate), but the grading
+        # rule is pinned here over a test-only row so the rule's own pins stay independent of the table
         self.cfg_port = {"name": "test-not-exact", "source": "test", "branch": None,
                          "switch": "SAGUARO_TEST", "on": "1", "off": "0", "read_at": "engine",
                          "hosts": (), "exact": False, "companion": {}, "independent": False,
@@ -182,10 +183,10 @@ class GradingTest(unittest.TestCase):
 
     def test_demo_shows_the_plan_case(self):
         # the read-win/decode-flat case the card-138 rule exists for (Dense F32 on the P40) still grades
-        # KEEP-WIN over a 1.3.10 exact row; and the 1.3.10 fact it pins: p40 grades no port at all
+        # KEEP-WIN over a 1.3.10 exact row; p40's scope is now the manager's overnight 12-15 decode rows
         rows = ports.in_scope("mortar")
         self.assertIn("grid-pad", [p["name"] for p in rows])
-        self.assertEqual(ports.in_scope("p40"), [])
+        self.assertEqual([p["name"] for p in ports.in_scope("p40")], ["sm61-table", "sm61-expert-grp"])
         fig = table._demoFig(90.0, 90.2, reads=(900.0, 963.0, 800.0, 856.0))
         self.assertEqual(table.verdict(fig, self.port), "KEEP-WIN")
 
@@ -516,10 +517,15 @@ class Arm1310Test(unittest.TestCase):
         self.assertEqual(table.verdict(_fig(90, 90, 900, 963, 800, 856), grid), "KEEP-WIN")
 
     def test_1310_table_shape(self):
-        # the table's own shape: the nine rows, their modes, and the hosts each is owed on
+        # the table's own shape: the eleven rows (the nine 1.3.10 ports plus the manager's overnight
+        # 12-15 P40 decode rows), their modes, and the hosts each is owed on
         names = {p["name"] for p in ports.PORTS}
         self.assertEqual(names, {"q8-onecopy", "sfx-skip", "grid-pad", "cache-root-run", "ckpt-live-reuse",
-                                 "ernie-bench", "arena-prefault", "cache-clear-api", "engram-table"})
+                                 "ernie-bench", "arena-prefault", "cache-clear-api", "engram-table",
+                                 "sm61-table", "sm61-expert-grp"})
+        self.assertEqual(ports.by_name("sm61-table")["hosts"], ("p40",))
+        self.assertEqual(ports.by_name("sm61-expert-grp")["hosts"], ("p40",))
+        self.assertEqual(ports.by_name("sm61-expert-grp")["companion"], {"SAGUARO_SM61_DEFAULTS": "1"})
         self.assertEqual(ports.by_name("q8-onecopy")["hosts"], ("mortar",))
         self.assertEqual(set(ports.by_name("sfx-skip")["hosts"]), {"mangonel", "mortar"})
         self.assertEqual(ports.by_name("arena-prefault")["hosts"], ("mortar",))

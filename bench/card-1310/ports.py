@@ -145,6 +145,17 @@ HOSTS = {
 
 # ------------------------------------------------------------------------------------------------ the table
 PORTS = [
+    # ------------------------------------------------------------------ overnight 12-15: the P40 decode work
+    {"name": "sm61-table", "source": "arch-sm61-decode", "branch": "test/p40-1310",
+     "switch": "SAGUARO_SM61_DEFAULTS", "on": "1", "off": "0", "read_at": "engine",
+     "hosts": ("p40",), "exact": False, "companion": {}, "independent": True, "mode": None,
+     "gate": "the sm_61 table (PATTN_SM60, DENSE_F32 + the staged family KQ_SPLIT/EXPERT_V2K/Q8ROWS1) off vs on",
+     "note": "arch-sm61-decode: staged/decode-once expert family added to the sm_61 table"},
+    {"name": "sm61-expert-grp", "source": "port-sm61-expert-grp-v2", "branch": "test/p40-1310",
+     "switch": "SAGUARO_SM61_EXPERT_GRP", "on": "1", "off": "0", "read_at": "engine",
+     "hosts": ("p40",), "exact": False, "companion": {"SAGUARO_SM61_DEFAULTS": "1"}, "independent": True, "mode": None,
+     "gate": "log 'saguaro sm61-expert-grp: Qwen4 ... ' on; issue #16 v2 kernels Q4_K/Q5_K/Q6_K/Q8_0",
+     "note": "issue #16 v2 (reporter's kernels + ours) on top of the sm_61 table"},
     # ------------------------------------------------------------------ int-1310a item 1: the RDNA4 Q8 one-copy
     {"name": "q8-onecopy", "source": "int-1310a", "branch": "saguaro/q1-gfx12-q8-onecopy",
      "switch": "SAGUARO_Q8_ONE_COPY", "on": "1", "off": "0", "read_at": "engine",
