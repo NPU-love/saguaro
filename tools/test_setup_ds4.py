@@ -2078,5 +2078,63 @@ class Model1214(unittest.TestCase):
                          "DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf")
 
 
+class PackTemplate(unittest.TestCase):
+    """Step 2: for 1214 - which changed tool calling - the pack writes the model's own chat template, taken from the
+    GGUF; every other DeepSeek keeps the repo's chat_template.jinja so a GGUF and a safetensors pack chat alike.
+    choose_chat_template (tools/ds4/pack_gguf.py) picks the text; ds4_pack_command (saguaro.py) passes
+    --gguf-template only for 1214's GGUF."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        path = Path(__file__).resolve().parent / "ds4" / "pack_gguf.py"
+        spec = importlib.util.spec_from_file_location("ds4_pack_gguf_under_test", path)
+        cls.pg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.pg)
+
+    def test_the_flag_takes_the_ggufs_own_template(self):
+        """--gguf-template: the GGUF's tokenizer.chat_template, not the repo's - 1214's own tool-call template."""
+        with tempfile.TemporaryDirectory() as t:
+            repo = Path(t) / "chat_template.jinja"
+            repo.write_text("1017's template", encoding="utf-8")
+            self.assertEqual(self.pg.choose_chat_template(repo, {"tokenizer.chat_template": "1214's own"}, True),
+                             "1214's own")
+
+    def test_without_the_flag_the_repo_template_wins(self):
+        """No --gguf-template (1017 and every other DeepSeek): the repo's chat_template.jinja."""
+        with tempfile.TemporaryDirectory() as t:
+            repo = Path(t) / "chat_template.jinja"
+            repo.write_text("1017's template", encoding="utf-8")
+            self.assertEqual(self.pg.choose_chat_template(repo, {"tokenizer.chat_template": "the GGUF's own"}, False),
+                             "1017's template")
+
+    def test_the_ggufs_own_when_the_repo_file_is_absent(self):
+        """The repo's chat_template.jinja missing: the GGUF's own - the fallback the pack always had."""
+        with tempfile.TemporaryDirectory() as t:
+            repo = Path(t) / "absent.jinja"                      # (never written: does not exist)
+            self.assertEqual(self.pg.choose_chat_template(repo, {"tokenizer.chat_template": "the GGUF's own"}, False),
+                             "the GGUF's own")
+
+    def test_the_flag_needs_a_template_in_the_gguf(self):
+        """--gguf-template on a GGUF with no tokenizer.chat_template: a clear error, not an empty template."""
+        with tempfile.TemporaryDirectory() as t:
+            repo = Path(t) / "chat_template.jinja"
+            repo.write_text("1017's template", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                self.pg.choose_chat_template(repo, {}, True)
+
+    def test_pack_command_asks_for_the_models_own_template_for_1214(self):
+        """ds4_pack_command: --gguf-template only for 1214's GGUF; 1017's GGUF and the safetensors pack keep
+        chat_template.jinja (and the builder is pack_gguf.py for a GGUF, pack.py for safetensors)."""
+        d, pack = Path("/m"), Path("/m/maya-ds4")
+        cmd = maya.ds4_pack_command(d, pack, True, model=maya.DS4_1214)
+        self.assertIn("--gguf-template", cmd)
+        self.assertTrue(cmd[1].endswith("pack_gguf.py"))
+        self.assertNotIn("--gguf-template", maya.ds4_pack_command(d, pack, True, model=maya.DS4))
+        safetensors = maya.ds4_pack_command(d, pack, False, model=maya.DS4_1214)
+        self.assertNotIn("--gguf-template", safetensors)
+        self.assertTrue(safetensors[1].endswith("pack.py"))
+
+
 if __name__ == "__main__":
     unittest.main()

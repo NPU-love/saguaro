@@ -9075,8 +9075,25 @@ def ds4_model_step(a, d: Path, m: dict, announce: bool = True, model: str = DS4)
     return files
 
 
+def ds4_pack_command(d: Path, pack: Path, gguf: bool, model: str = DS4, engram: Path | None = None,
+                     drafter: Path | None = None, files: list | None = None,
+                     without: list | None = None) -> list:
+    """The pack builder's command line: pack_gguf.py for a GGUF, pack.py for safetensors.  --gguf-template only for a
+    GGUF whose own chat template is the model's (DeepSeek-V4.1-Flash-1214 changed tool calling): the pack writes that
+    template, not 1017's; every other model keeps chat_template.jinja."""
+    return ([sys.executable, str(ROOT / "tools" / "ds4" / ("pack_gguf.py" if gguf else "pack.py")),
+             "--model", str(d), "--out", str(pack)]
+            + (["--vision", str(ds4_vision_dir(d))] if gguf else [])
+            + (["--engram", str(engram)] if gguf and engram is not None else [])
+            + (["--drafter", str(drafter)] if gguf and drafter is not None else [])
+            + (["--shards"] + [Path(f).name for f in files] if gguf and files else [])
+            + (["--without"] + list(without) if gguf and without else [])
+            + (["--gguf-template"] if gguf and model == DS4_1214 else []))
+
+
 def ds4_pack_step(a, d: Path, gguf: bool = False, announce: bool = True, engram: Path | None = None,
-                  files: list | None = None, drafter: Path | None = None, without: list | None = None) -> Path:
+                  files: list | None = None, drafter: Path | None = None, without: list | None = None,
+                  model: str = DS4) -> Path:
     """tools/ds4/pack.py's pack in <model>/maya-ds4: the geometry, where every tensor sits in the safetensors (read
     in place), the Engram hash tables and the tokenizer - built again when its tools or the model's files changed, or
     (a GGUF) when the drafter or the vision tower arrived after it.  announce=False: no step heading (step 7 adds the
@@ -9103,12 +9120,7 @@ def ds4_pack_step(a, d: Path, gguf: bool = False, announce: bool = True, engram:
     say(f"  Indexing every tensor of the {'GGUF' if gguf else 'safetensors'} (the weights stay where they are), the "
         "Engram hash tables and the")
     say("  tokenizer (about a minute) ...")
-    run([sys.executable, str(ROOT / "tools" / "ds4" / ("pack_gguf.py" if gguf else "pack.py")), "--model", str(d),
-         "--out", str(pack)] + (["--vision", str(ds4_vision_dir(d))] if gguf else []) +
-        (["--engram", str(engram)] if gguf and engram is not None else []) +
-        (["--drafter", str(drafter)] if gguf and drafter is not None else []) +
-        (["--shards"] + [Path(f).name for f in files] if gguf and files else []) +
-        (["--without"] + list(without) if gguf and without else []))
+    run(ds4_pack_command(d, pack, gguf, model, engram=engram, drafter=drafter, files=files, without=without))
     missing = [f for f in need if not (pack / f).exists()]
     if missing:
         fail(f"the pack builder did not write {pack / missing[0]}", "the reason is in the messages above")
@@ -9408,11 +9420,11 @@ def set_up_ds4(a, prev: dict) -> Path | None:
     # 2-bit one beside the shared 8 GB), else the shared one (dj None: the pack takes dspark/dspark.json)
     own = (ds4_alt_drafter() or ds4_quant_drafter(quant)) if gguf else None
     dj = d.parent / "dspark" / own["json"] if own is not None and drafter else None
-    pack = ds4_pack_step(a, d, gguf, engram=engram, files=files, drafter=dj, without=without)   # 6
+    pack = ds4_pack_step(a, d, gguf, engram=engram, files=files, drafter=dj, without=without, model=model)   # 6
     if gguf:                                           # 7 (DeepSeek's checkpoint's tower, added to the pack)
         vision = ds4_vision_step(a, pc, d, mmproj=quant in DS4_UD)   # (UD quants: unsloth's mmproj, the same tower)
         if vision and not ds4_pack_has_vision(pack):
-            pack = ds4_pack_step(a, d, gguf, announce=False, engram=engram, files=files, drafter=dj, without=without)
+            pack = ds4_pack_step(a, d, gguf, announce=False, engram=engram, files=files, drafter=dj, without=without, model=model)
         vision = vision and ds4_pack_has_vision(pack)
     else:
         step(7, "images (the vision tower)")
