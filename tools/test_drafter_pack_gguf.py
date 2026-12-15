@@ -208,6 +208,16 @@ class DrafterPackGguf(unittest.TestCase):
         info = json.loads((out / "dspark.json").read_text())
         self.assertEqual(info["config"], pg.DSPARK_V41_FLASH)
 
+    def test_geometry_a_trunk_folder_with_no_gguf_is_refused_with_words(self):
+        """An empty --trunk folder: the worded refusal, not a bare IndexError (NIT-3 - the step-1 fix turned the old
+        TypeError into that, still unworded)."""
+        trunk = self.dir / "empty-trunk"
+        trunk.mkdir()
+        dflash = write_dflash(self.dir / "plain3.gguf", synthetic_dflash())
+        with self.assertRaises(SystemExit) as cm:
+            conv.convert(dflash, self.dir / "dspark-trunk3", trunk)
+        self.assertIn("holds no .gguf", str(cm.exception))
+
     def test_bin_is_drafter_packs_layout(self):
         """dspark.bin: the plain tensors sorted, then each role's experts back to back, 256-byte alignment between
         groups; every entry's offset and bytes within the file."""
