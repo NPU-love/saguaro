@@ -37,11 +37,19 @@ def _tensor_bytes(name, dims, ggml_type):
     return nel // per * bpb
 
 
-def write_dflash(path: pathlib.Path, tensors) -> pathlib.Path:
-    """A minimal GGUF v3: tensors is [(name, ggml_type, dims, data)] (dims ggml-order, ne0 first).  The converter copies
+def write_dflash(path: pathlib.Path, tensors, extra_kv=()) -> pathlib.Path:
+    """A minimal GGUF v3: tensors is [(name, ggml_type, dims, data)] (dims ggml-order, ne0 first); extra_kv is
+    [(name, gguf_type, value)] more metadata (gguf_type 4 a uint32, 9 an array of uint32s).  The converter copies
     bytes, so the data is filler of the right length - what matters is the type, the dims and the name."""
-    body = bytearray(b"GGUF" + struct.pack("<IQQ", 3, len(tensors), 1))
+    body = bytearray(b"GGUF" + struct.pack("<IQQ", 3, len(tensors), 1 + len(extra_kv)))
     body += _s(b"general.architecture") + struct.pack("<I", 8) + _s(b"dflash")
+    for name, typ, value in extra_kv:
+        body += _s(name.encode()) + struct.pack("<I", typ)
+        if typ == 4:
+            body += struct.pack("<I", value)
+        else:                                              # (an array: the element type, the count, the values)
+            body += struct.pack("<IQ", 4, len(value))
+            body += struct.pack("<%dI" % len(value), *value)
     dir_start = len(body)
     sizes = []
     for name, typ, dims, _ in tensors:
@@ -158,6 +166,22 @@ class DrafterPackGguf(unittest.TestCase):
         fill, src = pg.dspark_fill(geo, info, 130000)
         self.assertIsNotNone(fill, "the pack would leave the drafter out of the pack")
         self.assertEqual(fill["dspark_block_size"], 5)
+
+    def test_the_files_own_dspark_keys_map_to_the_packs_names(self):
+        """A dflash file carrying its own dspark.* metadata: the keys map to the pack's dspark_* names - the ones
+        DSPARK_KEYS / dspark_fill read (dflash.dspark.block_size is dspark_block_size, not dspark.block_size) - in
+        the file's own geometry, not the V4.1-Flash fallback's."""
+        extra = [("dflash.dspark.block_size", 4, 7), ("dflash.dspark.noise_token_id", 4, 1000),
+                 ("dflash.dspark.markov_rank", 4, 64), ("dflash.dspark.expert_count", 4, 32),
+                 ("dflash.dspark.expert_used_count", 4, 2), ("dflash.dspark.target_layers", 9, [1, 2, 3])]
+        tensors = [("blk.0.attn_q_a.weight", GGML["F32"], [4, 8], bytes(range(128)))]
+        dflash = write_dflash(self.dir / "own.gguf", tensors, extra_kv=extra)
+        out = self.dir / "dspark-own"
+        conv.convert(dflash, out)
+        info = json.loads((out / "dspark.json").read_text())
+        self.assertEqual(info["config"], {"dspark_block_size": 7, "dspark_noise_token_id": 1000,
+                                          "dspark_markov_rank": 64, "dspark_n_routed_experts": 32,
+                                          "dspark_num_experts_per_tok": 2, "dspark_target_layer_ids": [1, 2, 3]})
 
     def test_an_unmapped_tensor_is_refused(self):
         """A name map_name() does not know is refused and listed, never guessed - the real file's spellings are the

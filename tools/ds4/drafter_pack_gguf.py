@@ -80,13 +80,27 @@ def q8_0_to_bf16(data: bytes, shape) -> bytes:
     return dp.bf16(v).tobytes()
 
 
+# a GGUF's <arch>.dspark.<leaf> key -> the pack's name (pack_gguf.DSPARK_KEYS / dspark_fill read these; the trunk
+# branch below maps the deepseek41.* keys the same way)
+DSPARK_GGUF_KEYS = (("block_size", "dspark_block_size"), ("noise_token_id", "dspark_noise_token_id"),
+                    ("markov_rank", "dspark_markov_rank"), ("expert_count", "dspark_n_routed_experts"),
+                    ("expert_used_count", "dspark_num_experts_per_tok"), ("target_layers", "dspark_target_layer_ids"))
+
+
 def geometry(g: pg.Gguf, trunk: pathlib.Path | None) -> dict:
-    """dspark.json's "config": the drafter's geometry, the dflash file's own dspark.* metadata when it carries any,
-    else the trunk's (deepseek41.dspark.*), else DeepSeek-V4.1-Flash's own - 1214's trunk is that model's (5120 / 40 /
-    384), and pack_gguf.py's dspark_fill takes the same fallback at pack time."""
-    own = {k: g.kv[k] for k in g.kv if ".dspark." in k}
+    """dspark.json's "config": the drafter's geometry, the dflash file's own dspark.* metadata when it carries any
+    (mapped to the pack's dspark_* names), else the trunk's (deepseek41.dspark.*), else DeepSeek-V4.1-Flash's own -
+    1214's trunk is that model's (5120 / 40 / 384), and pack_gguf.py's dspark_fill takes the same fallback at pack
+    time."""
+    own = {}
+    for k, v in g.kv.items():
+        if ".dspark." in k:
+            leaf = k.split(".dspark.", 1)[1]
+            for src, dst in DSPARK_GGUF_KEYS:
+                if leaf == src:
+                    own[dst] = v
     if own:
-        return {k.split(".", 1)[1]: v for k, v in own.items()}
+        return own
     if trunk is not None:
         tg = pg.Gguf(next(sorted(trunk.glob("*.gguf"))))
         a = tg.kv.get("general.architecture")
