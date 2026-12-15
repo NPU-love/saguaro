@@ -1483,6 +1483,22 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   target_link_libraries(mmvf_rows_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME mmvf_rows_parity COMMAND mmvf_rows_parity)
   set_tests_properties(mmvf_rows_parity PROPERTIES ENVIRONMENT "SAGUARO_MMVF_ROWS=1" TIMEOUT 120)
+  # SAGUARO_SM61_EXPERT_GRP's grouped dp4a expert kernel (issue #16's port): Qwen4's 2048x512 shape, the Q4_K/Q5_K/Q6_K
+  # gate/up and Q5_K/Q6_K downs against the kernels they replace - the off arm dumps the reference, the on arm compares
+  # (the switch is read once per process, so the arms are one binary and two ctest entries, each setting it); the bound
+  # is the house activation-rounding one (relative L1 3e-2, native_expert_parity's - the fused call requantizes the
+  # SwiGLU output to q8_1 between the two products, so a last-bit gate/up difference can flip a code), the declined
+  # shape and uncovered type bitwise, and an unaligned expert base takes the kernel's byte-copy path to the same bits
+  # (GPU, synthetic, no model; skips 77 off compute capability 6.1, where the kernel is gated off)
+  add_executable(sm61_expert_grp_parity src/kernels/sm61_expert_grp_parity.cpp)
+  target_include_directories(sm61_expert_grp_parity PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(sm61_expert_grp_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  add_test(NAME sm61_expert_grp_parity_ref COMMAND sm61_expert_grp_parity ${CMAKE_CURRENT_BINARY_DIR}/sm61_grp_ref.bin dump)
+  set_tests_properties(sm61_expert_grp_parity_ref PROPERTIES FIXTURES_SETUP sm61_grp_ref SKIP_RETURN_CODE 77 TIMEOUT 300
+                       ENVIRONMENT "SAGUARO_SM61_EXPERT_GRP=0")
+  add_test(NAME sm61_expert_grp_parity COMMAND sm61_expert_grp_parity ${CMAKE_CURRENT_BINARY_DIR}/sm61_grp_ref.bin check)
+  set_tests_properties(sm61_expert_grp_parity PROPERTIES FIXTURES_REQUIRED sm61_grp_ref SKIP_RETURN_CODE 77 TIMEOUT 300
+                       ENVIRONMENT "SAGUARO_SM61_EXPERT_GRP=1")
   if(SAGUARO_HIP_GFX906)
     add_test(NAME native_grouped_fused_parity COMMAND native_grouped_parity)
     set_tests_properties(native_grouped_fused_parity PROPERTIES
