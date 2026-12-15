@@ -30,6 +30,7 @@
 // leaves this one past one of them goes back to it (ds4_marks.hpp).  `logprobs=<k>` (0 .. 20) asks for an
 // `LP <id> <logprob> <id>:<logprob> ...` line after each T line: the token's log-probability and its row's k most likely
 // (ds4_logprobs.hpp; INFO logprobs=20 says the engine has them).
+#include "ds4_arch_defaults.hpp"
 #include "ds4_evt.hpp"
 #include "ds4_logprobs.hpp"
 #include "ds4_marks.hpp"
@@ -5520,6 +5521,52 @@ int main(int argc, char** argv) {
         setenv("SAGUARO_DS4_LANE_CAL", "none", 1);
 #endif
     }
+    // The per-architecture defaults tables (src/ds4/ds4_arch_defaults.hpp; PLAN-ds4-arch-tables.md, Brief 2
+    // of ref/REPORT-ds4-qfn-ideas.md): applied before the model's load reads any switch (they are read at
+    // load), and only when every visible device has the one architecture - a mixed box keeps the old
+    // defaults, QFN's generate.cpp's rule for its own tables (the HIP branch tightens QFN's device-0-alone
+    // call the same way: a per-arch table on a mixed box would set the wrong arch's defaults).  A setting
+    // the user made wins whatever it is (the tables' apply skips what is set).  Here rather than beside the
+    // env_default block at the top of main: the --pack-info / --version / --help returns above never touch a
+    // GPU, and this is the first point the run is known to be one.
+#if defined(MAYA_USE_HIP)
+    {
+        int nd = 0;
+        if (cudaGetDeviceCount(&nd) == cudaSuccess && nd > 0) {
+            cudaDeviceProp ad{};
+            if (cudaGetDeviceProperties(&ad, 0) == cudaSuccess) {
+                bool same = true;
+                for (int d = 1; same && d < nd; ++d) {
+                    cudaDeviceProp od{};
+                    same = cudaGetDeviceProperties(&od, d) == cudaSuccess &&
+                           std::strncmp(od.gcnArchName, ad.gcnArchName, 7) == 0;
+                    if (!same) (void) cudaGetLastError();
+                }
+                if (same) maya::ds4::apply_ds4_defaults(ad.gcnArchName);
+            } else {
+                (void) cudaGetLastError();
+            }
+        } else {
+            (void) cudaGetLastError();
+        }
+    }
+#else
+    {   // (QFN's generate.cpp's CUDA block, the same shape: every visible card the one compute capability)
+        int nd = 0;
+        if (cudaGetDeviceCount(&nd) == cudaSuccess && nd > 0) {
+            int m0 = 0, n0 = 0;
+            bool same = cudaDeviceGetAttribute(&m0, cudaDevAttrComputeCapabilityMajor, 0) == cudaSuccess &&
+                        cudaDeviceGetAttribute(&n0, cudaDevAttrComputeCapabilityMinor, 0) == cudaSuccess;
+            for (int d = 1; same && d < nd; ++d) {
+                int m = 0, n = 0;
+                same = cudaDeviceGetAttribute(&m, cudaDevAttrComputeCapabilityMajor, d) == cudaSuccess &&
+                       cudaDeviceGetAttribute(&n, cudaDevAttrComputeCapabilityMinor, d) == cudaSuccess && m == m0 && n == n0;
+            }
+            if (same) maya::ds4::apply_ds4_defaults(m0, n0);
+        }
+        (void) cudaGetLastError();
+    }
+#endif
     maya::ds4::Model m;
     std::string err;
     o.lookup = suffix_draft > 0;   // (its verify windows' buffers, with no drafter too)
