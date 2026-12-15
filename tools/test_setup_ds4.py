@@ -2077,6 +2077,37 @@ class Model1214(unittest.TestCase):
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_bare_rerun_keeps_the_models_identity(self):
+        """A bare --setup re-run (no --model) on a 1214 install: the model comes from the config before's installer
+        "quant" (ds4_model_for - ERNIE's setup restores its key the same way), so the run neither reverts to 1017's
+        folder nor overwrites the config with 1017's model_name / installer.quant."""
+        a = args()
+        self.assertIsNone(a.model)
+        self.assertEqual(maya.ds4_model_for(a, {}), maya.DS4)
+        self.assertEqual(maya.ds4_model_for(a, {"installer": {"quant": maya.DS4_1214}}), maya.DS4_1214)
+        self.assertEqual(maya.ds4_model_for(args(model=maya.DS4_1214), {"installer": {"quant": maya.DS4}}),
+                         maya.DS4_1214)
+        root = Path(tempfile.mkdtemp())
+        patches = [patch.object(maya, "ROOT", root), patch.object(maya, "say", lambda *a: None),
+                   patch.object(maya, "ok", lambda *a: None), patch.object(maya, "step", lambda *a: None),
+                   patch.object(maya, "warn", lambda *a: None)]
+        for p in patches:
+            p.start()
+        try:
+            pc = {"gpus": [{"index": 0}]}
+            p = maya.write_config_ds4(args(model=maya.DS4_1214), pc, {}, Path("/m/pack"), 65536,
+                                      Path("/models"), Path("/m/DS"), maya.DS4_1214_QUANT, False, maya.DS4_1214)
+            c = json.loads(p.read_text())
+            self.assertEqual((c["model_name"], c["installer"]["quant"]), (maya.DS4_1214_MODEL_NAME, maya.DS4_1214))
+            # the bare re-run: no --model, no model parameter - the config before's identity is kept
+            p2 = maya.write_config_ds4(args(), pc, {}, Path("/m/pack"), 65536, Path("/models"), Path("/m/DS"),
+                                       maya.DS4_1214_QUANT, False)
+            c2 = json.loads(p2.read_text())
+            self.assertEqual((c2["model_name"], c2["installer"]["quant"]), (maya.DS4_1214_MODEL_NAME, maya.DS4_1214))
+        finally:
+            for p in patches:
+                p.stop()
+
     def test_1017_untouched(self):
         m = maya.ds4_gguf_model("gguf-iq2_xxs")
         self.assertEqual(m["repo"], "unsloth/DeepSeek-V4.1-Flash-1017-GGUF")

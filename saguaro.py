@@ -9251,20 +9251,32 @@ def ds4_ep_pairs(pc: dict, gguf: bool, hip: bool, env: dict) -> str | None:
     return ",".join(f"{i}:{i + 1}" for i in range(0, len(gpus) - 1, 2))
 
 
+def ds4_model_for(a, prev: dict) -> str:
+    """The model a DeepSeek setup runs: --model's when given, else the config before's (its installer's "quant" - a
+    bare --setup re-run on a 1214 install must not silently revert to 1017's; ERNIE's setup restores its key the same
+    way, Q.ernie_key)."""
+    if getattr(a, "model", None) is not None:
+        return DS4_1214 if a.model == DS4_1214 else DS4
+    return DS4_1214 if (prev.get("installer") or {}).get("quant") == DS4_1214 else DS4
+
+
 def write_config_ds4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path, d: Path,
-                     quant: str = "exl3", vision: bool | None = None) -> Path:
+                     quant: str = "exl3", vision: bool | None = None, model: str | None = None) -> Path:
     """saguaro-ds4.json and run-saguaro-ds4.sh (an install from before 1.2.2: maya-ds4.json, found either way).  A
     setup again keeps what the config before says that this one does not
     ask: the engine settings below, the thinking level and sampling, where the server listens and its key.  vision:
-    whether the engine runs the vision tower (default: the EXL3 quant's own; a GGUF's when its pack has one)."""
+    whether the engine runs the vision tower (default: the EXL3 quant's own; a GGUF's when its pack has one).  model:
+    DS4 or DS4_1214 (default: ds4_model_for's - --model's, else the config before's)."""
     step(8, "the configuration and the start script")
-    # DeepSeek-V4.1-Flash-1214 (--model DeepSeek-V4.1-Flash-1214): the config carries 1214's identity - its own
-    # model_name (the API's id) and installer.quant (the model the ds4_dir / calibration readers tell apart from 1017's)
-    model = DS4_1214 if getattr(a, "model", None) == DS4_1214 else DS4
     port = a.port or 8080
     hip = pc.get("backend") == "hip"
     cfg_path = CN.locate(ROOT, "maya-ds4-hip" if hip else "maya-ds4")
     old = read_json(cfg_path)
+    # DeepSeek-V4.1-Flash-1214: the config carries 1214's identity - its own model_name (the API's id) and
+    # installer.quant (the model the ds4_dir / calibration readers tell apart from 1017's); a bare re-run (no --model)
+    # reads it from the config before, so it cannot overwrite a 1214 install's identity with 1017's
+    if model is None:
+        model = ds4_model_for(a, old)
     # --tp is the tensor-parallel group: two equal GPUs per group (a GPU without an equal neighbour runs
     # its layers alone).  On one GPU that group must be the GPU itself: with --tp 2 the prompt path falls
     # back to 16-token windows, and the chunked path (--threads on there) is what makes prompts fast.
@@ -9392,8 +9404,9 @@ def set_up_ds4(a, prev: dict) -> Path | None:
         return set_up_ernie(a, prev, quant)
     # DeepSeek-V4.1-Flash-1214 (--model DeepSeek-V4.1-Flash-1214): the same engine and steps as 1017's, its own
     # checkpoint's files (download_gguf.json's "DeepSeek-V4.1-Flash-1214" section), its own folder, its own chat
-    # template and its own DSpark drafter.  model tells the readers below which checkpoint to read.
-    model = DS4_1214 if getattr(a, "model", None) == DS4_1214 else DS4
+    # template and its own DSpark drafter.  model tells the readers below which checkpoint to read - and a bare
+    # --setup re-run (no --model) reads it from the config before, so it cannot revert a 1214 install to 1017's.
+    model = ds4_model_for(a, prev)
     gguf = quant not in DS4_EXL3
     pc = check_pc(a, "deepseek", gguf, quant)          # 1
     step(2, "your choices")                            # 2
@@ -9492,7 +9505,7 @@ def set_up_ds4(a, prev: dict) -> Path | None:
         ds4_upgrade_drop(upgrade, m, d)
     if gguf:                                           # (an earlier layout's copy of the shared tables: one copy, #777)
         ds4_table_dupes(pack, d)
-    cfg_path = write_config_ds4(a, pc, meta, pack, ctx, models, d, quant, vision)   # 8
+    cfg_path = write_config_ds4(a, pc, meta, pack, ctx, models, d, quant, vision, model)   # 8
     if (drafter or not gguf) and CDS.has_drafter(read_json(cfg_path)):
         how = drafting_choice(a, "The DSpark drafter", "10-30")
         if how != "measure":
