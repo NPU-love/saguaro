@@ -2244,6 +2244,11 @@ if(MAYA_BUILD_TESTS)
   add_executable(draft_cost_test src/spec/draft_cost_test.cpp)
   target_link_libraries(draft_cost_test PRIVATE maya_spec)
   add_test(NAME draft_cost_test COMMAND draft_cost_test)
+  # SAGUARO_DS4_SFX_SKIP's round decision (src/ds4/ds4_sfx_skip.hpp; Basalt #2403's port): which rounds skip the
+  # DSpark draft launch, the match floor, the window's own room, the policy's trust - host code only, no GPU
+  add_executable(ds4_sfx_skip_test tests/ds4_sfx_skip_test.cpp)
+  target_link_libraries(ds4_sfx_skip_test PRIVATE maya_spec)
+  add_test(NAME ds4_sfx_skip_test COMMAND ds4_sfx_skip_test)
   # the serve loop's conversation-cache retention policy (header-only, no library to link)
   add_executable(conv_cache_test src/program/conv_cache_test.cpp)
   target_include_directories(conv_cache_test PRIVATE include)
