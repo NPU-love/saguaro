@@ -15214,7 +15214,10 @@ def main() -> int:
         say(f"  The CYBER-FROST config is rewritten for {Q.QFN_ENGINE}: its context, port, sampling and model "   #  so it must not rewrite the config here either
             "files are kept; the setup builds the pack and drafter it reads.")
     if a.check:
-        ds4 = a.model in (DS4, ERNIE) or bool(a.model_dir) and exl3_folder_family(a.model_dir) is None
+        # (a bare --check re-run on a 1214 install: the config before names it, as the setup's ds4_model_for does)
+        if not a.model and (prev.get("installer") or {}).get("quant") == DS4_1214:
+            a.model = DS4_1214
+        ds4 = a.model in (DS4, ERNIE, DS4_1214) or bool(a.model_dir) and exl3_folder_family(a.model_dir) is None
         ernie = a.model == ERNIE or Q.ernie_key(prev)
         quant = (choose_ernie_quant(a, prev) if ernie else choose_ds4_quant(a, prev)) if ds4 else None
         fam = "ernie" if ernie else "deepseek" if ds4 else {HY4: "hy4", IK2: "ik2", QFN: "qfn", QWEN4: "qwen4",
