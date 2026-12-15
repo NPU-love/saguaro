@@ -634,6 +634,18 @@ DS4_QUANTS = {"gguf-q8": "UD-Q8_K_XL", "gguf-q4": "UD-Q4_K_XL", "maya-s": "Maya-
               "abliterated-256g": "Mix-256G", "gguf-iq1_s": "UD-IQ1_S", "gguf-iq1_m": "UD-IQ1_M",
               "gguf-iq2_xxs": "UD-IQ2_XXS", "gguf-q2_k_xl": "UD-Q2_K_XL", "gguf-iq3_xxs": "UD-IQ3_XXS",
               "gguf-iq3_s": "UD-IQ3_S", "gguf-q3_k_xl": "UD-Q3_K_XL"}
+# DeepSeek-V4.1-Flash-1214: DeepSeek's 2026-12 checkpoint, the successor of DeepSeek-V4.1-Flash-1017 - the same
+# deepseek41 architecture, the same engine (saguaro-ds4) and the same UD-IQ2_XXS layout (6 shards, the Engram tables
+# Q5_K in the last shard), a new checkpoint's weights, its own chat template (it changed tool calling: parallel tool
+# calls, so the pack writes the GGUF's own tokenizer.chat_template for it) and its own DSpark drafter (a dflash GGUF,
+# converted to dspark.bin + dspark.json by tools/ds4/drafter_gguf_pack.py).  Its own model id: --model
+# DeepSeek-V4.1-Flash-1214; its files pinned in download_gguf.json's "DeepSeek-V4.1-Flash-1214" section (the manager's
+# at /opt/llm/models/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS, --model-dir).  One quant: UD-IQ2_XXS (--ds4-quant
+# gguf-iq2_xxs, the same key 1017's uses; the manifest section and the model folder tell the two checkpoints apart).
+DS4_1214 = "DeepSeek-V4.1-Flash-1214"
+DS4_1214_SECTION = "DeepSeek-V4.1-Flash-1214"        # the key in tools/ds4/download_gguf.json holding its files
+DS4_1214_QUANT = "gguf-iq2_xxs"                      # its one quant (UD-IQ2_XXS)
+DS4_1214_MODEL_NAME = "deepseek-v4.1-flash-1214"     # the config's model_name (the API's id)
 DS4_MAYA = ("maya-s", "maya-m", "maya-xs")
 # unsloth's UD-Q4_K_XL is no longer in the setup's list (the owner, v1.1.34): --ds4-quant gguf-q4 and an install of it
 # work as before; the list shows it only on a PC that has it set up
@@ -3070,7 +3082,7 @@ def choose_family(a, prev: dict) -> str:
     if getattr(a, "qwen4_quant", None) and not a.model:   # (--qwen4-quant alone names the model too)
         return "qwen4"
     if a.model:
-        return {DS4: "deepseek", MM3: "minimax", QFN: "qfn", HY4: "hy4", LING: "ling", IK2: "ik2",
+        return {DS4: "deepseek", DS4_1214: "deepseek", MM3: "minimax", QFN: "qfn", HY4: "hy4", LING: "ling", IK2: "ik2",
                 ERNIE: "ernie", QWEN4: "qwen4"}.get(a.model, "glm")
     metal = getattr(a, "backend", None) == "metal"
     if a.gguf_dir and prev and setup_family(prev) not in ("glm", None, ""):   # (a setup again of a QFN / other config:
@@ -4630,6 +4642,14 @@ def import_catalog(models: Path) -> list:
         if m and m.get("files"):
             d = ds4_dir(nsa, models, {}, quant)
             entry(d.relative_to(models).as_posix(), d.relative_to(models).as_posix(), m)
+    m = tolerant(ds4_gguf_model, DS4_1214_QUANT, DS4_1214)   # (DeepSeek-V4.1-Flash-1214: its own UD-IQ2_XXS section)
+    if m and m.get("files"):
+        d = ds4_dir(nsa, models, {}, DS4_1214_QUANT, DS4_1214)
+        entry(d.relative_to(models).as_posix(), d.relative_to(models).as_posix(), m)
+        dr = (tolerant(read_json, DS4_GGUF_MANIFEST) or {}).get(DS4_1214_SECTION, {}).get("drafter") or {}
+        if dr.get("files"):                                 # (its dflash drafter GGUF, into the dspark/ the pack step reads)
+            base = (d.parent / "dspark").relative_to(models).as_posix()
+            add(base, base, {k: v[1] for k, v in dr["files"].items()}, {k: v[0] for k, v in dr["files"].items()})
     for spec in DS4_EXL3.values():
         files = (read_json(spec["manifest"]).get("files") or {})
         base = spec["dir"]
@@ -8195,17 +8215,27 @@ def _set_up(a, prev: dict) -> Path | None:
 
 
 # ------------------------------------------------------------------------------------------------ DeepSeek-V4.1-Flash
+def ds4_manifest(model: str = DS4) -> dict:
+    """The part of download_gguf.json that holds a DeepSeek model's files: DeepSeek-V4.1-Flash-1017's is the top level
+    itself; DeepSeek-V4.1-Flash-1214's is its own "DeepSeek-V4.1-Flash-1214" section (the same shape - repo, revision,
+    license, quants keyed by the quant's folder, drafter).  The two checkpoints share the UD-IQ2_XXS quant key; this
+    section and the model folder are what tell them apart."""
+    man = read_json(DS4_GGUF_MANIFEST)
+    return (man.get(DS4_1214_SECTION) or {}) if model == DS4_1214 else man
+
+
 def ds4_maya_published(quant: str) -> bool:
     """Whether Project Maya's quant of DeepSeek has its files in download_gguf.json (they are listed once uploaded)."""
     q = ((read_json(DS4_GGUF_MANIFEST).get("maya") or {}).get("quants") or {}).get(DS4_QUANTS[quant]) or {}
     return bool(q.get("files"))
 
 
-def ds4_gguf_model(quant: str) -> dict:
+def ds4_gguf_model(quant: str, model: str = DS4) -> dict:
     """A GGUF of DeepSeek as a MODELS entry (offer_download's form): its shards, sizes, sha256, repo folder - unsloth's,
     Saguaro's (the Engram tables in its own shards) or orcarouter's abliterated one ("gated": its download sends a token) -
-    and "earlier": the layouts its files had before, each in the same form (ds4_earlier)."""
-    man = read_json(DS4_GGUF_MANIFEST)
+    and "earlier": the layouts its files had before, each in the same form (ds4_earlier).  model: DS4 (1017, the top
+    level) or DS4_1214 (its own manifest section; one quant, UD-IQ2_XXS, unsloth's)."""
+    man = ds4_manifest(model)
     gated = False
     if quant in DS4_ABL:
         ab = man.get("abliterated") or {}
@@ -8230,7 +8260,7 @@ def ds4_gguf_model(quant: str) -> dict:
         q = (man.get("quants") or {}).get(DS4_QUANTS[quant]) or {}
         if not q.get("files"):
             fail(f"{DS4_GGUF_MANIFEST} is missing or damaged", "restore it (git checkout tools/ds4/download_gguf.json)")
-        about, repo, revision = (f"{DS4} as unsloth's {DS4_QUANTS[quant]} GGUF ("
+        about, repo, revision = (f"{model} as unsloth's {DS4_QUANTS[quant]} GGUF ("
                                  + (q.get("about") or f"dense weights {'BF16' if quant == 'gguf-q8' else 'Q8_0'}, "
                                                       "experts MXFP4, the Engram tables MXFP8") + ")",
                                  man["repo"], q.get("revision") or man["revision"])   # (DS4_UD: their own revision)
@@ -8654,13 +8684,13 @@ def choose_ds4_quant(a, prev: dict) -> str:
     return keys[pick]
 
 
-def ds4_memory_gb(quant: str) -> float:
+def ds4_memory_gb(quant: str, model: str = DS4) -> float:
     """The VRAM + RAM that hold DeepSeek in these files, the context aside: the EXL3 quants' (DS4_EXL3); a Saguaro
     quant's "memory_gb" (download_gguf.json: its files but the Engram tables, which stay on the SSD, and its drafter);
-    else the GGUF's files (unsloth's); DS4_MEMORY_GB when the manifest lists none."""
+    else the GGUF's files (unsloth's); DS4_MEMORY_GB when the manifest lists none.  model: DS4 or DS4_1214."""
     if quant in DS4_EXL3:
         return float(DS4_EXL3[quant]["memory_gb"])
-    man = read_json(DS4_GGUF_MANIFEST)
+    man = ds4_manifest(model)
     q = ((man.get("maya") if quant in DS4_MAYA else man.get("abliterated") if quant in DS4_ABL else man) or {}).get(
         "quants", {}).get(DS4_QUANTS.get(quant)) or {}
     if q.get("memory_gb"):
@@ -8704,10 +8734,11 @@ def ds4_trim_files(m: dict, names: list) -> dict:
                 download_gb=sum(files.values()) / 1e9)
 
 
-def ds4_own_table(quant: str) -> str | None:
+def ds4_own_table(quant: str, model: str = DS4) -> str | None:
     """The shard of a unsloth GGUF that holds only the n-gram tables (download_gguf.json's "table"): left out, Saguaro's
-    Q6_K tables are read instead (every DeepSeek quant takes them from Saguaro's repo)."""
-    q = ((read_json(DS4_GGUF_MANIFEST).get("quants") or {}).get(DS4_QUANTS.get(quant, "")) or {})
+    Q6_K tables are read instead (every DeepSeek quant takes them from Saguaro's repo) - unless the shard is there whole
+    already, when the quant keeps its own tables (1214's Q5_K shard, read in place).  model: DS4 or DS4_1214."""
+    q = ((ds4_manifest(model).get("quants") or {}).get(DS4_QUANTS.get(quant, "")) or {})
     return Path(q["table"]).name if q.get("table") else None
 
 
@@ -8957,15 +8988,17 @@ def ds4_shards(d: Path) -> list:
     return sorted(p for p in d.glob("*.safetensors")) or sorted(p for p in d.glob("*.gguf"))
 
 
-def ds4_dir(a, models: Path, prev: dict, quant: str = "exl3") -> Path:
-    """The model's folder: --model-dir, else the folder of the DeepSeek setup before when it holds the same files
-    (its pack is inside it - its args' --pack folder, or the folder its installer recorded), else
-    <models folder>/DeepSeek-V4.1-Flash-1017 (a GGUF: .../DeepSeek-V4.1-Flash-1017-GGUF/<its folder>)."""
+def ds4_dir(a, models: Path, prev: dict, quant: str = "exl3", model: str = DS4) -> Path:
+    """The model's folder: --model-dir, else the folder of the DeepSeek setup before when it holds the same files of the
+    same model (its pack is inside it - its args' --pack folder, or the folder its installer recorded), else
+    <models folder>/DeepSeek-V4.1-Flash-1017 (a GGUF: .../DeepSeek-V4.1-Flash-1017-GGUF/<its folder>; 1214's:
+    .../DeepSeek-V4.1-Flash-1214-GGUF/<its folder>).  model: DS4 or DS4_1214 - the setup before is only reused for the
+    model it set up (its installer's "quant" names it), so a 1017 folder is never taken for 1214's."""
     if a.model_dir:
         return Path(a.model_dir).expanduser().resolve()
     args = prev.get("args") or []
     inst = prev.get("installer") or {}
-    if inst.get("ds4_quant", "exl3") == quant:
+    if inst.get("ds4_quant", "exl3") == quant and inst.get("quant", DS4) == model:
         cands = ([Path(args[args.index("--pack") + 1]).parent] if "--pack" in args[:-1] else []) + \
                 ([Path(inst["model_dir"])] if inst.get("model_dir") else [])
         for d in dict.fromkeys(cands):                 # (a setup again: the same files in place - no download;
@@ -8973,6 +9006,8 @@ def ds4_dir(a, models: Path, prev: dict, quant: str = "exl3") -> Path:
                 return d                               #  said and downloaded by ds4_model_step, only that)
     if quant in DS4_EXL3:
         return models / DS4_EXL3[quant]["dir"]
+    if model == DS4_1214:
+        return models / f"{DS4_1214}-GGUF" / DS4_QUANTS[quant]
     return models / (f"{DS4}-abliterated-GGUF" if quant in DS4_ABL else f"{DS4}-GGUF") / DS4_QUANTS[quant]
 
 
@@ -9008,16 +9043,17 @@ def ds4_link_engram(d: Path, m: dict, models: Path, prev: dict):
             break
 
 
-def ds4_model_step(a, d: Path, m: dict, announce: bool = True):
+def ds4_model_step(a, d: Path, m: dict, announce: bool = True, model: str = DS4):
     """The model's files in d (downloaded when they are not there): their list, or None when nothing was
-    downloaded.  announce=False: the step heading was printed already."""
+    downloaded.  announce=False: the step heading was printed already.  model: DS4 or DS4_1214 (the name the
+    messages and the download offer carry)."""
     if announce:
-        step(5, f"the model ({DS4})")
+        step(5, f"the model ({model})")
     files = [d / n for n in m["files"]]
-    if any(file_incomplete(m, f) for f in files) and not offer_download(a, DS4, d, files, m):
+    if any(file_incomplete(m, f) for f in files) and not offer_download(a, model, d, files, m):
         return None
     if m.get("format") == "ds4-gguf":
-        ok(f"{DS4} ({m['folder']}): {len(files)} files, {sum(f.stat().st_size for f in files) / 1e9:.1f} GB in {d}" +
+        ok(f"{model} ({m['folder']}): {len(files)} files, {sum(f.stat().st_size for f in files) / 1e9:.1f} GB in {d}" +
            (" - an earlier layout of its files, used as it is" if m.get("layout") == "earlier" else ""))
         if m.get("engram"):
             eg = sorted(m["engram"].glob("*.gguf"))
@@ -9030,9 +9066,9 @@ def ds4_model_step(a, d: Path, m: dict, announce: bool = True):
     conf = read_json(d / "config.json")
     method = (conf.get("quantization_config") or {}).get("quant_method")
     if conf.get("model_type") != "deepseek_v41" or method != "exl3":
-        fail(f"{d / 'config.json'}: a {conf.get('model_type')!r} model quantized as {method!r}, not {DS4} in EXL3 "
+        fail(f"{d / 'config.json'}: a {conf.get('model_type')!r} model quantized as {method!r}, not {model} in EXL3 "
              "(deepseek_v41, exl3)")
-    ok(f"{DS4}: {len(files)} files, {sum(f.stat().st_size for f in files) / 1e9:.1f} GB in {d}")
+    ok(f"{model}: {len(files)} files, {sum(f.stat().st_size for f in files) / 1e9:.1f} GB in {d}")
     if rotational(d):
         warn(f"{d} is on a spinning hard disk: the engine reads the Engram tables from it for every token - use an "
              "NVMe SSD (--models-dir)")
@@ -9164,6 +9200,9 @@ def write_config_ds4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path
     ask: the engine settings below, the thinking level and sampling, where the server listens and its key.  vision:
     whether the engine runs the vision tower (default: the EXL3 quant's own; a GGUF's when its pack has one)."""
     step(8, "the configuration and the start script")
+    # DeepSeek-V4.1-Flash-1214 (--model DeepSeek-V4.1-Flash-1214): the config carries 1214's identity - its own
+    # model_name (the API's id) and installer.quant (the model the ds4_dir / calibration readers tell apart from 1017's)
+    model = DS4_1214 if getattr(a, "model", None) == DS4_1214 else DS4
     port = a.port or 8080
     hip = pc.get("backend") == "hip"
     cfg_path = CN.locate(ROOT, "maya-ds4-hip" if hip else "maya-ds4")
@@ -9222,7 +9261,8 @@ def write_config_ds4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path
     ds4_state_profile(d, pack, old, args)
     cfg = {"exe": str(DS4_EXE), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            **({"backend": "hip"} if hip else {}),
-           "model_name": DS4_ABL_MODEL_NAME if quant in DS4_ABL else DS4_MODEL_NAME,
+           "model_name": (DS4_1214_MODEL_NAME if model == DS4_1214 else
+                          DS4_ABL_MODEL_NAME if quant in DS4_ABL else DS4_MODEL_NAME),
            "gpu": [g["index"] for g in pc["gpus"]],
            "sampling": dict(DS4_SAMPLING), "reasoning_effort": DS4_EFFORT,   # (the model's own, every setup)
            "lib_dirs": meta.get("lib_dirs") or old.get("lib_dirs") or [], "port": port}
@@ -9260,7 +9300,7 @@ def write_config_ds4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path
     if kept:
         ok("kept from the config before: " + ", ".join(kept))
     cfg["log"] = str(cfg_path.with_suffix(".log"))
-    cfg["installer"] = {"family": "deepseek", "models_dir": str(models), "quant": DS4, "ds4_quant": quant,
+    cfg["installer"] = {"family": "deepseek", "models_dir": str(models), "quant": model, "ds4_quant": quant,
                         "model_dir": str(d), **ds4_ram_installer(a), "written": time.strftime("%Y-%m-%d %H:%M")}
     cal = saved_calibration(cfg, any_context=True)     # --tp and the CPU threads tuned on this PC for this quant before
     if cal is not None and isinstance(cal.get("args"), dict):
@@ -9292,27 +9332,31 @@ def set_up_ds4(a, prev: dict) -> Path | None:
     quant = choose_ds4_quant(a, prev)
     if quant in ERNIE_QUANTS:                          # (--ds4-quant ernie-*: ERNIE on this same engine - its steps)
         return set_up_ernie(a, prev, quant)
+    # DeepSeek-V4.1-Flash-1214 (--model DeepSeek-V4.1-Flash-1214): the same engine and steps as 1017's, its own
+    # checkpoint's files (download_gguf.json's "DeepSeek-V4.1-Flash-1214" section), its own folder, its own chat
+    # template and its own DSpark drafter.  model tells the readers below which checkpoint to read.
+    model = DS4_1214 if getattr(a, "model", None) == DS4_1214 else DS4
     gguf = quant not in DS4_EXL3
     pc = check_pc(a, "deepseek", gguf, quant)          # 1
     step(2, "your choices")                            # 2
-    ok(f"files: {Q.shown('deepseek', quant)}" + (" (Project Maya's quant)" if quant in DS4_MAYA else
+    ok(f"files: {model if model != DS4 else Q.shown('deepseek', quant)}" + (" (Project Maya's quant)" if quant in DS4_MAYA else
                                                  " (a gated repo: your Hugging Face token)" if quant in DS4_ABL else
                                                  " (unsloth's GGUF)" if gguf else
                                                  f" (LibertAIDAI's EXL3 quant at {DS4_EXL3[quant]['bits']} bits)"))
     vram = sum(g.get("vram_gb", 0) for g in pc["gpus"])
     par = getattr(a, "parallel", None) or int(flag_value(prev_args, "--parallel") or 1)   # (--parallel: kept)
-    rec = ds4_recommended_context(vram, mem_gb()[0], ds4_memory_gb(quant), len(pc["gpus"]), par)
+    rec = ds4_recommended_context(vram, mem_gb()[0], ds4_memory_gb(quant, model), len(pc["gpus"]), par)
     ctx = choose_context(a, prev_ctx, DS4_CONTEXTS, rec)
     ok(f"context: {ctx} tokens" + (" (recommended for this PC's memory)" if ctx == rec else "") +
        (f", for each of {par} conversations at once (--parallel)" if par > 1 else ""))
-    a.ds4_rb = ds4_ram_question(a, vram, ds4_memory_gb(quant), mem_gb()[0], Q.shown("deepseek", quant),
+    a.ds4_rb = ds4_ram_question(a, vram, ds4_memory_gb(quant, model), mem_gb()[0], Q.shown("deepseek", quant),
                                 prev if (prev.get("installer") or {}).get("ds4_quant") == quant else {})
     models = models_folder(a, inst)
-    d = ds4_dir(a, models, prev, quant)
+    d = ds4_dir(a, models, prev, quant, model)
     ok(f"model folder: {d}")
     llama = tools_step(a, PY_PACKAGES + ["tokenizers"])   # 3 (the pack's Engram token map normalizes with it)
     meta = build_step(a, pc, llama, "maya-ds4")      # 4
-    m = ds4_gguf_model(quant) if gguf else ds4_model(quant)
+    m = ds4_gguf_model(quant, model) if gguf else ds4_model(quant)
     if not gguf:                                       # (the Engram tables from the other EXL3 quant's folder)
         ds4_link_engram(d, m, models, prev)
     old = ds4_earlier(m, d) if gguf else None          # (an earlier layout of the files, whole: used as it is)
@@ -9322,16 +9366,19 @@ def set_up_ds4(a, prev: dict) -> Path | None:
     if upgrade:
         ds4_upgrade_note(m, d)
     shared = None
-    look = gguf and old is None and quant not in DS4_ABL and quant != "maya-xs"
+    look = gguf and old is None and quant not in DS4_ABL and quant != "maya-xs" and model != DS4_1214
     if look:                                           # (its checks of the other model's tables print under the heading)
-        step(5, f"the model ({DS4})")
+        step(5, f"the model ({model})")
         shared = ds4_shared_tables(quant, d, models, m)
     if shared:                                         # (the same Q6_K tables are there: unsloth's UD-IQ3_S <-> Saguaro's)
         ok(f"{shared['what']}: {(m['download_gb'] - shared['model']['download_gb']):.0f} GB less to download")
         m = shared["model"]
     # every DeepSeek quant takes its n-gram tables from Saguaro's repo (Q6_K): unsloth's own table shard is left out unless
-    # it is there whole already (nothing is downloaded twice), Maya-XS's tables are not among its model shards
-    own_table = ds4_own_table(quant) if gguf and old is None and not shared and quant not in DS4_ABL + DS4_MAYA else None
+    # it is there whole already (nothing is downloaded twice), Maya-XS's tables are not among its model shards.
+    # 1214 keeps its own: its Q5_K table shard is the new checkpoint's (Saguaro's Q6_K pair is 1017-derived, the wrong
+    # tables for it), so its table shard is never trimmed for a shared set - it is downloaded / read in place.
+    own_table = (ds4_own_table(quant, model) if gguf and old is None and not shared
+                 and quant not in DS4_ABL + DS4_MAYA and model != DS4_1214 else None)
     if own_table and own_table in m["files"] and not (
             (d / own_table).is_file() and (d / own_table).stat().st_size == m["files"][own_table]):
         m = ds4_trim_files(m, [own_table])
@@ -9340,7 +9387,7 @@ def set_up_ds4(a, prev: dict) -> Path | None:
     tabled = gguf and old is None and bool(own_table or quant == "maya-xs" or (quant in DS4_ABL and m.get("table")))
     if tabled and not ds4_abl_engram_there(d, models):  # (the tables follow: room for them too)
         m = dict(m, also_gb=ds4_abl_engram_gb(), also_what="Saguaro's Q6_K n-gram tables, downloaded after it")
-    files = ds4_model_step(a, d, old or m, announce=not look)             # 5
+    files = ds4_model_step(a, d, old or m, announce=not look, model=model)             # 5
     if files is None:
         return None
     if gguf and old is None and not upgrade:
@@ -14458,6 +14505,14 @@ def model_option(a) -> str | None:
                         "one of them")
             a.ds4_quant = given if given == ERNIE_ALIAS else key
         a.model = ERNIE                                # (choose_family and the setup read it as ERNIE's)
+    if family == "deepseek" and key is None and a.model.strip().lower() in Q.DS4_1214_IDS:
+        given = getattr(a, "ds4_quant", None)           # (DeepSeek-V4.1-Flash-1214: its own UD-IQ2_XXS)
+        if given and given not in (DS4_1214_QUANT, "gguf-iq2_xxs"):
+            return (f"--model {a.model} is {DS4_1214}, whose one quant is UD-IQ2_XXS (--ds4-quant gguf-iq2_xxs), "
+                    f"but --ds4-quant says {given}: give one of them")
+        a.model = DS4_1214                             # (choose_family and the setup read it as 1214's)
+        a.ds4_quant = DS4_1214_QUANT                   # (its one quant; --ds4-quant gguf-iq2_xxs agrees)
+        return None
     if family == "ling":                               # (Ling-3.2-air: a Maya size by its id, or the model by its
                                                        #  name - a size whose files are not listed is named, not set
                                                        #  up; a GGUF of your own: --model-dir)

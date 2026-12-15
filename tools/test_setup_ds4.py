@@ -6,6 +6,7 @@ No GPU, no network.
     python -m unittest tools.test_setup_ds4 -v
 """
 from pathlib import Path
+import argparse
 import hashlib
 import http.server
 import json
@@ -1945,6 +1946,136 @@ class Drafting(unittest.TestCase):
         self.assertEqual(c["args"][-2:], ["--dflash", "/m/d.bin"])
         self.assertEqual(c["installer"]["draft"], "dflash2")
         self.assertFalse(maya.needs_speed_calibration(c))
+
+
+# DeepSeek-V4.1-Flash-1214's verified shard sizes + sha256 (ref/ds4-1214-shards-sha256.txt, checked on mangonel
+# 2026-12-14) - the manifest entry and the --import-model catalog are pinned to these.
+DS4_1214_SHARDS = {
+    "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf": (5782365, "a8c9b1b8f47f2fbc3075988a8018fc18a65bb927c86aad9315143db7c36544d0"),
+    "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00002-of-00006.gguf": (49955898528, "65de4f0f898ee8068f0817e8114f999dea63f4e06d51438632f0251a0f5627b0"),
+    "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00003-of-00006.gguf": (49950677152, "bc677326ac1815424a424648bba16b00c9af13b1282c3ba9f45067f1265dd993"),
+    "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00004-of-00006.gguf": (48971472032, "0ecbbb359fd4a513054055601ecd1b10b45d4fd8919960495f9aadeb7aafedb0"),
+    "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00005-of-00006.gguf": (16419623840, "0ad37bcc349a6b025b689431a88cf6c90e60b2e7aa1649ba186225444c588773"),
+    "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf": (135172021792, "f3bc6fdadc2a644899973fe3360753b521cf709faf2cf3b3d6ab8aea2efdc78e"),
+}
+DS4_1214_DRAFTER = ("dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf", 7976914912,
+                    "adb95a4eaf057dfbf5b7431e6479e56eaa83ca83af2587675de6d2f0d974c887")
+
+
+class Model1214(unittest.TestCase):
+    """DeepSeek-V4.1-Flash-1214: its own model id (--model DeepSeek-V4.1-Flash-1214), its own UD-IQ2_XXS pins in
+    download_gguf.json's "DeepSeek-V4.1-Flash-1214" section (the 6 shards' verified sizes + sha256, the table pin =
+    shard 6, memory_gb, its dflash drafter GGUF), found by --import-model, on saguaro-ds4 like 1017's - a new
+    checkpoint, not a new engine.  1017's pins and folder are untouched."""
+
+    def test_manifest_section(self):
+        man = json.loads(maya.DS4_GGUF_MANIFEST.read_text(encoding="utf-8"))
+        s = man[maya.DS4_1214_SECTION]
+        self.assertEqual((s["name"], s["repo"]), (maya.DS4_1214, "unsloth/DeepSeek-V4.1-Flash-1214-GGUF"))
+        q = s["quants"]["UD-IQ2_XXS"]
+        self.assertEqual(len(q["files"]), 6)
+        self.assertEqual(q["bytes"], sum(v[0] for v in q["files"].values()))
+        self.assertAlmostEqual(q["bytes"], 300475475709)
+        # the table pin: shard 6, the last one
+        self.assertRegex(q["table"], r"-%05d-of-%05d\.gguf$" % (6, 6))
+        self.assertEqual(q["memory_gb"], 166)
+        # the drafter file is listed
+        self.assertIn(DS4_1214_DRAFTER[0], s["drafter"]["files"])
+        self.assertEqual(tuple(s["drafter"]["files"][DS4_1214_DRAFTER[0]]), DS4_1214_DRAFTER[1:])
+
+    def test_every_shard_pinned_to_the_verified_values(self):
+        m = maya.ds4_gguf_model(maya.DS4_1214_QUANT, maya.DS4_1214)
+        self.assertEqual((m["format"], m["folder"], len(m["files"])), ("ds4-gguf", "UD-IQ2_XXS", 6))
+        self.assertEqual(m["repo"], "unsloth/DeepSeek-V4.1-Flash-1214-GGUF")
+        self.assertAlmostEqual(m["download_gb"], 300.5, delta=0.1)
+        for name, (size, sha) in DS4_1214_SHARDS.items():
+            self.assertEqual(m["files"][name], size, name)
+            self.assertEqual(m["sha256"][name], sha, name)
+        self.assertEqual(maya.ds4_memory_gb(maya.DS4_1214_QUANT, maya.DS4_1214), 166)
+        self.assertEqual(maya.ds4_own_table(maya.DS4_1214_QUANT, maya.DS4_1214),
+                         "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf")
+
+    def test_model_id_resolves(self):
+        self.assertEqual(maya.Q.resolve("DeepSeek-V4.1-Flash-1214"), ("deepseek", None))
+        self.assertEqual(maya.Q.resolve("ds4-1214"), ("deepseek", None))
+        self.assertEqual(maya.choose_family(args(model=maya.DS4_1214), {}), "deepseek")
+        # model_option sets the model and its one quant
+        a = args(model="DeepSeek-V4.1-Flash-1214")
+        self.assertIsNone(maya.model_option(a))
+        self.assertEqual(a.model, maya.DS4_1214)
+        self.assertEqual(a.ds4_quant, maya.DS4_1214_QUANT)
+        # a contradictory --ds4-quant is refused
+        a = args(model="DeepSeek-V4.1-Flash-1214", ds4_quant="gguf-q8")
+        self.assertIsNotNone(maya.model_option(a))
+
+    def test_folder_and_the_1017_one_is_not_reused(self):
+        models = Path("/m")
+        nsa = argparse.Namespace(model_dir=None)
+        self.assertEqual(maya.ds4_dir(nsa, models, {}, maya.DS4_1214_QUANT, maya.DS4_1214),
+                         models / "DeepSeek-V4.1-Flash-1214-GGUF" / "UD-IQ2_XXS")
+        self.assertEqual(maya.ds4_dir(nsa, models, {}, maya.DS4_1214_QUANT),
+                         models / "DeepSeek-V4.1-Flash-1017-GGUF" / "UD-IQ2_XXS")
+        # a setup before of 1017 (the same quant key) is not 1214's folder
+        prev = {"installer": {"ds4_quant": "gguf-iq2_xxs", "quant": maya.DS4, "model_dir": "/m/1017"}, "args": []}
+        self.assertNotEqual(maya.ds4_dir(nsa, models, prev, maya.DS4_1214_QUANT, maya.DS4_1214),
+                            Path("/m/1017"))
+
+    def test_import_model_finds_them(self):
+        """--import-model matches by size + sha256 (tools/maya_import.find): the catalog carries 1214's 6 shards and
+        its drafter at the places the setup uses, with the verified sizes and sha256, so the manager's files are found
+        whatever the downloader named them.  (The matcher reads the real files' sha256; this pins what it matches
+        against - the catalog - which is the part this change adds.)"""
+        models = Path(tempfile.mkdtemp())
+        try:
+            cat = maya.import_catalog(models)
+            by_rel = {e["rel"]: e for e in cat}
+            folder = "DeepSeek-V4.1-Flash-1214-GGUF/UD-IQ2_XXS"
+            for name, (size, sha) in DS4_1214_SHARDS.items():
+                e = by_rel.get(f"{folder}/{name}")
+                self.assertIsNotNone(e, name)
+                self.assertEqual(e["size"], size)
+                self.assertIn(sha, e["sha"])
+            drafter_rel = "DeepSeek-V4.1-Flash-1214-GGUF/dspark/" + DS4_1214_DRAFTER[0]
+            e = by_rel.get(drafter_rel)
+            self.assertIsNotNone(e)
+            self.assertEqual(e["size"], DS4_1214_DRAFTER[1])
+            self.assertIn(DS4_1214_DRAFTER[2], e["sha"])
+        finally:
+            shutil.rmtree(models, ignore_errors=True)
+
+    def test_import_matcher_takes_the_catalog_entries(self):
+        """The catalog entries feed maya_import.find's size + sha256 matcher: a file of a matching size is a candidate
+        and its sha256 decides (MI.find).  Driven here with a synthetic file over a one-entry catalog built the same
+        way import_catalog builds 1214's, so the matching path itself is exercised without the 300 GB files."""
+        import maya_import as MI
+        root = Path(tempfile.mkdtemp())
+        try:
+            src = root / "dl"
+            src.mkdir()
+            f = src / "whatever-the-downloader-named-it.gguf"
+            f.write_bytes(b"GGUF" + b"\0" * 64)          # (a GGUF by its magic; the size is what makes it a candidate)
+            size = f.stat().st_size
+            sha = MI.sha256_of(f)
+            cat = [{"label": "DeepSeek-V4.1-Flash-1214-GGUF/UD-IQ2_XXS",
+                    "rel": "DeepSeek-V4.1-Flash-1214-GGUF/UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+                    "size": size, "sha": [sha]}]
+            got = MI.find(src, cat)
+            self.assertEqual(len(got["found"]), 1)
+            self.assertEqual(got["found"][0][2], size)
+            self.assertEqual([e["rel"] for e in got["found"][0][3]], [cat[0]["rel"]])
+            # a different sha256 does not match
+            cat[0]["sha"] = ["0" * 64]
+            self.assertEqual(MI.find(src, cat)["found"], [])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_1017_untouched(self):
+        m = maya.ds4_gguf_model("gguf-iq2_xxs")
+        self.assertEqual(m["repo"], "unsloth/DeepSeek-V4.1-Flash-1017-GGUF")
+        self.assertEqual(m["revision"], "8a6ec9cf118e785a362ea94ee123c61c70553be6")
+        self.assertEqual(maya.ds4_memory_gb("gguf-iq2_xxs"), 166)
+        self.assertEqual(maya.ds4_own_table("gguf-iq2_xxs"),
+                         "DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf")
 
 
 if __name__ == "__main__":
