@@ -93,7 +93,53 @@ saguaro-ik2 at 610: clean.
 
 ## 3. sm_70 (Tesla V100, Volta) - plan item 2
 
-(to be filled by step 2)
+Volta has FP16 tensor cores (the m8n8k4 / wmma 16x16x16 shapes) and no INT8 tensor cores (those arrive with
+Turing, 7.5), no m16n8k8/m16n8k16, no cp.async, no TF32/BF16.  The audit below lists every INT8 mma and every
+FP16 mma path of the two engines and its gate; no gate was wrong, so none was changed.
+
+### 3.1 Every INT8 mma / int8 tensor-core path, and its gate (all >= 7.5)
+
+| path | instruction | compile gate | host gate | verdict |
+|---|---|---|---|---|
+| moe_fused.cu `expert_kernel` (the Q2_0 pack's fused prompt experts, SAGUARO_PF_FUSED) | m16n8k32 s8 (:194-197) on 80+; the same tile as four m8n8k16 s8 (:208-224) on 75-79 | `__CUDA_ARCH__ >= 750` (:181, :198, :230) | moe_fused.cu:645-660: `d.cc < 75` -> off; 75-79 also needs SAGUARO_PF_FUSED_SM75=1; the loaded image's ptxVersion must be >= 75 (80 on an 80+ card) | OK (>= 7.5) |
+| moe_fused_iq.cu `native_kernel` (the i-quant pack's fused prompt experts) | the same pair of shapes (:196-208, :225-240) | `__CUDA_ARCH__ >= 750` (:186, :217) | moe_fused_iq.cu:1542: `major < 8 && !(major == 7 && minor == 5 && SAGUARO_PF_FUSED_SM75=1)` -> off; :1427 ptxVersion >= 75 | OK (>= 7.5) |
+| qsa_prompt_attn.cu `prompt_attn_i8v3_kernel` (opt-in SAGUARO_PROMPT_ATTN_IMMA=1) | m16n8k32 s8 / u8 s8 (:1343, :1354) | `STRATA_PA_SM80`: `__CUDA_ARCH__ >= 800`, `__trap()` below (:53-59, :1340-1341, :1351-1352) | qsa_prompt_attn.cu:2740: `g_pa_imma == 1 && !turing` (80+ only) + the image check :2745-2763 | OK (>= 8.0; m16n8k32 s8/u8 is an 8.0 instruction, so the gate is exact, not merely safe) |
+| ds4_kernels.cu `index_score_tc_kernel` (the indexer's scores, opt-in SAGUARO_DS4_INDEX_TC / _SM75) | m16n8k32 s8 (:1555-1558) on 80+; four m8n8k16 s8 (:1560 ff) on 75-79 | `__CUDA_ARCH__ >= 750` (:1338) | ds4_kernels.cu:4783: `(major >= 8 && tc_ok) \|\| (is75 && tc75 > 0)`, is75 = 7.5+ | OK (>= 7.5) |
+
+The AMD side's int8 tensor-core paths (ds4's DS4_INDEX_WMMA v_wmma_i32_16x16x16_iu8, ds4_kernels.cu:1322-1329;
+the gfx11/gfx12 WMMA scorers) are HIP-only and outside this audit's NVIDIA scope.  No other int8 mma exists in
+either engine (a sweep of `mma.sync ... s8` over both trees returns exactly the four rows above).
+
+### 3.2 Every FP16 mma path, and its gate (Volta-class: available from 7.0)
+
+| path | instruction | compile gate | host gate | verdict |
+|---|---|---|---|---|
+| qsa_prompt_attn.cu `prompt_attn_v70_kernel` (the plan's qsa_prompt_attn_batch on Volta) | m8n8k4 f16 (:1751) - the one FP16 mma shape sm_70 has | `__CUDA_ARCH__ >= 700 && < 750` (:1740) | qsa_prompt_attn.cu:2671-2672, :2711, :2720, :2769: cc < 70 -> the FP32 kernel; 70-74 -> launch70 | OK (on at 7.0) |
+| qsa_prompt_attn.cu `mma16816` (the v1/v2 kernels' product) | m16n8k16 f16 on 80+; two m16n8k8 f16 on 75-79 (:66-82) | `__trap()` below 750 (:67-68) | the v1/v2 launches never run below 75 (70-74 take launch70 above) | OK (m16n8k8 is a 7.5 instruction) |
+| iq_kernels.cu `gemm_iq_f16_grouped_kernel` / `gemm_iq_f16_w2_kernel` (nvcuda::wmma f16 grouped prompt experts) | wmma 16x16x16 f16 | `__CUDA_ARCH__ >= 700` (:6278, :6493) | iq_kernels.cu:6613-6617: `major < 7` -> false | OK (on at 7.0) |
+| gdn_chunk.cu `gdn_chunk_wmma_kernel` (the chunked GDN recurrence) | wmma 16x16x16 f16 | `__CUDA_ARCH__ >= 700` (:252) | gdn_chunk.hpp:98-103 `gdn_chunk_path_of`: `cc != 70` -> 0 ("the measured tier, and the wmma instruction gate"); gdn_chunk.cu:629 `wmma_ok = cc == 70` | OK - V100-only by measurement, not a wrong gate: sm_75 has its own path (gdn_chunk_sm75.cuh, SAGUARO_GDN_CHUNKED_SM75=1) and 80+ keeps the recurrence |
+| ds4_iq.cu `set_tc_kernel` / ds4_gguf.cu `mx_set_tc_kernel` (the prompt expert sets, wmma f16) | wmma 16x16x16 f16 | `__trap()` below 700 (ds4_iq.cu:1240-1241, ds4_gguf.cu:1012-1013) | tc_ok: ds4_iq.cu:1684-1710 / ds4_gguf.cu:1384-1407, CUDA `major >= 7` | OK (on at 7.0) |
+| ds4_kernels.cu `sparse_attn_v7_kernel` / `sparse_attn_v7t4_kernel` (the prompt attention's FP16 tensor cores) | wmma f16 | `__CUDA_ARCH__ >= 700` (:4963, :5197) | attn_v7_now :5426-5447 / attn_v7t4_now :5450-5471: `p.major == 7` (v7t4 also SAGUARO_DS4_ATTN_V7_T4=1) | OK (7.x; 80+ takes sparse_attn_mma_kernel, section 5) |
+| qsa_select.cu `block_scores_sm75_kernel` (the FP16 hi/lo block scorer) | m16n8k8 f16 (:389 ff) | `__CUDA_ARCH__ >= 750` (:419, :428) | qsa_select.cu:2383-2404: opt-in SAGUARO_SELECT_SM75=1, below sm_75 -> "not used" | OK (m16n8k8 f16 is a 7.5 instruction; not an sm_70 path by instruction, correctly not offered there) |
+
+`SAGUARO_EMULATE_CC` counts in the host gates that read it through strata::cc_major_of / cc_minor_of
+(moe_fused.cu:649, moe_fused_iq.cu:1537-1539, qsa_prompt_attn.cu:2668); the compile-time gates are per build
+pass and emulation cannot move them (the image checks above are the backstop).
+
+### 3.3 The sm_70 table
+
+The plan's "add an sm_70 table if none exists (with the shared decode family)": one exists and is wired.
+`kIlRows_70` (native_mmvq.cu:3436-3441) - the interleaved decode kernels' rows-a-warp table, read off
+mmvq_il_parity --bench on a V100-SXM2-32GB (PR 1401, the same 3% rule) - carries the shared decode family's four
+types (IQ4_XS 23, Q4_K 12, Q5_K 13, Q6_K 14, exactly kIlRowsShared's set, :3421-3426), is registered in kIlArch
+(:3587), and sm_70 cards take it by default: il_arch_ok allows `(major == 7 && minor == 0 && sm70_opt_in())`
+(:3711), SAGUARO_SM70_TABLE unset or != 0 (:3693, on by default since K1; =0 keeps native_mmvq's kernels).  No
+row was added: the table's rows are card-measured facts and there is no V100 on this box; the plan's own clause
+("if none exists") does not fire.  The card confirmation rides the manager's V100 list (native_mmvq.cu:3690-3692).
+
+The nv_defaults per-architecture env table has no sm_70 entry (nv_default_env answers empty for 7.0, pinned by
+nv_defaults_test.cpp:35) and none was added: a row is a switch measured faster on that card with bitwise-equal
+tokens (nv_defaults.cpp:3-7), and nothing was measured on a V100 in this run.
 
 ## 4. sm_75 (Tesla T4 / RTX 20, Turing) - the baseline the plan keeps
 
