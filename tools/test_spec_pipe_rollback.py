@@ -461,6 +461,17 @@ class CardCheckShape(unittest.TestCase):
         self.assertIsNotNone(summary)
         self.assertEqual([int(g) for g in summary.groups()], [354, 41, 233, 66])
 
+    def test_the_tool_calls_its_own_max_context_of(self):
+        """The review's blind spot, pinned: the tool's call site once carried a copy-pasted `cardrun.`
+        prefix for a function cardrun.py does not define (AttributeError on every run, invisible here
+        because run_arm never executes off-card).  The tool must call its OWN max_context_of."""
+        src = (ROOT / "tools" / "card_tests" / "spec_pipe_exact.py").read_text(encoding="utf-8")
+        self.assertNotIn("cardrun.max_context_of", src)
+        self.assertIn("mc = max_context_of(", src)
+        sys.path.insert(0, str(ROOT / "tools" / "card_tests"))
+        import spec_pipe_exact as tool                     # noqa: PLC0415
+        self.assertTrue(callable(tool.max_context_of))
+
     def test_the_tool_compiles_and_arms_are_off_on(self):
         import py_compile                                    # noqa: PLC0415
         py_compile.compile(str(ROOT / "tools" / "card_tests" / "spec_pipe_exact.py"), doraise=True)

@@ -141,7 +141,7 @@ def run_arm(name: str, cfg: dict, prompts: list, out: Path, port: int, exe: str 
     sess.mkdir(exist_ok=True)
     cfg_path = out / "config.json"
     cfg_path.write_text(json.dumps(tc, indent=1), encoding="utf-8")
-    mc = cardrun.max_context_of(tc.get("args") or [])
+    mc = max_context_of(tc.get("args") or [])
     srv = cardrun.CardServer(cfg_path, port, out)
     try:
         srv.start()
