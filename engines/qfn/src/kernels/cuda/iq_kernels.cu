@@ -4755,10 +4755,6 @@ bool sm75_mma_fits(const NativeExpertLayout& L, cudaStream_t s) {
     return true;                             // card test's proof is the launch's, not the query's
 }
 
-void native_expert_set_sm75_mma(int on) { g_sm75_mma = on != 0; }
-int native_expert_sm75_mma() { return sm75_mma_mode() ? 1 : 0; }
-bool native_expert_sm75_mma_takes(const NativeExpertLayout& L) { return sm75_mma_fits(L, nullptr); }
-
 #if !defined(__HIPCC__)
 namespace {
 
@@ -6354,6 +6350,10 @@ bool native_expert_expdec_takes(const NativeExpertLayout& L, bool& gu, bool& dow
     down = expdec_down_ok(L);
     return gu || down;
 }
+
+void native_expert_set_sm75_mma(int on) { g_sm75_mma = on != 0; }
+int native_expert_sm75_mma() { return sm75_mma_mode() ? 1 : 0; }
+bool native_expert_sm75_mma_takes(const NativeExpertLayout& L) { return sm75_mma_fits(L, nullptr); }
 
 void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* grp_start,
                            const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups,
