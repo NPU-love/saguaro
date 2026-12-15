@@ -2230,6 +2230,20 @@ struct Model::Impl {
     std::thread service;
     std::atomic<bool> quit{false};
     bool sync_decode = std::getenv("SAGUARO_DS4_SYNC") != nullptr;
+    // port-ds4-zero-copy-combine (the DS4 half of QFN's SAGUARO_ZERO_COPY_COMBINE,
+    // engines/qfn/src/core/verify.cpp:454-462): the host-routed decode's combine reads the CPU lane's weighted part
+    // straight out of the pinned h_part block instead of a cudaMemcpyAsync into d.cpu_part first, so that layer's H2D
+    // copy and the VRAM round-trip are gone - as QFN's removes its copy_rows_from_mapped launch and its parts_out
+    // VRAM round-trips.  The async path needs no switch: its CPU part already arrives in the host-mapped Resp block
+    // and exl3's moe_down / win_experts read it in place (src/kernels/cuda/exl3.cu:963-966).  The prompt path's
+    // moe_combine is all-device already (run_set streams the CPU-lane experts into VRAM), so there is nothing there
+    // to remove.  ERNIE-5.5's ernie_moe has the same shape (h_part -> d.e_cpu -> ernie_combine) and is left alone:
+    // a different model, outside this brief.  Opt-in until the card A/B: the exact class (the same values the copy
+    // moved, added in the same order), but a kernel reading its operand over PCIe is not free, and QFN measured
+    // +0.6 % on 4x T4 and +1.1 % on an RX 9070 XT (byte-identical on both) against noise on a P40.  SAGUARO_DS4_SYNC
+    // (or DS4_ASYNC_T < 16) gates the path itself
+    bool zc_combine = std::getenv("SAGUARO_DS4_ZERO_COPY_COMBINE") != nullptr &&
+                      std::atoi(std::getenv("SAGUARO_DS4_ZERO_COPY_COMBINE")) != 0;
     // a window of one through moe_gate_up / moe_down (DS4_MOE_TOKEN=0: win_experts, whose down rows run
     // before the wait for the CPU lane - the same bits, no faster)
     bool moe_token_path = std::getenv("SAGUARO_DS4_MOE_TOKEN") == nullptr || std::atoi(std::getenv("SAGUARO_DS4_MOE_TOKEN")) != 0;
@@ -5609,8 +5623,11 @@ struct Model::Impl {
         // the host side of the CPU lane and the Engram rows
         const int cols = (pk.eg_ngram - 1) * pk.eg_heads;
         const size_t hpk = (size_t) (g.ernie ? kErniePicks : kPicks);   // (ERNIE-5.5's picks: its own stride)
+        // (SAGUARO_DS4_ZERO_COPY_COMBINE: h_part host-mapped, the combine reading it where it lies - the host and
+        //  every device see the same address, as ns_alloc's mapped registration and cudaHostAlloc's both promise)
         if (!halloc(h_x, (size_t) kWin * g.dim, err) || !halloc(h_w, (size_t) kWin * hpk, err) ||
-            !halloc(h_part, (size_t) kWin * g.dim, err) || !halloc(h_idx, (size_t) kWin * hpk, err) ||
+            !(zc_combine ? hmap(h_part, (size_t) kWin * g.dim, err) : halloc(h_part, (size_t) kWin * g.dim, err)) ||
+            !halloc(h_idx, (size_t) kWin * hpk, err) ||
             !halloc(h_emb, (size_t) std::max(kWin, chunk) * g.dim, err) ||
             !halloc(h_eg, (size_t) std::max(1, pk.eg_layers) * eg_cap * cols * (pk.eg_hd + pk.eg_hd / 32) + 64, err))
             return false;
@@ -28356,9 +28373,15 @@ struct Model::Impl {
                 for (int e = 0; e < D; ++e) o[e] += wv * y[e];
             }
             st.cpu_ms += now_ms() - tc;
-            CK(cudaMemcpyAsync(d.cpu_part, h_part, (size_t) T * D * 4, cudaMemcpyHostToDevice, s));
+            // (SAGUARO_DS4_ZERO_COPY_COMBINE: no copy into d.cpu_part - the combine below reads h_part where the CPU
+            //  lane wrote it.  The fence is the publish's: the block's stores ordered before the launch that reads
+            //  them, as the service thread's release fence before its seq is.  What ordered h_part's rewrite against
+            //  this layer's reads was the copy sitting in the stream; with it gone, the next layer's route D2H copies
+            //  and their cudaEventSynchronize(d.ev) still follow this combine in s, so the rewrite stays after it)
+            if (zc_combine) std::atomic_thread_fence(std::memory_order_seq_cst);
+            else CK(cudaMemcpyAsync(d.cpu_part, h_part, (size_t) T * D * 4, cudaMemcpyHostToDevice, s));
         }
-        combine(d.ed, ents.empty() ? nullptr : d.cpu_part, d.sh_out, cm, T, D, d.moe_out, s);
+        combine(d.ed, ents.empty() ? nullptr : (zc_combine ? h_part : d.cpu_part), d.sh_out, cm, T, D, d.moe_out, s);
         if (hs) CK(cudaStreamWaitEvent(s, d.hc_done, 0));
         ablate(d, d.moe_out, T, s);
         hc_post(d.moe_out, d.h, d.f_post, d.f_comb, D, H, T, d.h2, s);
