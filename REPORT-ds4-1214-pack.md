@@ -24,7 +24,8 @@ harness and synthetic GGUFs - and what only the real files can settle is named a
 - the 6 UD-IQ2_XXS shards by size + sha256, `bytes` 300475475709;
 - `table` = shard 6 (`...-00006-of-00006.gguf`, the Q5_K Engram table) - the setup's Engram rule keys on the pinned
   SIZE, so 1214's own Q5_K shard is what Saguaro keeps, never the 1017-derived Q6_K pair (the bringup's warning);
-- `memory_gb` 166 (300.5 GB less the 165.3 GB table shard);
+- `memory_gb` 166 (ceil of the 165.3 GB the other five shards hold - the 300.5 GB less the 135.2 GB table shard -
+  the manifest's own rule, as 1017's UD-IQ2_XXS takes: rest 165.303 -> 166);
 - `drafter.files`: `dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf`, 7976914912 B, sha256 `adb95a4e...`.
 
 `saguaro.py`: `DS4_1214 = "DeepSeek-V4.1-Flash-1214"`, `DS4_1214_SECTION`, `DS4_1214_QUANT = "gguf-iq2_xxs"`,
