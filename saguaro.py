@@ -8468,11 +8468,51 @@ def ds4_alt_drafter() -> dict | None:
             "download_gb": sum(v[0] for v in files.values()) / 1e9, "json": dr["json"]}
 
 
-def ds4_drafter_step(a, d: Path, quant: str | None = None) -> bool:
+def ds4_1214_drafter_model() -> dict:
+    """DeepSeek-V4.1-Flash-1214's own DSpark drafter (download_gguf.json's 1214 / "drafter": unsloth's Q8_0 GGUF of it,
+    architecture dflash, no embeddings or LM head - it borrows the trunk's) as offer_download's form."""
+    man = (read_json(DS4_GGUF_MANIFEST).get(DS4_1214_SECTION) or {}).get("drafter") or {}
+    if not man.get("files"):
+        fail(f"{DS4_GGUF_MANIFEST} is missing or damaged", "restore it (git checkout tools/ds4/download_gguf.json)")
+    return {"about": "DeepSeek-V4.1-Flash-1214's DSpark drafter (it drafts a few tokens at a time for the model to "
+                     "check: faster answers on PCs where that pays), unsloth's GGUF of DeepSeek's own - converted to "
+                     "the pack's formats by tools/ds4/drafter_pack_gguf.py",
+            "format": "ds4-drafter", "repo": man["repo"], "revision": man.get("revision", ""), "folder": "",
+            "files": {k: v[0] for k, v in man["files"].items()},
+            "sha256": {k: v[1] for k, v in man["files"].items()},
+            "download_gb": sum(v[0] for v in man["files"].values()) / 1e9}
+
+
+def ds4_1214_drafter_step(a, d: Path) -> bool:
+    """1214's DSpark drafter: unsloth's dflash GGUF, in d (the model folder's own dspark/ - a flat folder has no
+    per-repo parent to share one in) when it is not there yet, downloaded then converted to dspark.bin + dspark.json
+    (drafter_pack_gguf.py - the formats pack_gguf.py --drafter reads).  The dflash GGUF is left beside them (it is the
+    pinned source, not the setup's own download).  False: not there (not downloaded): the model runs without it."""
+    if (d / "dspark.bin").is_file() and (d / "dspark.json").is_file():
+        ok(f"the DSpark drafter: {d / 'dspark.bin'}")
+        return True
+    m = ds4_1214_drafter_model()
+    dflash = [d / n for n in m["files"]]
+    if any(file_incomplete(m, f) for f in dflash) and not offer_download(a, "the DSpark drafter", d, dflash, m):
+        warn("the DSpark drafter was not downloaded: the model runs without it")
+        return False
+    say("  Converting the drafter to the pack's formats (the same values; under a minute) ...")
+    run([sys.executable, str(ROOT / "tools" / "ds4" / "drafter_pack_gguf.py"),
+         "--dflash", str(dflash[0]), "--out", str(d)])
+    if not (d / "dspark.bin").is_file():
+        fail("the drafter's conversion did not write dspark.bin", "the reason is in the messages above")
+    ok(f"the DSpark drafter: {d / 'dspark.bin'}")
+    return True
+
+
+def ds4_drafter_step(a, d: Path, quant: str | None = None, model: str = DS4) -> bool:
     """The DSpark drafter in d (beside the GGUFs' folders, shared by both): downloaded when it is not there, then made
     the GGUF path's formats (tools/ds4/drafter_pack.py: dspark.bin) - its three shards are removed after that.  A quant
     with its own drafter (ds4_quant_drafter) gets that one instead, and SAGUARO_DS4_DRAFTER=<name> (ds4_alt_drafter)
-    wins over both while the cards compare drafters.  False: not there (not downloaded): the model runs without it."""
+    wins over both while the cards compare drafters.  1214 (model): unsloth's dflash GGUF instead, converted by
+    drafter_pack_gguf.py (ds4_1214_drafter_step).  False: not there (not downloaded): the model runs without it."""
+    if model == DS4_1214:
+        return ds4_1214_drafter_step(a, d)
     alt = ds4_alt_drafter()
     if alt is not None:
         want = [d / n for n in alt["files"]]
@@ -9415,11 +9455,18 @@ def set_up_ds4(a, prev: dict) -> Path | None:
             return None
     if shared:
         engram, without = ds4_share_step(shared), shared["without"]
-    drafter = gguf and ds4_drafter_step(a, d.parent / "dspark", quant)   # (the EXL3 quant has its own)
+    # 1214: the drafter is the model's own dflash GGUF, converted into the model folder's dspark/ (a flat folder has
+    # no per-repo parent to share one in); every other DeepSeek: the shared dspark/ beside the quants' folders.
+    dspark = d / "dspark" if model == DS4_1214 else d.parent / "dspark"
+    drafter = gguf and ds4_drafter_step(a, dspark, quant, model)   # (the EXL3 quant has its own)
     # the drafter the pack is built with: SAGUARO_DS4_DRAFTER's one when set, else the quant's own (Maya-XS: its
-    # 2-bit one beside the shared 8 GB), else the shared one (dj None: the pack takes dspark/dspark.json)
+    # 2-bit one beside the shared 8 GB), else the shared one (dj None: the pack takes dspark/dspark.json).  1214: the
+    # converted dflash drafter, named explicitly - the pack's default is the parent's dspark/, not the model's own.
     own = (ds4_alt_drafter() or ds4_quant_drafter(quant)) if gguf else None
-    dj = d.parent / "dspark" / own["json"] if own is not None and drafter else None
+    if model == DS4_1214:
+        dj = dspark / "dspark.json" if drafter else None
+    else:
+        dj = dspark / own["json"] if own is not None and drafter else None
     pack = ds4_pack_step(a, d, gguf, engram=engram, files=files, drafter=dj, without=without, model=model)   # 6
     if gguf:                                           # 7 (DeepSeek's checkpoint's tower, added to the pack)
         vision = ds4_vision_step(a, pc, d, mmproj=quant in DS4_UD)   # (UD quants: unsloth's mmproj, the same tower)

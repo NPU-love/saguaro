@@ -2136,5 +2136,69 @@ class PackTemplate(unittest.TestCase):
         self.assertTrue(safetensors[1].endswith("pack.py"))
 
 
+class Drafter1214(unittest.TestCase):
+    """Step 3: 1214's DSpark drafter - unsloth's dflash GGUF (download_gguf.json's 1214 / drafter), downloaded then
+    converted by tools/ds4/drafter_pack_gguf.py into the model folder's own dspark/ (ds4_drafter_step's 1214 branch)."""
+    DFLASH = "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf"
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.quiet = [patch.object(maya, n, lambda *a, **k: None) for n in ("say", "ok", "warn")]
+        for p in self.quiet:
+            p.start()
+
+    def tearDown(self):
+        for p in self.quiet:
+            p.stop()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_the_manifest_pins_the_dflash_gguf(self):
+        m = maya.ds4_1214_drafter_model()
+        self.assertEqual(m["format"], "ds4-drafter")
+        self.assertEqual(m["repo"], "unsloth/DeepSeek-V4.1-Flash-1214-GGUF")
+        self.assertEqual(m["files"], {self.DFLASH: 7976914912})
+        self.assertEqual(m["sha256"][self.DFLASH],
+                         "adb95a4eaf057dfbf5b7431e6479e56eaa83ca83af2587675de6d2f0d974c887")
+
+    def test_the_step_converts_the_dflash_gguf(self):
+        d = self.dir / "dspark"
+        d.mkdir()
+        cmds = []
+
+        def fake_run(cmd, *a, **k):
+            cmds.append(cmd)
+            (d / "dspark.bin").write_bytes(b"\0" * 16)          # (what drafter_pack_gguf.py writes)
+            (d / "dspark.json").write_text("{}", encoding="utf-8")
+
+        with patch.object(maya, "file_incomplete", lambda m, f: False), \
+                patch.object(maya, "run", fake_run), \
+                patch.object(maya, "offer_download", lambda *a, **k: True):
+            self.assertTrue(maya.ds4_drafter_step(args(), d, maya.DS4_1214_QUANT, maya.DS4_1214))
+        self.assertEqual(len(cmds), 1)
+        self.assertTrue(cmds[0][1].endswith("drafter_pack_gguf.py"))
+        self.assertIn("--dflash", cmds[0])
+        self.assertEqual(cmds[0][cmds[0].index("--dflash") + 1], str(d / self.DFLASH))
+        self.assertEqual(cmds[0][cmds[0].index("--out") + 1], str(d))
+
+    def test_the_step_does_not_convert_twice(self):
+        d = self.dir / "dspark"
+        d.mkdir()
+        (d / "dspark.bin").write_bytes(b"\0")
+        (d / "dspark.json").write_text("{}", encoding="utf-8")
+        with patch.object(maya, "run", lambda *a, **k: self.fail("an already-converted drafter is not rebuilt")):
+            self.assertTrue(maya.ds4_drafter_step(args(), d, maya.DS4_1214_QUANT, maya.DS4_1214))
+
+    def test_1017_does_not_take_the_dflash_branch(self):
+        """model defaults to 1017: ds4_drafter_step routes nowhere near the 1214 dflash converter (the wiring's only
+        new branch is taken for DS4_1214 alone), so 1017's own drafter path is untouched."""
+        d = self.dir / "dspark"
+        d.mkdir()
+        (d / "dspark.bin").write_bytes(b"\0")
+        (d / "dspark.json").write_text("{}", encoding="utf-8")
+        with patch.object(maya, "ds4_1214_drafter_step",
+                          lambda *a, **k: self.fail("1017 must not take the 1214 dflash branch")):
+            self.assertTrue(maya.ds4_drafter_step(args(), d))
+
+
 if __name__ == "__main__":
     unittest.main()
