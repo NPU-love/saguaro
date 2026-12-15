@@ -7227,6 +7227,41 @@ int main(int argc, char** argv) {
                               : std::max(strata::program::batch_groups::piped_mtp_group_rows(
                                              o.batch / n_groups, pm_drafts, strata::kernels::kVerifyMaxT),
                                          batch_mtp ? std::min(o.spec, (int) strata::kernels::kVerifyMaxT) : 1);
+    // SAGUARO_SPEC_PIPE=1: a conversation alone on a layer split over two cards.  While its window runs on the second
+    // card the first one runs the next, made of guesses that suppose every row of it right; a wrong guess is taken back.
+    // (the patch read the names through an env_int(name, default) lambda; the house read shape is the literal
+    // getenv of each name - the switch table's scan (tools/gen_env_switch_table.py) and the repeatable review's
+    // (tools/test_repeatable_switches.py) both see that shape only - so the lambdas take the value read here)
+    auto env_int = [](const char* v, int d) { return v != nullptr && v[0] != '\0' ? std::atoi(v) : d; };
+    const bool spec_pipe = env_int(std::getenv("SAGUARO_SPEC_PIPE"), 0) != 0 && grouped && batch_mtp && n_groups == 2 && stages.size() == 1;
+    const int spec_rows = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_ROWS"), 4), 2, (int) strata::kernels::kVerifyMaxT);
+    const int spec_chain = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_CHAIN"), 7), 1, (int) strata::kernels::kVerifyMaxT - 1);
+    auto env_f = [](const char* v, float d) { return v != nullptr && v[0] != '\0' ? (float) std::atof(v) : d; };
+    const float spec_gate = env_f(std::getenv("SAGUARO_SPEC_PIPE_GATE"), 0.69f);
+    const int spec_copy_rows = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_COPY_ROWS"), 8), 2, (int) strata::kernels::kVerifyMaxT);
+    const int spec_copy = env_int(std::getenv("SAGUARO_SPEC_PIPE_COPY"), 6);   // the shortest match whose text is guessed from (0: never)
+    // SAGUARO_SPEC_PIPE_ADAPT=x (0: off): below a draft acceptance of x (its running mean), the window ahead takes
+    // SAGUARO_SPEC_PIPE_ROWS_LO rows at SAGUARO_SPEC_PIPE_GATE_LO - short and often where the drafts are often wrong
+    const float spec_adapt = env_f(std::getenv("SAGUARO_SPEC_PIPE_ADAPT"), 0.0f);
+    const int spec_rows_lo = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_ROWS_LO"), 2), 2, (int) strata::kernels::kVerifyMaxT);
+    const float spec_gate_lo = env_f(std::getenv("SAGUARO_SPEC_PIPE_GATE_LO"), 0.2f);
+    // The startup line (the card test's proof it ran, the route window's shape): ACTIVE when the window ahead runs,
+    // else SAGUARO_SPEC_PIPE=1 says which gate refuses it - one reason each, in the order the gates run above.
+    if (env_int(std::getenv("SAGUARO_SPEC_PIPE"), 0) != 0) {
+        if (spec_pipe)
+            std::fprintf(stderr, "saguaro generate: SAGUARO_SPEC_PIPE: ACTIVE - a conversation alone on the two-card "
+                                 "layer split: the next window starts on the first card from the MTP drafts (or copied "
+                                 "text) while the second card finishes the current one; a wrong guess is rolled back "
+                                 "(the verdict gates every row, so the tokens are the same)\n");
+        else
+            std::fprintf(stderr, "saguaro generate: SAGUARO_SPEC_PIPE is on but not taken - %s\n",
+                         !grouped ? "the batch is not grouped over cards (it needs --batch 2 or more in more than "
+                                     "one group: the layer split)"
+                         : !batch_mtp ? "--batch-mtp is off (the window ahead is made of MTP drafts)"
+                         : n_groups != 2 ? "the split has more than two groups (the patch handles two cards today)"
+                         : stages.size() != 1 ? "the split runs over several stage pairs (it needs exactly one)"
+                                              : "an unknown gate");
+    }
     // what a decode window may carry (window_plan.hpp)
     strata::program::window_plan::Limits plan_limits;
     plan_limits.rows = pm_group_rows;
@@ -7426,13 +7461,13 @@ int main(int argc, char** argv) {
                 // verifies in (MtpDrafter::load takes at most kVerifyMaxT rows); a wider --spec would end the
                 // start here, at "batch MTP slot N: mtp: max_t out of range" below.
                 if (!d->load(o.mtp, draft_geometry, *bslot_ss.back()[(size_t) b],
-                             strata::program::batch_groups::slot_drafter_rows(o.spec, strata::kernels::kVerifyMaxT),
+                             strata::program::batch_groups::slot_drafter_rows(spec_pipe ? (int) strata::kernels::kVerifyMaxT : o.spec, strata::kernels::kVerifyMaxT),
                              err, o.mtp_window, &mtp)) {
                     std::fprintf(stderr, "saguaro generate: batch MTP slot %d: %s%s\n", b, err.c_str(),
                                  vram_free_note().c_str());
                     return 1;
                 }
-                d->set_max_drafts(std::max(plan_limits.mtp_alone, plan_limits.mtp_shared));
+                d->set_max_drafts(std::max({plan_limits.mtp_alone, plan_limits.mtp_shared, spec_pipe ? spec_chain : 0}));
                 d->set_ple_session(bslot_ss[0][(size_t) b].get());
                 // SAGUARO_KV_HOST_ELASTIC: its host copy follows the slot's (backed now for what the slot already is)
                 strata::core::SessionState& owner = *bslot_ss.back()[(size_t) b];
@@ -16399,6 +16434,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             int32_t x = 0;                 ///< the token the next window feeds (not yet in the slot's state)
             std::array<int32_t, strata::kernels::kVerifyMaxT> draft{}; ///< the slot's next MTP proposal
             bool draft_ready = false;
+            bool spec_set = false;         ///< ... and spec_sure is final
+            int spec_sure = 0;             ///< SAGUARO_SPEC_PIPE: drafts landed that clear the gate, the round maybe still running
+            float spec_acc = 0.75f;        ///< SAGUARO_SPEC_PIPE_ADAPT: the running mean of its windows' draft acceptance
             int n_draft = 1;               ///< SAGUARO_PIPED_MTP: how many of `draft` are proposals
             int64_t p = 0;                 ///< its position
             int64_t produced = 0, max_new = 0;
@@ -16672,7 +16710,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (!sl.draft_ready) return m;
             m.draft = sl.draft.data();
             m.n_draft = sl.n_draft;
-            m.n_sure = std::min(sl.n_draft, slot_mtp[(size_t) b]->sure_drafts());
+            m.n_sure = std::min(sl.n_draft, spec_pipe ? sl.spec_sure : slot_mtp[(size_t) b]->sure_drafts());
             return m;
         };
         // a window of one conversation as the draft policy learns from it: its rows and what they cost.  Not one beside a
@@ -18669,6 +18707,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             int round_kept = 0;
             int drafting = 0;               ///< slots whose drafts are running (dpend): its next window waits for them
             bool dpend[strata::kernels::kVerifyMaxT] = {};
+            int ahead = -1;                 ///< SAGUARO_SPEC_PIPE: the group whose window supposes this one's rows right
+            bool doomed = false;            ///< ... this window's guesses were wrong: it ends with its stage
             bool dpass = false;             ///< SAGUARO_MTP_DRAFT_PASSES: its drafts in flight run as the runner's pass round
             Clock::time_point started, picked, landed{};   ///< first launch, picks in, drafts in
             bool lane = false;              ///< its window holds a prompt's rows (SAGUARO_FAST_LANE)
@@ -18676,6 +18716,10 @@ vs.d_skip_usage = gs.d_skip_usage;
         };
         std::vector<PGroup> pg((size_t) (o.batch > 0 ? n_groups : 0));
         std::vector<int> stage_group((size_t) n_pipe, -1);
+        long long sp_launched = 0, sp_kept = 0, sp_copy = 0, sp_no_draft = 0, sp_differs = 0;
+        double st_ms[2][9] = {}; long long st_n[2][9] = {};   // a window's time on a stage by its rows
+        Clock::time_point st_t0[2];
+        if (spec_pipe) for (int k = 0; k < n_pipe; ++k) stage_verifier(k).set_spec_pipe(true);
         // the slots each group holds, group-major: member t of group gi is slot gi * GS + t until SAGUARO_REGROUP trades
         // two
         std::vector<int> gmem(pg.size() * (size_t) GS);
@@ -18879,8 +18923,38 @@ vs.d_skip_usage = gs.d_skip_usage;
                         fl_dump_first(vk, L.first[t], pr, "path");
                     }
                 }
+            bool sp_ok = false;
+            if (spec_pipe && L.S > 0) {
+                const int b = L.rows[0];
+                PGroup& H = pg[(size_t) grp_of[(size_t) b]];
+                for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t)   // a round still running guessed past this window
+                    if (H.dpend[t] && H.slot[t] == b && slot_mtp[(size_t) b]->draft_live()) {
+                        slot_mtp[(size_t) b]->draft_cancel();
+                        H.dpend[t] = false;
+                        --H.drafting;
+                    }
+            }
+            if (G.ahead >= 0) {
+                PGroup& N = pg[(size_t) G.ahead];
+                const int b = L.rows[0];
+                bool nf = false;
+                for (int r = 0; r < L.S; ++r) nf = nf || vk.nonfinite_in(r);
+                sp_ok = !nf && !bs[(size_t) b].stop && keep[(size_t) b] == L.S && outb[L.S - 1] == N.lay.tok[0];
+                G.ahead = -1;
+                if (sp_ok) {
+                    ver.spec_accept(G.hbase);
+                    ++sp_kept;
+                } else {
+                    if (!ver.spec_rollback(G.hbase, N.hbase, L.drafts ? -1 : b, err)) { std::printf("ERR %s\n", err.c_str()); return false; }
+                    if (stage_group[0] == (int) (&N - pg.data())) N.doomed = true;   // (it ends with its stage)
+                    else {
+                        N.inflight = false;
+                        if (drive.d.pf != nullptr) drive.d.pf->decoding.fetch_sub(N.lay.active, std::memory_order_relaxed);
+                    }
+                }
+            }
             if (L.drafts)
-                for (int k = 0; k < n_pipe; ++k)
+                for (int k = sp_ok ? 1 : 0; k < n_pipe; ++k)
                     if (!stage_verifier(k).commit_deferred(G.hbase, keep.data(), err)) { std::printf("ERR %s\n", err.c_str()); return false; }
             int32_t lane_next[strata::kernels::kVerifyMaxT][strata::kernels::kVerifyMaxT] = {};   // its drafter's catch-up
             for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t) {
@@ -18894,6 +18968,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                 bool nf = false;   // #879: a row of this slot held non-finite logits: the slot ends, nothing emitted
                 for (int r = i; r < i + L.n[t]; ++r) nf = nf || vk.nonfinite_in(r);
                 sl.draft_ready = false;
+                if (spec_adapt > 0.0f && L.n[t] > 1) sl.spec_acc = 0.9f * sl.spec_acc + 0.1f * (float) (std::min((int) keep[(size_t) b], L.n[t]) - 1) / (float) (L.n[t] - 1);
+                sl.spec_sure = 0;
+                sl.spec_set = false;
                 if (nf) {
                     std::fprintf(stderr, "saguaro batch: non-finite logits (#879) in slot %d at position %lld: it "
                                          "ends (BDONE nonfinite) and the next request reads its prompt from token 0\n",
@@ -19004,20 +19081,24 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
                 // alone, a draft is made only while the one before it clears --spec-min-p; beside others all at once
                 if (!d.draft_launch(L.n[t], outb + L.first[t], L.pos[L.first[t]], keep[b] - 1,
-                                    live == 1 ? plan_limits.mtp_alone : plan_limits.mtp_shared,
-                                    live == 1 ? (float) o.spec_min_p : 0.0f, err)) {
+                                    live == 1 ? (spec_pipe ? spec_chain : plan_limits.mtp_alone) : plan_limits.mtp_shared,
+                                    live != 1 ? 0.0f : spec_pipe ? (spec_adapt > 0.0f && bs[(size_t) b].spec_acc < spec_adapt ? spec_gate_lo : spec_gate) : (float) o.spec_min_p, err)) {
                     std::printf("ERR batch MTP slot %d: %s\n", b, err.empty() ? "the draft launch failed" : err.c_str());
                     return false;
                 }
-                G.dpend[t] = true;
-                ++G.drafting;
+                // (SAGUARO_SPEC_PIPE: a window of guesses ran under the other group's number; the slot's drafts are its own's)
+                PGroup& DG = spec_pipe ? pg[(size_t) grp_of[(size_t) b]] : G;
+                int dt = t;
+                if (&DG != &G) { dt = 0; while (DG.dpend[dt]) ++dt; DG.slot[dt] = b; }
+                DG.dpend[dt] = true;
+                ++DG.drafting;
                 ++sfx_launches;
             }
             // Basalt #2403's shape: a round whose launch the lookup skipped is a window the policy learns from too
             // (its own rows and accepts, as a landed round's lesson), or the lookup rate freezes at the value that
             // started the skipping and a bad decision can never be unlearned.  Nothing is in flight for the group,
             // so the lesson is taken here rather than at pm_collect's landing.
-            if (sfx_skipped && G.drafting == 0) {
+            if (!spec_pipe && sfx_skipped && G.drafting == 0) {   // (SAGUARO_SPEC_PIPE: as the landing's lesson, below)
                 G.landed = Clock::now();
                 learn_round(G.round, G.round_kept,
                             std::chrono::duration<double, std::milli>(G.landed - G.started).count());
@@ -19100,6 +19181,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                         BSlot& sl = bs[(size_t) G.slot[t]];
                         const int r = slot_mtp[(size_t) G.slot[t]]->draft_poll(sl.draft.data(), &sl.n_draft, err);
                         if (r < 0) { std::printf("ERR batch MTP slot %d: %s\n", G.slot[t], err.c_str()); return false; }
+                        if (spec_pipe) {   // the window takes the drafts likely enough all together; the next one the rest
+                            const strata::core::MtpDrafter& d = *slot_mtp[(size_t) G.slot[t]];
+                            const int have = r == 0 ? d.draft_have() : sl.n_draft;
+                            int n = 0;
+                            while (n < have && n < plan_limits.mtp_alone && d.draft_prob(n) >= (float) o.spec_min_p) ++n;
+                            sl.spec_sure = n;
+                            sl.spec_set = n < have || n >= plan_limits.mtp_alone;
+                        }
                         if (r == 0) continue;
                         G.dpend[t] = false;
                         --G.drafting;
@@ -19110,7 +19199,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 G.landed = Clock::now();
                 ++pm_drafts_n;
                 pm_draft_ms += std::chrono::duration<double, std::milli>(G.landed - G.picked).count();
-                learn_round(G.round, G.round_kept, std::chrono::duration<double, std::milli>(G.landed - G.started).count());
+                if (!spec_pipe) learn_round(G.round, G.round_kept, std::chrono::duration<double, std::milli>(G.landed - G.started).count());
             }
             return true;
         };
@@ -19127,6 +19216,7 @@ vs.d_skip_usage = gs.d_skip_usage;
         auto regroup = [&] {
             regroup_hold = -1;
             if (!regroup_on || pg.size() < 2) return;
+            if (spec_pipe) for (const PGroup& x : pg) if (x.inflight && (x.doomed || x.ahead >= 0 || (x.lay.S > 0 && &pg[(size_t) grp_of[(size_t) x.lay.rows[0]]] != &x))) return;
             std::unique_ptr<bool[]> live(new bool[gmem.size()]), free_slot(new bool[gmem.size()]);
             for (size_t i = 0; i < gmem.size(); ++i) {
                 const BSlot& sl = bs[(size_t) gmem[i]];
@@ -19238,6 +19328,15 @@ vs.d_skip_usage = gs.d_skip_usage;
                 stage_group[(size_t) k] = -1;
                 if (eslots_on) eidle_due[(size_t) k] = 1;
                 PGroup& G = pg[(size_t) gi];
+                if (k < 2) {
+                    st_ms[k][G.lay.S] += std::chrono::duration<double, std::milli>(Clock::now() - st_t0[k]).count();
+                    ++st_n[k][G.lay.S];
+                }
+                if (G.doomed) {
+                    G.doomed = G.inflight = false;
+                    if (drive.d.pf != nullptr) drive.d.pf->decoding.fetch_sub(G.lay.active, std::memory_order_relaxed);
+                    continue;
+                }
                 if (k + 1 < n_pipe) { G.stage = k + 1; G.since = pipe_tick; continue; }
                 // the last stage: the group's picks
                 G.inflight = false;
@@ -19368,15 +19467,110 @@ vs.d_skip_usage = gs.d_skip_usage;
                             if (bs[(size_t) gm(gi, t)].active && bs[(size_t) gm(gi, t)].lane) return true;
                         return false;
                     };
+                    bool sp_pick = false;
+                    if (spec_pipe && active_total() == 1 && !conc_serving && !in_prompt_read) {
+                        int wi = -1, n_out = 0;
+                        for (int gi = 0; gi < (int) pg.size(); ++gi) if (pg[(size_t) gi].inflight) { ++n_out; wi = gi; }
+                        if (n_out == 1 && !pg[(size_t) wi].doomed && pg[(size_t) wi].stage == 1 && pg[(size_t) wi].ahead < 0 &&
+                            !pg[(size_t) wi].lane && pg[(size_t) wi].lay.S >= 1 && pg[(size_t) wi].lay.active == 1) {
+                            PGroup& W = pg[(size_t) wi];
+                            const auto& L = W.lay;
+                            const int b = L.rows[0];
+                            BSlot& sl = bs[(size_t) b];
+                            const int na = L.S;
+                            const bool running = slot_mtp[(size_t) b]->draft_live();
+                            const int have = running ? slot_mtp[(size_t) b]->draft_have() : sl.draft_ready ? sl.n_draft : 0;
+                            auto is_eos = [&](int32_t y) { return std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end(); };
+                            int32_t gs[strata::kernels::kVerifyMaxT] = {};
+                            int n = 0;
+                            bool wait = false, copy = false;
+                            bool same = sl.active && sl.p == L.pos[0] && sl.x == L.tok[0];
+                            for (int j = 0; j + 1 < na && j < have; ++j) same = same && sl.draft[(size_t) j] == L.tok[j + 1];
+                            if (sl.active && sl.p == L.pos[0] && spec_copy > 0 && plan_limits.copy_drafts > 0) {
+                                slot_text[(size_t) b].follow(sl.ids, sl.x, sl.t0.time_since_epoch().count());
+                                auto& dr = slot_text[(size_t) b].drafter();
+                                const int c = dr.propose_after(L.tok + 1, na - 1, spec_copy_rows, gs);
+                                // (a longer match is trusted for more rows)
+                                if (c >= 2 && dr.last_match() >= spec_copy) { n = std::min(c, dr.last_match() >= 2 * spec_copy ? spec_copy_rows : 4); copy = true; }
+                            }
+                            const bool lo = spec_adapt > 0.0f && sl.spec_acc < spec_adapt;
+                            const int rows_e = lo ? spec_rows_lo : spec_rows;
+                            const float gate_e = lo ? spec_gate_lo : spec_gate;
+                            if (n == 0 && same) {
+                                if (running && have < na - 1 + rows_e) wait = true;
+                                else if (have > na)
+                                    for (; n < rows_e && na - 1 + n < have && (n == 1 || slot_mtp[(size_t) b]->draft_prob(na - 1 + n) >= gate_e); ++n) gs[n] = sl.draft[(size_t) (na - 1 + n)];
+                            } else if (n == 0) ++sp_differs;
+                            const int64_t p2 = L.pos[0] + na, need = p2 + strata::kernels::kVerifyMaxT + 4;
+                            bool ok = !wait && n >= 2 && !sl.stop && sl.produced + na + n + 1 < sl.max_new && need + 2 < o.max_context;
+                            for (int j = 1; ok && j < na; ++j) ok = !is_eos(L.tok[j]);
+                            if (ok && is_eos(gs[0])) ok = false;
+                            for (const auto& v : bslot_ss) {
+                                const strata::core::SessionState& u = *v[(size_t) b];
+                                const int64_t hc = strata::core::session_host_backed_cells(u);
+                                ok = ok && (u.slot_cells < 0 || need <= u.slot_cells) && (hc < 0 || need <= hc);
+                            }
+                            if (ok && (!L.drafts || ver.spec_live(W.hbase)) && stage_verifier(0).batch_launch_ready(W.hbase)) {
+                                if (!(L.drafts ? ver.spec_commit(W.hbase, err) : ver.spec_mark(b, err))) { std::printf("ERR %s\n", err.c_str()); return false; }
+                                const int ni = 1 - wi;
+                                PGroup& N = pg[(size_t) ni];
+                                N.lay = {};
+                                for (int a = 0; a < strata::kernels::kVerifyMaxT; ++a) N.lay.first[a] = -1;
+                                N.lay.first[0] = 0;
+                                N.lay.n[0] = N.lay.S = n;
+                                N.lay.active = 1;
+                                N.lay.drafts = true;
+                                N.lay.copy[0] = copy;
+                                for (int j = 0; j < n; ++j) { N.lay.rows[j] = b; N.lay.tok[j] = gs[j]; N.lay.pos[j] = p2 + j; }
+                                // (the other group's own drafts in flight, if any, keep their members: none while one decodes)
+                                if (N.drafting == 0 || N.slot[0] == b) N.slot[0] = b;
+                                N.round = {};
+                                N.hbase = strata::program::batch_groups::piped_mtp_hbase(ni, pm_group_rows);
+                                N.lane = false;
+                                N.wait0 = ver.ms_wait;
+                                N.pool0 = ver.ms_pool;
+                                N.started = Clock::now();
+                                N.landed = {};
+                                N.inflight = true;
+                                N.doomed = false;
+                                N.ahead = -1;
+                                N.stage = 0;
+                                W.ahead = ni;
+                                ++sp_launched;
+                                sp_copy += copy ? 1 : 0;
+                                pick = ni;
+                                sp_pick = true;
+                                drive.d.failed = false;
+                            }
+                        }
+                        if (!sp_pick && n_out > 0) continue;   // (its next window waits for this one's verdict)
+                        if (!sp_pick) {   // enough drafts landed: the window starts, the round goes on beside it
+                            for (int b = 0; b < (int) bs.size(); ++b)
+                                if (bs[(size_t) b].active && !bs[(size_t) b].lane && bs[(size_t) b].spec_set &&
+                                    slot_mtp[(size_t) b]->draft_live() &&
+                                    stage_verifier(0).batch_launch_ready(strata::program::batch_groups::piped_mtp_hbase(grp_of[(size_t) b], pm_group_rows))) {
+                                    bs[(size_t) b].draft_ready = true;
+                                    bs[(size_t) b].n_draft = slot_mtp[(size_t) b]->draft_have();
+                                    pick = grp_of[(size_t) b];
+                                }
+                        }
+                    }
+                    auto sp_holds = [&](int gi) {   // a window of one of its slots runs under the other group's number
+                        if (!spec_pipe) return false;
+                        for (const PGroup& x : pg)
+                            if (x.inflight && x.lay.S > 0 && grp_of[(size_t) x.lay.rows[0]] == gi) return true;
+                        return false;
+                    };
                     for (int j = 0; j < 2 * (int) pg.size() && pick < 0; ++j) {
                         const int gi = (int) ((rr + j) % (int64_t) pg.size());
                         if (j < (int) pg.size() && (fast_lane_max <= 0 || !lane_in(gi))) continue;
-                        if (!pg[(size_t) gi].inflight && pg[(size_t) gi].drafting == 0 && group_active(gi) && gi != regroup_hold &&
+                        if (!pg[(size_t) gi].inflight && !sp_holds(gi) && pg[(size_t) gi].drafting == 0 && group_active(gi) && gi != regroup_hold &&
                             stage_verifier(0).batch_launch_ready(
                                 strata::program::batch_groups::piped_mtp_hbase(gi, pm_group_rows)))
                             pick = gi;
                     }
                     if (pick < 0) continue;
+                    if (!sp_pick) {
                     rr = pick + 1;
                     PGroup& G = pg[(size_t) pick];
                     // its slots backed on every stage before the window starts (SAGUARO_FAST_LANE: a lane slot's whole
@@ -19433,6 +19627,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         std::printf("ERR an adaptive refill failed\n");
                         return false;
                     }
+                    }
                 }
                 PGroup& G = pg[(size_t) pick];
                 // (the group's commit queued here at its verdict runs before its next window is staged here)
@@ -19467,6 +19662,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     continue;
                 }
                 stage_group[(size_t) k] = pick;
+                if (k < 2) st_t0[k] = Clock::now();
                 // X2b (the prefetch's solo gate): the group's conversations decode from this first stage's launch
                 if (k == 0 && drive.d.pf != nullptr)
                     drive.d.pf->decoding.fetch_add(G.lay.active, std::memory_order_relaxed);
@@ -19496,6 +19692,18 @@ vs.d_skip_usage = gs.d_skip_usage;
                                      "%.1f rows/s (admissions included)\n", n_groups, GS, (long long) bt_windows,
                              (long long) bt_rows, wall, 1000.0 * bt_rows / std::max(wall, 1e-9));
                 stage_pool_note();
+                if (spec_pipe)
+                    std::fprintf(stderr, "saguaro batch: SAGUARO_SPEC_PIPE: %lld windows started ahead (%lld from copied text), "
+                                         "%lld kept (%.0f%%)\n", sp_launched, sp_copy, sp_kept,
+                                 100.0 * (double) sp_kept / (double) std::max<long long>(sp_launched, 1));
+                for (int k = 0; k < 2; ++k) {
+                    std::string m;
+                    for (int r = 1; r <= 8; ++r)
+                        if (st_n[k][r] > 0) m += " " + std::to_string(r) + "r:" + std::to_string(st_ms[k][r] / (double) st_n[k][r]).substr(0, 5) + "ms(x" + std::to_string(st_n[k][r]) + ")";
+                    std::fprintf(stderr, "saguaro batch: stage %d by rows:%s\n", k, m.c_str());
+                    for (int r = 0; r < 9; ++r) { st_ms[k][r] = 0; st_n[k][r] = 0; }
+                }
+                sp_launched = sp_kept = sp_copy = sp_differs = 0;
                 if (batch_mtp)   // the cost of a window by its rows: what SAGUARO_PIPED_MTP_DRAFTS trades
                     std::fprintf(stderr, "saguaro batch (pipelined): MTP proposals accepted %lld of %lld (%.1f%%); %lld "
                                          "windows of %.2f rows avg, %.1f ms launch to picks, drafts %.1f ms after; "

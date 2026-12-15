@@ -273,6 +273,19 @@ public:
     /// Queues the deferred commit of the window launched at `hbase` (keep[slot] rows of each of its slots) on this
     /// stage's stream, without waiting.  No-op when none is pending there.
     bool commit_deferred(int hbase, const int* keep, std::string& err);
+    /// SAGUARO_SPEC_PIPE: the window at `hbase` is committed whole before its verdict, so the next one (made of guesses)
+    /// can start here; what the verdict may take back is kept aside.  Then spec_accept, or spec_rollback (which also
+    /// drops the window at `dependent`) followed by commit_deferred with the real prefix.
+    bool spec_commit(int hbase, std::string& err);
+    /// ... possible: its commit inputs are still the arena's (no other conversation's window ran here after it).
+    bool spec_live(int hbase) const {
+        const auto it = dwin_.find(hbase);
+        return it != dwin_.end() && arena_holds_ == hbase && it->second.save < 0;
+    }
+    bool spec_mark(int slot, std::string& err);   ///< ... a window of one row, which keeps it itself
+    void spec_accept(int hbase);
+    bool spec_rollback(int hbase, int dependent, int lone_slot, std::string& err);
+    void set_spec_pipe(bool on) { spec_pipe_ = on; }
     /// Room to save the commit inputs of `n` deferred windows (one per pipelined group), allocated now.
     bool reserve_deferred(int n, std::string& err);
     bool deferred_pending() const { return !dwin_.empty(); }
@@ -576,6 +589,14 @@ private:
         int save = -1;   ///< its dsave_ buffer once saved
     };
     std::map<int, DeferredWin> dwin_;
+    bool spec_pipe_ = false;
+    float* spec_gdn_ = nullptr;
+    float* spec_tail_ = nullptr;
+    float* spec_hist_ = nullptr;
+    int32_t spec_ple_[2] = {-1, -1};
+    std::vector<int32_t> spec_thw_;   ///< the rows' block positions in h_commitb_: the window ahead stages its own there
+    bool spec_spans(int slot, float*& gdn, size_t& gdn_bytes, float*& tail, size_t& tail_bytes);
+    bool spec_wait_commits(std::string& err);
     int arena_holds_ = -1;
     std::vector<float*> dsave_;
     std::vector<bool> dsave_used_;

@@ -1407,7 +1407,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const int64_t N = g.n_embd, HC = g.hc, K = ss.k, C = g.ssm_conv_channels, ZV = g.ssm_value_dim;
     const int64_t HV = g.ssm_v_heads, HK = g.ssm_k_heads, NH = g.n_head, HD = g.head_dim, NKV = g.n_head_kv;
     const int64_t IQ = g.idx_q_heads, ID = g.idx_key_dim, NE = g.n_expert, MT = max_t_;
-    const QsaShapes s = shapes_of(g);
+    const strata::kernels::QsaShapes s = shapes_of(g);
     const GrShapes gs{g.n_embd, g.hc, g.hc_lr};
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
@@ -3202,7 +3202,7 @@ bool Verifier::capture_commit(std::string& err) {
     using namespace strata::kernels;
     const ModelGeometry& g = *g_;
     SessionState& ss = *ss_;
-    const QsaShapes s = shapes_of(g);
+    const strata::kernels::QsaShapes s = shapes_of(g);
     const int64_t C = g.ssm_conv_channels, HV = g.ssm_v_heads, ID = g.idx_key_dim, MT = max_t_;
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
@@ -3338,7 +3338,7 @@ bool Verifier::capture_commit(std::string& err) {
 void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
     using namespace strata::kernels;
     const ModelGeometry& g = *g_;
-    const QsaShapes s = shapes_of(g);
+    const strata::kernels::QsaShapes s = shapes_of(g);
     int32_t* const pk = h_pos_ + (size_t) max_t_ * g.n_head;
     int32_t* const pi = pk + (size_t) max_t_ * g.n_head_kv;
     int32_t* const td = h_pos_ + (size_t) max_t_ * (g.n_head + g.n_head_kv + g.idx_q_heads + 3);
@@ -4455,7 +4455,7 @@ bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::stri
     if (strata::kernels::slot_rope_enabled()) no_table.emplace(nullptr);
     using namespace strata::kernels;
     const ModelGeometry& g = *g_;
-    const QsaShapes s = shapes_of(g);
+    const strata::kernels::QsaShapes s = shapes_of(g);
     const int64_t C = g.ssm_conv_channels, HV = g.ssm_v_heads, ZV = g.ssm_value_dim, ID = g.idx_key_dim, MT = max_t_;
     const int64_t CB = cb_, nQ = g.n_qsa_layers();
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
@@ -4793,7 +4793,7 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
         ++bgraph_n_;
     }
     const Clock::time_point t0 = Clock::now();
-    const QsaShapes s = shapes_of(g);
+    const strata::kernels::QsaShapes s = shapes_of(g);
     // per-slot positions (--vision beside other slots): a row's rotary position and its indexer block's (t, h, w) from
     // its slot's own table; decoded cells are text, so t = h = w for the row itself
     const bool row_rope = strata::kernels::slot_rope_enabled();
@@ -4951,6 +4951,7 @@ bool Verifier::batch_launch_rows(const int* rows, int S, int hbase, const int32_
         if (cudaEventSynchronize(dcommit_ev_[hbase]) != cudaSuccess) { err = "verify: a deferred batch commit failed"; return false; }
         dcommit_live_[hbase] = false;
     }
+    if (spec_pipe_ && !spec_wait_commits(err)) return false;
     if (pre_launch_ && !pre_launch_(cs_, err)) return false;
     if (!stage_batch(rows, S, hbase, tokens, pos, err)) return false;
     if (!deferred_save_live(err)) return false;   // (this window overwrites the arena rows a pending commit reads)
@@ -5058,11 +5059,150 @@ bool Verifier::deferred_save_live(std::string& err) {
 }
 
 bool Verifier::batch_launch_ready(int hbase) {
+    if (spec_pipe_) {   // (one slot's windows alternate between the groups: any commit still queued may be its own)
+        const OnDevice on_d(device_);
+        for (auto& kv : dcommit_live_) {
+            if (!kv.second) continue;
+            if (cudaEventQuery(dcommit_ev_[kv.first]) == cudaErrorNotReady) return false;
+            kv.second = false;
+        }
+        return true;
+    }
     const auto it = dcommit_live_.find(hbase);
     if (it == dcommit_live_.end() || !it->second) return true;
     const OnDevice on_device(device_);
     if (cudaEventQuery(dcommit_ev_[hbase]) == cudaErrorNotReady) return false;
     it->second = false;   // (an error shows at the launch's own calls)
+    return true;
+}
+
+bool Verifier::spec_wait_commits(std::string& err) {
+    for (auto& kv : dcommit_live_) {
+        if (!kv.second) continue;
+        if (cudaEventSynchronize(dcommit_ev_[kv.first]) != cudaSuccess) { err = "verify: a deferred batch commit failed"; return false; }
+        kv.second = false;
+    }
+    return true;
+}
+
+bool Verifier::spec_spans(int slot, float*& gdn, size_t& gdn_bytes, float*& tail, size_t& tail_bytes) {
+    const ModelGeometry& g = *g_;
+    const strata::kernels::QsaShapes s = shapes_of(g);
+    const size_t gdn_floats = (size_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
+                              (size_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
+    int64_t g0 = 0, ng = 0;
+    for (int64_t l = 0; l < le_; ++l)
+        if (!is_qsa_layer(g, l)) (l < lb_ ? g0 : ng) += 1;
+    SessionState& sx = *slots_[(size_t) slot];
+    const size_t nts = (size_t) g.n_qsa_layers() * (size_t) ((s.idx_block - 1) * g.idx_key_dim);
+    gdn = sx.gdn_state + (size_t) (g0 - sx.gdn_ord0) * gdn_floats;
+    gdn_bytes = (size_t) ng * gdn_floats * sizeof(float);
+    tail = tail_snap_b_ + (size_t) slot * nts;
+    tail_bytes = nts * sizeof(float);
+    return true;
+}
+
+bool Verifier::spec_commit(int hbase, std::string& err) {
+    const OnDevice on_device(device_);
+    auto it = dwin_.find(hbase);
+    if (it == dwin_.end() || arena_holds_ != hbase || it->second.save >= 0) { err = "verify: spec_commit: not the live window"; return false; }
+    const DeferredWin w = it->second;
+    const int slot = w.rows[0];
+    float *gd, *tl; size_t gb, tb;
+    spec_spans(slot, gd, gb, tl, tb);
+    if (spec_gdn_ == nullptr &&
+        (cudaMalloc((void**) &spec_gdn_, gb) != cudaSuccess || cudaMalloc((void**) &spec_tail_, tb) != cudaSuccess)) {
+        err = "verify: spec_commit: no room for the saved state";
+        return false;
+    }
+    int b = -1;
+    for (size_t i = 0; i < dsave_.size() && b < 0; ++i) if (!dsave_used_[i]) b = (int) i;
+    if (b < 0) { err = "verify: spec_commit: no free save buffer"; return false; }
+    SessionState& sx = *slots_[(size_t) slot];
+    spec_ple_[0] = sx.ple_prev[0];
+    spec_ple_[1] = sx.ple_prev[1];
+    const int32_t* const c = h_commitb_ + (size_t) slot * (size_t) cb_;
+    spec_thw_.assign(c + 2 + max_t_, c + cb_);   // (empty without per-slot positions)
+    if (cudaMemcpyAsync(spec_gdn_, gd, gb, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
+        cudaMemcpyAsync(spec_tail_, tl, tb, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+        err = "verify: spec_commit: the state copy failed";
+        return false;
+    }
+    if (!deferred_copy(dsave_[(size_t) b], w.S, true, err)) return false;
+    std::vector<int> keep(slots_.size(), 1);
+    keep[(size_t) slot] = w.S;
+    if (!commit_deferred(hbase, keep.data(), err)) return false;
+    dsave_used_[(size_t) b] = true;
+    DeferredWin& n = dwin_[hbase];
+    n = w;
+    n.save = b;
+    return spec_wait_commits(err);   // (the next window rewrites the host rows this commit reads)
+}
+
+bool Verifier::spec_mark(int slot, std::string& err) {
+    SessionState& sx = *slots_[(size_t) slot];
+    if (!ss_->ple.ready() || !ple_stage()) return true;
+    const OnDevice on_device(device_);
+    const size_t hb = (size_t) strata::kernels::NG_HIST * strata::kernels::NG_HC_DIM * sizeof(float);
+    if ((spec_hist_ == nullptr && cudaMalloc((void**) &spec_hist_, hb) != cudaSuccess) ||
+        cudaMemcpyAsync(spec_hist_, sx.ple_hist, hb, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+        err = "verify: spec_mark: the history copy failed";
+        return false;
+    }
+    return true;
+}
+
+void Verifier::spec_accept(int hbase) {
+    auto it = dwin_.find(hbase);
+    if (it == dwin_.end()) return;
+    if (it->second.save >= 0) dsave_used_[(size_t) it->second.save] = false;
+    if (arena_holds_ == hbase) arena_holds_ = -1;
+    dwin_.erase(it);
+}
+
+bool Verifier::spec_rollback(int hbase, int dependent, int lone_slot, std::string& err) {
+    const OnDevice on_device(device_);
+    spec_accept(dependent);   // dropped: none of its rows is kept
+    if (lone_slot >= 0) {   // the window before kept its only row itself: just the indexer tail the dropped one wrote
+        const ModelGeometry& g = *g_;
+        const strata::kernels::QsaShapes s = shapes_of(g);
+        const size_t TS = (size_t) ((s.idx_block - 1) * g.idx_key_dim), nQ = (size_t) g.n_qsa_layers();
+        int64_t qi = 0;
+        for (int64_t l = 0; l < le_; ++l) {
+            if (!is_qsa_layer(g, l)) continue;
+            if (l >= lb_ && cudaMemcpyAsync(slots_[(size_t) lone_slot]->qsa_states[qi].idx_tail,
+                                            tail_snap_b_ + ((size_t) lone_slot * nQ + (size_t) qi) * TS, TS * sizeof(float),
+                                            cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+                err = "verify: spec_rollback: the indexer tail copy failed";
+                return false;
+            }
+            ++qi;
+        }
+        if (ss_->ple.ready() && ple_stage() &&
+            cudaMemcpyAsync(slots_[(size_t) lone_slot]->ple_hist, spec_hist_,
+                            (size_t) strata::kernels::NG_HIST * strata::kernels::NG_HC_DIM * sizeof(float),
+                            cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+            err = "verify: spec_rollback: the history copy failed";
+            return false;
+        }
+        return true;
+    }
+    auto it = dwin_.find(hbase);
+    if (it == dwin_.end() || it->second.save < 0) { err = "verify: spec_rollback: nothing kept aside"; return false; }
+    const int slot = it->second.rows[0];
+    float *gd, *tl; size_t gb, tb;
+    spec_spans(slot, gd, gb, tl, tb);
+    if (cudaMemcpyAsync(gd, spec_gdn_, gb, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
+        cudaMemcpyAsync(tl, spec_tail_, tb, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+        err = "verify: spec_rollback: the state copy failed";
+        return false;
+    }
+    SessionState& sx = *slots_[(size_t) slot];
+    sx.ple_prev[0] = spec_ple_[0];
+    sx.ple_prev[1] = spec_ple_[1];
+    // the commit's indexer appends rotate a completed block at the position staged here, not at the dropped window's
+    if (!spec_wait_commits(err)) return false;
+    std::copy(spec_thw_.begin(), spec_thw_.end(), h_commitb_ + (size_t) slot * (size_t) cb_ + 2 + max_t_);
     return true;
 }
 
@@ -5103,6 +5243,7 @@ bool Verifier::commit_deferred(int hbase, const int* keep, std::string& err) {
         if (!deferred_save_live(err) || !deferred_copy(dsave_[(size_t) w.save], w.S, false, err)) return false;
     }
     arena_holds_ = -1;
+    if (spec_pipe_ && !spec_wait_commits(err)) return false;
     const int S = w.S;
     const int64_t CB = cb_;
     for (int t = 0; t < S;) {   // one prefix per slot: rejected draft rows must not enter the recurrent state
