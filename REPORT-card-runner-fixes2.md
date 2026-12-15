@@ -153,8 +153,8 @@ schedule-after-*, selection-*); the shapes:
 **p40** - before (the base): the empty baseline (one load, nothing set - the box graded no port);
 after (the manager's rows kept): three loads -
 
-    baseline {SM61_DEFAULTS=0, SM61_EXPERT_GRP=0}  on/sm61-table {SM61_DEFAULTS=1}
-    on/sm61-expert-grp {SM61_EXPERT_GRP=1}
+    baseline {SM61_DEFAULTS=0, SM61_EXPERT_GRP=0}  on/sm61-table {SM61_DEFAULTS=1, SM61_EXPERT_GRP=0}
+    on/sm61-expert-grp {SM61_DEFAULTS=0, SM61_EXPERT_GRP=1}
 
 and with --interleave: baseline, on/sm61-table, baseline-2, on/sm61-expert-grp.
 
@@ -176,13 +176,23 @@ fixes themselves need card time to witness:
 
 ## Open questions
 
-1. The p40 table's companion collision (pre-existing in the manager's copy - the ref dump shows the same):
-   sm61-expert-grp's companion is {"SAGUARO_SM61_DEFAULTS": "1"} (set on BOTH its arms), but sm61-table
-   A/Bs SAGUARO_SM61_DEFAULTS 0/1, and the planner's switch loop writes sm61-table's off value (0) over
-   the companion - so on/sm61-expert-grp runs with SM61_DEFAULTS=0, against the companion's intent.  The
-   two rows cannot both be honoured in one schedule: the manager must either grade expert-grp with
-   --except sm61-table (then the companion stands) or change the table.  Not touched here (the rows are
-   kept as the manager has them).
+1. The p40 table's companion collision (pre-existing in the manager's copy - the ref dump shows the same;
+   CORRECTED per REVIEW-RESULT.md MEDIUM-1 - the first version of this paragraph misdescribed the mechanism
+   and offered a remedy that does not work): sm61-expert-grp's companion is the FLAT block
+   {"SAGUARO_SM61_DEFAULTS": "1"} (ports.py, meant to stand on BOTH its arms), but companions() reads a
+   companion as a HOST-KEYED block (`(p.get("companion") or {}).get(host)`), so the flat block is silently
+   DROPPED - it never enters the baseline's env, and there is nothing for the switch loop to write over.
+   Verified live: the p40 loads carry SAGUARO_SM61_DEFAULTS=0 on expert-grp's arms from sm61-table's off
+   value alone (the dump above), and with --except sm61-table the schedule is baseline {SM61_EXPERT_GRP=0}
+   / on/sm61-expert-grp {SM61_EXPERT_GRP=1} - SAGUARO_SM61_DEFAULTS simply UNSET, so "the companion
+   stands" is false either way.  The row's note ("issue #16 v2 ... on top of the sm_61 table") would go
+   unhonoured, silently - the same class of wrong measurement the three bugs in this plan exist to kill.
+   The remedy is the manager's decision on the companion's SHAPE: host-key the row's companion
+   ({"p40": {...}}) or teach companions() the flat block - and note that with BOTH rows in scope the switch
+   loop still writes sm61-table's off over a host-keyed companion, so --except sm61-table (or a table
+   change) is owed regardless.  Not touched here: the rows are kept byte-for-byte as the manager has them,
+   companions() is pre-existing and unchanged, and test_1310_table_shape pins the row's data only - once the
+   shape is decided, a pin that the p40 loads carry the companion is the regression test owed.
 2. HOSTS["p40"]["grade_1310"] still reads "NOTHING: ... skip it for this batch" - kept byte-for-byte from
    the manager's copy, now contradicted by the two p40 rows.  The manager may want the text updated.
 3. reused_check allows up to ONE nonzero reused count when the resumed arm is in scope (turn 2 measures
