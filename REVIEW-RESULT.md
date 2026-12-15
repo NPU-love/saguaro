@@ -1,167 +1,206 @@
-# REVIEW-RESULT - ds4-dspark-1214-cal: FIX-FIRST
+# REVIEW-RESULT.md - second pass: MERGE-WITH-NITS
 
-FIX-FIRST
+**MERGE-WITH-NITS.** Reviewed `git diff aaf9e5805a68cb598fca0620db7a5a79ad56b708..HEAD` (12 commits: the coder's
+five - `dfaaa63a95` geometry chain + `--trunk` fix, `8523bf0d1a` measure-path tests, `b2211a408a` drafter_vram.py,
+`f364a3a096` the arms tool, `6902973c0a` the REPORT - then the first review's `55be43b917` (FIX-FIRST: HIGH-1,
+MEDIUM-1, NIT-1/2/3), then the five fix commits `b3012f4bf0` / `0ce1cc2606` / `adafceb3b3` / `8a6c71ddde` /
+`a7fcdf3c7b` and `ce27fed42d` (FIX-REPORT.md); 11 files, +1438/-4) read-only against PLAN/REPORT/FIX-REPORT.
+**All five first-pass findings are fixed and verified below**; what remains is three doc-level NITs, none touching
+behaviour. Read-only: no code edited; REVIEW-RESULT.md the only file written (force-added past the shared
+`info/exclude` that names it - `REVIEW-RESULT.md`, line 42 - the house way). CPU only, inside the worktree: no
+GPU, no engine, no CUDA/HIP binary, no `nvidia-smi` load (the one module that shells out ran with the
+`scratch/bin/nvidia-smi` stub on PATH), `TMPDIR=scratch` on every run, nothing outside the repo touched.
 
-Reviewed `git diff aaf9e5805a68cb598fca0620db7a5a79ad56b708..HEAD` (5 commits: `dfaaa63a95` step 1, `8523bf0d1a`
-step 2, `b2211a408a` step 3, `f364a3a096` step 4, `6902973c0a` the REPORT; 9 files, +998/-4) against
-`PLAN-ds4-dspark-1214-cal.md` and `REPORT-ds4-dspark-1214-cal.md`, read-only. Steps 1-3 are sound (the geometry
-chain pinned, the measure path verified and pinned, the VRAM tool correct). Step 4 - the arm script, the branch's
-headlin tool, the one that answers the plan's -28 %-question - **cannot produce its figures on a real box**: it
-parses engine-log lines that never reach `engine.log` (HIGH-1). On the box every arm would FAIL with
-"did not answer its chats to a natural stop" (and the 2/4-chat arms additionally "no DSpark drafts offered"),
-whatever the drafter does. Fix HIGH-1 before the manager runs anything.
+## 1. The five first-pass findings - all fixed, each re-verified against the tree
 
-## FINDINGS
+**HIGH-1 (arm tool parsed stdout lines that never reach engine.log) - FIXED, `b3012f4bf0`.** The fix is correct
+and I re-verified every regex against the real engine format strings, character for character:
 
-### HIGH-1 - the arm tool reads DONE/DP/VRAM-panel lines from `engine.log`; those are the engine's STDOUT lines and never reach the log - every arm FAILs on a real box
+* `serve/server.py:1804-1805` starts the engine `stdout=subprocess.PIPE, stderr=self.log`; `_pump`
+  (`:2011-2033`) consumes the stdout in-process (VRAM lines to `_vram_line`, `:2042-2052`; DONE/DP routed,
+  `:2056-2106`) and never writes it to the log - the fact `burst_edit_ab.py`'s commit `15c1fa1148` (verified an
+  ancestor of the base) records. What the log holds is the engine's stderr.
+* `SERVE_RE` (`tools/card_tests/dspark1214_arms.py:72-73`) matches the single path's serve line
+  (`src/ds4/ds4_main.cpp:2571-2576`: "saguaro ds4 serve: prompt %zu tokens = %zu reused + %zu read in %.0f ms
+  (%.1f tok/s), %lld generated in %.0f ms (%.2f tok/s); CPU lane ...") - groups 4/5 are generated/decode-ms, as
+  `parse_facts` reads them (`:149-151`).
+* `REQ_RE` (`:74-76`) matches the multi path's per-request line (`ds4_main.cpp:2925-2931`: "request %lld: prompt
+  ... %lld generated in %.0f ms (%.2f tok/s, %zu conversations running; drafts %lld of %lld kept, DSpark %lld of
+  %lld)") - groups 5/6/8/9/10/11 are generated/decode-ms/accepted/offered/ds_kept/ds_offered, exactly what
+  `parse_facts` takes (`:158-166`). The request line carries the drafts split unconditionally (even 0 of 0), so
+  the `none` arm on the multi path still serves.
+* `KEPT_RE` (`:77`) matches the single path's kept line (`ds4_main.cpp:2579`, emitted only when `d_off > 0`);
+  its "kept (DSpark" shape cannot also match the multi request line's "kept, DSpark", and `parse_facts` `continue`s
+  after REQ_RE - no double count. `CAP_RE` (`:78`) matches `ds4_model.cu:9593-9595` ("DSpark block %d: %d of its
+  %d experts' slots in VRAM, at most %d", emitted per mtp block only when `DRAFT_VRAM` is set - absence handled,
+  `caps` stays empty). `CPU_LANE_RE` (`:79`) matches `ds4_main.cpp:2584-2586` (single path, `SAGUARO_DS4_DRAFT_VRAM`
+  set). `NO_DRAFTER` (`:80`) is contained in the refusal (`ds4_main.cpp:5627-5629`), which the engine emits only
+  for `--dspark on` (`dspark_on_asked`), matching grade's on-only gate (`dspark1214_arms.py:274-277`).
+* No false positives across the engine's other stderr lines: the prompt-lookup line ("prompt lookup: ...") and the
+  paused line ("request %lld paused ...") match neither SERVE_RE ("serve: prompt") nor REQ_RE ("serve: request").
+* The natural-stop gate is the HTTP answers' `finish_reason` (`cardrun.answer_of`, `cardrun.py:378-384`, taken at
+  `dspark1214_arms.py:252`) plus `served >= len(answers)` (`:188`); `read_log_settled` (`:119-128`) covers the
+  stdout-then-stderr race (the engine's `fflush(stdout)` DONE precedes the stderr line, so the HTTP reply can land
+  first) with a bounded 10 s wait, then grades what is there. The drafter's VRAM bytes come from `GET /metrics`'
+  `gpu_map` (`vram_from_metrics` `:94-106`, `metrics_vram` `:109-116`, fetched before `srv.stop()` at `:253-255`) -
+  the server's own copy of the panel: `serve/server.py:6641` returns `"gpu_map": self._gpu_map(cards)` and
+  `serve/gpu_map.py:142-144`'s `view` entries carry `dev`/`total`/`free`/`drafter`, the four keys the tool reads;
+  `gpu_map` is None for an engine without VRAM lines and a dead `/metrics` degrades to no figure - never a gate
+  (`:115-116`).
+* The tests were re-pinned on real-shaped logs (`tools/card_tests/test_dspark1214_arms.py:25-48`: stderr-only
+  `single_log`/`parallel_log`, the unnatural stop through `finish_reason` `:99-100`, the VRAM check as
+  `vram_from_metrics` over a metrics dict `:109-117`, a new no-draft-lines case for the `none` arm `:82-89`) -
+  16 OK re-run by me.
 
-`tools/card_tests/dspark1214_arms.py:75-134` (`parse_facts`) counts the arm's figures from `DONE` lines
-(`:87-101`, `DONE_RE` `:54`), the DSpark/lookup split from `DP` lines (`:102-107`, `DP_RE` `:55-56`) and the
-drafter's VRAM from the `VRAM dev=... drafter=` panel (`:120-122`, `VRAM_RE` `:60`), out of
-`srv.read_engine_log()` (`:199`). But `serve/server.py:1804-1805` starts the engine with `stdout=subprocess.PIPE,
-stderr=self.log` - the engine's stdout is consumed in-process (`_pump` `serve/server.py:2011-2033`, the request
-routers `:2056-2106`, `_parse_done` `:2359-2366`) and **never written to the log**; only the engine's stderr (plus
-the server's own tee'd `[saguaro]` lines, `serve/server.py:12152-12167`) reaches `engine.log`. The DONE lines
-(`src/ds4/ds4_main.cpp:2566` single, `:2915` parallel), the DP lines (`:2563`, `:2911`) and the VRAM panel
-(built `src/ds4/ds4_model.cu:29308-29320`, printed to stdout `src/ds4/ds4_main.cpp:921`, `:1009-1012`) are all
-`std::printf` - stdout. The repo itself records this fact: `tools/card_tests/burst_edit_ab.py`'s commit
-(`15c1fa1148`, an ancestor of the base) - "the metrics are the engine's own, read off the engine log's stderr
-(which IS the log - serve/server.py:1773; the stdout DONE lines are consumed in-process and never reach it)".
+**MEDIUM-1 (the OFF baseline loaded the drafter) - FIXED, `adafceb3b3`.** `--drafting-list` defaults to `none,on`
+(`dspark1214_arms.py:305-309`). The engine does tell the two apart - `ds4_main.cpp:5386-5391`: `spec = v != "off";
+o.dspark = v != "none";   // none: not even loaded` - so `none` is the plan's "without it" and the calibration's own
+baseline (`tools/calibrate_ds4.py:111`: the two arms are ("none", "none", "without drafting") and ("dspark", "on",
+"DSpark")). The distinction is disclosed in the tool's docstring (`:37-41`), the help text (`:306-309`) and REPORT
+§4's bullet; `off` still runs when the list carries it.
 
-What a real `engine.log` holds for one arm (the ds4 engine's stderr): the single path's serve line
-(`src/ds4/ds4_main.cpp:2571-2578`: prompt/generated/decode-ms/CPU-lane), the kept line (`:2579`, only when
-`d_off > 0`: "drafts X of Y kept (DSpark A of B)"), the drafter's CPU-lane line (`:2584`, single path only, and
-only with `SAGUARO_DS4_DRAFT_VRAM` set), the multi path's per-request line (`:2925-2932`: "... N generated in X
-ms (...; drafts A of B kept, DSpark C of D)"), the load's cap line (`src/ds4/ds4_model.cu:9593`, stderr) and the
-refusal (`src/ds4/ds4_main.cpp:5627-5629`, stderr). Of the tool's four sources, three are absent from the log;
-of the three that exist, `KEPT_RE` (`:57`) matches only the single path's kept line, and the multi path's
-request line (", DSpark C of D)") matches none of the tool's regexes.
+**NIT-1 (grade() ignored --drafting-list) - FIXED, `0ce1cc2606`.** `grade` (`dspark1214_arms.py:258-298`) walks
+every mode of the list per parallel count: the `on` arm carries the drafting gates (`:274-279`), every other mode
+the "offered no DSpark drafts" gate named with its own mode (`:280-282`), the first mode is the baseline each of
+the rest is compared against (`:283-297`), and a single-mode run prints each arm's line on its own (`:286-289`).
+Missing arms still fail (`:269-270`). Tests: the `none,on` pair grades PASS
+(`test_dspark1214_arms.py:176-183`), a longer `none,off,on` list grades every arm (`:185-194`), a missing arm still
+fails (`:196-199`).
 
-Consequence on the box, demonstrated in `scratch/review_logsim.py` (a log holding exactly the lines the engine
-writes, run through the tool's own `parse_facts`/`grade`): single arm - `done_lines=0`, `answered=False`, no VRAM
-panel; parallel arm - `done_lines=0`, `ds_offered=0`. `grade` (`:204-232`) then FAILs every arm: "did not answer
-its chats to a natural stop" (the gate needs the DONE lines' finishes, `:133-134`) and, for the 2/4-chat arms,
-"no DSpark drafts offered - the drafter loaded but never proposed" (`:220-221`). The acceptance rate, tok/s and
-VRAM figures the plan's item 4 exists for are never produced; the run is a wall of misleading FAILs.
+**NIT-2 (the report's DRAFT_VRAM spelling) - FIXED, `8a6c71ddde`.** Report-only. Verified: `saguaro_env`
+(`include/maya/platform/saguaro_env.hpp:10-12`) prepends `SAGUARO_` and reads nothing else, and the read at
+`ds4_model.cu:8807` is `saguaro_env("DS4_DRAFT_VRAM")` - only the prefixed spelling is live, as REPORT §1's row now
+says; the engine's comment at `:8799` ("or DS4_DRAFT_VRAM") is not what the read takes, and the row says so. The
+duplicated `getenv` at `ds4_main.cpp:2583` is pre-existing dead code (both halves read the same prefixed name) -
+correctly left alone.
 
-The CPU tests do not catch it because they feed the parsers synthetic logs containing the stdout lines
-(`tools/card_tests/test_dspark1214_arms.py:22-49`: `single_log`/`parallel_log` embed DONE/DP/VRAM lines) - the
-tests pin the wrong contract. (The same latent defect exists in the pre-existing `tools/card_tests/dflash_vs_mtp.py:89-113`,
-an ancestor of the base and out of this diff's scope - the new tool copied its pattern; `burst_edit_ab.py` shows
-the correct one beside it.)
+**NIT-3 (the empty-trunk crash was unworded) - FIXED, `a7fcdf3c7b`.** `geometry()`'s trunk path now checks the glob
+and raises a worded `SystemExit` naming the folder (`tools/ds4/drafter_pack_gguf.py:142-145`: "the trunk folder holds
+no .gguf file - --trunk wants the folder that holds the trunk's shards"), the module's own refusal shape (as
+`convert()`'s architecture check at `:160-162`). Test: `test_drafter_pack_gguf.py`'s
+`test_geometry_a_trunk_folder_with_no_gguf_is_refused_with_words` - 14 OK re-run by me.
 
-Fix direction (the author's/manager's call): parse the stderr serve lines that ARE in the log (single:
-`ds4_main.cpp:2571` + `:2579`; multi: `:2925-2932`), take the natural-stop gate from the HTTP answers'
-`finish_reason` - which the tool already collects via `cardrun.answer_of` (`dspark1214_arms.py:198`;
-`dflash_vs_mtp.py:112-113` gates on it) - and/or read the draft counters from the server's in-process state
-(`serve/server.py:2359-2366`) or the response; then re-pin the tests on logs shaped like the real ones.
+**Not fixed, with reasons I accept:** `tools/card_tests/dflash_vs_mtp.py:89-113` carries the same latent
+stdout-parsing defect HIGH-1 names - I verified it is untouched by this diff (0 commits in the range) and is an
+ancestor of the base, so it is pre-existing and out of scope; FIX-REPORT's deferral to the manager is the right
+call.
 
-### MEDIUM-1 - the default OFF arm (`--dspark off`) LOADS the drafter: the OFF baseline is not the plan's "without it", and the report does not say so
+## 2. The rest of the diff re-verified (the first review's sound findings, spot-checked again)
 
-The arm's default `--drafting-list off,on` (`dspark1214_arms.py:239`) sets `--dspark off` on the OFF arm. The
-engine treats `off` and `none` differently: `src/ds4/ds4_main.cpp:5386-5391` - `o.dspark = v != "none"` ("none:
-not even loaded"), so `off` loads the mtp blocks (`src/ds4/ds4_model.cu:4959`: `if (!o.dspark) g.n_mtp = 0`) and
-their VRAM (the pack's room math counts the `mtp.*` tensors whenever `o.dspark`, `ds4_model.cu:4884-4888`), with
-`spec = false` - drafter loaded, idle. With the arm's `--draft-env` on both arms (the plan's cap-32 precedent),
-the OFF arm carries the ~2.5 GB drafter footprint REPORT §3 bounds. The engine's own speed calibration compares
-`none` (not loaded) vs `on` (`tools/calibrate_ds4.py:111`: `("none", "none", "without drafting")`), and the
-plan's reference point is 1214 solo "without it" (-28 % vs 1017). The REPORT's §3/§4 never disclose the
-off/none difference, so a manager reading the OFF arm's tok/s as "no drafter" underestimates the drafter's gain
-by the drafter's own VRAM pressure on the trunk's experts - the very question the branch exists for. The correct
-baseline is runnable (`--drafting-list none,on`) but see NIT-1: the grader breaks on it.
+* **Geometry chain (step 1):** `DSPARK_V41_FLASH` is the plan's numbers (`tools/ds4/pack_gguf.py:222-224`: block 5,
+  noise 128799, markov rank 256, 128 experts top 3, target layers 37-39); the engine reads the six keys at
+  `ds4_model.cu:614-616` and treats `d_block` 0 + no `mtp.0.attn.wq_a` as the drafter not loaded (`:618-620`);
+  `dspark_fill` fills what the trunk lacks from the drafter's `.json` (`pack_gguf.py:240-249`); the drafter's
+  tensors ride `tensors.txt` as `t mtp.*` lines (`pack_gguf.py:645-654`, `:684-689`) - the line
+  `tools/calibrate_ds4.py:70-79`'s `has_drafter` reads. The three `geometry()` tests (trunk's keys taken, the file's
+  own winning, an incomplete trunk falling back) and the two `dspark_fill` seam tests pin every seam; the
+  `--trunk` fix itself (`sorted(...)[0]`, `drafter_pack_gguf.py:142`) is on a path that crashed before (TypeError
+  on `next(list)`), so no behaviour that worked has changed.
+* **Measure path (step 2):** model-blind end to end - `write_config_ds4` writes `--dspark none` when
+  `CDS.has_drafter` sees the pack's `t mtp.` lines (`saguaro.py:9448-9449`); `needs_speed_calibration:6463-6476`
+  gates deepseek/minimax on `has_drafter` + no recorded calibration, the `--parallel` gate being MiniMax's alone,
+  so the live box's `--parallel 4` 1214 config still measures; `speed_calibration:6505-6506` dispatches deepseek to
+  `speed_calibration_ds4:6626` -> `CDS.run` (the two arms none vs on, `calibrate_ds4.py:111`); `set_up_ds4`
+  (`saguaro.py:9619-9631`) converts 1214's dflash GGUF into the model folder's own `dspark/` and names the pack's
+  `--drafter` explicitly. The two new tests (`test_setup_ds4.py`'s `test_dspark_none_when_the_pack_has_a_drafter`
+  and `test_1214_config_enters_the_speed_calibration`) pin the line and the dispatch; 128 OK re-run with the
+  nvidia-smi stubbed.
+* **drafter_vram.py (step 3):** the split matches the engine's placement - per-block cap `min(n_exp, cap)`
+  (`drafter_vram.py:63-70` vs `ds4_model.cu`'s `vram_cap`, `:8796-8798`), experts read from the pack file, the rest
+  dense; markov 132.6 MB (2 x 129280 x 256 x 2 B BF16) and fc 83.6 MB (15360 x 5120 x 1.0625 B Q8_0) check out
+  against the map report's shapes. 4 OK re-run.
+* **The arms tool's concurrency and hygiene:** `ThreadPoolExecutor(max_workers=par)` over stateless `cardrun.ask`
+  HTTP calls (`dspark1214_arms.py:250-251`) - no shared mutable state, no locks, no nested acquire; `pool.map`
+  keeps reply order so the pairs' answer agreement compares like for like. Each arm gets its own out folder, log and
+  mark (`cardrun.py:206-249`, `:456-476`), so no cross-arm log contamination; `srv.stop()` in `finally` (`:254-255`)
+  and `CardServer.stop()`'s port-owner cleanup (`cardrun.py:497-520`) cover a dead arm. `set_arm_args` (`:83-91`)
+  mirrors the repo's own `set_arg` convention (`saguaro.py:5963-5968`), and repo-managed writes keep a single
+  `--dspark` (`with_dspark` removes all before appending, `calibrate_ds4.py:61-67`; `write_config_ds4` writes it
+  once), so the first-occurrence replace cannot desync from the engine's last-occurrence-wins parse on a real
+  config.
 
-### NIT-1 - `grade()` hardcodes the "off"/"on" modes and ignores `--drafting-list`: the correct baseline (none,on) FAILs spuriously, longer lists drop arms silently
+## 3. Cross-cutting checks (the brief's list)
 
-`dspark1214_arms.py:204-232`: `grade` reads `results.get((par, "off"))` / `results.get((par, "on"))` (`:209`)
-and never looks at its `modes` argument, while `main` stores every arm under `(par, mode)` for each mode in
-`--drafting-list` (`:254-265`). With `--drafting-list none,on` - the baseline MEDIUM-1 asks for, and the value
-the stock config itself writes (`saguaro.py:9448-9449`) - the "none" arm's figures are stored under a key
-`grade` never reads: `results.get((par, "off"))` is None → "the arm did not run" → a spurious FAIL for a run
-that worked. A longer list (e.g. `off,on,none`) runs and pays a server start for arms `grade` never grades.
-The default `off,on` works, which is why the 12 CPU tests (all off/on) are green.
+* **Feature OFF unchanged:** the only production change in the whole diff is `drafter_pack_gguf.py`'s `geometry()`
+  - a converter tool, opt-in, on a path that crashed (TypeError) before step 1; the manager's real path (no
+  `--trunk`) takes the file's own keys or the fallback, unchanged. No engine, serve or saguaro.py change; the two
+  new tools are opt-in card-run tools. `git diff --stat` over `serve/ src/ include/ engines/` is empty.
+* **Generated files:** `serve/qfn_engine.py` and every generated file are out of the diff - the rule is honoured
+  (nothing to regenerate).
+* **Locks / threads / stdout interleaving:** see §2 - no new locks, the executor shares no mutable state, and the
+  tool reads only the engine's stderr (the log) and the server's own `/metrics`; the engine's stdout never reaches
+  the log and the tool no longer pretends otherwise.
+* **Tests that really exercise the change:** yes - the arm tool's parsers are pinned on logs shaped like the real
+  ones (re-verified against the C++ format strings above), the grade's gates on recorded facts, the geometry at
+  every seam, the measure path's line and dispatch. The one thing no CPU test can pin is the live engine's exact
+  output on the box - which is what the manager's arm run measures.
+* **No paths outside the repo, no secrets:** the diff adds no absolute path (grep over added lines for /data, /tmp,
+  /opt, /home, /Users: none); the only `api_key` mentions are docstring prose ("no api_key"); the tools read the
+  run config and write only under `--out` (default `scratch/...`, gitignored).
+* **Commit hygiene:** 12 commits, one per step/fix/report, no `Co-Authored-By` / `Assisted-by` / session trailers
+  (checked); `git status` clean; PLAN untracked past the shared exclude (`info/exclude:1348`), REPORT /
+  REVIEW-RESULT / FIX-REPORT force-added past the exclude that names them (`:28`, `:42`, `:43`, `:1349`),
+  `scratch/` gitignored (`.gitignore:22`).
 
-### NIT-2 - REPORT §1's "read as `SAGUARO_DS4_DRAFT_VRAM` or `DS4_DRAFT_VRAM`": only the prefixed spelling is read
+## 4. Tests re-run (CPU only, one module at a time, `TMPDIR=scratch`)
 
-The table (`REPORT-ds4-dspark-1214-cal.md:27`) repeats the engine's own comment (`src/ds4/ds4_model.cu:8799`:
-"read as SAGUARO_DS4_DRAFT_VRAM, or DS4_DRAFT_VRAM"), but `saguaro_env("DS4_DRAFT_VRAM")` reads only
-`SAGUARO_DS4_DRAFT_VRAM` (`include/maya/platform/saguaro_env.hpp:10-12`: "reads SAGUARO_DS4_READ_HELP, and only
-that (no bare DS4_* / HY4_* fallback)"); the bare spelling appears nowhere in `src/` (`grep` over the tree: the
-only bare-ish hit is the pre-existing duplicated `getenv("SAGUARO_DS4_DRAFT_VRAM")` at `src/ds4/ds4_main.cpp:2583`
-- both sides the same name, dead code, pre-existing). The arm passes the prefixed spelling
-(`dspark1214_arms.py:241-242`), so nothing functional breaks - the report's phrasing is just inaccurate about
-pre-existing engine behaviour.
+The plan names no test modules (REPORT's Disclosed says so), so I ran the modules the diff touches, as the coder
+did - every count matches FIX-REPORT exactly:
 
-### NIT-3 - the `--trunk` fix turns the empty-trunk crash from TypeError into IndexError, still unhandled and unworded
+| module | result |
+|---|---|
+| `python tools/card_tests/test_dspark1214_arms.py -v` | **Ran 16 tests, OK** |
+| `python -m unittest tools.test_drafter_pack_gguf` | **Ran 14 tests, OK** |
+| `python -m unittest tools.test_ds4_drafter` | **Ran 13 tests, OK** |
+| `PATH=scratch/bin:... python -m unittest tools.test_setup_ds4` (nvidia-smi stubbed) | **Ran 128 tests, OK** |
+| `python -m unittest tools.test_drafter_vram` | **Ran 4 tests, OK** |
+| `python tools/card_tests/dspark1214_arms.py --help` | rc 0 |
+| `python -m py_compile` on all eight changed Python files | clean |
 
-`tools/ds4/drafter_pack_gguf.py:142`: `sorted(trunk.glob("*.gguf"))[0]` - correct for the reported bug (the old
-`next(sorted(...))` was a `TypeError` on any list, so the trunk path never ran; the setup's 1214 converter calls
-without `--trunk`, `saguaro.py:8500-8501`, confirming the path was latent). An empty trunk folder now raises a
-bare `IndexError` where the old code raised a bare `TypeError` - both unhandled, neither says "the trunk folder
-holds no .gguf". Pre-existing shape, the fix is the minimal correct one; a worded refusal would be nicer.
+(Python is `/opt/llm/saguaro/.venv/bin/python`; the report ran `python3` - same tree, same results.)
 
-## CHECKS THAT PASSED
+## 5. Findings
 
-* **Feature OFF unchanged / byte-identical paths**: the only production-code change in the diff is the one-line
-  `--trunk` fix (`drafter_pack_gguf.py:142`) on a path that previously crashed, so there is no prior behaviour to
-  preserve; without `--trunk` the geometry is the file's own keys else the `DSPARK_V41_FLASH` fallback
-  (`drafter_pack_gguf.py:132-152`), pinned by the new tests. No engine source, no `serve/`, no `saguaro.py`
-  change; every new tool is opt-in (the manager runs it). `serve/qfn_engine.py` (the generated file) is not in
-  the diff - the generated-file rule is moot and honoured.
-* **The geometry chain (plan item 1)**: `DSPARK_V41_FLASH` = block 5 / noise 128799 / markov rank 256 / 128
-  experts top 3 / layers 37-39 (`tools/ds4/pack_gguf.py:222-224`) - the plan's numbers, pinned by
-  `test_ds4_drafter.py`'s new test; the six keys are what the engine reads (`src/ds4/ds4_model.cu:614-616`,
-  `d_block` 0 + no `mtp.0.attn.wq_a` = not loaded, `:617-620`); the pack writes them to `ds4.txt` and the
-  drafter's tensors as `t mtp.*` (`pack_gguf.py:671-688`); `dspark_fill` fills what the trunk lacks from the
-  drafter's `.json` (`pack_gguf.py:235-254`), matching the manifest's 1214 note (all but `noise_token_id`).
-* **The measure path (plan item 2) - the answer is yes, verified**: `write_config_ds4` writes `--dspark none`
-  off `CDS.has_drafter`'s `t mtp.` lines (`saguaro.py:9448-9449`, `tools/calibrate_ds4.py:70-79`);
-  `needs_speed_calibration` gates on family + drafter + no recorded calibration, the `--parallel` gate MiniMax's
-  alone (`saguaro.py:6463-6476`); `speed_calibration` dispatches deepseek → `speed_calibration_ds4`
-  (`saguaro.py:6505-6506`) → `CDS.run`/`with_dspark` (`tools/calibrate_ds4.py:98-123`, `saguaro.py:6626-6678`);
-  the calibration's acceptance counters come from the in-process DONE parse (`serve/server.py:2359-2366`), which
-  the 1214 engine's DONE shape feeds (`ds4_main.cpp:2566`, multi re-parsed at `serve/server.py:2937`/`:2968`);
-  `set_up_ds4`'s 1214 path converts into the model's own `dspark/` and names `--drafter` explicitly
-  (`saguaro.py:9620-9631`, `:8486-8505`). Both new step-2 tests pin real code paths.
-* **The VRAM tool (plan item 3)**: `drafter_vram.py`'s split/cap arithmetic checked against the engine's
-  placement (`ds4_model.cu:8795-8845` `draft_caps`/`vram_cap`, single cap for all blocks suffices for 1214's
-  three identical blocks); the report's figures trace to the worktree's anchors (markov 132.6 MB = 2 x
-  129280 x 256 x 2 B; seed fc 83.6 MB = 15360 x 5120 / 32 x 34 B - the map report's shapes
-  `ref/REPORT-ds4-1214-dflash-map.md:18,22-23`; cap-32 experts 3 x 32 x ~18.9 MB ≈ 1.8 GB, residual ~5.4 GB).
-* **Locks / threads / stdout**: no new lock anywhere in the diff, no nested acquire; the tool's
-  `ThreadPoolExecutor` (`dspark1214_arms.py:196-197`) shares no mutable state (results via `pool.map`); the tool
-  writes no interleaved engine stdout - log reading happens after the replies, `srv.stop()` in `finally`
-  (`:200-201`).
-* **Tests re-run, one at a time, CPU only, `TMPDIR=scratch`, `nvidia-smi` stubbed for `test_setup_ds4`** - all
-  green, counts matching the report exactly: `tools.test_drafter_pack_gguf` 13 OK, `tools.test_ds4_drafter` 13
-  OK, `tools.test_setup_ds4` 128 OK, `tools.test_drafter_vram` 4 OK, `tools/card_tests/test_dspark1214_arms.py`
-  12 OK; `dspark1214_arms.py --help` rc 0; `py_compile` clean on the four new/changed tool files. Caveat per
-  HIGH-1: the arms module's 12 checks pin the parsers against synthetic logs no real `engine.log` holds.
-* **Engine/report citations spot-verified**: the refusal (`ds4_main.cpp:5627-5629`), `DRAFT_COST`
-  (`:5637-5642`, `docs/SETTINGS.md:1110`), `ROUND_LOG` (`docs/SETTINGS.md:1810`), `MARKOV_Q8`
-  (`ds4_model.cu:4685-4692`), the cap line (`ds4_model.cu:9593`), the CPU-lane line (`ds4_main.cpp:2583-2587`,
-  single path only - noted in HIGH-1), the DONE/DP field shapes vs the parsers' field indices
-  (`ds4_main.cpp:2566`/`:2915` - the mapping is right; the lines' location in the log is the bug).
-* **Hygiene**: no paths outside the repo and no secrets in the diff (the two `api_key` grep hits are docstring
-  prose about the test copy having none); commit structure matches the report's table one-per-step plus the
-  REPORT; no attribution trailers (`git log --format` grep clean); `PLAN-ds4-dspark-1214-cal.md` untracked (the
-  shared exclude names it, `git check-ignore`), `scratch/` gitignored (`.gitignore:22`), the REPORT force-added
-  past the exclude - the house way.
-* **This review**: no GPU, no engine, no CUDA/HIP binary, no `nvidia-smi` load (the stub under `scratch/bin/`);
-  relative paths only, no `cd`, no `git stash`, no sub-agents, no questions asked; `scratch/review_logsim.py`
-  and the test runs' temp files under `scratch/`; `REVIEW-RESULT.md` the only file written and committed
-  (named path, force-added past the shared exclude that names it, the `051046c729` precedent).
+**HIGH / MEDIUM: none.** All five first-pass findings are fixed (§1).
 
-## GPU LIST OWED TO THE MANAGER (re-stated from the report; item 4 BLOCKED by HIGH-1)
+**NIT-1** `tools/card_tests/dspark1214_arms.py:192` - `tok_s`'s docstring still says "from the arm's DONE totals";
+after HIGH-1's fix the totals come from the serve/request stderr lines and the DONE lines are not parsed at all.
+Doc-only, in the very function whose data source changed - worth the one-word fix whenever the file is next open.
+
+**NIT-2** `tools/test_drafter_vram.py` ends without a trailing newline (the diff's "\ No newline at end of file").
+Cosmetic.
+
+**NIT-3** `REPORT-ds4-dspark-1214-cal.md`'s "Tests run" table still carries the pre-fix counts (13 for
+`test_drafter_pack_gguf`, 12 for `test_dspark1214_arms`) while HEAD's modules run 14 and 16; FIX-REPORT.md carries
+the updated counts, so the pair reconciles - but the REPORT's §3/§4 prose was updated by the fix commits while its
+table was not, so a reader of the REPORT alone sees stale numbers. Doc-only.
+
+## 6. GPU owed to the manager (none run here; the FIX-REPORT's list, re-stated)
 
 1. The real conversion: `python tools/ds4/drafter_pack_gguf.py --dflash <the real dflash gguf> --list` (expect 0
    UNMAPPED), then the real conversion + pack (setup's `ds4_1214_drafter_step` does both).
 2. The embed/head order confirmation: `python tools/ds4/dspark_ref.py --dump <dump> --shards <1017 drafter shards>
-   --pack <the pack> --head` - settles the `markov_w1`/`markov_w2` pair (REPORT open question 1).
+   --pack <the pack> --head` - settles the `markov_w1`/`markov_w2` pair (REPORT open question 1; a scramble would
+   show first in the arms' OFF/ON answer agreement).
 3. The exact VRAM budget: `python tools/ds4/drafter_vram.py --dspark <model>/dspark/dspark.json --vram-cap 32`.
-4. **The six arms** - `tools/card_tests/dspark1214_arms.py` - **do not run until HIGH-1 is fixed** (and decide
-   the OFF baseline per MEDIUM-1/NIT-1: `none` vs `off`). Then with and without `--draft-env`
-   (`SAGUARO_DS4_DRAFT_VRAM=32 SAGUARO_DS4_DRAFT_COST=1`).
-5. The optional A/Bs the arm's `--draft-env` carries: `SAGUARO_DS4_MARKOV_Q8=1`,
-   `SAGUARO_DS4_DRAFT_DEV`/`SAGUARO_DS4_DRAFT_GPU`, `SAGUARO_DS4_ROUND_LOG`.
-6. The standing CUDA sm_75 build precondition (the branch changes no engine source; the int-1310d build record
-   covers the merge).
+4. **The six arms** (UNBLOCKED - HIGH-1 fixed, baseline decided): `./tools/card_tests/dspark1214_arms.py <config>
+   --port 8091 --draft-env SAGUARO_DS4_DRAFT_VRAM=32 SAGUARO_DS4_DRAFT_COST=1` - 1/2/4 chats x none/on, then the
+   same without `--draft-env`; the acceptance / tok-s / drafter-VRAM / CPU-lane figures per arm are the plan's
+   -28 %-vs-1017 answer. The speed calibration (`./saguaro.sh --config <cfg> --speed-calibration`) measures the
+   solo none-vs-on figure.
+5. The optional A/Bs: `SAGUARO_DS4_MARKOV_Q8=1`, `SAGUARO_DS4_DRAFT_DEV`/`SAGUARO_DS4_DRAFT_GPU`,
+   `SAGUARO_DS4_ROUND_LOG`.
+6. The standing CUDA sm_75 build precondition (this branch changes no engine source either).
+
+## Disclosed
+
+* Second-pass review: the first pass (`55be43b917`, FIX-FIRST) is part of the diff and its five findings are the
+  ones fixed by `b3012f4bf0` / `0ce1cc2606` / `adafceb3b3` / `8a6c71ddde` / `a7fcdf3c7b`; I re-verified each fix
+  against the tree (§1) rather than taking FIX-REPORT's word, and re-ran every module the diff touches (§4).
+* No GPU test run or needed: the geometry, the measure path and the log parsing are CPU-side facts; every card-side
+  figure is bounded in the reports and turned into a tool or a manager item (§6). No engine, no CUDA/HIP binary, no
+  `nvidia-smi` load (stubbed), no server started.
+* Worked unattended: no questions asked; relative paths only; no `cd`, no `git stash`, no `git add -A`, no
+  sub-agents; scratch files (none needed beyond the test runs' own `TMPDIR=scratch` temp dirs) under `scratch/`.
+* REVIEW-RESULT.md the only file written and committed (named path, force-added past the shared `info/exclude` that
+  names it - the `55be43b917` precedent); no attribution lines.
