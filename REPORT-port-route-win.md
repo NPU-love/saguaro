@@ -38,12 +38,15 @@ What changed:
   layer, instead of a launch pair per token. Bitwise the per-token calls by construction.
 - `engines/qfn/src/core/verify.cpp`: the verify-window routing call (:2437) - the pre-port gfx906-only
   branch generalized to every backend behind `dec_batch && route_window_on()`.
-- `engines/qfn/src/program/generate.cpp` (:5136-5173, `#if !defined(SAGUARO_GPU_METAL)`): the startup line
+- `engines/qfn/src/program/generate.cpp` (:5136-5186, `#if !defined(SAGUARO_GPU_METAL)`): the startup line
   the plan asks for, after the native-router enable block, so a run that never proved the router ran cannot
-  pass for one that did. On (and taken):
-  `saguaro generate: route window: ACTIVE - SAGUARO_ROUTE_WIN, <model> (<experts> experts, top-<k>), <card> (<gcnArchName | sm_MN>): the verify window's rows route in one BF16 projection + one top-k per layer (moe_route_window), bitwise the per-token calls (route_window_parity)`
+  pass for one that did. It reads `route_window.hpp`'s `route_window_status_of` - the predicate
+  `route_window_test` pins - fed with THIS run's inputs: the model's runtime geometry (`g`, `K`; a pruned
+  variant differs from the compiled shape), `SAGUARO_DEC_BATCH` (verify.cpp's precondition on both batched
+  window branches), and n = 2, the smallest window the batched path takes. On (and taken):
+  `saguaro generate: route window: ACTIVE - SAGUARO_ROUTE_WIN, <model> (<model's experts> experts, top-<model's k>), <card> (<gcnArchName | sm_MN>): the verify window's rows route in one BF16 projection + one top-k per layer (moe_route_window), bitwise the per-token calls (route_window_parity)`
   On without the batched path, one line naming why:
-  `saguaro generate: route window: SAGUARO_ROUTE_WIN is on but not taken - <the native BF16 projections are off ... | the native router takes the shape (its multi-row routing runs instead) | SAGUARO_ROUTE_PER_TOKEN is set ...>`
+  `saguaro generate: route window: SAGUARO_ROUTE_WIN is on but not taken - <SAGUARO_DEC_BATCH=0 ... | the native router takes the model's shape (its multi-row routing runs instead) | the native BF16 projections are off (--native / --native-bf16 set them ...) | SAGUARO_ROUTE_PER_TOKEN is set ...>`
 - `engines/qfn/tests/core/route_window_test.cpp` (new), registered in `engines/qfn/CMakeLists.txt`
   (:455-457) next to `splitk_test`: the gate's CPU side (unset / on / one-ish / off / other scenarios;
   run plain and with `-DSAGUARO_HIP_GFX906=1`, rc 0, `route_window_test: ok`).
@@ -78,11 +81,12 @@ covers `engines/qfn/src` only and the switch is read in `include/` (like `SAGUAR
 
 One expectation to set for the card test, from the code: on a stock native-shaped model (Qwen4-35B-A3B's
 256x8, Flash-Next's 512x10 - both the compiled shapes) the native router's own multi-row launch takes the
-window, so the switch reports `on but not taken - the native router takes the shape`. `ACTIVE` - and the win -
-needs a router the native one does not take: any `(n_expert, k)` but the compiled shape's, a pruned Coder's
-fewer experts say. That is the geometry upstream measured on, and the geometry the A/B below should use for
-the decode/read numbers; on stock Qwen4 the byte-equality holds trivially and the startup line is the proof
-the switch resolved.
+window, so the switch reports `on but not taken - the native router takes the model's shape`. `ACTIVE` - and
+the win - needs a router the native one does not take: any `(n_expert, k)` but the compiled shape's, a pruned
+Coder's fewer experts say - the startup line reads the model's runtime geometry (the H1 review fix), so a
+pruned Coder's `--native` run prints `ACTIVE`. That is the geometry upstream measured on, and the geometry
+the A/B below should use for the decode/read numbers; on stock Qwen4 the byte-equality holds trivially and
+the startup line is the proof the switch resolved.
 
 ## Item 2 - the hipBLASLt table for Qwen4 on mortar (commit `d69389cfad`)
 
