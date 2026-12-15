@@ -62,7 +62,11 @@ reached it would not fall back to the per-token calls either: the kernels it nee
 engine would halt with "missing ...". The
 parity test `route_window_parity` (`engines/qfn/src/kernels/route_window_parity.cpp`, registered at
 `engines/qfn/CMakeLists.txt:1600-1603` under `SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP`) checks the batched
-read against the per-token calls bit for bit on a card.
+read against the per-token calls bit for bit on a card. Pre-existing, unchanged: it predates this branch
+(present at the base `482bf006`, from the subtree import `4f780fe714`), and it exercises the batched kernels'
+numerics - not the new gate or the `verify.cpp` / `generate.cpp` integration. The new code's only CPU test is
+`route_window_test.cpp` (the gate predicate, the read-once wiring, and - since the H1 review fix - the
+startup line's `route_window_status_of`).
 
 Tests run here (off-card): `route_window_test` plain and `-DSAGUARO_HIP_GFX906=1` (rc 0);
 `-fsyntax-only` (stub `cuda_runtime.h`) on `verify.cpp`, `layer.cpp`, `generate.cpp` (rc 0, no warnings at
