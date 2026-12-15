@@ -271,8 +271,13 @@ def cmd_run(a):
             if l.startswith(prefixes):
                 return l.strip()
 
+    meta = None
+
     def fail(msg):
         p.kill()
+        if meta is not None and meta["prompts"]:   # keep what scored: a compare can still read the run
+            meta["aborted"] = msg
+            (out / "meta.json").write_text(json.dumps(meta, indent=1))
         raise SystemExit(f"{a.out}: {msg}; see {out}/engine.log")
 
     t0 = time.time()
@@ -293,11 +298,23 @@ def cmd_run(a):
         p.stdin.write("GEN 1 " + ",".join(map(str, pr["ids"])) + "\n")
         p.stdin.flush()
         done = wait_for(("DONE", "ERR"), 1800)
-        if done is None or not done.startswith("DONE") or "nonfinite" in done:
-            fail(f"{pr['name']}: the engine answered {done!r}")
         n1 = nlines()
-        if n1 - n0 != pr["scored"]:
-            fail(f"{pr['name']}: {n1 - n0} positions scored, expected {pr['scored']} (the split differs from the plan)")
+        # a per-prompt failure marks the prompt in meta.json and the run goes on (a compare reads the rest); only a
+        # dead engine or no answer at all ends the run - and fail() then still writes what scored
+        err = None
+        if done is None:
+            err = "the engine did not answer (it exited, or no DONE in 1800 s)"
+        elif not done.startswith("DONE") or "nonfinite" in done:
+            err = f"the engine answered {done!r}"
+        elif n1 - n0 != pr["scored"]:
+            err = f"{n1 - n0} positions scored, expected {pr['scored']} (the split differs from the plan)"
+        if err is not None:
+            meta["prompts"].append({"name": pr["name"], "error": err, "s": round(time.time() - t1, 1)})
+            if p.poll() is not None or done is None:   # the engine is gone or stuck: the run ends, meta.json keeps what scored
+                fail(f"{pr['name']}: {err}")
+            print(f"{pr['name']:12s} {len(pr['ids']):6d} tokens, FAILED: {err}; marked in meta.json, the run goes on",
+                  flush=True)
+            continue
         if not (out / f"first.{k}").exists():
             print(f"    {pr['name']}: no first-window logits (first.{k}): the full-vocab column stays empty", flush=True)
         meta["prompts"].append({"name": pr["name"], "first_line": n0, "end_line": n1, "first": f"first.{k}",
@@ -333,6 +350,11 @@ def cmd_run(a):
     meta["engine_lines"] = [l for l in log if re.search(r"expert cache \d+ slots|layer split: CUDA\d runs|prompt chunk "
                                                        r"auto|K-quant prompt kernels|BF16", l)][:12]
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
+    failed = [pr["name"] for pr in meta["prompts"] if "error" in pr]
+    if failed:
+        print(f"{a.out}: {len(failed)} of {len(meta['prompts'])} prompts FAILED ({', '.join(failed)}), marked in "
+              f"meta.json; compare reads the rest", flush=True)
+        return 1
     return 0
 
 
@@ -340,9 +362,11 @@ def cmd_run(a):
 def read_run(d):
     d = pathlib.Path(d)
     meta = json.loads((d / "meta.json").read_text())
-    rows = (d / "logpos.tsv").read_text().splitlines()
+    rows = (d / "logpos.tsv").read_text().splitlines() if (d / "logpos.tsv").exists() else []
     res = {}
     for pr in meta["prompts"]:
+        if pr.get("error"):   # a prompt that failed: marked in meta.json, its rows (if any) stay unread
+            continue
         m = {}
         for l in rows[pr["first_line"]:pr["end_line"]]:
             f = l.split("\t")
