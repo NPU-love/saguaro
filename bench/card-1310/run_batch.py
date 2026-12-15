@@ -1004,6 +1004,10 @@ def main(argv=None) -> int:
     ap.add_argument("--results", help="a results file to update with this host's table")
     ap.add_argument("--dry-run", action="store_true", help="print the plan; run nothing")
     args = ap.parse_args(argv)
+    if args.decode_reps < 1:
+        # 0 would send ONE answer (run_arms' gate is decode_reps > 1) while the dry run's estimate
+        # multiplies by 0, and a negative would make the estimate's arm term negative (LOW-3)
+        raise SystemExit("--decode-reps must be >= 1 (the decode arm answers at least once per run)")
 
     host = args.host
     if args.install:

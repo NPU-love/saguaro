@@ -305,6 +305,12 @@ class ProtocolDecisionTest(unittest.TestCase):
             self.assertIn("before EVERY load", out, host)
             self.assertIn("the table and the keep/drop lines printed", out, host)
 
+    def test_decode_reps_below_one_is_rejected(self):
+        # LOW-3: 0 would send ONE answer while the estimate multiplies by 0; negative makes it negative
+        for bad in ("0", "-1"):
+            with self.assertRaises(SystemExit):
+                rb.main(["--host", "mortar", "--decode-reps", bad, "--dry-run"])
+
 
 # ------------------------------------------------------------------------------------------------ the protocol I/O, stubbed
 class ProtocolIOTest(ScratchDir):
