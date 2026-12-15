@@ -12,15 +12,20 @@ pays on the box (1017's GSQ pack ran its own DSpark at SAGUARO_DS4_DRAFT_VRAM=32
 One arm = one server start (the engine's --parallel and --dspark are read at start): a test copy of the config
 (cardrun: its own log and slot folder, no api_key, the TEST build's exe when SAGUARO_TEST_EXE names one) with
 --parallel <N> and --dspark <off|none|on> set, asked N concurrent single-turn chats (greedy, the config's own
-sampling aside), then stopped.  The engine's log gives the figures (src/ds4/ds4_main.cpp):
+sampling aside), then stopped.  The figures come from the lines that really reach engine.log - the engine's
+STDERR (its stdout, the DONE / DP lines and the VRAM panel, is consumed in-process by serve/server.py's _pump and
+never written there) - and from the server's own state (src/ds4/ds4_main.cpp, ds4_model.cu):
 
-  * the DONE lines - generated tokens, prompt / decode ms, finish, drafts accepted / offered (with --parallel the
-    rid leads the line; the DP line splits DSpark's own drafts from the prompt-lookup's);
-  * the per-request "drafts X of Y kept (DSpark A of B)" line (the single path);
-  * with SAGUARO_DS4_DRAFT_VRAM set: the load's "DSpark block N: M of its 128 experts' slots in VRAM, at most ..."
-    line and each request's "drafter experts: X picks, Y of them on the CPU lane" line;
-  * the "VRAM dev=... drafter=<bytes>" panel figures;
-  * and the refusal to watch for: "--dspark on, but this pack has no DSpark drafter blocks (mtp.* tensors)".
+  * the single path's serve line (:2571: prompt / generated / decode ms) and, when drafts were offered, its kept
+    line (:2579: "drafts X of Y kept (DSpark A of B)" - DSpark's own split from the prompt lookup's);
+  * the multi path's per-request line (:2925: the same figures plus "drafts X of Y kept, DSpark A of B");
+  * the load's "DSpark block N: M of its 128 experts' slots in VRAM, at most ..." line (ds4_model.cu:9593) and,
+    with SAGUARO_DS4_DRAFT_VRAM set, each request's "drafter experts: X picks, Y of them on the CPU lane" line
+    (:2584, the single path);
+  * the per-device "drafter=" VRAM bytes from GET /metrics' gpu_map - the engine's "VRAM dev=... drafter=" panel
+    line is its stdout, consumed in-process, and the server's map is its own copy of it;
+  * the refusal to watch for: "--dspark on, but this pack has no DSpark drafter blocks (mtp.* tensors)" (:5627);
+  * and the natural-stop gate: the HTTP answers' finish_reason (this tool's own), not a DONE line's.
 
 PASS (one line): every arm answered its chats to a natural stop; every ON arm loaded and actually drafted (DSpark
 drafts offered above 0, no no-drafter warning); every OFF arm offered no DSpark drafts (the prompt lookup's own
@@ -40,6 +45,8 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -51,13 +58,19 @@ CHATS = ["In two sentences, what does a graphics card's VRAM do, and why does a 
          "List three differences between RAM and VRAM, one sentence each.",
          "Write a haiku about a busy server rack, then name one thing an operator should check first."]
 
-DONE_RE = re.compile(r"^DONE\b")
-DP_RE = re.compile(r"^DP (-?\d+) kept=(\d+) offered=(\d+) ds_kept=(\d+) ds_offered=(\d+) "
-                   r"lk_kept=(\d+) lk_offered=(\d+) rounds=(\d+)")
+# the engine's stderr lines - what really reaches engine.log (its stdout's DONE / DP lines and the VRAM panel are
+# consumed in-process by serve/server.py's _pump and never written there; burst_edit_ab.py's commit 15c1fa1148
+# records the same): the single path's serve + kept lines (src/ds4/ds4_main.cpp:2571 / :2579), the multi path's
+# per-request line (:2925), the load's cap line (ds4_model.cu:9593), each request's CPU-lane line (:2584, single
+# path, SAGUARO_DS4_DRAFT_VRAM set)
+SERVE_RE = re.compile(r"saguaro ds4 serve: prompt (\d+) tokens = (\d+) reused \+ (\d+) read in [\d.]+ ms "
+                      r"\([\d.]+ tok/s\), (\d+) generated in ([\d.]+) ms")
+REQ_RE = re.compile(r"saguaro ds4 serve: request (\d+): prompt (\d+) tokens = (\d+) reused \+ (\d+) read in "
+                    r"[\d.]+ ms \([\d.]+ tok/s\), (\d+) generated in ([\d.]+) ms \([\d.]+ tok/s, (\d+) "
+                    r"conversations running; drafts (\d+) of (\d+) kept, DSpark (\d+) of (\d+)\)")
 KEPT_RE = re.compile(r"drafts (\d+) of (\d+) kept \(DSpark (\d+) of (\d+)\)")
 CAP_RE = re.compile(r"DSpark block (\d+): (\d+) of its (\d+) experts' slots in VRAM, at most (\d+)")
 CPU_LANE_RE = re.compile(r"drafter experts: (\d+) picks, (\d+) of them on the CPU lane")
-VRAM_RE = re.compile(r"VRAM dev=(\d+) pci=\S+ total=(\d+) free=(\d+) .*?drafter=(\d+)")
 NO_DRAFTER = "no DSpark drafter blocks"
 
 
@@ -72,42 +85,84 @@ def set_arm_args(args: list, par: int, mode: str) -> list:
     return out
 
 
-def parse_facts(engine_log: str, answers: list) -> dict:
-    """The engine's own numbers for one arm, out of its log: the DONE lines (with --parallel the rid leads, and the
-    DP line splits DSpark's drafts from the lookup's), the per-request kept line, the DRAFT_VRAM figures, the
-    per-device VRAM panel and the no-drafter refusal.  A recorded log and a list of (text, finish) is what the CPU
-    test feeds this, so the verdict is pinned by the snippets, not a live engine."""
-    gen = dec_ms = accepted = offered = done = 0
-    finishes = []
-    ds_kept = ds_offered = lk_offered = 0
-    dp_seen = kept_seen = False
+def vram_from_metrics(metrics: dict | None) -> dict:
+    """The per-device VRAM split out of a GET /metrics answer's gpu_map: {"dev": {"total", "free", "drafter"}}.
+    The engine's "VRAM dev=... drafter=<bytes>" panel line is the engine's stdout - serve/server.py's _pump takes
+    it in-process (_vram_line) and never writes it to engine.log - so the server's map, its own copy of the panel,
+    is where the drafter's VRAM figure comes from."""
+    out = {}
+    for card in (metrics or {}).get("gpu_map") or []:
+        dev = card.get("dev")
+        if dev is None:
+            continue
+        out[int(dev)] = {"total": int(card.get("total") or 0), "free": int(card.get("free") or 0),
+                         "drafter": int(card.get("drafter") or 0)}
+    return out
+
+
+def metrics_vram(port: int) -> dict:
+    """metrics_vram of the server's own GET /metrics; {} when it does not answer (the VRAM figure is evidence,
+    never a gate - the arm still grades on what the log holds)."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=30) as r:
+            return vram_from_metrics(json.loads(r.read()))
+    except Exception:
+        return {}
+
+
+def read_log_settled(srv, want: int, timeout_s: float = 10.0) -> str:
+    """The engine log once `want` serve lines are in it: the engine writes its stderr serve line right after the
+    stdout DONE the server routes to the HTTP answer, so the reply can in principle land first - a bounded wait,
+    then the last read whatever the timeout (the verdict reads what is there)."""
+    log = srv.read_engine_log()
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline and len(SERVE_RE.findall(log)) + len(REQ_RE.findall(log)) < want:
+        time.sleep(0.25)
+        log = srv.read_engine_log()
+    return log
+
+
+def parse_facts(engine_log: str, answers: list, vram: dict | None = None) -> dict:
+    """The engine's own numbers for one arm, out of the lines that really reach engine.log - its stderr (the
+    engine's stdout, the DONE / DP lines and the VRAM panel, serve/server.py's _pump consumes in-process and never
+    writes there): the single path's serve line (src/ds4/ds4_main.cpp:2571) and, when drafts were offered, its
+    kept line (:2579, with the DSpark split from the prompt lookup's), the multi path's per-request line (:2925,
+    carrying both), the load's cap line (ds4_model.cu:9593), each request's CPU-lane line (:2584, single path,
+    SAGUARO_DS4_DRAFT_VRAM set) and the no-drafter refusal (:5627).  The natural-stop gate is the HTTP answers'
+    finish_reason, not a DONE line's.  `vram`: the per-device figures from GET /metrics' gpu_map (the VRAM panel
+    never reaches the log).  A recorded log, a list of (text, finish) and the metrics split are what the CPU test
+    feeds this, so the verdict is pinned by the snippets, not a live engine."""
+    gen = dec_ms = 0
+    served = 0
+    accepted = offered = ds_kept = ds_offered = 0
     caps, picks, cpu = [], 0, 0
-    vram = {}
     for line in engine_log.splitlines():
-        if DONE_RE.match(line):
-            f = line.split()[1:]
-            if len(f) == 11:                       # (--parallel: the rid leads; src/ds4/ds4_main.cpp:2915)
-                f = f[1:]
-            if len(f) < 10:
-                continue
-            done += 1
-            gen += int(f[0])
+        m = SERVE_RE.search(line)
+        if m:
+            served += 1
+            gen += int(m.group(4))
             try:
-                dec_ms += float(f[3])
+                dec_ms += float(m.group(5))
             except ValueError:
                 pass
-            finishes.append(f[4])
-            accepted += int(f[5])
-            offered += int(f[6])
-        m = DP_RE.match(line)
+            continue
+        m = REQ_RE.search(line)
         if m:
-            dp_seen = True
-            ds_kept += int(m.group(4))
-            ds_offered += int(m.group(5))
-            lk_offered += int(m.group(7))
+            served += 1
+            gen += int(m.group(5))
+            try:
+                dec_ms += float(m.group(6))
+            except ValueError:
+                pass
+            accepted += int(m.group(8))
+            offered += int(m.group(9))
+            ds_kept += int(m.group(10))
+            ds_offered += int(m.group(11))
+            continue
         m = KEPT_RE.search(line)
         if m:
-            kept_seen = True
+            accepted += int(m.group(1))
+            offered += int(m.group(2))
             ds_kept += int(m.group(3))
             ds_offered += int(m.group(4))
         m = CAP_RE.search(line)
@@ -117,21 +172,14 @@ def parse_facts(engine_log: str, answers: list) -> dict:
         if m:
             picks += int(m.group(1))
             cpu += int(m.group(2))
-        m = VRAM_RE.search(line)
-        if m:
-            vram[int(m.group(1))] = {"total": int(m.group(2)), "free": int(m.group(3)), "drafter": int(m.group(4))}
-    # DSpark's own drafts: the split where the engine gave one, the DONE totals where it did not
-    if dp_seen or kept_seen:
-        ds_acc, ds_off = ds_kept, ds_offered
-    else:
-        ds_acc, ds_off = accepted, offered
-    return {"generated": gen, "decode_ms": dec_ms, "done_lines": done, "finishes": finishes,
-            "accepted": accepted, "offered": offered, "ds_accepted": ds_acc, "ds_offered": ds_off,
-            "lk_offered": lk_offered, "caps": caps, "draft_picks": picks, "cpu_lane": cpu, "vram": vram,
+    finishes = [f for _, f in answers]
+    return {"generated": gen, "decode_ms": dec_ms, "serve_lines": served,
+            "accepted": accepted, "offered": offered, "ds_accepted": ds_kept, "ds_offered": ds_offered,
+            "caps": caps, "draft_picks": picks, "cpu_lane": cpu, "vram": vram or {},
             "no_drafter": NO_DRAFTER in engine_log,
-            "answers": [a for a, _ in answers],
+            "answers": [a for a, _ in answers], "finishes": finishes,
             "answered": bool(answers) and all(a.strip() for a, _ in answers)
-                         and all(f == "stop" for f in finishes) and done >= len(answers)}
+                         and all(f == "stop" for f in finishes) and served >= len(answers)}
 
 
 def tok_s(facts: dict) -> float | None:
@@ -195,8 +243,8 @@ def run_arm(name: str, cfg: dict, out: Path, port: int, exe: str, max_tokens: in
                            "messages": [{"role": "user", "content": text}]})
         with ThreadPoolExecutor(max_workers=par) as pool:      # (the N concurrent chats the engine's --parallel serves)
             replies = list(pool.map(lambda b: cardrun.ask(port, b), bodies))
-        answers = [cardrun.answer_of(r)[:2] for r in replies]
-        return parse_facts(srv.read_engine_log(), answers)
+        answers = [cardrun.answer_of(r)[:2] for r in replies]   # (the natural-stop gate is the HTTP finish_reason)
+        return parse_facts(read_log_settled(srv, par), answers, vram=metrics_vram(port))
     finally:
         srv.stop()
 

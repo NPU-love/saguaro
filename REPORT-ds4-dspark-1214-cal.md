@@ -92,10 +92,13 @@ the map report's exact shapes):
 dense 0.7 GB) of a 4x T4's ~60 GB, with ~5.4 GB of its experts on the CPU lane. So at that cap the drafter does not
 need the trunk's VRAM expert pool - but the 1214 trunk (UD-IQ2_XXS, ~166 GB) already puts most experts on the CPU
 lane and the EP hot pools on the cards, and how much of the ~60 GB is free after trunk dense + KV + the EP pools is
-the box's own placement. **The engine's log is the measure, per request**: the load's "DSpark block N: M of its 128
-experts' slots in VRAM, at most ... (DS4_DRAFT_VRAM)" line (`ds4_model.cu:9593`), each request's "drafter experts:
-X picks, Y of them on the CPU lane" line (`ds4_main.cpp:2584`), and the per-device "VRAM dev=... drafter=<bytes>"
-panel figures - all three the arm script (§4) records. The precedent on this very box class: 1017's GSQ pack ran the
+the box's own placement. **The engine's own lines are the measure, per request**: the load's "DSpark block N: M of
+its 128 experts' slots in VRAM, at most ... (DS4_DRAFT_VRAM)" line (`ds4_model.cu:9593`) and the single path's
+"drafter experts: X picks, Y of them on the CPU lane" line (`ds4_main.cpp:2584`, with `SAGUARO_DS4_DRAFT_VRAM`
+set) - both the engine's stderr, so both in `engine.log` - and the per-device `drafter=` VRAM bytes, which the
+engine prints on its stdout (never in the log: `serve/server.py`'s `_pump` consumes the panel in-process), so the
+arm reads them from `GET /metrics`' `gpu_map` - the server's own copy of the panel; all three the arm script (§4)
+records. The precedent on this very box class: 1017's GSQ pack ran the
 same-class 8 GB drafter (its `dspark.bin` is 7,967,616,768 B) at cap 32 / `DRAFT_COST=1` for solo +12..40 %.
 
 **The tool** (step 3): `python tools/ds4/drafter_vram.py --dspark <model>/dspark/dspark.json [--vram-cap N] [--json]`
@@ -117,11 +120,14 @@ card checks share (test copy of the run config: its own log and slot folder, no 
 * **`--draft-env` puts the drafter's keys on BOTH arms of a pair** (`SAGUARO_DS4_DRAFT_VRAM=32
   SAGUARO_DS4_DRAFT_COST=1` - 1017's GSQ precedent), so the pair differs by `--dspark` alone. The geometry is the
   pack's own (§1), not an arm key.
-* **The figures come out of the engine's own log** (`ds4_main.cpp`): the DONE lines (generated / prompt / decode ms /
-  finish / drafts accepted / offered - the rid leading with `--parallel` at `:2915`, the single path's at `:2566`),
-  the DP line's `ds_kept`/`ds_offered` split from the prompt lookup's (`:2911`), the single path's "drafts X of Y
-  kept (DSpark A of B)" (`:2579`), the `DRAFT_VRAM` load and CPU-lane lines, the per-device `drafter=` bytes, and
-  the no-drafter refusal (`:5628`) watched for.
+* **The figures come out of the lines that really reach `engine.log`** - the engine's stderr (`ds4_main.cpp`): the
+  single path's serve line (`:2571`: generated / decode ms) and its kept line's "drafts X of Y kept (DSpark A of B)"
+  split (`:2579`), the multi path's per-request line (`:2925`: the same plus the DSpark split), the `DRAFT_VRAM` cap
+  and CPU-lane lines, and the no-drafter refusal (`:5628`) watched for; the DONE / DP lines and the VRAM panel are
+  the engine's **stdout**, consumed in-process by `serve/server.py`'s `_pump` and never written to the log (the arm's
+  first version parsed them - REVIEW-RESULT's HIGH-1, fixed), so the drafter's `drafter=` VRAM bytes come from
+  `GET /metrics`' `gpu_map` (the server's own copy of the panel) and the natural-stop gate is the HTTP answers'
+  `finish_reason`.
 * **PASS gates on soundness only**: every arm answered to a natural stop; every ON arm loaded and drafted (DSpark
   offered > 0, no refusal); every OFF arm offered no DSpark drafts (the prompt lookup's own drafts, `--suffix-draft`,
   are told apart via the splits). The tok/s, the acceptance (DSpark accepted/offered), the pairs' answer agreement
