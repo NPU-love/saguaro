@@ -6381,11 +6381,22 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         check("native_expert_grouped (v2)");
         return;
     }
+    // The sm61-grp precedence (sm61_expert_grp.cuh's sm61_grp_precedence): with SAGUARO_SM61_EXPERT_GRP=1 and
+    // SAGUARO_SM61_EXPERT_GRP_SM75=1 both on, on a compute capability 7.5 card the grouped dp4a kernel takes the
+    // calls it covers ahead of the branches below - the sm75 mma's, KQL's and V2K's, and the fused SwiGLU's - which
+    // check grp_wins and yield (the plan's precedence for the T4 A/B; the T4 defaults table is unchanged, and a P40
+    // keeps today's precedence).  False everywhere else, and in the other geo's copy there is no kernel at all.
+#if SAGUARO_KGEO_QWEN4
+    const bool grp_wins = sm61_grp_precedence(L);
+#else
+    const bool grp_wins = false;
+#endif
     // SAGUARO_SM75_EXPERT_MMA (sm75_mma_kernel above): the groups of >= sm75_mma_min() entries on the INT8 tensor
     // cores, the smaller ones on row_dot's bits in the same launch; the SwiGLU / q8_1 passes the KQL branch runs
     // (v1: the separate two, else the fused one - had_block is 0 in the gate, so no rotated h), the bench's phases.
+    // It yields to the grouped kernel when the sm61-grp precedence is on (grp_wins).
 #if !defined(__HIPCC__)
-    if (sm75_mma_fits(L, s)) {
+    if (sm75_mma_fits(L, s) && !grp_wins) {
         const long long nh = (long long) cap_entries * L.n_ff;
         if (g_exp_phase != 2) {
 #define STRATA_SM75_GU(T) if (L.gu_type == T) { sm75_mma_gu<T>(cap_groups, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); }
@@ -6409,9 +6420,10 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         return;
     }
 #endif
-    // SAGUARO_KQL (kql_gu_kernel above): either half alone, the other on the kernels below; bitwise the same outputs
+    // SAGUARO_KQL (kql_gu_kernel above): either half alone, the other on the kernels below; bitwise the same outputs.
+    // It yields to the grouped kernel when the sm61-grp precedence is on (grp_wins above).
     const bool kgu = kql_gu_fits(L), kdn = kql_down_fits(L);
-    if (kgu || kdn) {
+    if ((kgu || kdn) && !grp_wins) {
         const int64_t gy = (g_grouped_v1 || grid_groups <= 0 || grid_groups > cap_groups) ? cap_groups : grid_groups;
         const long long nh = (long long) cap_entries * L.n_ff;
         if (g_exp_phase != 2) {
@@ -6469,9 +6481,10 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         return false;
 #endif
     }();
-    // Qwen3.6-35B-A3B (n_embd 2048, n_ff 512, Q4_K / Q5_K gate+up, Q5_K down): the same kernels, the geometry only sizes the grid
+    // Qwen3.6-35B-A3B (n_embd 2048, n_ff 512, Q4_K / Q5_K gate+up, Q5_K down): the same kernels, the geometry only sizes the grid.
+    // The branch yields to the grouped kernel when the sm61-grp precedence is on (grp_wins above).
     const bool q36geo = L.n_embd == 2048 && L.n_ff == 512 && L.d_type == 13;
-    if (v2k && (L.gu_type == 12 || L.gu_type == 13) &&
+    if (v2k && !grp_wins && (L.gu_type == 12 || L.gu_type == 13) &&
         (((L.d_type == 7 || L.d_type == 8) && L.n_embd == kGeoN && L.n_ff == kGeoFF) || q36geo)) {
         static const bool ts = [] { const char* v = std::getenv("SAGUARO_TSUM"); return v && v[0] == '1'; }();
         const long long nh = (long long) cap_entries * L.n_ff;
@@ -6539,7 +6552,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
 #else
     const bool gs_layout = true;
 #endif
-    if (gs_layout && g_exp_phase == 0 && !v1 && gu_swiglu_on() && !(expdec_mode() && !g_old_kernels && expdec_gu_ok(L))) {
+    if (gs_layout && g_exp_phase == 0 && !v1 && !grp_wins && gu_swiglu_on() && !(expdec_mode() && !g_old_kernels && expdec_gu_ok(L))) {
         switch (L.gu_type) {
 #define STRATA_GS(T) case T: gs_done = launch_gu_swiglu<T>(L, gy, s, grp_ptr, grp_start, n_groups, ent_tok, X, hq); break;
             STRATA_GU_FMTS(STRATA_GS)
