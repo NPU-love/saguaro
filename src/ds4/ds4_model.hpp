@@ -236,6 +236,12 @@ public:
     bool has_drafter() const;
     /// The last draft()'s drafts were drawn from the drafter's distribution (DS4_DSPARK_SAMPLE=1), not its argmax
     bool drafts_sampled() const;
+    /// Whether a draft() at this temperature would draw its drafts from the drafter's distribution (DS4_DSPARK_SAMPLE=1's
+    /// drawn drafts: the request's chain, no penalties) rather than the drafter's argmax - the same reading draft()
+    /// makes of its own arguments.  round()'s lookup window choice and the drafter-skip (SAGUARO_DS4_SFX_SKIP) both
+    /// step aside for drawn drafts (the choice would then hang on a draw), and the skip asks before any draft() ran,
+    /// where drafts_sampled() still answers the last round's.
+    bool drafts_sampled_at(float temperature) const;
 
     /// Tokens a feed call takes at a time to use the chunked prompt path (all of a prompt: its chunks run as a
     /// pipeline; 16 without it).

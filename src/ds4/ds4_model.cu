@@ -29460,6 +29460,9 @@ bool Model::verify(int y, const std::vector<int>& d, float t, float tp, int tk, 
 }
 int Model::verify_max() const { return kWin; }
 bool Model::drafts_sampled() const { return p_->drafts_q; }
+bool Model::drafts_sampled_at(float temperature) const {   // (draft()'s own reading of its arguments, before any ran)
+    return temperature > 0.0f && p_->sample_drafts && p_->pen_n <= 0;
+}
 int64_t Model::pos() const { return p_->pos; }
 int64_t Model::max_context() const { return p_->o.max_context; }
 int Model::vocab() const { return p_->g.vocab; }

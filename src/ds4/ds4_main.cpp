@@ -41,6 +41,7 @@
 #include "ds4_slots.hpp"
 #include "ds4_pipe_sched.hpp"
 #include "ds4_serve_wire.hpp"
+#include "ds4_sfx_skip.hpp"
 #include "ds4_watchdog.hpp"
 #include "maya/platform/saguaro_env.hpp"
 using maya::platform::saguaro_env;
@@ -429,6 +430,10 @@ struct Lookup {
     maya::spec::SuffixDrafter sfx;
     maya::spec::DraftPolicy policy;   // (over the engine's life: the round times are this PC's)
     std::vector<int32_t> buf;
+    // (SAGUARO_DS4_SFX_SKIP) the drafter's window the last round offered: the skip's gate weighs the lookup
+    // against it (DraftPolicy::trust's t_mtp; 0 before any round - choose() reads it as one row).  round() sets
+    // it after the drafter's cut, as MM3's lookup does.
+    int t_mtp = 0;
     long long windows = 0, offered = 0, accepted = 0;   // the lookup's own rounds and drafts
     Lookup(int min_match, int max_t, size_t cap) : sfx(min_match, 64, cap), policy(max_t), buf((size_t) max_t) {}
     void start(const std::vector<int32_t>& ctx) {   // a request's history: what the state has consumed
@@ -497,6 +502,14 @@ struct DraftCost {
     }
 };
 
+// SAGUARO_DS4_SFX_SKIP=1 (default off; Basalt #2403's port, QFN's SAGUARO_SFX_SKIP): a round whose prompt lookup
+// holds a long reliable match skips its DSpark block draft launch - the lookup's proposal carries the verify
+// window instead (round()'s skip; ds4_sfx_skip.hpp's gate).  Verification is exact for any window: the greedy
+// tokens are identical on vs off - it moves speed only.  Default off, as QFN's is (both unmeasured on card): the
+// four-arm A/B (skip off/on crossed with the drafter's window off/on, greedy answers byte-equal, decode not
+// slower) is the manager's.
+static const bool sfx_skip = maya::ds4::sfx_skip_env(saguaro_env("DS4_SFX_SKIP"));
+
 // One round of decoding after `tok` (the token at pos(), not fed yet): with the drafter, its drafts while their
 // confidence holds (at most `room` - 1 of them) - or the lookup's (lk, above) - verified together; else a plain step.
 // `out` gets the tokens that follow tok (the accepted drafts, then the trunk's next), the last of them the next round's
@@ -518,6 +531,37 @@ bool round(maya::ds4::Model& m, int tok, int room, bool spec, float conf_min, fl
         // (the lookup's proposal first: with one, the drafter makes its first row even past the cut - the lazy head
         //  would skip it at a cut first draft, leaving none to weigh the lookup against; past it, the lazy cut)
         const int k = lk != nullptr ? lk->sfx.propose(std::min(room, m.verify_max()) - 1, lk->buf.data()) : 0;
+        // SAGUARO_DS4_SFX_SKIP (Basalt #2403's port, QFN's SAGUARO_SFX_SKIP): the round's DSpark block draft
+        // launch is skipped when the prompt lookup holds a long reliable match at the tail (ds4_sfx_skip.hpp's
+        // gate: the match floor, the window's own room, the policy's trust) - the lookup's proposal carries the
+        // verify window, the plan follows the text while the drafts are not ready, and the skipped round's lesson
+        // is taken at the verdict (the policy observes it as a lookup window; verify() seeds the drafter's rings
+        // with what it keeps, so the drafter's context still follows every token).  Verification is exact for any
+        // window: the greedy tokens are identical on vs off - it moves speed only.
+        if (sfx_skip && lk != nullptr && k > 0) {
+            match = lk->sfx.last_match();
+            const maya::ds4::SfxSkip sk =
+                maya::ds4::sfx_skip_round(match, k, std::min(room, m.verify_max()), lk->t_mtp,
+                                          m.drafts_sampled_at(temperature), lk->policy);
+            if (sk.skip) {
+                const std::vector<int> lkd(lk->buf.begin(), lk->buf.begin() + sk.drafts);
+                int acc = 0, next = -1;
+                if (!m.verify(tok, lkd, temperature, top_p, top_k, min_p, seed, counter, acc, next, err)) return false;
+                if (rl.on()) rl.note(pos0, true, k, sk.drafts, acc, {});
+                counter += (unsigned long long) acc + 1;
+                for (int i = 0; i < acc; ++i) out.push_back(lkd[(size_t) i]);
+                out.push_back(next);
+                offered = sk.drafts;
+                accepted = acc;
+                const double ms = now_ms() - t0;
+                lk->policy.observe(true, sk.drafts + 1, acc, match, ms);
+                ++lk->windows;
+                lk->offered += offered;
+                lk->accepted += accepted;
+                if (dc != nullptr) dc->alone.observe_cost(sk.drafts + 1, ms);
+                return true;
+            }
+        }
         // the round's cut for the lazy drafter: the drafts-cost window keeps the drafts under the floor alone (no
         // running product), the plain cut the product too
         const bool dc_win = dc != nullptr && cum_min < 0;
@@ -544,6 +588,7 @@ bool round(maya::ds4::Model& m, int tok, int room, bool spec, float conf_min, fl
                    (cum *= conf[(size_t) keep]) >= cum_min)
                 ++keep;
         }
+        if (lk != nullptr) lk->t_mtp = keep + 1;   // (the drafter's window this round offered: the skip's gate weighs the lookup against it next round)
         bool from_lk = false;
         if (lk != nullptr && !drafts.empty() && !m.drafts_sampled()) {
             match = lk->sfx.last_match();
@@ -5585,6 +5630,9 @@ int main(int argc, char** argv) {
     std::unique_ptr<Lookup> lk;   // (prompt lookup beside DSpark, or alone: one policy over every request of this run)
     if (suffix_draft > 0)
         lk = std::make_unique<Lookup>(suffix_draft, m.verify_max(), (size_t) m.max_context() + 4096);
+    if (sfx_skip && lk != nullptr)
+        std::fprintf(stderr, "saguaro ds4: SAGUARO_DS4_SFX_SKIP: a round whose prompt lookup holds a long reliable "
+                             "match skips its DSpark draft launch (opt-in; the same tokens)\n");
     std::unique_ptr<DraftCost> dc;   // (DS4_DRAFT_COST: DSpark's window by this PC's measured cost, over the run)
     if (const char* v = saguaro_env("DS4_DRAFT_COST"); v != nullptr && std::atoi(v) != 0 && m.draft_block() > 0) {
         dc = std::make_unique<DraftCost>(m.verify_max());
