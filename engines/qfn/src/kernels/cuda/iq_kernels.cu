@@ -4708,8 +4708,8 @@ bool sm75_mma_fits(const NativeExpertLayout& L, cudaStream_t s) {
     if (!sm75_mma_type(L.gu_type) || !sm75_mma_type(L.d_type)) return false;
     if (sm75mma::superblocked(L.d_type) && L.n_ff % 256 != 0) return false;
     if (!sm75_mma_device()) return false;
-    sm75_mma_note(L, s);
-    return true;
+    if (s != nullptr) sm75_mma_note(L, s);   // takes()'s query (s == nullptr) must not eat the one-shot line: the
+    return true;                             // card test's proof is the launch's, not the query's
 }
 
 void native_expert_set_sm75_mma(int on) { g_sm75_mma = on != 0; }
