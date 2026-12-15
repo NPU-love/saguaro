@@ -57,11 +57,14 @@ The NEW fields a 1.3.10 row may carry (the ones a card-138 row did not need):
                               the arms are the manager's;
                 "not_runnable" - cannot run on our hosts (ernie-bench: no ERNIE model); no load, the table
                               says NOT-RUNNABLE and the row names who is asked instead.
-  cross       {"switch": <partner SAGUARO_* env>, "on": ..., "off": ..., "partner_arm": bool, "role": str}
+   cross       {"switch": <partner SAGUARO_* env>, "on": ..., "off": ..., "partner_arm": bool, "role": str}
               the second switch a port is crossed with.  "partner_arm" True emits the partner-alone load (the
               (0,1) arm of a 2x2 cross: sfx-skip, grid-pad); False emits only the both-on load (q8-onecopy's
               negative arm: Q8_ONE_COPY=1 with DENSE_MMQ=1).  The partner's off value is written into the
-              baseline and every load, so the A/B stays clean.
+              baseline and every load when the partner is NO row's switch (the pin keeps the cross's (0,x)
+              arm clean); when the partner IS a row, that row's own scope decides - a row outside the
+              selection stays UNSET (bug 2: the mortar run wrote GFX12_DEFAULTS=0 into every load for a row
+              outside the selection).
   separate_long  True when the arm is a separate long run that yields to the timing loads (ckpt-live-reuse).
   tool        the external tool that measures a mode="tool" row (a path, for the manager).
   figure_note what the row's figure is when it is not one of the batch's standard arms (the manager measures
@@ -81,8 +84,9 @@ The load schedule (planner `loads`), and the one fact that shapes it:
   that host instead, so it costs no load), and a crossed port (its partner-alone and both-on arms).
 
   Loads, for the ports in scope:
-    baseline  every switch at its off value, every cross partner at its off value, every companion set - the
-              OFF arm of every switch port, and the single measurement of every no-switch port.
+    baseline  every in-scope switch at its off value, every cross partner that is no row's switch at its off
+              value (a row outside the selection stays UNSET - bug 2), every companion set - the OFF arm of
+              every switch port, and the single measurement of every no-switch port.
     on/<port> the baseline plus that port's switch on - pack 1: one per switch port.
     pon/<port> (cross ports with partner_arm) the baseline plus the PARTNER's switch on, the port itself off
               - the (0,1) arm of the 2x2 cross (sfx-skip, grid-pad).
@@ -393,8 +397,9 @@ def _graded(rows: list) -> list:
 def loads(host: str, rows: list, pack: int = 1, reps: int = 1) -> list:
     """The load schedule for `rows` on `host`.
 
-    baseline  every in-scope switch at its off value, every cross partner at its off value, + this host's
-              companions: the OFF arm of every switch port and the single measurement of every no-switch port.
+    baseline  every in-scope switch at its off value, every cross partner that is no row's switch at its
+              off value (a row outside the selection stays UNSET - bug 2), + this host's companions: the
+              OFF arm of every switch port and the single measurement of every no-switch port.
     on/<port> the baseline plus the port's switch on.  pack 1: one load per switch port (clean).  pack N: the
               switch ports are chunked N at a time and a chunk's load carries all of them on.
     pon/<port> (a cross port with partner_arm) the baseline plus the PARTNER's switch on, the port itself off
@@ -416,15 +421,22 @@ def loads(host: str, rows: list, pack: int = 1, reps: int = 1) -> list:
     base_env = dict(comp)
     for p in switch_rows:
         base_env[p["switch"]] = p["off"] if p["off"] is not None else ""
-    # a cross partner's off value is written into the baseline (and so every load), so the port's A/B and the
-    # partner's own arm are both clean; the pon/ and cross/ loads below override the partner to on.
+    # The 12-15 lesson (bug 2): a load writes the IN-SCOPE rows' own switches and NOTHING else - a switch
+    # outside the selection stays UNSET (the mortar run wrote GFX12_DEFAULTS=0 into every load for a row
+    # outside the selection).  A cross partner's off value is therefore written only when the partner is
+    # NO row's switch (sfx-skip's and grid-pad's MTP_DRAFT_PASSES, q8-onecopy's DENSE_MMQ: the pin keeps
+    # the cross's (0,x) arm clean).  When the partner IS a row, that row's own scope decides: in scope,
+    # its off value is already written above; outside the selection, unset - per this rule.  The pon/ and
+    # cross/ loads below still set the partner ON: that is the arm's own definition, not an off value.
+    row_switches = {p["switch"] for p in PORTS if p.get("switch")}
     for p in switch_rows:
         cross = p.get("cross") or {}
-        if cross.get("switch"):
+        if cross.get("switch") and cross["switch"] not in row_switches:
             base_env.setdefault(cross["switch"], cross.get("off", "0"))
     out = [Load("baseline", "baseline", base_env,
                 ports=[p["name"] for p in switch_rows] + [p["name"] for p in none_rows],
-                note="every switch (and every cross partner) at its off value"
+                note="every in-scope switch at its off value, every cross partner that is no row's switch "
+                     "at its off value (out-of-scope rows stay unset)"
                      + (" + the host's companions" if comp else ""))]
 
     # the on-loads: one toggle per load at pack 1, a chunk per load above it.  A port the table marks

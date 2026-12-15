@@ -22,6 +22,9 @@ adds:
      (TOOL-ARM / FUNCTIONAL / CONFIG-AB / NOT-RUNNABLE) with their keep/drop lines.  The 1.3.10 table's own
      shape (the nine rows plus the manager's two p40 rows, their modes, the hosts each is owed on) is
      pinned too;
+   * the SELECTION decisions (OutOfScopeTest - bug 2): --only/--except leaves a switch outside the
+     selection UNSET in every load; a cross partner that is no row's switch keeps its off pin, and a
+     partner that IS a row follows that row's own scope;
    * the FRESH-PROMPT decisions (FreshPromptTest, ReusedAssertTest - bug 1): the per-rep nonce at the
      very start of every prompt (unique per rep and per decode run, stable across loads so the exactness
      compare stays valid), the engine log's per-request reused parse, and the '0 reused' assertion (the
@@ -541,6 +544,65 @@ class Arm1310Test(unittest.TestCase):
         self.assertTrue(ports.by_name("ckpt-live-reuse")["separate_long"])
         self.assertEqual(ports.by_name("cache-clear-api")["mode"], "functional")
         self.assertEqual(ports.by_name("engram-table")["mode"], "config_ab")
+
+
+# ------------------------------------------------------------------------------------------------ the selection (bug 2)
+class OutOfScopeTest(unittest.TestCase):
+    """Bug 2: --only/--except - a load must not write the OFF values of rows OUTSIDE the selection; an
+    out-of-scope switch stays UNSET (the mortar run wrote GFX12_DEFAULTS=0 into every load for a row
+    outside the selection).  A cross partner that is NO row's switch keeps its off pin (the cross's (0,x)
+    arm); a partner that IS a row follows that row's own scope."""
+
+    @staticmethod
+    def _row(name, switch, cross_switch=None):
+        row = {"name": name, "source": "test", "branch": None, "switch": switch, "on": "1", "off": "0",
+               "read_at": "engine", "hosts": ("testhost",), "exact": True, "companion": {},
+               "independent": False, "mode": None, "gate": "", "note": ""}
+        if cross_switch:
+            row["cross"] = {"switch": cross_switch, "on": "1", "off": "0", "partner_arm": True,
+                            "role": "cross"}
+        return row
+
+    def test_partner_that_is_an_out_of_scope_row_stays_unset(self):
+        # row-a is crossed with SAGUARO_B, which is row-b's switch; row-b is outside the selection
+        a = self._row("row-a", "SAGUARO_A", cross_switch="SAGUARO_B")
+        b = self._row("row-b", "SAGUARO_B")
+        with mock.patch.object(ports, "PORTS", [a, b]):
+            sched = {ld.name: ld for ld in ports.loads("testhost", [a])}
+        self.assertEqual(sched["baseline"].env.get("SAGUARO_A"), "0")
+        self.assertNotIn("SAGUARO_B", sched["baseline"].env)          # the row's off value: NOT written
+        self.assertNotIn("SAGUARO_B", sched["on/row-a"].env)          # ...in the baseline NOR the on-arm
+        # the cross arms still set the partner ON - that is the arm's own definition, not an off value
+        self.assertEqual(sched["pon/row-a"].env.get("SAGUARO_B"), "1")
+        self.assertEqual(sched["cross/row-a"].env.get("SAGUARO_B"), "1")
+
+    def test_partner_that_is_an_in_scope_row_gets_its_own_off(self):
+        a = self._row("row-a", "SAGUARO_A", cross_switch="SAGUARO_B")
+        b = self._row("row-b", "SAGUARO_B")
+        with mock.patch.object(ports, "PORTS", [a, b]):
+            sched = {ld.name: ld for ld in ports.loads("testhost", [a, b])}
+        self.assertEqual(sched["baseline"].env.get("SAGUARO_A"), "0")
+        self.assertEqual(sched["baseline"].env.get("SAGUARO_B"), "0")   # row-b's own off value, in scope
+
+    def test_partner_that_is_no_row_keeps_its_off_pin(self):
+        # the real table's shape: sfx-skip's MTP_DRAFT_PASSES and q8-onecopy's DENSE_MMQ are cross
+        # partners that are NO row's switch - their off pins stay (they pin the cross's (0,x) arm)
+        a = self._row("row-a", "SAGUARO_A", cross_switch="SAGUARO_X")
+        with mock.patch.object(ports, "PORTS", [a]):
+            sched = {ld.name: ld for ld in ports.loads("testhost", [a])}
+        self.assertEqual(sched["baseline"].env.get("SAGUARO_X"), "0")
+
+    def test_the_real_table_only_writes_the_selected_rows_switches(self):
+        # --only sfx-skip on mortar: the baseline carries SAGUARO_SFX_SKIP (the row) and SAGUARO_MTP_DRAFT
+        # _PASSES (the pin - no row), and NO other row's switch
+        rows = ports.in_scope("mortar", only={"sfx-skip"})
+        sched = {ld.name: ld for ld in ports.loads("mortar", rows)}
+        self.assertEqual(sched["baseline"].env, {"SAGUARO_SFX_SKIP": "0", "SAGUARO_MTP_DRAFT_PASSES": "0"})
+        # --except sfx-skip on mortar: sfx-skip's switch is written nowhere
+        rows = ports.in_scope("mortar", except_={"sfx-skip"})
+        sched = ports.loads("mortar", rows)
+        for ld in sched:
+            self.assertNotIn("SAGUARO_SFX_SKIP", ld.env)
 
 
 # ------------------------------------------------------------------------------------------------ the fresh prompts (bug 1)
