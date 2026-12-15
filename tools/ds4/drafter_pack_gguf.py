@@ -139,7 +139,7 @@ def geometry(g: pg.Gguf, trunk: pathlib.Path | None) -> dict:
     if own:
         return own
     if trunk is not None:
-        tg = pg.Gguf(next(sorted(trunk.glob("*.gguf"))))
+        tg = pg.Gguf(sorted(trunk.glob("*.gguf"))[0])
         a = tg.kv.get("general.architecture")
         geo = {"dspark_block_size": tg.kv.get("%s.dspark.block_size" % a, 0),
                "dspark_noise_token_id": tg.kv.get("%s.dspark.noise_token_id" % a, 0),
