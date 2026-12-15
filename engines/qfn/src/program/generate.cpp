@@ -5154,7 +5154,8 @@ int main(int argc, char** argv) {
             win_on, dec_batch, o.native_bf16, fits, per_tok != nullptr, 2);
         if (status == strata::core::route_window_status::kActive) {
             cudaDeviceProp rp{};
-            const bool have_dev = cudaGetDeviceProperties(&rp, 0) == cudaSuccess;
+            int dev = 0;   // the engine's current device (SAGUARO_PRIMARY_DEVICE's cudaSetDevice ran above), not a hardcoded 0
+            const bool have_dev = cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&rp, dev) == cudaSuccess;
             std::string card = have_dev ? std::string(rp.name) : std::string("(the device query failed)");
 #if defined(SAGUARO_USE_HIP)
             if (have_dev && rp.gcnArchName[0] != '\0') card += " (" + std::string(rp.gcnArchName) + ")";
