@@ -614,7 +614,8 @@ class ReadCountedQueueStaysAQueue(unittest.TestCase):
         # (was a pin over server.py's source; P1 item 7: it runs - the real _admission_wait wraps slot_q[slot]
         # in its counting view while the request waits, and the pump-side puts land in the queue underneath
         # and reach the waiting request: the view forwards put/put_nowait/empty and only intercepts get(),
-        # and the real queue is back in place when the wait ends.)
+        # and the real queue is back in place when the wait ends.  The puts go through eng.slot_q[slot] WHILE
+        # the view stands (a pump thread, as the class says): the view's put-forwarding is the property.)
         svc = make_svc()
         cls = _qfn_engine_class()
         eng = cls.__new__(cls)
@@ -629,17 +630,25 @@ class ReadCountedQueueStaysAQueue(unittest.TestCase):
             stat, n, ts, ex, prov, rms)
         eng._tls.on_read_start = lambda: svc._read_start(stat)
 
-        def drain():
-            it = eng._admission_wait(3, threading.Event(), {"state": "reading", "prompt_read": 0})
-            try:
-                while True:
-                    next(it)
-            except StopIteration:
-                pass
+        it = eng._admission_wait(3, threading.Event(), {"state": "reading", "prompt_read": 0})
+        saw_view = []
 
-        eng.slot_q[3].put("BRP 3 2000 8000 500 4000.0 new_read=2000 read_ms=500.0")   # (the pump's put: through
-        eng.slot_q[3].put("BRA 3 1 prompt=5000 reused=0 read_ms=1000 wait_ms=20")     #  the view, to the queue)
-        drain()
+        def pump():
+            time.sleep(0.3)                            # (the generator's first advance installs the view)
+            saw_view.append(type(eng.slot_q[3]).__name__ == "_ReadCounted")
+            eng.slot_q[3].put("BRP 3 2000 8000 500 4000.0 new_read=2000 read_ms=500.0")   # (the pump's put:
+            eng.slot_q[3].put("BRA 3 1 prompt=5000 reused=0 read_ms=1000 wait_ms=20")      #  through the view)
+
+        t = threading.Thread(target=pump)
+        t.start()
+        try:
+            while True:
+                next(it)
+        except StopIteration:
+            pass
+        finally:
+            t.join(timeout=10)
+        self.assertEqual(saw_view, [True], "the pump put before the counting view was installed")
         self.assertEqual(svc._read_counted(stat), 5000)     # (the waiting request read them: the view counted)
         self.assertIs(eng.slot_q[3], q0)                    # (the view is off after the wait: the real queue stands)
 
