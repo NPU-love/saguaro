@@ -43,8 +43,8 @@ STAMP_LEN = 32                                    # hex characters kept (128 bit
 
 # The files each engine target is compiled from, relative to the repo root.  The top project's engines (maya,
 # maya-ds4, maya-mm3, maya-hy4, maya-metal, saguaro-ik2, saguaro-ling) share one tree; engines/qfn's target has
-# its own, plus the top CMakeLists.txt and cmake/ that wire its ExternalProject (a change there changes how it
-# is built).  A part a tree does not have is skipped (ENGINE_SOURCES' rule, per target).
+# its own, plus the top CMakeLists.txt and cmake/ that build it as their add_subdirectory sub-build since P1.3
+# (a change there changes how it is built).  A part a tree does not have is skipped (ENGINE_SOURCES' rule, per target).
 TOP_ENGINE_TREE = ("CMakeLists.txt", "cmake", "src", "include", "third_party/ggml")
 ENGINE_STAMP_INPUTS = {
     "maya": TOP_ENGINE_TREE,
