@@ -1,58 +1,112 @@
-# REVIEW-RESULT-p0-agent-gaps (third-cycle review)
+# REVIEW-RESULT.md - p0-agent-gaps (fourth-cycle review)
 
-FIX-FIRST
+**Verdict: FIX-FIRST** - on the one unchanged ground (fourth cycle): plan item 3's production run and numbers
+are still deferred by the coder, and the binding rule - a required item missing or "deferred" by the coder is
+FIX-FIRST, whatever the reason given - admits no other verdict. No new finding at any severity since the last
+review; the deferral is structurally real and routes to the manager in one step (FIX-FIRST-1 below).
 
-Rules checked: none touched - the whole diff adds tools/measure/agent_gaps.py + tools/measure/__init__.py + tools/test_agent_gaps.py (a standalone read-only measurement tool nothing imports) plus the task's report working files; no serve/, engines/ or generated-file path is touched, so no ref/SPEC-saguaro.md rule's behaviour changes (MEM-7/OBS are the rules D-027's measurement serves; the tool measures toward them, it does not engage them).
+Reviewed: `git diff 03991d8aa7260178d0bd328d8dad13b285ba5427..HEAD` (HEAD c505f24844; 6 files, +1212/-41:
+tools/measure/agent_gaps.py + tools/measure/__init__.py + tools/test_agent_gaps.py new, REPORT-p0-agent-gaps.md,
+and the per-task FIX-REPORT.md / REVIEW-RESULT.md working files per the house pattern) against
+PLAN-p0-agent-gaps.md and REPORT-p0-agent-gaps.md. Since the last review (521f561445) there is exactly one
+commit, c505f24844: a FIX-REPORT.md rewrite, no code and no test touched - re-verified here.
 
-Re-review of `git diff 03991d8aa7..HEAD` (HEAD 2aed7cbf47; 6 files, +1192/-41: the tool, its package init and the 24-test module new; REPORT-p0-agent-gaps.md new; FIX-REPORT.md and REVIEW-RESULT.md the per-task working files overwritten per the house pattern) against PLAN-p0-agent-gaps.md, REPORT-p0-agent-gaps.md and FIX-REPORT.md. The fix pass since the last review (943a817e19) is two commits and is clean: 952a30be16 re-indents the module docstring's continuation lines agent_gaps.py:21-24 from 10 to 14 spaces - verified whitespace-only in the diff, the previous review's one cosmetic nit, fixed - and 2aed7cbf47 rewrites FIX-REPORT.md (working file). No test file changed since the last review; no code path changed. The plan's named module re-ran green in this review: `TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest tools.test_agent_gaps` - Ran 24, OK (0.045 s), CPU only, one module. `git diff --check` clean; py_compile clean on both files; `--help` rc 0. No new finding at any severity.
+## FIX-FIRST-1 (carried, fourth cycle): plan item 3's production run + numbers - deferred by the coder
 
-The verdict stays FIX-FIRST on the one unchanged ground, for the third cycle: plan item 3's production run and its numbers are still deferred to the manager (FIX-REPORT §FIX-FIRST-1: "NOT CHANGED HERE, the deferral stands"), and the binding conformance rule - a required item missing or "deferred" by the coder is FIX-FIRST whatever the reason given - admits no other verdict. The deferral is structurally real and every leg was re-verified in this review, not trusted: the plan's log is under /opt/llm, which both the coder's and this review's run rules forbid (refused AND run-ending; the sanctioned venv python the one absolute path), and no copy of it exists in the worktree or git history (`find . -name "*.log"` finds only serve/testdata/load-*.log, the tools/card_tests console fixtures, the bench/results engine logs and this task's own scratch/agent-gaps synthetics; `git log --all --diff-filter=A -- "*.log"` adds only those). The disposition is the manager's, in one step: run REPORT §3's exact commands on the box, or accept the e43bc40392 precedent (REPORT-rc1-soak-paul.md, same conflict, same handling) explicitly.
+REPORT-p0-agent-gaps.md:3-7 and :87-131 state it plainly: the mangonel run "is the manager's", the report
+carries no numbers, and section 3 carries the exact commands (step 0 settles `turn_log`; commands 1-4: the
+mangonel .log, the mangonel records + client log, mortar, the pooled one-window run D-027 wants). Every leg of
+the deferral was re-verified in-worktree this pass, not just trusted:
 
-## Plan conformance (binding)
+- The plan (PLAN-p0-agent-gaps.md:5) names /opt/llm/saguaro/saguaro-qwen4-35b-a3b-ud-q4_k_xl.log; this task's
+  run rules forbid any path outside the worktree (refused AND run-ending; the sanctioned venv python is the one
+  absolute path). A direct plan-vs-rules conflict only the manager can resolve.
+- No copy of that log exists in the worktree or its git history: no *.log at the tree root, and
+  `git log --all --diff-filter=A --name-only -- *.log` adds only bench/results, docs/bench-results and
+  testdata console logs - nothing production.
+- Caveat (a) holds - even with access the .log would refuse rc 2: `grep -c logctx.begin serve/server.py` is 0
+  at HEAD, `git log --first-parent -S logctx.begin -- serve/server.py` is empty (the wiring, 9ee849e940, never
+  landed on this branch's first-parent lineage; 0fd9d1a05c's own tree still carries it - its server.py counts
+  1), and every v1.3.0..v1.3.10-beta.2 tag's server.py counts 0. Both real fixtures re-run live through the
+  tool this pass: serve/fixtures/mangonel-p124q-refusals.txt (15 lines, 2 untagged done lines) and
+  serve/fixtures/qwen4-batch-reads-20261205.txt (134 lines, 0 done lines) - both refused rc 2 with the
+  turn-records guidance (stderr re-read; the messages are accurate).
+- Caveat (b): the numbers can only come from `<stem>-turns.jsonl`, which needs `"turn_log": true`
+  (serve/turn_record.py's turns_file_path, :121), else enable-and-wait or the 1000-turn GET /metrics/turns
+  ring (RING = 1000, serve/turn_record.py:17) - both spelled out in REPORT §3 and FIX-REPORT.md.
+- No substitute was invented and no PLAN-UPDATE/RCA was created (verified: none on disk, none tracked) -
+  correct per the binding rule. House precedent is real and says the same thing: e43bc40392 (REPORT-rc1-soak-
+  paul.md, the same /opt/llm log, same handling) and tools/qwen4/test_ckpt_reuse_bench.py:2-6 (re-read).
 
-No PLAN-UPDATE or RCA file exists for this task (none on disk, none tracked - verified this review), so the binding items are the four of PLAN-p0-agent-gaps.md. ref/PLAN-migration.md P0 item 6 and ref/DECISIONS.md D-027 / ref/SPEC-saguaro.md MEM-7 add no numbered requirement beyond them: D-027's "one compiled recency window for all families = ~p90 of real agent gaps (reply end to the same conversation's next request) from mangonel + mortar production logs, rounded; per family only if measured" is exactly what the tool computes (pooled p90 rounded UP to 30 s, agent_gaps.py:319-324; per-family tables always, the per-family-only-if-measured call Ken's/manager's, REPORT §6 item 3).
-
-| # | Item (PLAN-p0-agent-gaps.md) | Status | Commit |
-|---|---|---|---|
-| 1 | tools/measure/agent_gaps.py: pair each reply end with the same conversation's next request by the log's identity; compute the gap | done, with a disclosed evidence-backed adjustment (re-verified below) | 8c131eba69 |
-| 2 | p50/p90/p99 and n per model family and per client kind, over the last 14+ days | done | 8c131eba69, 59feef6f1c |
-| 3 | Run read-only on mangonel's log; REPORT with the numbers; exact commands for the manager's mortar run; rounded p90 = proposed recent_s | report + commands done; the run and the numbers still deferred by the coder - see FIX-FIRST-1 | report: e3e8b733b4; run: manager's |
-| 4 | CPU tests with a synthetic log | done (24 tests, re-run green in this review) | bc66820c23, 59feef6f1c, 29b9acfa6c |
-
-Item 1's adjustment, re-verified in this review: the plan's pairing identity ("the log's slot/session/history identity - read serve/qfn_engine.py and server.py to find the identifier logged") does not exist on the done lines in the current build - `grep -n logctx.begin serve/server.py` is empty (HEAD's only logctx refs: the import :86, key_print :10743, stamp :12141), no v1.3.x release tag's server.py carries it either (checked v1.3.0..v1.3.10-beta.2, all 0), and both real excerpts are untagged (serve/fixtures/mangonel-p124q-refusals.txt:10,:15 plain `[saguaro] done:` lines, zero "conv" matches in 15 lines; qwen4-batch-reads-20261205.txt has 0 done lines in 134). The tool therefore pairs by the identity the server does log - the turn records' `conversation` (serve/turn_record.py FIELDS; the same id the "conv N: new conversation from" line prints at serve/server.py:6022) - and refuses rc 2 on an untagged log (agent_gaps.py:400-408) rather than guessing with reused slot numbers. The plan's own instruction to read the server to find the logged identity is what lands on this: the honest reading found no identity on the done lines. Re-wiring `logctx.begin()` is a server change beyond this plan (REPORT §6 item 1 - Ken's/manager's call).
-
-## FIX-FIRST-1 (unchanged, third cycle) - plan item 3's production run and numbers (PLAN-p0-agent-gaps.md:5; REPORT-p0-agent-gaps.md §3; FIX-REPORT.md §FIX-FIRST-1)
-
-The binding rule makes a deferred required item FIX-FIRST whatever the reason, so the verdict is FIX-FIRST and it routes to the manager. Every leg re-verified in this review:
-
-- The plan names /opt/llm/saguaro/saguaro-qwen4-35b-a3b-ud-q4_k_xl.log; the run rules given to both the coder and this review forbid reading, listing or writing any path outside the worktree (no /opt/llm - refused and run-ending; the venv interpreter the only sanctioned absolute path). The plan and the rules conflict directly; only the manager can resolve it.
-- No copy of the production log exists in the worktree or its git history (re-verified above; the `-S` over the log's name finds only report-text references in this task's own commits).
-- No substitute was invented, deliberately and correctly: the in-tree real excerpts cannot carry a 14-day p90 (re-counted: 15 lines / 2 untagged done lines; 134 lines / 0 done lines), and printing numbers from those or from synthetics as "the run's numbers" would be false.
-- House precedent, three times recorded: e43bc40392 (REPORT-rc1-soak-paul.md), tools/qwen4/test_ckpt_reuse_bench.py's docstring, and the 9e106f1650/68cdf7df81 commit records.
-- No PLAN-UPDATE/RCA was created (verified none on disk, none tracked) - waiving a required item unilaterally is what the binding rule forbids.
-- The manager's one-step disposition, with REPORT §3's exact commands (step 0 settles whether `"turn_log"` is on; commands 1-4 cover the mangonel .log, the mangonel turn records with the client log, mortar, and the pooled one-window run D-027 wants). Two structural caveats stand, both re-verified: (a) the .log itself will refuse rc 2 - the production build writes no request tags - so the numbers can only come from `<stem>-turns.jsonl`; (b) those records exist only with `"turn_log": true` (serve/turn_record.py's turns_file_path :122-124; docs/SETTINGS.md's `"turn_log"` row) - if off, enable-and-wait 14+ days or the 1000-turn GET /metrics/turns ring (RING = 1000, serve/turn_record.py:17). The tool prints the numbers and the proposed recent_s when it runs; the coder-side deliverables (tool, report, commands) are complete and verified.
+Disposition (manager's, one step): run REPORT §3's exact commands on mangonel and mortar, or explicitly accept
+the e43bc40392 precedent. The tool prints the numbers and the proposed recent_s when it runs; nothing further
+is owed coder-side for this finding.
 
 ## Findings by severity
 
-None new at any severity. Carried forward, no action owed:
+- **FIX-FIRST**: FIX-FIRST-1 above (the one).
+- **Major / minor**: none.
+- **Nits**: none (the prior cycles' cosmetic nit - the docstring reflow - was fixed at 952a30be16 and
+  re-checked: agent_gaps.py:21-24 are now uniformly indented, whitespace-only).
+- **INFO, carried, no action owed** (each re-checked this pass, reasons hold):
+  - META_KV_RE (agent_gaps.py:88) splits a value at any later `key=` - pathological at worst; only
+    user-agent is consumed and the writer truncates values to 64 chars (serve/server.py's conv_meta_text,
+    :3877). No cheap fix disambiguates a client-controlled key vocabulary.
+  - Log-mode arrival carries the done line's +/- 0.5 s whole-second rounding (agent_gaps.py:252, disclosed at
+    REPORT:71-73); record mode is exact. Accepted.
+  - Log mode is untested against a real tagged log - none exists in tree or history (the tagged era was never
+    released); disclosed at REPORT:190-193, and the mode refuses rather than guesses on the real untagged
+    excerpts (re-run live, above).
+  - FIX-REPORT.md's per-cycle overwrite is the house pattern (old content recoverable in git history).
 
-- INFO (disclosed, reasons hold): META_KV_RE (agent_gaps.py:88) ends a value at any later `key=` - pathological only, and only `user-agent` is consumed (the writer truncates values to 64 chars at serve/server.py:3877's conv_meta_text, and the key vocabulary is client-controlled, so no cheap fix disambiguates).
-- INFO (disclosed, accepted): log mode's arrivals carry the +/- 0.5 s whole-second rounding of the done line's duration (the line prints `{el:.0f} s`, serve/server.py:8625); record mode is exact (turn records round time/end to 3 places, serve/turn_record.py's record()).
-- INFO (disclosed, REPORT §6 item 7): the tool's log mode is untested against a real tagged log because none exists in tree or history (the tagged era was never released); the mode is tested against the shapes logctx.py's tags()/docstring and tools/test_soak_report.py's fixture pin keep, and it refuses (rather than guesses) on the real untagged excerpts - re-run live in the previous review, the refusal paths re-read here.
-- Note (house pattern): FIX-REPORT.md and REVIEW-RESULT.md are the per-task working files, overwritten each cycle (M, not A, in the diff); the old content stays recoverable in history. No action.
+## Plan conformance (binding)
 
-## Verified (what this review checked, and how)
+No PLAN-UPDATE or RCA exists (verified: none on disk, none tracked), so the binding items are the plan's four
+(PLAN-p0-agent-gaps.md:3-6):
 
-- Diff shape and feature OFF: 6 files, +1192/-41; `git diff --name-status` shows no serve/, engines/ or any generated-file path - serve/qfn_engine.py untouched, the generated-file rule never engaged (no server code changed, so tools/saguaro/extract_qfn_engine.py was never owed). Nothing outside tools/ imports agent_gaps (grep over the tree: only the tool and its test), so feature-OFF behaviour is unchanged by construction. `git diff --check` clean.
-- Tests really exercise the change: the plan's one named module, run one at a time, CPU only, temp files under scratch/ via TMPDIR - Ran 24, OK (0.045 s), matching REPORT §4 and FIX-REPORT's tables. The tests pin the gap values (log mode 4/80/195 s with each arrival off the next line's own duration; the records' four gaps), the percentile rule (equal to tools/soak_report.py's, test_percentile_is_soak_reports_rule pins it against the live module), propose_recent_s rounding up (89->90, 90->90, 90.1->120, 0->0, None), the refusal paths (rc 2 naming the turn records for the untagged log - the real excerpt's shape - and for the tag-without-conv-key log and the empty records file), the client-kind join (opencode/hermes/web-ui from the User-Agents, the unnamed conversation falling back to its route api/openai), the [:24] truncation pin, the finish filter in both modes, the window, the pooling of two records files with the family counts pinned, and a refused input beside a good one going on with rc 0. No test changed from answered to refused; no weakened assertion anywhere - no test file changed since the last review, and every test in the module is new in this diff.
-- Pairing identities and the server's shapes, re-read against the sources: the done-line regex (agent_gaps.py:79-80) is byte-identical to tools/soak_report.py:67-68's DONE_RE and matches serve/server.py:8625-8626's print incl. the ", expert cache X% hit" suffix and cancel=True/False; log mode's arrival = the next done line's stamp minus its own duration is the server's own arithmetic (serve/server.py:8618 `el = now - my_started`, my_started at arrival); records mode's gap = the next record's `time` minus this record's `end` (serve/turn_record.py's record() rounds both to 3 places). The log's conv tag is a prompt-history key (serve/logctx.py's conv_key(), a 6-hex sha1 of the prompt prefix, :149-159), not the conversation id, and the tool correctly refuses to join it with the client-log ids - the positional --client-log pairing (agent_gaps.py:446-449, validated at :502-504: no client log without a .jsonl) is sound. kind_from_ua's deviations from logctx.client_kind (serve/logctx.py:196-208) are as disclosed: +hermes; Mozilla -> one web-ui kind (the log carries no Referer, so client_kind's strata-web/llama-swap-ui/browser split is not told); the uniform `tok[:24]` is a no-op on the curl/python/wget/go-http tokens client_kind leaves whole (all shorter than 24 chars) - smaller than disclosed, accepted.
-- Numbers and exit codes: percentile (agent_gaps.py:292-303) identical to tools/soak_report.py:289-299's rule; window per input back from the newest gap's end (in_window :313-316, anchor :426), pooling after windowing; rc 2 only when nothing measured, refusals on stderr by name with the rest going on (tested); --finish filters the reply-end set with both ends of a pair required (disclosed, tested); bench turns excluded (agent_gaps.py:214); negative gaps counted and skipped (:254-256, :281-283); schema != 1 noted (:397-398); --json carries each input's raw gaps ([end, gap, family, kind]) for exact cross-host pooling (:437).
-- Locks/threads/stdout: single-threaded CLI, no locks, no threads, no engine, no server; the report on stdout, refusals on stderr, sequential writes - no interleaving surface. Read-only: every reader opens argv-given paths "r" (agent_gaps.py:173, :205), nothing is ever written, no request sent, nothing restarted.
-- Hygiene: no secrets (the diff's only path-like strings are the plan's own production-log path in documentation and REPORT §3's manager commands, the sanctioned venv interpreter, and a synthetic record's config field); the only absolute paths are those. Commit structure matches the reports: 8c131eba69 (tool + __init__), bc66820c23 (tests), 59feef6f1c (pooling + tests), e3e8b733b4 (REPORT), 617f4d1497 / 29b9acfa6c (INFO fixes), 943a817e19 / 2aed7cbf47 (FIX-REPORT), 952a30be16 (the docstring nit) - named paths, no git add -A, no attribution lines.
-- Review lint: tools/review_lint.py is not on this branch (added on the sibling branch saguaro/q1-p0-review-lint, not an ancestor of HEAD), so it could not be run here; this review is nonetheless written to satisfy it - a verdict line first, a "Plan conformance" table with every numbered item marked done/missing, and the "Rules checked" line above.
+| # | Item | Status |
+|---|---|---|
+| 1 | tools/measure/agent_gaps.py: pair each reply end with the same conversation's next request, computing the gap | **DONE** (8c131eba69), with the disclosed, evidence-backed adjustment: reading serve/server.py + serve/logctx.py as the plan directs finds the current build logs no conversation identity on the done lines (no logctx.begin call, no release tag carries it, both fixtures untagged - all re-verified above), so the tool pairs by the identity the server does log (the turn records' `conversation`, the same id server.py:6022's conv line prints) and refuses rc 2 rather than guess with reused slot numbers. The pairing code itself is correct: log mode arrival = next done's stamp minus its own duration (server.py:8625's `el` is arrival-to-end); record mode gap = next record's `time` minus this record's `end` (turn_record.py schema 1 fields verified against FIELDS at :20-24); bench turns out, negative gaps counted and skipped, both pinned by tests |
+| 2 | p50/p90/p99 and n per model family and per client kind, over the last 14+ days | **DONE** (8c131eba69 + 59feef6f1c): --days default 14 per input, per-family and per-client tables, multi-input pooling into one window (D-027's ask), --json raw gaps for cross-host pooling; percentile is tools/soak_report.py:289-299's rule verbatim (re-read identical; pinned equal by test_agent_gaps.py:154-157); propose_recent_s rounds the pooled p90 up to 30 s (89->90, 90->90, 90.1->120 pinned, test_agent_gaps.py:159-164) |
+| 3 | Run it read-only on mangonel's log, write REPORT with the numbers, give the manager's exact mortar command; the rounded p90 is the proposed recent_s | Report + exact commands **DONE** (e3e8b733b4, REPORT §3, re-read ready); the run + numbers **MISSING - deferred by the coder** -> FIX-FIRST-1 above |
+| 4 | CPU tests with a synthetic log | **DONE** (bc66820c23, 59feef6f1c): 24 tests over synthetic tagged/untagged logs, turn records and client logs built in the test; re-run in this review: `TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest tools.test_agent_gaps` - Ran 24, OK (0.044 s), CPU only, one module. No test changed from "answered" to "refused/fails" and no assertion weakened: the test file is entirely new in the diff (372+/0-), every test new |
 
-## GPU owed to the manager
+## Other checks (all clean)
 
-None - REPORT §5 stands verbatim: a CPU-only, read-only log/record tool, no engine build, no card run, no nvidia-smi load. The one deferred run is FIX-FIRST-1's production measurement, a CPU read of files outside the worktree - the manager's, with the exact commands in REPORT §3.
+- **Generated file**: serve/qfn_engine.py untouched; the diff's 6 files are none of serve/, engines/ - the
+  generated-file rule was never engaged. `git diff --stat` over serve/ + engines/ across the range: empty.
+- **Feature OFF unchanged**: nothing outside tools/measure imports agent_gaps (grep over the tree clean); the
+  diff adds files, edits no existing code path - byte-identical behaviour with the feature absent by
+  construction.
+- **Correctness spot-checks**: the done-line regex (agent_gaps.py:79-80) is byte-identical to
+  tools/soak_report.py:67-68's DONE_RE and reads server.py:8625-8626's print incl. the expert-cache suffix and
+  cancel=True/False; the conv tag is a prompt-history key (logctx.py's conv_key, :149), and the tool correctly
+  refuses to join it with the records' conversation ids (the positional --client-log pairing,
+  agent_gaps.py:446-449 + :502-504's count check, is sound); kind_from_ua's truncation to 24
+  (agent_gaps.py:133) matches logctx.client_kind's (:196-208); the new-conversation line shape matches
+  server.py:6022; the window is per input back from its newest gap end, pooling after windowing; rc 2 only
+  when nothing was measured (a refused input beside a good one goes on with rc 0, pinned by
+  test_agent_gaps.py:326-338).
+- **Locks / threads / stdout**: single-threaded read-only CLI - no locks (so no nested-acquire surface), no
+  threads, no engine, no server; stdout report / stderr refusals are sequential, no interleaving surface.
+- **Paths / secrets**: the tool opens only argv-given paths and never writes; the only absolute paths in the
+  diff are the plan's own production-log path (docstrings) and the manager commands; the sanctioned venv python
+  is the only interpreter path. Secret scan over the two new modules: clean (the only hits are the word
+  "tokens" in log-shape docs).
+- **Hygiene**: `git diff --check` clean; py_compile clean on both files; `--help` rc 0 (re-run live); commits
+  are named-path with no Co-Authored-By / Claude-Session / Assisted-by lines (grep over the range: 0);
+  PLAN-p0-agent-gaps.md stays untracked past the shared info/exclude (house pattern), REPORT / REVIEW-RESULT
+  tracked past it; scratch/ stays out.
+- **Review lint**: tools/review_lint.py and plans/arch-next/SPEC-saguaro.md are not on this branch (verified
+  absent), so the lint could not be run here; this review is written to satisfy its shape anyway - verdict line
+  first, findings by severity, the plan-conformance table with every item marked, and the line below.
 
-REVIEW-RESULT.md the only file written and committed; no code edited, nothing else staged; the plan's named module run one at a time, CPU only; no GPU, no engine, no nvidia-smi; no sub-agents; no questions asked; relative paths only; no git stash, no git add -A; no attribution lines.
+Rules checked: none touched.
+
+GPU owed to the manager: **NONE** - REPORT §5 stands (CPU-only, read-only log/record tool; no engine build, no
+card run, no nvidia-smi). The one deferred run is FIX-FIRST-1's production measurement: a CPU read outside the
+worktree, the manager's, exact commands in REPORT §3.
+
+REVIEW-RESULT.md is the only file written and committed; no code edited, nothing else staged. No GPU, no
+engine, no nvidia-smi; no sub-agents; no questions asked; relative paths only (the sanctioned venv python the
+one absolute path); scratch/ for temp files; no git stash, no git add -A; no attribution lines.
