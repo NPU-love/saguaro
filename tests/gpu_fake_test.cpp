@@ -214,7 +214,7 @@ int main() {
         check(gf::vmm_create(&h1, 8 * M) == gf::kSuccess, "chunk 1");
         check(gf::vmm_create(&h2, 8 * M) == gf::kSuccess, "chunk 2");
         check(gf::vmm_map(va, 8 * M, 0, h1) == gf::kSuccess, "map chunk 1 at 0");
-        check(gf::vmm_map(va + 8 * M, 8 * M, 8 * M, h2) == gf::kSuccess, "map chunk 2 at 8 MiB");
+        check(gf::vmm_map(va + 8 * M, 8 * M, 0, h2) == gf::kSuccess, "map chunk 2 at 8 MiB");
         check(gf::vmm_set_access(va, 16 * M) == gf::kSuccess, "access");
         // the card is whole with the two chunks mapped: a third refuses (the give-way's "the driver has no VRAM")
         uint64_t h3 = 0;
@@ -227,7 +227,7 @@ int main() {
         check(gf::vmm_unmap(va + 8 * M, 8 * M) == gf::kSuccess, "unmap chunk 2");
         check(gf::memcpy_sync(reinterpret_cast<void*>(va + 8 * M), back.data(), 16, 1) == gf::kErrorInvalidValue,
               "the unmapped part refuses");
-        check(gf::vmm_map(va + 8 * M, 8 * M, 8 * M, h2) == gf::kSuccess, "map it again at the same address");
+        check(gf::vmm_map(va + 8 * M, 8 * M, 0, h2) == gf::kSuccess, "map it again at the same address");
         std::vector<unsigned char> again(4096, 0);
         check(gf::memcpy_sync(again.data(), reinterpret_cast<void*>(va), 4096, 2) == gf::kSuccess, "read chunk 1");
         check(again[0] == 9, "chunk 1 kept its bytes across the cycle");

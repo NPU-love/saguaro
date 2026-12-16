@@ -18,17 +18,17 @@ struct Entry {
 
 const Entry* find_entry(const char* name) {
     static const Entry entries[] = {
-        {"cuDeviceGet", (void*) &fake_cuDeviceGet},
-        {"cuDeviceGetAttribute", (void*) &fake_cuDeviceGetAttribute},
-        {"cuGetErrorString", (void*) &fake_cuGetErrorString},
-        {"cuMemGetAllocationGranularity", (void*) &fake_cuMemGetAllocationGranularity},
-        {"cuMemAddressReserve", (void*) &fake_cuMemAddressReserve},
-        {"cuMemAddressFree", (void*) &fake_cuMemAddressFree},
-        {"cuMemCreate", (void*) &fake_cuMemCreate},
-        {"cuMemRelease", (void*) &fake_cuMemRelease},
-        {"cuMemMap", (void*) &fake_cuMemMap},
-        {"cuMemUnmap", (void*) &fake_cuMemUnmap},
-        {"cuMemSetAccess", (void*) &fake_cuMemSetAccess},
+        {"cuDeviceGet", (void*) &cuDeviceGet},
+        {"cuDeviceGetAttribute", (void*) &cuDeviceGetAttribute},
+        {"cuGetErrorString", (void*) &cuGetErrorString},
+        {"cuMemGetAllocationGranularity", (void*) &cuMemGetAllocationGranularity},
+        {"cuMemAddressReserve", (void*) &cuMemAddressReserve},
+        {"cuMemAddressFree", (void*) &cuMemAddressFree},
+        {"cuMemCreate", (void*) &cuMemCreate},
+        {"cuMemRelease", (void*) &cuMemRelease},
+        {"cuMemMap", (void*) &cuMemMap},
+        {"cuMemUnmap", (void*) &cuMemUnmap},
+        {"cuMemSetAccess", (void*) &cuMemSetAccess},
     };
     for (const Entry& e : entries)
         if (std::strcmp(e.name, name) == 0) return &e;
@@ -58,13 +58,13 @@ cudaError_t cudaGetDriverEntryPointByVersion(const char* symbol, void** func, in
 
 extern "C" {
 
-CUresult CUDAAPI fake_cuDeviceGet(CUdevice* dev, int ordinal) {
+CUresult CUDAAPI cuDeviceGet(CUdevice* dev, int ordinal) {
     if (dev == nullptr) return CUDA_ERROR_INVALID_VALUE;
     *dev = ordinal;   // the fake's CUdevice is the runtime's index
     return CUDA_SUCCESS;
 }
 
-CUresult CUDAAPI fake_cuDeviceGetAttribute(int* value, CUdevice_attribute attr, CUdevice) {
+CUresult CUDAAPI cuDeviceGetAttribute(int* value, CUdevice_attribute attr, CUdevice) {
     if (value == nullptr) return CUDA_ERROR_INVALID_VALUE;
     if (attr == CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED) {
         *value = 1;   // the fake offers VMM: the segmented cache and the elastic K/V run on it
@@ -73,20 +73,20 @@ CUresult CUDAAPI fake_cuDeviceGetAttribute(int* value, CUdevice_attribute attr, 
     return CUDA_ERROR_INVALID_VALUE;
 }
 
-CUresult CUDAAPI fake_cuGetErrorString(CUresult result, const char** str) {
+CUresult CUDAAPI cuGetErrorString(CUresult result, const char** str) {
     if (str == nullptr) return CUDA_ERROR_INVALID_VALUE;
     *str = ::maya::gpu::fake::error_string(result);
     return CUDA_SUCCESS;
 }
 
-CUresult CUDAAPI fake_cuMemGetAllocationGranularity(size_t* granularity, const CUmemAllocationProp*,
+CUresult CUDAAPI cuMemGetAllocationGranularity(size_t* granularity, const CUmemAllocationProp*,
                                                     CUmemAllocationGranularity_flags) {
     if (granularity == nullptr) return CUDA_ERROR_INVALID_VALUE;
     *granularity = (size_t) ::maya::gpu::fake::vmm_granularity();
     return CUDA_SUCCESS;
 }
 
-CUresult CUDAAPI fake_cuMemAddressReserve(CUdeviceptr* ptr, size_t size, size_t, CUdeviceptr, unsigned long long) {
+CUresult CUDAAPI cuMemAddressReserve(CUdeviceptr* ptr, size_t size, size_t, CUdeviceptr, unsigned long long) {
     if (ptr == nullptr) return CUDA_ERROR_INVALID_VALUE;
     uint64_t va = 0;
     const int e = ::maya::gpu::fake::vmm_address_reserve(&va, size);
@@ -94,11 +94,11 @@ CUresult CUDAAPI fake_cuMemAddressReserve(CUdeviceptr* ptr, size_t size, size_t,
     return e;
 }
 
-CUresult CUDAAPI fake_cuMemAddressFree(CUdeviceptr ptr, size_t size) {
+CUresult CUDAAPI cuMemAddressFree(CUdeviceptr ptr, size_t size) {
     return ::maya::gpu::fake::vmm_address_free((uint64_t) ptr, size);
 }
 
-CUresult CUDAAPI fake_cuMemCreate(CUmemGenericAllocationHandle* handle, size_t size, const CUmemAllocationProp*,
+CUresult CUDAAPI cuMemCreate(CUmemGenericAllocationHandle* handle, size_t size, const CUmemAllocationProp*,
                                   unsigned long long) {
     if (handle == nullptr) return CUDA_ERROR_INVALID_VALUE;
     uint64_t h = 0;
@@ -107,20 +107,20 @@ CUresult CUDAAPI fake_cuMemCreate(CUmemGenericAllocationHandle* handle, size_t s
     return e;
 }
 
-CUresult CUDAAPI fake_cuMemRelease(CUmemGenericAllocationHandle handle) {
+CUresult CUDAAPI cuMemRelease(CUmemGenericAllocationHandle handle) {
     return ::maya::gpu::fake::vmm_release(handle);
 }
 
-CUresult CUDAAPI fake_cuMemMap(CUdeviceptr ptr, size_t size, size_t offset, CUmemGenericAllocationHandle handle,
+CUresult CUDAAPI cuMemMap(CUdeviceptr ptr, size_t size, size_t offset, CUmemGenericAllocationHandle handle,
                                unsigned long long) {
     return ::maya::gpu::fake::vmm_map((uint64_t) ptr, size, offset, handle);
 }
 
-CUresult CUDAAPI fake_cuMemUnmap(CUdeviceptr ptr, size_t size) {
+CUresult CUDAAPI cuMemUnmap(CUdeviceptr ptr, size_t size) {
     return ::maya::gpu::fake::vmm_unmap((uint64_t) ptr, size);
 }
 
-CUresult CUDAAPI fake_cuMemSetAccess(CUdeviceptr, size_t, const CUmemAccessDesc*, size_t) {
+CUresult CUDAAPI cuMemSetAccess(CUdeviceptr, size_t, const CUmemAccessDesc*, size_t) {
     return ::maya::gpu::fake::vmm_set_access(0, 0);
 }
 

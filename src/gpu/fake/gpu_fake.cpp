@@ -35,8 +35,9 @@ struct HostAlloc {
     int node = 0;
 };
 struct Mapping {
-    size_t offset = 0;
+    size_t placement = 0;      // where in the reserved range the mapping sits (cuMemMap's ptr, range-relative)
     size_t bytes = 0;
+    size_t chunk_offset = 0;   // the offset inside the physical chunk (cuMemMap's offset argument)
     uint64_t handle = 0;
 };
 struct Range {
@@ -125,34 +126,34 @@ bool alloc_allowed(size_t bytes) {
     return true;
 }
 
-/// The chunk backing a device address inside a reserved range, and the address's offset into it (nullptr when the
-/// address is in no range's mapping).
-void* chunk_ptr_at(const void* p, size_t* off) {
+/// A device address resolves to the memory behind it AND the bytes contiguous with it in that backing (a VMM
+/// span crosses chunk boundaries, so the callers - memset, memcpy - work a mapping's worth at a time).  An
+/// allocation's own addresses resolve whole (the allocation is one run); a range's addresses resolve per mapping.
+bool resolve_piece(const void* p, char** mem, size_t* avail) {
     State& s = st();
-    if (p == nullptr) return nullptr;
+    if (p == nullptr) return false;
     const auto up = reinterpret_cast<uintptr_t>(p);
+    for (auto& [base, a] : s.dev_allocs) {
+        const auto b = reinterpret_cast<uintptr_t>(base);
+        if (up >= b && up < b + a.bytes) {
+            *mem = (char*) p;
+            *avail = (size_t) (b + a.bytes - up);
+            return true;
+        }
+    }
     for (const Range& r : s.ranges) {
         if (up < r.va || up >= r.va + r.bytes) continue;
         for (const Mapping& m : r.maps) {
-            const uintptr_t lo = r.va + m.offset;
+            const uintptr_t lo = r.va + m.placement;
             if (up < lo || up >= lo + m.bytes) continue;
             const auto it = s.chunks.find(m.handle);
-            if (it == s.chunks.end()) return nullptr;
-            if (off != nullptr) *off = (size_t) (up - lo);
-            return it->second.ptr;
+            if (it == s.chunks.end()) return false;
+            *mem = static_cast<char*>(it->second.ptr) + m.chunk_offset + (up - lo);
+            *avail = (size_t) (lo + m.bytes - up);
+            return true;
         }
     }
-    return nullptr;
-}
-
-/// A device address resolves to the memory behind it: its own allocation, or the chunk backing it in a range.
-void* resolve_device(const void* p) {
-    State& s = st();
-    if (p == nullptr) return nullptr;
-    if (s.dev_allocs.count(const_cast<void*>(p))) return const_cast<void*>(p);
-    size_t off = 0;
-    void* base = chunk_ptr_at(p, &off);
-    return base == nullptr ? nullptr : static_cast<char*>(base) + off;
+    return false;
 }
 
 size_t roundup(size_t v, size_t r) { return r == 0 ? v : (v + r - 1) / r * r; }
@@ -294,41 +295,56 @@ uint64_t purged_bytes() { return 0; }   // nothing is purged while held on the f
 
 Error memset_device(void* p, int value, size_t bytes) {
     std::lock_guard<std::mutex> g(mtx());
-    size_t off = 0;
-    char* q = static_cast<char*>(chunk_ptr_at(p, &off));   // a VMM range's address resolves through its chunk
-    if (q == nullptr) q = static_cast<char*>(resolve_device(p));   // an allocation of its own
-    if (q == nullptr) {
-        set_err(kErrorInvalidValue);
-        return kErrorInvalidValue;
+    // a span crosses chunk boundaries one mapping at a time (the engine memsets a whole segmented arena)
+    size_t done = 0;
+    while (done < bytes) {
+        char* q = nullptr;
+        size_t avail = 0;
+        if (!resolve_piece(static_cast<char*>(p) + done, &q, &avail)) {
+            set_err(kErrorInvalidValue);
+            return kErrorInvalidValue;
+        }
+        std::memset(q, value, std::min(bytes - done, avail));
+        done += std::min(bytes - done, avail);
     }
-    std::memset(q + off, value, bytes);
     return kSuccess;
 }
 
 Error memcpy_sync(void* dst, const void* src, size_t bytes, int kind) {
     std::lock_guard<std::mutex> g(mtx());
-    void *d = nullptr, *s = nullptr;
-    switch (kind) {
-        case 0: d = dst; s = const_cast<void*>(src); break;                 // host -> host
-        case 1: d = resolve_device(dst); s = const_cast<void*>(src); break; // host -> device
-        case 2: d = dst; s = resolve_device(src); break;                    // device -> host
-        case 3: d = resolve_device(dst); s = resolve_device(src); break;    // device -> device
-        default:
-            set_err(kErrorInvalidValue);
-            return kErrorInvalidValue;
-    }
-    if (kind != 0 && (d == nullptr || s == nullptr)) {
+    const bool dst_dev = (kind == 1 || kind == 3 || kind == 4);
+    const bool src_dev = (kind == 2 || kind == 3 || kind == 4);
+    if (kind > 4) {
         set_err(kErrorInvalidValue);
         return kErrorInvalidValue;
     }
-    // resolve_device already folded a VMM address into its chunk (offset included); chunk_ptr_at here catches a
-    // caller that passed the range's raw address where a resolved one was expected
-    size_t doff = 0, soff = 0;
-    char* dd = static_cast<char*>(d);
-    char* ss = static_cast<char*>(s);
-    if (void* c = chunk_ptr_at(d, &doff)) dd = static_cast<char*>(c);
-    if (void* c = chunk_ptr_at(s, &soff)) ss = static_cast<char*>(c);
-    std::memcpy(dd + doff, ss + soff, bytes);
+    // the device sides resolve a mapping's worth at a time (a span crosses chunk boundaries); the host sides
+    // are plain memory
+    size_t done = 0;
+    while (done < bytes) {
+        const size_t left = bytes - done;
+        char* d = static_cast<char*>(dst) + done;
+        char* s = const_cast<char*>(static_cast<const char*>(src) + done);
+        size_t n = left;
+        if (dst_dev) {
+            size_t avail = 0;
+            if (!resolve_piece(d, &d, &avail)) {
+                set_err(kErrorInvalidValue);
+                return kErrorInvalidValue;
+            }
+            n = std::min(n, avail);
+        }
+        if (src_dev) {
+            size_t avail = 0;
+            if (!resolve_piece(s, &s, &avail)) {
+                set_err(kErrorInvalidValue);
+                return kErrorInvalidValue;
+            }
+            n = std::min(n, avail);
+        }
+        std::memcpy(d, s, n);
+        done += n;
+    }
     return kSuccess;
 }
 
@@ -629,9 +645,11 @@ Error vmm_map(uint64_t va, size_t bytes, size_t offset, uint64_t handle) {
         set_err(kErrorInvalidValue);
         return kErrorInvalidValue;
     }
+    // cuMemMap's shape: `va` is where in the reserved range the mapping sits, `offset` the offset inside the
+    // physical chunk (the engine maps every segment at its own address with the chunk's offset 0)
     for (Range& r : s.ranges) {
         if (va < r.va || va + bytes > r.va + r.bytes) continue;
-        r.maps.push_back(Mapping{offset, bytes, handle});
+        r.maps.push_back(Mapping{static_cast<size_t>(va - r.va), bytes, offset, handle});
         return kSuccess;
     }
     set_err(kErrorInvalidValue);
@@ -644,7 +662,8 @@ Error vmm_unmap(uint64_t va, size_t bytes) {
     for (Range& r : s.ranges) {
         if (va < r.va || va + bytes > r.va + r.bytes) continue;
         r.maps.erase(std::remove_if(r.maps.begin(), r.maps.end(), [&](const Mapping& m) {
-                         return r.va + m.offset < va + bytes && va < r.va + m.offset + m.bytes;
+                         const uintptr_t lo = r.va + m.placement;
+                         return lo < va + bytes && va < lo + m.bytes;
                      }),
                      r.maps.end());
         return kSuccess;
@@ -657,9 +676,9 @@ Error vmm_set_access(uint64_t, size_t) { return kSuccess; }   // the fake's memo
 
 const void* vmm_resolve(const void* p) {
     std::lock_guard<std::mutex> g(mtx());
-    size_t off = 0;
-    void* base = chunk_ptr_at(p, &off);
-    return base == nullptr ? nullptr : static_cast<const char*>(base) + off;
+    char* mem = nullptr;
+    size_t avail = 0;
+    return resolve_piece(p, &mem, &avail) ? static_cast<const void*>(mem) : nullptr;
 }
 
 Error last_error() { return t_last; }

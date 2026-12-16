@@ -2279,6 +2279,28 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(gpu_fake_test PRIVATE maya_gpu_fake maya_warnings)
   add_test(NAME gpu_fake_test COMMAND gpu_fake_test)
   set_tests_properties(gpu_fake_test PROPERTIES TIMEOUT 120)
+  # PLAN-p1-gpu-fake item 3: the two GPU-only expert-cache tests - #369's per-layer admission and #533's
+  # segmented cache (the give-way's segments: a shrink gives the tail's VRAM back to the driver, a grow maps it
+  # again at the same addresses) - run on gpu::fake.  The ORIGINAL test sources (engines/qfn/tests/core/),
+  # compiled against the fake's compat shim (src/gpu/fake/compat first on the include path) with engines/qfn's
+  # expert_cache.cpp and vmm.cpp: the tests' code is untouched, and the fake IS the card - cudaGetDeviceCount
+  # answers 1, so the tests' own no-device skip never fires, and their cudaMalloc / cudaMemGetInfo / cuMem* calls
+  # land on the fake's capacity-accounted memory.  No GPU, no CUDA toolkit.
+  set(_gpu_fake_ec_sources engines/qfn/src/core/expert_cache.cpp engines/qfn/src/core/vmm.cpp)
+  add_executable(gpu_fake_expert_cache_per_layer_test
+    engines/qfn/tests/core/expert_cache_per_layer_test.cpp ${_gpu_fake_ec_sources})
+  target_include_directories(gpu_fake_expert_cache_per_layer_test PRIVATE
+    src/gpu/fake/compat src/gpu/fake engines/qfn/include)
+  target_link_libraries(gpu_fake_expert_cache_per_layer_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME gpu_fake_expert_cache_per_layer_test COMMAND gpu_fake_expert_cache_per_layer_test)
+  set_tests_properties(gpu_fake_expert_cache_per_layer_test PROPERTIES TIMEOUT 120)
+  add_executable(gpu_fake_expert_cache_segmented_test
+    engines/qfn/tests/core/expert_cache_segmented_test.cpp ${_gpu_fake_ec_sources})
+  target_include_directories(gpu_fake_expert_cache_segmented_test PRIVATE
+    src/gpu/fake/compat src/gpu/fake engines/qfn/include)
+  target_link_libraries(gpu_fake_expert_cache_segmented_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME gpu_fake_expert_cache_segmented_test COMMAND gpu_fake_expert_cache_segmented_test)
+  set_tests_properties(gpu_fake_expert_cache_segmented_test PROPERTIES TIMEOUT 120)
 endif()
 
 set(_maya_cpu_sources src/kernels/cpu/pool.cpp src/kernels/cpu/expert_layout.cpp

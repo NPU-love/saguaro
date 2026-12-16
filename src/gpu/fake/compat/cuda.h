@@ -69,20 +69,23 @@ enum cudaDriverEntryPointQueryResult {
 inline constexpr unsigned long long cudaEnableDefault = 0;
 
 extern "C" {
-// The fake's driver entry points (cuda_compat.cpp): the shapes the engine's function-pointer tables hold.
-CUresult CUDAAPI fake_cuDeviceGet(CUdevice* dev, int ordinal);
-CUresult CUDAAPI fake_cuDeviceGetAttribute(int* value, CUdevice_attribute attr, CUdevice dev);
-CUresult CUDAAPI fake_cuGetErrorString(CUresult result, const char** str);
-CUresult CUDAAPI fake_cuMemGetAllocationGranularity(size_t* granularity, const CUmemAllocationProp* prop,
-                                                    CUmemAllocationGranularity_flags flags);
-CUresult CUDAAPI fake_cuMemAddressReserve(CUdeviceptr* ptr, size_t size, size_t alignment, CUdeviceptr addr,
-                                          unsigned long long flags);
-CUresult CUDAAPI fake_cuMemAddressFree(CUdeviceptr ptr, size_t size);
-CUresult CUDAAPI fake_cuMemCreate(CUmemGenericAllocationHandle* handle, size_t size,
-                                  const CUmemAllocationProp* prop, unsigned long long flags);
-CUresult CUDAAPI fake_cuMemRelease(CUmemGenericAllocationHandle handle);
-CUresult CUDAAPI fake_cuMemMap(CUdeviceptr ptr, size_t size, size_t offset, CUmemGenericAllocationHandle handle,
-                               unsigned long long flags);
-CUresult CUDAAPI fake_cuMemUnmap(CUdeviceptr ptr, size_t size);
-CUresult CUDAAPI fake_cuMemSetAccess(CUdeviceptr ptr, size_t size, const CUmemAccessDesc* desc, size_t count);
+// The fake's driver entry points (cuda_compat.cpp): the CUDA driver's own names and shapes - the engines' VMM
+// code resolves them through the runtime's entry-point query (cudaGetDriverEntryPoint) and holds them in
+// function-pointer tables typed with decltype(&cuMemCreate) and friends, so the declarations must be the real
+// ones; the fake's implementations carry the same names (nothing else defines them off-card).
+CUresult CUDAAPI cuDeviceGet(CUdevice* dev, int ordinal);
+CUresult CUDAAPI cuDeviceGetAttribute(int* value, CUdevice_attribute attr, CUdevice dev);
+CUresult CUDAAPI cuGetErrorString(CUresult result, const char** str);
+CUresult CUDAAPI cuMemGetAllocationGranularity(size_t* granularity, const CUmemAllocationProp* prop,
+                                               CUmemAllocationGranularity_flags flags);
+CUresult CUDAAPI cuMemAddressReserve(CUdeviceptr* ptr, size_t size, size_t alignment, CUdeviceptr addr,
+                                     unsigned long long flags);
+CUresult CUDAAPI cuMemAddressFree(CUdeviceptr ptr, size_t size);
+CUresult CUDAAPI cuMemCreate(CUmemGenericAllocationHandle* handle, size_t size, const CUmemAllocationProp* prop,
+                             unsigned long long flags);
+CUresult CUDAAPI cuMemRelease(CUmemGenericAllocationHandle handle);
+CUresult CUDAAPI cuMemMap(CUdeviceptr ptr, size_t size, size_t offset, CUmemGenericAllocationHandle handle,
+                          unsigned long long flags);
+CUresult CUDAAPI cuMemUnmap(CUdeviceptr ptr, size_t size);
+CUresult CUDAAPI cuMemSetAccess(CUdeviceptr ptr, size_t size, const CUmemAccessDesc* desc, size_t count);
 }
