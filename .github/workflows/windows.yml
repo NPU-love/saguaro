@@ -113,12 +113,14 @@ jobs:
           echo "CLANG_CL=$(cygpath -w "$CLANG_CL")" >> "$GITHUB_ENV"
           echo "clang-cl: $(cygpath -w "$CLANG_CL")"
       # === the CUDA group: the setup's two compiler picks, two configure groups ===
-      # saguaro-qfn: the top project with -DSAGUARO_QFN=ON, which builds engines/qfn as its external project
+      # saguaro-qfn: the top project with -DSAGUARO_QFN=ON, which builds engines/qfn as its add_subdirectory
+      # sub-build since PLAN-migration P1.3 - it used to be an external project
       # (<build>/qfn/saguaro-qfn.exe + saguaro_kq*.dll; on Windows with the AVX2 floor and no test programs -
       # CMakeLists.txt's saguaro-qfn block) and the setup's clang-cl pick for the engine's C++ and C
       # (saguaro.py's compile_engine, WIN and target == QFN_TARGET).  nvcc's host stays cl (no CMAKE_CUDA_HOST_COMPILER),
-      # and the top CMakeLists forwards the two clang-cl compilers to engines/qfn's ExternalProject on Windows
-      # (CMakeLists.txt's `if(WIN32 OR (_qfn_old AND NOT _qfn_new))` - it does not pass them down by itself).
+      # and the top CMakeLists re-applies the two clang-cl compilers to the sub-build on Windows through _qfn_extra
+      # (CMakeLists.txt's `if(WIN32 OR (_qfn_old AND NOT _qfn_new))` block - one CMake instance shares one cache,
+      # so no ExternalProject-style forwarding is needed).
       - name: Configure saguaro-qfn (the setup's line, clang-cl for the engine's C++)
         shell: bash
         run: >-

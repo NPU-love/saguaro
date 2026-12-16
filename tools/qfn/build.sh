@@ -1,8 +1,9 @@
 #!/bin/bash
 # tools/qfn/build.sh <build dir> [options] - a THIN WRAPPER over tools/build.py (U4: one build entry point for
 # every backend).  There is one recipe now: the setup's own configure lines through the top-level CMake
-# (-DSAGUARO_QFN=ON, engines/qfn its ExternalProject, with the measured T4 options - the top CMakeLists names
-# them, saguaro.py's compile_engine writes the line).  This script keeps the old CLI for muscle memory; everything
+# (-DSAGUARO_QFN=ON, engines/qfn its add_subdirectory sub-build since P1.3 - it used to be an ExternalProject -
+# with the measured T4 options - the top CMakeLists names them, saguaro.py's compile_engine writes the line).
+# This script keeps the old CLI for muscle memory; everything
 # it used to set is the setup's default for this hardware now (docs/SETUP.md, "Building without the setup").
 # USERS build with ./saguaro.sh --setup.
 # Options:

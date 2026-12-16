@@ -3383,8 +3383,10 @@ def find_clang_cl():
 def host_compiler_defs(host_compiler) -> list:
     """The cmake flags putting a CUDA build on one host compiler: nvcc's (-DCMAKE_CUDA_HOST_COMPILER) and, on a POSIX
     box, the plain C and C++ on the same one - as the known P40 build (build-qfn.sh: gcc-12 / g++-12 for C, C++ and
-    CUDA's host code).  engines/qfn's ExternalProject inherits these from the top project, and a plain C++ from a
-    newer default g++ linked beside CUDA's older host compiler is what the 'unsupported GNU version' mess hides.
+    CUDA's host code).  engines/qfn's sub-build inherits these from the top project (one cmake process and one
+    shared cache since P1.3 - it used to be an ExternalProject, which did not take them down by itself), and a
+    plain C++ from a newer default g++ linked beside CUDA's older host compiler is what the 'unsupported GNU
+    version' mess hides.
     Windows: only the CUDA host one, as before (Visual Studio's environment decides the rest; the engine's C++ is
     clang-cl's - see find_clang_cl and compile_engine)."""
     if not host_compiler:
@@ -3484,9 +3486,9 @@ def compile_engine(archs, gpu_ids, nvcc, host_compiler, llama: Path, src: str, s
     if WIN and target == QFN_TARGET:
         # (the first working Windows build of saguaro-qfn, 12-08: the engine's C++ by clang-cl - cl alone fails on
         #  generate.cpp's nested generic lambdas - while nvcc's host code stays cl in the vcvars64 environment, so
-        #  no -DCMAKE_CUDA_HOST_COMPILER here; the top CMakeLists forwards the two compilers to engines/qfn's
-        #  ExternalProject on Windows - it does not pass them down by itself - and engines/qfn's CMakeLists gives
-        #  clang-cl the /arch: feature flags)
+        #  no -DCMAKE_CUDA_HOST_COMPILER here; since P1.3 the top CMakeLists shares one cache with engines/qfn
+        #  (its add_subdirectory sub-build, not an ExternalProject) and re-applies the two compilers to it through
+        #  _qfn_extra on Windows - and engines/qfn's CMakeLists gives clang-cl the /arch: feature flags)
         clang_cl = find_clang_cl()
         if clang_cl is None:
             fail("saguaro-qfn's C++ is compiled by clang-cl (LLVM) on Windows, and clang-cl is not installed",
@@ -7815,11 +7817,12 @@ def bench_exe(cfg: dict) -> Path:
 def bench_build_dir(cfg: dict) -> Path | None:
     """--bench --compare: this build's CMake build folder for the other checkout - None (the exe's own folder) for
     every family whose engine is built straight into the build folder; for QFN the folder above the exe when the top
-    project built it: the top project builds engines/qfn as its qfn_engine external project into <build>/qfn
-    (CMakeLists' saguaro-qfn target), so the CMakeCache.txt whose settings the other checkout gets and the
-    saguaro-qfn target itself live one level above <build>/qfn/saguaro-qfn - configuring the top project into
-    <build>/qfn itself leaves the other checkout with no qfn target (the 11-30 mortar failure: "building <ref>
-    failed").  A STANDALONE engines/qfn build (the P40's build-p40, tools/qfn/build.sh) has no such folder above:
+    project built it: the top project builds engines/qfn into <build>/qfn as its add_subdirectory sub-build
+    (CMakeLists' saguaro-qfn target; it used to be the qfn_engine external project), so the CMakeCache.txt whose
+    settings the other checkout gets and the saguaro-qfn target itself live one level above <build>/qfn/saguaro-qfn
+    - configuring the top project into <build>/qfn itself leaves the other checkout with no qfn target (the 11-30
+    mortar failure: "building <ref> failed").  A STANDALONE engines/qfn build (the P40's build-p40,
+    tools/qfn/build.sh) has no such folder above:
     its own one holds the cache of the engines/qfn project, and other_root configures that project there (12-01:
     the P40's --compare could not build the other commit at all)."""
     if config_family(cfg) != "qfn":
