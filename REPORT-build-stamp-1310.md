@@ -108,6 +108,10 @@ re-run after the guard's signature cleanup).
 
 ## 5. Deviations and open questions (for the manager)
 
+(AFTER REVIEW-RESULT.md's FIX-FIRST, commit `1291d90ce6`: 5.1 and 5.3 below are FIXED on this branch - a missing
+record now takes the plan's clean rebuild ("differs (or is missing)"), and Metal/Intel rebuild from a clean build
+dir too (UPDATE 1's "always ... never incrementally") - see FIX-REPORT.md. The rest stands.)
+
 1. **A missing stamp record is `nostamp`, not a forced clean rebuild.** The plan reads "differs (or is missing)".
    The strict reading broke 8 of the 53 `test_update_cli` tests: `FakeInstall` writes no per-engine `.stamp` records
    and its tree holds none of the stamp's input files, so a git move never moves the stamp and every update would
@@ -146,8 +150,10 @@ re-run after the guard's signature cleanup).
   Silicon, and the Intel/SYCL path.
 - `--update` end to end on a real install: a matching stamp prints "up to date (build stamp ...)" and compiles
   nothing (seconds); after touching an included `.cu` / header / CMake file the verdict is `rebuild` and the clean
-  rebuild runs (qfn: `build/qfn.stamp-prev` aside, deleted after success; top targets: `--clean-first`); a restored
-  pre-stamp engine (no record) takes the `nostamp` -> refresh path and the next `--update` sees a record.
+  rebuild runs (qfn: `build/qfn.stamp-prev` aside, deleted after success; top targets: `--clean-first`; Metal and
+  Intel included - UPDATE 1's "never incrementally"); a pre-stamp engine (no record) takes the plan's "(or is
+  missing)" clean rebuild and the next `--update` sees a record; an install with no `MAYA-BUILD.json` at all still
+  takes the "engine not checked" path.
 - `/health` on a live server shows `engine_stamp` (ready state and the load-progress state), `None` for an unstamped
   engine.
 - `bench/card-1310/run_batch.py` on the cards (mangonel / p40 / mortar): a mismatching stamp refuses the batch
@@ -162,3 +168,25 @@ re-run after the guard's signature cleanup).
 plan out). `scratch/` (the stampcheck demo, the two configure-check build dirs, the split-commit backup of
 saguaro.py) is gitignored and stays out. No attribution lines on any commit; every commit named its paths (no
 `git add -A`); no `git stash`, no `cd`, no GPU, no engine run, no questions asked.
+
+## 8. P1 follow-ups (UPDATE 1's "otherwise list it as the P1 follow-up" + REVIEW NIT 3)
+
+UPDATE 1 made a per-object check optional - "only if small" - and it was not small enough to land on this branch,
+so its "otherwise" clause applies: listed here as the P1 follow-up.
+
+- **Per-object freshness check (UPDATE 1's optional item, deferred).** The tree stamp answers "which tree built this
+  binary", and UPDATE 1's own B1 finding is that tree-level equality cannot prove per-object freshness (an
+  incremental build of a changed tree embeds the NEW stamp over a stale object). The follow-up: embed each object's
+  hash of its own preprocessed source into the object (a compile-time `__DATE__`-style stamp per TU, or a build-step
+  pass over the object files), and have `--update` / the bench guard compare the embedded per-object hashes against a
+  fresh preprocess of the tree - catching the stale object the tree stamp cannot. Not small (it touches every build
+  path's link step and the object layout), hence the deferral.
+- **The options record does not name every compile option (REVIEW NIT 3).** Two narrow gaps, both in the direction
+  of a missing rebuild trigger (the same class the plan exists for), noted here rather than fixed now:
+  (a) Intel's oneMKL on/off changes what the engine links, but `compile_engine_intel` gives the oneMKL / no-oneMKL
+  configure the same stamp record (saguaro.py: the `engine_stamp_options("intel", ...)` call ahead of the oneMKL
+  probe), so toggling oneMKL does not move the stamp; (b) saguaro.py's own conf construction (the top CMakeLists'
+  `_qfn_extra` compiler flags, CMakeLists.txt) and saguaro.py's conf wiring are not hashed - an edit that adds a
+  `-D` without touching the recorded options leaves the stamp unmoved. The record captures a named subset (backend,
+  build type, archs, toolkit, host compiler, ISA floor, ggml commit); widening it (or hashing the conf construction
+  itself) is the follow-up.
