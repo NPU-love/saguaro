@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -144,6 +145,70 @@ def stale_entries(root: Path) -> list:
     return [rel for rel in sorted(ALLOWLIST) if rel not in live]
 
 
+# -------------------------------------------------------------------------------------------- the shrink ratchet
+# this file's path in the repo: the ratchet's baseline is the tool's first git commit, so every later version's
+# allowlist is measured against the one the tool shipped with - entries may leave, never join
+TOOL_REL = "tools/lint/no_include_source.py"
+
+
+def _git(root: Path, *args: str) -> str:
+    """the stdout of `git -C root ...`, or "" when git is missing, the command fails, or it times out (a shallow
+    clone has no history to read)."""
+    try:
+        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout if r.returncode == 0 else ""
+
+
+def baseline_allowlist(root: Path):
+    """the ALLOWLIST of the first commit that introduced this tool - the ratchet's baseline - or None when the
+    history does not reach it (a shallow clone).  The old version is exec'd under a non-__main__ name: it must
+    define ALLOWLIST the same way, and a version that does not (a deliberate format change) fails loudly, so the
+    check is updated on purpose rather than quietly skipping."""
+    shas = [ln for ln in _git(root, "log", "--follow", "--reverse", "--format=%H", "--", TOOL_REL).splitlines() if ln]
+    if not shas:
+        return None
+    sha = shas[0]
+    text = _git(root, "show", f"{sha}:{TOOL_REL}")
+    if not text:
+        return None
+    ns = {"__name__": "no_include_source_baseline", "__file__": f"{sha}:{TOOL_REL}"}
+    exec(compile(text, f"{sha}:{TOOL_REL}", "exec"), ns)   # noqa: S102 - the repo's own tool at its own first commit
+    allow = ns.get("ALLOWLIST")
+    if not isinstance(allow, dict):
+        raise RuntimeError(f"{TOOL_REL}'s first commit ({sha[:12]}) has no ALLOWLIST dict: the shrink check must "
+                           f"learn the new format")
+    for rel, entry in allow.items():
+        if not (isinstance(entry, tuple) and len(entry) == 2 and entry[1] in PHASES):
+            raise RuntimeError(f"{sha[:12]}'s ALLOWLIST entry for {rel} is not (reason, phase): the shrink check "
+                               f"must learn the new format")
+    return allow
+
+
+def growth_messages(baseline: dict, current: dict) -> list:
+    """the ways `current` grows past `baseline`: an entry added, or an entry's expiry moved later.  Removing an
+    entry or moving its expiry earlier is the shrink the allowlist is for."""
+    bad = []
+    for rel, (_why, expires) in sorted(current.items()):
+        if rel not in baseline:
+            bad.append(f"{rel}: new allowlist entry - the allowlist may only shrink (SPEC BLD-4: the listed cases "
+                       f"expire; fix the file, do not list it)")
+        elif expires in PHASES and PHASES.index(expires) > PHASES.index(baseline[rel][1]):
+            bad.append(f"{rel}: allowlist expiry moved later ({baseline[rel][1]} -> {expires}) - the allowlist "
+                       f"may only shrink")
+    return bad
+
+
+def allowlist_growth(root: Path) -> list:
+    """growth_messages against the tool's first git commit; empty when the history does not reach it (a shallow
+    clone - tools/test_no_include_source.py skips there; a full-history tree enforces)."""
+    base = baseline_allowlist(root)
+    if base is None:
+        return []
+    return growth_messages(base, ALLOWLIST)
+
+
 def check(root: Path, phase: str = CURRENT_PHASE) -> list:
     """the violation messages: every #include of a source file outside the allowlist, and every allowlist entry
     that has expired by `phase` or is malformed.  An empty list is a clean tree."""
@@ -174,12 +239,21 @@ def main() -> int:
     for rel in stale_entries(root):
         print(f"no_include_source: note: {rel} - allowlist entry no longer needed (the file is gone or no longer "
               f"includes a source): remove it")
-    if not bad:
+    base = baseline_allowlist(root)
+    if base is None:
+        print("no_include_source: note: no git history for the tool's first commit (a shallow clone?) - the "
+              "allowlist shrink check is skipped")
+        growth = []
+    else:
+        growth = growth_messages(base, ALLOWLIST)
+    for msg in growth:
+        print(msg)
+    if not bad and not growth:
         n_files = len(source_files(root))
         print(f"no_include_source: {n_files} source file(s) under {', '.join(SCAN_ROOTS)} - no #include of a "
               f".cu/.cpp/.c/.cc/.mm file outside the allowlist ({len(ALLOWLIST)} entries, none expired at "
-              f"{CURRENT_PHASE})")
-    return 1 if bad else 0
+              f"{CURRENT_PHASE}, the list has not grown since {TOOL_REL}'s first commit)")
+    return 1 if (bad or growth) else 0
 
 
 if __name__ == "__main__":
