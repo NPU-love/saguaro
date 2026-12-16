@@ -2280,7 +2280,7 @@ def keep_config_gpus(a, prev) -> None:
     otherwise - any size, the single-card install included.  The 1.3.6-rc1 gate's Paul box (plan
     qfn-ram-tier-overcommit part 3): a 2x Tesla P40 install on GPU 1 alone was re-picked to both cards by --yes
     ("gpu": [1] -> [1, 0], + layer_split + parallel) because the keep only fired for a multi-card config."""
-    if not getattr(a, "gpu", None) and not getattr(a, "gpus", None) and (prev.get("gpu") or []):
+    if getattr(a, "gpu", None) is None and getattr(a, "gpus", None) is None and (prev.get("gpu") or []):
         a.gpus = ",".join(str(i) for i in prev["gpu"])
 
 
