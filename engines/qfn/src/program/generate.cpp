@@ -18716,7 +18716,7 @@ vs.d_skip_usage = gs.d_skip_usage;
         };
         std::vector<PGroup> pg((size_t) (o.batch > 0 ? n_groups : 0));
         std::vector<int> stage_group((size_t) n_pipe, -1);
-        long long sp_launched = 0, sp_kept = 0, sp_copy = 0, sp_no_draft = 0, sp_differs = 0;
+        long long sp_launched = 0, sp_kept = 0, sp_copy = 0, sp_differs = 0;
         double st_ms[2][9] = {}; long long st_n[2][9] = {};   // a window's time on a stage by its rows
         Clock::time_point st_t0[2];
         if (spec_pipe) for (int k = 0; k < n_pipe; ++k) stage_verifier(k).set_spec_pipe(true);
