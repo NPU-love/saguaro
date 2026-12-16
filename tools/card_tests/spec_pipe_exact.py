@@ -25,13 +25,16 @@ PASS rests on the engine's own facts:
   * the on-run's start line says "SAGUARO_SPEC_PIPE: ACTIVE" - a "not taken" line FAILS the check with the
     engine's reason (the pipe needs a two-card split: --batch 2 or more in two groups, one stage pair; a
     4-card config says so here, and the N-card design - the plan's step 3 - is what would lift it);
+  * the on-run's log carries the batch summary's window-ahead line - on an ACTIVE run its absence FAILS
+    the check: without it nothing proves a window actually started ahead (the batch never went idle, or
+    the run ended before the summary), and the ACTIVE line plus identical answers alone prove nothing;
   * both runs answered every prompt (no empty answer, no error finish);
   * every answer is BYTE-IDENTICAL between the arms - a guess the verdict rejects is rolled back, so the
     tokens cannot move (the author's check; this is its observable form).
 
 The engine's own counters ride along as evidence, not gates: the batch summary's
-"SAGUARO_SPEC_PIPE: N windows started ahead (M from copied text), K kept (P%)" line (the keep rate is the
-gain's driver - the issue's table: copy ~94 %, prose ~35 %) and each run's rows/s line.
+"SAGUARO_SPEC_PIPE: N windows started ahead (M from copied text), K kept (P%)" line's numbers (the keep
+rate is the gain's driver - the issue's table: copy ~94 %, prose ~35 %) and each run's rows/s line.
 
 NOT covered here, said so: the author's state-fingerprint check compared the state after each verdict
 (recurrent state, indexer tail, pooled keys, the last 24 K/V cells in VRAM and RAM, n-gram history) against
@@ -215,6 +218,10 @@ def main(argv: list) -> int:
         if s["launched"] == 0:
             bad.append("the on-run started no window ahead: the conversations never decoded alone on the "
                        "split while the check asked (the pipe acts only then), so the answers prove nothing")
+    elif on["active"]:
+        bad.append("the on-run logged ACTIVE but its log has no window-ahead summary line: nothing proves a "
+                   "window actually started ahead (the batch never went idle, or the run ended before the "
+                   "summary), so the ACTIVE line plus identical answers alone prove nothing")
     else:
         lines.append("no window-ahead summary line in the on-run's log (the batch never went idle, or the "
                      "run ended before the summary)")
