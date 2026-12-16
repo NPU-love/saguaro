@@ -32,6 +32,16 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   `SAGUARO_GEMM_AUTOTUNE`'s prompt buckets are the per-size place. Flash-Next's 2560-column thresholds are
   unchanged; `SAGUARO_DENSE_F32=0` or `SAGUARO_SM61_DEFAULTS=0` still turns the route off; `gemm_f32_parity`'s
   Qwen4 shape set carries the new first T per shape.
+- **Fixed: a request whose memory can never come could wait for ever.** 1.3.10 removed the request-time memory
+  refusal - a request a slot could not hold waited for the engine's give to complete and tried a slot again, and
+  with nothing running it was never failed (RCA item C). When the need is larger than everything the engine can
+  ever free - the card's whole room is less than the conversation's K/V (the int-14a hang: a 1 MiB card against a
+  128-token prompt's 1966080 B, 319 identical retries in the fake engine's log) - that wait had no end. Now the
+  refusals in a row with nothing running to give memory back are counted (the engine's own give runs inside each
+  admission before its refusal): past two, the request ends with a clear error carrying the numbers - the refusal
+  count, the marker, the prompt's tokens, the context - the way a too-long conversation is, instead of waiting for
+  ever. One refusal is still waited out and answered on the retry (item C's course is unchanged), a running
+  request ending still resets the count, and the wait's log line now says how far the bound is.
 
 ### Saguaro 1.3.10 (2026-12-16)
 
