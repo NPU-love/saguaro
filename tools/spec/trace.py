@@ -267,10 +267,13 @@ def check(rules, decisions, tags, lock_text, prev_lock_text, root):
             if not tagged:
                 failures.append("%s: pinned in spec.lock (%s) but no test carries @rule %s" %
                                 (rid, " ".join(lock.value), rid))
+            tagged_files = {f for f, _, _ in tagged}
             for test_id in lock.value:
                 path = test_id.split("::")[0]
                 if not (Path(root) / path).exists():
                     failures.append("%s: pinned test %s does not exist" % (rid, test_id))
+                elif path not in tagged_files:
+                    failures.append("%s: pinned test %s does not carry @rule %s" % (rid, test_id, rid))
 
     for rid, lock in entries.items():
         if rid not in decided:
@@ -349,6 +352,11 @@ def report(rules, decisions, tags, lock_text, prev_lock_text, root, unknown):
     lines.append("process: %s" % (", ".join(process) if process else "(none)"))
     for path, lineno, rid in unknown:
         lines.append("WARNING: %s:%d: @rule %s is not a SPEC rule id" % (path, lineno, rid))
+    rule_ids = {r.id for r in rules}
+    for rid in sorted(tags):
+        if rid not in rule_ids:
+            for path, lineno, tag in tags[rid]:
+                lines.append("WARNING: %s:%d: @rule %s is not a SPEC rule id" % (path, lineno, rid))
     return "\n".join(lines), failures
 
 
