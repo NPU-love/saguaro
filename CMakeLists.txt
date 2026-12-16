@@ -2279,6 +2279,14 @@ if(MAYA_BUILD_TESTS)
   add_executable(prefill_failure_test src/prefill/failure_test.cpp)
   target_include_directories(prefill_failure_test PRIVATE include)
   add_test(NAME prefill_failure_test COMMAND prefill_failure_test)
+  # the pure mem::Planner (PLAN-migration P2 item 8; CTX-3, CTX-3a, MEM-4): machine facts + config in,
+  # valid/invalid with the numbers per pool out - header-only and pure (src/mem/planner.hpp, ARCH's saguaro::mem
+  # Planner as maya::mem in today's tree, the p1-gpu-fake precedent).  No GPU, no allocation, no I/O in the plan
+  # itself; the fixture format and the report travel with it.  The target leaves this guard when the runtime's
+  # first consumer lands (P3's load runs the same function and stops on invalid).
+  add_library(maya_mem_planner INTERFACE)
+  target_include_directories(maya_mem_planner INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(maya_mem_planner INTERFACE maya_warnings)
 endif()
 
 set(_maya_cpu_sources src/kernels/cpu/pool.cpp src/kernels/cpu/expert_layout.cpp
