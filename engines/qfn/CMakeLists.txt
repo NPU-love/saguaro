@@ -12,6 +12,9 @@ cmake_minimum_required(VERSION 3.24)
 # the build options are SAGUARO_* since 1.2.5, with no aliases: a -DSTRATA_X (or an old build folder's cache that
 # still holds one) is refused here, one line per name naming its SAGUARO_* replacement
 include(cmake/saguaro_old_names.cmake)
+# BLD-4 (SPEC S-18, ARCH 13.1, PLAN-migration P1 item 10): saguaro_kernel_variants() - one source compiled once per
+# variant; the per-model copies' callers come with the 11 *_qwen4.cu wrappers' replacement
+include(cmake/saguaro_kernel_variants.cmake)
 project(strata VERSION 0.1.49.2 LANGUAGES CXX)
 
 # windows.h defines min/max macros that break std::min/std::max wherever it is included before <algorithm>;
