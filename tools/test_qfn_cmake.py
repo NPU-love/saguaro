@@ -1,13 +1,17 @@
-"""The QFN sub-build (engines/qfn, an ExternalProject) is always made with ninja: it must get a ninja, never this build's
-make program - a build folder made with make (an install from before 1.2.1) failed its update ("Ninja 1.3 or newer").
+"""The QFN sub-build (engines/qfn) joined the top build with add_subdirectory in PLAN-migration P1.3 (One CMake):
+one cmake process, one shared cache - it is no longer an ExternalProject, and the ninja hand-off it used to need
+is gone with it.  The old block that found the ninja stays in CMakeLists.txt under SAGUARO_QFN, dead - nothing
+reads its _qfn_ninja / _qfn_make now that the ExternalProject's CMAKE_ARGS are gone - pinned here until it is
+retired (the make program is never handed down: make handed to a Ninja sub-build failed an update, "Ninja 1.3 or
+newer", on a build folder made with make - an install from before 1.2.1).
 
-The sub-build's arch-list block (CMakeLists.txt's qfn_engine rule: which architectures engines/qfn is configured
-for) is checked by running the real block under `cmake -P`: the build's own 75+ archs go to the engine (the RTX
-3070 / sm_86 fix - the engine used to be built for a hardcoded sm_75 on any list naming a 75+ card, and the card
-then ran the JIT of that PTX, whose __CUDA_ARCH__ >= 800 kernels are traps), the all-pre-Turing list keeps the
-Pascal / Volta tier, and `all` / `all-major` expand to the compiler's list first (REVIEW-RESULT M-1 / M-2).  No
-CUDA, no GPU; the probe script is written under scratch/ - the worktree's own gitignored scratch, not a temp
-folder outside it.
+The sub-build's arch-list block (CMakeLists.txt's SAGUARO_QFN branch: which architectures engines/qfn is
+configured for) is checked by running the real block under `cmake -P`: the build's own 75+ archs go to the engine
+(the RTX 3070 / sm_86 fix - the engine used to be built for a hardcoded sm_75 on any list naming a 75+ card, and
+the card then ran the JIT of that PTX, whose __CUDA_ARCH__ >= 800 kernels are traps), the all-pre-Turing list
+keeps the Pascal / Volta tier, and `all` / `all-major` expand to the compiler's list first (REVIEW-RESULT M-1 /
+M-2).  No CUDA, no GPU; the probe script is written under scratch/ - the worktree's own gitignored scratch, not a
+temp folder outside it.
 
     python -m unittest tools.test_qfn_cmake -v
 """
@@ -25,8 +29,9 @@ class QfnSubBuild(unittest.TestCase):
         self.assertNotIn("-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}", text)       # (make's path when this build is make's)
         self.assertIn("find_program(SAGUARO_QFN_NINJA NAMES ninja ninja-build", text)
         self.assertIn('if(CMAKE_GENERATOR MATCHES "Ninja")', text)                 # (its own ninja: the setup's, off the PATH)
-        self.assertEqual(text.count("${_qfn_make_arg}"), 1)                        # (CUDA: the one saguaro-qfn)
-        self.assertEqual(text.count("CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release ${_qfn_make} -DCMAKE_HIP_COMPILER"), 1)   # (HIP)
+        # (the two ExternalProject-mechanism counts that used to stand here - ${_qfn_make_arg} and the HIP
+        #  CMAKE_ARGS string - went with 47ab908bcd's add_subdirectory: both count 0 in CMakeLists.txt now,
+        #  REVIEW-RESULT F-1)
 
     def test_the_host_compiler_goes_to_the_sub_build_on_every_arch_list(self):
         """U4: the outer build's pinned host compiler (--host-compiler, or the setup's pick) reaches engines/qfn's
