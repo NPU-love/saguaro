@@ -414,6 +414,36 @@ class Config(unittest.TestCase):
         self.assertEqual(reserve(t4, backend="cuda", vram_reserve_mib=900), "900")
         self.assertEqual(reserve(t4, {"args": ["--reserve-mib", "2000"]}, backend="cuda"), "2000")   # (kept)
 
+    def test_the_kept_reserve_is_said_when_the_cards_now_drive_no_display(self):
+        """1.3.11 hotfix item 4: a card that no longer drives the display (the monitor moved to the iGPU) - a setup
+        again with --yes keeps the old --reserve-mib (keep_args), no silent change, and the setup line says the
+        display state detected now would give a different reserve (3072 desktop vs 512 headless) and how to apply
+        it (--vram-reserve-mib N).  An equal rule says nothing."""
+        def run(gpu, old, backend="hip"):
+            for name in ("maya-ds4-hip.json", "maya-ds4.json", "saguaro-ds4-hip.json", "saguaro-ds4.json"):
+                (self.root / name).unlink(missing_ok=True)
+            if old is not None:
+                (self.root / ("maya-ds4-hip.json" if backend == "hip" else "maya-ds4.json")).write_text(
+                    json.dumps(old))
+            pc = {"backend": backend, "gpus": [dict(gpu, index=0)]}
+            said = []
+            with patch.object(maya, "ok", lambda msg: said.append(msg)):
+                p = maya.write_config_ds4(args(), pc, {}, Path("/m/G/maya-ds4"), 65536, Path("/models"), Path("/m/G"),
+                                          "maya-s")
+            a = json.loads(p.read_text())["args"]
+            return (a[a.index("--reserve-mib") + 1] if "--reserve-mib" in a else None), said
+        card = {"arch": "gfx1100", "name": "Radeon RX 7900 XTX", "vram_gb": 24}
+        value, said = run({**card, "display": False, "vram_used_gb": 0.1}, {"args": ["--reserve-mib", "3072"]})
+        self.assertEqual(value, "3072")                                    # (kept: no silent change)
+        self.assertTrue(any("MiB stands" in s and "512" in s and "--vram-reserve-mib 512" in s for s in said), said)
+        value, said = run({**card, "display": True}, {"args": ["--reserve-mib", "3072"]})
+        self.assertEqual(value, "3072")
+        self.assertFalse(any("MiB stands" in s for s in said), said)       # (the rule agrees: nothing said)
+        value, said = run({"name": "Tesla T4", "vram_gb": 15.0, "arch": "75", "display": False},
+                          {"args": ["--reserve-mib", "3072"]}, backend="cuda")
+        self.assertEqual(value, "3072")                                    # (kept on NVIDIA too)
+        self.assertTrue(any("MiB stands" in s and "--vram-reserve-mib 512" in s for s in said), said)
+
     def test_hip_reserve_marked_as_the_setups(self):   # (#1156: the engine keeps the default rule beside the setup's own)
         def env(old=None, **kw):
             for n in ("maya-ds4-hip.json", "saguaro-ds4-hip.json"):   # (either family: the one before, or fresh)
