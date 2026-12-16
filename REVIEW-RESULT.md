@@ -1,140 +1,97 @@
-# REVIEW-RESULT - ctx-bar-unbacked
+# REVIEW-RESULT - ctx-bar-unbacked (cycle 2, after the fix run)
 
-VERDICT: FIX-FIRST
+**Verdict: MERGE-WITH-NITS**
 
-Reviewed `git diff 84a81a62e8c653d7147b586b2893d9c32ee22b8a..HEAD` (4 commits: 0bfd97f6bb step 1, 9dd703f760 step 2,
-bdebc74bfa step 3, dbe38f4637 report; 7 files, +396/-8) against PLAN-ctx-bar-unbacked.md (which carries UPDATE 1,
-identical to PLAN-UPDATE-1-ctx-bar-unbacked.md) and REPORT-ctx-bar-unbacked.md. Read-only: this file is the only
-thing written and committed; nothing else edited. Tests re-run: `serve.test_context_panel` 42 OK,
-`serve.test_dashboard` 104 OK (TMPDIR=scratch, CPU only, one module at a time).
+Reviewed `git diff 84a81a62e8c653d7147b586b2893d9c32ee22b8a..HEAD` (9 commits: the run's 4, this cycle's review
+3af0053e8d, the fixes 4b228f3bc4 / 869b7a0759 / b773f14058, and FIX-REPORT f62cf800d8) against
+PLAN-ctx-bar-unbacked.md (identical to PLAN-UPDATE-1-ctx-bar-unbacked.md, read here as the binding plan),
+REPORT-ctx-bar-unbacked.md and FIX-REPORT.md. Both named test modules re-run here, CPU only, one at a time:
+`serve.test_context_panel` **Ran 47, OK**; `serve.test_dashboard` **Ran 104, OK** (under
+`TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest ...`). No GPU code built or run, no test binary,
+no engine, no nvidia-smi.
 
-## Why FIX-FIRST
+## Plan conformance (binding)
 
-**UPDATE 1 (PLAN-ctx-bar-unbacked.md:21-28, binding) is entirely missing and the report never mentions it.** The
-report covers items 1-5, the CHANGELOG bullet and "Rules checked", but says nothing about UPDATE 1 - not done, not
-deferred, not even an open question. Per the brief's binding conformance rule a missing required item is FIX-FIRST
-whatever the reason. Timeline fact for the manager: PLAN-UPDATE-1-ctx-bar-unbacked.md's mtime (13:52:53) predates
-the coder's first commit (14:06:05); the report commit is 14:17:23.
+Every numbered item the PLAN and its UPDATE 1 require, done (commit) or missing:
 
-The three UPDATE 1 requirements, each missing:
+| item | status |
+|---|---|
+| 1. Red segment anchored at the RIGHT edge, grows leftwards; NOT appended after the in-use; where they meet, in-use drawn on top | **done** - 9dd703f760 + N1 fix b773f14058: the tail `<i class="c-unbacked">` is out of the flex flow, `position: absolute; right: 0; z-index: 0` under the in-use's `position: relative; z-index: 1` (serve/web/monitor.css:156-158, serve/web/monitor.js:456-458); the Free segment's transparent background lets the tail show through |
+| 2. Recomputed live on each /metrics refresh (not only at load); room = MemAvailable less the headroom; need = the engine's pinned K/V for every session at --max-context; expose `saguaro_context_unbacked_bytes` (+ need/room) in /metrics | **done** - 0bfd97f6bb + 4b228f3bc4: `Service._context_unbacked()` (serve/server.py:6415-6447) read on every call, from `_engine_context()` (serve/server.py:6534) and `prometheus()` (serve/server.py:6794-6805); the three gauges `saguaro_context_unbacked_bytes` / `_need_bytes` / `_room_bytes`, absent with the figure |
+| 3. No new text rows; only the colour plus the short hover title ("not backed by free RAM: a conversation that grows into this may swap") | **done** - monitor.js:457-458 (title, no cell); the UI test pins four legend cells as ever, no `sw c-unbacked`, headline and in-use widths unmoved (serve/test_dashboard.py:2547) |
+| 4. Hidden (width 0) when everything fits; Metal and CUDA/HIP alike where the numbers exist | **done** - nothing rendered at `ubTok == 0` or with no figure (monitor.js:456-457); no platform branch anywhere in the path; the test pins `[0, 0]` hidden counts across the width-0 and no-figure renders |
+| 5. Tests: the width math (fits, short, need 0, room negative), the right-anchored layout in the UI test, the metric | **done** - fits `test_everything_fits_is_no_red`, short (Paul's 17.02-vs-14.82 pair) `test_short_is_the_part_over_the_room`, need 0 `test_no_whole_context_figure_claims_nothing` (both the no-HMEM and whole=0 arms), room-below-headroom clamp `test_a_room_under_the_headroom_leaves_the_whole_need_unbacked` (a negative room is impossible by the `max(0, ...)` clamp at serve/server.py:6446, so the clamp IS the negative-room case); right-anchored layout: the markup test over the real mangonel payload + the CSS pin (serve/test_dashboard.py:2547, :2602); the metric `test_the_panel_and_the_metrics_carry_it` (panel, /metrics, prometheus, and absence with the figure) |
+| UPDATE 1 formula: `unbacked = max(0, (need - held) - room)`, room = MemAvailable less headroom PLUS the give-way-able expert tier | **done** - 4b228f3bc4: serve/server.py:6438-6447 (`held` off `context_ram.pinned`, `give` summed from `slot_memory[].givable` onto the room); the pre-UPDATE upper clamp was dead weight and is gone (with `held >= 0`, `room >= 0` the result can never exceed `need`) |
+| UPDATE 1: name the engine/server numbers used (file:line) | **done** - FIX-REPORT.md's table, verified here against the tree: `need` = generate.cpp:16975 (`qsa_kv_host_reserved_bytes()`, HMEM's second figure) parsed at serve/qfn_engine.py:1450-1457, used at serve/server.py:6432-6435; `held` = generate.cpp:16975 (`qsa_kv_host_bytes()`, HMEM's first figure; per-slot `session_host_backed` at :16976-16979) parsed the same, used at serve/server.py:6439-6440; `giveable` = generate.cpp:16971-16973 (the KMEM per-card bytes above `give_floor`) parsed at serve/qfn_engine.py:1459-1466, summed at serve/server.py:6441-6445 |
+| UPDATE 1: "if the engine does not report held K/V or the give-way-able tier yet, add one INFO line / metric" | **done (moot, correctly)** - the engine already reports both: the HMEM `pinned` and KMEM `givable` parses exist at the base commit (verified with `git show 84a81a62:serve/qfn_engine.py`), and the engine emits the lines (generate.cpp:16960-16990, under `eslots_on`); nothing to add, and the coder added none - right |
+| UPDATE 1: the three behavioural cases and their tests | **done** - 869b7a0759: `test_another_program_frees_ram_and_the_red_shrinks`, `test_something_else_grows_again_and_the_red_comes_back`, `test_our_own_conversation_growing_moves_the_in_use_without_growing_the_red` (the third through the real `_engine_context`: in-use moves, `unbacked` identical), plus the two formula tests `test_the_held_copies_come_off_the_need` / `test_the_give_way_tier_adds_to_the_room` |
+| CHANGELOG bullet under the unreleased 1.3.11 heading | **done** - bdebc74bfa + 4b228f3bc4's rewording: the bullet sits under `### Saguaro 1.3.11 (unreleased)` (CHANGELOG.md:22, bullet :36-54) and carries UPDATE 1's formula |
+| REPORT-ctx-bar-unbacked.md with "Rules checked" | **done** - dbe38f4637 (+ FIX-REPORT.md f62cf800d8 for the fixes) |
+| No GPU | **done** - nothing in the diff touches a GPU path; the only readings are /proc/meminfo and the cgroup files through tools/host_mem.py, in tests (patched) and the code path |
 
-1. **The formula.** UPDATE 1: `unbacked = max(0, (need - K/V host copies the engine already holds) - room)`, with
-   `room = MemAvailable less the headroom PLUS the part of our own expert RAM tier that can give way` (the elastic
-   K/V host copy give path: the tier beyond what is registered for the GPU). The code computes the pre-UPDATE
-   `need - room`: `room = max(0, avail - CTX_UNBACKED_HEADROOM)` and `bytes = min(max(0, need - room), need)`
-   (serve/server.py:6432-6433). Neither the held-copy subtraction nor the give-way add-back is there. The engine
-   already reports both numbers UPDATE 1 names - held K/V is the HMEM line's `pinned` (`qsa_kv_host_bytes()`,
-   engines/qfn/src/program/generate.cpp:16975) and per-slot held bytes (`session_host_backed`,
-   generate.cpp:16976-16979), parsed at serve/qfn_engine.py:1450-1457 into `context_ram.pinned`/`slots`; the
-   give-way-able tier is the KMEM line's per-card `givable` (generate.cpp:16971-16973, "what the expert cache can
-   still give"), parsed at serve/qfn_engine.py:1459-1466. The server uses neither (givable surfaces only in the
-   KMEM total at serve/web/monitor.js:349) - so UPDATE 1's "if the engine does not report ... yet, add one INFO
-   line / metric" clause is moot, but the naming and the use are required and absent.
-2. **Name the engine/server numbers used (file:line) for the new formula.** The report names numbers for the old
-   formula (REPORT-ctx-bar-unbacked.md:16-24); nothing for held K/V or the give-way tier.
-3. **The three behavioural cases and their tests** (PLAN-ctx-bar-unbacked.md:26-28): another program frees RAM ->
-   the red shrinks or goes on the next refresh; something else grows -> it comes back; our own conversation growing
-   moves in-use right WITHOUT growing the red. No test covers any of the three. Cases 1-2 follow naturally from the
-   per-refresh MemAvailable read (serve/server.py:6430-6432, no caching) but are untested; case 3 is not guaranteed
-   by the current formula (it grows `need` un-netted against what the engine already holds) and is untested.
+Nothing missing, nothing deferred by the coder. The previous cycle's FIX-FIRST (M1, UPDATE 1 missing in full) is
+fixed in substance and in tests; N1 is fixed; N2 was declined with a reason (see nit 1 - accepted). No test was
+changed from "answered" to "refused/fails": the diff only ADDS tests (the `Unbacked` class and the two `PageLogic`
+tests); no pre-existing assertion was touched or weakened.
+
+## Correctness
+
+- The formula and its guards read right (serve/server.py:6415-6447): `need` from `context_ram.whole` only when a
+  positive number, `held` off the same dict, `give` summed over `slot_memory` cards, `room` floored at 0 then the
+  give tier added, result `max(0, (need - held) - room)`; None (no segment, no gauges) when the engine reports no
+  whole-context figure or the RAM cannot be read - the feature-OFF path.
+- `ram_available_bytes()` (serve/server.py:3422-3430) is `tools/host_mem.py`'s `host_ram_available_bytes()`
+  (MemAvailable under the cgroup limits, tools/host_mem.py:203-211 - the rule every other RAM reading takes),
+  with an ImportError/OSError -> None fallback; `tools/` is on `sys.path` at start-up (serve/server.py:83), so
+  the import resolves in production and fails soft elsewhere.
+- The JS width math is safe: `ubTok` is 0 unless both `ub.bytes > 0` and `capBytes` (so `kbt > 0`, no division by
+  zero), capped at `capTok`; `capTok` is floored at 1 upstream (monitor.js:410).
+- Locks / threads / stdout: no lock is acquired or nested anywhere in the diff; `_context_unbacked()` reads
+  `engine.info`'s dicts the engine's reader thread writes with GIL-atomic whole-dict assignments (the same pattern
+  the rest of this path uses); no stdout writes were added. No interleaving surface.
+- Generated file: `serve/qfn_engine.py` is untouched in the diff (verified), and nothing in the change required a
+  regeneration - the HMEM/KMEM parses it carries are the inputs, unchanged. Rule upheld.
+- Feature OFF unchanged: server side - no `unbacked` key and no gauges when the engine reports no figure
+  (serve/server.py:6554, :6795); page side - the base `.sbar` rule is back to its pre-feature single line and the
+  anchoring is scoped to `.sbar--tail`, the class the Context card adds only with the tail (monitor.css:151-158),
+  so the fallback bar (monitor.js:489) and the Experts card's bar (monitor.js:642) keep byte-identical output; the
+  `.c-unbacked` colour rule (monitor.css:169) matches only the new element. The CSS test pins all of it.
+- No paths outside the repo (everything relative; the tests resolve through `ROOT`), no secrets in the diff.
 
 ## Findings by severity
 
-### Major
+**Major:** none.
 
-- **M1 - UPDATE 1 missing in full** (all three sub-items above; serve/server.py:6415-6433 is the pre-UPDATE
-  arithmetic; no held/give inputs, no INFO line or metric, no tests). The fix should: subtract the held K/V host
-  copies (HMEM `pinned` / per-slot `slots`, serve/qfn_engine.py:1453-1457) from `need`, add the give-way-able
-  expert tier (KMEM `givable`, serve/qfn_engine.py:1465) to `room`, name both file:line in the report, and add the
-  three tests. Note the report's own open question 1 (REPORT-ctx-bar-unbacked.md:108-119) flags a related
-  false-red risk (the missing `elastic` guard of the load check on the paul-kv-180k line) - UPDATE 1's held-copy
-  subtraction is the plan's answer to the same class of problem, which makes its absence the more conspicuous.
+**Nits (non-blocking):**
 
-### Nits (the implemented part is sound)
+1. **Two RAM reads per scrape cycle** (serve/server.py:6534 and :6794 - `/metrics` and `/metrics/prometheus` are
+   separate requests, so no single cycle shares one read). The coder declined the fix with a reason (a TTL cache
+   would add shared state and a staleness window against the plan's live-refresh rule); I agree it is harmless at
+   refresh rates - two small file reads. Accepted as left.
+2. **The gauges are not gated on the panel's VRAM-line condition**: `prometheus()` calls `_context_unbacked()`
+   directly (serve/server.py:6794), so the three gauges can exist on an engine that prints no VRAM lines, while
+   `/metrics`' `context.unbacked` cannot (its panel returns None first, serve/server.py:6472-6473). Harmless -
+   the figures are the same - but the two surfaces can disagree in presence, if only on a non-QFN-with-HMEM
+   engine. Worth a line of thought when the branches meet, not now.
+3. **Stale line numbers in REPORT-ctx-bar-unbacked.md** (written before the fixes: :6540 and :6777-6789 are now
+   :6554 and :6796-6804). FIX-REPORT.md carries the current ones; the report is a record of its moment, so this
+   is only a pointer for the reader.
+4. The report's open question 1 (the load check `guarantee_ctx_at_load()` is not on this branch; the room's
+   `SAGUARO_KV_HOST_MIB` cap and the check's `elastic` guard) still stands as a ratify-when-merged item; UPDATE
+   1's held-subtraction removes most of the false-red class it flagged (a held copy is no longer counted against
+   the box). Not blocking.
 
-- **N1 - the CSS anchoring applies to every `.sbar`, not only when the tail exists** (serve/web/monitor.css:149-150,
-  155): `.sbar { position: relative }` and `.sbar > i { position: relative; z-index: 1 }` also hit the fallback
-  per-request context bar (serve/web/monitor.js:488) and the Experts card's bar (serve/web/monitor.js:641). The
-  rendering is visually identical (position:relative does not move flex items; z-index only matters on overlap),
-  but it is a shared-path change with the feature OFF; scoping the two rules to a class present only with the tail
-  would keep the OFF path byte-identical.
-- **N2 - two RAM reads per scrape cycle**: `prometheus()` calls `_context_unbacked()` (serve/server.py:6780)
-  separately from the panel's call (serve/server.py:6520), so a `/metrics` + `/metrics/prometheus` visit reads
-  /proc/meminfo and the cgroup files twice (serve/server.py:3422-3430 -> tools/host_mem.py:203-211). Harmless at
-  refresh rates, but one shared read would be tidier.
+## GPU / real-box checks left to the manager
 
-## Checks that passed (with file:line)
+The FIX-REPORT's four-item list stands, and I add nothing to it: (1) Paul's box - the tail at UPDATE 1's figure
+against the load line's numbers, and `saguaro_context_unbacked_bytes` on `/metrics/prometheus`; (2) the browser
+layout (node cannot render CSS) - the tail right-anchored, in-use on top, both themes, and the fallback/Experts
+bars untouched with the feature OFF; (3) a box with the room - no element at all; (4) the real-box UPDATE 1 cases
+(shrink on freed RAM, regrow on growth, own-conversation growth moves in-use without the red).
 
-- **Correctness of the implemented math**: `need` from `context_ram.whole` with bool/type/zero guards
-  (serve/server.py:6427-6429); `room` floored at 0, `bytes` clamped 0..need (serve/server.py:6432-6433); None
-  (segment hidden) when no whole-context figure or no RAM reading (serve/server.py:6428-6431). JS width: `kbt=0`
-  guarded via `capBytes`, `ubTok` capped at `capTok`, width <= 100% (serve/web/monitor.js:435, 450-451, 456).
-- **Right-anchored layout**: tail `position: absolute; right: 0; z-index: 0`, in-use `position: relative;
-  z-index: 1`, out of the flex flow so it takes no gap share, in-use painted on top where they meet
-  (serve/web/monitor.css:149-156); rendered before the in-use segments in the markup
-  (serve/web/monitor.js:455-458); Free segment transparent so the tail shows through (monitor.css:162). Pinned by
-  serve/test_dashboard.py:2602-2613.
-- **Feature OFF unchanged (server + JS)**: no `unbacked` key in the context section (conditional
-  serve/server.py:6540), no Prometheus gauges (serve/server.py:6781-6789), the early return happens before any RAM
-  read (serve/server.py:6428-6431); JS renders `null` (serve/web/monitor.js:456-457); absence tested
-  (serve/test_context_panel.py:548-571, serve/test_dashboard.py:2596-2599's `hidden: [0, 0]`). The one shared-path
-  leak is the CSS nit N1.
-- **Locks / threads / stdout**: no new locks, no nested acquire; `context_ram` is written by the stdout reader
-  thread and read by the HTTP thread through the same GIL-atomic dict pattern as the pre-existing keys
-  (serve/qfn_engine.py:1457); no stdout writes added, HMEM/KMEM protocol parsing untouched.
-- **Generated file**: serve/qfn_engine.py untouched (0 files matching in the diff); its HMEM parse at :1450-1457
-  is the input, unchanged, so no generator run was due - the report's claim (REPORT-ctx-bar-unbacked.md:89-90)
-  checks out.
-- **Tests exercise the change**: the `Unbacked` tests call the real `Service._context_unbacked` / `_engine_context`
-  / `metrics` / `prometheus` with only `ram_available_bytes` patched (serve/test_context_panel.py:508-516); the
-  dashboard tests render the real monitor.js through node over the real mangonel fixture and assert the real CSS
-  source (serve/test_dashboard.py:2547-2613). No pre-existing test was changed: the test diffs are pure additions,
-  no weakened assertion, no "answered" test turned refused/failing. I re-ran both modules: 42 OK and 104 OK,
-  matching the report.
-- **Report citations spot-checked**: serve/server.py:307, :3422, :6415, :6540, :6777-6789; serve/web/monitor.js:450-458;
-  serve/web/monitor.css:149-156, :167; tokens.css:60, :110 (`--st-danger` per theme); CHANGELOG.md:36-51 under the
-  "### Saguaro 1.3.11 (unreleased)" heading at :22; serve/test_context_panel.py:498; serve/test_dashboard.py:2547,
-  :2602; generate.cpp:16975. The load check `guarantee_ctx_at_load()` / kv_ctx_guarantee.hpp is indeed absent from
-  this branch (REPORT open question 1 verified: no such file, no "not guaranteed at load" string in engines/, src/,
-  serve/). ref/ carries nothing on ctx-bar/unbacked (REPORT's claim verified).
-- **House rules**: 4 commits, one per numbered step (+ the report), named paths only, no `git add -A`, no
-  Co-Authored-By / Claude-Session / Assisted-by lines; no paths outside the repo and no secrets in the diff; the
-  report carries a "Rules checked" section (REPORT-ctx-bar-unbacked.md:135-151).
+## Rules checked
 
-## Plan conformance
-
-| item | what the PLAN requires | state |
-|---|---|---|
-| 1 | RED segment anchored at the RIGHT edge, growing leftwards, width = the unbacked part of the configured K/V as a fraction of the bar, in-use drawn on top where they meet | layout done (9dd703f760: serve/web/monitor.js:450-458, serve/web/monitor.css:149-156); the width FORMULA is superseded by UPDATE 1 and the implemented one (serve/server.py:6432-6433) is the pre-UPDATE `need - room` - missing per UPDATE 1 |
-| 2 | Recomputed live each /metrics refresh; expose `saguaro_context_unbacked_bytes` (+ need/room) in /metrics | done for the pre-UPDATE formula (0bfd97f6bb: serve/server.py:6415-6433, :6520, :6537-6540, :6777-6789); UPDATE 1's formula missing |
-| 3 | No new text rows; only the colour plus the hover title | done (9dd703f760: title at serve/web/monitor.js:456-457; four legend cells as ever and no `sw c-unbacked`, asserted at serve/test_dashboard.py:2595-2596) |
-| 4 | Hidden (width 0) when everything fits; Metal and CUDA/HIP alike | done (no element at bytes 0 / no figure, serve/web/monitor.js:456; no platform branch anywhere in the path) |
-| 5 | Tests: width math (fits, short, need 0, room negative), right-anchored layout in the UI test, the metric | done (serve/test_context_panel.py:498-571 - fits, Paul's pair short, room under headroom, no figure, no RAM reading, panel+metrics+prometheus; serve/test_dashboard.py:2547-2613 - markup + CSS); UPDATE 1's three cases missing |
-| 6 | CHANGELOG bullet under the unreleased 1.3.11 heading | done (bdebc74bfa: CHANGELOG.md:36-51 under the heading at :22) |
-| 7 | REPORT-ctx-bar-unbacked.md with "Rules checked" | done (dbe38f4637; REPORT-ctx-bar-unbacked.md:135-151) - but the report is silent on UPDATE 1, which is part of why M1 stands |
-| 8 | No GPU | done (no GPU use in the diff or the runs; the report's GPU list stands, below) |
-| UPDATE 1a | `unbacked = max(0, (need - held K/V copies) - (room + give-way-able expert tier))`; name the engine/server numbers (file:line); add one INFO line / metric if the engine does not report them yet | **missing** - serve/server.py:6427-6433 is `need - room`; held (serve/qfn_engine.py:1450-1457) and giveable (serve/qfn_engine.py:1459-1466) are reported by the engine but unused and unnamed |
-| UPDATE 1b | The three behavioural cases (free RAM -> red shrinks; growth elsewhere -> red returns; own growth -> in-use right, red still) and tests for them | **missing** - no test for any of the three |
-
-No required item is absent for any reason other than the UPDATE 1 omission above; nothing was weakened, and no
-test turned from answered to refused/fails.
-
-## Tests run in this review (CPU only)
-
-| module | result |
-|---|---|
-| `serve.test_context_panel` | Ran 42, OK |
-| `serve.test_dashboard` | Ran 104, OK |
-
-Both under `TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest ...`, one at a time. No GPU code built,
-no test binary, no engine, no nvidia-smi.
-
-## GPU tests left to the manager
-
-The report's three-item list (REPORT-ctx-bar-unbacked.md:92-104) stands: (1) Paul's box - the red tail at the
-~2.2 GiB over and the gauge at that figure; (2) the browser layout in both themes; (3) a box with the room - no
-element. After the UPDATE 1 fix, add: on a real box, watch the tail shrink/regrow with a third program's RAM and
-confirm our own conversation growing does not grow it (UPDATE 1's cases 1-3 on real numbers).
-
-Rules checked: none touched (plans/arch-next/SPEC-saguaro.md is not in this worktree; the change touches no SPEC
-rule id I can name here).
+Rules checked: none touched (plans/arch-next/SPEC-saguaro.md and tools/review_lint.py do not exist in this
+worktree; the operational rules the brief names were all upheld - worktree-only paths, relative paths, scratch/
+for temp files, CPU-only tests, one module at a time, no sub-agents, no cd/git stash/pkill, and this file the
+only thing written and committed).
