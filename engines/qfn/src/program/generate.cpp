@@ -18947,7 +18947,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 } else {
                     if (!ver.spec_rollback(G.hbase, N.hbase, L.drafts ? -1 : b, err)) { std::printf("ERR %s\n", err.c_str()); return false; }
                     if (stage_group[0] == (int) (&N - pg.data())) N.doomed = true;   // (it ends with its stage)
-                    else {
+                    else if (N.inflight) {   // (a guess window whose stage-0 launch failed vram_short is already out of flight and was never counted: subtracting it would skew the prefetch's solo gate negative)
                         N.inflight = false;
                         if (drive.d.pf != nullptr) drive.d.pf->decoding.fetch_sub(N.lay.active, std::memory_order_relaxed);
                     }
