@@ -8,7 +8,10 @@ settings, and saguaro.py's start rewrites a config's bare DS4_* / HY4_* env keys
 CPU only: python -m unittest tools.test_engine_env_names -v
 """
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -43,9 +46,39 @@ class EngineSources(unittest.TestCase):
                          + "\n".join(hits))
 
     def test_helper_has_no_fallback(self):
-        h = (ROOT / "include/maya/platform/saguaro_env.hpp").read_text()
-        self.assertIn('std::getenv((std::string("SAGUARO_") + name).c_str())', h)
-        self.assertEqual(h.count("getenv("), 1)
+        # (was a pin over the header's text; P1 item 7: it runs - a TU against the real header, host-compiled,
+        # no GPU: the prefixed name answers, the bare one never does, and nothing falls back to it.)
+        compiler = shutil.which("c++") or shutil.which("g++")
+        if compiler is None:
+            self.skipTest("a host C++ compiler is needed")
+        fixture = r"""
+#include "maya/platform/saguaro_env.hpp"
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+int main() {
+    setenv("SAGUARO_DS4_READ_HELP", "prefixed", 1);
+    setenv("DS4_READ_HELP", "bare", 1);
+    if (std::string(maya::platform::saguaro_env("DS4_READ_HELP")) != "prefixed") return 1;
+    unsetenv("SAGUARO_DS4_READ_HELP");                       // (the bare name standing: it never answers)
+    if (maya::platform::saguaro_env("DS4_READ_HELP") != nullptr) return 2;
+    if (maya::platform::saguaro_env("DS4_NEVER_SET") != nullptr) return 3;
+    std::printf("env helper OK\n");
+    return 0;
+}
+"""
+        scratch = ROOT / "scratch"
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as d:
+            src, exe = Path(d) / "env_helper.cpp", Path(d) / "env_helper"
+            src.write_text(fixture, encoding="utf-8")
+            build = subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                                    "-I", str(ROOT / "include"), str(src), "-o", str(exe)],
+                                   capture_output=True, text=True, timeout=120)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("env helper OK", run.stdout)
 
 
 class Migration(unittest.TestCase):
