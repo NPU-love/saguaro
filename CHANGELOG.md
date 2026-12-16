@@ -19,15 +19,21 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.10-rc1 (unreleased)
+### Saguaro 1.3.10-rc2 (unreleased)
 
+- **Fixed (Mac): a long conversation could be refused at about half its configured context** once the engine's
+  memory passed its footprint cap. The K/V now grows past the cap up to `--max-context` (macOS compresses and swaps,
+  slower, not stopped), and the load checks that every slot's K/V at the configured context can be mapped, failing
+  at load with the numbers if it cannot.
+- **The release gate's long-context step:** the last growth turn now lands inside the configured context, and the
+  recall question runs with thinking off so its short answer budget cannot run out.
 - **Fixed: a long conversation within `--max-context` could be refused with "the GPU had no free memory for this
   request"** (seen on a 24 GB P40 at ~164K tokens, Qwen4). A conversation's K/V now has one owner: the solo
   session's VRAM is released before its batch slot is sized, so it is no longer charged twice. A request that needs
   room waits while the expert cache gives way and is then answered; the request-time memory refusal is gone (only
   "context too long" and device faults end a request). The DeepSeek and GLM expert caches also give way beyond the
   room sized at load.
-- **Fixed: a ~180K-token conversation on a 24 GB P40 was still refused at 1.3.10-rc1** ("no VRAM is left for this
+- **Fixed: a ~180K-token conversation on a 24 GB P40 was still refused at the first 1.3.10 candidate** ("no VRAM is left for this
   request's context (180268 tokens)", Qwen4, with the K/V already in the pinned host tier): the conversation's own
   context backing - the VRAM-side arrays that grow with it (the follow pools' page tables and pooled keys, the
   block-score scratch, the RoPE rows) - asked the expert cache for room only when the card was "quiet", and a read
