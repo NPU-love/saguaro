@@ -20,6 +20,11 @@ sys.path.insert(0, str(HERE))
 import crosscheck  # noqa: E402
 import make_synthetic as ms  # noqa: E402
 
+_ROOT = HERE.parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.append(str(_ROOT))
+from tools import engine_lines  # noqa: E402
+
 # engines/qfn's reader (qfn_gguf_reader.py, its own name since the clash with tools/gguf_reader.py ended): loaded by
 # file location, so engines/qfn/tools never goes on sys.path - its other modules (iq_pack.py, strata_tokenizer.py)
 # would shadow the tools' ones for the rest of the suite
@@ -114,9 +119,44 @@ class Crosscheck(unittest.TestCase):
 class EngineRule(unittest.TestCase):
     """crosscheck.qfn_args_problem mirrors generate.cpp's native-pack rule; the rule's line must still be the one mirrored."""
     def test_the_rule_is_the_engines(self):
+        """(was a pin over generate.cpp's native-pack rule line; P1 item 7: it runs the engine's own condition.)
+
+        The engine's native-pack refusal, host-compiled and run (CPU only, no engine build): a native pack is
+        refused when --native is missing, --spec is below 2, --keep-canonical is on, or --prefill is not a positive
+        chunk for a prompt of more than one token - and accepted for the complete command.  These are the cases
+        crosscheck.qfn_args_problem (the mirror, driven by test_the_commands_pass_it below) answers the same way."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
         src = (HERE.parents[1] / "engines" / "qfn" / "src" / "program" / "generate.cpp").read_text(encoding="utf-8")
-        self.assertIn("if (o.native_preset.empty() || o.spec < 2 || o.keep_canonical ||", src)
-        self.assertIn("(o.prefill_chunk <= 0 && o.tokens.size() > 1)) {", src)
+        cond = engine_lines.between(src, "o.native_preset.empty() || o.spec", "o.tokens.size() > 1)")
+        fixture = r'''
+#include <cstdio>
+#include <string>
+#include <vector>
+struct Opts { std::string native_preset = "SHARD1"; int spec = 4; bool keep_canonical = false;
+              int prefill_chunk = 4096; std::vector<int> tokens{1, 2, 3}; };
+static int bad = 0;
+static void check(const Opts& o, bool expect_refuse, const char* name) {
+    const bool refuse = COND;
+    if (refuse != expect_refuse) {
+        std::fprintf(stderr, "%s: refuse=%d expected %d\n", name, refuse, expect_refuse);
+        ++bad;
+    }
+}
+int main() {
+    Opts good;                       check(good, false, "the complete native-pack command");
+    Opts no_native;   no_native.native_preset = "";      check(no_native, true, "--native missing");
+    Opts low_spec;    low_spec.spec = 1;                 check(low_spec, true, "--spec below 2");
+    Opts canonical;   canonical.keep_canonical = true;   check(canonical, true, "--keep-canonical on");
+    Opts no_chunk;    no_chunk.prefill_chunk = 0;        check(no_chunk, true, "--prefill not a chunk, several tokens");
+    Opts one_token;   one_token.prefill_chunk = 0; one_token.tokens = {1};
+                                                       check(one_token, false, "no --prefill, a single token");
+    Opts chunked;     chunked.prefill_chunk = 4096;      check(chunked, false, "--prefill a chunk, several tokens");
+    return bad == 0 ? 0 : 1;
+}
+'''.replace("COND", cond)
+        run = engine_lines.run_fixture(fixture)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_the_commands_pass_it(self):
         a = mock.Mock(model=pathlib.Path("/m/x.gguf"), pack=pathlib.Path("/p"), qfn=pathlib.Path("qfn"), gen=4)
