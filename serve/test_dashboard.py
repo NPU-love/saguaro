@@ -2617,6 +2617,58 @@ console.log(JSON.stringify({
         self.assertIn(".c-unbacked { background: var(--st-danger); }", css)   # (red, and no legend swatch rule)
         self.assertNotIn(".sw.c-unbacked", css)
 
+    def test_the_over_allocated_notice_sits_at_the_top_only_while_the_red_is_nonzero(self):
+        # PLAN-ctx-overalloc-notice item 1: the red notice at the TOP of the Monitor page, shown ONLY while the
+        # configured context's unbacked part is non-zero - one line with the same live figures as the Context bar's
+        # red tail (the server's context.unbacked: the need against the room), the one explicit exception to "no new
+        # text rows".  Hidden when it fits (bytes 0), when the server says nothing (no unbacked) and on the
+        # fallback page (no context at all); the Context card keeps its four legend cells either way.
+        got = self.node("""
+const mo = await import(web + "/monitor.js");
+const {fileURLToPath} = await import("node:url");
+const {readFileSync} = await import("node:fs");
+const {html, render} = await import(web + "/preact.js");
+document.createElementNS = (ns, t) => el;
+document.createTextNode = (s) => ({nodeType: 3, nodeValue: s, data: s});
+const m0 = JSON.parse(readFileSync(fileURLToPath(web) + "/../fixtures/metrics-mangonel.json", "utf8"));
+const esc = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+const renderAll = (v) => { if (v == null || typeof v === "boolean") return "";
+  if (Array.isArray(v)) return v.map(renderAll).join("");
+  if (typeof v !== "object") return esc(v);
+  if (typeof v.type === "function") return renderAll(v.type(v.props));
+  const at = Object.entries(v.props).filter(([k, x]) => k !== "children" && !k.startsWith("on") && x != null && x !== false)
+    .map(([k, x]) => ` ${k}="${esc(x)}"`).join("");
+  return `<${v.type}${at}>${renderAll(v.props.children)}</${v.type}>`; };
+const page = (mm) => { st.S.conn = "ok"; st.S.metrics = mm; let p = "";
+  const cap = () => { p = renderAll(mo.MonitorPage()); return null; };
+  render(html`<${cap}/>`, el);
+  return p; };
+const n = (s, sub) => s.split(sub).length - 1;
+const GIB = 1073741824;
+const ub = {bytes: 6 * GIB, need: 20 * GIB, room: 14 * GIB};
+const shown = page({...m0, context: {...m0.context, unbacked: ub}});
+const zero = page({...m0, context: {...m0.context, unbacked: {bytes: 0, need: ub.need, room: ub.room}}});
+const none = page(m0);
+const noctx = page({...m0, context: null});
+const line = "This configuration's context needs 20.0 GB of RAM at full depth; 14.0 GB is really available - conversations that grow past that may swap.";
+const cardOf = (s) => s.split('aria-label="Context"')[1].split("</section>")[0];
+console.log(JSON.stringify({
+  text: shown.includes(line),
+  danger: [n(shown, "callout callout--danger"), n(zero, "callout callout--danger"),
+           n(none, "callout callout--danger"), n(noctx, "callout callout--danger")],
+  alert: shown.includes('role="alert"'),
+  top: shown.indexOf(line) < shown.indexOf('aria-label="Throughput"'),
+  tail: [n(shown, 'class="c-unbacked"'), n(zero, 'class="c-unbacked"')],
+  cells: [n(cardOf(shown), 'class="lcell"'), n(cardOf(zero), 'class="lcell"')],
+}));""")
+        self.assertTrue(got["text"])                         # (the one line, the red segment's own live figures)
+        self.assertEqual(got["danger"], [1, 0, 0, 0])        # (shown once as a danger callout; gone when it fits,
+                                                             #  when the server says nothing, on the fallback page)
+        self.assertTrue(got["alert"])                        # (role="alert": a problem, not a status)
+        self.assertTrue(got["top"])                          # (at the TOP of the page: above the first card)
+        self.assertEqual(got["tail"], [1, 0])                # (the bar's tail rides along with the same figures)
+        self.assertEqual(got["cells"], [4, 4])               # (nothing else added: the card keeps its four cells)
+
 
 if __name__ == "__main__":
     unittest.main()
