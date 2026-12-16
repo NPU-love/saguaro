@@ -1,40 +1,96 @@
-# FIX-REPORT-int-1310e
+# FIX-REPORT.md - the REVIEW-RESULT.md findings, each mapped to what changed (or why not)
 
-The fix pass over REVIEW-RESULT.md (HEAD 4e5233ad74): every FIX-FIRST finding fixed and committed, both cheap INFOs' dispositions stated, nothing else touched. Two commits, one per fix, each docs/whitespace-only - no code, no GPU, no engine, no nvidia-smi (the scratch/bin stub only).
+Scope: `REVIEW-RESULT.md`'s verdict was FIX-FIRST with one FIX-FIRST bug (F1) and seven nits (N1-N7). All eight are
+fixed here, one commit each, in the review's own numbering. Files touched: `tools/gate/run.py` and
+`tools/gate/test_gate_run.py` only - no other file, no generated file, `serve/qfn_engine.py` untouched. The test
+module the plan names (`tools/gate/test_gate_run.py`) was run once after every fix, one at a time, CPU-only with
+the sanctioned venv python: 38, 39, 40, 41, 41, 42, 43, 46 tests, all OK (the final run: **46 OK in 0.116 s**).
 
-## MEDIUM-1 - the RDNA_MALL SETTINGS section lost in the step-6 merge: FIXED, 190cd47cf4
+## Finding -> change
 
-- What changed: docs/SETTINGS.md +14 lines - the 13-line "**The Infinity Cache (MALL) residency policy** (`SAGUARO_RDNA_MALL`, opt-in - load hints only, the tokens never change)" section plus its trailing blank line, restored verbatim at the review's fix direction: 2eaf33c516:docs/SETTINGS.md:2780-2792 inserted after HEAD's blank line at :2780 (between the SAGUARO_Q8_PACKED row at :2779 and "## Ling-3.2-air", now at :2795), matching 2eaf33c516's own layout (Q8_PACKED row, blank, section, blank, "## Ling-3.2-air"). Verified byte-identical to 2eaf33c516:2780-2792 by a scripted line-compare before committing (script in the session, output "section byte-identical").
-- Why the restore and not the manager's byte-parity alternative: the review's own tie-break - the plan's "keep docs/SETTINGS.md rows from both sides" clause, which the run invoked for the SM75 row (8d7f48128c) - cuts identically here; the section is the switch's only user-facing documentation in the tree (rdna_mall.hpp, generate.cpp's "saguaro rdna-mall: ACTIVE" line and serve/env_switches.py all reference it, and test_settings_doc's ENGINE_CHECKED does not cover engine dev-switches). The REPORT-rdna-mall-residency.md reference stays as written - the house pattern for the excluded agent files (the file lives on disk untracked, as the other sections' references do).
-- Test: the review says no test owed (docs-only). Ran the one module that reads docs/SETTINGS.md anyway as a sanity check, CPU-only, nvidia-smi stubbed on PATH (scratch/bin/nvidia-smi, per INFO-3), TMPDIR=scratch: tools.test_settings_doc - Ran 5 tests, OK (the review's exact count). No other module touched: the diff is 14 added doc lines.
+**F1 (FIX-FIRST): the result JSON's `tree_stamp` was always empty on the real CLI path** - FIXED, `890afa9699`.
+`gs_checks` now returns a 4-tuple `(checks, refusals, notes, tree)` - the checked-out tree stamp it resolved, or
+`None` only on the tree-stamp refusal - and `run_gate` records that resolved stamp in the result JSON
+(`result["tree_stamp"]`), so the field carries the stamp the checks actually ran against on every path, including
+`main()`'s (ARCH 15.1's all-gates row; PERF-8's "a recorded number must name the build it came from"). Tests: the
+three `gs_checks` unpackings follow the 4-tuple (one now also pins `tree == self.tree`), the explicit-tree pass
+test pins `result["tree_stamp"] == self.tree`, and the review's asked-for `tree=None` test
+(`test_run_gate_tree_none_resolves_and_records_the_stamp`) runs `run_gate` without a tree against a build stamped
+with the checkout's real `tree_stamp()` and pins the JSON field.
 
-## INFO-1 - rdna_mall.hpp ends without a newline: FIXED, 434c4229d8
+**N1: `clocks_state` ignored its `rc`** - FIXED, `dec9ccd73d`. `clocks_state` returns None (unknown - which
+refuses) for any `rc != 0`, including the runner's error path's `rc None`, before consulting the wording: a failed
+command whose output happens to contain "locked" can no longer pass the lock check. `rc == 0` keeps the previous
+wording rules. Pinned by `test_clocks_failed_command_does_not_vouch` for both the `rc 1` and `rc None` shapes.
+(Conservative side effect, noted for the manager: a real tool that exits non-zero while printing "unlocked" now
+refuses as "cannot be read" rather than "not locked" - both refuse; the wording is REPORT open question 1 anyway.)
 
-- What changed: one byte - a trailing newline appended to engines/qfn/include/strata/kernels/rdna_mall.hpp (the last line, `}  // namespace strata::kernels::rdna_mall`, now ends with one; the review confirmed "every other new file in the tree ends with one"). Its own commit as the review allowed ("rides with MEDIUM-1's commit or is left" - committed alongside, separately, so each fix is one commit).
-- Test: whitespace-only, no content change; nothing to re-run (no preprocessor or compiler token changes).
+**N2: the PASS line said "clocks verified" even when the clock check skipped** - FIXED, `365159bc1f`. The verdict
+line now prints the clock check's own note from `checks` (`clocks: locked` only when the check verified locked
+clocks; the AMD/single-card/unknown skip notes otherwise), so the line can never be read as a locked-clocks
+confirmation on mortar, p40/paul, or an unknown host. Pinned on the locked pass (line ends `clocks: locked`) and
+by `test_run_gate_pass_line_on_amd_does_not_claim_clocks_verified` (mortar's PASS line carries the "not NVIDIA"
+note, never "clocks verified").
 
-## INFO-2 - the unsynchronised hot-set registry: NOT CHANGED, by the review's own call
+**N3: `HOST_VENDORS` had "paul" but `HOST_CARDS` did not** - FIXED, `e9bdf7cf0e`. `HOST_CARDS` gains
+`"paul": 1` (the single P40, ARCH 17/15.1's "idle only"), so a run on paul whose config names no gpu list skips
+the clock-lock check with the truthful single-card note instead of "the host is unknown". The two tables now hold
+the same boxes, pinned by `test_paul_is_known_single_card`'s `set(HOST_VENDORS) == set(HOST_CARDS)` assertion -
+the reconciliation the review offered as the alternative to the row.
 
-- The review states "Not a bug as wired ... No action owed": all mark_hot calls (mtp.cpp:409-411/:451-453, dmtp.cpp:560-561) happen during model load, before any inference thread dispatches, the header states the contract ("resolved by init() before any engine thread reads it", rdna_mall.hpp:73), and the shape matches native_mmvq's packed registry that the comment cites. Adding a lock or atomics would change shipped engine code beyond any FIX-FIRST item the review names - left alone deliberately; the note stands for a future load path that marks hot pointers while a chat decodes.
+**N4: `resolve_build_dir`'s `cfg_path` parameter was unused** - FIXED (dropped), `1430a6533e`. The parameter is
+gone; the folder comes from `--build-dir`, `SAGUARO_TEST_EXE`, or the config's exe, never the config's path.
+The one caller (`run_gate`) and the test's four call sites follow.
 
-## INFO-3 - test_setup_ds4 passes stubbed: NO CHANGE NEEDED (informational)
+**N5: `claim_refusal` matched the tag as a substring** - FIXED, `d89579d8f5`. The tag must now be a whole token
+of the CLAIM line: the regex `CLAIM\s+<tag>(?=$|[\s:])` matches the tag only at end-of-line, before whitespace,
+or before ":" - so `CLAIM gate-GS-mangonel-extra: ...` and `CLAIM gate-GS-mangonelx: ...` no longer stand in for
+this run's `gate-GS-mangonel`, while this run's own colon and space-less shapes still match. Pinned by
+`test_claim_tag_substring_does_not_stand_in` and the extended `test_this_runs_claim_passes`.
 
-- The review closes the report's open question 6: tools.test_setup_ds4 with the scratch/bin/nvidia-smi stub (exit 1, no output) first on PATH passes 128 OK, the module's hardware_key/busy_gpus paths handle the subprocess failure, so the stubbed run can stand as the canonical one. There is nothing to fix; this report records the closure. (This fix pass reused the same stub for its one test run.)
+**N6: the tree-stamp refusal short-circuited the dry-run to 1 of 5 lines** - FIXED, `d4c71d0a9b`. On an
+uncomputable stamp the remaining four checks now get rows in `checks` reading "skipped: the tree stamp cannot be
+computed, so <check> does not run" (appended directly - they are NOT refusals, the gate still refuses on the tree
+stamp alone, in the plan's order), and `--dry-run` prints them as `SKIP` lines, so PLAN item 3's "prints the
+checks" contract holds on that path too. Pinned by
+`test_tree_stamp_uncomputable_dry_run_lists_skipped_checks` (1 REFUSE + 4 SKIP).
 
-## GPU owed to the manager (none run in this fix pass)
+**N7: no test drove `main()`/argparse** - FIXED, `97007a7625`. Three tests drive the shipped CLI end to end:
+a pass (`--gate/--host/--config/--arms/--out/--build-dir`) that asserts rc 0 and the result JSON's `tree_stamp`
+- F1's CLI path, now covered - a `--dry-run` with the `--claim-tag` seam that asserts rc 0 and writes nothing,
+and a refusal that asserts rc 1 with the fix text and no output dir. `STATUS_FILE` is patched to the scratch fake
+for the duration (a `fake_status_file` context manager), so no test ever reads `/tmp/gpu-status`; the unknown-host
+config keeps the real clock runner out of the run entirely.
 
-Nothing in the review adds to REPORT §5's nine items and neither fix here owes a card run (MEDIUM-1 docs-only, INFO-1 whitespace-only), so the list stands verbatim:
+Nothing was left unfixed. The review's two "would not leave" nits (N1, N3) are in.
 
-1. sm61_expert_grp_parity's two arms (dump + check) on a T4 and on a P40 - the settling pair; on the T4 with SAGUARO_SM61_EXPERT_GRP_SM75=1 + GRP=1 the grouped kernel must win the covered calls and the bitwise arms stay bitwise.
-2. SAGUARO_SM61_EXPERT_GRP's default flip on a real P40: the start-up line, the kernel's took-effect line, decode +4-5 % against =0, and Ken's accuracy gate.
-3. The gfx12 WMMA A/B on the RX 9070 XT (SAGUARO_WMMA_GEMM=1 falling to hipBLASLt, the SAGUARO_WMMA_GFX12_128 opt-in kernel); prefill_wmma_gemm_parity on RDNA3/RDNA4.
-4. mall_bench.hip on gfx1201 / gfx1100 and the SAGUARO_RDNA_MALL solo + 2-chat decode A/B with MTP off/on.
-5. The rdna-followup startup lines on a card (KQL / GRID_PAD / WMMA).
-6. The HIP build with -munsafe-fp-atomics on a ROCm box, and the HIP compiles of rdna_mall.hpp / wmma_gemm.cu / generate.cpp's changed regions.
-7. dspark1214_arms' six arms on the 4x T4 + EP box.
-8. p40_sweep's end-to-end batch sweep on the issue #4 reporter's config + a parallel-1 regression + the zero-token slot edge.
-9. The sm_61-target compile (a CUDA 12.x box) and the int-1310c/d carried lists.
+## Tests
 
-## Run record
+- The plan's one named module, `tools/gate/test_gate_run.py`, run once per fix, one at a time,
+  `/opt/llm/saguaro/.venv/bin/python`, CPU-only: final state **46 tests OK in 0.116 s** (37 before this pass:
+  +1 F1, +1 N1, +1 N2, +1 N3, +1 N5, +1 N6, +3 N7). No test was weakened; every assertion added, none removed.
+- No GPU anything: no CUDA/HIP binaries, no engine, no nvidia-smi, not even a stub. The only subprocesses are the
+  placeholder's `git rev-parse` (in-repo, CPU) inside tests that already used it.
 
-Unattended, no questions asked, no sub-agents. Relative paths only for every file read/written; the only absolute path used is /opt/llm/saguaro/.venv/bin/python (the sanctioned venv python). No cd, no path outside the worktree read, listed or written; no git stash, no pkill/pgrep -f, no git add -A (both fix commits named their paths; this report force-added past the shared info/exclude that names FIX-REPORT.md, the house way). No GPU, no engine, no CUDA/HIP test binary, no nvidia-smi but the scratch/bin stub; the one test run (tools.test_settings_doc, 5 OK) is CPU-only. scratch/ untouched by any commit (the stub and the report's build tree/logs were already there, gitignored). Commits: 190cd47cf4 (MEDIUM-1, docs/SETTINGS.md), 434c4229d8 (INFO-1, rdna_mall.hpp), this report; no attribution lines.
+## GPU work left to the manager (none run here)
+
+The REPORT section 4's list stands, with two adjustments this pass makes:
+
+1. the real mangonel GS run with a clean build, a real CLAIM line and the real `llm-gpu-clocks status` - now also
+   the first check that F1's fix lands: the result JSON's `tree_stamp` must be the checkout's 40-char git-tree
+   hash, and the PASS line's clocks clause must match the real status wording (REPORT open question 1);
+2. the refusals on a real host (unchanged);
+3. mortar's AMD skip - the PASS line now prints the skip note itself (N2), worth eyeballing - and the
+   release_gate wiring with `--claim-tag` (unchanged);
+4. p40/mac/paul skip notes - paul's note is now the truthful single-card one (N3);
+5. one card number taken through the gate end to end once P1 folds the measurements in (unchanged).
+
+## House notes
+
+- One commit per finding, each `git add`ing only the two files it changed; no `git add -A`, no stash, no
+  attribution lines. This report is the last commit.
+- `scratch/` stays gitignored and clean (the test harness removes its `gate-tests-<pid>` folders; the one debug
+  folder used while writing the N7 tests was removed before committing).
+- Unattended: no questions asked, every step carried through. Relative paths only (the sanctioned venv python the
+  one absolute path); nothing outside the worktree read, listed or written - the N7 tests specifically never touch
+  `/tmp/gpu-status`.
