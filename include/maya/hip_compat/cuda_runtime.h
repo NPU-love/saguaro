@@ -293,4 +293,4 @@ inline hipError_t cudaInitDevice(int device, unsigned int device_flags, unsigned
 #define cudaMemcpyToSymbolAsync(symbol, ...) hipMemcpyToSymbolAsync(HIP_SYMBOL(symbol), __VA_ARGS__)
 #define cudaMemcpyFromSymbol(dst, symbol, ...) hipMemcpyFromSymbol(dst, HIP_SYMBOL(symbol), __VA_ARGS__)
 
-#include "intrinsics.hpp"
+#include "intrinsics.hpp"
