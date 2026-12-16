@@ -94,6 +94,7 @@ public:
         int slot = slot_of(where, dev, node);
         if (slot < 0) return false;
         std::lock_guard lock(mu_);
+        registered_[slot] = true;   // a slot with a reservation is always in the table, capacity or not
         ResState st;
         st.res.id = next_res_++;
         st.res.where = where;
@@ -111,36 +112,8 @@ public:
     // Back [lo, hi) of a reservation physically through the backend and charge it to the owner.
     // The window must lie inside the reservation and must not overlap a committed chunk of it.
     bool commit(const Reservation& r, size_t lo, size_t hi, void** ptr) {
-        if (ptr != nullptr) *ptr = nullptr;
-        if (hi <= lo) return false;
         std::lock_guard lock(mu_);
-        auto it = res_state_.find(r.id);
-        if (it == res_state_.end() || !it->second.res.live) return false;
-        const ResState& st = it->second;
-        if (hi > st.res.bytes) return false;
-        for (const auto& [blo, bhi] : st.ranges) {
-            if (lo < bhi && blo < hi) return false;   // overlap
-        }
-        size_t bytes = hi - lo;
-        void* p = nullptr;
-        if (!alloc_raw(st.res.where, st.res.dev, bytes, &p)) return false;
-        Chunk c;
-        c.id = next_chunk_++;
-        c.res = st.res.id;
-        c.where = st.res.where;
-        c.dev = st.res.dev;
-        c.node = st.res.node;
-        c.tag = st.res.tag;
-        c.lo = lo;
-        c.bytes = bytes;
-        c.ptr = p;
-        int slot = slot_of(c.where, c.dev, c.node);
-        chunks_[c.id] = c;
-        st.ranges.emplace_back(lo, hi);
-        charge(slot, c.tag, bytes);
-        backed_[slot].fetch_add(bytes, std::memory_order_relaxed);
-        if (ptr != nullptr) *ptr = p;
-        return true;
+        return commit_locked(r, lo, hi, ptr, nullptr);
     }
 
     // Give [lo, hi) of a reservation back: the window must be exactly one committed chunk (P2 allocates
@@ -169,22 +142,7 @@ public:
     // backend free fails stays counted (see unback).
     void release(const Reservation& r) {
         std::lock_guard lock(mu_);
-        auto it = res_state_.find(r.id);
-        if (it == res_state_.end() || !it->second.res.live) return;
-        ResState& st = it->second;
-        for (auto cit = chunks_.begin(); cit != chunks_.end();) {
-            if (cit->second.res != r.id) { ++cit; continue; }
-            const Chunk& c = cit->second;
-            if (!free_raw(c)) { ++cit; continue; }
-            int slot = slot_of(c.where, c.dev, c.node);
-            uncharge(slot, c.tag, c.bytes);
-            backed_[slot].fetch_sub(c.bytes, std::memory_order_relaxed);
-            cit = chunks_.erase(cit);
-        }
-        int slot = slot_of(st.res.where, st.res.dev, st.res.node);
-        reserved_[slot].fetch_sub(st.res.bytes, std::memory_order_relaxed);
-        st.res.live = false;
-        res_state_.erase(it);
+        release_locked(r);
     }
 
     // Dedicated mode (MEM-11): move a committed chunk between owners without unpinning it - the give-way
@@ -214,8 +172,10 @@ public:
         Reservation r;
         if (!reserve(where, dev, bytes, tag, &r)) return false;
         void* p = nullptr;
-        if (!commit(r, 0, bytes, &p)) {
-            release(r);
+        ChunkId chunk = kNoChunk;
+        std::lock_guard lock(mu_);
+        if (!commit_locked(r, 0, bytes, &p, &chunk)) {
+            release_locked(r);
             return false;
         }
         out->ptr = p;
@@ -224,7 +184,7 @@ public:
         out->dev = dev;
         out->tag = tag;
         out->res = r.id;
-        out->chunk = chunk_of_res(r.id);
+        out->chunk = chunk;
         out->live = true;
         return true;
     }
@@ -240,10 +200,11 @@ public:
             const Chunk& c = cit->second;
             if (free_raw(c)) {
                 int slot = slot_of(c.where, c.dev, c.node);
-                uncharge(slot, c.tag, c.bytes);
-                backed_[slot].fetch_sub(c.bytes, std::memory_order_relaxed);
+                size_t lo = c.lo, bytes = c.bytes;   // copied out: the node goes with the erase below
+                uncharge(slot, c.tag, bytes);
+                backed_[slot].fetch_sub(bytes, std::memory_order_relaxed);
                 chunks_.erase(cit);
-                drop_range(st, c.lo, c.lo + c.bytes);
+                drop_range(st, lo, lo + bytes);
             }
         }
         int slot = slot_of(st.res.where, st.res.dev, st.res.node);
@@ -417,7 +378,7 @@ private:
     // The raw backend calls, by kind. The Ledger's only path to a backend; the raw allocation calls
     // themselves live in the backend file behind this interface (MEM-1).
     bool alloc_raw(Where where, int dev, size_t bytes, void** ptr) {
-        BackendError e;
+        BackendError e = BackendError::unknown;
         switch (where) {
             case Where::device: e = backend_.alloc_device(dev, bytes, ptr); break;
             case Where::unified: e = backend_.alloc_device(dev >= 0 ? dev : 0, bytes, ptr); break;
@@ -443,12 +404,59 @@ private:
         }
     }
 
-    ChunkId chunk_of_res(ReservationId res) const {
-        ChunkId found = kNoChunk;
-        for (const auto& [id, c] : chunks_) {
-            if (c.res == res) found = id;
+    // The bodies of commit() / release(), for callers that already hold the mutex (alloc's one lock
+    // acquisition covers reserve's state, the commit and the chunk lookup alike).
+    bool commit_locked(const Reservation& r, size_t lo, size_t hi, void** ptr, ChunkId* out_chunk) {
+        if (ptr != nullptr) *ptr = nullptr;
+        if (hi <= lo) return false;
+        auto it = res_state_.find(r.id);
+        if (it == res_state_.end() || !it->second.res.live) return false;
+        ResState& st = it->second;
+        if (hi > st.res.bytes) return false;
+        for (const auto& [blo, bhi] : st.ranges) {
+            if (lo < bhi && blo < hi) return false;   // overlap
         }
-        return found;
+        size_t bytes = hi - lo;
+        void* p = nullptr;
+        if (!alloc_raw(st.res.where, st.res.dev, bytes, &p)) return false;
+        Chunk c;
+        c.id = next_chunk_++;
+        c.res = st.res.id;
+        c.where = st.res.where;
+        c.dev = st.res.dev;
+        c.node = st.res.node;
+        c.tag = st.res.tag;
+        c.lo = lo;
+        c.bytes = bytes;
+        c.ptr = p;
+        int slot = slot_of(c.where, c.dev, c.node);
+        chunks_[c.id] = c;
+        st.ranges.emplace_back(lo, hi);
+        charge(slot, c.tag, bytes);
+        backed_[slot].fetch_add(bytes, std::memory_order_relaxed);
+        if (ptr != nullptr) *ptr = p;
+        if (out_chunk != nullptr) *out_chunk = c.id;
+        return true;
+    }
+
+    void release_locked(const Reservation& r) {
+        auto it = res_state_.find(r.id);
+        if (it == res_state_.end() || !it->second.res.live) return;
+        ResState& st = it->second;
+        for (auto cit = chunks_.begin(); cit != chunks_.end();) {
+            if (cit->second.res != r.id) { ++cit; continue; }
+            const Chunk& c = cit->second;
+            if (!free_raw(c)) { ++cit; continue; }
+            int slot = slot_of(c.where, c.dev, c.node);
+            size_t bytes = c.bytes;   // copied out: the node goes with the erase below
+            uncharge(slot, c.tag, bytes);
+            backed_[slot].fetch_sub(bytes, std::memory_order_relaxed);
+            cit = chunks_.erase(cit);
+        }
+        int slot = slot_of(st.res.where, st.res.dev, st.res.node);
+        reserved_[slot].fetch_sub(st.res.bytes, std::memory_order_relaxed);
+        st.res.live = false;
+        res_state_.erase(it);
     }
 
     Backend& backend_;
