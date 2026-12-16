@@ -93,6 +93,13 @@ def hip_lines(text: str):
             yield no, line
 
 
+def in_fake_layer(repo: Path, f: Path) -> bool:
+    """(src/gpu/fake and its tests are the CPU fake device backend's own layer: the compat headers define the
+    cuda names themselves for the CPU build.  The HIP build never compiles them - the same reason sycl_compat is
+    out of the scans - and a hip_compat mapping for their names would collide with the fake's own definitions.)"""
+    return (repo / "src" / "gpu" / "fake") in f.parents or f.name.startswith("gpu_fake")
+
+
 def unmapped(repo: Path) -> list:
     """[(file, line, name)] for every name the HIP build compiles without a mapping."""
     compat = repo / "include" / "maya" / "hip_compat"
@@ -103,6 +110,8 @@ def unmapped(repo: Path) -> list:
             for f in sorted((repo / top).rglob(pat)):
                 # (include/maya/sycl_compat is the Intel build's own layer: the HIP build never compiles it)
                 if compat in f.parents or compat.parent / "sycl_compat" in f.parents:
+                    continue
+                if in_fake_layer(repo, f):
                     continue
                 text = strip_comments_and_strings(f.read_text(encoding="utf-8", errors="replace"))
                 for no, line in hip_lines(text):
@@ -204,6 +213,8 @@ def ptx_in_hip(repo: Path) -> list:
         for f in sorted((repo / "src").rglob(pat)):
             if "ik2" in f.relative_to(repo).parts[:2]:
                 continue
+            if in_fake_layer(repo, f):
+                continue
             raw = f.read_text(encoding="utf-8", errors="replace")
             lines = raw.split("\n")
             text = strip_comments_and_strings(raw)
@@ -225,6 +236,8 @@ def missing_headers(repo: Path) -> list:
             for f in sorted((repo / top).rglob(pat)):
                 if compat in f.parents or "ik2" in f.relative_to(repo).parts[:2]:
                     continue
+                if in_fake_layer(repo, f):
+                    continue
                 raw = f.read_text(encoding="utf-8", errors="replace")
                 for defs in HIP_DEVICE.values():
                     for no, line in device_lines(_strip_keep_includes(raw), defs):
@@ -241,6 +254,8 @@ def void_arith(repo: Path) -> list:
     for top in ("src", "include", "tests"):
         for pat in SOURCES:
             for f in sorted((repo / top).rglob(pat)):
+                if in_fake_layer(repo, f):
+                    continue
                 text = strip_comments_and_strings(f.read_text(encoding="utf-8", errors="replace"))
                 for no, line in hip_lines(text):
                     if VOID_ARITH.search(line):
@@ -517,6 +532,8 @@ def dangling_decls(repo: Path) -> list:
                 # (the compat headers are the HIP layer itself, and sycl_compat is the Intel build's: neither
                 #  is a CUDA-shaped source the AMD build compiles through a guard)
                 if compat in f.parents or compat.parent / "sycl_compat" in f.parents:
+                    continue
+                if in_fake_layer(repo, f):
                     continue
                 for no, name in _dangling_file(repo, f, hcache):
                     found.append((str(f.relative_to(repo)), no, name))
