@@ -175,6 +175,9 @@ function(saguaro_kernel_variants)
       if(_kv_topts)
         target_compile_options(${_kv_obj} PRIVATE ${_kv_topts})
       endif()
+      # (the four standard configurations: a custom CMAKE_BUILD_TYPE's COMPILE_DEFINITIONS_<CONFIG> /
+      #  COMPILE_OPTIONS_<CONFIG> would not reach the variant objects - no custom configuration is used in
+      #  this tree today)
       foreach(_kv_cfg Release Debug RelWithDebInfo MinSizeRel)
         get_target_property(_kv_tdefs ${_kv_target} COMPILE_DEFINITIONS_${_kv_cfg})
         if(_kv_tdefs)
