@@ -34,6 +34,21 @@ else()
   set(_saguaro_build_stamp "${SAGUARO_BUILD_STAMP}")
 endif()
 add_compile_definitions(SAGUARO_BUILD_STAMP="${_saguaro_build_stamp}")
+# Per-object freshness (PLAN-p1-bld5-freshness / SPEC BLD-5): the stamp above says WHICH TREE built the engine;
+# these say every object inside it is the one that tree compiles.  tools/stamp_cc.py (compiler launcher) records
+# each translation unit's include-closure + flags hash in a sidecar of its object, tools/stamp_link.py (linker
+# launcher) gathers them into the binary's link manifest at every link, and tools/stamp.py verify recomputes them
+# object by object - --update calls it and rebuilds clean on a stale object (the 12-15 class: an incremental build
+# linking an object its depfile never saw change).  Off on Windows (the launchers are python scripts CMake execs
+# directly there; those builds keep the tree stamp's guard) and off with -DSAGUARO_TU_STAMPS=OFF.  The engines/qfn
+# sub-build takes this switch through its CMAKE_ARGS below and sets the launchers itself.
+option(SAGUARO_TU_STAMPS "per-object freshness: stamp each translation unit and gather a link manifest (BLD-5)" ON)
+if(SAGUARO_TU_STAMPS AND NOT WIN32)
+  foreach(_saguaro_lang C CXX CUDA HIP)
+    set(CMAKE_${_saguaro_lang}_COMPILER_LAUNCHER "${CMAKE_CURRENT_LIST_DIR}/tools/stamp_cc.py")
+    set(CMAKE_${_saguaro_lang}_LINKER_LAUNCHER "${CMAKE_CURRENT_LIST_DIR}/tools/stamp_link.py")
+  endforeach()
+endif()
 # issue #31: release builds keep a PDB beside the exe (not shipped in it), so a minidump from a stalled engine can
 # be read back to the exact source line
 if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")
@@ -2753,7 +2768,7 @@ if(SAGUARO_QFN AND MAYA_ENABLE_CUDA)
                -DCMAKE_CUDA_COMPILER=${CMAKE_CUDA_COMPILER} -DCMAKE_CUDA_ARCHITECTURES=${_qfn_archs}
                -DSAGUARO_ENABLE_CUDA=ON ${_qfn_isa} ${_qfn_tests}
                -DSAGUARO_GGML_DIR=${SAGUARO_QFN_GGML_DIR} -DSAGUARO_MMQ_TAB=ON
-               -DSAGUARO_BUILD_STAMP=${SAGUARO_BUILD_STAMP}
+               -DSAGUARO_BUILD_STAMP=${SAGUARO_BUILD_STAMP} -DSAGUARO_TU_STAMPS=${SAGUARO_TU_STAMPS}
                -DSAGUARO_MMQ_TAB_TYPES= "-DSAGUARO_MMQ_TAB_KQ_TYPES=q4_k$<SEMICOLON>q5_k$<SEMICOLON>q5_1$<SEMICOLON>q6_k$<SEMICOLON>q8_0"
                ${_qfn_extra}
     BUILD_COMMAND ${_qfn_build}
@@ -2788,6 +2803,7 @@ elseif(SAGUARO_QFN AND MAYA_ENABLE_HIP)
                -DCMAKE_HIP_ARCHITECTURES=${_saguaro_qfn_hip_archs} -DCMAKE_PREFIX_PATH=${_saguaro_qfn_prefix}
                -DSAGUARO_ENABLE_HIP=ON -DSAGUARO_PREFILL_MMQ=ON -DSAGUARO_BUILD_TESTS=${MAYA_BUILD_TESTS}
                -DSAGUARO_GGML_DIR=${SAGUARO_QFN_GGML_DIR} -DSAGUARO_BUILD_STAMP=${SAGUARO_BUILD_STAMP}
+               -DSAGUARO_TU_STAMPS=${SAGUARO_TU_STAMPS}
                ${_qfn_hip_extra}
     BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target strata
     INSTALL_COMMAND ""

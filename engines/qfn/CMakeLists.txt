@@ -44,6 +44,18 @@ else()
   set(_strata_build_stamp "${SAGUARO_BUILD_STAMP}")
 endif()
 add_compile_definitions(SAGUARO_BUILD_STAMP="${_strata_build_stamp}")
+# Per-object freshness (PLAN-p1-bld5-freshness / SPEC BLD-5): as the top project's switch of the same name - this
+# engine's own build (a hand cmake of engines/qfn, or the top project's ExternalProject, which hands the switch
+# through CMAKE_ARGS): tools/stamp_cc.py records each translation unit's include-closure + flags hash beside its
+# object, tools/stamp_link.py gathers them into the binary's link manifest, tools/stamp.py verify checks them
+# object by object against the tree.  Off on Windows and off with -DSAGUARO_TU_STAMPS=OFF.
+option(SAGUARO_TU_STAMPS "per-object freshness: stamp each translation unit and gather a link manifest (BLD-5)" ON)
+if(SAGUARO_TU_STAMPS AND NOT WIN32)
+  foreach(_saguaro_lang C CXX CUDA HIP)
+    set(CMAKE_${_saguaro_lang}_COMPILER_LAUNCHER "${CMAKE_CURRENT_LIST_DIR}/../../tools/stamp_cc.py")
+    set(CMAKE_${_saguaro_lang}_LINKER_LAUNCHER "${CMAKE_CURRENT_LIST_DIR}/../../tools/stamp_link.py")
+  endforeach()
+endif()
 # issue #31: release builds keep a PDB beside the exe (not shipped in it), so a minidump from a stalled engine can
 # be read back to the exact source line
 if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")
