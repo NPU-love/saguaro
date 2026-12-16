@@ -2669,6 +2669,61 @@ console.log(JSON.stringify({
         self.assertEqual(got["tail"], [1, 0])                # (the bar's tail rides along with the same figures)
         self.assertEqual(got["cells"], [4, 4])               # (nothing else added: the card keeps its four cells)
 
+    def test_the_context_bar_draws_the_in_use_over_the_red_when_they_overlap(self):
+        # PLAN-ctx-overalloc-notice item 2: the overlap case - a configured context big enough that the red tail
+        # reaches INTO the in-use segments (here the in-use fills ~45.7% of the bar from the left and the tail the
+        # right 75%, so the two meet): the tail stays anchored at the bar's right edge and painted UNDER the in-use
+        # - rendered first in the markup, and the CSS gives the in-use segments z-index 1 over the tail's 0 - and
+        # the in-use widths are the panel's own, unmoved.  A tail past the bar's whole bytes is capped at the bar
+        # (100%), never over it.
+        got = self.node("""
+const mo = await import(web + "/monitor.js");
+const {fileURLToPath} = await import("node:url");
+const {readFileSync} = await import("node:fs");
+const {html, render} = await import(web + "/preact.js");
+document.createElementNS = (ns, t) => el;
+document.createTextNode = (s) => ({nodeType: 3, nodeValue: s, data: s});
+const m0 = JSON.parse(readFileSync(fileURLToPath(web) + "/../fixtures/metrics-mangonel.json", "utf8"));
+const esc = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+const renderAll = (v) => { if (v == null || typeof v === "boolean") return "";
+  if (Array.isArray(v)) return v.map(renderAll).join("");
+  if (typeof v !== "object") return esc(v);
+  if (typeof v.type === "function") return renderAll(v.type(v.props));
+  const at = Object.entries(v.props).filter(([k, x]) => k !== "children" && !k.startsWith("on") && x != null && x !== false)
+    .map(([k, x]) => ` ${k}="${esc(x)}"`).join("");
+  return `<${v.type}${at}>${renderAll(v.props.children)}</${v.type}>`; };
+const page = (ub) => { st.S.conn = "ok";
+  st.S.metrics = {...m0, context: {...m0.context, unbacked: ub}};
+  let p = "";
+  const cap = () => { p = renderAll(mo.MonitorPage()); return null; };
+  render(html`<${cap}/>`, el);
+  return p; };
+const n = (s, sub) => s.split(sub).length - 1;
+const capTok = m0.context.capacity.tokens, kbt = m0.engine.kv_bytes_token;
+const capBytes = capTok * kbt;
+const over = page({bytes: capBytes * 0.75, need: capBytes, room: capBytes * 0.25});
+const huge = page({bytes: capBytes * 2, need: capBytes * 2, room: 0});
+console.log(JSON.stringify({
+  width: [over.includes('<i class="c-unbacked" style="width:75%"'),
+          huge.includes('<i class="c-unbacked" style="width:100%"')],
+  under: [over.indexOf('class="c-unbacked"') < over.indexOf('class="c-vram"'),
+          over.indexOf('class="c-unbacked"') < over.indexOf('class="c-free"')],
+  inuse: ['<i class="c-vram" style="width:3.5782933235168457%">',
+          '<i class="c-ram" style="width:15.683436393737793%">',
+          '<i class="c-parked" style="width:26.41150951385498%">',
+          '<i class="c-free" style="width:54.32676076889038%">'].every((s) => over.includes(s)),
+  one: [n(over, 'class="c-unbacked"'), n(huge, 'class="c-unbacked"')],
+}));""")
+        self.assertEqual(got["width"], [True, True])         # (75% of the bar's bytes as 75% of its width; a
+                                                             #  bigger figure caps at the bar, never over it)
+        self.assertEqual(got["under"], [True, True])         # (the tail first in the markup, before every in-use
+                                                             #  segment: the CSS paints the in-use over it)
+        self.assertTrue(got["inuse"])                        # (the in-use widths are the panel's own, unmoved)
+        self.assertEqual(got["one"], [1, 1])                 # (one tail each, never a second)
+        css = (ROOT / "serve" / "web" / "monitor.css").read_text(encoding="utf-8")
+        self.assertIn(".sbar--tail > i { position: relative; z-index: 1; }", css)   # (the in-use paint above)
+        self.assertIn(".sbar--tail > i.c-unbacked { position: absolute; top: 0; bottom: 0; right: 0; z-index: 0; }", css)
+
 
 if __name__ == "__main__":
     unittest.main()
