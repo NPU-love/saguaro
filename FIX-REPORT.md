@@ -1,40 +1,116 @@
-# FIX-REPORT-int-1310e
+# FIX-REPORT.md - p0-agent-gaps: the review's findings, mapped to what changed or why not
 
-The fix pass over REVIEW-RESULT.md (HEAD 4e5233ad74): every FIX-FIRST finding fixed and committed, both cheap INFOs' dispositions stated, nothing else touched. Two commits, one per fix, each docs/whitespace-only - no code, no GPU, no engine, no nvidia-smi (the scratch/bin stub only).
+Input: REVIEW-RESULT.md (verdict FIX-FIRST, one finding) over `git diff 03991d8aa7..e3e8b733b4`. This pass ran
+unattended inside the worktree: two fix commits (617f4d1497 INFO-1, 29b9acfa6c INFO-2), the plan's one named
+test module re-run after each (`TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest
+tools.test_agent_gaps`, 24 OK both times, CPU only, one at a time), py_compile clean, and this report. No GPU,
+no engine build, no nvidia-smi; nothing read, listed or written outside the worktree.
 
-## MEDIUM-1 - the RDNA_MALL SETTINGS section lost in the step-6 merge: FIXED, 190cd47cf4
+## FIX-FIRST-1 - plan item 3's production run and numbers: NOT CHANGED HERE, the deferral stands, the manager disposes it in one step
 
-- What changed: docs/SETTINGS.md +14 lines - the 13-line "**The Infinity Cache (MALL) residency policy** (`SAGUARO_RDNA_MALL`, opt-in - load hints only, the tokens never change)" section plus its trailing blank line, restored verbatim at the review's fix direction: 2eaf33c516:docs/SETTINGS.md:2780-2792 inserted after HEAD's blank line at :2780 (between the SAGUARO_Q8_PACKED row at :2779 and "## Ling-3.2-air", now at :2795), matching 2eaf33c516's own layout (Q8_PACKED row, blank, section, blank, "## Ling-3.2-air"). Verified byte-identical to 2eaf33c516:2780-2792 by a scripted line-compare before committing (script in the session, output "section byte-identical").
-- Why the restore and not the manager's byte-parity alternative: the review's own tie-break - the plan's "keep docs/SETTINGS.md rows from both sides" clause, which the run invoked for the SM75 row (8d7f48128c) - cuts identically here; the section is the switch's only user-facing documentation in the tree (rdna_mall.hpp, generate.cpp's "saguaro rdna-mall: ACTIVE" line and serve/env_switches.py all reference it, and test_settings_doc's ENGINE_CHECKED does not cover engine dev-switches). The REPORT-rdna-mall-residency.md reference stays as written - the house pattern for the excluded agent files (the file lives on disk untracked, as the other sections' references do).
-- Test: the review says no test owed (docs-only). Ran the one module that reads docs/SETTINGS.md anyway as a sanity check, CPU-only, nvidia-smi stubbed on PATH (scratch/bin/nvidia-smi, per INFO-3), TMPDIR=scratch: tools.test_settings_doc - Ran 5 tests, OK (the review's exact count). No other module touched: the diff is 14 added doc lines.
+Why not: the finding's own basis was re-verified in this pass, every leg holds, and the fix is structurally
+impossible from inside the worktree:
 
-## INFO-1 - rdna_mall.hpp ends without a newline: FIXED, 434c4229d8
+- The plan names /opt/llm/saguaro/saguaro-qwen4-35b-a3b-ud-q4_k_xl.log. This task's run rules forbid reading,
+  listing or writing any path outside the worktree (no /opt/llm - such a command is refused AND ends the run);
+  the only sanctioned absolute path is the venv interpreter. The plan and the rules conflict directly, and the
+  review itself ruled this a manager disposition, not a worktree fix ("Nothing further can be done in the
+  worktree ... scoped below so the manager can disposition it in one step").
+- No copy of the production log exists in the worktree or its git history - re-verified here, not just trusted:
+  `find . -name "*.log"` (relative) lists only serve/testdata/load-*.log, tools/card_tests/testdata console
+  logs, bench/results engine logs and the coder's own scratch/agent-gaps synthetics; `git log --all
+  --diff-filter=A -- "*.log"` adds only those; `-S` over the log's name finds only report-text references.
+- House precedent: e43bc40392 (REPORT-rc1-soak-paul.md) and tools/qwen4/test_ckpt_reuse_bench.py's docstring
+  record the same finding and the same handling - tool + exact commands committed, production run left to the
+  manager.
+- What the manager does (REPORT-p0-agent-gaps.md §3 carries the exact commands, unchanged and verified ready):
+  step 0 settles whether `"turn_log"` is on; commands 1-4 cover the mangonel .log, the mangonel turn records
+  with the client log, mortar, and the pooled one-window run D-027 wants. Two structural caveats stand:
+  (a) the .log itself will refuse rc 2 - the production build writes no request tags (re-verified in this
+  pass: HEAD's serve/server.py has no `logctx.begin` call, and the tags v1.3.2-rc2..v1.3.9 would need never
+  landed on this branch's first-parent lineage), so the numbers can only come from `<stem>-turns.jsonl`;
+  (b) those records exist only with `"turn_log": true` in the host's config - if off, the options are
+  enable-and-wait 14+ days or the 1000-turn GET /metrics/turns ring. The tool prints the numbers and the
+  proposed recent_s when it runs.
 
-- What changed: one byte - a trailing newline appended to engines/qfn/include/strata/kernels/rdna_mall.hpp (the last line, `}  // namespace strata::kernels::rdna_mall`, now ends with one; the review confirmed "every other new file in the tree ends with one"). Its own commit as the review allowed ("rides with MEDIUM-1's commit or is left" - committed alongside, separately, so each fix is one commit).
-- Test: whitespace-only, no content change; nothing to re-run (no preprocessor or compiler token changes).
+The coder-side deliverables (tool, report, exact commands) were complete and verified before this pass; this
+pass added nothing that could substitute for the run without violating the run rules, so the finding routes to
+the manager exactly as the review scoped it.
 
-## INFO-2 - the unsynchronised hot-set registry: NOT CHANGED, by the review's own call
+## INFO-1 - the imprecise "0fd9d1a05c merge dropped it" attribution: FIXED (617f4d1497)
 
-- The review states "Not a bug as wired ... No action owed": all mark_hot calls (mtp.cpp:409-411/:451-453, dmtp.cpp:560-561) happen during model load, before any inference thread dispatches, the header states the contract ("resolved by init() before any engine thread reads it", rdna_mall.hpp:73), and the shape matches native_mmvq's packed registry that the comment cites. Adding a lock or atomics would change shipped engine code beyond any FIX-FIRST item the review names - left alone deliberately; the note stands for a future load path that marks hot pointers while a chat decodes.
+Facts re-verified before rewording: `git show 0fd9d1a05c:serve/server.py` still carries `logctx.begin` at its
+:5656; `git log --first-parent -S "logctx.begin" -- serve/server.py` is empty (and neither 9ee849e940 nor
+0fd9d1a05c is on HEAD's first-parent path); 9ee849e940's diff adds the call (0 -> 1); HEAD's serve/server.py
+has no call; tags v1.3.2-rc2, v1.3.4 and v1.3.9 each count 0. Changed in two places, same wording:
 
-## INFO-3 - test_setup_ds4 passes stubbed: NO CHANGE NEEDED (informational)
+- REPORT-p0-agent-gaps.md §2: "the wiring was added at 9ee849e940 (2026-10-22) on a dev line and never landed
+  on this branch's first-parent lineage (the 0fd9d1a05c merge of 2026-10-24 still carries it in its own tree,
+  at its server.py:5656, but is off that lineage ...), so HEAD has no call to it; no release tag v1.3.2-rc2 ..
+  v1.3.9 carries it either".
+- tools/measure/agent_gaps.py's module docstring: same correction (it also named v1.3.4..v1.3.9 where the
+  verified span is v1.3.2-rc2..v1.3.9).
 
-- The review closes the report's open question 6: tools.test_setup_ds4 with the scratch/bin/nvidia-smi stub (exit 1, no output) first on PATH passes 128 OK, the module's hardware_key/busy_gpus paths handle the subprocess failure, so the stubbed run can stand as the canonical one. There is nothing to fix; this report records the closure. (This fix pass reused the same stub for its one test run.)
+Docs/docstring only - no behaviour change; the substantive claims (HEAD writes no tags, the tool's refusal path
+is correct) were always right, as the review said.
 
-## GPU owed to the manager (none run in this fix pass)
+## INFO-2 - kind_from_ua's missing [:24] truncation: FIXED (29b9acfa6c)
 
-Nothing in the review adds to REPORT §5's nine items and neither fix here owes a card run (MEDIUM-1 docs-only, INFO-1 whitespace-only), so the list stands verbatim:
+tools/measure/agent_gaps.py's `kind_from_ua` fallback token now truncates to 24 characters
+(`tok[:24]`), matching logctx.client_kind's `a.split("/")[0][:24]` (serve/logctx.py) - the piece the review
+flagged. One new test pin in test_kind_from_ua_and_api: a 31-char tool token comes back as its first 24
+("some-tool-with-a-very-long-name/1.0" -> "some-tool-with-a-very-lo"). The review's other two INFO-2 items are
+deliberate, disclosed deviations that stay: +hermes (client_kind knows no Hermes) and Mozilla collapsed to one
+web-ui kind instead of the referer-based strata-web / llama-swap-ui / browser split (the server log carries no
+Referer, so the page's route is not told). Minor note kept honest: client_kind leaves the curl/python/wget/
+go-http tokens untruncated; the tool now truncates them too - those tokens are short in practice, and one
+uniform rule beats replicating client_kind's branch for a cosmetic difference.
 
-1. sm61_expert_grp_parity's two arms (dump + check) on a T4 and on a P40 - the settling pair; on the T4 with SAGUARO_SM61_EXPERT_GRP_SM75=1 + GRP=1 the grouped kernel must win the covered calls and the bitwise arms stay bitwise.
-2. SAGUARO_SM61_EXPERT_GRP's default flip on a real P40: the start-up line, the kernel's took-effect line, decode +4-5 % against =0, and Ken's accuracy gate.
-3. The gfx12 WMMA A/B on the RX 9070 XT (SAGUARO_WMMA_GEMM=1 falling to hipBLASLt, the SAGUARO_WMMA_GFX12_128 opt-in kernel); prefill_wmma_gemm_parity on RDNA3/RDNA4.
-4. mall_bench.hip on gfx1201 / gfx1100 and the SAGUARO_RDNA_MALL solo + 2-chat decode A/B with MTP off/on.
-5. The rdna-followup startup lines on a card (KQL / GRID_PAD / WMMA).
-6. The HIP build with -munsafe-fp-atomics on a ROCm box, and the HIP compiles of rdna_mall.hpp / wmma_gemm.cu / generate.cpp's changed regions.
-7. dspark1214_arms' six arms on the 4x T4 + EP box.
-8. p40_sweep's end-to-end batch sweep on the issue #4 reporter's config + a parallel-1 regression + the zero-token slot edge.
-9. The sm_61-target compile (a CUDA 12.x box) and the int-1310c/d carried lists.
+## INFO-3 - META_KV_RE splits a value at any later `key=`: NOT CHANGED (the review's own call: no action owed)
 
-## Run record
+Why not: the review rated it "pathological at worst" and owed nothing, and the fix is not cheap-but-safe - a
+correct disambiguation would need the writer's key vocabulary, and that vocabulary is not closed: conv_meta_text
+(serve/server.py:3877-3879) joins client_identity()'s meta, whose `metadata.*` keys come from the request body
+and are client-controlled, so any hardcoded key list just trades one ambiguity for another. Meanwhile the blast
+radius is nil: parse_meta's only consumer reads `user-agent` (agent_gaps.py's read_log), real User-Agent strings
+carry no embedded " word=" tokens, and the writer truncates every value to 64 characters, so even a pathological
+value can only shorten the one field the tool reads. Left as disclosed.
 
-Unattended, no questions asked, no sub-agents. Relative paths only for every file read/written; the only absolute path used is /opt/llm/saguaro/.venv/bin/python (the sanctioned venv python). No cd, no path outside the worktree read, listed or written; no git stash, no pkill/pgrep -f, no git add -A (both fix commits named their paths; this report force-added past the shared info/exclude that names FIX-REPORT.md, the house way). No GPU, no engine, no CUDA/HIP test binary, no nvidia-smi but the scratch/bin stub; the one test run (tools.test_settings_doc, 5 OK) is CPU-only. scratch/ untouched by any commit (the stub and the report's build tree/logs were already there, gitignored). Commits: 190cd47cf4 (MEDIUM-1, docs/SETTINGS.md), 434c4229d8 (INFO-1, rdna_mall.hpp), this report; no attribution lines.
+## INFO-4 - log mode untested against a real tagged log: NOT ADDRESSABLE (none exists)
+
+Why not: no tagged log exists in the tree or history - the tagged era was never released, and this pass
+re-verified the wiring never landed on this branch's first-parent lineage (INFO-1's checks), so no commit can
+produce one. The mode is tested against the shapes logctx.py's tags() and tools/soak_report.py's DONE_RE pin
+(identical regexes), and the review re-verified the refusal path live on both real untagged fixtures (rc 2,
+naming the turn records). Disclosed at REPORT §6 item 7; stands.
+
+## Tests run in this pass
+
+One module, one at a time, CPU only, temp files under scratch/ via TMPDIR:
+
+| Run | Result |
+|---|---|
+| `TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest tools.test_agent_gaps` (after 617f4d1497, the docstring/report fix) | 24 OK (0.06 s) |
+| same, after 29b9acfa6c (the truncation fix + its new pin) | **24 OK** (0.04 s) |
+
+Plus py_compile clean on tools/measure/agent_gaps.py and tools/test_agent_gaps.py. No test changed from
+answered to refused; the only assertion change is the one added pin.
+
+## GPU tests left to the manager
+
+**None.** This task remains a CPU-only, read-only log/record tool: no engine build, no card run, no nvidia-smi
+load, nothing owed on any card - REPORT §5 stands verbatim. The one deferred run is FIX-FIRST-1's production
+measurement: a CPU read of files outside the worktree (the mangonel/mortar logs and turn records), the
+manager's, with the exact commands in REPORT-p0-agent-gaps.md §3.
+
+## Commits in this pass
+
+| Commit | Files | What |
+|---|---|---|
+| 617f4d1497 | REPORT-p0-agent-gaps.md, tools/measure/agent_gaps.py | INFO-1: the logctx.begin() attribution made precise |
+| 29b9acfa6c | tools/measure/agent_gaps.py, tools/test_agent_gaps.py | INFO-2: kind_from_ua's fallback token truncated to 24, test pin added |
+| (this) | FIX-REPORT.md | the finding -> what changed or why not map |
+
+House compliance: named-path commits (no git add -A), no git stash, no sub-agents, no questions asked, relative
+paths only (the sanctioned venv python the one absolute path), scratch/ for temp files, no attribution lines,
+nothing outside the worktree touched.
