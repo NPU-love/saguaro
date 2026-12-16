@@ -67,9 +67,9 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 42 | test_tuning_doc.py::test_flags_are_real | saguaro.py source (argparse regex) | CONVERTED (runs the real parser's --help and reads the flags off it) |
 | 43 | test_update_cli.py::ServerStaleWarning::test_the_started_server_prints_it_under_a_supervisor_and_says_it_in_health (was test_server_py_prints_it_under_a_supervisor_and_says_it_in_health) | server.py wiring text | CONVERTED (fix pass, REVIEW F1: the real server starts - mock engine, no GPU, SAGUARO_SUPERVISOR set - over a stale-stamp fixture in build/ (gitignored, removed with the test): the start log carries the loud ENGINE STALE line and the loaded /health answers with the note; engine_stale_note itself was already behaviour-tested here and in test_update.py) |
 | 44 | test_bench.py::EngineStartMatchesServer::test_bench_start_command_reads_the_servers_environment_function | maya_bench.py source (getsource) | CONVERTED (runs the real MB.start_command - a subprocess over the real serve.server functions - and compares its cmd/env with the server's own) |
-| 45 | test_bench.py::OneCommandPerSide::test_compare_uses_this_builds_builder_not_the_others | saguaro.py bench_compare source (getsource) | remains for -b (orchestrator wiring; needs a bench-pipeline harness) |
-| 46 | test_bench.py::PlainBenchKeptConversations::test_the_plain_bench_wires_it_and_removes_the_folder | saguaro.py bench source (getsource) | remains for -b (same) |
-| 47 | test_maya_bench_compare.py::test_compare_gives_every_session_a_fresh_folder | saguaro.py bench_compare source (getsource) | remains for -b (same) |
+| 45 | test_bench.py::OneCommandPerSide::test_compare_uses_this_builds_builder_not_the_others | saguaro.py bench_compare source (getsource) | CONVERTED (pass-17 fix, REVIEW F1': runs the real bench_compare over fakes - every session's command comes from this build's one builder, the other build's MB.start_command barred and never called) |
+| 46 | test_bench.py::PlainBenchKeptConversations::test_the_plain_bench_wires_it_and_removes_the_folder | saguaro.py bench source (getsource) | CONVERTED (pass-17 fix, same: runs the real bench() plain - the throwaway folder is wired, carried by the session's command and removed with the run) |
+| 47 | test_maya_bench_compare.py::test_compare_gives_every_session_a_fresh_folder | saguaro.py bench_compare source (getsource) | CONVERTED: deleted - the behaviour test exists and runs (tools/test_bench.py CompareFreshSessions drives the real bench_compare: every session its own fresh empty folder, the folders gone with the run) |
 | 48 | qwen4/test_qwen4_tools.py::EngineRule::test_the_rule_is_the_engines | generate.cpp rule line | remains for -b (the mirror it protects is behaviour-tested beside it) |
 | 49 | qwen4/test_restore_check.py::RestoreCheckPins::test_port_pins | restore_check.py's own source | lint by design (a rename-residue scan of the tool); remains |
 | 50 | test_page_check.py::ViewMarker::test_pages_match_the_app | serve/web/*.js + app.js route() text | CONVERTED (fix pass, REVIEW F1: each PAGES entry's view component renders under Node with the real preact and the check's own view_drawn says the page drew its view, and the real app.js route() is driven over the PAGES addresses, asserting the view/dialog state each lands; the chromium RealPage test still covers it end to end where a browser exists) |
@@ -87,7 +87,9 @@ tools/ header's 25 was stale against its 28 rows, and the earlier "55 rows / 57 
 the hybrids (4, rows 29-32) and the lints by design (5, rows 3, 34, 35, 49, 53 - the set section 2
 lists) are set aside, 53 pure source-text methods remain - the inventory against the plan's "~45"
 estimate (converted rows count: they were source-text pins when listed); the excess over the estimate is
-the engine-side family, row 52's six included.
+the engine-side family, row 52's six included.  The fix passes have since converted or deleted 17 of
+the 53 (section 2 - rows 45-47 in the pass-17 fix), leaving 36: the engine-side family (remains for -b,
+P1 item 8), row 27's tool-test and the asset checks (rows 4, 5, 56).
 
 Not counted (checked and cleared): tests that read DATA files (configs, packs, fixtures, generated scripts,
 CHANGELOG/VERSION, docs/*.md) or that run code and assert on its output (test_release_gate's generated-script
@@ -98,7 +100,7 @@ files); tests that run the fake engines (fake_multi_engine.py and friends) are b
 
 Ten source-text tests were converted or deleted (each deletion only after its behaviour test was shown to
 exist, per plan item 3), and one behaviour test was added; the fix pass below (REVIEW-RESULT) converts
-four more.  Commits, in order:
+four more, and the pass-17 fix the three bench-orchestrator pins (rows 45-47).  Commits, in order:
 
 1. `ea9287a376` - step 1: this list.
 2. `03042be156` - serve/test_read_heartbeat.py: the two Python/JS source pins in EngineSideContract are gone.
@@ -188,6 +190,41 @@ Fix pass (REVIEW-RESULT F1/F2/F3-F5; the commits are mapped in FIX-REPORT.md):
   outside them): the prefixed name answers, the bare one never does, for each.
   Tests: tools.test_engine_env_names 8 OK.
 
+Pass-17 fix (REVIEW-RESULT F1', rows 45-47; commit e883d34cbc):
+
+- The bench-pipeline harness now exists, and rows 45-47 are converted with it.  tools/test_bench.py runs the
+  REAL maya.bench() and maya.bench_compare() orchestrators (saguaro.py) end to end over fakes: MB.other_root
+  (the other checkout's git worktree + cmake), MB.LearnedState, MB.run_session, MB.summarize, MB.commit_of
+  (git), MB.wait_quiet (the quiet check - the card probe - answered "quiet"), S.gpus() (a fake card),
+  the GPU locks (take/release/asked), the health probe (urlopen -> OSError), the tokenizer (sys.modules'
+  strata_tokenizer), select_build_backend, installed_version and the SV child_env are faked; MB.start_command
+  (the other build's own builder), MB.machine_quiet, S.amd_gpus()/S.intel_gpus() and every real
+  subprocess.run / subprocess.Popen / os.system call are BARRED with an AssertionError, so a mock the list
+  misses fails loudly on this box instead of probing it.  The mock list is checked against the code, not
+  memory: scratch/check_bench_calls.py (ast) lists every call inside bench() / bench_compare() / bench_text /
+  bench_json / bench_start_command / bench_prompt_text and each entry is mocked, barred or shown pure (the
+  card-probing paths - MB.wait_quiet/machine_quiet, S.gpus family, serve.qfn_engine's drafting card class -
+  are the mocked/barred/seeded ones).  maya.bench_start_command is WRAPPED, the real one underneath (it is
+  pure argument/path building - the tests above run it as it is - and every call is recorded with the state of
+  its session folder while the run stands), with serve.qfn_engine's card-class cache seeded ("other", what an
+  unknown card answers) so the builder's drafting suggestion never asks the cards.
+- Row 45 - OneCommandPerSide.test_compare_uses_this_builds_builder_not_the_others (was a getsource pin over
+  maya.bench_compare) now runs the real bench_compare, 2 rounds: all four sessions' commands come from THIS
+  build's one builder - the mapped exe per side, the same arguments but for the exe and the session's own
+  throwaway folder - MB.start_command barred and never called, one run_session per session.
+- Row 46 - PlainBenchKeptConversations.test_the_plain_bench_wires_it_and_removes_the_folder (was a getsource
+  pin over maya.bench) now runs the real bench() as a plain run: the one session's command carries the
+  throwaway BENCH_CONV_DIR folder (existed, empty, while the run stood), the folder is gone after the run,
+  saguaro-bench.txt and the result line are written, ret 0.
+- Row 47 - new CompareFreshSessions.test_every_compare_session_gets_its_own_fresh_folder_and_they_go_with_
+  the_run: the real bench_compare gives every session its own fresh empty folder (r1-this / r1-other /
+  r2-this / r2-other, none shared, none reused), the folders go with the run, 2x2 sessions from side_start's
+  own starts (no fixed per-side start).  Row 47's pin in tools/test_maya_bench_compare.py is DELETED with
+  this test in place (plan item 3); that module was NOT run - it is not among section 3's eleven named
+  modules - the deletion is a pure removal of one self-contained test method and its now-unused
+  "import saguaro as maya", verified by ast.parse and grep (no other use of maya in the file).
+  Tests: tools.test_bench 81 OK (was 80: two pins converted in place, one test added).
+
 What did NOT convert, and why (all listed "remains for -b" above):
 
 - The engine-side C++/CUDA pins (generate.cpp, the engine mains, the kernels, the wire headers - rows 1, 2,
@@ -196,10 +233,10 @@ What did NOT convert, and why (all listed "remains for -b" above):
   gpu::fake / models/fake / saguaro-fake (or, per pin, a host-compile extraction harness in the style of
   test_ds4_prompt_skip's).  None of them can become a CPU-only behaviour test today, and per plan item 3 none
   was deleted.
-- The bench-orchestrator getsource pins (rows 45..47): the guarantee stands inside saguaro.py's bench() /
-  bench_compare() orchestrators; a behaviour test needs a bench-pipeline harness (mocked run_session,
-  LearnedState, the summarize/record pipeline) that does not exist yet.  The pieces they pin ARE behaviour-
-  tested beside them (bench_start_command itself, throwaway_conversations, the one-command-per-side pair).
+- The bench-orchestrator getsource pins (rows 45..47): CONVERTED in the pass-17 fix (section 2 above) -
+  the bench-pipeline harness runs the real bench() / bench_compare() over fakes with every card-, build- and
+  subprocess-touching path mocked or barred.  The pieces they pin were already behaviour-tested beside them
+  (bench_start_command itself, throwaway_conversations, the one-command-per-side pair).
 - The lints by design (rows 3, 34, 35, 49, 53): repo-wide source scans whose job IS reading source text
   (remote-URL scan, bare-env-name scan, switch-classification audit, rename-residue scan).  P1 items 9 and 11
   land the lint machinery; these belong there, not as behaviour tests.
@@ -224,7 +261,7 @@ CUDA/HIP binary, no engine, no nvidia-smi was run; the Node 20 page tests are CP
 | tools.test_engine_env_names | 8 tests OK (incl. the host-compiled helper test; fix pass: the env-helper fixture now loops five names) |
 | tools.test_setup_clangcl | 29 tests OK (incl. the two --check flow runs) |
 | tools.test_tuning_doc | 3 tests OK |
-| tools.test_bench | 80 tests OK |
+| tools.test_bench | 81 tests OK (pass-17 fix: the two orchestrator pins converted in place, CompareFreshSessions added - runs the real bench()/bench_compare() over fakes) |
 | tools.test_direct_read | 6 tests OK (fix pass: incl. the host-compiled DirectGgufReader test) |
 | tools.test_page_check | 13 tests OK (fix pass: incl. the Node render + route test; the mock-engine RealPage ran) |
 | tools.card_tests.test_page_load | 35 tests OK (fix pass: incl. the Node render panels test; 1 pre-existing sandboxed-browser skip) |
@@ -240,17 +277,24 @@ gitignored; nothing outside the worktree was read, listed or written.
   aside (pass-3 REVIEW N4: row 52's six counted literally, the tools/ header's stale 25 corrected to 28).
 - Plan item 2 (convert the first half, the serve/ and tools/ ones, into behaviour tests that run the code with
   fakes; keep @rule tags): done for every serve/ and tools/ test that can run today without an engine -
-  section 2.  The @rule tag mechanism does not exist in this tree yet (P0 item 1 not landed), so there were no
-  tags to keep; docstrings and conversion notes carry the history instead.
-- Plan item 3 (delete a source-text test only when its behaviour test exists): honoured - the only two
-  deletions (test_read_heartbeat's driver and server pins) name the behaviour tests that cover them, in the
-  same file or the one added here; every other source-text test is untouched.
+  section 2, including the three bench-orchestrator pins (rows 45-47, converted in the pass-17 fix over the
+  bench-pipeline harness: the real bench() / bench_compare() run end to end with every card-, build- and
+  subprocess-touching path mocked or barred).  The @rule tag mechanism does not exist in this tree yet (P0
+  item 1 not landed), so there were no tags to keep; docstrings and conversion notes carry the history
+  instead.
+- Plan item 3 (delete a source-text test only when its behaviour test exists): honoured - the deletions
+  (test_read_heartbeat's driver and server pins; row 47's pin in test_maya_bench_compare.py) each name the
+  behaviour test that covers them, in the same file or the one added here; every other source-text test is
+  untouched.
 - Plan item 4 (this REPORT): sections 1-6.
 - No test was weakened (migration risk R10): every conversion runs strictly more code than the pin it replaces
   (the real driver / request path / parser / header / start command, over fakes where a card or an engine
   would otherwise be needed).
 - No GPU: nothing built with CUDA/HIP, no engine run, no nvidia-smi; the host C++ compiler was used only for
-  the two CPU-only fixture TUs (the env header and, pre-existing, the crash-trace smoke).
+  the two CPU-only fixture TUs (the env header and, pre-existing, the crash-trace smoke).  The pass-17 bench
+  harness bars every real subprocess.run / subprocess.Popen / os.system call (AssertionError), so no card
+  probe can run even if a mock were missed - and the mock list was ast-checked against the code
+  (scratch/check_bench_calls.py).
 
 ## 5. GPU tests owed to the manager
 
@@ -268,8 +312,10 @@ runnable CPU-only today and were not touched.
    test_no_config_pins_the_switch_on, test_no_bare_reads, test_every_switch_read_is_classified,
    test_port_pins) should move under the P1 item 9/11 lint machinery rather than become behaviour
    tests; whoever lands those lints should claim them.
-3. The three bench-orchestrator pins (rows 45..47) need a bench-pipeline harness before they can convert; if
-   -b does not build one, they should be re-listed as accepted pins with the reason.
+3. The three bench-orchestrator pins (rows 45..47): DONE in the pass-17 fix - the bench-pipeline harness
+   exists (tools/test_bench.py: the real bench() / bench_compare() over fakes, every card-, build- and
+   subprocess-touching path mocked or barred, the mock list ast-checked against the code).  If the harness
+   grows, it must keep every card-touching path mocked or barred before any run on a card-serving box.
 4. Row 43 (the server's engine-stale wiring): DONE in the fix pass - the started-server harness over a
    stale-stamp fixture is test_update_cli.py's test_the_started_server_prints_it_under_a_supervisor_and_says_it_in_health.
 5. This tree has no @rule tags and no spec.lock yet (P0 item 1).  When they land, the converted tests should be
