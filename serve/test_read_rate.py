@@ -611,24 +611,64 @@ class ReadCountedQueueStaysAQueue(unittest.TestCase):
     """Live 11-19: the QFN pump puts into slot_q[slot] while a request waits through the counting view - it must take put."""
 
     def test_the_wrapped_slot_queue_takes_puts(self):
-        import inspect
-        from serve import server as S
-        src = inspect.getsource(S)
-        self.assertIn("def __getattr__(self, name):", src[src.index("class _ReadCounted"):][:600])
+        # (was a pin over server.py's source; P1 item 7: it runs - the real _admission_wait wraps slot_q[slot]
+        # in its counting view while the request waits, and the pump-side puts land in the queue underneath
+        # and reach the waiting request: the view forwards put/put_nowait/empty and only intercepts get(),
+        # and the real queue is back in place when the wait ends.)
+        svc = make_svc()
+        cls = _qfn_engine_class()
+        eng = cls.__new__(cls)
+        q0 = queue.Queue()
+        eng.slot_q = {3: q0}
+        eng._tls = threading.local()
+        eng.read_live = {"solo": None, "slots": {}}
+        stat = reader(RequestStat())
+        svc.status.update(busy=True)
+        svc.running.add(stat)
+        eng._tls.on_read = lambda n, ts=None, ex=False, prov=False, rms=None: svc._note_read(
+            stat, n, ts, ex, prov, rms)
+        eng._tls.on_read_start = lambda: svc._read_start(stat)
+
+        def drain():
+            it = eng._admission_wait(3, threading.Event(), {"state": "reading", "prompt_read": 0})
+            try:
+                while True:
+                    next(it)
+            except StopIteration:
+                pass
+
+        eng.slot_q[3].put("BRP 3 2000 8000 500 4000.0 new_read=2000 read_ms=500.0")   # (the pump's put: through
+        eng.slot_q[3].put("BRA 3 1 prompt=5000 reused=0 read_ms=1000 wait_ms=20")     #  the view, to the queue)
+        drain()
+        self.assertEqual(svc._read_counted(stat), 5000)     # (the waiting request read them: the view counted)
+        self.assertIs(eng.slot_q[3], q0)                    # (the view is off after the wait: the real queue stands)
 
 
 class OnReadTakesTheProvisionalFlag(unittest.TestCase):
     """Live 11-19: the QFN view calls on_read(n, rate, False, True); the 4th argument must be `prov`, not the stat.
     PLAN-qfn-per-request-read-stats: the 5th is read_ms - the engine's own clock for this request's read."""
 
-    def test_on_read_lambda_signature(self):
-        import inspect
-        from serve import server as S
-        src = inspect.getsource(S)
-        i = src.index("tls.on_read = lambda")
-        two = " ".join(src[i:i + 220].splitlines()[:2])
-        self.assertIn("prov=False, rms=None, st=stat", two)
-        self.assertIn("self._note_read_safe(st, n, ts, ex, prov, rms)", two)
+    def test_the_engine_side_positional_call_lands_prov_and_rms_on_its_stat(self):
+        # (was a pin over server.py's lambda; P1 item 7: it runs - the real request path installs the hook on
+        # the engine's thread-local, and an engine-side call with the view's positional shape lands its 4th
+        # argument as prov and its 5th as read_ms on THIS request's stat.)
+        tok = ByteTokenizer()
+
+        class Positional(MockEngine):
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+                hook = getattr(getattr(self, "_tls", None), "on_read", None)
+                if hook is not None:
+                    hook(1200, 600.0, False, True)             # (a slot admission's step: the 4th argument is prov)
+                    hook(1200, 600.0, False, False, 2000.0)    # (a counted step with the engine's own clock)
+                yield from super().generate(ids, max_new, sampling, cancel, embeddings)
+
+        eng = Positional(tok, "x", max_context=CTX)
+        eng._tls = threading.local()
+        svc = Service(eng, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        list(svc.run(tok.encode("hi"), False, None, 20, {}, threading.Event()))
+        stat = svc.latest_request
+        self.assertTrue(stat.read_prov)                        # (the prov step: a position, it opened the span)
+        self.assertEqual((stat.read_eng_n, stat.read_eng_ms), (1200, 2000.0))   # (the 5th argument: its own clock)
 
 
 class StraddlingStepIsSpread(unittest.TestCase):
@@ -654,12 +694,19 @@ class RestoredConversationIsNotARead(unittest.TestCase):
     the solo path must not count positions (it counted 33,112 -> a 6,622 tok/s peak); the exact count lands at the end."""
 
     def test_no_resume_no_counting(self):
-        import inspect
-        from serve import server as S
-        src = inspect.getsource(S)
-        i = src.index("only from RESUME's reused prefix")
-        self.assertIn("if base is not None:", src[i:i + 900])
-        self.assertIn("def _read_exact(self, stat, tokens):", src)
+        # (was a pin over server.py's source; P1 item 7: it runs - the real driver over canned lines: a restored
+        # conversation's PP positions (no RESUME, no new_read= fields) count nothing while it reads; the exact
+        # figures at its end (RDONE) are the count.)
+        eng, got = qfn_harness([
+            "PP 200620 203675 3000 450.0",
+            "PP 203674 203675 8000 480.0",
+            "RDONE rid=0 new=3155 ms=7950.0",
+            "T 7",
+            "DONE 1 203675 8100.0 5.0 stop 0 0 200520 12 20 0 0 0.0 3155 0"])
+        [t for t in eng.generate(list(range(203675)), 1, {}, threading.Event()) if t is not None]
+        self.assertEqual([g[0] for g in got], [3155])     # (the read's own tokens, once: RDONE's exact close)
+        self.assertTrue(got[0][2])                        # (and it is the exact close)
+        self.assertAlmostEqual(got[0][1], 3155 / 7.95)    # (its rate: the engine's own clock)
 
 
 def qfn_harness(lines):
