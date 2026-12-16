@@ -11812,6 +11812,78 @@ struct Model::Impl {
         if (head >= 0) return (size_t) head == di ? el_take_group((size_t) head, n, why) : 0;
         return el_take_solo(di, n, why);
     }
+    // paul-kv-giveway-164k-2 (RCA item E): the pool is short and the load-sized take band [floor, top) is spent -
+    // the expert cache BEYOND the band gives too.  The band's floor steps down (toward the tail's start: every
+    // expert slot can go), what is already given is re-indexed with it (its pinned pages and check sums move), and
+    // el_take's take runs again - the taken experts compute from the RAM tier or the file, slower, never refused
+    // (the RULE: a conversation's K/V wins over the cache; the same working minimum QFN's admission and GLM's
+    // pool_give give to).  The shape checks el_take_refusal runs at load stand (DS4_RECENT, DS4_COPY_SWAP, the
+    // layer shapes, a read in flight, DS4_ELASTIC_TAKE=0's opt-out) - but the room el_rmax sized at load does not:
+    // the room asked for now is what the pool lacks.  Returns the granules the band can still give (0: it could
+    // not step - no room below top, or the shape refuses).
+    size_t el_deep_take(size_t di, size_t bytes) {
+        if (el == nullptr || di >= elt.size() || bytes == 0 || !el_take_env()) return 0;
+        if (rd_live.load(std::memory_order_acquire)) return 0;   // (DS4_READER: never under a read's device run)
+        if (recent_n > 0 || copy_swap) return 0;   // (the load's shape checks, re-asked: they do not change at runtime)
+        ElTake& t = elt[di];
+        if (t.top == 0) return 0;   // (no room below the prompt path's)
+        const size_t G = el->gran;
+        // one card's band steps down by X (a granule multiple, at most the room it has): the given granules keep
+        // their pages - the indices move with the floor
+        auto step = [&](size_t d, size_t X) {
+            ElTake& q = elt[d];
+            X = std::min(X, q.floor);
+            if (q.top == 0 || X == 0) return;
+            const size_t shift = X / G;
+            if (!q.spg.empty() || !q.sum.empty()) {
+                std::vector<uint8_t*> old_spg;
+                old_spg.swap(q.spg);
+                q.spg.assign(old_spg.size() + shift, nullptr);
+                for (size_t i = 0; i < old_spg.size(); ++i) q.spg[i + shift] = old_spg[i];
+                if (!q.sum.empty()) {
+                    std::vector<uint64_t> old_sum;
+                    old_sum.swap(q.sum);
+                    q.sum.assign(old_sum.size() + shift, 0);
+                    for (size_t i = 0; i < old_sum.size(); ++i) q.sum[i + shift] = old_sum[i];
+                }
+            }
+            q.floor -= X;
+            q.on = true;
+        };
+        // (bl20's rule: a tensor-parallel group's member never gives alone - its granules' experts the head never
+        //  marked would leave the tabs pointing at bytes that are no longer mapped.  A group gives as one from its
+        //  head, and the head's own check (el_group_take_refusal) includes the room el_rmax sized at load, which
+        //  this path steps past: a member of a multi-member group steps only where every member's take room was
+        //  asked at load - and then every member's band steps by the SAME room (the group's tails lay out
+        //  identically, el_group_even), so the group's give - the least any member can - reaches what was asked.)
+        for (const Group& grp : groups) {
+            bool in = false;
+            for (int m : grp.mem)
+                if (m == (int) di) in = true;
+            if (!in) continue;
+            if (grp.mem.size() < 2) break;   // (a one-member group: di acts alone, as always)
+            if (!el_group_take_refusal(di, false).empty()) return 0;
+            for (int m : grp.mem)
+                if (el_rmax.size() <= (size_t) m || el_rmax[(size_t) m] == 0) return 0;
+            const size_t X = std::min(bytes, t.floor) / G * G, floor0 = t.floor;
+            for (int m : grp.mem)
+                if ((size_t) m < elt.size()) step((size_t) m, X);
+            if (t.floor == floor0) return 0;   // (nothing stepped: no room below)
+            std::fprintf(stderr, "saguaro ds4: elastic: CUDA%d: the pool is short - the take band steps down %.0f MB "
+                                 "(the expert cache beyond the load's take room gives too: its experts compute from "
+                                 "the RAM tier or the file); band now %.0f..%.0f MB\n",
+                         devs[di].id, (double) (floor0 - t.floor) / 1e6, (double) t.floor / 1e6, (double) t.top / 1e6);
+            return (t.top - t.floor) / G;
+        }
+        const size_t X = std::min(bytes, t.floor) / G * G;
+        if (X == 0) return t.lo > t.floor ? (t.lo - t.floor) / G : 0;
+        step(di, X);
+        std::fprintf(stderr, "saguaro ds4: elastic: CUDA%d: the pool is short - the take band steps down %.0f MB "
+                             "(the expert cache beyond the load's take room gives too: its experts compute from the "
+                             "RAM tier or the file); band now %.0f..%.0f MB\n",
+                     devs[di].id, (double) X / 1e6, (double) t.floor / 1e6, (double) t.top / 1e6);
+        return (t.top - t.floor) / G;
+    }
     // card di takes back up to n granules from the pool's free ones, their experts in VRAM again (the cards quiet)
     size_t el_give_back_solo(size_t di, size_t n, const char* why, const std::vector<size_t>* also_bad = nullptr) {
         if (di >= elt.size() || !elt[di].on || n == 0 || elt[di].lo >= elt[di].top) return 0;
@@ -12159,12 +12231,28 @@ struct Model::Impl {
         size_t added = 0;
         int cur = 0;
         cudaGetDevice(&cur);
-        const bool ok = el->grow(s, tokens, added);
+        bool ok = el->grow(s, tokens, added);
+        // paul-kv-giveway-164k-2 (RCA item E): the pool is short - the expert cache beyond the load-sized take
+        // room gives too (el_deep_take: the band's floor steps down, what is given is re-indexed with it) and the
+        // take runs again: a conversation's K/V wins over the cache (RULE), its taken experts compute from the
+        // RAM tier or the file, slower, never refused.  (A take needs quiet cards and no read in flight; a take
+        // that cannot run now leaves the shortfall to the caller's next round - el_room's loop.)
+        bool deep = false;
+        if (!ok) {
+            for (size_t di = 0; di < devs.size(); ++di) {
+                const size_t lack = el->lack(s, (int) di, tokens), have = el->idle[di].size();
+                if (lack <= have) continue;
+                if (el_deep_take(di, (lack - have) * el->gran) > 0) deep = true;
+                el_take(di, std::max(lack - have, (size_t) 1), "a conversation grows");
+            }
+            if (deep) ok = el->grow(s, tokens, added);
+        }
         cudaSetDevice(cur);
         if (!ok) {
             cudaGetLastError();
             err = "DS4_ELASTIC_CONV: conversation " + std::to_string(s) + " to " + std::to_string(tokens) +
-                  " positions: the pool has " + std::to_string(el->idle_bytes() >> 20) + " MiB free, too little";
+                  " positions: the pool has " + std::to_string(el->idle_bytes() >> 20) + " MiB free, too little" +
+                  (deep ? " (the expert cache beyond the load's take room gave all it can)" : "");
             return false;
         }
         std::fprintf(stderr, "saguaro ds4: elastic conversation %d takes %.0f MB: %lld positions backed (%.0f MB) (%.1f ms); %s\n",

@@ -18,6 +18,9 @@ The properties below, CPU-only (a fake engine speaking the compiled engine's lin
   * the engine source pins: the admission's fits and a decoding slot's grow give to floor 0, the refusal carries
     the give-way's tail after the prefix the server classifies on, and the start states the guaranteed context with
     a loud WARNING when the configured --max-context is past it;
+  * the RCA's items A and E (paul-kv-giveway-164k-2): the admission rests the solo session's VRAM ring before the
+    slot's fit - one owner per conversation's K/V, never charged twice - and DS4 and GLM give the expert cache
+    beyond the load-sized room / down to its working minimum before any refusal stands (source pins);
   * the load-time plan (saguaro.py's qfn_parallel_slot_check with the give-way room priced): Paul's 24 GB card at
     1M passes; a 16 GB card that cannot reach it is refused AT SETUP with the numbers and the context that fits;
     two conversations at once are priced together; the legacy scope (no room priced) is unchanged.
@@ -380,6 +383,53 @@ class LoadTimePlan(unittest.TestCase):
         self.assertGreater(f["expert_room_gib"], 0.0)
         d = Q4F.fit("35b-a3b", "ud-q4_k_xl", [24.0], 32.0)   # (the same card: the figure is stable)
         self.assertEqual(d["expert_room_gib"], f["expert_room_gib"])
+
+
+class Ds4GlmGiveway(unittest.TestCase):
+    """The same audit's other engines (RCA item E), pinned at their sources - the refusal-while-cache-holds paths
+    the first job's REPORT step 4 listed: DS4's conversation growth asked the expert cache only as far as the
+    load-sized take room (el_rmax) allowed, and GLM's fixed-part activation never asked the pool at all while
+    pool_give kept a route's experts and the spares.  Both now give the cache down to its working minimum - the
+    same minimum QFN's admission gives to (the step 2 above) - slower, never refused.  GPU verification is the
+    manager's (the REPORT's card steps)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ds4 = (ROOT / "src/ds4/ds4_model.cu").read_text(encoding="utf-8")
+        cls.glm = (ROOT / "src/core/glm_multi.cu").read_text(encoding="utf-8")
+
+    def test_ds4_asks_the_cache_beyond_the_load_sized_take_room(self):
+        """pin: seq_reserve's grow failure steps the take band's floor down (el_deep_take - the expert cache
+        beyond the load-sized el_rmax room gives too; what is given is re-indexed with the floor) and retries the
+        grow before any refusal stands, and the refusal says the cache gave all it can.  DS4_ELASTIC_TAKE=0's
+        opt-out and the load's shape checks (DS4_RECENT, DS4_COPY_SWAP, a read in flight) stand, and a
+        tensor-parallel group's members step together (bl20: a member never gives alone)."""
+        self.assertIn("size_t el_deep_take(size_t di, size_t bytes)", self.ds4)
+        self.assertIn("if (el == nullptr || di >= elt.size() || bytes == 0 || !el_take_env()) return 0;", self.ds4)
+        self.assertIn("q.floor -= X;", self.ds4)                       # (the band steps down)
+        self.assertIn("q.spg[i + shift] = old_spg[i];", self.ds4)      # (the given granules re-indexed with it)
+        self.assertIn("el_group_take_refusal(di, false)", self.ds4)    # (the group's shape, minus the load's room)
+        body = self.ds4.split("bool seq_reserve(int s, int64_t tokens, std::string& err) {")[1] \
+                        .split("// conversation s's backing back to the pool")[0]
+        self.assertIn("el_deep_take(di, (lack - have) * el->gran)", body)
+        self.assertIn("if (deep) ok = el->grow(s, tokens, added);", body)
+        self.assertIn("the expert cache beyond the load's take room gave all it can", body)
+
+    def test_glm_the_fixed_part_asks_the_pool_and_the_pool_gives_to_its_minimum(self):
+        """pin: seq_activate's fixed-part budget check consults the pool first (el_grow_room - the hand-over
+        seq_grow's granule loop and seq_reserve_all already used), so a conversation's fixed part no longer
+        refuses while the pool holds slots; pool_give steps its floor to the working minimum (0: a route's
+        experts compute from the RAM tier or the file) before any refusal stands, and the refusal says every
+        expert slot has gone."""
+        body = self.glm.split("bool Glm5Model::seq_activate(int s, std::string& err) {")[1] \
+                        .split("bool Glm5Model::seq_active(int s) const {")[0]
+        self.assertIn("el_backed_ + e.fixed > el_budget_ && !el_grow_room(e.fixed, err)", body)
+        self.assertIn("the expert pool gave all it can", body)
+        give = self.glm.split("bool Glm5Model::pool_give(size_t bytes, std::string& err) {")[1] \
+                        .split("// #8 (ksanislo/saguaro): the budget covers")[0]
+        self.assertIn("floor_slots = 0;", give)                        # (the floor steps to the minimum)
+        self.assertIn("down to its working minimum: the %d slots a layer it kept", give)
+        self.assertIn("every expert slot given - the pool is at its working minimum", give)
 
 
 if __name__ == "__main__":
