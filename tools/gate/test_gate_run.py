@@ -96,6 +96,22 @@ class GateTest(unittest.TestCase):
         self.assertIn("build-stamp-1310", refusals[0][1])
         self.assertIn("fix:", refusals[0][1])
 
+    def test_tree_stamp_uncomputable_dry_run_lists_skipped_checks(self):
+        # N6 (REVIEW-RESULT): the tree-stamp refusal short-circuited the dry-run to 1 of 5 lines; the remaining
+        # checks now get skipped rows, so --dry-run prints every check either way (PLAN item 3's contract).
+        real = G.tree_stamp
+        G.tree_stamp = lambda: (_ for _ in ()).throw(RuntimeError("not a git repository"))
+        try:
+            ok, lines = G.run_gate("GS", "mangonel", self.make_config(), build_dir=str(self.build),
+                                   status_path=self.status, tree=None, dry_run=True)
+        finally:
+            G.tree_stamp = real
+        self.assertFalse(ok)
+        self.assertEqual(sum(1 for l in lines if l.startswith("  REFUSE [tree stamp]")), 1)
+        self.assertEqual(sum(1 for l in lines if l.startswith("  SKIP  ")), 4)
+        for name in ("clean build", "config", "gpu claim", "clock lock"):
+            self.assertTrue(any(l.startswith("  SKIP  ") and f"[{name}]" in l for l in lines), name)
+
     # ---------------------------------------------------------------- refusal 1: clean build + stamp (PERF-8)
     def test_clean_marker_missing_refuses(self):
         why = G.clean_build_refusal(fake_cfg(), self.build, self.tree)

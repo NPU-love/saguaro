@@ -287,6 +287,10 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
             add("tree stamp", False,
                 f"the checked-out tree's stamp cannot be computed: {e} - fix: run the gate from a git checkout "
                 f"(build-stamp-1310's stamp replaces this when it merges)")
+            # N6 (REVIEW-RESULT): the remaining checks are listed as skipped (not run - the build's stamp cannot
+            # be compared without the tree), so --dry-run still prints every check, PLAN item 3's contract.
+            for name in ("clean build", "config", "gpu claim", "clock lock"):
+                checks.append((name, False, f"skipped: the tree stamp cannot be computed, so {name} does not run"))
             return checks, refusals, notes, None
     add("tree stamp", True, tree[:12])
     why = clean_build_refusal(cfg, build_dir, tree)
@@ -360,7 +364,8 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
         # nothing written (no result JSON below).
         lines.append("dry-run: the GS checks, in order - nothing is measured, nothing is written")
         for name, ok, detail in checks:
-            lines.append(f"  {'OK    ' if ok else 'REFUSE'} [{name}]: {detail}")
+            mark = "OK    " if ok else ("SKIP  " if detail.startswith("skipped:") else "REFUSE")
+            lines.append(f"  {mark} [{name}]: {detail}")
         return not refusals, lines + [f"DRY-RUN: {'all GS checks pass' if not refusals else 'the gate would refuse'}"]
     for name, why in refusals:
         lines.append(f"REFUSE [{name}]: {why}")
