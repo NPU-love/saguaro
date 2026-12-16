@@ -855,7 +855,8 @@ class Session:
                         #  the bench runs one request at a time with nothing to wait for - say the refusal)
                         raise RuntimeError("the engine would not hold a benchmark request in a batch slot: " + why)
                     self.timing = (t_sent, self.timing[1], time.time())
-                    return batch_answer(adm, fig, toks), toks   # (the answer ended at its admission: the DONE's figures)
+                    # (the answer ended at its admission: the DONE above carries its figures)
+                    return batch_answer(adm, fig, toks), toks
                 continue                  # (BADM 1: the slot writes the rest - BT / BDONE follow)
             if f[0] == "BDONE" and len(f) > 2 and f[1].isdigit():
                 self.timing = (t_sent, self.timing[1], time.time())
