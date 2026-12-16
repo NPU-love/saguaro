@@ -7724,6 +7724,13 @@ int main(int argc, char** argv) {
     // asks - the admission's run flags are not "someone else in flight" then, and it gives back the cache's oldest
     // (its drop loop already rested the idle slots).  Set with the batch slots
     std::function<int(int, bool)> ram_reclaim;
+    // paul-kv-180k-2 (Ken's binding, SPEC MEM-7's give-way order, D-002's recency split, CTX-1): no VRAM left for a
+    // conversation's context - an IDLE conversation's VRAM gives way before any request is refused.  The slot's ring
+    // (its K/V pages), follow pools and backing park to the host tier (the conversation saved first, resuming from
+    // the host tier / disk later: no loss), and the fit retries.  0: room was made, try again; 1: nothing left to
+    // give; 2: not now (a read or windows in flight).  `k`: the short card;  `keep`: the slot asking (-1: the solo
+    // session).  Only a device fault ends the request (the caller's sticky check).  Set with the batch slots
+    std::function<int(size_t, int)> vram_reclaim;
     auto solo_host_fit_r = [&](int64_t cells) -> bool {
         while (!solo_host_fit(cells))
             if (!strata::core::qsa_host_pin_failed() || !ram_reclaim || ram_reclaim(-1, false) != 0) return false;
@@ -17790,10 +17797,25 @@ vs.d_skip_usage = gs.d_skip_usage;
                     strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
                     if (fresh_room(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16)) > 0 &&
                         strata::core::session_vram_fit(u, cells, rope_cells)) continue;
-                    if (!give_on || gv[k].lo <= 0) return false;
-                    strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
-                    give(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16), 0);
-                    if (!strata::core::session_vram_fit(u, cells, rope_cells)) return false;
+                    if (give_on && gv[k].lo > 0) {
+                        strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
+                        give(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16), 0);
+                        if (strata::core::session_vram_fit(u, cells, rope_cells)) continue;
+                    }
+                    // paul-kv-180k-2 (Ken's binding, SPEC MEM-7's give-way order, D-002's recency split, CTX-1):
+                    // the cache gave (or could not) and the budget is still short - the last VRAM this card holds
+                    // before a refusal is an IDLE conversation's.  Its slot's ring (its K/V pages), follow pools and
+                    // backing give way to the budget (the conversation saved first - disk / the RAM conversation
+                    // cache - and resumes from the host tier / disk later: no loss), the fit retries; D-002: the
+                    // idle conversation used longest ago parks first.  Only a device fault ends the request (the
+                    // caller's sticky check); where nothing is left to give the refusal stands, as today.
+                    bool fit = false;
+                    while (vram_reclaim && !fit && vram_reclaim(k, -1) == 0) {
+                        strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
+                        (void) fresh_room(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16));
+                        fit = strata::core::session_vram_fit(u, cells, rope_cells);
+                    }
+                    if (!fit) return false;
                 }
                 return true;
             };
@@ -24496,10 +24518,64 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             return 1;
         };
+        // paul-kv-180k-2 (Ken's binding, SPEC MEM-7's give-way order, D-002's recency split, CTX-1): the VRAM
+        // give-way's last customer before a refusal - an IDLE conversation.  Paul's P40 at 1.3.10-rc2 refused a
+        // 180268-token request 0.2 s after restoring a second conversation: slot 0's finished conversation kept
+        // its ~172.5K cells' ring (its K/V pages), follow pools and backing on CUDA0 (the "slot 0 keeps its
+        // 172520 tokens" line), the expert cache had given all it could, and nothing else gave way.  The slot
+        // asking keeps its place; the idle conversation used longest ago (D-002's recency split, sl.t0) parks:
+        // its conversation is saved first (disk / the RAM conversation cache), then its ring, follow pools and
+        // backing go back to the budget - it resumes from the host tier / disk later, no loss.  0: room was made
+        // (the caller retries the fit);  1: nothing left to give;  2: not now (a read or window in flight - the
+        // request is refused as today).  Only a device fault ends the request: a failed sync here is the caller's
+        // sticky check's, as ram_reclaim's is.
+        vram_reclaim = [&](size_t k, int keep) -> int {
+            if (k >= bslot_ss.size()) return 1;
+            if (conc_serving || in_prompt_read || adm_active ||
+                share_live || cy_held_n > 0 || pipe_inflight()) return 2;
+            // the idle conversation used longest ago that holds VRAM on the short card (a slot holding host copies
+            // only has no ring to park - that conversation is ram_reclaim's)
+            int j = -1;
+            for (int b = 0; b < (int) bs.size(); ++b) {
+                const BSlot& sl = bs[(size_t) b];
+                if (b == keep || b == admit_slot || sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||
+                    adm_paused[(size_t) b] || adm_reading == b || adm_stop_of[(size_t) b] != nullptr)
+                    continue;
+                const bool holds = bslot_ss[k][(size_t) b]->slot_cells > 1;   // (a resting slot's ring is already at 1)
+                if (holds && (j < 0 || sl.t0 < bs[(size_t) j].t0)) j = b;
+            }
+            if (j < 0) return 1;
+            BSlot& sj = bs[(size_t) j];
+            const size_t held = sj.ids.size();
+            if (sj.cached) (void) persist_slot(j, false, {}, false, "it gives its VRAM to another conversation", true);
+            const double pinned0 = (double) strata::core::qsa_kv_host_bytes() / 1073741824.0;
+            for (size_t q = 0; q < bslot_ss.size(); ++q) {
+                strata::core::SessionState& u = *bslot_ss[q][(size_t) j];
+                if (u.slot_cells < 0) continue;   // host copies only: nothing on this card to park
+                const strata::core::OnDevice on_q(eslot_dev(q));
+                (void) strata::core::session_slot_fit(u, 1, true);
+                strata::core::session_zero(u, g, nullptr, nullptr);   // its K/V map named the page slots given back
+                if (strata::core::device_sync() != cudaSuccess) return 1;
+            }
+            sj.cached = false;
+            if (ckpt_pool.on())
+                for (ConvCheckpoint& c : sj.checks) ckpt_pool.give(std::move(c));
+            sj.checks.clear();
+            std::fprintf(stderr, "saguaro batch: no VRAM left for %s's context: idle slot %d parks its %zu tokens - its "
+                                 "K/V window, follow pools and backing give way to the host tier (%.2f -> %.2f GiB "
+                                 "pinned for K/V); it resumes from there, nothing lost\n",
+                         keep < 0 ? "the solo session" : ("slot " + std::to_string(keep)).c_str(), j, held, pinned0,
+                         (double) strata::core::qsa_kv_host_bytes() / 1073741824.0);
+            std::printf("BIDLE %d\n", j);   // (the server: the slot holds nothing now)
+            std::fflush(stdout);
+            for (size_t q = 0; q < bslot_ss.size(); ++q) elastic_idle(q, true, -1);   // (the caches take it back, refilled)
+            return 0;
+        };
         struct RamReclaimScope {   // (its captures end with this scope)
             std::function<int(int, bool)>& f;
-            ~RamReclaimScope() { f = nullptr; }
-        } ram_reclaim_scope{ram_reclaim};
+            std::function<int(size_t, int)>& v;
+            ~RamReclaimScope() { f = nullptr; v = nullptr; }
+        } ram_reclaim_scope{ram_reclaim, vram_reclaim};
         // --serve is driven by its server over stdin (QUIT, or EOF when the server is gone): a SIGTERM / SIGINT sent to
         // the whole process group (systemd stopping a service, Ctrl+C in a terminal) must not end the engine before
         // the server's orderly QUIT.  SIGKILL still ends it.
