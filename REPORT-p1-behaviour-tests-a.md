@@ -64,7 +64,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 40 | test_setup_ik2.py::test_the_flags_are_the_engines_own | ik2_main.cu flags | remains for -b |
 | 41 | test_setup_ik2.py::test_flags_the_engine_reads | ik2_metal_main.cpp flags | remains for -b |
 | 42 | test_tuning_doc.py::test_flags_are_real | saguaro.py source (argparse regex) | CONVERTED (runs the real parser's --help and reads the flags off it) |
-| 43 | test_update_cli.py::ServerStaleWarning::test_server_py_prints_it_under_a_supervisor_and_says_it_in_health | server.py wiring text | remains for -b (the wiring stands in serve()'s start sequence; the behaviour test needs a started server over a stale-stamp fixture - engine_stale_note itself is behaviour-tested here and in test_update.py) |
+| 43 | test_update_cli.py::ServerStaleWarning::test_the_started_server_prints_it_under_a_supervisor_and_says_it_in_health (was test_server_py_prints_it_under_a_supervisor_and_says_it_in_health) | server.py wiring text | CONVERTED (fix pass, REVIEW F1: the real server starts - mock engine, no GPU, SAGUARO_SUPERVISOR set - over a stale-stamp fixture in build/ (gitignored, removed with the test): the start log carries the loud ENGINE STALE line and the loaded /health answers with the note; engine_stale_note itself was already behaviour-tested here and in test_update.py) |
 | 44 | test_bench.py::EngineStartMatchesServer::test_bench_start_command_reads_the_servers_environment_function | maya_bench.py source (getsource) | CONVERTED (runs the real MB.start_command - a subprocess over the real serve.server functions - and compares its cmd/env with the server's own) |
 | 45 | test_bench.py::OneCommandPerSide::test_compare_uses_this_builds_builder_not_the_others | saguaro.py bench_compare source (getsource) | remains for -b (orchestrator wiring; needs a bench-pipeline harness) |
 | 46 | test_bench.py::PlainBenchKeptConversations::test_the_plain_bench_wires_it_and_removes_the_folder | saguaro.py bench source (getsource) | remains for -b (same) |
@@ -153,6 +153,14 @@ Fix pass (REVIEW-RESULT F1/F2/F3-F5; the commits are mapped in FIX-REPORT.md):
   draws.  Row 54 (the ik2_main.cu negative pin) is engine-side and joins -b's worklist above.
   Tests: tools.card_tests.test_page_load 35 OK (1 skipped: the pre-existing sandboxed-browser RealStaticPage
   skip; CPU only, Node 20).
+- Row 43 - tools/test_update_cli.py: ServerStaleWarning.test_server_py_prints_it_under_a_supervisor_and_says_it_in_health
+  (a pin over serve/server.py's four wiring strings) became
+  test_the_started_server_prints_it_under_a_supervisor_and_says_it_in_health: the real server starts - the mock
+  engine, no GPU, SAGUARO_SUPERVISOR set - over a stale-stamp fixture (build/MAYA-BUILD.json, gitignored, saved
+  and restored, removed with the test): the start log carries the loud "ENGINE STALE" line with the fixture's
+  stamp, and the loaded /health answers with the note (the stamp, the --update command).  The wiring from
+  engine_stale_note(ROOT, cfg) into both ends runs end to end.
+  Tests: tools.test_update_cli 53 OK (CPU only).
 
 What did NOT convert, and why (all listed "remains for -b" above):
 
@@ -166,9 +174,6 @@ What did NOT convert, and why (all listed "remains for -b" above):
   bench_compare() orchestrators; a behaviour test needs a bench-pipeline harness (mocked run_session,
   LearnedState, the summarize/record pipeline) that does not exist yet.  The pieces they pin ARE behaviour-
   tested beside them (bench_start_command itself, throwaway_conversations, the one-command-per-side pair).
-- Row 43 (test_update_cli's server.py wiring pin): the wiring stands in serve()'s start sequence; a behaviour
-  test needs a started server over a stale-stamp fixture.  engine_stale_note itself is behaviour-tested in
-  test_update_cli.py and serve/test_update.py.
 - The lints by design (rows 3, 34, 35, 49, 53): repo-wide source scans whose job IS reading source text
   (remote-URL scan, bare-env-name scan, switch-classification audit, rename-residue scan).  P1 items 9 and 11
   land the lint machinery; these belong there, not as behaviour tests.
@@ -197,6 +202,7 @@ CUDA/HIP binary, no engine, no nvidia-smi was run; the Node 20 page tests are CP
 | tools.test_direct_read | 6 tests OK (fix pass: incl. the host-compiled DirectGgufReader test) |
 | tools.test_page_check | 13 tests OK (fix pass: incl. the Node render + route test; the mock-engine RealPage ran) |
 | tools.card_tests.test_page_load | 35 tests OK (fix pass: incl. the Node render panels test; 1 pre-existing sandboxed-browser skip) |
+| tools.test_update_cli | 53 tests OK (fix pass: incl. the started-server stale-warning test) |
 
 Scratch work (the --check flow experiments, the --help flag-set comparison) lived under scratch/ and is
 gitignored; nothing outside the worktree was read, listed or written.
@@ -236,8 +242,8 @@ runnable CPU-only today and were not touched.
    rather than become behaviour tests; whoever lands those lints should claim them.
 3. The three bench-orchestrator pins (rows 45..47) need a bench-pipeline harness before they can convert; if
    -b does not build one, they should be re-listed as accepted pins with the reason.
-4. Row 43 (the server's engine-stale wiring) converts with a started-server harness over a stale-stamp fixture;
-   test_starting.py's subprocess wrapper is the closest existing seam.
+4. Row 43 (the server's engine-stale wiring): DONE in the fix pass - the started-server harness over a
+   stale-stamp fixture is test_update_cli.py's test_the_started_server_prints_it_under_a_supervisor_and_says_it_in_health.
 5. This tree has no @rule tags and no spec.lock yet (P0 item 1).  When they land, the converted tests should be
    tagged with the rules they prove (the read-heartbeat / read-rate rules, the env-name rename rule, the
    --check family rule, the bench one-command rule, the tuning-doc rule).
