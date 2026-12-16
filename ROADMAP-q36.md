@@ -124,9 +124,9 @@ that.
 Each is one topic branch (fork-branch-layout rule, docs/UPSTREAM.md), each names its
 card test from `tools/card_tests/`; GPU runs belong to the manager. Engine edits go into
 `engines/qfn/` per the intake rules (switch-gated additions in our own files, DIVERGENCE
-line, SAGUARO_* names); serve changes go into `engines/qfn/serve/server.py` and get
-re-extracted with `tools/saguaro/extract_qfn_engine.py` - never edit
-`serve/qfn_engine.py` by hand.
+line, SAGUARO_* names); serve changes go into `serve/qfn_engine.py` itself - it is the
+source, hand-maintained since a9-deletions-2 (3b064de7d9) deleted the generator and
+Strata's own server (docs/DIVERGENCE.md, serve + web item 1).
 
 - **P0 - intake the current q36.** Our qfn copy is from Strata 81cdd6a1 (project 0.1.49.2,
   engine 3,966 lines); git history already holds a newer one (6e38f588a, 0.1.64, 4,188
@@ -142,7 +142,7 @@ re-extracted with `tools/saguaro/extract_qfn_engine.py` - never edit
   `qwen3.6-35b-a3b` (unsloth UD quants) in the catalog (`tools/maya_quants.py`,
   `tools/qfn/download.json`, `saguaro.py`), a fit/sizing path like `qfn_fit` (the hybrid
   mode's slot table is the 16 GB-card answer), config `arch: qwen35moe`, serve driver
-  branch (exe args per `engines/qfn/serve/test_q36_config.py`: `parallel` -> `--batch N`,
+  branch (exe args per `serve/test_qfn_q36_config.py`: `parallel` -> `--batch N`,
   `vision` -> `--vision`, `--mtp`), model-card sampling defaults (server.py already holds
   them for the family), README + MODELS + SPEEDS rows. No engine changes beyond refusing
   cleanly what 1.3 does not yet do (park/pause/elastic - each says "this engine does not

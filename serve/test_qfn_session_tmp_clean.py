@@ -1,4 +1,4 @@
-"""serve/test_session_tmp_clean.py - issue #1 item 4: servers killed during testing left hidden half-written
+"""serve/test_qfn_session_tmp_clean.py - issue #1 item 4: servers killed during testing left hidden half-written
 .*.tmp files in the session dir (~10 GB on the reporter's box): the conversation writer writes
 ".<name>.<hex>.tmp" first and the session log "<name>.<hex>.tmp", renaming into place only on success, and
 the session-dir scan reads .session / .session.log only - nothing ever reclaimed the tmp ones.  At every
@@ -6,7 +6,7 @@ engine start clean_stale_session_tmp removes the *.tmp files older than this ser
 process holds open, and prints the line saying what it freed.  Temp folders and planted files, no GPU, no
 engine process (one test walks the engine's start path to the call with the spawn itself made to fail).
 
-    python tools/run_qfn_serve_tests.py test_session_tmp_clean
+    python -m unittest serve.test_qfn_session_tmp_clean -v
 """
 from __future__ import annotations
 import os
