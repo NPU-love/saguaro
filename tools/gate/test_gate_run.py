@@ -164,6 +164,15 @@ class GateTest(unittest.TestCase):
     def test_this_runs_claim_passes(self):
         self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: gate run 2026-12-15\n")
         self.assertEqual(G.claim_refusal(self.status, "gate-GS-mangonel"), "")
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')} gate run 2026-12-15\n")   # no colon: still a match
+        self.assertEqual(G.claim_refusal(self.status, "gate-GS-mangonel"), "")
+
+    def test_claim_tag_substring_does_not_stand_in(self):
+        # N5 (REVIEW-RESULT): the tag must be a whole token - a CLAIM line whose tag merely CONTAINS this run's
+        # tag is another run's claim.
+        self.status.write_text("CLAIM gate-GS-mangonel-extra: another run\nCLAIM gate-GS-mangonelx: another run\n")
+        why = G.claim_refusal(self.status, "gate-GS-mangonel")
+        self.assertIn("no GPU CLAIM line", why)
 
     def test_claim_tag_shape(self):
         self.assertEqual(G.claim_tag("mangonel"), "gate-GS-mangonel")

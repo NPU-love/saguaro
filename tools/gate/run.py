@@ -38,6 +38,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -146,13 +147,15 @@ def claim_refusal(status_path: Path, tag: str) -> str:
     """The card protocol (PERF-8's harness clause, tools/ik2/claim.sh's pattern, release_gate.py's claim block):
     this run's CLAIM line is in the host's card log - one "CLAIM <tag> ..." line naming THIS run, written before
     the run and removed after.  A CLAIM of another run is not this run's claim: the cards may be free, but the
-    gate may not measure on a box it has not claimed."""
+    gate may not measure on a box it has not claimed.  The tag must be a whole token of the line (N5/REVIEW-
+    RESULT): "CLAIM gate-GS-mangonel-extra: ..." does not stand in for this run's "gate-GS-mangonel"."""
     try:
         text = Path(status_path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
+    pat = re.compile(r"CLAIM\s+" + re.escape(tag) + r"(?=$|[\s:])")
     for line in text.splitlines():
-        if line.startswith("CLAIM") and tag in line:
+        if pat.match(line):
             return ""
     return (f"no GPU CLAIM line for this run ({tag}) in {status_path} - the run has not claimed the cards it "
             f"measures on; fix: claim them first (one \"CLAIM {tag}: <note> <date>\" line, the tools/ik2/claim.sh "
