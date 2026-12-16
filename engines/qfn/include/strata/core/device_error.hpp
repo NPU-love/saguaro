@@ -17,6 +17,7 @@
 #include <cuda_runtime.h>
 
 #include <strata/core/host_ring.hpp>
+#include <strata/platform/protocol_out.hpp>   // (PLAN-p1-stdout-swap: the FATAL line is a protocol line)
 
 #include <cstdio>
 #include <cstdlib>
@@ -55,10 +56,9 @@ inline bool device_fatal_if_sticky(const char* call) {
     const cudaError_t e = cudaPeekAtLastError();
     if (!device_error_is_sticky(e)) return false;
     const char* what = call != nullptr ? call : "the serve loop";
-    std::printf("FATAL sticky device error at %s: %s (%s, code %d): the GPU context is gone - exiting so "
+    strata::platform::protocol_printf("FATAL sticky device error at %s: %s (%s, code %d): the GPU context is gone - exiting so "
                 "the server restarts the engine\n",
                 what, cudaGetErrorString(e), cudaGetErrorName(e), (int) e);
-    std::fflush(stdout);
     std::fprintf(stderr, "saguaro serve: FATAL sticky device error at %s: %s (%s, code %d)\n", what,
                  cudaGetErrorString(e), cudaGetErrorName(e), (int) e);
     std::fflush(stderr);

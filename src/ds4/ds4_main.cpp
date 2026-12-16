@@ -48,6 +48,7 @@ using maya::platform::saguaro_env;
 #include "maya/core/vram_mark.hpp"
 #include "maya/platform/idle_gate.hpp"
 #include "maya/platform/fatal_trace.hpp"
+#include "maya/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the protocol fd - stdout carries only protocol lines)
 #include "maya/program/restore.hpp"
 #include "maya/program/session_cap.hpp"
 #include "maya/program/bg_writer.hpp"
@@ -880,7 +881,7 @@ std::vector<maya::ds4::LogprobRow> lp_take(const maya::ds4::Model& m, size_t n) 
 }
 // ... and a token's LP line after its T line (rid >= 0: --parallel's tag)
 void lp_out(long long rid, int tok, const maya::ds4::LogprobRow& row) {
-    if (row.id == tok) std::printf("%s\n", maya::ds4::lp_line(rid, row).c_str());
+    if (row.id == tok) maya::platform::protocol_printf("%s\n", maya::ds4::lp_line(rid, row).c_str());
 }
 
 // the serve watchdog (#539, #494): a request whose heartbeat - its prompt's progress, its tokens, the steps between -
@@ -917,12 +918,15 @@ std::vector<int> g_vram_gpus;   // --gpus (empty: every visible GPU): the cards 
 
 int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float conf_min, const std::string& pack,
           Lookup* lk, DraftCost* dc) {
+    // PLAN-p1-stdout-swap: serve's first act - the protocol fd is the real stdout's dup, and fd 1 goes to stderr,
+    // so a stray printf from here on (or from linked code) cannot corrupt a line the server reads
+    maya::platform::protocol_init();
     std::vector<int> eos = parse_ids(eos_list);
-    for (const std::string& l : m.info_lines()) std::printf("%s\n", l.c_str());
-    std::printf("INFO logprobs=%d\n", maya::ds4::kTopLogprobs);   // (GEN logprobs=<k>: LP lines, k at most this)
-    std::printf("INFO logit_bias=1\n");   // (GEN logit_bias=<id>:<bias>,...: added to the logits of every pick)
+    for (const std::string& l : m.info_lines()) maya::platform::protocol_printf("%s\n", l.c_str());
+    maya::platform::protocol_printf("INFO logprobs=%d\n", maya::ds4::kTopLogprobs);   // (GEN logprobs=<k>: LP lines, k at most this)
+    maya::platform::protocol_printf("INFO logit_bias=1\n");   // (GEN logit_bias=<id>:<bias>,...: added to the logits of every pick)
     // (#1026: this start came out short of --reserve-mib - the server starts the engine once more, which keeps it)
-    if (m.reserve_short_mib() > 0) std::printf("INFO reserve_short=%d\n", m.reserve_short_mib());
+    if (m.reserve_short_mib() > 0) maya::platform::protocol_printf("INFO reserve_short=%d\n", m.reserve_short_mib());
     // keepread (P124k; the audit's §8.4): a prompt read that a STOP ends keeps its conversation live at the deepest state the
     // read already stores - the end of its last whole piece, which its keep checkpoints as the read goes, or the last
     // restore point at or before the run that was stopped - and says it as the DONE's reused, so the next request of
@@ -960,10 +964,9 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
     stall_watch.decoding = [] { return g_busy.load(); };
     maya::program::stall_watch_startup(stall_watch);   // (PLAN-nhs-other-engines: the detector says it is on, once)
     if (m.seq_count() > 1)   // (--parallel: n conversations at once, GEN rid=<id>)
-        std::printf("READY %lld stop%s multi=%d%s\n", (long long) m.max_context(), pause_word, m.seq_count(), keep_word);
+        maya::platform::protocol_printf("READY %lld stop%s multi=%d%s\n", (long long) m.max_context(), pause_word, m.seq_count(), keep_word);
     else
-        std::printf("READY %lld stop%s%s\n", (long long) m.max_context(), pause_word, keep_word);
-    std::fflush(stdout);
+        maya::platform::protocol_printf("READY %lld stop%s%s\n", (long long) m.max_context(), pause_word, keep_word);
     start_watchdog(m);
     std::fprintf(stderr,
                  "saguaro ds4 serve: GEN <max_new> [keys] <ids>; GENI <max_new> [keys] <pictures> <ids>; STOP, PAUSE, QUIT\n");
@@ -982,14 +985,13 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
     const auto end_note = [&m, &ending] {   // (before a request's DONE)
         if (ending || !m.broken()) return;
         ending = true;
-        std::printf("END a GPU's state is unknown after this request - the engine ends (exit 3); the next request "
+        maya::platform::protocol_printf("END a GPU's state is unknown after this request - the engine ends (exit 3); the next request "
                     "starts a fresh one\n");
         std::fprintf(stderr, "saguaro ds4 serve: a GPU's state is unknown after this request - the engine ends (exit 3) "
                              "so the server starts it again for the next request\n");
     };
     const auto end_if_broken = [&ending] {   // (after it)
         if (!ending) return;
-        std::fflush(stdout);
         std::fflush(stderr);
         std::_Exit(3);   // (not abort(): a core dump of the pinned expert tiers takes minutes)
     };
@@ -1008,8 +1010,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
     // Monitor shows the tower only while it reads them
     const auto print_vram_lines = [&m] {
         for (const std::string& l : m.info_lines())
-            if (l.rfind("VRAM ", 0) == 0) std::printf("%s\n", l.c_str());
-        std::fflush(stdout);
+            if (l.rfind("VRAM ", 0) == 0) maya::platform::protocol_printf("%s\n", l.c_str());
     };
     m.set_vision_note(print_vram_lines);
     // PLAN-vram-live: DS4_ELASTIC_CONV: the conversations take the pool's backed room and the coldest expert slots as
@@ -1088,8 +1089,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
     constexpr uint64_t kMetaMagic = 0x334154454d345344ull;   // "DS4META3" (little endian)
     const auto note = [&](const std::string& msg) {
         std::fprintf(stderr, "saguaro ds4 slots: %s\n", msg.c_str());
-        std::printf("NOTE sessions: %s\n", msg.c_str());
-        std::fflush(stdout);
+        maya::platform::protocol_printf("NOTE sessions: %s\n", msg.c_str());
     };
     const auto gb = [](uint64_t b) {
         char s[32];
@@ -1905,10 +1905,9 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                     if (q.start < 0 || (size_t) q.start >= r.ids.size() || r.ids[(size_t) q.start] != img_tok)
                         e = "a picture's span does not start at an image token of the prompt";
             if (!e.empty()) {
-                std::printf("ERR%s %s\n", tag.c_str(), e.c_str());
+                maya::platform::protocol_printf("ERR%s %s\n", tag.c_str(), e.c_str());
                 end_note();
-                std::printf("DONE%s 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", tag.c_str(), r.ids.size());
-                std::fflush(stdout);
+                maya::platform::protocol_printf("DONE%s 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", tag.c_str(), r.ids.size());
                 return false;
             }
         }
@@ -2005,10 +2004,9 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         if (from == 0) held.clear();   // (a slot that came back set held itself: its pictures' marks, not only start
                                        //  and hash, so the spans already in the KV are not encoded again)
         if ((int64_t) r.ids.size() + std::max(0LL, r.max_new) > m.max_context()) {
-            std::printf("ERR%s the prompt (%zu tokens) and max_new %lld are more than the context %lld\n", tag.c_str(),
+            maya::platform::protocol_printf("ERR%s the prompt (%zu tokens) and max_new %lld are more than the context %lld\n", tag.c_str(),
                         r.ids.size(),
                         r.max_new, (long long) m.max_context());
-            std::fflush(stdout);
             return false;
         }
         std::string err;
@@ -2054,10 +2052,9 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         }
         if (!ok) {
             std::fprintf(stderr, "saguaro ds4: %s\n", err.c_str());
-            std::printf("ERR%s %s\n", tag.c_str(), err.c_str());
+            maya::platform::protocol_printf("ERR%s %s\n", tag.c_str(), err.c_str());
             end_note();
-            std::printf("DONE%s 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", tag.c_str(), r.ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("DONE%s 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", tag.c_str(), r.ids.size());
             m.set_images({});
             m.reset();
             held.clear();
@@ -2072,8 +2069,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         //  what the state already holds and this read goes on from.  The server's continue line after a priority cut
         //  carries the engine's own figure (P124b), and its driver reads THIS line for it - a stopped read's keep
         //  reaches the line as the next read's reused, never as a claim the server had to guess)
-        std::printf("RESUME%s %zu\n", tag.c_str(), from);
-        std::fflush(stdout);
+        maya::platform::protocol_printf("RESUME%s %zu\n", tag.c_str(), from);
         P.from = from;
         P.done = from;
         P.keep_at = from + keep_step;   // (keepread: the first of the read's keep points, `keep_step` tokens in)
@@ -2157,10 +2153,9 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
             //  never counts) and read_ms= the time it has actually run - appended key=value, an old server reads
             //  the positional fields exactly as before)
             const size_t reread = P.done + (size_t) d - from;
-            std::printf("PP%s %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", tag.c_str(),
+            maya::platform::protocol_printf("PP%s %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", tag.c_str(),
                         P.done + (size_t) d, total, ms, ms > 0 ? 1000.0 * (double) reread / ms : 0.0, from,
                         reread, ms);
-            std::fflush(stdout);
             // (PLAN-pa10: the live beat - this callback runs while a chunk runs (about every 50 ms): the
             //  helper's rate limit keeps it to ~four a second per rid, the belt keeps done= from walking back)
             read_beat.beat(r.rid >= 0 ? r.rid : 0, (long long) reread, (long long) (total - from),
@@ -2273,9 +2268,8 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                 const double ms = P.read_ms;   // (the read's own running time, parity 2)
                 // (parity 1: new_read= / read_ms=, QFN's meaning - this read's own tokens and its own running time)
                 const size_t reread = P.done - from;
-                std::printf("PP%s %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", tag.c_str(), P.done,
+                maya::platform::protocol_printf("PP%s %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", tag.c_str(), P.done,
                             total, ms, ms > 0 ? 1000.0 * (double) reread / ms : 0.0, from, reread, ms);
-                std::fflush(stdout);
                 P.next_pp = P.done + 64;
             }
             if (took < n) break;
@@ -2316,8 +2310,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                                      "saguaro ds4 serve: paused at %zu of %zu prompt tokens: the conversation is kept there\n",
                                      keep, total);
                     end_note();
-                    std::printf("DONE%s 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", tag.c_str(), total, P.read_ms, keep);
-                    std::fflush(stdout);
+                    maya::platform::protocol_printf("DONE%s 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", tag.c_str(), total, P.read_ms, keep);
                     return false;
                 }
             }
@@ -2334,18 +2327,16 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                              back ? "the conversation before the read is kept there" : "the read goes back");
             end_note();
             // (the read that partly happened: its own read ms and the reused base it read from, not 0)
-            std::printf("DONE%s 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", tag.c_str(), total, P.read_ms, back ? from : (size_t) 0);
-            std::fflush(stdout);
+            maya::platform::protocol_printf("DONE%s 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", tag.c_str(), total, P.read_ms, back ? from : (size_t) 0);
             return false;
         }
         if (!ok) {
             m.set_images({});
             std::fprintf(stderr, "saguaro ds4: %s\n", err.c_str());
-            std::printf("ERR%s %s\n", tag.c_str(), err.c_str());
+            maya::platform::protocol_printf("ERR%s %s\n", tag.c_str(), err.c_str());
             end_note();
             // (a read that failed part-way: the ms and base it really had, as the STOP's DONE)
-            std::printf("DONE%s 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", tag.c_str(), total, P.read_ms, from);
-            std::fflush(stdout);
+            maya::platform::protocol_printf("DONE%s 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", tag.c_str(), total, P.read_ms, from);
             m.reset();
             held.clear();
             return false;
@@ -2405,8 +2396,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         g_busy.store(true);
         const bool geni = line.rfind("GENI ", 0) == 0;
         if (!geni && line.rfind("GEN ", 0) != 0) {
-            std::printf("ERR unsupported command '%s' (GEN, GENI, STOP, PAUSE and QUIT)\n", line.substr(0, line.find(' ')).c_str());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR unsupported command '%s' (GEN, GENI, STOP, PAUSE and QUIT)\n", line.substr(0, line.find(' ')).c_str());
             continue;
         }
         in.stop.store(false);
@@ -2414,8 +2404,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         in.pause_keep.store(false);
         Req r;
         if (!parse_gen(line, r, geni)) {
-            std::printf("ERR expected: GEN <max_new> [keys] <id,id,...> or GENI <max_new> [keys] <file> <id,id,...>\n");
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR expected: GEN <max_new> [keys] <id,id,...> or GENI <max_new> [keys] <file> <id,id,...>\n");
             continue;
         }
         m.begin_request();   // (DISK_SKIP_AUTO: between requests only)
@@ -2425,10 +2414,9 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         // counter ran on across requests: a seed was not reproducible); without one the stream runs on as before
         if (r.seed != 0) counter = 0;
         if (!el_room((int64_t) r.ids.size() + 64)) {   // (elastic KV: its positions backed before the read)
-            std::printf("ERR the elastic KV cannot back a prompt of %zu tokens\n", r.ids.size());
+            maya::platform::protocol_printf("ERR the elastic KV cannot back a prompt of %zu tokens\n", r.ids.size());
             end_note();
-            std::printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.ids.size());
             continue;
         }
         Prompt P;
@@ -2470,7 +2458,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         const maya::ds4::Stats s_dec = m.stats();
         const long long io_dec = io_read_bytes();
         auto stat_line = [&]() {
-            std::printf("%s\n", stat_text(t1, s_dec, io_dec, produced, d_off, d_acc).c_str());
+            maya::platform::protocol_printf("%s\n", stat_text(t1, s_dec, io_dec, produced, d_off, d_acc).c_str());
         };
         // (#363: the budget was the GLM engine's only - DeepSeek reasoned past it to max_tokens.  A round never runs
         //  past the budget, and the round at it is a plain step whose next token, not fed yet, becomes think_end)
@@ -2486,7 +2474,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                 finish = "cancel";
                 break;
             }
-            std::printf("T %d\n", tok);
+            maya::platform::protocol_printf("T %d\n", tok);
             stall_watch.window_done(std::chrono::steady_clock::now());   // (PLAN-nhs-other-engines: a token went out - the gap resets)
             if (r.logprobs >= 0) lp_out(-1, tok, tok_lp);
             beat();
@@ -2495,7 +2483,6 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
             if (in_think && tok == r.think_end) in_think = false;   // (closed: by the model, or by the budget)
             else if (in_think && r.soft_check(tok, produced)) r.soft_hit = true;   // (#746: closed like the budget)
             if (produced % 8 == 0) stat_line();
-            std::fflush(stdout);
             bool end = false;
             for (int e : eos) end = end || tok == e;
             if (end) {
@@ -2560,13 +2547,12 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         //  pos= is per draft position, kept/reached, over this request's verify windows)
         const long long lk_w = lk ? lk->windows - lk_w0 : 0, lk_o = lk ? lk->offered - lk_o0 : 0,
                         lk_a = lk ? lk->accepted - lk_a0 : 0;
-        std::printf("DP kept=%lld offered=%lld ds_kept=%lld ds_offered=%lld lk_kept=%lld lk_offered=%lld "
+        maya::platform::protocol_printf("DP kept=%lld offered=%lld ds_kept=%lld ds_offered=%lld lk_kept=%lld lk_offered=%lld "
                     "rounds=%lld%s\n",
                     d_acc, d_off, d_acc - lk_a, d_off - lk_o, lk_a, lk_o, lk_w, positions_kv(s_dec, se).c_str());
-        std::printf("DONE %lld %zu %.1f %.1f %s %lld %lld %zu %lld %lld\n", produced, r.ids.size(), P.read_ms, t2 - t1,
+        maya::platform::protocol_printf("DONE %lld %zu %.1f %.1f %s %lld %lld %zu %lld %lld\n", produced, r.ids.size(), P.read_ms, t2 - t1,
                     finish, d_acc, d_off, from, (long long) ((se.experts - sd.experts) - (se.cpu_experts - sd.cpu_experts)),
                     (long long) (se.experts - sd.experts));
-        std::fflush(stdout);
         const auto& s = m.stats();
         std::fprintf(stderr,
                      "saguaro ds4 serve: prompt %zu tokens = %zu reused + %zu read in %.0f ms (%.1f tok/s), %lld generated "
@@ -2908,15 +2894,14 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
             end_note();
             // (#590: as the single path's DP, without pos= - with several decoding, the per-position counters are the
             //  engine's over every conversation, so only this request's own splits are exact and printed)
-            std::printf("DP %lld kept=%lld offered=%lld ds_kept=%lld ds_offered=%lld lk_kept=%lld lk_offered=%lld "
+            maya::platform::protocol_printf("DP %lld kept=%lld offered=%lld ds_kept=%lld ds_offered=%lld lk_kept=%lld lk_offered=%lld "
                         "rounds=%lld\n",
                         a.r.rid, a.d_acc, a.d_off, a.d_acc - a.lk_acc, a.d_off - a.lk_off, a.lk_acc, a.lk_off,
                         a.lk_win);
-            std::printf("DONE %lld %lld %zu %.1f %.1f %s %lld %lld %zu %lld %lld\n", a.r.rid, a.produced, a.r.ids.size(),
+            maya::platform::protocol_printf("DONE %lld %lld %zu %.1f %.1f %s %lld %lld %zu %lld %lld\n", a.r.rid, a.produced, a.r.ids.size(),
                         a.P.read_ms, t2 - a.t1, a.finish, a.d_acc, a.d_off, a.P.from,
                         (long long) ((se.experts - a.sd.experts) - (se.cpu_experts - a.sd.cpu_experts)),
                         (long long) (se.experts - a.sd.experts));
-            std::fflush(stdout);
             // PAUSE on the answer side: its conversation keeps the written tokens in its slot - the next prompt that
             // continues them reuses them as a finished turn's are (a STOP's cancel clears nothing either)
             if (a.cut_paused)
@@ -3010,13 +2995,11 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
             auto a = std::make_unique<Act>();
             Req& r = a->r;
             if (!parse_gen(ln, r, geni)) {
-                std::printf("ERR expected: GEN <max_new> [keys] <id,id,...> or GENI <max_new> [keys] <file> <id,id,...>\n");
-                std::fflush(stdout);
+                maya::platform::protocol_printf("ERR expected: GEN <max_new> [keys] <id,id,...> or GENI <max_new> [keys] <file> <id,id,...>\n");
                 return true;
             }
             if (r.rid < 0) {
-                std::printf("ERR this engine runs several conversations: GEN needs rid=<id>\n");
-                std::fflush(stdout);
+                maya::platform::protocol_printf("ERR this engine runs several conversations: GEN needs rid=<id>\n");
                 return true;
             }
             // the conversation: the idle one the prompt reuses the most of (its whole state continued, else a
@@ -3416,7 +3399,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                         a.done = true;
                         break;
                     }
-                    std::printf("T %lld %d\n", a.r.rid, a.tok);
+                    maya::platform::protocol_printf("T %lld %d\n", a.r.rid, a.tok);
                     stall_watch.window_done(std::chrono::steady_clock::now());   // (PLAN-nhs-other-engines: a token went out - the gap resets)
                     if (a.r.logprobs >= 0) lp_out(a.r.rid, a.tok, a.tok_lp);
                     beat();
@@ -3448,9 +3431,8 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
             if (busy_n / 8 != n0 / 8) {   // the Monitor's line, every 8 tokens of all of them
                 std::string st = stat_text(busy_t1, busy_s, busy_io, busy_n, 0, 0);
                 st += " active=" + std::to_string(acts.size());
-                std::printf("%s\n", st.c_str());
+                maya::platform::protocol_printf("%s\n", st.c_str());
             }
-            std::fflush(stdout);
             // pipelined rounds (SAGUARO_DS4_PIPE, above): this round's ready conversations submitted, the older group
             // taken - or, not pipelined (the model refuses, too few at once, a logprobs / logit_bias request running,
             // or a background read beside), any group in flight drained first and the round as it would be
@@ -3980,9 +3962,8 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                 waiting.push_back(ln);
                 admit_waiting();
             } else {
-                std::printf("ERR unsupported command '%s' (GEN, GENI, STOP, PAUSE and QUIT)\n",
+                maya::platform::protocol_printf("ERR unsupported command '%s' (GEN, GENI, STOP, PAUSE and QUIT)\n",
                             ln.substr(0, ln.find(' ')).c_str());
-                std::fflush(stdout);
             }
             settle();
         };
@@ -4208,12 +4189,12 @@ int spec_eval(maya::ds4::Model& m, const std::string& path, int n, float temp, u
     rl.record = false;
     const maya::ds4::Stats& s1 = m.stats();
     const double nr = (double) std::max<int64_t>(1, s1.drafts_rounds - s0.drafts_rounds);
-    std::printf("spec-eval: %lld prompts, %lld tokens after their first in %lld rounds (%.2f a round), %lld of %lld drafts "
+    maya::platform::protocol_printf("spec-eval: %lld prompts, %lld tokens after their first in %lld rounds (%.2f a round), %lld of %lld drafts "
                 "kept (%.1f%%); drafting %.2f ms a round, verifying %.2f ms a round; %.0f s\n",
                 prompts, all_tok, all_rounds, all_rounds > 0 ? (double) all_tok / (double) all_rounds : 0.0, all_acc,
                 all_off, all_off > 0 ? 100.0 * (double) all_acc / (double) all_off : 0.0, (s1.draft_ms - s0.draft_ms) / nr,
                 (s1.verify_ms - s0.verify_ms) / nr, (now_ms() - t_all) / 1000.0);
-    std::printf("spec-eval %s\n", per_position(s0, s1).c_str());
+    maya::platform::protocol_printf("spec-eval %s\n", per_position(s0, s1).c_str());
     std::string bc = "spec-eval by the drafter's confidence (kept / reached):";
     for (int b = 0; b < 10; ++b) {
         if (reach[b] == 0) continue;
@@ -4222,7 +4203,7 @@ int spec_eval(maya::ds4::Model& m, const std::string& path, int n, float temp, u
                       100.0 * (double) kept[b] / (double) reach[b]);
         bc += s;
     }
-    std::printf("%s\n", bc.c_str());
+    maya::platform::protocol_printf("%s\n", bc.c_str());
     return prompts > 0 ? 0 : 1;
 }
 
@@ -4377,7 +4358,7 @@ int sampler_test(maya::ds4::Model& m, const std::vector<int>& ids, int n, unsign
         const bool ok = x.p >= 1e-3;
         ++cases;
         bad += !ok;
-        std::printf("sampler-test T %.2f top_k %d top_p %.2f min_p %.2f%s: %zu plain draws of %zu tokens (the most drawn "
+        maya::platform::protocol_printf("sampler-test T %.2f top_k %d top_p %.2f min_p %.2f%s: %zu plain draws of %zu tokens (the most drawn "
                     "%.0f%%%s), %zu drafted rounds (%s drafts, the first kept %lld times%s): chi-square %.1f over %d "
                     "groups, p %.4f (the plain halves: p %.4f) - %s\n",
                     c.t, c.top_k, c.top_p, c.min_p, c.pen_n > 0 ? " penalties" : "", plain.size(), seen.size(),
@@ -4385,10 +4366,9 @@ int sampler_test(maya::ds4::Model& m, const std::vector<int>& ids, int n, unsign
                     spec.size(), drawn ? "drawn" : "argmax", first_kept,
                     no_draft > 0 ? (", " + std::to_string(no_draft) + " without drafts").c_str() : "", x.x, x.groups,
                     x.p, ref.p, ok ? "the same distribution" : "MISMATCH");
-        std::fflush(stdout);
     }
     m.set_penalties(0, 1.0f, 0.0f, 0.0f);
-    std::printf("sampler-test: %s\n", bad == 0 ? "speculative sampling gave the model's own draws in every chain"
+    maya::platform::protocol_printf("sampler-test: %s\n", bad == 0 ? "speculative sampling gave the model's own draws in every chain"
                                                 : (std::to_string(bad) + " of " + std::to_string(cases) +
                                                    " chains MISMATCH").c_str());
     return bad == 0 ? 0 : 1;
@@ -4499,19 +4479,19 @@ int check_multi(maya::ds4::Model& m, const std::vector<int>& ids, int n) {
         while (d < alone[(size_t) i].size() && alone[(size_t) i][d] == together[(size_t) i][d]) ++d;
         const bool same = d == alone[(size_t) i].size();
         tokens_same = tokens_same && same;
-        std::printf("multi check: conversation %d (%zu prompt tokens): %d tokens %s", i, prompts[(size_t) i].size(), n,
+        maya::platform::protocol_printf("multi check: conversation %d (%zu prompt tokens): %d tokens %s", i, prompts[(size_t) i].size(), n,
                     same ? "the same alone and together\n" : "");
-        if (!same) std::printf("differ from token %zu on\n", d);
+        if (!same) maya::platform::protocol_printf("differ from token %zu on\n", d);
     }
     const double steps = (double) (n - 1);
-    std::printf("multi check: %d conversations x %d tokens: logits bit for bit in %lld of %lld rows (max |d| %.3g); "
+    maya::platform::protocol_printf("multi check: %d conversations x %d tokens: logits bit for bit in %lld of %lld rows (max |d| %.3g); "
                 "tokens the same: %s; alone %.2f tok/s, together %.2f tok/s in all (x%.2f)\n",
                 N, n, same_rows, rows, max_d, tokens_same ? "yes" : "NO",
                 ms_alone > 0 ? 1000.0 * steps * N / ms_alone : 0.0, ms_together > 0 ? 1000.0 * steps * N / ms_together : 0.0,
                 ms_together > 0 ? ms_alone / ms_together : 0.0);
     const auto said = [&](const char* what, const maya::ds4::Stats& a, double ms, double nstep) {
         if (nstep <= 0) return;
-        std::printf("multi check: %s: %.1f ms a step (%lld tokens), the layers %.1f, the CPU lane %.1f ms a step for "
+        maya::platform::protocol_printf("multi check: %s: %.1f ms a step (%lld tokens), the layers %.1f, the CPU lane %.1f ms a step for "
                     "%.1f of %.1f routed experts (%.1f streamed), the head's wait %.1f, Engram %.1f\n", what,
                     ms / nstep, (long long) a.tokens, a.layer_ms / nstep, a.cpu_ms / nstep, a.cpu_experts / nstep,
                     a.experts / nstep, a.stream_experts / nstep, a.head_ms / nstep, a.engram_ms / nstep);
@@ -4543,7 +4523,7 @@ int check_multi(maya::ds4::Model& m, const std::vector<int>& ids, int n) {
                 ms += now_ms() - t0;
                 acc(sc, st0, m.stats());
             }
-            std::printf("multi check: %d together: %.2f tok/s in all\n", c, ms > 0 ? 1000.0 * steps * c / ms : 0.0);
+            maya::platform::protocol_printf("multi check: %d together: %.2f tok/s in all\n", c, ms > 0 ? 1000.0 * steps * c / ms : 0.0);
             said((std::to_string(c) + " together").c_str(), sc, ms, steps);
         }
     // ... then with the drafter, greedy, so the tokens alone are due again - every draft verified, whatever its
@@ -4671,12 +4651,12 @@ int check_multi(maya::ds4::Model& m, const std::vector<int>& ids, int n) {
             while (d < alone[(size_t) i].size() && alone[(size_t) i][d] == spec_t[(size_t) i][d]) ++d;
             const bool same = d == alone[(size_t) i].size();
             same_all = same_all && same;
-            if (!same) std::printf("multi check: conversation %d with the drafter (pass %d): differs from token %zu on\n", i, pass, d);
+            if (!same) maya::platform::protocol_printf("multi check: conversation %d with the drafter (pass %d): differs from token %zu on\n", i, pass, d);
         }
         spec_same = spec_same && same_all;
         static const char* const what[3] = {"alone with the drafter", "together, drafts one after another",
                                             "together, drafts in one pass"};
-        std::printf("multi check: %d conversations x %d tokens %s: tokens the same: %s; %lld rounds%s, drafts %lld of "
+        maya::platform::protocol_printf("multi check: %d conversations x %d tokens %s: tokens the same: %s; %lld rounds%s, drafts %lld of "
                     "%lld kept; %.2f tok/s in all (x%.2f over together without, x%.2f over alone with the drafter)\n",
                     N, n, what[pass], same_all ? "yes" : "NO", rounds,
                     pass == 2 ? (" (" + std::to_string(one_pass) + " drafted in one pass)").c_str() : "", kept, offered,
@@ -4820,18 +4800,18 @@ int check_parts(maya::ds4::Model& m, const std::vector<int>& ids, int n) {
     size_t t = 0;
     while (t < one.toks.size() && t < parts.toks.size() && one.toks[t] == parts.toks[t]) ++t;
     const bool same_toks = t == one.toks.size() && t == parts.toks.size();
-    std::printf("parts check: %d prompt tokens in one call and in %d parts%s: the last row's logits %s (max |d| %.3g); "
+    maya::platform::protocol_printf("parts check: %d prompt tokens in one call and in %d parts%s: the last row's logits %s (max |d| %.3g); "
                 "the state before the last token %s (max |d| %.3g); %d greedy tokens %s\n",
                 N, parts.parts, beside ? (", another conversation stepped " + std::to_string(other_steps) +
                                           " times between them").c_str() : "",
                 same_last ? "bit for bit" : "DIFFER", d_last, same_again ? "bit for bit" : "DIFFERS", d_again, n,
                 same_toks ? "the same" : ("differ from token " + std::to_string(t) + " on").c_str());
     if (beside && !other_toks.empty())
-        std::printf("parts check: the other conversation's %zu tokens between the parts %s its own alone\n",
+        maya::platform::protocol_printf("parts check: the other conversation's %zu tokens between the parts %s its own alone\n",
                     other_toks.size(),
                     ot == other_toks.size() ? "the same as"
                                             : ("differ from token " + std::to_string(ot) + " on from").c_str());
-    std::printf("parts check: the prompt path's room: %lld experts kept out of VRAM between the parts (summed over the "
+    maya::platform::protocol_printf("parts check: the prompt path's room: %lld experts kept out of VRAM between the parts (summed over the "
                 "pauses), %lld of the other conversation's picks on them, %lld experts read back in %.0f ms; %lld "
                 "Engram lookups read ahead for the parts' first chunks, the devices' Engram waits %.0f ms (one call: "
                 "%.0f ms)\n",
@@ -4945,16 +4925,16 @@ int check_yield(maya::ds4::Model& m, const std::vector<int>& ids, int n) {
         while (d < alone[(size_t) a].size() && alone[(size_t) a][d] == together[(size_t) a][d]) ++d;
         tokens_same = tokens_same && d == alone[(size_t) a].size();
         if (d < alone[(size_t) a].size())
-            std::printf("yield check: answer %d differs from token %zu on (alone's pick ahead by %.3g there, the other's "
+            maya::platform::protocol_printf("yield check: answer %d differs from token %zu on (alone's pick ahead by %.3g there, the other's "
                         "by %.3g in its own logits)\n", a + 1, d, split_gap[(size_t) a].first, split_gap[(size_t) a].second);
     }
-    std::printf("yield check: a %zu-token read beside %d answers, %d of their tokens between its layers%s; the read's "
+    maya::platform::protocol_printf("yield check: a %zu-token read beside %d answers, %d of their tokens between its layers%s; the read's "
                 "logits %s; the answers' logits, while their tokens are the ones alone, bit for bit in %lld of %lld rows (max |d| "
                 "%.3g), their tokens the same: "
                 "%s\n", ids.size(), A, rounds, rounds == 0 ? " (none: DS4_LAYER_YIELD not set, or not used for this run)" : "",
                 read_same ? "the same bit for bit" : "DIFFER", same_rows, rows, max_d,
                 tokens_same ? "yes" : "no");
-    if (!read_same) std::printf("yield check: the read's logits differ by up to %.3g\n", read_d);
+    if (!read_same) maya::platform::protocol_printf("yield check: the read's logits differ by up to %.3g\n", read_d);
     return read_same && rounds > 0 ? 0 : 1;
 }
 
@@ -4985,7 +4965,7 @@ int check_rewind(maya::ds4::Model& m, const std::vector<int>& ids, int n) {
     int bad = 0;
     for (const int64_t p : ps) {
         if (p <= 0 || p >= N - 1) {
-            std::printf("rewind check p=%lld: not inside the %d tokens\n", (long long) p, N);
+            maya::platform::protocol_printf("rewind check p=%lld: not inside the %d tokens\n", (long long) p, N);
             continue;
         }
         std::vector<uint8_t> A, B;
@@ -5006,7 +4986,7 @@ int check_rewind(maya::ds4::Model& m, const std::vector<int>& ids, int n) {
         if (!m.feed(ids.data(), N, 0, err)) break;
         const int64_t q = m.rewind_from(p);
         if (q < 0) {
-            std::printf("rewind check p=%lld: too close to the start (falls back, as it should)\n", (long long) p);
+            maya::platform::protocol_printf("rewind check p=%lld: too close to the start (falls back, as it should)\n", (long long) p);
             continue;
         }
         std::vector<uint8_t> C;   // (the full read's own state: its rows up to p are what the rewind must leave)
@@ -5030,7 +5010,7 @@ int check_rewind(maya::ds4::Model& m, const std::vector<int>& ids, int n) {
         if (!m.feed(ids.data(), (int) p, 0, err, N - (int) p) || m.slot_save(A2, err) == 0) break;
         int64_t ring_aa = 0;
         const int64_t rows_aa = m.slot_rows_diff(A, A2, ring_aa);
-        std::printf("rewind check p=%lld: two identical plain reads to p: rows %lld bytes differ, rings+groups %lld bytes differ\n",
+        maya::platform::protocol_printf("rewind check p=%lld: two identical plain reads to p: rows %lld bytes differ, rings+groups %lld bytes differ\n",
                     (long long) p, (long long) rows_aa, (long long) ring_aa);
         std::vector<float> lc;   // (a second read to p: the run-to-run spread the rewind is judged against)
         std::vector<int> tc;
@@ -5113,25 +5093,24 @@ int check_rewind(maya::ds4::Model& m, const std::vector<int>& ids, int n) {
         // (Maya is not bit-repeatable: the rewind passes on its rows, and on logits within ~3x two plain reads' spread)
         const bool ok = lay && row_diff == 0 && devs_same && kl_bd <= 2.0 * std::max(kl_base, 1e-4);
         bad += !ok;
-        std::printf("rewind check p=%lld: every device's rows (%zu copies) %s\n", (long long) p, h0.size(),
+        maya::platform::protocol_printf("rewind check p=%lld: every device's rows (%zu copies) %s\n", (long long) p, h0.size(),
                     devs_same ? "unchanged" : "CHANGED");
-        std::printf("rewind check p=%lld: two plain reads to p: logits KL %.3g, %d/%zu greedy tokens the same (the spread)\n",
+        maya::platform::protocol_printf("rewind check p=%lld: two plain reads to p: logits KL %.3g, %d/%zu greedy tokens the same (the spread)\n",
                     (long long) p, kl_base, same_base, ta.size());
-        std::printf("rewind check p=%lld: a restore point at p (today's way) vs a read to p: logits KL %.3g, %d/%zu greedy "
+        maya::platform::protocol_printf("rewind check p=%lld: a restore point at p (today's way) vs a read to p: logits KL %.3g, %d/%zu greedy "
                     "tokens the same\n", (long long) p, kl_mark, same_mark, ta.size());
-        std::printf("rewind check p=%lld: CONTROL E (a read to p in pieces [0,%lld)+[%lld,p)): REWIND vs E logits KL %.3g, %d/%zu "
+        maya::platform::protocol_printf("rewind check p=%lld: CONTROL E (a read to p in pieces [0,%lld)+[%lld,p)): REWIND vs E logits KL %.3g, %d/%zu "
                     "greedy the same; a one-piece read to p vs E KL %.3g\n", (long long) p, (long long) q, (long long) q,
                     kl_be, same_be, tb.size(), kl_ae);
-        std::printf("rewind check p=%lld: REWIND vs the restore point at p (same full read): rows %lld bytes differ, rings+groups "
+        maya::platform::protocol_printf("rewind check p=%lld: REWIND vs the restore point at p (same full read): rows %lld bytes differ, rings+groups "
                     "%lld bytes differ, logits KL %.3g, %d/%zu greedy tokens the same\n", (long long) p, (long long) rows_bd,
                     (long long) ring_bd, kl_bd, same_bd, tb.size());
-        std::printf("rewind check p=%lld (from %lld): rows vs the full read's %s (%lld bytes differ), vs a read to p %lld "
+        maya::platform::protocol_printf("rewind check p=%lld (from %lld): rows vs the full read's %s (%lld bytes differ), vs a read to p %lld "
                     "bytes differ; rings+groups vs a read to p %lld bytes differ; logits max diff %.3g KL %.3g; %d/%zu greedy "
                     "tokens the same; read to p %.0f ms, rewind %.0f ms%s\n",
                     (long long) p, (long long) q, !lay ? "LAYOUT DIFFERS" : row_diff == 0 ? "the same" : "DIFFER",
                     (long long) row_diff, (long long) row_ab, (long long) ring_diff, md, klv, same, ta.size(),
                     t1 - t0, t3 - t2, ok ? "" : "  <-- FAIL");
-        std::fflush(stdout);
     }
     if (!err.empty()) {
         std::fprintf(stderr, "rewind check: %s\n", err.c_str());
@@ -5234,7 +5213,7 @@ int check_marks(maya::ds4::Model& m, const std::vector<int>& ids, int n) {
     };
     double kl_again = 0;
     for (size_t i = 0; i < one.again.size() && i < split.again.size(); ++i) kl_again = std::max(kl_again, kl(one.again[i], split.again[i]));
-    std::printf("marks check: %d tokens, %zu restore points (every %d); the last row's logits %s (max diff %.3g, KL "
+    maya::platform::protocol_printf("marks check: %d tokens, %zu restore points (every %d); the last row's logits %s (max diff %.3g, KL "
                 "%.3g), from each point the rest again %s (max diff %.3g, KL %.3g), %d greedy tokens %s; one read %.0f "
                 "ms, stopping at each %.0f ms (each with the reads again)\n",
                 N, at.size(), C, same_last ? "bit for bit" : "DIFFER", diff(one.last, split.last), kl(one.last, split.last),
@@ -5429,7 +5408,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed") cli_seed = std::strtoull(val("--seed").c_str(), nullptr, 10);
         else if (a == "--verbose" || a == "-v") o.verbose = true;
         else if (a == "--version") {
-            std::printf("maya-ds4 %s (build %s)\n", MAYA_RELEASE, MAYA_BUILD_ID);
+            maya::platform::protocol_printf("maya-ds4 %s (build %s)\n", MAYA_RELEASE, MAYA_BUILD_ID);
             return 0;
         }
         else if (a == "--ids") {   // (@FILE: the ids from a file - a long prompt's are more than one argument may hold)
@@ -5688,7 +5667,7 @@ int main(int argc, char** argv) {
             scored += (long long) seq.size() - 1;
             std::fprintf(stderr, "ppl: sequence %d, %zu tokens: %.4f\n", k++, seq.size(), std::exp(s_nll / (double) (seq.size() - 1)));
         }
-        std::printf("perplexity %.4f over %lld tokens of %d sequences\n", scored ? std::exp(nll / (double) scored) : 0.0,
+        maya::platform::protocol_printf("perplexity %.4f over %lld tokens of %d sequences\n", scored ? std::exp(nll / (double) scored) : 0.0,
                     scored, k);
         return 0;
     }
@@ -5893,8 +5872,7 @@ int main(int argc, char** argv) {
                                          std::to_string(at < eager_toks.size() ? eager_toks[at] : -1) + ", replayed " +
                                          std::to_string(at < replayed_toks.size() ? replayed_toks[at] : -1);
         std::fprintf(stderr, "graphs check: %s (%zu tokens)\n", verdict.c_str(), at);
-        std::printf("GC %s %zu %zu\n", same ? "IDENTICAL" : "DIVERGED", eager_toks.size(), replayed_toks.size());
-        std::fflush(stdout);
+        maya::platform::protocol_printf("GC %s %zu %zu\n", same ? "IDENTICAL" : "DIVERGED", eager_toks.size(), replayed_toks.size());
     }
     const bool prof = std::getenv("SAGUARO_DS4_PROFILE") != nullptr;   // (nsys --capture-range=cudaProfilerApi: the decode alone)
     if (prof && rep == reps - 1) cudaProfilerStart();   // (the last pass)
@@ -5914,8 +5892,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             out.push_back(tok);
-            std::printf("%d,", tok);
-            std::fflush(stdout);
+            maya::platform::protocol_printf("%d,", tok);
             if (lk) lk->sfx.append(tok);
             if (tok == 1 || (int) out.size() >= n) break;
             if (got.empty()) {
@@ -5935,7 +5912,7 @@ int main(int argc, char** argv) {
             tok = got.back();
             got.pop_back();
         }
-        std::printf("\n");
+        maya::platform::protocol_printf("\n");
         if (df != nullptr && m.logits(lg)) std::fwrite(lg.data(), 4, lg.size(), df);
         if (lk && lk->windows > lk_w0)
             std::fprintf(stderr, "prompt lookup: %lld rounds, %lld of its %lld drafts kept (in the dspark line's)\n",

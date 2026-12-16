@@ -52,6 +52,7 @@
 #include "maya/kernels/cpu/pool.hpp"
 #include "maya/platform/fatal_trace.hpp"
 #include "maya/platform/host_ram.hpp"
+#include "maya/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the protocol fd - stdout carries only protocol lines)
 #include "maya/program/exit_save.hpp"
 #include "maya/program/session_cap.hpp"
 #include "maya/program/read_beat.hpp"
@@ -141,7 +142,6 @@ namespace k = ik2::k;
 // stdio stream takes stdin's lock, which the --serve reader thread holds while it waits for input, and its static
 // destructors may wait on the GPU while our threads still use it (#1136).
 [[noreturn]] inline void fatal_exit() {
-    std::fflush(stdout);
     std::fflush(stderr);
     std::_Exit(1);
 }
@@ -188,7 +188,7 @@ struct Shards {
             if (!sv->build(first, err)) die(err);
             g_sv = sv.get();
             paths.push_back(first);
-            std::printf("saguaro ik2: Strata pack %s\n", sv->summary().c_str());
+            maya::platform::protocol_printf("saguaro ik2: Strata pack %s\n", sv->summary().c_str());
             return;
         }
         std::vector<std::string> ps{first};
@@ -497,19 +497,19 @@ static void evx_print(double wall_s) {
     const char* names[6] = {"start", "attn", "route", "experts", "rest", "upload"};
     double tot[6] = {0};
     int cnt[6] = {0};
-    std::printf("events (GPU timeline, %d points, wall %.2f s):\n", g_evx_n, wall_s);
+    maya::platform::protocol_printf("events (GPU timeline, %d points, wall %.2f s):\n", g_evx_n, wall_s);
     for (int i = 1; i < g_evx_n; ++i) {
         const double span = t[i] - t[i - 1];
         int k = -1;
         for (int j = 0; j < 6; ++j)
             if (std::strcmp(g_evx_tag[i], names[j]) == 0) k = j;
         if (k >= 0) tot[k] += span, ++cnt[k];
-        if (i <= 25) std::printf("  %7.3f ms %s\n", span, g_evx_tag[i]);
+        if (i <= 25) maya::platform::protocol_printf("  %7.3f ms %s\n", span, g_evx_tag[i]);
     }
-    std::printf("  events totals:");
+    maya::platform::protocol_printf("  events totals:");
     for (int j = 0; j < 6; ++j)
-        if (cnt[j]) std::printf(" %s=%.1f ms (%d)", names[j], tot[j], cnt[j]);
-    std::printf(" | gpu span %.1f ms\n", t[g_evx_n - 1] - t[0]);
+        if (cnt[j]) maya::platform::protocol_printf(" %s=%.1f ms (%d)", names[j], tot[j], cnt[j]);
+    maya::platform::protocol_printf(" | gpu span %.1f ms\n", t[g_evx_n - 1] - t[0]);
 }
 
 struct Prof {
@@ -543,7 +543,7 @@ T* dalloc(size_t n, int line = __builtin_LINE()) {
     if (trace && (trace >= 2 || n * sizeof(T) >= ((size_t) 1 << 20))) {
         size_t f = 0, t = 0;
         cudaMemGetInfo(&f, &t);
-        std::printf("vram trace: line %d, %.3f MiB (the card's free then %.1f MiB)\n", line, n * sizeof(T) / 1048576.0,
+        maya::platform::protocol_printf("vram trace: line %d, %.3f MiB (the card's free then %.1f MiB)\n", line, n * sizeof(T) / 1048576.0,
                     f / 1048576.0);
     }
     return p;
@@ -719,10 +719,9 @@ bool kv_relief(Model& M, size_t bytes, std::string& err, bool note, size_t* gave
                                      " re-reads them)\n",
                              (double) ram / 1048576.0);
                 if (note) {
-                    std::printf("NOTE kv: the parked conversations gave %.2f MiB of host RAM back to a growing"
+                    maya::platform::protocol_printf("NOTE kv: the parked conversations gave %.2f MiB of host RAM back to a growing"
                                 " conversation's K/V (their files stay in the folder)\n",
                                 (double) ram / 1048576.0);
-                    std::fflush(stdout);
                 }
             }
         }
@@ -761,10 +760,9 @@ bool kv_relief(Model& M, size_t bytes, std::string& err, bool note, size_t* gave
                              " ones)\n",
                      (double) dr / 1073741824.0);
         if (note) {
-            std::printf("NOTE kv: the drafter gave its %.2f GiB of VRAM back to a growing conversation's K/V"
+            maya::platform::protocol_printf("NOTE kv: the drafter gave its %.2f GiB of VRAM back to a growing conversation's K/V"
                         " (drafting ends for this run)\n",
                         (double) dr / 1073741824.0);
-            std::fflush(stdout);
         }
         err.clear();
         return true;
@@ -2490,11 +2488,10 @@ void kv_give_back(int live_pos, bool note = false) {
                  gave, gave == 1 ? "" : "s", g_kv_chunk_b >> 20, std::max(live_pos, 0), g_kvc.used, g_kvc.n_total,
                  g_kvc.free(), g_kv_given, fr / 1073741824.0);
     if (note) {
-        std::printf("NOTE kv: gave back %d K / V chunk%s of %zu MiB above position %d: %d of %d committed, %d free"
+        maya::platform::protocol_printf("NOTE kv: gave back %d K / V chunk%s of %zu MiB above position %d: %d of %d committed, %d free"
                     " (%d given back since the load, free %.2f GiB)\n",
                     gave, gave == 1 ? "" : "s", g_kv_chunk_b >> 20, std::max(live_pos, 0), g_kvc.used,
                     g_kvc.n_total, g_kvc.free(), g_kv_given, fr / 1073741824.0);
-        std::fflush(stdout);
     }
 }
 
@@ -2719,10 +2716,9 @@ bool kv_take(Model& M, size_t bytes, std::string& err, bool note, size_t* gave_b
     //  does - the always-log stderr line above is its witness either way; CLI/measure starts stay as quiet here
     //  as they are everywhere else)
     if (note) {
-        std::printf("NOTE kv: the expert tier gave way: %d experts moved to host RAM, %.2f GiB returned to the card"
+        maya::platform::protocol_printf("NOTE kv: the expert tier gave way: %d experts moved to host RAM, %.2f GiB returned to the card"
                     " (free now %.2f GiB); their picks read through the bus until the tier is reloaded\n",
                     n_taken, freed / 1073741824.0, fr2 / 1073741824.0);
-        std::fflush(stdout);
     }
     return true;
 }
@@ -4278,7 +4274,7 @@ bool split_order_lane(const Model& M, size_t budget, const k::LaneCost& cal, con
         split_shares(M, tier, value, where, own, ram, nf);
         t[lane] = split_lane_us(lane == 1, own, ram, visits, c.K, lane ? fe0 : fe, cal.cpu[0], cal.lat, cal.gpu[0]);
     }
-    std::printf("tier order (the split): %s (a token's experts ~%.1f ms in lane parity with whole layers, ~%.1f ms in "
+    maya::platform::protocol_printf("tier order (the split): %s (a token's experts ~%.1f ms in lane parity with whole layers, ~%.1f ms in "
                 "mode A by picks a byte; the PC's calibration)\n", t[1] < 0.95 * t[0] ? "whole layers" : "picks a byte",
                 t[1] / 1000.0, t[0] / 1000.0);
     return t[1] < 0.95 * t[0];
@@ -4892,7 +4888,7 @@ void pfx_reserve(const Model& M, int cap) {
         CU(cudaGetDeviceProperties(&p, d));
         if (std::strcmp(p.name, p0.name) || p.multiProcessorCount != p0.multiProcessorCount || p.major != p0.major ||
             p.minor != p0.minor) {
-            std::printf("prompts: GPU %d (%s) is another kind than GPU 0 - its share of a prompt's experts stays with GPU 0\n",
+            maya::platform::protocol_printf("prompts: GPU %d (%s) is another kind than GPU 0 - its share of a prompt's experts stays with GPU 0\n",
                         d, p.name);
             continue;
         }
@@ -4901,7 +4897,7 @@ void pfx_reserve(const Model& M, int cap) {
         if (cudaMalloc(&Q.mem, off) != cudaSuccess) {
             (void) cudaGetLastError();
             Q.mem = nullptr;
-            std::printf("prompts: GPU %d has no room for a prompt pass's scratch (%.2f GiB) - its share stays with GPU 0\n",
+            maya::platform::protocol_printf("prompts: GPU %d has no room for a prompt pass's scratch (%.2f GiB) - its share stays with GPU 0\n",
                         d, off / 1073741824.0);
             continue;
         }
@@ -5060,10 +5056,9 @@ void pfx_init(Model& M, ExpertCache& EC) {
     std::string links = buf;
     for (int p = 0; p < g_n_peer; ++p)
         if (X.by[p]) std::snprintf(buf, sizeof buf, ", GPU %d %.1f", X.by[p]->dev, X.by[p]->bw / 1e9), links += buf;
-    std::printf("prompts: every GPU of the split runs its share of a pass's experts (%d beside GPU 0; host memory to "
+    maya::platform::protocol_printf("prompts: every GPU of the split runs its share of a pass's experts (%d beside GPU 0; host memory to "
                 "each, all at once: %s GB/s; an expert %.2f ms + %.1f us a row); the rows summed on GPU 0 as one GPU "
                 "sums them (SAGUARO_IK2_PFX=0: GPU 0 alone)\n", n, links.c_str(), X.ca * 1e3, X.cb * 1e6);
-    std::fflush(stdout);
 }
 
 // a layer of a pass: which GPU runs which expert (g_pfx_own); false - GPU 0 all of them
@@ -5892,7 +5887,7 @@ bool two_setup(Model& M, ExpertCache& EC, const std::vector<double>& value, bool
             return val(a) / (double) M.L[a / E].slot_bytes > val(b) / (double) M.L[b / E].slot_bytes;
         });
     if (cand.empty()) {
-        std::printf("two GPUs: GPU 0's tier holds every expert - GPU 0 alone\n");
+        maya::platform::protocol_printf("two GPUs: GPU 0's tier holds every expert - GPU 0 alone\n");
         return false;
     }
     g_held.assign(nE, 0);
@@ -5942,7 +5937,7 @@ bool two_setup(Model& M, ExpertCache& EC, const std::vector<double>& value, bool
     CU(cudaSetDevice(0));
     if (g_n_peer == 0) {
         if (g_peer_want > 1)
-            std::printf("the split: GPU 1 holds no experts - GPU 0 alone (the config's gpu list picks the cards)\n");
+            maya::platform::protocol_printf("the split: GPU 1 holds no experts - GPU 0 alone (the config's gpu list picks the cards)\n");
         return false;
     }
     if (g_n_peer > 1) {   // (which GPU holds which expert, for the takes: k::HeldBy)
@@ -5963,11 +5958,10 @@ bool two_setup(Model& M, ExpertCache& EC, const std::vector<double>& value, bool
         size_t b = 0;
         int n = 0;
         for (int p = 0; p < g_n_peer; ++p) b += g_peer[p].bytes, n += g_peer[p].n_exp;
-        std::printf("the split: %d GPUs - GPU 0 and %d beside it hold %d experts (%.1f GiB, %.0f%% of the profile's picks); "
+        maya::platform::protocol_printf("the split: %d GPUs - GPU 0 and %d beside it hold %d experts (%.1f GiB, %.0f%% of the profile's picks); "
                     "a token's experts on all of them, %s\n", 1 + g_n_peer, g_n_peer, n,
                     b / 1073741824.0, 100.0 * v_got / v_all,
                     g_pfx.want ? "a prompt's on all of them too" : "every prompt on GPU 0");
-        std::fflush(stdout);
     }
     return true;
 }
@@ -6036,10 +6030,9 @@ int split_unpin_plan(Model& M, const std::vector<double>& value) {
     }
     CU(cudaSetDevice(0));
     if (n)
-        std::printf("the split: %d experts (%.1f GiB) for the other GPUs kept out of RAM - copied to them from the "
+        maya::platform::protocol_printf("the split: %d experts (%.1f GiB) for the other GPUs kept out of RAM - copied to them from the "
                     "files (the RAM holds %.1f GiB of experts: %.1f GiB free, SAGUARO_IK2_SPLIT_PIN=1 pins every one)\n", n,
                     b / 1073741824.0, (all - b) / 1073741824.0, av / 1073741824.0);
-    std::fflush(stdout);
     return n;
 #endif
 }
@@ -6068,7 +6061,7 @@ int ram_cap_plan(Model& M, const std::vector<double>& value) {
     g_ram_cap_b = std::max<size_t>(cap, 1);
     g_ram_held_b = std::min(all, cap);
     if (all <= cap) {
-        std::printf("RAM cap %.1f GiB (SAGUARO_IK2_RAM_GB): the experts no GPU holds (%.1f GiB) fit under it\n",
+        maya::platform::protocol_printf("RAM cap %.1f GiB (SAGUARO_IK2_RAM_GB): the experts no GPU holds (%.1f GiB) fit under it\n",
                     cap / 1073741824.0, all / 1073741824.0);
         return 0;
     }
@@ -6091,9 +6084,8 @@ int ram_cap_plan(Model& M, const std::vector<double>& value) {
         Ly.nopin[(size_t) (i % E)] = 1, g_ram_out[(size_t) i] = 1, out += Ly.slot_bytes, ++n;
     }
     g_ram_held_b = kept;
-    std::printf("RAM cap %.1f GiB (SAGUARO_IK2_RAM_GB): %d experts (%.1f GiB) read from the files when picked, %.1f GiB "
+    maya::platform::protocol_printf("RAM cap %.1f GiB (SAGUARO_IK2_RAM_GB): %d experts (%.1f GiB) read from the files when picked, %.1f GiB "
                 "of them in RAM - the cache path\n", cap / 1073741824.0, n, out / 1073741824.0, kept / 1073741824.0);
-    std::fflush(stdout);
     return n;
 #endif
 }
@@ -6128,10 +6120,10 @@ bool two_setup_one(Model& M, ExpertCache& EC, const std::vector<int>& cand, cons
     T.bytes = used;
     if (T.n_exp == 0) {
         if (p == 0 && g_peer_want == 1)
-            std::printf("two GPUs: GPU 1 (%s) has no room for experts (%.1f GiB free) - GPU 0 alone\n", p1.name,
+            maya::platform::protocol_printf("two GPUs: GPU 1 (%s) has no room for experts (%.1f GiB free) - GPU 0 alone\n", p1.name,
                         fr / 1073741824.0);
         else
-            std::printf("the split: GPU %d (%s) has no room for experts (%.1f GiB free) - left out\n", T.dev, p1.name,
+            maya::platform::protocol_printf("the split: GPU %d (%s) has no room for experts (%.1f GiB free) - left out\n", T.dev, p1.name,
                         fr / 1073741824.0);
         CU(cudaSetDevice(0));
         return false;
@@ -6189,7 +6181,7 @@ bool two_setup_one(Model& M, ExpertCache& EC, const std::vector<int>& cand, cons
                       hs && std::atoi(hs), hp && std::atoi(hp), yb, yb, "SAGUARO_IK2_HOST_STAGE", err))
         die(err);
     CU(cudaSetDevice(0));
-    std::printf("%s: GPU %d (%s) holds %d experts (%.1f GiB, %.0f%% of the profile's picks), copied in %.1f s; "
+    maya::platform::protocol_printf("%s: GPU %d (%s) holds %d experts (%.1f GiB, %.0f%% of the profile's picks), copied in %.1f s; "
                 "%s; GPUs of %s\nINFO hand-offs between GPUs: %s\n", g_peer_want == 1 ? "two GPUs" : "the split", T.dev,
                 p1.name, T.n_exp, used / 1073741824.0, 100.0 * v_own / v_all, now() - t0,
                 g_peer_want == 1 ? (g_pfx.want ? "a token's and a prompt's experts on both GPUs"
@@ -6199,7 +6191,6 @@ bool two_setup_one(Model& M, ExpertCache& EC, const std::vector<int>& cand, cons
                 cls0 == cls1 ? "one kind (one GPU's answers)" : "two kinds (each GPU's own kernels; the split kept "
                                                                 "in whole GiB, so it repeats from start to start)",
                 T.link.say.c_str());
-    std::fflush(stdout);
     return true;
 }
 
@@ -6335,10 +6326,9 @@ bool part_setup(const Model& M, const std::vector<char>& tier, const std::vector
         }
     double us_max = 0;
     for (double u : us) us_max = std::max(us_max, u);
-    std::printf("the split: the experts in host memory (%d) fetched in parts by every GPU over its own link at once "
+    maya::platform::protocol_printf("the split: the experts in host memory (%d) fetched in parts by every GPU over its own link at once "
                 "(SAGUARO_IK2_PART=0: whole, each by one GPU) - a miss ~%.0f us (a whole expert %.0f us over one link)\n", n_ram,
                 us_max / nf, us_max);
-    std::fflush(stdout);
     return true;
 }
 
@@ -6443,7 +6433,7 @@ void pfetch_setup(Model& M, const std::vector<char>& tier, const std::vector<dou
         const double t_a = split_lane_us(false, own, ram, visits, K, us, us_cpu, cs.lat, cs.gpu[0]);
         const double t_l = split_lane_us(true, own, ram, visits, K, us0, us_cpu, cs.lat, cs.gpu[0]);
         const bool lane = t_l < 0.95 * t_a;
-        std::printf("decode mode (the split): %s (a token's experts ~%.1f ms with the lane, ~%.1f ms without; the CPU "
+        maya::platform::protocol_printf("decode mode (the split): %s (a token's experts ~%.1f ms with the lane, ~%.1f ms without; the CPU "
                     "lane %.0f us an expert beside the links)\n", lane ? "lane parity" : "A (the lane is not faster here)",
                     t_l / 1000.0, t_a / 1000.0, us_cpu);
         if (!lane) g_lane = false, g_offs.lane.reset();
@@ -6463,9 +6453,8 @@ void pfetch_setup(Model& M, const std::vector<char>& tier, const std::vector<dou
             T.fl = nullptr, T.cnt = nullptr;
         }
         CU(cudaSetDevice(0));
-        std::printf("the split: lane parity - the experts in host memory fetched by GPU 0 and its CPU lane "
+        maya::platform::protocol_printf("the split: lane parity - the experts in host memory fetched by GPU 0 and its CPU lane "
                     "(SAGUARO_IK2_SPLIT_FETCH=1: by every GPU)\n");
-        std::fflush(stdout);
         return;
     }
     const double us_bus0 = us[0];
@@ -6542,9 +6531,8 @@ void pfetch_setup(Model& M, const std::vector<char>& tier, const std::vector<dou
         std::snprintf(b, sizeof b, "; the CPU lane %.0f us an expert beside them", us_cpu);
         say += b;
     }
-    std::printf("the split: the experts in host memory fetched by every GPU over its own link (SAGUARO_IK2_SPLIT_FETCH=0: GPU 0 "
+    maya::platform::protocol_printf("the split: the experts in host memory fetched by every GPU over its own link (SAGUARO_IK2_SPLIT_FETCH=0: GPU 0 "
                 "alone) - %s; the fetch times measured with all GPUs copying at once\n", say.c_str());
-    std::fflush(stdout);
 }
 
 // the look-ahead's streams, events and buffers (at load, after the split): GPU 0's, and each peer's that fetches
@@ -6590,10 +6578,9 @@ void ahead_setup(const Model& M) {
     }
     CU(cudaSetDevice(0));
     g_ahead.on = true;
-    std::printf("look-ahead: the next visit's %d likely picks copied ahead on GPU 0%s (up to %d slots a pool)\n",
+    maya::platform::protocol_printf("look-ahead: the next visit's %d likely picks copied ahead on GPU 0%s (up to %d slots a pool)\n",
                 g_ahead.n, n_peer ? (" and " + std::to_string(n_peer) + " other GPUs").c_str() : "",
                 ahead_cap(g_offs.stage[0], M.c.K));
-    std::fflush(stdout);
 }
 #ifdef MAYA_USE_SYCL
 // the host's copies of a token's misses (at load, after the split and the look-ahead's setup)
@@ -6609,9 +6596,8 @@ void hfetch_setup(const Model& M) {
     g_hf.on = true;
     g_hf.ahead = g_ahead.on && g_ahead.host;
     if (g_hf.ahead) g_ahead.s = g_s;   // (the predictor on the main queue)
-    std::printf("a token's misses: copied by the host beside the experts in VRAM%s (SAGUARO_IK2_HFETCH=0: by a "
+    maya::platform::protocol_printf("a token's misses: copied by the host beside the experts in VRAM%s (SAGUARO_IK2_HFETCH=0: by a "
                 "kernel)\n", g_hf.ahead ? ", the look-ahead's with them" : "");
-    std::fflush(stdout);
 }
 #endif
 
@@ -6643,7 +6629,7 @@ void lend_init(Model& M) {
     CU(cudaEventCreateWithFlags(&g_lend.ready, cudaEventDisableTiming));
     CU(cudaEventCreateWithFlags(&g_lend.from, cudaEventDisableTiming));
     g_lend.on = true;
-    std::printf("kv lending: %zu buffers of %.2f GiB lend their unused rows to experts (given back as the context "
+    maya::platform::protocol_printf("kv lending: %zu buffers of %.2f GiB lend their unused rows to experts (given back as the context "
                 "grows)\n", g_lend.buf.size(), g_lend.buf_bytes / 1073741824.0);
 }
 
@@ -6706,7 +6692,7 @@ void lend_back(Model& M, int p) {
     g_lend.slots.swap(keep);
     for (const auto& sl : drop) g_lend.n_back += sl.state == 2;
     if (getenv("SAGUARO_IK2_LEND_LOG"))
-        std::printf("kv lending: %zu experts given back below position %d (%zu left, from %d up)\n", drop.size(), p,
+        maya::platform::protocol_printf("kv lending: %zu experts given back below position %d (%zu left, from %d up)\n", drop.size(), p,
                     g_lend.slots.size(), g_lend.floor);
 }
 
@@ -6766,7 +6752,7 @@ void lend_grow(Model& M, int end) {
     lend_issue(M);
     g_lend.t_lend += now() - t0;
     if (getenv("SAGUARO_IK2_LEND_LOG"))
-        std::printf("kv lending: %d experts placed (%zu in all, from position %d up)\n", n, g_lend.slots.size(),
+        maya::platform::protocol_printf("kv lending: %d experts placed (%zu in all, from position %d up)\n", n, g_lend.slots.size(),
                     g_lend.floor);
 }
 
@@ -6871,7 +6857,7 @@ void wl_init(Model& M) {
         if (g_wl.ready) cudaEventDestroy(g_wl.ready);
         if (g_wl.st) cudaStreamDestroy(g_wl.st);
         g_wl = WorkLend{};
-        std::printf("work lending: off for this run - the card refused its copy stream; the load goes on without it\n");
+        maya::platform::protocol_printf("work lending: off for this run - the card refused its copy stream; the load goes on without it\n");
         return;
     }
 #else
@@ -6882,10 +6868,10 @@ void wl_init(Model& M) {
     g_wl.check = getenv("SAGUARO_IK2_WLEND_CHECK") && std::atoi(getenv("SAGUARO_IK2_WLEND_CHECK"));
     g_wl.on = true;
     if (!g_wl.reg.empty())
-        std::printf("work lending: %zu runs of the prompt's work buffers (%.2f GiB) hold experts between prompts "
+        maya::platform::protocol_printf("work lending: %zu runs of the prompt's work buffers (%.2f GiB) hold experts between prompts "
                     "(SAGUARO_IK2_WLEND=0: off)\n", g_wl.reg.size(), g_wl.room / 1073741824.0);
     if (hr)
-        std::printf("headroom: SAGUARO_IK2_HEADROOM_MB=%s - the card's free memory above %.0f MiB holds experts too, given back "
+        maya::platform::protocol_printf("headroom: SAGUARO_IK2_HEADROOM_MB=%s - the card's free memory above %.0f MiB holds experts too, given back "
                     "when other programs need it\n", hm, g_wl.hr_floor / 1048576.0);
 }
 
@@ -6938,7 +6924,7 @@ void wl_verify(Model& M) {
         ++g_wl.n_checked;
         if (std::memcmp(a.data(), b.data(), Ly.slot_bytes)) {
             ++g_wl.n_bad;
-            std::printf("work lending: CHECK FAILED - layer %d expert %d in %s at byte %zu\n", sl.key / c.E, e,
+            maya::platform::protocol_printf("work lending: CHECK FAILED - layer %d expert %d in %s at byte %zu\n", sl.key / c.E, e,
                         g_wl.reg[sl.reg].name, sl.lo);
         }
     }
@@ -7181,7 +7167,7 @@ void lane_rows_pick() {
     if (done) return;
     done = true;
     if (const char* e = getenv("SAGUARO_IK2_LANE_ROWS"); e && *e && !ik2::lane::rows_force(e))
-        std::printf("NOTE SAGUARO_IK2_LANE_ROWS=%s not taken: this CPU does not have that form\n", e);
+        maya::platform::protocol_printf("NOTE SAGUARO_IK2_LANE_ROWS=%s not taken: this CPU does not have that form\n", e);
 }
 std::string lane_calib_key(const Model& M, int threads) {
     lane_rows_pick();
@@ -7646,7 +7632,7 @@ bool lane_init(Model& M, const std::string& want, int threads) {
     } else {
         g_lt = ik2::tune::LaneTune{};
     }
-    std::printf("lane parity: the CPU lane on %d threads (%s rows); an expert %.0f / %.0f us on the CPU, %.0f / %.0f us "
+    maya::platform::protocol_printf("lane parity: the CPU lane on %d threads (%s rows); an expert %.0f / %.0f us on the CPU, %.0f / %.0f us "
                 "over the bus, %.0f / %.0f us on the GPU (%s)%s\n",
                 g_offs.lane->active(), ik2::lane::rows_form(), cs.cpu[0], cs.cpu[1], cs.fetch[0], cs.fetch[1],
                 cs.gpu[0], cs.gpu[1],
@@ -8693,8 +8679,7 @@ bool g_err_one = false;   // the single-stream serve loop (ERR + DONE); --parall
                                     "; the engine starts again for the next request)";
     std::fprintf(stderr, "saguaro ik2 serve: %s\n", m.c_str());
     std::fflush(stderr);
-    if (g_err_one) std::printf("\nERR %s\nDONE 0 0 0 0 cancel 0 0 0 0 0\n", m.c_str());
-    std::fflush(stdout);
+    if (g_err_one) maya::platform::protocol_printf("\nERR %s\nDONE 0 0 0 0 cancel 0 0 0 0 0\n", m.c_str());
     std::_Exit(oom ? 4 : 5);
 }
 void watchdog_start() {
@@ -8709,9 +8694,8 @@ void watchdog_start() {
             std::this_thread::sleep_for(std::chrono::seconds(1));
             const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             if (!rule.stalled(g_wd_busy.load(), g_beat.load(), t)) continue;
-            std::printf("END saguaro ik2: no progress for %d s in %s - stopping the engine so the server starts it again "
+            maya::platform::protocol_printf("END saguaro ik2: no progress for %d s in %s - stopping the engine so the server starts it again "
                         "(issue #29; SAGUARO_IK2_WATCHDOG_S)\n", limit, g_wd_stage.load());
-            std::fflush(stdout);
             std::fprintf(stderr, "saguaro ik2 serve: no progress for %d s during a request, stuck in %s - stopping the "
                                  "engine so the server starts it again (issue #29, #539; SAGUARO_IK2_WATCHDOG_S)\n",
                          limit, g_wd_stage.load());
@@ -9760,7 +9744,7 @@ void tp_init(Model& M, int chunk) {
     for (int m = 0; m < N; ++m) {
         use_dev(m);
         CU(cudaMemGetInfo(&fr, &tot));
-        std::printf("tensor parallel: GPU %d %.1f GiB free\n", m, fr / 1073741824.0);
+        maya::platform::protocol_printf("tensor parallel: GPU %d %.1f GiB free\n", m, fr / 1073741824.0);
     }
     use_dev(0);
 }
@@ -11476,7 +11460,7 @@ int check_sampling() {
             const double p = chi_p(chi, df);
             const bool ok = p > 1e-4 && outside == 0;
             fails += !ok;
-            std::printf("check sampling: temperature %.1f top_p %.2f top_k %d, %s: chi-square %.1f (%d df), p %.3g, "
+            maya::platform::protocol_printf("check sampling: temperature %.1f top_p %.2f top_k %d, %s: chi-square %.1f (%d df), p %.3g, "
                         "drafts kept %.1f%%%s - %s\n", sc.temp, sc.top_p, sc.top_k,
                         dk == 3 ? "plain pick" : dk == 0 ? "the likeliest draft" : dk == 1 ? "a less likely draft"
                         : dk == 2 ? "an impossible draft" : dk == 4 ? "the noise's draw" : "a draft drawn with the same noise",
@@ -11484,13 +11468,13 @@ int check_sampling() {
                         ok ? "ok" : "FAIL");
         }
     }
-    std::printf(fails ? "check sampling: FAILED (%d)\n" : "check sampling: the distribution is kept\n", fails);
+    maya::platform::protocol_printf(fails ? "check sampling: FAILED (%d)\n" : "check sampling: the distribution is kept\n", fails);
     return fails ? 1 : 0;
 }
 
 void check_preview(int n_gpu, bool serve) {
     auto refuse = [&](const std::string& m) {   // (--serve: the server prints a NOTE line)
-        if (serve) std::printf("NOTE saguaro ik2: %s\n", m.c_str()), std::fflush(stdout);
+        if (serve) maya::platform::protocol_printf("NOTE saguaro ik2: %s\n", m.c_str());
         die(m);
     };
     const bool force = getenv("SAGUARO_IK2_UNSUPPORTED") && std::atoi(getenv("SAGUARO_IK2_UNSUPPORTED"));
@@ -11554,10 +11538,9 @@ void check_preview(int n_gpu, bool serve) {
                                 std::to_string(p.minor) + ")";
         if (p.major < 6) refuse(gpu + " is too old: saguaro-ik2 needs an NVIDIA GPU of sm_60 (Pascal) or newer");
         if (p.major == 6) {   // (Pascal: second-class support - no tensor cores, k::arch_class 60's scalar kernels)
-            std::printf("NOTE saguaro ik2: %s is a Pascal GPU (second-class support): no tensor cores, so a token's "
+            maya::platform::protocol_printf("NOTE saguaro ik2: %s is a Pascal GPU (second-class support): no tensor cores, so a token's "
                         "attention and experts run on the scalar kernels, prompts on cuBLAS (dense projections Sgemm over F32 upcasts, experts FP16), and drafting runs on the "
                         "verify window's own kernels (SAGUARO_IK2_PASCAL_BLOCK=0: off)\n", gpu.c_str());
-            std::fflush(stdout);
         }
 #endif
         CU(cudaSetDevice(d));
@@ -11859,12 +11842,11 @@ void pin_ram_check(size_t need, const char* what, const char* more) {
     if (tot > 0 && (long long) need + (1LL << 30) > tot && !(getenv("SAGUARO_IK2_UNSUPPORTED") && std::atoi(getenv("SAGUARO_IK2_UNSUPPORTED")))) {
         std::snprintf(m, sizeof m, "%s and this PC has %.1f GiB in all: a smaller context (--max-context), %s or more "
                       "RAM (SAGUARO_IK2_UNSUPPORTED=1 tries anyway)", w, tot / 1073741824.0, more);
-        std::printf("NOTE saguaro ik2: %s\n", m), std::fflush(stdout);
+        maya::platform::protocol_printf("NOTE saguaro ik2: %s\n", m);
         die(m);
     }
-    std::printf("NOTE saguaro ik2: %s, %.1f GiB is free now - other programs' memory may have to make room (the load may "
+    maya::platform::protocol_printf("NOTE saguaro ik2: %s, %.1f GiB is free now - other programs' memory may have to make room (the load may "
                 "run out of memory)\n", w, av / 1073741824.0);
-    std::fflush(stdout);
 }
 // an expert without its copy in RAM (nopin: GPU 0's tier, or split_unpin_plan's) given one from where the files are
 // mapped, its pages pinned as hot_pin_copy's (those it shares with a neighbour that has a copy are pinned already);
@@ -11930,9 +11912,8 @@ void split_pin_rest(Model& M, ExpertCache& EC) {
             die("the split: an expert no GPU took could not be pinned (SAGUARO_IK2_SPLIT_PIN=1: every one pinned at the load)");
         pinned += p;
     }
-    std::printf("the split: %zu experts no GPU took (%.1f GiB) read and pinned after it\n", rest.size(),
+    maya::platform::protocol_printf("the split: %zu experts no GPU took (%.1f GiB) read and pinned after it\n", rest.size(),
                 pinned / 1073741824.0);
-    std::fflush(stdout);
 }
 // up to n of the plan's swaps: the GPUs idle, each pair's hot expert into its cold one's slot or block (GPU 0's cold
 // one copied to RAM first where it has no copy there), every GPU's copies at once, then the tables
@@ -12052,7 +12033,7 @@ void hot_init(Model& M, const std::string& model, const std::vector<double>& pro
     }
     g_hot.pool = pool;
     if (!any) {
-        std::printf("hot: nothing to move (no layer holds some of its experts in VRAM and the rest in RAM)\n");
+        maya::platform::protocol_printf("hot: nothing to move (no layer holds some of its experts in VRAM and the rest in RAM)\n");
         return;
     }
     g_hot.ptab.assign((size_t) g_n_peer, std::vector<const uint8_t*>((size_t) nE, nullptr));
@@ -12109,14 +12090,13 @@ void hot_init(Model& M, const std::string& model, const std::vector<double>& pro
         const size_t n = g_hot.plan.size();
         const double t0 = now();
         while (g_hot.next < g_hot.plan.size()) hot_do(M, 64);
-        std::printf("hot: the experts in VRAM follow the answers (SAGUARO_IK2_HOT=0: fixed) - warm start from %s: %lld of %zu "
+        maya::platform::protocol_printf("hot: the experts in VRAM follow the answers (SAGUARO_IK2_HOT=0: fixed) - warm start from %s: %lld of %zu "
                     "planned swaps in %.1f s (%lld RAM copies of GPU 0's experts)\n", g_hot.file.c_str(), g_hot.swaps,
                     n, now() - t0, g_hot.n_host);
     } else
-        std::printf("hot: the experts in VRAM follow the answers (SAGUARO_IK2_HOT=0: fixed) - learning from this start's "
+        maya::platform::protocol_printf("hot: the experts in VRAM follow the answers (SAGUARO_IK2_HOT=0: fixed) - learning from this start's "
                     "answers, kept in %s\n", g_hot.file.empty() ? "no file" : g_hot.file.c_str());
     g_hot.plan.clear(), g_hot.next = 0;
-    std::fflush(stdout);
 }
 // between requests (the serve loop's wait): this request's picks into the scores and the plan, then swaps a few at a
 // time until a line comes (after SAGUARO_IK2_HOT_MIN_MS at least: by default a hundredth of the last request's time, at most
@@ -12228,6 +12208,11 @@ int main(int argc, char** argv) {
         }
         else die("unknown argument " + a);
     }
+    // PLAN-p1-stdout-swap: serve's first act - the protocol fd is the real stdout's dup, and fd 1 goes to stderr,
+    // so a stray printf from here on (or from linked code) cannot corrupt a line the server reads.  (Ik2 says where
+    // the model went on its stdout too - the server's head lines - so those go through the writer as well: every
+    // stdout write in this file is one.)
+    if (serve) maya::platform::protocol_init();
     g_depth = getenv("SAGUARO_IK2_DEPTH") ? std::max(0, std::atoi(getenv("SAGUARO_IK2_DEPTH"))) : 0;   // (tests: a long context's speed without its prompt)
     g_kv_start = getenv("SAGUARO_IK2_KV_START") ? std::max(0, std::atoi(getenv("SAGUARO_IK2_KV_START")))
                                                 : ik2plan::kKvStartDefault;   // (P125e a1: the committed K/V of the global layers)
@@ -12237,7 +12222,7 @@ int main(int argc, char** argv) {
     if (drafting == "off") draft_path.clear();
     g_lookup = drafting != "off" && !(getenv("SAGUARO_IK2_LOOKUP") && !std::atoi(getenv("SAGUARO_IK2_LOOKUP")));
     if (g_par > 1 && serve && (!draft_path.empty() || g_lookup)) {   // (a drafter's state is one conversation's)
-        std::printf("NOTE saguaro ik2: drafting off with --parallel %d (several conversations decode together)\n", g_par);
+        maya::platform::protocol_printf("NOTE saguaro ik2: drafting off with --parallel %d (several conversations decode together)\n", g_par);
         draft_path.clear(), g_lookup = false, drafting = "off";
     }
     g_prof = getenv("SAGUARO_IK2_PROF") && std::atoi(getenv("SAGUARO_IK2_PROF"));
@@ -12285,7 +12270,7 @@ int main(int argc, char** argv) {
     // --tp N: tensor parallel over N GPUs (the visible ones, in order) - each holds 1/N of every layer's heads and
     // experts' width and of the K / V cache, the two partial sums of a layer visit added over peer copies
     auto tp_refuse = [&](const std::string& m) {   // (--serve: the server's NOTE line too)
-        if (serve) std::printf("NOTE saguaro ik2: %s\n", m.c_str()), std::fflush(stdout);
+        if (serve) maya::platform::protocol_printf("NOTE saguaro ik2: %s\n", m.c_str());
         die(m);
     };
     if (g_tpn < 1 || g_tpn > 8) tp_refuse("--tp: 1 to 8 GPUs");
@@ -12306,7 +12291,7 @@ int main(int argc, char** argv) {
         if (g_par > 1) tp_refuse("--tp with --parallel > 1 (not yet)");
         if (g_kv_stream == 1) tp_refuse("--tp with --kv-streaming on");
         g_kv_stream = 0;
-        if (!draft_path.empty() || g_lookup) std::printf("NOTE saguaro ik2: drafting off with --tp\n");
+        if (!draft_path.empty() || g_lookup) maya::platform::protocol_printf("NOTE saguaro ik2: drafting off with --tp\n");
         draft_path.clear(), g_lookup = false, drafting = "off";
     }
     check_preview(n_gpu, serve);
@@ -12343,7 +12328,7 @@ int main(int argc, char** argv) {
         CU(cudaGetDeviceProperties(&pr, d));
         if (pr.integrated && d == 0 && want < tot) {   // (an APU: the cap above, no ballast)
             g_emu_cap = want, g_emu_free0 = fr;
-            std::printf("SAGUARO_IK2_VRAM_GB=%s: GPU %d (an APU) as a card of %.1f GiB (its free figures capped)\n", vg, d,
+            maya::platform::protocol_printf("SAGUARO_IK2_VRAM_GB=%s: GPU %d (an APU) as a card of %.1f GiB (its free figures capped)\n", vg, d,
                         want / 1073741824.0);
             continue;
         }
@@ -12351,7 +12336,7 @@ int main(int argc, char** argv) {
         if (want < tot) {
             void* ballast = nullptr;
             CU(cudaMalloc(&ballast, tot - want));
-            std::printf("SAGUARO_IK2_VRAM_GB=%s: GPU %d as a card of %.1f GiB (%.1f GiB held back)\n", vg, d,
+            maya::platform::protocol_printf("SAGUARO_IK2_VRAM_GB=%s: GPU %d as a card of %.1f GiB (%.1f GiB held back)\n", vg, d,
                         want / 1073741824.0, (tot - want) / 1073741824.0);
         }
     }
@@ -12429,13 +12414,13 @@ int main(int argc, char** argv) {
                 std::to_string(c.F) + " do not divide by " + std::to_string(N));
         if ((c.H / N) * c.D % 128) die("--tp " + std::to_string(N) + ": a member's output projection is not whole 128-value rows");
         c.H /= N, c.KV /= N, c.F /= N, c.tp_n = N;
-        std::printf("tensor parallel over %d GPUs: each %d query heads, %d K / V heads, experts %d wide\n", N, c.H, c.KV, c.F);
+        maya::platform::protocol_printf("tensor parallel over %d GPUs: each %d query heads, %d K / V heads, experts %d wide\n", N, c.H, c.KV, c.F);
     }
     const int n_sliding = (int) std::count(c.sliding.begin(), c.sliding.end(), true);
-    std::printf("saguaro ik2: %d layers (%d sliding), %d experts (%d a token), width %d, vocab %d; %zu shards\n",
+    maya::platform::protocol_printf("saguaro ik2: %d layers (%d sliding), %d experts (%d a token), width %d, vocab %d; %zu shards\n",
                 c.n_layer, n_sliding, c.E, c.K, c.C, c.n_vocab, S.files.size());
     if (c.n_pass > 1) {
-        std::printf("looped: layers %d .. %d run %d times - %d layer visits a token; message gates of rank %d\n", c.core0,
+        maya::platform::protocol_printf("looped: layers %d .. %d run %d times - %d layer visits a token; message gates of rank %d\n", c.core0,
                     c.core1 - 1, c.n_pass, c.n_visit, c.rank);
         // if (n_gpu != 1) die("a looped model: one GPU so far (--gpus 1)");
         if (!draft_path.empty() && (c.C != 2304 || c.n_visit != 48)) die("--draft: a looped model other than Inkling-2-Mini");
@@ -12524,7 +12509,7 @@ int main(int argc, char** argv) {
         CU(cudaEventCreateWithFlags(&g_tp_h[0], cudaEventDisableTiming));
         CU(cudaSetDevice(1));
         CU(cudaEventCreateWithFlags(&g_tp_h[1], cudaEventDisableTiming));
-        std::printf("%s over 2 GPUs (peer access %s)\n", g_tp ? "experts tensor-parallel" : "expert parallel",
+        maya::platform::protocol_printf("%s over 2 GPUs (peer access %s)\n", g_tp ? "experts tensor-parallel" : "expert parallel",
                     p01 && p10 ? "on" : "off: copies through the host");
     }
     if (g_tpn > 1) {   // every pair of members a tested peer copy: the sums are copies inside a token's CUDA graph
@@ -12548,7 +12533,7 @@ int main(int argc, char** argv) {
         if (!lk.all_peer)
             die("--tp " + std::to_string(N) + ": every pair of its GPUs needs peer access (" + lk.say +
                 ") - on a PC whose GPUs are peers only in pairs, --tp 2 over one pair (CUDA_VISIBLE_DEVICES)");
-        std::printf("tensor parallel: %s\n", lk.say.c_str());
+        maya::platform::protocol_printf("tensor parallel: %s\n", lk.say.c_str());
         CU(cudaSetDevice(0));
     }
     use_dev(0);
@@ -12585,7 +12570,7 @@ int main(int argc, char** argv) {
         if (draft_choice >= 0) {
             if (draft_choice < 2) draft_path.clear();
             g_lookup = g_lookup && (draft_choice == 1 || draft_choice == 3);
-            std::printf("drafting: %s - the fastest on this PC (measured %s: no drafting %.1f, the prompt lookup %.1f, "
+            maya::platform::protocol_printf("drafting: %s - the fastest on this PC (measured %s: no drafting %.1f, the prompt lookup %.1f, "
                         "the drafter %.1f, both %.1f tokens/s)\n", kDraftNames[draft_choice], date.c_str(), tps[0],
                         tps[1], tps[2], tps[3]);
         }
@@ -12603,7 +12588,7 @@ int main(int argc, char** argv) {
     g_block_split = getenv("SAGUARO_IK2_BLOCK_SPLIT") && std::atoi(getenv("SAGUARO_IK2_BLOCK_SPLIT"));
     if (g_block_exact && !k::experts_block_exact()) {   // (SAGUARO_IK2_EXPERT_MMA_SPLIT* not the defaults: no exact window)
         if (!draft_path.empty())
-            std::printf("INFO saguaro ik2: drafting off - SAGUARO_IK2_EXPERT_MMA_SPLIT / _DOWN are not 8 / 4, and the verify "
+            maya::platform::protocol_printf("INFO saguaro ik2: drafting off - SAGUARO_IK2_EXPERT_MMA_SPLIT / _DOWN are not 8 / 4, and the verify "
                         "window would then change the answers\n");
         g_block = false;
     }
@@ -12650,13 +12635,12 @@ int main(int argc, char** argv) {
         // (Pascal: no window kernels; Volta: the exact window only - SAGUARO_IK2_BLOCK_EXACT=0's tiles need Turing's mma)
         if (win_off && (!draft_path.empty() || g_lookup)) {
             if (cls < 70)
-                std::printf("NOTE saguaro ik2: drafting off - on this GPU (sm_%d class) the verify window does not have "
+                maya::platform::protocol_printf("NOTE saguaro ik2: drafting off - on this GPU (sm_%d class) the verify window does not have "
                             "the one-token path's kernels (SAGUARO_IK2_PASCAL_BLOCK=0, SAGUARO_IK2_BLOCK_EXACT=0, or a "
                             "newer GPU beside this one); plain decoding\n", cls);
             else
-                std::printf("NOTE saguaro ik2: drafting off - SAGUARO_IK2_BLOCK_EXACT=0's verify window needs Turing or "
+                maya::platform::protocol_printf("NOTE saguaro ik2: drafting off - SAGUARO_IK2_BLOCK_EXACT=0's verify window needs Turing or "
                             "newer (this GPU: sm_70 class); plain decoding\n");
-            std::fflush(stdout);
             draft_path.clear(), g_lookup = false;
             g_block = false;
         }
@@ -12738,9 +12722,9 @@ int main(int argc, char** argv) {
         // in RAM are pinned: never more than the RAM has free.
         // (KV streaming: one GPU only - off on two GPUs (the split's GPU 1 rows), the CPU lane off beside it below)
         if (g_kv_stream == 1 && g_two.want)
-            std::printf("NOTE KV streaming is off on two GPUs (--kv-streaming on not taken): the cache stays in VRAM\n");
+            maya::platform::protocol_printf("NOTE KV streaming is off on two GPUs (--kv-streaming on not taken): the cache stays in VRAM\n");
         if (g_kv_stream == 1 && g_kv_q4)
-            std::printf("NOTE --kv-streaming on not taken with SAGUARO_IK2_KV=q4: the Q4 rows stream by their own share "
+            maya::platform::protocol_printf("NOTE --kv-streaming on not taken with SAGUARO_IK2_KV=q4: the Q4 rows stream by their own share "
                         "(SAGUARO_IK2_KV_STREAM, SAGUARO_IK2_KV_VRAM_MB)\n");
         if (g_kv_stream != 0 && !g_two.want && !g_kv_q4) {
             const size_t eb = g_kv_fp8 ? 1 : 2, vis_b = (size_t) ctx * c.KV * c.D * eb * 2;
@@ -12801,13 +12785,13 @@ int main(int argc, char** argv) {
                                   all_exp ? "4 GiB for the system" : "the experts and 4 GiB for the system",
                                   ram / (double) GiB);
                     if (g_kv_stream == 1) die(nb);
-                    std::printf("NOTE %s; streaming not taken\n", nb);
+                    maya::platform::protocol_printf("NOTE %s; streaming not taken\n", nb);
                     host_n = 0;
                 } else {
                     kv_b = slide_b + (size_t) (n_full - host_n) * vis_b + ring_b;
                     fits = all_exp;
                     g_ring_rows = ring_rows;
-                    std::printf("INFO kv_streaming=on kv_resident=%d kv_host_gb=%.2f: %d of %d full-attention visits' "
+                    maya::platform::protocol_printf("INFO kv_streaming=on kv_resident=%d kv_host_gb=%.2f: %d of %d full-attention visits' "
                                 "K / V in RAM, %d in VRAM (one of them the prompts' staging pair, %.2f GiB) + a ring of "
                                 "%.2f GiB%s\n",
                                 n_full - host_n, host_b / (double) GiB, host_n, n_full, n_full - host_n,
@@ -12860,19 +12844,18 @@ int main(int argc, char** argv) {
             kv_b = kv_b_start;
             fits = true;
             if (g_kv_vmm)
-                std::printf("NOTE context: the global layers' K / V is laid out for the first %d positions of the %d "
+                maya::platform::protocol_printf("NOTE context: the global layers' K / V is laid out for the first %d positions of the %d "
                             "the ceiling allows (SAGUARO_IK2_KV_START) as growable chunks of %d - a conversation "
                             "commits the chunks it writes and runs to the ceiling; the experts keep the freed "
                             "%.1f GiB instead of leaving VRAM (SAGUARO_IK2_KV_START=%d or 0 keeps the ceiling's "
                             "layout)\n",
                             kv_com, ctx, ik2plan::kKvChunkPos, freed, ctx);
             else
-                std::printf("NOTE context: the global layers' K / V is laid out for the first %d positions of the %d "
+                maya::platform::protocol_printf("NOTE context: the global layers' K / V is laid out for the first %d positions of the %d "
                             "the ceiling allows (SAGUARO_IK2_KV_START) - the experts keep the freed %.1f GiB instead "
                             "of leaving VRAM; conversations run to %d until the cache can grow into the ceiling "
                             "(SAGUARO_IK2_KV_START=%d or 0 keeps the ceiling's layout)\n",
                             kv_com, ctx, freed, kv_com, ctx);
-            std::fflush(stdout);
             if (!g_kv_vmm)
                 std::fprintf(stderr, "saguaro ik2: no %s on this GPU - the global layers' K / V stays one "
                                      "allocation of %d positions and conversations run to it (the elastic start's "
@@ -12884,7 +12867,7 @@ int main(int argc, char** argv) {
         if (g_two.want) {
             const char* tw = getenv("SAGUARO_IK2_TWO");
             if (fits && !(tw && std::atoi(tw)) && off_set != 1) {
-                std::printf("%s: GPU 0 holds every expert - they all stay there and %s not used (the "
+                maya::platform::protocol_printf("%s: GPU 0 holds every expert - they all stay there and %s not used (the "
                             "resident path; SAGUARO_IK2_TWO=1: the split anyway)\n", g_peer_want == 1 ? "two GPUs" : "the split",
                             g_peer_want == 1 ? "GPU 1 is" : "the other GPUs are");
                 g_two.want = false;
@@ -12911,19 +12894,19 @@ int main(int argc, char** argv) {
         //  late pins and the cache path - one T4, Inkling 2 Mini: dynamic 43 tok/s, cache path 33, fixed tier 15)
         if (g_off_dynamic && ram_cap_set() && !(dyn_env && *dyn_env) && !S.sv) {   // (a Strata pack: no late pins)
             if (ram_cap_gib() * 1073741824.0 >= (double) exp_b) {
-                std::printf("RAM cap %.1f GiB (SAGUARO_IK2_RAM_GB): every expert (%.1f GiB) fits under it - the dynamic GPU "
+                maya::platform::protocol_printf("RAM cap %.1f GiB (SAGUARO_IK2_RAM_GB): every expert (%.1f GiB) fits under it - the dynamic GPU "
                             "cache stays\n", ram_cap_gib(), exp_b / 1073741824.0);
             } else {
                 g_off_dynamic = false;
                 g_ram_forced = true;
-                std::printf("NOTE saguaro ik2: SAGUARO_IK2_RAM_GB - the cache path instead of the dynamic GPU cache (it pins "
+                maya::platform::protocol_printf("NOTE saguaro ik2: SAGUARO_IK2_RAM_GB - the cache path instead of the dynamic GPU cache (it pins "
                             "every expert; same bits, SAGUARO_IK2_OFF_DYNAMIC=1 keeps it and ignores the cap)\n");
             }
         }
 #endif
 #ifdef MAYA_USE_HIP   // (AMD: the offload path where the experts do not fit - checked on an RX 9070 XT, gfx1201)
         if (g_off_want && off_set != 1)
-            std::printf("NOTE saguaro ik2: AMD - the offload path (checked on RDNA 4, gfx1201; SAGUARO_IK2_OFF=0: the "
+            maya::platform::protocol_printf("NOTE saguaro ik2: AMD - the offload path (checked on RDNA 4, gfx1201; SAGUARO_IK2_OFF=0: the "
                         "cache path instead)\n");
 #endif
         if (g_off_want) g_dense_q8 = true;
@@ -12945,7 +12928,7 @@ int main(int argc, char** argv) {
                 const size_t par = serve && g_par > 1 ? (size_t) (g_par - 1) * slide_vis * (ring(c2) - ring(chunk)) * kv_row : 0;
                 const size_t extra = (size_t) (c2 - chunk) * (640 << 10) + par;
                 if (exp_b + dense_b + kv_b + reserve + extra + ((size_t) 1 << 29) <= fr0) {
-                    std::printf("prompt chunk: %d (%s; every expert stays in VRAM)\n", c2,
+                    maya::platform::protocol_printf("prompt chunk: %d (%s; every expert stays in VRAM)\n", c2,
                                 chunk_set == 2 ? "--chunk auto" : "Pascal's default");
                     chunk = c2;
                     chunk_extra = extra;
@@ -12953,7 +12936,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        std::printf("experts %.1f GiB, dense weights %.1f GiB as blocks, K / V cache %.1f GiB, %.1f GiB free: %s\n",
+        maya::platform::protocol_printf("experts %.1f GiB, dense weights %.1f GiB as blocks, K / V cache %.1f GiB, %.1f GiB free: %s\n",
                     exp_b / 1073741824.0, dense_b / 1073741824.0, kv_b / 1073741824.0, fr0 / 1073741824.0,
                     fits && !g_off_want ? "every expert stays in VRAM"
                     : g_off_want ? "the experts in host memory, a tier of them in VRAM, the rest fetched by the GPU"
@@ -12978,7 +12961,7 @@ int main(int argc, char** argv) {
             def("SAGUARO_IK2_DRAFT_SNAP", "1");
 #ifdef MAYA_USE_HIP
             if (g_off_want && g_draft_force < 2) {
-                std::printf("NOTE saguaro ik2: drafting off - on AMD's offload layout drafting measured slower than "
+                maya::platform::protocol_printf("NOTE saguaro ik2: drafting off - on AMD's offload layout drafting measured slower than "
                             "plain decoding (SAGUARO_IK2_DRAFT_FORCE=2: drafting anyway)\n");
                 draft_path.clear(), g_lookup = false;
             } else if (g_fast_want) {
@@ -13030,7 +13013,7 @@ int main(int argc, char** argv) {
                 need = draft_room(draft_path, g_kv_commit, chunk, c, head_rows, true);
             }
             if (why.empty() && room_ok(need, why, !model_drafter)) {
-                std::printf("drafting: %s, %.2f GiB of VRAM beside the model%s\n",
+                maya::platform::protocol_printf("drafting: %s, %.2f GiB of VRAM beside the model%s\n",
                             model_drafter ? (g_lookup ? "the drafter and the prompt lookup" : "the drafter")
                                           : "the prompt lookup", need / 1073741824.0,
                             g_off_dynamic ? " (the tier's budget yields it)"
@@ -13038,14 +13021,13 @@ int main(int argc, char** argv) {
                 if (g_off_dynamic && !model_drafter) g_lookup_room = need;
                 break;
             }
-            std::printf("NOTE saguaro ik2: %s left out (%.2f GiB): %s\n", model_drafter ? "the drafter" : "the prompt lookup",
+            maya::platform::protocol_printf("NOTE saguaro ik2: %s left out (%.2f GiB): %s\n", model_drafter ? "the drafter" : "the prompt lookup",
                         need / 1073741824.0, why.c_str());
             if (model_drafter) draft_path.clear();
             else g_lookup = false;
         }
-        std::fflush(stdout);
     } else if (!draft_path.empty() || g_lookup) {
-        std::printf("NOTE saguaro ik2: drafting off - it runs on one GPU with every expert in VRAM, not here\n");
+        maya::platform::protocol_printf("NOTE saguaro ik2: drafting off - it runs on one GPU with every expert in VRAM, not here\n");
         draft_path.clear(), g_lookup = false;
     }
 
@@ -13105,7 +13087,7 @@ int main(int argc, char** argv) {
             for (auto& x : w) x *= 1.0f / std::sqrt(9.0f);
         return w;
     };
-    std::printf("layout: %s\n", rw ? "unsloth's GGUF_shard_rewrite (llama.cpp master)" : "llama.cpp PR #32187");
+    maya::platform::protocol_printf("layout: %s\n", rw ? "unsloth's GGUF_shard_rewrite (llama.cpp master)" : "llama.cpp PR #32187");
     struct ExpJob {
         int l;
         std::string name;   // a tensor read whole into pinned memory
@@ -13478,12 +13460,11 @@ int main(int argc, char** argv) {
                 kv_vram += (size_t) Vi.kv_cap * KD * (g_kv_fp8 ? 1 : 2) * 2;
             }
         }
-        std::printf("kv cache: %s (%.2f GiB VRAM%s across %d layer%s)\n",
+        maya::platform::protocol_printf("kv cache: %s (%.2f GiB VRAM%s across %d layer%s)\n",
                     g_kv_q4 ? (kv_host ? "INT4 Q4_32 + host-stream" : "INT4 Q4_32") : (g_kv_fp8 ? "FP8 E4M3" : "FP16"),
                     kv_vram / 1073741824.0,
                     kv_host ? (" + " + std::to_string((int) ((kv_host + (1 << 19)) >> 20)) + " MiB pinned-host").c_str() : "",
                     c.n_visit, c.n_pass > 1 ? " visits" : "s");
-        std::fflush(stdout);
         // (and what it measured, not what it planned: the committed bytes and the ceiling's address range
         //  behind them, per the review's 11-28 ask to print the VRAM each allocation takes at the load)
         std::string kv_extra;
@@ -13524,9 +13505,8 @@ int main(int argc, char** argv) {
             const size_t took = f_dense0[d] > fr ? f_dense0[d] - fr : 0, kv = kv_vram(d, nullptr);
             g_vparts[d].weights = took > kv ? took - kv : 0, g_vparts[d].measured = true;
         }
-        std::printf("dense weights in VRAM: %.1f s; GPU %d: %.1f GiB of %.1f free\n", now() - t_dense, d,
+        maya::platform::protocol_printf("dense weights in VRAM: %.1f s; GPU %d: %.1f GiB of %.1f free\n", now() - t_dense, d,
                     fr / 1073741824.0, tot / 1073741824.0);
-        std::fflush(stdout);
     }
 
     // the experts into pinned host memory: the allocations, then the reads, several files at once.  SAGUARO_IK2_HOST=mmap:
@@ -13586,8 +13566,7 @@ int main(int argc, char** argv) {
                         : "every expert is pinned at the load (SAGUARO_IK2_PIN_ALL / TIER_MIN / ALLOC=hostalloc, "
                           "or no host registration)";
 #endif
-        std::printf("NOTE saguaro ik2: SAGUARO_IK2_RAM_GB is ignored: %s\n", why);
-        std::fflush(stdout);
+        maya::platform::protocol_printf("NOTE saguaro ik2: SAGUARO_IK2_RAM_GB is ignored: %s\n", why);
     }
     if (host_mmap) {
         if (g_pool) die("SAGUARO_IK2_HOST=mmap with the CPU lane");
@@ -13618,8 +13597,7 @@ int main(int argc, char** argv) {
                 ::madvise((void*) a0, (size_t) p - a0 + tensor_bytes(*S.info(J.name)), MADV_WILLNEED);
             }
         }
-        std::printf("experts: read where the files are mapped (SAGUARO_IK2_HOST=mmap)\n");
-        std::fflush(stdout);
+        maya::platform::protocol_printf("experts: read where the files are mapped (SAGUARO_IK2_HOST=mmap)\n");
     } else if (pin_later) {
         pin.blocks.resize(c.n_layer);
         for (int l = 0; l < c.n_layer; ++l) {
@@ -13648,9 +13626,8 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < J.roles.size(); ++i)
                 Ly.fh[J.roles[i]] = p + i * Ly.eb[J.roles[i]], Ly.fstride[J.roles[i]] = per;
         }
-        std::printf("experts: %.1f GiB, pinned once the VRAM tier is planned (only the ones it does not hold)\n",
+        maya::platform::protocol_printf("experts: %.1f GiB, pinned once the VRAM tier is planned (only the ones it does not hold)\n",
                     host_total / 1073741824.0);
-        std::fflush(stdout);
     } else {
         // Pinned host memory: anonymous mappings read into and then registered with CUDA, a layer as soon as its
         // reads are done (323 GiB in ~60 s from VAST); SAGUARO_IK2_ALLOC=hostalloc: cudaHostAlloc instead, which pins at
@@ -13803,14 +13780,13 @@ int main(int argc, char** argv) {
                              reg_fail);
         }
         if (use_mmap_reg) {
-            std::printf("experts in pinned (mmap+register) memory: %.1f GiB; allocating %.1f s, reading %.1f s "
+            maya::platform::protocol_printf("experts in pinned (mmap+register) memory: %.1f GiB; allocating %.1f s, reading %.1f s "
                         "(%.2f GiB/s), pinning %.1f s\n",
                         host_total / 1073741824.0, t_alloc, t_read, host_total / 1073741824.0 / t_read, t_pin);
         } else {
-            std::printf("experts in pinned memory: %.1f GiB; allocating %.1f s, reading %.1f s (%.2f GiB/s)\n",
+            maya::platform::protocol_printf("experts in pinned memory: %.1f GiB; allocating %.1f s, reading %.1f s (%.2f GiB/s)\n",
                         host_total / 1073741824.0, t_alloc, t_read, host_total / 1073741824.0 / t_read);
         }
-        std::fflush(stdout);
     }
 
     // (GPU 0's free memory before drafting's allocations below - the head's FP16 copy, the convs' records, the Q6_K
@@ -13894,7 +13870,7 @@ int main(int argc, char** argv) {
         // SAGUARO_IK2_SUP=N: tokens a layer-major prefill pass (each pass streams every expert not in the cache once)
         if (W.T_sup > 0 && getenv("SAGUARO_IK2_SUP")) W.T_sup = std::max(W.Tm, std::atoi(getenv("SAGUARO_IK2_SUP")));
         if (W.T_sup > 0)
-            std::printf("prompt passes: %d tokens (scratch %.2f GiB of GPU 0's %.1f GiB free%s)\n", W.T_sup,
+            maya::platform::protocol_printf("prompt passes: %d tokens (scratch %.2f GiB of GPU 0's %.1f GiB free%s)\n", W.T_sup,
                         sup_bytes(W.T_sup) / 1073741824.0, fr_sup / 1073741824.0,
                         getenv("SAGUARO_IK2_SUP") ? ", SAGUARO_IK2_SUP" : "; SAGUARO_IK2_SUP=N sets it");
     } else {
@@ -14127,7 +14103,7 @@ int main(int argc, char** argv) {
         const int dg = dg_env && *dg_env ? std::atoi(dg_env) : -1;
         if (dg > 0 && g_drem.dev < 0) {
             if (!g_two.want || dg != g_two.dev || draft_head || !M.out_w.q8 || dual())   // (GPU 1: pf1_peer's link)
-                std::printf("NOTE saguaro ik2: SAGUARO_IK2_DRAFT_GPU=%d is for the two-GPU split with the head as Q8: the drafter stays on GPU 0 "
+                maya::platform::protocol_printf("NOTE saguaro ik2: SAGUARO_IK2_DRAFT_GPU=%d is for the two-GPU split with the head as Q8: the drafter stays on GPU 0 "
                             "(gpus %d, split %d on GPU %d, head f16 %d, head q8 %d, ep/tp %d)\n", dg, n_gpu, (int) g_two.want, g_two.dev,
                             draft_head != nullptr, M.out_w.q8 != nullptr, (int) dual());
             else {
@@ -14229,7 +14205,7 @@ int main(int argc, char** argv) {
                 if (!std::strstr(e.what(), ": cuBLAS ")) die(e.what());
                 if (dr) ik2::draft::destroy(dr);
                 (void) cudaGetLastError();
-                std::printf("NOTE saguaro ik2: the drafter left out: %s - the GPU's BLAS library refused it; the answers "
+                maya::platform::protocol_printf("NOTE saguaro ik2: the drafter left out: %s - the GPU's BLAS library refused it; the answers "
                             "are the same, without drafting's speed\n", e.what());
                 blas_refused = true;
                 break;
@@ -14254,22 +14230,21 @@ int main(int argc, char** argv) {
             g_taps = nullptr;
         }
         if (drafter) {
-            std::printf("drafter: %s, %s matrices, its context rows %s%s, %.2f GiB of VRAM, %.1f s\n",
+            maya::platform::protocol_printf("drafter: %s, %s matrices, its context rows %s%s, %.2f GiB of VRAM, %.1f s\n",
                         draft_path.c_str(), ik2::draft::matrices_q8(drafter) ? "Q8_0" : "BF16",
                         ik2::draft::context_fp8(drafter) ? "FP8" : "FP16",
                         ik2::draft::context_fp8(drafter) && kv_want == "auto" ? " (FP16's do not fit beside every expert)"
                                                                                : "",
                         ik2::draft::bytes(drafter) / 1073741824.0, now() - t0);
             if (g_drem.dev >= 0)
-                std::printf("drafter: on GPU %d (SAGUARO_IK2_DRAFT_GPU): its VRAM is that GPU's, GPU 0's expert tier keeps the room\n", g_drem.dev);
+                maya::platform::protocol_printf("drafter: on GPU %d (SAGUARO_IK2_DRAFT_GPU): its VRAM is that GPU's, GPU 0's expert tier keeps the room\n", g_drem.dev);
         } else {
             if (!blas_refused)   // (a refused BLAS call: said in the catch)
-                std::printf("NOTE saguaro ik2: the drafter left out: beside it the cache would not hold every expert "
+                maya::platform::protocol_printf("NOTE saguaro ik2: the drafter left out: beside it the cache would not hold every expert "
                             "(%.2f GiB short%s) - a smaller --max-context leaves it room\n", short_b / 1073741824.0,
                             kv_want == "f16" ? " with FP16 context rows" : "");
             draft_path.clear();
         }
-        std::fflush(stdout);
     }
     CU(mem_info(&fr, &tot));
     // (what is left free: 2 GiB beside a cache that streams experts in and out; a quarter of one when every expert
@@ -14300,12 +14275,11 @@ int main(int argc, char** argv) {
         uint64_t wb = 0, wu = 0;
         if (need > 0 && one_b <= budget && win_pin_budget(wb, wu) && wb != 0 && (wb > wu ? wb - wu : 0) < need) {
             EC.cache_min = true;
-            std::printf("NOTE saguaro ik2: the %.1f GiB of experts the VRAM tier does not hold pass what Windows lets "
+            maya::platform::protocol_printf("NOTE saguaro ik2: the %.1f GiB of experts the VRAM tier does not hold pass what Windows lets "
                         "this engine pin (%.1f GiB left) - the tier is planned so that the cache path can run them "
                         "from plain RAM (slower than the offload path; SAGUARO_IK2_TIER_CACHE_MIN=0: the plan as "
                         "before)\n",
                         need / 1073741824.0, (wb > wu ? wb - wu : 0) / 1073741824.0);
-            std::fflush(stdout);
         }
     }
 #endif
@@ -14369,7 +14343,7 @@ int main(int argc, char** argv) {
                     if (nd) cudaFree(nd);
                     if (nt) cudaFree(nt);
                     if (nu) cudaFree(nu);
-                    std::printf("recent experts: the card refused the larger staging - %s for this run; the load goes "
+                    maya::platform::protocol_printf("recent experts: the card refused the larger staging - %s for this run; the load goes "
                                 "on\n", n_keep ? "fewer are kept" : "off");
                     break;
                 }
@@ -14414,10 +14388,10 @@ int main(int argc, char** argv) {
     if (!packed)
         EC.init(M.L, dual() ? -1 : d, c.n_layer, c.E, tier_budget, off_value.empty() ? nullptr : &off_value, c.core0, c.core1, c.n_pass);
     if (g_off_want && d == 0) g_lend.value = off_value;
-    std::printf("expert cache, GPU %d: %d slots across %zu pools (%.1f GiB); load %.1f s in all\n", d, EC.total_slots(),
+    maya::platform::protocol_printf("expert cache, GPU %d: %d slots across %zu pools (%.1f GiB); load %.1f s in all\n", d, EC.total_slots(),
                 EC.pools.size(), EC.total_bytes() / 1073741824.0, now() - t_start);
     for (size_t p = 0; p < EC.pools.size(); ++p)
-        std::printf("  pool %zu: %d slots of %.1f MiB (%.1f GiB, %d layers)\n", p, EC.pools[p].n_slots,
+        maya::platform::protocol_printf("  pool %zu: %d slots of %.1f MiB (%.1f GiB, %d layers)\n", p, EC.pools[p].n_slots,
                     EC.pools[p].slot_bytes / 1048576.0,
                     (double) EC.pools[p].n_slots * EC.pools[p].slot_bytes / 1073741824.0, EC.pools[p].n_layers);
     load_mem("expert cache");
@@ -14445,10 +14419,9 @@ int main(int argc, char** argv) {
         }
         CU(cudaStreamSynchronize(g_cs));
         ++EC.tick;   // (the same tick rule the warm fill uses: the first prefetch's ticks must not evict the tier)
-        std::printf("tier: %d of %d experts (%.1f GiB) copied at the load, every layer its share (no picks file - "
+        maya::platform::protocol_printf("tier: %d of %d experts (%.1f GiB) copied at the load, every layer its share (no picks file - "
                     "SAGUARO_IK2_WARM would price them; the cache relearns from here)\n", n, c.n_layer * c.E,
                     (EC.bytes_up - b0) / 1073741824.0);
-        std::fflush(stdout);
         EC.misses = m0, EC.bytes_up = b0;
     };
     const char* wf = getenv("SAGUARO_IK2_WARM");
@@ -14463,7 +14436,7 @@ int main(int argc, char** argv) {
         if (in) std::fclose(in);
         if (cnt.empty() && g_ep) cnt.assign((size_t) c.n_layer * c.E, 1);
         if (cnt.empty()) {
-            std::printf("warm: the cache starts empty\n");
+            maya::platform::protocol_printf("warm: the cache starts empty\n");
             if (g_off_want && d == 0 && !g_ep) preload_tier();   // (the profile named does not read: still no reason for an empty tier)
         } else {
             const double tw = now();
@@ -14499,7 +14472,7 @@ int main(int argc, char** argv) {
                     W.use_tot[l] += W.use[(size_t) l * c.E + e];
                 }
             }
-            std::printf("warm: %d experts (%.1f GiB) copied in %.1f s\n", n, (EC.bytes_up - b0) / 1073741824.0,
+            maya::platform::protocol_printf("warm: %d experts (%.1f GiB) copied in %.1f s\n", n, (EC.bytes_up - b0) / 1073741824.0,
                         now() - tw);
             EC.misses = m0, EC.bytes_up = b0;
         }
@@ -14610,9 +14583,8 @@ int main(int argc, char** argv) {
                     int ns = 0;
                     for (size_t i = 0; i < sp.size(); i += std::max<size_t>(1, sp.size() / 48))
                         if (const double f = ik2::lane::on_node(sp[i].p, sp[i].bytes, sp[i].node); f >= 0) on += f, ++ns;
-                    std::printf("lane: the RAM experts' rows over %d NUMA nodes (%.1f s, %.0f%% of the pages on their node)\n",
+                    maya::platform::protocol_printf("lane: the RAM experts' rows over %d NUMA nodes (%.1f s, %.0f%% of the pages on their node)\n",
                                 np, now() - tn, ns ? 100.0 * on / ns : -1.0);
-                    std::fflush(stdout);
                 }
             }
 #endif
@@ -14798,28 +14770,27 @@ int main(int argc, char** argv) {
                 }
 #if defined(_WIN32) && !defined(MAYA_USE_HIP)
                 if (g_offs.keep)   // (the budget said they fit and a pin was refused all the same)
-                    std::printf("recent experts: off for this run - the VRAM tier keeps the smaller size planned with "
+                    maya::platform::protocol_printf("recent experts: off for this run - the VRAM tier keeps the smaller size planned with "
                                 "them (SAGUARO_IK2_RECENT=0: the whole tier)\n");
 #endif
                 g_offs.keep = false;
                 g_off_draft = false;
                 off_cache = true;
                 if (left_b.load() > 0)
-                    std::printf("NOTE saguaro ik2: the system would not lock all the experts the VRAM tier does not hold for the "
+                    maya::platform::protocol_printf("NOTE saguaro ik2: the system would not lock all the experts the VRAM tier does not hold for the "
                                 "GPU: %.1f of their %.1f GiB pinned, the rest in plain RAM - the cache path copies them in "
                                 "(slower than the offload path; more free RAM pins more)\n", kept / 1073741824.0,
                                 (pinned.load() + left_b.load()) / 1073741824.0);
-                std::printf("experts: %.1f GiB in RAM, read in %.1f s; the engine's RAM %.1f GiB in all\n",
+                maya::platform::protocol_printf("experts: %.1f GiB in RAM, read in %.1f s; the engine's RAM %.1f GiB in all\n",
                             (pinned.load() + left_b.load()) / 1073741824.0, now() - tp0, anon);
             } else {
-                std::printf("experts in pinned memory: %.1f GiB (the %.1f GiB the tier holds not in RAM), read and pinned "
+                maya::platform::protocol_printf("experts in pinned memory: %.1f GiB (the %.1f GiB the tier holds not in RAM), read and pinned "
                             "in %.1f s; the engine's RAM %.1f GiB in all\n", pinned.load() / 1073741824.0,
                             (host_total - pinned.load()) / 1073741824.0, now() - tp0, anon);
                 if (n_pieced.load())
-                    std::printf("experts: %d runs pinned in pieces of up to %.0f MiB (the system refused them whole)\n",
+                    maya::platform::protocol_printf("experts: %d runs pinned in pieces of up to %.0f MiB (the system refused them whole)\n",
                                 n_pieced.load(), piece_b / 1048576.0);
             }
-            std::fflush(stdout);
         }
     }
     if (g_off_want && d == 0 && !off_cache) {
@@ -14879,7 +14850,7 @@ int main(int argc, char** argv) {
                 g_offs.dcache[p] = dc;
             }
             g_offs.cls_dyn = dalloc<int>(k::kOffMaxK);
-            std::printf("offload dynamic GPU cache: %d slots across %zu pools (max_freq=%d, ghost=%dx)\n",
+            maya::platform::protocol_printf("offload dynamic GPU cache: %d slots across %zu pools (max_freq=%d, ghost=%dx)\n",
                         EC.total_slots(), g_offs.dcache.size(), mf, gmult);
         }
         off_tables(M);
@@ -14891,7 +14862,7 @@ int main(int argc, char** argv) {
         // (two GPUs: mode A - GPU 1's rows are the resident kernels', so GPU 0's must be too)
         // (KV streaming: mode A too - the lane is not combined with the streamed visits' copies)
         if (g_kv_streaming && le && *le && std::string(le) != "0")
-            std::printf("NOTE SAGUARO_IK2_LANE=%s not taken: the CPU lane is off while the KV cache streams (mode A)\n", le);
+            maya::platform::protocol_printf("NOTE SAGUARO_IK2_LANE=%s not taken: the CPU lane is off while the KV cache streams (mode A)\n", le);
 #ifdef MAYA_USE_HIP
         // (AMD: mode A by default - the resident path's scalar expert kernels, the same answers as every expert in
         //  VRAM; lane parity's ik2_exact.h sums are other bits there, so only by hand: SAGUARO_IK2_LANE=1 / auto)
@@ -14902,7 +14873,7 @@ int main(int argc, char** argv) {
         const std::string lw = g_two.want || g_kv_streaming ? "0" : le && *le ? le : lane_def;
         if (lw != "0" && !g_off_dynamic) {
             g_lane = lane_init(M, lw, getenv("SAGUARO_IK2_LANE_THREADS") ? std::atoi(getenv("SAGUARO_IK2_LANE_THREADS")) : -1);
-            if (!g_lane) std::printf("lane parity: off - an expert format the exact lane does not have\n");
+            if (!g_lane) maya::platform::protocol_printf("lane parity: off - an expert format the exact lane does not have\n");
         }
         g_split_lane_auto = g_two.want && g_lane && lw == "auto";   // (the split: decided by its own timings, below)
 #if !defined(MAYA_USE_HIP) && !defined(_WIN32)
@@ -14914,7 +14885,7 @@ int main(int argc, char** argv) {
             g_keep_key = lane_calib_key(M, getenv("SAGUARO_IK2_LANE_THREADS") ? std::atoi(getenv("SAGUARO_IK2_LANE_THREADS")) : -1);
             g_keep_f = kKeepPrior;
             const bool had = keep_read(g_keep_key, g_keep_f);
-            std::printf("keep estimate: %.2f%s for this PC's next starts (SAGUARO_IK2_KEEP_EST=0: the estimate as it was)\n",
+            maya::platform::protocol_printf("keep estimate: %.2f%s for this PC's next starts (SAGUARO_IK2_KEEP_EST=0: the estimate as it was)\n",
                         g_keep_f, had ? " read from the last runs" : " (prior: this PC has not measured one yet)");
         }
 #endif
@@ -14938,12 +14909,12 @@ int main(int argc, char** argv) {
                                              (nm - nn) * cs.fetch[0] + c.K * cs.gpu[0]));
             }
             const bool faster = t_b < 0.95 * t_a;
-            std::printf("decode mode: %s (a visit ~%.0f us with the lane, ~%.0f us without; tier %.0f%% of the "
+            maya::platform::protocol_printf("decode mode: %s (a visit ~%.0f us with the lane, ~%.0f us without; tier %.0f%% of the "
                         "profile's picks)\n", faster ? "lane parity" : "A (the lane is not faster here)", t_b, t_a,
                         100.0 * h);
             if (!faster) g_lane = false, g_offs.lane.reset();
             if (faster && g_offs.keep)   // (the plan read the same figures: not expected)
-                std::printf("NOTE saguaro ik2: the recent experts were planned for mode A and the decode is lane parity: "
+                maya::platform::protocol_printf("NOTE saguaro ik2: the recent experts were planned for mode A and the decode is lane parity: "
                             "the same answers, a smaller tier - SAGUARO_IK2_RECENT=0 gives the room back\n");
         };
         if (g_lane && lw == "auto" && !g_two.want) one_gpu_mode();
@@ -14980,7 +14951,7 @@ int main(int argc, char** argv) {
                 const double t_a = split_lane_us(false, own, ram, visits, c.K, fe, cs.cpu[0], cs.lat, cs.gpu[0]);
                 const double t_l = split_lane_us(true, own, ram, visits, c.K, fe, cs.cpu[0], cs.lat, cs.gpu[0]);
                 const bool lane = t_l < 0.95 * t_a;
-                std::printf("decode mode (the split): %s (a token's experts ~%.1f ms with the lane, ~%.1f ms without)\n",
+                maya::platform::protocol_printf("decode mode (the split): %s (a token's experts ~%.1f ms with the lane, ~%.1f ms without)\n",
                             lane ? "lane parity" : "A (the lane is not faster here)", t_l / 1000.0, t_a / 1000.0);
                 if (!lane) g_lane = false, g_offs.lane.reset();
             }
@@ -14998,7 +14969,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < c.n_layer * c.E; ++i) n_tier += EC.loc[i] >= 0;
         size_t st_b = 0;
         for (const auto& st : g_offs.stage) st_b += (size_t) st.n * st.sb;
-        std::printf("offload: %d of %d experts in VRAM (%.1f GiB), the rest fetched by the GPU from pinned host "
+        maya::platform::protocol_printf("offload: %d of %d experts in VRAM (%.1f GiB), the rest fetched by the GPU from pinned host "
                     "memory through %zu staging pools (%.2f GiB); tokens take the resident path's launches%s\n",
                     n_tier, c.n_layer * c.E, EC.total_bytes() / 1073741824.0, g_offs.stage.size(), st_b / 1073741824.0,
                     g_graph ? ", a CUDA graph each" : "");
@@ -15026,7 +14997,7 @@ int main(int argc, char** argv) {
                 CU(cudaStreamSynchronize(g_s));
                 n_keep += (int) kt.size(), keep_b += kt.size() * st.sb;
             }
-            std::printf("recent experts: %d staging slots (%.2f GiB of the tier's room) keep the last tokens' fetched "
+            maya::platform::protocol_printf("recent experts: %d staging slots (%.2f GiB of the tier's room) keep the last tokens' fetched "
                         "experts; a prompt reads them in place%s\n", n_keep, keep_b / 1073741824.0,
                         g_lane ? " (lane parity decodes here: SAGUARO_IK2_RECENT=0 gives the tier its room back)" : "");
         }
@@ -15090,13 +15061,13 @@ int main(int argc, char** argv) {
             }
             EC.misses = m0, EC.bytes_up = b0;
             g_fast = true;
-            std::printf("resident: every expert in VRAM (%d copied in %.1f s); tokens take the resident path%s\n", n,
+            maya::platform::protocol_printf("resident: every expert in VRAM (%d copied in %.1f s); tokens take the resident path%s\n", n,
                         now() - tw, g_graph ? ", a CUDA graph each" : "");
             if (rel_host)
-                std::printf("host: the experts' %.1f GiB of the model files released from RAM as they reached VRAM\n",
+                maya::platform::protocol_printf("host: the experts' %.1f GiB of the model files released from RAM as they reached VRAM\n",
                             rel / 1073741824.0);
         } else {
-            std::printf("resident path off: %s\n", all ? "a dense matrix is not kept as blocks" : "the cache does not hold every expert");
+            maya::platform::protocol_printf("resident path off: %s\n", all ? "a dense matrix is not kept as blocks" : "the cache does not hold every expert");
             if (rel_host)   // (the read-ahead the release path left to the upload: the whole files' as without it)
                 for (const auto& J : exp_jobs) {
                     const size_t pg = 4096, p0 = (size_t) S.data(J.name);
@@ -15105,7 +15076,6 @@ int main(int argc, char** argv) {
             if (tpN > 1) die("--tp: GPU " + std::to_string(d) + " does not hold its share of every expert");
         }
     }
-    std::fflush(stdout);
     }
     if (tpN > 1) {   // the members' state in the main model's visits too (the serving's snapshots and resets)
         g_tp_down.clear(), g_tp_down.shrink_to_fit();
@@ -15260,7 +15230,7 @@ int main(int argc, char** argv) {
         const bool slot_bg = !getenv("SAGUARO_IK2_SLOT_BG") || std::atoi(getenv("SAGUARO_IK2_SLOT_BG")) != 0;
         auto say = [&](const std::string& m) {
             std::fprintf(stderr, "saguaro ik2 sessions: %s\n", m.c_str());
-            if (serve_maya) std::printf("NOTE sessions: %s\n", m.c_str()), std::fflush(stdout);
+            if (serve_maya) maya::platform::protocol_printf("NOTE sessions: %s\n", m.c_str());
         };
         // (what a saved conversation is good for: this file, this cache format, these shapes)
         const std::string slot_ident = [&]() {
@@ -15582,14 +15552,13 @@ int main(int argc, char** argv) {
                     }
             }
             if (reqs.empty()) {
-                std::printf("NOTE saguaro ik2: drafting on, not measured (no requests to time it on: SAGUARO_IK2_DRAFT_IDS)\n");
+                maya::platform::protocol_printf("NOTE saguaro ik2: drafting on, not measured (no requests to time it on: SAGUARO_IK2_DRAFT_IDS)\n");
             } else {
                 const int gen_n = getenv("SAGUARO_IK2_DRAFT_TOKENS") ? std::max(16, std::atoi(getenv("SAGUARO_IK2_DRAFT_TOKENS"))) : 128;
                 const double tie = getenv("SAGUARO_IK2_DRAFT_TIE") ? std::atof(getenv("SAGUARO_IK2_DRAFT_TIE")) : 0.03;
                 const bool have[4] = {true, g_lookup, drafter != nullptr, drafter && g_lookup};
-                std::printf("NOTE saguaro ik2: measuring this PC once, before the first answer: drafting (%zu requests, %d "
+                maya::platform::protocol_printf("NOTE saguaro ik2: measuring this PC once, before the first answer: drafting (%zu requests, %d "
                             "tokens each, a source at a time); remembered, the next starts skip it\n", reqs.size(), gen_n);
-                std::fflush(stdout);
                 const double tm0 = now();
                 auto trial = [&](int mode, int gen_t, double& secs) {
                     int made = 0, done = 0;
@@ -15603,7 +15572,7 @@ int main(int argc, char** argv) {
                         //  stops where it stands - an unfinished request counts no tokens and no seconds)
                         std::string terr;
                         if (!kv_grow(M, std::min((int) ids.size() + gen_t, ctx), terr, serve_maya)) {
-                            std::printf("NOTE saguaro ik2: the drafting measure stops at the request whose rows "
+                            maya::platform::protocol_printf("NOTE saguaro ik2: the drafting measure stops at the request whose rows "
                                         "the K / V could not commit (%s); the tok/s figure is from the %d of %zu "
                                         "it ran\n", terr.c_str(), done, reqs.size());
                             break;
@@ -15649,7 +15618,7 @@ int main(int argc, char** argv) {
                 reset();
                 kv_give_back(kv_live(), serve_maya);   // (a4: the trials' grown rows are nobody's conversation - what they
                                            //  committed above the empty cache goes back before READY)
-                std::printf("NOTE saguaro ik2: measured this PC once in %.0f s: drafting - %s (no drafting %.1f, the prompt "
+                maya::platform::protocol_printf("NOTE saguaro ik2: measured this PC once in %.0f s: drafting - %s (no drafting %.1f, the prompt "
                             "lookup %.1f, the drafter %.1f, both %.1f tokens/s)\n", now() - tm0, kDraftNames[best],
                             tps[0], tps[1], tps[2], tps[3]);
             }
@@ -15663,7 +15632,7 @@ int main(int argc, char** argv) {
         size_t slot_extra = 0;
         if (g_par > 1 && !(serve_maya && g_fast && !g_off && n_gpu == 1 && !g_two.on && !g_kv_streaming && !g_tp &&
                             ctx / g_par >= 4096)) {
-            std::printf("NOTE saguaro ik2: --parallel %d not taken - several conversations at once run where every expert "
+            maya::platform::protocol_printf("NOTE saguaro ik2: --parallel %d not taken - several conversations at once run where every expert "
                         "stays in VRAM on one GPU (the resident path), with at least 4096 positions each; one at a time\n",
                         g_par);
             g_par = 1;
@@ -15678,7 +15647,7 @@ int main(int argc, char** argv) {
             const size_t per = slot_bytes(M);
             const int fit = 1 + (int) std::min<size_t>(kParMax - 1, fr > kParKeep ? (fr - kParKeep) / per : 0);
             if (fit < g_par) {
-                std::printf("NOTE saguaro ik2: --parallel %d: the VRAM left beside the model holds %d conversations at once "
+                maya::platform::protocol_printf("NOTE saguaro ik2: --parallel %d: the VRAM left beside the model holds %d conversations at once "
                             "(%.2f GiB free, %.2f GiB a conversation)%s\n", g_par, fit, fr / 1073741824.0,
                             per / 1073741824.0, fit > 1 ? "" : " - one at a time");
                 g_par = fit;
@@ -15687,7 +15656,7 @@ int main(int argc, char** argv) {
         if (g_par > 1) {
             ctx_s = ctx / g_par;
             slot_extra = slots_init(M, g_par, ctx, ctx_s);
-            std::printf("parallel: %d conversations at once, %d positions each (%.2f GiB more for their rings and "
+            maya::platform::protocol_printf("parallel: %d conversations at once, %d positions each (%.2f GiB more for their rings and "
                         "convs)\n", g_par, ctx_s, slot_extra / 1073741824.0);
         }
         size_t kv_total = slot_extra;
@@ -15699,7 +15668,7 @@ int main(int argc, char** argv) {
             // (no starts= / think=: upstream's GEN starts= opening did not come with this intake - this engine reads no
             //  starts= and this server reads no think= - so the line ends as ours always did, which is what
             //  serve/test_new_engines_ui.py pins)
-            std::printf("INFO engine=ik2 engine_kind=ik2 model=Inkling-2 kv=%s ctx=%d gpus=%d dspark=%d lookup=%d "
+            maya::platform::protocol_printf("INFO engine=ik2 engine_kind=ik2 model=Inkling-2 kv=%s ctx=%d gpus=%d dspark=%d lookup=%d "
                         "drafting=%s experts=%d parallel=%d watchdog_s=%d path=%s lane=%d\n",
                         g_kv_q4 ? "q4" : (g_kv_fp8 ? "fp8" : "f16"), g_kv_run,
                         g_two.on ? 1 + g_n_peer : n_gpu, sp && drafter ? 1 : 0, sp && g_lookup ? 1 : 0, drafting.c_str(),
@@ -15729,7 +15698,7 @@ int main(int argc, char** argv) {
                     for (const auto& st : g_offs.stage) act_b += (size_t) st.n * (st.sb + 8) + 4;
                     for (const auto& st : g_offs.wstage) win_b += (size_t) st.n * (st.sb + 8) + 4;
                 }
-                std::printf("VRAM dev=%d pci=%s total=%zu free=%zu weights=%zu kv=%zu kv_ram=%zu pool=%zu act=%zu "
+                maya::platform::protocol_printf("VRAM dev=%d pci=%s total=%zu free=%zu weights=%zu kv=%zu kv_ram=%zu pool=%zu act=%zu "
                             "prompt=%zu drafter=%zu window=%zu\n", d, pci, tot, fr,
                             V.measured ? V.weights : n_gpu == 1 && d == 0 ? g_dense_bytes : (size_t) 0, kv_d, kv_ram,
                             peer ? g_peer[d - 1].bytes : g_dev[d].EC.total_bytes(), act_b, V.prompt, dr_b, win_b);
@@ -15740,7 +15709,7 @@ int main(int argc, char** argv) {
             //  sit below it - the auto-drafting trial's give-back before READY returns even the start step's
             //  chunks to the free list, and the first conversation's kv_grow takes them again.)
             if (g_kv_vmm && !g_kvvma.empty())
-                std::printf("KVVRAM dev=%d chunk_mib=%zu total=%zu committed=%zu free=%zu experts_demoted=%d "
+                maya::platform::protocol_printf("KVVRAM dev=%d chunk_mib=%zu total=%zu committed=%zu free=%zu experts_demoted=%d "
                             "pools_vmm=%d units_returned=%zu\n",
                             g_kvvma.front().k.dev, g_kv_chunk_b >> 20, (size_t) g_kvc.n_total, (size_t) g_kvc.used,
                             (size_t) g_kvc.free(), g_kv_taken_experts,   // (the merge review 11-29's NIT: g_kv_taken_experts
@@ -15772,14 +15741,13 @@ int main(int argc, char** argv) {
             //  AND `keepread` like saguaro-ds4's multi line does (the word off with the keep off); the server
             //  cuts a multi read by the pause word (can_pause + multi), and with the keep on either word keeps
             //  the rows the read had written.)
-            if (g_par > 1) std::printf("READY %d stop pause multi=%d%s\n", ctx_s, g_par,
+            if (g_par > 1) maya::platform::protocol_printf("READY %d stop pause multi=%d%s\n", ctx_s, g_par,
                                        keep_read_on() ? " keepread" : "");
-            else std::printf("READY %d stop pause%s\n", g_kv_run,
+            else maya::platform::protocol_printf("READY %d stop pause%s\n", g_kv_run,
                              (keep_n > 0 && (!drafter || draft_snap_on())) ? " keepread" : "");
         } else {
-            std::printf("@READY ctx %d\n", g_kv_run);
+            maya::platform::protocol_printf("@READY ctx %d\n", g_kv_run);
         }
-        std::fflush(stdout);
         maya::program::stall_watch_startup(stall_watch);   // (PLAN-nhs-other-engines: the detector says it is on, once)
         // stdin on a thread: a STOP while a request runs is seen at once (the request loop looks at g_cancel)
         // (static: the reader thread is detached and may outlive this scope at QUIT)
@@ -16062,7 +16030,7 @@ int main(int argc, char** argv) {
             auto done_line = [&](Req& r, const char* reason) {
                 const double tn = now();
                 const unsigned long long picks = (unsigned long long) r.n_out * c.n_visit * c.K;
-                std::printf("DONE %d %d %zu %.1f %.1f %s 0 0 %d %llu %llu\n", r.rid, r.n_out, r.ids.size(),
+                maya::platform::protocol_printf("DONE %d %d %zu %.1f %.1f %s 0 0 %d %llu %llu\n", r.rid, r.n_out, r.ids.size(),
                             ((r.phase == 2 ? r.t1 : tn) - r.t0) * 1e3, r.phase == 2 ? (tn - r.t1) * 1e3 : 0.0, reason,
                             r.cached, picks, picks);
                 if (r.slot >= 0) sh[r.slot].busy = false, sh[r.slot].used = tn;
@@ -16192,12 +16160,11 @@ int main(int argc, char** argv) {
                             // (its rows needed a stretch the K / V could not commit: the request fails as solo's
                             //  does - the slot stands as it was (the rows never landed, the old snapshots never
                             //  moved), the head stays for the next request)
-                            std::printf("ERR %d %s\nDONE %d 0 %zu 0 0 cancel 0 0 0 0 0\n", r.rid,
+                            maya::platform::protocol_printf("ERR %d %s\nDONE %d 0 %zu 0 0 cancel 0 0 0 0 0\n", r.rid,
                                         "the GPU ran out of memory taking back the saved conversation's context (a "
                                         "smaller --max-context or fewer conversations; the engine stays up for the "
                                         "next request)",
                                         r.rid, r.ids.size());
-                            std::fflush(stdout);
                             sh[s].busy = false;
                             act.pop_back();
                             return;
@@ -16279,7 +16246,7 @@ int main(int argc, char** argv) {
                         if (all || r.rid == rid) r.cancel = true;
                     for (auto it = waiting.begin(); it != waiting.end();)
                         if (all || it->rid == rid) {
-                            std::printf("DONE %d 0 %zu 0 0 cancel 0 0 0 0 0\n", it->rid, it->ids.size());
+                            maya::platform::protocol_printf("DONE %d 0 %zu 0 0 cancel 0 0 0 0 0\n", it->rid, it->ids.size());
                             it = waiting.erase(it);
                         } else {
                             ++it;
@@ -16296,7 +16263,7 @@ int main(int argc, char** argv) {
                         if (r.rid == rid) r.cancel = true, r.pause = true;
                     for (auto it = waiting.begin(); it != waiting.end();)
                         if (it->rid == rid) {   // (queued, never admitted: nothing was read of it - end it, as a STOP)
-                            std::printf("DONE %d 0 %zu 0 0 cancel 0 0 0 0 0\n", it->rid, it->ids.size());
+                            maya::platform::protocol_printf("DONE %d 0 %zu 0 0 cancel 0 0 0 0 0\n", it->rid, it->ids.size());
                             it = waiting.erase(it);
                         } else {
                             ++it;
@@ -16329,7 +16296,7 @@ int main(int argc, char** argv) {
                 r.ids = parse_ints(ids_s);
                 r.rng.seed(seed >= 0 ? (uint64_t) seed : rng_g());
                 if (r.ids.empty() || (int) r.ids.size() + r.max_new > ctx_s) {
-                    std::printf("ERR %d %s\nDONE %d 0 %zu 0 0 cancel 0 0 0 0 0\n", r.rid,
+                    maya::platform::protocol_printf("ERR %d %s\nDONE %d 0 %zu 0 0 cancel 0 0 0 0 0\n", r.rid,
                                 r.ids.empty() ? "an empty prompt" :
                                     ("the prompt and max_tokens pass the context (" + std::to_string(ctx_s) + ")").c_str(),
                                 r.rid, r.ids.size());
@@ -16339,7 +16306,7 @@ int main(int argc, char** argv) {
                 if (!emb_path.empty()) {
                     const std::string err = load_pictures(emb_path, r.ids, image_token, c.C, r.img, r.sig);
                     if (!err.empty()) {
-                        std::printf("ERR %d %s\nDONE %d 0 %zu 0 0 cancel 0 0 0 0 0\n", r.rid, err.c_str(), r.rid,
+                        maya::platform::protocol_printf("ERR %d %s\nDONE %d 0 %zu 0 0 cancel 0 0 0 0 0\n", r.rid, err.c_str(), r.rid,
                                     r.ids.size());
                         return;
                     }
@@ -16374,7 +16341,6 @@ int main(int argc, char** argv) {
                 }
                 g_wd_busy = !act.empty();
                 if (act.empty()) {
-                    std::fflush(stdout);
                     continue;
                 }
                 // a reader stopped: both words keep what its passes read (the 1.2.7 multi-keep, a2 §4: the STOP joins the PAUSE):
@@ -16452,7 +16418,7 @@ int main(int argc, char** argv) {
                     if (last_c) sh[r.slot].last = std::move(lo);
                     r.p0 += n;
                     const double ms = (now() - r.t0) * 1e3;
-                    std::printf("PP %d %zu %zu %.0f %.1f %d new_read=%zu read_ms=%.1f\n", r.rid, r.p0, r.ids.size(),
+                    maya::platform::protocol_printf("PP %d %zu %zu %.0f %.1f %d new_read=%zu read_ms=%.1f\n", r.rid, r.p0, r.ids.size(),
                                 ms, (r.p0 - r.cached) / std::max(1e-3, ms / 1e3), r.cached,
                                 r.p0 - (size_t) r.cached, r.read_ms);   // (new_read=: this read's own tokens from
                                     //  where it started - the reused base never counts - as DS4/MM3 print them; an
@@ -16479,7 +16445,7 @@ int main(int argc, char** argv) {
                         continue;
                     }
                     ++r->n_out;
-                    std::printf("T %d %d\n", r->rid, r->tok);
+                    maya::platform::protocol_printf("T %d %d\n", r->rid, r->tok);
                     stall_watch.window_done(std::chrono::steady_clock::now());   // (PLAN-nhs-other-engines: a token went out - the gap resets)
                     if (std::find(eos_ids.begin(), eos_ids.end(), r->tok) != eos_ids.end()) {
                         done_line(*r, "stop");
@@ -16517,7 +16483,7 @@ int main(int argc, char** argv) {
                         long long held = 0;
                         for (const auto& S : sh) held += (long long) S.hist.size();
                         const double tn = now();
-                        std::printf("STAT tok_s=%.1f ms_tok=%.2f active=%d %s\n", stat_tok / std::max(1e-9, tn - stat_t),
+                        maya::platform::protocol_printf("STAT tok_s=%.1f ms_tok=%.2f active=%d %s\n", stat_tok / std::max(1e-9, tn - stat_t),
                                     stat_tok ? (tn - stat_t) * 1e3 / stat_tok * T : 0.0, T,
                                     tier_kv(stat_tok, held).c_str());
                         stat_tok = 0, stat_t = tn;
@@ -16525,7 +16491,6 @@ int main(int argc, char** argv) {
                 }
                 act.remove_if([](const Req& r) { return r.phase == 3; });
                 g_wd_busy = !act.empty();
-                std::fflush(stdout);
             }
             // (bl15: the engine ends - the slots' conversations go to the folder, as the solo path's do: every free
             //  slot with at least SAGUARO_IK2_SLOT_MIN tokens, and the busy ones - the requests QUIT ended mid-flight -
@@ -16575,7 +16540,6 @@ int main(int argc, char** argv) {
                     (over ? " - saving stopped past 40 s, the rest are not saved" : ""));
             }
             g_offs.lane.reset();
-            std::fflush(stdout);
             std::_Exit(0);   // (QUIT: out at once - the OS frees the pinned runs and the driver's state; a full teardown took >30 s)
         }
         std::string line;
@@ -16606,8 +16570,7 @@ int main(int argc, char** argv) {
             const bool geni = cmd == "GENI";
             if (cmd != "GEN" && !geni) {   // (Maya's PAUSE / WRAP and the like: not offered in READY, so not sent)
                 if (!serve_maya) {
-                    std::printf("@END error unknown_command 0 0 0 0\n");
-                    std::fflush(stdout);
+                    maya::platform::protocol_printf("@END error unknown_command 0 0 0 0\n");
                 }
                 continue;
             }
@@ -16640,13 +16603,12 @@ int main(int argc, char** argv) {
             const std::vector<int> ids = parse_ints(ids_s);
             if (ids.empty() || (int) ids.size() + max_new > g_kv_run) {
                 if (serve_maya)
-                    std::printf("ERR %s\nDONE 0 %zu 0 0 cancel 0 0 0 0 0\n",
+                    maya::platform::protocol_printf("ERR %s\nDONE 0 %zu 0 0 cancel 0 0 0 0 0\n",
                                 ids.empty() ? "an empty prompt" :
                                     ("the prompt and max_tokens pass the context (" + std::to_string(g_kv_run) + ")").c_str(),
                                 ids.size());
                 else
-                    std::printf("@END error %s %zu 0 0 0\n", ids.empty() ? "empty_prompt" : "context_length", ids.size());
-                std::fflush(stdout);
+                    maya::platform::protocol_printf("@END error %s %zu 0 0 0\n", ids.empty() ? "empty_prompt" : "context_length", ids.size());
                 continue;
             }
             // (a3: this request writes positions [0, ids.size() + max_new) - commit the chunks covering them now,
@@ -16663,17 +16625,16 @@ int main(int argc, char** argv) {
                         //  longer claims here what kv_grow knows - whether the tier was asked at all and
                         //  whether it gave some room before the commit still failed - the accurate clause
                         //  rides gerr, and the ERR line below carries the same)
-                        std::printf("NOTE kv: the context could not grow to this request's %d positions: %s - the "
+                        maya::platform::protocol_printf("NOTE kv: the context could not grow to this request's %d positions: %s - the "
                                     "request fails (a shorter prompt or max_tokens, or a smaller --max-context)\n",
                                     (int) ids.size() + max_new, gerr.c_str());
-                        std::printf("ERR %s\nDONE 0 %zu 0 0 cancel 0 0 0 0 0\n",
+                        maya::platform::protocol_printf("ERR %s\nDONE 0 %zu 0 0 cancel 0 0 0 0 0\n",
                                     ("the GPU ran out of memory growing the context cache for this request (" + gerr +
                                      "; a shorter prompt or max_tokens, or a smaller --max-context)")
                                         .c_str(),
                                     ids.size());
                     } else
-                        std::printf("@END error out_of_memory %zu 0 0 0\n", ids.size());
-                    std::fflush(stdout);
+                        maya::platform::protocol_printf("@END error out_of_memory %zu 0 0 0\n", ids.size());
                     continue;
                 }
             }
@@ -16683,8 +16644,7 @@ int main(int argc, char** argv) {
                 const std::string err = load_pictures(emb_path, ids, image_token, c.C, g_img, sig);
                 if (!err.empty()) {
                     g_img.clear();
-                    std::printf("ERR %s\nDONE 0 %zu 0 0 cancel 0 0 0 0 0\n", err.c_str(), ids.size());
-                    std::fflush(stdout);
+                    maya::platform::protocol_printf("ERR %s\nDONE 0 %zu 0 0 cancel 0 0 0 0 0\n", err.c_str(), ids.size());
                     continue;
                 }
             }
@@ -16747,14 +16707,13 @@ int main(int argc, char** argv) {
                         //  engine and the kept conversation untouched (the cache holds nothing, the next request
                         //  reads from the start))
                         if (serve_maya)
-                            std::printf("ERR %s\nDONE 0 %zu 0 0 cancel 0 0 0 0 0\n",
+                            maya::platform::protocol_printf("ERR %s\nDONE 0 %zu 0 0 cancel 0 0 0 0 0\n",
                                         "the GPU ran out of memory taking back the kept conversation's context (a "
                                         "smaller --max-context or fewer conversations kept; the engine stays up for "
                                         "the next request)",
                                         ids.size());
                         else
-                            std::printf("@END error out_of_memory %zu 0 0 0\n", ids.size());
-                        std::fflush(stdout);
+                            maya::platform::protocol_printf("@END error out_of_memory %zu 0 0 0\n", ids.size());
                         // (a4: the request is over and the cache holds nothing (the reset above) - what its
                         //  failed commit and the old conversation had grown go back; the next request commits
                         //  what it needs again)
@@ -16830,7 +16789,7 @@ int main(int argc, char** argv) {
                 //  microseconds - says nothing of the rate: the answer's own since its first token instead)
                 const bool brief = dt < 0.25 && made > 0 && t_now > stat_t0;
                 const double rt = brief ? made / (t_now - stat_t0) : dt > 0 && dn > 0 ? dn / dt : 0.0;
-                std::printf("STAT tok_s=%.1f ms_tok=%.2f active=1 %s%s\n", rt, rt > 0 ? 1e3 / rt : 0.0,
+                maya::platform::protocol_printf("STAT tok_s=%.1f ms_tok=%.2f active=1 %s%s\n", rt, rt > 0 ? 1e3 / rt : 0.0,
                             tier_kv(dn, (long long) hist.size()).c_str(), dr.c_str());
                 stat_n = made, stat_t = t_now;
             };
@@ -16929,10 +16888,9 @@ int main(int argc, char** argv) {
                             if (serve_maya) {   // (read, total, ms, tok/s, reused; new_read= this read's own tokens
                                 const double ms = (now() - t0) * 1e3;   //  from its reused base, read_ms= its own
                                 // (a2 §4 "S": the fields DS4/MM3 print, the server's _pp_read_fields takes the pair)
-                                std::printf("PP %zu %zu %.0f %.1f %d new_read=%zu read_ms=%.1f\n", p0 + n, ids.size(),
+                                maya::platform::protocol_printf("PP %zu %zu %.0f %.1f %d new_read=%zu read_ms=%.1f\n", p0 + n, ids.size(),
                                             ms, (p0 + n - L) / std::max(1e-3, ms / 1e3), (int) L, (p0 + n) - L,
                                             read_ms);
-                                std::fflush(stdout);
                                 if (layer_beats) layer_beats->chunk_end((int64_t) (p0 + n));   // (its last visit too)
                                 // (PLAN-pa10: the live beat - the pass just finished is [p0, p0 + n))
                                 read_beat.beat(0, (long long) ((p0 + n) - (size_t) L),
@@ -16959,10 +16917,9 @@ int main(int argc, char** argv) {
                             if (last_c) last = std::move(lo);
                             if (serve_maya) {
                                 const double ms = (now() - t0) * 1e3;
-                                std::printf("PP %zu %zu %.0f %.1f %d new_read=%zu read_ms=%.1f\n", p0 + n, ids.size(),
+                                maya::platform::protocol_printf("PP %zu %zu %.0f %.1f %d new_read=%zu read_ms=%.1f\n", p0 + n, ids.size(),
                                             ms, (p0 + n - L) / std::max(1e-3, ms / 1e3), (int) L, (p0 + n) - L,
                                             read_ms);
-                                std::fflush(stdout);
                                 if (layer_beats) layer_beats->chunk_end((int64_t) (p0 + n));   // (its last visit too)
                                 // (PLAN-pa10: the live beat - the pass just finished is [p0, p0 + n))
                                 read_beat.beat(0, (long long) ((p0 + n) - (size_t) L),
@@ -17046,9 +17003,8 @@ int main(int argc, char** argv) {
                         reset();
                     }
                 }
-                if (serve_maya) std::printf("DONE 0 %zu %.1f 0 cancel 0 0 %d 0 0\n", ids.size(), (now() - t0) * 1e3, cached);
-                else std::printf("@END cancelled %zu %d %.3f %.3f\n", ids.size(), cached, now() - t0, 0.0);
-                std::fflush(stdout);
+                if (serve_maya) maya::platform::protocol_printf("DONE 0 %zu %.1f 0 cancel 0 0 %d 0 0\n", ids.size(), (now() - t0) * 1e3, cached);
+                else maya::platform::protocol_printf("@END cancelled %zu %d %.3f %.3f\n", ids.size(), cached, now() - t0, 0.0);
                 // (a4: the read ended back at a snapshot it kept, or at nothing - the chunks above where the
                 //  state stands (the rewind above, or the reset) are dead rows: given back, not held idle.  A
                 //  read kept at read_pos - by a STOP or by a PAUSE, the same keep - stands where kv_live()
@@ -17071,14 +17027,14 @@ int main(int argc, char** argv) {
             }
             const double t1 = now();
             if (getenv("SAGUARO_IK2_STATS"))
-                std::printf("prefill stats: %zu tokens run, %llu expert copies (%.1f GiB) in %.2f s; experts that ran 1 / 2 / 3-7 / 8+ "
+                maya::platform::protocol_printf("prefill stats: %zu tokens run, %llu expert copies (%.1f GiB) in %.2f s; experts that ran 1 / 2 / 3-7 / 8+ "
                             "tokens: %llu / %llu / %llu / %llu\n",
                             ids.size() - (size_t) cached, (unsigned long long) (dev_cache(0).misses - miss0),
                             (dev_cache(0).bytes_up - bytes0) / 1073741824.0, t1 - t0,
                             (unsigned long long) g_cnt_hist[0], (unsigned long long) g_cnt_hist[1],
                             (unsigned long long) g_cnt_hist[2], (unsigned long long) g_cnt_hist[3]);
             if (getenv("SAGUARO_IK2_STATS"))
-                std::printf("prefill sources: used and cached %llu, used and prefetched %llu, used and copied after the "
+                maya::platform::protocol_printf("prefill sources: used and cached %llu, used and prefetched %llu, used and copied after the "
                             "routing %llu, prefetched and unused %llu\n",
                             (unsigned long long) g_src_hist[0], (unsigned long long) g_src_hist[1],
                             (unsigned long long) g_src_hist[2], (unsigned long long) g_src_hist[3]);
@@ -17148,9 +17104,8 @@ int main(int argc, char** argv) {
                                                       : pick(last.data());
                 pending_sample = -1;
                 ++n_out;
-                std::printf(serve_maya ? "T %d\n" : "@TOK %d\n", tok);
+                maya::platform::protocol_printf(serve_maya ? "T %d\n" : "@TOK %d\n", tok);
                 stall_watch.window_done(std::chrono::steady_clock::now());   // (PLAN-nhs-other-engines: a token went out - the gap resets)
-                std::fflush(stdout);
                 if (std::find(stops.begin(), stops.end(), tok) != stops.end()) {
                     reason = "stop";
                     break;
@@ -17217,13 +17172,12 @@ int main(int argc, char** argv) {
                                           sctl.conf_on ? own_cf : nullptr, temp > 0 ? 1 : 0);
                     hist.push_back(tok);
                     for (size_t j = 0; j + 1 < next.size(); ++j) {
-                        std::printf(serve_maya ? "T %d\n" : "@TOK %d\n", next[j]);
+                        maya::platform::protocol_printf(serve_maya ? "T %d\n" : "@TOK %d\n", next[j]);
                         stall_watch.window_done(std::chrono::steady_clock::now());   // (PLAN-nhs-other-engines: a token went out - the gap resets)
                         hist.push_back(next[j]);
                         lk.append(next[j]);
                     }
                     if (serve_maya && n_out + (int) next.size() - 1 - stat_n >= 32) stat_line(n_out + (int) next.size() - 1, now());
-                    std::fflush(stdout);
                     n_out += (int) next.size() - 1;
                     i += (int) next.size() - 1;
                     if (temp <= 0) greedy_tok = next.back();
@@ -17300,13 +17254,12 @@ int main(int argc, char** argv) {
             }
             if (serve_maya)   // (DONE's 6th and 7th fields: this answer's drafts kept and offered; 9th, 10th its picks
                               //  found in VRAM and all its picks)
-                std::printf("DONE %d %zu %.1f %.1f %s %llu %llu %d %llu %llu\n", n_out, ids.size(), (t1 - t0) * 1e3,
+                maya::platform::protocol_printf("DONE %d %zu %.1f %.1f %s %llu %llu %d %llu %llu\n", n_out, ids.size(), (t1 - t0) * 1e3,
                             (now() - t1) * 1e3, std::strcmp(reason, "cancelled") == 0 ? "cancel" : reason,
                             (unsigned long long) (sctl.kept() - kept0), (unsigned long long) (sctl.offered() - offered0),
                             cached, ph1 - ph0, pn1 - pn0);
             else
-                std::printf("@END %s %zu %d %.3f %.3f\n", reason, ids.size(), cached, t1 - t0, now() - t1);
-            std::fflush(stdout);
+                maya::platform::protocol_printf("@END %s %zu %d %.3f %.3f\n", reason, ids.size(), cached, t1 - t0, now() - t1);
             // PAUSE mid-answer (the fair slices, GLM's "glm slots: paused at N tokens ... the state is kept
             // there", generate.cpp:2354): the decode stopped at the top of its step, so hist ends at the last
             // token fed and the conversation stands live with what the request wrote - a request that comes back
@@ -17342,7 +17295,7 @@ int main(int argc, char** argv) {
                     est += cv.bytes() + cv.hist.size() * 4 + cv.sig.size() * 8;
                 }
             maya::exit_save::Exit ex("saguaro ik2 sessions", tbl.writes() ? est : 0, tbl.writes() ? todo : 0,
-                                     serve_maya ? stdout : nullptr);
+                                     serve_maya);
             const auto wd = tbl.save_all(std::chrono::steady_clock::now() +
                                          std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                              std::chrono::duration<double>(ex.budget())));
@@ -17353,7 +17306,6 @@ int main(int argc, char** argv) {
                 (wd.second ? ", " + std::to_string(wd.second) + " dropped" : ""));
         }
         g_offs.lane.reset();   // (the CPU lane's thread polls mapped memory: stopped before the driver goes)
-        std::fflush(stdout);
         std::_Exit(0);   // (QUIT / end of input: out at once, as maya-hy4 - the OS frees the pinned runs and the driver's state)
     }
     if (g_depth + (int) prompt.size() + gen > g_kv_run) die("prompt + gen past --ctx");
@@ -17367,7 +17319,7 @@ int main(int argc, char** argv) {
     // (the same run-past-the-commit drop as the serve requests, and for the same reason, on this step's
     //  VMM-backed cards only - every other layout drafts as before the step)
     if (g_kv_vmm && drafter && g_depth + (int) prompt.size() + gen > ik2::draft::context_rows(g_kv_commit)) {
-        std::printf("drafting off: the drafter's context rows hold %d positions, this run reaches %d (plain tokens)\n",
+        maya::platform::protocol_printf("drafting off: the drafter's context rows hold %d positions, this run reaches %d (plain tokens)\n",
                     ik2::draft::context_rows(g_kv_commit), g_depth + (int) prompt.size() + gen);
         drafter = nullptr;
     }
@@ -17406,7 +17358,7 @@ int main(int argc, char** argv) {
         BigScratch bs;
         const int T_big = big_begin(M, g_dev[0].W, dev_cache(0), (int) prompt.size(), (int) prompt.size(), bs);
         const int T_pass = (int) std::max<int64_t>(1, maya::program::even_chunk((int64_t) prompt.size(), T_big));   // (PF1)
-        if (T_big != T_sup) std::printf("prefill passes of %d tokens (scratch lent by the expert cache)\n", T_pass);
+        if (T_big != T_sup) maya::platform::protocol_printf("prefill passes of %d tokens (scratch lent by the expert cache)\n", T_pass);
         for (int p0 = 0; p0 < (int) prompt.size(); p0 += T_pass) {
             const int n = std::min(T_pass, (int) prompt.size() - p0);
             const bool last = p0 + n == (int) prompt.size();
@@ -17435,14 +17387,14 @@ int main(int argc, char** argv) {
         }
     }
     const double prompt_s = now() - tp;
-    std::printf("prompt: %zu tokens in %.2f s (%.1f tok/s); experts %.2f s of it, uploads %.2f s; cache %llu hits, "
+    maya::platform::protocol_printf("prompt: %zu tokens in %.2f s (%.1f tok/s); experts %.2f s of it, uploads %.2f s; cache %llu hits, "
                 "%llu misses, %.1f GiB copied\n",
                 prompt.size(), prompt_s, prompt.size() / prompt_s, t_exp, ec_sum([](ExpertCache& e) { return e.t_up; }),
                 (unsigned long long) ec_sum([](ExpertCache& e) { return e.hits; }),
                 (unsigned long long) ec_sum([](ExpertCache& e) { return e.misses; }),
                 ec_sum([](ExpertCache& e) { return e.bytes_up; }) / 1073741824.0);
     if (g_prof)   // (debug: the prompt's own profile before the generation's reset)
-        std::printf("profile (prompt): attention %.2f s, router %.2f s, uploads %.2f s, experts %.2f s, rest %.2f s\n",
+        maya::platform::protocol_printf("profile (prompt): attention %.2f s, router %.2f s, uploads %.2f s, experts %.2f s, rest %.2f s\n",
                     g_pf.attn, g_pf.route, g_pf.upload, g_pf.experts, g_pf.rest);
     evx_print(prompt_s);
     if (g_lend.want >= 0 && getenv("SAGUARO_IK2_LEND_WAIT") && std::atoi(getenv("SAGUARO_IK2_LEND_WAIT"))) {   // (tests: the steady speed)
@@ -17451,9 +17403,8 @@ int main(int argc, char** argv) {
         g_lend.want = -1;
         do lend_land(M, true), lend_issue(M);
         while (g_lend.pending);
-        std::printf("kv lending: %zu experts landed %.2f s after the prompt\n", g_lend.slots.size(), now() - tw);
+        maya::platform::protocol_printf("kv lending: %zu experts landed %.2f s after the prompt\n", g_lend.slots.size(), now() - tw);
     }
-    std::fflush(stdout);
     if (all) {
         // log-probabilities of every prompt position
         std::vector<float> lp(logits.size());
@@ -17492,7 +17443,7 @@ int main(int argc, char** argv) {
             block_rollback(0);
         }
         CU(cudaStreamSynchronize(g_s));
-        std::printf("windows of 2 .. %d tokens recorded in %.2f s\n", kBlockMax, now() - tw);
+        maya::platform::protocol_printf("windows of 2 .. %d tokens recorded in %.2f s\n", kBlockMax, now() - tw);
     }
     // greedy generation
     g_pf = Prof{};
@@ -17525,8 +17476,7 @@ int main(int argc, char** argv) {
         const int tok = i < (int) force.size() ? force[i] : best;
         if (i < (int) force.size()) agree += best == force[i];
         out.push_back(tok);
-        std::printf("%d%s", tok, i + 1 < gen ? "," : "\n");
-        std::fflush(stdout);
+        maya::platform::protocol_printf("%d%s", tok, i + 1 < gen ? "," : "\n");
         if (i + 1 == gen) break;
         std::vector<int> ag;
         if (lo) logits.clear();
@@ -17541,7 +17491,7 @@ int main(int argc, char** argv) {
     }
     if (lo) std::fclose(lo);
     if (!force.empty())
-        std::printf("forced: %d tokens fed, the model's pick agreed with the next one %d times (%.2f%%)\n",
+        maya::platform::protocol_printf("forced: %d tokens fed, the model's pick agreed with the next one %d times (%.2f%%)\n",
                     (int) std::min<size_t>(force.size(), out.size()), agree,
                     100.0 * agree / std::max<size_t>(1, std::min<size_t>(force.size(), out.size())));
 
@@ -17593,7 +17543,7 @@ int main(int argc, char** argv) {
             P += (int) next.size();
             anchor = next.back();
         }
-        for (size_t j = 0; j < out.size(); ++j) std::printf("%d%s", out[j], j + 1 < out.size() ? "," : "\n");
+        for (size_t j = 0; j < out.size(); ++j) maya::platform::protocol_printf("%d%s", out[j], j + 1 < out.size() ? "," : "\n");
     } else if (drafter) {
         // draft 7 after the anchor, verify the 8 in one call, keep the agreeing prefix and the target's next token
         float *raw = dalloc<float>(c.C), *anchor_h = dalloc<float>(c.C);
@@ -17641,7 +17591,7 @@ int main(int argc, char** argv) {
                     }
                     dis += argmax_row(a) != argmax_row(b);
                 }
-                std::printf("block check, step %d (%d tokens at %d): max |dlogit| %.4f, KL %.2e a row, argmax differs in %d\n",
+                maya::platform::protocol_printf("block check, step %d (%d tokens at %d): max |dlogit| %.4f, KL %.2e a row, argmax differs in %d\n",
                             n_steps, B, P, mx, kl / B, dis);
                 ag.clear();
                 for (int j = 0; j < B; ++j) ag.push_back(argmax_row(logits.data() + (size_t) j * c.n_vocab));
@@ -17669,7 +17619,7 @@ int main(int argc, char** argv) {
                         for (int v = 0; v < c.n_vocab; ++v) mx = std::max(mx, (double) std::fabs(a[v] - b[v]));
                         dis += argmax_row(a) != argmax_row(b);
                     }
-                    std::printf("verify check, step %d, grouped vs %s: max |dlogit| %.4f, argmax differs in %d of %d rows\n",
+                    maya::platform::protocol_printf("verify check, step %d, grouped vs %s: max |dlogit| %.4f, argmax differs in %d of %d rows\n",
                                 n_steps, names[m], mx, dis, B);
                 }
                 g_group_exp = ge, g_group_attn = ga;
@@ -17694,7 +17644,7 @@ int main(int argc, char** argv) {
                         else if (r[v] > b2) b2 = r[v], i2 = v;
                     }
                     if (b1 - b2 < 0.05f)
-                        std::printf("near tie at position %d: %d %.4f, %d %.4f\n", P + j, i1, b1, i2, b2);
+                        maya::platform::protocol_printf("near tie at position %d: %d %.4f, %d %.4f\n", P + j, i1, b1, i2, b2);
                 }
             }
             int n = 0;
@@ -17714,66 +17664,66 @@ int main(int argc, char** argv) {
             t_draft += t1 - t0;
             t_verify += now() - t1;
         }
-        for (size_t j = 0; j < out.size(); ++j) std::printf("%d%s", out[j], j + 1 < out.size() ? "," : "\n");
+        for (size_t j = 0; j < out.size(); ++j) maya::platform::protocol_printf("%d%s", out[j], j + 1 < out.size() ? "," : "\n");
     }
     const double gen_s = now() - tg;
     if ((drafter || g_lookup) && (ctl.steps || ctl.plain || ctl.l_steps)) {
         if (ctl.l_steps)
-            std::printf("speculative: the prompt lookup %llu windows (%llu drafts, %llu accepted: %.2f tokens a window)\n",
+            maya::platform::protocol_printf("speculative: the prompt lookup %llu windows (%llu drafts, %llu accepted: %.2f tokens a window)\n",
                         (unsigned long long) ctl.l_steps, (unsigned long long) ctl.l_drafted,
                         (unsigned long long) ctl.l_accepted, 1.0 + (double) ctl.l_accepted / ctl.l_steps);
-        std::printf("speculative: %llu windows (%llu drafts, %llu accepted: %.2f tokens a window; accepted drafts:",
+        maya::platform::protocol_printf("speculative: %llu windows (%llu drafts, %llu accepted: %.2f tokens a window; accepted drafts:",
                     (unsigned long long) ctl.steps, (unsigned long long) ctl.drafted, (unsigned long long) ctl.accepted,
                     ctl.steps ? 1.0 + (double) ctl.accepted / ctl.steps : 0.0);
-        for (int j = 0; j < kBlockMax; ++j) std::printf(" %llu", (unsigned long long) ctl.hist[j]);
-        std::printf("), %llu plain tokens; a window %.1f ms (widths 2 .. 6:", (unsigned long long) ctl.plain,
+        for (int j = 0; j < kBlockMax; ++j) maya::platform::protocol_printf(" %llu", (unsigned long long) ctl.hist[j]);
+        maya::platform::protocol_printf("), %llu plain tokens; a window %.1f ms (widths 2 .. 6:", (unsigned long long) ctl.plain,
                     ctl.c[std::min(ctl.wmax, kBlockMax)] * 1e3);
-        for (int b = 2; b <= 6; ++b) std::printf(" %.1f", ctl.c[b] * 1e3);
-        std::printf("), a plain token %.1f ms", ctl.c_plain * 1e3);
+        for (int b = 2; b <= 6; ++b) maya::platform::protocol_printf(" %.1f", ctl.c[b] * 1e3);
+        maya::platform::protocol_printf("), a plain token %.1f ms", ctl.c_plain * 1e3);
         if (ctl.pauses)
-            std::printf("; drafting paused %llu time%s (its rounds measured slower than plain tokens at this depth)",
+            maya::platform::protocol_printf("; drafting paused %llu time%s (its rounds measured slower than plain tokens at this depth)",
                         (unsigned long long) ctl.pauses, ctl.pauses == 1 ? "" : "s");
-        std::printf("\n");
+        maya::platform::protocol_printf("\n");
     }
     if (g_sp_n)
-        std::printf("steps: %llu, a step's drafting %.2f ms, its window %.2f ms, the rest %.2f ms\n",
+        maya::platform::protocol_printf("steps: %llu, a step's drafting %.2f ms, its window %.2f ms, the rest %.2f ms\n",
                     (unsigned long long) g_sp_n, g_sp_draft * 1e3 / g_sp_n, g_sp_block * 1e3 / g_sp_n,
                     g_sp_tail * 1e3 / g_sp_n);
-    if (g_sp_n) std::printf("step widths and kept drafts: %s\n", g_sp_seq.c_str());
+    if (g_sp_n) maya::platform::protocol_printf("step widths and kept drafts: %s\n", g_sp_seq.c_str());
     if (g_sp_n && drafter) {
         double sub = 0, wait = 0;
         ik2::draft::propose_times(&sub, &wait);
-        std::printf("the drafter's step: %.2f ms queueing its launches, %.2f ms waiting for them after\n", sub, wait);
+        maya::platform::protocol_printf("the drafter's step: %.2f ms queueing its launches, %.2f ms waiting for them after\n", sub, wait);
     }
     if (g_window_rows)
-        std::printf("window check: %llu of %llu rows the one-token path's to the bit\n",
+        maya::platform::protocol_printf("window check: %llu of %llu rows the one-token path's to the bit\n",
                     (unsigned long long) g_window_same, (unsigned long long) g_window_rows);
     if (drafter && n_steps) {
-        std::printf("speculative: %d steps, %.2f tokens a step (accepted drafts: ", n_steps,
+        maya::platform::protocol_printf("speculative: %d steps, %.2f tokens a step (accepted drafts: ", n_steps,
                     (double) (out.size() - 1) / n_steps);
-        for (int j = 0; j < ik2::draft::kBlock; ++j) std::printf("%d%s", acc_hist[j], j + 1 < ik2::draft::kBlock ? " " : "");
-        std::printf("); drafting %.1f ms a step, verifying %.1f ms\n", t_draft * 1e3 / n_steps, t_verify * 1e3 / n_steps);
+        for (int j = 0; j < ik2::draft::kBlock; ++j) maya::platform::protocol_printf("%d%s", acc_hist[j], j + 1 < ik2::draft::kBlock ? " " : "");
+        maya::platform::protocol_printf("); drafting %.1f ms a step, verifying %.1f ms\n", t_draft * 1e3 / n_steps, t_verify * 1e3 / n_steps);
     }
     if (g_pool)
-        std::printf("CPU lane: %d threads, %llu experts computed on the CPU (%.2f ms each at the end), %llu waited for\n",
+        maya::platform::protocol_printf("CPU lane: %d threads, %llu experts computed on the CPU (%.2f ms each at the end), %llu waited for\n",
                     g_pool->size(), (unsigned long long) g_n_cpu, g_t_cpu * 1e3, (unsigned long long) g_n_wait);
     if (g_prof)
-        std::printf("profile (all calls): attention %.2f s, router %.2f s, uploads %.2f s, experts %.2f s, rest %.2f s\n",
+        maya::platform::protocol_printf("profile (all calls): attention %.2f s, router %.2f s, uploads %.2f s, experts %.2f s, rest %.2f s\n",
                     g_pf.attn, g_pf.route, g_pf.upload, g_pf.experts, g_pf.rest);
     if (g_off) {   // (the offload path's counters since load: decoded tokens only)
         k::OffCount oc{};
         CU(cudaMemcpyAsync(&oc, g_offs.cnt, sizeof oc, cudaMemcpyDeviceToHost, g_s));
         CU(cudaStreamSynchronize(g_s));
         const double p = oc.picks ? 100.0 / (double) oc.picks : 0.0;
-        std::printf("offload: %llu picks, %.1f%% in the VRAM tier, %.1f%% in staging, %.1f%% fetched (%.2f GiB, %.1f MiB "
+        maya::platform::protocol_printf("offload: %llu picks, %.1f%% in the VRAM tier, %.1f%% in staging, %.1f%% fetched (%.2f GiB, %.1f MiB "
                     "a token), %.1f%% on the CPU lane\n", oc.picks, oc.tier * p, oc.stage * p, oc.fetched * p,
                     oc.bytes / 1073741824.0,
                     oc.picks ? oc.bytes / 1048576.0 / ((double) oc.picks / (M.c.n_visit * M.c.K)) : 0.0, oc.cpu * p);
-        if (g_ahead.on) std::printf("look-ahead: GPU 0 copied %.1f%% of the picks ahead\n", oc.ahead * p);
+        if (g_ahead.on) maya::platform::protocol_printf("look-ahead: GPU 0 copied %.1f%% of the picks ahead\n", oc.ahead * p);
         if (g_mpart.on) {   // (SAGUARO_IK2_PART: GPU 0's part of each miss; every other GPU copies the same picks' parts)
             k::OffCount po{};
             CU(cudaMemcpy(&po, g_mpart.g0.cnt, sizeof po, cudaMemcpyDeviceToHost));
-            std::printf("offload: in parts on %d GPUs - %.1f%% of the picks (GPU 0: %.1f%% from its staging, %.1f%% "
+            maya::platform::protocol_printf("offload: in parts on %d GPUs - %.1f%% of the picks (GPU 0: %.1f%% from its staging, %.1f%% "
                         "copied, %.1f%% copied ahead, %.2f GiB)\n", g_mpart.nf, po.picks * p, po.stage * p,
                         po.fetched * p, po.ahead * p, po.bytes / 1073741824.0);
         }
@@ -17783,38 +17733,37 @@ int main(int argc, char** argv) {
             CU(cudaSetDevice(g_peer[q].dev));
             CU(cudaMemcpy(&po, g_peer[q].cnt, sizeof po, cudaMemcpyDeviceToHost));
             CU(cudaSetDevice(0));
-            std::printf("offload: GPU %d fetched %.1f%% of the picks (%.1f%% from its staging, %.1f%% copied ahead) over "
+            maya::platform::protocol_printf("offload: GPU %d fetched %.1f%% of the picks (%.1f%% from its staging, %.1f%% copied ahead) over "
                         "its own link\n", g_peer[q].dev, po.fetched * p, po.stage * p, po.ahead * p);
         }
         if (g_lane)
-            std::printf("lane: %.0f / %.0f us an expert as measured (NVFP4 / Q8_0)\n", g_offs.lane->us_expert(0),
+            maya::platform::protocol_printf("lane: %.0f / %.0f us an expert as measured (NVFP4 / Q8_0)\n", g_offs.lane->us_expert(0),
                         g_offs.lane->us_expert(1));
         if (g_lend.on)
-            std::printf("kv lending: %zu experts lent now (from position %d up), %llu copied and %llu given back in all; "
+            maya::platform::protocol_printf("kv lending: %zu experts lent now (from position %d up), %llu copied and %llu given back in all; "
                         "lending %.2f s of host time\n", g_lend.slots.size(),
                         g_lend.slots.empty() ? -1 : g_lend.floor, (unsigned long long) g_lend.n_lent,
                         (unsigned long long) g_lend.n_back, g_lend.t_lend);
         if (g_wl.on) {
             if (g_wl.check) wl_verify(M);
-            std::printf("work lending: %zu experts lent now, %llu copied and %llu given back in all; %.2f s of host time",
+            maya::platform::protocol_printf("work lending: %zu experts lent now, %llu copied and %llu given back in all; %.2f s of host time",
                         g_wl.slots.size(), (unsigned long long) g_wl.n_lent, (unsigned long long) g_wl.n_back, g_wl.t_host);
             if (g_wl.check)
-                std::printf("; check: %llu compared, %llu differ", (unsigned long long) g_wl.n_checked,
+                maya::platform::protocol_printf("; check: %llu compared, %llu differ", (unsigned long long) g_wl.n_checked,
                             (unsigned long long) g_wl.n_bad);
             if (g_wl.hr_on)
-                std::printf("; headroom: taken %llu times, given back %llu", (unsigned long long) g_wl.hr_grows,
+                maya::platform::protocol_printf("; headroom: taken %llu times, given back %llu", (unsigned long long) g_wl.hr_grows,
                             (unsigned long long) g_wl.hr_drops);
-            std::printf("\n");
+            maya::platform::protocol_printf("\n");
         }
     }
     if (out.size() > 1)
-        std::printf("generation: %d tokens in %.2f s (%.2f tok/s); cache %llu hits, %llu misses in it\n",
+        maya::platform::protocol_printf("generation: %d tokens in %.2f s (%.2f tok/s); cache %llu hits, %llu misses in it\n",
                     (int) out.size() - 1, gen_s, (out.size() - 1) / gen_s, (unsigned long long) (ec_sum([](ExpertCache& e) { return e.hits; }) - h0),
                     (unsigned long long) (ec_sum([](ExpertCache& e) { return e.misses; }) - m0));
-    std::printf("generated:");
-    for (int t : out) std::printf(" %d", t);
-    std::printf("\n");
-    std::fflush(stdout);
+    maya::platform::protocol_printf("generated:");
+    for (int t : out) maya::platform::protocol_printf(" %d", t);
+    maya::platform::protocol_printf("\n");
     if (g_trace) std::fclose(g_trace);
     pop_dump();
     if (g_hot.on) {   // (SAGUARO_IK2_HOT: the last answers' picks into the saved scores)

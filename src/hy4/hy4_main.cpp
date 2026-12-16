@@ -122,6 +122,7 @@
 #include "mm3_sample.hpp"
 #include "maya/program/prompt_chunks.hpp"
 #include "maya/platform/fatal_trace.hpp"
+#include "maya/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the protocol fd - stdout carries only protocol lines)
 #include "maya/program/exit_save.hpp"
 #include "maya/program/session_cap.hpp"
 #include "maya/program/read_beat.hpp"
@@ -221,9 +222,9 @@ int run_trace(hy4::Model& m, const std::vector<int>& ids, int from) {
             log_softmax(me, nv, lp);
             for (int j = 0; j < nv; ++j) ix[(size_t) j] = j;
             std::partial_sort(ix.begin(), ix.begin() + 5, ix.end(), [&](int a, int b) { return me[a] > me[b]; });
-            std::printf("%d", p + t);
-            for (int j = 0; j < 5; ++j) std::printf(" %d:%.4f", ix[(size_t) j], lp[(size_t) ix[(size_t) j]]);
-            std::printf("\n");
+            maya::platform::protocol_printf("%d", p + t);
+            for (int j = 0; j < 5; ++j) maya::platform::protocol_printf(" %d:%.4f", ix[(size_t) j], lp[(size_t) ix[(size_t) j]]);
+            maya::platform::protocol_printf("\n");
         }
     }
     const double t2 = now();
@@ -332,15 +333,14 @@ int run_kld(hy4::Model& m, const std::string& path, int chunks, const std::strin
             }
         }
         const double t2 = now();
-        std::printf("chunk %d: prompt %d tokens %.1f s (%.0f tok/s), %d scored in %.1f s; running KL %.5f, top-1 same "
+        maya::platform::protocol_printf("chunk %d: prompt %d tokens %.1f s (%.0f tok/s), %d scored in %.1f s; running KL %.5f, top-1 same "
                     "%.2f%%\n",
                     c, first, t1 - t0, first / (t1 - t0), nrow, t2 - t1, kl / n, 100.0 * same / n);
-        std::fflush(stdout);
     }
     std::sort(kls.begin(), kls.end());
-    std::printf("KLD over %ld positions: mean %.6f, median %.6f, p99 %.6f, max %.6f\n", n, kl / n, kls[kls.size() / 2],
+    maya::platform::protocol_printf("KLD over %ld positions: mean %.6f, median %.6f, p99 %.6f, max %.6f\n", n, kl / n, kls[kls.size() / 2],
                 kls[(size_t) (kls.size() * 0.99)], kls.back());
-    std::printf("top-1 same: %.3f%%;  PPL this %.4f, reference %.4f\n", 100.0 * same / n, std::exp(nll_me / n),
+    maya::platform::protocol_printf("top-1 same: %.3f%%;  PPL this %.4f, reference %.4f\n", 100.0 * same / n, std::exp(nll_me / n),
                 std::exp(nll_ref / n));
     return 0;
 }
@@ -414,14 +414,13 @@ int run_kld_topk(hy4::Model& m, const std::string& path, int chunks, const std::
                 if (out) std::fprintf(out, "%d %d %.6g %d\n", r, pos, k, s);
             }
         }
-        std::printf("row %d: %.1f s; running KL %.5f, top-1 same %.2f%% (%ld positions)\n", r, now() - t0,
+        maya::platform::protocol_printf("row %d: %.1f s; running KL %.5f, top-1 same %.2f%% (%ld positions)\n", r, now() - t0,
                     n ? kl / n : 0.0, n ? 100.0 * same / n : 0.0, n);
-        std::fflush(stdout);
     }
     if (out) std::fclose(out);
     if (kls.empty()) return 1;
     std::sort(kls.begin(), kls.end());
-    std::printf("KLD-topk over %ld positions: mean %.6f, median %.6f, p99 %.6f; top-1 same %.3f%%\n", n, kl / n,
+    maya::platform::protocol_printf("KLD-topk over %ld positions: mean %.6f, median %.6f, p99 %.6f; top-1 same %.3f%%\n", n, kl / n,
                 kls[kls.size() / 2], kls[(size_t) (kls.size() * 0.99)], 100.0 * same / n);
     return 0;
 }
@@ -829,8 +828,7 @@ struct SlotStore {
         static std::mutex mu;
         const std::lock_guard<std::mutex> lk(mu);
         std::fprintf(stderr, "saguaro hy4 sessions: %s\n", m.c_str());
-        std::printf("NOTE sessions: %s\n", m.c_str());
-        std::fflush(stdout);
+        maya::platform::protocol_printf("NOTE sessions: %s\n", m.c_str());
     }
     bool meta_read(const std::string& path, std::vector<int>& toks) const {
         std::ifstream f(path, std::ios::binary);
@@ -1227,28 +1225,31 @@ struct SlotStore {
 
 int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0, int n_more, float sure, int need,
           const std::string& pack = "") {
-    for (const auto& l : m.info_lines()) std::printf("NOTE %s\n", l.c_str());
+    // PLAN-p1-stdout-swap: serve's first act - the protocol fd is the real stdout's dup, and fd 1 goes to stderr,
+    // so a stray printf from here on (or from linked code) cannot corrupt a line the server reads
+    maya::platform::protocol_init();
+    for (const auto& l : m.info_lines()) maya::platform::protocol_printf("NOTE %s\n", l.c_str());
     const auto& st0 = m.stats();
     // (parity audit a1's Hy4 gap: kv_bytes_token, the latent cache's bytes of one position over the layers and the
     //  tensor-parallel copies - the engine's own layout (Impl::kv_bytes_token), --kv q8 vs F16 honoured; DS4 and
     //  MiniMax print it, and serve sizes each conversation's cache from it: the "Right now" rows, the conversation
     //  table, the Context panel)
-    std::printf("INFO engine=hy4 engine_kind=hy4 model=Hy4-flash ctx=%lld vram_gb=%.2f dspark=0 mtp=%d experts=%d "
+    maya::platform::protocol_printf("INFO engine=hy4 engine_kind=hy4 model=Hy4-flash ctx=%lld vram_gb=%.2f dspark=0 mtp=%d experts=%d "
                 "vram_slots=%d expert_slots=%d kv_bytes_token=%lld\n",
                 (long long) m.max_ctx(), st0.vram_gb, m.has_mtp() && n_draft > 0 ? 1 : 0, st0.experts_all,
                 st0.experts_vram, st0.experts_vram, (long long) m.kv_bytes_token());
-    for (const auto& l : m.vram_lines()) std::printf("%s\n", l.c_str());   // (the web app's map of the GPUs)
-    if (m.has_dfly2()) std::printf("INFO dfly2=%d draft=%d\n", n_draft > 0 ? 1 : 0, n_draft);
-    if (!m.room_report().empty()) std::printf("INFO %s\n", m.room_report().c_str());   // (--room-report)
+    for (const auto& l : m.vram_lines()) maya::platform::protocol_printf("%s\n", l.c_str());   // (the web app's map of the GPUs)
+    if (m.has_dfly2()) maya::platform::protocol_printf("INFO dfly2=%d draft=%d\n", n_draft > 0 ? 1 : 0, n_draft);
+    if (!m.room_report().empty()) maya::platform::protocol_printf("INFO %s\n", m.room_report().c_str());   // (--room-report)
     if (const hy4::VisionGeo* vg = m.vision())   // (serve/hy4_vision.py's Geometry.from_info)
-        std::printf("INFO vision=hy4 image_token=%d image_start=%d image_end=%d vision_patch=%d vision_merge=%d "
+        maya::platform::protocol_printf("INFO vision=hy4 image_token=%d image_start=%d image_end=%d vision_patch=%d vision_merge=%d "
                     "vision_max_pixels=%d vision_min_pixels=%d vision_room=%s vision_room_mib=%zu\n", vg->image_token,
                     vg->image_start, vg->image_end, vg->patch, vg->merge, vg->max_pixels, vg->min_pixels,
                     m.vision_room(), m.vision_room_bytes() >> 20);
     else
         for (const auto& l : m.info_lines())
             if (l.rfind("NOTE vision off", 0) == 0) {   // (a tower that did not load: the dashboard says why)
-                std::printf("INFO vision=off\n");
+                maya::platform::protocol_printf("INFO vision=off\n");
                 break;
             }
     SlotStore slots;
@@ -1257,7 +1258,7 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
     if (const char* sd = std::getenv("SAGUARO_HY4_SLOT_DIR"); sd != nullptr && *sd) slots.open(sd, m.state_id() + " pack=" + pack);
     // (#1026: a start that came out short of its VRAM reserve - the server starts the engine once more, which keeps
     //  what this one measured free beside it)
-    if (const int short_mib = m.late_check(true); short_mib > 0) std::printf("INFO reserve_short=%d\n", short_mib);
+    if (const int short_mib = m.late_check(true); short_mib > 0) maya::platform::protocol_printf("INFO reserve_short=%d\n", short_mib);
     // (parity audit, shared/server gap: READY says its own `keepread` - R122's keep: a STOP lands between the read's
     //  chunks (the `!last` gate below), the tokens it read stand in the state, the cancel DONE reports how far it read
     //  as its reused, and the next request of the same prompt reads only the rest.  serve/server.py takes
@@ -1266,8 +1267,7 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
     //  server's fair slices and priority preemptions then send PAUSE / PAUSE keep instead of a bare STOP, and the
     //  answer or read stops at its next step with the state kept (the STOP's keep above is the same keep: the cancel
     //  paths clear nothing).  serve/server.py takes can_pause from the word, solo as multi.)
-    std::printf("READY %lld stop pause keepread\n", (long long) m.max_ctx());
-    std::fflush(stdout);
+    maya::platform::protocol_printf("READY %lld stop pause keepread\n", (long long) m.max_ctx());
     // PLAN-nhs-other-engines: the batch stall detector (the no-hard-stalls rule ported from QFN's stall_watch.hpp).
     // Solo serve runs one request at a time: the gap is measured from the last emitted token (window_done at the
     // T emit), and `decoding` is `serving` - set while a request is being served - so a held loop is said only
@@ -1300,8 +1300,7 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
     unsigned long long counter = 0;
     std::string line, err;
     auto done_cancel = [&](size_t n_ids) {
-        std::printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", n_ids);
-        std::fflush(stdout);
+        maya::platform::protocol_printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", n_ids);
     };
     while (in.next(line)) {
         serving = false;   // (PLAN-nhs-other-engines: between requests nothing is served - the detector is quiet)
@@ -1327,9 +1326,8 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
             break;
         }
         if (line.rfind("GEN ", 0) != 0 && line.rfind("GENI ", 0) != 0) {
-            std::printf("ERR unsupported command '%s' (GEN, GENI, STOP, PAUSE, WRAP and QUIT)\n",
+            maya::platform::protocol_printf("ERR unsupported command '%s' (GEN, GENI, STOP, PAUSE, WRAP and QUIT)\n",
                         line.substr(0, line.find(' ')).c_str());
-            std::fflush(stdout);
             continue;
         }
         (void) m.late_check(false);   // (#1026: what the requests before allocated, against the reserve)
@@ -1339,19 +1337,19 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
         in.pause_keep.store(false);
         Req r;
         if (!parse_gen(line, r) || (line.rfind("GENI ", 0) == 0 && r.file.empty())) {
-            std::printf("ERR expected: GEN <max_new> [keys] <id,id,...> (GENI: the pictures' file before the ids)\n");
+            maya::platform::protocol_printf("ERR expected: GEN <max_new> [keys] <id,id,...> (GENI: the pictures' file before the ids)\n");
             done_cancel(r.ids.size());
             continue;
         }
         serving = true;   // (PLAN-nhs-other-engines: this request is being served - the detector watches the loop)
         std::vector<Pic> pics;
         if (!r.file.empty() && !read_pics(r.file, pics, err)) {
-            std::printf("ERR %s\n", err.c_str());
+            maya::platform::protocol_printf("ERR %s\n", err.c_str());
             done_cancel(r.ids.size());
             continue;
         }
         if ((long long) r.ids.size() + std::max(0LL, r.max_new) > m.max_ctx()) {
-            std::printf("ERR the prompt (%zu tokens) and max_new %lld are more than the context %lld\n", r.ids.size(),
+            maya::platform::protocol_printf("ERR the prompt (%zu tokens) and max_new %lld are more than the context %lld\n", r.ids.size(),
                         r.max_new, (long long) m.max_ctx());
             done_cancel(r.ids.size());
             continue;
@@ -1410,7 +1408,7 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
             const int itok = m.vision() ? m.vision()->image_token : -1;
             const bool any = !pics.empty() || (itok >= 0 && std::find(r.ids.begin(), r.ids.end(), itok) != r.ids.end());
             if (any && !picture_rows(m, pics, r.ids, from, rows, err)) {
-                std::printf("ERR %s\n", err.c_str());
+                maya::platform::protocol_printf("ERR %s\n", err.c_str());
                 done_cancel(r.ids.size());
                 state.clear();   // (the caches' pictures are no longer known)
                 continue;
@@ -1455,9 +1453,8 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
             //  where it started (its reused base never counts) and read_ms= the time it has actually run, parity 2's
             //  clock - appended key=value, an old server reads the positional fields exactly as before; the parity
             //  audit a2's Hy4 gap "no new_read= / read_ms= - the server infers its read progress")
-            std::printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", a, r.ids.size(), ms,
+            maya::platform::protocol_printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", a, r.ids.size(), ms,
                         ms > 0 ? 1000.0 * (double) (a - from) / ms : 0.0, from, a - from, now() * 1e3 - tr0);
-            std::fflush(stdout);
             // (PLAN-pa10: the live beat - the chunk just finished is [a - T, a); ms is the read's own clock, as
             //  the line's read_ms= says it)
             read_beat.beat(0, (long long) (a - from), (long long) (r.ids.size() - from), (long long) from,
@@ -1469,7 +1466,7 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
         }
         const double t1 = now() * 1e3;
         if (!ok) {
-            std::printf("ERR %s\n", err.c_str());
+            maya::platform::protocol_printf("ERR %s\n", err.c_str());
             done_cancel(r.ids.size());
             state.clear();
             held.clear();
@@ -1480,8 +1477,7 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
             if (in.pause_req.load())
                 std::fprintf(stderr, "hy4 serve: paused at %zu of %zu prompt tokens: the conversation is kept there\n",
                              state.size(), r.ids.size());
-            std::printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", r.ids.size(), t1 - t0, from);
-            std::fflush(stdout);
+            maya::platform::protocol_printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", r.ids.size(), t1 - t0, from);
             m.set_images({});
             continue;
         }
@@ -1504,13 +1500,13 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
             const long long d_ex = (long long) m.stats().experts - ex0;
             const long long d_cpu = (long long) m.stats().cpu_experts - cpu0;
             const double d_eg = m.stats().engram_ms - eg0;
-            std::printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f cpu=%.3f", ms > 0 ? 1000.0 * (double) produced / ms : 0.0,
+            maya::platform::protocol_printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f cpu=%.3f", ms > 0 ? 1000.0 * (double) produced / ms : 0.0,
                         produced > 0 ? ms / (double) produced : 0.0,
                         d_ex > 0 ? 1.0 - (double) d_cpu / (double) d_ex : 1.0,
                         produced > 0 ? (double) d_cpu / (double) produced : 0.0);
-            if (d_off > 0) std::printf(" drafts=%.3f draft_acc=%lld draft_off=%lld", (double) d_acc / (double) d_off, d_acc,
+            if (d_off > 0) maya::platform::protocol_printf(" drafts=%.3f draft_acc=%lld draft_off=%lld", (double) d_acc / (double) d_off, d_acc,
                                        d_off);
-            std::printf(" engram_ms=%.3f\n", produced > 0 ? d_eg / (double) produced : 0.0);
+            maya::platform::protocol_printf(" engram_ms=%.3f\n", produced > 0 ? d_eg / (double) produced : 0.0);
         };
         const bool spec = m.has_draft() && n_draft > 0 && (r.spec < 0 || r.spec != 0);
         const float floor = r.conf >= 0.0f ? r.conf : floor0;
@@ -1522,12 +1518,11 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
         std::string fail;
         // one token out: false when the answer ends with it (an end token, max_new, the context)
         auto emit = [&](int t) -> bool {
-            std::printf("T %d\n", t);
+            maya::platform::protocol_printf("T %d\n", t);
             stall_watch.window_done(std::chrono::steady_clock::now());   // (PLAN-nhs-other-engines: a token went out - the gap resets)
             ++produced;
             if (in_think && t == r.think_end) in_think = false;
             if (produced % 8 == 0) stat_line();
-            std::fflush(stdout);
             if (std::find(eos.begin(), eos.end(), t) != eos.end()) {
                 finish = "stop";
                 return false;
@@ -1636,7 +1631,7 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
         }
         m.set_images({});
         if (!fail.empty()) {
-            std::printf("ERR %s\n", fail.c_str());
+            maya::platform::protocol_printf("ERR %s\n", fail.c_str());
             std::fprintf(stderr, "hy4: %s\n", fail.c_str());
             finish = "cancel";
             state.clear();
@@ -1649,9 +1644,8 @@ int serve(hy4::Model& m, const std::vector<int>& eos, int n_draft, float floor0,
         const double t2 = now() * 1e3;
         // (its last two: the routed experts the answer ran in VRAM, of all it ran - the web app's VRAM hit)
         const long long d_ex = (long long) m.stats().experts - ex0, d_cpu = (long long) m.stats().cpu_experts - cpu0;
-        std::printf("DONE %lld %zu %.1f %.1f %s %lld %lld %zu %lld %lld\n", produced, r.ids.size(), t1 - t0, t2 - t1,
+        maya::platform::protocol_printf("DONE %lld %zu %.1f %.1f %s %lld %lld %zu %lld %lld\n", produced, r.ids.size(), t1 - t0, t2 - t1,
                     finish, d_acc, d_off, from, std::max(0LL, d_ex - d_cpu), std::max(0LL, d_ex));
-        std::fflush(stdout);
         {
             // (HY4_HOT: the routes of the rows a plain decode reads - the prompt's and the answer's tokens but its
             //  last - drafting on or off the same; then the experts it moves, while the answer is read)
@@ -1730,7 +1724,7 @@ int bench_lane(const std::string& pack_dir, int il, int n_exp_call, int n_tok) {
             const int q = hy4::Lane::node_of_page(ex.gate + (size_t) e * ex.g_stride);
             ++hist[q < 0 ? 3 : std::min(q, 2)];
         }
-        std::printf("lane nodes %d; experts' gate pages: node0 %d, node1 %d, other %d, unknown %d\n", probe.nodes(),
+        maya::platform::protocol_printf("lane nodes %d; experts' gate pages: node0 %d, node1 %d, other %d, unknown %d\n", probe.nodes(),
                     hist[0], hist[1], hist[2], hist[3]);
     }
     if (const char* q4 = std::getenv("SAGUARO_HY4_BENCH_Q4X"); q4 && std::atoi(q4) != 0) {   // (every expert's 4-bit copy)
@@ -1741,12 +1735,12 @@ int bench_lane(const std::string& pack_dir, int il, int n_exp_call, int n_tok) {
         ex.q4x = std::make_shared<hy4::Q4xSet>(NE);
         const auto t0 = std::chrono::steady_clock::now();
         for (int e = 0; e < NE; ++e) ex.q4x_make(e);
-        std::printf("4-bit copies of the %d experts: %.2f GB, %.2f s\n", NE,
+        maya::platform::protocol_printf("4-bit copies of the %d experts: %.2f GB, %.2f s\n", NE,
                     (double) NE * (2.0 * ex.q4x_gu + ex.q4x_d) / 1e9,
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     }
     const double mb = (2.0 * ex.g_stride + ex.d_stride) / 1e6;
-    std::printf("layer %d: %s / %s experts, %.2f MB each; %d a token, %d tokens a call\n", il, tg->type.c_str(),
+    maya::platform::protocol_printf("layer %d: %s / %s experts, %.2f MB each; %d a token, %d tokens a call\n", il, tg->type.c_str(),
                 td->type.c_str(), mb, n_exp_call, n_tok);
     // the thread counts: this host's (1, 2, 4 ... its physical cores, its logical CPUs).  Two rates each: the experts
     // picked at random (the weights from memory), and one small set every call (the weights in the CPU's caches) -
@@ -1801,7 +1795,7 @@ int bench_lane(const std::string& pack_dir, int il, int n_exp_call, int n_tok) {
             }
             ms2[same] = 1e3 * tsum / reps;
         }
-        std::printf("  %2d threads: %.3f ms a call (fastest %.3f), %.3f ms an expert-token, %.1f tokens/s; the same experts "
+        maya::platform::protocol_printf("  %2d threads: %.3f ms a call (fastest %.3f), %.3f ms an expert-token, %.1f tokens/s; the same experts "
                     "every call %.3f ms; sum %016llx\n", c, ms2[0], 1e3 * best, ms2[0] / ((double) n_exp_call * n_tok),
                     1000.0 * n_tok / ms2[0], ms2[1], (unsigned long long) bits);
     }
@@ -2044,7 +2038,6 @@ bool trial_text(const hy4::Options& o, TrialText& tx) {
 // this start (its room would change it).  A loaded child ends at once once it has said it (trial_exit): the system
 // frees its memory as with any process; nothing of it is written anywhere
 [[noreturn]] void trial_exit() {
-    std::fflush(stdout);
     std::fflush(stderr);
     std::_Exit(0);
 }
@@ -2058,7 +2051,7 @@ int run_draft_trial(hy4::Options o, const std::string& spec, const DraftArgs& a)
     o.trial = true;
     TrialText tx;
     if (!trial_text(o, tx)) {
-        std::printf("TRIAL 0\n");
+        maya::platform::protocol_printf("TRIAL 0\n");
         return 0;
     }
     const double tl = now();
@@ -2066,14 +2059,14 @@ int run_draft_trial(hy4::Options o, const std::string& spec, const DraftArgs& a)
     hy4::Model t;
     if (!t.load(o, err)) {
         std::fprintf(stderr, "saguaro hy4: drafting trial: %s does not load beside this start (%s)\n", said[c], err.c_str());
-        std::printf("TRIAL 0\n");
+        maya::platform::protocol_printf("TRIAL 0\n");
         return 0;
     }
     if (c > 0 && !t.has_draft()) {   // (its room would change the start: the plan leaves it out, said)
         for (const auto& l : t.info_lines())
             if (l.find("is not loaded") != std::string::npos)
                 std::fprintf(stderr, "saguaro hy4: drafting trial: %s\n", l.c_str() + 5);
-        std::printf("TRIAL 0\n");
+        maya::platform::protocol_printf("TRIAL 0\n");
         trial_exit();
     }
     const double ls = now() - tl;
@@ -2094,14 +2087,14 @@ int run_draft_trial(hy4::Options o, const std::string& spec, const DraftArgs& a)
     if (pinned) hy4::Model::unpin(lg.data());
     if (!ok) {
         std::fprintf(stderr, "saguaro hy4: drafting trial: %s - %s\n", said[c], err.c_str());
-        std::printf("TRIAL 0\n");
+        maya::platform::protocol_printf("TRIAL 0\n");
         trial_exit();
     }
     const double tps = secs > 0 ? n / secs : 0.0;
     const auto& st = t.stats();
     std::fprintf(stderr, "saguaro hy4: drafting trial: %s %.2f tokens/s (%d tokens; load %.0f s; %d of %d routed experts in "
                  "VRAM, prompt chunk %d)\n", said[c], tps, n, ls, st.experts_vram, st.experts_all, t.chunk());
-    std::printf("TRIAL %.3f %d %d %d %d %.1f\n", tps, n, st.experts_vram, st.experts_all, t.chunk(), ls);
+    maya::platform::protocol_printf("TRIAL %.3f %d %d %d %d %.1f\n", tps, n, st.experts_vram, st.experts_all, t.chunk(), ls);
     trial_exit();
 }
 
@@ -2535,8 +2528,8 @@ int main(int argc, char** argv) {
             tok = top_of(lw.data() + (size_t) i * m.vocab(), i);
         }
         const double t2 = now();
-        for (size_t i = 0; i < out.size(); ++i) std::printf("%s%d", i ? "," : "", out[i]);
-        std::printf("\n");
+        for (size_t i = 0; i < out.size(); ++i) maya::platform::protocol_printf("%s%d", i ? "," : "", out[i]);
+        maya::platform::protocol_printf("\n");
         {   // (HY4_HOT: the rows a plain decode reads counted, as there - its learning start's file the same)
             m.answered((int64_t) (ids.size() + out.size()) - 1);
             std::string perr;
@@ -2569,8 +2562,8 @@ int main(int argc, char** argv) {
         ++pos;
     }
     const double t2 = now();
-    for (size_t i = 0; i < out.size(); ++i) std::printf("%s%d", i ? "," : "", out[i]);
-    std::printf("\n");
+    for (size_t i = 0; i < out.size(); ++i) maya::platform::protocol_printf("%s%d", i ? "," : "", out[i]);
+    maya::platform::protocol_printf("\n");
     {
         m.answered((int64_t) (ids.size() + out.size()) - 1);   // (HY4_HOT: the last token's row, if read, not counted)
         std::string perr;

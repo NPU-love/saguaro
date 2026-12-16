@@ -10,7 +10,8 @@
 //       pass=<i>/<n> ms=<read ms> stage_ms=<ms> pos0=<unit's first token> chunk=<unit's tokens>
 //
 // Cheap by construction: host counters only - no device syncs, no readbacks, no allocation on the beat path
-// (one printf + fflush).  Rate limit: at most one line per 230 ms per rid (QFN's cadence; a different rid's
+// (one protocol_write - PLAN-p1-stdout-swap: the beat is a protocol line, it goes to the protocol fd, never
+// through stdio).  Rate limit: at most one line per 230 ms per rid (QFN's cadence; a different rid's
 // beat is never held back by it).  done= is belted per rid and read - never decreasing, a new read of a rid (another
 // `new`) starts its belt over - so a progress callback repeating its last figure never walks the server's figure
 // back, also with several rids' reads interleaved.  At most 64 rids are remembered (the oldest beaten goes).  The mutex is taken only on the beat path (a GLM / DS4 / Ling progress callback can
@@ -19,6 +20,8 @@
 #include <cstdio>
 #include <map>
 #include <mutex>
+
+#include "maya/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the beat is a protocol line - the protocol fd's writer)
 
 namespace maya::program {
 
@@ -57,10 +60,9 @@ class ReadBeat {
         r.t = now;
         const long long belted = r.done;
         const long long pi = chunk > 0 ? 1 : 0, pn = chunk > 0 ? 1 : 0;   // the unit just finished: its passes stand
-        std::printf("RHB rid=%lld stage=%s done=%lld new=%lld reused=%lld pass=%lld/%lld ms=%.0f stage_ms=%.0f"
+        maya::platform::protocol_printf("RHB rid=%lld stage=%s done=%lld new=%lld reused=%lld pass=%lld/%lld ms=%.0f stage_ms=%.0f"
                     " pos0=%lld chunk=%lld\n",
                     rid, stage, belted, newn, reused, pi, pn, ms, stage_ms, chunk > 0 ? pos0 : -1LL, chunk);
-        std::fflush(stdout);
     }
 
   private:

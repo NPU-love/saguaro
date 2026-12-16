@@ -27,6 +27,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 
 #include "strata/platform/memory.hpp"
 #include "strata/platform/numa.hpp"
+#include "strata/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the protocol fd - stdout carries only protocol lines)
 #include "strata/program/turbo_skip.hpp"
 #include "strata/core/arch_defaults.hpp"
 #include "strata/core/nv_defaults.hpp"
@@ -3326,12 +3327,12 @@ int main(int argc, char** argv) {
     // `strata --version` / `-V` (also `strata generate --version`): the version and nothing else, before any GPU is touched
     for (int i = 1; i < argc && i < 3; ++i) {
         if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-V") == 0) {
-            std::printf("strata %s\n", STRATA_VERSION);
+            strata::platform::protocol_printf("strata %s\n", STRATA_VERSION);
             return 0;
         }
         // `strata --families`: the GGUF architectures this build runs (setup asks before it installs one)
         if (std::strcmp(argv[i], "--families") == 0) {
-            std::printf("qwen4exp\n");
+            strata::platform::protocol_printf("qwen4exp\n");
             return 0;
         }
     }
@@ -3818,6 +3819,10 @@ int main(int argc, char** argv) {
         }
         }
     }
+    // PLAN-p1-stdout-swap: serve's first act - the protocol fd is the real stdout's dup, and fd 1 goes to stderr,
+    // so a stray printf from here on (or from linked code) cannot corrupt a line the server reads.  (--version and
+    // --families above return before this: they print to fd 1 as they always did - the writer's pre-init fallback.)
+    if (o.serve) strata::platform::protocol_init();
     // Qwen4-35B-A3B: the MTP drafter is its own block (--mtp <GGUF>, or tools/mtp_from_gguf.py's folder).  DFlash2 is
     // Flash-Next's by default; SAGUARO_DF2_QWEN4=1 opts the Qwen4 block drafter in (RadixArk's pack, the block-input taps,
     // the causal block mask - DESIGN-qwen4-dflash2.md), under the same gates the Flash-Next path uses.  A build without
@@ -10001,15 +10006,15 @@ int main(int argc, char** argv) {
             t_post += post;
         }
         const double tot = t_mix + t_ffn + t_post;
-        std::printf("\nper-stage GPU time on the CAPTURED graph, one token over %lld layers\n",
+        strata::platform::protocol_printf("\nper-stage GPU time on the CAPTURED graph, one token over %lld layers\n",
                     (long long) g.n_layers);
-        std::printf("  %-22s %9.3f ms/token  %8.3f ms/layer  %6.1f%%\n", "mixer (gr_read+attn+gr_write)",
+        strata::platform::protocol_printf("  %-22s %9.3f ms/token  %8.3f ms/layer  %6.1f%%\n", "mixer (gr_read+attn+gr_write)",
                     t_mix / reps, t_mix / reps / (double) g.n_layers, 100.0 * t_mix / tot);
-        std::printf("  %-22s %9.3f ms/token  %8.3f ms/layer  %6.1f%%\n", "ffn front + router",
+        strata::platform::protocol_printf("  %-22s %9.3f ms/token  %8.3f ms/layer  %6.1f%%\n", "ffn front + router",
                     t_ffn / reps, t_ffn / reps / (double) g.n_layers, 100.0 * t_ffn / tot);
-        std::printf("  %-22s %9.3f ms/token  %8.3f ms/layer  %6.1f%%\n", "post (moe_finish+gr_write)",
+        strata::platform::protocol_printf("  %-22s %9.3f ms/token  %8.3f ms/layer  %6.1f%%\n", "post (moe_finish+gr_write)",
                     t_post / reps, t_post / reps / (double) g.n_layers, 100.0 * t_post / tot);
-        std::printf("  %-22s %9.3f ms/token\n", "sum of the three", tot / reps);
+        strata::platform::protocol_printf("  %-22s %9.3f ms/token\n", "sum of the three", tot / reps);
 
         // ---- AND THE MIXER BY LAYER KIND, because 36 of the 48 are GDN and 12 are QSA and a total cannot
         // separate them.  Round 309's uncaptured table put GDN at 10.88 ms for 36 layers against QSA's 4.56 for
@@ -10037,13 +10042,13 @@ int main(int argc, char** argv) {
                 else { gdn += v; ++ng; }
                 if (v > worst) { worst = v; worst_l = l; }
             }
-            std::printf("\n  the mixer by layer kind, averaged over %d runs\n", reps);
-            std::printf("  %-22s %9.3f ms/token  %8.3f ms/layer  (%lld layers)\n", "GDN layers",
+            strata::platform::protocol_printf("\n  the mixer by layer kind, averaged over %d runs\n", reps);
+            strata::platform::protocol_printf("  %-22s %9.3f ms/token  %8.3f ms/layer  (%lld layers)\n", "GDN layers",
                         gdn, ng ? gdn / (double) ng : 0.0, (long long) ng);
-            std::printf("  %-22s %9.3f ms/token  %8.3f ms/layer  (%lld layers)\n", "QSA layers",
+            strata::platform::protocol_printf("  %-22s %9.3f ms/token  %8.3f ms/layer  (%lld layers)\n", "QSA layers",
                         qsa, nq ? qsa / (double) nq : 0.0, (long long) nq);
-            std::printf("  %-22s layer %lld at %.3f ms\n", "worst mixer layer", (long long) worst_l, worst);
-            std::printf("  %-22s %9.3f ms/token (must equal the mixer above)\n", "GDN + QSA", gdn + qsa);
+            strata::platform::protocol_printf("  %-22s layer %lld at %.3f ms\n", "worst mixer layer", (long long) worst_l, worst);
+            strata::platform::protocol_printf("  %-22s %9.3f ms/token (must equal the mixer above)\n", "GDN + QSA", gdn + qsa);
         }
 
         // ================================ R0.11: THE FIVE STAGES SEPARATELY ================================
@@ -10065,23 +10070,23 @@ int main(int argc, char** argv) {
                                         "3 gr_read (ffn)", "4 moe_route (router)"};
             const char* kind[5] = {"GR", "ATTN", "GR", "GR", "ROUTER"};
             double tot5 = 0, gr_ms = 0;
-            std::printf("\n  the five stages separately, by differencing prefixes\n");
-            std::printf("  %-24s %-8s %10s %10s %8s\n", "stage", "kind", "ms/token", "ms/layer", "share");
+            strata::platform::protocol_printf("\n  the five stages separately, by differencing prefixes\n");
+            strata::platform::protocol_printf("  %-24s %-8s %10s %10s %8s\n", "stage", "kind", "ms/token", "ms/layer", "share");
             for (int k = 0; k < 5; ++k) {
                 const double v = acc5[(size_t) k] / reps;
                 tot5 += v;
                 if (k != 1 && k != 4) gr_ms += v;
-                std::printf("  %-24s %-8s %10.3f %10.4f %7.1f%%\n", sn[k], kind[k], v,
+                strata::platform::protocol_printf("  %-24s %-8s %10.3f %10.4f %7.1f%%\n", sn[k], kind[k], v,
                             v / (double) g.n_layers, 0.0);
             }
             for (int k = 0; k < 5; ++k) {
                 const double v = acc5[(size_t) k] / reps;
                 (void) v;
             }
-            std::printf("  %-24s %-8s %10.3f\n", "sum of the five", "", tot5);
-            std::printf("  %-24s %-8s %10.3f   <- R3.3's target is <= 3 ms for all four passes\n",
+            strata::platform::protocol_printf("  %-24s %-8s %10.3f\n", "sum of the five", "", tot5);
+            strata::platform::protocol_printf("  %-24s %-8s %10.3f   <- R3.3's target is <= 3 ms for all four passes\n",
                         "GR passes (0,2,3)", "GR", gr_ms);
-            std::printf("\n  the three-graph total above was %.3f ms/token; the five must account for it.\n",
+            strata::platform::protocol_printf("\n  the three-graph total above was %.3f ms/token; the five must account for it.\n",
                         tot / reps);
 
             // ================================ R3.5c: THE SAME TABLE, A DIFFERENT WAY ================================
@@ -10104,21 +10109,21 @@ int main(int argc, char** argv) {
                     }
                     sweep[k] = acc / reps;
                 }
-                std::printf("\n  the same five stages, by SWEEPING each prefix back to back (no graph switching)\n");
-                std::printf("  %-24s %10s %10s %12s\n", "stage", "prefix sweep", "difference", "bias");
+                strata::platform::protocol_printf("\n  the same five stages, by SWEEPING each prefix back to back (no graph switching)\n");
+                strata::platform::protocol_printf("  %-24s %10s %10s %12s\n", "stage", "prefix sweep", "difference", "bias");
                 static const char* sn2[5] = {"0 gr_read (attn)", "1 attention", "2 gr_write (attn)",
                                              "3 gr_read (ffn)", "4 moe_route (router)"};
                 for (int k = 0; k < 5; ++k) {
                     const double sw = sweep[k + 1] - sweep[k];
                     const double df = acc5[(size_t) k] / reps;
-                    std::printf("  %-24s %10.3f %10.3f %11.1f%%\n", sn2[k], sw, df,
+                    strata::platform::protocol_printf("  %-24s %10.3f %10.3f %11.1f%%\n", sn2[k], sw, df,
                                 sw != 0.0 ? 100.0 * (df / sw - 1.0) : 0.0);
                 }
-                std::printf("  %-24s %10.3f   (full pre, 48 layers)\n", "prefix 5 total", sweep[5]);
+                strata::platform::protocol_printf("  %-24s %10.3f   (full pre, 48 layers)\n", "prefix 5 total", sweep[5]);
             }
         }
-        std::printf("\n  compare `--gpu-only-full`, which replays the same work as TWO graphs per layer.  The\n");
-        std::printf("  three sum slightly above it because each launch carries the driver's gap.\n");
+        strata::platform::protocol_printf("\n  compare `--gpu-only-full`, which replays the same work as TWO graphs per layer.  The\n");
+        strata::platform::protocol_printf("  three sum slightly above it because each launch carries the driver's gap.\n");
         strata::core::session_graphs_free(gr);
         strata::core::doorbell_free(db);
         (void) cudaFree(d_next);
@@ -10149,9 +10154,9 @@ int main(int argc, char** argv) {
             return 1;
         }
         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count() / (double) reps;
-        std::printf("pre graphs only   %8.2f ms per token over %lld layers  ->  %.2f tok/s of GPU work\n", ms,
+        strata::platform::protocol_printf("pre graphs only   %8.2f ms per token over %lld layers  ->  %.2f tok/s of GPU work\n", ms,
                     (long long) g.n_layers, ms > 0 ? 1000.0 / ms : 0.0);
-        std::printf("                  %8.3f ms per layer\n", ms / (double) g.n_layers);
+        strata::platform::protocol_printf("                  %8.3f ms per layer\n", ms / (double) g.n_layers);
         return 0;
     }
 
@@ -10199,11 +10204,11 @@ int main(int argc, char** argv) {
         ms_layers /= (double) reps;
         ms_head /= (double) reps;
         const double ms = ms_layers + ms_head;
-        std::printf("GPU floor pre+post+head %7.2f ms per token  ->  %.2f tok/s of GPU work\n", ms,
+        strata::platform::protocol_printf("GPU floor pre+post+head %7.2f ms per token  ->  %.2f tok/s of GPU work\n", ms,
                     ms > 0 ? 1000.0 / ms : 0.0);
-        std::printf("                  %8.3f ms layers (%lld x pre+post)\n", ms_layers, (long long) g.n_layers);
-        std::printf("                  %8.3f ms per layer\n", ms_layers / (double) g.n_layers);
-        std::printf("                  %8.3f ms LM head\n", ms_head);
+        strata::platform::protocol_printf("                  %8.3f ms layers (%lld x pre+post)\n", ms_layers, (long long) g.n_layers);
+        strata::platform::protocol_printf("                  %8.3f ms per layer\n", ms_layers / (double) g.n_layers);
+        strata::platform::protocol_printf("                  %8.3f ms LM head\n", ms_head);
         return 0;
     }
 
@@ -12996,11 +13001,10 @@ vs.d_skip_usage = gs.d_skip_usage;
             // on names, not on the token count of this line (report 4).
             const std::string swap_tok = park_lim.swap_bytes > 0
                                              ? " park_swap_mib=" + std::to_string(park_lim.swap_bytes >> 20) : "";
-            std::printf("INFO park_pool=%d park_pool_mib=%lld park_free_mib=%lld park_psi=%.1f park_idle_s=%lld%s\n",
+            strata::platform::protocol_printf("INFO park_pool=%d park_pool_mib=%lld park_free_mib=%lld park_psi=%.1f park_idle_s=%lld%s\n",
                         o.conversation_cache_pool ? 1 : 0, (long long) (park_lim.pool_bytes >> 20),
                         (long long) (park_lim.free_bytes >> 20), park_lim.psi, (long long) park_lim.idle_s,
                         swap_tok.c_str());
-            std::fflush(stdout);
         }
         auto park_clock = [] { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); };
         if (o.conversation_cache_mib < 0) {
@@ -13990,13 +13994,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                     if (strata::core::park_numa_on()) {
                         unsigned long long pn_t = 0, pn_l = 0, pn_b = 0;
                         strata::core::parked_block_pool_numa_stats(pn_t, pn_l, pn_b);
-                        std::printf("INFO sess_event=parked sess_tokens=%zu sess_bytes=%zu sess_ms=%.0f sess_why=ram sess_blocks=%llu/%llu/%llu\n",
+                        strata::platform::protocol_printf("INFO sess_event=parked sess_tokens=%zu sess_bytes=%zu sess_ms=%.0f sess_why=ram sess_blocks=%llu/%llu/%llu\n",
                                     f.ids.size(), snapshot_bytes, park_ms, pn_t, pn_l, pn_b);
                     } else {
-                        std::printf("INFO sess_event=parked sess_tokens=%zu sess_bytes=%zu sess_ms=%.0f sess_why=ram\n",
+                        strata::platform::protocol_printf("INFO sess_event=parked sess_tokens=%zu sess_bytes=%zu sess_ms=%.0f sess_why=ram\n",
                                     f.ids.size(), snapshot_bytes, park_ms);
                     }
-                    std::fflush(stdout);
                 }
                 // P125x review: a park REFUSED for a PAUSED read spills nothing either. The rows left with the
                 // refused image, and this park cleared the pause two lines above, so spill_current's guard no
@@ -14148,10 +14151,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (rhb_rid == rid && std::chrono::duration<double, std::milli>(now - rhb_t).count() < 230.0) return;
             rhb_rid = rid;
             rhb_t = now;
-            std::printf("RHB rid=%lld stage=%s done=%lld new=%lld reused=%lld pass=%lld/%lld ms=%.0f stage_ms=%.0f"
+            strata::platform::protocol_printf("RHB rid=%lld stage=%s done=%lld new=%lld reused=%lld pass=%lld/%lld ms=%.0f stage_ms=%.0f"
                         " pos0=%lld chunk=%lld\n",
                         rid, stage, done, newn, reused, pass_i, pass_n, ms, stage_ms, pos0, chunk);
-            std::fflush(stdout);
         };
         auto rhb_solo = [&](const char* stage, int64_t card, int64_t pos0, long long pass_i, long long pass_n,
                             long long chunk) {
@@ -14503,14 +14505,13 @@ vs.d_skip_usage = gs.d_skip_usage;
             pp_reached = done;
             solo_prog.report_full(done);   // U5b: this chunk's tokens passed every card (the last stage reports)
             const double ms = std::chrono::duration<double, std::milli>(Clock::now() - pp_t0).count();
-            std::printf("PP %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f rid=%lld stage_ms=%.1f\n", (long long) done,
+            strata::platform::protocol_printf("PP %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f rid=%lld stage_ms=%.1f\n", (long long) done,
                         (long long) pp_total, ms,
                         ms > 0.0 ? 1000.0 * (double) (done - pp_from) / ms : 0.0,
                         (long long) std::max<int64_t>(0, done - pp_from), pp_running_ms(), (long long) pp_rid,
                         pp_stage_ms());
             strata::core::progress_at("reading the prompt (batched), done up to token", done);
             strata::core::progress_beat();
-            std::fflush(stdout);
             const bool periodic_checkpoint = o.prompt_cache_every > 0 && done >= pp_next_check;
             // Keep the prefill's existing chunk geometry. One extra near-tail checkpoint
             // can serve a branch whose shared prefix ends before the final cached state.
@@ -14628,9 +14629,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                     pf->lane_plan = lpe != nullptr ? (std::atoi(lpe) != 0 ? 1 : 0) : (multi_gpu ? 0 : 1);
                     pf->set_profile(profile);   // heat; empty without --expert-profile: the guesses ride on recents alone
                     drive.d.pf = pf.get();
-                    std::printf("INFO qfn_prefetch=1 pf_ring=%d pf_ahead=%d pf_max=%d pf_rank=%d pf_recent=%d pf_lane=%d\n",
+                    strata::platform::protocol_printf("INFO qfn_prefetch=1 pf_ring=%d pf_ahead=%d pf_max=%d pf_rank=%d pf_recent=%d pf_lane=%d\n",
                                 fs_swap->slots, pf->ahead, pf->max_ask, pf->rank, pf->recent_win, pf->lane_plan);
-                    std::fflush(stdout);
                 }
             }
 #endif
@@ -15890,8 +15890,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                               lad.num_passes, (double) lad.cd_omega, lad.cd_thinking ? 1 : 0);
                 loop_info_s = lbuf;
             }
-            std::printf("INFO turbo_skip=1\n");   // (the page offers Skip: serve/server.py turbo_skip_supported)
-            std::printf("INFO logit_bias=1 context=%lld kv=%s kv_resident=%lld kv_bytes_token=%llu%s "
+            strata::platform::protocol_printf("INFO turbo_skip=1\n");   // (the page offers Skip: serve/server.py turbo_skip_supported)
+            strata::platform::protocol_printf("INFO logit_bias=1 context=%lld kv=%s kv_resident=%lld kv_bytes_token=%llu%s "
                         "expert_slots=%lld expert_cache_mib=%lld "
                         "expert_slots_primary=%lld expert_cache_primary_mib=%lld spec=%d "
                         "mtp_max=%d mtp=%d lookup=%d vram_free_mib=%lld cvec=%s arena_mib=%lld pool_workers=%d pcie_frac=%.2f "
@@ -15954,12 +15954,11 @@ vs.d_skip_usage = gs.d_skip_usage;
             // resident arena) and those lines keep disk / disk_gb at 0.
             {
                 const int64_t all_experts = (int64_t) g.n_layers * (int64_t) g.n_expert;
-                std::printf("INFO engine_kind=qfn experts=%lld vram_slots=%lld vram_gb=%.1f ram_slots=%lld ram_gb=%.1f\n",
+                strata::platform::protocol_printf("INFO engine_kind=qfn experts=%lld vram_slots=%lld vram_gb=%.1f ram_slots=%lld ram_gb=%.1f\n",
                             (long long) all_experts, (long long) slots_all, (double) mib_all / 1024.0,
                             (long long) all_experts,
                             (double) (o.mmap_experts ? src.resident_bytes()
                                                      : strata::kernels::cpu::expert_layout().total) / 1073741824.0);
-                std::fflush(stdout);
             }
             // The Monitor's map of each GPU (serve/gpu_map.py parses it): one line per CUDA device this engine uses,
             // the same fields the GLM / MiniMax / DeepSeek engines print.  `act` is what the card holds at this point
@@ -15995,7 +15994,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // the engine parked in RAM outside its slots, parked_tok (PLAN-context-panel-idle): their positions
                 // - the bytes over-state them (checkpoints and n-gram state ride beside the K/V), so the Monitor
                 // takes this figure and never derives tokens from bytes.  The re-printed lines carry the same fields.
-                std::printf("VRAM dev=%d pci=%s total=%llu free=%llu weights=%llu kv=%llu kv_ram=%llu act=%llu drafter=%llu "
+                strata::platform::protocol_printf("VRAM dev=%d pci=%s total=%llu free=%llu weights=%llu kv=%llu kv_ram=%llu act=%llu drafter=%llu "
                             "window=0 pool=%llu tail=0 borrow=0 vision=0 slots=%lld ctx=%lld layers=%lld-%lld "
                             "kv_room=%llu kv_ram_room=%llu parked=%llu parked_tok=%llu parked_n=%zu park_budget=%llu%s\n",
                             dev, bus, (unsigned long long) vt, (unsigned long long) vf, (unsigned long long) weights,
@@ -16052,7 +16051,6 @@ vs.d_skip_usage = gs.d_skip_usage;
                     vram_line(peer.device(), 0, 0, 0, 0, (uint64_t) (peer.gib() * 1073741824.0), peer.resident(),
                               -1, -1, host_room);
             }
-            std::fflush(stdout);
         }
         // issue #29: a request whose heartbeat (tokens, prompt chunks, verify windows) stops for this long is stuck on
         // a flag nobody will raise - end the engine with where it was, so the server starts it again instead of the
@@ -16127,16 +16125,14 @@ vs.d_skip_usage = gs.d_skip_usage;
         strata::core::pin_sim_report("at READY");
         strata::core::pin_reserve_release_hard();   // the load is over: nothing else needs the headroom
         strata::core::set_window_server();   // (this thread answers the windows from here on)
-        std::printf("READY %lld stop\n", (long long) o.max_context);   // "stop": this engine honours STOP
-        std::fflush(stdout);
+        strata::platform::protocol_printf("READY %lld stop\n", (long long) o.max_context);   // "stop": this engine honours STOP
         // PLAN-bl31: the host-RAM pressure monitor - a 1 Hz host-only beat (VramLive::beat's thread pattern,
         // stopped by its stop() before the teardown): samples the host's memory state, runs the pure stage
         // decision (strata/core/host_pressure.hpp) and publishes the stage for the serve loop's park_tick to
         // act on.  Never touches the device: the samples are /proc reads and the engine's own MemAvailable
         // reader.  One line per stage change (the INFO line feeds /metrics' engine facts, as park_pinned_mib's).
         if (rp_on && o.serve) {
-            std::printf("INFO ram_pressure_stage=0\n");
-            std::fflush(stdout);
+            strata::platform::protocol_printf("INFO ram_pressure_stage=0\n");
             strata::program::VramLive::beat([&rp_stage, &rp_prev_stage, &rp_pswpin_prev, &rp_calm, &rp_what] {
                 namespace hp = strata::core::host_pressure;
                 const auto now = Clock::now();
@@ -16186,8 +16182,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 rp_prev_stage = next;
                 rp_calm = now;
                 rp_stage.store(next, std::memory_order_release);
-                std::printf("INFO ram_pressure_stage=%d\n", next);
-                std::fflush(stdout);
+                strata::platform::protocol_printf("INFO ram_pressure_stage=%d\n", next);
             });
         }
         // PLAN-vram-live: the Monitor's "what fills the GPUs" follows the cards.  The elastic parts move VRAM after
@@ -16322,7 +16317,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // carve, backed or still to be), kv_ram_room the pinned host RAM streamed K/V can take, and
                     // parked the conversations parked in RAM outside the slots (parked_tok their positions,
                     // PLAN-context-panel-idle) - all output only, the same fields as the start-up lines.
-                    std::printf("VRAM dev=%d pci=%s total=%llu free=%llu weights=%llu kv=%llu kv_ram=%llu act=%llu drafter=%llu "
+                    strata::platform::protocol_printf("VRAM dev=%d pci=%s total=%llu free=%llu weights=%llu kv=%llu kv_ram=%llu act=%llu drafter=%llu "
                                 "window=0 pool=%llu tail=0 borrow=0 vision=0 slots=%lld ctx=%lld layers=%lld-%lld "
                                 "kv_room=%llu kv_ram_room=%llu parked=%llu parked_tok=%llu parked_n=%zu park_budget=%llu%s\n",
                                 c.dev, c.pci, (unsigned long long) vt, (unsigned long long) vf,
@@ -16333,7 +16328,6 @@ vs.d_skip_usage = gs.d_skip_usage;
                                 (unsigned long long) (c.solo + c.slotf), (unsigned long long) vl_ram_room,
                                 (unsigned long long) vl_parked, (unsigned long long) vl_parked_tok,
                                 vl_parked_n, (unsigned long long) vl_budget, extra);
-                    std::fflush(stdout);
                 });
             });
         }
@@ -16536,7 +16530,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                          (double) xcache.mapped_bytes() / 1073741824.0, (double) xcache.full_bytes() / 1073741824.0,
                          (long long) (free_b >> 20), (long long) o.prefill_chunk,
                          std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), note.c_str());
-            std::printf("VRAM reserve_mib=%lld expert_slots=%lld expert_slots_full=%lld expert_cache_mib=%lld "
+            strata::platform::protocol_printf("VRAM reserve_mib=%lld expert_slots=%lld expert_slots_full=%lld expert_cache_mib=%lld "
                         "expert_cache_full_mib=%lld vram_free_mib=%lld prompt_chunk=%lld\n", reserve,
                         (long long) xcache.slots(), (long long) xcache.full_slots(),
                         (long long) (xcache.mapped_bytes() >> 20), (long long) (xcache.full_bytes() >> 20),
@@ -16749,7 +16743,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             const double vhit = strata::program::stat_vram_hit(h, look, v_used, all_experts);
             char vhit_s[32] = "";
             if (vhit >= 0.0) std::snprintf(vhit_s, sizeof vhit_s, "vram_hit=%.4f ", vhit);
-            std::printf("STAT tok_s=%.2f ms_tok=%.2f %sram_fetch=%.3f disk=%.3f promo=%.3f "
+            strata::platform::protocol_printf("STAT tok_s=%.2f ms_tok=%.2f %sram_fetch=%.3f disk=%.3f promo=%.3f "
                         "vram_used=%lld vram_slots=%lld ram_used=%lld ram_gb=%.1f vram_gb=%.1f disk_gb=%.1f "
                         "draft_acc=%lld draft_off=%lld active=%d\n",
                         n / std::max(1e-9, el), 1000.0 * el / n, vhit_s,
@@ -16759,7 +16753,6 @@ vs.d_skip_usage = gs.d_skip_usage;
                         (long long) v_used, (long long) v_slots,
                         (long long) tiers.ram_used, tiers.ram_gb, v_bytes / 1073741824.0, tiers.disk_gb,
                         (long long) (bstat_acc - bstat_acc0), (long long) (bstat_off - bstat_off0), active_slots);
-            std::fflush(stdout);
             bstat_reset();
         };
         // timing of the batch windows since the slots were last all idle (one stderr line then)
@@ -16782,10 +16775,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (!batch_telemetry_enabled) return;
             const auto sample = batch_telemetry.complete(processed_rows, active_rows, idle, started, Clock::now());
             if (!sample) return;
-            std::printf("BSTAT %lld %lld %lld %lld\n", (long long) sample->windows,
+            strata::platform::protocol_printf("BSTAT %lld %lld %lld %lld\n", (long long) sample->windows,
                         (long long) sample->processed_rows, (long long) sample->active_rows,
                         (long long) sample->elapsed_ms);
-            std::fflush(stdout);
         };
         int admit_slot = -1;               ///< the slot the request being read will continue in (BGEN)
         int adm_fill = -1;                 ///< the slot adm_prepare is backing and filling: a window ending meanwhile must not trim it
@@ -17070,8 +17062,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             return true;
         }();
         if (give_on) {   // VLEND / VRECLAIM are accepted in this configuration (the server starts its encoder on them)
-            std::printf("INFO vision_lend=1\n");
-            std::fflush(stdout);
+            strata::platform::protocol_printf("INFO vision_lend=1\n");
         }
         // SAGUARO_DEBUG_SLOT_GUARD (round 10, manager card): the give-ways' LIVE crossing data.  A give of one
         // cache is checked against the OTHER one's region [lo, top) on the same cache (kvg's, CUDA0's, and each
@@ -17217,8 +17208,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 std::string ln = "HMEM " + std::to_string(h[0]) + " " + std::to_string(h[1]) + " " + std::to_string(bs.size());
                 for (size_t b = 0; b < bs.size(); ++b) ln += " " + std::to_string(h[2 + b]);
                 ln += "\n";
-                std::fwrite(ln.data(), 1, ln.size(), stdout);
-                std::fflush(stdout);
+                strata::platform::protocol_write(ln.data(), ln.size());   // (PLAN-p1-stdout-swap: the protocol writer)
             }
             if (v == kmem_last) return;
             kmem_last = v;
@@ -17227,8 +17217,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 ln += " " + std::to_string(eslot_dev(k)) + " " + std::to_string(v[3 * k]) + " " + std::to_string(v[3 * k + 1]) +
                       " " + std::to_string(v[3 * k + 2]);
             ln += "\n";
-            std::fwrite(ln.data(), 1, ln.size(), stdout);
-            std::fflush(stdout);
+            strata::platform::protocol_write(ln.data(), ln.size());   // (PLAN-p1-stdout-swap: the protocol writer)
         };
         kmem_note();   // (at load: the gauge has the budget before the first window)
         // the free budget chunks card k keeps beyond its decoding slots' next step: what was made at load, or the spare
@@ -17836,21 +17825,18 @@ vs.d_skip_usage = gs.d_skip_usage;
             const int cmd = in_shared->vlen_cmd.exchange(0, std::memory_order_acq_rel);
             if (cmd == 0) return;
             if (cmd == 3) {   // (a malformed "VLEND" the reader recognised but could not parse)
-                std::printf("ERR VLEND: expected: VLEND <mib>\n");
-                std::fflush(stdout);
+                strata::platform::protocol_printf("ERR VLEND: expected: VLEND <mib>\n");
                 return;
             }
             const bool lend = cmd == 1;
             if (!give_on || gv.empty()) {
-                std::printf("ERR %s: no expert cache that gives (%s)\n", lend ? "VLEND" : "VRECLAIM",
+                strata::platform::protocol_printf("ERR %s: no expert cache that gives (%s)\n", lend ? "VLEND" : "VRECLAIM",
                             give_off_why.empty() ? "no --batch slots" : give_off_why.c_str());
-                std::fflush(stdout);
                 return;
             }
             if (vlen_pending && !lend) {   // (the server gave up on the lend: close the pair, then reclaim)
                 vlen_pending = false;
-                std::printf("ERR VLEND: superseded by VRECLAIM\n");
-                std::fflush(stdout);
+                strata::platform::protocol_printf("ERR VLEND: superseded by VRECLAIM\n");
             }
             if (lend) {
                 vlen_pending = true;
@@ -17865,8 +17851,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             vlen_pause_armed = true;   // (if this tick cannot answer it, the next CUDA0 window boundary pauses for it)
             vlen_refused_logged = 0; vlen_refuse_said.clear(); vlen_pre_said = false;
             if (!lend) {   // VRECLAIMED is answered at once; the take-back goes on in the loop (vlen_tick)
-                std::printf("VRECLAIMED cache_mib=%lld\n", (long long) (gv[0].cache->mapped_bytes() >> 20));
-                std::fflush(stdout);
+                strata::platform::protocol_printf("VRECLAIMED cache_mib=%lld\n", (long long) (gv[0].cache->mapped_bytes() >> 20));
             }
         };
         auto floor_of = [&](size_t k) -> int64_t {   // bytes
@@ -18013,8 +17998,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 (void) cudaGetLastError();
                 if (vlen_pending) {
                     vlen_pending = false;
-                    std::printf("ERR VLEND: CUDA0's free VRAM cannot be read\n");
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("ERR VLEND: CUDA0's free VRAM cannot be read\n");
                 }
                 vlen_reclaim_pending = false;
             };
@@ -18034,25 +18018,22 @@ vs.d_skip_usage = gs.d_skip_usage;
                                  fb >> 20, (long long) (floor_b >> 20), (long long) (xc.mapped_bytes() >> 20),
                                  (long long) (xc.full_bytes() >> 20), (long long) xc.slots(),
                                  (long long) xc.full_slots());
-                    std::printf("VLENT free_mib=%lld cache_mib=%lld\n", (long long) (fb >> 20),
+                    strata::platform::protocol_printf("VLENT free_mib=%lld cache_mib=%lld\n", (long long) (fb >> 20),
                                 (long long) (xc.mapped_bytes() >> 20));
-                    std::fflush(stdout);
                     return;
                 }
                 int64_t fr = 0;
                 strata::core::qsa_slot_budget_chunks(vdev, &fr, nullptr);
                 if (got == 0 && gv[0].lo <= give_floor && fr <= slots_low_water(0)) {
                     vlen_pending = false;   // (the floor stays: the server sends VRECLAIM after any VLEND)
-                    std::printf("ERR VLEND: CUDA0's expert cache is at its smallest size of %lld slots: %zu of "
+                    strata::platform::protocol_printf("ERR VLEND: CUDA0's expert cache is at its smallest size of %lld slots: %zu of "
                                 "%lld MiB free\n", (long long) give_floor, fb >> 20, (long long) (floor_b >> 20));
-                    std::fflush(stdout);
                     return;
                 }
                 if (Clock::now() > vlen_deadline) {
                     vlen_pending = false;   // (the floor stays for the same reason: a later settle may free more)
-                    std::printf("ERR VLEND: timed out with %zu of %lld MiB free after 30 s\n", fb >> 20,
+                    strata::platform::protocol_printf("ERR VLEND: timed out with %zu of %lld MiB free after 30 s\n", fb >> 20,
                                 (long long) (floor_b >> 20));
-                    std::fflush(stdout);
                 }
                 return;
             }
@@ -18353,19 +18334,18 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const strata::program::fast_lane::ReadEnd e = strata::program::fast_lane::read_end(fin);
                 if (sl.lane_ctl) {
                     const int64_t n = (int64_t) sl.lane_ids.size();
-                    std::printf("DONE 0 %lld %.1f 0.0 %s 0 0 %lld 0 0 0 0 0.0 %lld\nBADM %d 0%s%s\n", (long long) n,
+                    strata::platform::protocol_printf("DONE 0 %lld %.1f 0.0 %s 0 0 %lld 0 0 0 0 0.0 %lld\nBADM %d 0%s%s\n", (long long) n,
                                 std::chrono::duration<double, std::milli>(Clock::now() - sl.lane_t0).count(), e.finish,
                                 (long long) sl.lane_resume, (long long) (n - sl.lane_resume), b, e.elsewhere ? " " : "",
                                 e.elsewhere ? e.why : "");
                 } else {
-                    std::printf("BRA %d 0 %s\n", b, e.why);
+                    strata::platform::protocol_printf("BRA %d 0 %s\n", b, e.why);
                 }
             } else {
                 const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-                std::printf("BDONE %d %lld %s %.1f%s\n", b, (long long) sl.produced, fin, ms, bdone_stats(b).c_str());
+                strata::platform::protocol_printf("BDONE %d %lld %s %.1f%s\n", b, (long long) sl.produced, fin, ms, bdone_stats(b).c_str());
                 bdone_say(b, fin, ms);
             }
-            std::fflush(stdout);
             sl.active = sl.lane = sl.lane_ctl = sl.lane_tail = false;
             sl.lane_ids.clear();
             // a picture slot stays a cache too (its saves carry `imgs`; the reuse paths still refuse it by tokens alone)
@@ -18845,7 +18825,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (!adapt_run.th.joinable()) return true;
             adapt_run.th.join();
             if (!adapt_run.ok) {
-                std::printf("ERR an adaptive refill failed\n");
+                strata::platform::protocol_printf("ERR an adaptive refill failed\n");
                 return false;
             }
             ++bt_adapt_rounds;
@@ -18929,11 +18909,10 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.draft_ready = false;
             if (!st.done) {
                 sl.x = sl.lane_ids[(size_t) sl.p];
-                if (!sl.lane_ctl) std::printf("BRP %d %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f\n", b, (long long) sl.p,
+                if (!sl.lane_ctl) strata::platform::protocol_printf("BRP %d %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f\n", b, (long long) sl.p,
                             (long long) n, ms,
                             ms > 0.0 ? 1000.0 * (double) (sl.p - sl.lane_resume) / ms : 0.0,
                             (long long) std::max<int64_t>(0, sl.p - sl.lane_resume), ms);
-                std::fflush(stdout);
                 return true;
             }
             // read: the slot decodes from here as one admitted through the prompt path would
@@ -18957,12 +18936,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.lane_tail = false;
             sl.t0 = Clock::now();   // (its decode from here, as a read through the prompt path's)
             if (sl.lane_ctl) {
-                std::printf("T %d\nDONE 1 %lld %.1f 0.0 length 0 0 %lld 0 0 0 0 0.0 %lld\nBADM %d 1\n", (int) y, (long long) n, ms,
+                strata::platform::protocol_printf("T %d\nDONE 1 %lld %.1f 0.0 length 0 0 %lld 0 0 0 0 0.0 %lld\nBADM %d 1\n", (int) y, (long long) n, ms,
                             (long long) sl.lane_resume, (long long) (n - sl.lane_resume), b);
             } else {
-                std::printf("BRA %d 1 prompt=%lld reused=%lld read_ms=%.1f wait_ms=%.1f\n", b, (long long) n,
+                strata::platform::protocol_printf("BRA %d 1 prompt=%lld reused=%lld read_ms=%.1f wait_ms=%.1f\n", b, (long long) n,
                             (long long) sl.lane_resume, ms, sl.adm_wait_ms);
-                std::printf("BT %d %d\n", b, (int) y);
+                strata::platform::protocol_printf("BT %d %d\n", b, (int) y);
             }
             adm_first(b);
             ++sl.produced;
@@ -19031,7 +19010,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
             if (L.drafts)
                 for (int k = 0; k < n_pipe; ++k)
-                    if (!stage_verifier(k).commit_deferred(G.hbase, keep.data(), err)) { std::printf("ERR %s\n", err.c_str()); return false; }
+                    if (!stage_verifier(k).commit_deferred(G.hbase, keep.data(), err)) { strata::platform::protocol_printf("ERR %s\n", err.c_str()); return false; }
             int32_t lane_next[strata::kernels::kVerifyMaxT][strata::kernels::kVerifyMaxT] = {};   // its drafter's catch-up
             for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t) {
                 if (L.first[t] < 0) continue;
@@ -19055,7 +19034,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 for (int j = 0; j < keep[b]; ++j) {
                     const int32_t y = outb[i + j];
                     sl.ids.push_back(L.tok[i + j]);
-                    std::printf("BT %d %d\n", b, (int) y);
+                    strata::platform::protocol_printf("BT %d %d\n", b, (int) y);
                     adm_first(b);
                     ++sl.produced;
                     ++bt_rows;
@@ -19118,7 +19097,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const strata::core::OnDevice on_d(d.device());
 #endif
                 if (!d.idle(err)) {   // (its last round's final write, queued before this window ran)
-                    std::printf("ERR batch MTP slot %d: %s\n", b, err.c_str());
+                    strata::platform::protocol_printf("ERR batch MTP slot %d: %s\n", b, err.c_str());
                     return false;
                 }
 #if !defined(SAGUARO_GPU_METAL)
@@ -19126,13 +19105,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                     cudaMemcpyAsync(slot_mtp_rows[(size_t) b].get(), vk.final_R_all() + (size_t) L.first[t] * stride,
                                     (size_t) L.n[t] * stride * sizeof(float), cudaMemcpyDeviceToDevice, d.stream()) != cudaSuccess ||
                     cudaEventRecord(ev, d.stream()) != cudaSuccess || cudaStreamWaitEvent(vk.stream(), ev, 0) != cudaSuccess) {
-                    std::printf("ERR batch MTP slot %d: the residual rows copy failed\n", b);
+                    strata::platform::protocol_printf("ERR batch MTP slot %d: the residual rows copy failed\n", b);
                     return false;
                 }
 #endif
                 if (lane_w[t]) {   // SAGUARO_FAST_LANE: the draft layer's K/V over the prompt rows, no drafts
                     if (!d.prefill(slot_mtp_rows[(size_t) b].get(), lane_next[t], L.n[t], L.pos[L.first[t]], err, false)) {
-                        std::printf("ERR batch MTP slot %d: %s\n", b, err.empty() ? "the lane catch-up failed" : err.c_str());
+                        strata::platform::protocol_printf("ERR batch MTP slot %d: %s\n", b, err.empty() ? "the lane catch-up failed" : err.c_str());
                         return false;
                     }
                     continue;
@@ -19156,7 +19135,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (!d.draft_launch(L.n[t], outb + L.first[t], L.pos[L.first[t]], keep[b] - 1,
                                     live == 1 ? plan_limits.mtp_alone : plan_limits.mtp_shared,
                                     live == 1 ? (float) o.spec_min_p : 0.0f, err)) {
-                    std::printf("ERR batch MTP slot %d: %s\n", b, err.empty() ? "the draft launch failed" : err.c_str());
+                    strata::platform::protocol_printf("ERR batch MTP slot %d: %s\n", b, err.empty() ? "the draft launch failed" : err.c_str());
                     return false;
                 }
                 G.dpend[t] = true;
@@ -19182,7 +19161,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (D >= 1) {
                     pround.drafts = D;
                     if (!mtp_pass_runner.round_begin(pround, err)) {
-                        std::printf("ERR batch MTP passes: %s\n", err.c_str());
+                        strata::platform::protocol_printf("ERR batch MTP passes: %s\n", err.c_str());
                         return false;
                     }
                     G.dpass = true;
@@ -19202,7 +19181,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         if (!slot_mtp[(size_t) b]->draft_launch(pround.t[(size_t) z], pround.tok[(size_t) z],
                                                                 pround.p[(size_t) z], pround.a[(size_t) z], cap,
                                                                 live == 1 ? (float) o.spec_min_p : 0.0f, err)) {
-                            std::printf("ERR batch MTP slot %d: %s\n", b,
+                            strata::platform::protocol_printf("ERR batch MTP slot %d: %s\n", b,
                                         err.empty() ? "the draft launch failed" : err.c_str());
                             return false;
                         }
@@ -19222,7 +19201,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // drafts (the runner set each participant's sure_); a refused launch ended it with the passes
                     // landed so far (refused(), logged once), as a refused per-slot chain ends early
                     const int r = mtp_pass_runner.round_poll(err);
-                    if (r < 0) { std::printf("ERR batch MTP passes: %s\n", err.c_str()); return false; }
+                    if (r < 0) { strata::platform::protocol_printf("ERR batch MTP passes: %s\n", err.c_str()); return false; }
                     if (r == 0) continue;
                     if (mtp_pass_runner.refused() && !mtp_pass_refused_logged) {
                         mtp_pass_refused_logged = true;
@@ -19249,7 +19228,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         if (!G.dpend[t]) continue;
                         BSlot& sl = bs[(size_t) G.slot[t]];
                         const int r = slot_mtp[(size_t) G.slot[t]]->draft_poll(sl.draft.data(), &sl.n_draft, err);
-                        if (r < 0) { std::printf("ERR batch MTP slot %d: %s\n", G.slot[t], err.c_str()); return false; }
+                        if (r < 0) { strata::platform::protocol_printf("ERR batch MTP slot %d: %s\n", G.slot[t], err.c_str()); return false; }
                         if (r == 0) continue;
                         G.dpend[t] = false;
                         --G.drafting;
@@ -19339,7 +19318,6 @@ vs.d_skip_usage = gs.d_skip_usage;
                              why.c_str());
                 slot_end(b, "vram", false);
             }
-            std::fflush(stdout);
         };
         std::mutex bell_mu;
         std::condition_variable bell_cv;
@@ -19369,8 +19347,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 strata::core::Verifier& vk = stage_verifier(k);
                 const int r = vk.batch_poll(win_pool_fn, win_pool_user, err, one && n_pipe == 1);
                 if (r < 0) {
-                    std::printf("ERR %s\n", err.c_str());
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("ERR %s\n", err.c_str());
                     // P124s: a note saying the GPU did not drain after the release means a spin kernel is still on
                     // the card: returning would unwind ~Verifier onto cudaStreamSynchronize of that stream (the
                     // server's pump then SIGKILLs: 1.2.4 mortar's exit -9).  End here instead - the process leaves
@@ -19392,7 +19369,6 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // the last stage: the group's picks
                 G.inflight = false;
                 if (!pm_verdict(gi, vk)) return false;
-                std::fflush(stdout);
                 if (rows_wait != nullptr) {
                     std::fprintf(stderr, "saguaro trace: first rows %.1f ms after %s\n",
                                  std::chrono::duration<double, std::milli>(Clock::now() - rows_wait_t).count(), rows_wait);
@@ -19422,7 +19398,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // SAGUARO_SHORT_READS: copies back landed while nothing is in flight (the table goes to every card)
             if (!lazy_fly.empty() && !conc_serving && !in_prompt_read && !pipe_inflight()) {
                 std::string le;
-                if (!lazy_land(false, le)) { std::printf("ERR %s\n", le.c_str()); return false; }
+                if (!lazy_land(false, le)) { strata::platform::protocol_printf("ERR %s\n", le.c_str()); return false; }
             }
             // SAGUARO_ELASTIC_SLOTS: each card that has just finished a window (and is quiet) settles its slots' memory
             if (eslots_on && !conc_serving)
@@ -19573,14 +19549,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // (with the doorbells on their own thread, a failure it set for a window that left this stage is
                     // not cleared unseen)
                     if ((conc_serving || stage_serving) && drive.d.failed) {
-                        std::printf("ERR %s\n", drive.d.fail ? drive.d.fail : "the expert pool failed");
+                        strata::platform::protocol_printf("ERR %s\n", drive.d.fail ? drive.d.fail : "the expert pool failed");
                         return false;
                     }
                     drive.d.failed = false;
                     apply_pending(false);
                     // --adapt-async: the round in flight moves on a step when its copies are done, or a due one starts
                     if (ajob && !grouped && !in_prompt_read && !adapt_tick(false)) {
-                        std::printf("ERR an adaptive refill failed\n");
+                        strata::platform::protocol_printf("ERR an adaptive refill failed\n");
                         return false;
                     }
                 }
@@ -19594,7 +19570,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
                 if (!stage_verifier(k).batch_launch_rows(G.lay.rows, G.lay.S, G.hbase, G.lay.tok, G.lay.pos, G.lay.drafts, err)) {
                     if (!vram_short(err)) {
-                        std::printf("ERR %s\n", err.c_str());
+                        strata::platform::protocol_printf("ERR %s\n", err.c_str());
                         return false;
                     }
                     // no VRAM for this window on stage k (nothing of it launched there): the group's requests fail,
@@ -19603,7 +19579,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         std::vector<int> keep(bs.size(), 1);
                         for (int j = 0; j < k; ++j)
                             if (!stage_verifier(j).commit_deferred(G.hbase, keep.data(), err)) {
-                                std::printf("ERR %s\n", err.c_str());
+                                strata::platform::protocol_printf("ERR %s\n", err.c_str());
                                 return false;
                             }
                     }
@@ -19629,15 +19605,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                     }
                 }
             }
-            if (drive.d.failed) { std::printf("ERR %s\n", drive.d.fail ? drive.d.fail : "the expert pool failed"); return false; }
+            if (drive.d.failed) { strata::platform::protocol_printf("ERR %s\n", drive.d.fail ? drive.d.fail : "the expert pool failed"); return false; }
             kmem_note();
             if (batch_telemetry_enabled) {
                 const auto sample = stage_in_flight.sample(Clock::now(), !pipe_inflight() && !batch_on());
                 if (sample) {
-                    std::printf("PSTAT %zu %lld", sample->in_flight_us.size(), (long long) sample->elapsed_us);
-                    for (const int64_t busy : sample->in_flight_us) std::printf(" %lld", (long long) busy);
-                    std::printf("\n");
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("PSTAT %zu %lld", sample->in_flight_us.size(), (long long) sample->elapsed_us);
+                    for (const int64_t busy : sample->in_flight_us) strata::platform::protocol_printf(" %lld", (long long) busy);
+                    strata::platform::protocol_printf("\n");
                 }
             }
             if (!pipe_inflight() && !batch_on() && bt_windows > 0) {   // all idle: the timing lines
@@ -19918,8 +19893,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 std::fprintf(stderr, "saguaro serve: batch admission failed: %s\n", j.err.c_str());
                 sl = BSlot{};
                 sl.cached = false;
-                std::printf("BADM %d 0\n", b);
-                std::fflush(stdout);
+                strata::platform::protocol_printf("BADM %d 0\n", b);
                 return true;
             }
             if (batch_mtp) {
@@ -19938,8 +19912,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::fprintf(stderr, "saguaro batch: slot %d takes %lld tokens (copied in %.1f ms, the restore on its "
                                  "own thread)%s\n", b, (long long) j.ids.size(), ms, j.note.c_str());
             std::fflush(stderr);
-            std::printf("BADM %d 1\n", b);
-            std::fflush(stdout);
+            strata::platform::protocol_printf("BADM %d 1\n", b);
             return true;
         };
         // The serve loop's takeover beat (every pass, and at the loop's end): land the workers that are done
@@ -20095,11 +20068,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // a save that appends is small: it starts soon, so a parked conversation is releasable almost at once
                 const double delay_s = o.session_dir_delay_s >= 0.0 ? o.session_dir_delay_s : so.append ? 2.0 : 30.0;
                 so.write_delay = std::chrono::milliseconds((int64_t) (delay_s * 1000.0));
-                std::printf("INFO session_append=%d session_delay_ms=%lld\n", so.append ? 1 : 0, (long long) so.write_delay.count());
+                strata::platform::protocol_printf("INFO session_append=%d session_delay_ms=%lld\n", so.append ? 1 : 0, (long long) so.write_delay.count());
                 so.min_free_bytes = (uint64_t) o.session_min_free_mib << 20;
                 so.log = [](const std::string& m) { std::fprintf(stderr, "saguaro serve: session dir: %s\n", m.c_str()); };
                 // the server's notes (any thread; one whole line per call, so stdout never interleaves inside one)
-                so.event = [](const std::string& m) { std::printf("INFO %s\n", m.c_str()); std::fflush(stdout); };
+                so.event = [](const std::string& m) { strata::platform::protocol_printf("INFO %s\n", m.c_str()); };
                 // F10: reader threads for the pending restores - min(4, the batch's slots), so several returning
                 // conversations' files read together on the NVMe while the serve loop is elsewhere.  Batch mode caps
                 // by the slots (a request per slot); with --batch off, queued single requests still read ahead, so 4.
@@ -20658,8 +20631,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 adm_queued_len[(size_t) r.slot] = (int64_t) r.ids.size();
                 adm_queued_at[(size_t) r.slot] = Clock::now();
             }
-            std::printf("BQ %d %d\n", r.slot, direct ? 1 : 0);
-            std::fflush(stdout);
+            strata::platform::protocol_printf("BQ %d %d\n", r.slot, direct ? 1 : 0);
             l.insert(l.begin(), direct ? '\x01' : '\x02');
             return direct;
         };
@@ -20917,14 +20889,13 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (j.rhb_t != Clock::time_point{} &&
                 std::chrono::duration<double, std::milli>(now - j.rhb_t).count() < 230.0) return;
             j.rhb_t = now;
-            std::printf(
+            strata::platform::protocol_printf(
                 "RHB rid=0 stage=%s done=%lld new=%lld reused=%lld pass=%lld/%lld ms=%.0f stage_ms=%.0f"
                 " pos0=%lld chunk=%lld slot=%d\n",
                 staged ? "stage" : "read", (long long) j.prog.done(),
                         (long long) std::max<int64_t>(0, n - j.resume), (long long) j.resume, pass_i, pass_n,
                         j.read_ms + std::chrono::duration<double, std::milli>(now - t_read).count(),
                         adm_stage_ms(j), (long long) pos0, (long long) chunk, b);
-            std::fflush(stdout);
         };
         // SAGUARO_SLOT_GRID=N (buckets, 0 = off; 6 keeps at most 12, two per bucket): a batch slot's conversation keeps grid checkpoints
         // every --prompt-cache-every tokens, thinned by distance from its end (slot_grid.hpp), so a request that keeps
@@ -21091,8 +21062,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 std::fprintf(stderr, "saguaro batch: slot %d: its held read was cancelled at %lld of %lld tokens%s\n", b,
                              (long long) j.at, (long long) j.n,
                              kept > 0 ? (" (keeps " + std::to_string(kept) + " read: G10)").c_str() : "");
-                std::printf("BRA %d 0 cancel%s\n", b, bra_kept(kept).c_str());
-                std::fflush(stdout);
+                strata::platform::protocol_printf("BRA %d 0 cancel%s\n", b, bra_kept(kept).c_str());
                 it = cy_held.erase(it);
             }
             cy_held_n = cy_held.size();
@@ -21375,9 +21345,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::fprintf(stderr, "saguaro batch: slot %d takes %lld tokens of this conversation from %s in %.1f ms%s\n", b,
                          (long long) sv.tokens, sv.disk ? "its session file" : "RAM", ms,
                          borrowed ? " (the conversation they belong to stays parked)" : "");
-            std::printf("INFO sess_event=restored sess_tokens=%lld sess_bytes=%zu sess_ms=%.0f sess_why=%s\n",
+            strata::platform::protocol_printf("INFO sess_event=restored sess_tokens=%lld sess_bytes=%zu sess_ms=%.0f sess_why=%s\n",
                         (long long) sv.tokens, bytes, ms, sv.disk ? "disk" : "ram");
-            std::fflush(stdout);
             return 1;
         };
         // a slot whose prompt the prompt path read up to `j.read_end`: its windows read the rest (one token or a lane's)
@@ -21482,15 +21451,13 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (kv_check_hook) kv_check_hook(b, "direct admission");
             auto refuse = [&](const char* why) {
                 std::fprintf(stderr, "saguaro batch: slot %d: the admission is refused: %s\n", b, why);
-                std::printf("BRE %d %s\n", b, why);
-                std::fflush(stdout);
+                strata::platform::protocol_printf("BRE %d %s\n", b, why);
                 return AdmEnd::done;
             };
             // the slot cannot be backed for this prompt: the server reads it in the main context when nothing else runs
             auto no_room = [&](const std::string& why) {
                 std::fprintf(stderr, "saguaro batch: slot %d cannot hold this prompt: %s\n", b, why.c_str());
-                std::printf("BRA %d 0 %s\n", b, why.rfind("no RAM is left", 0) == 0 ? "ram" : "solo");
-                std::fflush(stdout);
+                strata::platform::protocol_printf("BRA %d 0 %s\n", b, why.rfind("no RAM is left", 0) == 0 ? "ram" : "solo");
                 return AdmEnd::done;
             };
             if (sl.active) return refuse("the slot is decoding");
@@ -21708,7 +21675,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (adm_quiet && !adm_quiet()) return AdmEnd::fatal;
                 if (!pipe_drain()) return AdmEnd::fatal;
                 if (!slot_mtp[(size_t) b]->reserve_prefill(sp.chunk(), e)) {
-                    std::printf("ERR batch MTP slot %d: %s\n", b, e.c_str());
+                    strata::platform::protocol_printf("ERR batch MTP slot %d: %s\n", b, e.c_str());
                     return AdmEnd::fatal;
                 }
                 adm_mtp_ready[(size_t) b] = 1;
@@ -21775,8 +21742,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 std::fprintf(stderr, "saguaro batch: slot %d: its paused read was cancelled at %lld of %lld tokens%s\n", b,
                              (long long) j.at, (long long) j.n,
                              kept > 0 ? (" (keeps " + std::to_string(kept) + " read: G10)").c_str() : "");
-                std::printf("BRA %d 0 cancel%s\n", b, bra_kept(kept).c_str());
-                std::fflush(stdout);
+                strata::platform::protocol_printf("BRA %d 0 cancel%s\n", b, bra_kept(kept).c_str());
                 return AdmEnd::done;
             }
             const int64_t read_n = batch_on() ? adm_loan(j.read_end - j.at) : j.read_end - j.at;
@@ -21791,7 +21757,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const auto tf = Clock::now();
                 if (!pipe_drain()) return AdmEnd::fatal;
                 xcache_verify("admission: before the adaptive drain");
-                if (!adapt_tick(true)) { std::printf("ERR an adaptive refill failed\n"); return AdmEnd::fatal; }
+                if (!adapt_tick(true)) { strata::platform::protocol_printf("ERR an adaptive refill failed\n"); return AdmEnd::fatal; }
                 xcache_verify("admission: before its lend");
                 if (!lend(read_n, e, 0, n, &rses)) {
                     // P124q (mangonel, 11-28): the loan this read could not get fails THIS admission (the BRE is the
@@ -21799,11 +21765,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::fprintf(stderr, "saguaro batch: slot %d: lending the prompt path its slots failed: %s\n",
                                  b, e.c_str());
                     end_slot();
-                    std::printf("BRE %d lending the prompt path its slots failed: %s\n", b, e.c_str());
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("BRE %d lending the prompt path its slots failed: %s\n", b, e.c_str());
                     if (device_poisoned()) {
-                        std::printf("ERR lending the prompt path its slots failed: %s\n", e.c_str());
-                        std::fflush(stdout);
+                        strata::platform::protocol_printf("ERR lending the prompt path its slots failed: %s\n", e.c_str());
                         return AdmEnd::fatal;
                     }
                     return AdmEnd::done;
@@ -21906,8 +21870,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
                 if (!ok) {
                     mrope_back_to_identity();   // (leave the table as the next text read finds it)
-                    std::printf("BRE %d the image position upload failed\n", b);
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("BRE %d the image position upload failed\n", b);
                     return AdmEnd::done;
                 }
                 mrope_identity = false;
@@ -21948,12 +21911,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                 adm_at.store(done);
                 j.prog.report_full(done);   // U5b: this chunk's tokens passed every card (the last stage reports)
                 const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t_read).count();
-                std::printf("BRP %d %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f stage_ms=%.1f\n", b,
+                strata::platform::protocol_printf("BRP %d %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f stage_ms=%.1f\n", b,
                             (long long) done,
                             (long long) n, ms,
                             ms > 0.0 ? 1000.0 * (double) (done - at0) / ms : 0.0,
                             (long long) std::max<int64_t>(0, done - j.resume), j.read_ms + ms, adm_stage_ms(j));
-                std::fflush(stdout);
                 strata::core::progress_at("reading a prompt into a batch slot, done up to token", done);
                 strata::core::progress_beat();
                 return true;
@@ -22150,8 +22112,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // the committed tokens' recurrent state on the resume).  No such checkpoint: keep nothing.
                     if (!pipe_drain()) return AdmEnd::fatal;   // (pump said ERR)
                     if (!sync_stages()) {
-                        std::printf("ERR a device sync after the cancelled read failed\n");
-                        std::fflush(stdout);
+                        strata::platform::protocol_printf("ERR a device sync after the cancelled read failed\n");
                         return AdmEnd::fatal;
                     }
                     int64_t kept = 0;
@@ -22195,8 +22156,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::fprintf(stderr, "saguaro batch: slot %d: its admission was cancelled during the read (%.0f ms)%s\n",
                                  b, j.read_ms,
                                  kept > 0 ? (" (keeps " + std::to_string(kept) + " read: G10)").c_str() : "");
-                    std::printf("BRA %d 0 cancel%s\n", b, bra_kept(kept).c_str());
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("BRA %d 0 cancel%s\n", b, bra_kept(kept).c_str());
                     return AdmEnd::done;
                 }
                 end_slot();
@@ -22218,18 +22178,15 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (strata::core::refusal_leaves_no_wait(refusal, sick)) {
                     if (!pipe_drain()) return AdmEnd::fatal;   // (pump said ERR)
                     if (!sync_stages()) {
-                        std::printf("ERR a device sync after the refused read failed\n");
-                        std::fflush(stdout);
+                        strata::platform::protocol_printf("ERR a device sync after the refused read failed\n");
                         return AdmEnd::fatal;
                     }
                 }
-                std::printf("BRE %d %s\n", b, read_err.c_str());
+                strata::platform::protocol_printf("BRE %d %s\n", b, read_err.c_str());
                 if (strata::core::read_failure_fatal(refusal, sick)) {
-                    std::printf("ERR %s\n", read_err.c_str());
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("ERR %s\n", read_err.c_str());
                     return AdmEnd::fatal;
                 }
-                std::fflush(stdout);
                 return AdmEnd::done;
             }
             if (paused) {
@@ -22276,10 +22233,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.adm_src = j.src_note;   // P125v: idle slot N, when its start was copied from there
             // (no first draft: that needs the last prompt token's row, which the slot's first window computes)
             ver.set_slot_sampling(b, j.r.sp);
-            if (!sl.lane) std::printf("BRA %d 1 prompt=%lld reused=%lld read_ms=%.1f wait_ms=%.1f stage_ms=%.1f\n", b,
+            if (!sl.lane) strata::platform::protocol_printf("BRA %d 1 prompt=%lld reused=%lld read_ms=%.1f wait_ms=%.1f stage_ms=%.1f\n", b,
                         (long long) n,
                         (long long) j.resume, j.read_ms, j.wait_ms, adm_stage_ms(j));
-            std::fflush(stdout);
             return AdmEnd::done;
         };
         // a run of admissions read beside the slots: the first is `first`, then every one that is next in line; the
@@ -22422,8 +22378,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const strata::core::OnDevice on(dr.device());
                 std::string e;
                 if (!dr.idle(e) || !mtp_pass_idle(e)) {
-                    std::printf("ERR batch MTP slot %d: %s\n", b, e.c_str());
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("ERR batch MTP slot %d: %s\n", b, e.c_str());
                     return false;
                 }
                 if (resume > 0) dr.kv_restore(resume);
@@ -22673,7 +22628,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 std::string e;
                 if (!pipe_drain()) return false;
                 xcache_verify("admissions: before the adaptive drain");
-                if (!adapt_tick(true)) { std::printf("ERR an adaptive refill failed\n"); return false; }
+                if (!adapt_tick(true)) { strata::platform::protocol_printf("ERR an adaptive refill failed\n"); return false; }
                 xcache_verify("admissions: before their lend");
                 // (SAGUARO_READ_YIELD: the whole chunk's loan, so a request served while reads are held needs no other;
                 // SAGUARO_SLOT_ADMIT_CHUNK caps it: the slots decoding beside the read keep the rest of the cache)
@@ -22697,14 +22652,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                         hsl.checks.clear();
                         adm_stop_of[(size_t) hj->r.slot] = nullptr;   // (their BSTOP has nowhere left to land)
                         bslot_ss[0][(size_t) hj->r.slot]->ple = strata::core::PleRun{};   // (as every read-less release)
-                        std::printf("BRE %d lending the prompt path its slots failed: %s\n", hj->r.slot, e.c_str());
+                        strata::platform::protocol_printf("BRE %d lending the prompt path its slots failed: %s\n", hj->r.slot, e.c_str());
                     }
-                    std::fflush(stdout);
                     cy_held.clear();
                     cy_held_n = 0;
                     if (fatal_lend) {
-                        std::printf("ERR lending the prompt path its slots failed: %s\n", e.c_str());
-                        std::fflush(stdout);
+                        strata::platform::protocol_printf("ERR lending the prompt path its slots failed: %s\n", e.c_str());
                         return false;
                     }
                 }
@@ -22727,8 +22680,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             auto take = [&](const std::string& l) -> bool {
                 auto j = std::make_unique<AdmJob>();
                 if (!adm_parse(l, j->r) || j->r.slot < 0 || j->r.slot >= (int) bs.size()) {
-                    std::printf("ERR BGEN: a bad line\n");
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("ERR BGEN: a bad line\n");
                     return true;
                 }
                 const size_t b = (size_t) j->r.slot;
@@ -22736,8 +22688,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 ++n_adm;
                 if (adm_cancel[b]) {
                     adm_cancel[b] = 0;
-                    std::printf("BRA %d 0 cancel\n", j->r.slot);
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("BRA %d 0 cancel\n", j->r.slot);
                     return true;
                 }
                 j->t_bgen = adm_queued_at[b];
@@ -22843,13 +22794,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // PLAN-qfn-per-request-read-stats: new_read counts this request's tokens read from where its read
                     // started (its reused prefix left out, never a parked position); read_ms is the time this read has
                     // run since it was fed (a read held for a yield prints no lines while it is held)
-                    std::printf("BRP %d %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f stage_ms=%.1f\n", b,
+                    strata::platform::protocol_printf("BRP %d %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f stage_ms=%.1f\n", b,
                                 (long long) done,
                                 (long long) n, ms,
                                 ms > 0.0 ? 1000.0 * (double) (done - jp->resume) / ms : 0.0,
                                 (long long) std::max<int64_t>(0, done - jp->resume), ms,
                                 (double) jp->stage_us.load(std::memory_order_relaxed) / 1000.0);
-                    std::fflush(stdout);
                     strata::core::progress_at("reading a prompt into a batch slot, done up to token", done);
                     strata::core::progress_beat();
                     return true;
@@ -23024,8 +22974,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::fprintf(stderr, "saguaro batch: slot %d: its admission was cancelled during the read (%.0f ms)%s\n",
                                  b, j.read_ms,
                                  kept > 0 ? (" (keeps " + std::to_string(done_at) + " read: G10)").c_str() : "");
-                    std::printf("BRA %d 0 cancel%s\n", b, bra_kept(kept).c_str());
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("BRA %d 0 cancel%s\n", b, bra_kept(kept).c_str());
                     return true;
                 }
                 if (!j.setup_ok || j.failed.load()) {
@@ -23046,9 +22995,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // sync on top: its read ran on this thread's own streams, while here other reads' pieces may
                     // still stand on them.)
                     if (strata::core::refusal_leaves_no_wait(refusal, sick) && !pipe_drain()) return false;
-                    std::printf("BRE %d %s\n", b, j.err.c_str());
-                    if (fatal_read) std::printf("ERR %s\n", j.err.c_str());
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("BRE %d %s\n", b, j.err.c_str());
+                    if (fatal_read) strata::platform::protocol_printf("ERR %s\n", j.err.c_str());
                     return !fatal_read;
                 }
                 const std::vector<int64_t>& ids = j.r.ids;
@@ -23132,10 +23080,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                     sl.adm_notes = nb;
                 }
                 ver.set_slot_sampling(b, j.r.sp);
-                if (!sl.lane) std::printf("BRA %d 1 prompt=%lld reused=%lld read_ms=%.1f wait_ms=%.1f stage_ms=%.1f\n", b,
+                if (!sl.lane) strata::platform::protocol_printf("BRA %d 1 prompt=%lld reused=%lld read_ms=%.1f wait_ms=%.1f stage_ms=%.1f\n", b,
                             (long long) n,
                             (long long) j.resume, j.read_ms, j.wait_ms, adm_stage_ms(j));
-                std::fflush(stdout);
                 return true;
             };
             if (!first.empty() && !take(first)) return false;
@@ -23505,7 +23452,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // text reads after a picture request: the position table back to the identity, as the request path does for
             // a text request (slots decoding a picture conversation read their own positions, not this table)
             if (!mrope_identity && !mrope_host.empty() && !mrope_back_to_identity()) {
-                std::printf("ERR the position table upload failed\n");
+                strata::platform::protocol_printf("ERR the position table upload failed\n");
                 return false;
             }
             // --batch-mtp: every slot drafter's prompt pass reserved now, with nothing of a read in flight (a reserve
@@ -23518,7 +23465,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     if (adm_mtp_ready[b]) continue;
                     std::string e;
                     if (!slot_mtp[b]->reserve_prefill(sp.chunk(), e)) {
-                        std::printf("ERR batch MTP slot %zu: %s\n", b, e.c_str());
+                        strata::platform::protocol_printf("ERR batch MTP slot %zu: %s\n", b, e.c_str());
                         return false;
                     }
                     adm_mtp_ready[b] = 1;
@@ -23547,8 +23494,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             auto take = [&](const std::string& l) -> std::unique_ptr<AdmJob> {
                 auto j = std::make_unique<AdmJob>();
                 if (!adm_parse(l, j->r) || j->r.slot < 0 || j->r.slot >= (int) bs.size()) {   // (adm_decide parsed it)
-                    std::printf("ERR BGEN: a bad line\n");
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("ERR BGEN: a bad line\n");
                     return nullptr;
                 }
                 const size_t b = (size_t) j->r.slot;
@@ -23556,8 +23502,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 ++n_adm;
                 if (adm_cancel[b]) {
                     adm_cancel[b] = 0;
-                    std::printf("BRA %d 0 cancel\n", j->r.slot);
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("BRA %d 0 cancel\n", j->r.slot);
                     return nullptr;
                 }
                 j->t_bgen = adm_queued_at[b];
@@ -23625,7 +23570,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // (one answer decodes: its first windows need not wait for the copies, which land between two of them)
             const bool lone = std::count_if(bs.begin(), bs.end(), [](const BSlot& x) { return x.active; }) <= 1;
             if (!(lone ? refill_lazy(e) : refill(e))) {
-                std::printf("ERR refilling a lent slot failed: %s\n", e.c_str());
+                strata::platform::protocol_printf("ERR refilling a lent slot failed: %s\n", e.c_str());
                 return false;
             }
             adm_fence_ms += std::chrono::duration<double, std::milli>(Clock::now() - tf).count();
@@ -23870,9 +23815,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (mem.own_pinned != park_pin_said || park_credit != park_cred_said) {
                 park_pin_said = mem.own_pinned;
                 park_cred_said = park_credit;
-                std::printf("INFO park_pinned_mib=%llu park_credit_mib=%llu\n",
+                strata::platform::protocol_printf("INFO park_pinned_mib=%llu park_credit_mib=%llu\n",
                             (unsigned long long) (mem.own_pinned >> 20), (unsigned long long) (park_credit >> 20));
-                std::fflush(stdout);
             }
             // P125y: nothing parked, nothing pooled, no movable tier to answer pressure: this tick releases
             // nothing (the share above was still said - the page asks even when the cache has nothing to give).
@@ -24018,10 +23962,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                 std::fprintf(stderr, "saguaro serve: conversation cache: dropped %llu tokens (%s), on disk: %s; "
                                      "parked=%zu bytes=%zu\n", (unsigned long long) r.entry.tokens, why, disk,
                              conversations.size(), conversations.bytes());
-                std::printf("INFO sess_event=dropped sess_tokens=%llu sess_bytes=%llu sess_ms=0 sess_why=%s\n",
+                strata::platform::protocol_printf("INFO sess_event=dropped sess_tokens=%llu sess_bytes=%llu sess_ms=0 sess_why=%s\n",
                             (unsigned long long) r.entry.tokens, (unsigned long long) r.entry.bytes,
                             pk::why_name(r.action.why));
-                std::fflush(stdout);
             }
             if (pressed) (void) strata::core::parked_block_pool_trim(0);   // (dropped entries' blocks: to the OS)
         };
@@ -24221,7 +24164,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     (void) strata::core::session_slot_fit(u, 1, true);
                     strata::core::session_zero(u, g, nullptr, nullptr);   // its K/V map named the page slots given back
                     if (strata::core::device_sync() != cudaSuccess) {
-                        std::printf("ERR elastic idle: device sync failed: %s\n", cudaGetErrorString(cudaGetLastError()));
+                        strata::platform::protocol_printf("ERR elastic idle: device sync failed: %s\n", cudaGetErrorString(cudaGetLastError()));
                         return false;
                     }
                     char x[64];
@@ -24252,8 +24195,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                                          "expert cache is short of slots"
                                                        : "SAGUARO_ELASTIC_IDLE_S",
                                  sl.ids.size(), park_ms, drain_ms, note.c_str());
-                std::printf("BIDLE %d\n", b);   // (the server: the slot holds nothing now)
-                std::fflush(stdout);
+                strata::platform::protocol_printf("BIDLE %d\n", b);   // (the server: the slot holds nothing now)
             }
             for (size_t k = 0; k < bslot_ss.size(); ++k) elastic_idle(k, true, -1);   // (the caches take it back, refilled)
             kmem_note();
@@ -24306,8 +24248,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                      "its pinned RAM back (%.2f -> %.2f GiB pinned for K/V)\n",
                              keep < 0 ? "the solo session" : ("slot " + std::to_string(keep)).c_str(), j, held, pinned0,
                              (double) strata::core::qsa_kv_host_bytes() / 1073741824.0);
-                std::printf("BIDLE %d\n", j);   // (the server: the slot holds nothing now)
-                std::fflush(stdout);
+                strata::platform::protocol_printf("BIDLE %d\n", j);   // (the server: the slot holds nothing now)
                 for (size_t k = 0; k < bslot_ss.size(); ++k) elastic_idle(k, true, -1);
                 return 0;
             }
@@ -24541,15 +24482,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                 std::string verr;
                 if (batch_on()) verr = "VRAM: not while batch slots are decoding";
                 else vram_command(line, verr);
-                if (!verr.empty()) std::printf("ERR %s\n", verr.c_str());
-                std::fflush(stdout);
+                if (!verr.empty()) strata::platform::protocol_printf("ERR %s\n", verr.c_str());
                 continue;
             }
             // a command may touch the expert cache (a request lends slots, a K/V growth moves them, a session restore
             // quiesces it): a round of the asynchronous tier that the batch windows left in flight lands first
             xcache_verify("line: before the adaptive drain");
             if (!adm_direct && !adapt_tick(true)) {
-                std::printf("ERR an adaptive refill failed\n");
+                strata::platform::protocol_printf("ERR an adaptive refill failed\n");
                 return 1;
             }
             admit_slot = -1;
@@ -24566,8 +24506,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // PLAN-slot-takeover-stall: a take-in's slot is not active until its restore lands (reading);
                     // a BGEN for it now would write the sessions the worker is filling
                     (slot_takeover_on && bs[(size_t) b].reading)) {   // (SAGUARO_READ_YIELD: a held read's slot)
-                    std::printf("ERR BGEN: no such free slot (--batch %d) or a bad max_new\n", o.batch);
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("ERR BGEN: no such free slot (--batch %d) or a bad max_new\n", o.batch);
                     continue;
                 }
                 if (!bimg && !grouped && fl_take(line, true)) continue;
@@ -24641,24 +24580,21 @@ vs.d_skip_usage = gs.d_skip_usage;
                                  why.c_str());
                     std::string one = why;   // one protocol line
                     for (char& c : one) if (c == '\n' || c == '\r') c = ' ';
-                    std::printf("SERR %s %d %s\n", strata::core::session_error_name(kind), published ? 1 : 0, one.c_str());
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("SERR %s %d %s\n", strata::core::session_error_name(kind), published ? 1 : 0, one.c_str());
                     err.clear();
                 };
                 auto moving = [&](uint64_t done, uint64_t total) {
                     strata::core::progress_at(save ? "writing a session file, MiB" : "reading a session file, MiB",
                                               (int64_t) (done >> 20));
                     strata::core::progress_allow(0);   // a block moved: the ordinary watchdog limit again, and a beat
-                    std::printf("SESSION %llu %llu\n", (unsigned long long) done, (unsigned long long) total);
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("SESSION %llu %llu\n", (unsigned long long) done, (unsigned long long) total);
                 };
                 // a step that blocks in one call: its explicit allowance, on both sides, announced before it starts
                 auto blocking = [&](const char* phase, uint64_t bytes) {
                     const int64_t s = strata::core::session_phase_limit_s(bytes);
                     strata::core::progress_at(phase);
                     strata::core::progress_allow(s);
-                    std::printf("SWAIT %s %lld\n", phase, (long long) s);
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("SWAIT %s %lld\n", phase, (long long) s);
                 };
                 strata::core::progress_at(save ? "saving a session" : "restoring a session");
                 if (path.empty()) { refuse("missing path"); continue; }
@@ -24676,7 +24612,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (o.batch > 0) { refuse("session files do not support --batch (parallel requests)"); continue; }
                 if (o.prompt_cache <= 0) { refuse("session files need --prompt-cache > 0"); continue; }
                 if (!ver.wait_commit(err)) {
-                    std::printf("ERR %s\n", err.c_str());
+                    strata::platform::protocol_printf("ERR %s\n", err.c_str());
                     return 1;
                 }
                 strata::core::SessionFileIdentity id;
@@ -24830,7 +24766,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::fprintf(stderr, "saguaro serve: session saved %zu tokens, %zu of %zu checkpoints, %zu bytes to %s "
                                  "in %.1f ms (state %.1f ms)\n", live.size(), kept, checks.size(), bytes,
                                  path.c_str(), ms(), capture_ms);
-                    std::printf("SAVED %zu %zu %.1f\n", live.size(), bytes, ms());
+                    strata::platform::protocol_printf("SAVED %zu %zu %.1f\n", live.size(), bytes, ms());
                 } else {
                     strata::core::SavedConversation image;
                     size_t bytes = 0;
@@ -24953,9 +24889,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                         // decode from a partial state; the server starts the engine again
                         std::fprintf(stderr, "saguaro serve: session restore %s: transfer failed: %s\n", path.c_str(),
                                      err.c_str());
-                        std::printf("FATAL restoring the session file failed after the device state was changed: %s\n",
+                        strata::platform::protocol_printf("FATAL restoring the session file failed after the device state was changed: %s\n",
                                     err.c_str());
-                        std::fflush(stdout);
                         return 1;
                     }
                     live = std::move(image.live.ids);
@@ -24983,14 +24918,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::fprintf(stderr, "saguaro serve: session restored %zu tokens, %zu checkpoints, %zu bytes from %s "
                                  "in %.1f ms (read+check %.1f ms)\n", live.size(), checks.size(), bytes, path.c_str(),
                                  ms(), read_ms);
-                    std::printf("RESTORED %zu %zu %.1f\n", live.size(), bytes, ms());
+                    strata::platform::protocol_printf("RESTORED %zu %zu %.1f\n", live.size(), bytes, ms());
                 }
-                std::fflush(stdout);
                 continue;
             }
             const bool geni = line.rfind("GENI ", 0) == 0;
             if (!geni && line.rfind("GEN ", 0) != 0) {
-                std::printf("ERR expected: GEN <max_new> <id,id,...> or GENI <max_new> <file> <id,id,...>\n");
+                strata::platform::protocol_printf("ERR expected: GEN <max_new> <id,id,...> or GENI <max_new> <file> <id,id,...>\n");
                 continue;
             }
             char* endp = nullptr;
@@ -25004,9 +24938,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             // admission rewrites a BGEN to: it reads in the main context and makes its first token in the one
             // round below.
             if (max_new > 1) {
-                std::printf("ERR GEN: the solo decode loop is gone: a request of more than one token decodes in a "
+                strata::platform::protocol_printf("ERR GEN: the solo decode loop is gone: a request of more than one token decodes in a "
                             "batch slot; GEN 1 is the old way's admission's own\n");
-                std::fflush(stdout);
                 continue;
             }
             // optional sampling keys between max_new and the ids: temperature=F, top_p=F, top_k=N, min_p=F,
@@ -25108,18 +25041,18 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (req_loop_passes_set) {
                 if (!req_la.loaded()) {
                     if (req_loop_passes != 1) {
-                        std::printf("ERR loop_passes: engine was started without --loop-adapter (only 1 is valid, got %d)\n",
+                        strata::platform::protocol_printf("ERR loop_passes: engine was started without --loop-adapter (only 1 is valid, got %d)\n",
                                     req_loop_passes);
                         continue;
                     }
                 } else if (req_loop_passes != 1 && req_loop_passes != req_la.num_passes) {
-                    std::printf("ERR loop_passes: expected 1 (stock single-pass) or %d (loaded --loop-passes), got %d\n",
+                    strata::platform::protocol_printf("ERR loop_passes: expected 1 (stock single-pass) or %d (loaded --loop-passes), got %d\n",
                                 req_la.num_passes, req_loop_passes);
                     continue;
                 }
             }
             if (!std::isfinite(req_loop_cd_omega)) {
-                std::printf("ERR loop_cd_omega: expected a finite number\n");
+                strata::platform::protocol_printf("ERR loop_cd_omega: expected a finite number\n");
                 continue;
             }
             if (!req_la.loaded() || req_loop_passes <= 1) {
@@ -25129,7 +25062,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::string bias_error;
             if (req_bias_present && (o.batch > 0 ||
                 !strata::core::parse_logit_bias(req_bias_text, (int) n_vocab, req_bias, bias_error))) {
-                std::printf("ERR logit_bias: %s\n", o.batch > 0 ? "continuous batching is not supported" : bias_error.c_str());
+                strata::platform::protocol_printf("ERR logit_bias: %s\n", o.batch > 0 ? "continuous batching is not supported" : bias_error.c_str());
                 continue;
             }
             std::string emb_path;
@@ -25141,12 +25074,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::vector<int64_t> ids;
             std::string pe;
             if (max_new < 1 || endp == nullptr || (geni && emb_path.empty()) || !parse_i64_list(endp, ids, pe)) {
-                std::printf("ERR bad request: %s\n", pe.empty() ? "max_new" : pe.c_str());
+                strata::platform::protocol_printf("ERR bad request: %s\n", pe.empty() ? "max_new" : pe.c_str());
                 continue;
             }
             const int64_t n = (int64_t) ids.size();
             req_imgs.clear();
-            if (geni && !o.vision) { std::printf("ERR this engine was started without --vision\n"); continue; }
+            if (geni && !o.vision) { strata::platform::protocol_printf("ERR this engine was started without --vision\n"); continue; }
             if (geni || !mrope_identity) {
                 // positions for every cell this request can reach; the identity again for a text request
                 std::string ve;
@@ -25233,15 +25166,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                     for (int64_t c = 0; c < cells; ++c) put(c, c, c, c);
                     upload_mrope();
                     mrope_identity = true;
-                    std::printf("ERR %s\n", ve.c_str());
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("ERR %s\n", ve.c_str());
                     continue;
                 }
                 mrope_identity = !geni;
             }
             sp.embd_rows = geni ? row_ptr.data() : nullptr;
             if (n + max_new + 8 > o.max_context) {
-                std::printf("ERR prompt (%lld tokens) + max_new (%lld) exceeds the context (%lld)\n", (long long) n,
+                strata::platform::protocol_printf("ERR prompt (%lld tokens) + max_new (%lld) exceeds the context (%lld)\n", (long long) n,
                             (long long) max_new, (long long) o.max_context);
                 continue;
             }
@@ -25253,8 +25185,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (strata::metal_engine::window_kv_room(n + max_new + 8, &room, why) && n + max_new + 8 > room) {
                     if (n + 16 > room) {
                         std::fprintf(stderr, "saguaro serve: refused: %s\n", why.c_str());
-                        std::printf("ERR %s\n", why.c_str());
-                        std::fflush(stdout);
+                        strata::platform::protocol_printf("ERR %s\n", why.c_str());
                         continue;
                     }
                     std::fprintf(stderr, "saguaro serve: %s - this answer may run to %lld tokens\n", why.c_str(),
@@ -25275,11 +25206,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // P124e (round 6, manager card): session_host_fit grows BOTH halves - a device-state (VRAM) refusal
                 // must not answer with the RAM message (the card read "no RAM is left" with GiBs of RAM free).
                 if (strata::core::qsa_dev_pin_failed())
-                    std::printf("ERR no VRAM is left for this request's context (%lld tokens): the card's expert cache "
+                    strata::platform::protocol_printf("ERR no VRAM is left for this request's context (%lld tokens): the card's expert cache "
                                 "gave all it can\n",
                                 (long long) solo_pin);
                 else
-                    std::printf("ERR no RAM is left to pin this request's context (%lld tokens)\n", (long long) solo_pin);
+                    strata::platform::protocol_printf("ERR no RAM is left to pin this request's context (%lld tokens)\n", (long long) solo_pin);
                 continue;
             }
             // P124e (round 7, manager card): the K/V state is backed for the whole request (the plan: grow ahead of
@@ -25288,12 +25219,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             // `solo_pin`), so a max_new that runs to the end of a 1M context does not pin the whole RoPE table.
             if (solo_vram_fit && !solo_vram_fit(std::min<int64_t>(o.max_context, n + max_new + 64), solo_pin)) {
                 strata::core::device_fatal_if_sticky("solo_vram_fit before the request");   // P125z, as above
-                std::printf("ERR no VRAM is left for this request's context (%lld tokens)\n", (long long) (n + max_new));
+                strata::platform::protocol_printf("ERR no VRAM is left for this request's context (%lld tokens)\n", (long long) (n + max_new));
                 continue;
             }
             bool bad = false;
             for (int64_t t : ids) bad = bad || t < 0 || t >= n_vocab;
-            if (bad) { std::printf("ERR a token id is outside the vocabulary\n"); continue; }
+            if (bad) { strata::platform::protocol_printf("ERR a token id is outside the vocabulary\n"); continue; }
             std::array<int64_t, 3> remote_before{};
             std::array<int64_t, 3> launches_before{};
             std::array<uint64_t, 3> compact_before{}, full_before{};
@@ -25316,7 +25247,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             const int64_t help0 = sp.stats().help_chunks;   // SAGUARO_PREFILL_HELP_MULTI: the delta names the helped chunks
             const int64_t help_tok0 = sp.stats().help_tokens;   // ...and how much of the read they are
             if (!lazy_land(true, err)) {
-                std::printf("ERR %s\n", err.c_str());
+                strata::platform::protocol_printf("ERR %s\n", err.c_str());
                 return 1;
             }
             lazy_windows = 0;
@@ -25337,7 +25268,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // everything below reads, restores or zeroes the session from other streams and the host (the end of the
             // last request waited already; this covers a request that ended on an error path)
             if (!ver.wait_commit(err)) {
-                std::printf("ERR %s\n", err.c_str());
+                strata::platform::protocol_printf("ERR %s\n", err.c_str());
                 return 1;
             }
             if (o.prefill_head_alias && native_head.loaded()) {
@@ -25346,7 +25277,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 sp.reset();
                 drop_read_pause();   // P125j: the reset dropped the saved rows - the record goes with them
                 if (init_prompt_paths() != 0) {
-                    std::printf("ERR rebuilding the head-alias prompt path failed: %s\n", err.c_str());
+                    strata::platform::protocol_printf("ERR rebuilding the head-alias prompt path failed: %s\n", err.c_str());
                     return 1;
                 }
                 std::fprintf(stderr, "saguaro serve: --prefill-head-alias: prompt workspace rebuilt in %.1f ms\n",
@@ -25356,8 +25287,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (kvg.on) {   // the elastic K/V: this prompt's cells (it gives back what it does not need below)
                 // a failed growth may leave the tier half-changed: the engine stops (as for any CUDA failure)
                 if (!kvg_ensure(n + 256, kv_quiesce)) {
-                    std::printf("ERR the K/V cannot grow to this prompt: no VRAM is left\n");
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("ERR the K/V cannot grow to this prompt: no VRAM is left\n");
                     return 1;
                 }
             }
@@ -25768,9 +25698,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // save-tuning (PLAN-save-tuning): a rewind - the chat-UI regenerate/edit shape the disk
                     // saves' checkpoint density (SAGUARO_CKPT_SPREAD) serves; counted so the default can be
                     // set from real use
-                    std::printf("INFO sess_event=ckpt_use sess_tokens=%zu sess_bytes=0 sess_ms=0 sess_why=rewind\n",
+                    strata::platform::protocol_printf("INFO sess_event=ckpt_use sess_tokens=%zu sess_bytes=0 sess_ms=0 sess_why=rewind\n",
                                 live.size());
-                    std::fflush(stdout);
                 }
                 if (!rewind_park && own_rewind &&
                     (!sdir || (turn_save_on && turn_tokens_before == (int64_t) live.size())))
@@ -25803,7 +25732,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     const bool blocked = conversations.guard_blocked();
                     conversations.unguard();
                     if (!parked_ok) {
-                        std::printf("ERR %s\n", err.c_str());
+                        strata::platform::protocol_printf("ERR %s\n", err.c_str());
                         return 1;
                     }
                     if (blocked) {
@@ -25821,7 +25750,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                             ckpt_use_serial = parked.serial;   // ckpt-usage: taken whole from the RAM cache
                         }
                         if (!park_current(incoming ? incoming->bytes() : 0)) {
-                            std::printf("ERR %s\n", err.c_str());
+                            strata::platform::protocol_printf("ERR %s\n", err.c_str());
                             return 1;
                         }
                     }
@@ -25832,7 +25761,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             spill_skip_rewind = false;
             if (turn_switch) turn_main.reset();   // (no-op when the park took the track; else what is queued lands)
             if (!park_ok) {
-                std::printf("ERR %s\n", err.c_str());
+                strata::platform::protocol_printf("ERR %s\n", err.c_str());
                 return 1;
             }
             // (review L1: the hold survived the reset() above only for the switch's park - which consumed it if it
@@ -25910,12 +25839,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             if (incoming && (!solo_host_fit_r((int64_t) incoming->live.ids.size() + 256) ||   // SAGUARO_KV_HOST_ELASTIC
                              (solo_vram_fit && !solo_vram_fit((int64_t) incoming->live.ids.size() + 256, -1)))) {
-                std::printf("ERR no memory (RAM or VRAM) is left for the parked conversation's context\n");
+                strata::platform::protocol_printf("ERR no memory (RAM or VRAM) is left for the parked conversation's context\n");
                 return 1;
             }
             // the elastic K/V: a parked conversation is restored whole, and it may be longer than this prompt
             if (incoming && !kvg_ensure((int64_t) incoming->live.ids.size() + 256, kv_quiesce)) {
-                std::printf("ERR the K/V cannot grow to the parked conversation: no VRAM is left\n");
+                strata::platform::protocol_printf("ERR the K/V cannot grow to the parked conversation: no VRAM is left\n");
                 return 1;
             }
             if (borrow) {   // (PLAN-p125k: the prefix restore's waits ride the main conversation's own scope)
@@ -25942,7 +25871,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         use_mtp && (stages.empty() || mtp_first) ? &mtp.kv_state() : nullptr, err) !=
                         strata::core::ConversationRestore::restored) {
                     // validated above and guarded while parking: a failure here is fatal, as for a whole restore
-                    std::printf("ERR restoring a borrowed conversation prefix: %s\n",
+                    strata::platform::protocol_printf("ERR restoring a borrowed conversation prefix: %s\n",
                                 err.empty() ? "gone" : err.c_str());
                     return 1;
                 }
@@ -26010,7 +25939,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     strata::core::ConversationRestore::restored) {
                     // Already prevalidated above: a failure here is fatal, never
                     // permission to decode from a partially restored session.
-                    std::printf("ERR restoring parked conversation: %s\n", err.c_str());
+                    strata::platform::protocol_printf("ERR restoring parked conversation: %s\n", err.c_str());
                     return 1;
                 }
                 for (size_t i = 0; i < stages.size(); ++i) {   // the later stages' parts
@@ -26018,11 +25947,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                     if (strata::core::conversation_snapshot_restore(incoming->stage_images[i], stages[i]->ss, g,
                             use_mtp && !mtp_first && i + 1 == stages.size() ? &mtp.kv_state() : nullptr, err) !=
                         strata::core::ConversationRestore::restored) {
-                        std::printf("ERR restoring parked conversation (stage CUDA%d): %s\n", stages[i]->dev,
+                        strata::platform::protocol_printf("ERR restoring parked conversation (stage CUDA%d): %s\n", stages[i]->dev,
                                     err.c_str());
                         return 1;
                     }
-                    if (strata::core::device_sync() != cudaSuccess) { std::printf("ERR stage sync\n"); return 1; }
+                    if (strata::core::device_sync() != cudaSuccess) { strata::platform::protocol_printf("ERR stage sync\n"); return 1; }
                 }
                 if (use_mtp && std::getenv("SAGUARO_SNAPSHOT_VERIFY") != nullptr) {
                     uint64_t draft_hash = 0;
@@ -26030,7 +25959,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     const strata::core::OnDevice on_d(stages.empty() || mtp_first ? 0 : stages.back()->dev);
                     if (!strata::core::conversation_kv_verify(draft_kv, mtp.kv_state(), g,
                             int64_t(incoming->live.ids.size()), false, draft_hash, err)) {
-                        std::printf("ERR verifying restored draft KV: %s\n", err.c_str());
+                        strata::platform::protocol_printf("ERR verifying restored draft KV: %s\n", err.c_str());
                         return 1;
                     }
                     std::fprintf(stderr, "saguaro serve: SNAPSHOT_VERIFY draft=%016llx cells=%lld mode=%d source=%s resident=%lld\n",
@@ -26138,20 +26067,18 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // (X3: SAGUARO_RESTORE_BATCH's own counter, read before the split is taken - the INFO line
                 //  proves the feature ran; with it off the field is not printed at all)
                 const long r_batched = strata::core::conversation_snapshot_batched_calls();
-                std::printf("INFO sess_event=restored sess_tokens=%lld sess_bytes=%zu sess_ms=%.0f sess_why=%s%s%s\n",
+                strata::platform::protocol_printf("INFO sess_event=restored sess_tokens=%lld sess_bytes=%zu sess_ms=%.0f sess_why=%s%s%s\n",
                             (long long) resume, incoming_bytes, restore_ms,
                             ctx_from ? ctx_from : "ram",
                             r_batched > 0 ? " sess_copy_batched=" : "",
                             r_batched > 0 ? std::to_string(r_batched).c_str() : "");
-                std::fflush(stdout);
                 // save-tuning (PLAN-save-tuning): the checkpoint kind this restore actually used - the disk
                 // saves' checkpoint density (SAGUARO_CKPT_SPREAD) is set from these counts: disk_live = the
                 // whole conversation came back from disk (no checkpoint mount needed); disk_ckpt and slot_grid
                 // print at the mount site below, rewind at its detection site above.
                 if (ctx_from && std::strcmp(ctx_from, "disk") == 0 && from_live && resume > 0) {
-                    std::printf("INFO sess_event=ckpt_use sess_tokens=%lld sess_bytes=0 sess_ms=0 sess_why=disk_live\n",
+                    strata::platform::protocol_printf("INFO sess_event=ckpt_use sess_tokens=%lld sess_bytes=0 sess_ms=0 sess_why=disk_live\n",
                                 (long long) resume);
-                    std::fflush(stdout);
                 }
                 // (read-stall instrumentation; wait = outside the split, as on the park line - the split of a
                 //  restore can no longer exceed the total printed with it, review F7)
@@ -26181,9 +26108,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             park_busy = false;
             // where this prompt's context came from - restored from disk / a RAM-parked image, still held by the GPU,
             // or none (read from scratch) - for the server's request line
-            std::printf("INFO ctx_source=%s ctx_reused=%lld ctx_prompt=%lld\n",
+            strata::platform::protocol_printf("INFO ctx_source=%s ctx_reused=%lld ctx_prompt=%lld\n",
                         ctx_from ? ctx_from : resume > 0 ? "gpu" : "none", (long long) resume, (long long) n);
-            std::fflush(stdout);
             // SAGUARO_KV_HOST_ELASTIC: the same for the solo session's host copies (this request's prompt and max_new stay)
             solo_host_trim(solo_pin);
             // the elastic K/V: the outgoing session is parked and this request rewrites every cell from `resume` on,
@@ -26193,8 +26119,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // SAGUARO_KV_GROW_HOLD=1 (opt-in): keep the K/V as long as the longest parked conversation; default: trim to this request alone, as 0.1.40
                 static const bool hold_on = [] { const char* v = std::getenv("SAGUARO_KV_GROW_HOLD"); return v != nullptr && std::atoi(v) != 0; }();
                 if (!kvg_trim(n + 256, hold_on ? conversations.longest_tokens() + 256 : 0)) {
-                    std::printf("ERR the K/V could not give its VRAM back to the expert cache\n");
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("ERR the K/V could not give its VRAM back to the expert cache\n");
                     return 1;
                 }
             }
@@ -26222,9 +26147,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // SAGUARO_SLOT_CKPT_MOVE); counted so the disk saves' checkpoint density (SAGUARO_CKPT_SPREAD)
                 // can be set from real use
                 if (c != nullptr && ctx_from && std::strcmp(ctx_from, "disk") == 0) {
-                    std::printf("INFO sess_event=ckpt_use sess_tokens=%lld sess_bytes=0 sess_ms=0 sess_why=%s\n",
+                    strata::platform::protocol_printf("INFO sess_event=ckpt_use sess_tokens=%lld sess_bytes=0 sess_ms=0 sess_why=%s\n",
                                 (long long) resume, lent ? "slot_grid" : "disk_ckpt");
-                    std::fflush(stdout);
                 }
                 if (c != nullptr) c->used = ++check_clock;   // mounting through it is the use LRU counts
                 static const bool reread = std::getenv("SAGUARO_CKPT_REREAD") != nullptr;
@@ -26252,7 +26176,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                }
                                return false;
                            }()) {
-                    std::printf("ERR restoring a conversation checkpoint failed\n");
+                    strata::platform::protocol_printf("ERR restoring a conversation checkpoint failed\n");
                     return 1;
                 }
                 if (lent && !ckpt_use_counted) {
@@ -26394,9 +26318,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                 part_at.clear();
                 std::fill(part_next.begin(), part_next.end(), pp_next_check);
             }
-            std::printf("RESUME %lld\n", (long long) resume);   // before reading: this many prompt tokens are reused
+            strata::platform::protocol_printf("RESUME %lld\n", (long long) resume);   // before reading: this many prompt tokens are reused
             strata::core::progress_at("reading the prompt, from token", read_from);
-            std::fflush(stdout);
             // A SHORT PART OF THE PROMPT - the new message of a chat that continues from a checkpoint, the assistant
             // header - goes through the verify windows, S tokens at a time, as decode reads them.  The batched path
             // costs ~300 ms per run however few tokens it has (it streams every expert the chunk routes to that is
@@ -26534,14 +26457,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                 pl_mtp_live[0] = pl_mtp_live[1] = false;
                 pp_run_end();   // (the read is over: its time stops here, before the line that reports it)
                 const double ms = std::chrono::duration<double, std::milli>(Clock::now() - pp_t0).count();
-                std::printf("PP %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f rid=%lld stage_ms=%.1f\n",
+                strata::platform::protocol_printf("PP %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f rid=%lld stage_ms=%.1f\n",
                             (long long) b,
                             (long long) pp_total, ms,
                             ms > 0.0 ? 1000.0 * (double) (b - pp_from) / ms : 0.0,
                             (long long) std::max<int64_t>(0, b - pp_from), pp_running_ms(), (long long) pp_rid,
                             pp_stage_ms());
                 strata::core::progress_beat();
-                std::fflush(stdout);
                 return true;
             };
             auto think_before = [&](int64_t pos) {
@@ -26614,14 +26536,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (!ver.wait_commit(e)) return false;
                 pp_run_end();   // (the read is over: its time stops here, before the line that reports it)
                 const double ms = std::chrono::duration<double, std::milli>(Clock::now() - pp_t0).count();
-                std::printf("PP %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f rid=%lld stage_ms=%.1f\n",
+                strata::platform::protocol_printf("PP %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f rid=%lld stage_ms=%.1f\n",
                             (long long) b,
                             (long long) pp_total, ms,
                             ms > 0.0 ? 1000.0 * (double) (b - pp_from) / ms : 0.0,
                             (long long) std::max<int64_t>(0, b - pp_from), pp_running_ms(), (long long) pp_rid,
                             pp_stage_ms());
                 strata::core::progress_beat();
-                std::fflush(stdout);
                 return true;
             };
             // --batch: a prompt read while slots are decoding goes one prompt chunk at a time (the same chunks as one
@@ -27391,7 +27312,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // 149: how long the request waited for the adaptive round still in flight (in the prompt's time)
             serve_adapt_drain_ms = std::chrono::duration<double, std::milli>(Clock::now() - drain_t0).count();
             if (!drained_ok) {   // --adapt-async: the round in flight lands before the prompt lends any slot
-                std::printf("ERR an adaptive refill failed\n");
+                strata::platform::protocol_printf("ERR an adaptive refill failed\n");
                 return 1;
             }
             // per-request sampling for the verify window's head (greedy when temperature is absent)
@@ -27409,7 +27330,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             req_sp.penalty_present = req_penalty_present;
             req_sp.counter = 0;
             if (!ver.set_logit_bias(req_bias, err) || (pipe && !ver_b.set_logit_bias(req_bias, err))) {
-                std::printf("ERR %s\n", err.c_str());
+                strata::platform::protocol_printf("ERR %s\n", err.c_str());
                 return 1;
             }
             ver.set_sampling(req_sp);
@@ -27557,7 +27478,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::string ye;
                     if (!yarn_move(sx, use_mtp ? &mtp.kv_state() : nullptr, read_from, &checks,
                                    thw != nullptr ? "the solo picture conversation" : "the solo conversation", ye, thw)) {
-                        std::printf("ERR %s\n", ye.c_str());
+                        strata::platform::protocol_printf("ERR %s\n", ye.c_str());
                         return 1;
                     }
                     conversations.limit_reuse(0);   // (a parked image's retained K/V was the plain one)
@@ -27567,7 +27488,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
                 if (ss.rope_level == 0) yarn_trim();
                 if (ss.rope_level == 1 && !solo_yarn_rows(n)) {   // (n: the prompt this read reaches)
-                    std::printf("ERR no VRAM for the YaRN RoPE rows\n");
+                    strata::platform::protocol_printf("ERR no VRAM for the YaRN RoPE rows\n");
                     return 1;
                 }
             }
@@ -27924,7 +27845,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const bool win = windows_ok(at, to);
                 // (SAGUARO_READ_YIELD: reads held at a piece boundary keep the loan; the windows run without those experts)
                 if (win && cy_held.empty() && !refill_lazy(err)) {
-                    std::printf("ERR refilling a lent slot failed: %s\n", err.c_str());
+                    strata::platform::protocol_printf("ERR refilling a lent slot failed: %s\n", err.c_str());
                     return 1;
                 }
                 // a read going on in a planned segment gets the loan it was read with (what is left would size
@@ -27932,11 +27853,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const int64_t plan_lend = resume_plan.chunk > 0 && at == resume_plan_at && to == resume_plan_end
                                               ? resume_plan.lend : 0;
                 if (!win && !lend(to - at, err, plan_lend, to)) {
-                    std::printf("ERR lending the prompt path its slots failed: %s\n", err.c_str());
+                    strata::platform::protocol_printf("ERR lending the prompt path its slots failed: %s\n", err.c_str());
                     return 1;
                 }
                 if (!win && at == 0 && !prefill_multi_test(to)) {
-                    std::printf("ERR the SAGUARO_PREFILL_MULTI_TEST read failed: %s\n", err.c_str());
+                    strata::platform::protocol_printf("ERR the SAGUARO_PREFILL_MULTI_TEST read failed: %s\n", err.c_str());
                     return 1;
                 }
                 if (win) merge_at = merge_from(at, to);   // (after the refill: the loans are back)
@@ -27961,13 +27882,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
                 if (sp_ok && merge_at >= 0) {   // the server's progress reaches the prompt's end, as after its last window
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - pp_t0).count();
-                    std::printf("PP %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f rid=%lld stage_ms=%.1f\n",
+                    strata::platform::protocol_printf("PP %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f rid=%lld stage_ms=%.1f\n",
                                 (long long) to,
                                 (long long) pp_total, ms,
                                 ms > 0.0 ? 1000.0 * (double) (to - pp_from) / ms : 0.0,
                                 (long long) std::max<int64_t>(0, to - pp_from), pp_running_ms(), (long long) pp_rid,
                                 pp_stage_ms());
-                    std::fflush(stdout);
                 }
                 if (!sp_ok) {
                     if (yielded_at < 0 && !batch_fatal && !stop_req.load() && vram_short(err)) {
@@ -27991,13 +27911,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                     }
                     if (yielded_at < 0 && (batch_fatal || !stop_req.load())) {
                         std::fprintf(stderr, "saguaro serve: %s\n", err.c_str());
-                        std::printf("ERR %s\n", err.c_str());
+                        strata::platform::protocol_printf("ERR %s\n", err.c_str());
                         // #224: a CUDA fault (an illegal address) poisons the context for the whole process, and
                         // unwinding the destructors on it could hang until the 60 s watchdog: leave at once.
                         // P124s: the same holds for a verify timeout whose release found the streams NOT drained
                         // (a spin kernel still on the card): the server's pump must never need its SIGKILL.
                         if (cudaPeekAtLastError() != cudaSuccess || strata::core::verify_err_stuck_gpu(err)) {
-                            std::fflush(stdout);
                             std::fflush(stderr);
                             strata::core::async_log_flush();   // qe2 idea 9: _Exit runs no atexit
                             std::_Exit(1);
@@ -28013,7 +27932,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if ((to == turn_at || to == root_at || to == message_at || to == pin_at) &&
                     !checkpoint_at(to, nullptr, to == message_at && to != turn_at && to != root_at && to != pin_at)) {   // the tail kind leaves first
                     if (!ckpt_why.empty() || !checkpoint_failure_is_survivable()) {   // #3350: only an unwell GPU ends the request
-                        std::printf("ERR saving a conversation checkpoint failed%s\n", ckpt_why.c_str());
+                        strata::platform::protocol_printf("ERR saving a conversation checkpoint failed%s\n", ckpt_why.c_str());
                         return 1;
                     }
                     std::fprintf(stderr, "saguaro serve: checkpoint at %lld skipped: its state could not be copied out (see "
@@ -28031,15 +27950,14 @@ vs.d_skip_usage = gs.d_skip_usage;
             // gets the same line before its DONE (below); a request that ends with ERR gives none.
             if (!cancelled && !rdone_done) {
                 rdone_done = true;
-                std::printf("RDONE rid=%lld new=%lld ms=%.1f stage_ms=%.1f\n", (long long) pp_rid,
+                strata::platform::protocol_printf("RDONE rid=%lld new=%lld ms=%.1f stage_ms=%.1f\n", (long long) pp_rid,
                             (long long) std::max<int64_t>(0, n - resume),
                             (double) pp_run_us.load(std::memory_order_relaxed) / 1000.0, pp_stage_ms());
-                std::fflush(stdout);
             }
             if (!cy_held.empty()) {
                 if (trace) std::fprintf(stderr, "saguaro trace: SAGUARO_READ_YIELD: the loan stays out for %zu held reads\n", cy_held.size());
             } else if (!(cancelled ? refill(err) : refill_lazy(err))) {
-                std::printf("ERR refilling a lent slot failed: %s\n", err.c_str());
+                strata::platform::protocol_printf("ERR refilling a lent slot failed: %s\n", err.c_str());
                 return 1;
             }
             if (o.prefill_head_alias) {
@@ -28047,13 +27965,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                 drop_read_pause();   // P125j: the reset dropped the saved rows - the record goes with them
                 const auto head_t0 = Clock::now();
                 if (!native_head.load(o.native_head_shards, g.n_embd, n_vocab, err)) {
-                    std::printf("ERR restoring the native output head failed: %s\n", err.c_str());
+                    strata::platform::protocol_printf("ERR restoring the native output head failed: %s\n", err.c_str());
                     return 1;
                 }
                 // the verify windows' captured graphs read the head at the address of their capture
                 if (prefill_head_alias_at == nullptr) prefill_head_alias_at = native_head.weights();
                 if (native_head.weights() != prefill_head_alias_at) {
-                    std::printf("ERR --prefill-head-alias: the output head was reloaded at another address, so the "
+                    strata::platform::protocol_printf("ERR --prefill-head-alias: the output head was reloaded at another address, so the "
                                 "captured verify graphs would read freed memory\n");
                     return 1;
                 }
@@ -28065,8 +27983,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 std::fprintf(stderr, "saguaro batch: the prompt was read in %lld parts, the slots decoding %.0f ms between "
                                      "them\n", (long long) il_parts + 1, il_ms);
             const double prompt_ms = std::chrono::duration<double, std::milli>(Clock::now() - r0).count();
-            std::printf("REUSED %lld\n", (long long) resume);   // the prompt is read; the first window comes next
-            std::fflush(stdout);
+            strata::platform::protocol_printf("REUSED %lld\n", (long long) resume);   // the prompt is read; the first window comes next
             // the verify windows: the first holds the last prompt token alone (SAGUARO_ADMIT_MERGE_FIRST: the prompt
             // tokens from merge_at on, the last one's output its first token)
             const int merge_T = merge_at >= 0 && !cancelled ? (int) (n - merge_at) : 0;
@@ -28247,7 +28164,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     solo_pin = want;
                 }
                 if (yarn_rows && ss.rope_level == 0 && p + T > yarn_thr && !yarn_cross(p, err)) {
-                    std::printf("ERR %s\n", err.c_str());
+                    strata::platform::protocol_printf("ERR %s\n", err.c_str());
                     return 1;
                 }
                 window[0] = x;
@@ -28392,12 +28309,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                     (void) ram_upload();   // PLAN-turbo-live: the RAM tier's mirror follows (skip=ssd)
                 }
                 if (!adapt_tick(false)) {   // --adapt-async: the round in flight moves on a step when it can
-                    std::printf("ERR an adaptive refill failed\n");
+                    strata::platform::protocol_printf("ERR an adaptive refill failed\n");
                     return 1;
                 }
                 if (!lazy_fly.empty()) {   // SAGUARO_SHORT_READS: the lent slots that have landed are resident from here on
                     if (!lazy_land(false, err)) {
-                        std::printf("ERR %s\n", err.c_str());
+                        strata::platform::protocol_printf("ERR %s\n", err.c_str());
                         return 1;
                     }
                     if (!lazy_fly.empty()) ++lazy_windows;
@@ -28417,7 +28334,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // the elastic K/V: the window's cells and the drafter's beyond them
                 if (kvg.on && p + T + 64 > kvg.cells &&
                     !kvg_ensure(p + T + 64, adapt_quiesce)) {
-                    std::printf("ERR the K/V cannot grow: no VRAM is left\n");
+                    strata::platform::protocol_printf("ERR the K/V cannot grow: no VRAM is left\n");
                     return 1;
                 }
                 tr("window", p, T);
@@ -28428,8 +28345,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (use_mtp && mtp.prob() && !from_sfx && !first_window && T_mtp > 1) ver.set_spec_q(mtp.spec_q(), T_mtp - 1);
                 if (!ver.run(T, window.data(), p, win_pool_fn, win_pool_user, outv.data(), err) || drive.d.failed) {
                     const std::string shown = drive.d.failed && drive.d.fail ? drive.d.fail : err;
-                    std::printf("ERR %s\n", shown.c_str());
-                    std::fflush(stdout);
+                    strata::platform::protocol_printf("ERR %s\n", shown.c_str());
                     // P124s: a decode window whose timed-out release did not drain leaves a spin kernel on the
                     // card: end the process here (exit 1) instead of returning through destructors that sync the
                     // stuck stream and let the server's pump SIGKILL us (-9, 1.2.4 mortar).  Review F4: the
@@ -28474,13 +28390,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                     adapt_thr = std::thread([&] { strata::platform::name_this_thread("saguaro-adapt"); strata::aux_cpus::pin_current_thread(); adapt_ok = adapt(); });
                 if (!ver.commit(a + 1, err)) {
                     if (adapt_thr.joinable()) adapt_thr.join();
-                    std::printf("ERR %s\n", err.c_str());
+                    strata::platform::protocol_printf("ERR %s\n", err.c_str());
                     return 1;
                 }
                 if (nonfinite_hit(ver, first_window ? "first decode" : "decode")) {   // #879: none of its tokens goes out
                     if (adapt_thr.joinable()) adapt_thr.join();
                     if (!adapt_ok) {
-                        std::printf("ERR an adaptive refill failed\n");
+                        strata::platform::protocol_printf("ERR an adaptive refill failed\n");
                         return 1;
                     }
                     finish = "nonfinite";
@@ -28489,7 +28405,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // a merged window: the drafter's rows of the prompt tokens in it, as the prompt windows give them
                 if (merged && use_mtp && !mtp.prefill(ver.final_R_all(), window.data() + 1, T - 1, p, err)) {
                     if (adapt_thr.joinable()) adapt_thr.join();
-                    std::printf("ERR %s\n", err.c_str());
+                    strata::platform::protocol_printf("ERR %s\n", err.c_str());
                     return 1;
                 }
                 // the window's first a + 1 tokens are in the session now (the last output is not: it is next x)
@@ -28502,14 +28418,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                 bool eos = false;
                 const int64_t produced_n0 = produced_n;   // the tokens this window emits: the solo STAT line's denominator
                 for (int i = merged ? a : 0; i <= a && produced_n < max_new && !eos; ++i) {   // (merged: row T-1 only)
-                    std::printf("T %d\n", (int) outv[(size_t) i]);
+                    strata::platform::protocol_printf("T %d\n", (int) outv[(size_t) i]);
                     strata::core::progress_beat();
                     ++produced_n;
                     if (sfx_on) sfx.append(outv[(size_t) i]);
                     if (o.lookup_chain > 0) extra_sources_append(&outv[(size_t) i], 1);
                     eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outv[(size_t) i]) != o.eos_ids.end();
                 }
-                std::fflush(stdout);
                 // The solo (parallel 1) engine's tier card: the batch path prints its STAT line from its windows; a
                 // solo engine has none, so the Monitor's "where the experts live" card stays blank.  Feed this window's
                 // tokens/drafts into the same counters and print the same line at the same cadence (once a second,
@@ -28580,11 +28495,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                     dt_adapt_join += std::chrono::duration<double, std::milli>(Clock::now() - taj0).count();
                 }
                 if (!adapt_ok) {
-                    std::printf("ERR an adaptive refill failed\n");
+                    strata::platform::protocol_printf("ERR an adaptive refill failed\n");
                     return 1;
                 }
                 if (!drafted) {
-                    std::printf("ERR %s\n", err.c_str());
+                    strata::platform::protocol_printf("ERR %s\n", err.c_str());
                     return 1;
                 }
                 if (spec_cost && use_mtp && timed_round && !from_sfx) policy.observe_probs(dwin_s.data(), T_mtp - 1, a);
@@ -28602,7 +28517,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             const double decode_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
             // the last commit (set_commit_async): the session is complete before anything reads or copies it
             if (!ver.wait_commit(err)) {
-                std::printf("ERR %s\n", err.c_str());
+                strata::platform::protocol_printf("ERR %s\n", err.c_str());
                 return 1;
             }
             if (dec_timing && dec_windows > 0) {
@@ -28761,7 +28676,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // DEBUG: a fingerprint of every part of the session over the positions it holds ([0, L)), and
                 // separately of what lies past them in the last KV page (stale cells, fine unless something reads them)
                 if (strata::core::device_sync() != cudaSuccess) {
-                    std::printf("ERR synchronizing state fingerprint\n");
+                    strata::platform::protocol_printf("ERR synchronizing state fingerprint\n");
                     return 1;
                 }
                 const int64_t L = (int64_t) live.size();
@@ -28855,7 +28770,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         if (pool != nullptr) h_mtp = hash_cells(pool, w, 0, mL, h_mtp);
                 }
                 if (!hash_ok) {
-                    std::printf("ERR reading state fingerprint\n");
+                    strata::platform::protocol_printf("ERR reading state fingerprint\n");
                     return 1;
                 }
                 std::fprintf(stderr, "saguaro serve: STATE_HASH L=%lld gdn=%016llx ple=%016llx tail=%016llx pooled=%016llx "
@@ -28874,9 +28789,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             const int64_t read_n = cancelled ? std::clamp<int64_t>(pp_reached - resume, 0, fresh) : fresh;
             if (!rdone_done) {   // (PLAN-qfn-per-request-read-stats: this read ends here too - cancelled, yielded
                 rdone_done = true;   //  or a prompt that was whole from the start: its own count, its own read time)
-                std::printf("RDONE rid=%lld new=%lld ms=%.1f stage_ms=%.1f\n", (long long) pp_rid, (long long) read_n,
+                strata::platform::protocol_printf("RDONE rid=%lld new=%lld ms=%.1f stage_ms=%.1f\n", (long long) pp_rid, (long long) read_n,
                             (double) pp_run_us.load(std::memory_order_relaxed) / 1000.0, pp_stage_ms());
-                std::fflush(stdout);
             }
             // DONE <generated> <prompt> <prompt ms> <decode ms> <finish> <drafts accepted> <drafts offered> <reused> [hits] [lookups]
             //      [RAM blobs] [file blobs] [file MB]   (CS-T tiers; appended, so an older server reads the rest)
@@ -28904,10 +28818,10 @@ vs.d_skip_usage = gs.d_skip_usage;
                              (long long) pp_reached, (long long) n, (long long) p, (long long) max_new,
                              (long long) (sp.stage_cells() > 0 ? sp.stage_cells() : o.max_context),
                              (long long) solo_backed_cells());
-            if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
+            if (yielded_at >= 0) strata::platform::protocol_printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
             // P125j: when this request's read stopped between two layers, say WHERE on the DONE line
             // (layer l of chunk c, at token P) so the server's pause line can name it.
-            std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
+            strata::platform::protocol_printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
                         "experts_streamed=%lld%s\n",
                         (long long) produced_n,
                         (long long) n, prompt_ms, decode_ms, finish, (long long) draft_accepted, (long long) draft_offered,
@@ -28916,7 +28830,6 @@ vs.d_skip_usage = gs.d_skip_usage;
                         (double) (src.file_read_bytes() - file_bytes0) / 1e6, (long long) read_n,
                         (long long) req_offload, chain_txt, (long long) req_chunk,
                         (long long) (sp.chain_experts_streamed() - streamed0), lp_note.c_str());
-            std::fflush(stdout);
             int moved_to = -1;   // the batch slot that writes the rest of this answer (the serve line says so)
             if (sp.stats().help_chunks > help0)   // SAGUARO_PREFILL_HELP_MULTI ran on this read: the idle card helped
                 std::fprintf(stderr, "saguaro serve: the idle stage's GPU streamed + computed a share of %lld "
@@ -29230,7 +29143,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // (batch-admit-fallback).  No marker: the request ends here as the engine said (a device
                 // refusal, nonfinite, ...) - never a memory refusal (that one says solo or ram).
                 if (!takeover)
-                    std::printf("BADM %d %d%s\n", admit_slot, cont ? 1 : 0,
+                    strata::platform::protocol_printf("BADM %d %d%s\n", admit_slot, cont ? 1 : 0,
                                 adm_ram ? " ram" : adm_solo ? " solo" : "");
                 if (cont) moved_to = admit_slot;
                 if (trace && cont) {
@@ -29238,7 +29151,6 @@ vs.d_skip_usage = gs.d_skip_usage;
                     rows_wait_t = Clock::now();
                 }
                 adm_drain_ms = 0.0;
-                std::fflush(stdout);
                 admit_slot = -1;
             }
             // SAGUARO_TURN_SAVE: the main session's conversation as this turn left it (a slot's own save covers one it
@@ -29266,7 +29178,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (drive.routing != nullptr) std::fflush(drive.routing);   // the routing trace survives a crash and is watchable mid-session
             const bool lazy_was = !lazy_fly.empty();
             if (!lazy_land(true, err)) {   // between requests the cache is whole again
-                std::printf("ERR %s\n", err.c_str());
+                strata::platform::protocol_printf("ERR %s\n", err.c_str());
                 return 1;
             }
             xcache_verify("request end");
@@ -29580,8 +29492,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             const auto exit_deadline = t_save + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                 std::chrono::duration<double>(budget));
             sdir->set_exit_deadline(exit_deadline);
-            std::printf("INFO exit_save_s=%.1f exit_save_bytes=%llu\n", budget, (unsigned long long) est_bytes);
-            std::fflush(stdout);
+            strata::platform::protocol_printf("INFO exit_save_s=%.1f exit_save_bytes=%llu\n", budget, (unsigned long long) est_bytes);
             static const char* const kLiveHow[] = {"none", "on disk from its turn save", "its new tokens appended to its file",
                                                    "written straight to disk"};
             std::fprintf(stderr, "saguaro serve: session dir: exit save: the live conversation (%zu tokens) %s; %zu batch "
@@ -29617,7 +29528,6 @@ vs.d_skip_usage = gs.d_skip_usage;
         // the stdin reader (detached above) may still take in_mu when the server closes the pipe after QUIT; on macOS
         // locking that mutex once this scope has destroyed it throws (the engine ended with an abort): end here
         strata::metal_engine::stream_exit();   // (a streamed arena's report and learned expert profile, Qwen4-35B-A3B)
-        std::fflush(stdout);
         std::fflush(stderr);
         strata::core::async_log_flush();   // qe2 idea 9: _Exit runs no atexit
         std::_Exit(0);
@@ -30875,74 +30785,74 @@ vs.d_skip_usage = gs.d_skip_usage;
         }
         if (hashes != nullptr) std::fclose(hashes);
         if (spec_trace != nullptr) std::fclose(spec_trace);
-        std::printf("%-24s %lld rounds of %d, drafts accepted %lld of %lld (%.3f), %.2f tokens per round\n",
+        strata::platform::protocol_printf("%-24s %lld rounds of %d, drafts accepted %lld of %lld (%.3f), %.2f tokens per round\n",
                     "speculation", (long long) rounds, o.spec, (long long) drafts_ok, (long long) drafts_total,
                     drafts_total > 0 ? (double) drafts_ok / (double) drafts_total : 0.0,
                     rounds > 0 ? (double) (drafts_ok + rounds) / (double) rounds : 0.0);
         if (!follow.empty())
-            std::printf("%-24s %lld of %lld emitted tokens differ from the argmax\n", "follow",
+            strata::platform::protocol_printf("%-24s %lld of %lld emitted tokens differ from the argmax\n", "follow",
                         (long long) follow_differ, (long long) follow_emitted);
         if (o.spec_min_p > 0.0) {
-            std::printf("%-24s", "window sizes");
-            for (size_t i = 1; i < window_hist.size(); ++i) std::printf(" T%zu:%lld", i, (long long) window_hist[i]);
-            std::printf("  (min draft probability %.2f)\n", o.spec_min_p);
+            strata::platform::protocol_printf("%-24s", "window sizes");
+            for (size_t i = 1; i < window_hist.size(); ++i) strata::platform::protocol_printf(" T%zu:%lld", i, (long long) window_hist[i]);
+            strata::platform::protocol_printf("  (min draft probability %.2f)\n", o.spec_min_p);
         }
         if (o.suffix_draft > 0)
-            std::printf("%-24s %lld windows, drafts accepted %lld of %lld\n", "suffix drafts", (long long) sfx_windows,
+            strata::platform::protocol_printf("%-24s %lld windows, drafts accepted %lld of %lld\n", "suffix drafts", (long long) sfx_windows,
                         (long long) sfx_ok, (long long) sfx_drafts);
         if (o.lookup_chain > 0)
-            std::printf("%-24s %lld windows, chained drafts accepted %lld of %lld\n", "lookup chain",
+            strata::platform::protocol_printf("%-24s %lld windows, chained drafts accepted %lld of %lld\n", "lookup chain",
                         (long long) chain_windows, (long long) chain_ok, (long long) chain_drafts);
-        if (spec_cost) std::printf("%-24s %s\n", "spec cost table", policy.cost_table_text().c_str());
+        if (spec_cost) strata::platform::protocol_printf("%-24s %s\n", "spec cost table", policy.cost_table_text().c_str());
         if (!t_cycle.empty()) {
-            std::printf("%-24s", "window cost (ms/round)");
+            strata::platform::protocol_printf("%-24s", "window cost (ms/round)");
             for (size_t i = 1; i < t_cycle_ms.size(); ++i)
-                if (t_cycle_n[i] > 0) std::printf(" T%zu:%.2f(n=%lld)", i, t_cycle_ms[i] / (double) t_cycle_n[i], (long long) t_cycle_n[i]);
-            std::printf("\n");
+                if (t_cycle_n[i] > 0) strata::platform::protocol_printf(" T%zu:%.2f(n=%lld)", i, t_cycle_ms[i] / (double) t_cycle_n[i], (long long) t_cycle_n[i]);
+            strata::platform::protocol_printf("\n");
             {   // SAGUARO_VERIFY_PROFILE / SAGUARO_ROUTE_STATS: the same split per window width (bench only)
                 const std::string pt = ver.profile_by_t_report();
-                if (!pt.empty()) std::printf("GPU stages per window width (ms):\n%s", pt.c_str());
+                if (!pt.empty()) strata::platform::protocol_printf("GPU stages per window width (ms):\n%s", pt.c_str());
                 const std::string rs = ver.route_stats_report();
-                if (!rs.empty()) std::printf("routed experts per window width:\n%s", rs.c_str());
+                if (!rs.empty()) strata::platform::protocol_printf("routed experts per window width:\n%s", rs.c_str());
             }
         }
-        std::printf("%-24s", "accepted per round");
-        for (size_t i = 0; i < accepted_hist.size(); ++i) std::printf(" %zu:%lld", i, (long long) accepted_hist[i]);
-        std::printf("\n");
+        strata::platform::protocol_printf("%-24s", "accepted per round");
+        for (size_t i = 0; i < accepted_hist.size(); ++i) strata::platform::protocol_printf(" %zu:%lld", i, (long long) accepted_hist[i]);
+        strata::platform::protocol_printf("\n");
         if (rounds > 0)
-            std::printf("%-24s wait for rings %.3f  pool %.3f  host %.3f  commit %.3f ms/round; CPU experts %.2f "
+            strata::platform::protocol_printf("%-24s wait for rings %.3f  pool %.3f  host %.3f  commit %.3f ms/round; CPU experts %.2f "
                         "distinct / %.2f routed per layer\n",
                         "verify window", ver.ms_wait / rounds, ver.ms_pool / rounds, ver.ms_host / rounds,
                         ver.ms_commit / rounds,
                         (double) (drive.d.multi_misses - misses0) / (double) (rounds * g.n_layers),
                         (double) (drive.d.multi_entries - entries0) / (double) (rounds * g.n_layers));
         if (rounds > 0)
-            std::printf("%-24s gate/up %.3f  quantize %.3f  down %.3f ms/round; %.1f GB/s over the rows phases; "
+            strata::platform::protocol_printf("%-24s gate/up %.3f  quantize %.3f  down %.3f ms/round; %.1f GB/s over the rows phases; "
                         "CPU pool call %.3f ms/round", "pool multi", pool.ms_multi_gu / rounds,
                         pool.ms_multi_q / rounds, pool.ms_multi_down / rounds,
                         (double) pool.multi_bytes / 1e6 / std::max(1e-9, pool.ms_multi_gu + pool.ms_multi_down),
                         (drive.cpu_ms - pool_ms0) / rounds);
         if (rounds > 0 && pool.numa_slices() == 2)   // SAGUARO_NUMA_SPLIT: each slice's drain, publish to its last task
-            std::printf("; numa slices: s0 %.3f ms  s1 %.3f ms", pool.numa_slice_ms(0) / rounds, pool.numa_slice_ms(1) / rounds);
-        if (rounds > 0) std::printf("\n");
+            strata::platform::protocol_printf("; numa slices: s0 %.3f ms  s1 %.3f ms", pool.numa_slice_ms(0) / rounds, pool.numa_slice_ms(1) / rounds);
+        if (rounds > 0) strata::platform::protocol_printf("\n");
         if (rounds > 0)
-            std::printf("%-24s plan %.3f  activation quantize %.3f  jobs %.3f  run %.3f ms/round\n", "dispatch",
+            strata::platform::protocol_printf("%-24s plan %.3f  activation quantize %.3f  jobs %.3f  run %.3f ms/round\n", "dispatch",
                         drive.d.ms_plan / rounds, drive.d.ms_actq / rounds, drive.d.ms_jobs / rounds,
                         drive.d.ms_run / rounds);
         if (rounds > 0 && !drive.d.usage.empty())
-            std::printf("%-24s %lld experts swapped into the VRAM tier (every %d rounds, %.3f ms/round)\n", "adaptive tier",
+            strata::platform::protocol_printf("%-24s %lld experts swapped into the VRAM tier (every %d rounds, %.3f ms/round)\n", "adaptive tier",
                         (long long) swaps_total, o.adapt_every, ms_adapt / rounds);
         if (res_checking)
-            std::printf("%-24s %lld windows, %lld with mismatches (%lld entries), %lld layer-windows with CPU experts and "
+            strata::platform::protocol_printf("%-24s %lld windows, %lld with mismatches (%lld entries), %lld layer-windows with CPU experts and "
                         "no activation published\n", "residency check", (long long) res_windows,
                         (long long) res_bad_windows, (long long) res_bad, (long long) drive.d.stale_x);
         if (src.complement_ready())
-            std::printf("%-24s %.2f GiB of experts in RAM, %lld exchanged with the VRAM tier, %lld blob reads from "
+            strata::platform::protocol_printf("%-24s %.2f GiB of experts in RAM, %lld exchanged with the VRAM tier, %lld blob reads from "
                         "the file\n", "resident RAM", (double) src.resident_bytes() / 1073741824.0,
                         (long long) src.exchanges(), (long long) src.file_reads());
         if (srcp == &src) {  // CS-T: the RAM and file tiers (the GPU cache's share is the hit rate above)
             const double fms = src.file_ms() - fms0, fmb = (double) (src.file_blob_bytes() - fbytes0) / 1e6;
-            std::printf("%-24s decode: RAM %lld blobs, files %lld blobs, %.1f MB read from the files (%.2f MB/round, "
+            strata::platform::protocol_printf("%-24s decode: RAM %lld blobs, files %lld blobs, %.1f MB read from the files (%.2f MB/round, "
                         "%.1f ms/round of reading, %.2f GB/s per reading thread)%s; prompt copies %.1f MB\n",
                         "expert tiers", (long long) (src.ram_reads() - ram0), (long long) (src.file_reads() - files0),
                         fmb, rounds > 0 ? fmb / rounds : 0.0, rounds > 0 ? fms / rounds : 0.0,
@@ -30950,7 +30860,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         (double) (fall0 - fbytes0) / 1e6);
             if (src.io_stats()) {
                 const strata::core::FileExpertSource::IoCounters ic = src.io_counters();
-                std::printf("%-24s file reads: page cache held %.1f MB, not %.1f MB (mincore at the read); io prefetch %s: "
+                strata::platform::protocol_printf("%-24s file reads: page cache held %.1f MB, not %.1f MB (mincore at the read); io prefetch %s: "
                             "%llu read ahead, %llu used, %llu unused, %llu skipped (cached), %llu dropped; pread %.1f MB in %llu calls "
                             "(%.2f ms each); decode waited %.1f ms/round in the fetches\n", "io path",
                             (double) ic.cached_bytes / 1e6, (double) ic.uncached_bytes / 1e6, src.io_prefetch() ? "on" : "off",
@@ -30961,7 +30871,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                             rounds > 0 ? (double) ic.crit_us / 1e3 / rounds : 0.0);
             }
             if (drive.d.lookahead != nullptr)
-                std::printf("%-24s %lld experts warmed, %lld of the file tier's %lld blob reads had been warmed (%.1f%%); "
+                strata::platform::protocol_printf("%-24s %lld experts warmed, %lld of the file tier's %lld blob reads had been warmed (%.1f%%); "
                             "predictor %.1f ms/round on its thread, %lld layers skipped (still busy)\n", "routing prefetch",
                             (long long) src.warmed(), (long long) src.warmed_hits(),
                             (long long) (src.file_reads() - files0),
@@ -30969,31 +30879,31 @@ vs.d_skip_usage = gs.d_skip_usage;
                             rounds > 0 ? drive.d.lookahead->busy_ms() / rounds : 0.0, (long long) drive.d.lookahead->skipped());
         }
         if (rounds > 0 && drive.d.pcie_num > 0)
-            std::printf("%-24s %.2f distinct experts per layer read over PCIe (share %d/256 of the misses)\n",
+            strata::platform::protocol_printf("%-24s %.2f distinct experts per layer read over PCIe (share %d/256 of the misses)\n",
                         "pcie experts", (double) (drive.d.pcie_experts - pcie0) / (double) (rounds * g.n_layers),
                         drive.d.pcie_num);
         if (rounds > 0 && drive.d.multi_groups > 0)   // S3 (d): the 2+-row steps' blob reads saved
-            std::printf("%-24s %lld CPU experts served 2+ token rows (%lld rows, %lld blob reads saved)\n",
+            strata::platform::protocol_printf("%-24s %lld CPU experts served 2+ token rows (%lld rows, %lld blob reads saved)\n",
                         "multi-token rows", (long long) drive.d.multi_groups, (long long) drive.d.multi_rows,
                         (long long) (drive.d.multi_rows - drive.d.multi_groups));
         if (rounds > 0 && ver.pcie_balance_on()) {
             const strata::core::PcieModel& pm = drive.d.pcie_model;
-            std::printf("%-24s CPU %.0f us + %.0f an expert + %.0f a PCIe one, GPU %.0f us + %.0f a PCIe expert (the "
+            strata::platform::protocol_printf("%-24s CPU %.0f us + %.0f an expert + %.0f a PCIe one, GPU %.0f us + %.0f a PCIe expert (the "
                         "PCIe count per layer from these)\n", "pcie model", 1000 * pm.a, 1000 * pm.c, 1000 * pm.d,
                         1000 * pm.g0, 1000 * pm.g);
         }
         (void) pool_ms0;
 #if defined(SAGUARO_HAVE_DFLASH2)
         if (use_dm && dm.rounds > 0)
-            std::printf("%-24s %.3f ms/round drafting (%lld rounds, GPU %.3f), %.0f MiB of VRAM\n", "dmtp", dm.ms_draft / (double) dm.rounds,
+            strata::platform::protocol_printf("%-24s %.3f ms/round drafting (%lld rounds, GPU %.3f), %.0f MiB of VRAM\n", "dmtp", dm.ms_draft / (double) dm.rounds,
                         (long long) dm.rounds, dm.ms_gpu / (double) dm.rounds, (double) dm.vram_bytes() / 1048576.0);
         if (use_df2 && df2.rounds > 0)
-            std::printf("%-24s %.3f ms/round drafting (%lld rounds, GPU %.3f), %.0f MiB of VRAM\n", "dflash2", df2.ms_draft / (double) df2.rounds,
+            strata::platform::protocol_printf("%-24s %.3f ms/round drafting (%lld rounds, GPU %.3f), %.0f MiB of VRAM\n", "dflash2", df2.ms_draft / (double) df2.rounds,
                         (long long) df2.rounds, df2.ms_gpu / (double) df2.rounds, (double) df2.vram_bytes() / 1048576.0);
         else
 #endif
         if (use_mtp && rounds > 0)
-            std::printf("%-24s %.3f ms/round drafting (%lld rounds), MTP prompt %.1f ms, %.0f MiB of VRAM\n", "mtp",
+            strata::platform::protocol_printf("%-24s %.3f ms/round drafting (%lld rounds), MTP prompt %.1f ms, %.0f MiB of VRAM\n", "mtp",
                         mtp.ms_draft / (double) mtp.rounds, (long long) mtp.rounds, mtp.ms_prefill,
                         (double) mtp.vram_bytes() / 1048576.0);
     }
@@ -31005,34 +30915,34 @@ vs.d_skip_usage = gs.d_skip_usage;
     if (layer_dump != nullptr) {
         std::fclose(layer_dump);
         (void) cudaFreeHost(layer_stage);
-        std::printf("%-24s %s (%lld layers + the input x %d streams x %lld per position)\n", "layers dumped",
+        strata::platform::protocol_printf("%-24s %s (%lld layers + the input x %d streams x %lld per position)\n", "layers dumped",
                     o.dump_layers.c_str(), (long long) g.n_layers, (int) g.hc, (long long) g.n_embd);
     }
     if (half_dump != nullptr) {
         std::fclose(half_dump);
         (void) cudaFreeHost(half_stage);
-        std::printf("%-24s %s (%lld layers x %llu per position)\n", "halves dumped", o.dump_halves.c_str(),
+        strata::platform::protocol_printf("%-24s %s (%lld layers x %llu per position)\n", "halves dumped", o.dump_halves.c_str(),
                     (long long) g.n_layers, (unsigned long long) half_stride);
     }
     if (routing != nullptr) {
         std::fclose(routing);
         drive.routing = nullptr;
-        std::printf("%-24s %s (%lld records of layer, k, ids, weights)\n", "routing dumped",
+        strata::platform::protocol_printf("%-24s %s (%lld records of layer, k, ids, weights)\n", "routing dumped",
                     o.dump_routing.c_str(), (long long) drive.calls);
     }
     if (o.stage_timing) strata::core::stage_timing_report(g.n_layers);
 
     const int64_t decoded = (int64_t) produced.size();
-    std::printf("prompt  :");
-    for (int64_t t : o.tokens) std::printf(" %lld", (long long) t);
-    std::printf("\noutput  :");
-    for (int64_t t : produced) std::printf(" %lld", (long long) t);
-    std::printf("\n");
+    strata::platform::protocol_printf("prompt  :");
+    for (int64_t t : o.tokens) strata::platform::protocol_printf(" %lld", (long long) t);
+    strata::platform::protocol_printf("\noutput  :");
+    for (int64_t t : produced) strata::platform::protocol_printf(" %lld", (long long) t);
+    strata::platform::protocol_printf("\n");
     const double decode_ms = decoded > 0 ? total_ms / (double) decoded : 0.0;
-    std::printf("%-24s %lld tokens in %.1f ms  ->  %.2f tok/s\n", "decode", (long long) decoded, total_ms,
+    strata::platform::protocol_printf("%-24s %lld tokens in %.1f ms  ->  %.2f tok/s\n", "decode", (long long) decoded, total_ms,
                 decode_ms > 0.0 ? 1000.0 / decode_ms : 0.0);
     if (n_prompt > 1)
-        std::printf("%-24s %lld tokens in %.1f ms  ->  %.2f tok/s  (time to first token %.1f ms)\n", "prefill",
+        strata::platform::protocol_printf("%-24s %lld tokens in %.1f ms  ->  %.2f tok/s  (time to first token %.1f ms)\n", "prefill",
                     (long long) (n_prompt - 1), prefill_ms,
                     prefill_ms > 0 ? 1000.0 * (double) (n_prompt - 1) / prefill_ms : 0.0, ttft_ms);
     if (!o.dump_mixed.empty()) {
@@ -31051,7 +30961,7 @@ vs.d_skip_usage = gs.d_skip_usage;
         std::fclose(mf);
         double s2 = 0, mag = 0;
         for (float v : mx) { s2 += (double) v * (double) v; mag += std::fabs((double) v); }
-        std::printf("%-24s %s (n_embd %lld, rms %.5g, mean|.| %.5g)\n", "mixed dumped", o.dump_mixed.c_str(),
+        strata::platform::protocol_printf("%-24s %s (n_embd %lld, rms %.5g, mean|.| %.5g)\n", "mixed dumped", o.dump_mixed.c_str(),
                     (long long) g.n_embd, std::sqrt(s2 / (double) mx.size()), mag / (double) mx.size());
     }
 
@@ -31077,32 +30987,32 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (!std::isfinite(v)) ++bad;
             else { mag += std::fabs((double) v); mx = std::max(mx, (double) std::fabs((double) v)); }
         }
-        std::printf("%-24s %s (%d x %lld, nonfinite %d, mean|.| %.4g, max|.| %.4g)\n", "residual dumped",
+        strata::platform::protocol_printf("%-24s %s (%d x %lld, nonfinite %d, mean|.| %.4g, max|.| %.4g)\n", "residual dumped",
                     o.dump_residual.c_str(), (int) g.hc, (long long) g.n_embd, bad, mag / (double) R.size(), mx);
     }
 
     if (o.stats) {
-        std::printf("%-24s %.3f ms/token (WALL CLOCK: embed, layers, head, sample)\n", "  per token", decode_ms);
+        strata::platform::protocol_printf("%-24s %.3f ms/token (WALL CLOCK: embed, layers, head, sample)\n", "  per token", decode_ms);
         // **THE PER-TOKEN HOST TERM, WHICH `--gpu-only-full` CANNOT SEE.**  That measurement never enters the
         // token loop, so it excludes all six of these.  On the 78-token fixture + 200 generated tokens the six
         // sum to ~9 ms of non-layer work against ~1.5 ms of actual head GPU work - 16% of the token, and it is
         // not the pool.
         if (phase_tokens > 0) {
             const double pt = (double) phase_tokens;
-            std::printf("%-24s PLE %.3f  embed %.3f  LAYERS %.3f  head %.3f  readback %.3f  sample %.3f  "
+            strata::platform::protocol_printf("%-24s PLE %.3f  embed %.3f  LAYERS %.3f  head %.3f  readback %.3f  sample %.3f  "
                         "(sum %.3f of %.3f ms)\n",
                         "  token host phases", ms_ple / pt, ms_embed / pt, ms_layers / pt, ms_head / pt,
                         ms_readback / pt, ms_sample / pt,
                         (ms_ple + ms_embed + ms_layers + ms_head + ms_readback + ms_sample) / pt, decode_ms);
         }
-        if (const std::string io = ple_table.io_report(); !io.empty()) std::printf("  %s\n", io.c_str());
+        if (const std::string io = ple_table.io_report(); !io.empty()) strata::platform::protocol_printf("  %s\n", io.c_str());
         // **THE DENOMINATOR IS THE POSITIONS THE POOL ACTUALLY RAN ON, NOT THE DECODED TOKENS (A6).**
         // `drive_pool` is called once per layer per position and PREFILL runs the loop too, so accumulating
         // `cpu_ms` over prefill and then dividing by `decoded` inflates this figure.  `drive.calls / n_layers`
         // is the number of positions - the same correction the ring counters below already received, which is
         // why they print "of 192" rather than "240 of 192".
         const double pool_positions = g.n_layers > 0 ? (double) drive.calls / (double) g.n_layers : 0.0;
-        std::printf("%-24s %.3f ms/token over %lld layers (%.0f positions, %lld dispatches)\n",
+        strata::platform::protocol_printf("%-24s %.3f ms/token over %lld layers (%.0f positions, %lld dispatches)\n",
                     "  the CPU expert pool", pool_positions > 0.0 ? drive.cpu_ms / pool_positions : 0.0,
                     (long long) g.n_layers, pool_positions, (long long) drive.calls);
         // **AND WHERE INSIDE `run()` IT WENT.**  Three phases per layer and they were one number, which cannot
@@ -31113,12 +31023,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             double wp = 0, dr = 0, rp = 0;
             pool.phase_ms(wp, dr, rp);
             const double per = pool_positions;
-            std::printf("%-24s   wait-park %.3f  drain %.3f  re-park %.3f  ms/token\n",
+            strata::platform::protocol_printf("%-24s   wait-park %.3f  drain %.3f  re-park %.3f  ms/token\n",
                         "  pool phases", wp / per, dr / per, rp / per);
         }
-        std::printf("%-24s %lld blobs read\n", "  expert blobs", (long long) srcp->reads());
+        strata::platform::protocol_printf("%-24s %lld blobs read\n", "  expert blobs", (long long) srcp->reads());
         for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
-            std::printf("  CUDA%d experts           %lld routed entries computed\n",
+            strata::platform::protocol_printf("  CUDA%d experts           %lld routed entries computed\n",
                         r + 1, (long long) remote_experts[(size_t) r].computed());
         // ---- **R4's DISPATCH MEASUREMENT: h, ON THE ENGINE'S OWN ROUTING.**  No offline trace, no corpus
         // question, no k-fold - these are the ids the router actually produced on this run.  Reported as
@@ -31127,9 +31037,9 @@ vs.d_skip_usage = gs.d_skip_usage;
         if (o.expert_cache > 0) {
             const int64_t look = drive.d.cache_hits + drive.d.cache_admitted + drive.d.cache_refused;
             const int64_t hl = drive.d.hit_ready + drive.d.hit_late;
-            std::printf("%-24s %lld of %lld layers the hit work was DONE when the pool returned\n",
+            strata::platform::protocol_printf("%-24s %lld of %lld layers the hit work was DONE when the pool returned\n",
                         "  R4 overlap", (long long) drive.d.hit_ready, (long long) hl);
-            std::printf("%-24s %lld of %lld = %.4f      (%lld admitted, %lld refused, cache %.4f%% full)\n",
+            strata::platform::protocol_printf("%-24s %lld of %lld = %.4f      (%lld admitted, %lld refused, cache %.4f%% full)\n",
                         "  R4 expert-cache hits", (long long) drive.d.cache_hits, (long long) look,
                         look > 0 ? (double) drive.d.cache_hits / (double) look : 0.0,
                         (long long) drive.d.cache_admitted, (long long) drive.d.cache_refused,
@@ -31138,12 +31048,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                                               : 0.0));
         }
         if (kvg.on)
-            std::printf("%-24s %lld cells in VRAM, %lld grows, %lld trims, %lld experts given up, %lld refilled\n",
+            strata::platform::protocol_printf("%-24s %lld cells in VRAM, %lld grows, %lld trims, %lld experts given up, %lld refilled\n",
                         "  elastic K/V", (long long) kvg.cells, (long long) kvg.grows, (long long) kvg.trims,
                         (long long) kvg.evicted, (long long) kvg.refilled);
         if (tgraph.captured && tgraph.calls > 0) {
             const double per = (double) tgraph.calls;
-            std::printf("%-24s wait for rings %.3f  pool %.3f ms/token  (%lld flushes over %lld positions)\n",
+            strata::platform::protocol_printf("%-24s wait for rings %.3f  pool %.3f ms/token  (%lld flushes over %lld positions)\n",
                         "  token graph", tgraph.ms_wait / per, tgraph.ms_pool / per, (long long) tgraph.flushes,
                         (long long) tgraph.calls);
         }
@@ -31153,10 +31063,10 @@ vs.d_skip_usage = gs.d_skip_usage;
             // `n_layers * decoded` printed "240 of 192", which is a reporting bug that looks like a ring
             // firing more often than it should.
             const int64_t positions = gr.calls_total;
-            std::printf("%-24s %lld of %lld over %lld positions\n", "  rings seen MID-GRAPH",
+            strata::platform::protocol_printf("%-24s %lld of %lld over %lld positions\n", "  rings seen MID-GRAPH",
                         (long long) gr.rings_mid_graph, (long long) (g.n_layers * positions),
                         (long long) positions);
-            std::printf("%-24s %.3f ms of a %.3f ms layer\n", "  ring latency",
+            strata::platform::protocol_printf("%-24s %.3f ms of a %.3f ms layer\n", "  ring latency",
                         gr.ms_to_ring / (double) (g.n_layers * positions), decode_ms / (double) g.n_layers);
             // **THE ROUND TRIP, SPLIT AT THE RING.**  `ring latency` is the first half and stops when the ring
             // is seen; this is the second half - the driver calls after it, during which the GPU is IDLE
@@ -31166,13 +31076,13 @@ vs.d_skip_usage = gs.d_skip_usage;
             // Same denominator as the pool line above (the positions the loop actually ran on), so the two can
             // be added without one of them being inflated by prefill.
             const double perlap = (double) (g.n_layers * positions);
-            std::printf("%-24s %.3f ms/token over %.0f positions (%.3f ms/layer, after the ring)\n",
+            strata::platform::protocol_printf("%-24s %.3f ms/token over %.0f positions (%.3f ms/layer, after the ring)\n",
                         "  host after ring", pool_positions > 0.0 ? gr.ms_host / pool_positions : 0.0,
                         pool_positions, gr.ms_host / perlap);
         }
     }
 
-    if (dump != nullptr) std::printf("%-24s %s\n", "logits dumped", o.dump_logits.c_str());
+    if (dump != nullptr) strata::platform::protocol_printf("%-24s %s\n", "logits dumped", o.dump_logits.c_str());
 
     strata::core::session_graphs_free(gr);
     strata::core::doorbell_free(db);
