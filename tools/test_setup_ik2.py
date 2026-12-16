@@ -20,6 +20,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 import saguaro as maya  # noqa: E402
 import maya_quants as Q  # noqa: E402
 import ik2_fit as F  # noqa: E402
+from tools import engine_lines  # noqa: E402
 
 
 def args(**kw):
@@ -1208,9 +1209,43 @@ class Metal(unittest.TestCase):
         get.assert_not_called()
 
     def test_flags_the_engine_reads(self):
+        """(was a pin over ik2_metal_main.cpp's flag names; P1 item 7: it runs the engine's own parser.)
+
+        The Metal engine's own argument parser - its declarations and the loop, host-compiled and run (CPU only,
+        no engine build, no Metal) - consumes the flags a start writes (--model, --max-context, --serve,
+        --drafting, --draft) with no "unknown argument", filling the figures it runs with."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
         src = (ROOT / "src" / "ik2" / "metal" / "ik2_metal_main.cpp").read_text(encoding="utf-8")
-        for flag in ("--model", "--max-context", "--serve", "--drafting", "--draft"):
-            self.assertIn(f'"{flag}"', src, flag)
+        decls = engine_lines.between(src, 'std::string path, ids_s,', 'bool cpu = false, serve_mode = false;')
+        i = src.index("    for (int i = 1; i < argc; ++i) {")
+        loop = src[i:src.index("    if (path.empty()) {", i)]
+        argv = ["--model", "/m/x.gguf", "--max-context", "8192", "--serve", "--drafting", "off",
+                "--draft", "/m/draft.gguf"]
+        flags = ", ".join(f'"{x}"' for x in argv)
+        fixture = r'''
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+static void usage() { }
+int main() {
+    const char* argv[] = { "saguaro-ik2-metal", FLAGS };
+    const int argc = (int) (sizeof(argv) / sizeof(argv[0]));
+DECLS
+LOOP
+    if (path != "/m/x.gguf" || ctx != 8192 || !serve_mode || drafting != "off" || draft_path != "/m/draft.gguf")
+        return 3;
+    return 0;
+}
+'''.replace("DECLS", decls).replace("LOOP", loop).replace("FLAGS", flags)
+        # (the loop is the engine's main() prefix: its locals are the figures main() reads on past the parser,
+        #  so the fixture - which stops at the loop - sets them without reading them)
+        run = engine_lines.run_fixture(fixture, extra_flags=("-Wno-unused-but-set-variable",))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 
 if __name__ == "__main__":
