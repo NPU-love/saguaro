@@ -1,4 +1,4 @@
-"""serve/test_q36_config.py - what the server hands the Qwen3.6-35B-A3B engine (arch qwen35moe): the config's pictures
+"""serve/test_qfn_q36_config.py - what the server hands the Qwen3.6-35B-A3B engine (arch qwen35moe): the config's pictures
 ("vision" section -> --vision) and parallel requests ("parallel": N -> --batch N), as for Flash-Next's engine.
 
     python -m unittest serve.test_qfn_q36_config

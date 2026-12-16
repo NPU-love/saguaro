@@ -1,4 +1,4 @@
-"""serve/test_admit_order.py - SAGUARO_ADMIT_SHORT_FIRST: new requests take the control lines short prompts first
+"""serve/test_qfn_admit_order.py - SAGUARO_ADMIT_SHORT_FIRST: new requests take the control lines short prompts first
 (StrataEngine._take_control / _admit_next; no process, no GPU).
 
     python -m unittest serve.test_qfn_admit_order -v

@@ -1,4 +1,4 @@
-"""serve/test_engine_stats.py - GET /metrics' engine-wide figures ("aggregate", "conversations"): the stdout counts and
+"""serve/test_qfn_engine_stats.py - GET /metrics' engine-wide figures ("aggregate", "conversations"): the stdout counts and
 their 10 s / 60 s rates, the engine log's figures, and the whole thing over the fake batch engine (no GPU).
 
     python -m unittest serve.test_qfn_engine_stats -v

@@ -1,4 +1,4 @@
-"""serve/test_slot_alloc.py - which batch slot a request gets (StrataEngine.pick_slot), no engine needed.
+"""serve/test_qfn_slot_alloc.py - which batch slot a request gets (StrataEngine.pick_slot), no engine needed.
 
     python -m unittest serve.test_qfn_slot_alloc -v
 """
