@@ -18,9 +18,10 @@ arrived - and a conversation identity to pair them by.  The two sources give the
               `el = now - my_started`).  The pairing identity is the request tag a line may carry,
               `[req <id> conv <key> slot <n>] ` (serve/logctx.py's tags()): done lines of one conversation share
               its conv key.  NOTE: the build in this tree does NOT write those tags - serve/server.py never calls
-              logctx.begin() (the wiring went out at the 0fd9d1a05c merge; no release tag v1.3.4..v1.3.9 carries
-              it either) - and the real log excerpt in serve/fixtures/mangonel-p124q-refusals.txt shows untagged
-              done lines.  On such a log the tool says so and exits 2: there is nothing to pair by.
+          logctx.begin() (the wiring - 9ee849e940, 2026-10-22 - never landed on this branch's first-parent
+          lineage; no release tag v1.3.2-rc2..v1.3.9 carries it either) - and the real log excerpt in
+          serve/fixtures/mangonel-p124q-refusals.txt shows untagged done lines.  On such a log the tool says
+          so and exits 2: there is nothing to pair by.
 
   turn records  the schema-1 JSONL the server appends when the config says "turn_log": true
               (serve/turn_record.py; <the engine log's stem>-turns.jsonl beside it, docs/USING.md "Per-turn

@@ -35,8 +35,11 @@ serve/qfn_engine.py and serve/server.py lands:
   `[saguaro] done: N tokens in T s (R tok/s) (finish, cancel=X)` line (serve/server.py:8625's print;
   tools/soak_report.py's DONE_RE reads the same shape), and the plan's pairing key would be the request tag
   `[req <id> conv <key> slot <n>] ` (serve/logctx.py's tags(), the docstring's example shape).  But
-  serve/server.py never calls `logctx.begin()` - the wiring was added at 9ee849e940 (2026-10-22) and dropped
-  at the 0fd9d1a05c merge (2026-10-24); no release tag v1.3.2-rc2 .. v1.3.9 carries it; and the two real
+  serve/server.py never calls `logctx.begin()` - the wiring was added at 9ee849e940 (2026-10-22) on a dev
+  line and never landed on this branch's first-parent lineage (the 0fd9d1a05c merge of 2026-10-24 still
+  carries it in its own tree, at its server.py:5656, but is off that lineage:
+  `git log --first-parent -S logctx.begin -- serve/server.py` is empty), so HEAD has no call to it; no
+  release tag v1.3.2-rc2 .. v1.3.9 carries it either; and the two real
   production excerpts in the tree show untagged lines: serve/fixtures/mangonel-p124q-refusals.txt
   (2026-11-28: `2026-11-28 06:18:11.408 [saguaro] done: 0 tokens in 5 s ...`, no tag) and
   serve/fixtures/qwen4-batch-reads-20261205.txt (engine lines only).  The slot numbers the engine lines carry
