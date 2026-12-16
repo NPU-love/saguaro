@@ -5292,6 +5292,13 @@ static void env_default(const char* name, const char* value) {
 int main(int argc, char** argv) {
     // a fatal signal prints the stack to the engine log before the default action (G1, 1.2.5; QFN's 3b94f71dc)
     maya::platform::install_fatal_trace();
+#ifndef SAGUARO_BUILD_STAMP
+#define SAGUARO_BUILD_STAMP "unknown"
+#endif
+    // The engine's first load line: the build stamp it was compiled from (PLAN-build-stamp-1310) - the digest
+    // saguaro.py's build hashed this tree with, written to build/<target>.stamp and shown in /health; --update
+    // rebuilds the engine from a clean build dir when the tree's stamp is not this one.  "unknown": no saguaro.py.
+    std::fprintf(stderr, "saguaro: build stamp %s\n", SAGUARO_BUILD_STAMP);
     // DS4_MODULE_WARM=1: lazy loading with this binary's kernels loaded at each device's start (Impl): cuBLAS's sm_75
     // kernels (~125 MB a card) then load only as used - that much more VRAM for experts than EAGER below
     if (maya::ds4::module_warm_on() && std::getenv("CUDA_MODULE_LOADING") == nullptr) env_default("CUDA_MODULE_LOADING", "LAZY");

@@ -21,6 +21,14 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 
 ### Saguaro 1.3.10 (unreleased)
 
+- **Every engine target carries a build stamp**: one hash of everything the target is built from - every source,
+  header, included `.cu` and CMake file of its tree, plus the build's options and toolkit version - compiled into
+  the binary, printed on its first load line, shown in `/health` (`engine_stamp`) and written to
+  `build/<target>.stamp`. The stamp's role is "which tree built this binary" (the load line, `/health`, the bench
+  harness's check) - it does NOT prove every object in the binary is fresh. So `--update` rebuilds an engine whose
+  stamp differs from the tree's - or has none - from a CLEAN build dir, never incrementally (a matching stamp costs
+  seconds and compiles nothing), and the card harness (`bench/card-1310/run_batch.py`) refuses to measure an engine
+  whose stamp is not the tree's: a measurement on a stale engine measures a build nobody can reproduce.
 - **The DeepSeek engine's background prompt reader is on by default** (`SAGUARO_DS4_READER`, `=0` off): a long
   prompt's run of chunks goes through the cards beside the running answers - the other chat during a 61K read
   9.9-10.5 tok/s (41-49 % of solo, was 0.15), that read's first token +23 %, arrivals during a 61K read 39-46 s

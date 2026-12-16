@@ -3335,6 +3335,14 @@ int main(int argc, char** argv) {
             return 0;
         }
     }
+    // The engine's first load line: the build stamp it was compiled from (PLAN-build-stamp-1310) - the digest
+    // saguaro.py's build hashed this tree with, written to build/saguaro-qfn.stamp and shown in /health; --update
+    // rebuilds the engine from a clean build dir when the tree's stamp is not this one.  "unknown": a build with no
+    // saguaro.py handing it a stamp.
+#ifndef SAGUARO_BUILD_STAMP
+#define SAGUARO_BUILD_STAMP "unknown"
+#endif
+    std::fprintf(stderr, "saguaro: build stamp %s\n", SAGUARO_BUILD_STAMP);
 #if (defined(SAGUARO_USE_HIP) || defined(SAGUARO_HIP_GFX906)) && !defined(_WIN32)
     // AMD, a file-backed arena (SAGUARO_ARENA_MMAP): ROCclr copies a pageable source of 1 MiB or more by locking its
     // pages in place (a GPU userptr), and keeps them - so every expert the VRAM fill copied from the mapped

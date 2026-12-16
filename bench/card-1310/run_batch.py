@@ -106,11 +106,13 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "tools" / "card_tests"))
+sys.path.insert(0, str(ROOT / "tools"))
 
 import arms            # noqa: E402
 import ports           # noqa: E402
 import table           # noqa: E402
 import cardrun         # noqa: E402
+import build_stamp     # noqa: E402  the engine build stamp guard (PLAN-build-stamp-1310 item 5)
 
 # the plan's five minutes, and what a load is expected to cost before it runs (the dry run's estimate).
 # The arm figures come from docs/BENCHMARKS.md's own rows for these cards - the 4x Tesla T4 row reads 8K at
@@ -202,6 +204,36 @@ def out_not_in_install(out):
         if (d / "saguaro.py").is_file() and list(d.glob("saguaro-*.json")):
             raise SystemExit(f"--out {out} is inside an install ({d}): the batch's session folders do not go "
                              f"into one (the 12-02 lesson)")
+
+
+def stamp_guard(cfg):
+    """PLAN-build-stamp-1310 item 5: refuse to run the arms on an engine whose build stamp is not the tree's.
+    A measurement on a stale engine - the bug class 7aeacdff52 fixed narrowly for the *_qwen4.cu copies, where an
+    update linked an object a missed dependency left stale - measures a build nobody can reproduce, so the batch
+    stops before a card is touched.  The engine is the install's (SAGUARO_TEST_EXE / --exe, else the config's own);
+    its stamp (build/<target>.stamp, written by saguaro.py's build) is compared against the stamp the install's
+    tree compiles now (tools/build_stamp.py - the one hash --update and the server's /health read).  An engine this
+    version does not stamp is left alone (nothing to compare); a missing or differing stamp refuses the batch."""
+    exe = cardrun.test_exe(cfg) or cfg.get("exe")
+    if not exe:
+        return                                     # (no engine named anywhere: nothing to check here)
+    target = build_stamp.target_for_program(Path(str(exe)).name)
+    if target is None or target not in build_stamp.ENGINE_STAMP_INPUTS:
+        return                                     # (not an engine this version stamps: the guard does not apply)
+    root = Path(cardrun.ROOT)
+    rec = build_stamp.stamp_record_for(Path(str(exe)),
+                                       search_dirs=[root / "build", root / "build-hip",
+                                                    root / "build-metal", root / "build-sycl"])
+    state, expected = build_stamp.verdict(root, target, rec)
+    if state == "current":
+        print(f"engine stamp OK: {target} {expected} - the install's tree compiles this engine")
+        return
+    built = (rec or {}).get("stamp") or "missing"
+    raise SystemExit(
+        f"the engine's build stamp is not the tree's ({target}: built {built}, the tree compiles "
+        f"{expected or 'nothing comparable'}) - the batch would measure a build nobody can reproduce (the "
+        f"stale-object class 7aeacdff52 fixed).  Rebuild it - {root / 'saguaro.py'} --update, or --setup --rebuild "
+        f"- then run the batch again.")
 
 
 # ------------------------------------------------------------------------------------------------ the card protocol
@@ -1136,6 +1168,7 @@ def main(argv=None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     if args.exe:
         os.environ["SAGUARO_TEST_EXE"] = args.exe     # cardrun.test_exe's own knob: a path or a build folder
+    stamp_guard(cfg)                                   # (PLAN-build-stamp-1310 item 5: refuse stale arms before a card is touched)
 
     lock = status = None
     if not args.no_claim:
