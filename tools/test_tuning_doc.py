@@ -10,9 +10,11 @@ tools/test_settings_doc.py:
     saguaro.py command-line option (the installer's own: --calibrate, --bench, --report, ...);
   * every docs/SETTINGS.md or docs/SETUP.md anchor link in TUNING.md lands on a real heading there.
 
-CPU only, no engine, no GPU: it reads files and matches them. Run: python tools/test_tuning_doc.py
+CPU only, no engine, no GPU: it reads the docs and runs saguaro.py's own --help. Run: python tools/test_tuning_doc.py
 """
+import os
 import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -26,8 +28,6 @@ NAME = r"(?:SAGUARO|MAYA|STRATA)_[A-Z0-9_]+"
 ENV_IN_GUIDE = re.compile(rf"\b({NAME})\b")
 # a --flag as written in prose or a table: a double dash, lower-case words, not part of a longer word
 FLAG_IN_GUIDE = re.compile(r"(?<![\w-])--([a-z][a-z0-9-]*[a-z0-9])(?![\w-])")
-# saguaro.py's own options: ap.add_argument("--name", ...)
-FLAG_IN_CODE = re.compile(r'add_argument\(\s*"--[a-z0-9][a-z0-9-]*"')
 ANCHOR_LINK = re.compile(r"\]\((SETTINGS|SETUP)\.md#([a-z0-9-]+)\)")
 
 
@@ -50,14 +50,19 @@ class TuningDocTests(unittest.TestCase):
                          + ", ".join(missing))
 
     def test_flags_are_real(self):
-        saguaro_flags = set(re.findall(r'add_argument\(\s*"(--[a-z0-9][a-z0-9-]*)"',
-                                       (ROOT / "saguaro.py").read_text(errors="replace")))
+        # (was a regex over saguaro.py's source text; P1 item 7: it runs the tool - the options the real
+        # parser offers, read off its own --help.)
+        run = subprocess.run([sys.executable, str(ROOT / "saguaro.py"), "--help"],
+                             capture_output=True, text=True, timeout=120,
+                             env=dict(os.environ, SAGUARO_SH="1", COLUMNS="200"))
+        self.assertEqual(run.returncode, 0, run.stderr[-400:])
+        saguaro_flags = set(re.findall(r"(?<![\w-])(--[a-z0-9][a-z0-9-]*)", run.stdout))
         missing = sorted(f for f in set(FLAG_IN_GUIDE.findall(self.guide))
                          if f"--{f}" not in self.settings and f"--{f}" not in saguaro_flags)
         self.assertFalse(missing,
                          "flags named in docs/TUNING.md that neither docs/SETTINGS.md names nor "
                          "saguaro.py offers: " + ", ".join(missing))
-        self.assertTrue(saguaro_flags, "saguaro.py's own options read empty: the check went blind")
+        self.assertTrue(saguaro_flags, "saguaro.py's --help offered no options: the check went blind")
 
     def test_anchor_links_land(self):
         headings = {}
