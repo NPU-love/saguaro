@@ -340,6 +340,7 @@ class HipSetupTests(unittest.TestCase):
         pc = maya.check_pc(self.a)
         maya.BUILD.mkdir()
         with patch.object(maya, "pick_cmake", return_value="cmake"), \
+                patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                 patch.object(maya, "cmake_steps", return_value=None) as build:
             meta = maya.compile_engine_hip(pc, self.root / "llama", "source-sha")
         conf, _, env, _ = build.call_args.args
@@ -380,6 +381,7 @@ class HipSetupTests(unittest.TestCase):
         # #805: "HIP rebuild failed; starting the previous engine" ran the old exe under the new server and config
         pc = {"rocm": str(self.rocm), "archs": ["gfx1151"], "gpus": [{"index": 0}]}
         with patch.object(maya, "pick_cmake", return_value="cmake"), patch.object(maya, "WIN", False), \
+                patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                 patch.object(maya, "hip_toolchain", return_value=(self.rocm, self.rocm / "llvm/bin/clang++",
                                                                   self.rocm / "bin", {})), \
                 patch.object(maya, "cmake_steps", return_value="compiling"), \

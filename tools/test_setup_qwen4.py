@@ -1613,7 +1613,8 @@ class Metal(unittest.TestCase):
         got = []
         with tempfile.TemporaryDirectory() as t:
             with mock.patch.object(maya, "pick_cmake", return_value="cmake"), \
-                    mock.patch.object(maya, "venv_tool", return_value=None), \
+                    mock.patch.object(maya, "cached_generator", return_value=None), \
+                    mock.patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                     mock.patch.object(maya.shutil, "which", return_value=None), \
                     mock.patch.object(maya, "metal_cpp_step", return_value=Path("/m")), \
                     mock.patch.object(maya, "cmake_steps", side_effect=lambda conf, build, env, x: got.append((conf, build)) or 0), \

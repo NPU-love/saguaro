@@ -946,10 +946,23 @@ int main() {
     # the commit and the release `maya-ds4 --version` and --verbose name, written at every build (cmake/build_id.cmake:
     # git's commit, a source archive's BUILD_ID file, or -DMAYA_BUILD_ID=...; the release from VERSION)
     set(MAYA_BUILD_ID "" CACHE STRING "maya-ds4 --version's build id (empty: git's commit, or the BUILD_ID file)")
+    # BLD-1 (ARCH 14.1): the header's dependencies are on the target - the generator itself and the two files it
+    # reads when no id is given - so the build graph records what the header is made of and
+    # tools/build/touch_each_input.py can test them.  The target still runs at every build (a commit made since the
+    # last build must be seen without configuring again); the generator rewrites the header only when it changes
+    # (build_id.cmake's ONLY_IF_DIFFERENT), so ds4_main.cpp is recompiled only when the id really moved.
+    set(_maya_build_id_deps "${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_id.cmake")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/BUILD_ID")
+      list(APPEND _maya_build_id_deps "${CMAKE_CURRENT_SOURCE_DIR}/BUILD_ID")
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+      list(APPEND _maya_build_id_deps "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+    endif()
     add_custom_target(maya_build_id
       COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
               -DOUT=${CMAKE_CURRENT_BINARY_DIR}/generated/maya_build_id.h -DID=${MAYA_BUILD_ID}
               -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_id.cmake
+      DEPENDS ${_maya_build_id_deps}
       BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/generated/maya_build_id.h
       VERBATIM)
     add_dependencies(maya-ds4 maya_build_id)

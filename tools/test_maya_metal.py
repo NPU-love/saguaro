@@ -281,7 +281,7 @@ class MetalSetupTests(unittest.TestCase):
     def test_compile_commands_and_stamp(self):
         maya.select_build_backend("metal")
         maya.BUILD.mkdir(parents=True)
-        with patch.object(maya, "cmake_steps", return_value=None) as steps, patch.object(maya, "venv_tool", return_value=None), \
+        with patch.object(maya, "cmake_steps", return_value=None) as steps, patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
              patch.object(maya.shutil, "which", return_value=None), patch.object(maya, "say"), patch.object(maya, "ok"):
             meta = maya.compile_engine_metal(self.root / "llama.cpp", "abc")
         conf, build = steps.call_args.args[:2]
@@ -307,7 +307,7 @@ class MetalSetupTests(unittest.TestCase):
         # (#805 on Metal: "starting the previous engine" ran the old engine under the new server and config)
         maya.select_build_backend("metal")
         maya.BUILD.mkdir(parents=True)
-        with patch.object(maya, "cmake_steps", return_value="compiling"), patch.object(maya, "venv_tool", return_value=None), \
+        with patch.object(maya, "cmake_steps", return_value="compiling"), patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
              patch.object(maya.shutil, "which", return_value=None), patch.object(maya, "say"), \
              patch.object(maya, "warn", side_effect=AssertionError("no warning-and-go-on")), \
              patch.object(maya, "fail", side_effect=SystemExit(1)) as stop:

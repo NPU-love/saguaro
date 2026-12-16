@@ -58,19 +58,29 @@ function(strata_ggml_tq_overlay LLAMA OUT)
 
   # ---- the whole header set of ggml-cuda and ggml/include is copied: quote includes resolve next to the including file,
   # so a header left in the pinned directory would pull the pinned mmq.cuh / ggml.h back in beside the patched ones -------
-  file(GLOB _all_cu "${_cu}/*.cuh" "${_cu}/*.h")
+  # BLD-1 (ARCH 14.1): every copied file is watched - the CONFIGURE_DEPENDS globs re-run the configure when a file is
+  # added to or removed from the pinned tree, the CMAKE_CONFIGURE_DEPENDS entries (the _tq_read macro's own pattern)
+  # when one of them changes - so no compiled input of strata_mmq goes stale against the pinned tree.
+  file(GLOB _all_cu CONFIGURE_DEPENDS "${_cu}/*.cuh" "${_cu}/*.h")
   foreach(_f IN LISTS _all_cu)
     get_filename_component(_n "${_f}" NAME)
     configure_file("${_f}" "${OUT}/${_n}" COPYONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_f}")
   endforeach()
   configure_file("${_cu}/quantize.cu" "${OUT}/quantize.cu" COPYONLY)   # compiled from here: it includes mmq.cuh
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_cu}/quantize.cu")
   if(IS_DIRECTORY "${_cu}/vendors")
+    file(GLOB_RECURSE _vendors CONFIGURE_DEPENDS "${_cu}/vendors/*")
     file(COPY "${_cu}/vendors" DESTINATION "${OUT}")
+    foreach(_f IN LISTS _vendors)
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_f}")
+    endforeach()
   endif()
-  file(GLOB _all_inc "${_inc}/*.h")
+  file(GLOB _all_inc CONFIGURE_DEPENDS "${_inc}/*.h")
   foreach(_f IN LISTS _all_inc)
     get_filename_component(_n "${_f}" NAME)
     configure_file("${_f}" "${OUT}/include/${_n}" COPYONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_f}")
   endforeach()
 
   # ---- ggml.h: the three enumerators (values above GGML_TYPE_COUNT: ggml's own tables never see them) ---------------------
@@ -154,6 +164,7 @@ function(strata_ggml_tq_overlay LLAMA OUT)
   file(WRITE "${OUT}/mmq-load-tiles.cuh" "${_l}\n#include \"tq-mmq-tiles.cuh\"\n")
   endif()
   configure_file("${_tq}/tq.cuh" "${OUT}/tq.cuh" COPYONLY)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_tq}/tq.cuh")   # (BLD-1: as the other copied inputs)
   file(READ "${_tq}/tq-mmq-tiles.cuh" _tiles)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_tq}/tq-mmq-tiles.cuh")
   foreach(_fn get_nthreads get_I get_sram_stride)

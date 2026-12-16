@@ -69,8 +69,12 @@ class FakeBuildBase(unittest.TestCase):
 
     def common(self):
         self.bdir.mkdir(parents=True, exist_ok=True)   # (what cmake would have made: the stamp lands in it)
+        real_venv_tool = SG.venv_tool
         return (patch.object(SG, "cmake_steps", self.cap),
                 patch.object(SG, "pick_cmake", lambda: "cmake"),
+                # BLD-1: the compile lines need a ninja for -DCMAKE_MAKE_PROGRAM; the test's own, whatever the
+                # machine running the tests has (the other tools' lookups stay the machine's, as they were)
+                patch.object(SG, "venv_tool", lambda n: "/fake-venv/ninja" if n == "ninja" else real_venv_tool(n)),
                 patch.object(SG, "mem_gb", lambda: (192, 128)),
                 patch.object(SG, "qfn_exe", lambda: self.exe),
                 patch.object(BD, "tool", lambda n: f"/usr/bin/{n}"),   # (issue #3's check: hermetic, the real

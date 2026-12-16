@@ -40,7 +40,7 @@ class RefreshTargetsTests(unittest.TestCase):
                     patch.object(maya.S, "source_hash", side_effect=lambda *_: source[0]), \
                     patch.object(maya, "pick_cmake", return_value="cmake"), \
                     patch.object(maya, "cached_generator", return_value=None), \
-                    patch.object(maya, "venv_tool", return_value=None), \
+                    patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                     patch.object(maya, "toolkit_root_defs", return_value=[]), \
                     patch.object(maya, "cuda_lib_dirs", return_value=[]), \
                     patch.object(maya, "cmake_steps", side_effect=fake_steps):
@@ -74,7 +74,7 @@ class FailedUpdateBuildTests(unittest.TestCase):
             with patch.object(maya, "BUILD", build), patch.object(maya, "STAMP", build / "MAYA-BUILD.json"), \
                     patch.object(maya, "say"), patch.object(maya, "pick_cmake", return_value="cmake"), \
                     patch.object(maya, "cached_generator", return_value=None), \
-                    patch.object(maya, "venv_tool", return_value=None), \
+                    patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                     patch.object(maya, "toolkit_root_defs", return_value=[]), \
                     patch.object(maya, "cmake_steps", return_value="compiling"), \
                     patch.object(maya, "warn", side_effect=AssertionError("no warning-and-go-on")), \

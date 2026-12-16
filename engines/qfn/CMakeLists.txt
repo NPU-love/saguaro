@@ -2427,6 +2427,12 @@ if(SAGUARO_NATIVE_EXPERTS)
     if(SAGUARO_TQ_OVERLAY_OK)
       configure_file(third_party/ggml/ggml-common-tq.h "${_strata_tq_overlay_dir}/ggml-common-tq.h" COPYONLY)
       configure_file(src/kernels/cuda/tq_lut_i8.cuh "${_strata_tq_overlay_dir}/tq_lut_i8.cuh" COPYONLY)
+      # BLD-1 (ARCH 14.1): both copies are compiled into strata_mmq's include path; their sources are on
+      # CMAKE_CONFIGURE_DEPENDS (the overlay script's own pattern) so an edit re-runs the configure that
+      # copies them instead of leaving the stale copy behind.
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml/ggml-common-tq.h"
+                   "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/cuda/tq_lut_i8.cuh")
       set(_strata_mmq_tq ON)
       set(_strata_mmq_tq_overlay ON)
       message(STATUS "trellis MMQ (Gyro prompts): overlay on the pinned ggml-cuda in ${_strata_tq_overlay_dir}")
@@ -2542,7 +2548,21 @@ if(SAGUARO_NATIVE_EXPERTS)
           message(FATAL_ERROR "SAGUARO_MMQ_TAB_TYPES: ${_t} is not one of the nine native-pack types")
         endif()
         string(TOUPPER ${_t} _strata_tab_T)
-        configure_file(src/prefill/mmq_tab_instance.cu.in ${CMAKE_BINARY_DIR}/mmq_tab/mmq-tab-${_t}.cu @ONLY)
+        # BLD-1 (ARCH 14.1): the instance is generated at build time by cmake/mmq_tab_instance.cmake, with the
+        # template and the generator itself on DEPENDS - an edit to the template regenerates the instance (and
+        # recompiles the object) at the next build.  The configure_file it replaces rewrote the instance only at
+        # configure time, with nothing watching the template: the stale-object class of bug.
+        add_custom_command(
+          OUTPUT ${CMAKE_BINARY_DIR}/mmq_tab/mmq-tab-${_t}.cu
+          COMMAND ${CMAKE_COMMAND}
+                  -DIN=${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/mmq_tab_instance.cu.in
+                  -DOUT=${CMAKE_BINARY_DIR}/mmq_tab/mmq-tab-${_t}.cu
+                  -DCUH=${_strata_tab_cuh}
+                  -DTYPE=${_t}
+                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/mmq_tab_instance.cmake
+          DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/mmq_tab_instance.cu.in
+                  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/mmq_tab_instance.cmake
+          VERBATIM)
         target_sources(strata_mmq PRIVATE ${CMAKE_BINARY_DIR}/mmq_tab/mmq-tab-${_t}.cu)
         target_compile_definitions(strata_mmq PRIVATE SAGUARO_MMQ_TAB_HAS_${_strata_tab_T}=1)
       endforeach()
@@ -2605,7 +2625,19 @@ if(SAGUARO_NATIVE_EXPERTS)
             message(FATAL_ERROR "SAGUARO_MMQ_TAB_KQ_TYPES: ${_t} is not one of q4_k q5_k q5_1 q6_k q8_0")
           endif()
           string(TOUPPER ${_t} _strata_tab_T)
-          configure_file(src/prefill/mmq_tab_instance.cu.in ${CMAKE_BINARY_DIR}/mmq_tab_kq/mmq-tab-${_t}.cu @ONLY)
+          # BLD-1 (ARCH 14.1): as the mmq_tab instances above - the build-time generator (cmake/mmq_tab_instance.cmake)
+          # with the template and itself on DEPENDS, in place of the configure_file that watched nothing.
+          add_custom_command(
+            OUTPUT ${CMAKE_BINARY_DIR}/mmq_tab_kq/mmq-tab-${_t}.cu
+            COMMAND ${CMAKE_COMMAND}
+                    -DIN=${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/mmq_tab_instance.cu.in
+                    -DOUT=${CMAKE_BINARY_DIR}/mmq_tab_kq/mmq-tab-${_t}.cu
+                    -DCUH=${_strata_tab_cuh}
+                    -DTYPE=${_t}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/mmq_tab_instance.cmake
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/mmq_tab_instance.cu.in
+                    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/mmq_tab_instance.cmake
+            VERBATIM)
           target_sources(saguaro_kq_tab PRIVATE ${CMAKE_BINARY_DIR}/mmq_tab_kq/mmq-tab-${_t}.cu)
           target_compile_definitions(saguaro_kq_tab PRIVATE SAGUARO_KQ_TAB_HAS_${_strata_tab_T}=1)
         endforeach()
