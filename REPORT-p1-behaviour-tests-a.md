@@ -70,7 +70,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 47 | test_maya_bench_compare.py::test_compare_gives_every_session_a_fresh_folder | saguaro.py bench_compare source (getsource) | remains for -b (same) |
 | 48 | qwen4/test_qwen4_tools.py::EngineRule::test_the_rule_is_the_engines | generate.cpp rule line | remains for -b (the mirror it protects is behaviour-tested beside it) |
 | 49 | qwen4/test_restore_check.py::RestoreCheckPins::test_port_pins | restore_check.py's own source | lint by design (a rename-residue scan of the tool); remains |
-| 50 | test_page_check.py::ViewMarker::test_pages_match_the_app | serve/web/*.js + app.js route() text | remains for -b (the Node render harness is the conversion; the chromium RealPage test covers it where a browser exists) |
+| 50 | test_page_check.py::ViewMarker::test_pages_match_the_app | serve/web/*.js + app.js route() text | CONVERTED (fix pass, REVIEW F1: each PAGES entry's view component renders under Node with the real preact and the check's own view_drawn says the page drew its view, and the real app.js route() is driven over the PAGES addresses, asserting the view/dialog state each lands; the chromium RealPage test still covers it end to end where a browser exists) |
 | 51 | test_crash_trace_page_parity.py::SharedHeader::test_the_header_is_the_qfn_handler_and_installs_the_five_signals | fatal_trace.hpp text | remains for -b (its sibling test_the_header_prints_a_stack_and_dies_by_the_signal IS the behaviour test - host-compiled and run) |
 | 52 | test_crash_trace_page_parity.py::LineEngines (2 tests) + CrashPageRouting (4 tests) | engine mains / drivers / page text | remains for -b |
 | 53 | test_repeatable_switches.py::test_every_switch_read_is_classified | engines/qfn/src scan | lint by design (the switch audit); remains |
@@ -86,7 +86,8 @@ files); tests that run the fake engines (fake_multi_engine.py and friends) are b
 ## 2. What was converted (the first half that can run today)
 
 Ten source-text tests were converted or deleted (each deletion only after its behaviour test was shown to
-exist, per plan item 3), and one behaviour test was added.  Commits, in order:
+exist, per plan item 3), and one behaviour test was added; the fix pass below (REVIEW-RESULT) converts two
+more.  Commits, in order:
 
 1. `ea9287a376` - step 1: this list.
 2. `03042be156` - serve/test_read_heartbeat.py: the two Python/JS source pins in EngineSideContract are gone.
@@ -132,6 +133,15 @@ Fix pass (REVIEW-RESULT F1/F2/F3-F5; the commits are mapped in FIX-REPORT.md):
   refused at open (open_direct_refused_for_test) or mid-read (force_direct_read_refusal_for_test): the
   open_direct / direct_is_refused / pread_full contract the old names stood in for.
   Tests: tools.test_direct_read 6 OK (CPU only, host compiler).
+- Row 50 - tools/test_page_check.py: ViewMarker.test_pages_match_the_app no longer reads serve/web/*.js and
+  app.js's text.  It renders each PAGES entry's view component under Node (the real module, the real preact -
+  ChatPage, ModelsPage, MonitorPage, SettingsDialog) and puts the rendered markup through the check tool's own
+  view_drawn: the page drew its view.  And it drives the real app.js route() over the PAGES addresses (the
+  hashchange listener the app registers): #models/#monitor land S.view on the view, #settings opens the dialog,
+  an empty hash pulls the view back to chat - the state each address has to land for the check to read the right
+  view.  A renamed root class or a changed hash route still trips here; the chromium RealPage test in the same
+  file covers it end to end where a browser exists.
+  Tests: tools.test_page_check 13 OK (CPU only, Node 20; the mock-engine RealPage ran too).
 
 What did NOT convert, and why (all listed "remains for -b" above):
 
@@ -152,9 +162,6 @@ What did NOT convert, and why (all listed "remains for -b" above):
   land the lint machinery; these belong there, not as behaviour tests.
 - The hybrids (rows 29..32) and the host-compiled crash-trace test (row 51's sibling): already behaviour tests
   - they extract C++ text, host-compile it with the host C++ compiler and RUN it.  Left as they are.
-- Row 50 (test_page_check's JS pins): the conversion is a Node render harness like the one added to
-  test_dashboard here; the chromium RealPage test in the same file covers the pages where a browser exists.
-  Left for -b to do together with the page-check tool's own harness.
 
 @rule tags: this tree carries none yet (P0 item 1 - "@rule tags on existing tests" - has not landed: no
 @rule markers, no spec.lock, no tools/spec/trace.py anywhere in the tree).  "Each converted test keeps its
@@ -176,6 +183,7 @@ CUDA/HIP binary, no engine, no nvidia-smi was run; the Node 20 page tests are CP
 | tools.test_tuning_doc | 3 tests OK |
 | tools.test_bench | 80 tests OK |
 | tools.test_direct_read | 6 tests OK (fix pass: incl. the host-compiled DirectGgufReader test) |
+| tools.test_page_check | 13 tests OK (fix pass: incl. the Node render + route test; the mock-engine RealPage ran) |
 
 Scratch work (the --check flow experiments, the --help flag-set comparison) lived under scratch/ and is
 gitignored; nothing outside the worktree was read, listed or written.
