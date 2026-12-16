@@ -2266,6 +2266,19 @@ if(MAYA_BUILD_TESTS)
   add_executable(prefill_failure_test src/prefill/failure_test.cpp)
   target_include_directories(prefill_failure_test PRIVATE include)
   add_test(NAME prefill_failure_test COMMAND prefill_failure_test)
+  # gpu::fake (PLAN-p1-gpu-fake item 1, P1 item 8): the fake device backend - allocations with a configurable VRAM
+  # size, NUMA nodes, a TTM-style pinned limit on the fake host, timed no-op kernels, fault injection and immediate
+  # streams - behind the CUDA runtime's names through src/gpu/fake/compat (the metal_compat pattern: the engines'
+  # memory code compiles unchanged against it).  ARCH's gpu::fake is maya::gpu::fake in today's tree; the library
+  # target leaves this guard when the runtime's first consumer lands (P2/P3).  No GPU, no CUDA toolkit.
+  add_library(maya_gpu_fake STATIC src/gpu/fake/gpu_fake.cpp src/gpu/fake/compat/cuda_compat.cpp)
+  target_include_directories(maya_gpu_fake PUBLIC src/gpu/fake)
+  target_link_libraries(maya_gpu_fake PRIVATE maya_warnings Threads::Threads)
+  add_executable(gpu_fake_test tests/gpu_fake_test.cpp)
+  target_include_directories(gpu_fake_test PRIVATE src/gpu/fake/compat src/gpu/fake)
+  target_link_libraries(gpu_fake_test PRIVATE maya_gpu_fake maya_warnings)
+  add_test(NAME gpu_fake_test COMMAND gpu_fake_test)
+  set_tests_properties(gpu_fake_test PROPERTIES TIMEOUT 120)
 endif()
 
 set(_maya_cpu_sources src/kernels/cpu/pool.cpp src/kernels/cpu/expert_layout.cpp
