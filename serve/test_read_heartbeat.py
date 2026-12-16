@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.server import (ByteTokenizer, MockEngine, RequestStat, Service,  # noqa: E402
                           _qfn_engine_class)
+from tools import engine_lines  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CTX = 4096
@@ -419,19 +420,63 @@ class EngineSideContract(unittest.TestCase):
     trees checked against each other, as test_dashboard does for the other QFN lines)."""
 
     def test_the_engine_prints_the_documented_fields(self):
+        """(was a pin over generate.cpp's RHB format strings, the ~0.23 s prose and the finished figures'
+        stage_ms=%.1f; P1 item 7: it runs the engine's own printers.)
+
+        Host-compiled and run (CPU only, no engine build), P124v's staging time and P124v2's unit-in-flight
+        figures included: the solo rhb_print - the line's fields AND the ~0.23 s per-reader gate (a second beat
+        of the same rid inside the gate is held; another reader's beat prints); the batch slot's beat, whose
+        line ends pos0= chunk= slot=; and the BRP line carrying the finished figures' stage_ms= (PP's and
+        RDONE's own statements run in serve/test_read_rate.py's converted test)."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
         cpp = (ROOT / "engines" / "qfn" / "src" / "program" / "generate.cpp").read_text(encoding="utf-8")
-        # P124v: the beat carries the read's own staging time (stage_ms=) beside its read clock (ms=), and the
-        # gate is a steady ~4 lines a second (230 ms), not the old ~1.
-        # P124v2: and the unit in flight's position and length (pos0=, chunk=), so the server can count its
-        # pass=<i>/<n> share of tokens that done= (whole units only) leaves out.
-        self.assertIn('"RHB rid=%lld stage=%s done=%lld new=%lld reused=%lld pass=%lld/%lld '
-                      'ms=%.0f stage_ms=%.0f"', cpp)
-        self.assertIn('" pos0=%lld chunk=%lld\\n"', cpp)
-        self.assertIn('"RHB rid=0 stage=%s done=%lld new=%lld reused=%lld pass=%lld/%lld '
-                      'ms=%.0f stage_ms=%.0f"', cpp)
-        self.assertIn('" pos0=%lld chunk=%lld slot=%d\\n"', cpp)
-        self.assertIn("at most one line per ~0.23 s", cpp)
-        self.assertIn("stage_ms=%.1f", cpp)          # PP / RDONE / BRP / BRA carry it too (the finished figures)
+        rhb_print = engine_lines.between(cpp, "auto rhb_print = [&](", "std::fflush(stdout);\n        };")
+        b0 = cpp.index('"RHB rid=0 stage=%s done=%lld')          # (the batch slot's beat: its printf backs up to std::printf()
+        batch = engine_lines.between(cpp, "std::printf(", "adm_stage_ms(j), (long long) pos0, (long long) chunk, b);",
+                                     cpp.rfind("std::printf(", 0, b0))
+        brp = engine_lines.between(cpp, 'std::printf("BRP %d %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f '
+                                        'stage_ms=%.1f\\n", b,', "j.read_ms + ms, adm_stage_ms(j));")
+        fixture = r'''
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdint>
+#include <mutex>
+using Clock = std::chrono::steady_clock;
+std::mutex rhb_mu;
+long long rhb_rid = 0;
+Clock::time_point rhb_t{};
+struct FakeProg { long long done() const { return 1234; } };
+struct FakeJob { FakeProg prog; long long resume = 100; double read_ms = 900.0; };
+static double adm_stage_ms(const FakeJob&) { return 12.0; }
+int main() {
+RHBPRINT
+    rhb_print(5, "read", 2048, 4096, 100, 3, 7, 900.0, 12.0, 0, 256);
+    rhb_print(5, "read", 2300, 4096, 100, 4, 7, 1000.0, 12.0, 0, 256);   // (same rid inside the gate: held)
+    rhb_print(6, "stage", 512, 4096, 0, 1, 7, 50.0, 5.0, 0, 256);        // (another reader: prints)
+    FakeJob j;
+    const bool staged = true;
+    const int64_t n = 2048, pos0 = 0;
+    const long long pass_i = 3, pass_n = 7, chunk = 256;
+    const int b = 2;
+    const auto t_read = Clock::now();
+    const auto now = Clock::now();
+BATCH
+    const double ms = 1000.0;
+    const int64_t done = 500, at0 = 0;
+BRP
+    return 0;
+}
+'''.replace("RHBPRINT", rhb_print).replace("BATCH", batch).replace("BRP", brp)
+        run = engine_lines.run_fixture(fixture)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [
+            "RHB rid=5 stage=read done=2048 new=4096 reused=100 pass=3/7 ms=900 stage_ms=12 pos0=0 chunk=256",
+            "RHB rid=6 stage=stage done=512 new=4096 reused=0 pass=1/7 ms=50 stage_ms=5 pos0=0 chunk=256",
+            "RHB rid=0 stage=stage done=1234 new=1948 reused=100 pass=3/7 ms=900 stage_ms=12 pos0=0 chunk=256 slot=2",
+            "BRP 2 500 2048 1000 500.0 new_read=400 read_ms=1900.0 stage_ms=12.0",
+        ], run.stdout)
 
     def test_the_driver_keeps_the_heartbeat_per_reader(self):
         for rel in ("serve/qfn_engine.py",):
