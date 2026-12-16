@@ -396,19 +396,19 @@ class GateTest(unittest.TestCase):
 
     def test_resolve_build_dir(self):
         cfg = fake_cfg()
-        self.assertEqual(G.resolve_build_dir(cfg, WORK / "cfg.json", str(self.build)), self.build)
-        self.assertEqual(G.resolve_build_dir(cfg, WORK / "cfg.json", None), WORK / "bin")
+        self.assertEqual(G.resolve_build_dir(cfg, str(self.build)), self.build)
+        self.assertEqual(G.resolve_build_dir(cfg, None), WORK / "bin")
         old = os.environ.get("SAGUARO_TEST_EXE")
         (WORK / "testbuild").mkdir()
         os.environ["SAGUARO_TEST_EXE"] = str(WORK / "testbuild")
         try:
-            self.assertEqual(G.resolve_build_dir(cfg, WORK / "cfg.json", None), WORK / "testbuild")
+            self.assertEqual(G.resolve_build_dir(cfg, None), WORK / "testbuild")
         finally:
             if old is None:
                 del os.environ["SAGUARO_TEST_EXE"]
             else:
                 os.environ["SAGUARO_TEST_EXE"] = old
-        self.assertEqual(G.resolve_build_dir({"exe": "saguaro-qfn"}, WORK / "cfg.json", None), ROOT / "build")
+        self.assertEqual(G.resolve_build_dir({"exe": "saguaro-qfn"}, None), ROOT / "build")
 
 
 if __name__ == "__main__":

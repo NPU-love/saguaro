@@ -316,7 +316,7 @@ def load_config(cfg_path: Path) -> dict:
     return cfg
 
 
-def resolve_build_dir(cfg: dict, cfg_path: Path, override: str | None) -> Path:
+def resolve_build_dir(cfg: dict, override: str | None) -> Path:
     """Where the clean marker and the stamp file live: --build-dir when given; else the folder the run's exe is
     in - the TEST build when SAGUARO_TEST_EXE names one (cardrun.test_exe: the folder a card check builds into,
     where the clean build's marker is), else the config exe's own folder (bin/ on an install); else the repo's
@@ -346,7 +346,7 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
     if gate != "GS":
         return False, [f"REFUSE: gate {gate} is not landed yet - {PENDING_WHY[gate]}"]
     cfg = load_config(cfg_path)
-    bdir = resolve_build_dir(cfg, cfg_path, build_dir)
+    bdir = resolve_build_dir(cfg, build_dir)
     checks, refusals, notes, tree = gs_checks(cfg, host, build_dir=bdir, status_path=status_path, tree=tree,
                                               clocks_run=clocks_run, gate=gate, claim_tag_override=claim_tag_override)
     lines = []
