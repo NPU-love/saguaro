@@ -1,12 +1,12 @@
-# FIX-REPORT.md - p0-agent-gaps: the eighteenth-cycle review's findings mapped to what changed or why not
+# FIX-REPORT.md - p0-agent-gaps: the nineteenth-cycle review's findings mapped to what changed or why not
 
-Input: REVIEW-RESULT.md (FIX-FIRST, eighteenth cycle, review of HEAD 6cb2ee255e, review commit 1c1b758859).
+Input: REVIEW-RESULT.md (FIX-FIRST, nineteenth cycle, review of HEAD e352d766c2, review commit 9786f2e66d).
 The review found **no new finding at any severity** ("No new finding at any severity this pass; no
 correctness bug; the code and tests are clean"), **no nit**, and every carried INFO-1/2/3/4/5/6 explicitly
 no-action with reasons re-checked and standing. This pass's one tree change is this rewrite of FIX-REPORT.md
 (the house per-task pattern, INFO-6): nothing in tools/, serve/, engines/ or REPORT-p0-agent-gaps.md changed
-(`git diff --stat 6cb2ee255e..HEAD -- tools/ REPORT-p0-agent-gaps.md` empty; the review commit touched
-REVIEW-RESULT.md only).
+(`git status` clean; `git diff --stat 9786f2e66d..HEAD -- tools/ serve/ engines/ REPORT-p0-agent-gaps.md`
+empty - the tool and test module are byte-identical to the review's re-verified state).
 
 ## FIX-FIRST-1 (carried) - plan item 3's production run + numbers: NOT CHANGED HERE; the deferral stands
 
@@ -19,17 +19,22 @@ in one step"). Every leg re-verified live in-worktree this pass, not trusted fro
    any path outside the worktree (refused AND run-ending; the sanctioned venv python is the one absolute
    path, for running Python only). A plan-vs-rules conflict only the manager can resolve.
 2. **No copy in the worktree or git history** (re-verified this pass): `git log --all --diff-filter=A --
-   '*turns*.jsonl*'` is empty over all history; the only real excerpts in the tree are the two fixtures
+   '*turns*.jsonl*'` is empty over all history; `git log --all --diff-filter=A -- '*.log'` adds only
+   bench/results, docs/bench-results, ref/card-*, serve/testdata/load-*.log and card_tests console artifacts
+   - no production log; the on-disk find inside the worktree matches (same artifacts plus this task's
+   gitignored scratch/ synthetics). The only real excerpts in the tree are the two fixtures
    (serve/fixtures/mangonel-p124q-refusals.txt, serve/fixtures/qwen4-batch-reads-20261205.txt).
 3. **Caveat (a) re-pinned live at HEAD**: `grep -c logctx.begin serve/server.py` is 0 and
-   `git log --first-parent -S logctx.begin -- serve/server.py` is empty, so this build writes no
-   `[req ... conv ...]` tags - even with access the .log refuses. Both real fixtures were re-run live through
-   the tool this pass and refused rc 2 with accurate turn-records guidance (mangonel-p124q-refusals.txt:
-   "2 done line(s), none carrying a conversation identity", stderr naming the missing `logctx.begin()` wiring
-   and pointing at `<stem>-turns.jsonl`); the tool never guesses a pairing.
+   `git log --first-parent -S logctx.begin -- serve/server.py` is empty (the only logctx refs: the import
+   :86, `key_print` :10743, `stamp` :12141), so this build writes no `[req ... conv ...]` tags - even with
+   access the .log refuses. Both real fixtures were re-run live through the tool this pass and refused rc 2
+   with accurate turn-records guidance (mangonel-p124q-refusals.txt: "2 done line(s), none carrying a
+   conversation identity"; qwen4-batch-reads-20261205.txt: "0 done line(s)"; stderr in both naming the
+   missing `logctx.begin()` wiring and pointing at `<stem>-turns.jsonl`); the tool never guesses a pairing.
 4. **Caveat (b) re-read**: the numbers can only come from `<stem>-turns.jsonl`, which needs `"turn_log": true`
-   (serve/turn_record.py's `turns_file_path`, RING = 1000), else enable-and-wait 14+ days or the 1000-turn
-   `GET /metrics/turns` ring - REPORT section 3 step 0 settles which.
+   (serve/turn_record.py's `turns_file_path` - unset/false returns None; RING = 1000 at :17), else
+   enable-and-wait 14+ days or the 1000-turn `GET /metrics/turns` ring - REPORT section 3 step 0 settles
+   which.
 
 **No substitute invented**: fixture or synthetic numbers presented as the run's would be false. **No waiver
 invented**: no PLAN-UPDATE/RCA created or exists (re-verified this pass: `git ls-files` grep count 0, none on
@@ -42,10 +47,11 @@ client log, mortar, and the pooled one-window run D-027 wants), or accept the e4
 explicitly. The tool prints the numbers AND the proposed `recent_s` (the pooled p90 rounded up to 30 s) when
 it runs.
 
-## New findings this pass - none
+## New findings this pass - none; nits - none
 
-None to fix. The tool (tools/measure/agent_gaps.py + tools/measure/__init__.py) and the test module
-(tools/test_agent_gaps.py) are byte-identical to the review's re-verified state.
+None to fix. The review found no new finding at any severity and no nit; the tool
+(tools/measure/agent_gaps.py + tools/measure/__init__.py) and the test module (tools/test_agent_gaps.py) are
+byte-identical to the review's re-verified state.
 
 ## Carried INFO items - no action owed; reasons standing (re-checked, not re-litigated)
 
@@ -67,7 +73,7 @@ None to fix. The tool (tools/measure/agent_gaps.py + tools/measure/__init__.py) 
 - **INFO-5** (the log's conv tag is a prompt-history key, not a conversation id): hence `--client-log` pairs
   positionally with .jsonl inputs only (agent_gaps.py:446-451, :504-506) - sound and disclosed
   (agent_gaps.py:40-43).
-- **INFO-6** (the FIX-REPORT.md overwrite each cycle): followed - this file overwrites the previous task's
+- **INFO-6** (the FIX-REPORT.md overwrite each cycle): followed - this file overwrites the previous cycle's
   per-task FIX-REPORT per the house pattern; old content recoverable in git.
 
 ## Plan conformance after this pass
@@ -86,7 +92,7 @@ None to fix. The tool (tools/measure/agent_gaps.py + tools/measure/__init__.py) 
    - FIX-FIRST-1 above, unchanged, every leg re-verified this pass.
 4. **CPU tests with a synthetic log** (PLAN:6): DONE (bc66820c23 + 59feef6f1c; 24 tests), re-run this pass at
    the current HEAD with no code changed: `TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest
-   tools.test_agent_gaps` - Ran 24, OK (0.044 s), CPU only, one module, one at a time. No test changed or
+   tools.test_agent_gaps` - Ran 24, OK (0.042 s), CPU only, one module, one at a time. No test changed or
    weakened.
 
 ## GPU tests left to the manager
@@ -99,6 +105,6 @@ measurement - a CPU read of a file outside the worktree, the manager's, exact co
 
 FIX-REPORT.md the only file written and committed; no code edited, nothing else staged. No GPU, no engine, no
 nvidia-smi, no CUDA/HIP binaries. No sub-agents; no questions asked. Relative paths only (the sanctioned venv
-python the one absolute path); scratch/ for temp files (scratch/fix18-fix1.err); nothing read, listed or
-written outside the worktree; no cd/cd .., no git stash, no git add -A; named-path commit; no Co-Authored-By /
+python the one absolute path); scratch/ for temp files (scratch/fix19/); nothing read, listed or written
+outside the worktree; no cd/cd .., no git stash, no git add -A; named-path commit; no Co-Authored-By /
 Claude-Session / Assisted-by lines.
