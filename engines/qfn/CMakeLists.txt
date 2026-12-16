@@ -14,6 +14,14 @@ cmake_minimum_required(VERSION 3.24)
 include(cmake/saguaro_old_names.cmake)
 project(strata VERSION 0.1.49.2 LANGUAGES CXX)
 
+# p2-route-allocs (PLAN-migration P2 item 4): the Ledger's headers (runtime/mem) for
+# strata/core/mem_route.hpp, which every routed allocation site in this tree includes. Directory scope on
+# purpose: the engine, its tests and the benches all compile routed sources. The Ledger's backend source
+# (runtime/mem/src/backend_cuda.cpp) is NOT compiled here yet - P2's route records allocations in the
+# Ledger, it does not allocate through it (P3's DeviceArena does); the Metal build already compiles the
+# backend for its own target (metal/CMakeLists.txt).
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/mem/include)
+
 # windows.h defines min/max macros that break std::min/std::max wherever it is included before <algorithm>;
 # some headers set NOMINMAX themselves, but the include order cannot be relied on - set it for every target.
 if(WIN32)
