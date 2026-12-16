@@ -110,7 +110,7 @@ What changed (the step-2 commit; the step -> sha map is at the end of this repor
     strata_hip.h, so a source that included any of them had the whole set; the merged cuda_fp16.h /
     cublas_v2.h keep that.
   - strata_hip.h's `#define SAGUARO_HIP_GFX906 1` is NOT carried over: CMake defines it for every source of
-    that build (engines/qfn/CMakeLists.txt:320 `add_compile_definitions` + the CUDA::cudart INTERFACE at :314),
+    that build (engines/qfn/CMakeLists.txt:329 `add_compile_definitions` + the CUDA::cudart INTERFACE at :323),
     and the merged header's guards need it predefined, so the header's own define could never fire first.
 - include/maya/hip_compat/intrinsics.hpp - the device intrinsics: the SAGUARO_HIP_GFX906 branch is the deleted
   strata_hip.h device section (:194-310), verbatim (the logical-32-lane warp shuffles, ballot32, syncwarp,
@@ -208,16 +208,87 @@ probe TU covers the same four entries and the same call surface the merge touche
 
 ## 4. CUDA configure (item 4)
 
-(to come)
+A CUDA toolkit is on this host (nvcc 13.1 at /usr/local/cuda, not on PATH), so the real configures were run -
+configure only: no build, no binary, no card touched. Both were given an explicit architecture: the top
+level's default is `native`, which queries the visible GPUs at configure time (CMakeLists.txt:232-260), and
+the cards serve other work.
+
+- engines/qfn (the project whose CMakeLists.txt the merge edited):
+  `cmake -S engines/qfn -B scratch/qfn-cuda-cfg -DSAGUARO_ENABLE_CUDA=ON -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc -DCUDAToolkit_ROOT=/usr/local/cuda -DSAGUARO_BUILD_TESTS=OFF`
+  -> "Strata: CUDA enabled, arch 120", Configuring done, Generating done, rc 0.
+- top level:
+  `cmake -S . -B scratch/top-cuda-cfg -DMAYA_ENABLE_CUDA=ON -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc -DCUDAToolkit_ROOT=/usr/local/cuda -DCMAKE_CUDA_ARCHITECTURES=80 -DMAYA_BUILD_TESTS=OFF`
+  -> "Saguaro: CUDA enabled, arch 80", Configuring done, Generating done, rc 0.
+
+Both configures parse the whole engines/qfn/CMakeLists.txt, so the edited SAGUARO_HIP_GFX906 block is
+syntax-checked; its runtime (find_package(hip)) needs a ROCm host - owed to the manager (section 6). The CUDA
+build path itself is untouched by the merge: the headers are HIP-only (a CUDA build uses NVIDIA's), and the
+only CMake change sits inside `if(SAGUARO_HIP_GFX906)`, which a CUDA configure never enters.
 
 ## 5. Rules checked
 
-(to come)
+- Numbered items, each a commit (ref/PLAN-migration.md "Rules for every phase"): item 1 -> 06f64c6bc9,
+  item 2 -> 21594d7ad6, item 3 -> 6abcd9de1c, item 4 -> the report commit (no code change; the configures
+  above are the evidence). The step -> sha map is at the end of this report.
+- No behaviour change (item 3): section 3 - the repo's HIP syntax check (check_hip_compat rc 0,
+  test_hip_compat 10 OK) and the -E probe (wave32/wave64 byte-identical, gfx906 token-identical). No test was
+  weakened; none was added (the probe is a migration proof in gitignored scratch/, not a suite change).
+- Only the test modules the plan names, one at a time: tools/check_hip_compat.py + tools.test_hip_compat
+  (item 3's "the HIP syntax check the repo has"), then the two configures (item 4). No other suite was run.
+- No GPU: no CUDA/HIP test binary, no engine, no nvidia-smi; the configures were given explicit archs so
+  even the configure-time device query (native) never ran. Building GPU code was allowed and nothing was
+  built beyond configure.
+- Stayed inside the worktree: relative paths only (the one absolute path, /usr/local/cuda/bin/nvcc, is a
+  toolchain probe of the same kind as `which cmake`); temp files and the configure/build dirs are under
+  scratch/ (gitignored); no /tmp, no /opt/llm, no other /data/llm folder.
+- No sub-agents; every step done in one session; no questions asked (unattended).
+- Commits: named paths only (no git add -A); the report force-added past the shared info/exclude that names
+  REPORT-*.md (the house way); no Co-Authored-By / Claude-Session / Assisted-by lines; no git stash; serve/
+  untouched (qfn_engine.py's no-hand-edit rule owed nothing).
+- CRLF: include/maya/hip_compat/cuda_runtime.h was the layer's only CRLF file in HEAD; the merge keeps CRLF,
+  so its diff is content-only (+126/-13).
 
-## 6. GPU tests owed to the manager
+## 6. GPU work owed to the manager (none was run here)
 
-(to come)
+1. tools/hip_syntax_check.py (the compiler pass, needs ROCm) on mortar: the full HIP source set, gfx1201 and
+   gfx1100 (its defaults), and a wave64 pass (-DMAYA_HIP_WAVE64, e.g. gfx90a) - the merged layer's wave32
+   branch is what mortar's builds take.
+2. The gfx906 branch of the merged layer has never been compiled by a real compiler (no ROCm on this host;
+   the -E probe is text-level). On a ROCm host: configure engines/qfn with -DSAGUARO_HIP_GFX906=ON (needs
+   find_package(hip)/hipblas) and build it (MI50/gfx906 box), then the engine's gfx906 tests
+   (native_grouped_fused_parity, gfx906_gdn_rec_head - engines/qfn/CMakeLists.txt:1531-1543 region - and the
+   gfx906 hip_router_fast at :1689-1695).
+3. A root HIP build + the HIP ctest set on mortar (wave32): the merged cuda_runtime.h/intrinsics.hpp are
+   force-included into every source there, so a full build is the real confirmation of the byte-identical
+   claim; G1 on the fixed prompt set if the build differs from a pre-merge build in anything but the layer.
+4. Optional: a routine CUDA build on mangonel/paulish - the merge does not touch the CUDA path (section 4),
+   so this is belt-and-braces, not owed by the plan.
 
 ## 7. Open questions
 
-(to come)
+1. The merged cublas_v2.h keeps the two sets verbatim in their branches, so ~15 identical defines (cublasCreate
+   -> hipblasCreate and friends) exist twice in the file. Deduplicating them is a future cleanup; it was not
+   done here because the hipBLAS 0.x rocBLAS branch maps the same names differently, and verbatim branches are
+   the zero-risk form of "no behaviour change".
+2. strata_hip.h's self-`#define SAGUARO_HIP_GFX906 1` is not carried into the merged header: CMake defines
+   the macro for every source of that build (engines/qfn/CMakeLists.txt:323, :329), and the merged header's
+   guards need it predefined, so the header's own define could never fire first. A standalone (non-CMake)
+   include of the layer with no -DSAGUARO_HIP_GFX906 gets the wave32 set - as today's root build does.
+3. docs/design/arch14/ (D-platform.md:59-61, :364; arch14-kernel-libs.md:81; legacy-names.md:525) still
+   describes the two-set state: they are design-time snapshots with file:line references, and the plan does
+   not ask for doc updates; D-platform.md's step-8 convergence ("the hip_compat sets converge (one)") is what
+   this job lands.
+4. The gfx906 build's include-path interception now resolves <cuda_runtime_api.h>, <cuda_profiler_api.h> and
+   <cuda_bf16.h> too (the shared layer's extra entries; section 2). No gfx906 source includes them today (the
+   deleted copy lacked them, so any such include would have failed); if a future gfx906 source does, it gets
+   the shared set's mapping - intended, but nobody has compiled a gfx906 build to confirm the branch end to
+   end (section 6 item 2).
+
+## Step -> commit map
+
+| plan item | commit |
+|---|---|
+| 1. inventory of every CUDA->HIP shim (file:line) | 06f64c6bc9 |
+| 2. one layer (include/maya/hip_compat/), the qfn copy deleted, CMake rewired | 21594d7ad6 |
+| 3. no behaviour change (check_hip_compat rc 0, test_hip_compat 10 OK, -E probe) | 6abcd9de1c |
+| 4. CUDA configure passes (engines/qfn rc 0, top level rc 0) | this report's commit |
