@@ -416,6 +416,13 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_ledger_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_ledger_test PRIVATE maya_warnings Threads::Threads)
   add_test(NAME mem_ledger_test COMMAND mem_ledger_test)
+  # p2-reconcile: the MEM-3 reconcile + the leak detector (ARCH 5.1's per-platform table; observe-only):
+  # the reconcile's math, the leak detector and the platform parsers on CPU against a fake backend
+  # (runtime/mem/tests/reconcile_test.cpp + runtime/mem/src/platform_use.cpp; no GPU, no CUDA)
+  add_executable(mem_reconcile_test runtime/mem/tests/reconcile_test.cpp runtime/mem/src/platform_use.cpp)
+  target_include_directories(mem_reconcile_test PRIVATE runtime/mem/include)
+  target_link_libraries(mem_reconcile_test PRIVATE maya_warnings)
+  add_test(NAME mem_reconcile_test COMMAND mem_reconcile_test)
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)
