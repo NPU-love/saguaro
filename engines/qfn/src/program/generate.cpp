@@ -16861,6 +16861,11 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::string gpath;   // (SAGUARO_DEBUG_SLOT_GUARD) this give-way's name: the region's owner tag
         };
         std::vector<Give> gv;
+        // paul-kv-giveway-164k: the ROUTINE give's floor (a settle, a free-to-driver, the takeover's parallel give).
+        // An admission or a decoding slot's grow gives to the working minimum instead (floor 0: every evicted expert
+        // computes from the RAM tier - slower, never refused; RULE-context-wins-over-caches: a refusal or a truncated
+        // answer because a cache would not yield is a bug - Paul's P40 12-15: the 128-slot floor is what left a
+        // 164K conversation's K/V with "no room" on a 24 GB card with ~18 GiB of expert cache above it).
         const int64_t give_floor = 128;
         std::string give_off_why;   // why the give path is off (what VLEND / VRECLAIM answer then)
         // P124e (round 4): the give path has a second customer now - the follow pools ask for the card's VRAM through
@@ -16923,6 +16928,40 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::printf("INFO vision_lend=1\n");
             std::fflush(stdout);
         }
+        // paul-kv-giveway-164k (Ken 12-15, binding): the configured limit is known at load - say at START what the
+        // card can guarantee: the budget made at load plus the expert cache's whole give-way room (the cache gives
+        // down to its working minimum - evicted experts compute from the RAM tier, slower, never refused) is what a
+        // slot's conversation K/V may draw on.  The configured --max-context must be within it; where it is not, the
+        // box cannot hold what it is configured with and the SETUP decides (scale the context down, with the user) -
+        // never a conversation discovered mid-answer (RULE-context-wins-over-caches).
+        if (eslots_on)
+            for (size_t k = 0; k < bslot_ss.size(); ++k) {
+                if (bslot_ss[k].empty() || bslot_ss[k][0]->slot_cells < 0) continue;   // (lean slots: no VRAM budget)
+                const int dev = eslot_dev(k);
+                uint64_t bt = 0, bf = 0;
+                strata::core::qsa_slot_budget(dev, bt, bf);
+                const uint64_t G = strata::core::vmm_granularity(dev);
+                int64_t givable = 0;
+                if (give_on && k < gv.size()) givable = gv[k].cache->bytes_of(gv[k].top);
+                const int64_t need_ch = strata::core::session_slot_need(*bslot_ss[k][0], o.max_context);
+                const int64_t per_cell = need_ch > 0 && o.max_context > 0 && G != 0
+                        ? std::max<int64_t>(1, (int64_t) ((double) need_ch * (double) G / (double) o.max_context)) : 0;
+                const int64_t guaranteed = per_cell > 0 ? ((int64_t) bt + givable) / per_cell : 0;
+                std::fprintf(stderr, "saguaro generate: CUDA%d: the guaranteed context is %lld of the configured "
+                                     "%lld cells: the slot budget (%.0f MiB) and the expert cache's give-way room "
+                                     "(%.0f MiB - every slot the cache can give; evicted experts compute from the RAM "
+                                     "tier) back it; %.0f MiB of the budget is free\n",
+                             dev, (long long) std::min<int64_t>(guaranteed, o.max_context), (long long) o.max_context,
+                             (double) bt / 1048576.0, (double) givable / 1048576.0, (double) bf / 1048576.0);
+                if (guaranteed < o.max_context)
+                    std::fprintf(stderr, "saguaro generate: WARNING: CUDA%d: the configured --max-context %lld cannot "
+                                         "be reached on this card even after the expert cache gives all it can (the "
+                                         "guaranteed context is %lld cells): lower --max-context to %lld at setup - "
+                                         "the box decides at setup, a conversation is never refused or truncated "
+                                         "mid-answer (RULE: the context wins over the caches)\n",
+                                 dev, (long long) o.max_context, (long long) guaranteed,
+                                 (long long) std::max<int64_t>(guaranteed, 1));
+            }
         // SAGUARO_DEBUG_SLOT_GUARD (round 10, manager card): the give-ways' LIVE crossing data.  A give of one
         // cache is checked against the OTHER one's region [lo, top) on the same cache (kvg's, CUDA0's, and each
         // card's gv band) plus the loan; both start from the same lend line, which is the suspected crossing.
@@ -17110,7 +17149,7 @@ vs.d_skip_usage = gs.d_skip_usage;
         // one thread at a time - the serve thread issues them after the join); null: issued here, as every serial
         // give did.  What the bodies share is per card only: their own cache, VMM range, residency rows and budget;
         // the pending-swap apply and the prefetches are the two shared pieces, and both stay on the serve thread.
-        auto give_body = [&](size_t k, int64_t need, std::vector<int32_t>* deferred) -> int64_t {
+        auto give_body = [&](size_t k, int64_t need, std::vector<int32_t>* deferred, int64_t floor) -> int64_t {
             Give& v = gv[k];
             strata::core::ExpertCache& xc = *v.cache;
             strata::core::VmmRange& r = *xc.vmm_range();
@@ -17143,7 +17182,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             int64_t lend_lo = xc.slots();
             if (guard_loans)
                 for (const auto& l : guard_loans(v.cache)) if (l.first >= 0) lend_lo = std::min<int64_t>(lend_lo, l.first);
-            while (freeable() < need && v.lo > give_floor) {
+            while (freeable() < need && v.lo > floor) {
                 if (owner.empty()) {
                     owner.assign((size_t) xc.slots(), -1);
                     for (size_t i = i0; i < i1; ++i)
@@ -17222,10 +17261,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                          (long long) (v.lo + (xc.slots() - v.top)), (long long) xc.slots());
             return given;
         };
-        // card k's cache gives its budget at least `need` chunks (fewer when it is at its floor); the card is quiet
-        auto give = [&](size_t k, int64_t need) -> int64_t {
+        // card k's cache gives its budget at least `need` chunks (fewer when it is at `floor`: the routine give stops
+        // at give_floor, an admission or a decoding slot's grow to the working minimum 0 - paul-kv-giveway-164k).
+        // The card is quiet.
+        auto give = [&](size_t k, int64_t need, int64_t floor) -> int64_t {
             apply_pending(true);   // a swap still copying could write a slot given up here
-            return give_body(k, need, nullptr);
+            return give_body(k, need, nullptr, floor);
         };
         // Memory for the slots comes from VRAM nobody uses before an idle conversation rests or an expert leaves: a card
         // that holds all its experts can have gigabytes free.  What stays free: the reserve, 1 GiB for what is allocated
@@ -17322,7 +17363,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::vector<std::thread> th;
             th.reserve(needs.size());
             for (size_t t = 0; t < needs.size(); ++t)
-                th.emplace_back([&, t] { given[t] = give_body(needs[t].first, needs[t].second, &deferred[t]); });
+                th.emplace_back([&, t] { given[t] = give_body(needs[t].first, needs[t].second, &deferred[t], give_floor); });
             for (auto& x : th) x.join();
             int64_t total = 0;
             for (size_t t = 0; t < needs.size(); ++t) {
@@ -17484,7 +17525,8 @@ vs.d_skip_usage = gs.d_skip_usage;
         // slot b's sessions on every stage backed for `need` cells - whole steps past it, else just `need`.  `trim` gives
         // back first what that does not need: only with no window in flight.  `quiet(k)`: card k may give now.
         // 0: backed; 1: no memory; 2: card k's cache could give but is busy (try again when it is quiet)
-        auto slot_fit = [&](int b, int64_t need, bool trim, const std::function<bool(size_t)>& quiet) -> int {
+        auto slot_fit = [&](int b, int64_t need, bool trim, const std::function<bool(size_t)>& quiet,
+                            int64_t floor) -> int {
             BatchStallPhase _stp(stall_watch, "elastic slot grow");   // PLAN-no-hard-stalls: phase marker
             const int64_t target = strata::core::slot_grow_target(need, eslot_step, o.max_context);
             for (size_t k = 0; k < bslot_ss.size(); ++k) {
@@ -17523,11 +17565,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (u.slot_cells < 0) return 1;   // host copies (+ P124e's follow pools) only: no VRAM budget to
                                                   // hand over - the RAM give-way ran inside the failed qsa_host_grow
                                                   // and the expert cache's relief inside the failed qsa_follow_grow
-                if (!give_on || gv[k].lo <= give_floor) return 1;
+                // paul-kv-giveway-164k: the cache gives to `floor` - an admission or a decoding slot's grow gives to
+                // the working minimum (0: evicted experts compute from the RAM tier), never a refusal while it can.
+                if (!give_on || gv[k].lo <= floor) return 1;
                 if (!quiet(k)) return 2;
                 int64_t fr = 0;
                 strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
-                give(k, std::max<int64_t>(strata::core::session_slot_need(u, target) - fr, 16));
+                give(k, std::max<int64_t>(strata::core::session_slot_need(u, target) - fr, 16), floor);
                 if (!fits(false) || !slot_wake(k, b)) return 1;
             }
             return 0;
@@ -17545,9 +17589,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                     strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
                     if (fresh_room(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16)) > 0 &&
                         strata::core::session_vram_fit(u, cells, rope_cells)) continue;
-                    if (!give_on || gv[k].lo <= give_floor) return false;
+                    if (!give_on || gv[k].lo <= 0) return false;
                     strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
-                    give(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16));
+                    give(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16), 0);
                     if (!strata::core::session_vram_fit(u, cells, rope_cells)) return false;
                 }
                 return true;
@@ -17573,7 +17617,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             int64_t fr = 0;
             strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
             const int64_t spare = std::max<int64_t>(fr - slots_low_water(k), 0);
-            if (spare < n && may_give && give_on && gv[k].lo > give_floor) give(k, n - spare);
+            if (spare < n && may_give && give_on && gv[k].lo > give_floor) give(k, n - spare, give_floor);
             if (strata::core::slot_give_guard_on() && give_on && k < gv.size() && gv[k].lo < gv[k].top) {
                 // what the release hands the driver are budget chunks - chunk identities, not slots: the named
                 // range is the top `n` chunks of the card's given band (the budget holds what give() gave it)
@@ -18052,7 +18096,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, &made);
             if (fr < low) fr += fresh_room(k, low - fr + 16);
             if (fr < low && gv[k].lo > give_floor) {
-                give(k, low - fr + 16);
+                give(k, low - fr + 16, give_floor);
             } else if (fr > budget_keep(k, made) + low + 32) {
                 bool lent = false;
                 for (const PfPart& p : pf_parts) lent = lent || (p.cache == gv[k].cache && !p.lent.empty());
@@ -18105,6 +18149,21 @@ vs.d_skip_usage = gs.d_skip_usage;
         // budget is short, idle slots give their memory back and drop the conversations they keep (parked reads last)
         std::function<void(int, const char*)> kv_check_hook;   // SAGUARO_KV_VERIFY (debug; set below)
         std::function<void(int, const char*)> slot_drop_save;   // --session-dir: a kept conversation saved before it is dropped
+        // paul-kv-giveway-164k: what each card's give-way had done when a memory refusal is about to be said (the
+        // 1.3.4 report's open question 5: the budget branch did not say whether the give path ran).  Appended to the
+        // refusal, after the prefix the server classifies on.
+        auto give_tail = [&]() -> std::string {
+            if (!give_on)
+                return give_off_why.empty() ? std::string() : " (the give path is off: " + give_off_why + ")";
+            std::string s;
+            for (const Give& v : gv) {
+                const int64_t band = v.cache->bytes_of(v.top) - v.cache->bytes_of(v.lo);
+                s += " (CUDA" + std::to_string(v.dev) + ": the expert cache gave " + std::to_string(band >> 20) +
+                     " MiB to the budget and holds " + std::to_string(v.lo + (v.cache->slots() - v.top)) + " of " +
+                     std::to_string(v.cache->slots()) + " slots" + (v.lo <= 0 ? " - at its working minimum" : "") + ")";
+            }
+            return s;
+        };
         auto slot_admit_fit = [&](int b, int64_t upto, std::string& e, int keep = -1) -> bool {
             BatchStallPhase _stp(stall_watch, "admission's slot fit");   // PLAN-no-hard-stalls: phase marker
             if (!efit_on) return true;   // (P124e: elastic VRAM ring OR elastic host copies - the slots' memory follows
@@ -18116,7 +18175,11 @@ vs.d_skip_usage = gs.d_skip_usage;
             // PLAN-slot-takeover-stall (a): the cards' gives in parallel before the serial fit (SAGUARO_SLOT_TAKEOVER):
             // the fit that follows then finds the budget fed and gives nothing (or only what a card still lacks).
             if (slot_takeover_on) give_parallel(b, upto + 1);
-            bool ok = slot_fit(b, upto + 1, true, all_quiet) == 0;
+            // paul-kv-giveway-164k: an admission gives the expert cache down to its working minimum (floor 0) - the
+            // conversation's K/V wins over the cache (RULE-context-wins-over-caches); evicted experts compute from
+            // the RAM tier, slower, never refused.  The routine floor (give_floor) is what left Paul's 164K read
+            // with "the slot budget has no room" on a 24 GB card.
+            bool ok = slot_fit(b, upto + 1, true, all_quiet, 0) == 0;
             for (int pass = 0; !ok && pass < 2; ++pass)
                 for (int j = 0; !ok && j < (int) bs.size(); ++j) {
                     BSlot& sj = bs[(size_t) j];
@@ -18141,7 +18204,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                          "%zu tokens it kept%s\n", j, b, sj.ids.size(), sj.partial ? " (a parked read)" : "");
                     sj.cached = false;
                     sj.partial = false;
-                    ok = slot_fit(b, upto + 1, true, all_quiet) == 0;
+                    ok = slot_fit(b, upto + 1, true, all_quiet, 0) == 0;
                 }
             // PLAN-solo-loop-removal step 1: back the slot before a memory refusal ends the admission.  The drop loop
             // above rests the idle slots; when RAM is what is short the conversation cache gives its oldest too (a
@@ -18153,7 +18216,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             while (!ok && strata::core::qsa_host_pin_failed() && ram_reclaim) {
                 const int q = ram_reclaim(b, true);
                 if (q != 0) break;
-                ok = slot_fit(b, upto + 1, true, all_quiet) == 0;
+                ok = slot_fit(b, upto + 1, true, all_quiet, 0) == 0;
             }
             // a trimmed slot's K/V map may name page slots given back: it starts over before anything reads it (the copy
             // after this, or a pad row when the admission fails)
@@ -18176,14 +18239,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                                 ? "no VRAM is left for " + std::to_string(upto) + " cells of context in slot " +
                                       std::to_string(b) + " (the card's expert cache gave all it can)"
                                 : "elastic slots: the slot budget (SAGUARO_ELASTIC_SLOTS_MIB) has no room for " +
-                                      std::to_string(upto) + " cells in slot " + std::to_string(b);
+                                      std::to_string(upto) + " cells in slot " + std::to_string(b) + give_tail();
                 return false;
             }
             // the slots decoding beside it are backed a step ahead now, while everything is quiet; then idle slots and
             // the expert caches settle
             for (int j = 0; j < (int) bs.size(); ++j)
                 if (j != b && bs[(size_t) j].active)
-                    (void) slot_fit(j, bs[(size_t) j].p + 2 + eslot_step, false, all_quiet);
+                    (void) slot_fit(j, bs[(size_t) j].p + 2 + eslot_step, false, all_quiet, give_floor);
             for (size_t k = 0; k < bslot_ss.size(); ++k) elastic_idle(k, true, b);
             std::fprintf(stderr, "saguaro batch: elastic slot %d holds %lld cells: %s\n", b, (long long) upto,
                          slot_mem_note(b).c_str());
@@ -18244,12 +18307,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                 backed = backed && (u.slot_cells < 0 || need <= u.slot_cells) && (hc < 0 || need <= hc);
             }
             if (backed) return 0;
-            int r = slot_fit(b, need, false, quiet);
+            // paul-kv-giveway-164k: a decoding slot's grow gives the expert cache to its working minimum too - an
+            // answer in flight is never ended `length` while a cache can still give way (RULE-context-wins-over-caches)
+            int r = slot_fit(b, need, false, quiet, 0);
             while (r == 1 && strata::core::qsa_host_pin_failed() && ram_reclaim) {   // RAM: idle conversations give theirs
                 const int q = ram_reclaim(b, false);
                 if (q == 2) { ram_short = true; return 2; }   // (no group starts until the pipeline drains)
                 if (q == 1) break;
-                r = slot_fit(b, need, false, quiet);
+                r = slot_fit(b, need, false, quiet, 0);
             }
             if (r == 0) {
                 std::fprintf(stderr, "saguaro batch: elastic slot %d grows at %lld cells: %s\n", b, (long long) need,
@@ -18425,7 +18490,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                 strata::core::qsa_rope_yarn_fit(st, cells)) return true;
             if (!quiet || !give_on || k >= gv.size()) return false;
             strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
-            give(k, std::max<int64_t>(strata::core::qsa_rope_yarn_need(st, cells) - fr, 16));
+            // paul-kv-giveway-164k: a conversation's own rows are K/V - the cache gives to its working minimum for them
+            give(k, std::max<int64_t>(strata::core::qsa_rope_yarn_need(st, cells) - fr, 16), 0);
             return strata::core::qsa_rope_yarn_fit(st, cells);
         };
         // sessions `sess` (every stage) and the drafter's K/V `draft` (null: none), holding `have` cells at plain: to
@@ -21411,12 +21477,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             struct FitNote { std::function<void()> f; ~FitNote() { f(); } } fit_note{[&] { note("room made for the slot (queued reads waited for, groups drained)", t_fit); }};
             if (efit_on) {
                 const std::function<bool(size_t)> busy = [](size_t) { return false; };
-                if (slot_fit(b, n + 1, false, busy) != 0) {
+                if (slot_fit(b, n + 1, false, busy, 0) != 0) {
                     std::string fe;
                     if (adm_quiet && !adm_quiet()) return AdmEnd::fatal;   // (no queued read beside the fit)
                     if (!pipe_drain()) return AdmEnd::fatal;
                     // SAGUARO_ELASTIC_IDLE: with the cards quiet the expert caches give room and the slot keeps what it holds
-                    if (!(eidle_on && slot_fit(b, n + 1, false, all_quiet) == 0)) {
+                    if (!(eidle_on && slot_fit(b, n + 1, false, all_quiet, 0) == 0)) {
                         if (!slot_admit_fit(b, n, fe, adm_keep)) {
                             sl.cached = false;
                             return no_room(fe);
@@ -22247,7 +22313,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             if (efit_on) {   // backed for the whole read now, or the queued way (which may make room)
                 const std::function<bool(size_t)> busy = [](size_t) { return false; };
-                if (slot_fit(b, n + 1 + strata::kernels::kVerifyMaxT, false, busy) != 0) return false;
+                if (slot_fit(b, n + 1 + strata::kernels::kVerifyMaxT, false, busy, 0) != 0) return false;
             }
             std::vector<int32_t> ids(r.ids.begin(), r.ids.end());
             if (sl.cached && !strata::program::slot_ids_continue(ids, sl.ids) && !from_this &&
