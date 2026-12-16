@@ -188,6 +188,15 @@ if(MAYA_ENABLE_CUDA)
     endif()
   endforeach()
   message(STATUS "Saguaro: CUDA enabled, arch ${CMAKE_CUDA_ARCHITECTURES}")
+  # (D-014's unknown-card path, the PTX half: every CUDA target of this build also embeds PTX - a compute image,
+  #  no SASS - for the newest architecture of this list, so a card newer than every architecture named here JIT-
+  #  compiles that PTX at load instead of failing with no kernel image for it.  cmake/cuda_ptx.cmake's helper is
+  #  the rule in one place - the per-target arch filters below (maya-mm3's, saguaro-ik2's, saguaro-ling's,
+  #  engines/qfn's) call it again on their own lists, where a filter can drop the entry: saguaro-ik2's 90 becomes
+  #  90a there, whose compute_90a PTX no newer card can JIT, and the generic 90-virtual beside it is what an
+  #  sm_100-and-newer card compiles.)
+  include(${CMAKE_CURRENT_LIST_DIR}/cmake/cuda_ptx.cmake)
+  maya_cuda_embed_ptx(CMAKE_CUDA_ARCHITECTURES CMAKE_CUDA_ARCHITECTURES)
   # Pascal (sm_6x - a "native" build on a Tesla P40, as saguaro.py's arch_setting() asks for below sm_75): GP102 / GP104
   # cache global loads in L2 only unless the code is compiled to cache them in L1 as well, and the decode's GEMVs - many
   # small loads of weights, scales and the q8_1 activations every warp of a block reads - starve there (Maya-L's Q6_K
@@ -1161,6 +1170,9 @@ int main() {
     if(_mm3_filter AND NOT _mm3_archs)
       message(STATUS "Saguaro: maya-mm3 not built - it needs sm_70 or newer, arch ${_maya_archs}")
     endif()
+    if(_mm3_filter)
+      maya_cuda_embed_ptx(_mm3_archs _mm3_archs)   # (D-014: this engine's own list carries the PTX entry too)
+    endif()
   endif()
   if((MAYA_ENABLE_CUDA AND (_mm3_archs OR NOT _mm3_filter)) OR MAYA_ENABLE_HIP)
     # (a GGUF's weights - tools/mm3/pack_gguf.py, MiniMax's Maya quants: maya-ds4's ggml block-type kernels, src/ds4/ds4_iq,
@@ -1439,6 +1451,12 @@ int main() {
     if(_ik2_filter AND NOT _ik2_archs)
       message(STATUS "Saguaro: saguaro-ik2 not built - it needs sm_60 or newer, arch ${_maya_archs}")
     endif()
+    if(_ik2_filter)
+      # (D-014: the 90 -> 90a mapping above turns a 90-virtual entry into 90a as well (its base is 90), and
+      #  compute_90a PTX is Hopper's alone - no newer card JITs it.  The helper puts the generic entry back:
+      #  an sm_100-and-newer card compiles compute_90, and a 90a card keeps the sm_90a image it was built for.)
+      maya_cuda_embed_ptx(_ik2_archs _ik2_archs)
+    endif()
   endif()
   # (AMD: HIP through include/maya/hip_compat as the other engines - Linux and Windows (Windows: written for it, not
   #  yet built or run on a Windows PC); RDNA's prompt attention and experts on its matrix cores, the prompt's GEMMs on
@@ -1660,6 +1678,9 @@ int main() {
     list(REMOVE_DUPLICATES _ling_archs)
     if(_ling_filter AND NOT _ling_archs)
       message(STATUS "Saguaro: saguaro-ling not built - it needs sm_61 or newer, arch ${_maya_archs}")
+    endif()
+    if(_ling_filter)
+      maya_cuda_embed_ptx(_ling_archs _ling_archs)   # (D-014: this engine's own list carries the PTX entry too)
     endif()
   elseif(MAYA_ENABLE_CUDA AND NOT _ling_os)
     message(STATUS "Saguaro: saguaro-ling not built on Windows (SAGUARO_LING_WINDOWS=OFF)")

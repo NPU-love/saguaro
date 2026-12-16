@@ -71,6 +71,20 @@ else()
   set(GGML_CUDA_FA_QUANTS "f16-f16" CACHE STRING "" FORCE)
 endif()
 
+if(MAYA_VISION_CUDA)
+  # (D-014's unknown-card path, the PTX half - the engine's CMakeLists and strata-vision carry the same rule, from
+  #  the same helper (cmake/cuda_ptx.cmake): the reader's ggml-cuda targets also embed PTX for the newest
+  #  architecture of the list the setup hands them (the engine's archs, saguaro.py's vision build), so a card
+  #  newer than that list JIT-compiles instead of failing with no kernel image for it.  A concrete list only -
+  #  saguaro.py passes the engine's architectures; "native" / "all" cannot be resolved here, CUDA not being
+  #  enabled in this project yet (llama.cpp's subdirectory enables it), and with no list at all ggml-cuda's own
+  #  default - which already carries -virtual entries - stands.)
+  if(DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT CMAKE_CUDA_ARCHITECTURES STREQUAL "")
+    include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/cuda_ptx.cmake)
+    maya_cuda_embed_ptx(CMAKE_CUDA_ARCHITECTURES CMAKE_CUDA_ARCHITECTURES label maya-vision)
+  endif()
+endif()
+
 add_subdirectory(${LLAMA_DIR} llama EXCLUDE_FROM_ALL)
 if(NOT MAYA_VISION_FULL)
   include(${CMAKE_CURRENT_LIST_DIR}/lean.cmake)

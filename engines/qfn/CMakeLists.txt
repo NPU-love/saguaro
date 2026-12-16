@@ -410,6 +410,16 @@ elseif(SAGUARO_ENABLE_CUDA)
     add_compile_definitions(SAGUARO_PRE75_BUILD=1)
   endif()
   message(STATUS "Strata: CUDA enabled, arch ${CMAKE_CUDA_ARCHITECTURES}")
+  # (D-014's unknown-card path, the PTX half - the top-level CMakeLists.txt's same rule, from the same helper
+  #  (this tree's copy, cmake/cuda_ptx.cmake: this tree builds standalone - tools/qfn/build_hip.sh configures it
+  #  directly), for a configure of it alone: every CUDA target here also embeds PTX for the newest architecture of
+  #  this list, so a card newer than every architecture named JIT-compiles that PTX at load instead of failing
+  #  with no kernel image for it.  The top-level build's list already carries the entry, and the call below is
+  #  then a no-op.  The w4a4 unit's own 12x -> 12xa transform reads the list after this: its 120a-virtual is the
+  #  arch-specific PTX that unit is for (a card without that image falls back to W4A8 at run time, as its comment
+  #  says), and the binary's generic newest-arch PTX comes from the engine's own objects.)
+  include(${CMAKE_CURRENT_LIST_DIR}/cmake/cuda_ptx.cmake)
+  maya_cuda_embed_ptx(CMAKE_CUDA_ARCHITECTURES CMAKE_CUDA_ARCHITECTURES label Strata)
   set(_strata_gpu_runtime_target CUDA::cudart)
   set(_strata_gpu_blas_target CUDA::cublas)
   set(_strata_gpu_include_directories ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})

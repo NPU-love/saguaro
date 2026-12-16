@@ -1,6 +1,7 @@
-# tools/ci - the shared quick check of a test box (T1)
+# tools/ci - the shared quick check of a test box (T1), and the compile-only build matrix (D-014)
 
-One script for every helper: `check.sh`. Nobody writes wait loops, lock files or build chains by hand.
+Two scripts, no hand-written build chains: `check.sh`, the T1 quick check below, and `build_matrix.sh`, the
+two-toolchain CUDA build matrix at the end. Nobody writes wait loops, lock files or build chains by hand.
 
     check.sh --tree DIR --config FILE.json --gpus 0[,1,2] [--env K=V]... [--arg "--name value"]... [--drop --name]...
              [--ctx 16384] [--label TEXT] [--lock NAME]... [--target NAME]... [--no-build] [--build-only]
@@ -50,3 +51,31 @@ Layout of `$SAGUARO_CI` (default `~/saguaro-ci`): `check.sh t1.py prompt2k.txt` 
 A new tree on a box that cannot reach the remote: bundle on the other PC, `git -C repo fetch <bundle>
 "refs/heads/*:refs/heads/bx/*"`, then `git -C repo worktree add --detach ../trees/NAME bx/BRANCH`. A tree that only
 moves to another commit (`git -C trees/NAME checkout --detach <commit>`) rebuilds only what changed.
+
+## build_matrix.sh - the two-toolchain build matrix (D-014), compile-only
+
+D-014's "both in CI", the compile half: nothing here runs on a GPU - no ctest, no engine, no nvidia-smi; the card
+runs (12.x on the P40, 13.x on the T4) stay the manager's.
+
+    build_matrix.sh [--tree DIR] [--out DIR] [--only old|new] [--dry] [--jobs N]
+                    [--old-nvcc PATH] [--new-nvcc PATH] [--archs-old LIST] [--archs-new LIST]
+                    [--llama-dir DIR] [--host-compiler CC] [--no-qfn]
+
+One leg per supported toolkit, as D-014 splits them. The **old** leg - the newest CUDA 12.x found, probed as the
+setup probes (PATH, `$CUDA_PATH`, `/usr/local/cuda*`, `/opt/cuda*`) - configures and builds the engines for the
+pre-Turing tier, `--archs-old`'s default `60;61;70` (the P40's 61, the experimental 60, the V100's 70: CUDA 13
+dropped sm_70 and older). The **new** leg - the newest CUDA 13.x - builds `--archs-new`'s default
+`75;80;86;89;90;120` (T4, A100, RTX 30, RTX 40, H100, RTX 50). Each leg is a real `cmake` configure of the tree
+(`MAYA_ENABLE_CUDA=ON`, saguaro-qfn's ExternalProject when a llama.cpp checkout is at `--llama-dir`, else
+`TREE/third_party/llama.cpp`; without one, `-DMAYA_NATIVE_EXPERTS=OFF` and no saguaro-qfn in a real build) plus
+a build of every engine target the arch list can produce - `maya` (saguaro-glm), `maya-ds4`, `maya-hy4`,
+`saguaro-ik2`, `saguaro-ling` (61+), `maya-mm3` (70+), `saguaro-qfn`. `--dry` keeps the configure real and makes
+the build a `-n` dry run - nothing compiles. Build dirs and logs under `--out` (default
+`TREE/scratch/build-matrix`: `<leg>/`, `<leg>-configure.log`, `<leg>-build.log`). A leg whose toolkit is not
+installed is skipped with a warning (`--only` naming it fails); a CUDA 13 toolkit with a pre-Turing `--archs-new`
+is refused up front, as the setup refuses it (`cuda_arch_refusal`). Exit: 0 every leg that could run built,
+3 a leg failed, 64 usage.
+
+Every CUDA target embeds PTX for its newest arch (the CMakeLists' `<max>-virtual` append, the unknown-card
+path), so a card newer than the list JIT-compiles that PTX instead of failing with no image for it - the leg's
+`-gencode` lines carry `arch=compute_<max>,code=compute_<max>` beside the SASS.
