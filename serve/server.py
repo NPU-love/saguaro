@@ -1780,9 +1780,10 @@ def engine_build_stamp(exe=None, config_path=None):
     stamp, or by a hand cmake that handed CMake no stamp)."""
     if exe is None and config_path:
         try:
-            exe = json.loads(Path(str(config_path)).read_text(encoding="utf-8-sig")).get("exe")
-        except (OSError, ValueError):
-            return None
+            cfg = json.loads(Path(str(config_path)).read_text(encoding="utf-8-sig"))
+            exe = cfg.get("exe") if isinstance(cfg, dict) else None   # (a config that is not an object holds no
+        except (OSError, ValueError):                                 #  engine: /health must not die on file
+            return None                                               #  content - it runs on every poll)
     if not exe:
         return None
     rec = build_stamp.stamp_record_for(Path(str(exe)))
