@@ -195,6 +195,7 @@ class BatchAdmitFallback(unittest.TestCase):
                 self.assertFalse([ln for ln in log if ln.startswith("GEN")], log)
                 self.log.write_text("")
 
+    # @rule CTX-1
     def test_a_refusal_with_another_slot_decoding_waits_and_tries_a_slot_again(self):
         """With a request running the memory is coming back: the driver waits for its end (saying so), then tries a
         slot again - the prompt reads again into it - and the answer completes across both admissions, its end the

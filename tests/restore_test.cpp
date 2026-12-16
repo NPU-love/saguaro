@@ -1,3 +1,4 @@
+// @rule PERS-1
 // tests/restore_test.cpp - include/maya/program/restore.hpp, the one restore helper every engine uses: the disk read
 // of a saved conversation on the worker's thread, the request waiting for its own read and nothing else.  Every case
 // runs once per engine's use of it (the table below: its reader, its notify, whether it defers requests, how it

@@ -1,3 +1,5 @@
+// @rule LIFE-10
+// @rule LIFE-11
 // The parked conversations' release policy (include/strata/core/park_policy.hpp): the order entries leave in under
 // a shrinking budget, memory pressure and the idle limit, and what happens to one that is not on disk yet.
 #include "strata/core/park_policy.hpp"

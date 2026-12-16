@@ -1,3 +1,4 @@
+// @rule LIFE-11
 // The release policy carried out on a real conversation cache and session folder (park_release.hpp): entries on disk
 // leave at once, one that is not is written first and stays reachable until its file is there, and only the hard
 // floor drops one unsaved.  CPU only.

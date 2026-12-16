@@ -387,6 +387,7 @@ class CancelWhileWaiting(RoomWaitBound):
 class TooLarge(RoomWaitBound):
     """A prompt that cannot fit even alone gets a clear error that says so and the size, not a wait."""
 
+    # @rule CTX-2
     def test_a_prompt_that_cannot_fit_even_alone_is_refused_with_its_sizes(self):
         eng, said, log = self.start_engine(NO_ROOM, ["--batch", "3"])
         eng.max_context = 100                         # (the engine's context: the conversation outgrows it)
@@ -404,6 +405,7 @@ class TooLarge(RoomWaitBound):
         self.assertNotIn("goes on in the solo session", said.getvalue())   #  outright)
         self.assertFalse(any(eng.slot_busy), "the slot was not given back")
 
+    # @rule CTX-2
     def test_a_prompt_within_the_context_still_waits_and_is_answered(self):
         eng, said, log = self.start_engine(GIVE_ROOM, ["--batch", "3", "--always", "9"])
         eng.max_context = 100

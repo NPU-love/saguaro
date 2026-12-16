@@ -1,3 +1,4 @@
+// @rule LIFE-16
 // P125z: the sticky device-error classifier (include/strata/core/device_error.hpp) - which runtime codes mean
 // the context is POISONED (cudaGetLastError/hipGetLastError keeps returning them and the serve loop must exit)
 // and which are ordinary refusals a serving engine lives through. Pure value checks: no GPU, no device call.
