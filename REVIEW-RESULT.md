@@ -1,31 +1,202 @@
-# REVIEW-RESULT-int-1310e
+# REVIEW-RESULT - p1-hip-compat (pass 2)
 
-MERGE
+MERGE-WITH-NITS
 
-Second pass. The first (4e5233ad74) was FIX-FIRST with one MEDIUM (docs-only) and three INFOs; the two fixes it asked for are verified correct here and INFO-2/INFO-3 are correctly no-action per the first review's own calls. No new findings - no correctness bug, no feature-OFF regression, no nit. The merge is sound.
+Second pass over `git diff 03991d8..HEAD` (HEAD c4bfdb99b3; 7 commits: the four plan steps 06f64c6bc9 /
+21594d7ad6 / 6abcd9de1c / f416d92832, then the fix pass 2ddd3850dd F1 / 8c1af4461d F3 / c4bfdb99b3 FIX-REPORT)
+against PLAN-p1-hip-compat.md, REPORT-p1-hip-compat.md and FIX-REPORT.md. Read-only; REVIEW-RESULT.md is the
+only file written and committed. The first pass (its content was this file's previous, never-committed working
+tree) was FIX-FIRST on F1 - `cudaHostAllocPortable` remapped on the gfx906 path; F1 is fixed (2ddd3850dd) and
+re-verified here, F3's trailing newlines are fixed (8c1af4461d, one nit below), F2/F4/F5 carry the dispositions
+the fix pass states. No new correctness finding: every leg was re-verified in-worktree this pass with the
+reviewer's own probe TU and scripts (scratch/review2/, gitignored), not trusted from the messages. No GPU used:
+no CUDA/HIP test binary, no engine, no nvidia-smi; both configures were given explicit archs so no card is ever
+queried (the top level's `native` default would have).
 
-## The two fixes, verified
+## Findings by severity
 
-MEDIUM-1 (docs/SETTINGS.md): the SAGUARO_RDNA_MALL section now sits at :2781-2793, between the SAGUARO_Q8_PACKED row and "## Ling-3.2-air" (:2795), and is byte-identical to 2eaf33c516:docs/SETTINGS.md:2780-2792 (scripted cmp, 13 lines). The section the rdna-mall-residency branch merged at step 4 and step 6's resolution dropped is back, on the plan's "keep docs/SETTINGS.md rows from both sides" clause - the same tie-break as the SM75 row's 8d7f48128c.
+No major, no minor. Four INFOs, none blocking, no action required before merge.
 
-INFO-1 (engines/qfn/include/strata/kernels/rdna_mall.hpp): the file ends with a newline (tail bytes 6c 0a).
+### INFO-1 (nit, fix-pass accuracy) - F3's cuda_runtime.h restoration left a CR CR LF EOF ending
 
-INFO-2 (the unsynchronised hot_set registry) and INFO-3 (the stubbed test_setup_ds4 run) are left as the first review called them: no action owed, the marks all happen at load before any dispatch, and the stubbed run stands.
+`include/maya/hip_compat/cuda_runtime.h` ends (tail bytes `22 0d 0d 0a`) with `#include "intrinsics.hpp"`
+followed by CR CR LF. The pre-merge file (03991d8) ended `22 0d 0a` (CRLF). The merge (21594d7ad6) dropped the
+final LF, leaving a dangling CR (2ddd3850dd's tail was `22 0d`); F3 (8c1af4461d) then appended `\r\n` - two
+bytes - to a file that already ended in CR, so the result is CR CR LF, not the pre-merge CRLF (restoring it
+exactly needed one byte: append `\n`). FIX-REPORT.md:20's "one byte per file" and "ends `\r\n`, matching ...
+the pre-merge file's own `\r\n` ending" are therefore inaccurate for this file (the other four files got exactly
+one byte each, correctly). Zero functional impact: CR is whitespace to the preprocessor - my -E probe at HEAD
+gives wave32/wave64 byte-identical and gfx906 token-identical (scratch/review2/verify.py), and
+`tools/check_hip_compat.py` is rc 0 at HEAD. Optional one-byte cleanup (drop the extra CR); not owed.
 
-## Merge fidelity, re-verified
+### INFO-2 (nit, report accuracy) - REPORT's "23 new pairs" is now 24
 
-Step 6's tree (a4a758bce0) is byte-identical to the manager's d295b7931e except the +1 SM75 SETTINGS row; the whole tree vs fc6e9fda7d differs only by the excluded hc-fuse content, the agent files, and the two fixes. Every file each of the eight merged tips changed is present at HEAD. The wmma-gfx12-fix branch (the eighth) came in via step 8's cherry-pick (a1f0bb2f65, single parent, ancestor of HEAD, patch-id-verified to the manager's card-1215b tip); HEAD's wmma_gemm.cu is the branch tip e5d69776f1 plus rdna-followup's strata_wmma_gemm_status. The commit structure matches the report: seven merge commits (steps 1-7, one per branch) + step 8's cherry-pick + the three merge fixes (ff0092068e rdna_mall.hpp host pass, b5aba12ee0 generate.cpp brace, 27e2a3f0a2 CMake OBJECT_DEPENDS) + the report. The SM75 row count is 1, the SM61 GRP row reads "on on sm_61", the RDNA_MALL section is present.
+REPORT-p1-hip-compat.md:192-195 claims "the 23 new pairs are exactly the gfx906 set's variants from
+strata_hip.h". That was true when written (6abcd9de1c, pre-F1). At HEAD the merged cuda_runtime.h carries 24
+new (name, value) `#define` pairs vs the base - the 24th is `cudaHostAllocPortable hipHostMallocPortable`, the
+very name F1 restored (verified: pre-F1 merged file 23 new pairs, post-F1 24, the delta exactly that pair).
+The substance holds and I re-verified it independently: all 24 new pairs are strata_hip.h variants (same
+name+args+value), and all 123 pre-merge base pairs survive with identical values (none lost, none changed).
+The count in the report is stale by one; no action owed.
 
-## Correctness
+### INFO-3 (context) - `git diff --check` is not clean over the range, by the file's pre-existing CRLF format
 
-The CPU test binaries and the plan's named modules re-run one at a time, CPU-only, TMPDIR=scratch, the nvidia-smi stubbed for test_setup_ds4: nv_defaults_test / arch_kernel_map_test / arch_defaults_test OK (the sm_61 row prints the six members incl. SAGUARO_SM61_EXPERT_GRP), gen_env_switch_table --check rc 0 (1898 switches), check_pre75 rc 0 (185 sources), check_hip_compat rc 0 (its SyntaxWarning is pre-existing - the file is untouched by this merge), test_repeatable_switches 5, test_settings_doc 5, test_p40_sweep_summary 15, test_drafter_vram 4, test_dspark1214_arms 16, test_drafter_pack_gguf 14, test_ds4_drafter 13, test_setup_ds4 128, serve.test_legacy_env_warn 13 - every count matching REPORT section 3. The first review's correctness spot-checks stand: sm61_grp_precedence's type set {8,12,13,14} is the kernel's compiled branches (Q5_1 excluded as the comment says), the rdna_mall load swaps are value-identical to the get_int_b2 / get_int_b4 / load_int_b2 reads, grp_wins gates exactly the four named branches and is false on HIP / P40 / either switch off, the WMMA gfx12 gate declines to hipBLASLt with GFX12_128 off and the 128x128 kernel's index ranges and 36,864 B LDS check out, dspark1214_arms' parse_facts reads the stderr serve lines with no KEPT/REQ double count and grade() walks --drafting-list's own modes.
+`git diff --check 03991d8..HEAD` reports "trailing whitespace" on every added line of
+`include/maya/hip_compat/cuda_runtime.h` - those are the CRs of the file's CRLF line endings. The base file was
+already CRLF at 03991d8 (`file`: "with CRLF, LF line terminators" - 295 CRLF lines + the one LF line), it is
+the tree's only CRLF source file, the merge preserved CRLF deliberately (REPORT:202-203, :248-249), no
+.gitattributes rule covers it (`git check-attr` unspecified) and no repo gate runs diff --check (no hooks, no
+CI reference). Not a regression and not chargeable to this change; noted so the manager is not surprised by the
+non-clean diff --check.
+
+### INFO-4 (disposition confirmed) - F4's one LF->CRLF line
+
+The base file had exactly one LF-only content line (03991d8's cuda_runtime.h:24,
+`#define cudaDevAttrMaxThreadsPerMultiProcessor ...`), which the merge re-emitted as CRLF (HEAD :44).
+FIX-REPORT.md:22-24's disposition - not changed, because converting it would make the file mixed-ending, and
+the note stands for the report's "content-only" CRLF-diff claim - is sound and I verified it (base: one LF-only
+content line; HEAD: zero). No action.
+
+## The fix pass, verified
+
+- F1 (2ddd3850dd) - CORRECT. `include/maya/hip_compat/cuda_runtime.h:147` now maps
+  `cudaHostAllocPortable -> hipHostMallocPortable` inside the `SAGUARO_HIP_GFX906` branch beside
+  Default/Mapped, and `:151` keeps the base `hipHostAllocPortable` in the `#else` (the diff moves the base line
+  into the else, +2/-1, nothing else touched). The name is live on the gfx906 path
+  (engines/qfn/src/prefill/prefill.cpp:1708,1791,2508,2659; engines/qfn/src/program/generate.cpp:2366,12350,
+  12360,12510; engines/qfn/src/core/verify.cpp; layer.cpp; peer_experts.cpp - all re-grepped). My independent
+  checks confirm the mapping is back on gfx906 and wave32/wave64 are untouched (below).
+- F2 - the probe gap is closed: my own probe TU (scratch/review2/probe_core.cu:51-52) ORs `cudaHostAllocPortable`
+  into the host-alloc flags; gfx906 preprocesses token-identically before/after with it included.
+- F3 (8c1af4461d) - functionally fixed: all five merged headers end with a newline (tails re-checked with od);
+  the four LF files got one byte each; cuda_runtime.h's restoration carries INFO-1's nit.
+- F4 - disposition confirmed (INFO-4).
+- F5 - accepted: the gfx906 build now takes the layer from the repo root
+  (engines/qfn/CMakeLists.txt:313 `${CMAKE_CURRENT_SOURCE_DIR}/../../include/maya/hip_compat`, path arithmetic
+  correct - engines/qfn/../.. is the repo root - with an EXISTS check at :314-317 mirroring the wave32 path's
+  SAGUARO_HIP_COMPAT_DIR, engines/qfn/cmake/hip_backend.cmake:96-102). Intrinsic to the plan's one-layer goal.
+
+## Independent re-verification (all CPU-only, inside the worktree, outputs under scratch/review2/)
+
+Method: gcc's preprocessor with stub `<hip/*>`/`<hipblas/hipblas.h>` headers (no ROCm here, no compiler
+frontend), my own probe TUs covering every name the two pre-merge sets differed on plus the gfx906 set's own
+surface and the shared layer's extras, and a full macro-namespace (`gcc -E -dM`) diff per config. Pre-merge
+sides rebuilt from git (03991d8's include/maya/hip_compat; 06f64c6bc9's deleted engines/qfn copy).
+
+- gfx906 (`-DSAGUARO_HIP_GFX906=1 -D__HIP_PLATFORM_AMD__=1 -D__HIPCC__=1 -D__HIP_DEVICE_COMPILE__=1`):
+  probe_core TOKENS IDENTICAL before/after (the raw diff is whitespace-only). Macro namespace: 0 lost, 0
+  unexplained changed - the only two text-level divergences are the sanctioned `cudaMemcpyToSymbol` /
+  `cudaMemcpyFromSymbol` parameter-name variants (strata's explicit `sym, src` vs the base `symbol, ...`
+  `__VA_ARGS__` form), which expand token-identically for every valid (>= 3-arg) call, as probe_core's
+  identical expansion proves; a 2-arg call would have been ill-formed before the merge too. 23 new macros,
+  every one a pre-merge base-set define with the base value (the additive widening: the copy lacked
+  cuda_runtime_api.h / cuda_profiler_api.h / cuda_bf16.h and the base-only names; REPORT:144-147, :281-285 -
+  confirmed live: probe_extra preprocesses clean against the merged layer under gfx906 and fails to resolve
+  cuda_runtime_api.h against the old copy). Deleted-file define survival: all 160 `#define`s of the five
+  deleted files checked (159 + the self-define), divergences exactly the two sanctioned ones - the
+  `SAGUARO_HIP_GFX906` self-define is supplied by CMake for every source of that build
+  (engines/qfn/CMakeLists.txt:329 `add_compile_definitions` + :323 CUDA::cudart INTERFACE, both re-read).
+- wave32 and wave64: probe_core AND probe_extra BYTE IDENTICAL before/after; macro namespaces identical
+  (0 new, 0 lost, 0 changed). The feature-OFF (CUDA) path is untouched by construction: the headers are
+  HIP-only and the only CMake change sits inside `if(SAGUARO_HIP_GFX906)` (engines/qfn/CMakeLists.txt:306).
+- Text-level: the merged intrinsics.hpp gfx906 device branch is verbatim the deleted strata_hip.h device
+  section (116 = 116 lines); the merged intrinsics.hpp `#else` branch is verbatim the base intrinsics.hpp
+  (206 lines, `#pragma once` moved to the file top); the merged cublas_v2.h `#else` branch is verbatim the
+  base cublas_v2.h (93 lines + the top `#pragma once`) and its gfx906 branch is the deleted qfn cublas_v2.h
+  verbatim (its `strata_hip.h` include becoming the merged `cuda_runtime.h`); cuda_fp16.h and math_constants.h
+  keep both sets. The inline functions (strata_host_alloc, strata_device_get_attribute, cudaInitDevice,
+  cudaFuncGetName, both cudaGraphInstantiate overloads) match their pre-merge texts and are exercised by
+  probe_core.
+- The repo's own HIP syntax check, re-run one at a time: `tools/check_hip_compat.py` rc 0 (its SyntaxWarning
+  is pre-existing - the file is untouched by this diff), `tools.test_hip_compat` Ran 10, OK.
+- Item 4's configures, re-run by the reviewer (configure only, explicit archs, no build):
+  `cmake -S engines/qfn -B scratch/review2/qfn-cuda-cfg -DSAGUARO_ENABLE_CUDA=ON ...` -> "Strata: CUDA
+  enabled, arch 120", rc 0; `cmake -S . -B scratch/review2/top-cuda-cfg -DMAYA_ENABLE_CUDA=ON
+  -DCMAKE_CUDA_ARCHITECTURES=80 ...` -> "Saguaro: CUDA enabled, arch 80", rc 0 - both matching REPORT:216-221.
+  Both parse the edited gfx906 block (its `find_package(hip)` runtime needs a ROCm host - owed to the manager).
+- Inventory completeness (item 1), swept independently: the only files outside the merged layer and
+  include/maya/sycl_compat/ carrying `#define cuda*` are engines/qfn/include/strata/core/guarded_waits.hpp
+  (the wait-guard remap on both backends) and engines/qfn/include/strata/hip_qfn_post.h (the WDDM
+  cudaMemGetInfo remap, `#undef`+redefine, map-independent) - both listed and kept with reasons
+  (REPORT:57-62, :72-73); src/ds4/ds4_peer_cuda_compat.cuh is the reverse direction (REPORT:69-71). The
+  deleted copy's directory is gone from the tree (engines/qfn/include/strata/platform/ has no hip_compat),
+  engines/ holds only qfn, and no live reference to the deleted path remains (only the new headers' history
+  comments).
+
+## Plan conformance (binding)
+
+No PLAN-UPDATE or RCA exists (none on disk, none in git history), so the binding items are the plan's four plus
+the report requirement:
+
+| plan item | status |
+|---|---|
+| 1. find every CUDA->HIP shim, list with file:line | DONE - 06f64c6bc9 (REPORT section 1); completeness re-swept independently (above) |
+| 2. merge into ONE header every engine includes; delete the copies | DONE - 21594d7ad6. The plan's example path (src/gpu/hip_compat.h) is not usable literally - the interception mechanism needs the file NAMES cuda_runtime.h / cublas_v2.h / cuda_fp16.h / math_constants.h on the include path - so "one header" landed as one layer in one directory (include/maya/hip_compat/) with one entry per include name, taken by the root HIP build (force-include, cmake/hip_backend.cmake:141-145), qfn's wave32 build (force-include, engines/qfn/cmake/hip_backend.cmake:145-155) and    qfn's gfx906 build (include path, engines/qfn/CMakeLists.txt:313-329); the qfn copy is deleted. The deviation from the example path is disclosed (REPORT:86-89) and sound |
+| 3. no behaviour change: same calls, via the repo's HIP syntax check (no ROCm here) | DONE - 6abcd9de1c (REPORT section 3); re-verified independently above (check_hip_compat rc 0, test_hip_compat 10 OK, -E probe byte/token-identical all three configs). The plan's "2 representative .cu files" cannot be preprocessed without ROCm/nvcc (their engine/toolkit includes cannot be satisfied); the plan's stated alternative - explain why only names moved, using the repo's HIP syntax check - is what the report does, and the probe covers the same four entries and call surface |
+| 4. CUDA configure still passes | DONE - f416d92832 (REPORT section 4); both configures re-run by the reviewer, rc 0, messages matching |
+| REPORT maps 1-4 to commits, "Rules checked" | DONE - REPORT's step->commit map (:287-294, all four shas verified against git) and section 5 (:228-249) |
+
+No required item is missing or deferred by the coder. No test changed from "answered" to "refused/fails" and no
+assertion was weakened (REVIEW-BRIEF.md:12): the only test-file change in the diff is a comment repoint
+(engines/qfn/tests/core/device_error_test.cpp:5-7); tools/check_hip_compat.py and tools/test_hip_compat.py are
+untouched and pass; the merge adds no suite test (the -E probe is migration evidence in gitignored scratch/,
+which is the right shape for a no-behaviour-change proof).
 
 ## Hygiene
 
-serve/qfn_engine.py, serve/server.py, saguaro.py and serve/qfn_config.py are byte-identical to int-1310d (empty diff; the no-hand-edit rule owed nothing); serve/env_switches.py is the only serve/ change (+3 names in sort order). git diff --check clean. No secrets; the only absolute path in the diff is the sanctioned venv python in a test docstring. Tracked agent files: only FIX-REPORT.md and REVIEW-RESULT.md (the house pattern); REPORT-int-1310e.md and PLAN-int-1310e.md stay untracked past the shared exclude.
+- Locks / threads / stdout interleaving: not engaged - the diff is headers (macros and inline functions,
+  compile-time), CMake and comments; no runtime code, no I/O, no concurrency surface.
+- Generated file: serve/qfn_engine.py untouched (serve/ is not in the diff); the no-hand-edit rule owed
+  nothing.
+- No paths outside the repo in any code change (grep over the diff: no absolute paths; the CMake uses
+  `${CMAKE_CURRENT_SOURCE_DIR}`-relative paths). The REPORT's one absolute path, /usr/local/cuda/bin/nvcc
+  (REPORT:211, :241-243), is a toolchain probe of the same kind as `which cmake`, disclosed; my configure
+  re-runs used the same.
+- No secrets (scan over the diff: the only hits are the words "token"/"token stream" in prose).
+- Commit structure: each numbered plan item is one commit, matching the report's map; the fix pass is three
+  named-path commits (F1, F3, FIX-REPORT); no `git add -A`; no Co-Authored-By / Claude-Session / Assisted-by
+  lines (grep over the range's bodies: 0); no git stash.
+- REVIEW-RESULT.md is tracked and not ignore-excluded (plain `git add`; PLAN-p1-hip-compat.md is the ignored
+  untracked agent file, the house pattern).
 
-## GPU owed to the manager
+## Rules checked
 
-REPORT section 5's nine items stand verbatim, nothing added - both fixes are docs/whitespace-only, no card run owed.
+Rules checked: none touched. (plans/arch-next/SPEC-saguaro.md and tools/review_lint.py are not on this branch -
+verified absent - so no SPEC rule ids apply and the lint could not be run; this review is written to satisfy
+its shape: verdict line first, findings by severity, the plan-conformance table with every item marked, and
+this line.)
 
-REVIEW-RESULT.md the only file written and committed (force-added past the shared info/exclude that names it, the house way); no code edited, nothing else staged; no GPU, no engine, no nvidia-smi but the stub; no sub-agents; no questions asked; relative paths only; no git stash, no git add -A; no attribution lines.
+## GPU work owed to the manager (none was run here)
+
+REPORT section 6 / FIX-REPORT's list stands verbatim, nothing retracted:
+
+1. `tools/hip_syntax_check.py`'s compiler pass on mortar (needs ROCm): the full HIP source set, gfx1201 and
+   gfx1100 (its defaults), and a wave64 pass (`-DMAYA_HIP_WAVE64`, e.g. gfx90a).
+2. The gfx906 branch's configure + build + tests on a gfx906 box - it has never been compiled by a real
+   compiler (no ROCm here; the -E probe is text-level). This now includes: a compile of the
+   `cudaHostAllocPortable` call sites (prefill.cpp, generate.cpp, verify.cpp, layer.cpp, peer_experts.cpp)
+   against `hipHostMallocPortable` - exactly what F1 restored - and confirmation that the dropped
+   strata_hip.h self-define of `SAGUARO_HIP_GFX906` is indeed supplied to every source by CMake
+   (engines/qfn/CMakeLists.txt:323, :329) in that build, then the engine's gfx906 tests
+   (native_grouped_fused_parity, gfx906_gdn_rec_head, the gfx906 hip_router_fast - REPORT:256-260).
+3. The root HIP build + HIP ctest set on mortar (wave32): the merged cuda_runtime.h / intrinsics.hpp are
+   force-included into every source there, so a full build is the real confirmation of the byte-identical
+   claim; G1 on the fixed prompt set if the build differs from a pre-merge build in anything but the layer.
+4. Optional: a routine CUDA build on mangonel/paulish (the merge does not touch the CUDA path; configure is
+   re-verified rc 0 both trees, so this is belt-and-braces).
+5. Reviewer's note (confirmation, not owed): qfn's own wave32 HIP build (SAGUARO_ENABLE_HIP) also consumes the
+   merged headers - force-included via engines/qfn/cmake/hip_backend.cmake, and
+   engines/qfn/tests/hip/intrinsics.cpp:3 / lane_xor_test.cpp:4 include the merged intrinsics.hpp directly -
+   so a qfn wave32 HIP build+test pass would confirm that path on a real compiler too. Its preprocessing is
+   proven byte-identical here, so this is confirmation rather than obligation.
+
+## Run record
+
+Unattended, no questions asked, no sub-agents; every step done in one session. Relative paths only for every
+file read/written/listed (the two configure commands' build dirs are under scratch/review2/; the nvcc path is
+the disclosed toolchain probe); nothing outside the worktree touched; no `cd`, no `git stash`, no
+`pkill`/`pgrep -f`, no `git add -A`. No GPU, no engine, no nvidia-smi; the only checks run were the
+plan-named ones (check_hip_compat, test_hip_compat, one at a time, TMPDIR=scratch) and item 4's two
+configures, CPU-only. My temp files and outputs are under scratch/review2/ (gitignored; nothing committed
+from it). REVIEW-RESULT.md is the only file written; no code edited, nothing else staged. No attribution
+lines.
