@@ -19,8 +19,11 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.10-rc3 (unreleased)
+### Saguaro 1.3.10-rc4 (unreleased)
 
+- **Fixed: one conversation could be charged twice for VRAM** when its next turn came back for the batch slot that
+  still held its last turn: the slot's old copy now gives way first (saved, then released), so a long conversation
+  on a single 24 GB card keeps growing instead of being refused around 180K tokens.
 - **Fixed (Mac): a long conversation could be refused at about half its configured context** once the engine's
   memory passed its footprint cap. The K/V now grows past the cap up to `--max-context` (macOS compresses and swaps,
   slower, not stopped), and the load checks that every slot's K/V at the configured context can be mapped, failing
