@@ -414,7 +414,7 @@ class EngineSourcePins(unittest.TestCase):
         i_save = body.find('persist_slot(j, false, {}, false, "it gives its VRAM to another conversation", true)')
         i_trim = body.find("(void) strata::core::session_slot_fit(u, 1, true);")
         i_zero = body.find("strata::core::session_zero(u, g, nullptr, nullptr);")
-        i_bidle = body.find('std::printf("BIDLE %d\\n", j);')
+        i_bidle = body.find('strata::platform::protocol_printf("BIDLE %d\\n", j);')
         i_refill = body.find("elastic_idle(q, false, -1);")   # (q1-rc3-fixes: settle only, no take-back)
         self.assertGreater(i_save, 0)
         self.assertLess(i_save, i_trim)           # (saved before it is parked: no loss)
@@ -444,7 +444,7 @@ class EngineSourcePins(unittest.TestCase):
         ends the process; only a living context is told it ran out of memory) - the park's own sync failure
         answers as ram_reclaim's, into that same check."""
         i_sticky = self.src.find('strata::core::device_fatal_if_sticky("solo_vram_fit before the request");')
-        i_err = self.src.find('std::printf("ERR no VRAM is left for this request\'s context (%lld tokens)\\n", '
+        i_err = self.src.find('strata::platform::protocol_printf("ERR no VRAM is left for this request\'s context (%lld tokens)\\n", '
                               '(long long) (n + max_new));')
         self.assertGreater(i_sticky, 0)
         self.assertGreater(i_err, 0)

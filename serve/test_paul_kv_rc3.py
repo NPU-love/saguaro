@@ -236,7 +236,7 @@ class EngineSourcePins(unittest.TestCase):
         i_fit = self.src.find("const bool solo_fits = !solo_vram_fit || solo_vram_fit(std::min<int64_t>(o.max_context, "
                               "n + max_new + 64), solo_pin);")
         i_clear = self.src.find("admit_give = strata::program::AdmitGive::Never;", i_fit)
-        i_err = self.src.find('std::printf("ERR no VRAM is left for this request\'s context (%lld tokens)\\n", '
+        i_err = self.src.find('strata::platform::protocol_printf("ERR no VRAM is left for this request\'s context (%lld tokens)\\n", '
                               '(long long) (n + max_new));')
         self.assertTrue(0 < i_set < i_fit < i_clear < i_err)
         self.assertIn("admit_slot = -1;\n            admit_give = strata::program::AdmitGive::Never;", self.src)
