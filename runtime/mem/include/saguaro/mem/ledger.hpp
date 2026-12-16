@@ -14,6 +14,7 @@
 #include "saguaro/mem/backend.hpp"
 #include "saguaro/mem/types.hpp"
 
+#include <array>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -243,6 +244,18 @@ public:
         int slot = slot_of(where, dev, kNoNode);
         if (slot < 0) return 0;
         return reserved_[slot].load(std::memory_order_relaxed);
+    }
+
+    // The current bytes per owner, summed across every slot (p2-reconcile: the leak detector's input -
+    // an owner whose bytes only grow across idle periods). Lock-free reads (ARCH 2.1).
+    void owner_totals(std::array<uint64_t, static_cast<size_t>(Owner::kOwnerCount)>& out) const {
+        for (size_t o = 0; o < out.size(); ++o) {
+            uint64_t sum = 0;
+            for (int slot = 0; slot < kSlots; ++slot) {
+                sum += cur_[o][slot].load(std::memory_order_relaxed);
+            }
+            out[o] = sum;
+        }
     }
 
     uint64_t backed(Where where, int dev) const {
