@@ -14,8 +14,10 @@ arrived - and a conversation identity to pair them by.  The two sources give the
               server's lines through StampedStdout + tee_server_log and the engine's stderr through StampedLog,
               serve/logctx.py).  A reply end is a "[saguaro] done: N tokens in T s (R tok/s) (finish, cancel=X)"
               line (serve/server.py's done print; tools/soak_report.py's DONE_RE reads the same shape); the
-              request's arrival is the stamp minus T (the line's own duration is arrival-to-end, serve/server.py's
-              `el = now - my_started`).  The pairing identity is the request tag a line may carry,
+              request's arrival is read as the stamp minus T, but T is engine-take-to-end, not arrival-to-end
+              (serve/server.py's `el = now - my_started`, my_started reassigned at :8069 to status["started"],
+              set at :8048-8049 where the engine took the request, after any queue wait), so a queued request's
+              arrival reads late by its queue wait.  The pairing identity is the request tag a line may carry,
               `[req <id> conv <key> slot <n>] ` (serve/logctx.py's tags()): done lines of one conversation share
               its conv key.  NOTE: the build in this tree does NOT write those tags - serve/server.py never calls
               logctx.begin() (the wiring - 9ee849e940, 2026-10-22 - never landed on this branch's first-parent

@@ -68,9 +68,13 @@ serve/qfn_engine.py and serve/server.py lands:
   qwen4, deepseek-v41-flash -> deepseek); `--family` overrides.  One log is one model unless a
   `model switch:` line intervenes - the tool does not split on it (open question 4).
 
-In log mode (tagged logs, if a deployment ever writes them) the next request's arrival is the next done line's
-stamp minus its own duration (the line's T is arrival-to-end: serve/server.py's `el = now - my_started`, with
-my_started at :7997) - whole seconds, so +/- 0.5 s per gap; record mode has no such rounding.
+In log mode (tagged logs, if a deployment ever writes them) the next request's arrival is read as the next done
+line's stamp minus its own duration - whole seconds, so +/- 0.5 s per gap - but that duration measures
+engine-take-to-end, not arrival-to-end: T is `el = now - my_started` (serve/server.py:8618) and my_started is
+reassigned at :8069 to status["started"], set at :8048-8049 where the ENGINE took the request, after any queue
+wait (:8054-8056).  So the log-mode arrival is the engine-take time - late by the queue wait for a queued
+request (the turn record's `time` is the true arrival, `stat.queued_at`, :5651/:5667); record mode carries no
+such shift and no rounding.
 
 Example output (a smoke run over a synthetic tagged log; the real runs print the same shape):
 
