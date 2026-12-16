@@ -19,6 +19,9 @@
 //   * Tile variants:
 //       1. gemm_wmma_64x64_4w: 4 waves (128 threads), 64T x 64N x 16K tile, double-buffered LDS for W.
 //       2. gemm_wmma_16x16_1w: 1 wave (32 threads), 16T x 16N x 16K tile, zero LDS/barriers, for small T/N.
+//       3. gemm_wmma_gfx12_128x128: 8 waves (256 threads), 128T x 128N x 64K tile, gfx12 only, opt-in
+//          SAGUARO_WMMA_GFX12_128=1 (PLAN-wmma-gfx12-fix step 2; the 128x256 kernel it succeeds off the path
+//          spilled - the count in its note below).
 
 #include "wmma_gemm.h"
 
@@ -339,29 +342,38 @@ __global__ void gemm_wmma_64x64_4w(
     store_acc(c_acc3, n_tile + 48);
 }
 
+// The gfx12 128x256 large-tile kernel (rdna-followup step 2, ce3704ed54 - the S23-class tiling with the gfx12
+// lane layout) was here; PLAN-wmma-gfx12-fix step 1 takes it off gfx12's path and out of the file: mortar's
+// rocprofv3 (12-15, RX 9070 XT, 16K read) measured gemm_wmma_gfx12_128x256<f16> at VGPR 256 + SCRATCH 956 B/lane
+// and LDS 55,296 B - the per-lane live set (the acc[4][4]'s 128 VGPR + the 12 staging uint4's 48 + the a0..a3 /
+// b0..b3 fragments' 64, before the addresses and the loop state) does not fit the 256-VGPR budget, so the rest
+// spilled to scratch - 150 launches 7.54 s where hipBLASLt's MT128x128x32_MI16x16x1 does the same GEMMs in
+// 0.318 s with no scratch, and the read went 3.23 -> 11.06 s.  The dispatch's gfx12 gate below now declines the
+// shapes the kernel took (hipBLASLt answers them); the 64x64 / 16x16 kernels and every other arch's routing are
+// unchanged.  Step 2's opt-in 128x128 successor (SAGUARO_WMMA_GFX12_128) carries the register count that fits.
+
 // ===========================================================================
-// Variant 3 (PLAN-rdna-followup step 2): the S23-class tiling for gfx12 (RDNA4), the dense path's large shapes.
-// The 64x64_4w tile above is too small to beat hipBLASLt on these cards - 32 FLOP a byte (a block reads 64 rows
-// of X and 64 of W per 16 k and computes 64 x 64 x 16), one barrier per 16 k, the next W tile only double-
-// buffered in LDS, no grouped block order - and the -53 % the mortar card load measured against hipBLASLt is that
-// tiling, not the matrix cores (the gfx12 lane layout above is the one rdna_wmma.hpp and qsa_select.cu carry, and
-// the parity test's 4-ULP bar holds on gfx1201).  This is pfg::kernel_bk64's design - the one that measured
-// 38.0 -> 41.3 TFLOPS against tuned hipBLASLt's 25-27 on gfx1151 (s23/gemm_probe11.hip) - with the gfx12 pieces:
-// the _gfx12 intrinsics through WmmaTraits (each lane gives 8 of the k-step's 16 values), the result rows through
-// wmma_out_row (a lane's 8 consecutive rows), and the X / W strides the dense dispatch guarantees (K, contiguous).
-// 128 x 256 blocks (85 FLOP a byte), BK 64 in one LDS tile (54 KiB of the 64 KiB a wave32 workgroup may claim)
-// with the next slab in 12 named staging registers (2 barriers a slab, the loads in flight under the sums), 8
-// waves of 64 x 64, grouped tile order (8 row tiles sweep all column tiles: the weights stream from DRAM once per
-// group).  FP32 accumulation in another k order than hipBLASLt: rounding-level (the KL gate, tools/qfn/kl.py,
-// before any default move).  Gated to gfx12 at build (SAGUARO_WMMA_GFX12 - a gfx11-only build's pass compiles the
-// body empty) and at run time (strata_wmma_gfx12_device): the dispatch below launches it only on a gfx12 card.
+// Variant 3 (PLAN-wmma-gfx12-fix step 2, opt-in SAGUARO_WMMA_GFX12_128=1): the removed 128x256 kernel's design
+// with the column tile halved, so the per-lane live set fits the 256-VGPR budget - no scratch.  The 128x256's
+// count did not: acc[4][4]'s 128 VGPR + the 12 staging uint4's 48 + the eight a / b fragments' 64 = 240 before
+// the addresses and the loop state (rocprofv3 on mortar's RX 9070 XT: VGPR 256 + SCRATCH 956 B/lane).  Here:
+// 128 x 128 blocks, BK 64 in one LDS tile (sA + sB = 36,864 B of the 64 KiB a wave32 workgroup may claim) with
+// the next slab in 8 named staging registers (2 barriers a slab, the loads in flight under the sums), 8 waves of
+// 64 x 32, grouped tile order (GM 8: 8 row tiles sweep all column tiles, the weights stream from DRAM once per
+// group).  Per-lane count: the accumulators acc[4][2]'s 64 VGPR + the staging's 32 VGPR + the six a / b
+// fragments' 48 = 144, before the addresses and the loop state - inside 256 with room.  The plan's "128x128x32"
+// names hipBLASLt's tile (MT128x128x32_MI16x16x1); the register budget does not depend on BK and BK 64 halves
+// the barriers per k (kernel_bk64's own slab, kernel_hcdown's proven 128 x 128 shape), so BK 64 is what ships.
+// FP32 accumulation in another k order than hipBLASLt: rounding-level (the KL gate, tools/qfn/kl.py, before any
+// default move).  Gated to gfx12 at build (SAGUARO_WMMA_GFX12 - a gfx11-only build's pass compiles the body
+// empty), at run time (strata_wmma_gfx12_device) and on the sub-switch: off by default, for the card A/B only.
 // ===========================================================================
 template <typename ElemT>
-__global__ void __launch_bounds__(256) gemm_wmma_gfx12_128x256(
+__global__ void __launch_bounds__(256) gemm_wmma_gfx12_128x128(
     const uint16_t* __restrict__ X, const uint16_t* __restrict__ W, float* __restrict__ Y,
     int64_t T, int64_t N, int64_t K, int64_t ldy, int accumulate) {
 #if defined(__gfx1200__) || defined(__gfx1201__)
-    constexpr int BM = 128, BN = 256, BK64 = 64, LDK64 = BK64 + 8, WN = 64, GM = 8;
+    constexpr int BM = 128, BN = 128, BK64 = 64, LDK64 = BK64 + 8, WN = 32, GM = 8;
     using traits = WmmaTraits<ElemT>;
     using frag_t = typename traits::vec_t;
     __shared__ __align__(16) ElemT sA[BM][LDK64];
@@ -383,25 +395,22 @@ __global__ void __launch_bounds__(256) gemm_wmma_gfx12_128x256(
         const int64_t row = n0 + r < N ? n0 + r : N - 1;
         return *reinterpret_cast<const uint4*>(W + row * K + k0 + 8 * sq);
     };
-    uint4 ra0, ra1, ra2, ra3, rb0, rb1, rb2, rb3, rb4, rb5, rb6, rb7;
+    uint4 ra0, ra1, ra2, ra3, rb0, rb1, rb2, rb3;
     auto load = [&](int k0) {
         ra0 = ldA(k0, sr); ra1 = ldA(k0, sr + 32); ra2 = ldA(k0, sr + 64); ra3 = ldA(k0, sr + 96);
         rb0 = ldB(k0, sr); rb1 = ldB(k0, sr + 32); rb2 = ldB(k0, sr + 64); rb3 = ldB(k0, sr + 96);
-        rb4 = ldB(k0, sr + 128); rb5 = ldB(k0, sr + 160); rb6 = ldB(k0, sr + 192); rb7 = ldB(k0, sr + 224);
     };
     auto store = [&]() {
         *reinterpret_cast<uint4*>(&sA[sr][8 * sq]) = ra0; *reinterpret_cast<uint4*>(&sA[sr + 32][8 * sq]) = ra1;
         *reinterpret_cast<uint4*>(&sA[sr + 64][8 * sq]) = ra2; *reinterpret_cast<uint4*>(&sA[sr + 96][8 * sq]) = ra3;
         *reinterpret_cast<uint4*>(&sB[sr][8 * sq]) = rb0; *reinterpret_cast<uint4*>(&sB[sr + 32][8 * sq]) = rb1;
         *reinterpret_cast<uint4*>(&sB[sr + 64][8 * sq]) = rb2; *reinterpret_cast<uint4*>(&sB[sr + 96][8 * sq]) = rb3;
-        *reinterpret_cast<uint4*>(&sB[sr + 128][8 * sq]) = rb4; *reinterpret_cast<uint4*>(&sB[sr + 160][8 * sq]) = rb5;
-        *reinterpret_cast<uint4*>(&sB[sr + 192][8 * sq]) = rb6; *reinterpret_cast<uint4*>(&sB[sr + 224][8 * sq]) = rb7;
     };
-    v8fp32 acc[4][4];
+    v8fp32 acc[4][2];
 #pragma unroll
     for (int i = 0; i < 4; ++i)
 #pragma unroll
-        for (int j = 0; j < 4; ++j) acc[i][j] = v8fp32{0, 0, 0, 0, 0, 0, 0, 0};
+        for (int j = 0; j < 2; ++j) acc[i][j] = v8fp32{0, 0, 0, 0, 0, 0, 0, 0};
     load(0);
     store();
     __syncthreads();
@@ -413,13 +422,10 @@ __global__ void __launch_bounds__(256) gemm_wmma_gfx12_128x256(
         for (int ks = 0; ks < BK64; ks += 16) {
             const frag_t a0 = traits::frag(&sA[ar][ks]), a1 = traits::frag(&sA[ar + 16][ks]),
                          a2 = traits::frag(&sA[ar + 32][ks]), a3 = traits::frag(&sA[ar + 48][ks]);
-            const frag_t b0 = traits::frag(&sB[br][ks]), b1 = traits::frag(&sB[br + 16][ks]),
-                         b2 = traits::frag(&sB[br + 32][ks]), b3 = traits::frag(&sB[br + 48][ks]);
+            const frag_t b0 = traits::frag(&sB[br][ks]), b1 = traits::frag(&sB[br + 16][ks]);
 #define G12_ROW(i, a)                                                                                                 \
     acc[i][0] = traits::mma(a, b0, acc[i][0]);                                                                        \
-    acc[i][1] = traits::mma(a, b1, acc[i][1]);                                                                        \
-    acc[i][2] = traits::mma(a, b2, acc[i][2]);                                                                        \
-    acc[i][3] = traits::mma(a, b3, acc[i][3]);
+    acc[i][1] = traits::mma(a, b1, acc[i][1]);
             G12_ROW(0, a0) G12_ROW(1, a1) G12_ROW(2, a2) G12_ROW(3, a3)
 #undef G12_ROW
         }
@@ -432,7 +438,7 @@ __global__ void __launch_bounds__(256) gemm_wmma_gfx12_128x256(
 #pragma unroll
     for (int i = 0; i < 4; ++i)
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
+        for (int j = 0; j < 2; ++j) {
             const int n = n0 + WN * wn + 16 * j + l16;
             if (n >= N) continue;
 #pragma unroll
@@ -465,14 +471,30 @@ static inline bool strata_wmma_gemm_dispatch(const uint16_t* X, const uint16_t* 
     hipStream_t s = static_cast<hipStream_t>(stream);
 
 #if defined(SAGUARO_WMMA_GFX12)
-    // The S23-class tiling (gemm_wmma_gfx12_128x256 above): the dense path's large shapes on a gfx12 device -
-    // the build's gfx12 pass AND the device's arch (a gfx11-only build's pass compiles the body empty, and the
-    // runtime gate keeps it from launching anywhere but a gfx12 card).  The shape gates are kernel_bk64's own
-    // regime on gfx1151 (T >= 64, N >= 1024, K a multiple of 64); every other shape keeps the two kernels below.
+    // PLAN-wmma-gfx12-fix step 1: the dense path's large shapes on a gfx12 device (the build's gfx12 pass AND the
+    // device's arch - the same gates the removed 128x256 kernel carried: T >= 64, N >= 1024, K a multiple of 64)
+    // decline here, so hipBLASLt answers them: rocprofv3 on mortar's RX 9070 XT (12-15) measured that kernel
+    // spilling (VGPR 256 + 956 B/lane of scratch; the accumulators alone are 128 VGPR - see the note above the
+    // dispatch), 150 launches 7.54 s on a 16K read against hipBLASLt's MT128x128x32_MI16x16x1's 0.318 s.  Every
+    // other shape keeps the two kernels below, and every other arch's routing is untouched.  Step 2's opt-in
+    // SAGUARO_WMMA_GFX12_128=1 puts the 128x128 kernel - whose per-lane live set fits the VGPR budget (the
+    // count above the kernel and in the REPORT) - back on these shapes for the card A/B.
     if (strata_wmma_gfx12_device() && T >= 64 && N >= 1024 && K % 64 == 0) {
-        const unsigned grid = (unsigned) (((T + 127) / 128) * ((N + 255) / 256));
-        gemm_wmma_gfx12_128x256<ElemT><<<grid, 256, 0, s>>>(X, W, Y, T, N, K, ldy, beta == 1.0f ? 1 : 0);
-        return hipGetLastError() == hipSuccess;
+        // SAGUARO_WMMA_GFX12_128 (PLAN-wmma-gfx12-fix step 2, opt-in, default off): the 128x128 successor.
+        // Off - the default - the regime declines to hipBLASLt as step 1 left it; on, the kernel takes the
+        // shapes (the same gates it was measured under: T >= 64, N >= 1024, K % 64 == 0) and the launch's
+        // error goes back through hipGetLastError (the PF dispatch's convention), so a failed launch reports
+        // false rather than returning garbage.
+        static const bool g12_128_on = [] {
+            const char* v = std::getenv("SAGUARO_WMMA_GFX12_128");
+            return v && v[0] != 0 && v[0] != '0';
+        }();
+        if (g12_128_on) {
+            const unsigned grid = (unsigned) (((T + 127) / 128) * ((N + 127) / 128));
+            gemm_wmma_gfx12_128x128<ElemT><<<grid, 256, 0, s>>>(X, W, Y, T, N, K, ldy, beta == 1.0f ? 1 : 0);
+            return hipGetLastError() == hipSuccess;
+        }
+        return false;
     }
 #endif
     if (T >= 32 && N >= 32) {
