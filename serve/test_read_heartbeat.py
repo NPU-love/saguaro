@@ -416,7 +416,12 @@ class LiveEverySecond(unittest.TestCase):
 
 class EngineSideContract(unittest.TestCase):
     """The engine's side of the protocol: generate.cpp prints exactly the format the driver parses (the two
-    trees checked against each other, as test_dashboard does for the other QFN lines)."""
+    trees checked against each other, as test_dashboard does for the other QFN lines).
+
+    (P1 item 7: the driver's, the server's and the page's halves of this protocol were source-text pins over
+    qfn_engine.py / server.py / monitor.js; they are gone - DriverReadLive above runs the real _rhb over fake
+    lines, LiveEverySecond runs the real Service.metrics() over fake RHB lines, and
+    test_dashboard.PageLogic.test_a_reading_row_shows_its_staging_and_the_new_tokens renders the Now card.)"""
 
     def test_the_engine_prints_the_documented_fields(self):
         cpp = (ROOT / "engines" / "qfn" / "src" / "program" / "generate.cpp").read_text(encoding="utf-8")
@@ -432,23 +437,6 @@ class EngineSideContract(unittest.TestCase):
         self.assertIn('" pos0=%lld chunk=%lld slot=%d\\n"', cpp)
         self.assertIn("at most one line per ~0.23 s", cpp)
         self.assertIn("stage_ms=%.1f", cpp)          # PP / RDONE / BRP / BRA carry it too (the finished figures)
-
-    def test_the_driver_keeps_the_heartbeat_per_reader(self):
-        for rel in ("serve/qfn_engine.py",):
-            text = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("def _rhb(self, line):", text)
-            self.assertIn('self.read_live = {"solo": None, "slots": {}}', text)
-
-    def test_the_server_marks_the_heartbeat_fields_on_the_live_view(self):
-        text = (ROOT / "serve" / "server.py").read_text(encoding="utf-8")
-        for field in ("read_stage", "read_done", "read_new", "read_reused", "read_states"):
-            self.assertIn(f'"{field}"', text)
-        js = (ROOT / "serve" / "web" / "monitor.js").read_text(encoding="utf-8")
-        self.assertIn("read_states", js)
-        # M1 (the Monitor redesign): the stage no longer builds a sentence in the Throughput label - the read's
-        # row in the Now card says "staging" and shows its done/new, and the Prefill slot keeps a "–" until it reads
-        self.assertIn("staging · ", js)
-        self.assertNotIn("cached · reading", js)
 
 
 if __name__ == "__main__":
