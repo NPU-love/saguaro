@@ -11427,9 +11427,25 @@ def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Pat
     # T4 configs run it; --parallel N says, and a config written before keeps its value on a several-cards layout
     par = (getattr(a, "parallel", None) or (old.get("parallel") if len(pc["gpus"]) > 1 else None)
            or (2 if len(pc["gpus"]) > 1 else 1))
-    if not hip:   # (AMD forces lean slots: no VRAM budget for a slot's K/V to fail against)
-        qfn_parallel_slot_check(Q.shown("qfn", quant), int(par), ctx, QF.KV_BYTES, len(pc["gpus"]),
-                                {**lay["env"], **(old.get("env") or {}), **parse_env(a.env)})
+    if not hip and pc.get("backend") != "metal":   # (AMD forces lean slots: no VRAM budget for a slot's K/V to fail
+        #  against; Metal's engine forces lean slots too - generate.cpp's elastic_slots_mode)
+        # paul-kv-giveway-164k step 5: the expert cache's give-way room on this one card - what the auto-sized
+        # cache can hand the slot budget when a conversation's K/V needs it (the engine evicts experts down to its
+        # working minimum at admission: slower, never refused).  The cache takes what is free after the must-stay
+        # part (the dense weights, the resident K/V window, the activations, the reserve) and the slot budget made
+        # at load; all of it is give-way room (qfn_fit's constants, the engine's own sizing).
+        slot_env = {**lay["env"], **(old.get("env") or {}), **parse_env(a.env)}
+        give_mib = None
+        if len(pc["gpus"]) == 1:
+            try:
+                slot_budget = int(str(slot_env.get("SAGUARO_ELASTIC_SLOTS_MIB") or QFN_SLOT_BUDGET_MIB))
+            except ValueError:
+                slot_budget = QFN_SLOT_BUDGET_MIB
+            give_mib = int(max(0.0, float(pc["gpus"][0].get("vram_gb") or 0) - QF.dense_gib(quant)
+                               - QF.kv_vram_gib(int(lay["kv_resident"])) - QF.ACTIVATIONS_GIB - QF.RESERVE_GIB
+                               - max(0, slot_budget) / 1024.0) * 1024)
+        qfn_parallel_slot_check(Q.shown("qfn", quant), int(par), ctx, QF.KV_BYTES, len(pc["gpus"]), slot_env,
+                                give_room_mib=give_mib)
     # pictures on every layout: the elastic encoder only starts once the engine lends it the card's room, and
     # there are exactly two lend paths - the give path (the batch slots' room: answers-at-once 2 or more makes
     # --batch N, and with the GENERIC ELASTIC_* keys the engine then says "INFO vision_lend=1" and takes VLEND -
@@ -11555,17 +11571,28 @@ def qfn_context_cost(par: int, ctx: int, lay: dict) -> None:
 QFN_SLOT_BUDGET_MIB = 1024   # (the engine's SAGUARO_ELASTIC_SLOTS_MIB default a card - generate.cpp)
 
 
-def qfn_parallel_slot_check(shown: str, par: int, ctx: int, kv_bytes: int, n_cards: int, env: dict) -> None:
+def qfn_parallel_slot_check(shown: str, par: int, ctx: int, kv_bytes: int, n_cards: int, env: dict,
+                            give_room_mib: int | None = None) -> None:
     """batch-admit-fallback, the setup half (1.3.4, Paul's P40): on ONE card a batch slot holds its
     conversation's whole K/V in the card's slot budget - SAGUARO_ELASTIC_SLOTS_MIB a card, the engine's default
-    1024 MiB (the expert cache's give path may add room at runtime, but the setup does not promise what the
-    budget alone cannot back).  A context whose K/V outgrows the budget is a context a slot cannot hold: a
-    conversation that grows into it fails its admission - the engine then goes on solo (the fallback above),
-    the answer completes, but "answers at once" was not what the card backs.  Refused with the numbers, where
-    the check applies: one card, and the elastic slots on (a lean or off slot holds no VRAM arrays backed from
-    a budget - its K/V is the host's).  AMD forces lean slots whatever the env says, so the callers skip it."""
+    1024 MiB.  A context whose K/V outgrows what the card can back is a context a slot cannot hold; refused
+    with the numbers, where the check applies: one card, and the elastic slots on (a lean or off slot holds no
+    VRAM arrays backed from a budget - its K/V is the host's).  AMD forces lean slots whatever the env says, so
+    the callers skip it.
+
+    paul-kv-giveway-164k step 5 (Ken 12-15, binding): the configured limit is known at load - "if a card is
+    configured with 1M context, it damn well better be able to handle what it's configured with".  With
+    `give_room_mib` given (the caller priced the card's expert-cache give-way room: what the auto-sized cache
+    can hand the slot budget when a conversation's K/V needs it - the engine evicts experts down to its working
+    minimum at admission, slower, never refused), the check covers EVERY request, not only --parallel N: the
+    server passes --batch 1 by default and a slot answers every request (PLAN-solo-loop-removal), so one card
+    at parallel 1 admits its conversations the same way (Paul's 12-15 P40: no "parallel" key, --batch 1, a
+    164K conversation refused 72 times mid-conversation).  par conversations at once each hold their whole
+    K/V, so the need is par x ctx x the K/V a token costs, against the budget PLUS the give-way room.  Without
+    it (the caller cannot price the room) the check keeps the batch-admit-fallback's own scope: --parallel N > 1
+    against the budget alone - the conservative promise, with the way out in the message."""
     par = int(par or 1)
-    if par <= 1 or n_cards != 1:
+    if n_cards != 1:
         return
     if str(env.get("SAGUARO_ELASTIC_SLOTS") or "1") in ("", "0", "lean"):
         return
@@ -11573,16 +11600,36 @@ def qfn_parallel_slot_check(shown: str, par: int, ctx: int, kv_bytes: int, n_car
         budget_mib = int(str(env.get("SAGUARO_ELASTIC_SLOTS_MIB") or QFN_SLOT_BUDGET_MIB))
     except ValueError:
         budget_mib = QFN_SLOT_BUDGET_MIB
-    need = max(0, ctx) * max(0, kv_bytes)
-    budget = max(0, budget_mib) << 20
-    if need <= budget:
+    if give_room_mib is None:
+        if par <= 1:
+            return
+        need = max(0, ctx) * max(0, kv_bytes)
+        budget = max(0, budget_mib) << 20
+        if need <= budget:
+            return
+        fail(f"--parallel {par} on one {shown} card does not fit at {context_label(ctx)}: a batch slot holds its "
+             f"conversation's whole K/V in the card's slot budget, and {context_label(ctx)} of K/V is about "
+             f"{need / 1e9:.0f} GB against the budget's {budget / 1e9:.0f} GB (SAGUARO_ELASTIC_SLOTS_MIB, "
+             f"{max(0, budget_mib)} MiB a card)",
+             f"--parallel 1 (the one slot holds any context), a "
+             f"shorter --context, or SAGUARO_ELASTIC_SLOTS_MIB raised past {need >> 20} MiB")
         return
-    fail(f"--parallel {par} on one {shown} card does not fit at {context_label(ctx)}: a batch slot holds its "
-         f"conversation's whole K/V in the card's slot budget, and {context_label(ctx)} of K/V is about "
-         f"{need / 1e9:.0f} GB against the budget's {budget / 1e9:.0f} GB (SAGUARO_ELASTIC_SLOTS_MIB, "
-         f"{max(0, budget_mib)} MiB a card)",
-         f"--parallel 1 (the solo path streams a conversation's K/V from the host and holds any context), a "
-         f"shorter --context, or SAGUARO_ELASTIC_SLOTS_MIB raised past {need >> 20} MiB")
+    need = max(1, par) * max(0, ctx) * max(0, kv_bytes)
+    room = (max(0, budget_mib) + max(0, int(give_room_mib))) << 20
+    if need <= room:
+        return
+    per = max(1, max(0, kv_bytes))
+    fits = room // per
+    fail(f"one {shown} card does not reach {context_label(ctx)}"
+         + (f" at {par} answers at once" if par > 1 else "")
+         + f": {par} conversation{'s' if par > 1 else ''} of {context_label(ctx)} need about "
+           f"{need / 1e9:.0f} GB of slot K/V and the card backs {room / 1e9:.0f} GB of it - the slot budget "
+           f"({max(0, budget_mib)} MiB, SAGUARO_ELASTIC_SLOTS_MIB) plus the expert cache's give-way room "
+           f"({max(0, int(give_room_mib))} MiB the engine may evict experts for: slower, never refused).  A "
+           f"conversation that grows past the room is refused mid-answer, and the box decides at setup, not "
+           f"then",
+         f"a context of {context_label(int(fits))} or less (what the budget and the give-way room back), a "
+         f"card with more VRAM for the expert cache, or SAGUARO_ELASTIC_SLOTS_MIB raised")
 
 
 def qfn_check_line(quant: str, lay: dict) -> str:
@@ -12198,9 +12245,13 @@ def write_config_qwen4(a, pc: dict, meta: dict, m: str, q: str, files: list, pac
     par = getattr(a, "parallel", None) or old.get("parallel")
     if not par:   # (every expert in VRAM batches well: Q4F.default_parallel)
         par = Q4F.default_parallel(fitted.get("where"), mem_gb()[0], dense) if len(cards) > 1 else 1
-    if not hip:   # (AMD forces lean slots: no VRAM budget for a slot's K/V to fail against)
+    if not hip and pc.get("backend") != "metal":   # (AMD forces lean slots: no VRAM budget for a slot's K/V to fail
+        #  against; Metal's engine forces lean slots too - generate.cpp's elastic_slots_mode)
+        # paul-kv-giveway-164k step 5: the expert cache's give-way room on this card (qwen4_fit's own expert room:
+        # the VRAM left after the must-stay part - the engine evicts experts down to its working minimum for K/V)
         qfn_parallel_slot_check(Q.shown("qwen4", f"{m}-{q}"), int(par), ctx,
-                                Q4F.kv_layers(m) * Q4F.KV_BYTES_LAYER, len(cards), env)
+                                Q4F.kv_layers(m) * Q4F.KV_BYTES_LAYER, len(cards), env,
+                                give_room_mib=int((fitted.get("expert_room_gib") or 0.0) * 1024))
     # pictures as Qwen3.8-Flash-Next's (write_config_qfn): the elastic reader, lent room by the batch slots or,
     # on one NVIDIA card at parallel 1, by a --vram-elastic expert cache; neither path: text only
     if vexe is not None and mmproj is not None:
