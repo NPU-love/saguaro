@@ -24530,8 +24530,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                  "pinned for K/V); it resumes from there, nothing lost\n",
                          keep < 0 ? "the solo session" : ("slot " + std::to_string(keep)).c_str(), j, held, pinned0,
                          (double) strata::core::qsa_kv_host_bytes() / 1073741824.0);
-            std::printf("BIDLE %d\n", j);   // (the server: the slot holds nothing now)
-            std::fflush(stdout);
+            strata::platform::protocol_printf("BIDLE %d\n", j);   // (the server: the slot holds nothing now)
             // q1-rc3-fixes: settle only - may_give would hand the freed chunks straight back to the expert cache
             // (elastic_idle's take_back) before the caller's fit retries, and the fit would fail again
             for (size_t q = 0; q < bslot_ss.size(); ++q) elastic_idle(q, false, -1);

@@ -39,6 +39,7 @@ engines/qfn/src/core/draft_cap_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/giveback_policy_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/host_pressure_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/image_arch_test.cpp 1 expires:2027-06-14
+engines/qfn/src/core/kv_ctx_guarantee_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/kv_host_growth_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/kv_resident_elastic_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/load_main.cpp 15 expires:2027-06-14
@@ -224,6 +225,7 @@ engines/qfn/src/program/split_ring_test.cpp 2 expires:2027-06-14
 engines/qfn/src/program/stall_watch_test.cpp 3 expires:2027-06-14
 engines/qfn/src/program/vlen_pause_test.cpp 3 expires:2027-06-14
 engines/qfn/src/program/vlen_preempt_test.cpp 3 expires:2027-06-14
+engines/qfn/src/program/vram_park_pick_test.cpp 2 expires:2027-06-14
 engines/qfn/src/spec/controller_test.cpp 8 expires:2027-06-14
 engines/qfn/src/spec/draft_policy_test.cpp 7 expires:2027-06-14
 engines/qfn/src/spec/spec_start_test.cpp 2 expires:2027-06-14
