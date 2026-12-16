@@ -322,12 +322,14 @@ private:
     static bool is_host(Where where) { return where == Where::host_pageable || where == Where::host_pinned; }
     static bool is_device_like(Where where) { return where == Where::device || where == Where::unified; }
 
+    // The kind each slot band holds, in slot order - the one source base_of AND view_where read, so the
+    // slot layout and the table's labels can never drift apart (the Where enum's order - device,
+    // host_pageable, host_pinned, unified - is NOT the slot order).
+    static constexpr Where kSlotKinds[4] = {Where::device, Where::unified, Where::host_pageable, Where::host_pinned};
+
     static int base_of(Where where) {
-        switch (where) {
-            case Where::device: return 0;
-            case Where::unified: return kMaxSlots;
-            case Where::host_pageable: return 2 * kMaxSlots;
-            case Where::host_pinned: return 3 * kMaxSlots;
+        for (int i = 0; i < 4; ++i) {
+            if (kSlotKinds[i] == where) return i * kMaxSlots;
         }
         return -1;
     }
@@ -347,7 +349,10 @@ private:
         return base + idx;
     }
 
-    static Where view_where(int slot) { return static_cast<Where>(slot / kMaxSlots); }
+    static Where view_where(int slot) {
+        int kind = slot / kMaxSlots;
+        return (kind >= 0 && kind < 4) ? kSlotKinds[kind] : Where::device;
+    }
     static int view_dev(int slot) { return is_device_like(view_where(slot)) ? slot % kMaxSlots : kNoDevice; }
     static int view_node(int slot) { return is_host(view_where(slot)) ? slot % kMaxSlots : kNoNode; }
 

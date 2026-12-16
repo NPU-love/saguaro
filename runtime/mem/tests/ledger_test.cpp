@@ -392,6 +392,72 @@ int main() {
         check(fake.live_count() == 0, "given back");
     }
 
+    {   // table() labels every kind's view (review F1): the slot bands are device/unified/host_pageable/
+        // host_pinned, which is NOT the Where enum order - one committed window per kind, and each view
+        // must carry its own where / dev / node and its own owner row
+        Tag tu;
+        tu.owner = Owner::weights;
+        Reservation ru;
+        check(led.reserve(Where::unified, 1, 4096, tu, &ru), "reserve unified dev 1");
+        Tag tp;
+        tp.owner = Owner::kv;
+        tp.node = 0;
+        Reservation rp;
+        check(led.reserve(Where::host_pageable, kNoDevice, 4096, tp, &rp), "reserve pageable host node 0");
+        Tag tn;
+        tn.owner = Owner::experts;
+        tn.node = 3;
+        Reservation rn;
+        check(led.reserve(Where::host_pinned, kNoDevice, 4096, tn, &rn), "reserve pinned host node 3");
+        Tag td;
+        td.owner = Owner::scratch;
+        td.dev = 2;
+        Reservation rd;
+        check(led.reserve(Where::device, 2, 4096, td, &rd), "reserve device 2");
+        void* p = nullptr;
+        check(led.commit(ru, 0, 4096, &p), "commit unified");
+        check(led.commit(rp, 0, 4096, &p), "commit pageable host");
+        check(led.commit(rn, 0, 4096, &p), "commit pinned host");
+        check(led.commit(rd, 0, 4096, &p), "commit device 2");
+        Table t = led.table();
+        auto view_of = [&t](Where w, int dev, int node) -> const DeviceTable* {
+            for (const auto& v : t.views) {
+                if (v.where != w) continue;
+                bool device_like = (w == Where::device || w == Where::unified);
+                if (device_like ? v.dev == dev : v.node == node) return &v;
+            }
+            return nullptr;
+        };
+        const DeviceTable* vu = view_of(Where::unified, 1, kNoNode);
+        check(vu != nullptr && vu->dev == 1 && vu->node == kNoNode && vu->backed == 4096,
+              "the unified slot is labelled unified, dev 1");
+        const DeviceTable* vhp = view_of(Where::host_pageable, kNoDevice, 0);
+        check(vhp != nullptr && vhp->dev == kNoDevice && vhp->node == 0 && vhp->backed == 4096,
+              "the host_pageable slot is labelled host_pageable, node 0");
+        const DeviceTable* vp = view_of(Where::host_pinned, kNoDevice, 3);
+        check(vp != nullptr && vp->dev == kNoDevice && vp->node == 3 && vp->backed == 4096,
+              "the host_pinned slot is labelled host_pinned, node 3");
+        const DeviceTable* vd = view_of(Where::device, 2, kNoNode);
+        check(vd != nullptr && vd->dev == 2 && vd->node == kNoNode && vd->backed == 4096,
+              "the device slot is labelled device 2");
+        auto carries = [](const DeviceTable* v, Owner o, uint64_t cur) {
+            if (v == nullptr) return false;
+            for (const auto& row : v->owners) {
+                if (row.owner == o && row.conv == kNoConv && row.current == cur) return true;
+            }
+            return false;
+        };
+        check(carries(vu, Owner::weights, 4096), "the unified view carries the weights row");
+        check(carries(vhp, Owner::kv, 4096), "the host_pageable view carries the kv row");
+        check(carries(vp, Owner::experts, 4096), "the host_pinned view carries the experts row");
+        check(carries(vd, Owner::scratch, 4096), "the device-2 view carries the scratch row");
+        led.release(ru);
+        led.release(rp);
+        led.release(rn);
+        led.release(rd);
+        check(fake.live_count() == 0, "the four views gave their bytes back");
+    }
+
     std::printf("mem_ledger_test: %d checks OK\n", checks);
     return 0;
 }
