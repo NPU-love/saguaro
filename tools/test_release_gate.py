@@ -28,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+import config_names as CN     # noqa: E402  (the GM step's per-engine plan - the plan p0-gm-per-engine item 1)
 import release_gate as RG  # noqa: E402
 
 BETA = "/opt/llm/saguaro-beta"
@@ -326,10 +327,12 @@ class LongAnswerStep(unittest.TestCase):
         self.assertIn("--port 8123", steps(port=8123)["long-answer"])
 
 class LongCtxStep(unittest.TestCase):
-    """The long-ctx step (PLAN-gate-longctx, the 12-15 RCA's item D): tools/qwen4/long_ctx_check.py on the
-    install's own config - the configured context proved (one conversation to 200K, one to the configured
-    --max-context, a restart with each restored from --session-dir, two >=128K at once) - the tool's server on
-    the gate's own port, prod-clear around it like every model step."""
+    """The long-ctx step (PLAN-gate-longctx, the 12-15 RCA's item D; per engine since the plan
+    p0-gm-per-engine item 1): tools/qwen4/long_ctx_check.py once per production engine the install carries
+    (QFN/Qwen4, DS4, GLM - tools/config_names.py's engine_plan, each named in the output) on the install's own
+    config - the configured context proved (one conversation to 200K, one to the configured --max-context, a
+    restart with it restored from the engine's saved-conversation folder, two >=128K at once) - the tool's
+    server on the gate's own port, prod-clear around it like every model step."""
 
     def test_the_long_ctx_check_on_the_install_config(self):
         s = steps()["long-ctx"]
@@ -341,6 +344,21 @@ class LongCtxStep(unittest.TestCase):
         self.assertIn("--long-tokens 262144", steps(longctx_tokens=262144)["long-ctx"])
         self.assertIn("--timeout 3600", s)
         self.assertIn("--timeout 600", steps(longctx_timeout=600)["long-ctx"])
+
+    def test_the_step_runs_every_production_engine_named(self):
+        """The plan p0-gm-per-engine item 1: the step's list comes from the install's own configs (one per
+        production engine family), and each engine is named in the output."""
+        s = steps()["long-ctx"]
+        self.assertIn("tools/config_names.py --engine-plan", s)              # (the install's per-engine plan)
+        self.assertIn("long-ctx [$ENGINE]", s)                               # (each engine named in the output)
+        self.assertIn("while IFS=$'\\t' read -r ENGINE CFG", s)
+        self.assertIn('done <<< "$PLAN"', s)
+        self.assertIn("exit $RC", s)                                         # (one engine's FAIL fails the step)
+        self.assertIn("no production engine config", s)                      # (an install without one says so)
+
+    def test_a_named_config_covers_its_engine_alone(self):
+        s = steps(config="saguaro-qwen4-35b-a3b.json")["long-ctx"]
+        self.assertIn("tools/config_names.py --engine-plan --config \"$CFG\"", s)
 
     def test_the_step_follows_long_answer_and_is_a_model_step(self):
         names = [name for name, _ in RG.steps_for("mangonel", "v1.3.0-rc8", knobs())]
@@ -354,6 +372,68 @@ class LongCtxStep(unittest.TestCase):
         self.assertIn('tools\\qwen4\\long_ctx_check.py --config "$CFG" --root "$BETA" --port 8091 '
                       '--long-tokens 200000 --timeout 3600', s)
         self.assertLess(s.index("SKIP long-ctx:"), s.index("saguaro-*.json"))   # (the SKIP precedes the work)
+
+
+class EnginePlan(unittest.TestCase):
+    """tools/config_names.py's engine_plan (the plan p0-gm-per-engine item 1): the GM step's per-engine list -
+    one config per production engine family (qfn / deepseek / glm), the most recently used per family, the
+    non-production families out, --config narrowing to one."""
+
+    def _install(self, d, name, family, exe, mtime):
+        p = Path(d) / name
+        p.write_text(json.dumps({"exe": exe, "args": ["--max-context", "262144"],
+                                 "installer": {"family": family}}), encoding="utf-8")
+        import os
+        os.utime(p, (mtime, mtime))
+        return p
+
+    def test_one_per_production_family_newest_wins(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = self._install(d, "saguaro-deepseek-v41.json", "deepseek", "build/ds4/saguaro-ds4", 100)
+            self._install(d, "saguaro-ds4.json", "deepseek", "build/ds4/saguaro-ds4", 300)
+            self._install(d, "saguaro-qwen4-35b.json", "qwen", "build/qfn/saguaro-qfn", 200)
+            self._install(d, "saguaro-glm-53.json", "glm", "build/glm/saguaro-glm", 150)
+            self._install(d, "saguaro-ik2-mini.json", "ik2", "build/ik2/saguaro-ik2", 400)
+            plan = CN.engine_plan(d)
+            self.assertEqual([(fam, p.name) for fam, p in plan],
+                             [("qfn", "saguaro-qwen4-35b.json"),
+                              ("deepseek", "saguaro-ds4.json"),      # (the newer of the two DS4 configs)
+                              ("glm", "saguaro-glm-53.json")])       # (ik2 is not a production engine here)
+
+    def test_the_production_order_is_fixed(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._install(d, "saguaro-glm-53.json", "glm", "build/glm/saguaro-glm", 100)
+            self._install(d, "saguaro-qwen4-35b.json", "qwen", "build/qfn/saguaro-qfn", 200)
+            plan = CN.engine_plan(d)
+            self.assertEqual([fam for fam, _ in plan], ["qfn", "glm"])
+
+    def test_only_narrows_to_one_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self._install(d, "saguaro-qwen4-35b.json", "qwen", "build/qfn/saguaro-qfn", 100)
+            self._install(d, "saguaro-glm-53.json", "glm", "build/glm/saguaro-glm", 200)
+            cn = CN
+            self.assertEqual(cn.engine_plan(d, only=p.name), [("qfn", p)])
+            self.assertEqual(cn.engine_plan(d, only="qwen4-35b"), [("qfn", p)])   # (the display name)
+            self.assertEqual(cn.engine_plan(d, only="saguaro-ik2-none.json"), [])
+
+    def test_an_install_without_configs_is_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(CN.engine_plan(d), [])
+            self.assertEqual(CN.engine_plan(Path(d) / "nope"), [])
+
+
+class ImpossibleConfigSkip(unittest.TestCase):
+    """The impossible-config check (the plan p0-gm-per-engine item 1): a config CTX-3 rejects must be refused
+    at load with numbers and run under force_config labelled FORCED - until they are in the tree, the step's
+    skip line names them."""
+
+    def test_the_skip_line_names_ctx3_and_force_config(self):
+        line = RG.longctx_impossible_skip()
+        self.assertTrue(line.startswith("SKIP impossible-config:"))
+        self.assertIn("CTX-3", line)
+        self.assertIn("force_config", line)
+        self.assertIn("FORCED", line)
+        self.assertIn("refused at load with the numbers", line)
 
 class LoadStep(unittest.TestCase):
     def test_the_parity_load_command(self):

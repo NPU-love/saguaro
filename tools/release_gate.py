@@ -41,14 +41,18 @@ Each host, in order (each step's exit code is its verdict; a FAIL stops the host
                 for the watchdog's "no progress for" line (PLAN-metal-slot-watchdog's gate step: the 1.3.7-rc5
                 Mac's lone chat killed 4 times mid-answer, every answer longer than the limit dying with it)
   long-ctx     tools/qwen4/long_ctx_check.py (PLAN-gate-longctx, the 12-15 RCA's item D - ref/RCA-paul-
-                164k-20261215.md): the configured context proved on the host's own config - one conversation
-                grown in agent-style turns to 200K tokens (--longctx-tokens), one to the configured --max-
-                context (or the engine's printed guaranteed context), the server restarted and each restored
-                from --session-dir and continued one turn (the needle recalled, the restore's own lines in the
+                164k-20261215.md; per engine since the plan p0-gm-per-engine item 1): EVERY production engine
+                the install carries (QFN/Qwen4, DS4, GLM - tools/config_names.py's engine_plan, each named in
+                the output), on the install's own config per engine: one conversation grown in agent-style
+                turns to 200K tokens (--longctx-tokens), one to the configured --max-context (or the engine's
+                printed guaranteed context), the server restarted and it restored from the engine's saved-
+                conversation folder and continued one turn (the needle recalled, the restore's own lines in the
                 log), then two >=128K conversations at once.  Any refusal (EngineOutOfVram / EngineOutOfRam,
                 "no free memory", "could not hold"), truncation (the needle gone) or finish=length below
                 max_tokens FAILS the gate; the parsing is release_gate's own (longctx_refusal_lines and the
-                verdicts below), pinned by tools/test_release_gate.py against the Paul 12-15 lines
+                verdicts below), pinned by tools/test_release_gate.py against the Paul 12-15 lines.  Each
+                engine run also prints the impossible-config check's skip line (longctx_impossible_skip: the
+                CTX-3 planner and force_config are not in this tree yet - the plan names the check)
   load          (--load only, for the engines that changed) tools/parity_load.py --steady-s <n>
   soak          (rc tags by default; --soak forces it on any ref, --no-soak skips it; --soak-min N, 15-30,
                 default 20) the install's own server started like the other steps, then
@@ -1155,18 +1159,58 @@ def longctx_restore_lines(text: str) -> list:
     return [ln.strip() for ln in text.splitlines() if LONGCTX_RESTORE_RE.search(ln)]
 
 
+# The GM step's engines (the plan p0-gm-per-engine item 1; VER-4 / D-036: the GM gate holds for every
+# production engine from P0): the config's family (maya_quants.family_of, through tools/config_names.py's
+# engine_plan) and the name the step's output carries for it.
+GM_ENGINES = (("qfn", "QFN/Qwen4"), ("deepseek", "DS4"), ("glm", "GLM"))
+
+
+def longctx_engine_label(family: str) -> str:
+    """The GM step's name for an engine family (the plan: each engine named in the output)."""
+    for fam, label in GM_ENGINES:
+        if fam == family:
+            return label
+    return family
+
+
+# The impossible-config check (the plan p0-gm-per-engine item 1): a config CTX-3 rejects (SPEC CTX-3: the
+# guarantee must physically exist in the machine's VRAM + RAM at setup/load) must be refused at load with the
+# numbers, and run under force_config (SPEC CTX-7, D-019: a config-file setting, the load line and /metrics
+# say FORCED with the guaranteed vs configured context and the shortfall) labelled FORCED.  Neither the
+# CTX-3 planner nor force_config is in this tree yet, so the step prints this skip line naming them - once
+# per engine run - and the check is owed when they land.
+def longctx_impossible_skip() -> str:
+    """The impossible-config check's skip line (the plan: "until then a skip line naming it")."""
+    return ("SKIP impossible-config: the CTX-3 planner and force_config (CTX-7, D-019/D-039) are not in this "
+            "tree: a config CTX-3 rejects must be refused at load with the numbers (need vs have, the largest "
+            "term, a suggested valid config) and run under force_config: true labelled FORCED; until they "
+            "land this check is skipped (the plan p0-gm-per-engine item 1 names it)")
+
+
 def _step_long_ctx(beta: str, a) -> str:
-    """The long-ctx step (the plan gate-longctx, the 12-15 RCA's item D): the configured context proved on the
-    host's own config - tools/qwen4/long_ctx_check.py grows one conversation in agent-style turns to
+    """The long-ctx step (the plan gate-longctx, the 12-15 RCA's item D; extended per engine by the plan
+    p0-gm-per-engine item 1): EVERY production engine the install carries (QFN/Qwen4, DS4, GLM - the plan's
+    list, each named in the output) gets the run, on the install's own config per engine (the most recently
+    used one per family, tools/config_names.py's engine_plan; --config names one config and covers its engine
+    alone).  Per engine, tools/qwen4/long_ctx_check.py grows one conversation in agent-style turns to
     --long-tokens (the plan: 200K, --longctx-tokens), one to the configured --max-context (or the engine's
-    printed guaranteed context), restarts the server and continues each from --session-dir (the needle recalled,
-    the restore's own lines in the log), then runs two >=128K conversations at once.  Any refusal
-    (EngineOutOfVram / EngineOutOfRam, "no free memory", "could not hold"), truncation (the needle gone) or
-    finish=length below max_tokens fails the step - the parsing is release_gate's own (the tool imports it the
-    way the soak step's scripts do: the install is a checkout of this tree)."""
+    printed guaranteed context), restarts the server and continues it from the engine's saved-conversation
+    folder (the needle recalled, the restore's own lines in the log), then runs two >=128K conversations at
+    once.  Any refusal (EngineOutOfVram / EngineOutOfRam, "no free memory", "could not hold"), truncation (the
+    needle gone) or finish=length below max_tokens fails the step - the parsing is release_gate's own (the tool
+    imports it the way the soak step's scripts do: the install is a checkout of this tree)."""
+    pick = _config_pick(a) if a.config else ""
+    only = ' --config "$CFG"' if a.config else ""
     return f"""BETA={beta}
 cd "$BETA" || exit 1
-{_config_pick(a)}.venv/bin/python tools/qwen4/long_ctx_check.py --config "$CFG" --root "$BETA" --port {a.port} --long-tokens {a.longctx_tokens} --timeout {a.longctx_timeout}
+{pick}PLAN=$("$BETA/.venv/bin/python" tools/config_names.py --engine-plan{only}) || exit 1
+if [ -z "$PLAN" ]; then echo "long-ctx: no production engine config in $BETA (qfn / deepseek / glm): the install is not set up for any production engine"; exit 1; fi
+RC=0
+while IFS=$'\\t' read -r ENGINE CFG; do
+  echo "long-ctx [$ENGINE]: $CFG"
+  "$BETA/.venv/bin/python" tools/qwen4/long_ctx_check.py --config "$CFG" --root "$BETA" --port {a.port} --long-tokens {a.longctx_tokens} --timeout {a.longctx_timeout} || RC=1
+done <<< "$PLAN"
+exit $RC
 """
 
 
