@@ -374,9 +374,13 @@ def copied_config(cfg: dict, family: str, work: pathlib.Path, port: int) -> tupl
     """The run's config (the plan p0-gm-per-engine item 2: the prepare tool and the check tool copy it the same
     way): the production config with only its port, log and the engine's saved-conversation folder moved to the
     work folder (served_smoke's rule - the test server never writes the install's production state) and the
-    api_key popped (the test server is local, on its own port: no key to send, none to print).  (cfg, note) -
-    note is move_session_folder's NOTE, when there is one."""
+    api_key popped (the test server is local, on its own port: no key to send, none to print).  The caller's
+    config is not touched (the args and env lists are copied).  (cfg, note) - note is move_session_folder's
+    NOTE, when there is one."""
     cfg = dict(cfg)
+    for key in ("args", "env"):
+        if isinstance(cfg.get(key), (list, dict)):
+            cfg[key] = type(cfg[key])(cfg[key])
     cfg.update(port=port, log=str(work / "server.log"))
     cfg.pop("api_key", None)
     return cfg, move_session_folder(cfg, family, work)
