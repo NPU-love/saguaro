@@ -59,7 +59,13 @@ public:
         if (ptr == nullptr) return BackendError::invalid_argument;
         {
             std::lock_guard lock(pinned_mu_);
-            if (pinned_.erase(ptr) > 0) return from_cuda(cudaFreeHost(ptr));
+            if (pinned_.count(ptr) > 0) {
+                // un-track only once the free succeeded (review F2): the Ledger retries a failed backend
+                // free, and a pointer that left pinned_ would reach the std::free branch below
+                cudaError_t e = cudaFreeHost(ptr);
+                if (e == cudaSuccess) pinned_.erase(ptr);
+                return from_cuda(e);
+            }
         }
         std::free(ptr);
         return BackendError::ok;
