@@ -416,6 +416,13 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_ledger_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_ledger_test PRIVATE maya_warnings Threads::Threads)
   add_test(NAME mem_ledger_test COMMAND mem_ledger_test)
+  # p2-overheads: the named overheads measured at load (MEM-3, D-007, PLAN-migration P2 item 2): the
+  # OverheadMeter's begin/end free-memory-delta windows over the fake backend - the whole measurement path
+  # on CPU (runtime/mem/tests/overheads_test.cpp; no GPU, no CUDA)
+  add_executable(mem_overheads_test runtime/mem/tests/overheads_test.cpp)
+  target_include_directories(mem_overheads_test PRIVATE runtime/mem/include)
+  target_link_libraries(mem_overheads_test PRIVATE maya_warnings)
+  add_test(NAME mem_overheads_test COMMAND mem_overheads_test)
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)
