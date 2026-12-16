@@ -16,7 +16,7 @@ this job owes a card run. Relative paths only; temp files under scratch/ (gitign
 
 ## What changed, file by file
 
-- **tools/spec/trace.py** (new, 400 lines). Parses `ref/SPEC-saguaro.md`'s rule tables (129 rules:
+- **tools/spec/trace.py** (new, 404 lines). Parses `ref/SPEC-saguaro.md`'s rule tables (129 rules:
   the CTX/MEM/LIFE/SCHED/DRAFT/DET/ERR/PERS/OBS/PERF/PLAT/CFG/BLD/AUTH/VER rows; the ERR table takes
   its status from the section's `Status:` line; the LIFE invariants are list items, markers on
   continuation lines included) - all 129 DECIDED in round 4, none PROPOSED. Parses
@@ -49,7 +49,7 @@ this job owes a card run. Relative paths only; temp files under scratch/ (gitign
   - `tests/restore_test.cpp` - PERS-1.
   - `tests/exit_save_test.cpp` - PERS-4, LIFE-15.
 - **.github/workflows/tests.yml** - one step + its comment, after the venv step.
-- **tools/test_spec_trace.py** (new, 275 lines) - carries `# @rule VER-1` and `# @rule VER-3`, the
+- **tools/test_spec_trace.py** (new, 274 lines) - carries `# @rule VER-1` and `# @rule VER-3`, the
   tags spec.lock pins it with.
 
 ## serve/test_paul_kv_giveway.py - not in this tree (deviation, disclosed)
