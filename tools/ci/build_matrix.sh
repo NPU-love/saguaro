@@ -60,8 +60,8 @@ JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 LLAMA=${LLAMA:-$TREE/third_party/llama.cpp}
 say() { echo "[matrix $(date +%H:%M:%S)] $*"; }
 nv_ver() { "$1" --version 2>/dev/null | sed -n 's/.*release \([0-9][0-9.]*\).*/\1/p' | head -1; }
-max_arch() { printf '%s' "$1" | tr ';' '\n' | sed -n 's/^\([0-9]\+\)$/\1/p' | sort -n | tail -1; }
-min_arch() { printf '%s' "$1" | tr ';' '\n' | sed -n 's/^\([0-9]\+\)$/\1/p' | sort -n | head -1; }
+max_arch() { printf '%s' "$1" | tr ';' '\n' | sed -n 's/^\([0-9]\+\)[a-z]*\(-\(real\|virtual\)\)\?$/\1/p' | sort -n | tail -1; }
+min_arch() { printf '%s' "$1" | tr ';' '\n' | sed -n 's/^\([0-9]\+\)[a-z]*\(-\(real\|virtual\)\)\?$/\1/p' | sort -n | head -1; }
 
 # ---- the toolkits: every nvcc the setup's places hold, the newest 12.x and the newest 13.x of them
 # (the canonical path: /usr/local/cuda and /usr/local/cuda-13 are usually links to /usr/local/cuda-13.1, and one
