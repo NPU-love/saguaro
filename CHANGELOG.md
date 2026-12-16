@@ -33,6 +33,22 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   unchanged; `SAGUARO_DENSE_F32=0` or `SAGUARO_SM61_DEFAULTS=0` still turns the route off; `gemm_f32_parity`'s
   Qwen4 shape set carries the new first T per shape.
 
+- **The Monitor's context bar shows the part of the configured context the host cannot back (red, at its right
+  edge).** A streamed conversation's K/V lives in pinned host RAM that grows with the conversation, so a box whose
+  RAM cannot hold the configured context's whole-context copies would refuse a request mid-answer - the load says
+  so in the log and nothing on the page showed it. The bar now carries a red segment whose width is the part of
+  the configured full-context K/V the host cannot back right now - the engine's pinned K/V for every session at
+  `--max-context` (its HMEM line's whole figure) less the RAM it may use, MemAvailable under the cgroup limits less
+  the 4 GiB headroom, clamped to 0 - anchored at the bar's RIGHT edge and growing leftwards, not appended after
+  the in-use segments: in-use grows from the left, the red fills the unusable tail from the right, and where the
+  two meet the in-use is drawn on top, so a conversation that reaches into the red is still shown as in use (that
+  is the risky state). Recomputed on every `/metrics` refresh, not only at the load; `/metrics` carries it as
+  `context.unbacked` and `/metrics/prometheus` as `saguaro_context_unbacked_bytes` (with
+  `saguaro_context_unbacked_need_bytes` and `saguaro_context_unbacked_room_bytes`). No new text row and no legend
+  cell - the colour and a hover title ("not backed by free RAM: a conversation that grows into this may swap") -
+  and hidden (width 0) when everything fits, on Metal and on CUDA/HIP alike; an engine that reports no
+  whole-context figure (no elastic slots, and every engine but QFN) shows no tail.
+
 ### Saguaro 1.3.9 (2026-12-14)
 
 **Fixes**
