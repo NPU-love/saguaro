@@ -72,6 +72,33 @@ class Dashboard(unittest.TestCase):
         s, _, b = self.req("GET", "/health")
         self.assertEqual(json.loads(b)["version"], SAGUARO_VERSION)
 
+    def test_health_flags_an_over_allocated_context(self):
+        """PLAN-ctx-overalloc-notice: /health says whether the run config's context is over-allocated -
+        `over_allocated` always present (false when the engine reports no whole-context figure), and the two
+        figures the Monitor's red notice shows (the need against the room, the Context bar's red tail's own live
+        values) ride it when there are some.  Read live from the same Service._context_unbacked that feeds the
+        bar: freed RAM clears the flag on the next ask and the figures follow the box."""
+        s, _, b = self.req("GET", "/health")
+        h = json.loads(b)
+        self.assertEqual(s, 200)
+        self.assertFalse(h["over_allocated"])               # (the mock engine reports no whole-context figure)
+        self.assertNotIn("unbacked_need_bytes", h)
+        self.assertNotIn("unbacked_room_bytes", h)
+        from unittest import mock
+        gib = 1 << 30
+        self.engine.info = dict(self.engine.info, context_ram={"pinned": 0, "whole": 20 * gib})
+        with mock.patch("serve.server.ram_available_bytes", return_value=18 * gib):
+            s, _, b = self.req("GET", "/health")            # (need 20 GiB against a 14 GiB room: 6 GiB over)
+        h = json.loads(b)
+        self.assertEqual(s, 200)
+        self.assertTrue(h["over_allocated"])
+        self.assertEqual((h["unbacked_need_bytes"], h["unbacked_room_bytes"]), (20 * gib, 14 * gib))
+        with mock.patch("serve.server.ram_available_bytes", return_value=24 * gib):
+            s, _, b = self.req("GET", "/health")            # (the freed RAM: it fits - the flag clears, the
+        h = json.loads(b)                                   #  figures stay, the room now the bigger one)
+        self.assertFalse(h["over_allocated"])
+        self.assertEqual((h["unbacked_need_bytes"], h["unbacked_room_bytes"]), (20 * gib, 20 * gib))
+
     def test_index_busts_the_favicon_cache_with_the_version(self):
         s, _, b = self.req("GET", "/")
         html = b.decode()
