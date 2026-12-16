@@ -2427,8 +2427,11 @@ if(MAYA_NATIVE_EXPERTS)
     # variant compiles a build-tree copy (add_custom_command, the base its full DEPENDS - BLD-1's shape) carrying
     # no per-file properties, and its OPTIONS name the ISA exactly as the wrappers' property did.  clang-cl:
     # /arch:AVX512 leaves VNNI/VBMI off there, so the variant carries the same /clang: feature flags the
-    # clang-cl block below adds to a file with the /arch:AVX512 property (the copies live in the build tree,
-    # outside that block's glob).  Called after the links and MAYA_NATIVE_EXPERTS: the call reads the target's
+    # clang-cl block in engines/qfn/CMakeLists.txt (the one that globs engines/qfn's own src/kernels/cpu tree)
+    # adds to a file with the /arch:AVX512 property - the copies live in the build tree, outside that block's
+    # glob.  Not the block below in this file: that is the MAYA_ENABLE_SYCL-gated icx block, which adds only
+    # vnni+vbmi.  The ten /clang: flags in the list below are engines/qfn's, duplicated deliberately - an edit
+    # to either belongs in both.  Called after the links and MAYA_NATIVE_EXPERTS: the call reads the target's
     # flags once, at the call.
     include(${CMAKE_CURRENT_SOURCE_DIR}/engines/qfn/cmake/saguaro_kernel_variants.cmake)
     if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
