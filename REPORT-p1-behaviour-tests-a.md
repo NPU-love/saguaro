@@ -221,7 +221,7 @@ CUDA/HIP binary, no engine, no nvidia-smi was run; the Node 20 page tests are CP
 | serve.test_read_heartbeat | 17 tests OK (was 19: the two source pins deleted) |
 | serve.test_dashboard | 103 tests OK (incl. the new Node render test) |
 | serve.test_read_rate | 35 tests OK (incl. the three converted tests) |
-| tools.test_engine_env_names | 8 tests OK (incl. the host-compiled helper test) |
+| tools.test_engine_env_names | 8 tests OK (incl. the host-compiled helper test; fix pass: the env-helper fixture now loops five names) |
 | tools.test_setup_clangcl | 29 tests OK (incl. the two --check flow runs) |
 | tools.test_tuning_doc | 3 tests OK |
 | tools.test_bench | 80 tests OK |
@@ -229,7 +229,6 @@ CUDA/HIP binary, no engine, no nvidia-smi was run; the Node 20 page tests are CP
 | tools.test_page_check | 13 tests OK (fix pass: incl. the Node render + route test; the mock-engine RealPage ran) |
 | tools.card_tests.test_page_load | 35 tests OK (fix pass: incl. the Node render panels test; 1 pre-existing sandboxed-browser skip) |
 | tools.test_update_cli | 53 tests OK (fix pass: incl. the started-server stale-warning test) |
-| tools.test_engine_env_names | 8 tests OK (fix pass: the env-helper fixture now loops five names) |
 
 Scratch work (the --check flow experiments, the --help flag-set comparison) lived under scratch/ and is
 gitignored; nothing outside the worktree was read, listed or written.
