@@ -199,6 +199,14 @@ class GateTest(unittest.TestCase):
             self.assertIn("fix:", why)
             self.assertEqual(note, "clocks: unknown")
 
+    def test_clocks_failed_command_does_not_vouch(self):
+        # N1 (REVIEW-RESULT): rc != 0 (or None from the runner's error path) refuses even when the output
+        # happens to contain "locked" - the command's failure, not its wording, decides.
+        for runner in ((1, "Graphics clocks: locked at 1590 MHz"), (None, "Graphics clocks: locked")):
+            why, note = G.clocks_refusal(fake_cfg(), "mangonel", lambda r=runner: r)
+            self.assertIn("cannot be read", why)
+            self.assertEqual(note, "clocks: unknown")
+
     def test_clocks_locked_passes(self):
         why, note = G.clocks_refusal(fake_cfg(), "mangonel", locked_ok)
         self.assertEqual(why, "")

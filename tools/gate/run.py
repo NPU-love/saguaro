@@ -191,11 +191,14 @@ def vendor_of(cfg: dict, host: str) -> str | None:
 
 
 def clocks_state(rc, output: str):
-    """True / False / None (unknown) from `llm-gpu-clocks status`'s answer.  Locked only when the output says
-    "locked" and not "unlocked"/"not locked"; anything else the tool prints is unknown, and unknown refuses -
-    the gate may not call a measurement clock-locked it cannot read.  (The status wording is to be confirmed on
-    mangonel - REPORT-p0-gate-run.md's open question.)"""
+    """True / False / None (unknown) from `llm-gpu-clocks status`'s answer.  Locked only when the command
+    SUCCEEDED (rc == 0 - a failed command's output cannot vouch for the lock state, and the runner's error path
+    returns rc None) and the output says "locked" and not "unlocked"/"not locked"; anything else the tool prints
+    is unknown, and unknown refuses - the gate may not call a measurement clock-locked it cannot read.
+    (The status wording is to be confirmed on mangonel - REPORT-p0-gate-run.md's open question.)"""
     out = (output or "").lower()
+    if rc != 0:
+        return None
     if "unlocked" in out or "not locked" in out:
         return False
     if "locked" in out:
