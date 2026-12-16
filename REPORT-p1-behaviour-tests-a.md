@@ -265,9 +265,10 @@ runnable CPU-only today and were not touched.
    style - works for pure logic like the wire classifiers and the exit-save helper) or deletion once P1 item 8's
    saguaro-fake can run the engine's protocol lines end to end.  The READY-word and RHB/YIELDED pins are the
    ones saguaro-fake would cover first (their driver-side fakes already exist).
-2. The four lints by design (test_nothing_loaded_from_the_network, test_no_bare_reads,
-   test_every_switch_read_is_classified, test_port_pins) should move under the P1 item 9/11 lint machinery
-   rather than become behaviour tests; whoever lands those lints should claim them.
+2. The five lints by design (rows 3, 34, 35, 49, 53 - test_nothing_loaded_from_the_network,
+   test_no_config_pins_the_switch_on, test_no_bare_reads, test_every_switch_read_is_classified,
+   test_port_pins) should move under the P1 item 9/11 lint machinery rather than become behaviour
+   tests; whoever lands those lints should claim them.
 3. The three bench-orchestrator pins (rows 45..47) need a bench-pipeline harness before they can convert; if
    -b does not build one, they should be re-listed as accepted pins with the reason.
 4. Row 43 (the server's engine-stale wiring): DONE in the fix pass - the started-server harness over a
