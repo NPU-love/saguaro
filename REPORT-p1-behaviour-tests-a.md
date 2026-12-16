@@ -45,7 +45,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 54 | test_server.py::VisionRoomOnDemand::test_pictures_reserve_nothing_in_the_engine | src/ik2/ik2_main.cu (a negative pin: "IK2_VISION_GIB" must not be there) | remains for -b (fix pass, REVIEW F2 - the list missed it: engine side, its behaviour test needs the engine to run, P1 item 8; the test's own docstring notes the companion serve/server.py pin is gone and the class's start tests assert the vision process's exact argv and env) |
 | 56 | test_conv_titles_ui.py::ConvTitleStyles::test_the_group_styles_carry_both_themes | serve/web/monitor.css + tokens.css text (selector / per-theme token counts) | remains (asset check - pass-2 fix, REVIEW N1: .css is outside the criterion's extensions, but listed here for -b's worklist completeness beside the comparable web-asset checks rows 3-5; no conversion owed) |
 
-### tools/ (25)
+### tools/ (28)
 
 | # | Test | Subject | Disposition |
 |---|---|---|---|
@@ -78,10 +78,16 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 53 | test_repeatable_switches.py::test_every_switch_read_is_classified | engines/qfn/src scan | lint by design (the switch audit); remains |
 | 55 | card_tests/test_page_load.py::Panels::test_the_app_really_draws_the_three_panels (was test_markers_live_in_the_app) | chat-view.js + sidebar.js text | CONVERTED (fix pass, REVIEW F2 - the list missed it, and tools/card_tests/ is in item 2's scope: the real ChatPage and Sidebar render under Node and the check's own missing_panels finds all three panels - the chat box, the model line, the Models link - in what the app draws) |
 
-Count: 56 numbered rows = 58 test methods (row 26 carries two, row 52 carries six; rows 54-55 added by the fix
-pass, REVIEW F2; row 56 added by the pass-2 fix, REVIEW N1 - out-of-criterion CSS, listed for worklist
-completeness), within the plan's "~45" estimate once the hybrids (4) and the lints (6) are set aside: 48
-pure source-text tests (the fix pass converted one more of them, row 55).
+Count: 56 numbered rows (28 serve/ + 28 tools/) carry 62 test methods counted literally - the 54
+single-test rows carry one each, row 26 carries two, row 52 carries six (two LineEngines + four
+CrashPageRouting).  Rows 54-55 were added by the fix pass (REVIEW F2); row 56 by the pass-2 fix (REVIEW
+N1 - out-of-criterion CSS, listed for worklist completeness).  Pass-3 REVIEW N4 corrected here: the
+tools/ header's 25 was stale against its 28 rows, and the earlier "55 rows / 57 methods" and "56 rows /
+58 methods" counts carried row 52's six tests as two; the list itself is unchanged and complete.  Once
+the hybrids (4, rows 29-32) and the lints by design (5, rows 3, 34, 35, 49, 53 - the set section 2
+lists) are set aside, 53 pure source-text methods remain - the inventory against the plan's "~45"
+estimate (converted rows count: they were source-text pins when listed); the excess over the estimate is
+the engine-side family, row 52's six included.
 
 Not counted (checked and cleared): tests that read DATA files (configs, packs, fixtures, generated scripts,
 CHANGELOG/VERSION, docs/*.md) or that run code and assert on its output (test_release_gate's generated-script
@@ -91,8 +97,8 @@ files); tests that run the fake engines (fake_multi_engine.py and friends) are b
 ## 2. What was converted (the first half that can run today)
 
 Ten source-text tests were converted or deleted (each deletion only after its behaviour test was shown to
-exist, per plan item 3), and one behaviour test was added; the fix pass below (REVIEW-RESULT) converts two
-more.  Commits, in order:
+exist, per plan item 3), and one behaviour test was added; the fix pass below (REVIEW-RESULT) converts
+four more.  Commits, in order:
 
 1. `ea9287a376` - step 1: this list.
 2. `03042be156` - serve/test_read_heartbeat.py: the two Python/JS source pins in EngineSideContract are gone.
@@ -230,8 +236,9 @@ gitignored; nothing outside the worktree was read, listed or written.
 
 ## 4. Rules checked
 
-- Plan item 1 (list every source-text test, expect ~45): done - section 1, 56 rows / 58 test methods, 48 pure
-  source-text tests once the hybrids and the lints are set aside.
+- Plan item 1 (list every source-text test, expect ~45): done - section 1, 56 rows / 62 test methods
+  counted literally, 53 pure source-text methods once the hybrids (4) and the lints by design (5) are set
+  aside (pass-3 REVIEW N4: row 52's six counted literally, the tools/ header's stale 25 corrected to 28).
 - Plan item 2 (convert the first half, the serve/ and tools/ ones, into behaviour tests that run the code with
   fakes; keep @rule tags): done for every serve/ and tools/ test that can run today without an engine -
   section 2.  The @rule tag mechanism does not exist in this tree yet (P0 item 1 not landed), so there were no
