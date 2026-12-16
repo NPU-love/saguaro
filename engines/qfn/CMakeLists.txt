@@ -3168,6 +3168,19 @@ if(SAGUARO_HIP_GFX906)
       list(APPEND _strata_cu ${_strata_tq_hip})
     endif()
     target_sources(strata_mmq PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/moe_f16_kq.cu)
+    # BLD-4 (ARCH 13.1): the qwen4 variant of the source above - this block's target_sources used to carry the
+    # moe_f16_kq_qwen4.cu wrapper beside it (deleted).  The wave32 HIP branch's call (the MMQ section above) never
+    # runs in a gfx906 build - SAGUARO_HIP_GFX906 forces SAGUARO_ENABLE_CUDA on and refuses SAGUARO_ENABLE_HIP, so
+    # _strata_mmq here is the CUDA branch's, and that branch's call covers moe_fused_iq.cu alone.  The base
+    # compiles here answer f16kq::covers / f16kq::covers_down - which moe_fused_iq.cu calls unconditionally -
+    # through kernel_geo.hpp's dispatch, which references geo_qwen4:: entry points only the variant answers: the
+    # undefined-symbol class 27e2a3f0a2 patched.  Called after the GGML_USE_HIP definition above: the call reads
+    # the target's flags once, at the call.  The source's LANGUAGE HIP (the glob's property below) and the
+    # directory's hip_compat include belong to the file and the directory, so the variant object takes them as
+    # the base does.
+    saguaro_kernel_variants(TARGET strata_mmq
+        SOURCES src/prefill/moe_f16_kq.cu
+        VARIANT qwen4 DEFINES SAGUARO_KGEO_QWEN4=1)
   endif()
   set_source_files_properties(${_strata_cu} PROPERTIES LANGUAGE HIP)
 endif()
