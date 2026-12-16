@@ -439,8 +439,9 @@ function ContextCard({m}) {
     const aria = `${fmt(cu.tokens || 0)} of ${fmt(cap.tokens)} tokens in use on the engine`
       + segs.filter((s) => s.k !== "free" && s.n).map((s) => `, ${s.label.toLowerCase()} ${fmt(s.n)}${s.b ? ` (${gb(s.b, 1)} GB)` : ""}`).join("")
       + (free ? `, free ${fmt(free)}` : "");
-    // PLAN-ctx-bar-unbacked: the part of the configured context the host cannot back now (the server's `unbacked`:
-    // its whole-context pinned K/V less the RAM it may use, the 4 GiB headroom kept) is the bar's RED tail -
+    // PLAN-ctx-bar-unbacked + UPDATE 1: the part of the configured context the host cannot back now (the server's
+    // `unbacked`: its whole-context K/V less the host copies it already holds, against the RAM it may give - the
+    // 4 GiB headroom kept, the give-way-able expert tier counted) is the bar's RED tail -
     // anchored at the RIGHT edge and growing leftwards, NOT appended after the in-use segments: in-use grows from
     // the left, the red fills the unusable tail from the right, and where the two meet the in-use is drawn on top
     // (a conversation that reaches into the red is still shown as in use - that is the risky state).  Its width is
@@ -452,7 +453,7 @@ function ContextCard({m}) {
     return html`<section class="card" aria-label="Context">
       <div class="card__head"><span class="card__title">Context</span><span class="card__sub">${limit}</span></div>
       ${ctxHead(cu.tokens || 0, cap.tokens || 0, pctv)}
-      <div class="sbar" role="img" aria-label=${aria}>
+      <div class=${ubTok > 0 ? "sbar sbar--tail" : "sbar"} role="img" aria-label=${aria}>
         ${ubTok > 0 ? html`<i class="c-unbacked" style=${`width:${(100 * ubTok) / capTok}%`} title=${
           "not backed by free RAM: a conversation that grows into this may swap"}></i>` : null}
         ${segs.filter((s) => s.k !== "filecache").map((s) => html`<i class=${`c-${s.k}`} style=${`width:${(100 * w(s)) / capTok}%`}></i>`)}

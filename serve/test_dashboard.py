@@ -2582,6 +2582,7 @@ console.log(JSON.stringify({
   seg: withUb.indexOf('class="c-unbacked"') < withUb.indexOf('class="c-vram"'),
   width: withUb.includes('<i class="c-unbacked" style="width:25%"'),
   title: withUb.includes('title="not backed by free RAM: a conversation that grows into this may swap"'),
+  tailclass: [n(withUb, 'class="sbar sbar--tail"'), n(zero, 'class="sbar sbar--tail"'), n(none, 'class="sbar sbar--tail"')],
   cells: [n(withUb, 'class="lcell"'), n(withUb, "c-unbacked"), n(withUb, "sw c-unbacked")],
   inuse: ['<i class="c-vram" style="width:3.5782933235168457%">',
           '<i class="c-ram" style="width:15.683436393737793%">',
@@ -2598,16 +2599,21 @@ console.log(JSON.stringify({
         self.assertTrue(got["inuse"])                       # (the in-use widths are the panel's own, unmoved)
         self.assertTrue(got["head"])                        # (the headline too: the tail changes no figure)
         self.assertEqual(got["hidden"], [0, 0])             # (width 0: nothing fits or nothing to say)
+        self.assertEqual(got["tailclass"], [1, 0, 0])       # (the anchoring class rides the tail alone: a bar
+                                                            # without one - the fallback bar, the Experts card -
+                                                            # keeps the base rule, the feature OFF path untouched)
 
     def test_the_tail_is_right_anchored_in_the_css_and_under_the_in_use(self):
         # the layout the markup above cannot show: monitor.css anchors the tail at the bar's right edge (it is out
         # of the flex flow, so it takes no share of the in-use segments and no gap) and puts the in-use segments
-        # above it, so a conversation that grows into the red is still drawn as in use
+        # above it, so a conversation that grows into the red is still drawn as in use - all scoped to .sbar--tail,
+        # the class the Context card adds only with the tail, so no other bar on the page is touched
         css = (ROOT / "serve" / "web" / "monitor.css").read_text(encoding="utf-8")
-        bar = css[css.index(".sbar {"):]
-        self.assertIn("position: relative;", bar[:bar.index("}")])            # (the bar anchors the tail)
-        self.assertIn(".sbar > i { position: relative; z-index: 1; }", css)   # (the in-use segments paint above)
-        self.assertIn(".sbar > i.c-unbacked { position: absolute; top: 0; bottom: 0; right: 0; z-index: 0; }", css)
+        base = css[css.index(".sbar {"):]
+        self.assertNotIn("position", base[:base.index("}")])                  # (the base rule: no anchoring at all)
+        self.assertIn(".sbar--tail { position: relative; }", css)             # (the tail-only class anchors the bar)
+        self.assertIn(".sbar--tail > i { position: relative; z-index: 1; }", css)   # (the in-use segments paint above)
+        self.assertIn(".sbar--tail > i.c-unbacked { position: absolute; top: 0; bottom: 0; right: 0; z-index: 0; }", css)
         self.assertIn(".c-unbacked { background: var(--st-danger); }", css)   # (red, and no legend swatch rule)
         self.assertNotIn(".sw.c-unbacked", css)
 
