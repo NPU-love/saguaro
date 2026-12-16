@@ -269,10 +269,11 @@ class GateFoldTest(unittest.TestCase):
         self.assertTrue(any(l.startswith("FAIL: G2 on somebox") for l in lines))
 
     def test_g2_family_without_a_runner_is_refused_with_the_fix(self):
-        with self.assertRaises(ValueError) as cm:
-            M2.inputs(fake_cfg(), "somebox", engine="glm", build_dir=self.build, out=None,
-                      a=Namespace(g2_kl_json=None, g2_ref=None, g2_test=None, g2_floor=None, g2_bar_ratio=1.5))
-        self.assertIn("fix:", str(cm.exception))
+        for engine in ("glm", "minimax", "ik2"):   # the .sh is DS4's own (it refuses other engines); minimax has none
+            with self.assertRaises(ValueError) as cm:
+                M2.inputs(fake_cfg(), "somebox", engine=engine, build_dir=self.build, out=None,
+                          a=Namespace(g2_kl_json=None, g2_ref=None, g2_test=None, g2_floor=None, g2_bar_ratio=1.5))
+            self.assertIn("fix:", str(cm.exception))
 
     def test_g2_qfn_without_dumps_is_refused_with_the_fix(self):
         with self.assertRaises(ValueError) as cm:

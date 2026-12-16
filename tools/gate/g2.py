@@ -7,7 +7,7 @@ SPEC's E1).  DET-2's clause rides with it: a summation-order-only kernel that ro
 BF16/FP16 model - the reference arm here IS the engine's own shipping path, so the comparison carries that.
 
 Built from what exists (ARCH 15.1's G2 row), called and never copied:
-  * DeepSeek (ds4/ernie): tools/card_tests/ds4_w4a8_kl.sh - the card run whose arms are off (the reference),
+  * DeepSeek (ds4): tools/card_tests/ds4_w4a8_kl.sh - the card run whose arms are off (the reference),
     floor (the SAME bodies answered a second time from a second load with the switch off: the machine's own
     run-to-run KL - "the only thing a KL means anything against") and on; the gate always asks for all three arms,
     so the floor IS computed in the same session (the script's own bar: BAR_RATIO, default 1.5, docs/DIVERGENCE).
@@ -89,7 +89,7 @@ def inputs(cfg: dict, host: str, *, engine: str, build_dir: Path, out: Path | No
                              "them, or run the ds4 .sh path on a DeepSeek config")
         return {"mode": "p100", "ref": ref, "test": test, "floor": getattr(a, "g2_floor", None) or "",
                 "bar_ratio": bar}
-    if engine in ("deepseek", "minimax"):
+    if engine == "deepseek":
         return {"mode": "ds4", "bar_ratio": bar}
     raise ValueError(f"G2 has no KL runner for the {engine!r} family yet - ARCH 15.1's G2 row names ds4_w4a8_kl.py "
                      f"and p100_kl.py (deepseek/qfn); fix: gate a DeepSeek or QFN config, or land the family's "
