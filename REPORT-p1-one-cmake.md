@@ -51,8 +51,9 @@ Three files, `git add` by name:
   `${CMAKE_SOURCE_DIR}/third_party/ggml-tq` to `${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/ggml-tq`.
   `CMAKE_SOURCE_DIR` is the **top** project's since this tree joined it with `add_subdirectory`, and the first
   in-parent configure failed on it (`file failed to open for reading .../third_party/ggml-tq/iq1m-mmq-tiles.cuh`);
-  the function's own directory is this tree's `cmake/` in every build shape - standalone, in-parent, and the Metal
-  project that includes the same file.
+  the function's own directory is this tree's `cmake/` in every build shape that calls it - standalone and
+  in-parent (the only two callers: `engines/qfn/CMakeLists.txt` and `cmake/ggml_tq_overlay_test.cmake`; the Metal
+  project adds ggml directly - `metal/CMakeLists.txt:101` - and does not include this file; REVIEW-RESULT F-6).
 
 ### Step 2 - no commit (plan item 2: no behaviour change)
 
