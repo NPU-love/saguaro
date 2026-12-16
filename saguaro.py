@@ -1932,9 +1932,11 @@ INTEL_MODELS_ONLY = (f"Saguaro's Intel backend runs {IK2_SHOWN} only for now (a 
 # CHANGELOG's Not taken). Until that port lands, --backend intel stops in one plain line before anything is checked,
 # built or downloaded, the way family_unavailable() / NO_ENGINE stop the other backend+model pairs; the recognition
 # side (check_intel_pc, first_run_backend, the Intel build and the preview's own refusals) stays in place, and the
-# port takes the two fails below out to flip it on.
+# port takes the two fails below out to flip it on.  (p1-delete-sycl, D-016 / PLAT-8: the inert MAYA_ENABLE_SYCL
+# build block and its compat headers are deleted - the port re-adds them - and the line points at docs/INTEL_ARC.md,
+# what runs on an Arc card until the port lands.)
 INTEL_NO_ENGINE = ("Intel Arc is not supported by this version's engines yet (the SYCL port of Inkling 2 Mini's "
-                   "engine is not in this build)")
+                   "engine is not in this build - docs/INTEL_ARC.md has what runs on an Arc card today)")
 INTEL_STOPPED = ("Setup stopped: the Intel engine is not in this build - nothing was checked, built or downloaded. "
                  "Saguaro's engines run on NVIDIA GPUs, AMD GPUs and Apple silicon Macs.")
 INTEL_ONEAPI_LINE = "2026.2"   # (the oneAPI line Saguaro's Intel engine is tested with: compiler 2026.2.1, oneMKL 2026.2.0)

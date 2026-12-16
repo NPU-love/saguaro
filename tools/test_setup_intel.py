@@ -130,7 +130,8 @@ class Backend(unittest.TestCase):
 
     def test_backend_refused(self):
         """X1: every --backend intel setup stops in one plain line, before anything is checked, built or
-        downloaded - whatever the model; check_pc says it for all of them."""
+        downloaded - whatever the model; check_pc says it for all of them.  The line points at docs/INTEL_ARC.md
+        (PLAT-8: the pointer stays until the SYCL port is built)."""
         from types import SimpleNamespace
         m = self.maya
         for model, family in ((m.IK2, "ik2"), (m.DS4, "deepseek"), (m.QFN_SHOWN, "qfn")):
@@ -139,6 +140,8 @@ class Backend(unittest.TestCase):
             self.assertIn("Intel Arc is not supported", why)
             self.assertIn("SYCL port", why)
             self.assertIn("not in this build", why)
+            self.assertIn("docs/INTEL_ARC.md", why)
+        self.assertTrue((m.ROOT / "docs" / "INTEL_ARC.md").is_file())   # (the pointer resolves)
 
     def test_setup_refused(self):
         """The setup itself stops there too - before the model is picked or asked (a --backend intel with any
@@ -149,6 +152,7 @@ class Backend(unittest.TestCase):
         why = self.refused(lambda: m.set_up(a, {}))
         self.assertIn("Intel Arc is not supported", why)
         self.assertIn("not in this build", why)
+        self.assertIn("docs/INTEL_ARC.md", why)
 
     def test_integrated_refused(self):
         """check_intel_pc stays in place for the port (X1 keeps the recognition side): a processor's own GPU is
