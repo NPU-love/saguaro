@@ -2291,6 +2291,15 @@ if(MAYA_BUILD_TESTS)
   # the engine binaries carry the flag (P3/P4); it reads the tests/fixtures/mem_planner/ fixture format.
   add_executable(mem_plan src/mem/plan_main.cpp)
   target_link_libraries(mem_plan PRIVATE maya_mem_planner)
+  # the planner's table test (the plan p2-planner's "Table tests: the four production configs ... as fixtures"):
+  # the arithmetic's unit checks - ARCH 5.2's own three among them (the 8 x 1M config on a fake 8 GB GPU +
+  # 16 GB RAM host, the asymmetric two-node host, the ROCm TTM limit) - and the four fixtures from
+  # tests/fixtures/mem_planner/ with their verdicts and numbers pinned.  CPU-only; it runs from the source
+  # root to find the fixtures.
+  add_executable(mem_planner_test tests/mem_planner_test.cpp)
+  target_link_libraries(mem_planner_test PRIVATE maya_mem_planner)
+  add_test(NAME mem_planner_test COMMAND mem_planner_test)
+  set_tests_properties(mem_planner_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
 set(_maya_cpu_sources src/kernels/cpu/pool.cpp src/kernels/cpu/expert_layout.cpp

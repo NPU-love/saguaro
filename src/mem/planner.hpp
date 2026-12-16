@@ -44,7 +44,8 @@
 
 namespace maya::mem {
 
-inline constexpr uint64_t kMiB = 1024ull;
+inline constexpr uint64_t kKiB = 1024ull;
+inline constexpr uint64_t kMiB = 1024ull * 1024ull;
 inline constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
 inline constexpr uint64_t kReserveFloorBytes = 4ull * kGiB;  // D-019: the host reserve is max(4 GiB, 10 %)
 

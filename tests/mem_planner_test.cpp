@@ -1,0 +1,464 @@
+// tests/mem_planner_test.cpp - the pure mem::Planner's tests (PLAN-migration P2 item 8; CTX-3, CTX-3a, MEM-4):
+// the arithmetic's unit checks and the plan's table test - the four production configs (mangonel 4xT4 16x1M,
+// mortar 9070 XT 2x1M, Paul P40 2x512K, the Mac) as fixtures in tests/fixtures/mem_planner/, their verdicts
+// and numbers pinned.  No GPU: the planner is pure arithmetic over machine facts, and every figure here is a
+// byte count.  The unit cases include ARCH 5.2's own three: the 8 x 1M config on a fake 8 GB GPU + 16 GB RAM
+// host rejected with its numbers, the asymmetric two-node host rejected for the full node, and the fake ROCm
+// host with TTM 49 GB rejecting 60 GB of pinned K/V.
+#include "mem/planner.hpp"
+
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace mp = maya::mem;
+
+static int fails = 0;
+static long checks = 0;
+#define CHECK(x)                                                                             \
+    do {                                                                                     \
+        ++checks;                                                                            \
+        if (!(x)) std::fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #x), ++fails;  \
+    } while (0)
+
+namespace {
+
+using namespace mp;
+
+const uint64_t KiB = 1024ull;
+const uint64_t MiB = 1024ull * 1024ull;
+const uint64_t GiB = 1024ull * 1024ull * 1024ull;
+
+/// A demand with the shape the production fixtures carry (Qwen4-35B-A3B UD-Q4_K_XL's figures), overridable.
+ModelDemand demand(uint64_t weights_must, uint64_t experts, uint64_t kv_per_token,
+                   uint64_t resident = 32768, uint64_t overhead_device = 0, uint64_t vision = 0) {
+    ModelDemand d;
+    d.weights_must_bytes = weights_must;
+    d.expert_bytes = experts;
+    d.kv_bytes_per_token = kv_per_token;
+    d.kv_resident_cells = resident;
+    d.overhead_device_bytes = overhead_device;
+    d.vision_loan_bytes = vision;
+    return d;
+}
+
+PlanConfig config(uint64_t max_context, uint64_t parallel, uint64_t g = 0) {
+    PlanConfig c;
+    c.max_context = max_context;
+    c.parallel = parallel;
+    c.full_context_conversations = g;
+    return c;
+}
+
+MachineFacts discrete(std::vector<uint64_t> vrams, std::vector<long> nodes, uint64_t ram,
+                      std::vector<uint64_t> node_bytes = {}, uint64_t ttm = 0, uint64_t cgroup = 0) {
+    MachineFacts f;
+    for (size_t i = 0; i < vrams.size(); ++i)
+        f.devices.push_back({vrams[i], nodes.empty() ? -1 : nodes[i]});
+    f.ram_bytes = ram;
+    f.node_bytes = std::move(node_bytes);
+    f.ttm_pinned_limit_bytes = ttm;
+    f.cgroup_limit_bytes = cgroup;
+    return f;
+}
+
+bool load_fixture(const char* name, MachineFacts& f, ModelDemand& d, PlanConfig& c, std::string& err) {
+    const std::string path = std::string("tests/fixtures/mem_planner/") + name + ".txt";
+    std::ifstream in(path);
+    if (!in) {
+        err = "cannot open " + path + " (the test runs from the source root; ctest sets it)";
+        return false;
+    }
+    return mp::parse(in, f, d, c, err);
+}
+
+}  // namespace
+
+int main() {
+    // ---- the helpers' arithmetic --------------------------------------------------------
+    {
+        CHECK(mp::sub_sat(5, 3) == 2);
+        CHECK(mp::sub_sat(3, 5) == 0);
+        CHECK(mp::sub_sat(4, 4) == 0);
+        // mul_div: exact where the product fits, the limb path where it does not, saturation past it
+        CHECK(planner_detail::mul_div(6, 7, 5) == 8);
+        CHECK(planner_detail::mul_div(42, 1, 42) == 1);
+        CHECK(planner_detail::mul_div(GiB, GiB, GiB) == GiB);
+        CHECK(planner_detail::mul_div(1ull << 40, 1ull << 40, 1ull << 30) == (1ull << 50));
+        CHECK(planner_detail::mul_div(1ull << 63, 1ull << 63, 1) == ~0ull);   // the quotient would not fit
+        CHECK(planner_detail::mul_div(5, 5, 0) == ~0ull);                     // m == 0
+        CHECK(planner_detail::mul_div(1, 1, (1ull << 62) + 1) == ~0ull);      // m past 2^62
+        // cross-check against exact small arithmetic: every a*b < 2^53 is exact in the reference too
+        bool small_ok = true;
+        for (uint64_t a = 1; a <= 50 && small_ok; ++a)
+            for (uint64_t b = 1; b <= 50; ++b)
+                for (uint64_t m = 1; m <= 97; ++m)
+                    if (planner_detail::mul_div(a, b, m) != (a * b) / m) small_ok = false;
+        CHECK(small_ok);
+        // the node-share split: the shares sum to the whole (the last node takes what is left)
+        const uint64_t hc = 242558278042ull;  // mangonel's host capacity
+        const uint64_t s0 = planner_detail::mul_div(hc, 134754598912ull, 269509197824ull);
+        CHECK(s0 == 121279139021ull);
+        CHECK(hc - s0 == 121279139021ull);
+    }
+    {
+        const auto s = planner_detail::even_split(10, 3);
+        CHECK(s.size() == 3 && s[0] == 4 && s[1] == 3 && s[2] == 3);
+        const auto z = planner_detail::even_split(0, 4);
+        CHECK(z.size() == 4 && z[0] == 0 && z[3] == 0);
+        const auto o = planner_detail::even_split(7, 1);
+        CHECK(o.size() == 1 && o[0] == 7);
+        uint64_t sum = 0;
+        for (uint64_t v : s) sum += v;
+        CHECK(sum == 10);
+    }
+
+    // ---- CTX-3's own example (ARCH 5.2's first test): 8 x 1M on a fake 8 GB GPU + 16 GB RAM host ----
+    {
+        // the K/V alone is ~84 GiB of pinned RAM against the 12 GiB the host reserve leaves - invalid, and the
+        // card alone would have fit it (the refusal is the host's, with its numbers)
+        const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
+        const auto d = demand(1 * GiB, 0, 10560);
+        const auto c = config(1048576, 8, 8);
+        const auto r = plan(f, d, c);
+        CHECK(!r.valid);
+        CHECK(r.g == 8);
+        CHECK(r.kv_total == 88583700480ull);            // 8 x 1048576 x 10560
+        CHECK(r.kv_window == 2768240640ull);            // 8 x 32768 x 10560
+        CHECK(r.host_capacity == 12884901888ull);       // 16 GiB - max(4 GiB, 10 %) = 16 - 4
+        CHECK(r.pinned_need == r.kv_total);
+        CHECK(r.shortfall == 75698798592ull);           // 88583700480 - 12884901888
+        CHECK(r.largest_term == "node 0");              // the one node is the host here
+        CHECK(r.devices.size() == 1 && r.devices[0].ok);  // the card alone fits its must + window
+        CHECK(r.devices[0].need == 3841982464ull);     // 1 GiB weights + the window
+        // the suggestions (CTX-3: lower G, lower context, or both), and they are maximal.  The pair: the
+        // products 2 x 610080, 3 x 406720, ... 8 x 152520 are all 1220160 - the tie goes to the larger G.
+        CHECK(r.suggestions.max_g == 1);
+        CHECK(r.suggestions.max_context == 152520);
+        CHECK(r.suggestions.pair_g == 8 && r.suggestions.pair_context == 152520);
+        CHECK(plan(f, d, config(152520, 8, 8)).valid);
+        CHECK(!plan(f, d, config(152521, 8, 8)).valid);
+        CHECK(plan(f, d, config(1048576, 1, 1)).valid);
+        CHECK(!plan(f, d, config(1048576, 2, 2)).valid);
+        CHECK(plan(f, d, config(152520, 8, 8)).valid);
+        CHECK(8ull * 152520ull <= 8ull * 1048576ull);  // the pair's product stays under the request's
+    }
+
+    // ---- CTX-3a's asymmetric two-node host (ARCH 5.2's second test): only node 1 is full ----
+    {
+        // 2 cards of 8 GiB, one per node; 9 GiB of RAM over nodes {8 GiB, 1 GiB}: node 1 keeps 596523236 B
+        // after the reserve.  2 x 128K of K/V splits over the two cards, so node 1 is asked for 1384120320 B -
+        // rejected for node 1, while node 0, the pinned total and both cards are fine.
+        const auto f = discrete({8 * GiB, 8 * GiB}, {0, 1}, 9 * GiB, {8 * GiB, 1 * GiB});
+        const auto d = demand(0, 0, 10560);
+        const auto c = config(131072, 2, 2);
+        const auto r = plan(f, d, c);
+        CHECK(!r.valid);
+        CHECK(r.nodes.size() == 2);
+        CHECK(r.nodes[0].capacity == 4772185884ull);   // (9 GiB - 4 GiB) x 8/9
+        CHECK(r.nodes[1].capacity == 596523236ull);    // the rest
+        CHECK(r.nodes[0].ok && !r.nodes[1].ok);
+        CHECK(r.nodes[1].guarantee == 1384120320ull);  // half the pinned K/V
+        CHECK(r.shortfall == 787597084ull);            // 1384120320 - 596523236
+        CHECK(r.largest_term == "node 1");
+        CHECK(r.pinned_need == 2768240640ull && r.pinned_need <= r.host_pinned_capacity);
+        // the suggestions: even ONE conversation's split K/V overflows node 1, so no G helps at this context;
+        // the context that fits node 1 at G=2 is 56488
+        CHECK(r.suggestions.max_g == 0);
+        CHECK(r.suggestions.max_context == 56488);
+        CHECK(plan(f, d, config(56488, 2, 2)).valid);
+        CHECK(!plan(f, d, config(56489, 2, 2)).valid);
+        CHECK(!plan(f, d, config(131072, 1, 1)).valid);
+    }
+
+    // ---- CTX-3a's ROCm TTM (ARCH 5.2's third test): TTM 49 GB rejects 60 GB of pinned K/V ----
+    {
+        // 4 x 1M at 15360 B/token is exactly 60 GiB of pinned K/V; the host has 128 GiB (115.2 after the
+        // reserve) but ROCm's pages_limit caps the pinned kind at 49 GiB - the TTM line is what rejects it.
+        const auto f = discrete({16 * GiB}, {0}, 128 * GiB, {}, 49 * GiB);
+        const auto d = demand(0, 0, 15360);
+        const auto c = config(1048576, 4, 4);
+        const auto r = plan(f, d, c);
+        CHECK(!r.valid);
+        CHECK(r.kv_total == 64424509440ull);           // 60 GiB exactly
+        CHECK(r.host_capacity == 123695058125ull);     // 128 GiB - floor(10 %)
+        CHECK(r.host_pinned_capacity == 52613349376ull);  // min(host, TTM 49 GiB)
+        CHECK(r.devices[0].ok);                        // the card fits its window
+        CHECK(r.nodes[0].ok);                          // the node fits the pinned total
+        CHECK(r.largest_term == "pinned total");
+        CHECK(r.shortfall == 11811160064ull);          // 64424509440 - 52613349376
+        // without the TTM line the same plan is valid - the limit is the refusal's cause
+        const auto f2 = discrete({16 * GiB}, {0}, 128 * GiB);
+        CHECK(plan(f2, d, c).valid);
+    }
+
+    // ---- CTX-3a's Metal capacity: the min of the three terms, the wired limit binding when raised ----
+    {
+        MachineFacts f;
+        f.ram_bytes = 64 * GiB;
+        MetalFacts m;
+        m.pool_bytes = 64 * GiB;
+        m.os_allowance_bytes = 4 * GiB;
+        m.recommended_max_working_set_bytes = 48 * GiB;
+        m.wired_limit_bytes = 20 * GiB;   // raised: it binds
+        f.metal = m;
+        const auto d = demand(8 * GiB, 0, 13600);
+        const auto c = config(1048576, 1, 1);
+        const auto r = plan(f, d, c);
+        CHECK(r.unified);
+        CHECK(r.unified_capacity == 20 * GiB);         // min(60, 48, 20)
+        CHECK(r.kv_total == 14260633600ull);
+        CHECK(!r.valid);
+        CHECK(r.devices.size() == 1 && r.devices[0].need == 22850568192ull);  // 8 GiB + the K/V, counted once
+        CHECK(r.shortfall == 1375731712ull);
+        CHECK(r.largest_term == "unified K/V");
+        // not raised: the term does not bind, the working-set size does - and the plan is valid
+        f.metal->wired_limit_bytes = 0;
+        const auto r2 = plan(f, d, c);
+        CHECK(r2.unified_capacity == 48 * GiB);
+        CHECK(r2.valid);
+        // the OS allowance comes off the pool first
+        f.metal->recommended_max_working_set_bytes = 0;
+        const auto r3 = plan(f, d, c);
+        CHECK(r3.unified_capacity == 60 * GiB);        // pool - OS allowance
+        CHECK(r3.valid);
+    }
+
+    // ---- MEM-10: the user caps lower the planner's capacity --------------------------------
+    {
+        const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
+        const auto d = demand(1 * GiB, 0, 10560);
+        auto c = config(65536, 1, 1);
+        c.vram_cap_mib = {2048};
+        c.ram_cap_mib = 1024;
+        const auto r = plan(f, d, c);
+        CHECK(r.devices[0].capacity == 6 * GiB);       // 8 - the 2 GiB cap
+        CHECK(r.host_capacity == 11 * GiB);            // 16 - 4 (reserve) - 1 (cap)
+        CHECK(r.valid);
+        c.vram_cap_mib = {7};                          // a cap that barely cuts: the card's room less 7 MiB
+        const auto r2 = plan(f, d, c);
+        CHECK(r2.devices[0].capacity == 8 * GiB - 7 * MiB);
+        CHECK(r2.valid);
+    }
+
+    // ---- D-031: the vision tower's peak loan is counted inside the guarantee, on the card that lends ----
+    {
+        const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
+        const auto d = demand(1 * GiB, 0, 10560, 32768, 0, 1 * GiB);
+        const auto r = plan(f, d, config(32768, 1, 1));
+        CHECK(r.vision_loan == 1 * GiB);
+        CHECK(r.devices[0].must == 2 * GiB);           // the weights + the loan
+        CHECK(r.valid);
+    }
+
+    // ---- the G default and the window's cap ------------------------------------------------
+    {
+        const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
+        const auto d = demand(0, 0, 10560);
+        const auto r = plan(f, d, config(32768, 3, 0));  // full_context_conversations unset: G = parallel
+        CHECK(r.g == 3);
+        CHECK(r.kv_total == 3ull * 32768ull * 10560ull);
+        // a resident window past the context is capped at the context
+        const auto d2 = demand(0, 0, 10560, 65536);
+        const auto r2 = plan(f, d2, config(32768, 1, 1));
+        CHECK(r2.kv_window == r2.kv_total);
+        CHECK(r2.kv_window == 32768ull * 10560ull);
+    }
+
+    // ---- D-019: the cgroup limit is the room when it is the smaller -------------------------
+    {
+        const auto f = discrete({8 * GiB}, {0}, 64 * GiB, {}, 0, 8 * GiB);
+        const auto d = demand(0, 0, 10560);
+        const auto r = plan(f, d, config(32768, 1, 1));
+        CHECK(r.host_capacity == 4 * GiB);            // 8 GiB cgroup - max(4 GiB, 10 %)
+        CHECK(r.valid);
+    }
+
+    // ---- the fixture parser ----------------------------------------------------------------
+    {
+        std::istringstream ok(
+            "# a comment\n"
+            "\n"
+            "device 8589934592 0\n"
+            "ram 17179869184\n"
+            "max_context 32768\n"
+            "parallel 2\n"
+            "conversations 1\n"
+            "weights_must 1073741824\n"
+            "experts 5368709120\n"
+            "kv_bytes_per_token 10560\n"
+            "kv_resident_cells 32768\n"
+            "overhead_device 0\n");
+        MachineFacts f;
+        ModelDemand d;
+        PlanConfig c;
+        std::string err;
+        CHECK(parse(ok, f, d, c, err));
+        CHECK(err.empty());
+        CHECK(f.devices.size() == 1 && f.devices[0].vram_bytes == 8 * GiB && f.devices[0].node == 0);
+        CHECK(f.ram_bytes == 16 * GiB);
+        CHECK(c.max_context == 32768 && c.parallel == 2 && c.full_context_conversations == 1);
+        CHECK(d.weights_must_bytes == 1 * GiB && d.expert_bytes == 5 * GiB);
+        CHECK(d.kv_bytes_per_token == 10560 && d.kv_resident_cells == 32768);
+        auto bad = [&](const std::string& text, const char* want) {
+            std::istringstream s(text);
+            MachineFacts bf;
+            ModelDemand bd;
+            PlanConfig bc;
+            std::string be;
+            if (parse(s, bf, bd, bc, be)) return false;
+            return be.find(want) != std::string::npos;
+        };
+        CHECK(bad("device 1\nram 2\nmax_context 3\nbogus 4\n", "unknown key"));
+        CHECK(bad("device 1\nram 2\n", "max_context"));
+        CHECK(bad("ram 17179869184\nmax_context 32768\n", "no device lines"));
+        CHECK(bad("device 1\nram 2\nnode 3\nmax_context 4\n", "exceed ram"));
+        CHECK(bad("device 1 2\nram 2\nnode 2\nmax_context 4\n", "past the node list"));
+        CHECK(bad("device 1\nmax_context 4\nweights_must\n", "needs a value"));
+    }
+
+    // ---- the table test: the four production configs as fixtures (the plan's "Table tests") ----
+    // Each fixture gets its own facts/demand/config: parse() fills the structs, and a reused one would
+    // accumulate the previous fixture's devices.
+    {
+        // mangonel: 4x T4 15 GiB, 251 GiB RAM, 2+2 sockets, 16 x 1M - VALID, every expert in VRAM
+        MachineFacts f;
+        ModelDemand d;
+        PlanConfig c;
+        std::string err;
+        CHECK(load_fixture("mangonel", f, d, c, err));
+        CHECK(err.empty());
+        {
+            const auto r = plan(f, d, c);
+            CHECK(r.valid);
+            CHECK(r.g == 16 && r.max_context == 1048576);
+            CHECK(r.kv_total == 177167400960ull);         // 16 x 1048576 x 10560 = 165.00 GiB
+            CHECK(r.kv_window == 5536481280ull);          // 16 x 32768 x 10560
+            CHECK(r.weights_must == 1407835755ull);
+            CHECK(r.expert_bytes == 23311270389ull);
+            CHECK(r.host_capacity == 242558278042ull);    // 251 GiB - floor(10 %) = 225.90 GiB
+            CHECK(r.host_pinned_capacity == r.host_capacity);   // NVIDIA: no TTM
+            CHECK(r.devices.size() == 4);
+            for (const auto& dl : r.devices) {
+                CHECK(dl.ok);
+                CHECK(dl.capacity == 13868885606ull);     // 15 GiB - the 2.08 GiB named overheads
+            }
+            CHECK(r.devices[0].must == 351958939ull);     // the even split of the weights (the first three +1)
+            CHECK(r.devices[3].must == 351958938ull);
+            CHECK(r.nodes.size() == 2);
+            for (const auto& nl : r.nodes) {
+                CHECK(nl.ok);
+                CHECK(nl.capacity == 121279139021ull);    // the node's half of the host capacity
+                CHECK(nl.guarantee == 88583700480ull);    // the two cards on it: half the pinned K/V each pair
+            }
+            CHECK(r.expert_vram == 23311270389ull);       // every expert in VRAM - the fit table's 4x T4 "VRAM"
+            CHECK(r.expert_ram == 0 && r.expert_ssd == 0);
+            CHECK(r.shortfall == 0);
+        }
+
+        // mortar: RX 9070 XT 16 GiB, 96 GiB RAM, TTM 49 GB, 2 x 1M - VALID, experts VRAM + RAM tier
+        {
+            MachineFacts f2;
+            ModelDemand d2;
+            PlanConfig c2;
+            std::string err2;
+            CHECK(load_fixture("mortar", f2, d2, c2, err2));
+            CHECK(err2.empty());
+            const auto rm = plan(f2, d2, c2);
+            CHECK(rm.valid);
+            CHECK(rm.g == 2 && rm.max_context == 1048576);
+            CHECK(rm.kv_total == 22145925120ull);         // 2 x 1048576 x 10560 = 20.62 GiB
+            CHECK(rm.host_capacity == 92771293594ull);    // 96 GiB - max(4 GiB, 9.6 GiB) = 86.40 GiB
+            CHECK(rm.host_pinned_capacity == 49000000000ull);   // the TTM line binds below the host
+            CHECK(rm.devices.size() == 1 && rm.devices[0].ok);
+            CHECK(rm.devices[0].capacity == 14942627430ull);    // 16 GiB - the overheads
+            CHECK(rm.devices[0].need == 2099895915ull);         // the weights + the window
+            CHECK(rm.nodes.size() == 1 && rm.nodes[0].ok);
+            CHECK(rm.nodes[0].guarantee == 22145925120ull);
+            CHECK(rm.expert_vram == 12842731515ull);      // what the card leaves after the guarantee
+            CHECK(rm.expert_ram == 10468538874ull);       // the pinned tier up to the TTM-bound room
+            CHECK(rm.expert_ssd == 0);
+            CHECK(rm.expert_vram + rm.expert_ram + rm.expert_ssd == rm.expert_bytes);
+        }
+
+        // Paul: Tesla P40 24 GiB, 32 GiB RAM, 2 x 512K - VALID
+        {
+            MachineFacts f3;
+            ModelDemand d3;
+            PlanConfig c3;
+            std::string err3;
+            CHECK(load_fixture("paul", f3, d3, c3, err3));
+            CHECK(err3.empty());
+            const auto rp = plan(f3, d3, c3);
+            CHECK(rp.valid);
+            CHECK(rp.g == 2 && rp.max_context == 524288);
+            CHECK(rp.kv_total == 11072962560ull);         // 2 x 524288 x 10560 = 10.31 GiB
+            CHECK(rp.host_capacity == 30064771072ull);    // 32 GiB - the 4 GiB floor = 28.00 GiB
+            CHECK(rp.host_pinned_capacity == rp.host_capacity);
+            CHECK(rp.devices.size() == 1 && rp.devices[0].ok);
+            CHECK(rp.devices[0].capacity == 23532562022ull);    // 24 GiB - the overheads
+            CHECK(rp.nodes.size() == 1 && rp.nodes[0].ok);
+            CHECK(rp.expert_vram == 21432666107ull);
+            CHECK(rp.expert_ram == 1878604282ull);
+            CHECK(rp.expert_ssd == 0);
+            CHECK(rp.expert_vram + rp.expert_ram + rp.expert_ssd == rp.expert_bytes);
+        }
+
+        // the Mac: M2 Max 32 GB unified, 25.00 GiB working set, 2 x 1M - INVALID (the CTX-8/D-033 case)
+        {
+            MachineFacts f4;
+            ModelDemand d4;
+            PlanConfig c4;
+            std::string err4;
+            CHECK(load_fixture("mac", f4, d4, c4, err4));
+            CHECK(err4.empty());
+            const auto ra = plan(f4, d4, c4);
+            CHECK(!ra.valid);
+            CHECK(ra.unified);
+            CHECK(ra.g == 2 && ra.max_context == 1048576);
+            CHECK(ra.kv_total == 28521267200ull);         // 2 x 1048576 x 13600 = 26.56 GiB - past the pool alone
+            CHECK(ra.unified_capacity == 26843545600ull); // min(32 - 7, 25.0) GiB
+            CHECK(ra.devices.size() == 1);
+            CHECK(ra.devices[0].must == 4629061227ull);   // the weights + the 3.00 GiB --reserve-gib
+            CHECK(ra.devices[0].need == 33150328427ull);
+            CHECK(ra.shortfall == 6306782827ull);
+            CHECK(ra.largest_term == "unified K/V");
+            CHECK(ra.expert_vram == 0 && ra.expert_ram == 0);
+            CHECK(ra.expert_ssd == 23311270389ull);       // every expert streams from the SSD
+            // the suggestions, and they are maximal: 816708 fits 2 conversations, 816709 does not
+            CHECK(ra.suggestions.max_g == 1);
+            CHECK(ra.suggestions.max_context == 816708);
+            CHECK(ra.suggestions.pair_g == 2 && ra.suggestions.pair_context == 816708);
+            PlanConfig c5 = c4;
+            c5.max_context = 816708;
+            CHECK(plan(f4, d4, c5).valid);
+            c5.max_context = 816709;
+            CHECK(!plan(f4, d4, c5).valid);
+            c5.max_context = 1048576;
+            c5.full_context_conversations = 1;
+            CHECK(plan(f4, d4, c5).valid);
+        }
+    }
+
+    // ---- the machine-readable form carries the verdict (P3's --update reads it, CTX-8/D-033) ----
+    {
+        const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
+        const auto d = demand(1 * GiB, 0, 10560);
+        const auto r = plan(f, d, config(1048576, 8, 8));
+        const std::string j = to_json(r);
+        CHECK(j.find("\"valid\":false") != std::string::npos);
+        CHECK(j.find("\"shortfall_bytes\":75698798592") != std::string::npos);
+        CHECK(j.find("\"max_context\":152520") != std::string::npos);
+        CHECK(j.find("\"largest_term\":\"node 0\"") != std::string::npos);
+        CHECK(to_string(r).find("VERDICT: invalid") != std::string::npos);
+    }
+
+    if (fails) {
+        std::fprintf(stderr, "mem_planner_test: %d of %ld checks FAILED\n", fails, checks);
+        return 1;
+    }
+    std::printf("mem_planner_test: %ld checks OK\n", checks);
+    return 0;
+}
