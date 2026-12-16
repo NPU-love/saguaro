@@ -1,234 +1,180 @@
-# REVIEW-RESULT.md - review of `git diff e92ac95a97af5355bd5fc1f65e724b099a14895a..HEAD` (p1-one-cmake) against PLAN-p1-one-cmake.md / REPORT-p1-one-cmake.md
+# REVIEW-RESULT.md - second-pass review of `git diff e92ac95a97af5355bd5fc1f65e724b099a14895a..HEAD` (p1-one-cmake) against PLAN-p1-one-cmake.md / REPORT-p1-one-cmake.md
 
-FIX-FIRST
+MERGE-WITH-NITS
 
-The migration itself is careful and the report is accurate - I re-verified its headline claims independently and
-found no correctness bug in the three changed files. The review is FIX-FIRST on one binding clause of the brief:
-the change turns a passing pinned test into a failing one (`tools/test_qfn_cmake.py:28-29`) and the coder deferred
-the fix instead of retiring the two ExternalProject-mechanism assertions with the change that removes the
-machinery ("A test changed from 'answered' to 'refused/fails' ... is FIX-FIRST and goes to the manager"). Merging
-as-is makes the repo's own CI red: `.github/workflows/tests.yml:109-110` runs
-`python -m unittest discover -s tools -p "test_*.py"`. The fix is small and belongs in this change (F-1). The
-second finding (F-2, the shared ggml-cpu losing the ISA floor in cross-built P40 configurations) is a real
-behaviour change in a supported configuration - but it is disclosed to the letter in the report and gated by the
-plan's own structure (`ref/PLAN-migration.md:125-126`: "Gate: **G1 + G3**, not G0, because the flags change"),
-so it is not a plan-item violation; it is the top risk the manager's G1/G3 runs must carry.
+The first pass of this review (`934ef00300`) was FIX-FIRST on one binding clause: the migration turned
+`tools/test_qfn_cmake.py:28-29` from passing to failing and the coder deferred the fix (REPORT open question 1).
+That deferral is now fixed as that review prescribed - `370771e066` retires the two ExternalProject-mechanism pins
+and sweeps the stale docstring, keeping every assertion the re-checked list said must stay (all re-verified below).
+The remaining fix commits are comments/docs/one spelling (`f329281846` F-5, `38f3f15d57` F-6, `33fc15fa99` F-7) and
+`fccfb5f663` maps every finding in FIX-REPORT.md. I re-verified the migration's headline claims independently (this
+pass, not on the first pass's word alone) and found no correctness bug beyond the disclosed, gated F-2/F-3. No plan
+item is missing or coder-deferred; what remains is the manager's: the retired pins (flagged below per the brief's
+clause), the F-2 decision with G1, the 16 registrations' home, and the GPU runs. Two new nits, neither blocking.
 
-Range reviewed: 3 commits (`47ab908bcd` step 1, `715edea2bc` the HIP comment fix, `cb8e64a7bc` the report),
-4 files, +785/-324: `CMakeLists.txt`, `engines/qfn/CMakeLists.txt`,
-`engines/qfn/cmake/strata_ggml_tq_overlay.cmake`, `REPORT-p1-one-cmake.md`. Nothing else;
-`serve/qfn_engine.py`, `saguaro.py`, `tools/` untouched by the diff.
+Range reviewed: 9 commits (`47ab908bcd` step 1, `715edea2bc` the HIP comment, `cb8e64a7bc` the report,
+`934ef00300` the first review, `370771e066`/`f329281846`/`38f3f15d57`/`33fc15fa99` the fixes, `fccfb5f663` the
+FIX-REPORT), 12 files, +1313/-356. Code/config files: `CMakeLists.txt`, `engines/qfn/CMakeLists.txt`,
+`engines/qfn/cmake/strata_ggml_tq_overlay.cmake`, `.github/workflows/windows.yml`, `saguaro.py`, `tools/build.py`,
+`tools/build_stamp.py`, `tools/qfn/build.sh`, `tools/test_qfn_cmake.py`; process files: `REPORT-p1-one-cmake.md`,
+`REVIEW-RESULT.md`, `FIX-REPORT.md`. `serve/qfn_engine.py` and everything under `serve/` untouched (the generator
+rule is not engaged). Working tree clean at review time.
 
-## Findings by severity
+## Disposition of the first review's findings (re-verified, not taken on report)
 
-### F-1 (high - the FIX-FIRST trigger): a pinned test now fails - `tools/test_qfn_cmake.py:28-29`
+- **F-1 (the FIX-FIRST trigger) - FIXED, `370771e066`.** `tools/test_qfn_cmake.py:28-29` retired, replaced by a
+  comment recording where the two counts went (`:32-34`); the module docstring swept (`:1-17`). Re-verified by
+  direct text evaluation: the two retired strings count 0 in `CMakeLists.txt`; the three remaining pins of
+  `test_the_sub_build_gets_a_ninja` hold (`:29` assertNotIn 0, `:30`/`:31` assertIn 1 each); the whole
+  `test_the_host_compiler_goes_to_the_sub_build_on_every_arch_list` holds (counts 1/0/1, order `:2785` < `:2807`);
+  the `QfnArchList` slice (`  set(_qfn_gen Ninja)` `:2748` to `  if(_qfn_gen MATCHES "Makefiles")` `:2817`) is
+  **byte-identical to the base** (diffed both extractions) - the arch-filter behaviour the class exercises under
+  `cmake -P` cannot have drifted; the file parses. `test_setup_qfn.py:660-671` and
+  `test_setup_clangcl.py:186-241`'s pins are text-based (whole-file `read_text` + assertIn/count - line shifts
+  cannot break them) and all hold against the current files (re-counted: `if(_qfn_old AND NOT _qfn_new)` 1,
+  `SAGUARO_PRE75_BUILD` >=1, the three `SAGUARO_QFN_ISA_FLOOR` pins 1 each, the branch slice's
+  `-DCMAKE_C(_XX)_COMPILER` counts 1/1, forwarding order 50 < 55, `${_qfn_extra}` present).
+- **F-2 (the shared ggml-cpu loses the ISA floor in cross-built P40 shapes) - unchanged, the manager's call, as
+  the first review ruled.** Not a plan-item violation: disclosed to the letter (REPORT 4.1/5.1, open question 2)
+  and gated by the plan's own structure - `ref/PLAN-migration.md:125-126`: "Gate: **G1 + G3**, not G0, because the
+  flags change". Re-verified the mechanism: the `if(TARGET ggml-base)` guard at `engines/qfn/CMakeLists.txt:2319`
+  serves the top's ggml in-parent; the floor still reaches this tree's own kernels. G1 on a cross-built P40 engine
+  is the run that shows it; the `if(TARGET ggml-base AND NOT SAGUARO_ISA_FLOOR)` guard shape is the manager's
+  decision before or with that run.
+- **F-3 (the ctest surface moved: 16 qfn-only registrations left, 20 yielded names) - unchanged, a maintainer
+  call.** Re-verified from the configure artifacts: top ctest 65 tests, **identical set** before/after (diffed
+  both `CTestTestfile.cmake` extractions); `qfn/` descends with 258; the yield guards are `if(NOT TARGET ...)` +
+  the `_own` flags (sampled `engines/qfn/CMakeLists.txt:1660-1683` and the guard list); the old world's
+  `cfg-old-parent/build.ninja` still carries 38 `qfn_engine` references (the ExternalProject world is real).
+  No CI job loses coverage (`tests.yml`'s cpu-ctest configures without `SAGUARO_QFN`, the HIP job builds
+  standalone via `tools/qfn/build_hip.sh`).
+- **F-4 (the dead ninja-finding block) - resolved by keeping, within the first review's offered endings.**
+  `CMakeLists.txt:2725-2742` is computed and read by nothing (re-verified: `_qfn_make`'s only occurrences are the
+  block's own sets), kept because `tools/test_qfn_cmake.py:30-31` pin its text and F-1's re-checked list forbade
+  sweeping `:25-27` (now `:29-31`). The FIX-REPORT notes the one inconsistency in the first review (its commit
+  message said "sweep", its body allowed either) and offers the sweep as one consistent follow-up - correct, and
+  see N-1 below for what that sweep should also take.
+- **F-5 (stale ExternalProject prose) - FIXED, `f329281846`.** All six listed spots plus the two extra `saguaro.py`
+  docstrings. Re-verified comments-only: every changed line in the commit is a `#` comment or a docstring
+  continuation (checked hunk by hunk, including the three `saguaro.py` hunks at `:3363`/`:3466`/`:7760`);
+  `saguaro.py`/`tools/build.py`/`tools/build_stamp.py` parse, `tools/qfn/build.sh` passes `bash -n`,
+  `windows.yml` parses as yaml (re-run myself). The follow-up sweep list (test modules' own prose) is honest -
+  those sit inside files whose pins the suite holds, so a dedicated pass is right.
+- **F-6 (the report's Metal claim) - FIXED, `38f3f15d57`.** The sentence now names the two callers that exist and
+  says the Metal project adds ggml directly. Re-verified: `engines/qfn/metal/CMakeLists.txt` does not include
+  `cmake/strata_ggml_tq_overlay.cmake`; the callers are `engines/qfn/CMakeLists.txt:2516` and
+  `engines/qfn/cmake/ggml_tq_overlay_test.cmake:7`. I also re-proved the semantics myself (my own probe, not the
+  first review's): a function defined in `scratch/review2/probe/a/inc.cmake` and called from `b/main.cmake`
+  reports `a/` as `CMAKE_CURRENT_FUNCTION_LIST_DIR`, so `_tq` (`strata_ggml_tq_overlay.cmake:22`) resolves to
+  `engines/qfn/third_party/ggml-tq` from every caller - and the three overlay sources exist there
+  (`iq1m-mmq-tiles.cuh`, `tq.cuh`, `tq-mmq-tiles.cuh`).
+- **F-7 (the test OUT spelling) - FIXED, `33fc15fa99`.** Now `${CMAKE_CURRENT_BINARY_DIR}/ggml-tq-overlay-test`
+  (`engines/qfn/CMakeLists.txt:2528`). Re-verified harmless: nothing else in the tree references
+  `ggml-tq-overlay-test` (grepped all test modules, cmake, sh, yml), the test script
+  `file(REMOVE_RECURSE "${OUT}")`s and regenerates it every run (`ggml_tq_overlay_test.cmake:7`), and the two
+  remaining `${CMAKE_BINARY_DIR}` uses (`:2359`/`:2370`) are the standalone guard's else branch, where
+  `CMAKE_BINARY_DIR` is this tree's own folder (verified by reading the block at `:2326-2372`).
+- **F-8 (the arch pass-through's divergent case) / F-9 (the shared cache's surface) - unchanged, observations for
+  the manager, as filed.** The mechanism stays verified (first review's probe + my re-proof of F-6's semantics +
+  the byte-identical `QfnArchList` slice pinning the filter logic); F-9(a)'s fixture-dir forwarding and F-9(b)'s
+  unreachable-in-tree inconsistency are listed in the FIX-REPORT for the manager. No action owed in this change.
 
-`QfnSubBuild.test_the_sub_build_gets_a_ninja` pins
-`text.count("${_qfn_make_arg}") == 1` (`tools/test_qfn_cmake.py:28`) and the HIP
-`CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release ${_qfn_make} -DCMAKE_HIP_COMPILER` string `== 1`
-(`tools/test_qfn_cmake.py:29`). Both strings are ExternalProject machinery this plan removes: at `e92ac95a` each
-counted exactly 1 (verified: `git show e92ac95a:CMakeLists.txt | grep -c` -> 1 / 1); at HEAD each counts 0
-(verified: `grep -c` -> 0 / 0). The test passed before the change and fails after it; the coder neither updated
-the test nor ran it, deferring with "whoever owns the suite should retire `:28-29` with this change" (REPORT
-open question 1, `REPORT-p1-one-cmake.md:301-310`) - deferral is FIX-FIRST whatever the reason. Note the module
-docstring (`tools/test_qfn_cmake.py:1-2`) still describes engines/qfn as "an ExternalProject ... always made with
-ninja", stale after the change.
+## The retired pins, for the manager (the brief's clause, discharged here)
 
-What stands and was re-checked (the fix must not sweep these away): `:25-27` (the ninja-finding text - kept at
-`CMakeLists.txt:2725-2742`), the whole `QfnArchList` class (its slice - `CMakeLists.txt` from `  set(_qfn_gen
-Ninja)` (`:2748`) to `  if(_qfn_gen MATCHES "Makefiles")` (`:2817`) - is byte-identical to the base's; the diff
-touches nothing between `:2743` and `:2817`), `tools/test_setup_clangcl.py:188-264` (the forwarding block at
-`CMakeLists.txt:2784-2795`, its position before the Pascal branch at `:2797`, the `-DCMAKE_C_COMPILER=...`
-counts of 1, and the `${_qfn_extra}` literal now at `CMakeLists.txt:2841` - all intact), and
-`tools/test_setup_qfn.py:660-671` (`if(_qfn_old AND NOT _qfn_new)` `:2797`, `set(SAGUARO_QFN_ISA_FLOOR` `:2724`,
-`if(SAGUARO_QFN_ISA_FLOOR)` `:2804`, `set(_qfn_isa -DSAGUARO_ISA_FLOOR=${SAGUARO_QFN_ISA_FLOOR})` `:2805`,
-`SAGUARO_PRE75_BUILD` still in `engines/qfn/CMakeLists.txt:414,677`). No other test module pins the changed text
-(all 21 `tools/test_*.py` mentioning `_qfn_`/`SAGUARO_QFN`/`qfn_engine` checked; the rest are fixture-based or
-pin untouched files). I ran no test module - the plan names none and the brief limits runs to plan-named modules;
-the pass/fail calls above are the assertions' own text counts, which I evaluated directly.
+The brief: "A test changed from 'answered' to 'refused/fails', or any weakened assertion, is FIX-FIRST and goes to
+the manager." The migration did turn `test_qfn_cmake.py:28-29` from passing to failing - that was the first
+review's FIX-FIRST trigger - and the fix retired those two assertions. I judge the retirement **not** a weakening
+in the clause's sense, and flag it here so the manager sees it: the two pins asserted the *existence* of
+ExternalProject machinery (`${_qfn_make_arg}`, the HIP `CMAKE_ARGS` string) that plan item 1 ordered removed -
+they count 0 by design and can never pass again after this plan; keeping them would redden CI forever, against
+plan item 2. What the migration must not do - and did not do - is silence coverage of behaviour that survives:
+every other assertion in the module and in the two neighbouring modules stands and was re-verified to hold above,
+the arch-filter slice is byte-identical, and the fix is exactly the one the first review prescribed ("retire
+`:28-29` ... in this change"). VER-3 (ref/SPEC-saguaro.md:290, the spec lock) is not engaged: the module carries
+no `@rule` marker (grepped) and is no DECIDED rule's test; ref/DECISIONS.md carries no P1.3 entry, nor does one
+exist for a source-text pin retirement. The manager closes the loop with the CI line:
+`python -m unittest discover -s tools -p "test_*.py"` (`.github/workflows/tests.yml:109-110`, CPU-only).
 
-Fix owed: retire `:28-29` (and the stale `:1-2` docstring) in this change; the dead ninja block
-(`CMakeLists.txt:2725-2742`, F-4) then goes with it or stays, harmless.
+## New findings
 
-### F-2 (high - disclosed and gated; the manager's G1/G3 must carry it): the shared ggml-cpu loses the ISA floor in cross-built configurations
+### N-1 (nit): the migration left `_qfn_build` dangling - dead, and unpinned
 
-In the parent build engines/qfn links the top project's ggml - the `if(TARGET ggml-base)` guard at
-`engines/qfn/CMakeLists.txt:2318`, the top's block at `CMakeLists.txt:2341-2381` with `GGML_NATIVE=ON` on this
-x86 host (`CMakeLists.txt:2361`; verified in `scratch/p1-one-cmake/cfg-new/build.ninja:11000`: `strata` links
-`ggml/src/libggml-cpu.a`). The old sub-build's ggml carried this tree's floor flags (`GGML_NATIVE=OFF` +
-SSE42 + AVX for `avx`, now the guard's else branch at `engines/qfn/CMakeLists.txt:2338-2353`). Consequence in
-the P40 cross-build shape the setup exists for (`CMakeLists.txt:2801-2803`: a floor named on an AVX1-only PC "so
-ggml and the engine stay correct even when the build happens on a newer PC"): the engine's own kernels keep the
-floor (`SAGUARO_ISA_FLOOR` still reaches `strata_kernels_cpu`, `engines/qfn/CMakeLists.txt:2419-2422` - verified),
-but the shared ggml-cpu is compiled for the build host and may carry instructions the P40 box's CPU lacks. This
-is the "one real flag change" of REPORT section 4.1/5.1, disclosed with its one-line fix shape (open question 2,
-`REPORT-p1-one-cmake.md:311-317`: `if(TARGET ggml-base AND NOT SAGUARO_ISA_FLOOR)`), and gated:
-`ref/PLAN-migration.md:125-126` sets the gate at G1 + G3 because the flags change, and
-`PLAN-p1-one-cmake.md` item 4 defers the gate to the card/manager. Not a plan-item violation - but G1
-(`tools/card_tests/p40_repeatability.py`) on a cross-built P40 engine is exactly the run that would show it, and
-the manager should decide open question 2 before or with that run.
+`CMakeLists.txt:2796` and `:2818` still `set(_qfn_build ...)` - at the base those were read as the ExternalProject's
+`BUILD_COMMAND` (`47ab908bcd^`'s `:2835`; the HIP branch had its own at `:2868`), and the add_subdirectory
+replacement removed both reads, so the two sets (and the `if(_qfn_gen MATCHES "Makefiles")` branch at `:2817-2819`
+that only recomputes it) are dead: `_qfn_build`'s only occurrences in the tree are the two sets (verified by
+grep; no test module references it). Same class as F-4's kept ninja block, but unlike that one it pins nothing -
+it could go today, or ride along with the F-4 sweep if the manager prefers the sweep (then: delete `:2725-2742`,
+retire the test's `:30-31` ninja-finding pins with it - `:29` may stay - and delete `:2796`, `:2817-2819`, one
+consistent pass, CPU-only). Cosmetic; not a plan violation - the plan requires no dead-code sweep, and the first
+review's F-4 established that keeping dead-but-pinned blocks is acceptable.
 
-### F-3 (medium - disclosed; a maintainer call, listed for the manager): the ctest surface moved - 16 qfn-only registrations left, 20 target names now build from the top tree's sources
+### N-2 (observation): nothing pins the new in-parent mechanism itself
 
-Verified from the coder's own configure artifacts: the top build's ctest now descends into `qfn/`
-(`scratch/p1-one-cmake/cfg-new/CTestTestfile.cmake:137-138`: `subdirs("ggml")`, `subdirs("qfn")`; 258 `add_test`
-in `qfn/CTestTestfile.cmake`, 65 at the top, zero name collisions between the two sets - I recounted both files),
-where the old world's top ctest never saw the sub-build's tests (`cfg-old-parent`: 65 tests, no `qfn` subdir -
-and the 65-test set is identical between the two configures, so "the old top's 65-test list is unchanged" holds).
-The 16 registrations with no top counterpart (`iq_parity`, `iq_parity_fixtures`, the 12 `native_expert_parity_*`,
-`sampler_parity_one_block`, `sampler_parity_old`) are guarded off by the `_own` flags
-(`engines/qfn/CMakeLists.txt:1665-1679`, `:2933`, `:2961`), and the 20 yielded binaries
-(`strata-device` + 15 `*_parity` + `platform_memory_test` + the three expert-profile/file-expert tests) are now
-built from the top tree's own sources - which differ from engines/qfn's (checked: `src/core/device_main.cpp`,
-`src/kernels/bf16_gemv_parity.cpp`, `src/platform/memory_test.cpp`, `tests/core/expert_profile_save_test.cpp`
-all differ between the trees; all 20 top counterparts present in `cfg-new/compile_commands.json`). The shipped
-artifacts are untouched by the yield (none of the 20 is in `strata`/`saguaro_kq`/`saguaro_kq_tab`'s link closure -
-the `saguaro-qfn` link line in `cfg-new/build.ninja:11000` carries only `qfn/libstrata_*.a` + `ggml/src/libggml-*.a`
-+ cudart/cublas). No CI job loses coverage: `tests.yml`'s cpu-ctest configures without `SAGUARO_QFN`
-(`.github/workflows/tests.yml:131-134`), the HIP job builds standalone via `tools/qfn/build_hip.sh`
-(`.github/workflows/tests.yml:162`), `macos.yml` filters ctest with `-R` and builds the separate Metal project,
-`windows.yml:87-89` names the targets. The old world reached the 16 only through the sub-build's own ctest
-(`<build>/qfn`), which nothing in CI ran. Disclosed at REPORT section 4.3 / 8.4 / open question 1 - the manager
-decides whether the qfn-specific variants need a new home; nothing here is a hidden loss.
-
-### F-4 (low - nit): the dead ninja-finding block stays "for the pinned text", but the pinned test fails anyway
-
-`CMakeLists.txt:2725-2742` (`_qfn_ninja` / `_qfn_make`) is computed and read by nothing now (verified: the only
-occurrences are the block itself; the ExternalProject arguments that consumed it are gone). It is kept because
-`tools/test_qfn_cmake.py:26-27` pins its text - but `:28-29` fail regardless (F-1), so the rationale does not
-keep the suite green. It goes with the F-1 test fix (retire `:26-29` together, block and all, or keep the block
-harmless - either is fine once the test is honest).
-
-### F-5 (low - nit): stale "ExternalProject" prose outside the three changed files
-
-The diff updated the comments in `CMakeLists.txt` and `engines/qfn/CMakeLists.txt` but left these describing the
-removed machinery: `tools/build.py:7` ("engines/qfn is its ExternalProject"), `tools/qfn/build.sh:3` (same),
-`saguaro.py:3467-3470` ("the top CMakeLists forwards the two compilers to engines/qfn's ExternalProject on
-Windows" - the forwarding now happens through the shared cache plus the `_qfn_extra` re-application),
-`tools/build_stamp.py:46` ("the top CMakeLists.txt and cmake/ that wire its ExternalProject"),
-`.github/workflows/windows.yml:75` ("engines/qfn as its external project"), and
-`engines/qfn/CMakeLists.txt:385-386` ("This sub-build is its own cmake process, so the top level's default does
-not reach it" - no longer true: the in-parent block at `:23-30` carries the two values and the shared cache
-reaches the tree). Cosmetic; the F-1 fix should sweep the test module's docstring (`tools/test_qfn_cmake.py:1-10`)
-in the same pass.
-
-### F-6 (low - nit): the report's Metal claim is inaccurate; the conclusion stands
-
-`REPORT-p1-one-cmake.md:54-55` justifies the overlay path change with "the function's own directory is this
-tree's `cmake/` in every build shape - standalone, in-parent, and the Metal project that includes the same
-file". Verified: `engines/qfn/metal/CMakeLists.txt` does not include `cmake/strata_ggml_tq_overlay.cmake` (it
-adds ggml directly, `engines/qfn/metal/CMakeLists.txt:101`). The only callers are `engines/qfn/CMakeLists.txt:2515-2518`
-and `engines/qfn/cmake/ggml_tq_overlay_test.cmake:6-8`. The change itself is correct in every shape that calls
-the function - I verified the semantics empirically rather than by reading: `CMAKE_CURRENT_FUNCTION_LIST_DIR` is
-the directory of the file the function is defined in, not the caller's (probe: a function defined in
-`scratch/review-funcdir/a/inc.cmake` and called from `b/main.cmake` reports `a/`), so `_tq`
-(`engines/qfn/cmake/strata_ggml_tq_overlay.cmake:22`) resolves to `engines/qfn/third_party/ggml-tq` from every
-caller - the same folder the standalone build's old `${CMAKE_SOURCE_DIR}/third_party/ggml-tq` named - and the
-three overlay sources exist there; `cfg-new/qfn/ggml-tq-overlay/` generated in full. Only the report sentence
-overstates.
-
-### F-7 (low - nit): one generated-path spelling left on `CMAKE_BINARY_DIR`
-
-The report moved three generated paths to `${CMAKE_CURRENT_BINARY_DIR}` (`ggml-tq-overlay`
-`engines/qfn/CMakeLists.txt:2516`, `mmq_tab/` `:2637-2639`, `mmq_tab_kq/` `:2702-2704` - the first two verified
-in `cfg-new/qfn/`: `mmq_tab_kq/` holds exactly the five configured instances q4_k q5_k q5_1 q6_k q8_0). The
-`ggml_tq_overlay` test's OUT is still `${CMAKE_BINARY_DIR}/ggml-tq-overlay-test`
-(`engines/qfn/CMakeLists.txt:2527`, unchanged by the diff): in the parent build that is now `<build>/` where the
-ExternalProject world had `<build>/qfn/`. Harmless (a test scratch folder, regenerated every configure) but
-inconsistent with the report's "the generated file paths moved" statement; fold it into the F-1 fix pass or
-leave it.
-
-### F-8 (observation - for the manager; residual risk low): the arch pass-through's divergent case is unexercised on this host; the mechanism itself is verified
-
-The CPU check configured with a single arch (`-DCMAKE_CUDA_ARCHITECTURES=75`), where the top cache and the
-in-parent normal variable carry the same value - the per-TU diff cannot tell the `SAGUARO_QFN_CUDA_ARCHS`
-override (`CMakeLists.txt:2833-2834`, `engines/qfn/CMakeLists.txt:27-29`) apart from plain cache inheritance.
-The divergent production case is a mixed list (`61;86` -> the engine gets `86` only, the filtered
-`_qfn_new_archs`). I could not configure it on this box: CUDA 13.1's nvcc refuses compute_61 at the top-level
-compiler check, before the QFN block is reached (my probe: `scratch/review-funcdir/cfg-mixed.log` - failure at
-`CMakeLists.txt:254` `enable_language(CUDA)`; that is the toolkit, not the change - the same reason
-`saguaro.py` refuses CUDA 13 for Pascal/Volta). So I verified the mechanism directly with a minimal probe mirroring
-the in-parent block (`scratch/review-funcdir/probe-arch/`): cache `CMAKE_CUDA_ARCHITECTURES=86`, a subdirectory
-setting the normal variable to `90` after `project()` and before `enable_language(CUDA)` - the subdirectory's
-target compiles with `arch=compute_90` (the normal variable wins) while the control subdirectory gets
-`compute_86`. That is exactly the shape of `engines/qfn/CMakeLists.txt:23-30`, and the filter logic itself stays
-pinned by the untouched `QfnArchList` block (F-1). Residual failure mode if the override were broken: a loud
-build error on CUDA 13 (compute_61 unsupported) or harmless extra archs on CUDA 12 - not a silent trap. The
-card box's real build exercises the production shape end to end anyway.
-
-### F-9 (observation - for the manager): the shared cache's surface grew; two narrow consequences
-
-engines/qfn's `option()`/`set(... CACHE ...)` entries now land in the top cache (REPORT section 5.5, accurate).
-Two consequences, both narrow and both disclosed or unreachable in-tree: (a) `tools/maya_bench.py`'s `--compare`
-forwards every non-bookkeeping cache entry (`tools/maya_bench.py:1401-1420`), so it now also forwards
-`SAGUARO_PLE_FIXTURE_DIR` as this worktree's absolute path - wrong-commit fixtures when comparing against a
-different checkout (REPORT open question 3; the alternative touches `maya_bench.py`'s pinned compare tests,
-outside this plan's scope); (b) a hand configure passing `SAGUARO_QFN_GGML_DIR` different from `MAYA_GGML_DIR`
-would silently link the top's ggml while the engine's include dirs come from `SAGUARO_GGML_DIR`
-(`engines/qfn/CMakeLists.txt:2540`) - every scripted configure passes the same path to both
-(`saguaro.py:3457-3459`, `.github/workflows/windows.yml:83-84`), so it is not reachable in-tree; a one-line
-consistency FATAL in the QFN block would close it. Also noted, no action owed: the two inherited defines are
-inert as claimed (`DS4_CUDA_PEER_AR` / `MAYA_VERSION` - 0 references across `engines/qfn/src`, `include`,
-`tests`, `bench`; verified by grep; they are the top's directory-level defines at `CMakeLists.txt:23` and
-`:236-238`), and `SAGUARO_BUILD_STAMP` reaches the tree's targets once (the per-TU diff shows no stamp
-difference; `CMakeLists.txt:36` and `engines/qfn/CMakeLists.txt:59` define the same value from the same cache
-entry).
+The migration's new machinery - the `add_subdirectory(engines/qfn ...)` calls (`CMakeLists.txt:2846`/`:2867`), the
+marker sets (`:2831-2840`, `:2859-2866`), the `foreach` that splits `_qfn_tests`/`_qfn_isa`/`_qfn_extra` into
+variables (`:2841-2845`), the `saguaro-qfn` targets (`:2847`/`:2868`) - fails no test module if a later edit drops
+or breaks it; the surviving pins cover the arch filter and the compiler forwarding, not the join itself. The
+plan's item-3 CPU check exercised it at configure level (I re-verified its numbers from the artifacts: 436 old TUs
+/ 416 new / 20 old-only each with its top counterpart / 0 new-only / 416 differing by the two inert defines only,
+`scratch/p1-one-cmake/ccdiff-final.txt`), and the plan names no test module, so nothing is owed here - but P1
+item 7's "the ~45 source-text tests become behaviour tests" (ref/PLAN-migration.md:135) is the natural home for a
+join-level pin. Listed for the manager's follow-up, not for this change.
 
 ## Plan conformance (PLAN-p1-one-cmake.md - every numbered item; no PLAN-UPDATE or RCA is named as binding)
 
 | item | state | where |
 | --- | --- | --- |
-| 1. Replace the ExternalProject include (CMakeLists.txt ~2811, ~2845) with add_subdirectory | done - `47ab908bcd`; both branches: `CMakeLists.txt:2846` (CUDA) / `:2867` (HIP), `saguaro-qfn` targets `:2847` / `:2868` | REPORT section 3's per-argument table re-derived against `47ab908bcd^`'s blocks: every CMAKE_ARGS entry accounted for (the two `CMAKE_` ones as `SAGUARO_QFN_*` markers read at `engines/qfn/CMakeLists.txt:23-30`; the compiler/make-program/generator/stamp ones by the shared cache; `${_qfn_tests}`/`${_qfn_isa}`/`${_qfn_extra}` split by the `foreach` at `CMakeLists.txt:2841-2845`); the per-TU diff's "416/416 identical but the two inert defines" claim re-verified from `scratch/p1-one-cmake/ccdiff-final.txt` (added `-DDS4_CUDA_PEER_AR=1 -DMAYA_VERSION="0.1.27"`, removed none) |
-| 1. List old vs new per target | done - REPORT section 3: the same three targets (`strata` -> `saguaro-qfn`, `saguaro_kq`, `saguaro_kq_tab`), the same output paths `<build>/qfn/` (verified `cfg-new/build.ninja:11000`; `qfn_exe()` `saguaro.py:947-950` and `tools/release_gate.py:101` unchanged and still resolving) |
-| 2. No behaviour change: same targets, outputs, install paths; saguaro.sh --setup/--update build paths keep working | done - nothing installed in either world (`INSTALL_COMMAND ""` -> `EXCLUDE_FROM_ALL`); `compile_engine`/`compile_engine_hip` (`saguaro.py:3421`, `:3752`) configure and build `--target saguaro-qfn` unchanged; `fresh_qfn_build` (`:3280`) and `stamp_clean_rebuild` (`:4108`, moves `BUILD/qfn` aside) still fit the one-CMake layout (the folder is still the engine's output folder); the deviations that remain are the disclosed ones - F-2 (ggml flags, gated), F-3 (ctest surface), the HIP default-build nuance (REPORT 5.6: the new HIP branch is `EXCLUDE_FROM_ALL` where the old ExternalProject was not; comment corrected in `715edea2bc`; production names the target, and the HIP CI job builds standalone - `.github/workflows/tests.yml:162`) |
-| 3. CPU check: configure both ways in a scratch build dir, dump compile_commands.json, diff the flags per TU | done - no commit needed (verification only); three configures under `scratch/p1-one-cmake/` (cfg-old-parent at `47ab908bcd^` - its `build.ninja` still carries the 38 `qfn_engine` references, counted; cfg-old-qfn standalone with the ExternalProject's exact arguments; cfg-new the migrated tree), none built, none run on a device; headline numbers re-verified from the artifacts (436 old TUs / 416 new / 20 old-only - each with its top counterpart present in cfg-new's compile_commands, which I checked - / 0 new-only / 416 differing by the two defines only) |
-| 4. REPORT maps 1-3 + "Plan conformance" + "Rules checked" | done - `cb8e64a7bc`; REPORT sections 6 and 7 present and accurate (F-6 is the one inaccurate sentence I found, and it does not change any conclusion) |
-| 4. Gate later G1 + G3 (card, manager). No GPU. | deferred by the plan itself ("later", "card, manager") - honoured: REPORT section 8 lists the owed GPU work; nothing in the range ran on a card (all configures compile-free) |
+| 1. Replace the ExternalProject include (CMakeLists.txt ~2811, ~2845) with add_subdirectory, replicating every flag, define and arch list exactly | done - `47ab908bcd`; both branches: `CMakeLists.txt:2846` (CUDA) / `:2867` (HIP), `EXCLUDE_FROM_ALL`, `saguaro-qfn` targets `:2847`/`:2868`; the per-argument old-vs-new table (REPORT section 3) re-derived against `47ab908bcd^` by the first review and its conclusion re-verified here from the CPU-check artifacts (416/416 shared TUs differ only by the two inert defines) | this pass: branch reads + `ccdiff-final.txt` recount |
+| 1. List old vs new per target | done - REPORT section 3: the same three targets (`strata` -> `saguaro-qfn`, `saguaro_kq`, `saguaro_kq_tab`), the same output paths `<build>/qfn/` | first review verified `cfg-new/build.ninja`; `qfn_exe()`/`tools/release_gate.py` resolution unchanged |
+| 2. No behaviour change: same targets, outputs, install paths; saguaro.sh --setup/--update build paths keep working | done - nothing installed in either world; `compile_engine`/`compile_engine_hip`/`fresh_qfn_build`/`stamp_clean_rebuild` unchanged and still fitting the one-CMake layout (first review read them; the F-5 commit touched only a comment in `saguaro.py`, re-verified hunk by hunk); the deviations that remain are the disclosed, gated ones - F-2, F-3, the HIP default-build nuance (REPORT 5.6, comment corrected in `715edea2bc`) | this pass: F-5 hunks + REPORT sections 3/5 |
+| 3. CPU check: configure both ways in a scratch build dir, dump compile_commands.json, diff the flags per TU | done - no commit needed (verification only); three configures under `scratch/p1-one-cmake/`, none built, none run on a device; headline numbers re-verified from the artifacts this pass (436/416/20/0, the one difference class, top 65-test set identical, `qfn/` 258) | `scratch/p1-one-cmake/ccdiff-final.txt` + both CTestTestfiles (recounted) |
+| 4. REPORT maps 1-3 + "Plan conformance" + "Rules checked" | done - `cb8e64a7bc`; sections 6/7 present; the one inaccurate sentence (F-6) corrected in `38f3f15d57` and re-verified | REPORT sections 6/7 read this pass |
+| 4. Gate later G1 + G3 (card, manager). No GPU. | the plan's own deferral ("later", "card, manager"), honoured: REPORT section 8 + FIX-REPORT list the owed runs; nothing in the whole range ran on a card (all configures compile-free; this review ran none either) | REPORT 8, FIX-REPORT "GPU work owed" |
 
-No required item is missing; the only coder deferral inside the plan's own scope is F-1's test retirement, which
-the brief makes FIX-FIRST. The G1+G3 deferral is the plan's, not the coder's.
+No required item is missing; the coder's only deferral inside the plan's scope (F-1's test retirement) is fixed
+(`370771e066`). The G1+G3 deferral is the plan's, not the coder's - every row above says done or the plan's own
+deferral; none says missing.
 
 ## The brief's checks
 
-- **Correctness bugs**: none found in the three changed files beyond the disclosed F-2/F-3. Checked: the
-  42 collision names all guarded (`if(NOT TARGET ...)` - the list in `scratch/p1-one-cmake/collisions.txt`
-  re-checked against the current file; every name is an executable, none is in any shipped target's link
-  closure); the three `_own` flags gate exactly the registrations that would run a yielded binary under this
-  tree's test names (`engines/qfn/CMakeLists.txt:687`/`:1943`, `:1665-1679`, `:2933`/`:2961`); standalone and
-  Metal builds unaffected (markers unset -> the in-parent block is a no-op; `if(TARGET ggml-base)` false -> this
-  tree's ggml with its flags, `engines/qfn/CMakeLists.txt:2325-2371`; the guards are no-ops with no parent
-  targets); the `CMAKE_BUILD_TYPE`/`CMAKE_CUDA_ARCHITECTURES` normal variables do not fight the tree's own
-  defaults (`engines/qfn/CMakeLists.txt:101-103` and `:358-360` are both `if(NOT ...)`-guarded and the variables
-  are defined by then); `MAYA_NATIVE_EXPERTS=OFF` + `SAGUARO_QFN=ON` still builds this tree's own ggml (the
-  guard's else branch); the HIP branch's arguments match the old ones one by one (incl. `SAGUARO_BUILD_TESTS`
-  from `MAYA_BUILD_TESTS` as the old HIP `CMAKE_ARGS` did, and the unset-until-now options matching engines/qfn's
-  defaults: `SAGUARO_BUILD_CONVERSATION_TESTS` OFF `engines/qfn/CMakeLists.txt:185`, `SAGUARO_ISA_FLOOR` empty
-  `:75-76` - so the explicit empties change nothing).
-- **Feature OFF unchanged**: every top-level change sits inside `if(SAGUARO_QFN AND MAYA_ENABLE_CUDA)` /
-  `elseif(SAGUARO_QFN AND MAYA_ENABLE_HIP)` (`CMakeLists.txt:2743`, `:2848`) plus comments above the
-  `option(SAGUARO_QFN ... OFF)` at `:2722`; `engines/qfn/CMakeLists.txt` is only read through the
-  `add_subdirectory` under that switch or by the standalone/Metal projects, whose behaviour is unchanged (above).
-  The `tests.yml` cpu-ctest job (no `SAGUARO_QFN`) is byte-identical in behaviour.
-- **Locks / threads / stdout interleaving**: n/a - the diff is build-system only; no runtime code changed.
-- **Generated file**: `serve/qfn_engine.py` is not in the diff (4 files, none under `serve/`); the generator
-  rule is not engaged.
-- **Tests that really exercise the change**: the plan names no test module and the coder ran none (correct); the
-  change nonetheless breaks `tools/test_qfn_cmake.py:28-29` (F-1 - the one test-suite consequence, and the
-  FIX-FIRST trigger). The plan's item-3 CPU check exercises the change at configure level and I re-verified its
-  numbers from the artifacts; my probes add the two things it could not show (F-6's semantics, F-8's override).
-- **No paths outside the repo, no secrets**: the diff introduces no absolute path (all `${CMAKE_*}`-relative or
-  repo-relative); the only URLs are the pre-existing FetchContent git URLs (re-indented inside the guard's else
-  branch, unchanged); no secrets. The report's `scratch/` references are inside the worktree.
-- **Commit hygiene**: three commits, named paths only (`git add` by name for the code files; the report via
-  `git add -f` past the shared `info/exclude` that names `REPORT-*.md` - the house way, and the exclude file
-  confirms it); no attribution lines (checked all three messages); steps 2-3 changed no tracked file, so they
-  carry no commit of their own, as the report states.
+- **Correctness bugs**: none found beyond the disclosed, gated F-2/F-3 and the two new nits. Re-verified this
+  pass: the top-level diff's three hunks all sit inside or above the QFN region (the first is comments above
+  `option(SAGUARO_QFN ... OFF)` at `:2722`); the yield guards are `if(NOT TARGET ...)` + `_own` flags
+  (sampled); the in-parent marker block (`engines/qfn/CMakeLists.txt:23-30`) is scoped to the subdirectory and a
+  no-op standalone (markers unset); the overlay path resolves from every caller (my probe); the F-7 OUT is a
+  regenerated scratch folder. The first review's deeper checks (collision names, install absence, Metal/standalone
+  no-ops) stand - the diff has not moved since.
+- **Feature OFF unchanged**: every behavioural change sits inside `if(SAGUARO_QFN)` (`CMakeLists.txt:2725`),
+  `if(SAGUARO_QFN AND MAYA_ENABLE_CUDA)` (`:2743`) / `elseif(SAGUARO_QFN AND MAYA_ENABLE_HIP)` (`:2848`); the
+  option defaults OFF (`:2722`); `engines/qfn/CMakeLists.txt` is reached in-parent only through the guarded
+  `add_subdirectory`, and standalone/Metal builds see the markers unset and the `if(TARGET ggml-base)` guard
+  false (this tree's own ggml with its flags, `:2326-2372`). `tests.yml`'s cpu-ctest job configures without
+  `SAGUARO_QFN` and is byte-identical in behaviour. The fix commits change no build behaviour at all (comments,
+  docstrings, two retired test assertions, one scratch-path spelling - verified hunk by hunk).
+- **Locks / threads / stdout interleaving**: n/a - the diff is build-system, comments, docs and one test module;
+  no runtime code changed (`saguaro.py`'s hunks are comments/docstrings, verified).
+- **Generated file**: `serve/qfn_engine.py` is not in the diff; nothing under `serve/` or `engines/qfn/serve/`
+  changed. The generator rule is not engaged.
+- **Tests that really exercise the change**: the plan names no test module and none was run (correct, and this
+  review ran none either). The change's exercise is the item-3 CPU check (numbers re-verified above) plus the
+  surviving pins, all re-verified to hold; the two retired pins are flagged for the manager above; the
+  join-level gap is N-2.
+- **No paths outside the repo, no secrets**: the diff introduces no absolute path in code (all `${CMAKE_*}`- or
+  repo-relative); scanned every added line for `/data`, `/tmp`, `/opt`, `/home`, `C:\`, secret-like words - the
+  only hits are prose in the two report files (and the pre-existing FetchContent git URLs, unchanged). The
+  artifacts' absolute paths live under `scratch/` (gitignored, inside the worktree). No secrets.
+- **Commit hygiene**: nine commits, named paths only (each fix commit's stat re-checked: one file or a small
+  named set; the report files via `git add -f` past the shared exclude - the house way, and all three are tracked
+  at HEAD); no attribution lines (all nine messages checked); one commit per finding in the fix pass, as
+  FIX-REPORT.md states.
 
 ## GPU work owed to the manager (nothing in this review or the change ran on a card)
 
 1. **G1 - `tools/card_tests/p40_repeatability.py` + report** (the plan's gate): on a cross-built P40 engine this
    is the run that answers F-2 - and the manager should decide REPORT open question 2 (the
-   `if(TARGET ggml-base AND NOT SAGUARO_ISA_FLOOR)` guard shape) before or with it.
+   `if(TARGET ggml-base AND NOT SAGUARO_ISA_FLOOR)` guard shape, or the F-9(b) consistency FATAL) before or with
+   it.
 2. **G3 - `tools/maya_bench.py` interleaved arms + `needle_bench.py`**: the speed row that would show the
    ggml-cpu flag change (REPORT 5.1) on the T4 side.
 3. **A real `saguaro.py compile_engine` cycle** on a CUDA box (the full nvcc device-side build, link, `--help`
@@ -237,25 +183,33 @@ the brief makes FIX-FIRST. The G1+G3 deferral is the plan's, not the coder's.
    default-build nuance of REPORT 5.6 wants a HIP-CI decision when P1.5's Windows CI lands).
 4. **The 16 qfn-only test registrations** (F-3): whether the qfn-specific `native_expert_parity_*` combinations
    and `iq_parity_fixtures` need a new home is a maintainer call; the G runs do not touch them.
-5. From this review: the F-1 test fix (retire `tools/test_qfn_cmake.py:28-29` + docstring, sweep the dead block
-   and the F-5 stale prose in the same pass) - CPU-only work, no card needed; and, if the manager wants the
-   mixed-arch pass-through exercised end to end, a CUDA 12.x box for the `61;86` configure (F-8 - the mechanism
-   itself is verified here, so this is belt-and-braces).
+5. **F-9(a)**: whether `maya_bench.py --compare` should stop forwarding `SAGUARO_PLE_FIXTURE_DIR` (the fix
+   touches `maya_bench.py`'s pinned compare tests - outside this plan's scope).
+6. The CI suite line that F-1 was reddening: `python -m unittest discover -s tools -p "test_*.py"`
+   (`.github/workflows/tests.yml:109-110`) - CPU-only; `tools/test_qfn_cmake.py` should pass end to end now (its
+   text pins all verified by hand above).
+7. Belt-and-braces: a CUDA 12.x box for the mixed-arch `61;86` configure (F-8 - the mechanism itself is verified,
+   so this is optional).
+8. Optional CPU-only cleanups: the F-4 sweep (dead ninja block + `:30-31` pins + N-1's `_qfn_build`, one pass)
+   and the F-5 follow-up prose sweep listed in FIX-REPORT.md.
 
-Rules checked: BLD-2, BLD-3 (ref/SPEC-saguaro.md:268-274 - re-verified by reading: the tree-stamp and clean-rebuild
-machinery (`tools/build_stamp.py`, `saguaro.py:4108+`) is untouched and still fits the one-CMake layout - the
-stamp still hashes the changed CMake files, so this commit changes the stamp and `--update` will clean-rebuild
-once, by design; `BUILD/qfn` is still the engine's output folder, so the move-aside still works). No SPEC rule's
-behaviour is altered by the diff; VER-1/VER-3 not engaged (no DECIDED-rule test changed - the broken test is a
-source-text pin, F-1). `tools/review_lint.py` is absent from this worktree (verified by search; a prior review
-noted the same), so the lint could not be run - the line above is the required field.
+## Rules checked
+
+Rules checked: BLD-2, BLD-3 (ref/SPEC-saguaro.md:271-272 - re-verified by reading: the tree-stamp and
+clean-rebuild machinery (`tools/build_stamp.py`, `saguaro.py:4108+`) is untouched and still fits the one-CMake
+layout; the fix commits change `engines/qfn/CMakeLists.txt`, a stamp input, so `--update` clean-rebuilds the
+engine once more, by design - FIX-REPORT's note on this is accurate). VER-3 considered and not engaged (the
+retired pins are no DECIDED rule's test - no `@rule` marker, reasoned above). PERF-8 not engaged (no gate number
+produced). `tools/review_lint.py` and the brief's `plans/arch-next/SPEC-saguaro.md` are absent from this worktree
+(re-verified; the SPEC lives at `ref/SPEC-saguaro.md`, cited above), so the lint could not be run - the line
+above is the required field.
 
 ## How this review was run
 
-Read-only on the product tree: the only file written is this one (plus scratch probes under
-`scratch/review-funcdir/` - gitignored). CPU-only throughout: no CUDA/HIP test binary, no engine built or run, no
-`nvidia-smi`, no card touched; the two configures I ran (`scratch/review-funcdir/cfg-mixed` - failed at the
-toolkit's arch check as described in F-8 - and `probe-arch-build`) are compiler-identification configures whose
-probes are trivial host programs. No test module was run (the plan names none; the brief limits runs to
-plan-named modules) - every pass/fail call above is a text assertion I evaluated directly. No sub-agents, no
-questions asked, relative paths only, no `cd`, no `git stash`, no `git add -A`, no attribution lines.
+Read-only on the product tree: the only file written is this one (plus probes under `scratch/review2/` -
+gitignored). CPU-only throughout: no CUDA/HIP test binary, no engine built or run, no `nvidia-smi`, no card
+touched; the only executable ran was `cmake -P` on a trivial host-script probe (the `CMAKE_CURRENT_FUNCTION_LIST_DIR`
+re-proof) plus `ast.parse`/`bash -n`/`yaml.safe_load` syntax checks. No test module was run (the plan names none;
+the brief limits runs to plan-named modules) - every pass/fail call above is a text assertion I evaluated
+directly. No sub-agents, no questions asked, relative paths only, no `cd`, no `git stash`, no `git add -A`, no
+attribution lines; REVIEW-RESULT.md the only file written and committed.
