@@ -107,6 +107,10 @@ set(_clip_anchor "get_u32(KEY_WIN_ATTN_PATTERN, hparams.n_wa_pattern, model.proj
 set(_clip "")
 if(EXISTS "${_clip_src}")
   file(READ "${_clip_src}" _clip)
+  # BLD-1 (ARCH 14.1): the pinned clip.cpp is the copy's only input - watching it re-runs the configure that
+  # writes the copy (and swaps it into mtmd's sources) when the pin's tree changes, instead of compiling the
+  # stale copy.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_clip_src}")
 endif()
 string(FIND "${_clip}" "${_clip_anchor}" _clip_at)
 string(FIND "${_clip}" "hparams.image_resize_pad  = PAD_NONE; // the HF processor resizes" _clip_has)
