@@ -56,9 +56,11 @@ QFN_TARGETS = ("saguaro-qfn", "saguaro_kq", "saguaro_kq_tab")
 TOP_TARGETS = ("maya", "maya-ds4", "maya-mm3", "maya-hy4", "saguaro-ling", "saguaro-ik2")
 QFN_MARK = "/engines/qfn/"   # (a database whose sources sit under engines/qfn is that project's configure)
 # engines/qfn's HIP prompt-MMQ library (its CMakeLists.txt, SAGUARO_PREFILL_MMQ on HIP: ggml's HIP vendor header, no shims;
-# moe_fused*/moe_f16_kq* also see the compat dir) and the files only its CUDA targets compile
-QFN_HIP_GGML = {"moe_mmq.cu", "ggml_cuda_host.cu", "moe_fused.cu", "moe_fused_iq.cu", "moe_fused_iq_qwen4.cu",
-                "moe_f16_kq.cu", "moe_f16_kq_qwen4.cu"}
+# moe_fused*/moe_f16_kq* also see the compat dir) and the files only its CUDA targets compile.  (The *_qwen4.cu
+# wrappers that used to be here are gone: BLD-4's saguaro_kernel_variants() compiles their bases under the variant
+# defines - the bases' own entries cover every source the variant objects compile.)
+QFN_HIP_GGML = {"moe_mmq.cu", "ggml_cuda_host.cu", "moe_fused.cu", "moe_fused_iq.cu",
+                "moe_f16_kq.cu"}
 QFN_HIP_SKIP = {"mmq_kq_lib.cu", "mmq_kq_tab_lib.cu", "mmq_nvfp4_w4a4.cu", "mmq_nvfp4_w4a8.cu"}
 # the top project's ggml-cuda sources on HIP (tools/hip_syntax_check.py GGML_FILES) and its CUDA-only file
 MAYA_HIP_GGML = {"src/prefill/ggml_cuda_host.cu", "src/prefill/moe_fused_rdna4.cu", "src/prefill/moe_mmq.cu"}

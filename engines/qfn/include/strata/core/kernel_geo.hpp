@@ -69,10 +69,12 @@ inline decltype(auto) with_shape(F&& f) {
 
 }  // namespace strata::geo
 
-// A source compiled once per shape: <file>.cu is Flash-Next's copy (SAGUARO_KGEO_QWEN4 0) and carries the entry points,
-// <file>_qwen4.cu defines SAGUARO_KGEO_QWEN4 1 and includes it.  The shaped code sits in namespace SAGUARO_KGEO_NS
-// (geo_flash / geo_qwen4) and reads its sizes from KG; SAGUARO_KGEO_API lists the entry points ((ret, name, params,
-// args) each) so the Flash-Next copy declares Qwen4's and defines the dispatching ones.
+// A source compiled once per shape: <file>.cu is Flash-Next's copy (SAGUARO_KGEO_QWEN4 0) and carries the entry
+// points, and the Qwen4 copy is the same source compiled again under SAGUARO_KGEO_QWEN4 1 by
+// saguaro_kernel_variants() (cmake/saguaro_kernel_variants.cmake, BLD-4; the <file>_qwen4.cu wrapper files are
+// gone).  The shaped code sits in namespace SAGUARO_KGEO_NS (geo_flash / geo_qwen4) and reads its sizes from KG;
+// SAGUARO_KGEO_API lists the entry points ((ret, name, params, args) each) so the Flash-Next copy declares
+// Qwen4's and defines the dispatching ones.
 #if defined(SAGUARO_KGEO_TU)
 #if !defined(SAGUARO_KGEO_QWEN4)
 #define SAGUARO_KGEO_QWEN4 0

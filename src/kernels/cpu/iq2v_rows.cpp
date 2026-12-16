@@ -2,8 +2,8 @@
 // bit, a third to a half faster than the lane's earlier rows.  ds4_iq_cpu.cpp checks each form against ggml-cpu's dot
 // and takes the fastest this CPU runs (own(): g_iq2v / g_iq2sv).  Built for the baseline x86-64 with each function's
 // instruction set its own (GCC / Clang target attributes; MSVC: /arch:AVX2 on this file, for its VEX encodings, and
-// the AVX-512 form in iq2v_rows_z.cpp under /arch:AVX512 - IQ2V_PART below), so a form runs only where the caller
-// found the CPU takes it.
+// the AVX-512 form compiled from this file under /arch:AVX512 - the avx512 variant - IQ2V_PART below), so a form
+// runs only where the caller found the CPU takes it.
 //
 // The arithmetic is ggml's: per block the same exact int32 lanes (lane l: every 32-value chunk's values 4 l .. 4 l + 3,
 // |grid| x sign(q8), times the chunk's 2 s + 1), then fma(d_x d_y, lanes, acc) block by block and hsum_float_8 x 1/8.
@@ -51,8 +51,9 @@
 #endif
 // MSVC's /arch is a file's (#1235): the AVX-512 form compiled under /arch:AVX2 ran at about half its speed there, so the
 // CPU's pick took AVX2 forms that lose once every thread runs.  So on MSVC (CMake: MAYA_IQV_SPLIT) this file holds the
-// AVX2 forms and the dispatch (part 1), and iq2v_rows_z.cpp compiles the AVX-512 form alone under /arch:AVX512 (part 2,
-// pass_z).  GCC / Clang: one file, each function's own target attribute (part 0) - the same code as before.
+// AVX2 forms and the dispatch (part 1), and the avx512 variant (saguaro_kernel_variants, COPY_SOURCES: a copy of
+// this file, no per-file properties) compiles the AVX-512 form alone under /arch:AVX512 (part 2, pass_z).  GCC /
+// Clang: one file, each function's own target attribute (part 0) - the same code as before.
 #if !defined(IQ2V_PART)
 #if defined(MAYA_IQV_SPLIT)
 #define IQ2V_PART 1
@@ -295,7 +296,7 @@ void pass_z(int v, int nt, const uint8_t* w, size_t rb, int nb, const block_q8_K
 #if IQ2V_PART == 1
 }  // namespace
 void pass_z(int v, int nt, const uint8_t* w, size_t rb, int nb, const block_q8_K* const* y, float* const* o, int r0,
-            int r1);   // (iq2v_rows_z.cpp)
+            int r1);   // (the avx512 variant)
 namespace {
 #define IQ2V_ZROWS(f) pass_z(v, NT, w, rb, nb, y, o, r0, r1)
 #else
