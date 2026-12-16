@@ -392,7 +392,7 @@ int main() {
 
     // ---- PLAN-ple-auto-hip-lowram: a 32 GB AMD (HIP) box, the stock config ------------------------------
     // The audited shape, pinned.  The HIP build is this same tree under the cuda->hip shim
-    // (platform/hip_compat/strata_hip.h: cudaHostAlloc -> hipHostMalloc, cudaHostRegister ->
+    // (Saguaro's shared include/maya/hip_compat: cudaHostAlloc -> hipHostMalloc, cudaHostRegister ->
     // hipHostRegister), so the decision's accounting is the platform-agnostic one - identical to CUDA's:
     // the stock config's expert RAM is the ARENA (every expert in one load, mmap + a driver registration,
     // hipHostRegister on HIP), and expert_tier_want - the ONE function the decision counts

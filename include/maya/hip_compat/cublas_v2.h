@@ -1,4 +1,37 @@
 #pragma once
+// The cuBLAS names for the HIP builds, on hipBLAS (and on rocBLAS where hipBLAS is 0.x). Included only by HIP
+// builds. The SAGUARO_HIP_GFX906 branch is engines/qfn's gfx906 path's own set - its copy's cublas_v2.h
+// (engines/qfn/include/strata/platform/hip_compat/, deleted by the merge - PLAN-p1-hip-compat item 2), the
+// names src/prefill/gemm.cu uses - verbatim; the rest is the root tree's set, verbatim.
+#if defined(SAGUARO_HIP_GFX906)
+// (the gfx906 copy's cublas_v2.h began with its strata_hip.h include: the runtime names came along, and the
+// merged cuda_runtime.h's SAGUARO_HIP_GFX906 branch gives exactly that)
+#include "cuda_runtime.h"
+#ifndef HIPBLAS_V2
+#define HIPBLAS_V2
+#endif
+#include <hipblas/hipblas.h>
+
+#define cublasHandle_t hipblasHandle_t
+#define cublasStatus_t hipblasStatus_t
+#define CUBLAS_STATUS_SUCCESS HIPBLAS_STATUS_SUCCESS
+#define cublasCreate hipblasCreate
+#define cublasDestroy hipblasDestroy
+#define cublasSetStream hipblasSetStream
+#define cublasSgemm hipblasSgemm
+#define cublasGemmEx hipblasGemmEx
+#define CUBLAS_OP_N HIPBLAS_OP_N
+#define CUBLAS_OP_T HIPBLAS_OP_T
+#define CUBLAS_GEMM_DEFAULT HIPBLAS_GEMM_DEFAULT
+#define CUBLAS_COMPUTE_32F HIPBLAS_COMPUTE_32F
+#define CUDA_R_32F HIP_R_32F
+#define CUDA_R_16F HIP_R_16F
+#define CUDA_R_16BF HIP_R_16BF
+// rocBLAS picks its own math and workspace; the NVIDIA-only knobs are accepted and ignored
+#define CUBLAS_DEFAULT_MATH 0
+#define cublasSetMathMode(handle, mode) HIPBLAS_STATUS_SUCCESS
+#define cublasSetWorkspace(handle, ptr, bytes) HIPBLAS_STATUS_SUCCESS
+#else
 // hipBLAS 2.x (ROCm 6.x) keeps the hipDataType / hipblasComputeType_t GemmEx API behind HIPBLAS_V2 (ROCm 7's
 // hipBLAS 3 has it by default): opt in before the header, as a distribution's ROCm 6 (Debian's 6.4) needs it.
 // (a hipBLAS without the version header builds as before: no version, so neither ROCm 6 branch below)
@@ -92,3 +125,4 @@ static inline hipblasStatus_t maya_hipblas_set_workspace_noop(hipblasHandle_t, v
 #endif
 #define cublasStatus_t hipblasStatus_t
 #endif  // hipBLAS 0.x
+#endif  // SAGUARO_HIP_GFX906

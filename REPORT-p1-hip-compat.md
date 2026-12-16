@@ -80,7 +80,71 @@ BEFORE include dirs at :315 and :318-319; `SAGUARO_HIP_GFX906=1 __HIP_PLATFORM_A
 
 ## 2. The merge (item 2)
 
-(to come - commit sha, what moved where)
+The two sets converge into ONE layer - `include/maya/hip_compat/`, the directory that was already "Saguaro's
+one shared layer" for the root HIP build and engines/qfn's wave32 build (engines/qfn/cmake/hip_backend.cmake:94-97
+says so) - and the per-engine copy `engines/qfn/include/strata/platform/hip_compat/` is deleted. The plan's
+example path (src/gpu/hip_compat.h) is not usable literally: the interception mechanism needs the file NAMES
+`cuda_runtime.h` / `cublas_v2.h` / `cuda_fp16.h` / `math_constants.h` on the include path (a build's
+`#include <cuda_runtime.h>` must land on the layer), so "one header" is one layer in one directory with one
+entry per include name, every engine's HIP build included.
+
+What changed (the step-2 commit; the step -> sha map is at the end of this report):
+
+- include/maya/hip_compat/cuda_runtime.h - the merged entry. The root/wave32 map is verbatim; the places where
+  the deleted gfx906 set (strata_hip.h) mapped a name DIFFERENTLY are now `#if defined(SAGUARO_HIP_GFX906)`
+  branches carrying the gfx906 text verbatim:
+  - cudaDevAttrMaxSharedMemoryPerBlockOptin (hipDeviceAttributeSharedMemPerBlockOptin vs ...MaxSharedMemoryPerBlock)
+  - cudaDeviceGetAttribute (the strata_device_get_attribute opt-in fallback wrapper vs the plain name)
+  - cudaFreeHost (hipHostFree vs hipFreeHost)
+  - cudaHostAlloc (strata_host_alloc, always coherent, vs the wave64 inline / plain hipHostMalloc)
+  - cudaHostAllocDefault, cudaHostAllocMapped, cudaHostAllocWriteCombined (hipHostMalloc* vs hipHostAlloc*)
+  - cudaMallocHost (the 2-arg hipHostMalloc macro vs ::maya::hip_compat::malloc_host)
+  - the cudaGraphInstantiate overloads (the gfx906 set's parameter names, verbatim, so its token stream is
+    unchanged)
+  - the gfx906 set's own names (cudaGraphNode_t, the graph-node queries, cudaSetDeviceFlags, the device-
+    scheduling flags, cudaDeviceMapHost, cudaSharedmemCarveoutMaxShared, cudaStreamCaptureStatusActive) and
+    its own functions (cudaFuncGetName, cudaInitDevice) under the same guard
+  - the prologue: HIP_DISABLE_WARP_SYNC_BUILTINS now also fires for SAGUARO_HIP_GFX906 (the gfx906 set set it
+    unconditionally; gfx906 is wave64), and the gfx906 branch adds the set's own includes
+    (<hip/hip_fp16.h>, <cstdint>, <cstdlib>) - strata_hip.h's cuda_fp16.h / cublas_v2.h entries all began at
+    strata_hip.h, so a source that included any of them had the whole set; the merged cuda_fp16.h /
+    cublas_v2.h keep that.
+  - strata_hip.h's `#define SAGUARO_HIP_GFX906 1` is NOT carried over: CMake defines it for every source of
+    that build (engines/qfn/CMakeLists.txt:320 `add_compile_definitions` + the CUDA::cudart INTERFACE at :314),
+    and the merged header's guards need it predefined, so the header's own define could never fire first.
+- include/maya/hip_compat/intrinsics.hpp - the device intrinsics: the SAGUARO_HIP_GFX906 branch is the deleted
+  strata_hip.h device section (:194-310), verbatim (the logical-32-lane warp shuffles, ballot32, syncwarp,
+  nanosleep, dp4a, the ext_vector_type packed byte ops, vcmpeq4/vcmpne4, fmul/fadd/fsub_rn with the
+  contract-off pragma, byte_perm, __trap); the other branch is the existing wave32/wave64 set, verbatim. The
+  two device sets stay distinct on purpose: they are different implementations (SWAR vs ext_vector_type byte
+  ops, mask checks vs none) and unifying them would change the generated device code of one path.
+- include/maya/hip_compat/cublas_v2.h - the SAGUARO_HIP_GFX906 branch is the deleted qfn cublas_v2.h verbatim
+  (unconditional HIPBLAS_V2; CUBLAS_DEFAULT_MATH 0; SetMathMode/SetWorkspace accepted and ignored - the
+  root set maps those to real hipBLAS calls, so the two cannot share), beginning with the merged
+  cuda_runtime.h include where the copy began at strata_hip.h. The rest is verbatim.
+- include/maya/hip_compat/cuda_fp16.h - SAGUARO_HIP_GFX906 -> the merged cuda_runtime.h (what the copy's
+  cuda_fp16.h did via strata_hip.h); otherwise <hip/hip_fp16.h>, verbatim.
+- include/maya/hip_compat/math_constants.h - the two sets differ (the gfx906 set: CUDART_INF_F/CUDART_NAN_F
+  from __builtin; the root set: <hip/hip_math_constants.h> + CUDART_INF_F from HIP_INF_F), so both, verbatim,
+  under the guard.
+- DELETED: engines/qfn/include/strata/platform/hip_compat/ (strata_hip.h, cuda_runtime.h, cuda_fp16.h,
+  cublas_v2.h, math_constants.h - the copy).
+- engines/qfn/CMakeLists.txt - the SAGUARO_HIP_GFX906 block (:305 region) now puts the shared layer
+  (`../../include/maya/hip_compat`, with an EXISTS check like the wave32 path's SAGUARO_HIP_COMPAT_DIR) first
+  on the include path instead of the deleted directory (:315, :318-319 before); the option comment (:80-84)
+  updated. The wave32 path (engines/qfn/cmake/hip_backend.cmake) needed no change - it already used the
+  shared layer.
+- Stale comments repointed: engines/qfn/src/core/ple_auto_test.cpp:394-396, engines/qfn/tests/core/device_error_test.cpp:5-6.
+- Untouched on purpose: include/maya/sycl_compat/ (CUDA->SYCL, item 1 section D), src/ds4/ds4_peer_cuda_compat.cuh
+  (reverse direction), engines/qfn/include/strata/hip_qfn_pre.h / hip_qfn_post.h (the engine's own glue
+  force-included around the shared layer by engines/qfn/cmake/hip_backend.cmake - the post header's
+  `#undef cudaMemGetInfo` works against either map), and the docs/design/arch14 analysis docs (design-time
+  snapshots; D-platform.md:364's "the hip_compat sets converge (one)" is what this job lands).
+
+Additive side effects (no source that compiles today sees a new call; each only widens what COULD compile):
+the gfx906 build now also finds <cuda_runtime_api.h>, <cuda_profiler_api.h> and <cuda_bf16.h> (the shared
+layer's files; the deleted copy lacked them, so no gfx906 source includes them today), and __ldcs stays
+unavailable to the gfx906 device set exactly as before (the probe asserts this).
 
 ## 3. No behaviour change (item 3)
 
