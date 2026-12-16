@@ -22,6 +22,7 @@ per-engine parity those rest on.
 from __future__ import annotations
 
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -60,21 +61,46 @@ def main_head(rel: str, limit: int = 12) -> list[str]:
 
 class SharedHeader(unittest.TestCase):
     def test_the_header_is_the_qfn_handler_and_installs_the_five_signals(self):
-        h = text(HEADER)
-        self.assertIn("namespace maya::platform", h)
-        self.assertIn("inline void saguaro_fatal_trace(int sig)", h)
-        self.assertIn("inline void install_fatal_trace()", h)
-        for sig in FATAL_SIGNALS:
-            self.assertIn(sig, h, f"the handler must cover {sig}")
-        # the QFN handler's body: backtrace to stderr, the default action retaken so the exit code stands
-        self.assertIn("backtrace(f, 64)", h)
-        self.assertIn("backtrace_symbols_fd(f, n, 2)", h)
-        self.assertIn('saguaro: FATAL signal %d - stack', h)
-        self.assertIn("std::signal(sig, SIG_DFL);", h)
-        self.assertIn("std::raise(sig);", h)
-        # Linux only, as QFN's is; everywhere else the install is the documented no-op
-        self.assertIn("#if defined(__linux__)", h)
-        self.assertIn("inline void install_fatal_trace() {}", h)
+        """(was a pin over fatal_trace.hpp's text; P1 item 7: it runs the handler for every signal it installs.)
+
+        The shared handler, host-compiled and run (CPU only, no GPU, no engine build): installed, it catches each of
+        the five fatal signals - a raised SIGSEGV / SIGBUS / SIGABRT / SIGFPE / SIGILL prints the QFN handler's
+        "saguaro: FATAL signal <n> - stack" line to stderr, then the process dies by that signal (the default
+        action retaken, so the exit code stands).  The header is Linux only; elsewhere its install is a no-op."""
+        if not sys.platform.startswith("linux"):
+            self.skipTest("the handler is Linux only (the header's non-Linux install is the documented no-op)")
+        compiler = shutil.which("c++") or shutil.which("g++")
+        if compiler is None:
+            self.skipTest("a host C++ compiler is needed")
+        fixture = r"""
+#include "maya/platform/fatal_trace.hpp"
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    maya::platform::install_fatal_trace();
+    std::raise(argc > 1 ? std::atoi(argv[1]) : SIGSEGV);
+    std::printf("REACHED-AFTER-RAISE\n");
+    return 0;
+}
+"""
+        scratch = ROOT / "scratch"
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as d:
+            src = Path(d) / "fatal_five.cpp"
+            exe = Path(d) / "fatal_five"
+            src.write_text(fixture, encoding="utf-8")
+            build = subprocess.run([compiler, "-std=c++17", "-I", str(ROOT / "include"), "-o", str(exe), str(src)],
+                                   capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            for name in FATAL_SIGNALS:
+                num = getattr(signal, name)
+                with self.subTest(signal=name):
+                    run = subprocess.run([str(exe), str(num)], capture_output=True, text=True)
+                    self.assertIn(f"saguaro: FATAL signal {num} - stack", run.stderr)
+                    self.assertNotIn("REACHED-AFTER-RAISE", run.stdout)
+                    self.assertEqual(run.returncode, -num, "the default action must take the signal after the print")
 
     def test_the_header_prints_a_stack_and_dies_by_the_signal(self):
         """The handler proved on a host binary (the smoke Ling's install landed with, 8dc04ed26): a raised
