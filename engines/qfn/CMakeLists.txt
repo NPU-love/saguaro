@@ -88,7 +88,8 @@ endif()
 
 option(SAGUARO_ENABLE_CUDA "Build the CUDA targets (Phase 2+)" OFF)
 # AMD gfx906 (MI50, wave64): the same .cu sources compiled as HIP through the gfx906 compat layer.  The CUDA runtime and
-# cuBLAS names are mapped by the headers in include/strata/platform/hip_compat/, which go first on the include path,
+# cuBLAS names are mapped by Saguaro's one shared hip_compat layer (include/maya/hip_compat at the project's top -
+# the SAGUARO_HIP_GFX906 branches of its headers), which go first on the include path,
 # and CUDA::cudart / CUDA::cublas become aliases of HIP's targets, so every CUDA target below stays as it is.  This is
 # separate from SAGUARO_ENABLE_HIP (the wave32 RDNA backend): with it on, SAGUARO_ENABLE_CUDA is on and
 # SAGUARO_ENABLE_HIP stays off, so every "CUDA" branch of the tree is the one taken.
@@ -322,17 +323,25 @@ if(SAGUARO_HIP_GFX906)
   if(NOT DEFINED CMAKE_HIP_ARCHITECTURES)
     set(CMAKE_HIP_ARCHITECTURES gfx906 CACHE STRING "HIP architectures" FORCE)
   endif()
+  # The CUDA-to-HIP names are Saguaro's one shared layer (include/maya/hip_compat at the project's top, the same
+  # set every engine's HIP build includes; this path's variant is the layer's SAGUARO_HIP_GFX906 branches -
+  # PLAN-p1-hip-compat item 2 merged the engine's own copy, include/strata/platform/hip_compat/, into it).
+  set(_strata_gfx906_hip_compat "${CMAKE_CURRENT_SOURCE_DIR}/../../include/maya/hip_compat")
+  if(NOT EXISTS "${_strata_gfx906_hip_compat}/cuda_runtime.h")
+    message(FATAL_ERROR "engines/qfn's gfx906 build takes Saguaro's include/maya/hip_compat; not found at "
+                        "${_strata_gfx906_hip_compat} (the tree must keep engines/qfn inside the repo)")
+  endif()
   enable_language(HIP)
   find_package(hip REQUIRED)
   find_package(hipblas REQUIRED)
   add_library(CUDA::cudart INTERFACE IMPORTED)
   target_link_libraries(CUDA::cudart INTERFACE hip::host)
   target_compile_definitions(CUDA::cudart INTERFACE SAGUARO_HIP_GFX906=1 __HIP_PLATFORM_AMD__=1)
-  target_include_directories(CUDA::cudart BEFORE INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat)
+  target_include_directories(CUDA::cudart BEFORE INTERFACE ${_strata_gfx906_hip_compat})
   add_library(CUDA::cublas INTERFACE IMPORTED)
   target_link_libraries(CUDA::cublas INTERFACE roc::hipblas CUDA::cudart)
-  set(CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat)
-  include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat)
+  set(CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES ${_strata_gfx906_hip_compat})
+  include_directories(BEFORE ${_strata_gfx906_hip_compat})
   add_compile_definitions(SAGUARO_HIP_GFX906=1)
   message(STATUS "Strata: HIP (gfx906 compat) enabled, arch ${CMAKE_HIP_ARCHITECTURES}")
   set(_strata_gpu_runtime_target CUDA::cudart)

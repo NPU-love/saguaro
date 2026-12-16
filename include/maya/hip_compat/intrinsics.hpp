@@ -1,5 +1,138 @@
 #pragma once
 
+// CUDA device intrinsics for the HIP builds, included only from the HIP cuda_runtime compatibility shim
+// (cuda_runtime.h). Two sets share this file, one per build path, and each preprocesses exactly as it did
+// before the merge (PLAN-p1-hip-compat item 2):
+//   SAGUARO_HIP_GFX906 - engines/qfn's gfx906 (MI50) path: the device section of its own copy's
+//     strata_hip.h (engines/qfn/include/strata/platform/hip_compat/, deleted by the merge), verbatim.
+//   otherwise - the root tree's and engines/qfn's wave32 / wave64 builds: the set below, verbatim.
+#if defined(SAGUARO_HIP_GFX906)
+
+// The warp contract: every Strata kernel is written for a 32-lane warp.  gfx906 runs 64-lane wavefronts, so
+// here a CUDA warp is a LOGICAL 32-lane half of a wavefront: every shuffle defaults to width 32 (a
+// `__shfl_down_sync(m, v, 1)` at lane 31 must not read lane 32), `__ballot_sync` returns the 32-bit mask of the
+// caller's own half, and `__syncwarp` is a wavefront barrier plus an LDS fence.  That keeps every kernel's
+// arithmetic, lane mapping and reduction order exactly as on NVIDIA; wave64-native rewrites of the hot kernels
+// are separate, measured changes.
+#if defined(__HIP_DEVICE_COMPILE__) || defined(__HIPCC__)
+
+// Logical 32-lane warps (see the header comment).  The width argument, when given, wins.
+#define __shfl_sync(mask, var, lane, ...) __shfl(var, lane, STRATA_SHFL_W(__VA_ARGS__))
+#define __shfl_up_sync(mask, var, delta, ...) __shfl_up(var, delta, STRATA_SHFL_W(__VA_ARGS__))
+#define __shfl_down_sync(mask, var, delta, ...) __shfl_down(var, delta, STRATA_SHFL_W(__VA_ARGS__))
+#define __shfl_xor_sync(mask, var, lanemask, ...) __shfl_xor(var, lanemask, STRATA_SHFL_W(__VA_ARGS__))
+// STRATA_SHFL_W() -> 32, STRATA_SHFL_W(w) -> w
+#define STRATA_SHFL_W(...) STRATA_SHFL_W_I(dummy, ##__VA_ARGS__, STRATA_SHFL_W_GIVEN, STRATA_SHFL_W_DEFAULT)(__VA_ARGS__)
+#define STRATA_SHFL_W_I(d, a, b, ...) b
+#define STRATA_SHFL_W_GIVEN(w) (w)
+#define STRATA_SHFL_W_DEFAULT(...) 32
+#define __all_sync(mask, pred) __all(pred)
+#define __any_sync(mask, pred) __any(pred)
+
+static __device__ __forceinline__ unsigned int strata_ballot32(int pred) {
+    const unsigned long long b = __ballot(pred);
+    return (unsigned int) (b >> (__lane_id() & 32u));
+}
+#define __ballot_sync(mask, pred) strata_ballot32(pred)
+#define __activemask() ((unsigned int) (__ballot(1) >> (__lane_id() & 32u)))
+
+static __device__ __forceinline__ void strata_syncwarp() {
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "wavefront");
+    __builtin_amdgcn_wave_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "wavefront");
+}
+#define __syncwarp(...) strata_syncwarp()
+
+// __nanosleep(ns): s_sleep counts 64 clocks per unit (~40 ns at the 1.7 GHz shader clock); a spin loop only
+// needs "back off a little", not an exact time.
+static __device__ __forceinline__ void strata_nanosleep(unsigned int ns) {
+    if (ns >= 400) __builtin_amdgcn_s_sleep(8);
+    else __builtin_amdgcn_s_sleep(1);
+}
+#define __nanosleep(ns) strata_nanosleep(ns)
+#define __trap() __builtin_trap()
+
+// __dp4a(a, b, c): signed 8-bit dot product plus accumulator; gfx906 has v_dot4_i32_i8.
+static __device__ __forceinline__ int strata_dp4a(int a, int b, int c) {
+#if defined(__gfx906__) || defined(__gfx908__) || defined(__gfx90a__) || defined(__gfx942__) || defined(__GFX11__) || defined(__GFX12__)
+    return __builtin_amdgcn_sdot4(a, b, c, false);
+#else
+    const int8_t* va = reinterpret_cast<const int8_t*>(&a);
+    const int8_t* vb = reinterpret_cast<const int8_t*>(&b);
+    return c + va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2] + va[3] * vb[3];
+#endif
+}
+static __device__ __forceinline__ unsigned int strata_dp4a(unsigned int a, unsigned int b, unsigned int c) {
+    const uint8_t* va = reinterpret_cast<const uint8_t*>(&a);
+    const uint8_t* vb = reinterpret_cast<const uint8_t*>(&b);
+    return c + va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2] + va[3] * vb[3];
+}
+#define __dp4a strata_dp4a
+
+// SIMD-in-a-word byte ops (CUDA semantics: __vsub4 wraps per byte, __vsubss4 saturates, __vcmp*4 give 0xff)
+typedef int8_t strata_i8x4 __attribute__((ext_vector_type(4)));
+typedef uint8_t strata_u8x4 __attribute__((ext_vector_type(4)));
+static __device__ __forceinline__ unsigned int strata_vsub4(unsigned int a, unsigned int b) {
+    const strata_u8x4 va = __builtin_bit_cast(strata_u8x4, a);
+    const strata_u8x4 vb = __builtin_bit_cast(strata_u8x4, b);
+    return __builtin_bit_cast(unsigned int, (strata_u8x4) (va - vb));
+}
+static __device__ __forceinline__ int strata_vsubss4(int a, int b) {
+    const strata_i8x4 va = __builtin_bit_cast(strata_i8x4, a);
+    const strata_i8x4 vb = __builtin_bit_cast(strata_i8x4, b);
+    return __builtin_bit_cast(int, (strata_i8x4) __builtin_elementwise_sub_sat(va, vb));
+}
+static __device__ __forceinline__ unsigned int strata_vcmpeq4(unsigned int a, unsigned int b) {
+    const strata_u8x4 va = __builtin_bit_cast(strata_u8x4, a);
+    const strata_u8x4 vb = __builtin_bit_cast(strata_u8x4, b);
+    strata_u8x4 c;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) c[i] = va[i] == vb[i] ? 0xff : 0x00;
+    return __builtin_bit_cast(unsigned int, c);
+}
+static __device__ __forceinline__ unsigned int strata_vcmpne4(unsigned int a, unsigned int b) {
+    return ~strata_vcmpeq4(a, b);
+}
+#define __vsub4(a, b) ((int) strata_vsub4((unsigned int) (a), (unsigned int) (b)))
+#define __vsubss4(a, b) strata_vsubss4((int) (a), (int) (b))
+#define __vcmpeq4(a, b) strata_vcmpeq4((unsigned int) (a), (unsigned int) (b))
+#define __vcmpne4(a, b) strata_vcmpne4((unsigned int) (a), (unsigned int) (b))
+
+
+// __fmul_rn / __fadd_rn / __fsub_rn: on NVIDIA these are never contracted into an FMA (that is their point - the
+// engine uses them where a result must match a reference bit for bit).  HIP spells them as plain operators, which
+// clang's default -ffp-contract=fast-honor-pragmas may fuse.  The pragma keeps each one a separate rounding.
+static __device__ __forceinline__ float strata_fmul_rn(float a, float b) {
+#pragma clang fp contract(off)
+    return a * b;
+}
+static __device__ __forceinline__ float strata_fadd_rn(float a, float b) {
+#pragma clang fp contract(off)
+    return a + b;
+}
+static __device__ __forceinline__ float strata_fsub_rn(float a, float b) {
+#pragma clang fp contract(off)
+    return a - b;
+}
+#define __fmul_rn(a, b) strata_fmul_rn((a), (b))
+#define __fadd_rn(a, b) strata_fadd_rn((a), (b))
+#define __fsub_rn(a, b) strata_fsub_rn((a), (b))
+
+
+// __byte_perm(x, y, s): HIP's own version builds an 8-byte array and indexes it - the array lands in SCRATCH
+// memory, and every IQ4 codebook lookup went through it (a 0.9 MB IQ4_NL GEMV took 290 us, ~3 GB/s).  gfx906 has
+// v_perm_b32, which selects bytes of {src0:src1} (src1 low) by byte selectors 0-7: the same operation, one
+// instruction.  CUDA reads the low 3 bits of each of the four low selector nibbles.
+static __device__ __forceinline__ unsigned int strata_byte_perm(unsigned int x, unsigned int y, unsigned int s) {
+    const unsigned int sel = (s & 0x7u) | ((s & 0x70u) << 4) | ((s & 0x700u) << 8) | ((s & 0x7000u) << 12);
+    return __builtin_amdgcn_perm(y, x, sel);
+}
+#define __byte_perm(x, y, s) strata_byte_perm((unsigned int) (x), (unsigned int) (y), (unsigned int) (s))
+
+#endif  // device side
+
+#else  // !defined(SAGUARO_HIP_GFX906)
+
 // CUDA device intrinsics used by Strata kernels on supported wave32 HIP targets.
 // This header is included only from the HIP cuda_runtime compatibility shim.
 #if defined(__HIPCC__)
@@ -204,3 +337,5 @@ __device__ __forceinline__ int4 __ldcs(const int4* p) {
 }
 
 #endif  // defined(__HIPCC__)
+
+#endif  // defined(SAGUARO_HIP_GFX906)
