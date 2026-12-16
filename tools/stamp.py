@@ -151,7 +151,9 @@ def parse_dep_file(text: str, cwd: Path) -> list:
         tok = tok.replace("\\ ", " ").replace("\\:", ":").replace('"\\"', '"').replace('\\"', '"')
         if not tok or tok.startswith("$"):
             continue
-        p = resolve_path(tok)
+        p = Path(str(tok))
+        if not p.is_absolute():
+            p = Path(cwd) / p        # (the compiler wrote them relative to ITS cwd - not this process's)
         if p not in deps:
             deps.append(p)
     return deps
