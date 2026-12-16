@@ -31,6 +31,16 @@ if(SAGUARO_ENABLE_SYCL)
   return()
 endif()
 add_compile_definitions(STRATA_VERSION="${PROJECT_VERSION}")
+# The engine build stamp (PLAN-build-stamp-1310 item 1): the top project's saguaro.py hashes engines/qfn's tree
+# (tools/build_stamp.py) and hands the digest here (also through the ExternalProject's CMAKE_ARGS); compiled into
+# saguaro-qfn and printed on its first load line.  Empty (a hand cmake of this tree alone): "unknown".
+set(SAGUARO_BUILD_STAMP "" CACHE STRING "the engine build stamp saguaro.py computed at build time (empty: unknown)")
+if(SAGUARO_BUILD_STAMP STREQUAL "")
+  set(_strata_build_stamp "unknown")
+else()
+  set(_strata_build_stamp "${SAGUARO_BUILD_STAMP}")
+endif()
+add_compile_definitions(SAGUARO_BUILD_STAMP="${_strata_build_stamp}")
 # issue #31: release builds keep a PDB beside the exe (not shipped in it), so a minidump from a stalled engine can
 # be read back to the exact source line
 if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")

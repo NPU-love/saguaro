@@ -21,6 +21,19 @@ endif()
 # the older -DSTRATA_X spelling of the build options still works (as MAYA_X, with a deprecation note)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/maya_old_names.cmake)
 add_compile_definitions(MAYA_VERSION="${PROJECT_VERSION}")
+# The engine build stamp (PLAN-build-stamp-1310 item 1): saguaro.py hashes every input of the engine target it is
+# building - the sources, the headers, the included .cu, the CMake files, the compile options and the toolkit version
+# (tools/build_stamp.py) - and hands the digest here.  It is compiled into the engine and printed on its first load
+# line, written to build/<target>.stamp, and --update rebuilds an engine whose stamp is not the tree's.  Empty (a
+# hand cmake with no saguaro.py): the engine says "unknown" and nothing is compared.  Handed to the engines/qfn
+# sub-build through its CMAKE_ARGS below, so saguaro-qfn carries the same stamp its own tree hashed.
+set(SAGUARO_BUILD_STAMP "" CACHE STRING "the engine build stamp saguaro.py computed at build time (empty: unknown)")
+if(SAGUARO_BUILD_STAMP STREQUAL "")
+  set(_saguaro_build_stamp "unknown")
+else()
+  set(_saguaro_build_stamp "${SAGUARO_BUILD_STAMP}")
+endif()
+add_compile_definitions(SAGUARO_BUILD_STAMP="${_saguaro_build_stamp}")
 # issue #31: release builds keep a PDB beside the exe (not shipped in it), so a minidump from a stalled engine can
 # be read back to the exact source line
 if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")
@@ -2816,6 +2829,7 @@ if(SAGUARO_QFN AND MAYA_ENABLE_CUDA)
                -DCMAKE_CUDA_COMPILER=${CMAKE_CUDA_COMPILER} -DCMAKE_CUDA_ARCHITECTURES=${_qfn_archs}
                -DSAGUARO_ENABLE_CUDA=ON ${_qfn_isa} ${_qfn_tests}
                -DSAGUARO_GGML_DIR=${SAGUARO_QFN_GGML_DIR} -DSAGUARO_MMQ_TAB=ON
+               -DSAGUARO_BUILD_STAMP=${SAGUARO_BUILD_STAMP}
                -DSAGUARO_MMQ_TAB_TYPES= "-DSAGUARO_MMQ_TAB_KQ_TYPES=q4_k$<SEMICOLON>q5_k$<SEMICOLON>q5_1$<SEMICOLON>q6_k$<SEMICOLON>q8_0"
                ${_qfn_extra}
     BUILD_COMMAND ${_qfn_build}
@@ -2849,7 +2863,8 @@ elseif(SAGUARO_QFN AND MAYA_ENABLE_HIP)
     CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release ${_qfn_make} -DCMAKE_HIP_COMPILER=${CMAKE_HIP_COMPILER}
                -DCMAKE_HIP_ARCHITECTURES=${_saguaro_qfn_hip_archs} -DCMAKE_PREFIX_PATH=${_saguaro_qfn_prefix}
                -DSAGUARO_ENABLE_HIP=ON -DSAGUARO_PREFILL_MMQ=ON -DSAGUARO_BUILD_TESTS=${MAYA_BUILD_TESTS}
-               -DSAGUARO_GGML_DIR=${SAGUARO_QFN_GGML_DIR} ${_qfn_hip_extra}
+               -DSAGUARO_GGML_DIR=${SAGUARO_QFN_GGML_DIR} -DSAGUARO_BUILD_STAMP=${SAGUARO_BUILD_STAMP}
+               ${_qfn_hip_extra}
     BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target strata
     INSTALL_COMMAND ""
     BUILD_ALWAYS ON)

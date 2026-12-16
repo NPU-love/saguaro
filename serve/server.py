@@ -84,6 +84,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
 from serve import ds4_vision, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mm3_vision, model_api, model_pull, models, savings, turbo_live, turn_record  # noqa: E402
+import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
 #                                                          (hy4_vision.Vision is an mm3_vision.Vision)
@@ -1769,6 +1770,23 @@ def engine_exit_words(rc):
     if 0xC0000000 <= code < 0xD0000000:
         return f"exit code 0x{code:08X} (a system error status)"
     return f"exit code {rc}"
+
+
+def engine_build_stamp(exe=None, config_path=None):
+    """The engine's build stamp (PLAN-build-stamp-1310 item 1), for /health: read from the build/<target>.stamp file
+    saguaro.py's build wrote beside the engine (tools/build_stamp.py), so the page and the API can show which tree
+    the running engine was compiled from - and --update / the bench guard compare the same number against the tree.
+    None: no engine named, an engine this version does not stamp, or no stamp file there (an engine built before the
+    stamp, or by a hand cmake that handed CMake no stamp)."""
+    if exe is None and config_path:
+        try:
+            exe = json.loads(Path(str(config_path)).read_text(encoding="utf-8-sig")).get("exe")
+        except (OSError, ValueError):
+            return None
+    if not exe:
+        return None
+    rec = build_stamp.stamp_record_for(Path(str(exe)))
+    return (rec or {}).get("stamp")
 
 
 class StrataEngine:
@@ -10225,20 +10243,25 @@ def make_handler(svc: Service):
                             rec["reasoning_effort"]
                 # Hy4-flash alone: its two levels (the page offers these and no others)
                 levels = svc.template.thinking_levels() if getattr(svc.template, "hy4", False) else None
+                # (PLAN-build-stamp-1310 item 1: the engine's build stamp - which tree it was compiled from -
+                #  read from build/<target>.stamp beside it; None when there is none to show)
+                eng_stamp = engine_build_stamp(exe=getattr(getattr(svc, "engine", None), "spawn", (None,))[0],
+                                               config_path=svc.config_path)
                 self._json(200, {"status": "updating" if svc.updater.busy() else
-                                           "reloading" if svc.reloading() else "ok",
-                                 "max_context": svc.engine.max_context, "model": svc.model,
-                                 "max_text_file": text_file_limit(svc.engine.max_context),
-                                  "model_label": svc.model_label,   # (the model first: "GLM-5.3 · Maya-S24")
-                                  "model_name_pretty": svc.model_name_pretty,   # (the two parts a page names with:
-                                  "model_quant": svc.model_quant,   #  "Qwen3.8 Flash Next" + "Q8_0"; None: not said)
-                                 "images": svc.vision is not None, "api_key": bool(svc.api_key), "defaults": rec,
-                                 "version": SAGUARO_VERSION, "mcp_tools": bool(svc.mcp), "unloaded": svc.unloaded,
-                                 **({"thinking_levels": levels} if levels else {}),
-                                 # the web chat sends past answers' thinking back (a Qwen3.x template keeps it)
-                                 "history_thinking": bool(getattr(svc.template, "keeps_thinking", False)),
-                                 "capabilities": svc.capabilities(), "supervisor": svc.supervisor,
-                                 "engine_stale": svc.engine_stale})
+                                            "reloading" if svc.reloading() else "ok",
+                                  "max_context": svc.engine.max_context, "model": svc.model,
+                                  "max_text_file": text_file_limit(svc.engine.max_context),
+                                   "model_label": svc.model_label,   # (the model first: "GLM-5.3 · Maya-S24")
+                                   "model_name_pretty": svc.model_name_pretty,   # (the two parts a page names with:
+                                   "model_quant": svc.model_quant,   #  "Qwen3.8 Flash Next" + "Q8_0"; None: not said)
+                                  "images": svc.vision is not None, "api_key": bool(svc.api_key), "defaults": rec,
+                                  "version": SAGUARO_VERSION, "mcp_tools": bool(svc.mcp), "unloaded": svc.unloaded,
+                                  "engine_stamp": eng_stamp,
+                                  **({"thinking_levels": levels} if levels else {}),
+                                  # the web chat sends past answers' thinking back (a Qwen3.x template keeps it)
+                                  "history_thinking": bool(getattr(svc.template, "keeps_thinking", False)),
+                                  "capabilities": svc.capabilities(), "supervisor": svc.supervisor,
+                                  "engine_stale": svc.engine_stale})
             elif path == "/api/context":
                 # the dashboard's Context size: the range, the measured cost of the current size, a reload's state
                 if self._authorized():
@@ -11517,7 +11540,10 @@ class LoadState:
         self._advance_progress()     # (P125m: the progress the answer carries is the engine's own lines, read now)
         out = {"status": self.status, "model": self.model, "elapsed_s": int(time.time() - self.t0),
                "line": self.last_log_line(), "supervisor": self.supervisor,
-               "pct": self.pct, "step": self.step}
+               "pct": self.pct, "step": self.step,
+               # (PLAN-build-stamp-1310 item 1: the engine's build stamp, from build/<target>.stamp - which tree
+               #  the loading engine was compiled from; None when there is none to show)
+               "engine_stamp": engine_build_stamp(config_path=self.config_path)}
         if self.status == "loading" and self.switching:
             out["switch"] = True      # (P125m: a page that shows the app keeps it on screen and says "loading <model>")
         if self.status == "failed":

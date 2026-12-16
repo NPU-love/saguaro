@@ -118,6 +118,8 @@ import qwen4_fit as Q4F  # noqa: E402  the Qwen4 family on saguaro-qfn: its cata
 import ram_budget as RB  # noqa: E402  "How much RAM can Saguaro use?": the shared question's rule and words
 import host_mem as HM  # noqa: E402  "How much RAM may this process use?": MemAvailable under the cgroup limits of a
 #  container or a systemd slice (port-cgroup-free-mem; the C++ twin the engines go through is maya/platform/host_ram.hpp)
+import build_stamp as BS  # noqa: E402  the engine build stamp (PLAN-build-stamp-1310): one hash of everything an
+#  engine target is built from, compiled into it, written to build/<target>.stamp, and --update's clean-rebuild rule
 
 WIN = S.WIN
 ME = "START-SAGUARO.bat" if WIN else "./saguaro.sh"      # how this is started, for the messages
@@ -2073,6 +2075,12 @@ def compile_engine_intel(pc: dict, llama: Path, src: str, soft=False, target: st
             f"-DCMAKE_CXX_COMPILER={comp.as_posix()}", "-S", str(ROOT), "-B", str(BUILD),
             "-DCMAKE_BUILD_TYPE=Release", "-DMAYA_ENABLE_SYCL=ON", "-DMAYA_BUILD_TESTS=OFF",
             f"-DMAYA_GGML_DIR={llama.as_posix()}"]
+    # The engine build stamp (PLAN-build-stamp-1310 item 1): this tree + these options hashed, compiled into the
+    # engine and written to build/<target>.stamp once the build works (the same stamp for the oneMKL / no-oneMKL
+    # configure below - the tree and the compiler are what the stamp names).
+    stamp_opts = engine_stamp_options("intel", pc.get("archs") or [], host_compiler=str(comp))
+    stamp = BS.compute_stamp(ROOT, target, stamp_opts)
+    conf += [f"-DSAGUARO_BUILD_STAMP={stamp}"]
     mkl = intel_onemkl(env)
     if not mkl and not soft and offer_intel_onemkl(pc):
         env = S.oneapi_env(one, vcvars) or env
@@ -2113,6 +2121,7 @@ def compile_engine_intel(pc: dict, llama: Path, src: str, soft=False, target: st
             "gpu_ids": [g["index"] for g in pc.get("gpus") or []], "lib_dirs": libs or one["lib_dirs"],
             "date": time.strftime("%Y-%m-%d %H:%M"), "targets": [target], "onemkl": bool(mkl)}
     STAMP.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    BS.write_stamp(BUILD / f"{target}.stamp", target, stamp_opts, stamp)   # (item 1: build/<target>.stamp)
     ok(f"engine compiled: {exe_for_target(target)}" + (" (with oneMKL)" if mkl else " (Saguaro's own kernels, no oneMKL)"))
     return meta
 
@@ -3365,6 +3374,46 @@ def host_compiler_defs(host_compiler) -> list:
     return conf
 
 
+def stamp_toolkit(backend: str, nvcc=None, rocm=None) -> str:
+    """The toolkit version string the engine's build stamp carries (PLAN-build-stamp-1310 item 1: the stamp hashes
+    the toolkit version too, so an engine compiled with a different toolkit is not the tree's).  Best effort: "" when
+    it cannot be read (a fake install's nvcc, a toolkit that will not answer) - the stamp then names the tree and the
+    options, and a hand cmake says "unknown" through CMake's SAGUARO_BUILD_STAMP default."""
+    try:
+        if backend == "cuda" and nvcc:
+            v = S.nvcc_version(nvcc)
+            if v:
+                return f"cuda {v[0]}.{v[1]}"
+        elif backend == "hip" and rocm:
+            for name in ("version", "version-dev"):
+                p = Path(str(rocm)) / ".info" / name
+                if p.is_file():
+                    t = p.read_text(errors="replace").strip()
+                    if t:
+                        return f"rocm {t.splitlines()[0][:40]}"
+    except Exception:                                     # (a probe that raises is a probe that read nothing)
+        pass
+    return ""
+
+
+def engine_stamp_options(backend: str, archs, nvcc=None, rocm=None, host_compiler=None,
+                         isa_floor: str | None = None) -> dict:
+    """The build's options record the stamp hashes alongside the tree (PLAN-build-stamp-1310 item 1): what changes
+    the compiled output without a source file changing - the backend, the build type, the archs, the toolkit's
+    version, the host compiler, the ISA floor and the ggml/llama.cpp commit.  Stored in build/<target>.stamp so
+    --update recomputes the expected stamp with the very same record (item 2)."""
+    opts = {"backend": backend, "build_type": "Release", "archs": [str(a) for a in (archs or [])],
+            "ggml": getattr(S, "LLAMA_CPP_COMMIT", "")}
+    tk = stamp_toolkit(backend, nvcc=nvcc, rocm=rocm)
+    if tk:
+        opts["toolkit"] = tk
+    if host_compiler:
+        opts["host_compiler"] = str(host_compiler)
+    if isa_floor:
+        opts["isa_floor"] = str(isa_floor)
+    return opts
+
+
 def compile_engine(archs, gpu_ids, nvcc, host_compiler, llama: Path, src: str, soft=False,
                    target: str = "maya", isa_floor: str | None = None) -> dict | None:
     """cmake configure + build of the `maya` target (DeepSeek: `maya-ds4`) in build/; the exact commands are
@@ -3421,6 +3470,12 @@ def compile_engine(archs, gpu_ids, nvcc, host_compiler, llama: Path, src: str, s
             fail("saguaro-qfn's C++ is compiled by clang-cl (LLVM) on Windows, and clang-cl is not installed",
                  LLVM_GET)
         conf += [f"-DCMAKE_C_COMPILER={clang_cl}", f"-DCMAKE_CXX_COMPILER={clang_cl}"]
+    # The engine build stamp (PLAN-build-stamp-1310 item 1): this tree + these options hashed, compiled into the
+    # engine (-DSAGUARO_BUILD_STAMP, printed on its first load line) and written to build/<target>.stamp once the
+    # build works; --update rebuilds the engine from a clean build dir when the tree's stamp is not it (item 2).
+    stamp_opts = engine_stamp_options("cuda", archs, nvcc=nvcc, host_compiler=host_compiler, isa_floor=isa_floor)
+    stamp = BS.compute_stamp(ROOT, target, stamp_opts)
+    conf += [f"-DSAGUARO_BUILD_STAMP={stamp}"]
     # (CMake's compiler checks see only the chosen cards, numbered as nvidia-smi numbers them)
     env = dict(os.environ, CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=",".join(str(i) for i in gpu_ids))
     # nvcc takes 2-4 GB per job on the big kernels: half the threads, and no more jobs than RAM / 4 GB
@@ -3438,6 +3493,7 @@ def compile_engine(archs, gpu_ids, nvcc, host_compiler, llama: Path, src: str, s
             "llama": str(llama), "lib_dirs": cuda_lib_dirs(nvcc), "date": time.strftime("%Y-%m-%d %H:%M"),
             "targets": sorted({target} | (set(old.get("targets") or ["maya"]) if same else set()))}
     STAMP.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    BS.write_stamp(BUILD / f"{target}.stamp", target, stamp_opts, stamp)   # (item 1: build/<target>.stamp)
     ok(f"engine compiled: {exe_for_target(target)}")
     if target == QFN_TARGET:
         drop_stale_kq_libs(exe_for_target(target).parent)   # (an older install's kernel libraries, never loaded again)
@@ -3714,6 +3770,11 @@ def compile_engine_hip(pc: dict, llama: Path, src: str, soft=False, target: str 
         conf += ["-DSAGUARO_QFN=ON", f"-DSAGUARO_QFN_GGML_DIR={llama.as_posix()}"]
     if not WIN and root == Path("/usr"):   # a distribution's ROCm: CMake's HIP check looks for hip-lang under this root
         conf.append(f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={root.as_posix()}")
+    # The engine build stamp (PLAN-build-stamp-1310 item 1), as compile_engine's for CUDA: this tree + these options
+    # hashed, compiled into the engine and written to build/<target>.stamp once the build works.
+    stamp_opts = engine_stamp_options("hip", pc["archs"], rocm=root)
+    stamp = BS.compute_stamp(ROOT, target, stamp_opts)
+    conf += [f"-DSAGUARO_BUILD_STAMP={stamp}"]
     jobs = max(1, min(4, (os.cpu_count() or 4) // 2))
     fresh_qfn_build(BUILD / "qfn")        # (an engines/qfn cache of before the SAGUARO_* rename cannot re-configure)
     say("  Compiling Saguaro for AMD " + ", ".join(pc["archs"]) + " ...")
@@ -3741,6 +3802,7 @@ def compile_engine_hip(pc: dict, llama: Path, src: str, soft=False, target: str 
             "lib_dirs": [str(bindir if WIN else root / "lib")], "date": time.strftime("%Y-%m-%d %H:%M"),
             "targets": sorted({target} | (set(old.get("targets") or ["maya"]) if same else set()))}
     STAMP.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    BS.write_stamp(BUILD / f"{target}.stamp", target, stamp_opts, stamp)   # (item 1: build/<target>.stamp)
     ok(f"engine compiled: {exe_for_target(target)}")
     return meta
 
@@ -3782,6 +3844,11 @@ def compile_engine_metal_qfn(llama: Path, src: str, soft=False) -> dict | None:
     conf = [cmake] + (["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"] if ninja else [])
     conf += ["-S", str(ROOT / "engines" / "qfn" / "metal"), "-B", str(out), "-DCMAKE_BUILD_TYPE=Release",
              f"-DMETAL_CPP_DIR={mcpp}", f"-DSAGUARO_GGML_DIR={llama}"]
+    # The engine build stamp (PLAN-build-stamp-1310 item 1): engines/qfn's tree (this Metal build's own project) +
+    # these options hashed, compiled into saguaro-qfn and written to build/<target>.stamp once the build works.
+    stamp_opts = engine_stamp_options("metal", [])
+    stamp = BS.compute_stamp(ROOT, QFN_TARGET, stamp_opts)
+    conf += [f"-DSAGUARO_BUILD_STAMP={stamp}"]
     fresh_qfn_build(out)                  # (a cache of before the SAGUARO_* rename cannot re-configure)
     say(f"  Compiling QFN's engine ({QFN_TARGET}: {QFN}, {QWEN4}) for Apple Silicon (Metal) "
         "... (a few minutes first time)")
@@ -3800,6 +3867,7 @@ def compile_engine_metal_qfn(llama: Path, src: str, soft=False) -> dict | None:
             "targets": sorted({QFN_TARGET} |
                               (set(old.get("targets") or []) if same else set()))}
     STAMP.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    BS.write_stamp(BUILD / f"{QFN_TARGET}.stamp", QFN_TARGET, stamp_opts, stamp)   # (item 1: build/<target>.stamp)
     ok(f"engine compiled: {qfn_exe()}")
     return meta
 
@@ -3820,6 +3888,11 @@ def compile_engine_metal(llama: Path, src: str, soft=False, target: str = "maya"
              f"-DMAYA_GGML_DIR={llama}", "-DCMAKE_BUILD_TYPE=Release"]
     if target == QFN_TARGET:
         return compile_engine_metal_qfn(llama, src, soft)
+    # The engine build stamp (PLAN-build-stamp-1310 item 1): this tree + these options hashed for the maya-metal
+    # target, compiled into the engine and written to build/maya-metal.stamp once the build works.
+    stamp_opts = engine_stamp_options("metal", [])
+    stamp = BS.compute_stamp(ROOT, "maya-metal", stamp_opts)
+    conf += [f"-DSAGUARO_BUILD_STAMP={stamp}"]
     say("  Compiling Saguaro for Apple Silicon (Metal) ... (a few minutes first time)")
     if cmake_steps(conf, [cmake, "--build", str(BUILD), "--target", "maya-metal", "-j", str(os.cpu_count() or 4)],
                    dict(os.environ), ""):
@@ -3836,6 +3909,7 @@ def compile_engine_metal(llama: Path, src: str, soft=False, target: str = "maya"
             "date": time.strftime("%Y-%m-%d %H:%M"),
             "targets": sorted({"maya-metal"} | (set(old.get("targets") or []) if same else set()))}
     STAMP.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    BS.write_stamp(BUILD / "maya-metal.stamp", "maya-metal", stamp_opts, stamp)   # (item 1: build/<target>.stamp)
     ok(f"engine compiled: {EXE}")
     return meta
 
