@@ -2638,10 +2638,19 @@ if(SAGUARO_NATIVE_EXPERTS)
     endif()
     # BLD-4 (ARCH 13.1): moe_fused_iq_qwen4.cu (deleted) is compiled by saguaro_kernel_variants() instead - the
     # same source under SAGUARO_KGEO_QWEN4=1.  After the flags above (the MMQ tab / overlay / KQUANTS / ORCA /
-    # TQ definitions and the links): the call reads the target's flags once, at the call.
+    # TQ definitions and the links): the call reads the target's flags once, at the call.  gfx906: the build
+    # takes this branch (SAGUARO_HIP_GFX906 forces SAGUARO_ENABLE_CUDA on) and the target's GGML_USE_HIP is
+    # named by the gfx906 block at the end of this file - after the call has read the flags.  Carried into the
+    # variant here so the variant object compiles with it exactly as the target's own compile does, as the
+    # deleted wrapper (a target source) took it wherever the definition stood; without it common.cuh takes the
+    # CUDA vendor header (cuda.h, cuda_bf16.h: not found under hip_compat, #3172).
+    set(_strata_mmq_qwen4_defines SAGUARO_KGEO_QWEN4=1)
+    if(SAGUARO_HIP_GFX906)
+      list(APPEND _strata_mmq_qwen4_defines GGML_USE_HIP)
+    endif()
     saguaro_kernel_variants(TARGET strata_mmq
         SOURCES src/prefill/moe_fused_iq.cu
-        VARIANT qwen4 DEFINES SAGUARO_KGEO_QWEN4=1)
+        VARIANT qwen4 DEFINES ${_strata_mmq_qwen4_defines})
     # BLD-4 (ARCH 13.1, SPEC BLD-4: "P1 makes quantize.cu a shared header + one object"): mmq_nvfp4_w4a4.cu's
     # #include "quantize.cu" is gone - the TU includes quantize.cuh (declarations, renamed by the defines above
     # them) and saguaro_kernel_variants() compiles quantize.cu as this target's second object under the same seven
@@ -2659,9 +2668,16 @@ if(SAGUARO_NATIVE_EXPERTS)
         "quantize_scatter_mmq_q8_1_cuda=strata_w4a4_quantize_scatter_mmq_q8_1_cuda"
         "quantize_scatter_mmq_fp4_cuda=strata_w4a4_quantize_scatter_mmq_fp4_cuda"
         "quantize_mmq_fp4_cuda=strata_w4a4_quantize_mmq_fp4_cuda")
+    # gfx906: as above - the target's GGML_USE_HIP is named by the gfx906 block after this call reads the
+    # flags, and quantize.cu's mmq.cuh -> common.cuh takes the CUDA vendor header without it (#3172); carried
+    # into the variant so the variant object compiles with it exactly as the target's own compile does.
+    set(_strata_w4a4_variant_defines ${_strata_w4a4_renames})
+    if(SAGUARO_HIP_GFX906)
+      list(APPEND _strata_w4a4_variant_defines GGML_USE_HIP)
+    endif()
     saguaro_kernel_variants(TARGET strata_mmq_w4a4
         SOURCES "${_strata_mmq}/quantize.cu"
-        VARIANT w4a4 DEFINES ${_strata_w4a4_renames})
+        VARIANT w4a4 DEFINES ${_strata_w4a4_variant_defines})
     target_link_libraries(strata_prefill PUBLIC strata_mmq)
     target_compile_definitions(strata_prefill PUBLIC SAGUARO_PREFILL_MMQ=1 SAGUARO_PREFILL_FUSED=1)
     if(SAGUARO_BUILD_TESTS)
