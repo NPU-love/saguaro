@@ -55,7 +55,8 @@ pass: `git ls-files | grep -icE 'PLAN-UPDATE|RCA'` is 0, none on disk either) - 
 
 - **INFO-1** (META_KV_RE can split a value at a later `key=` inside it): no fix made - the review itself rules
   "No cheap fix disambiguates a client-controlled key vocabulary"; only `user-agent` is consumed and the writer
-  truncates every value to 64 chars (conv_meta_text, serve/server.py:3876-3878 - re-read this pass). Pathological
+  truncates every value to 64 chars (conv_meta_text's str(v)[:64], serve/server.py:3877-3879 - def at :3877,
+  the truncation at :3879 - re-read this pass). Pathological
   at worst.
 - **INFO-2** (log-mode arrivals carry +/- 0.5 s per gap): no fix made - a property of the done line's
   `{el:.0f} s` (serve/server.py:8625 - re-read this pass), disclosed (REPORT:71-77, agent_gaps.py:17-21, :79-80);
@@ -83,7 +84,7 @@ Nothing in code, tests or reports besides this file. Concretely:
   `TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest tools.test_agent_gaps` - Ran 24, OK (0.049 s).
 - `py_compile` clean on tools/measure/agent_gaps.py, tools/measure/__init__.py, tools/test_agent_gaps.py;
   `--help` rc 0.
-- Spot-checked the carried INFO items' line refs at HEAD (agent_gaps.py:90 META_KV_RE, server.py:3876-3878
+- Spot-checked the carried INFO items' line refs at HEAD (agent_gaps.py:90 META_KV_RE, server.py:3877-3879
   64-char truncation, server.py:8625 `{el:.0f} s`, logctx.py:207 `[:24]`, test:141) - all stand.
 
 No commit other than this FIX-REPORT.md is in the pass; no test changed or weakened; serve/ and engines/
