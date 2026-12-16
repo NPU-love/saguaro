@@ -138,6 +138,7 @@ class TestShapes(unittest.TestCase):
         self.assertEqual(AG.kind_from_ua("claude-cli/2.0"), "claude-code")
         self.assertEqual(AG.kind_from_ua("Mozilla/5.0 (X11)"), "web-ui")
         self.assertEqual(AG.kind_from_ua("curl/8.5.0"), "curl")
+        self.assertEqual(AG.kind_from_ua("some-tool-with-a-very-long-name/1.0"), "some-tool-with-a-very-lo")
         self.assertEqual(AG.kind_from_ua(None), "unknown")
         self.assertEqual(AG.kind_from_api("web"), "web-ui")
         self.assertEqual(AG.kind_from_api("openai"), "api/openai")

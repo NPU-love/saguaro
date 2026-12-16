@@ -130,7 +130,7 @@ def kind_from_ua(ua) -> str:
     if "mozilla" in a:
         return "web-ui"
     tok = a.split("/", 1)[0].strip()
-    return tok or "unknown"
+    return tok[:24] or "unknown"
 
 
 def kind_from_api(api) -> str:
