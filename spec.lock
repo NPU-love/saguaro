@@ -1,0 +1,140 @@
+# spec.lock - VER-1/VER-3: one line per DECIDED rule of ref/SPEC-saguaro.md (round 4, D-001..D-039).
+#
+#   <ID>: <test-id> [<test-id>...]   the tests pinned to the rule; a test-id is a path, optionally
+#                                    path::Class.method (Python) or path (a C/C++ test binary); the
+#                                    file carries a `@rule <ID>` tag (VER-3: dropping one fails)
+#   <ID>: pending: Pn                the phase (ref/PLAN-migration.md) whose work lands its tests /
+#                                    gate step (VER-1); CI reports pending but does not fail on it
+#                                    until the phase's exit; the pending list may only shrink
+#   <ID>: process                    the rule's verify is process/review: no test or gate step applies
+#
+# tools/spec/trace.py --check verifies this file (and the tree's @rule tags against it).
+CTX-1: serve/test_batch_admit_fallback.py::BatchAdmitFallback.test_a_refusal_with_another_slot_decoding_waits_and_tries_a_slot_again
+CTX-2: serve/test_room_wait_bound.py::TooLarge.test_a_prompt_that_cannot_fit_even_alone_is_refused_with_its_sizes serve/test_room_wait_bound.py::TooLarge.test_a_prompt_within_the_context_still_waits_and_is_answered
+CTX-3: pending: P3
+CTX-3a: pending: P2
+CTX-4: pending: P7
+CTX-5: pending: P2
+CTX-6: pending: P2
+CTX-7: pending: P3
+CTX-8: pending: P3
+MEM-1: pending: P2
+MEM-2: pending: P2
+MEM-3: pending: P2
+MEM-4: pending: P2
+MEM-5: pending: P3
+MEM-6: pending: P3
+MEM-7: engines/qfn/src/core/giveback_policy_test.cpp
+MEM-8: pending: P3
+MEM-9: engines/qfn/src/core/vram_giveway_test.cpp
+MEM-10: pending: P2
+MEM-11: pending: P3
+MEM-12: engines/qfn/tests/program/loan_room_test.cpp
+MEM-13: pending: P3
+LIFE-1: pending: P5
+LIFE-2: pending: P3
+LIFE-3: pending: P3
+LIFE-4: pending: P3
+LIFE-5: pending: P5
+LIFE-6: pending: P3
+LIFE-7: pending: P3
+LIFE-8: pending: P3
+LIFE-9: pending: P3
+LIFE-10: engines/qfn/src/core/park_policy_test.cpp
+LIFE-11: engines/qfn/src/core/park_policy_test.cpp engines/qfn/src/core/park_release_test.cpp engines/qfn/src/core/giveback_policy_test.cpp
+LIFE-12: tests/session_cap_test.cpp
+LIFE-13: pending: P5
+LIFE-14: pending: P3
+LIFE-15: tests/exit_save_test.cpp
+LIFE-16: engines/qfn/tests/core/device_error_test.cpp
+LIFE-I1: pending: P3
+LIFE-I2: pending: P3
+LIFE-I3: pending: P3
+LIFE-I4: pending: P3
+LIFE-I5: engines/qfn/src/program/admit_reuse_test.cpp
+LIFE-I6: pending: P5
+SCHED-1: pending: P1
+SCHED-2: pending: P3
+SCHED-3: pending: P5
+SCHED-4: pending: P5
+SCHED-5: pending: P5
+SCHED-6: pending: P5
+SCHED-7: pending: P5
+SCHED-8: pending: P5
+SCHED-9: pending: P3
+SCHED-9a: pending: P3
+SCHED-10: pending: P5
+SCHED-11: pending: P3
+SCHED-11a: pending: P5
+SCHED-12: pending: P1
+SCHED-13: pending: P5
+DRAFT-1: pending: P8
+DRAFT-2: pending: P5
+DRAFT-3: pending: P3
+DET-1: pending: P7
+DET-2: pending: P1
+DET-3: process
+DET-4: pending: P3
+DET-5: pending: P6
+DET-6: pending: P6
+ERR-1: pending: P5
+ERR-2: pending: P5
+ERR-3: pending: P5
+ERR-4: pending: P5
+ERR-5: pending: P5
+ERR-6: pending: P5
+ERR-7: pending: P5
+ERR-8: pending: P3
+ERR-9: pending: P5
+ERR-10: pending: P5
+ERR-11: pending: P5
+ERR-12: pending: P3
+ERR-13: pending: P5
+PERS-1: tests/restore_test.cpp
+PERS-2: pending: P3
+PERS-3: tests/session_cap_test.cpp
+PERS-4: tests/exit_save_test.cpp
+PERS-5: pending: P3
+OBS-1: process
+OBS-2: pending: P1
+OBS-3: pending: P3
+OBS-4: pending: P3
+OBS-5: pending: P5
+PERF-1: pending: P1
+PERF-2: pending: P6
+PERF-3: pending: P0
+PERF-4: pending: P1
+PERF-5: process
+PERF-6: pending: P0
+PERF-7: pending: P3
+PERF-8: pending: P0
+PERF-9: pending: P3
+PLAT-1: pending: P1
+PLAT-2: pending: P6
+PLAT-3: pending: P2
+PLAT-4: pending: P6
+PLAT-5: pending: P3
+PLAT-6: pending: P1
+PLAT-7: pending: P1
+PLAT-8: pending: P1
+CFG-1: pending: P2
+CFG-2: pending: P2
+CFG-3: pending: P6
+CFG-4: pending: P6
+CFG-5: pending: P6
+CFG-6: pending: P6
+CFG-7: pending: P6
+BLD-1: pending: P1
+BLD-2: pending: P0
+BLD-3: pending: P0
+BLD-4: pending: P1
+BLD-5: pending: P1
+AUTH-1: pending: P5
+AUTH-2: pending: P5
+AUTH-3: process
+VER-1: tools/test_spec_trace.py
+VER-2: process
+VER-3: tools/test_spec_trace.py
+VER-4: pending: P0
+VER-5: process
+VER-6: pending: P0
