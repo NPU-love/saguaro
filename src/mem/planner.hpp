@@ -437,8 +437,8 @@ inline PlanResult plan(const MachineFacts& facts, const ModelDemand& demand, con
 /// no Metal pool, a zero context).  Pure: the stream is all it touches.
 inline bool parse(std::istream& in, MachineFacts& facts, ModelDemand& demand, PlanConfig& config,
                   std::string& err) {
-    auto need = [&](const char* key, uint64_t& out) -> bool {
-        if (!(in >> out)) {
+    auto need = [&err](std::istringstream& fields, const char* key, uint64_t& out) -> bool {
+        if (!(fields >> out)) {
             err = std::string(key) + " needs a value";
             return false;
         }
@@ -455,54 +455,54 @@ inline bool parse(std::istream& in, MachineFacts& facts, ModelDemand& demand, Pl
         if (!(fields >> key)) continue;
         if (key == "device") {
             DeviceFact d;
-            if (!need("device vram_bytes", d.vram_bytes)) return false;
+            if (!need(fields, "device vram_bytes", d.vram_bytes)) return false;
             uint64_t node = 0;
             if (fields >> node) d.node = static_cast<long>(node);
             facts.devices.push_back(d);
         } else if (key == "ram") {
-            if (!need("ram", facts.ram_bytes)) return false;
+            if (!need(fields, "ram", facts.ram_bytes)) return false;
         } else if (key == "node") {
             uint64_t b = 0;
-            if (!need("node", b)) return false;
+            if (!need(fields, "node", b)) return false;
             facts.node_bytes.push_back(b);
         } else if (key == "cgroup") {
-            if (!need("cgroup", facts.cgroup_limit_bytes)) return false;
+            if (!need(fields, "cgroup", facts.cgroup_limit_bytes)) return false;
         } else if (key == "ttm") {
-            if (!need("ttm", facts.ttm_pinned_limit_bytes)) return false;
+            if (!need(fields, "ttm", facts.ttm_pinned_limit_bytes)) return false;
         } else if (key == "metal") {
             MetalFacts m;
-            if (!need("metal pool_bytes", m.pool_bytes)) return false;
-            if (!need("metal os_allowance_bytes", m.os_allowance_bytes)) return false;
-            if (!need("metal recommended_max_working_set_bytes", m.recommended_max_working_set_bytes)) return false;
+            if (!need(fields, "metal pool_bytes", m.pool_bytes)) return false;
+            if (!need(fields, "metal os_allowance_bytes", m.os_allowance_bytes)) return false;
+            if (!need(fields, "metal recommended_max_working_set_bytes", m.recommended_max_working_set_bytes)) return false;
             uint64_t wired = 0;
             if (fields >> wired) m.wired_limit_bytes = wired;
             facts.metal = m;
         } else if (key == "max_context") {
-            if (!need("max_context", config.max_context)) return false;
+            if (!need(fields, "max_context", config.max_context)) return false;
         } else if (key == "parallel") {
-            if (!need("parallel", config.parallel)) return false;
+            if (!need(fields, "parallel", config.parallel)) return false;
         } else if (key == "conversations") {
-            if (!need("conversations", config.full_context_conversations)) return false;
+            if (!need(fields, "conversations", config.full_context_conversations)) return false;
         } else if (key == "vram_cap_mib") {
             uint64_t v = 0;
-            if (!need("vram_cap_mib", v)) return false;
+            if (!need(fields, "vram_cap_mib", v)) return false;
             config.vram_cap_mib.push_back(v);
         } else if (key == "ram_cap_mib") {
-            if (!need("ram_cap_mib", config.ram_cap_mib)) return false;
+            if (!need(fields, "ram_cap_mib", config.ram_cap_mib)) return false;
         } else if (key == "weights_must") {
-            if (!need("weights_must", demand.weights_must_bytes)) return false;
+            if (!need(fields, "weights_must", demand.weights_must_bytes)) return false;
         } else if (key == "experts") {
-            if (!need("experts", demand.expert_bytes)) return false;
+            if (!need(fields, "experts", demand.expert_bytes)) return false;
         } else if (key == "kv_bytes_per_token") {
-            if (!need("kv_bytes_per_token", demand.kv_bytes_per_token)) return false;
+            if (!need(fields, "kv_bytes_per_token", demand.kv_bytes_per_token)) return false;
         } else if (key == "kv_resident_cells") {
-            if (!need("kv_resident_cells", demand.kv_resident_cells)) return false;
+            if (!need(fields, "kv_resident_cells", demand.kv_resident_cells)) return false;
         } else if (key == "overhead_device") {
-            if (!need("overhead_device", demand.overhead_device_bytes)) return false;
+            if (!need(fields, "overhead_device", demand.overhead_device_bytes)) return false;
         } else if (key == "overhead_host") {
-            if (!need("overhead_host", demand.overhead_host_bytes)) return false;
+            if (!need(fields, "overhead_host", demand.overhead_host_bytes)) return false;
         } else if (key == "vision_loan") {
-            if (!need("vision_loan", demand.vision_loan_bytes)) return false;
+            if (!need(fields, "vision_loan", demand.vision_loan_bytes)) return false;
         } else {
             err = "line " + std::to_string(lineno) + ": unknown key '" + key + "'";
             return false;

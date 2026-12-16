@@ -1,0 +1,21 @@
+# tests/fixtures/mem_planner/paul.txt - Paul's production fixture ("Paul P40 2x512K"), the pure planner's
+# table-test input.  The model is Qwen4-35B-A3B UD-Q4_K_XL on saguaro-qfn (as mangonel's).
+#
+# Machine (tools/qwen4_fit.py's HARDWARE table, the "Tesla P40" row): one Tesla P40, 24.0 GiB, 32 GiB RAM,
+#   sm_61, CUDA 12.x (docs/RELEASE-CHECKS.md: "Paul's box | Tesla P40 (sm_61, CUDA 12 ...)").  One node (the
+#   tree carries no NUMA figure for Paul's box).  NVIDIA: no TTM limit.
+# Config: 2 conversations x 524288 context (the plan's "2x512K"), parallel 2.
+# Demand: as mangonel's, K/V 10560 B/token.  (The 164K/180K struggles in the paul-kv-* reports are the old
+#   slot-based admission's, not the guarantee's: CTX-3 asks that the guarantee physically exist, pinned or not
+#   - and with --kv int8 the whole K/V sits in pinned RAM as it fills, the window on the card.)
+device 25769803776 0
+ram 34359738368
+node 34359738368
+max_context 524288
+parallel 2
+conversations 2
+weights_must 1407835755
+experts 23311270389
+kv_bytes_per_token 10560
+kv_resident_cells 32768
+overhead_device 2237241754

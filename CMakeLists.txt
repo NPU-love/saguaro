@@ -2287,6 +2287,10 @@ if(MAYA_BUILD_TESTS)
   add_library(maya_mem_planner INTERFACE)
   target_include_directories(maya_mem_planner INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(maya_mem_planner INTERFACE maya_warnings)
+  # the `mem-plan` CLI: the planner on its own, CPU-only - ARCH 3's `saguaro-<family> --plan <config>` until
+  # the engine binaries carry the flag (P3/P4); it reads the tests/fixtures/mem_planner/ fixture format.
+  add_executable(mem_plan src/mem/plan_main.cpp)
+  target_link_libraries(mem_plan PRIVATE maya_mem_planner)
 endif()
 
 set(_maya_cpu_sources src/kernels/cpu/pool.cpp src/kernels/cpu/expert_layout.cpp
