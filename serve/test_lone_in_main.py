@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path[:0] = [str(ROOT)]
 
 from serve import qfn_engine as QE
+from tools import engine_lines
 
 FAKE = r'''import queue, sys, threading, time
 args = sys.argv[1:]
@@ -237,8 +238,28 @@ class SlotsThatDraft(Case):
                 self.assertEqual(self.sent(), ["BGEN 0 1", "BGEN 1 2", "BGEN 1 1"])
 
     def test_the_engine_says_whether_its_slots_draft(self):
+        """(was a pin over generate.cpp's slot_drafts= expression; P1 item 7: it runs it.)
+
+        The engine's own INFO word for whether its batch slots draft, host-compiled and run (CPU only, no engine
+        build): batch_mtp on says " slot_drafts=1", off says " slot_drafts=0" - the word the driver-side tests
+        above feed the fake engine and serve/server.py reads into engine.info."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
         src = (ROOT / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
-        self.assertIn('" slot_drafts=" + std::to_string(batch_mtp ? 1 : 0)', src)
+        expr = engine_lines.between(src, '" slot_drafts="', "std::to_string(batch_mtp ? 1 : 0)")
+        fixture = r'''
+#include <cstdio>
+#include <string>
+int main() {
+    for (const bool batch_mtp : {true, false}) {
+        std::printf("%s\n", (EXPR).c_str());
+    }
+    return 0;
+}
+'''.replace("EXPR", expr)
+        run = engine_lines.run_fixture(fixture)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [" slot_drafts=1", " slot_drafts=0"], run.stdout)
 
 
 if __name__ == "__main__":

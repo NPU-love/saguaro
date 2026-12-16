@@ -37,6 +37,7 @@ if str(ROOT) not in sys.path:
 
 from serve import qfn_engine as QE
 from serve.qfn_engine import EngineOutOfRam, EngineOutOfVram
+from tools import engine_lines
 
 FAKE = r'''import sys, time
 args = sys.argv[1:]
@@ -320,14 +321,52 @@ class SeveralWithoutRoom(unittest.TestCase):
 
 
 class EngineSpeaksIt(unittest.TestCase):
-    """The engine half, pinned at its source (the tests above drive the driver; this says the engine sends
-    what they expect)."""
+    """The engine half, run at its source (the tests above drive the driver; this runs the engine's own
+    classification and BADM line so it says what they expect)."""
 
     def test_the_engine_speaks_it(self):
+        """(was a pin over generate.cpp's three classification expressions; P1 item 7: it runs them.)
+
+        The engine's own batch-admit refusal classification and BADM line, host-compiled and run (CPU only, no
+        engine build): a memory refusal - "no RAM is left" (ram), "no VRAM is left" or the slot budget's
+        "no room" (solo) - is marked on the BADM so the server continues the request in the solo session, and a
+        device refusal (the engine's own word, not a memory one) carries no marker, as the driver-side tests
+        above read them."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
         src = (ROOT / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
-        self.assertIn('err.find("the slot budget (SAGUARO_ELASTIC_SLOTS_MIB) has no room") != std::string::npos', src)
-        self.assertIn('err.rfind("no VRAM is left", 0) == 0', src)
-        self.assertIn('adm_ram ? " ram" : adm_solo ? " solo" : ""', src)
+        classify = engine_lines.between(src, 'adm_ram = err.rfind("no RAM is left", 0) == 0;', "std::string::npos;")
+        badm = engine_lines.between(src, 'std::printf("BADM %d %d%s\\n", admit_slot, cont ? 1 : 0,',
+                                    'adm_ram ? " ram" : adm_solo ? " solo" : "");')
+        fixture = r'''
+#include <cstdio>
+#include <string>
+int main() {
+    // (the engine's own errors, in the shapes copy_to_slot / the slot budget's fit answer them)
+    const std::string errs[] = {
+        "no RAM is left for the slot's pinned copy",
+        "no VRAM is left for 4096 cells of context in slot 3",
+        "elastic slots: the slot budget (SAGUARO_ELASTIC_SLOTS_MIB) has no room for 2048 cells",
+        "the device returned an invalid value",
+    };
+    const int admit_slot = 2;
+    for (const std::string& err : errs) {
+        bool adm_ram = false, adm_solo = false;
+        const bool cont = false;                 // (a refused admission does not continue in the batch windows)
+CLASSIFY
+        BADM
+    }
+    return 0;
+}
+'''.replace("CLASSIFY", classify).replace("BADM", badm)
+        run = engine_lines.run_fixture(fixture)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [
+            "BADM 2 0 ram",        # (no RAM: the solo session still holds it)
+            "BADM 2 0 solo",       # (no VRAM)
+            "BADM 2 0 solo",       # (the slot budget gave all it can)
+            "BADM 2 0",            # (a device refusal: no memory marker)
+        ], run.stdout)
 
 
 class SetupOneCardCheck(unittest.TestCase):
