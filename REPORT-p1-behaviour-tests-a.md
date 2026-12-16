@@ -48,7 +48,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | # | Test | Subject | Disposition |
 |---|---|---|---|
 | 27 | test_check_pre75.py::test_the_ik2_mailbox_guard_is_load_bearing | ik2_kernels.cu text fed to the check tool | the tool RUNS on the text (its job is scanning source); the fixture half is behaviour.  Remains as the tool's own test |
-| 28 | test_direct_read.py::test_ling_sys_direct_reader_contract_present | ling_sys.hpp class names | remains for -b (a host-compile harness for the header is the conversion) |
+| 28 | test_direct_read.py::test_ling_sys_direct_reader_reads_exact_spans (was test_ling_sys_direct_reader_contract_present) | ling_sys.hpp class names | CONVERTED (fix pass, REVIEW F1: host-compiles a fixture TU against the real header and runs the real ling::sys::DirectGgufReader over a real file - exact spans, and the same exact bytes when the unbuffered descriptor is refused at open or mid-read) |
 | 29 | test_ds4_prompt_skip.py::test_layer_split_eligibility | ds4_model.cu | hybrid - already behaviour (extracts the methods, host-compiles, runs) |
 | 30 | test_ds4_prompt_skip.py::test_flow_starts_at_first_chunk_with_experts | ds4_model.cu | hybrid - already behaviour |
 | 31 | test_ds4_ram_avail.py::test_arc_and_cgroup_limits | ds4_model.cu | hybrid - already behaviour |
@@ -123,6 +123,16 @@ exist, per plan item 3), and one behaviour test was added.  Commits, in order:
    command equals [exe, --serve] + SV.engine_args(cfg) and the environment equals SV.engine_environment(cfg,
    the cache beside the config file).
 
+Fix pass (REVIEW-RESULT F1/F2/F3-F5; the commits are mapped in FIX-REPORT.md):
+
+- Row 28 - tools/test_direct_read.py: test_ling_sys_direct_reader_contract_present (a pin over ling_sys.hpp's
+  class/method names) became test_ling_sys_direct_reader_reads_exact_spans: a fixture TU host-compiled against
+  the real headers (src/ling + src/ds4 + include) and run - the real ling::sys::DirectGgufReader over a real
+  file returns the exact spans with O_DIRECT wanted, and the same exact bytes when the unbuffered descriptor is
+  refused at open (open_direct_refused_for_test) or mid-read (force_direct_read_refusal_for_test): the
+  open_direct / direct_is_refused / pread_full contract the old names stood in for.
+  Tests: tools.test_direct_read 6 OK (CPU only, host compiler).
+
 What did NOT convert, and why (all listed "remains for -b" above):
 
 - The engine-side C++/CUDA pins (generate.cpp, the engine mains, the kernels, the wire headers - rows 1, 2,
@@ -165,6 +175,7 @@ CUDA/HIP binary, no engine, no nvidia-smi was run; the Node 20 page tests are CP
 | tools.test_setup_clangcl | 29 tests OK (incl. the two --check flow runs) |
 | tools.test_tuning_doc | 3 tests OK |
 | tools.test_bench | 80 tests OK |
+| tools.test_direct_read | 6 tests OK (fix pass: incl. the host-compiled DirectGgufReader test) |
 
 Scratch work (the --check flow experiments, the --help flag-set comparison) lived under scratch/ and is
 gitignored; nothing outside the worktree was read, listed or written.

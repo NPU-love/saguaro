@@ -7,6 +7,8 @@ from __future__ import annotations
 import errno
 import mmap
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -171,12 +173,104 @@ class TestDirectRead(unittest.TestCase):
             if f.exists():
                 f.unlink()
 
-    def test_ling_sys_direct_reader_contract_present(self):
-        src = (ROOT / "src" / "ling" / "ling_sys.hpp").read_text(encoding="utf-8")
-        self.assertIn("class DirectGgufReader", src)
-        self.assertIn("open_direct", src)
-        self.assertIn("direct_is_refused", src)
-        self.assertIn("pread_full", src)
+    def test_ling_sys_direct_reader_reads_exact_spans(self):
+        # (was a pin over the header's text - the class and method names; P1 item 7: it runs - a fixture TU
+        #  against the real src/ling/ling_sys.hpp, host-compiled with the host C++ compiler, CPU only, no GPU:
+        #  the real ling::sys::DirectGgufReader over a real file returns the exact spans, and the same exact
+        #  bytes when the unbuffered descriptor is refused at open or mid-read - the open_direct /
+        #  direct_is_refused / pread_full contract the old names stood in for.)
+        compiler = shutil.which("c++") or shutil.which("g++")
+        if compiler is None:
+            self.skipTest("a host C++ compiler is needed")
+        fixture = r"""
+#include "ling_sys.hpp"
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+static uint8_t want_byte(uint64_t i) { return (uint8_t) ((i * 131u + 17u) & 0xFFu); }
+
+static int check_span(const char* name, const ling::sys::DirectGgufReader& rdr, uint64_t off, size_t n) {
+    std::vector<uint8_t> got(n);
+    if (!rdr.read_span(off, n, got.data())) {
+        std::fprintf(stderr, "%s: read_span(%llu, %zu) failed\n", name, (unsigned long long) off, n);
+        return 1;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        if (got[i] != want_byte(off + i)) {
+            std::fprintf(stderr, "%s: byte %zu of read_span(%llu, %zu) is wrong\n", name, i,
+                         (unsigned long long) off, n);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc < 2) return 2;
+    const std::string path = argv[1];
+    const uint64_t len = 1ull << 20;
+    const uint64_t spans[][2] = {{0, 4096}, {13, 5000}, {4095, 131073}, {500003, 300000}, {len - 19, 19}};
+    // (O_DIRECT wanted: the exact bytes whether the filesystem takes the unbuffered descriptor or refuses it)
+    {
+        ling::sys::DirectGgufReader rdr;
+        std::string err;
+        if (!rdr.open(path, true, err) || !rdr.is_open()) {
+            std::fprintf(stderr, "open failed: %s\n", err.c_str());
+            return 1;
+        }
+        for (const auto& s : spans)
+            if (check_span("direct-wanted", rdr, s[0], (size_t) s[1])) return 1;
+    }
+    // (open-time refusal: the buffered fallback takes over, the same bytes)
+    {
+        ling::sys::DirectGgufReader rdr;
+        std::string err;
+        if (!rdr.open_direct_refused_for_test(path, EINVAL, err) || !rdr.is_open()) {
+            std::fprintf(stderr, "open_direct_refused_for_test failed: %s\n", err.c_str());
+            return 1;
+        }
+        if (rdr.direct_active()) {
+            std::fprintf(stderr, "direct_active() after an open refusal\n");
+            return 1;
+        }
+        for (const auto& s : spans)
+            if (check_span("open-refused", rdr, s[0], (size_t) s[1])) return 1;
+    }
+#if !defined(_WIN32)
+    // (read-time refusal: the unbuffered read is refused mid-flight, the buffered path takes over)
+    {
+        ling::sys::DirectGgufReader rdr;
+        std::string err;
+        if (!rdr.open(path, true, err) || !rdr.force_direct_read_refusal_for_test()) return 1;
+        for (const auto& s : spans)
+            if (check_span("read-refused", rdr, s[0], (size_t) s[1])) return 1;
+    }
+#endif
+    std::printf("DirectGgufReader OK\n");
+    return 0;
+}
+"""
+        scratch = ROOT / "scratch"
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as d:
+            d = Path(d)
+            payload = d / "sample.bin"
+            payload.write_bytes(bytes((i * 131 + 17) & 0xFF for i in range(1 << 20)))
+            src, exe = d / "direct_gguf_reader.cpp", d / "direct_gguf_reader"
+            src.write_text(fixture, encoding="utf-8")
+            build = subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                                    "-I", str(ROOT / "src" / "ling"), "-I", str(ROOT / "src" / "ds4"),
+                                    "-I", str(ROOT / "include"), str(src), "-o", str(exe)],
+                                   capture_output=True, text=True, timeout=120)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            run = subprocess.run([str(exe), str(payload)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("DirectGgufReader OK", run.stdout)
 
 
 if __name__ == "__main__":
