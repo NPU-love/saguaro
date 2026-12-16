@@ -19,8 +19,17 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.10 (unreleased)
+### Saguaro 1.3.10-rc1 (unreleased)
 
+- **Fixed: a long conversation within `--max-context` could be refused with "the GPU had no free memory for this
+  request"** (seen on a 24 GB P40 at ~164K tokens, Qwen4). A conversation's K/V now has one owner: the solo
+  session's VRAM is released before its batch slot is sized, so it is no longer charged twice. A request that needs
+  room waits while the expert cache gives way and is then answered; the request-time memory refusal is gone (only
+  "context too long" and device faults end a request). The DeepSeek and GLM expert caches also give way beyond the
+  room sized at load.
+- **The release gate has a long-context step on every host**: one conversation grown in agent-style turns to 200K
+  tokens, one to the configured maximum, both restored from disk and continued, and two long conversations at once.
+  Any refusal or truncation fails the gate.
 - **Every engine target carries a build stamp**: one hash of everything the target is built from - every source,
   header, included `.cu` and CMake file of its tree, plus the build's options and toolkit version - compiled into
   the binary, printed on its first load line, shown in `/health` (`engine_stamp`) and written to
