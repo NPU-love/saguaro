@@ -342,6 +342,17 @@ EXC_TEXT = [
     ("tools/card_tests/pcie_fast_link_ab.py", re.compile(r"strata/core/pcie_fast_link\.hpp")),
     ("tools/card_tests/test_pcie_fast_link_ab.py", re.compile(r"strata")),
     ("tools/host_mem.py", re.compile(r"strata::core::host_available_memory")),
+    # port-route-win step 2 (d69389cfad): the QFN loader's dual-read test quotes both old tuning magics on
+    # purpose - its subject IS the two spellings (the tools/hip tables and the tuner carry the Maya-era
+    # MAYA_HIPBLASLT_TUNING_V1, the engine's own STRATA_HIPBLASLT_TUNING_V1, an unknown magic is refused) -
+    # and its fixture's quoted strings read as env uses to the settings decision pass (a quoted string in an
+    # initializer list is a "key" to string_is_name): STRATA_HIPBLASLT_TUNING_V2 became a renameable
+    # setting and failed rename_env --check, with its pin (test_env_check_does_not_see_the_test_module_fixture)
+    # red for the same reason.  Not a setting: no code reads it from the environment (the reader is
+    # engines/qfn/src/prefill/hipblaslt_tuning.hpp's file magic gate).  The exception list, not a reword -
+    # the way every entry above does it.  Kept, reported by --check
+    ("engines/qfn/tests/prefill/tuning_header_arch_family_test.cpp",
+     re.compile(r"(?:MA" + r"YA|ST" + r"RATA)_HIPBLASLT_TUNING_V[0-9]+")),
 ]
 
 
