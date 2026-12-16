@@ -275,6 +275,12 @@ if(SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(kv_host_growth_test src/core/kv_host_growth_test.cpp)
   target_include_directories(kv_host_growth_test PRIVATE include)
   add_test(NAME kv_host_growth_test COMMAND kv_host_growth_test)
+  # paul-kv-180k (CTX-3): the configured context's whole-context K/V guaranteed at load - the room a
+  # box can pin the sessions' copies in, the verdict on --max-context, the context the room holds
+  # (header-only, CPU; the kv_host_growth_test pattern)
+  add_executable(kv_ctx_guarantee_test src/core/kv_ctx_guarantee_test.cpp)
+  target_include_directories(kv_ctx_guarantee_test PRIVATE include)
+  add_test(NAME kv_ctx_guarantee_test COMMAND kv_ctx_guarantee_test)
   # docs/design/kv-vram-elastic.md: the elastic resident window's grow/shrink bookkeeping - start/step/floor/
   # ceiling, the whole-step grow target, the chunk counts, the over-carve, the giveway band's asks, the tail
   # shrink target and the coldness order (header-only, CPU; the slot_sizing_test / kv_host_growth_test pattern)

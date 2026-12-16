@@ -27,6 +27,16 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   room waits while the expert cache gives way and is then answered; the request-time memory refusal is gone (only
   "context too long" and device faults end a request). The DeepSeek and GLM expert caches also give way beyond the
   room sized at load.
+- **Fixed: a ~180K-token conversation on a 24 GB P40 was still refused at 1.3.10-rc1** ("no VRAM is left for this
+  request's context (180268 tokens)", Qwen4, with the K/V already in the pinned host tier): the conversation's own
+  context backing - the VRAM-side arrays that grow with it (the follow pools' page tables and pooled keys, the
+  block-score scratch, the RoPE rows) - asked the expert cache for room only when the card was "quiet", and a read
+  in flight or a second conversation decoding is never quiet. That relief now gives the cache the whole shortfall
+  down to its working minimum (an evicted expert computes from the RAM tier - slower, never wrong, never refused),
+  while the routine gives keep their quiet gate and floor. And the configured `--max-context` is now guaranteed at
+  load: a streamed conversation's pinned K/V copy grows with the conversation, so the load proves the box's RAM can
+  pin the sessions' whole-context copies before anything serves - a box that cannot hold its configured context
+  rejects the config at load with the numbers and the context it does hold, never a conversation mid-answer.
 - **The release gate has a long-context step on every host**: one conversation grown in agent-style turns to 200K
   tokens, one to the configured maximum, both restored from disk and continued, and two long conversations at once.
   Any refusal or truncation fails the gate.

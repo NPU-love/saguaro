@@ -61,6 +61,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/core/vram_policy.hpp"
 #include "strata/core/vram_giveway.hpp"   // qe4: the VRAM give-way when another process takes the card
 #include "strata/core/kv_elastic_vram.hpp"   // PLAN-kv-elastic-vram: the resident K/V as the elastic pool's lowest-priority borrower
+#include "strata/core/kv_ctx_guarantee.hpp"  // paul-kv-180k (CTX-3): the configured context's K/V guaranteed at load
 #include "strata/core/coupled_draft.hpp"
 #include "strata/core/expert_source.hpp"
 #include "strata/core/foresight_swap.hpp"
@@ -7657,6 +7658,46 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "; the sessions' copies grow with their conversations, %.2f GiB if every one were full",
                          (double) all / 1073741824.0);
         std::fprintf(stderr, "\n");
+    }
+    // paul-kv-180k (Ken's binding rule, SPEC CTX-1/CTX-3, the RCA-paul-164k correction plan B): the configured
+    // context is GUARANTEED AT LOAD.  A streamed conversation's K/V lives in its pinned host copy, which grows with
+    // the conversation - the copy's addresses are reserved for the whole --max-context and the RAM is pinned as the
+    // cells arrive - so a box whose RAM cannot pin the configured context's whole-context copies would refuse the
+    // request mid-conversation ("no RAM is left to pin this request's context"), and the rule forbids it.  Prove it
+    // here, before anything serves: the holders' whole-context reserve against the RAM the box can give (MemAvailable
+    // under the cgroup limits, the commit capacity beside it, SAGUARO_KV_HOST_MIB's cap when one is set).  Where it
+    // does not fit, the CONFIG is rejected at load with the numbers - never a conversation.  The expert tier then
+    // takes what the guarantee leaves (the PLE-room rule turned around: K/V first, caches second - the tier's own
+    // clamp below yields to the committed K/V as today).
+    {
+        strata::core::CtxFacts cf;
+        cf.max_context = (uint64_t) std::max<int64_t>(o.max_context, 0);
+        cf.reserved = strata::core::qsa_kv_host_reserved_bytes();
+        cf.backed = strata::core::qsa_kv_host_bytes();
+        strata::core::detail::HostMemory hm;
+        if (strata::core::detail::host_available_memory(hm)) {
+            cf.known = true;
+            cf.available = std::min(hm.available, hm.commit);
+        }
+        if (const char* v = std::getenv("SAGUARO_KV_HOST_MIB"); v != nullptr && std::atoll(v) > 0)
+            cf.pin_cap = (uint64_t) std::atoll(v) << 20;
+        const strata::core::CtxVerdict gd = strata::core::guarantee_ctx_at_load(cf);
+        if (gd.checked && !gd.fits) {
+            std::fprintf(stderr,
+                         "saguaro generate: ERROR: the configured --max-context %lld is not guaranteed at load: %s - "
+                         "the box cannot hold what it is configured with, so the config is rejected here, with the "
+                         "numbers: the context it holds is %lld or less.  A conversation within --max-context is "
+                         "never refused mid-answer (RULE: the context wins over the caches); lower --max-context, "
+                         "or the conversations at once --batch/--parallel allows, or raise SAGUARO_KV_HOST_MIB when "
+                         "the cap is what binds\n",
+                         (long long) o.max_context, gd.why.c_str(), (long long) gd.ctx_fits);
+            return 1;
+        }
+        if (gd.checked && gd.fits)
+            std::fprintf(stderr, "saguaro generate: the configured --max-context %lld is guaranteed at load: %s - "
+                                 "every conversation within it is answered, never refused for memory (RULE: the "
+                                 "context wins over the caches)\n",
+                         (long long) o.max_context, gd.why.c_str());
     }
     // SAGUARO_KV_VRAM_ELASTIC needs the elastic slots' budget to grow from; when the batch ended up without them (off,
     // or no slot fitted), the solo session's VRAM pools are backed whole now, as when they were carved
@@ -17813,12 +17854,19 @@ vs.d_skip_usage = gs.d_skip_usage;
         // slots need next, and what is left over goes back to the expert cache
         // `skip`: the slot an admission is filling (idle and not yet a cache: it would be cut to cell 0 under its copy)
         // card k gives `n` chunks back to the driver: its budget's spare first, then (quiet, may_give) its expert cache;
-        // without a cache that gives, only the spare.  Returns the chunks freed
-        auto free_to_driver = [&](size_t k, int64_t n, bool may_give) -> int64_t {
+        // without a cache that gives, only the spare.  `deep` (paul-kv-180k): the give goes to the working minimum 0
+        // instead of give_floor - only the relief hook passes it, for a conversation's OWN context backing (the follow
+        // pools, the scores scratch, the RoPE rows); the routine callers keep the quiet gate and the 128-slot floor.
+        // Returns the chunks freed
+        auto free_to_driver = [&](size_t k, int64_t n, bool may_give, bool deep = false) -> int64_t {
             int64_t fr = 0;
             strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
             const int64_t spare = std::max<int64_t>(fr - slots_low_water(k), 0);
-            if (spare < n && may_give && give_on && gv[k].lo > give_floor) give(k, n - spare, give_floor);
+            if (deep) {
+                if (spare < n && give_on && gv[k].lo > 0) give(k, n - spare, 0);
+            } else if (spare < n && may_give && give_on && gv[k].lo > give_floor) {
+                give(k, n - spare, give_floor);
+            }
             if (strata::core::slot_give_guard_on() && give_on && k < gv.size() && gv[k].lo < gv[k].top) {
                 // what the release hands the driver are budget chunks - chunk identities, not slots: the named
                 // range is the top `n` chunks of the card's given band (the budget holds what give() gave it)
@@ -24468,9 +24516,22 @@ vs.d_skip_usage = gs.d_skip_usage;
                     if (eslot_dev(k) != dev) continue;
                     const uint64_t G = strata::core::vmm_granularity(dev);
                     if (G == 0) return 0;
-                    const bool quiet = std::this_thread::get_id() == serve_thread && !conc_serving && !in_prompt_read &&
+                    const bool mine = std::this_thread::get_id() == serve_thread;
+                    const bool quiet = mine && !conc_serving && !in_prompt_read &&
                                        lazy_fly.empty() && (k >= stage_group.size() || stage_group[k] < 0);
-                    return (uint64_t) free_to_driver(k, (int64_t) ((bytes + G - 1) / G), quiet) * G;
+                    // paul-kv-180k (RULE-context-wins-over-caches, the 12-07 rule the RCA restates): the relief is
+                    // only ever asked for a conversation's OWN context backing - the follow pools' page tables and
+                    // pooled keys, the block-score scratch, the RoPE rows (qsa_follow_grow_at / qsa_scores_grow /
+                    // qsa_rope_grow's room step, through vmm_grow_room).  When the serve thread asks, the card's
+                    // expert cache gives the whole shortfall down to the working minimum 0 - quiet or not: an
+                    // evicted expert computes from the RAM tier, slower and never wrong, and a conversation within
+                    // --max-context is never refused while a cache can give (the admission's fits have given to 0
+                    // mid-flight since paul-kv-giveway-164k; the relief's quiet gate was the last path that refused
+                    // while a cache held - Paul's P40: a 180268-token read died here with a second conversation
+                    // decoding, the card's expert cache never asked).  Any other thread: the budget's spare, as
+                    // before.  The routine gives (the settles, the takeover, the floor checks) keep the quiet gate
+                    // and give_floor - they are not a conversation's backing.
+                    return (uint64_t) free_to_driver(k, (int64_t) ((bytes + G - 1) / G), quiet, mine) * G;
                 }
                 return 0;
             });
