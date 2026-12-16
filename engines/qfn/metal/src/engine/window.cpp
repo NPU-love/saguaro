@@ -230,6 +230,7 @@ public:
     // the elastic K/V (QFN's kvg_ensure / kvg_trim): how far a request may grow it now; a much shorter one gives the
     // rest back at its first window - Qwen4-35B-A3B to 1M on a 32 GB Mac
     bool kv_room(int64_t want, int64_t* room, std::string& why);
+    std::string footprint_parts(double foot) const;   // what the engine's footprint is made of, for kv_room's lines
     ArenaMem kv_mem() const;
     void arena_regrow(const char* when, bool trimmed);
     void pressure_tick();   // macOS's memory pressure: the streamed arena gives back (warn / critical), grows back once normal
@@ -1888,6 +1889,27 @@ bool Window::add_slots(const std::vector<strata::core::SessionState*>& ss, std::
     }
     std::fprintf(stderr, "strata metal: batch windows of up to %zu conversations beside the main one\n", bslot_.size());
     mtp_kv_bind(mtp_kv_reg_);   // (the batch slots now exist: bind the drafters that registered before them)
+    // Every slot's K/V at --max-context, decided here and not at a request (kv_room never refuses): the buffers must map
+    // (kv_resize makes them anew at the grown size beside the old ones, so twice the largest slot's), and past the
+    // engine's own footprint cap the K/V grows anyway - macOS compresses and swaps for it, slower, not stopped.
+    const double gb = 1e9, per = (double) kv_cell_bytes(), slot = (double) max_cells_ * per;
+    const double all = slot * (double) slots_.size(), fcap = footprint_cap(kv_mem());
+    const size_t probe = (size_t) (all + slot);
+    void* p = mmap(nullptr, probe, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (p == MAP_FAILED) {
+        char b[384];
+        std::snprintf(b, sizeof b, "metal window: the K/V of %zu slots at the configured context (%lld cells each, %.1f GB in "
+                                   "all) does not map: macOS refused %.1f GB of address space (%s) - lower --max-context or "
+                                   "--parallel", slots_.size(), (long long) max_cells_, all / gb, probe / gb, std::strerror(errno));
+        err = b;
+        return false;
+    }
+    munmap(p, probe);
+    std::fprintf(stderr, "strata metal: the K/V at the configured context: %zu slots x %lld cells = %.1f GB (%.1f each), beside "
+                         "the engine's %.1f GB footprint cap (RAM %.1f GB)%s\n", slots_.size(), (long long) max_cells_, all / gb,
+                 slot / gb, fcap / gb, kv_mem().phys / gb,
+                 all > fcap ? ": when every slot holds that much the K/V grows past the cap - macOS compresses and swaps "
+                              "for it (slower, never refused)" : "");
     return true;
 }
 
@@ -3470,6 +3492,31 @@ ArenaMem Window::kv_mem() const {
     return am;
 }
 
+// kv_room's lines: the footprint by part - every slot's K/V (its capacity, the cells past `used` counted though
+// alloc_lazy backs them only once touched), the expert arena, the host K/V copies, and the rest (the dense weights, the
+// Metal buffers, the host's conversation cache and checkpoints)
+std::string Window::footprint_parts(double foot) const {
+    size_t mtp = 0;
+    for (const strata::core::QsaState* x : mtp_kv_of_)
+        if (x != nullptr) ++mtp;
+    const double gb = 1e9, per = (double) ((s_->kq.size() + mtp) * (512 + 512 + 16 + 16 + 128));
+    std::string slots;
+    double kv = 0;
+    for (size_t i = 0; i < slots_.size(); ++i) {
+        const double b = (double) slots_[i]->cap * per;
+        kv += b;
+        char t[96];
+        std::snprintf(t, sizeof t, "%s%s %lld cells %.1f", slots.empty() ? "" : ", ", i == 0 ? "slot 0" : "batch slot",
+                      (long long) slots_[i]->cap, b / gb);
+        slots += t;
+    }
+    const double arena = stream_ ? (double) st_->arena_used_bytes() : 0.0, host = (double) strata::core::qsa_kv_host_bytes();
+    char b[384];
+    std::snprintf(b, sizeof b, "K/V %.1f GB: %s; expert arena %.1f; host K/V copies %.1f; the rest %.1f", kv / gb, slots.c_str(),
+                  arena / gb, host / gb, (foot - kv - arena - host) / gb);
+    return b;
+}
+
 bool Window::kv_room(int64_t want, int64_t* room, std::string& why) {
     const int64_t cap = max_cells_ - 64;
     want = std::min(want, cap);
@@ -3536,9 +3583,9 @@ bool Window::kv_room(int64_t want, int64_t* room, std::string& why) {
             std::fprintf(stderr, "strata metal stream: the expert arena gave way: %.2f GB of RAM (%d slots) to the K/V of a %lld-token "
                                  "conversation; the arena is %.2f GB now (decode reads more experts from the SSD)\n",
                          gave / gb, n, (long long) want, st_->arena_used_bytes() / gb);
-        else if (gave > 0 && (hard_room(proc_mem().footprint + (double) gave) >= want || hard_room(proc_mem().footprint) < want)) {
-            // not enough even so, and the K/V fits the cap with the arena whole (or not even without it): the arena takes
-            // all of it back rather than stay small for nothing
+        else if (gave > 0 && hard_room(proc_mem().footprint + (double) gave) >= want) {
+            // not enough even so, and the K/V fits the cap with the arena whole: the arena takes all of it back rather than
+            // stay small for nothing (past the cap it stays given: the K/V grows there anyway, below)
             int b = 0;
             st_->grow_back([](uint64_t) { return true; }, &b);
             std::fprintf(stderr, "strata metal stream: the expert arena gave %.2f GB and it was not enough for a %lld-token "
@@ -3548,23 +3595,29 @@ bool Window::kv_room(int64_t want, int64_t* room, std::string& why) {
             least = least && !held;
         }
     }
-    const double foot = proc_mem().footprint;   // what is still short of macOS's keep: the cap's rule (hard_room)
-    const int64_t hard = hard_room(foot);
-    if (*room < want && hard >= want) {
-        std::fprintf(stderr, "strata metal: macOS is short of memory (%.1f GB available beside the %.1f GB it keeps): the K/V of a "
-                             "%lld-token conversation grows anyway - the engine holds %.1f GB of its %.1f GB cap; macOS pages "
-                             "other programs and the mapped model out for it (slower, the model re-read from the SSD)\n",
-                     avail / gb, keep / gb, (long long) want, foot / gb, fcap / gb);
+    const double foot = proc_mem().footprint;
+    if (*room < want) {
+        // Nothing refuses a K/V within --max-context for memory (Ken 12-13, above).  Under the engine's own cap macOS pages
+        // other programs and the mapped model out for it.  Past the cap - what else the engine holds already gave what it
+        // gives: the pooled park blocks, the arena to its least - the K/V grows anyway and macOS compresses and swaps
+        // (slower, not stopped).  The 1.3.10-rc1 Mac gate's long-ctx step was refused here at 133365 tokens for 0.04 GB
+        // more K/V with the engine at 29.1 GB of its 26.8 GB cap; measured again (M2 Max 32 GB): 28.7 GB = K/V 8.1 (the
+        // solo window's 131072 cells, the batch slot answering, an idle batch slot still holding the earlier 204K-token
+        // conversation's 262144) + the arena at its least 3.1 + 17.6 else - the Metal buffers and dense weights, and the
+        // host's session carves for the whole --max-context (malloc, mostly swapped out: vmmap's Malloc Large 11.7 GB).
+        // A machine that cannot hold the configured context is refused at load (add_slots), never here.
+        if (hard_room(foot) >= want)
+            std::fprintf(stderr, "strata metal: macOS is short of memory (%.1f GB available beside the %.1f GB it keeps): the K/V "
+                                 "of a %lld-token conversation grows anyway - the engine holds %.1f GB of its %.1f GB cap; macOS "
+                                 "pages other programs and the mapped model out for it (slower, the model re-read from the SSD)\n",
+                         avail / gb, keep / gb, (long long) want, foot / gb, fcap / gb);
+        else
+            std::fprintf(stderr, "strata metal: the K/V of a %lld-token conversation grows past the engine's own cap - it holds "
+                                 "%.1f GB of the %.1f GB it plans by (%s)%s, %.1f GB available beside macOS's %.1f GB: macOS "
+                                 "compresses and swaps for it (slower, not stopped)\n",
+                         (long long) want, foot / gb, fcap / gb, footprint_parts(foot).c_str(),
+                         least ? ", the expert arena at its least" : "", avail / gb, keep / gb);
         *room = want;
-    } else if (*room < want) {
-        *room = std::max(*room, hard);
-        char b[512];
-        std::snprintf(b, sizeof b, "this conversation needs %lld tokens of context (%.1f GB more K/V) and the K/V can hold %lld: "
-                                   "the engine holds %.1f GB of the %.1f GB it may (the lesser of the GPU working set and the RAM "
-                                   "less macOS's %.1f GB)%s",
-                      (long long) want, (double) (want - s_->cap) * per / gb, (long long) *room, foot / gb, fcap / gb,
-                      arena_keep(am) / gb, least ? ", with the expert arena already at its least" : "");
-        why = b;
     }
     return true;
 }
