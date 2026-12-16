@@ -974,10 +974,18 @@ class EngineStartMatchesServer(unittest.TestCase):
                     self.assertEqual(sorted(set(bench) - set(served)), [], f"{exe} images={images}")
 
     def test_bench_start_command_reads_the_servers_environment_function(self):
-        import inspect
-        src = inspect.getsource(MB.start_command)
-        self.assertIn("SV.engine_environment", src)
-        self.assertIn("SV.engine_args", src)
+        # (was an inspect.getsource pin over maya_bench.start_command; P1 item 7: it runs - the real
+        # start_command, whose subprocess imports THIS build's serve.server: its command and environment
+        # must be exactly what the server's own engine_args / engine_environment produce.)
+        import serve.server as SV
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as d:
+            cfg_file = Path(d) / "m.json"
+            c = {"exe": "maya-ds4", "gpu": [0], "args": []}
+            cfg_file.write_text(json.dumps(c))
+            cmd, env = MB.start_command(root, c, cfg_file)
+            self.assertEqual(cmd, [c["exe"], "--serve"] + SV.engine_args(c))
+            self.assertEqual(env, SV.engine_environment(c, cfg_file.resolve().with_name("vision-memory.json")))
 
 
 class CompareBuildDir(unittest.TestCase):
