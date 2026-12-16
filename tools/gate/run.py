@@ -250,39 +250,42 @@ def clocks_refusal(cfg: dict, host: str, runner=None) -> tuple:
     return "", "clocks: locked"
 
 
-def gs_refusals(cfg: dict, host: str, *, build_dir: Path, status_path: Path = Path(STATUS_FILE),
-                tree: str | None = None, clocks_run=None, gate: str = "GS") -> tuple:
-    """The GS checks, in PLAN-p0-gate-run item 2's order, before any measurement.  Returns
-    (refusals, notes): refusals is [(check, why)] for the ones that refuse - the gate stops there - and notes
-    are what the passing checks said (the result JSON records them)."""
-    refusals, notes = [], []
+def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None = None,
+              tree: str | None = None, clocks_run=None, gate: str = "GS") -> tuple:
+    """The GS checks, in PLAN-p0-gate-run item 2's order, before any measurement.  Returns (checks, refusals,
+    notes): checks is [(name, ok, detail)] for EVERY check - the detail is the refusal's words when it refuses,
+    the note when it passes (--dry-run prints all of them, PLAN item 3); refusals is [(name, why)] for the ones
+    that refuse - the gate stops there; notes are the passing checks' words (the result JSON records them).
+    status_path None means the host's card log, STATUS_FILE (tests pass a fake)."""
+    status_path = Path(status_path or STATUS_FILE)
+    checks, refusals, notes = [], [], []
+
+    def add(name: str, ok: bool, detail: str):
+        checks.append((name, ok, detail))
+        if ok:
+            notes.append(f"{name}: {detail}")
+        else:
+            refusals.append((name, detail))
+
     if tree is None:
         try:
             tree = tree_stamp()
         except (RuntimeError, OSError, subprocess.SubprocessError) as e:
-            return [("tree stamp", f"the checked-out tree's stamp cannot be computed: {e} - fix: run the gate "
-                                   f"from a git checkout (build-stamp-1310's stamp replaces this when it merges)")], []
-    notes.append(f"tree stamp: {tree[:12]}")
+            add("tree stamp", False,
+                f"the checked-out tree's stamp cannot be computed: {e} - fix: run the gate from a git checkout "
+                f"(build-stamp-1310's stamp replaces this when it merges)")
+            return checks, refusals, notes
+    add("tree stamp", True, tree[:12])
     why = clean_build_refusal(cfg, build_dir, tree)
-    if why:
-        refusals.append(("clean build", why))
-    else:
-        notes.append(f"clean build: {Path(build_dir) / (engine_of(cfg) + '.clean')} present, stamp matches")
+    add("clean build", not why, why or
+        f"{Path(build_dir) / (engine_of(cfg) + '.clean')} present, stamp matches the tree")
     why = config_refusal(cfg)
-    if why:
-        refusals.append(("config", why))
-    else:
-        notes.append("config: no force_config, no Turbo")
+    add("config", not why, why or "no force_config, no Turbo")
     why = claim_refusal(status_path, claim_tag(host, gate))
-    if why:
-        refusals.append(("gpu claim", why))
-    else:
-        notes.append(f"gpu claim: {claim_tag(host, gate)} line in {status_path}")
+    add("gpu claim", not why, why or f"the {claim_tag(host, gate)} line is in {status_path}")
     why, note = clocks_refusal(cfg, host, clocks_run)
-    notes.append(note)
-    if why:
-        refusals.append(("clock lock", why))
-    return refusals, notes
+    add("clock lock", not why, why or note)
+    return checks, refusals, notes
 
 
 def claim_tag(host: str, gate: str = "GS") -> str:
@@ -320,22 +323,30 @@ def resolve_build_dir(cfg: dict, cfg_path: Path, override: str | None) -> Path:
 
 
 def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, build_dir: str | None = None,
-             arms: str = "", status_path: Path = Path(STATUS_FILE), tree: str | None = None,
+             arms: str = "", status_path: Path | None = None, tree: str | None = None,
              clocks_run=None, dry_run: bool = False) -> tuple:
     """One card gate on one host with one config.  Returns (ok, lines): the lines are what the caller prints -
     every refusal with its fix, then the verdict.  GS runs its checks and nothing else (its measurement IS the
-    verification); the other gates are refused with where they land until P1 (and item 3 for GM)."""
+    verification); the other gates are refused with where they land until P1 (and item 3 for GM).  status_path
+    None means the host's card log, STATUS_FILE (tests pass a fake)."""
     if gate not in GATES:
         return False, [f"REFUSE: unknown gate {gate!r} - the entry knows {', '.join(GATES)} (ARCH 15.1)"]
     if gate != "GS":
         return False, [f"REFUSE: gate {gate} is not landed yet - {PENDING_WHY[gate]}"]
     cfg = load_config(cfg_path)
     bdir = resolve_build_dir(cfg, cfg_path, build_dir)
-    refusals, notes = gs_refusals(cfg, host, build_dir=bdir, status_path=status_path, tree=tree,
-                                  clocks_run=clocks_run, gate=gate)
+    checks, refusals, notes = gs_checks(cfg, host, build_dir=bdir, status_path=status_path, tree=tree,
+                                        clocks_run=clocks_run, gate=gate)
     lines = []
     if arms:
         lines.append(f"NOTE: --arms {arms} - GS takes no arms; recorded for the gates that do (P1)")
+    if dry_run:
+        # PLAN item 3: a --dry-run that only prints the checks - every one with its verdict, nothing measured,
+        # nothing written (no result JSON below).
+        lines.append("dry-run: the GS checks, in order - nothing is measured, nothing is written")
+        for name, ok, detail in checks:
+            lines.append(f"  {'OK    ' if ok else 'REFUSE'} [{name}]: {detail}")
+        return not refusals, lines + [f"DRY-RUN: {'all GS checks pass' if not refusals else 'the gate would refuse'}"]
     for name, why in refusals:
         lines.append(f"REFUSE [{name}]: {why}")
     if refusals:
@@ -344,7 +355,9 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
                     f"config ungated-clean, cards claimed, clocks verified")
     result = {"gate": gate, "host": host, "verdict": "PASS", "engine": engine_of(cfg),
               "config": {"path": str(cfg_path), "sha256": config_hash(cfg_path)},
-              "build_dir": str(bdir), "notes": notes, "arms": arms or None, "dry_run": dry_run}
+              "build_dir": str(bdir),
+              "checks": [{"name": n, "ok": ok, "detail": d} for n, ok, d in checks],
+              "notes": notes, "arms": arms or None, "dry_run": dry_run}
     if not dry_run and out is not None:
         out = Path(out)
         out.mkdir(parents=True, exist_ok=True)
