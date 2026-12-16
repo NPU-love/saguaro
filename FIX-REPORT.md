@@ -1,7 +1,7 @@
 # FIX-REPORT.md - p0-agent-gaps: the review's findings, mapped to what changed or why not
 
-Input: REVIEW-RESULT.md (verdict FIX-FIRST, eleventh cycle, review of HEAD 7dcf16bf0b; the review's own commit is
-45e08287ff) over `git diff 03991d8aa7260178d0bd328d8dad13b285ba5427..HEAD`. This pass ran unattended inside the
+Input: REVIEW-RESULT.md (verdict FIX-FIRST, twelfth cycle, review of HEAD e694a437d3; the review's own commit is
+206d0ab4c1) over `git diff 03991d8aa7260178d0bd328d8dad13b285ba5427..HEAD`. This pass ran unattended inside the
 worktree. The review found ONE FIX-FIRST (the carried, structurally manager-resolvable FIX-FIRST-1 - plan item
 3's production run + numbers, deferred by the coder), NO new finding at any severity, and the carried INFO-1/2/3/4/6
 each explicitly "no action owed, reasons standing". This pass therefore changed no code and no test: it re-verified
@@ -20,17 +20,17 @@ What stands in the way - every leg re-verified live in this pass, not trusted fr
 
 - **The plan-vs-run-rules conflict.** The plan's log path is under /opt/llm; this task's run rules forbid every
   path outside the worktree (refused AND run-ending; the sanctioned venv python is the one absolute path). The
-  review re-confirmed the same: "such a command is refused AND run-ending... A direct plan-vs-run-rules conflict
-  only the manager can resolve." Running plan item 3 would end this run with the finding still open, so the
-  deferral is the only coder-side-legal option, and it is the house precedent's too: e43bc40392
-  (REPORT-rc1-soak-paul.md) and tools/qwen4/test_ckpt_reuse_bench.py's docstring record the identical conflict
-  and the identical routing.
+  review re-confirmed the same: "A direct plan-vs-run-rules conflict only the manager can resolve - running the
+  plan's step would end this run with the finding still open." Running plan item 3 would end this run with the
+  finding still open, so the deferral is the only coder-side-legal option, and it is the house precedent's too:
+  e43bc40392 (REPORT-rc1-soak-paul.md) and tools/qwen4/test_ckpt_reuse_bench.py's docstring record the identical
+  conflict and the identical routing.
 - **No copy of the log in the worktree or git history** (re-run this pass): `git log --all --diff-filter=A
-  --name-only -- '*.log'` adds only bench/results/*, docs/bench-results/*, ref/card-*.log, top-level CARD-*.log,
-  serve/testdata/load-*.log and the tools/card_tests console logs - no production log;
-  `git log --all --diff-filter=A --name-only -- '*turns*.jsonl*'` is empty over all history; an on-disk find over
-  the tree shows only the testdata load logs, the card_tests console logs and this task's own scratch/agent-gaps/
-  synthetics (test artifacts, gitignored).
+  --name-only -- '*.log'` adds only bench/results/*, docs/bench-results/*, ref/card-*.log, two top-level
+  CARD-*.log, serve/testdata/load-*.log and the tools/card_tests console logs - no production log;
+  `git log --all --diff-filter=A --name-only -- '*turns*.jsonl*'` is empty over all history; an on-disk glob over
+  the tree finds the same testdata/console logs plus tools/glm_turns.py (a script, not a records file) and this
+  task's own scratch/ synthetics (test artifacts, gitignored).
 - **Caveat (a): even with access, the .log would refuse rc 2 on this build** (re-pinned live at HEAD):
   `grep -c logctx.begin serve/server.py` is 0 (re-run this pass) and `git log --first-parent -S logctx.begin --
   serve/server.py` is empty, so this build writes no `[req conv slot]` tags. Both real fixtures re-run through
@@ -55,17 +55,18 @@ pass: `git ls-files | grep -icE 'PLAN-UPDATE|RCA'` is 0, none on disk either) - 
 
 - **INFO-1** (META_KV_RE can split a value at a later `key=` inside it): no fix made - the review itself rules
   "No cheap fix disambiguates a client-controlled key vocabulary"; only `user-agent` is consumed and the writer
-  truncates every value to 64 chars (conv_meta_text, serve/server.py:3876-3878). Pathological at worst.
+  truncates every value to 64 chars (conv_meta_text, serve/server.py:3876-3878 - re-read this pass). Pathological
+  at worst.
 - **INFO-2** (log-mode arrivals carry +/- 0.5 s per gap): no fix made - a property of the done line's
-  `{el:.0f} s` (serve/server.py:8625), disclosed (REPORT:71-77, agent_gaps.py:79-80); record mode carries no
-  rounding and is the numbers-bearing path.
+  `{el:.0f} s` (serve/server.py:8625 - re-read this pass), disclosed (REPORT:71-77, agent_gaps.py:17-21, :79-80);
+  record mode carries no rounding and is the numbers-bearing path.
 - **INFO-3** (log mode untested against a real tagged log): no fix made - none exists in tree or history (the
   tagged era was never released, re-verified above); the mode refuses rather than guesses, which is the tested,
   safe behaviour (REPORT:194-197).
 - **INFO-4** (kind_from_ua's deviations from logctx.client_kind): no fix made - the review rules them "the
   plan's ask and disclosed" (+hermes; Mozilla -> web-ui since the log carries no Referer), and the uniform
-  `[:24]` matches logctx.py's truncation, pinned at test:141.
-- **INFO-6** (the FIX-REPORT.md overwrite each cycle): followed - this file overwrites the tenth-cycle version,
+  `[:24]` matches logctx.py's truncation (serve/logctx.py:207 - re-read this pass), pinned at test:141.
+- **INFO-6** (the FIX-REPORT.md overwrite each cycle): followed - this file overwrites the twelfth-cycle version,
   the house per-task pattern; old content recoverable in git.
 
 ## What this pass changed
@@ -73,13 +74,17 @@ pass: `git ls-files | grep -icE 'PLAN-UPDATE|RCA'` is 0, none on disk either) - 
 Nothing in code, tests or reports besides this file. Concretely:
 
 - Re-verified every leg of FIX-FIRST-1 live in-worktree (commands above): logctx.begin absent from
-  serve/server.py at HEAD, first-parent pickaxe empty, no production *.log in history, no turns file in the
-  tree or history, both real fixtures refused rc 2 with the turn-records guidance, no PLAN-UPDATE/RCA on disk
-  or tracked.
+  serve/server.py at HEAD (count 0), first-parent pickaxe empty, no production *.log in history (only
+  bench/results, docs/bench-results, ref/card-*, two top-level CARD-*.log, serve/testdata/load-*.log and the
+  card_tests console logs), no turns jsonl in the tree or history, both real fixtures refused rc 2 with the
+  turn-records guidance (stderr naming the missing logctx.begin() wiring, pointing at <stem>-turns.jsonl), no
+  PLAN-UPDATE/RCA on disk or tracked.
 - Re-ran the plan's one named test module, one at a time, CPU only, temp files under scratch/:
-  `TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest tools.test_agent_gaps` - Ran 24, OK (0.041 s).
+  `TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest tools.test_agent_gaps` - Ran 24, OK (0.049 s).
 - `py_compile` clean on tools/measure/agent_gaps.py, tools/measure/__init__.py, tools/test_agent_gaps.py;
   `--help` rc 0.
+- Spot-checked the carried INFO items' line refs at HEAD (agent_gaps.py:90 META_KV_RE, server.py:3876-3878
+  64-char truncation, server.py:8625 `{el:.0f} s`, logctx.py:207 `[:24]`, test:141) - all stand.
 
 No commit other than this FIX-REPORT.md is in the pass; no test changed or weakened; serve/ and engines/
 untouched, so serve/qfn_engine.py (the generated file) was never engaged and the feature-OFF tree is
