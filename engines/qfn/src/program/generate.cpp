@@ -24615,6 +24615,10 @@ vs.d_skip_usage = gs.d_skip_usage;
                 freed += strata::metal_engine::window_kv_give(&u);
                 strata::core::session_zero(u, g, nullptr, nullptr);
             }
+            // and the whole capture its last turn save left for a park to adopt (TurnHold::adopt_cap - a host copy of
+            // the conversation's K/V, about 15 KB a token, in the same unified memory): the save above did without it or
+            // took it, and nothing else adopts it once the slot holds nothing
+            turn_slot[(size_t) j].adopt_clear();
 #else
             const double pinned0 = (double) strata::core::qsa_kv_host_bytes() / 1073741824.0;
             for (size_t q = 0; q < bslot_ss.size(); ++q) {
