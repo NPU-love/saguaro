@@ -12,7 +12,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 (it extracts a function's text, host-compiles it with the host C++ compiler and RUNS it - CPU only, no GPU);
 "lint" = a repository-wide source scan that is a lint by design (P1 items 9/11 add the lint machinery).
 
-### serve/ (27)
+### serve/ (28)
 
 | # | Test | Subject | Disposition |
 |---|---|---|---|
@@ -43,6 +43,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 25 | test_server.py::test_maya_ling_prints_the_pair_on_every_pp_line | ling_main.cu | remains for -b |
 | 26 | test_turbo.py::ResidentSkip::test_the_engines_read_the_options_and_the_docs_name_them + test_a_dropped_expert_is_a_null_plan_entry_and_the_top_one_stays | ds4_kernels.cu, glm_fast.cu, glm_fast.hpp, docs | remains for -b (2 tests; the kernel rule runs on the GPU) |
 | 54 | test_server.py::VisionRoomOnDemand::test_pictures_reserve_nothing_in_the_engine | src/ik2/ik2_main.cu (a negative pin: "IK2_VISION_GIB" must not be there) | remains for -b (fix pass, REVIEW F2 - the list missed it: engine side, its behaviour test needs the engine to run, P1 item 8; the test's own docstring notes the companion serve/server.py pin is gone and the class's start tests assert the vision process's exact argv and env) |
+| 56 | test_conv_titles_ui.py::ConvTitleStyles::test_the_group_styles_carry_both_themes | serve/web/monitor.css + tokens.css text (selector / per-theme token counts) | remains (asset check - pass-2 fix, REVIEW N1: .css is outside the criterion's extensions, but listed here for -b's worklist completeness beside the comparable web-asset checks rows 3-5; no conversion owed) |
 
 ### tools/ (25)
 
@@ -77,8 +78,9 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 53 | test_repeatable_switches.py::test_every_switch_read_is_classified | engines/qfn/src scan | lint by design (the switch audit); remains |
 | 55 | card_tests/test_page_load.py::Panels::test_the_app_really_draws_the_three_panels (was test_markers_live_in_the_app) | chat-view.js + sidebar.js text | CONVERTED (fix pass, REVIEW F2 - the list missed it, and tools/card_tests/ is in item 2's scope: the real ChatPage and Sidebar render under Node and the check's own missing_panels finds all three panels - the chat box, the model line, the Models link - in what the app draws) |
 
-Count: 55 numbered rows = 57 test methods (row 26 carries two, row 52 carries six; rows 54-55 added by the fix
-pass, REVIEW F2), within the plan's "~45" estimate once the hybrids (4) and the lints (6) are set aside: 47
+Count: 56 numbered rows = 58 test methods (row 26 carries two, row 52 carries six; rows 54-55 added by the fix
+pass, REVIEW F2; row 56 added by the pass-2 fix, REVIEW N1 - out-of-criterion CSS, listed for worklist
+completeness), within the plan's "~45" estimate once the hybrids (4) and the lints (6) are set aside: 48
 pure source-text tests (the fix pass converted one more of them, row 55).
 
 Not counted (checked and cleared): tests that read DATA files (configs, packs, fixtures, generated scripts,
@@ -228,7 +230,7 @@ gitignored; nothing outside the worktree was read, listed or written.
 
 ## 4. Rules checked
 
-- Plan item 1 (list every source-text test, expect ~45): done - section 1, 53 rows / 55 test methods, 45 pure
+- Plan item 1 (list every source-text test, expect ~45): done - section 1, 56 rows / 58 test methods, 48 pure
   source-text tests once the hybrids and the lints are set aside.
 - Plan item 2 (convert the first half, the serve/ and tools/ ones, into behaviour tests that run the code with
   fakes; keep @rule tags): done for every serve/ and tools/ test that can run today without an engine -
