@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve import qfn_engine as QE
+from tools import engine_lines
 
 FAKE = r'''import sys, threading, queue, time
 args = sys.argv[1:]
@@ -129,9 +130,46 @@ class Qwen4GivesWay(unittest.TestCase):
 
 
     def test_the_engine_speaks_it(self):
+        """(was a pin over generate.cpp's two statements - the BYIELD classification's want_yield.store line and
+        the YIELDED printf; P1 item 7: it runs them.)
+
+        The engine's own control-line classification and its YIELDED line, host-compiled and run (CPU only, no
+        engine build): a BYIELD <slot> line while no yield is owed lands on want_yield=<slot> and leaves the
+        reader's queue, a second one stays (a yield already owed is not overwritten), an ordinary line stays, and
+        BSTOP <slot> still goes to the slot's stop; the request that gave way says YIELDED <slot> <tokens> when
+        its yielded_at stands at or above 0 and nothing when it did not - the line the fake above and the
+        server's yield path read."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
         src = (Path(__file__).resolve().parents[1] / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
-        self.assertIn('std::printf("YIELDED %d %lld\\n", yielded_slot, (long long) yielded_at);', src)
-        self.assertIn("want_yield.store(std::atoi(it->c_str() + 7), std::memory_order_release);", src)
+        i = src.index("a BYIELD ends the read at")     # (the yield loop's own comment: the one BYIELD reader)
+        loop = engine_lines.between(src, "for (auto it = in_lines.begin();", "seen = in_lines.size();", i)
+        yielded = engine_lines.line_with(src, 'if (yielded_at >= 0) std::printf("YIELDED')
+        fixture = r'''
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <string>
+std::atomic<int> want_yield{-1};
+static int stopped = -1;
+static int adm_bstop(int slot) { stopped = slot; return 0; }
+int main() {
+    std::deque<std::string> in_lines{"BSTOP 3", "BYIELD 1234", "GEN 1", "BYIELD 7"};
+    int seen = 0;
+LOOP
+    if (stopped != 3 || want_yield.load() != 1234 || seen != 2) return 1;
+    if (in_lines[0] != "GEN 1" || in_lines[1] != "BYIELD 7") return 2;
+    int yielded_slot = 2;
+    long long yielded_at = 4096;
+STATEMENT
+    yielded_at = -1;
+STATEMENT
+    return 0;
+}
+'''.replace("LOOP", loop).replace("STATEMENT", yielded)
+        run = engine_lines.run_fixture(fixture)
+        self.assertEqual((run.returncode, run.stdout), (0, "YIELDED 2 4096\n"), run.stdout + run.stderr)
 
 
 if __name__ == "__main__":

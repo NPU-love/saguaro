@@ -24,6 +24,7 @@ from serve import model_pull, models as M  # noqa: E402
 from serve import server  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.test_models import qfn_cfg  # noqa: E402  (the same QFN config shape the Models page tests run against)
+from tools import engine_lines  # noqa: E402
 
 HY4_SRC = (ROOT / "src" / "hy4" / "hy4_main.cpp").read_text(encoding="utf-8")
 HY4_FLAGS = set(re.findall(r'a == "(--[a-z0-9-]+)"', HY4_SRC))
@@ -435,7 +436,44 @@ class Hy4KvBytesToken(unittest.TestCase):
     count (the geometry's pinned by tests/hy4_elastic_test.cpp)."""
 
     def test_the_info_line_fills_the_field(self):
-        self.assertIn('"vram_slots=%d expert_slots=%d kv_bytes_token=%lld\\n"', HY4_SRC)   # (the engine says it)
+        """(the format pin this test opened with is gone - P1 item 7: the engine's own INFO line runs.)
+
+        S4 (parity audit a1's Hy4 gap): saguaro-hy4's INFO line carries kv_bytes_token - the latent cache's bytes of
+        one position over the layers and the tensor-parallel copies, the engine's own layout (src/hy4/hy4_main.cpp,
+        Impl::kv_bytes_token) - and serve/server.py's start loop reads it into engine.info like every other key, so
+        the Monitor sizes each conversation's cache where a Hy4 row showed nothing before.  The engine's INFO
+        statement, host-compiled and run (CPU only, no engine build): with the model's context, the layout's figures
+        and the cache's bytes a position set, it says vram_slots= / expert_slots= / kv_bytes_token= - the fields the
+        real start loop below reads into engine.info and the Monitor sizes with."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
+        info = engine_lines.between(HY4_SRC, 'std::printf("INFO engine=hy4 engine_kind=hy4 model=Hy4-flash ctx=%lld',
+                                    "(long long) m.kv_bytes_token());")
+        fixture = r'''
+#include <cstdio>
+struct FakeModel {
+    long long max_ctx() const { return 131072; }
+    bool has_mtp() const { return false; }
+    long long kv_bytes_token() const { return 28224; }
+};
+struct FakeLayout {
+    double vram_gb = 14.0;
+    int experts_all = 20992;
+    int experts_vram = 14678;
+};
+int main() {
+    FakeModel m;
+    FakeLayout st0;
+    const int n_draft = 0;
+INFO
+    return 0;
+}
+'''.replace("INFO", info)
+        run = engine_lines.run_fixture(fixture)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.strip(),
+                         "INFO engine=hy4 engine_kind=hy4 model=Hy4-flash ctx=131072 vram_gb=14.00 dspark=0 "
+                         "mtp=0 experts=20992 vram_slots=14678 expert_slots=14678 kv_bytes_token=28224", run.stdout)
         d = Path(tempfile.mkdtemp())
         try:
             exe = d / "saguaro-hy4"

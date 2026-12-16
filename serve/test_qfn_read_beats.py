@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from serve import qfn_engine as QE  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.server import ByteTokenizer, Service, _qfn_engine_class, serve  # noqa: E402
+from tools import engine_lines  # noqa: E402
 
 FAKE = r'''import sys, threading, queue, time, random
 args = sys.argv[1:]
@@ -127,8 +128,45 @@ class Qwen4LiveReadRate(unittest.TestCase):
         self.assertTrue(any(" tok/s, " in ln for ln in lines), lines)   # the log line carries the rate
 
     def test_the_engine_speaks_it(self):
+        """(was a pin over generate.cpp's batch RHB format string; P1 item 7: it runs the engine's own printer.)
+
+        The batch slot's read-heartbeat statement, host-compiled and run (CPU only, no engine build): the line
+        the fake engine above speaks - RHB rid=0 stage= done= new= reused= pass= ms= stage_ms= pos0= chunk=
+        slot= - with the engine's own format and argument list, the read's staging time (stage_ms=) beside its
+        read clock (ms=) and the unit in flight's position and length (pos0=, chunk=)."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
         src = (ROOT / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
-        self.assertIn('"RHB rid=0 stage=%s done=%lld new=%lld reused=%lld pass=%lld/%lld ms=%.0f stage_ms=%.0f"', src)
+        b0 = src.index('"RHB rid=0 stage=%s done=%lld')
+        batch = engine_lines.between(src, "std::printf(",
+                                     "adm_stage_ms(j), (long long) pos0, (long long) chunk, b);",
+                                     src.rfind("std::printf(", 0, b0))
+        fixture = r'''
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdint>
+using Clock = std::chrono::steady_clock;
+struct FakeProg { long long done() const { return 1234; } };
+struct FakeJob { FakeProg prog; long long resume = 100; double read_ms = 900.0; };
+static double adm_stage_ms(const FakeJob&) { return 12.0; }
+int main() {
+    FakeJob j;
+    const bool staged = true;
+    const int64_t n = 2048, pos0 = 0;
+    const long long pass_i = 3, pass_n = 7, chunk = 256;
+    const int b = 2;
+    const auto t_read = Clock::now();
+    const auto now = Clock::now();
+BATCH
+    return 0;
+}
+'''.replace("BATCH", batch)
+        run = engine_lines.run_fixture(fixture)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.strip(),
+                         "RHB rid=0 stage=stage done=1234 new=1948 reused=100 pass=3/7 ms=900 stage_ms=12 "
+                         "pos0=0 chunk=256 slot=2", run.stdout)
 
 
 if __name__ == "__main__":

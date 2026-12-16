@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.server import (ByteTokenizer, MockEngine, RATE_WINDOW_S,  # noqa: E402
                           RequestStat, Service, StrataEngine, _qfn_engine_class, serve)
+from tools import engine_lines  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CTX = 4096
@@ -746,9 +747,37 @@ class PerRequestEngineStats(unittest.TestCase):
         self.assertEqual([g[0] for g in got], [2048, 6000, 6000])
         self.assertTrue(got[2][2])
         self.assertAlmostEqual(got[2][1], 6000 / 2.4)
+        # (the two generate.cpp source pins this test ended with are gone - P1 item 7: the engine's own PP and
+        # RDONE statements run here, host-compiled over stubbed read figures; CPU only, no engine build)
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
         text = (ROOT / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
-        self.assertIn('new_read=%lld read_ms=%.1f rid=%lld', text)
-        self.assertIn('"RDONE rid=%lld new=%lld ms=%.1f', text)
+        pp = engine_lines.between(text, 'std::printf("PP %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f rid=%lld'
+                                        ' stage_ms=%.1f\\n", (long long) done,', "pp_stage_ms());")
+        rdone = engine_lines.between(text, 'std::printf("RDONE rid=%lld new=%lld ms=%.1f stage_ms=%.1f\\n",'
+                                           ' (long long) pp_rid,', "pp_stage_ms());")
+        fixture = r'''
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdint>
+long long pp_rid = 0, pp_total = 6000, pp_from = 0;
+std::atomic<long long> pp_run_us{2400000};
+double pp_running_ms() { return 2400.0; }
+double pp_stage_ms() { return 12.5; }
+int main() {
+    const int64_t done = 6000, n = 6000, resume = 0;
+    const double ms = 2500.0;
+PP
+RDONE
+    return 0;
+}
+'''.replace("PP", pp).replace("RDONE", rdone)
+        run = engine_lines.run_fixture(fixture)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(),
+                         ["PP 6000 6000 2500 2400.0 new_read=6000 read_ms=2400.0 rid=0 stage_ms=12.5",
+                          "RDONE rid=0 new=6000 ms=2400.0 stage_ms=12.5"], run.stdout)
 
     def test_solo_old_engine_fallback_untouched(self):
         # an engine before the fields: no new_read anywhere, so the RESUME base keeps working exactly as before

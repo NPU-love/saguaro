@@ -24,6 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.server import CTX_SLACK, ByteTokenizer, carry_embeddings, EngineDied, IM_END, MockEngine, RequestStat, Service, StrataEngine, parse_cors_origins, request_timings, serve  # noqa: E402
+from tools import engine_lines  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CTX = 4096
@@ -978,9 +979,38 @@ class ExpertRamGiveback(unittest.TestCase):
             self.assertNotIn("ram_gaveback_gb", svc.metrics()["tiers"])
 
     def test_the_line_is_the_one_the_engine_prints(self):
-        """The line fed above is the format of the one the engine writes (engines/qfn/src/core/layer.cpp)."""
-        src = (ROOT / "engines/qfn" / "src" / "core" / "layer.cpp").read_text(encoding="utf-8")
-        self.assertIn('"expert RAM tier gave %.2f GiB back (%.2f asked)\\n"', src)
+        """(was a pin over layer.cpp's format string; P1 item 7: it runs the engine's own function.)
+
+        The engine's host_make_room, host-compiled and run (CPU only, no engine build): with the reserve, the
+        available RAM and the tier's give-back set to the figures above, it writes exactly the line this class
+        feeds the driver - "saguaro: KV streaming: ... the expert RAM tier gave 1.25 GiB back (2.50 asked)" - so
+        the driver sums the figure the engine really prints, not a hand-written one."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
+        src = (ROOT / "engines" / "qfn" / "src" / "core" / "layer.cpp").read_text(encoding="utf-8")
+        funct = engine_lines.between(src, "void host_make_room(uint64_t bytes) {", "\n}")
+        fixture = r'''
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+static std::optional<uint64_t> g_avail;
+static uint64_t g_relief = 0;
+static std::optional<uint64_t> available_host_bytes() { return g_avail; }
+static uint64_t host_relief(uint64_t) { return g_relief; }
+FUNCT
+int main() {
+    setenv("SAGUARO_HOST_GROW_RESERVE_MIB", "2048", 1);   // (the 2 GiB reserve the figures above assume)
+    g_avail = 1610612736ULL;    // 1.50 GiB available
+    g_relief = 1342177280ULL;   // the tier gives 1.25 GiB back
+    host_make_room(2147483648ULL);   // growing the host copy by 2.00 GiB (ask: 2.50 GiB)
+    return 0;
+}
+'''.replace("FUNCT", funct)
+        run = engine_lines.run_fixture(fixture)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stderr, self.LINE.format("1.25"), run.stderr)
 
 
 class ReplyOpening(unittest.TestCase):
@@ -1727,12 +1757,57 @@ class MayaOwnReadFields(unittest.TestCase):
             self.assertAlmostEqual(svc._own_read_rate(stat, t[0], 3154), 3154.0)
 
     def test_maya_ling_prints_the_pair_on_every_pp_line(self):
-        """L9 (the parity item, as i3 pinned Inkling): maya-ling appends new_read=/read_ms= to both PP shapes -
+        """(was a pin over ling_main.cu's three PP format strings; P1 item 7: it runs them.)
+
+        L9 (the parity item, as i3 pinned Inkling): maya-ling appends new_read=/read_ms= to both PP shapes -
         the two solo lines (progress + the guaranteed final one) and the --parallel loop's rid-tagged line -
-        behind the unchanged positional fields, so an old server reads them exactly as before."""
+        behind the unchanged positional fields.  The engine's three PP statements, host-compiled and run (CPU
+        only, no engine build): each says the read's own tokens (new_read=) and its own running time (read_ms=)
+        after the positional fields an old server reads, the --parallel one naming its request first."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
         src = (ROOT / "src" / "ling" / "ling_main.cu").read_text(encoding="utf-8")
-        self.assertEqual(src.count('"PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\\n"'), 2)   # (solo)
-        self.assertIn('"PP %lld %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\\n"', src)            # (--parallel)
+        par = engine_lines.between(src, 'std::printf("PP %lld %zu %zu', "a.reused, tot_new, ms);")
+        prog = engine_lines.between(src,
+                                    'std::printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\\n", done_abs,',
+                                    "reused, tot_new, ms);")
+        final = engine_lines.between(src,
+                                     'std::printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\\n", '
+                                     'r.ids.size(), r.ids.size(), prompt_ms,',
+                                     "r.ids.size() - reused, prompt_ms);")
+        fixture = r'''
+#include <cstdio>
+#include <vector>
+struct Req { long long rid = 7; std::vector<int> ids{1, 2, 3, 4, 5}; };
+int main() {
+    {   // (the --parallel loop's rid-tagged line)
+        struct { Req r; size_t reused = 2; } a;
+        const size_t done_abs = 5, tot_new = 3;
+        const double ms = 1000.0;
+PAR
+    }
+    {   // (the solo progress line)
+        Req r;
+        const size_t done_abs = 5, reused = 2, tot_new = 3;
+        const double ms = 1000.0;
+PROG
+    }
+    {   // (the solo guaranteed final line)
+        Req r;
+        const size_t reused = 2;
+        const double prompt_ms = 1000.0;
+FINAL
+    }
+    return 0;
+}
+'''.replace("PAR", par).replace("PROG", prog).replace("FINAL", final)
+        run = engine_lines.run_fixture(fixture)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [
+            "PP 7 5 5 1000.0 3.0 2 new_read=3 read_ms=1000.0",   # (--parallel: the rid first, then reused)
+            "PP 5 5 1000.0 3.0 2 new_read=3 read_ms=1000.0",     # (solo progress)
+            "PP 5 5 1000.0 3.0 2 new_read=3 read_ms=1000.0",     # (solo final)
+        ], run.stdout)
 
 
 class SharedSettings(unittest.TestCase):
