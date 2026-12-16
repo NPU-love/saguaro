@@ -8,12 +8,13 @@ compile.  It pins the plan's item 4 and the mechanism items 1, 2 and 5 rest on:
   * the stamp is per engine target (engines/qfn's tree moving does not move maya's, and vice versa) and carries the
     build's options record (backend / archs / toolkit / compilers), so a different build of the same tree is a
     different stamp;
-  * --update's verdict: a matching stamp is "current" (seconds, nothing compiled), a differing one is "rebuild"
-    (a clean build dir), an engine with no stamp record is "nostamp" (the source-hash refresh decides, as before)
-    and an engine this version does not stamp is "unknown";
+  * --update's verdict: a matching stamp is "current" (seconds, nothing compiled), a differing one - or none at
+    all (the plan: "differs (or is missing)") - is "rebuild" (a clean build dir), and an engine this version does
+    not stamp, or an engine file built elsewhere, is "unknown" (the source-hash refresh answers as before);
   * --update with a mismatching stamp chooses the CLEAN rebuild on a fake build dir: saguaro-qfn's own build/qfn
     folder is moved aside and deleted after a successful build, the shared-build/ engines rebuild with
-    --clean-first;
+    --clean-first - on every backend (UPDATE 1: a stamp mismatch NEVER rebuilds incrementally, Metal and Intel
+    included);
   * the bench/card guard refuses the arms on a stamp that is not the tree's (item 5).
 
 Every temp file stays under the worktree's git-ignored scratch/ (the house _scratch_root rule); nothing reaches
@@ -151,7 +152,7 @@ class StampComputationTest(unittest.TestCase):
 
 
 class VerdictTest(unittest.TestCase):
-    """Item 2's decision: current / rebuild / nostamp / unknown (tools/build_stamp.verdict + saguaro's wrapper)."""
+    """Item 2's decision: current / rebuild / unknown (tools/build_stamp.verdict + saguaro's wrapper)."""
 
     def test_verdict_current_rebuild_unknown(self):
         with tempfile.TemporaryDirectory(dir=_scratch_root()) as d:
@@ -166,17 +167,20 @@ class VerdictTest(unittest.TestCase):
             # a target this version does not stamp -> unknown
             self.assertEqual(BS.verdict(root, "not-an-engine", None), ("unknown", None))
 
-    def test_saguaro_verdict_nostamp_when_no_record(self):
-        # --update's wrapper: an engine with no stamp record is "nostamp" (the source refresh decides, as before)
+    def test_saguaro_verdict_rebuild_when_no_record(self):
+        # --update's wrapper: an engine with no stamp record is "rebuild" - the plan's "(or is missing)": the
+        # engine cannot be shown to be this tree's, so it is rebuilt from a clean build dir
         with tempfile.TemporaryDirectory(dir=_scratch_root()) as d:
             root = _fake_tree(Path(d))
             build = root / "build"
             build.mkdir()
             cfg = {"exe": str(build / "saguaro-qfn"), "backend": "cuda"}
             with mock.patch.object(SG, "ROOT", root), mock.patch.object(SG, "BUILD", build), \
-                    mock.patch.object(SG, "STAMP", build / "MAYA-BUILD.json"):
+                    mock.patch.object(SG, "STAMP", build / "MAYA-BUILD.json"), \
+                    mock.patch.object(SG, "version_engine_targets",
+                                      return_value={(build / "saguaro-qfn").resolve(): "saguaro-qfn"}):
                 verdict, target, expected = SG.engine_stamp_verdict(cfg)
-            self.assertEqual((verdict, target), ("nostamp", "saguaro-qfn"))
+            self.assertEqual((verdict, target), ("rebuild", "saguaro-qfn"))
             self.assertIsNone(expected)
 
     def test_saguaro_verdict_current_and_rebuild(self):
@@ -190,7 +194,9 @@ class VerdictTest(unittest.TestCase):
                    "stamp": BS.compute_stamp(root, "saguaro-qfn", OPTS)}
             (build / "saguaro-qfn.stamp").write_text(json.dumps(rec))
             with mock.patch.object(SG, "ROOT", root), mock.patch.object(SG, "BUILD", build), \
-                    mock.patch.object(SG, "STAMP", build / "MAYA-BUILD.json"):
+                    mock.patch.object(SG, "STAMP", build / "MAYA-BUILD.json"), \
+                    mock.patch.object(SG, "version_engine_targets",
+                                      return_value={(build / "qfn" / "saguaro-qfn").resolve(): "saguaro-qfn"}):
                 self.assertEqual(SG.engine_stamp_verdict(cfg)[0], "current")
                 # the tree moves: the stamp is no longer the tree's
                 (root / "engines/qfn" / "src" / "iq_kernels.cu").write_text("__global__ void iq() { /* x */ }\n")
@@ -205,9 +211,25 @@ class VerdictTest(unittest.TestCase):
             build.mkdir()
             cfg = {"exe": str(build / "some-custom-engine"), "backend": "cuda"}
             with mock.patch.object(SG, "ROOT", root), mock.patch.object(SG, "BUILD", build), \
-                    mock.patch.object(SG, "STAMP", build / "MAYA-BUILD.json"):
+                    mock.patch.object(SG, "STAMP", build / "MAYA-BUILD.json"), \
+                    mock.patch.object(SG, "version_engine_targets", return_value={}):
                 verdict, target, expected = SG.engine_stamp_verdict(cfg)
             self.assertEqual((verdict, target, expected), ("unknown", None, None))
+
+    def test_saguaro_verdict_unknown_for_an_engine_built_elsewhere(self):
+        # (M1: the config names a stamped program's name but a file that is NOT one of this version's builds -
+        # a custom path: the stamp verdict has nothing to compare here; refresh_engine's M1 answer stands)
+        with tempfile.TemporaryDirectory(dir=_scratch_root()) as d:
+            root = _fake_tree(Path(d))
+            build = root / "build"
+            build.mkdir()
+            cfg = {"exe": str(root / "elsewhere" / "saguaro-glm"), "backend": "cuda"}
+            with mock.patch.object(SG, "ROOT", root), mock.patch.object(SG, "BUILD", build), \
+                    mock.patch.object(SG, "STAMP", build / "MAYA-BUILD.json"), \
+                    mock.patch.object(SG, "version_engine_targets",
+                                      return_value={(build / "saguaro-glm").resolve(): "maya"}):
+                verdict, target, expected = SG.engine_stamp_verdict(cfg)
+            self.assertEqual((verdict, target, expected), ("unknown", "maya", None))
 
 
 class CleanRebuildTest(unittest.TestCase):
@@ -245,6 +267,8 @@ class CleanRebuildTest(unittest.TestCase):
 
             with mock.patch.object(SG, "ROOT", root), mock.patch.object(SG, "BUILD", build), \
                     mock.patch.object(SG, "STAMP", stamp), \
+                    mock.patch.object(SG, "version_engine_targets",
+                                      return_value={(build / "qfn" / "saguaro-qfn").resolve(): "saguaro-qfn"}), \
                     mock.patch.object(SG, "S", SimpleNamespace(
                         source_hash=lambda *_: "new", ENGINE_SOURCES=("src",),
                         LLAMA_CPP_COMMIT="deadbeef", WIN=False, nvcc_version=lambda _nvcc: (13, 1))), \
@@ -310,6 +334,8 @@ class CleanRebuildTest(unittest.TestCase):
 
             with mock.patch.object(SG, "ROOT", root), mock.patch.object(SG, "BUILD", build), \
                     mock.patch.object(SG, "STAMP", stamp), \
+                    mock.patch.object(SG, "version_engine_targets",
+                                      return_value={(build / "saguaro-ds4").resolve(): "maya-ds4"}), \
                     mock.patch.object(SG, "S", SimpleNamespace(
                         source_hash=lambda *_: "new", ENGINE_SOURCES=("src",),
                         LLAMA_CPP_COMMIT="deadbeef", WIN=False, nvcc_version=lambda _nvcc: (13, 1))), \
@@ -323,9 +349,10 @@ class CleanRebuildTest(unittest.TestCase):
             self.assertEqual(calls, [{"target": "maya-ds4", "clean": True}])
             self.assertFalse((build / "qfn.stamp-prev").exists())
 
-    def test_nostamp_falls_back_to_the_source_refresh(self):
-        # an engine with no stamp record: --update's step falls back to refresh_engine (the source-hash path),
-        # which is what keeps the pre-stamp installs' --update behaviour exactly as it was
+    def test_no_build_info_at_all_falls_back_to_the_source_refresh(self):
+        # (an engine with no stamp record AND no MAYA-BUILD.json: nothing names the compiler, the archs or
+        #  llama.cpp - a clean rebuild cannot run, and refresh_engine's "no build stamp, nothing to compare"
+        #  answer stands, as it always has: the "engine not checked" path)
         with tempfile.TemporaryDirectory(dir=_scratch_root()) as d:
             root = _fake_tree(Path(d))
             build = root / "build"
@@ -333,10 +360,108 @@ class CleanRebuildTest(unittest.TestCase):
             cfg = {"exe": str(build / "saguaro-ds4"), "backend": "cuda", "gpu": [0]}
             with mock.patch.object(SG, "ROOT", root), mock.patch.object(SG, "BUILD", build), \
                     mock.patch.object(SG, "STAMP", build / "MAYA-BUILD.json"), \
-                    mock.patch.object(SG, "refresh_engine", return_value=None) as re_mock:
-                verdict, target, expected = SG.engine_stamp_verdict(cfg)
-                self.assertEqual(verdict, "nostamp")
-            self.assertEqual((target, expected), ("maya-ds4", None))
+                    mock.patch.object(SG, "refresh_engine", return_value=None) as re_mock, \
+                    mock.patch.object(SG, "compile_engine") as ce_mock:
+                SG.stamp_clean_rebuild(cfg, "maya-ds4", None)
+            re_mock.assert_called_once_with(cfg)
+            ce_mock.assert_not_called()
+
+    def test_metal_qfn_moves_its_build_folder_aside(self):
+        # (UPDATE 1: a stamp mismatch rebuilds from a clean build dir on EVERY backend, never incrementally -
+        #  Metal's saguaro-qfn builds into its own build-metal/qfn: moved aside whole, as on CUDA)
+        with tempfile.TemporaryDirectory(dir=_scratch_root()) as d:
+            root = _fake_tree(Path(d))
+            build = root / "build-metal"
+            (build / "qfn").mkdir(parents=True)
+            (build / "qfn" / "saguaro-qfn").write_text("old engine")
+            stamp = build / "MAYA-BUILD.json"
+            stamp.write_text(json.dumps(self._meta(root, backend="metal")))
+            cfg = {"exe": str(build / "qfn" / "saguaro-qfn"), "backend": "metal", "gpu": [0]}
+            (root / "llama" / "ggml").mkdir(parents=True, exist_ok=True)
+            (root / "llama" / "ggml" / "CMakeLists.txt").touch()
+
+            calls = []
+
+            def fake_metal(llama, src, soft=False, target="maya", clean=False):
+                calls.append({"target": target, "clean": clean})
+                (build / "qfn").mkdir(parents=True, exist_ok=True)     # the fresh configure recreates the folder
+                (build / "qfn" / "saguaro-qfn").write_text("new engine")
+                return {}
+
+            with mock.patch.object(SG, "ROOT", root), mock.patch.object(SG, "BUILD", build), \
+                    mock.patch.object(SG, "STAMP", stamp), \
+                    mock.patch.object(SG, "S", SimpleNamespace(
+                        source_hash=lambda *_: "new", ENGINE_SOURCES=("src",),
+                        LLAMA_CPP_COMMIT="deadbeef", WIN=False, find_oneapi=lambda: None)), \
+                    mock.patch.object(SG, "compile_engine_metal", side_effect=fake_metal), \
+                    mock.patch.object(SG, "say"), mock.patch.object(SG, "ok"), mock.patch.object(SG, "warn"):
+                SG.stamp_clean_rebuild(cfg, "saguaro-qfn", "f" * 32)
+
+            self.assertEqual(calls, [{"target": "saguaro-qfn", "clean": False}])   # the folder move IS the clean
+            self.assertFalse((build / "qfn.stamp-prev").exists())                  # the folder from before is gone
+            self.assertEqual((build / "qfn" / "saguaro-qfn").read_text(), "new engine")
+
+    def test_maya_metal_rebuilds_with_clean_first(self):
+        # (maya-metal shares build-metal/ with the other targets: --clean-first, the shared-folder equivalent)
+        with tempfile.TemporaryDirectory(dir=_scratch_root()) as d:
+            root = _fake_tree(Path(d))
+            build = root / "build-metal"
+            build.mkdir(parents=True)
+            stamp = build / "MAYA-BUILD.json"
+            stamp.write_text(json.dumps(self._meta(root, backend="metal")))
+            cfg = {"exe": str(build / "maya-metal"), "backend": "metal", "gpu": [0]}
+            (root / "llama" / "ggml").mkdir(parents=True, exist_ok=True)
+            (root / "llama" / "ggml" / "CMakeLists.txt").touch()
+
+            calls = []
+
+            def fake_metal(llama, src, soft=False, target="maya", clean=False):
+                calls.append({"target": target, "clean": clean})
+                return {}
+
+            with mock.patch.object(SG, "ROOT", root), mock.patch.object(SG, "BUILD", build), \
+                    mock.patch.object(SG, "STAMP", stamp), \
+                    mock.patch.object(SG, "S", SimpleNamespace(
+                        source_hash=lambda *_: "new", ENGINE_SOURCES=("src",),
+                        LLAMA_CPP_COMMIT="deadbeef", WIN=False, find_oneapi=lambda: None)), \
+                    mock.patch.object(SG, "compile_engine_metal", side_effect=fake_metal), \
+                    mock.patch.object(SG, "say"), mock.patch.object(SG, "ok"), mock.patch.object(SG, "warn"):
+                SG.stamp_clean_rebuild(cfg, "maya-metal", "f" * 32)
+
+            self.assertEqual(calls, [{"target": "maya-metal", "clean": True}])
+            self.assertFalse((build / "qfn.stamp-prev").exists())
+
+    def test_intel_rebuilds_with_clean_first(self):
+        # (UPDATE 1 on the Intel path too: never the incremental refresh_engine fallback)
+        with tempfile.TemporaryDirectory(dir=_scratch_root()) as d:
+            root = _fake_tree(Path(d))
+            build = root / "build-sycl"
+            build.mkdir(parents=True)
+            stamp = build / "MAYA-BUILD.json"
+            stamp.write_text(json.dumps(self._meta(root, backend="intel")))
+            cfg = {"exe": str(build / "saguaro-ik2"), "backend": "intel", "gpu": [0]}
+            (root / "llama" / "ggml").mkdir(parents=True, exist_ok=True)
+            (root / "llama" / "ggml" / "CMakeLists.txt").touch()
+            one = {"compiler": "/opt/intel/oneapi/bin/icpx", "root": "/opt/intel/oneapi", "lib_dirs": []}
+
+            calls = []
+
+            def fake_intel(pc, llama, src, soft=False, target="saguaro-ik2", clean=False):
+                calls.append({"target": target, "clean": clean, "oneapi": pc["oneapi"]["root"]})
+                return {}
+
+            with mock.patch.object(SG, "ROOT", root), mock.patch.object(SG, "BUILD", build), \
+                    mock.patch.object(SG, "STAMP", stamp), \
+                    mock.patch.object(SG, "S", SimpleNamespace(
+                        source_hash=lambda *_: "new", ENGINE_SOURCES=("src",),
+                        LLAMA_CPP_COMMIT="deadbeef", WIN=False, find_oneapi=lambda: one)), \
+                    mock.patch.object(SG, "compile_engine_intel", side_effect=fake_intel), \
+                    mock.patch.object(SG, "say"), mock.patch.object(SG, "ok"), mock.patch.object(SG, "warn"):
+                SG.stamp_clean_rebuild(cfg, "saguaro-ik2", "f" * 32)
+
+            self.assertEqual(calls, [{"target": "saguaro-ik2", "clean": True,
+                                      "oneapi": "/opt/intel/oneapi"}])
+            self.assertFalse((build / "qfn.stamp-prev").exists())
 
 
 class BenchGuardTest(unittest.TestCase):

@@ -2045,10 +2045,13 @@ def check_intel_pc(a) -> dict:
             "yes": bool(getattr(a, "yes", False) or getattr(a, "check", False))}
 
 
-def compile_engine_intel(pc: dict, llama: Path, src: str, soft=False, target: str = "saguaro-ik2") -> dict | None:
+def compile_engine_intel(pc: dict, llama: Path, src: str, soft=False, target: str = "saguaro-ik2",
+                         clean: bool = False) -> dict | None:
     """The Intel build of `target` in build-sycl/: CMake + Ninja with oneAPI's DPC++ compiler (icx on Windows, inside
     Visual Studio's environment; icpx on Linux), in the environment oneAPI's setvars gives.  The stamp keeps the
     runtime's folders (lib_dirs: the engine starts without setvars).  soft: an update's rebuild (refresh_engine).
+    clean (PLAN-build-stamp-1310 item 2): --clean-first drops the target's objects before building - the clean
+    rebuild of the shared build-sycl/ folder (UPDATE 1: a stamp mismatch never rebuilds incrementally).
 
     oneMKL (the engine's product path where its libraries are found): the engine looks first in a folder `mkl`
     beside itself (build-sycl/mkl), then on PATH / MKLROOT (Linux: the library path, MKLROOT's lib), and runs its
@@ -2090,7 +2093,8 @@ def compile_engine_intel(pc: dict, llama: Path, src: str, soft=False, target: st
     jobs = max(1, min(8, (os.cpu_count() or 4) // 2))
     say(f"  Compiling Saguaro ({target}) for Intel Arc with {comp.name} ... (some minutes; the GPU's own compile of "
         "the kernels happens once more at the first start, about a minute)")
-    build = [cmake, "--build", str(BUILD), "--target", target, "-j", str(jobs)]
+    build = [cmake, "--build", str(BUILD), "--target", target] + (["--clean-first"] if clean else []) + \
+        ["-j", str(jobs)]
     # (-U: oneMKL is looked for anew at every configure - a folder kept from an earlier build may have moved or
     #  gone with an update of oneAPI, and the build would stop at a library that is no longer there)
     conf += ["-UMAYA_MKL_*"]
@@ -3881,10 +3885,13 @@ def compile_engine_metal_qfn(llama: Path, src: str, soft=False) -> dict | None:
     return meta
 
 
-def compile_engine_metal(llama: Path, src: str, soft=False, target: str = "maya") -> dict | None:
+def compile_engine_metal(llama: Path, src: str, soft=False, target: str = "maya",
+                         clean: bool = False) -> dict | None:
     """`maya-metal` (GLM-5.3-Flash on ggml's Metal backend) in build-metal/; the commands are printed as they run.
     soft: an update's rebuild (refresh_engine) - a failure stops with the reason and says that the engine from before
-    is not started (#805)."""
+    is not started (#805).  clean (PLAN-build-stamp-1310 item 2): --clean-first drops the target's objects before
+    building - the shared build-metal/ folder's clean rebuild (saguaro-qfn's own build/qfn folder is moved aside by
+    the caller instead)."""
     cmake = pick_cmake()
     if cmake is None:
         fail("CMake 3.24 or newer is needed", f"pip installs one into .venv: run {ME} --setup")
@@ -3903,7 +3910,8 @@ def compile_engine_metal(llama: Path, src: str, soft=False, target: str = "maya"
     stamp = BS.compute_stamp(ROOT, "maya-metal", stamp_opts)
     conf += [f"-DSAGUARO_BUILD_STAMP={stamp}"]
     say("  Compiling Saguaro for Apple Silicon (Metal) ... (a few minutes first time)")
-    if cmake_steps(conf, [cmake, "--build", str(BUILD), "--target", "maya-metal", "-j", str(os.cpu_count() or 4)],
+    if cmake_steps(conf, [cmake, "--build", str(BUILD), "--target", "maya-metal"] +
+                   (["--clean-first"] if clean else []) + ["-j", str(os.cpu_count() or 4)],
                    dict(os.environ), ""):
         if soft:
             # (the engine from before would run under this version's server and config: not started - #805)
@@ -3965,6 +3973,16 @@ def build_step(a, pc, llama: Path, target: str = "maya") -> dict:
                           isa_floor=getattr(a, "isa_floor", None) or None)   # (#1 item 9: --isa-floor, if given)
 
 
+def version_engine_targets() -> dict:
+    """The engines this version builds, by their resolved path -> stamp target.  refresh_engine's M1 check and
+    engine_stamp_verdict share this one map, so the two cannot disagree about what "one of this version's builds"
+    is: a config naming any other file is an engine built elsewhere, and neither the refresh nor the stamp verdict
+    can check or rebuild it here."""
+    return {DS4_EXE.resolve(): "maya-ds4", MM3_EXE.resolve(): "maya-mm3", HY4_EXE.resolve(): HY4_TARGET,
+            IK2_EXE.resolve(): IK2_TARGET, LING_EXE.resolve(): LING_TARGET, qfn_exe().resolve(): QFN_TARGET,
+            EXE.resolve(): "maya"}
+
+
 def refresh_engine(cfg: dict) -> str | None:
     """At a start: the engine's source changed since it was compiled (a git pull) - compile what changed.  Also when
     the stamp has this source but not this target: another model's start compiled only its own engine after the pull
@@ -3982,9 +4000,7 @@ def refresh_engine(cfg: dict) -> str | None:
     if cfg.get("backend") == "metal":
         refresh_metal_inputs(cfg)                      # (the reader and the drafter's file: not in the engine's stamp)
     meta = read_json(STAMP)
-    own = {DS4_EXE.resolve(): "maya-ds4", MM3_EXE.resolve(): "maya-mm3", HY4_EXE.resolve(): HY4_TARGET,
-           IK2_EXE.resolve(): IK2_TARGET, LING_EXE.resolve(): LING_TARGET, qfn_exe().resolve(): QFN_TARGET,
-           EXE.resolve(): "maya"}
+    own = version_engine_targets()
     if not meta:
         return f"no build stamp in {STAMP.parent}: nothing to compare the engine with"
     if exe not in own:
@@ -4064,46 +4080,52 @@ def engine_stamp_verdict(cfg: dict) -> tuple:
     now?  Returns (verdict, target, expected):
       ("current", target, expected) - the built engine's stamp IS the tree's: nothing to rebuild, and a matching
                                        stamp costs seconds (no compile is even started);
-      ("rebuild", target, expected) - the built engine's stamp record differs from the tree's: rebuild it from a
-                                       clean build dir (stamp_clean_rebuild), because an incremental build can link
-                                       an object a missed dependency left stale (the bug class 7aeacdff52 fixed
-                                       narrowly for the *_qwen4.cu copies);
-      ("nostamp", target, None)     - the engine has no stamp record (built before this version, or by a hand cmake
-                                       that handed CMake no stamp): the source-hash refresh (refresh_engine) decides
-                                       as before, and the rebuild it does writes the record the next --update reads;
-      ("unknown", target, None)     - the engine is not one this version stamps: refresh_engine as before.
-    The expected stamp is recomputed from the checked-out tree with the options the engine was built with (the stamp
-    file's own record), so a change anywhere in the target's tree - a source, a header, an included .cu, a CMake
-    file - moves it, and an unchanged tree keeps it (tools/build_stamp.py: the one hash the build, --update, the
-    server's /health and the bench guard all read)."""
+      ("rebuild", target, expected) - the built engine's stamp record differs from the tree's - or there is none
+                                       (the plan: "differs (or is missing)"): rebuild it from a clean build dir
+                                       (stamp_clean_rebuild), because an incremental build can link an object a
+                                       missed dependency left stale (the bug class 7aeacdff52 fixed narrowly for
+                                       the *_qwen4.cu copies);
+      ("unknown", target, None)     - the engine is not one this version stamps, or its file is not one of this
+                                       version's builds (built elsewhere): nothing to compare here - the
+                                       source-hash refresh (refresh_engine) answers as before (M1), and the
+                                       rebuild it does writes the record the next --update reads.
+    The decision itself is tools/build_stamp.verdict - the one function the bench/card guard reads too, so the two
+    cannot drift.  The expected stamp is recomputed from the checked-out tree with the options the engine was built
+    with (the stamp file's own record), so a change anywhere in the target's tree - a source, a header, an included
+    .cu, a CMake file - moves it, and an unchanged tree keeps it (tools/build_stamp.py: the one hash the build,
+    --update, the server's /health and the bench guard all read)."""
     target = engine_stamp_target(cfg)
     if target is None or target not in BS.ENGINE_STAMP_INPUTS:
         return ("unknown", target, None)
+    exe = cfg.get("exe")
+    if not exe or Path(str(exe)).resolve() not in version_engine_targets():
+        return ("unknown", target, None)          # (an engine built elsewhere: refresh_engine's M1 answer stands)
     rec = BS.read_stamp(BUILD / f"{target}.stamp")
-    if rec is None:
-        return ("nostamp", target, None)          # (legacy engine: no record to compare - the source refresh decides)
-    expected = BS.compute_stamp(ROOT, target, rec.get("options") or {})
-    return ("current", target, expected) if expected == rec.get("stamp") else ("rebuild", target, expected)
+    verdict, expected = BS.verdict(ROOT, target, rec)
+    return (verdict, target, expected)
 
 
 def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None) -> None:
-    """--update's clean rebuild (PLAN-build-stamp-1310 item 2): the engine is rebuilt from a clean build dir, so no
-    object a missed dependency left stale can link into it.  saguaro-qfn builds into its own build/qfn folder: that
-    folder is moved aside, the engine configured and built fresh into its place, and the folder from before deleted
-    once the build worked (put back when it did not - the update's rollback restores the engine and the stamp with
-    it).  The top project's engines share build/, which cannot be moved aside per engine without taking the others
-    with it: they rebuild with --clean-first, which drops the target's own objects before compiling.  Metal and Intel
-    have no clean-build-dir mechanism here yet: they fall back to the source-hash refresh (refresh_engine).  Prints
-    which engine and which stamps moved."""
+    """--update's clean rebuild (PLAN-build-stamp-1310 item 2, UPDATE 1's "always ... never incrementally" on
+    EVERY backend): the engine is rebuilt from a clean build dir, so no object a missed dependency left stale can
+    link into it.  saguaro-qfn builds into its own build/qfn folder: that folder is moved aside, the engine
+    configured and built fresh into its place, and the folder from before deleted once the build worked (put back
+    when it did not - the update's rollback restores the engine and the stamp with it).  The top project's engines
+    share their backend's build folder (build/, build-metal/, build-sycl/), which cannot be moved aside per engine
+    without taking the others with it: they rebuild with --clean-first, which drops the target's own objects before
+    compiling.  Prints which engine and which stamps moved.  Returns None - or the source refresh's "nothing to
+    compare" answer when the install holds no build info at all (the fallback below): --update then says the engine
+    is not checked, as it always has."""
     meta = read_json(STAMP)
+    if not meta:
+        # (nothing names the compiler, the archs or llama.cpp: a clean rebuild cannot run - the source refresh's
+        #  "no build stamp, nothing to compare" answer stands, as it always has: the "engine not checked" path)
+        return refresh_engine(cfg)
     old = BS.read_stamp(BUILD / f"{target}.stamp")
     old_s = (old or {}).get("stamp") or "missing"
-    say(f"  {target}: build stamp {old_s} != {expected or '(the tree has no record to compare)'} - rebuilding it "
-        f"from a clean build dir ...")
+    say(f"  {target}: build stamp {old_s} != {expected or '(none - the engine has no record of this tree)'} - "
+        f"rebuilding it from a clean build dir ...")
     backend = cfg.get("backend", "cuda")
-    if backend not in ("cuda", "hip"):
-        refresh_engine(cfg)                                 # (Metal / Intel: the source-hash refresh, as before)
-        return
     src = S.source_hash(S.ENGINE_SOURCES)
     llama = Path(meta.get("llama") or ROOT / "third_party" / "llama.cpp")
     aside = None
@@ -4113,7 +4135,25 @@ def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None) -> None:
         shutil.rmtree(aside, ignore_errors=True)
         shutil.move(str(BUILD / "qfn"), str(aside))
     try:
-        if backend == "hip":
+        if backend == "metal":
+            if not (llama / "ggml" / "CMakeLists.txt").exists():
+                fail(f"{target}'s Metal engine cannot be rebuilt from a clean build dir: llama.cpp's source "
+                     f"({llama}) it is compiled with is gone",
+                     f"{ME} --setup --rebuild fetches it and compiles the engine again")
+            # (saguaro-qfn's own build/qfn was moved aside above - the folder move IS the clean build; maya-metal
+            #  shares the Metal build folder and rebuilds with --clean-first)
+            compile_engine_metal(llama, src, soft=True, target=target, clean=aside is None)
+        elif backend == "intel":
+            one = S.find_oneapi()
+            if one is None or not (llama / "ggml" / "CMakeLists.txt").exists():
+                fail(f"{target}'s Intel engine cannot be rebuilt from a clean build dir: oneAPI's compiler or "
+                     f"llama.cpp's source ({llama}) it is compiled with is gone",
+                     f"{ME} --setup --rebuild finds the compiler and compiles the engine again")
+            sel = meta.get("gpu_ids") or (cfg.get("gpu") if isinstance(cfg.get("gpu"), list) else [0])
+            gpu_ids = [g["index"] if isinstance(g, dict) else g for g in sel]
+            compile_engine_intel({"oneapi": one, "gpus": [{"index": i} for i in gpu_ids]}, llama, src,
+                                 soft=True, target=target, clean=aside is None)
+        elif backend == "hip":
             root = Path(meta.get("rocm") or "/opt/rocm")
             sel = cfg.get("gpu", [0])
             gpu_ids = [g["index"] if isinstance(g, dict) else g for g in (sel if isinstance(sel, list) else [sel])]
@@ -4520,13 +4560,14 @@ def do_update(a) -> int:
         try:
             # (PLAN-build-stamp-1310 item 2: the engine's build stamp against the tree's - a matching stamp costs
             #  seconds and nothing is compiled; a differing or missing one rebuilds that engine from a clean build
-            #  dir; an engine this version does not stamp falls back to the source-hash refresh exactly as before)
+            #  dir; an engine this version does not stamp, or an engine file built elsewhere, falls back to the
+            #  source-hash refresh exactly as before)
             verdict, target, expected = engine_stamp_verdict(cfg)
             if verdict == "current":
                 say(f"  {target}: up to date (build stamp {expected})")
             elif verdict == "rebuild":
-                stamp_clean_rebuild(cfg, target, expected)
-            else:
+                unchecked = stamp_clean_rebuild(cfg, target, expected)   # (the no-build-info fallback's answer,
+            else:                                                        #  or None: the engine was rebuilt)
                 unchecked = refresh_engine(cfg)
             phase = "vision"                                  # (the engine is current now - built or was already,
             if not refresh_vision(cfg, moved_aside=vaside is not None):   #  and the stamp says so: a reader whose
