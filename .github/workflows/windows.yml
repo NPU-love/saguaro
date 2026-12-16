@@ -221,27 +221,40 @@ jobs:
           cmake --build build-hip --target saguaro-qfn -j 3
           ./build-hip/qfn/saguaro-qfn.exe --help > /dev/null
       # stub steps: the engines whose item has not landed yet.  Each becomes a target of a build step above and a
-      # line of the smoke step when its task turns it on.  (The item letters are in PART2-ALL.md, which is outside
-      # the repo and unreadable from a worktree - the stubs name the engine and its task branch instead; the report
-      # carries the open question and the per-engine blockers with their file:line.)
+      # line of the smoke step when its task turns it on.  All three link maya_kernels_cpu - the VNNI / VBMI CPU
+      # expert kernels of src/kernels/cpu - so each belongs to the cl group (build-maya/), not the clang-cl group,
+      # exactly as saguaro-glm / ds4 / mm3 are.  (The item letters are in PART2-ALL.md, which is outside the repo
+      # and unreadable from a worktree - the stubs name the engine and its task branch instead; the full per-engine
+      # blocker list with file:line is in REPORT-p1-windows-ci.md.)
       #
-      # hy4 (PART2-ALL's hy4 item; the saguaro/q1-win2-hy4 task): saguaro-hy4 - the setup offers Hy4-Flash on
-      # Windows since 1.3.5, written for Windows, not yet built or run on a Windows PC; the CMake target is
-      # maya-hy4, and this job compiled it until the hy4 item took it over (ea1e81fc0 had added it)
+      # hy4 (PART2-ALL's hy4 item; the saguaro/q1-win2-hy4 task): saguaro-hy4 - defined on Windows (CMakeLists.txt's
+      # `if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)` at 1317, add_executable at 1320) and written for Windows (the POSIX
+      # includes guarded, src/hy4/hy4_lane.cpp:20-28; VirtualAlloc / _get_pgmptr stand-ins, hy4_lane.cpp:697-710 and
+      # hy4_main.cpp:2114-2121).  This job compiled it on Windows before the item took it over (ea1e81fc0 added
+      # `--target saguaro-qfn maya-hy4` and the --help smoke), so it compiles; the open item is a run on a Windows PC,
+      # not a compile fix - re-enabling is adding the target back to the build-maya group.
       # - name: Build saguaro-hy4
       #   shell: bash
       #   run: cmake --build build-maya --target maya-hy4 -j 3
       #   (+ ./build-maya/saguaro-hy4.exe --help > /dev/null in the smoke step)
       #
-      # ik2 (PART2-ALL's ik2 item; the saguaro/q1-win2-ik2 task): saguaro-ik2 - the NVIDIA path builds the target on
-      # Windows since win2-ik2 (the NOT WIN32 gate at the saguaro-ik2 block is gone); the CMake target is saguaro-ik2
+      # ik2 (PART2-ALL's ik2 item; the saguaro/q1-win2-ik2 task): saguaro-ik2 - defined on Windows (CMakeLists.txt:1577,
+      # add_executable at 1594; the NOT WIN32 gate is gone since win2-ik2) and written for Windows (the compat shims at
+      # src/ik2/ik2_main.cu:77-102 - open / close / pread / madvise / munmap / SIGUSR1; the ::mmap sites sit under
+      # _WIN32 guards with VirtualAlloc stand-ins, ik2_main.cu:1412, 13635, 13664; the NUMA lane degrades to one node,
+      # ik2_lane.cpp:642-661).  Its host C++ and the .cu host sides pass tools/win_syntax_check.py (TOP_TARGETS,
+      # win_syntax_check.py:56), but no runner has built it: the nvcc device side, the real cl and the link are the
+      # unproven part - the open item is a Windows build, not a known source fix.
       # - name: Build saguaro-ik2
       #   shell: bash
       #   run: cmake --build build-maya --target saguaro-ik2 -j 3
       #   (+ ./build-maya/saguaro-ik2.exe --help > /dev/null in the smoke step)
       #
       # ling (PART2-ALL's ling item; the saguaro/q1-win2-ling task): saguaro-ling - SAGUARO_LING_WINDOWS=ON (the
-      # default) defines the target on Windows, not yet proven by a runner; the CMake target is saguaro-ling
+      # default, CMakeLists.txt:1748) defines it on Windows (the guard at CMakeLists.txt:1762-1764, add_executable at
+      # 1798) and it is written for Windows (the _WIN32 branches through src/ling/ling_sys.hpp - the includes at 26-36,
+      # the VirtualAlloc-backed anon_alloc / anon_free at 45-60).  Not yet proven by a runner; the open item, as ik2's,
+      # is a Windows build.
       # - name: Build saguaro-ling
       #   shell: bash
       #   run: cmake --build build-maya --target saguaro-ling -j 3
