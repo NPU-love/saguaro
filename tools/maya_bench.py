@@ -4,7 +4,10 @@ One engine start per round and every measurement inside that one session: a warm
 answer: the prompt path and the decode path both warm), 3 answers of 256 new tokens (greedy, thinking off) and the 2K
 and 8K prompts 3 times each (different openings: nothing reused), then - for as many places as the config asks its
 engine for - rounds of 1, 2 and 4 different 2K prompts sent together (ref/parallel.py's method; each answer's own
-figure includes its prompt read and its turn waiting; --bench-parallel off skips it).  Medians with min-max, what
+figure includes its prompt read and its turn waiting; --bench-parallel off skips it).  An engine whose start said
+batch_slots= (QFN: the solo decode loop is gone, issue #18) answers every request of more than one token in a batch
+slot - BGEN in, the answer on the slot's own lines (Session.gen_batch), the way its server drives it - so the bench
+measures the shipped one-decode-step path; every other engine takes the plain GEN line.  Medians with min-max, what
 drafting chose, the wall time of each phase, and one result line (machine, GPU, driver, model, config, commit,
 release, date) appended to saguaro-bench-results.txt.  --compare: the same on this build and another one (a folder
 or a git ref), alternated A, B | B, A | A, B ... (the build that opens a
@@ -129,6 +132,22 @@ def decode_speed(d: dict) -> float:
 def prompt_speed(d: dict) -> float:
     read = d["prompt"] - d["reused"]
     return read / d["prompt_ms"] * 1000.0 if d["prompt_ms"] > 0 and read > 0 else 0.0
+
+
+def batch_answer(adm, fig, toks, produced=None, finish=None, decode_ms=None, d_acc=None, d_off=None) -> dict:
+    """The DONE-fields dict of a BGEN answer (Session.gen_batch): the decode figures of the slot's BDONE - or,
+    when the answer ended at its admission (BADM <slot> 0), of the admission's DONE - over the read figures of
+    BRA 1 (SAGUARO_SLOT_ADMIT: the read went beside the slots) or of the admission's DONE (the old way).  The
+    shape parse_done gives, so every figure of the bench reads alike."""
+    d = dict(adm) if adm else {"produced": len(toks), "prompt": 0, "prompt_ms": 0.0, "decode_ms": 0.0,
+                               "finish": "", "d_acc": 0, "d_off": 0, "reused": 0}
+    if fig:
+        d.update(fig)
+    for k, v in (("produced", produced), ("finish", finish), ("decode_ms", decode_ms),
+                 ("d_acc", d_acc), ("d_off", d_off)):
+        if v is not None:
+            d[k] = v
+    return d
 
 
 def decode_samples(answers) -> list:
@@ -750,7 +769,11 @@ class Session:
 
     def gen(self, ids, n_new):
         """(DONE fields as a dict, the answer's tokens); raises on ERR.  self.timing: this request's (sent, first
-        token, DONE) clocks - its turn record's times (bench_turn)."""
+        token, DONE) clocks - its turn record's times (bench_turn).  An engine whose start said batch_slots=<n>
+        (QFN, issue #18: the solo decode loop is gone) answers a request of more than one token in a batch slot -
+        gen_batch, the way its server drives it; the plain GEN line is for the engines that still run one."""
+        if self.batch and n_new > 1:
+            return self.gen_batch(ids, n_new)
         t_sent = time.time()
         self.timing = (t_sent, None, None)
         self.p.stdin.write(gen_line(n_new, ids, self.multi))
@@ -774,6 +797,75 @@ class Session:
                 raise RuntimeError("the engine refused a benchmark request: " + " ".join(f[1:]))
             self.timing = (t_sent, self.timing[1], time.time())
             return parse_done(f), toks
+
+    def gen_batch(self, ids, n_new):
+        """The same (dict, tokens) for a QFN engine's batch slot (issue #18: GEN n>1 is refused - the solo decode
+        loop is gone): BGEN 0 <n_new> ... into a free slot, the way the server drives decode (serve/qfn_engine.py's
+        generate_batched), and the answer read off the engine's own lines - the two shapes it answers in:
+        - the old way: the admission on the control lines (its T, its DONE's read figures, BADM <slot> 1) and the
+          slot writing on in BT / BDONE;
+        - SAGUARO_SLOT_ADMIT: BQ 1 (the read goes beside the slots), then the slot's lines - BRA 1's read figures,
+          BT for every token, BDONE for the slot's own.
+        BADM <slot> 0 ends the answer at its admission (the DONE above carries its figures); ERR / BRE / a refused
+        admission raise as gen's ERR does."""
+        t_sent = time.time()
+        self.timing = (t_sent, None, None)
+        self.p.stdin.write(f"BGEN 0 {n_new} temperature=0 " + ",".join(map(str, ids)) + "\n")
+        self.p.stdin.flush()
+        toks, adm, fig = [], None, None   # (the answer's tokens, the admission's DONE fields, BRA 1's read figures)
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise RuntimeError(f"the engine stopped during the benchmark (its log: {self.log_path})")
+            f = line.split()
+            if not f:
+                continue
+            if f[0] == "ERR" or f[0] == "BRE":
+                raise RuntimeError("the engine refused a benchmark request: " + " ".join(f[1:]))
+            if f[0] == "BRA" and len(f) > 2 and f[1].isdigit():
+                if f[2] != "1":           # (BRA <slot> 0 <why>: the read ended without an answer - a refusal)
+                    raise RuntimeError("the engine ended a benchmark request at its admission: " +
+                                       (" ".join(f[3:]) or "the slot would not hold it"))
+                kv = dict(x.partition("=")[::2] for x in f[3:] if "=" in x)
+                fig = {"prompt": int(float(kv["prompt"])) if _isnum(kv.get("prompt", "x")) else 0,
+                       "reused": int(float(kv.get("reused") or 0)),
+                       "prompt_ms": float(kv["read_ms"]) if _isnum(kv.get("read_ms", "x")) else 0.0}
+                continue
+            if f[0] == "BQ":
+                continue                  # (the engine's own verdict on the admission: beside the slots or the old way)
+            if f[0] == "BT" and len(f) > 2 and f[1].isdigit():
+                t = int(f[2])
+            elif f[0] == "T" and len(f) > 1 and f[1].isdigit():
+                t = int(f[1])             # (the old way's admission's own token, on the control lines)
+            else:
+                t = None
+            if t is not None:
+                if not toks:
+                    self.timing = (t_sent, time.time(), None)
+                toks.append(t)
+                continue
+            if f[0] == "DONE":
+                adm = parse_done(f)       # (the admission's figures: the read's prompt / prompt_ms / reused)
+                continue
+            if f[0] == "BADM" and len(f) > 2 and f[1].isdigit():
+                why = f[3] if len(f) > 3 else ""
+                if f[2] == "0":
+                    if why in ("ram", "solo"):
+                        # (a slot could not hold the conversation: the server waits for room and retries a slot;
+                        #  the bench runs one request at a time with nothing to wait for - say the refusal)
+                        raise RuntimeError("the engine would not hold a benchmark request in a batch slot: " + why)
+                    self.timing = (t_sent, self.timing[1], time.time())
+                    return batch_answer(adm, fig, toks), toks   # (the answer ended at its admission: the DONE's figures)
+                continue                  # (BADM 1: the slot writes the rest - BT / BDONE follow)
+            if f[0] == "BDONE" and len(f) > 2 and f[1].isdigit():
+                self.timing = (t_sent, self.timing[1], time.time())
+                return batch_answer(adm, fig, toks,
+                                    produced=int(f[2]) if f[2].isdigit() else len(toks),
+                                    finish=f[3] if len(f) > 3 else "",
+                                    decode_ms=float(f[4]) if len(f) > 4 and _isnum(f[4]) else 0.0,
+                                    d_acc=int(f[7]) if len(f) > 7 and f[7].isdigit() else 0,
+                                    d_off=int(f[8]) if len(f) > 8 and f[8].isdigit() else 0), toks
+            self.lines.append(line.rstrip())   # (the engine's own lines between the answers: PP, RHB, INFO, STAT ...)
 
     def close(self) -> float:
         t = time.time()
@@ -965,11 +1057,13 @@ def parallel_phase(s, slices, n_new: int, turns: list | None = None) -> tuple:
     waiting included, or its "failed:" line).  The two several-conversation protocols: rid (READY multi=<n>:
     GEN rid=<id> in, T / DONE <rid> out) and QFN's slots (INFO batch_slots=<n>: BGEN <slot> in, BT / BDONE
     <slot> out, the answer that ends at its admission named by that admission's control DONE and BADM
-    <slot> 0).  One request alone goes on the plain GEN line every engine knows.  `turns`: a list each request's
-    turn record (bench_turn, label "parallel <n> #<i>") is appended to."""
+    <slot> 0) - a slot engine takes every round on BGEN, the 1-answer round too (issue #18: it refuses GEN n>1).
+    The engines without slots take one request alone on the plain GEN line every engine knows.  `turns`: a list
+    each request's turn record (bench_turn, label "parallel <n> #<i>") is appended to."""
     n = len(slices)
     ids_of = lambda ids: ",".join(map(str, ids))                        # noqa: E731
-    slots = bool(s.batch) and n > 1                                     # QFN: one request per batch slot
+    # QFN: one request per batch slot - and every round goes in as BGEN (issue #18: the engine refuses GEN n>1)
+    slots = bool(s.batch)
     if slots:
         reqs = [f"BGEN {i} {n_new} temperature=0 {ids_of(ids)}" for i, ids in enumerate(slices)]
     elif s.multi:
