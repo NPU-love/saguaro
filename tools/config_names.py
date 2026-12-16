@@ -118,3 +118,82 @@ def resolve(path) -> Path:
         return p
     twin = p.with_name(NEW + p.name[len(OLD):])
     return twin if twin.is_file() else p
+
+
+# The production engines the GM step covers (the plan p0-gm-per-engine item 1; VER-4: the GM gate holds for
+# every production engine from P0, D-036) - maya_quants.family_of's names: "qfn" (Qwen4 / Qwen3.8-Flash-Next on
+# saguaro-qfn, the old path's configs included), "deepseek" (DS4) and "glm" (GLM).  The other families the tree
+# knows (hy4, ik2, ling, minimax) are not production engines here.
+PRODUCTION_ENGINES = ("qfn", "deepseek", "glm")
+
+
+def engine_of(cfg) -> str | None:
+    """A config dict's engine family (maya_quants.family_of), None when the family cannot be read (the module
+    is missing - the lazy import below - or the config is not a dict)."""
+    if not isinstance(cfg, dict):
+        return None
+    try:
+        import maya_quants
+    except ImportError:
+        return None
+    try:
+        return maya_quants.family_of(cfg)
+    except Exception:   # noqa: BLE001 - a malformed config's family is no plan entry
+        return None
+
+
+def engine_plan(root, only=None) -> list:
+    """[(family, path)] - the install's production engine configs (PRODUCTION_ENGINES), the most recently used
+    per family, in the production order (qfn, deepseek, glm): the GM step's per-engine list (the plan
+    p0-gm-per-engine item 1 - the long-ctx step runs once per production engine on the host, each named in the
+    result).  `only` names one config (a path or a stem): the plan is that config alone, with its family - a
+    non-production family included (the caller named it) - and [] when it is not there.  An unreadable folder
+    or no config: []."""
+    found = list_configs(root)
+    if only is not None:
+        want = str(only)
+        for p in found:
+            if str(p) == want or p.name == want or p.stem == want or bare(p.stem) == want:
+                fam = engine_of(_read(p)) or "?"
+                return [(fam, p)]
+        return []
+    best: dict = {}
+    for p in found:
+        fam = engine_of(_read(p))
+        if fam not in PRODUCTION_ENGINES:
+            continue
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            continue
+        if fam not in best or mtime > best[fam][0]:
+            best[fam] = (mtime, p)
+    return [(fam, best[fam][1]) for fam in PRODUCTION_ENGINES if fam in best]
+
+
+def _read(p: Path):
+    """A config's content as a dict, {} when it cannot be read (engine_plan's family lookup only)."""
+    try:
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+if __name__ == "__main__":   # (the GM step's script asks the install for its per-engine plan)
+    import argparse
+    import sys
+
+    ap = argparse.ArgumentParser(description="the install's production engine configs, one per engine family")
+    ap.add_argument("--root", default=".", help="the install's folder (default: here)")
+    ap.add_argument("--engine-plan", action="store_true",
+                    help="print 'family<TAB>path' lines: the most recently used config per production engine "
+                         "(qfn / deepseek / glm), in that order")
+    ap.add_argument("--config", default=None,
+                    help="with --engine-plan: one config (a path or a stem) - the plan is that config alone")
+    a = ap.parse_args()
+    if a.engine_plan:
+        for fam, p in engine_plan(a.root, only=a.config):
+            print(f"{fam}\t{p}")
+        sys.exit(0)
+    ap.error("nothing to do: pass --engine-plan")

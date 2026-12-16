@@ -66,12 +66,19 @@ Each host, in order:
 6. a restart with saves - the server comes back and the saved (picture) conversation does
    (`tools/qwen4/vision_smoke.py --config <the run config> --saves`),
 7. the configured context proved (`tools/qwen4/long_ctx_check.py`; the plan gate-longctx, the 12-15 RCA's item
-   D - `ref/RCA-paul-164k-20261215.md`): one conversation grown in agent-style turns to 200K tokens, one to the
-   configured `--max-context` (or the engine's printed guaranteed context), the server restarted and each
-   restored from `--session-dir` and continued one turn (the needle - a fact planted in the first turn - recalled,
-   the restore's own lines in the log), then two >=128K conversations at once. Any refusal (`EngineOutOfVram` /
-   `EngineOutOfRam`, "no free memory", "could not hold"), truncation (the needle gone) or `finish=length` below
-   `max_tokens` fails the step,
+   D - `ref/RCA-paul-164k-20261215.md`; per engine since the plan p0-gm-per-engine item 1), once per
+   production engine the install carries - QFN/Qwen4, DS4, GLM (`tools/config_names.py`'s engine plan, each
+   engine named in the output; `--config` narrows to one) - on the install's own config per engine: one
+   conversation grown in agent-style turns to 200K tokens, the `max_context` conversation from the per-release
+   saved file when the install carries one (item 2: `<beta>/longctx-session-<engine>`, `tools/
+   prepare_long_session.py` built it once per release per host - otherwise grown live, with a NOTE), the
+   server restarted and it restored from the engine's saved-conversation folder and continued one turn (the
+   needle - a fact planted in the first turn - recalled, the restore's own lines in the log), then two >=128K
+   conversations at once. Any refusal (`EngineOutOfVram` / `EngineOutOfRam`, "no free memory", "could not
+   hold", the DS4/GLM elastic refusals), truncation (the needle gone) or `finish=length` below `max_tokens`
+   fails the step. Each engine run prints the impossible-config check's skip line (a config CTX-3 rejects must
+   be refused at load with numbers and run under `force_config` labelled FORCED - until the planner and
+   `force_config` land, the plan p0-gm-per-engine item 1 names the skip),
 8. for the engines that changed, a short load run (`--load`: `tools/parity_load.py --steady-s 120`, SKIP where the
    tree has no such tool),
 9. the soak - for rc tags by default (`--soak` forces it on any ref, `--no-soak` skips it; `--soak-min N`,

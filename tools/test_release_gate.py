@@ -28,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+import config_names as CN     # noqa: E402  (the GM step's per-engine plan - the plan p0-gm-per-engine item 1)
 import release_gate as RG  # noqa: E402
 
 BETA = "/opt/llm/saguaro-beta"
@@ -326,10 +327,12 @@ class LongAnswerStep(unittest.TestCase):
         self.assertIn("--port 8123", steps(port=8123)["long-answer"])
 
 class LongCtxStep(unittest.TestCase):
-    """The long-ctx step (PLAN-gate-longctx, the 12-15 RCA's item D): tools/qwen4/long_ctx_check.py on the
-    install's own config - the configured context proved (one conversation to 200K, one to the configured
-    --max-context, a restart with each restored from --session-dir, two >=128K at once) - the tool's server on
-    the gate's own port, prod-clear around it like every model step."""
+    """The long-ctx step (PLAN-gate-longctx, the 12-15 RCA's item D; per engine since the plan
+    p0-gm-per-engine item 1): tools/qwen4/long_ctx_check.py once per production engine the install carries
+    (QFN/Qwen4, DS4, GLM - tools/config_names.py's engine_plan, each named in the output) on the install's own
+    config - the configured context proved (one conversation to 200K, one to the configured --max-context, a
+    restart with it restored from the engine's saved-conversation folder, two >=128K at once) - the tool's
+    server on the gate's own port, prod-clear around it like every model step."""
 
     def test_the_long_ctx_check_on_the_install_config(self):
         s = steps()["long-ctx"]
@@ -341,6 +344,32 @@ class LongCtxStep(unittest.TestCase):
         self.assertIn("--long-tokens 262144", steps(longctx_tokens=262144)["long-ctx"])
         self.assertIn("--timeout 3600", s)
         self.assertIn("--timeout 600", steps(longctx_timeout=600)["long-ctx"])
+
+    def test_the_step_runs_every_production_engine_named(self):
+        """The plan p0-gm-per-engine item 1: the step's list comes from the install's own configs (one per
+        production engine family), and each engine is named in the output."""
+        s = steps()["long-ctx"]
+        self.assertIn("tools/config_names.py --engine-plan", s)              # (the install's per-engine plan)
+        self.assertIn("long-ctx [$ENGINE]", s)                               # (each engine named in the output)
+        self.assertIn("while IFS=$'\\t' read -r ENGINE CFG", s)
+        self.assertIn('done <<< "$PLAN"', s)
+        self.assertIn("exit $RC", s)                                         # (one engine's FAIL fails the step)
+        self.assertIn("no production engine config", s)                      # (an install without one says so)
+
+    def test_the_prepared_session_is_used_when_the_install_carries_one(self):
+        """The plan p0-gm-per-engine item 2: the max_context conversation comes from the per-release saved file
+        (<beta>/longctx-session-<engine>, prepare_long_session.py's artifact) when it is there - restored, not
+        grown again - and the step says so when it is not."""
+        s = steps()["long-ctx"]
+        self.assertIn('SESS="$BETA/longctx-session-$ENGINE"', s)
+        self.assertIn('--prepared-session "$SESS"', s)
+        self.assertIn("[ -d \"$SESS\" ]", s)
+        self.assertIn("prepare_long_session.py", s)                          # (the NOTE names the builder)
+        self.assertIn("grown live", s)                                       # (without the artifact: live, said)
+
+    def test_a_named_config_covers_its_engine_alone(self):
+        s = steps(config="saguaro-qwen4-35b-a3b.json")["long-ctx"]
+        self.assertIn("tools/config_names.py --engine-plan --config \"$CFG\"", s)
 
     def test_the_step_follows_long_answer_and_is_a_model_step(self):
         names = [name for name, _ in RG.steps_for("mangonel", "v1.3.0-rc8", knobs())]
@@ -354,6 +383,68 @@ class LongCtxStep(unittest.TestCase):
         self.assertIn('tools\\qwen4\\long_ctx_check.py --config "$CFG" --root "$BETA" --port 8091 '
                       '--long-tokens 200000 --timeout 3600', s)
         self.assertLess(s.index("SKIP long-ctx:"), s.index("saguaro-*.json"))   # (the SKIP precedes the work)
+
+
+class EnginePlan(unittest.TestCase):
+    """tools/config_names.py's engine_plan (the plan p0-gm-per-engine item 1): the GM step's per-engine list -
+    one config per production engine family (qfn / deepseek / glm), the most recently used per family, the
+    non-production families out, --config narrowing to one."""
+
+    def _install(self, d, name, family, exe, mtime):
+        p = Path(d) / name
+        p.write_text(json.dumps({"exe": exe, "args": ["--max-context", "262144"],
+                                 "installer": {"family": family}}), encoding="utf-8")
+        import os
+        os.utime(p, (mtime, mtime))
+        return p
+
+    def test_one_per_production_family_newest_wins(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = self._install(d, "saguaro-deepseek-v41.json", "deepseek", "build/ds4/saguaro-ds4", 100)
+            self._install(d, "saguaro-ds4.json", "deepseek", "build/ds4/saguaro-ds4", 300)
+            self._install(d, "saguaro-qwen4-35b.json", "qwen", "build/qfn/saguaro-qfn", 200)
+            self._install(d, "saguaro-glm-53.json", "glm", "build/glm/saguaro-glm", 150)
+            self._install(d, "saguaro-ik2-mini.json", "ik2", "build/ik2/saguaro-ik2", 400)
+            plan = CN.engine_plan(d)
+            self.assertEqual([(fam, p.name) for fam, p in plan],
+                             [("qfn", "saguaro-qwen4-35b.json"),
+                              ("deepseek", "saguaro-ds4.json"),      # (the newer of the two DS4 configs)
+                              ("glm", "saguaro-glm-53.json")])       # (ik2 is not a production engine here)
+
+    def test_the_production_order_is_fixed(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._install(d, "saguaro-glm-53.json", "glm", "build/glm/saguaro-glm", 100)
+            self._install(d, "saguaro-qwen4-35b.json", "qwen", "build/qfn/saguaro-qfn", 200)
+            plan = CN.engine_plan(d)
+            self.assertEqual([fam for fam, _ in plan], ["qfn", "glm"])
+
+    def test_only_narrows_to_one_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self._install(d, "saguaro-qwen4-35b.json", "qwen", "build/qfn/saguaro-qfn", 100)
+            self._install(d, "saguaro-glm-53.json", "glm", "build/glm/saguaro-glm", 200)
+            cn = CN
+            self.assertEqual(cn.engine_plan(d, only=p.name), [("qfn", p)])
+            self.assertEqual(cn.engine_plan(d, only="qwen4-35b"), [("qfn", p)])   # (the display name)
+            self.assertEqual(cn.engine_plan(d, only="saguaro-ik2-none.json"), [])
+
+    def test_an_install_without_configs_is_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(CN.engine_plan(d), [])
+            self.assertEqual(CN.engine_plan(Path(d) / "nope"), [])
+
+
+class ImpossibleConfigSkip(unittest.TestCase):
+    """The impossible-config check (the plan p0-gm-per-engine item 1): a config CTX-3 rejects must be refused
+    at load with numbers and run under force_config labelled FORCED - until they are in the tree, the step's
+    skip line names them."""
+
+    def test_the_skip_line_names_ctx3_and_force_config(self):
+        line = RG.longctx_impossible_skip()
+        self.assertTrue(line.startswith("SKIP impossible-config:"))
+        self.assertIn("CTX-3", line)
+        self.assertIn("force_config", line)
+        self.assertIn("FORCED", line)
+        self.assertIn("refused at load with the numbers", line)
 
 class LoadStep(unittest.TestCase):
     def test_the_parity_load_command(self):
@@ -1192,7 +1283,8 @@ class LongCtxParsing(unittest.TestCase):
     refusal words the plan names, the engine's own admission-failure lines (generate.cpp:18178's err texts,
     :28836's could-not-hold line, BADM with its ram/solo marker per :29078's rule), the 1.3.4 bug's shape (a
     budget refusal ending a request with its one token and finish length - test_batch_admit_fallback.py's
-    words), the needle (truncation's detector) and the restore's own evidence."""
+    words), the needle (truncation's detector), the restore's own evidence, and - the plan p0-gm-per-engine
+    item 3, the GM gate on every production engine - the DS4/GLM refusal and restore lines."""
 
     # ref/RCA-paul-164k-20261215.md's recorded lines, verbatim (the 12-15 16:26-18:14 PST run on Paul's P40):
     PAUL_LINES = [
@@ -1241,7 +1333,37 @@ class LongCtxParsing(unittest.TestCase):
             "took the serve thread 5.0 ms\n"
             "saguaro generate: session is up (engine 0.1.66)\n"
             "saguaro generate: resident budget: this 24.00 GiB host has no room for any tier beside the "
-            "weights - parking what it can")
+            "weights - parking what it can\n"
+            "the experts' VRAM: member 0 of group 0 (CUDA0) has no room for its parts\n"
+            "saguaro ds4 slots: the copy tier's slot table has no room reserved for its taken experts - they "
+            "compute from the file\n"
+            "glm slots: fast save 164374 positions to RAM, 12.00 GB - parts copied at once in 10 ms")
+        self.assertEqual(clean, [])
+
+    def test_the_ds4_glm_refusal_lines_fail_it(self):
+        """The plan p0-gm-per-engine item 3: any refusal within max_context fails the step on every production
+        engine - GLM's elastic refusals (glm_multi.cu:849's budget line and :570's no-slots err, the lines
+        that stand after item E too), item E's last-resort refusals on DS4 and GLM (b2c4736473: "the expert
+        cache beyond the load's take room gave all it can" / "the expert pool gave all it can" - the 1.3.10
+        rc's, named here so the parser catches them the day they land).  The give-down line - the cache
+        yielding to its working minimum - is not a refusal and stays clean."""
+        bad = RG.longctx_refusal_lines(
+            "glm elastic: CUDA0 context budget (16384 MB) has no room for another conversation's state\n"
+            "glm elastic: CUDA0 context budget (16384 MB) has no room for another conversation's state "
+            "(the expert pool gave all it can)\n"
+            "saguaro ds4: elastic: the experts' VRAM is short - the expert cache beyond the load's take room "
+            "gave all it can\n"
+            "glm elastic: CUDA1 no expert slots left to give a context (164374 MiB asked, 0 MiB given, every "
+            "expert slot given - the pool is at its working minimum)")
+        self.assertEqual(len(bad), 4)
+        joined = "\n".join(bad)
+        self.assertIn("has no room for another conversation's state", joined)
+        self.assertIn("no expert slots left to give a context", joined)
+        self.assertIn("gave all it can", joined)
+        clean = RG.longctx_refusal_lines(
+            "glm elastic: CUDA0: the contexts' budget is short - the expert cache gives down to its working "
+            "minimum: the 4 slots a layer it kept (a route's experts and the spares) compute from the RAM "
+            "tier or the file now")
         self.assertEqual(clean, [])
 
     def test_the_disguised_refusal(self):
@@ -1271,16 +1393,24 @@ class LongCtxParsing(unittest.TestCase):
     def test_the_restore_evidence(self):
         """The post-restart turn's own lines: the engine's ctx_source=disk/ram (generate.cpp:26034), the
         session folder's restore event, the cache's line, the server's read-back lines (qfn_engine.py:870,
-        vision_smoke's check_disk anchors).  ctx_source=gpu is the live session - not a restore."""
+        vision_smoke's check_disk anchors), and - the plan p0-gm-per-engine item 3 - DS4's slot keep taking a
+        conversation back (ds4_main.cpp's note: stderr and the NOTE the server echoes) and GLM's slot take
+        from disk (glm_fast_path.cu).  ctx_source=gpu is the live session - not a restore; GLM's take from
+        RAM is not a restore of a saved conversation."""
         got = RG.longctx_restore_lines(
             "INFO ctx_source=disk ctx_reused=163000 ctx_prompt=164374\n"
             "INFO sess_event=restored sess_tokens=164374 sess_bytes=1 sess_ms=1234.0 sess_why=request\n"
             "conversation cache: restored 164374 tokens (live) in 1.2 s\n"
             "reading conv 3 back from disk (1.2 s)\n"
-            "read back a saved conversation from the session folder")
-        self.assertEqual(len(got), 5)
+            "read back a saved conversation from the session folder\n"
+            "saguaro ds4 slots: took back a 164374-token conversation from disk (12.3 s); 512 new tokens to read\n"
+            "[saguaro] sessions: took back a 164374-token conversation from disk (12.3 s)\n"
+            "glm slots: fast take 164374 positions, 12.00 GB - read and copied at once in 900 ms (cuda)")
+        self.assertEqual(len(got), 8)
         self.assertEqual(RG.longctx_restore_lines("INFO ctx_source=gpu ctx_reused=163000 ctx_prompt=164374\n"),
                          [])
+        self.assertEqual(RG.longctx_restore_lines(
+            "glm slots: fast take 164374 positions from RAM, 12.00 GB - parts copied at once in 10 ms\n"), [])
 
 
 class TagRules(unittest.TestCase):

@@ -7,11 +7,15 @@ context, and no gate grew a conversation past ~130K on a single card or restored
     long_ctx_check.py --config CONFIG.json [--port 8091] [--root CHECKOUT] [--long-tokens 200000]
                       [--pair-tokens 131072] [--turn-tokens 8192] [--grow-tokens 48] [--needle-tokens 256]
                       [--timeout 3600] [--load-timeout 900] [--save-timeout 300] [--seed 11]
-                      [--work DIR] [--dry-run]
+                      [--prepared-session DIR] [--work DIR] [--dry-run]
 
-CONFIG.json is a config ./saguaro.sh --setup wrote for Qwen4 - the host's production config, whose
---max-context is the context to prove - copied with only its port, log and saved-conversation folder moved
-(served_smoke's rule), served by the install's own server.py on a spare port.  The items, in order:
+CONFIG.json is a config ./saguaro.sh --setup wrote for ANY production engine - Qwen4/QFN (saguaro-qfn), DS4
+(saguaro-ds4) or GLM (the plan p0-gm-per-engine item 1: the GM gate holds for every production engine, D-036;
+the engine is read from the config and named in the output) - the host's production config, whose --max-context
+is the context to prove - copied with only its port, log and the engine's saved-conversation folder moved
+(served_smoke's rule; QFN's --session-dir, DS4's SAGUARO_DS4_SLOT_DIR and GLM's SAGUARO_GLM_SLOT_DIR - the
+setup writes each - so a run never writes into the install's production state), served by the install's own
+server.py on a spare port.  The items, in order:
 
   grow-200k   one conversation grown in agent-style turns to --long-tokens tokens (the plan: 200K; clamped to
               the host's context when it is smaller): a vault code planted in the first turn, tool-result-shaped
@@ -21,21 +25,35 @@ CONFIG.json is a config ./saguaro.sh --setup wrote for Qwen4 - the host's produc
               prints at load, when it prints one (the RCA's correction B, read from the engine log; until the
               engine prints one the configured --max-context is the target, and a box that cannot hold what it
               configures fails here, which is the point)
-  restore     the server restarted, each grown conversation continued one turn from --session-dir: the needle
-              recalled, the restore's own lines in the log (ctx_source=disk/ram, sess_event=restored, the
-              read-back lines - a turn with none re-read the prompt from 0, and the RCA's failure lives in the
-              restore path), the turn saves waited for before the restart (the serve path's write-behind)
+  restore     the server restarted, each grown conversation continued one turn from the engine's saved-
+              conversation folder: the needle recalled, the restore's own lines in the log (QFN's
+              ctx_source=disk/ram / sess_event=restored / read-back lines, DS4's "took back a N-token
+              conversation", GLM's "glm slots: fast take" - a turn with none re-read the prompt from 0, and
+              the RCA's failure lives in the restore path), the turn saves waited for before the restart (the
+              serve path's write-behind)
   pair        two long conversations (>= --pair-tokens, the plan: 128K) grown and answered at once, one
               thread each: both needles recalled, no refusal between them
 
+Each run also prints the impossible-config check's skip line (release_gate.longctx_impossible_skip: a config
+CTX-3 rejects must be refused at load with numbers and run under force_config labelled FORCED - until the
+planner and force_config land in this tree, the plan p0-gm-per-engine item 1 names the skip).
+
+--prepared-session DIR (the plan p0-gm-per-engine item 2) takes the per-release saved conversation tools/
+prepare_long_session.py wrote once per release per host (session.json - the conversation's history, its
+needle, the target it was grown to - plus sessions/, the engine's saved-conversation files).  With it the
+max_context conversation is NOT grown live: it is seeded into the run's session folder before the server
+starts, restored from the saved file on its needle turn (the ctx-file item: the needle recalled AND the
+restore's own lines in the log - the 1M read is paid once, here), and the restore item then covers the grown
+200K conversation alone.  Without it the max_context conversation grows live (grow-ctx), as before.
+
 Any refusal fails the step - EngineOutOfVram / EngineOutOfRam, "no free memory", "could not hold", the slot
-budget's "has no room for N cells", BADM with its ram/solo marker (release_gate.longctx_refusal_lines, over
-the engine log and the server's output and over every failed request's error body) - as does truncation (the
-needle gone) or finish=length below max_tokens (the 1.3.4 bug's shape: a refusal's one token read as max
-tokens; release_gate's own verdicts - the parsing is the gate's, imported the way the soak step's scripts
-import it: the install is a checkout of this tree).  The Paul 12-15 lines are pinned against the parser in
-tools/test_release_gate.py: they FAIL it - a build that repeats them fails this step.  Exit 0 when every
-item passes.
+budget's "has no room for N cells", BADM with its ram/solo marker, the DS4/GLM elastic refusals
+(release_gate.longctx_refusal_lines, over the engine log and the server's output and over every failed
+request's error body) - as does truncation (the needle gone) or finish=length below max_tokens (the 1.3.4
+bug's shape: a refusal's one token read as max tokens; release_gate's own verdicts - the parsing is the
+gate's, imported the way the soak step's scripts import it: the install is a checkout of this tree).  The
+Paul 12-15 lines are pinned against the parser in tools/test_release_gate.py: they FAIL it - a build that
+repeats them fails this step.  Exit 0 when every item passes.
 
 stdlib only; no GPU is touched by the tool itself beyond the server it starts (the gate's model step: the
 cards are the gate's around it).
@@ -47,6 +65,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -59,6 +78,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
 import ckpt_reuse_bench as CRB   # noqa: E402  (the replay's corpus: the filler's register and its ~1.33 tokens/word rule)
+import maya_quants as MQ         # noqa: E402  (the config's engine family: QFN/Qwen4, DS4, GLM - each named in the output)
 import release_gate as RG        # noqa: E402  (the step's pass/fail parsing - the gate and the hosts read it one way)
 
 NEEDLE = "ZULU-7-4412"           # the planted fact: unique, never generated by the filler
@@ -86,6 +106,46 @@ SAVE_EVENT_RE = re.compile(r"sess_event=(turn_saved|wrote)\b.*?sess_tokens=(\d+)
 NEEDLE_QUESTION_TOKENS = 64
 FINAL_MARGIN = 512
 MIN_FINAL_FILLER = 256
+
+# The other production engines' own save lines (the plan p0-gm-per-engine item 1): DS4's slot keep writes a
+# conversation aside ("saguaro ds4 slots: wrote a conversation to <path> (<s> s)" - ds4_main.cpp's note; it
+# carries no token count, so any write inside the conversation's own window counts - the mark is taken before
+# its last turn), and GLM's slot writer ("glm slots: fast save <n> positions, ..." / "glm slots: save <n>
+# positions - ..." - glm_fast_path.cu; the count rule as QFN's, and the RAM move - "fast save <n> positions
+# to RAM" - is not a disk save).
+DS4_SAVE_RE = re.compile(r"wrote a conversation to\b")
+GLM_SAVE_RE = re.compile(r"glm slots: (?:fast )?save (\d+) positions(?! to RAM)")
+# The engine's saved-conversation folder is its own (the plan p0-gm-per-engine item 1): QFN's --session-dir
+# argument; DS4's SAGUARO_DS4_SLOT_DIR and GLM's SAGUARO_GLM_SLOT_DIR environment keys (the setup writes
+# them - saguaro.py's kept_conversations).
+SESSION_ENV_KEY = {"qfn": None, "deepseek": "SAGUARO_DS4_SLOT_DIR", "glm": "SAGUARO_GLM_SLOT_DIR"}
+
+
+def move_session_folder(cfg: dict, family: str, work: pathlib.Path) -> str | None:
+    """Move the config's saved-conversation folder to the work folder (the test server must never write into
+    the install's production state): QFN's --session-dir argument; DS4/GLM's slot-folder env key - set to the
+    work folder when the config does not name one (a NOTE comes back), so the run's conversations stay inside
+    the work folder whatever the install's default would be.  A NOTE, or None.  QFN with no --session-dir:
+    None - the caller fails the config (the restore item cannot run without it)."""
+    key = SESSION_ENV_KEY.get(family)
+    if family == "qfn":
+        args = cfg.get("args") or []
+        if "--session-dir" in args[:-1]:
+            args[args.index("--session-dir") + 1] = str(work / "sessions")
+        return None
+    if not key:
+        return (f"NOTE the engine family {family!r} names no saved-conversation folder the tool knows: the "
+                f"restore item proves what the engine's own folder shows (none moved)")
+    env = cfg.get("env")
+    if not isinstance(env, dict):
+        env = {}
+        cfg["env"] = env
+    if key in env:
+        env[key] = str(work / "sessions")
+        return None
+    env[key] = str(work / "sessions")
+    return (f"NOTE the config names no {key}: the run's saved conversations go to {work / 'sessions'} (the "
+            f"production folder is never written)")
 
 
 def chat(port: int, body: dict, timeout: float) -> dict:
@@ -178,11 +238,14 @@ class Logs:
 
 
 def wait_saved(logs: Logs, mark: tuple, expected: int, timeout: float):
-    """The conversation's turn save reaching the session folder (the serve path's write-behind: the save lands
-    seconds after the turn, ckpt_reuse_bench's docstring): a sess_event=turn_saved/wrote line or the engine's
-    "turn save (...)" line with the conversation's token count (>= expected - 256: the final save is the
-    conversation's deepest, so an earlier turn's smaller save never matches).  The matched line, or None when
-    it never came.  `mark` is taken before the conversation's last (needle) turn, so the save that lands
+    """The conversation's turn save reaching the engine's saved-conversation folder (the serve path's
+    write-behind: the save lands seconds after the turn, ckpt_reuse_bench's docstring): a sess_event=turn_
+    saved/wrote line or the engine's "turn save (...)" line with the conversation's token count (>= expected -
+    256: the final save is the conversation's deepest, so an earlier turn's smaller save never matches), or -
+    on the other production engines (the plan p0-gm-per-engine item 1) - GLM's disk save line with its
+    position count (same count rule) or DS4's "wrote a conversation to" line (no count: any write inside the
+    conversation's own window counts - the mark is taken before its last turn).  The matched line, or None
+    when it never came.  `mark` is taken before the conversation's last (needle) turn, so the save that lands
     after it is in the scanned text from the first poll."""
     end = time.time() + timeout
     while time.time() < end:
@@ -193,6 +256,11 @@ def wait_saved(logs: Logs, mark: tuple, expected: int, timeout: float):
         for m in CRB.TURN_SAVE_RE.finditer(text):
             if int(m.group(2)) >= expected - 256:
                 return m.group(0)
+        for m in GLM_SAVE_RE.finditer(text):
+            if int(m.group(1)) >= expected - 256:
+                return m.group(0)
+        for m in DS4_SAVE_RE.finditer(text):
+            return m.group(0)
         time.sleep(2.0)
     return None
 
@@ -295,12 +363,127 @@ def grow_and_check(port: int, model: str, tag: int, goal: int, a, logs: Logs) ->
                         f"(finish=stop, {len(text)} chars)"), expected, mark
 
 
+class ServerProc:
+    """The install's own server.py on the gate's port (the long-ctx tool and the prepare tool share it, the plan
+    p0-gm-per-engine item 2): started in its own process group, waited for until /health answers (load_timeout
+    seconds), stopped with SIGTERM to the group (SIGKILL when it does not come down).  The server's stdout goes
+    to `out` - appended across restarts: the restart's lines follow the first engine's."""
+
+    def __init__(self, root: pathlib.Path, argv: list, port: int, load_timeout: float, out):
+        self.root, self.argv, self.port = root, argv, port
+        self.load_timeout, self.out = load_timeout, out
+        self.p = None
+
+    def start(self):
+        """serve/server.py up and healthy (SystemExit-free: a RuntimeError says why)."""
+        self.p = subprocess.Popen(self.argv, cwd=str(self.root), stdout=self.out, stderr=subprocess.STDOUT,
+                                  start_new_session=True, env=dict(os.environ, SAGUARO_NO_BROWSER="1"))
+        t0 = time.time()
+        while True:
+            if self.p.poll() is not None:
+                raise RuntimeError(f"the server exited ({self.p.returncode}); see {self.out.name}")
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=5) as r:
+                    if r.status == 200:
+                        return
+            except (urllib.error.URLError, OSError):
+                pass
+            if time.time() - t0 > self.load_timeout:
+                raise RuntimeError(f"not ready in {self.load_timeout:.0f} s; see {self.out.name}")
+            time.sleep(2)
+
+    def stop(self):
+        p, self.p = self.p, None
+        if p is None:
+            return
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass                       # (already gone: its exit is the run's verdict, not the stop's)
+        try:
+            p.wait(timeout=90)
+        except Exception:              # noqa: BLE001 - TimeoutExpired or a signal's race: force it down
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+
+
+def copied_config(cfg: dict, family: str, work: pathlib.Path, port: int) -> tuple:
+    """The run's config (the plan p0-gm-per-engine item 2: the prepare tool and the check tool copy it the same
+    way): the production config with only its port, log and the engine's saved-conversation folder moved to the
+    work folder (served_smoke's rule - the test server never writes the install's production state) and the
+    api_key popped (the test server is local, on its own port: no key to send, none to print).  The caller's
+    config is not touched (the args and env lists are copied).  (cfg, note) - note is move_session_folder's
+    NOTE, when there is one."""
+    cfg = dict(cfg)
+    for key in ("args", "env"):
+        if isinstance(cfg.get(key), (list, dict)):
+            cfg[key] = type(cfg[key])(cfg[key])
+    cfg.update(port=port, log=str(work / "server.log"))
+    cfg.pop("api_key", None)
+    return cfg, move_session_folder(cfg, family, work)
+
+
+def load_prepared(path: pathlib.Path, family: str, cfg_ctx: int | None) -> tuple:
+    """The per-release saved conversation (the plan p0-gm-per-engine item 2): the artifact folder tools/
+    prepare_long_session.py wrote once per release per host - session.json (the manifest: the conversation's
+    history, its needle, the target it was grown to) + sessions/ (the engine's saved-conversation files) -
+    read and checked against this run.  (manifest, err): err says why the artifact cannot serve this config
+    (missing, malformed, another engine's, grown to another context), manifest the checked artifact."""
+    manifest_path = path / "session.json"
+    if not manifest_path.is_file():
+        return None, (f"the prepared session {path} has no session.json: it is not a prepared session folder "
+                      f"(tools/qwen4/prepare_long_session.py writes one)")
+    try:
+        m = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return None, f"the prepared session's session.json cannot be read: {e}"
+    if not isinstance(m, dict) or m.get("format") != "saguaro-longctx-session":
+        return None, "the prepared session's session.json is not a saguaro-longctx-session manifest"
+    if m.get("version") != 1:
+        return None, f"the prepared session's format version is {m.get('version')!r}, this tree reads 1"
+    if m.get("needle") != NEEDLE:
+        return None, (f"the prepared session's needle is {m.get('needle')!r}, this tree plants {NEEDLE!r}: "
+                      f"re-run tools/qwen4/prepare_long_session.py")
+    if m.get("family") != family:
+        return None, (f"the prepared session was made for the {m.get('family')!r} engine, this config is "
+                      f"{family!r}: re-run prepare_long_session.py for this config")
+    if not isinstance(m.get("hist"), list) or not m.get("hist"):
+        return None, "the prepared session carries no conversation history"
+    if not isinstance(m.get("target"), int) or m["target"] <= 0:
+        return None, "the prepared session carries no token target"
+    if cfg_ctx is not None and m["target"] != cfg_ctx:
+        return None, (f"the prepared session was grown to {m['target']} tokens, this config's --max-context is "
+                      f"{cfg_ctx}: re-run tools/qwen4/prepare_long_session.py (the artifact proves one "
+                      f"configured context)")
+    return m, None
+
+
+def seed_sessions(prepared: pathlib.Path, work: pathlib.Path) -> str:
+    """The prepared session's saved-conversation files into the run's session folder (before the server starts:
+    the engine reads its folder at start), returning the number of entries copied."""
+    src = prepared / "sessions"
+    dst = work / "sessions"
+    dst.mkdir(parents=True, exist_ok=True)
+    n = 0
+    if src.is_dir():
+        for p in sorted(src.iterdir()):
+            if p.is_file():
+                shutil.copy2(p, dst / p.name)
+                n += 1
+    return n
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2])
-    ap.add_argument("--config", type=pathlib.Path, required=True, help="a setup-written Qwen4 config (the "
-                                                                       "host's production config: its "
-                                                                       "--max-context is the context to prove)")
+    ap.add_argument("--config", type=pathlib.Path, required=True, help="a setup-written production config - "
+                                                                       "Qwen4/QFN, DS4 or GLM (the host's "
+                                                                       "production config: its --max-context is "
+                                                                       "the context to prove; the engine is read "
+                                                                       "from the config and named in the output)")
     ap.add_argument("--python", default=sys.executable, help="the server's Python (the setup's venv)")
     ap.add_argument("--port", type=int, default=8091)
     ap.add_argument("--work", type=pathlib.Path, default=None)
@@ -319,31 +502,59 @@ def main() -> int:
                     help="seconds a conversation's turn save may take to reach the session folder (the serve "
                          "path's write-behind delay)")
     ap.add_argument("--seed", type=int, default=11, help="the filler's seed: same seed, same traffic")
+    ap.add_argument("--prepared-session", type=pathlib.Path, default=None, metavar="DIR",
+                    help="the per-release saved conversation (the plan p0-gm-per-engine item 2): the artifact "
+                         "folder tools/qwen4/prepare_long_session.py wrote once per release per host (session."
+                         "json + sessions/).  With it, the max_context conversation is NOT grown live - it is "
+                         "restored from the saved file and its needle checked (the 1M read is paid once, here) "
+                         "and the restore item covers the grown 200K conversation alone.  Without it the "
+                         "max_context conversation grows live, as before (the step NOTEs it)")
     ap.add_argument("--dry-run", action="store_true", help="print the plan only; no HTTP, no server")
     a = ap.parse_args()
     root = a.root.resolve()
-    work = a.work or pathlib.Path(tempfile.mkdtemp(prefix="qwen4-longctx-"))
+    work = a.work or pathlib.Path(tempfile.mkdtemp(prefix="longctx-"))
     work.mkdir(parents=True, exist_ok=True)
     cfg = json.loads(a.config.read_text(encoding="utf-8"))   # (only the port, the log and the saved conversations moved)
-    cfg.update(port=a.port, log=str(work / "server.log"))
-    cfg.pop("api_key", None)   # (the test server is local, on its own port: no key to send, none to print)
-    if "--session-dir" in cfg["args"][:-1]:
-        cfg["args"][cfg["args"].index("--session-dir") + 1] = str(work / "sessions")
-    cfg_path = work / "qwen4-longctx.json"
+    family = MQ.family_of(cfg)
+    label = RG.longctx_engine_label(family)
+    cfg, note = copied_config(cfg, family, work, a.port)
+    if note:
+        print(note)
+    cfg_path = work / "longctx.json"
     server = [a.python, str(root / "serve" / "server.py"), "--config", str(cfg_path), "--port", str(a.port),
               "--host", "127.0.0.1"]
+    print(f"engine: {family} ({label}): config {a.config}")
+    print(RG.longctx_impossible_skip())
+    # the per-release saved conversation (the plan p0-gm-per-engine item 2): checked against this config before
+    # the server starts - a wrong or stale artifact fails the run here, never silently grows past it
+    prepared = None
+    if a.prepared_session is not None:
+        cfg_ctx0 = read_max_context(cfg.get("args") or [])
+        prepared, why = load_prepared(a.prepared_session.resolve(), family, cfg_ctx0)
+        if prepared is None:
+            print(f"FAIL prepared-session: {why}")
+            return 1
+        n = seed_sessions(a.prepared_session.resolve(), work)
+        print(f"prepared session: {a.prepared_session} ({prepared['target']} tokens, {len(prepared['hist'])} "
+              f"messages, {n} session file(s) seeded into {work / 'sessions'}) - the max_context conversation "
+              f"is restored from it, not grown live")
     print(f"work {work}\nconfig: {json.dumps(cfg)}\nserver: {' '.join(server)}")
     if a.dry_run:
         print("the plan (dry run - nothing sent):")
-        print(f"  items:       grow-200k (~{a.long_tokens} tokens), grow-ctx (the configured --max-context), "
-              f"restore (restart + continue each), pair (2 x ~{a.pair_tokens} at once)")
+        if prepared is not None:
+            print(f"  items:       grow-200k (~{a.long_tokens} tokens), ctx-file (the prepared "
+                  f"{prepared['target']}-token conversation restored from the saved file), restore (restart + "
+                  f"continue grow-200k), pair (2 x ~{a.pair_tokens} at once)")
+        else:
+            print(f"  items:       grow-200k (~{a.long_tokens} tokens), grow-ctx (the configured --max-context), "
+                  f"restore (restart + continue each), pair (2 x ~{a.pair_tokens} at once)")
         print(f"  growth:      agent-style turns of ~{a.turn_tokens}-token tool results, every answer appended "
               f"as answered; the needle {NEEDLE!r} planted in the first turn, checked in the last")
         print(f"  verdicts:    release_gate's own - longctx_refusal_lines / longctx_answer_verdict / "
               f"longctx_needle_verdict / longctx_restore_lines")
         return 0
     cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
-    if "--session-dir" not in cfg["args"][:-1]:
+    if family == "qfn" and "--session-dir" not in (cfg.get("args") or [])[:-1]:
         print("FAIL config: the config has no --session-dir - the restore item cannot run (the host's "
               "production config must carry it: the gate proves the restore path)")
         return 1
@@ -354,37 +565,8 @@ def main() -> int:
         return 1
     logs = Logs(work)
     out_f = open(work / "server.out", "ab")   # (append: the restart's lines follow the first engine's)
-    srv: dict = {}
-
-    def start():
-        """serve/server.py up and healthy (SystemExit-free: a RuntimeError says why)."""
-        p = subprocess.Popen(server, cwd=str(root), stdout=out_f, stderr=subprocess.STDOUT,
-                             start_new_session=True, env=dict(os.environ, SAGUARO_NO_BROWSER="1"))
-        srv["p"] = p
-        t0 = time.time()
-        while True:
-            if p.poll() is not None:
-                raise RuntimeError(f"the server exited ({p.returncode}); see {work / 'server.out'}")
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{a.port}/health", timeout=5) as r:
-                    if r.status == 200:
-                        return
-            except (urllib.error.URLError, OSError):
-                pass
-            if time.time() - t0 > a.load_timeout:
-                raise RuntimeError(f"not ready in {a.load_timeout:.0f} s; see {work / 'server.out'}")
-            time.sleep(2)
-
-    def stop():
-        p = srv.pop("p", None)
-        if p is None:
-            return
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-            p.wait(timeout=90)
-        except Exception:   # noqa: BLE001
-            os.killpg(p.pid, signal.SIGKILL)
-            p.wait()
+    srv = ServerProc(root, server, a.port, a.load_timeout, out_f)
+    start, stop = srv.start, srv.stop
 
     results = []
     try:
@@ -411,11 +593,14 @@ def main() -> int:
         if goal_pair < a.pair_tokens:
             print(f"NOTE the host's context is {ctx}: the pair's conversations are clamped to it (the plan's "
                   f"floor is {a.pair_tokens})")
-        # ---- grow-200k and grow-ctx: one conversation each, grown in agent-style turns, the needle checked,
-        # its turn save waited for before the next one grows (the wait's window stays that conversation's
-        # alone: a deeper later conversation's saves would match its count otherwise)
+        # ---- grow-200k: one conversation grown in agent-style turns, the needle checked, its turn save waited
+        # for (the wait's window stays that conversation's alone: a deeper later conversation's saves would
+        # match its count otherwise).  The max_context conversation: grown live (grow-ctx), or - with the
+        # per-release saved file (the plan p0-gm-per-engine item 2) - restored from it (ctx-file): the needle
+        # turn proves the engine holds and answers the configured context, the 1M read is paid once, here.
         convs: dict = {}
-        for name, tag, goal in (("grow-200k", 0, goal_a), ("grow-ctx", 1, ctx)):
+
+        def grow_item(name: str, tag: int, goal: int):
             t1 = time.time()
             ok, hist, why, expected, mark = grow_and_check(a.port, model, tag, goal, a, logs)
             convs[name] = {"hist": hist, "expected": expected, "mark": mark, "saved": None}
@@ -426,11 +611,40 @@ def main() -> int:
                 if convs[name]["saved"] is None:
                     print(f"NOTE {name}: the conversation's turn save had not reached the session folder in "
                           f"{a.save_timeout:.0f} s (the restore item reports it)", flush=True)
-        # ---- restore: the server restarts, each grown conversation is continued one turn from
-        # --session-dir - the needle recalled and the restore's own lines in the log (a turn with none re-read
-        # the prompt from 0: the RCA's failure lives in it)
+
+        grow_item("grow-200k", 0, goal_a)
+        if prepared is None:
+            grow_item("grow-ctx", 1, ctx)
+        else:
+            t1 = time.time()
+            mark = logs.sizes()
+            nwhy, _text, nerr, _pt, _ct = needle_turn(a.port, model, prepared["hist"], a)
+            restored = RG.longctx_restore_lines(logs.text_since(mark))
+            if nerr is not None:
+                why = f"the prepared conversation's request failed: {nerr[:200]}"
+                ok = False
+            elif nwhy is not None:
+                why = f"the needle turn: {nwhy}"
+                ok = False
+            elif not restored:
+                why = ("the answer came back (finish=stop, the needle recalled) but the log carries no restore "
+                       "line - the prepared conversation was re-read from 0, not restored from the saved file")
+                ok = False
+            else:
+                why = (f"the prepared {prepared['target']}-token conversation restored from the saved file and "
+                       f"recalled the needle in {time.time() - t1:.0f} s; the log's restore lines: "
+                       f"{restored[0][:120]}")
+                ok = True
+            results.append(ok)
+            print(f"{'PASS' if ok else 'FAIL'} ctx-file: {why}", flush=True)
+        # ---- restore: the server restarts, the grown conversation(s) are continued one turn from the engine's
+        # saved-conversation folder - the needle recalled and the restore's own lines in the log (a turn with
+        # none re-read the prompt from 0: the RCA's failure lives in it).  With the prepared file the max_context
+        # conversation's restore-from-disk is the ctx-file item above (the 1M read is paid once, there), so the
+        # restart restores the grown 200K conversation alone.
         pending: dict = {}
-        for name in ("grow-200k", "grow-ctx"):
+        restore_names = ("grow-200k",) if prepared is not None else ("grow-200k", "grow-ctx")
+        for name in restore_names:
             c = convs[name]
             if c["expected"] is None:
                 results.append(False)
@@ -448,7 +662,7 @@ def main() -> int:
             stop()
             start()
             restart_mark = logs.sizes()
-            for name in ("grow-200k", "grow-ctx"):
+            for name in restore_names:
                 c = pending.get(name)
                 if c is None:
                     continue
@@ -464,7 +678,8 @@ def main() -> int:
                 elif not restored:
                     why = ("the answer came back (finish=stop, the needle recalled) but the log carries no "
                            "restore line since the restart - the conversation was re-read from 0, not restored "
-                           "from --session-dir (the RCA's failure lives in the restore path)")
+                           "from the engine's saved-conversation folder (the RCA's failure lives in the "
+                           "restore path)")
                     ok = False
                 else:
                     why = (f"the needle recalled in {time.time() - t2:.0f} s; the log's restore lines: "
@@ -497,14 +712,14 @@ def main() -> int:
         else:
             results.append(True)
             print('PASS refusals: no EngineOutOfVram / EngineOutOfRam / "no free memory" / "could not hold" '
-                  "/ slot-budget / BADM-ram-solo line over the whole run", flush=True)
+                  "/ slot-budget / BADM-ram-solo / DS4-GLM elastic line over the whole run", flush=True)
     except Exception as e:   # noqa: BLE001 - the run's own failure is the step's verdict
         results.append(False)
         print(f"FAIL run: {type(e).__name__}: {e}")
     finally:
         stop()
         out_f.close()
-    print(f"long-ctx: {'PASS' if results and all(results) else 'FAIL'} "
+    print(f"long-ctx [{family}]: {'PASS' if results and all(results) else 'FAIL'} "
           f"({sum(1 for r in results if r)}/{len(results)}; logs in {work})")
     return 0 if results and all(results) else 1
 
