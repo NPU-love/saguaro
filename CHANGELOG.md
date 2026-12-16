@@ -19,40 +19,34 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.10-rc5 (unreleased)
+### Saguaro 1.3.10 (2026-12-16)
 
-- **Changed: a configured context the box's RAM cannot guarantee for every conversation at once is a warning at
-  load, not a refusal.** The load line gives the numbers and the context the RAM holds for all conversations
-  together; the server starts as before. Refusing such a config, with an explicit override, comes with 1.4's memory
-  accounting.
-- **Fixed: one conversation could be charged twice for VRAM** when its next turn came back for the batch slot that
-  still held its last turn: the slot's old copy now gives way first (saved, then released), so a long conversation
-  on a single 24 GB card keeps growing instead of being refused around 180K tokens.
+- **Fixed: a long conversation within `--max-context` could be refused for lack of VRAM** ("the GPU had no free
+  memory for this request", "no VRAM is left for this request's context"; seen on a 24 GB P40 at about 164K and
+  180K tokens with Qwen4). Three causes, all fixed:
+  - a conversation's K/V had two owners: the solo session kept its VRAM while its batch slot was sized, and a slot
+    still holding the conversation's last turn was not asked to give way. Each conversation now has one owner, and a
+    slot's old copy is saved and released before the next turn's memory check;
+  - the conversation's own context backing (the follow pools' page tables and pooled keys, the block-score scratch,
+    the RoPE rows) asked the expert cache for room only when the card was quiet, which it never is during a read or
+    beside another chat. It now takes the whole shortfall from the expert cache, down to its working minimum (an
+    evicted expert computes from the RAM tier: slower, never wrong);
+  - a request that needs room now waits while the expert cache gives way and is then answered. The request-time
+    memory refusal is gone; only "context too long" and device faults end a request. The DeepSeek and GLM expert
+    caches also give way past the room sized at load.
+  Measured on a single 24 GB P40: one conversation grown in agent-style turns past 360K tokens with no refusal.
+- **New: the load checks the configured context against the box's RAM.** The load line says whether every
+  conversation's K/V at `--max-context` fits the RAM at once, and if not, the context the RAM holds for all of them
+  together. In 1.3.x this is a warning and the server starts as before; refusing such a config, with an explicit
+  override, comes with 1.4's memory accounting.
 - **Fixed (Mac): a long conversation could be refused at about half its configured context** once the engine's
   memory passed its footprint cap. The K/V now grows past the cap up to `--max-context` (macOS compresses and swaps,
   slower, not stopped), and the load checks that every slot's K/V at the configured context can be mapped, failing
   at load with the numbers if it cannot.
-- **The release gate's long-context step:** the last growth turn now lands inside the configured context, and the
-  recall question runs with thinking off so its short answer budget cannot run out.
-- **Fixed: a long conversation within `--max-context` could be refused with "the GPU had no free memory for this
-  request"** (seen on a 24 GB P40 at ~164K tokens, Qwen4). A conversation's K/V now has one owner: the solo
-  session's VRAM is released before its batch slot is sized, so it is no longer charged twice. A request that needs
-  room waits while the expert cache gives way and is then answered; the request-time memory refusal is gone (only
-  "context too long" and device faults end a request). The DeepSeek and GLM expert caches also give way beyond the
-  room sized at load.
-- **Fixed: a ~180K-token conversation on a 24 GB P40 was still refused at the first 1.3.10 candidate** ("no VRAM is left for this
-  request's context (180268 tokens)", Qwen4, with the K/V already in the pinned host tier): the conversation's own
-  context backing - the VRAM-side arrays that grow with it (the follow pools' page tables and pooled keys, the
-  block-score scratch, the RoPE rows) - asked the expert cache for room only when the card was "quiet", and a read
-  in flight or a second conversation decoding is never quiet. That relief now gives the cache the whole shortfall
-  down to its working minimum (an evicted expert computes from the RAM tier - slower, never wrong, never refused),
-  while the routine gives keep their quiet gate and floor. And the configured `--max-context` is now guaranteed at
-  load: a streamed conversation's pinned K/V copy grows with the conversation, so the load proves the box's RAM can
-  pin the sessions' whole-context copies before anything serves - a box that cannot hold its configured context
-  rejects the config at load with the numbers and the context it does hold, never a conversation mid-answer.
 - **The release gate has a long-context step on every host**: one conversation grown in agent-style turns to 200K
   tokens, one to the configured maximum, both restored from disk and continued, and two long conversations at once.
-  Any refusal or truncation fails the gate.
+  The last growth turn lands inside the configured context and the recall question runs with thinking off. Any
+  refusal or truncation fails the gate.
 - **Every engine target carries a build stamp**: one hash of everything the target is built from - every source,
   header, included `.cu` and CMake file of its tree, plus the build's options and toolkit version - compiled into
   the binary, printed on its first load line, shown in `/health` (`engine_stamp`) and written to
