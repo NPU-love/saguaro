@@ -222,6 +222,15 @@ class GateTest(unittest.TestCase):
         self.assertEqual(why, "")
         self.assertIn("single-card", note)
 
+    def test_paul_is_known_single_card(self):
+        # N3 (REVIEW-RESULT): paul is in the vendor table (a single P40, ARCH 17/15.1) and must be in the card
+        # table too, or a run naming no gpu list would skip with the untruthful "the host is unknown" note.
+        self.assertEqual(set(G.HOST_VENDORS), set(G.HOST_CARDS))
+        why, note = G.clocks_refusal({"exe": "bin/saguaro-qfn"}, "paul", unlocked)
+        self.assertEqual(why, "")
+        self.assertIn("single-card", note)
+        self.assertNotIn("unknown", note)
+
     def test_clocks_skipped_when_vendor_unknown(self):
         why, note = G.clocks_refusal({"exe": "bin/saguaro-glm"}, "somebox", unlocked)
         self.assertEqual(why, "")

@@ -63,8 +63,10 @@ PENDING_WHY = {
 
 # The known card boxes and what each one's cards are (bench/card-138/ports.py's HOSTS, the same facts): the
 # clock-lock check needs the vendor (NVIDIA only - PERF-6) and, when the config names no cards, the card count.
+# Every box the vendor table knows must have a card count too (N3/REVIEW-RESULT): a box missing from HOST_CARDS
+# would fall to the "host is unknown" note though its vendor is known - paul is the single P40 ("idle only").
 HOST_VENDORS = {"mangonel": "nvidia", "p40": "nvidia", "paul": "nvidia", "mortar": "amd", "mac": "apple"}
-HOST_CARDS = {"mangonel": 4, "p40": 1, "mortar": 1, "mac": 1}
+HOST_CARDS = {"mangonel": 4, "p40": 1, "paul": 1, "mortar": 1, "mac": 1}
 
 
 # ------------------------------------------------------------------------------------------------ the tree stamp
