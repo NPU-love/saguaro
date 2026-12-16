@@ -42,11 +42,15 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   install's card reaches the HIP check's lone-card branch. Also: a card that no longer drives the display (the
   monitor moved to the iGPU) - a setup again with `--yes` keeps the old `--vram-reserve-mib` (keep_args), no
   silent change, and the setup line says when the detected display state would now give a different reserve
-  (3072 desktop vs 512 headless) and how to apply it (`--vram-reserve-mib N`), in every setup whose keep keeps a
-  reserve (GLM, DeepSeek, ERNIE, MiniMax, Hy4-Flash, Ling). Tests: the setup again on a one-card HIP config with
+  (3072 desktop vs 512 headless) and how to apply it, in every setup whose keep keeps a reserve (GLM, DeepSeek,
+  ERNIE, MiniMax, Hy4-Flash, Ling) - and only then: a figure the setup writes itself (Hy4-Flash's measured 4x-T4
+  layout, a fresh setup) is not a kept reserve and says nothing. Ling's APU is the one exception to the rule's
+  figure - its reserve is deliberately RAM-based (max(8 GB, 10%)), not the display rule's - so its setups stay
+  silent, and where Ling does keep a hand-set `--reserve-gb` the line names that flag, not `--vram-reserve-mib`
+  (saguaro-ling's engine has no such setting). Tests: the setup again on a one-card HIP config with
   `--yes` (no flag, and `--gpu 0`), a two-card one, and the CUDA paths unchanged (`tools/test_maya_hip`,
   `tools/test_setup_qwen4`); the kept-reserve notice and its silence (`tools/test_setup_ds4`,
-  `tools/test_setup_mm3`, `tools/test_maya_prefill`).
+  `tools/test_setup_mm3`, `tools/test_maya_prefill`, `tools/test_setup_hy4`, `tools/test_setup_ling`).
 
 ### Saguaro 1.3.9 (2026-12-14)
 
