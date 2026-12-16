@@ -227,10 +227,11 @@ class TestLogMode(unittest.TestCase):
             rc = AG.main([str(self.tagged.path), "--family", "qwen4", "--json"])
         self.assertEqual(rc, 0)
         data = json.loads(out.getvalue())
-        self.assertEqual(data["pooled"]["n"], 3)
-        self.assertAlmostEqual(data["pooled"]["p50"], 80.0)
-        self.assertEqual(data["by_family"]["qwen4"]["n"], 3)
-        self.assertGreaterEqual(data["proposed_recent_s"], data["pooled"]["p90"])
+        self.assertEqual(data["pooled"]["pooled"]["n"], 3)
+        self.assertAlmostEqual(data["pooled"]["pooled"]["p50"], 80.0)
+        self.assertEqual(data["pooled"]["by_family"]["qwen4"]["n"], 3)
+        self.assertEqual(len(data["inputs"][0]["gaps"]), 3)     # the raw gaps ride along for cross-run pooling
+        self.assertGreaterEqual(data["proposed_recent_s"], data["pooled"]["pooled"]["p90"])
 
     def test_window_keeps_the_recent_gaps_only(self):
         # the +300 end is 5 minutes after the +0 one: a 1-minute window from the newest end keeps only the last
@@ -290,15 +291,50 @@ class TestTurnsMode(unittest.TestCase):
         gaps, _ = AG.gaps_from_records(recs, {}, None)
         self.assertEqual([g.gap for g in gaps if g.end == epoch(2)], [98.0])
 
-    def test_main_with_client_log_positional(self):
+    def test_main_with_client_log(self):
         out = io.StringIO()
         with redirect_stdout(out):
-            rc = AG.main([str(self.client.path), "--turns", str(self.turns.path)])
+            rc = AG.main([str(self.turns.path), "--client-log", str(self.client.path)])
         self.assertEqual(rc, 0)
         text = out.getvalue()
         self.assertIn("opencode", text)
         self.assertIn("hermes", text)
         self.assertIn("client kinds joined for 3 conversation(s)", text)
+
+    def test_second_input_pools_with_the_first(self):
+        other = TempFile("deepseek-turns.jsonl", "\n".join([
+            turn(1, epoch(0), epoch(10), model="deepseek-v41-flash", api="openai"),
+            turn(1, epoch(40), epoch(50), model="deepseek-v41-flash", api="openai"),
+            "",
+        ]))
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = AG.main([str(self.turns.path), str(other.path), "--json"])
+            self.assertEqual(rc, 0)
+            d = json.loads(out.getvalue())
+            self.assertEqual(len(d["inputs"]), 2)
+            self.assertEqual(d["pooled"]["pooled"]["n"], 5)          # the first file's four gaps + the second's one
+            fams = d["pooled"]["by_family"]
+            self.assertEqual(fams["qwen4"]["n"], 3)                  # conv 1, 3, 5 of the first file
+            self.assertEqual(fams["deepseek"]["n"], 2)               # conv 2 of the first + the second file's one
+            self.assertGreaterEqual(d["proposed_recent_s"], d["pooled"]["pooled"]["p90"])
+        finally:
+            other.cleanup()
+
+    def test_a_refused_input_does_not_stop_the_rest(self):
+        untagged = TempFile("untagged.log", UNTAGGED_LOG)
+        err = io.StringIO()
+        out = io.StringIO()
+        try:
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = AG.main([str(untagged.path), str(self.turns.path), "--json"])
+            self.assertEqual(rc, 0)
+            self.assertIn("carrying a conversation identity", err.getvalue())
+            self.assertEqual(json.loads(out.getvalue())["pooled"]["pooled"]["n"], 4)
+            self.assertEqual(len(json.loads(out.getvalue())["failures"]), 1)
+        finally:
+            untagged.cleanup()
 
     def test_jsonl_positional_is_the_records(self):
         out = io.StringIO()
@@ -324,11 +360,11 @@ class TestTurnsMode(unittest.TestCase):
         with redirect_stdout(out):
             AG.main([str(self.turns.path), "--days", "0.0001", "--json"])
         d = json.loads(out.getvalue())
-        self.assertEqual(d["pooled"]["n"], 1)
+        self.assertEqual(d["pooled"]["pooled"]["n"], 1)
         out2 = io.StringIO()
         with redirect_stdout(out2):
             AG.main([str(self.turns.path), "--json"])
-        self.assertEqual(json.loads(out2.getvalue())["pooled"]["n"], 4)
+        self.assertEqual(json.loads(out2.getvalue())["pooled"]["pooled"]["n"], 4)
 
 
 if __name__ == "__main__":

@@ -3,9 +3,9 @@
 from a reply's end to the SAME conversation's next request, p50 / p90 / p99 and n per model family and per client
 kind, over the last N days the data covers (default 14).  The rounded p90 is the proposed MEM-7 `recent_s`.
 
-    python3 tools/measure/agent_gaps.py <server.log>            [--days 14] [--family NAME] [--json]
-    python3 tools/measure/agent_gaps.py <turns.jsonl>           [--days 14] [--client-log server.log] [--json]
-    python3 tools/measure/agent_gaps.py <server.log> --turns <turns.jsonl> [--client-log <server.log>]
+    python3 tools/measure/agent_gaps.py <server.log | turns.jsonl> [...] [--days 14] [--json]
+    python3 tools/measure/agent_gaps.py mangonel.log mortar.log                  # each over its own last 14 days
+    python3 tools/measure/agent_gaps.py a-turns.jsonl b-turns.jsonl --client-log a.log --client-log b.log
 
 A gap needs two facts per request - when its reply ended and when the next request of the same conversation
 arrived - and a conversation identity to pair them by.  The two sources give them differently:
@@ -30,14 +30,21 @@ arrived - and a conversation identity to pair them by.  The two sources give the
               next record of the same conversation's `time` minus this record's `end` - no subtraction of a
               rounded duration, the clocks are the server's own.  Bench turns (source "bench") are left out.
 
-  --client-log  the server log to read client identities from: its "[saguaro] conv N: new conversation from
+  --client-log  a server log to read client identities from: its "[saguaro] conv N: new conversation from
               <api>: user-agent=... x-session-id=..." lines (serve/server.py, SAGUARO_LOG_CLIENT_META=1) name
               each NEW conversation's client; the User-Agent decides the kind (opencode / hermes / claude-code /
-              web-ui for a browser / the tool's own name), else the record's route (web -> web-ui).  Only turns
-              mode takes it - the log's conv tags are history hashes, not the conversation ids the records and
-              the new-conversation lines share.  Conversations the log never named fall back to their route.
+              web-ui for a browser / the tool's own name), else the record's route (web -> web-ui).  Only turn
+              records inputs take one - the log's conv tags are history hashes, not the conversation ids the
+              records and the new-conversation lines share - and the i-th --client-log pairs with the i-th
+              .jsonl given (a conversation id names one server's conversation only).  Conversations the log
+              never named fall back to their route.
 
-Read-only over both files: opened, never written; no request is sent, nothing is restarted.  The window is
+Several files may be given (D-027 wants mangonel + mortar in one window): each is measured over its own last
+--days, and the gaps pool for the final per-family / per-client / pooled numbers - the proposed recent_s is the
+POOLED p90 rounded up to 30 s.  A file the tool cannot pair (an untagged log, an empty records file) is refused
+on stderr by name and the rest go on; the exit is 2 only when nothing was measured.
+
+Read-only over every file given: opened, never written; no request is sent, nothing is restarted.  The window is
 --days (default 14) back from the newest gap's end in the data (a stale log measures its own last days, not
 today's); the coverage the data actually spans is reported.  Gaps are kept whole - an error- or cancel-ended
 turn's next request is a real gap too; --finish stop,length narrows the turn set in turns mode (and the done
@@ -329,7 +336,7 @@ def render(title: str, source: str, window: dict, stats: dict, by_family: dict, 
         out.append(f"data: {window['from']} - {window['to']} (the data spans {window['span_days']:.1f} days)")
         out.append(f"window: --days {window['days']:g}, the last {window['days']:g} ending at the newest gap "
                    f"({window['used_to']})")
-    out.append(f"gaps: n={pooled['n']} over {stats['convs']} conversation(s)"
+    out.append(f"gaps: n={pooled['n']}" + (f" over {stats['convs']} conversation(s)" if "convs" in stats else "")
                + "".join(f", {k}={v}" for k, v in stats.items() if k != "convs" and v))
     for head, table in (("per model family", by_family), ("per client kind", by_kind)):
         out += ["", head + ":"]
@@ -361,54 +368,46 @@ def group_by(gaps: list[Gap], key) -> dict:
 
 # ---- main ----------------------------------------------------------------------------------------------------------
 
-def run(args) -> int:
+def measure_one(path: str, client_log: str | None, args) -> tuple[dict | None, str | None]:
+    """One input file's gaps over its own last --days.  (the result dict, None) or (None, the refusal's reason)."""
     notes: list[str] = []
-    source = ""
-    coverage: tuple = (None, None)          # the data's own first / last timestamp, for the report's header
-    if args.turns:
-        tpath = Path(args.turns)
-        recs = read_turns(tpath)
-        kinds = read_client_log(args.client_log) if args.client_log else {}
-        gaps, stats = gaps_from_records(recs, kinds, set(args.finish.split(",")) if args.finish else None)
-        source = f"turn records {tpath} ({len(recs)} server turns" \
-                 + (f", client log {args.client_log}" if args.client_log else "") + ")"
+    p = Path(path)
+    finish = set(args.finish.split(",")) if args.finish else None
+    if p.suffix == ".jsonl":
+        recs = read_turns(p)
         if not recs:
-            print(f"{tpath}: no turn records (an empty file, or none this tool reads: bench turns are left out)",
-                  file=sys.stderr)
-            return 2
+            return None, (f"{p}: no turn records (an empty file, or none this tool reads: bench turns are "
+                          "left out)")
+        kinds = read_client_log(client_log) if client_log else {}
+        gaps, stats = gaps_from_records(recs, kinds, finish)
+        source = f"turn records {p} ({len(recs)} server turns)" \
+                 + (f", client log {client_log}" if client_log else "")
         stamps = [v for r in recs for v in (r.get("time"), r.get("end")) if v is not None]
-        if stamps:
-            coverage = (min(stamps), max(stamps))
-        if args.client_log and not kinds:
-            notes.append(f"{args.client_log} names no conversation (SAGUARO_LOG_CLIENT_META was off, or the log "
+        coverage = (min(stamps), max(stamps)) if stamps else (None, None)
+        if client_log and not kinds:
+            notes.append(f"{client_log} names no conversation (SAGUARO_LOG_CLIENT_META was off, or the log "
                          "covers none of these): every kind below is its route's")
-        elif args.client_log:
-            notes.append(f"client kinds joined for {len(kinds)} conversation(s) from {args.client_log}; the rest "
+        elif client_log:
+            notes.append(f"client kinds joined for {len(kinds)} conversation(s) from {client_log}; the rest "
                          "are their route's")
-        else:
+        elif not kinds:
             notes.append("no client log given: kinds are the routes (web -> web-ui); --client-log <server.log> "
                          "splits opencode / Hermes / claude-code out of the User-Agents")
         if any(r.get("schema") not in (None, 1) for r in recs):
             notes.append("a record carries a schema other than 1: its fields may not mean what this reads")
-        if args.family:                       # one model's records: the override names the family for all of them
-            for g in gaps:
-                g.family = args.family
     else:
-        lpath = Path(args.log)
-        facts = read_log(lpath)
-        coverage = (facts.first_ts, facts.last_ts)
-        finish = set(args.finish.split(",")) if args.finish else None
+        facts = read_log(p)
         tagged = [d for d in facts.dones if d.conv is not None]
         if not tagged:
-            print(f"{lpath}: {len(facts.dones)} done line(s), none carrying a conversation identity "
-                  "(no `[req ... conv ...]` tags - the build in this tree writes none, serve/logctx.py's tags() "
-                  "waits on a logctx.begin() serve/server.py does not call).  There is nothing to pair by: run "
-                  "the tool on the install's turn records instead (\"turn_log\": true in the config appends "
-                  "<this log's stem>-turns.jsonl beside it; serve/turn_record.py, docs/USING.md "
-                  "\"Per-turn records\").", file=sys.stderr)
-            return 2
-        gaps, stats = gaps_from_dones(facts.dones, args.family or family_of(lpath.name), finish)
-        source = f"server log {lpath}"
+            return None, (f"{p}: {len(facts.dones)} done line(s), none carrying a conversation identity "
+                          "(no `[req ... conv ...]` tags - the build in this tree writes none, serve/logctx.py's "
+                          "tags() waits on a logctx.begin() serve/server.py does not call).  There is nothing to "
+                          "pair by: run the tool on the install's turn records instead (\"turn_log\": true in "
+                          "the config appends <this log's stem>-turns.jsonl beside it; serve/turn_record.py, "
+                          "docs/USING.md \"Per-turn records\").")
+        gaps, stats = gaps_from_dones(facts.dones, args.family or family_of(p.name), finish)
+        source = f"server log {p}"
+        coverage = (facts.first_ts, facts.last_ts)
         if facts.tagged_lines and not tagged:
             notes.append("the log's tags carry no conv key (an old build?): its done lines stay unpairable")
         if facts.new_convs:
@@ -417,59 +416,91 @@ def run(args) -> int:
                          "hashes, not those ids: the kinds stay unknown here; --client-log over turn records "
                          "splits them")
         if not stats["convs"]:
-            print(f"{lpath}: no done line carries both a time and a conv tag", file=sys.stderr)
-            return 2
+            return None, f"{p}: no done line carries both a time and a conv tag"
+    if args.family:                       # one model's files: the override names the family for all of them
+        for g in gaps:
+            g.family = args.family
     if not gaps:
-        print(f"{source}: no gaps to measure (every conversation answered once, or the window holds none)",
-              file=sys.stderr)
-        return 2
-    ends = [g.end for g in gaps]
-    anchor = max(ends)
+        return None, f"{source}: no gaps to measure (every conversation answered once)"
+    anchor = max(g.end for g in gaps)
     kept = in_window(gaps, args.days, anchor)
     if not kept:
-        print(f"{source}: no gap ended within {args.days:g} days of {stamp_str(anchor)}", file=sys.stderr)
-        return 2
+        return None, f"{source}: no gap ended within {args.days:g} days of {stamp_str(anchor)}"
     span = (coverage[1] - coverage[0]) if coverage[0] is not None and coverage[1] is not None else 0.0
     window = {"from": stamp_str(coverage[0]), "to": stamp_str(coverage[1]), "days": args.days,
               "span_days": span / 86400.0, "used_to": stamp_str(anchor)}
-    by_family = group_by(kept, lambda g: g.family)
-    by_kind = group_by(kept, lambda g: g.kind)
-    pooled = bucket(kept)
+    return {"path": str(p), "source": source, "window": window, "stats": stats,
+            "by_family": group_by(kept, lambda g: g.family),
+            "by_kind": group_by(kept, lambda g: g.kind),
+            "pooled": bucket(kept), "notes": notes,
+            "gaps": [[g.end, g.gap, g.family, g.kind] for g in kept]}, None
+
+
+def run(args) -> int:
+    results: list[dict] = []
+    failures: list[str] = []
+    turns_seen = 0
+    for path in args.paths:
+        client_log = None
+        if path.endswith(".jsonl"):                 # the i-th --client-log pairs with the i-th records input
+            if turns_seen < len(args.client_log):
+                client_log = args.client_log[turns_seen]
+            turns_seen += 1
+        res, why = measure_one(path, client_log, args)
+        if res is None:
+            failures.append(why)
+        else:
+            results.append(res)
+    for why in failures:
+        print(why, file=sys.stderr)
+    if not results:
+        return 2
+    all_gaps = [Gap(*t) for r in results for t in r["gaps"]]
+    pooled_family = group_by(all_gaps, lambda g: g.family)
+    pooled_kind = group_by(all_gaps, lambda g: g.kind)
+    pooled = bucket(all_gaps)
     recent = propose_recent_s(pooled["p90"])
     if args.json:
-        print(json.dumps({"source": source, "window": window, "stats": stats, "by_family": by_family,
-                          "by_client_kind": by_kind, "pooled": pooled, "proposed_recent_s": recent,
-                          "notes": notes}, indent=1, default=str))
+        print(json.dumps({"inputs": results,
+                          "pooled": {"by_family": pooled_family, "by_client_kind": pooled_kind,
+                                     "pooled": pooled, "proposed_recent_s": recent},
+                          "proposed_recent_s": recent, "failures": failures}, indent=1, default=str))
         return 0
-    print(render("agent gaps - a reply's end to the same conversation's next request", source, window, stats,
-                 by_family, by_kind, pooled, recent, notes))
+    for r in results:
+        print(render("agent gaps - a reply's end to the same conversation's next request", r["source"],
+                     r["window"], r["stats"], r["by_family"], r["by_kind"], r["pooled"],
+                     propose_recent_s(r["pooled"]["p90"]), r["notes"]))
+        print()
+    head = ("pooled across the inputs - the proposed MEM-7 recent_s (D-027: one window for all families, the "
+            "rounded p90 of mangonel + mortar)") if len(results) > 1 else \
+        "pooled - the proposed MEM-7 recent_s"
+    print(render(head, " + ".join(r["path"] for r in results), {}, {}, pooled_family, pooled_kind, pooled,
+                 recent, failures and [f"{len(failures)} input(s) refused, above"] or []))
     return 0
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("log", nargs="?", help="the install's server log (*.log)")
-    ap.add_argument("--turns", help="a turn records JSONL (\"turn_log\" in the config; schema 1) - the records "
-                                    "carry the conversation ids the log's done lines lack")
-    ap.add_argument("--client-log", help="a server log to read client identities from (its new-conversation "
-                                         "lines, SAGUARO_LOG_CLIENT_META=1); turns mode only")
-    ap.add_argument("--days", type=float, default=14.0, help="the window's length in days, back from the newest "
-                                                             "gap's end in the data (default 14)")
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("paths", nargs="+", metavar="PATH",
+                    help="a server log (*.log) and/or a turn records JSONL; several may be given (mangonel's "
+                         "and mortar's): each is measured over its own last --days, and the gaps pool for the "
+                         "final numbers")
+    ap.add_argument("--client-log", action="append", default=[], metavar="SERVER.LOG",
+                    help="a server log to read client identities from (its new-conversation lines, "
+                         "SAGUARO_LOG_CLIENT_META=1), for turn records inputs: the i-th --client-log pairs "
+                         "with the i-th .jsonl given")
+    ap.add_argument("--days", type=float, default=14.0,
+                    help="the window's length in days, back from the newest gap's end in the data (default 14)")
     ap.add_argument("--family", help="the model family when the name does not say (a log's stem, a record's "
                                      "`model`)")
     ap.add_argument("--finish", help="only turns ending with these reasons (comma-separated: stop,length,error,"
                                      "cancel,disconnect); default: every reason")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
-    if not args.log and not args.turns:
-        ap.error("a server log or --turns PATH is needed")
-    if args.log and args.log.endswith(".jsonl") and not args.turns:
-        args.turns = args.log
-        args.log = None
-    if args.client_log and not args.turns:
-        ap.error("--client-log pairs with --turns (the log's conv tags are not the records' conversation ids)")
-    if args.turns and args.log and not args.client_log:
-        args.client_log = args.log      # the log given beside the records: read its client identities from it
+    n_jsonl = sum(1 for p in args.paths if p.endswith(".jsonl"))
+    if len(args.client_log) > n_jsonl:
+        ap.error("every --client-log pairs with a turn records (.jsonl) input")
     return run(args)
 
 
