@@ -2047,10 +2047,14 @@ console.log(JSON.stringify({
     def test_a_reading_row_shows_its_staging_and_the_new_tokens(self):
         # (was pinned as text over monitor.js in serve/test_read_heartbeat.py's EngineSideContract; P1 item 7:
         # the page's half of the U5 read heartbeat, run - the Now card's row for a reading chat says
-        # "staging · done / new" from the row's read_stage/read_done/read_new, live.read_states feeds the
-        # Prefill slot, and the old "cached · reading" sentence is gone from what the page draws.)
+        # "staging · done / new" from the row's read_stage/read_done/read_new (the figures the page really
+        # renders), live.read_states feeds the Prefill slot - a mostly-staging read shows "–" even with a
+        # prefill_tok_s to show - and the old "cached · reading" sentence is gone from what the page draws.
+        # The review's F4: the first cut read the fixture's read_states length (tautological); the row's
+        # rendered figures and the Prefill slot's consumption are what is asserted now.)
         got = self.node("""
 const mo = await import(web + "/monitor.js");
+const {compact} = await import(web + "/lib.js");
 const {html, render} = await import(web + "/preact.js");
 document.createElementNS = (ns, t) => el;
 document.createTextNode = (s) => ({nodeType: 3, nodeValue: s, data: s});
@@ -2071,7 +2075,7 @@ const m = {live: {
     {id: 3, api: "web", words: "staging read", turns: 1, context_used: 7000, priority: "normal"},
     {id: 4, api: "web", words: "writing chat", turns: 1, context_used: 900, priority: "normal"}],
   read_states: [{stage: "stage", done: 1200, new: 5600, reused: 90000}],
-  writing: 1, reading_n: 1, queued: 0},
+  writing: 1, reading_n: 1, queued: 0, prefill_tok_s: 4321},
  requests: [], requests_kept: 0,
  totals: {since: 1, requests: 1, prompt_tokens: 7000, reused: 0, output_tokens: 10,
           prompt_ms: 1000, decode_ms: 1000, read_s: 1, decode_s: 1},
@@ -2082,13 +2086,19 @@ const cap = () => { st.S.conn = "ok"; st.S.metrics = m; page = renderAll(mo.Moni
 render(html`<${cap}/>`, el);
 console.log(JSON.stringify({
   staging: page.includes("staging · "),
+  rowDone: page.includes("staging · " + compact(1200)),
+  rowNew: page.includes(" / " + compact(5600)),
+  prefillSlot: (() => { const at = page.indexOf("Prefill · tok/s");
+    return at >= 0 && page.slice(at, at + 140).includes('<span class="slot">–</span>'); })(),
   oldSentence: page.includes("cached · reading"),
-  badge: page.includes(">Reading<"),
-  states: (m.live.read_states || []).length}));""")
+  badge: page.includes(">Reading<")}));""")
         self.assertTrue(got["staging"], "the reading row's meta no longer says 'staging · '")
+        self.assertTrue(got["rowDone"], "the reading row no longer renders its read's done figure")
+        self.assertTrue(got["rowNew"], "the reading row no longer renders its read's new figure")
+        self.assertTrue(got["prefillSlot"],
+                        "the Prefill slot no longer shows '–' for a mostly-staging read (live.read_states feeds it)")
         self.assertFalse(got["oldSentence"], "the old 'cached · reading' sentence is back in the page")
         self.assertTrue(got["badge"])
-        self.assertEqual(got["states"], 1)
 
     def test_the_conversation_priority_control_is_three_way_and_set_here(self):
         # task f1 (ADDENDUM 4): the Conversations P column is a control - the fixed badge, and beside it the

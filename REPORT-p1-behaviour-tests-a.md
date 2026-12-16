@@ -100,8 +100,11 @@ more.  Commits, in order:
    Service.metrics() over fake beats and asserts live.read_states and the row's read_stage/read_done/read_new/
    read_reused; the page's half became a real render: serve/test_dashboard.py gains
    PageLogic.test_a_reading_row_shows_its_staging_and_the_new_tokens, which renders MonitorPage under Node and
-   asserts the Now card says "staging · " with the row's done/new and that the old "cached · reading" sentence
-   is gone from what the page draws.
+   asserts the Now card says "staging · " and that the old "cached · reading" sentence is gone from what the
+   page draws.  (The review's F4: the first cut also claimed the row's done/new and read_states' Prefill-slot
+   feeding, but asserted neither - a tautological fixture read stood in.  The fix pass made the test assert the
+   row's rendered done/new figures and the Prefill slot's "–" off live.read_states, and the sentence says what
+   runs.)
 3. `0edc2aa44f` - serve/test_read_rate.py: the three inspect.getsource pins over serve/server.py now run the
    code.  ReadCountedQueueStaysAQueue runs the real QfnEngine._admission_wait (the pump-side puts land in the
    queue under the counting view, the read is counted through it, the real queue is back after the wait);
@@ -161,6 +164,16 @@ Fix pass (REVIEW-RESULT F1/F2/F3-F5; the commits are mapped in FIX-REPORT.md):
   stamp, and the loaded /health answers with the note (the stamp, the --update command).  The wiring from
   engine_stale_note(ROOT, cfg) into both ends runs end to end.
   Tests: tools.test_update_cli 53 OK (CPU only).
+- F3 - serve/test_read_rate.py: ReadCountedQueueStaysAQueue's converted test put its two lines into q0 BEFORE
+  _admission_wait installed the counting view, so the view's put-forwarding - the property the old pin stood in
+  for - never ran.  The pump is now a thread that puts through eng.slot_q[slot] WHILE the view stands (the
+  generator's first advance installs it; the test says so), and the counting and the restoration assertions
+  stand.  Tests: serve.test_read_rate 35 OK.
+- F4 - serve/test_dashboard.py: the reading-row render test's `states` field read the fixture object, not the
+  page (tautological).  It now asserts the row's rendered done/new figures ("staging · " + the page's own
+  compact() of 1200 / 5600) and that the Prefill slot shows "–" off live.read_states (a mostly-staging read,
+  with a prefill_tok_s to show); section 2's overstatement of the test is corrected above.
+  Tests: serve.test_dashboard 103 OK.
 
 What did NOT convert, and why (all listed "remains for -b" above):
 
