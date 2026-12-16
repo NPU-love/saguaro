@@ -361,8 +361,12 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
         lines.append(f"REFUSE [{name}]: {why}")
     if refusals:
         return False, lines
+    # N2 (REVIEW-RESULT): the verdict line prints the clock check's own note - "clocks: locked" only when the
+    # check actually verified locked clocks; a skipped check (AMD, single-card, unknown host) says so, so the
+    # line can never be read as a locked-clocks confirmation it is not.
+    clock_note = next((d for n, ok, d in checks if n == "clock lock" and ok), "clocks: not applicable")
     verdict_line = (f"GS on {host} with {cfg_path.name}: clean build of tree {tree_stamp_short(cfg, bdir)}, "
-                    f"config ungated-clean, cards claimed, clocks verified")
+                    f"config ungated-clean, cards claimed, {clock_note}")
     result = {"gate": gate, "host": host, "verdict": "PASS", "engine": engine_of(cfg),
               "config": {"path": str(cfg_path), "sha256": config_hash(cfg_path)},
               "build_dir": str(bdir),

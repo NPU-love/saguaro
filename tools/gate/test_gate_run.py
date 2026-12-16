@@ -294,7 +294,7 @@ class GateTest(unittest.TestCase):
         ok, lines = G.run_gate("GS", "mangonel", self.make_config(), out=out, build_dir=str(self.build),
                                status_path=self.status, tree=self.tree, clocks_run=locked_ok)
         self.assertTrue(ok)
-        self.assertTrue(any(l.startswith("PASS: GS on mangonel") for l in lines))
+        self.assertTrue(any(l.startswith("PASS: GS on mangonel") and l.endswith("clocks: locked") for l in lines))
         result = json.loads((out / f"gate-GS-mangonel-{G.config_hash(self.make_config())}.json").read_text())
         self.assertEqual(result["verdict"], "PASS")
         self.assertEqual(result["gate"], "GS")
@@ -317,6 +317,19 @@ class GateTest(unittest.TestCase):
         self.assertTrue(ok, lines)
         result = json.loads((out / f"gate-GS-mangonel-{G.config_hash(self.make_config())}.json").read_text())
         self.assertEqual(result["tree_stamp"], real)
+
+    def test_run_gate_pass_line_on_amd_does_not_claim_clocks_verified(self):
+        # N2 (REVIEW-RESULT): on mortar the clock check skips with a note - the PASS line must print the note,
+        # not "clocks verified".
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text(f"CLAIM {G.claim_tag('mortar')}: x\n")
+        ok, lines = G.run_gate("GS", "mortar", self.make_config(), out=WORK / "out-amd",
+                               build_dir=str(self.build), status_path=self.status, tree=self.tree,
+                               clocks_run=locked_ok)
+        self.assertTrue(ok)
+        pass_line = next(l for l in lines if l.startswith("PASS: GS on mortar"))
+        self.assertIn("not NVIDIA", pass_line)
+        self.assertNotIn("clocks verified", pass_line)
 
     def test_run_gate_refusal_writes_nothing(self):
         self.write_build(marker=self.tree, stamp=self.tree)   # no CLAIM line: the claim refuses
