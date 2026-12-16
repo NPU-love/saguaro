@@ -174,6 +174,11 @@ Fix pass (REVIEW-RESULT F1/F2/F3-F5; the commits are mapped in FIX-REPORT.md):
   compact() of 1200 / 5600) and that the Prefill slot shows "–" off live.read_states (a mostly-staging read,
   with a prefill_tok_s to show); section 2's overstatement of the test is corrected above.
   Tests: serve.test_dashboard 103 OK.
+- F5 - tools/test_engine_env_names.py: the env-helper conversion exercised DS4_READ_HELP only; the old pin's
+  structural "exactly one getenv(" also caught a fallback added for ANY name.  The fixture TU now loops the
+  guarantee over DS4_READ_HELP, DS4_BORROW, HY4_HOT, HY4_SLOT_GB and GLM_SPLIT (both families plus one name
+  outside them): the prefixed name answers, the bare one never does, for each.
+  Tests: tools.test_engine_env_names 8 OK.
 
 What did NOT convert, and why (all listed "remains for -b" above):
 
@@ -216,6 +221,7 @@ CUDA/HIP binary, no engine, no nvidia-smi was run; the Node 20 page tests are CP
 | tools.test_page_check | 13 tests OK (fix pass: incl. the Node render + route test; the mock-engine RealPage ran) |
 | tools.card_tests.test_page_load | 35 tests OK (fix pass: incl. the Node render panels test; 1 pre-existing sandboxed-browser skip) |
 | tools.test_update_cli | 53 tests OK (fix pass: incl. the started-server stale-warning test) |
+| tools.test_engine_env_names | 8 tests OK (fix pass: the env-helper fixture now loops five names) |
 
 Scratch work (the --check flow experiments, the --help flag-set comparison) lived under scratch/ and is
 gitignored; nothing outside the worktree was read, listed or written.

@@ -47,7 +47,10 @@ class EngineSources(unittest.TestCase):
 
     def test_helper_has_no_fallback(self):
         # (was a pin over the header's text; P1 item 7: it runs - a TU against the real header, host-compiled,
-        # no GPU: the prefixed name answers, the bare one never does, and nothing falls back to it.)
+        # no GPU: the prefixed name answers, the bare one never does, and nothing falls back to it.  The old
+        # text pin's "exactly one getenv(" guarded EVERY name; the fixture loops the same guarantee over the
+        # DS4_ and HY4_ families and one name outside them - the review's F5: a fallback added for any other
+        # name answers here, not only for DS4_READ_HELP.)
         compiler = shutil.which("c++") or shutil.which("g++")
         if compiler is None:
             self.skipTest("a host C++ compiler is needed")
@@ -57,11 +60,15 @@ class EngineSources(unittest.TestCase):
 #include <cstdlib>
 #include <string>
 int main() {
-    setenv("SAGUARO_DS4_READ_HELP", "prefixed", 1);
-    setenv("DS4_READ_HELP", "bare", 1);
-    if (std::string(maya::platform::saguaro_env("DS4_READ_HELP")) != "prefixed") return 1;
-    unsetenv("SAGUARO_DS4_READ_HELP");                       // (the bare name standing: it never answers)
-    if (maya::platform::saguaro_env("DS4_READ_HELP") != nullptr) return 2;
+    const char* names[] = {"DS4_READ_HELP", "DS4_BORROW", "HY4_HOT", "HY4_SLOT_GB", "GLM_SPLIT"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        const std::string name = names[i], prefixed = "SAGUARO_" + name;
+        setenv(prefixed.c_str(), "prefixed", 1);
+        setenv(name.c_str(), "bare", 1);
+        if (std::string(maya::platform::saguaro_env(name.c_str())) != "prefixed") return (int) (10 + i);
+        unsetenv(prefixed.c_str());                      // (the bare name standing: it never answers)
+        if (maya::platform::saguaro_env(name.c_str()) != nullptr) return (int) (20 + i);
+    }
     if (maya::platform::saguaro_env("DS4_NEVER_SET") != nullptr) return 3;
     std::printf("env helper OK\n");
     return 0;
