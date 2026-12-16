@@ -251,13 +251,16 @@ def clocks_refusal(cfg: dict, host: str, runner=None) -> tuple:
 
 
 def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None = None,
-              tree: str | None = None, clocks_run=None, gate: str = "GS") -> tuple:
+              tree: str | None = None, clocks_run=None, gate: str = "GS", claim_tag_override: str | None = None) -> tuple:
     """The GS checks, in PLAN-p0-gate-run item 2's order, before any measurement.  Returns (checks, refusals,
     notes): checks is [(name, ok, detail)] for EVERY check - the detail is the refusal's words when it refuses,
     the note when it passes (--dry-run prints all of them, PLAN item 3); refusals is [(name, why)] for the ones
     that refuse - the gate stops there; notes are the passing checks' words (the result JSON records them).
-    status_path None means the host's card log, STATUS_FILE (tests pass a fake)."""
+    status_path None means the host's card log, STATUS_FILE (tests pass a fake).  claim_tag_override lets a
+    caller that holds the cards itself (tools/release_gate.py's claim block writes "CLAIM release-gate: ...")
+    name the tag its CLAIM line carries."""
     status_path = Path(status_path or STATUS_FILE)
+    tag = claim_tag_override or claim_tag(host, gate)
     checks, refusals, notes = [], [], []
 
     def add(name: str, ok: bool, detail: str):
@@ -281,8 +284,8 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
         f"{Path(build_dir) / (engine_of(cfg) + '.clean')} present, stamp matches the tree")
     why = config_refusal(cfg)
     add("config", not why, why or "no force_config, no Turbo")
-    why = claim_refusal(status_path, claim_tag(host, gate))
-    add("gpu claim", not why, why or f"the {claim_tag(host, gate)} line is in {status_path}")
+    why = claim_refusal(status_path, tag)
+    add("gpu claim", not why, why or f"the {tag} line is in {status_path}")
     why, note = clocks_refusal(cfg, host, clocks_run)
     add("clock lock", not why, why or note)
     return checks, refusals, notes
@@ -290,7 +293,8 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
 
 def claim_tag(host: str, gate: str = "GS") -> str:
     """The run's CLAIM tag: the gate's own name and host, so a CLAIM line of another run never stands in for
-    this run's (the tools/ik2/claim.sh and release_gate.py lines are of THEIR runs)."""
+    this run's (the tools/ik2/claim.sh and release_gate.py lines are of THEIR runs).  A caller that holds the
+    cards itself passes its own tag instead (--claim-tag)."""
     return f"gate-{gate}-{host}"
 
 
@@ -324,11 +328,12 @@ def resolve_build_dir(cfg: dict, cfg_path: Path, override: str | None) -> Path:
 
 def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, build_dir: str | None = None,
              arms: str = "", status_path: Path | None = None, tree: str | None = None,
-             clocks_run=None, dry_run: bool = False) -> tuple:
+             clocks_run=None, dry_run: bool = False, claim_tag_override: str | None = None) -> tuple:
     """One card gate on one host with one config.  Returns (ok, lines): the lines are what the caller prints -
     every refusal with its fix, then the verdict.  GS runs its checks and nothing else (its measurement IS the
     verification); the other gates are refused with where they land until P1 (and item 3 for GM).  status_path
-    None means the host's card log, STATUS_FILE (tests pass a fake)."""
+    None means the host's card log, STATUS_FILE (tests pass a fake).  claim_tag_override lets a caller that
+    holds the cards itself (release_gate.py's claim block) name the tag its CLAIM line carries."""
     if gate not in GATES:
         return False, [f"REFUSE: unknown gate {gate!r} - the entry knows {', '.join(GATES)} (ARCH 15.1)"]
     if gate != "GS":
@@ -336,7 +341,7 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
     cfg = load_config(cfg_path)
     bdir = resolve_build_dir(cfg, cfg_path, build_dir)
     checks, refusals, notes = gs_checks(cfg, host, build_dir=bdir, status_path=status_path, tree=tree,
-                                        clocks_run=clocks_run, gate=gate)
+                                        clocks_run=clocks_run, gate=gate, claim_tag_override=claim_tag_override)
     lines = []
     if arms:
         lines.append(f"NOTE: --arms {arms} - GS takes no arms; recorded for the gates that do (P1)")
@@ -389,9 +394,12 @@ def main(argv: list) -> int:
                     "run's exe's folder - the TEST build when SAGUARO_TEST_EXE names one)")
     ap.add_argument("--dry-run", action="store_true", help="print the checks and their verdicts only: no "
                     "measurement, no result JSON")
+    ap.add_argument("--claim-tag", default=None, help="the tag the run's CLAIM line in the card log carries "
+                    "(default gate-<gate>-<host>; a caller that holds the cards itself - release_gate.py's "
+                    "claim block - names its own)")
     a = ap.parse_args(argv[1:])
     ok, lines = run_gate(a.gate, a.host, Path(a.config), out=Path(a.out), build_dir=a.build_dir,
-                         arms=a.arms, dry_run=a.dry_run)
+                         arms=a.arms, dry_run=a.dry_run, claim_tag_override=a.claim_tag)
     for ln in lines:
         print(ln, flush=True)
     return 0 if ok else 1

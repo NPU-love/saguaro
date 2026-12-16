@@ -168,6 +168,21 @@ class GateTest(unittest.TestCase):
         self.assertEqual(G.claim_tag("mangonel"), "gate-GS-mangonel")
         self.assertEqual(G.claim_tag("mortar", "GM"), "gate-GM-mortar")
 
+    def test_claim_tag_override_names_the_callers_own_tag(self):
+        # release_gate.py's claim block writes "CLAIM release-gate: ...": a caller that holds the cards itself
+        # names its own tag, and the default tag must NOT match that line.
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text("CLAIM release-gate: v1.3.10 2026-12-15\n")
+        ok, _ = G.run_gate("GS", "mangonel", self.make_config(), out=WORK / "out", build_dir=str(self.build),
+                           status_path=self.status, tree=self.tree, clocks_run=locked_ok,
+                           claim_tag_override="release-gate")
+        self.assertTrue(ok)
+        ok, lines = G.run_gate("GS", "mangonel", self.make_config(), out=WORK / "out2",
+                               build_dir=str(self.build), status_path=self.status, tree=self.tree,
+                               clocks_run=locked_ok)
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith("REFUSE [gpu claim]") for l in lines))
+
     # ---------------------------------------------------------------- refusal 4: the clock lock (PERF-6)
     def test_clocks_unlocked_refuses_on_multi_card_nvidia(self):
         why, note = G.clocks_refusal(fake_cfg(), "mangonel", unlocked)
