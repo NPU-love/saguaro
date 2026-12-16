@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""tools/gate/test_gate_run.py - PLAN-p0-gate-run item 4: the GS checks' CPU tests with fakes, one per refusal.
+No card, no model, no server: every check of tools/gate/run.py is the pure decision between its inputs, and the
+inputs are faked here - the build dir is a scratch folder with the marker and stamp files written by hand, the
+card log is a fake status file under scratch/ (never /tmp/gpu-status, never any path outside the worktree), the
+clock-status runner is a lambda answering what a real `llm-gpu-clocks status` would, and the tree stamp is the
+placeholder's own (a git rev-parse of the checkout - CPU-only, in-repo) or a literal.
+
+What is pinned, per PLAN item 2's four refusals and item 3's two asks:
+  * the clean-build marker / stamp file missing, disagreeing, or of another tree each refuse, and the refusal
+    names the fix (rebuild clean / rebuild from this tree);
+  * force_config and Turbo on refuse; a plain config passes;
+  * a missing card log, and a log with another run's CLAIM, refuse; this run's CLAIM line passes;
+  * clocks unlocked, or the status unreadable, refuse on a multi-card NVIDIA host; locked passes; AMD and
+    single-card hosts skip with a note (PERF-6's own exception);
+  * every refusal string carries "fix:" (PLAN item 3);
+  * --dry-run prints every check with its verdict and writes nothing;
+  * the entry refuses the gates P0 has not landed (G0-G4, GM) with where they land, and an unknown gate;
+  * the tree stamp placeholder's TODO names build-stamp-1310 (PLAN item 2's parenthetical).
+
+    /opt/llm/saguaro/.venv/bin/python tools/gate/test_gate_run.py    (or python3; stdlib only)"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import run as G  # noqa: E402
+
+ROOT = HERE.parents[1]
+WORK = ROOT / "scratch" / f"gate-tests-{os.getpid()}"
+
+
+def fake_cfg(**over) -> dict:
+    cfg = {"exe": str(WORK / "bin" / "saguaro-qfn"), "gpu": [0, 1]}
+    cfg.update(over)
+    return cfg
+
+
+def locked_ok():
+    return (0, "Graphics clocks: locked at 1590 MHz")
+
+
+def unlocked():
+    return (0, "Graphics clocks: unlocked")
+
+
+class GateTest(unittest.TestCase):
+    def setUp(self):
+        if WORK.exists():
+            shutil.rmtree(WORK)
+        (WORK / "bin").mkdir(parents=True)
+        self.tree = "a" * 40
+        self.build = WORK / "build"
+        self.build.mkdir()
+        self.status = WORK / "gpu-status"
+
+    def tearDown(self):
+        shutil.rmtree(WORK, ignore_errors=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(WORK, ignore_errors=True)
+
+    def write_build(self, marker: str | None, stamp: str | None, engine: str = "qfn"):
+        if marker is not None:
+            (self.build / f"{engine}.clean").write_text(marker)
+        if stamp is not None:
+            (self.build / f"{engine}.stamp").write_text(stamp)
+
+    # ---------------------------------------------------------------- the tree stamp placeholder (item 2's TODO)
+    def test_tree_stamp_placeholder_is_a_git_tree_hash(self):
+        t = G.tree_stamp()
+        self.assertRegex(t, r"^[0-9a-f]{40}$")
+
+    def test_tree_stamp_todo_names_build_stamp_1310(self):
+        doc = G.tree_stamp.__doc__ or ""
+        self.assertIn("TODO(build-stamp-1310)", doc)
+        self.assertIn("tools/stamp.py", doc)
+
+    def test_tree_stamp_uncomputable_refuses_with_the_fix(self):
+        real = G.tree_stamp
+        G.tree_stamp = lambda: (_ for _ in ()).throw(RuntimeError("not a git repository"))
+        try:
+            checks, refusals, _, tree = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
+                                                    status_path=self.status, tree=None)
+        finally:
+            G.tree_stamp = real
+        self.assertIsNone(tree)
+        self.assertEqual([n for n, _ in refusals], ["tree stamp"])
+        self.assertIn("build-stamp-1310", refusals[0][1])
+        self.assertIn("fix:", refusals[0][1])
+
+    def test_tree_stamp_uncomputable_dry_run_lists_skipped_checks(self):
+        # N6 (REVIEW-RESULT): the tree-stamp refusal short-circuited the dry-run to 1 of 5 lines; the remaining
+        # checks now get skipped rows, so --dry-run prints every check either way (PLAN item 3's contract).
+        real = G.tree_stamp
+        G.tree_stamp = lambda: (_ for _ in ()).throw(RuntimeError("not a git repository"))
+        try:
+            ok, lines = G.run_gate("GS", "mangonel", self.make_config(), build_dir=str(self.build),
+                                   status_path=self.status, tree=None, dry_run=True)
+        finally:
+            G.tree_stamp = real
+        self.assertFalse(ok)
+        self.assertEqual(sum(1 for l in lines if l.startswith("  REFUSE [tree stamp]")), 1)
+        self.assertEqual(sum(1 for l in lines if l.startswith("  SKIP  ")), 4)
+        for name in ("clean build", "config", "gpu claim", "clock lock"):
+            self.assertTrue(any(l.startswith("  SKIP  ") and f"[{name}]" in l for l in lines), name)
+
+    # ---------------------------------------------------------------- refusal 1: clean build + stamp (PERF-8)
+    def test_clean_marker_missing_refuses(self):
+        why = G.clean_build_refusal(fake_cfg(), self.build, self.tree)
+        self.assertIn("clean build dir", why)
+        self.assertIn("qfn.clean", why)
+        self.assertIn("fix:", why)
+
+    def test_stamp_file_missing_refuses(self):
+        self.write_build(marker=self.tree, stamp=None)
+        why = G.clean_build_refusal(fake_cfg(), self.build, self.tree)
+        self.assertIn("qfn.stamp", why)
+        self.assertIn("fix:", why)
+
+    def test_marker_and_stamp_disagree_refuses(self):
+        self.write_build(marker="x" * 40, stamp="y" * 40)
+        why = G.clean_build_refusal(fake_cfg(), self.build, self.tree)
+        self.assertIn("disagree", why)
+        self.assertIn("fix:", why)
+
+    def test_stamp_of_another_tree_refuses_and_names_both(self):
+        self.write_build(marker=self.tree, stamp=self.tree)
+        other = "b" * 40
+        why = G.clean_build_refusal(fake_cfg(), self.build, other)
+        self.assertIn(other[:12], why)
+        self.assertIn(self.tree[:12], why)
+        self.assertIn("void", why)
+        self.assertIn("fix:", why)
+
+    def test_clean_build_of_this_tree_passes(self):
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.assertEqual(G.clean_build_refusal(fake_cfg(), self.build, self.tree), "")
+
+    def test_engine_name_is_the_config_family(self):
+        self.assertEqual(G.engine_of(fake_cfg()), "qfn")
+        self.assertEqual(G.engine_of({"exe": "bin/maya-ds4"}), "deepseek")
+        self.write_build(marker=self.tree, stamp=self.tree, engine="deepseek")
+        self.assertEqual(G.clean_build_refusal({"exe": "bin/maya-ds4"}, self.build, self.tree), "")
+
+    # ---------------------------------------------------------------- refusal 2: the config (VER-4, CTX-7)
+    def test_force_config_refuses(self):
+        why = G.config_refusal(fake_cfg(force_config=True))
+        self.assertIn("force_config", why)
+        self.assertIn("fix:", why)
+
+    def test_turbo_on_refuses(self):
+        why = G.config_refusal(fake_cfg(turbo={"since": "2026-12-15", "drop": 3}))
+        self.assertIn("Turbo", why)
+        self.assertIn("fix:", why)
+
+    def test_plain_config_passes(self):
+        self.assertEqual(G.config_refusal(fake_cfg()), "")
+        self.assertEqual(G.config_refusal(fake_cfg(force_config=False, turbo=None)), "")
+
+    # ---------------------------------------------------------------- refusal 3: the GPU claim
+    def test_claim_file_missing_refuses(self):
+        why = G.claim_refusal(self.status, "gate-GS-mangonel")   # the file does not exist
+        self.assertIn("CLAIM", why)
+        self.assertIn("gate-GS-mangonel", why)
+        self.assertIn("fix:", why)
+
+    def test_another_runs_claim_does_not_stand_in(self):
+        self.status.write_text("CLAIM release-gate: v1.3.10 2026-12-15\nCLAIM ik2-agent: bench 12:00\n")
+        why = G.claim_refusal(self.status, "gate-GS-mangonel")
+        self.assertIn("no GPU CLAIM line", why)
+
+    def test_this_runs_claim_passes(self):
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: gate run 2026-12-15\n")
+        self.assertEqual(G.claim_refusal(self.status, "gate-GS-mangonel"), "")
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')} gate run 2026-12-15\n")   # no colon: still a match
+        self.assertEqual(G.claim_refusal(self.status, "gate-GS-mangonel"), "")
+
+    def test_claim_tag_substring_does_not_stand_in(self):
+        # N5 (REVIEW-RESULT): the tag must be a whole token - a CLAIM line whose tag merely CONTAINS this run's
+        # tag is another run's claim.
+        self.status.write_text("CLAIM gate-GS-mangonel-extra: another run\nCLAIM gate-GS-mangonelx: another run\n")
+        why = G.claim_refusal(self.status, "gate-GS-mangonel")
+        self.assertIn("no GPU CLAIM line", why)
+
+    def test_claim_tag_shape(self):
+        self.assertEqual(G.claim_tag("mangonel"), "gate-GS-mangonel")
+        self.assertEqual(G.claim_tag("mortar", "GM"), "gate-GM-mortar")
+
+    def test_claim_tag_override_names_the_callers_own_tag(self):
+        # release_gate.py's claim block writes "CLAIM release-gate: ...": a caller that holds the cards itself
+        # names its own tag, and the default tag must NOT match that line.
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text("CLAIM release-gate: v1.3.10 2026-12-15\n")
+        ok, _ = G.run_gate("GS", "mangonel", self.make_config(), out=WORK / "out", build_dir=str(self.build),
+                           status_path=self.status, tree=self.tree, clocks_run=locked_ok,
+                           claim_tag_override="release-gate")
+        self.assertTrue(ok)
+        ok, lines = G.run_gate("GS", "mangonel", self.make_config(), out=WORK / "out2",
+                               build_dir=str(self.build), status_path=self.status, tree=self.tree,
+                               clocks_run=locked_ok)
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith("REFUSE [gpu claim]") for l in lines))
+
+    # ---------------------------------------------------------------- refusal 4: the clock lock (PERF-6)
+    def test_clocks_unlocked_refuses_on_multi_card_nvidia(self):
+        why, note = G.clocks_refusal(fake_cfg(), "mangonel", unlocked)
+        self.assertIn("not locked", why)
+        self.assertIn("PERF-6", why)
+        self.assertIn("fix:", why)
+        self.assertEqual(note, "clocks: unlocked")
+
+    def test_clocks_status_unreadable_refuses(self):
+        for runner in ((1, "boom"), (None, "command not found"), (0, "the clocks do whatever they want")):
+            why, note = G.clocks_refusal(fake_cfg(), "mangonel", lambda r=runner: r)
+            self.assertIn("cannot be read", why)
+            self.assertIn("fix:", why)
+            self.assertEqual(note, "clocks: unknown")
+
+    def test_clocks_failed_command_does_not_vouch(self):
+        # N1 (REVIEW-RESULT): rc != 0 (or None from the runner's error path) refuses even when the output
+        # happens to contain "locked" - the command's failure, not its wording, decides.
+        for runner in ((1, "Graphics clocks: locked at 1590 MHz"), (None, "Graphics clocks: locked")):
+            why, note = G.clocks_refusal(fake_cfg(), "mangonel", lambda r=runner: r)
+            self.assertIn("cannot be read", why)
+            self.assertEqual(note, "clocks: unknown")
+
+    def test_clocks_locked_passes(self):
+        why, note = G.clocks_refusal(fake_cfg(), "mangonel", locked_ok)
+        self.assertEqual(why, "")
+        self.assertEqual(note, "clocks: locked")
+
+    def test_clocks_skipped_on_amd_host(self):
+        why, note = G.clocks_refusal(fake_cfg(), "mortar", unlocked)
+        self.assertEqual(why, "")
+        self.assertIn("not NVIDIA", note)
+
+    def test_clocks_skipped_on_single_card(self):
+        why, note = G.clocks_refusal(fake_cfg(gpu=[1]), "p40", unlocked)
+        self.assertEqual(why, "")
+        self.assertIn("single-card", note)
+
+    def test_paul_is_known_single_card(self):
+        # N3 (REVIEW-RESULT): paul is in the vendor table (a single P40, ARCH 17/15.1) and must be in the card
+        # table too, or a run naming no gpu list would skip with the untruthful "the host is unknown" note.
+        self.assertEqual(set(G.HOST_VENDORS), set(G.HOST_CARDS))
+        why, note = G.clocks_refusal({"exe": "bin/saguaro-qfn"}, "paul", unlocked)
+        self.assertEqual(why, "")
+        self.assertIn("single-card", note)
+        self.assertNotIn("unknown", note)
+
+    def test_clocks_skipped_when_vendor_unknown(self):
+        why, note = G.clocks_refusal({"exe": "bin/saguaro-glm"}, "somebox", unlocked)
+        self.assertEqual(why, "")
+        self.assertIn("not NVIDIA", note)
+
+    def test_clocks_applied_by_cuda_env_inference(self):
+        cfg = {"exe": "bin/saguaro-glm", "gpu": [0, 1], "env": {"CUDA_VISIBLE_DEVICES": "0,1"}}
+        why, _ = G.clocks_refusal(cfg, "somebox", unlocked)
+        self.assertIn("not locked", why)          # CUDA_* env says NVIDIA, two cards: the check applies
+
+    def test_clocks_skipped_with_a_note_when_the_card_count_is_unknown(self):
+        why, note = G.clocks_refusal({"exe": "bin/saguaro-qfn", "env": {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}},
+                                     "somebox", unlocked)
+        self.assertEqual(why, "")
+        self.assertIn("skipped", note)
+
+    def test_gpu_count_spellings(self):
+        self.assertEqual(G.gpu_count(fake_cfg()), 2)
+        self.assertEqual(G.gpu_count({"args": ["--gpus", "4"]}), 4)
+        self.assertEqual(G.gpu_count({"args": ["--gpus=3"]}), 3)
+        self.assertIsNone(G.gpu_count({"args": ["--gpus"]}))
+        self.assertIsNone(G.gpu_count({}))
+
+    # ---------------------------------------------------------------- item 3: every refusal names its fix
+    def test_every_refusal_names_its_fix(self):
+        self.write_build(marker=None, stamp=None)
+        refusals = [
+            G.clean_build_refusal(fake_cfg(), self.build, self.tree),
+            G.config_refusal(fake_cfg(force_config=True)),
+            G.config_refusal(fake_cfg(turbo={})),
+            G.claim_refusal(self.status, "gate-GS-x"),
+            G.clocks_refusal(fake_cfg(), "mangonel", unlocked)[0],
+            G.clocks_refusal(fake_cfg(), "mangonel", lambda: (None, "gone"))[0],
+        ]
+        self.write_build(marker=self.tree, stamp="b" * 40)
+        refusals.append(G.clean_build_refusal(fake_cfg(), self.build, self.tree))
+        for why in refusals:
+            self.assertTrue(why)
+            self.assertIn("fix:", why)
+
+    # ---------------------------------------------------------------- the checks' order and the entry
+    def test_gs_checks_run_in_order_and_report_every_check(self):
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
+        checks, refusals, notes, tree = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
+                                                    status_path=self.status, tree=self.tree, clocks_run=locked_ok)
+        self.assertEqual([n for n, _, _ in checks],
+                         ["tree stamp", "clean build", "config", "gpu claim", "clock lock"])
+        self.assertEqual(refusals, [])
+        self.assertEqual(len(notes), 5)
+        self.assertEqual(tree, self.tree)   # F1: the resolved stamp comes back to the caller
+
+    def test_gs_checks_keep_going_past_a_refusal(self):
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
+        checks, refusals, _, _ = G.gs_checks(fake_cfg(force_config=True), "mangonel", build_dir=self.build,
+                                             status_path=self.status, tree=self.tree, clocks_run=locked_ok)
+        self.assertEqual([n for n, ok, _ in checks if not ok], ["config"])
+        self.assertEqual([n for n, _ in refusals], ["config"])
+
+    def make_config(self, **over) -> Path:
+        p = WORK / "cfg.json"
+        p.write_text(json.dumps(fake_cfg(**over)))
+        return p
+
+    def test_run_gate_pass_writes_the_result_json(self):
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
+        out = WORK / "out"
+        ok, lines = G.run_gate("GS", "mangonel", self.make_config(), out=out, build_dir=str(self.build),
+                               status_path=self.status, tree=self.tree, clocks_run=locked_ok)
+        self.assertTrue(ok)
+        self.assertTrue(any(l.startswith("PASS: GS on mangonel") and l.endswith("clocks: locked") for l in lines))
+        result = json.loads((out / f"gate-GS-mangonel-{G.config_hash(self.make_config())}.json").read_text())
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertEqual(result["gate"], "GS")
+        self.assertEqual(result["host"], "mangonel")
+        self.assertEqual(result["engine"], "qfn")
+        self.assertEqual(len(result["config"]["sha256"]), 16)
+        self.assertEqual(result["tree_stamp"], self.tree)   # F1: the result JSON carries the stamp
+        self.assertEqual([c["name"] for c in result["checks"]],
+                         ["tree stamp", "clean build", "config", "gpu claim", "clock lock"])
+
+    def test_run_gate_tree_none_resolves_and_records_the_stamp(self):
+        # F1 (REVIEW-RESULT): the CLI path (main) passes no tree - the resolved stamp must still land in the
+        # result JSON, or a consumer reading result["tree_stamp"] silently gets nothing (PERF-8's audit point).
+        real = G.tree_stamp()                        # the checkout's own git-tree hash (CPU-only, in-repo)
+        self.write_build(marker=real, stamp=real)
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
+        out = WORK / "out-none"
+        ok, lines = G.run_gate("GS", "mangonel", self.make_config(), out=out, build_dir=str(self.build),
+                               status_path=self.status, tree=None, clocks_run=locked_ok)
+        self.assertTrue(ok, lines)
+        result = json.loads((out / f"gate-GS-mangonel-{G.config_hash(self.make_config())}.json").read_text())
+        self.assertEqual(result["tree_stamp"], real)
+
+    def test_run_gate_pass_line_on_amd_does_not_claim_clocks_verified(self):
+        # N2 (REVIEW-RESULT): on mortar the clock check skips with a note - the PASS line must print the note,
+        # not "clocks verified".
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text(f"CLAIM {G.claim_tag('mortar')}: x\n")
+        ok, lines = G.run_gate("GS", "mortar", self.make_config(), out=WORK / "out-amd",
+                               build_dir=str(self.build), status_path=self.status, tree=self.tree,
+                               clocks_run=locked_ok)
+        self.assertTrue(ok)
+        pass_line = next(l for l in lines if l.startswith("PASS: GS on mortar"))
+        self.assertIn("not NVIDIA", pass_line)
+        self.assertNotIn("clocks verified", pass_line)
+
+    def test_run_gate_refusal_writes_nothing(self):
+        self.write_build(marker=self.tree, stamp=self.tree)   # no CLAIM line: the claim refuses
+        out = WORK / "out"
+        ok, lines = G.run_gate("GS", "mangonel", self.make_config(), out=out, build_dir=str(self.build),
+                               status_path=self.status, tree=self.tree, clocks_run=locked_ok)
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith("REFUSE [gpu claim]") and "fix:" in l for l in lines))
+        self.assertFalse(out.exists())
+
+    def test_run_gate_dry_run_prints_every_check_and_writes_nothing(self):
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text(f"CLAIM {G.claim_tag('somebox')}: x\n")
+        out = WORK / "out"
+        ok, lines = G.run_gate("GS", "somebox", self.make_config(), out=out, build_dir=str(self.build),
+                               status_path=self.status, tree=self.tree, clocks_run=unlocked, dry_run=True)
+        self.assertTrue(ok)                      # somebox: the vendor is unknown, the clock check skips (noted)
+        for name in ("tree stamp", "clean build", "config", "gpu claim", "clock lock"):
+            self.assertTrue(any(l.startswith("  OK") and f"[{name}]" in l for l in lines), name)
+        self.assertTrue(any(l.startswith("DRY-RUN: all GS checks pass") for l in lines))
+        self.assertFalse(out.exists())
+
+    def test_run_gate_dry_run_would_refuse_exit(self):
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
+        out = WORK / "out"
+        ok, lines = G.run_gate("GS", "mangonel", self.make_config(), out=out, build_dir=str(self.build),
+                               status_path=self.status, tree=self.tree, clocks_run=unlocked, dry_run=True)
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith("DRY-RUN: the gate would refuse") for l in lines))
+        self.assertEqual(sum(1 for l in lines if l.startswith("  REFUSE [clock lock]")), 1)
+        self.assertFalse(out.exists())
+
+    def test_pending_gates_refuse_with_their_pointer(self):
+        for gate, why in (("G0", "P1"), ("G1", "P1"), ("G2", "P1"), ("G3", "P1"), ("G4", "P1"),
+                          ("GM", "tools/release_gate.py")):
+            ok, lines = G.run_gate(gate, "mangonel", self.make_config())
+            self.assertFalse(ok, gate)
+            self.assertTrue(any(l.startswith(f"REFUSE: gate {gate} is not landed yet") and why in l
+                                for l in lines), gate)
+
+    def test_unknown_gate_refuses(self):
+        ok, lines = G.run_gate("G9", "mangonel", self.make_config())
+        self.assertFalse(ok)
+        self.assertTrue(any("unknown gate" in l for l in lines))
+
+    def test_arms_are_recorded_not_used(self):
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
+        ok, lines = G.run_gate("GS", "mangonel", self.make_config(), out=WORK / "out",
+                               build_dir=str(self.build), status_path=self.status, tree=self.tree,
+                               clocks_run=locked_ok, arms="a,b")
+        self.assertTrue(ok)
+        self.assertTrue(any("NOTE: --arms a,b" in l for l in lines))
+
+    # ---------------------------------------------------------------- N7: the CLI surface (main/argparse)
+    @contextlib.contextmanager
+    def fake_status_file(self):
+        """Point the module's STATUS_FILE at the scratch fake for the duration - the tests never read or write
+        the real /tmp/gpu-status (and the host/config below make the clock check skip, so the real clock
+        runner is never called either)."""
+        real = G.STATUS_FILE
+        G.STATUS_FILE = self.status
+        try:
+            yield
+        finally:
+            G.STATUS_FILE = real
+
+    def test_main_pass_writes_the_result_json_with_the_tree_stamp(self):
+        # N7 + F1's CLI path: main() passes no tree and the real STATUS_FILE - the result JSON must still carry
+        # the stamp gs_checks resolved.
+        real = G.tree_stamp()
+        self.write_build(marker=real, stamp=real)
+        self.status.write_text(f"CLAIM {G.claim_tag('somebox')}: cli test\n")
+        out = WORK / "cli-out"
+        with self.fake_status_file(), contextlib.redirect_stdout(io.StringIO()):
+            rc = G.main(["tools/gate/run.py", "--gate", "GS", "--host", "somebox",
+                         "--config", str(self.make_config()), "--build-dir", str(self.build),
+                         "--out", str(out), "--arms", "a,b"])
+        self.assertEqual(rc, 0)
+        result = json.loads((out / f"gate-GS-somebox-{G.config_hash(self.make_config())}.json").read_text())
+        self.assertEqual(result["tree_stamp"], real)
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertEqual(result["arms"], "a,b")
+
+    def test_main_dry_run_writes_nothing(self):
+        real = G.tree_stamp()
+        self.write_build(marker=real, stamp=real)
+        self.status.write_text("CLAIM somebox: the caller's own tag (the --claim-tag seam)\n")
+        out = WORK / "cli-out"
+        with self.fake_status_file(), contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = G.main(["tools/gate/run.py", "--gate", "GS", "--host", "somebox",
+                         "--config", str(self.make_config()), "--build-dir", str(self.build),
+                         "--out", str(out), "--dry-run", "--claim-tag", "somebox"])
+        self.assertEqual(rc, 0)
+        self.assertIn("DRY-RUN: all GS checks pass", buf.getvalue())
+        self.assertFalse(out.exists())
+
+    def test_main_refusal_exits_one(self):
+        real = G.tree_stamp()
+        self.write_build(marker=real, stamp=real)   # no CLAIM line for somebox: the claim refuses
+        out = WORK / "cli-out"
+        with self.fake_status_file(), contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = G.main(["tools/gate/run.py", "--gate", "GS", "--host", "somebox",
+                         "--config", str(self.make_config()), "--build-dir", str(self.build),
+                         "--out", str(out)])
+        self.assertEqual(rc, 1)
+        self.assertIn("REFUSE [gpu claim]", buf.getvalue())
+        self.assertFalse(out.exists())
+
+    def test_resolve_build_dir(self):
+        cfg = fake_cfg()
+        self.assertEqual(G.resolve_build_dir(cfg, str(self.build)), self.build)
+        self.assertEqual(G.resolve_build_dir(cfg, None), WORK / "bin")
+        old = os.environ.get("SAGUARO_TEST_EXE")
+        (WORK / "testbuild").mkdir()
+        os.environ["SAGUARO_TEST_EXE"] = str(WORK / "testbuild")
+        try:
+            self.assertEqual(G.resolve_build_dir(cfg, None), WORK / "testbuild")
+        finally:
+            if old is None:
+                del os.environ["SAGUARO_TEST_EXE"]
+            else:
+                os.environ["SAGUARO_TEST_EXE"] = old
+        self.assertEqual(G.resolve_build_dir({"exe": "saguaro-qfn"}, None), ROOT / "build")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
