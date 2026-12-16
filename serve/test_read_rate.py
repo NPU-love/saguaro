@@ -752,15 +752,16 @@ class PerRequestEngineStats(unittest.TestCase):
         if engine_lines.compiler() is None:
             self.skipTest("a host C++ compiler is needed")
         text = (ROOT / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
-        pp = engine_lines.between(text, 'std::printf("PP %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f rid=%lld'
+        pp = engine_lines.between(text, 'strata::platform::protocol_printf("PP %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f rid=%lld'
                                         ' stage_ms=%.1f\\n", (long long) done,', "pp_stage_ms());")
-        rdone = engine_lines.between(text, 'std::printf("RDONE rid=%lld new=%lld ms=%.1f stage_ms=%.1f\\n",'
+        rdone = engine_lines.between(text, 'strata::platform::protocol_printf("RDONE rid=%lld new=%lld ms=%.1f stage_ms=%.1f\\n",'
                                            ' (long long) pp_rid,', "pp_stage_ms());")
         fixture = r'''
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdint>
+#include <strata/platform/protocol_out.hpp>   // (the engine's own writer: before protocol_init() it writes fd 1, the captured stdout)
 long long pp_rid = 0, pp_total = 6000, pp_from = 0;
 std::atomic<long long> pp_run_us{2400000};
 double pp_running_ms() { return 2400.0; }
@@ -773,7 +774,7 @@ RDONE
     return 0;
 }
 '''.replace("PP", pp).replace("RDONE", rdone)
-        run = engine_lines.run_fixture(fixture)
+        run = engine_lines.run_fixture(fixture, includes=(ROOT / "engines" / "qfn" / "include",))
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout.splitlines(),
                          ["PP 6000 6000 2500 2400.0 new_read=6000 read_ms=2400.0 rid=0 stage_ms=12.5",

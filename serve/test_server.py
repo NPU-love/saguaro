@@ -1767,17 +1767,18 @@ class MayaOwnReadFields(unittest.TestCase):
         if engine_lines.compiler() is None:
             self.skipTest("a host C++ compiler is needed")
         src = (ROOT / "src" / "ling" / "ling_main.cu").read_text(encoding="utf-8")
-        par = engine_lines.between(src, 'std::printf("PP %lld %zu %zu', "a.reused, tot_new, ms);")
+        par = engine_lines.between(src, 'maya::platform::protocol_printf("PP %lld %zu %zu', "a.reused, tot_new, ms);")
         prog = engine_lines.between(src,
-                                    'std::printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\\n", done_abs,',
+                                    'maya::platform::protocol_printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\\n", done_abs,',
                                     "reused, tot_new, ms);")
         final = engine_lines.between(src,
-                                     'std::printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\\n", '
+                                     'maya::platform::protocol_printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\\n", '
                                      'r.ids.size(), r.ids.size(), prompt_ms,',
                                      "r.ids.size() - reused, prompt_ms);")
         fixture = r'''
 #include <cstdio>
 #include <vector>
+#include <maya/platform/protocol_out.hpp>   // (the engine's own writer: before protocol_init() it writes fd 1, the captured stdout)
 struct Req { long long rid = 7; std::vector<int> ids{1, 2, 3, 4, 5}; };
 int main() {
     {   // (the --parallel loop's rid-tagged line)

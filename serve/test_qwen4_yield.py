@@ -144,13 +144,14 @@ class Qwen4GivesWay(unittest.TestCase):
         src = (Path(__file__).resolve().parents[1] / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
         i = src.index("a BYIELD ends the read at")     # (the yield loop's own comment: the one BYIELD reader)
         loop = engine_lines.between(src, "for (auto it = in_lines.begin();", "seen = in_lines.size();", i)
-        yielded = engine_lines.line_with(src, 'if (yielded_at >= 0) std::printf("YIELDED')
+        yielded = engine_lines.line_with(src, 'if (yielded_at >= 0) strata::platform::protocol_printf("YIELDED')
         fixture = r'''
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <string>
+#include <strata/platform/protocol_out.hpp>   // (the engine's own writer: before protocol_init() it writes fd 1, the captured stdout)
 std::atomic<int> want_yield{-1};
 static int stopped = -1;
 static int adm_bstop(int slot) { stopped = slot; return 0; }
@@ -168,7 +169,7 @@ STATEMENT
     return 0;
 }
 '''.replace("LOOP", loop).replace("STATEMENT", yielded)
-        run = engine_lines.run_fixture(fixture)
+        run = engine_lines.run_fixture(fixture, includes=(Path(__file__).resolve().parents[1] / "engines" / "qfn" / "include",))
         self.assertEqual((run.returncode, run.stdout), (0, "YIELDED 2 4096\n"), run.stdout + run.stderr)
 
 
