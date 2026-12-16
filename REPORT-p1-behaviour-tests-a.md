@@ -85,15 +85,107 @@ files); tests that run the fake engines (fake_multi_engine.py and friends) are b
 
 ## 2. What was converted (the first half that can run today)
 
-(filled in below as the conversions land)
+Ten source-text tests were converted or deleted (each deletion only after its behaviour test was shown to
+exist, per plan item 3), and one behaviour test was added.  Commits, in order:
+
+1. `ea9287a376` - step 1: this list.
+2. `03042be156` - serve/test_read_heartbeat.py: the two Python/JS source pins in EngineSideContract are gone.
+   The driver pin over serve/qfn_engine.py was deleted because DriverReadLive (same file) already runs the real
+   QfnEngine._rhb over fake RHB/BRP/BRA lines and asserts the per-reader read_live.  The server+page pin over
+   serve/server.py and serve/web/monitor.js was deleted because LiveEverySecond (same file) already runs the real
+   Service.metrics() over fake beats and asserts live.read_states and the row's read_stage/read_done/read_new/
+   read_reused; the page's half became a real render: serve/test_dashboard.py gains
+   PageLogic.test_a_reading_row_shows_its_staging_and_the_new_tokens, which renders MonitorPage under Node and
+   asserts the Now card says "staging · " with the row's done/new and that the old "cached · reading" sentence
+   is gone from what the page draws.
+3. `0edc2aa44f` - serve/test_read_rate.py: the three inspect.getsource pins over serve/server.py now run the
+   code.  ReadCountedQueueStaysAQueue runs the real QfnEngine._admission_wait (the pump-side puts land in the
+   queue under the counting view, the read is counted through it, the real queue is back after the wait);
+   OnReadTakesTheProvisionalFlag (now test_the_engine_side_positional_call_lands_prov_and_rms_on_its_stat) runs
+   the real Service request path over a fake engine calling the installed hook with the QFN view's positional
+   shape (the 4th argument lands as prov, the 5th as read_ms on the request's stat);
+   RestoredConversationIsNotARead.test_no_resume_no_counting runs the real driver over canned lines
+   (qfn_harness): no RESUME means the PP positions count nothing, RDONE's exact figures are the count.
+4. `cc59285022` - tools/test_engine_env_names.py: EngineSources.test_helper_has_no_fallback now host-compiles a
+   fixture TU against the real include/maya/platform/saguaro_env.hpp and runs it: the SAGUARO_ prefixed name
+   answers, the bare name never does, an unset name answers nothing (the old pin's "exactly one getenv(" stood
+   in for this).  The class's repo-wide bare-name scan (test_no_bare_reads) is a lint by design and stays.
+5. `0286043169` - tools/test_setup_clangcl.py: CheckFlowFamilyResolution's two getsource pins over saguaro.py's
+   --check flow now run the real main() with --check --model <name> and the PC check faked (no card probed):
+   Qwen4 resolves to "qwen4", Ling-3.2-air to "ling", MiniMax-M3.1-Flash to "minimax", main() returns 0 and
+   consults the PC check exactly once.  (SAGUARO_SH is set in the test so a system Python never re-execs
+   through saguaro.sh.)
+6. `f7c8d0b3f1` - tools/test_tuning_doc.py: test_flags_are_real no longer regexes saguaro.py's source; it runs
+   `saguaro.py --help` as a subprocess and reads the options off the real parser (a superset of the old
+   source-read set).  The dead FLAG_IN_CODE regex is gone.
+7. `7438b14c9f` - tools/test_bench.py: test_bench_start_command_reads_the_servers_environment_function now runs
+   the real maya_bench.start_command - its subprocess imports this build's serve.server - and asserts the
+   command equals [exe, --serve] + SV.engine_args(cfg) and the environment equals SV.engine_environment(cfg,
+   the cache beside the config file).
+
+What did NOT convert, and why (all listed "remains for -b" above):
+
+- The engine-side C++/CUDA pins (generate.cpp, the engine mains, the kernels, the wire headers - rows 1, 2,
+  6..17, 23..26, 33, 39..41, 48, 51, 52): their behaviour test needs the engine to RUN.  That is P1 item 8's
+  gpu::fake / models/fake / saguaro-fake (or, per pin, a host-compile extraction harness in the style of
+  test_ds4_prompt_skip's).  None of them can become a CPU-only behaviour test today, and per plan item 3 none
+  was deleted.
+- The bench-orchestrator getsource pins (rows 45..47): the guarantee stands inside saguaro.py's bench() /
+  bench_compare() orchestrators; a behaviour test needs a bench-pipeline harness (mocked run_session,
+  LearnedState, the summarize/record pipeline) that does not exist yet.  The pieces they pin ARE behaviour-
+  tested beside them (bench_start_command itself, throwaway_conversations, the one-command-per-side pair).
+- Row 43 (test_update_cli's server.py wiring pin): the wiring stands in serve()'s start sequence; a behaviour
+  test needs a started server over a stale-stamp fixture.  engine_stale_note itself is behaviour-tested in
+  test_update_cli.py and serve/test_update.py.
+- The lints by design (rows 3, 34, 35, 49, 53): repo-wide source scans whose job IS reading source text
+  (remote-URL scan, bare-env-name scan, switch-classification audit, rename-residue scan).  P1 items 9 and 11
+  land the lint machinery; these belong there, not as behaviour tests.
+- The hybrids (rows 29..32) and the host-compiled crash-trace test (row 51's sibling): already behaviour tests
+  - they extract C++ text, host-compile it with the host C++ compiler and RUN it.  Left as they are.
+- Row 50 (test_page_check's JS pins): the conversion is a Node render harness like the one added to
+  test_dashboard here; the chromium RealPage test in the same file covers the pages where a browser exists.
+  Left for -b to do together with the page-check tool's own harness.
+
+@rule tags: this tree carries none yet (P0 item 1 - "@rule tags on existing tests" - has not landed: no
+@rule markers, no spec.lock, no tools/spec/trace.py anywhere in the tree).  "Each converted test keeps its
+@rule tag" is therefore vacuous here; every converted test keeps its class and method docstrings, and each
+conversion carries a "(was a pin over ...; P1 item 7: it runs ...)" note so the rule history stays readable.
 
 ## 3. Tests run and results
 
-(filled in at the end)
+All CPU only, one module at a time, with /opt/llm/saguaro/.venv/bin/python (the sanctioned venv).  No GPU, no
+CUDA/HIP binary, no engine, no nvidia-smi was run; the Node 20 page tests are CPU only.
+
+| Module | Result |
+|---|---|
+| serve.test_read_heartbeat | 17 tests OK (was 19: the two source pins deleted) |
+| serve.test_dashboard | 103 tests OK (incl. the new Node render test) |
+| serve.test_read_rate | 35 tests OK (incl. the three converted tests) |
+| tools.test_engine_env_names | 8 tests OK (incl. the host-compiled helper test) |
+| tools.test_setup_clangcl | 29 tests OK (incl. the two --check flow runs) |
+| tools.test_tuning_doc | 3 tests OK |
+| tools.test_bench | 80 tests OK |
+
+Scratch work (the --check flow experiments, the --help flag-set comparison) lived under scratch/ and is
+gitignored; nothing outside the worktree was read, listed or written.
 
 ## 4. Rules checked
 
-(filled in at the end)
+- Plan item 1 (list every source-text test, expect ~45): done - section 1, 53 rows / 55 test methods, 45 pure
+  source-text tests once the hybrids and the lints are set aside.
+- Plan item 2 (convert the first half, the serve/ and tools/ ones, into behaviour tests that run the code with
+  fakes; keep @rule tags): done for every serve/ and tools/ test that can run today without an engine -
+  section 2.  The @rule tag mechanism does not exist in this tree yet (P0 item 1 not landed), so there were no
+  tags to keep; docstrings and conversion notes carry the history instead.
+- Plan item 3 (delete a source-text test only when its behaviour test exists): honoured - the only two
+  deletions (test_read_heartbeat's driver and server pins) name the behaviour tests that cover them, in the
+  same file or the one added here; every other source-text test is untouched.
+- Plan item 4 (this REPORT): sections 1-6.
+- No test was weakened (migration risk R10): every conversion runs strictly more code than the pin it replaces
+  (the real driver / request path / parser / header / start command, over fakes where a card or an engine
+  would otherwise be needed).
+- No GPU: nothing built with CUDA/HIP, no engine run, no nvidia-smi; the host C++ compiler was used only for
+  the two CPU-only fixture TUs (the env header and, pre-existing, the crash-trace smoke).
 
 ## 5. GPU tests owed to the manager
 
@@ -103,4 +195,17 @@ runnable CPU-only today and were not touched.
 
 ## 6. Open questions
 
-(filled in at the end)
+1. -b's shape for the engine-side pins: per pin, either a host-compile extraction harness (test_ds4_prompt_skip's
+   style - works for pure logic like the wire classifiers and the exit-save helper) or deletion once P1 item 8's
+   saguaro-fake can run the engine's protocol lines end to end.  The READY-word and RHB/YIELDED pins are the
+   ones saguaro-fake would cover first (their driver-side fakes already exist).
+2. The four lints by design (test_nothing_loaded_from_the_network, test_no_bare_reads,
+   test_every_switch_read_is_classified, test_port_pins) should move under the P1 item 9/11 lint machinery
+   rather than become behaviour tests; whoever lands those lints should claim them.
+3. The three bench-orchestrator pins (rows 45..47) need a bench-pipeline harness before they can convert; if
+   -b does not build one, they should be re-listed as accepted pins with the reason.
+4. Row 43 (the server's engine-stale wiring) converts with a started-server harness over a stale-stamp fixture;
+   test_starting.py's subprocess wrapper is the closest existing seam.
+5. This tree has no @rule tags and no spec.lock yet (P0 item 1).  When they land, the converted tests should be
+   tagged with the rules they prove (the read-heartbeat / read-rate rules, the env-name rename rule, the
+   --check family rule, the bench one-command rule, the tuning-doc rule).
