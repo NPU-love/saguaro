@@ -38,8 +38,9 @@ What is pinned here:
                    console "Uncaught ..." line): the load counts it once, the way the network's copy of a
                    dead request is already dropped - while a real console.error() still counts.
 
-  Panels         - the three panel markers against what serve/web really writes today (a renamed root class
-                   or link must trip here, not turn the smoke green over a page it no longer reads), the
+  Panels         - the three panels against what serve/web's views really draw (the real ChatPage and the real
+                   Sidebar render under Node and the check's own missing_panels finds them; a renamed root
+                   class or link must trip here, not turn the smoke green over a page it no longer reads), the
                    near-miss class names that are not the panels, and the clean_shell recording drawing them.
 
   StaticFiles    - which failed requests the line counts (the page's own files) and which it leaves to the
@@ -396,21 +397,75 @@ class CheckPage(unittest.TestCase):
                          "PASS http://h:1: [playwright] chat box, model line and Models link drew\n")
 
 
+# the Node harness for the Panels test: the stubs the app's modules need off a browser (the same shape as
+# tools/test_page_check.py's NODE_PAGE_STUBS), and the body that renders the real ChatPage (an empty chat: the
+# greeting's ModelCard and its centred Composer) and the real Sidebar under the real preact.  The markup comes
+# back as one JSON line; process.exit beats the post-commit effect timers, which belong to the live page (the
+# chromium tests below), not to the first paint this test reads.
+PANEL_STUBS = """
+const noop = () => {};
+const el = new Proxy({}, {get: (t, k) => (k in t ? t[k] : k === "dataset" || k === "style" ? (t[k] = {})
+  : k === "classList" ? (t[k] = {add: noop, remove: noop, toggle: noop}) : noop)});
+Object.defineProperty(globalThis, "navigator", {value: {platform: "linux", userAgent: "node"}, configurable: true, writable: true});
+globalThis.matchMedia = () => ({matches: false, addEventListener: noop, addListener: noop});
+globalThis.localStorage = {getItem: () => null, setItem: noop, removeItem: noop};
+globalThis.document = {documentElement: el, body: el, head: el, hidden: true, activeElement: null,
+                       addEventListener: noop, removeEventListener: noop, querySelector: () => null,
+                       createElement: () => el, getElementById: () => el, createElementNS: (ns, t) => el,
+                       createTextNode: (s) => ({nodeType: 3, nodeValue: s, data: s}), contains: () => false};
+globalThis.window = globalThis; globalThis.addEventListener = noop;
+globalThis.location = {href: "http://x/", hash: "", search: "", pathname: "/"};
+globalThis.history = {replaceState: noop};
+const web = process.argv[2];
+const {html, render} = await import(web + "/preact.js");
+const st = await import(web + "/state.js");
+const cv = await import(web + "/chat-view.js");
+const sb = await import(web + "/sidebar.js");
+"""
+
+PANEL_BODY = """
+const esc = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+const renderAll = (v) => { if (v == null || typeof v === "boolean") return "";
+  if (Array.isArray(v)) return v.map(renderAll).join("");
+  if (typeof v !== "object") return esc(v);
+  if (typeof v.type === "function") return renderAll(v.type(v.props));
+  const at = Object.entries(v.props).filter(([k, x]) => k !== "children" && !k.startsWith("on") && x != null && x !== false)
+    .map(([k, x]) => ` ${k}="${esc(x)}"`).join("");
+  return `<${v.type}${at}>${renderAll(v.props.children)}</${v.type}>`; };
+st.S.current = {id: 1, title: "", messages: [], system: "", thinking: null, thinkingFor: null};
+const out = {};
+const cap = () => {
+  out.chat = renderAll(cv.ChatPage());     // (an empty chat: the greeting's ModelCard and its centred Composer)
+  out.side = renderAll(sb.Sidebar({}));
+  return null;
+};
+render(html`<${cap}/>`, el);
+const {writeSync} = await import("node:fs");
+writeSync(1, JSON.stringify(out) + "\\n");
+process.exit(0);
+"""
+
+
 class Panels(unittest.TestCase):
-    """the three panels against what serve/web writes."""
+    """the three panels against what serve/web's views really draw."""
 
-    @classmethod
-    def setUpClass(cls):
-        cls.web = ROOT / "serve" / "web"
-
-    def test_markers_live_in_the_app(self):
-        chat = (self.web / "chat-view.js").read_text(encoding="utf-8")
-        self.assertIn('id="composer-input"', chat)             # the chat box (the Composer's textarea)
-        self.assertIn('model-card__name', chat)                # the model line (the greeting's ModelCard)
-        side = (self.web / "sidebar.js").read_text(encoding="utf-8")
-        import re
-        self.assertRegex(side, r'showView\("models"\)[\s\S]{0,90}<span>Models</span>',
-                         "sidebar.js no longer writes the Models link the check asks for")
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_the_app_really_draws_the_three_panels(self):
+        # (was a pin over chat-view.js's and sidebar.js's text - the three panel markers; P1 item 7: it runs -
+        #  the real ChatPage and the real Sidebar render under Node over the real preact, and the page-load
+        #  check's own missing_panels finds all three panels in what the app draws: the chat box (#composer-
+        #  input, the greeting's centred Composer), the model line (the greeting's ModelCard) and the Models
+        #  link (the sidebar's nav-item).  A renamed root class or link must trip here, not turn the smoke
+        #  green over a page it no longer reads.)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "t.mjs"
+            p.write_text(PANEL_STUBS + PANEL_BODY, encoding="utf-8")
+            r = subprocess.run(["node", str(p), (ROOT / "serve" / "web").resolve().as_uri()],
+                               capture_output=True, encoding="utf-8", timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(PL.missing_panels(got["chat"] + got["side"]), [],
+                         "the app no longer draws the three panels the check looks for")
 
     def test_recorded_clean_page_draws_all_three(self):
         dom = (DATA / "clean_shell" / "dom.html").read_text(encoding="utf-8")

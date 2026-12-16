@@ -12,7 +12,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 (it extracts a function's text, host-compiles it with the host C++ compiler and RUNS it - CPU only, no GPU);
 "lint" = a repository-wide source scan that is a lint by design (P1 items 9/11 add the lint machinery).
 
-### serve/ (26)
+### serve/ (27)
 
 | # | Test | Subject | Disposition |
 |---|---|---|---|
@@ -42,8 +42,9 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 24 | test_server.py::test_the_line_is_the_one_the_engine_prints | engines/qfn/src/core/layer.cpp | remains for -b |
 | 25 | test_server.py::test_maya_ling_prints_the_pair_on_every_pp_line | ling_main.cu | remains for -b |
 | 26 | test_turbo.py::ResidentSkip::test_the_engines_read_the_options_and_the_docs_name_them + test_a_dropped_expert_is_a_null_plan_entry_and_the_top_one_stays | ds4_kernels.cu, glm_fast.cu, glm_fast.hpp, docs | remains for -b (2 tests; the kernel rule runs on the GPU) |
+| 54 | test_server.py::VisionRoomOnDemand::test_pictures_reserve_nothing_in_the_engine | src/ik2/ik2_main.cu (a negative pin: "IK2_VISION_GIB" must not be there) | remains for -b (fix pass, REVIEW F2 - the list missed it: engine side, its behaviour test needs the engine to run, P1 item 8; the test's own docstring notes the companion serve/server.py pin is gone and the class's start tests assert the vision process's exact argv and env) |
 
-### tools/ (24)
+### tools/ (25)
 
 | # | Test | Subject | Disposition |
 |---|---|---|---|
@@ -74,9 +75,11 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 51 | test_crash_trace_page_parity.py::SharedHeader::test_the_header_is_the_qfn_handler_and_installs_the_five_signals | fatal_trace.hpp text | remains for -b (its sibling test_the_header_prints_a_stack_and_dies_by_the_signal IS the behaviour test - host-compiled and run) |
 | 52 | test_crash_trace_page_parity.py::LineEngines (2 tests) + CrashPageRouting (4 tests) | engine mains / drivers / page text | remains for -b |
 | 53 | test_repeatable_switches.py::test_every_switch_read_is_classified | engines/qfn/src scan | lint by design (the switch audit); remains |
+| 55 | card_tests/test_page_load.py::Panels::test_the_app_really_draws_the_three_panels (was test_markers_live_in_the_app) | chat-view.js + sidebar.js text | CONVERTED (fix pass, REVIEW F2 - the list missed it, and tools/card_tests/ is in item 2's scope: the real ChatPage and Sidebar render under Node and the check's own missing_panels finds all three panels - the chat box, the model line, the Models link - in what the app draws) |
 
-Count: 53 numbered rows = 55 test methods (row 26 carries two, row 52 carries six), within the plan's "~45"
-estimate once the hybrids (4) and the lints (6) are set aside: 45 pure source-text tests.
+Count: 55 numbered rows = 57 test methods (row 26 carries two, row 52 carries six; rows 54-55 added by the fix
+pass, REVIEW F2), within the plan's "~45" estimate once the hybrids (4) and the lints (6) are set aside: 47
+pure source-text tests (the fix pass converted one more of them, row 55).
 
 Not counted (checked and cleared): tests that read DATA files (configs, packs, fixtures, generated scripts,
 CHANGELOG/VERSION, docs/*.md) or that run code and assert on its output (test_release_gate's generated-script
@@ -142,11 +145,20 @@ Fix pass (REVIEW-RESULT F1/F2/F3-F5; the commits are mapped in FIX-REPORT.md):
   view.  A renamed root class or a changed hash route still trips here; the chromium RealPage test in the same
   file covers it end to end where a browser exists.
   Tests: tools.test_page_check 13 OK (CPU only, Node 20; the mock-engine RealPage ran too).
+- Row 55 (added by the fix pass, REVIEW F2) - tools/card_tests/test_page_load.py: Panels'
+  test_markers_live_in_the_app (a pin over chat-view.js's and sidebar.js's text) became
+  test_the_app_really_draws_the_three_panels: the real ChatPage (an empty chat: the greeting's ModelCard and
+  its centred Composer) and the real Sidebar render under Node over the real preact, and the page-load check's
+  own missing_panels finds all three panels - the chat box, the model line, the Models link - in what the app
+  draws.  Row 54 (the ik2_main.cu negative pin) is engine-side and joins -b's worklist above.
+  Tests: tools.card_tests.test_page_load 35 OK (1 skipped: the pre-existing sandboxed-browser RealStaticPage
+  skip; CPU only, Node 20).
 
 What did NOT convert, and why (all listed "remains for -b" above):
 
 - The engine-side C++/CUDA pins (generate.cpp, the engine mains, the kernels, the wire headers - rows 1, 2,
-  6..17, 23..26, 33, 39..41, 48, 51, 52): their behaviour test needs the engine to RUN.  That is P1 item 8's
+  6..17, 23..26, 33, 39..41, 48, 51, 52, and row 54's negative ik2_main.cu pin): their behaviour test needs the
+  engine to RUN.  That is P1 item 8's
   gpu::fake / models/fake / saguaro-fake (or, per pin, a host-compile extraction harness in the style of
   test_ds4_prompt_skip's).  None of them can become a CPU-only behaviour test today, and per plan item 3 none
   was deleted.
@@ -184,6 +196,7 @@ CUDA/HIP binary, no engine, no nvidia-smi was run; the Node 20 page tests are CP
 | tools.test_bench | 80 tests OK |
 | tools.test_direct_read | 6 tests OK (fix pass: incl. the host-compiled DirectGgufReader test) |
 | tools.test_page_check | 13 tests OK (fix pass: incl. the Node render + route test; the mock-engine RealPage ran) |
+| tools.card_tests.test_page_load | 35 tests OK (fix pass: incl. the Node render panels test; 1 pre-existing sandboxed-browser skip) |
 
 Scratch work (the --check flow experiments, the --help flag-set comparison) lived under scratch/ and is
 gitignored; nothing outside the worktree was read, listed or written.
