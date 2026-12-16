@@ -6413,15 +6413,22 @@ class Service:
         return out
 
     def _context_unbacked(self) -> dict | None:
-        """PLAN-ctx-bar-unbacked: the part of the configured context the host cannot BACK now, read live on every
-        /metrics refresh (not only at the load).  `need`: the engine's pinned K/V for every session at
+        """PLAN-ctx-bar-unbacked + UPDATE 1: the part of the configured context the host cannot BACK now, read live
+        on every /metrics refresh (not only at the load).  `need`: the engine's pinned K/V for every session at
         --max-context - its HMEM line's `whole`, the addresses every holder's copy reserves for the whole context,
-        the same figure the engine's load-time check judges.  `room`: the RAM the box can give it - MemAvailable
-        under the cgroup limits (tools/host_mem.py's rule) less the 4 GiB headroom.  `bytes`: need - room, clamped
-        to 0..need (a negative room - less free than the headroom - leaves the whole need unbacked).  None when the
-        engine reports no whole-context figure (no elastic slots: no HMEM line; every engine but QFN) or the RAM
-        cannot be read - the Monitor's red segment is hidden then, as it is whenever everything fits."""
-        cr = (getattr(self.engine, "info", None) or {}).get("context_ram")
+        the same figure the engine's load-time check judges.  The count follows the box and does not count our own
+        use against us (UPDATE 1): off `need` come the K/V host copies the engine already holds - the HMEM line's
+        `pinned`, the RAM pinned for the streaming host copies now (serve/qfn_engine.py's HMEM parse, the engine's
+        qsa_kv_host_bytes) - and onto the room come the give-way-able expert RAM tier's bytes - the KMEM line's
+        per-card `givable`, what the expert cache can still give a growing conversation (serve/qfn_engine.py's KMEM
+        parse).  `room`: MemAvailable under the cgroup limits (tools/host_mem.py's rule) less the 4 GiB headroom,
+        plus that give-way tier.  `bytes`: max(0, (need - held) - room) - so another program freeing RAM shrinks or
+        clears the red on the next refresh, something else growing brings it back, and our own conversation growing
+        (holding more host copies) moves the in-use right WITHOUT growing the red.  None when the engine reports no
+        whole-context figure (no elastic slots: no HMEM line; every engine but QFN) or the RAM cannot be read - the
+        Monitor's red segment is hidden then, as it is whenever everything fits."""
+        info = getattr(self.engine, "info", None) or {}
+        cr = info.get("context_ram")
         whole = cr.get("whole") if isinstance(cr, dict) else None
         need = int(whole) if isinstance(whole, (int, float)) and not isinstance(whole, bool) and whole > 0 else 0
         if need <= 0:
@@ -6429,8 +6436,15 @@ class Service:
         avail = ram_available_bytes()
         if avail is None:
             return None
-        room = max(0, avail - CTX_UNBACKED_HEADROOM)
-        return {"bytes": min(max(0, need - room), need), "need": need, "room": room}
+        held = cr.get("pinned")                                        # (the K/V host copies the engine holds now)
+        held = int(held) if isinstance(held, (int, float)) and not isinstance(held, bool) and held > 0 else 0
+        give = 0                                                       # (the expert RAM tier that can still give way)
+        for card in info.get("slot_memory") or []:
+            g = card.get("givable") if isinstance(card, dict) else None
+            if isinstance(g, (int, float)) and not isinstance(g, bool) and g > 0:
+                give += int(g)
+        room = max(0, avail - CTX_UNBACKED_HEADROOM) + give
+        return {"bytes": max(0, (need - held) - room), "need": need, "room": room}
 
     def _engine_context(self, convs: list) -> dict | None:
         """The Monitor's Context panel as the ENGINE's context (PLAN-context-panel): what the engine holds NOW.
@@ -6781,12 +6795,13 @@ class Service:
         if ub:
             rows += [("saguaro_context_unbacked_bytes", "gauge",
                       "Bytes of the configured context's K/V the host cannot back now (the engine's whole-context "
-                      "pinned K/V less the RAM it may use, the 4 GiB headroom kept)", ub["bytes"]),
+                      "K/V less the host copies it already holds, against the RAM it may give: MemAvailable less "
+                      "the 4 GiB headroom plus the expert RAM tier that can give way)", ub["bytes"]),
                      ("saguaro_context_unbacked_need_bytes", "gauge",
                       "Bytes of pinned K/V the engine reserves for every session at --max-context", ub["need"]),
                      ("saguaro_context_unbacked_room_bytes", "gauge",
-                      "Bytes of RAM the host may give the K/V: MemAvailable under the cgroup limits less 4 GiB",
-                      ub["room"])]
+                      "Bytes of RAM the host may give the K/V: MemAvailable under the cgroup limits less 4 GiB, "
+                      "plus the expert RAM tier that can give way", ub["room"])]
         for category, values in (("cache", self.responses.stats()), ("jobs", self.response_jobs.stats())):
             gauges = {"entries", "blocks", "bytes", "inflight_bytes", "peak_inflight_bytes", "max_entries",
                       "max_bytes", "ttl_s", "records", "running", "queued", "event_bytes", "readers"}

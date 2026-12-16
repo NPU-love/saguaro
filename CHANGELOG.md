@@ -38,8 +38,12 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   RAM cannot hold the configured context's whole-context copies would refuse a request mid-answer - the load says
   so in the log and nothing on the page showed it. The bar now carries a red segment whose width is the part of
   the configured full-context K/V the host cannot back right now - the engine's pinned K/V for every session at
-  `--max-context` (its HMEM line's whole figure) less the RAM it may use, MemAvailable under the cgroup limits less
-  the 4 GiB headroom, clamped to 0 - anchored at the bar's RIGHT edge and growing leftwards, not appended after
+  `--max-context` (its HMEM line's whole figure) less the K/V host copies it already holds (the same line's pinned
+  figure), against the RAM it may give - MemAvailable under the cgroup limits less the 4 GiB headroom, plus the
+  part of the expert RAM tier that can give way to a growing conversation (its KMEM line's per-card givable) -
+  clamped to 0, so the count follows the box: a third program freeing RAM shrinks or clears the tail on the next
+  refresh, and our own conversation growing moves the in-use right without growing the red - anchored at the
+  bar's RIGHT edge and growing leftwards, not appended after
   the in-use segments: in-use grows from the left, the red fills the unusable tail from the right, and where the
   two meet the in-use is drawn on top, so a conversation that reaches into the red is still shown as in use (that
   is the risky state). Recomputed on every `/metrics` refresh, not only at the load; `/metrics` carries it as
