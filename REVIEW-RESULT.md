@@ -1,31 +1,183 @@
-# REVIEW-RESULT-int-1310e
+VERDICT: MERGE-WITH-NITS
 
-MERGE
+Read-only review of `git diff 03991d8aa7260178d0bd328d8dad13b285ba5427..HEAD` (HEAD c2bc8dda77; two commits, 2 files
++290/-0: REPORT-p1-deletions-b.md new, tools/saguaro/rename_rules.py +11 - one EXC_TEXT entry) against
+PLAN-p1-deletions-b.md and REPORT-p1-deletions-b.md. The plan's four items are the binding items: the plan names
+ref/PLAN-migration.md P1 item 1 as its source (the A9 3.1 deletion batches - setup_mac.py, duplicate dev utilities,
+legacy env fallbacks are batch B; dsv41 / engines/qfn/serve+extract / ref/ / ggml-duplicate are the other batches),
+and no PLAN-UPDATE or RCA exists for this task (none on disk, none tracked - verified), so there is nothing further
+to bind. No item is left undone and the coder deferred nothing the plan asks: the three deletion subjects were
+already carried by verified ancestors of HEAD, and this batch's work was the residue - evidence, the
+replacement-path table, the pairs list, the enumeration, one gate repair, the runs. Every report claim was
+re-verified independently this pass; the counts, gates and line citations all hold. One NIT (a report-completeness
+gap in the stale-comment inventory) and three INFOs (two pre-existing reds already escalated by the report, one
+unstated scan-exclusion). No correctness bug; no test changed anywhere in the diff; no weakened assertion.
 
-Second pass. The first (4e5233ad74) was FIX-FIRST with one MEDIUM (docs-only) and three INFOs; the two fixes it asked for are verified correct here and INFO-2/INFO-3 are correctly no-action per the first review's own calls. No new findings - no correctness bug, no feature-OFF regression, no nit. The merge is sound.
+## Findings by severity
 
-## The two fixes, verified
+### NIT-1 (report completeness, non-blocking): two stale env-name comments in the QFN engine kernels are not in the report's stale-comment inventory
 
-MEDIUM-1 (docs/SETTINGS.md): the SAGUARO_RDNA_MALL section now sits at :2781-2793, between the SAGUARO_Q8_PACKED row and "## Ling-3.2-air" (:2795), and is byte-identical to 2eaf33c516:docs/SETTINGS.md:2780-2792 (scripted cmp, 13 lines). The section the rdna-mall-residency branch merged at step 4 and step 6's resolution dropped is back, on the plan's "keep docs/SETTINGS.md rows from both sides" clause - the same tie-break as the SM75 row's 8d7f48128c.
+REPORT:144-153 lists the stale comments it found (the GLM kernel headers, listed not edited, engine workstream's).
+My own scan found the same category twice more in the QFN engine kernels, which the inventory omits:
 
-INFO-1 (engines/qfn/include/strata/kernels/rdna_mall.hpp): the file ends with a newline (tail bytes 6c 0a).
+- engines/qfn/src/kernels/expdec_bench.cpp:15 - "the environment's STRATA_EXPDEC_* or its default": no code reads
+  any STRATA_EXPDEC_* from the environment; the run-time read is SAGUARO_EXPDEC_MINB
+  (engines/qfn/src/kernels/cuda/iq_kernels.cu:4259, `env_int_or("SAGUARO_EXPDEC_MINB", STRATA_EXPDEC_MINB)` - the
+  STRATA_ name there is a compile-time macro default, iq_kernels.cu:2577-2578).
+- engines/qfn/src/kernels/cuda/qsa_decode_attn.cu:979 - "the environment's choice is STRATA_ATTN_CHUNK": the
+  run-time read is SAGUARO_ATTN_PRE75 (qsa_decode_attn.cu:945, inside pre75_attn() :943); STRATA_ATTN_CHUNK is a
+  compile-time macro (qsa_decode_attn.cu:981-988).
 
-INFO-2 (the unsynchronised hot_set registry) and INFO-3 (the stubbed test_setup_ds4 run) are left as the first review called them: no action owed, the marks all happen at load before any dispatch, and the stubbed run stands.
+Neither is a run-time reader of an old-prefix env name, so the report's core claim (REPORT:97-106, "no run-time
+reader of a MAYA_* or STRATA_* environment variable left") stands - my independent scan agrees: zero
+getenv/environ reads of either prefix in the shipped C++/Python; the only literal MAYA_*/STRATA_* strings left in
+shipped code are the on-disk tuning magics at the lines the report lists (src/prefill/hipblaslt_tuning.hpp:47,
+engines/qfn/src/prefill/hipblaslt_tuning.hpp:53, engines/qfn/src/prefill/rocblas_tuning.hpp:52,
+engines/qfn/include/strata/prefill/gemm_autotune.hpp:79, engines/qfn/strata_control/hipblaslt_tuning.py:39-42,
+tools/hip/tune_hipblaslt.cpp:426), a #error message (src/core/device.cu:31) and test fixtures. Same disposition
+the report gives the GLM comments (engine workstream, not a deletion batch's edit); suggested fix: add both to the
+inventory's list, a one-line edit if the manager wants it (the report's own open-question-4 pattern).
 
-## Merge fidelity, re-verified
+### INFO-1 (escalated by the report, the manager's - not a finding against the coder): the test_setup_ling failure is pre-existing and unrelated
 
-Step 6's tree (a4a758bce0) is byte-identical to the manager's d295b7931e except the +1 SM75 SETTINGS row; the whole tree vs fc6e9fda7d differs only by the excluded hc-fuse content, the agent files, and the two fixes. Every file each of the eight merged tips changed is present at HEAD. The wmma-gfx12-fix branch (the eighth) came in via step 8's cherry-pick (a1f0bb2f65, single parent, ancestor of HEAD, patch-id-verified to the manager's card-1215b tip); HEAD's wmma_gemm.cu is the branch tip e5d69776f1 plus rdna-followup's strata_wmma_gemm_status. The commit structure matches the report: seven merge commits (steps 1-7, one per branch) + step 8's cherry-pick + the three merge fixes (ff0092068e rdna_mall.hpp host pass, b5aba12ee0 generate.cpp brace, 27e2a3f0a2 CMake OBJECT_DEPENDS) + the report. The SM75 row count is 1, the SM61 GRP row reads "on on sm_61", the RDNA_MALL section is present.
+Re-run by me at HEAD: tools.test_setup_ling 38 tests, 37 OK, 1 FAIL - test_model_step_checks_the_sha256
+(tools/test_setup_ling.py:310, "SystemExit not raised"), exactly as REPORT:207/:220-227 records. The failure is
+necessarily pre-existing: `git diff 03991d8aa7..HEAD -- tools/test_setup_ling.py saguaro.py` is empty (both byte-
+identical to the base), and the diff's only code change (tools/saguaro/rename_rules.py) is not imported by either
+file. Root cause re-verified in code: sha256_checked's memory is keyed on (size, mtime_ns) (saguaro.py:4591,
+:4597) and this host's filesystem gives consecutive rewrites of the same path an identical st_mtime_ns, so the
+re-read is skipped. Batch A's open question 1, unchanged; the report escalates it correctly (REPORT:267-268).
+The manager's call, as the report says.
 
-## Correctness
+### INFO-2 (escalated by the report, the manager's - not a finding against the coder): the internal family's 8 residue files keep two gates red
 
-The CPU test binaries and the plan's named modules re-run one at a time, CPU-only, TMPDIR=scratch, the nvidia-smi stubbed for test_setup_ds4: nv_defaults_test / arch_kernel_map_test / arch_defaults_test OK (the sm_61 row prints the six members incl. SAGUARO_SM61_EXPERT_GRP), gen_env_switch_table --check rc 0 (1898 switches), check_pre75 rc 0 (185 sources), check_hip_compat rc 0 (its SyntaxWarning is pre-existing - the file is untouched by this merge), test_repeatable_switches 5, test_settings_doc 5, test_p40_sweep_summary 15, test_drafter_vram 4, test_dspark1214_arms 16, test_drafter_pack_gguf 14, test_ds4_drafter 13, test_setup_ds4 128, serve.test_legacy_env_warn 13 - every count matching REPORT section 3. The first review's correctness spot-checks stand: sm61_grp_precedence's type set {8,12,13,14} is the kernel's compiled branches (Q5_1 excluded as the comment says), the rdna_mall load swaps are value-identical to the get_int_b2 / get_int_b4 / load_int_b2 reads, grp_wins gates exactly the four named branches and is false on HIP / P40 / either switch off, the WMMA gfx12 gate declines to hipBLASLt with GFX12_128 off and the 128x128 kernel's index ranges and 36,864 B LDS check out, dspark1214_arms' parse_facts reads the stderr serve lines with no KEPT/REQ double count and grade() walks --drafting-list's own modes.
+Re-run by me at HEAD: tools/saguaro/rename_upstream.py --check rc=1 (8 files would change: bench/card-138/ports.py,
+docs/ARCH-NV-GATING.md, docs/MMVQ_IL_TABLE.md, docs/SETTINGS.md, docs/SM61-FP16-AUDIT.md,
+include/maya/spec/suffix_drafter.hpp, src/ds4/ds4_arch_defaults.cpp, tools/qwen4/engram_check.py) and
+tools/saguaro/rename_internal_maya.py --check rc=1 (the same 8 files) - the report's list, REPORT:176-179,
+verbatim. tools.test_rename_upstream stands at 35/37 with exactly these two reds
+(test_check_passes_over_the_worktree, test_internal_tool_check_passes_over_the_worktree). The two reds are
+necessarily pre-existing at the base, not caused by 67e58852df: the diff only ADDS an exception entry (an
+exception masks findings, it never adds any), and the eight files are untouched by the diff; the coder's
+pre-fix baseline (scratch/evidence/item3-rename-upstream-check.txt, which I read) shows the upstream gate red at
+the base on 9 files - these 8 plus the tuning test the fix excused. The 1.4 internal-rename pass's job, as the
+report says (REPORT:180-186, :269-271).
 
-## Hygiene
+### INFO-3 (unstated exclusion, no action owed): the report's 602-file scan count excludes the three ref/ scripts
 
-serve/qfn_engine.py, serve/server.py, saguaro.py and serve/qfn_config.py are byte-identical to int-1310d (empty diff; the no-hand-edit rule owed nothing); serve/env_switches.py is the only serve/ change (+3 names in sort order). git diff --check clean. No secrets; the only absolute path in the diff is the sanctioned venv python in a test docstring. Tracked agent files: only FIX-REPORT.md and REVIEW-RESULT.md (the house pattern); REPORT-int-1310e.md and PLAN-int-1310e.md stay untracked past the shared exclude.
+REPORT:53 says "an all-pairs scan of the 602 tracked .py/.sh/.bat files"; the tree tracks 605 (my
+`git ls-files` count) - the difference is exactly ref/glm.py, ref/ling.py, ref/load.py, and the dupscan outputs
+(scratch/dupscan.txt, scratch/dupscan2.txt) carry zero ref/ hits. Consistent with ref/ being a separate P1 batch
+(REPORT:277-279, open question 5, and ref/PLAN-migration.md P1 item 1), but the exclusion is not stated in the
+report. No action owed.
 
-## GPU owed to the manager
+## What was verified (beyond the report's own claims)
 
-REPORT section 5's nine items stand verbatim, nothing added - both fixes are docs/whitespace-only, no card run owed.
+- **The diff and its mechanism.** tools/saguaro/rename_rules.py:345-355 adds one EXC_TEXT entry for
+  engines/qfn/tests/prefill/tuning_header_arch_family_test.cpp with regex `(?:MAYA|STRATA)_HIPBLASLT_TUNING_V[0-9]+`
+  (the MA/YA, ST/RATA split keeps the rule file's own source free of a contiguous literal; the file's comments do
+  carry the literals, but SKIP_PATHS - rename_rules.py:385 - skips tools/saguaro/ for every family, so nothing
+  self-flags). The entry is file-scoped (mask_exceptions rename_rules.py:364-373, exc_spans rename_env.py:292-293,
+  in_spans :296-297): it masks only the tuning-magic tokens in that one test file, never another file's findings.
+  The target file exists and carries the tokens at :10-11, :85-86, :107 (the V2 use that failed the gate at the
+  base). The exception is the house mechanism (the M126 / L5 / INT-136C entries above it, rename_rules.py:340-344).
+- **The gates, re-run live by me at HEAD.** rename_env.py --check: CHECK OK, rc=0 (was CHECK FAILED at the base -
+  the coder's before/after evidence read: scratch/evidence/item3-rename-env-check{,-after}.txt; after: the V1/V2
+  tokens report as "exception list" / "kept by the exception list", rename_upstream output line 3). The pin
+  tools.test_rename_upstream.RealTree.test_env_check_does_not_see_the_test_module_fixture - the test the diff
+  repairs - passes (re-run in isolation: OK). The whole module: Ran 37, 35 pass, the 2 reds are INFO-2.
+- **The deletions are ancestors and the tree carries them.** af0bf398bc, 26454d1f32, abd7bbfa6b, 3e0ef5fd6c,
+  d69389cfad, e0d4240e6e, be8aeed535 all verified `git merge-base --is-ancestor` of HEAD. af0bf398bc: deletes
+  engines/qfn/metal/setup_mac.py (583 lines) + repoints the three comments (macos.yml, metal_repack.py, saguaro.py)
+  - --stat matches REPORT:14-18; zero tracked setup_mac files at HEAD (my ls-files grep rc=1); the old file
+  recovered from git history is byte-identical to the coder's saved copy (scratch/setup_mac_old.py, diff -q clean).
+  26454d1f32: 783 deletions, the six outer mains + the CMake targets - matches REPORT:43-48; the six outer paths
+  carry no tracked files and are gone from disk (my checks); engines/qfn's own same-named sources stay and are
+  still built by the engine's CMake (engines/qfn/CMakeLists.txt:425-429, :630, :653-656 - verified, they build
+  engines/qfn's own src/artifact, src/plan, src/core copies); strata-device stays as REPORT:47-48 says
+  (CMakeLists.txt:753, selftest ctest :2190/:2192).
+- **Item 1's replacement-path table is complete against the old file.** I pulled the old file from git history
+  (af0bf398bc^:engines/qfn/metal/setup_mac.py) and walked its functions: mac checks / recommendation (main,
+  mac_fit) -> REPORT table row 1-2 (saguaro.py check_pc/first_run_backend :1704, set_up_qfn_metal :12765 - both
+  verified at the cited lines); packages (row 3: saguaro.py:51's step-3 docstring line, import setup as S at :95 -
+  verified); metal-cpp/build_engine/fresh_build (rows 4/4b: metal_cpp_step :3752, METAL_CPP_URL/SHA256 :3748-3749,
+  fresh_qfn_build :3267 - verified); download (row 5: qfn_files_step); prep/repack/experts (row 6: metal_repack.py,
+  vision-qfn via build-vision-qfn, saguaro.py:6859/:10887); config/run-script/start (row 7: write_run_script
+  :5691, start :7056, serve/server.py's engine_kind :32 - the old start's ":332 launched --engine strata server"
+  verified at the old file's :332, the cmd line carrying "--engine", "strata"); build_vision and the repack locks
+  (the last two rows). The nine-thing coverage the plan asks for holds.
+- **Item 2's pairs are live on both sides.** Spot-verified: the engines-side gguf_writer.py is what
+  engines/qfn/tools/iq_fixture.py:40 imports (the CMake iq_parity_fixtures step, engines/qfn/CMakeLists.txt:1367 -
+  verified) and the tools-side copy is what tools/test_maya_own_quants.py:31 and tools/canonical_xcheck.py:42
+  import (verified); qfn_gguf_reader.py is in saguaro.py's QFN_PACK_TOOLS (:800-801, verified) - the deliberate
+  e0d4240e6e rename; the iq_pack pair is live on both sides (saguaro.py:10840 runs engines/qfn's, :5337 runs
+  tools/ - both verified); the bench/card-1310 and bench/card-138 twins exist (verified). The 40 shared C++ target
+  names are two projects testing their own kernel trees (REPORT:84-86) - consistent with what I saw at
+  engines/qfn/CMakeLists.txt:425-429.
+- **Item 3's enumeration holds.** My independent scan: zero getenv/environ reads of a MAYA_*/STRATA_* name in the
+  shipped C++ (src/, include/, engines/qfn/src, engines/qfn/include, engines/qfn/metal/src) or Python (serve/,
+  saguaro.py, setup.py) - the only same-line hits are the two comments NIT-1 names; include/maya/platform/saguaro_env.hpp:1-2
+  reads SAGUARO_<name> "and only that (no bare DS4_* / HY4_* fallback)" (verified); env_alias.hpp and maya_names.py
+  are gone (my ls-files check); the three shipped configs carry no MAYA_*/STRATA_* key (my grep rc=1 - REPORT:155-158);
+  serve/server.py:3624-3629 legacy_env_names excludes the old names on purpose (docstring verified); the migration
+  paths are rewrites, not fallbacks (migrate_env_names saguaro.py:14758, called at :6855 - verified; the engines
+  read only SAGUARO_*); the CMake shims are build options (cmake/maya_old_names.cmake included at CMakeLists.txt:22
+  and tools/vision/CMakeLists.txt:11 - verified; legacy-names.md's "retires with §8" at :340/:521 - verified); the
+  stale GLM comments are at the cited lines (glmd_batch.hpp:52-53, :76, :90, :103, :164 - verified) including the
+  f16_guard trio's "no definition or caller anywhere in the tree" (my tree-wide grep over .py/.cu/.cpp/.hpp/.cuh
+  finds them only in the declaring header); glm_batch.hpp:116's stale name vs the real read at
+  src/core/glm_prefill.cu:213 (getenv("SAGUARO_GLM_PREFILL_ATTN")) - verified; DIVERGENCE.md:795's stale
+  "strata-plan stay" - verified as found.
+- **Tests, re-run by me, one at a time, CPU-only** (CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch, PATH with the
+  scratch/bin/nvidia-smi stub exit-1 - my logs scratch/review_test_*.log, summary scratch/review_test_setup_summary.txt):
+  all 22 tools/test_setup_* modules - Ran counts 4/38/6/29/45/14/5/128/16/19/37/76/14/38/9/37/219/8/110/11/25/10 =
+  898 tests, 896 pass, 1 skip (test_setup_qfn), 1 fail (test_setup_ling, INFO-1) - every per-module count matching
+  REPORT:203-218's table exactly; serve.test_legacy_env_warn 13 OK; tools.test_rename_upstream 35/37 (INFO-2). No
+  GPU touched; no engine started; no nvidia-smi beyond the stub.
+- **The review brief's standing checks.** No test file changed anywhere in the diff (nothing flipped from answered
+  to refused, no assertion weakened - the diff is one rule-table entry + the report). serve/qfn_engine.py,
+  serve/server.py, saguaro.py and every setup module byte-identical to the base (the diff touches only the two
+  files); the extract tool (tools/saguaro/extract_qfn_engine.py) is absent - batch A deleted it, verified - so the
+  generated-file rule never engaged. Nothing shipped imports rename_rules.py (my grep: only tools/saguaro/* and
+  tools/test_rename_upstream.py, plus one saguaro.py comment at :3278), so feature-OFF behaviour is unchanged by
+  construction and the EXC_TEXT entry cannot reach a shipped path. No locks, no threads, no stdout surface added
+  (a data-table entry; the rename tools are single-threaded). git diff --check clean over the range. No secrets;
+  the only absolute path in the report is the sanctioned venv python (REPORT:199, :246); no path outside the repo
+  read, listed or written (my own run: relative paths only, temp files under scratch/).
+- **Commit hygiene.** Two commits, one file each, named paths: 67e58852df (tools/saguaro/rename_rules.py),
+  c2bc8dda77 (REPORT-p1-deletions-b.md); zero attribution lines over the range (my grep). PLAN-p1-deletions-b.md
+  untracked past the shared exclude (git check-ignore verified); the report force-added past it - the house pattern
+  (batch A's review a75078beab, the build-stamp review 1cd84c1bab).
+- **Review lint.** tools/review_lint.py and plans/arch-next/SPEC-saguaro.md are not on this branch (verified
+  absent; the spec is ref/SPEC-saguaro.md here). The lint was extracted from the sibling branch's 21a53df255 under
+  scratch/review-lint/ and run on this review: OK, rc 0 (the house way - batch A's review did the same).
 
-REVIEW-RESULT.md the only file written and committed (force-added past the shared info/exclude that names it, the house way); no code edited, nothing else staged; no GPU, no engine, no nvidia-smi but the stub; no sub-agents; no questions asked; relative paths only; no git stash, no git add -A; no attribution lines.
+## Plan conformance
+
+The plan names ref/PLAN-migration.md P1 item 1 (the A9 3.1 deletion batches) as its source; batch B's subjects
+are setup_mac.py, duplicate dev utilities and legacy env fallbacks. No PLAN-UPDATE or RCA exists for this task
+(none on disk, none tracked - verified), so the binding items are the plan's four numbered items. The coder left
+nothing the plan asks undone; the residue analysis behind items 1-3 is evidence-backed and every leg re-verified
+this pass.
+
+| # | Plan item | Status |
+|---|---|---|
+| 1 | Delete setup_mac.py; show the replacement path for each thing it did | done - deletion at af0bf398bc (ancestor, merge-base verified; zero tracked setup_mac files at HEAD); replacement-path table REPORT §1 (REPORT:25-36), cross-checked by me function-by-function against the old file recovered from git history |
+| 2 | Delete duplicate dev utilities; list pairs with evidence | done - the A9 duplicates at 26454d1f32 (ancestor, verified; 783 deletions, six outer mains, zero tracked files at the outer paths); the seven remaining pairs listed with evidence REPORT §2 (REPORT:53-91), every pair spot-verified live on both sides or a record; engines/qfn's own same-named targets kept by design |
+| 3 | Remove legacy env fallbacks; list each; keep any a shipped config still uses and say so | done - alias machinery at abd7bbfa6b + 3e0ef5fd6c (ancestors, verified); zero run-time MAYA_*/STRATA_* env readers at HEAD (my independent scan); every remaining mapping listed with its keep-reason REPORT §3 (REPORT:108-153); shipped configs carry no old-prefix key (my grep rc=1) so none kept for that reason; the gate's false positive repaired at 67e58852df (EXC_TEXT entry, re-verified: rename_env --check CHECK OK, pin passing) |
+| 4 | Grep evidence nothing shipped imports what was deleted; CPU tests touching setup pass; REPORT with "Rules checked"; no GPU | done - evidence scratch/evidence/item4-import-evidence.txt (read; zero imports of the deleted paths); the 22 tools/test_setup_* modules re-run by me one at a time CPU-only (898 tests: 896 pass, 1 skip, 1 fail - the fail pre-existing at the base and unrelated, INFO-1, the manager's call); serve.test_legacy_env_warn 13 OK and tools.test_rename_upstream 35/37 re-run by me; REPORT-p1-deletions-b.md carries "Rules checked" (§5, REPORT:238-258); no GPU owed (REPORT §6 stands - one dev-gate rule-table file changed; my runs were CPU-only with the stub) |
+
+## GPU list owed to the manager
+
+None. The batch changed one rename-tool rule table (a dev tool's exception list) plus the report; nothing in the
+shipped build, setup, serve/ or tests differs in a way a card could see (REPORT §6 stands; my re-runs were
+CPU-only with the nvidia-smi stub). The two pre-existing gate reds (INFO-2) and the test_setup_ling failure
+(INFO-1) are CPU-side and already routed to the manager by the report's open questions 1-2.
+
+Rules checked: none touched - the diff changes no DECIDED runtime rule of ref/SPEC-saguaro.md (no serve/, engines/
+or setup behaviour differs; plans/arch-next/SPEC-saguaro.md is not on this branch, the spec read at
+ref/SPEC-saguaro.md); VER-6's two review duties are carried by the Plan conformance table above and this line.
+
+REVIEW-RESULT.md the only file written and committed (force-added past the shared info/exclude that names it, the
+house way); no code edited, nothing else staged; no GPU, no engine, no nvidia-smi but the stub; no sub-agents; no
+questions asked; relative paths only; no cd, no git stash, no git add -A; no attribution lines.
