@@ -224,5 +224,70 @@ class TestGrowCtxSizing(unittest.TestCase):
         self.assertLess(L.final_filler_tokens(1000, 900, 10, a), 0)   # (no room: the loop grows no more)
 
 
+class TestNeedleThinkingOff(unittest.TestCase):
+    """Bug 2 (PLAN-gate-longctx-fixes): the needle turn's 256-token budget ran out on a thinking model
+    (finish=length - the rc1 gate's mortar pair, Paul pair, the Mac's grow-200k).  The needle turn is sent
+    with thinking OFF (chat_template_kwargs {"enable_thinking": false}); a finish=length on it still FAILS."""
+
+    MIN_HIST = [{"role": "system", "content": L.SYSTEM_PROMPT},
+                {"role": "user", "content": L.PLANT}]
+
+    def test_the_needle_turn_sends_thinking_off(self):
+        srv = FakeServer()
+        self.addCleanup(srv.stop)
+        a = args_for()
+        ok, _hist, why, _expected, _mark = L.grow_and_check(srv.port, "qwen4-fake", 1, CTX, a, LOGS)
+        self.assertTrue(ok, why)
+        needles = srv.needle_requests()
+        self.assertEqual(len(needles), 1)
+        body = needles[0][0]
+        self.assertEqual(body.get("chat_template_kwargs"), {"enable_thinking": False},
+                         "the needle turn must ask for thinking off")
+        # the growth turns keep the default (thinking on): only the one-line recall probe closes it
+        grows = [b for b, _p, _m in srv.requests
+                 if (b.get("messages") or [{}])[-1].get("content") != L.NEEDLE_QUESTION]
+        self.assertTrue(grows, "the test should have run growth turns")
+        self.assertTrue(all("chat_template_kwargs" not in b for b in grows),
+                        "thinking-off is the needle turn's, not the growth turns'")
+
+    def test_the_field_the_needle_turn_sends_is_the_one_the_server_reads(self):
+        """Pin the harness<->server contract on the ACTUAL recorded request: serve/frontend.py's
+        openai_to_messages (the /v1/chat/completions path) must turn the needle turn's
+        chat_template_kwargs {"enable_thinking": false} into the template kwarg {"enable_thinking": False}
+        the Qwen4 template renders as a closed think block (serve/test_qwen4_frontend.py)."""
+        from serve.frontend import openai_to_messages
+        srv = FakeServer()
+        self.addCleanup(srv.stop)
+        a = args_for()
+        L.grow_and_check(srv.port, "qwen4-fake", 1, CTX, a, LOGS)
+        body = srv.needle_requests()[0][0]
+        _msgs, _tools, kw = openai_to_messages(body)
+        self.assertEqual(kw, {"enable_thinking": False})
+
+    def test_a_finish_length_on_the_needle_turn_still_fails(self):
+        """The plan's hard requirement: thinking off or not, a finish=length on the needle turn FAILS.
+        Two shapes - the budget ran out (the rc1 one: finish=length, the tokens at the budget) and the
+        1.3.4 refusal-in-disguise (finish=length below the budget)."""
+        a = args_for()
+        for mode, want in (("length", "truncated"), ("short_length", "refusal in disguise")):
+            with self.subTest(needle_mode=mode):
+                srv = FakeServer(needle_mode=mode)
+                self.addCleanup(srv.stop)
+                nwhy, _text, nerr, _pt, _ct = L.needle_turn(srv.port, "qwen4-fake", self.MIN_HIST, a)
+                self.assertIsNone(nerr)
+                self.assertIsNotNone(nwhy, f"finish=length ({mode}) on the needle turn must FAIL")
+                self.assertIn(want, nwhy)
+
+    def test_the_needle_turn_still_recalls_with_thinking_off(self):
+        """Thinking off must not cost the recall: the planted fact is still answered (finish=stop)."""
+        srv = FakeServer()   # the default "recall" mode answers the needle question with the fact
+        self.addCleanup(srv.stop)
+        a = args_for()
+        nwhy, text, nerr, _pt, _ct = L.needle_turn(srv.port, "qwen4-fake", self.MIN_HIST, a)
+        self.assertIsNone(nerr)
+        self.assertIsNone(nwhy)
+        self.assertIn(L.NEEDLE, text)
+
+
 if __name__ == "__main__":
     unittest.main()

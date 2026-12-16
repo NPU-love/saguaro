@@ -252,11 +252,21 @@ def grow_conv(port: int, model: str, tag: int, goal: int, a) -> tuple:
 def needle_turn(port: int, model: str, hist: list, a) -> tuple:
     """The conversation's last turn: the needle question - the planted fact must still be there (the
     truncation's detector: a context cut to fit, or a restore that lost it, takes it with it) and the answer
-    must have finished (the needle turn asks for one line).  Returns (why, text, err, pt, ct)."""
+    must have finished (the needle turn asks for one line).  Sent with thinking OFF - chat_template_kwargs
+    {"enable_thinking": false}, the field /v1/chat/completions reads (serve/frontend.py's openai_to_messages,
+    which the Qwen4 template renders as a closed think block): the v1.3.10-rc1 gate's needle turn ran out
+    of its 256-token budget on a thinking model (finish=length - mortar's pair, Paul's pair, the Mac's
+    grow-200k), and how much a model thinks before answering is not bounded by anything the harness can
+    name, so a bigger budget is a guess (rc1 guessed 256 and lost).  The question asks for one line of
+    verbatim recall, which needs no thinking: with it off the 256 budget is honestly enough, the answer
+    finishes with stop, and a finish=length here is then a true truncation (or a refusal in disguise) -
+    which still FAILS (the plan; release_gate.longctx_needle_verdict is unchanged).  Returns
+    (why, text, err, pt, ct)."""
     msgs = list(hist) + [{"role": "user", "content": NEEDLE_QUESTION}]
     try:
         resp = chat(port, {"model": model, "messages": msgs, "temperature": 0,
-                           "max_tokens": a.needle_tokens}, a.timeout)
+                           "max_tokens": a.needle_tokens,
+                           "chat_template_kwargs": {"enable_thinking": False}}, a.timeout)
     except Exception as e:   # noqa: BLE001
         return None, "", error_text(e), None, None
     text, finish, pt, ct = answer_of(resp)
