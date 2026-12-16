@@ -75,6 +75,17 @@ GUARANTEED_RE = re.compile(r"guaranteed context[^\d]*(\d+)", re.IGNORECASE)
 # a turn save's own lines: the server's INFO event (sess_event=turn_saved/wrote ... sess_tokens=N ...) and the
 # engine's stderr line (session_dir.cpp via generate.cpp:19495 - ckpt_reuse_bench's TURN_SAVE_RE)
 SAVE_EVENT_RE = re.compile(r"sess_event=(turn_saved|wrote)\b.*?sess_tokens=(\d+)")
+# the growth loop's sizing of the FINAL turn's filler (PLAN-gate-longctx-fixes, bug 1 - the v1.3.10-rc1 gate's
+# grow-ctx sent 1048782 prompt tokens + 48 to a 1048576-token config and the server rightly refused it: the
+# loop's old stop checked only the post-answer prompt against the goal minus 816, then appended a full
+# ~8192-token filler anyway).  The next filler is sized from the server's own usage.prompt_tokens instead:
+#   NEEDLE_QUESTION_TOKENS  the needle question's own tokens (~13 words plus a template's message framing),
+#   FINAL_MARGIN            the margin the sizing keeps over the corpus's ~1.33-tokens-per-word filler rule
+#                           (the rule is the estimate, not the engine's count),
+#   MIN_FINAL_FILLER        the smallest filler appended as a final turn - less and the loop grows no more.
+NEEDLE_QUESTION_TOKENS = 64
+FINAL_MARGIN = 512
+MIN_FINAL_FILLER = 256
 
 
 def chat(port: int, body: dict, timeout: float) -> dict:
@@ -186,18 +197,31 @@ def wait_saved(logs: Logs, mark: tuple, expected: int, timeout: float):
     return None
 
 
+def final_filler_tokens(goal: int, prompt_n: int, used: int, a) -> int:
+    """The tokens the FINAL growth turn's filler may take, sized from the server's own count - prompt_n the
+    last request's usage.prompt_tokens, used that answer's completion_tokens - so every request that follows
+    lands at or under `goal`, never above (the server refuses a request whose prompt + max_tokens exceeds the
+    context, and a refusal fails the step): the final growth turn itself (its answer budget grow_tokens), the
+    needle turn (needle_tokens plus the question), and the restore item's continuation of the needle turn
+    (both again - the restore re-sends the question over the saved history).  Negative when the goal has no
+    room for that chain even without a final filler."""
+    return (goal - prompt_n - used - a.grow_tokens
+            - 2 * (a.needle_tokens + NEEDLE_QUESTION_TOKENS) - FINAL_MARGIN)
+
+
 def grow_conv(port: int, model: str, tag: int, goal: int, a) -> tuple:
     """One conversation grown in agent-style turns to `goal` tokens: the vault code planted in the first turn,
     tool-result-shaped filler per turn (ckpt_reuse_bench's corpus, deterministic from the seed), every answer
     appended exactly as answered (the reuse-critical rule - a stripped history diverges).  The prompt's own
-    token count comes from the server's usage (exact, not estimated), so the loop stops with the needle
-    turn's prompt under the goal and the answer's budget inside it.  Returns
-    (hist, prompt_n, turns, err, why): err the failed request's text (the caller classifies it - a refusal or
-    a plain failure), why the answer's own verdict (a growth turn's end is honest or it is the 1.3.4 bug's
-    shape: a refusal's one token with finish length)."""
+    token count comes from the server's usage (exact, not estimated), and every filler is sized from that
+    count - a full turn's while a full turn's room remains, otherwise the FINAL turn sized to land the goal
+    minus the answer budgets and FINAL_MARGIN, never above (final_filler_tokens; PLAN-gate-longctx-fixes,
+    bug 1) - so the loop stops with the needle turn's prompt and every request after it inside the goal.
+    Returns (hist, prompt_n, turns, err, why): err the failed request's text (the caller classifies it - a
+    refusal or a plain failure), why the answer's own verdict (a growth turn's end is honest or it is the
+    1.3.4 bug's shape: a refusal's one token with finish length)."""
     hist = [{"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": PLANT}]
-    reserve = a.grow_tokens + a.needle_tokens + 512
     cap = max(16, goal // max(1, a.turn_tokens) + 16)   # (a runaway guard: each turn adds ~turn_tokens)
     prompt_n, turns = 0, 0
     while True:
@@ -215,9 +239,14 @@ def grow_conv(port: int, model: str, tag: int, goal: int, a) -> tuple:
         hist.append({"role": "assistant", "content": text})
         turns += 1
         prompt_n = pt if isinstance(pt, int) else prompt_n + a.turn_tokens + max(1, len(text) * 4 // 3)
-        if prompt_n >= goal - reserve:
+        used = ct if isinstance(ct, int) else max(1, len(text) * 4 // 3)
+        room = final_filler_tokens(goal, prompt_n, used, a)
+        if room >= a.turn_tokens:
+            hist.append({"role": "user", "content": CRB.tool_message(tag, turns, a.turn_tokens, a.seed)})
+        elif room >= MIN_FINAL_FILLER:
+            hist.append({"role": "user", "content": CRB.tool_message(tag, turns, room, a.seed)})
+        else:
             return hist, prompt_n, turns, None, None
-        hist.append({"role": "user", "content": CRB.tool_message(tag, turns, a.turn_tokens, a.seed)})
 
 
 def needle_turn(port: int, model: str, hist: list, a) -> tuple:
