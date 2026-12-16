@@ -650,6 +650,7 @@ class Steps(unittest.TestCase):
         pc = {"backend": "hip", "archs": ["gfx1201"], "rocm": str(rocm), "gpus": [{"index": 0}]}
         with mock.patch.object(maya, "WIN", False), \
                 mock.patch.object(maya, "pick_cmake", return_value="cmake"), \
+                mock.patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                 mock.patch.object(maya, "hip_toolchain", return_value=(rocm, rocm / "llvm/bin/clang++",
                                                                        rocm / "bin", {})), \
                 mock.patch.object(maya, "cmake_steps", side_effect=self.build_writes_the_engine) as steps:

@@ -125,7 +125,7 @@ class FakeInstall:
             patch.object(SG, "mem_gb", return_value=(64.0, 48.0)),   # (macOS reads it through S.out(vm_stat))
             patch.object(SG, "pick_cmake", return_value="cmake"),
             patch.object(SG, "cached_generator", return_value=None),
-            patch.object(SG, "venv_tool", return_value=None),
+            patch.object(SG, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None),
             patch.object(SG, "toolkit_root_defs", return_value=[]),
             patch.object(SG, "cuda_lib_dirs", return_value=[]),
             patch.object(SG, "cmake_steps", side_effect=fake_steps),

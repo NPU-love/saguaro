@@ -116,7 +116,7 @@ class WindowsQfnLine(unittest.TestCase):
                         patch.object(maya, "BUILD", build_dir), patch.object(maya, "STAMP", stamp), \
                         patch.object(maya, "pick_cmake", return_value="cmake"), \
                         patch.object(maya, "cached_generator", return_value=None), \
-                        patch.object(maya, "venv_tool", return_value=None), \
+                        patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                         patch.object(maya, "toolkit_root_defs", return_value=[]), \
                         patch.object(maya, "cuda_lib_dirs", return_value=[]), \
                         patch.object(maya, "mem_gb", return_value=(31.0, 24.0)), \
@@ -170,7 +170,7 @@ class WindowsQfnLine(unittest.TestCase):
                         patch.object(maya, "STAMP", build_dir / "MAYA-BUILD.json"), \
                         patch.object(maya, "pick_cmake", return_value="cmake"), \
                         patch.object(maya, "cached_generator", return_value=None), \
-                        patch.object(maya, "venv_tool", return_value=None), \
+                        patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                         patch.object(maya, "toolkit_root_defs", return_value=[]), \
                         patch.object(maya, "mem_gb", return_value=(31.0, 24.0)), \
                         patch.object(maya, "find_clang_cl", return_value=None), \
@@ -339,7 +339,7 @@ class WindowsVisionLine(unittest.TestCase):
                         patch.object(maya, "QFN_VBUILD", vbuild), \
                         patch.object(maya, "QFN_VSTAMP", vbuild / "QFN-BUILD.json"), \
                         patch.object(maya, "pick_cmake", return_value="cmake"), \
-                        patch.object(maya, "venv_tool", return_value=None), \
+                        patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                         patch.object(maya, "toolkit_root_defs", return_value=[]), \
                         patch.object(maya, "mem_gb", return_value=(31.0, 24.0)), \
                         patch.object(maya.shutil, "which", return_value=None), \

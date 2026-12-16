@@ -635,7 +635,7 @@ class PascalBuild(unittest.TestCase):
                 with patch.object(maya, "BUILD", build), patch.object(maya, "STAMP", stamp), \
                         patch.object(maya, "pick_cmake", return_value="cmake"), \
                         patch.object(maya, "cached_generator", return_value=None), \
-                        patch.object(maya, "venv_tool", return_value=None), \
+                        patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                         patch.object(maya, "toolkit_root_defs", return_value=[]), \
                         patch.object(maya, "cuda_lib_dirs", return_value=[]), \
                         patch.object(maya, "mem_gb", return_value=(31.0, 24.0)), \
@@ -708,7 +708,7 @@ class PascalBuild(unittest.TestCase):
                 with patch.object(maya, "BUILD", build), patch.object(maya, "STAMP", stamp), \
                         patch.object(maya, "pick_cmake", return_value="cmake"), \
                         patch.object(maya, "cached_generator", return_value=None), \
-                        patch.object(maya, "venv_tool", return_value=None), \
+                        patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                         patch.object(maya, "toolkit_root_defs", return_value=[]), \
                         patch.object(maya, "cuda_lib_dirs", return_value=[]), \
                         patch.object(maya, "mem_gb", return_value=(256.0, 200.0)), \
@@ -743,7 +743,7 @@ class PascalBuild(unittest.TestCase):
                 with patch.object(maya, "BUILD", build), patch.object(maya, "STAMP", root / "b.json"), \
                         patch.object(maya, "pick_cmake", return_value="cmake"), \
                         patch.object(maya, "cached_generator", return_value=None), \
-                        patch.object(maya, "venv_tool", return_value=None), \
+                        patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                         patch.object(maya, "toolkit_root_defs", return_value=[]), \
                         patch.object(maya, "cuda_lib_dirs", return_value=[]), \
                         patch.object(maya, "mem_gb", return_value=(256.0, 200.0)), \
@@ -786,7 +786,7 @@ class PascalBuild(unittest.TestCase):
                         patch.object(maya, "toolchain_for", return_value=("/usr/local/cuda-12.8/bin/nvcc", None)), \
                         patch.object(maya, "pick_cmake", return_value="cmake"), \
                         patch.object(maya, "cached_generator", return_value=None), \
-                        patch.object(maya, "venv_tool", return_value=None), \
+                        patch.object(maya, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None), \
                         patch.object(maya, "toolkit_root_defs", return_value=[]), \
                         patch.object(maya, "cuda_lib_dirs", return_value=[]), \
                         patch.object(maya, "mem_gb", return_value=(256.0, 200.0)), \

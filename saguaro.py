@@ -2059,16 +2059,13 @@ def compile_engine_intel(pc: dict, llama: Path, src: str, soft=False, target: st
     cmake = pick_cmake()
     if not cmake:
         fail("CMake 3.24 or newer is needed", f"pip installs one into .venv: run {ME} --setup")
-    ninja = venv_tool("ninja") or shutil.which("ninja")
-    if not ninja:
-        fail("Ninja is needed to compile the Intel engine", f"run {ME} --setup again (pip puts it into .venv)")
     one = pc["oneapi"]
     vcvars = S.find_vcvars(cuda=False) if WIN else None
     env = S.oneapi_env(one, vcvars)
     if not env:
         fail(f"oneAPI's environment script gave nothing ({one['setvars']})", ONEAPI_HINT)
     comp = Path(one["compiler"])
-    conf = [cmake, "-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}",
+    conf = [cmake] + ninja_defs(BUILD) + [
             f"-DCMAKE_C_COMPILER={(comp.parent / ('icx.exe' if WIN else 'icx')).as_posix()}",
             f"-DCMAKE_CXX_COMPILER={comp.as_posix()}", "-S", str(ROOT), "-B", str(BUILD),
             "-DCMAKE_BUILD_TYPE=Release", "-DMAYA_ENABLE_SYCL=ON", "-DMAYA_BUILD_TESTS=OFF",
@@ -3254,11 +3251,30 @@ def tools_step(a, packages=PY_PACKAGES, need_llama=True) -> Path | None:
 
 
 # ------------------------------------------------------------------------------------------------ 4. the engine
-def cached_generator():
-    """The CMake generator build/ was configured with before (another one cannot be used there), or None."""
-    m = re.search(r"^CMAKE_GENERATOR:INTERNAL=(.*)$", (BUILD / "CMakeCache.txt").read_text(errors="replace"), re.M) \
-        if (BUILD / "CMakeCache.txt").exists() else None
+def cached_generator(bdir: Path) -> str | None:
+    """The CMake generator the build folder was configured with before (another one cannot be used there), or None."""
+    m = re.search(r"^CMAKE_GENERATOR:INTERNAL=(.*)$", (bdir / "CMakeCache.txt").read_text(errors="replace"), re.M) \
+        if (bdir / "CMakeCache.txt").exists() else None
     return m.group(1).strip() if m else None
+
+
+def ninja_defs(bdir: Path) -> list:
+    """The configure line's Ninja generator - BLD-1 (ARCH 14.1): every setup build is made with Ninja, Windows
+    included; the Visual Studio and the Makefiles generators are not the setup's at all.  -DCMAKE_MAKE_PROGRAM
+    names this repo's ninja (the .venv's - pip put it there in step 3 - else the PATH's), with forward slashes as
+    the Windows sites have always passed them.  A build folder configured with another generator cannot take this
+    line (CMake refuses a second generator in one folder): the folder is named and the run stops - it holds the
+    engine the server starts, so it is never deleted here.  No ninja anywhere: stops with the setup's way to get
+    one, as the Intel and the Windows HIP builds have always done."""
+    ninja = venv_tool("ninja") or shutil.which("ninja")
+    if ninja is None:
+        fail("Ninja is needed to compile the engine", f"run {ME} --setup again (pip puts it into .venv)")
+    gen = cached_generator(bdir)
+    if gen is not None and gen != "Ninja":
+        fail(f"{bdir} was configured with the {gen} generator",
+             f"every setup build is made with Ninja now (BLD-1): delete {bdir} and run {ME} --setup again - the "
+             "engine compiles from scratch")
+    return ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}"]
 
 
 QFN_OLD_CACHE = re.compile(r"^STRATA_[A-Z0-9_]+:", re.M)   # (engines/qfn's option names of before 1.2.5)
@@ -3392,11 +3408,9 @@ def compile_engine(archs, gpu_ids, nvcc, host_compiler, llama: Path, src: str, s
     cmake = pick_cmake()
     if cmake is None:
         return stop(f"looking for CMake 3.24+ (pip installs one into .venv: run {ME} --setup)")
-    gen = cached_generator()
-    ninja = venv_tool("ninja") or shutil.which("ninja")
-    conf = [cmake]
-    if ninja and gen in (None, "Ninja"):
-        conf += ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"]
+    conf = [cmake] + ninja_defs(BUILD)   # (BLD-1: Ninja everywhere - the Windows build included; a folder made
+                                         #  with another generator stops the run naming the fix, saguaro.py never
+                                         #  falls back to the Visual Studio / Makefiles generators)
     cuda_archs = arch_setting(archs)
     conf += ["-S", str(ROOT), "-B", str(BUILD), "-DCMAKE_BUILD_TYPE=Release",
              "-DMAYA_ENABLE_CUDA=ON", f"-DCMAKE_CUDA_ARCHITECTURES={cuda_archs}",
@@ -3690,16 +3704,12 @@ def compile_engine_hip(pc: dict, llama: Path, src: str, soft=False, target: str 
     if not cmake:
         fail("CMake 3.24 or newer is needed")
     root, clang, bindir, env = hip_toolchain(pc)
-    conf = [cmake]
+    conf = [cmake] + ninja_defs(BUILD)   # (BLD-1: Ninja everywhere - as tools\hip\build_maya_windows.bat has
+                                         #  always done on Windows (#54), now on every platform)
     if WIN:
-        # as tools\hip\build_maya_windows.bat, which built it on Windows (#54): ROCm's clang for the host code too, in
-        # Visual Studio's environment (cmake_steps), with Ninja, the paths with forward slashes; AVX2 ggml
-        ninja = venv_tool("ninja") or shutil.which("ninja")
-        if not ninja:
-            fail("Ninja is needed to compile the HIP engine on Windows", f"run {ME} --setup again (pip puts it into .venv)")
+        # ROCm's clang for the host code too, in Visual Studio's environment (cmake_steps); AVX2 ggml
         bitcode = Path(env["HIP_DEVICE_LIB_PATH"])
-        conf += ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}",
-                 f"-DCMAKE_C_COMPILER={(clang.parent / 'clang.exe').as_posix()}",
+        conf += [f"-DCMAKE_C_COMPILER={(clang.parent / 'clang.exe').as_posix()}",
                  f"-DCMAKE_CXX_COMPILER={clang.as_posix()}", f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={root.as_posix()}",
                  "-DMAYA_PORTABLE=ON"]
         if " " not in str(root) + str(bitcode):        # (with a space in them, clang takes HIP_PATH and the above)
@@ -3776,10 +3786,9 @@ def compile_engine_metal_qfn(llama: Path, src: str, soft=False) -> dict | None:
     cmake = pick_cmake()
     if cmake is None:
         fail("CMake 3.24 or newer is needed", f"pip installs one into .venv: run {ME} --setup")
-    ninja = venv_tool("ninja") or shutil.which("ninja")
     mcpp = metal_cpp_step()
     out = BUILD / "qfn"
-    conf = [cmake] + (["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"] if ninja else [])
+    conf = [cmake] + ninja_defs(out)   # (BLD-1: Ninja everywhere)
     conf += ["-S", str(ROOT / "engines" / "qfn" / "metal"), "-B", str(out), "-DCMAKE_BUILD_TYPE=Release",
              f"-DMETAL_CPP_DIR={mcpp}", f"-DSAGUARO_GGML_DIR={llama}"]
     fresh_qfn_build(out)                  # (a cache of before the SAGUARO_* rename cannot re-configure)
@@ -3811,11 +3820,7 @@ def compile_engine_metal(llama: Path, src: str, soft=False, target: str = "maya"
     cmake = pick_cmake()
     if cmake is None:
         fail("CMake 3.24 or newer is needed", f"pip installs one into .venv: run {ME} --setup")
-    gen = cached_generator()
-    ninja = venv_tool("ninja") or shutil.which("ninja")
-    conf = [cmake]
-    if ninja and gen in (None, "Ninja"):
-        conf += ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"]
+    conf = [cmake] + ninja_defs(BUILD)   # (BLD-1: Ninja everywhere)
     conf += ["-S", str(ROOT), "-B", str(BUILD), "-DMAYA_ENABLE_METAL=ON", "-DMAYA_METAL_TESTS=OFF",
              f"-DMAYA_GGML_DIR={llama}", "-DCMAKE_BUILD_TYPE=Release"]
     if target == QFN_TARGET:
@@ -5481,12 +5486,8 @@ def compile_vision(pc, meta, llama: Path, src: str) -> bool:
         return False
     run([sys.executable, str(ROOT / "tools" / "vision" / "glm5next_patch.py"), str(llama)])
     run([sys.executable, str(ROOT / "tools" / "vision" / "inkling2v_patch.py"), str(llama)])
-    gen = re.search(r"^CMAKE_GENERATOR:INTERNAL=(.*)$", (VBUILD / "CMakeCache.txt").read_text(errors="replace"), re.M) \
-        if (VBUILD / "CMakeCache.txt").exists() else None
-    ninja = venv_tool("ninja") or shutil.which("ninja")
-    conf = [cmake]
-    if ninja and (gen is None or gen.group(1).strip() == "Ninja"):
-        conf += ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"]
+    conf = [cmake] + ninja_defs(VBUILD)   # (BLD-1: Ninja everywhere; the cached generator of the folder, when it
+                                          #  is another one, stops the run naming the fix)
     metal = pc.get("backend") == "metal"
     archs = meta.get("archs") or pc.get("archs") or []
     conf += ["-S", str(ROOT / "tools" / "vision"), "-B", str(VBUILD), "-DCMAKE_BUILD_TYPE=Release",
@@ -10891,13 +10892,7 @@ def compile_vision_qfn(pc, meta, llama: Path, src: str) -> bool:
         return False
     fresh_qfn_build(QFN_VBUILD)           # (a cache of before the SAGUARO_* rename cannot re-configure)
     hip, metal = pc.get("backend") == "hip", pc.get("backend") == "metal"
-    gen = re.search(r"^CMAKE_GENERATOR:INTERNAL=(.*)$",
-                    (QFN_VBUILD / "CMakeCache.txt").read_text(errors="replace"), re.M) \
-        if (QFN_VBUILD / "CMakeCache.txt").exists() else None
-    ninja = venv_tool("ninja") or shutil.which("ninja")
-    conf = [cmake]
-    if ninja and (gen is None or gen.group(1).strip() == "Ninja"):
-        conf += ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"]
+    conf = [cmake] + ninja_defs(QFN_VBUILD)   # (BLD-1: Ninja everywhere)
     archs = meta.get("archs") or pc.get("archs") or []
     conf += ["-S", str(ROOT / "engines" / "qfn" / "tools" / "vision"), "-B", str(QFN_VBUILD),
              "-DCMAKE_BUILD_TYPE=Release", f"-DLLAMA_DIR={llama}", "-DSAGUARO_PORTABLE=OFF"]
@@ -14042,8 +14037,7 @@ def ik2_metal_build_step(a) -> Path:
     cmake = pick_cmake()
     if cmake is None:
         fail("CMake 3.24 or newer is needed", f"pip installs one into .venv: run {ME} --setup")
-    ninja = venv_tool("ninja") or shutil.which("ninja")
-    gen = ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"] if ninja else []
+    gen = ninja_defs(exe.parent)   # (BLD-1: Ninja everywhere)
     say("  Compiling saguaro-ik2-metal ...")
     if cmake_steps([cmake] + gen + ["-S", str(IK2_METAL_SRC), "-B", str(exe.parent), "-DCMAKE_BUILD_TYPE=Release"],
                    [cmake, "--build", str(exe.parent), "--target", "saguaro-ik2-metal", "-j",
