@@ -66,9 +66,16 @@ if(NOT EXISTS "${METAL_CPP_DIR}/Metal/Metal.hpp")
   return()
 endif()
 
-add_library(strata_gpu_metal STATIC src/gpu/runtime.cpp)
+# p2-ledger-lib: mem::'s Metal backend - the SAME one source as the CUDA and HIP backends
+# (runtime/mem/src/backend_cuda.cpp, ARCH 14: "CUDA and HIP from one source"), compiled here under
+# metal_compat (ARCH 17.1: "mem:: gets a Metal backend under that shim"): every cudaX name resolves
+# through metal_compat to strata::gpu's Metal implementation. Nothing calls it yet (observe-only;
+# PLAN-migration P2 item 4 routes the engines' allocations through the Ledger).
+add_library(strata_gpu_metal STATIC src/gpu/runtime.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/mem/src/backend_cuda.cpp)
 target_include_directories(strata_gpu_metal BEFORE PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include/metal_compat
-                           ${CMAKE_CURRENT_SOURCE_DIR}/include ${SAGUARO_ROOT}/include)
+                           ${CMAKE_CURRENT_SOURCE_DIR}/include ${SAGUARO_ROOT}/include
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/mem/include)
 target_include_directories(strata_gpu_metal SYSTEM PUBLIC ${METAL_CPP_DIR})
 target_compile_definitions(strata_gpu_metal PUBLIC SAGUARO_GPU_METAL=1)
 target_link_libraries(strata_gpu_metal PUBLIC "-framework Metal" "-framework Foundation" "-framework QuartzCore")
