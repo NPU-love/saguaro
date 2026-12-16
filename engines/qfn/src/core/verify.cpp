@@ -767,6 +767,9 @@ Verifier::~Verifier() {
         if (kv.second) cudaGraphExecDestroy(kv.second);
     if (arena_b_) cudaFree(arena_b_);
     for (float* p : dsave_) cudaFree(p);
+    if (spec_gdn_) cudaFree(spec_gdn_);
+    if (spec_tail_) cudaFree(spec_tail_);
+    if (spec_hist_) cudaFree(spec_hist_);
     for (auto& kv : dcommit_ev_)
         if (kv.second) cudaEventDestroy(kv.second);
     if (watch_ev_) cudaEventDestroy(watch_ev_);
@@ -5110,8 +5113,11 @@ bool Verifier::spec_commit(int hbase, std::string& err) {
     const int slot = w.rows[0];
     float *gd, *tl; size_t gb, tb;
     spec_spans(slot, gd, gb, tl, tb);
-    if (spec_gdn_ == nullptr &&
-        (cudaMalloc((void**) &spec_gdn_, gb) != cudaSuccess || cudaMalloc((void**) &spec_tail_, tb) != cudaSuccess)) {
+    if (spec_gdn_ == nullptr && cudaMalloc((void**) &spec_gdn_, gb) != cudaSuccess) {
+        err = "verify: spec_commit: no room for the saved state";
+        return false;
+    }
+    if (spec_tail_ == nullptr && cudaMalloc((void**) &spec_tail_, tb) != cudaSuccess) {
         err = "verify: spec_commit: no room for the saved state";
         return false;
     }
