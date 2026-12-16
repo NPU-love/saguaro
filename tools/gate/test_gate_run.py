@@ -15,7 +15,8 @@ What is pinned, per PLAN item 2's four refusals and item 3's two asks:
     single-card hosts skip with a note (PERF-6's own exception);
   * every refusal string carries "fix:" (PLAN item 3);
   * --dry-run prints every check with its verdict and writes nothing;
-  * the entry refuses the gates P0 has not landed (G0-G4, GM) with where they land, and an unknown gate;
+  * the entry refuses the gate P0 has not landed (GM) with where it lands; G0-G4 are folded in under P1
+    (test_gate_fold.py pins their inputs, pass rules and JSON) and refuse on their own missing inputs;
   * the tree stamp placeholder's TODO names build-stamp-1310 (PLAN item 2's parenthetical).
 
     /opt/llm/saguaro/.venv/bin/python tools/gate/test_gate_run.py    (or python3; stdlib only)"""
@@ -399,13 +400,18 @@ class GateTest(unittest.TestCase):
         self.assertEqual(sum(1 for l in lines if l.startswith("  REFUSE [clock lock]")), 1)
         self.assertFalse(out.exists())
 
-    def test_pending_gates_refuse_with_their_pointer(self):
-        for gate, why in (("G0", "P1"), ("G1", "P1"), ("G2", "P1"), ("G3", "P1"), ("G4", "P1"),
-                          ("GM", "tools/release_gate.py")):
+    def test_g0_g4_folded_in_and_gm_still_pending(self):
+        # P1 (PLAN-migration item 14) folded G0-G4 under the entry: they no longer refuse as "not landed yet" -
+        # with no gate options they refuse on their own missing inputs or on the GS checks, and GM stays pending.
+        for gate in ("G0", "G1", "G2", "G3", "G4"):
             ok, lines = G.run_gate(gate, "mangonel", self.make_config())
             self.assertFalse(ok, gate)
-            self.assertTrue(any(l.startswith(f"REFUSE: gate {gate} is not landed yet") and why in l
-                                for l in lines), gate)
+            self.assertFalse(any("not landed yet" in l for l in lines), gate)
+            self.assertTrue(any(l.startswith("REFUSE") for l in lines), (gate, lines))
+        ok, lines = G.run_gate("GM", "mangonel", self.make_config())
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith("REFUSE: gate GM is not landed yet")
+                            and "tools/release_gate.py" in l for l in lines))
 
     def test_unknown_gate_refuses(self):
         ok, lines = G.run_gate("G9", "mangonel", self.make_config())
