@@ -4,8 +4,9 @@
 //
 // QFN's design, ported (engines/qfn/src/program/generate.cpp at QUIT, session_dir.hpp exit_save_budget_s): the engine
 // sums what is left to write, times it by this run's measured write rate (an assumed 100 MB/s before any write), +50 %,
-// +5 s, in 10-600 s, prints `INFO exit_save_s=<s> exit_save_bytes=<n>` on stdout - the server (serve/server.py close())
-// waits that long instead of its fixed SAGUARO_ENGINE_QUIT_S - and stops starting new writes past the deadline (what is
+// +5 s, in 10-600 s, prints `INFO exit_save_s=<s> exit_save_bytes=<n>` through the protocol writer (PLAN-p1-
+// stdout-swap: the protocol fd, fd 1 before the swap) - the server (serve/server.py close()) waits that long
+// instead of its fixed SAGUARO_ENGINE_QUIT_S - and stops starting new writes past the deadline (what is
 // on disk stays what the last save left).  SAGUARO_EXIT_SAVE_S=<seconds> pins the budget (QFN's --session-dir-exit-s).
 // A save is written under <name>.tmp and renamed when whole; remove_stale_tmp() deletes the .tmp an interrupted save
 // left, at the next start.
@@ -21,6 +22,8 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+
+#include "maya/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the INFO line is a protocol line)
 
 namespace maya::exit_save {
 
@@ -74,21 +77,21 @@ inline double override_s(const char* v) {
     return (end != v && *end == '\0' && s > 0.0) ? s : -1.0;
 }
 
-/// The exit save under way: made at QUIT with what is left to write; says the budget (stdout INFO for the server,
-/// one stderr line for the log); time_left() says whether another write may start.
+/// The exit save under way: made at QUIT with what is left to write; says the budget (the INFO line for the server
+/// - through the protocol writer, PLAN-p1-stdout-swap: it is a protocol line, and `say` says whether this run has
+/// a server to tell - one stderr line for the log); time_left() says whether another write may start.
 class Exit {
 public:
-    Exit(const char* engine, uint64_t bytes, size_t conversations, FILE* out = stdout, FILE* log = stderr,
+    Exit(const char* engine, uint64_t bytes, size_t conversations, bool say = true, FILE* log = stderr,
          double pinned_s = override_s(std::getenv("SAGUARO_EXIT_SAVE_S")))
         : engine_(engine), bytes_(bytes), log_(log) {
         const double r = rate().rate();
         budget_ = pinned_s > 0.0 ? pinned_s : budget_s(bytes, r);
         deadline_ = t0_ + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                               std::chrono::duration<double>(budget_));
-        if (out) {
-            std::fprintf(out, "INFO exit_save_s=%.1f exit_save_bytes=%llu\n", budget_, (unsigned long long) bytes);
-            std::fflush(out);
-        }
+        if (say)
+            maya::platform::protocol_printf("INFO exit_save_s=%.1f exit_save_bytes=%llu\n", budget_,
+                                            (unsigned long long) bytes);
         if (log)
             std::fprintf(log, "%s: exit save: %zu conversation(s), about %llu MiB to write at %.0f MB/s (%s) = %.0f s "
                               "(%s)\n",

@@ -23,6 +23,7 @@
 #include "ds4_watchdog.hpp"
 
 #include "maya/platform/fatal_trace.hpp"
+#include "maya/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the protocol fd - stdout carries only protocol lines)
 #include "maya/program/exit_save.hpp"
 #include "maya/program/read_beat.hpp"
 #include "maya/program/read_layers.hpp"
@@ -1019,6 +1020,9 @@ static int draw_from_dist(const std::vector<std::pair<int, double>>& dist, std::
 
 static int serve_loop(ling::Model& model, int default_spec_k, float default_floor, float default_cum,
                       int default_lookup, bool recalibrate_draft, bool draft_measure) {
+    // PLAN-p1-stdout-swap: serve's first act - the protocol fd is the real stdout's dup, and fd 1 goes to stderr,
+    // so a stray printf from here on (or from linked code) cannot corrupt a line the server reads
+    maya::platform::protocol_init();
     const ling::Config& c = model.cfg();
     const bool has_mtp = model.has_mtp();
 
@@ -1093,7 +1097,7 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
     const char* spec_str = cal_dec.use_mtp ? (cal_dec.use_lookup ? "mtp+lookup" : "mtp")
                                            : (cal_dec.use_lookup ? "lookup" : "off");
 
-    std::printf("INFO engine=ling arch=bailingmoe3 engine_kind=ling model=Ling-3.2-air context=%d ctx=%d kv=%s "
+    maya::platform::protocol_printf("INFO engine=ling arch=bailingmoe3 engine_kind=ling model=Ling-3.2-air context=%d ctx=%d kv=%s "
                 "vram_gb=%.2f ram_gb=%.2f ssd_gb=%.2f dspark=0 mtp=%d spec=%s vision=%d vision_lend=%d "
                 "experts=%zu vram_slots=%zu ram_slots=%zu ssd_slots=%zu expert_slots=%zu expert_cache_mib=%zu "
                 "cpu_threads=%d pcie_share=%.2f\n",
@@ -1103,7 +1107,7 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                 model.experts_all(), model.experts_vram(), model.experts_ram(), model.experts_ssd(),
                 model.experts_vram(), cache_mib, model.cpu_threads(), model.pcie_share());
     if (const ling::VisionGeo* vg = model.vision()) {
-        std::printf("INFO vision=ling image_token=%d image_start=%d image_end=%d vision_patch=%d vision_merge=%d "
+        maya::platform::protocol_printf("INFO vision=ling image_token=%d image_start=%d image_end=%d vision_patch=%d vision_merge=%d "
                     "vision_max_pixels=%d vision_min_pixels=%d vision_room=%s vision_room_mib=%zu\n",
                     vg->image_token, vg->image_start, vg->image_end, vg->patch, vg->merge, vg->max_pixels,
                     vg->min_pixels, model.vision_room(), model.vision_room_bytes() >> 20);
@@ -1150,8 +1154,7 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
     ready_word += std::to_string(model.max_ctx()) + " stop pause";
     if (nconv > 1) ready_word += " multi=" + std::to_string(nconv);
     if (max_snaps > 0 || !rdir.empty()) ready_word += " keepread";   // (the words above name what the cut keeps;
-    std::printf("%s\n", ready_word.c_str());                         //  keepread only where restore points exist)
-    std::fflush(stdout);
+    maya::platform::protocol_printf("%s\n", ready_word.c_str());                         //  keepread only where restore points exist)
     maya::program::stall_watch_startup(stall_watch);   // (PLAN-nhs-other-engines: the detector says it is on, once)
     std::fprintf(stderr, "saguaro generate: maya-ling serve (GEN/GENI/VLEND/VRECLAIM/STOP/PAUSE/WRAP/QUIT)%s\n",
                  nconv > 1 ? " --parallel: GEN needs rid=<id>, lines tag <rid>, STOP/PAUSE <rid>" : "");
@@ -1508,7 +1511,7 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
             const unsigned long long dssd = st.ssd_fetch - a.st0.ssd_fetch;
             const unsigned long long dpro = st.admitted - a.st0.admitted;
             const double per_tok = a.produced > 0 ? 1.0 / (double) a.produced : 0.0;
-            std::printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f ram_fetch=%.2f disk=%.2f promo=%.2f "
+            maya::platform::protocol_printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f ram_fetch=%.2f disk=%.2f promo=%.2f "
                         "vram_used=%zu vram_slots=%zu ram_used=%zu ram_slots=%zu ssd_slots=%zu "
                         "vram_gb=%.2f ram_gb=%.2f ssd_gb=%.2f kv_gb=%.3f "
                         "draft_rounds=%llu draft_acc=%llu draft_off=%llu draft_ms=%.1f verify_ms=%.1f "
@@ -1521,12 +1524,10 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                         model.experts_ssd(), model.vram_gb(), model.ram_gb(), model.ssd_gb(), model.kv_gb(),
                         a.d_rounds, a.d_acc, a.d_off, a.draft_ms_tot, a.verify_ms_tot,
                         model.vision_room(), st.graph_captures, st.launches_per_tok);
-            std::fflush(stdout);
         };
         auto emit_token = [&](Act& a, int tok) -> bool {
-            std::printf("T %lld %d\n", a.r.rid, tok);
+            maya::platform::protocol_printf("T %lld %d\n", a.r.rid, tok);
             stall_watch.window_done(std::chrono::steady_clock::now());   // (PLAN-nhs-other-engines: a token went out - the gap resets)
-            std::fflush(stdout);
             ++a.produced;
             beat("decode");
             if (is_eos(tok)) { a.finish = "stop"; return false; }
@@ -1559,9 +1560,8 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
             const unsigned long long dp = st1.picks - a.st0.picks;
             ConvSlot& cv = slots[(size_t) a.conv];
             if (a.produced > 0) push_snap(cv.tokens, cv.pics, false);
-            std::printf("DONE %lld %d %zu %.1f %.1f %s %llu %llu %zu %llu %llu\n", a.r.rid, a.produced,
+            maya::platform::protocol_printf("DONE %lld %d %zu %.1f %.1f %s %llu %llu %zu %llu %llu\n", a.r.rid, a.produced,
                         a.r.ids.size(), a.read_ms, t2 - a.t1, a.finish, a.d_acc, a.d_off, a.reused, dh, dp);
-            std::fflush(stdout);
             bool kp = false;
             if (in.paused(a.r.rid, kp) && std::strcmp(a.finish, "cancel") == 0)
                 std::fprintf(stderr, "ling pause: request %lld: answer cut at %d written tokens; the conversation "
@@ -1572,9 +1572,8 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
         };
         auto cancel_read = [&](Act& a) {
             // (the read is cut where it stands: DONE first, as solo's keep branch says it)
-            std::printf("DONE %lld 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", a.r.rid, a.r.ids.size(),
+            maya::platform::protocol_printf("DONE %lld 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", a.r.rid, a.r.ids.size(),
                         a.read_ms, a.reused);
-            std::fflush(stdout);
             ConvSlot& cv = slots[(size_t) a.conv];
             // keepread / PAUSE, per request: the conversation stands at the deepest restore point prefix-matching
             // this prompt - the piece ends this read pushed, or an earlier turn's - so the same prompt next
@@ -1674,10 +1673,9 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                         const size_t tot_new = done_abs - a.reused;
                         // (new_read= / read_ms=, QFN's meaning: the read's own tokens from where it started and
                         //  its own running time - the waits between its pieces are out, DS4's multi clock)
-                        std::printf("PP %lld %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", a.r.rid, done_abs,
+                        maya::platform::protocol_printf("PP %lld %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", a.r.rid, done_abs,
                                     a.r.ids.size(), ms, ms > 0.0 ? 1000.0 * (double) tot_new / ms : 0.0,
                                     a.reused, tot_new, ms);
-                        std::fflush(stdout);
                         // (PLAN-pa10: the live beat - this callback runs while the segment's prefill runs; the
                         //  helper's rate limit keeps it to ~four a second per rid, the belt keeps done= from
                         //  walking back on a repeated figure)
@@ -1688,15 +1686,13 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                     &a.cut);
                 a.read_ms += now_ms() - a.pass_t0;
             } catch (const ling::GpuFaultError& e) {
-                std::printf("ERR %lld %s\nDONE %lld 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", a.r.rid, e.what(),
+                maya::platform::protocol_printf("ERR %lld %s\nDONE %lld 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", a.r.rid, e.what(),
                             a.r.rid, a.r.ids.size(), a.read_ms + (now_ms() - a.pass_t0), a.reused);
-                std::fflush(stdout);
                 a.done = true;
                 return 3;
             } catch (const ling::RouteError& e) {
-                std::printf("ERR %lld route error: %s\nDONE %lld 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", a.r.rid,
+                maya::platform::protocol_printf("ERR %lld route error: %s\nDONE %lld 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", a.r.rid,
                             e.what(), a.r.rid, a.r.ids.size(), a.read_ms, a.reused);
-                std::fflush(stdout);
                 cv.tokens.clear();
                 cv.pics.clear();
                 model.conv_bind(a.conv);
@@ -1704,9 +1700,8 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                 release_conv(a);
                 return 1;
             } catch (const std::exception& e) {
-                std::printf("ERR %lld prefill failed: %s\nDONE %lld 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", a.r.rid,
+                maya::platform::protocol_printf("ERR %lld prefill failed: %s\nDONE %lld 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", a.r.rid,
                             e.what(), a.r.rid, a.r.ids.size(), a.read_ms, a.reused);
-                std::fflush(stdout);
                 cv.tokens.clear();
                 cv.pics.clear();
                 model.conv_bind(a.conv);
@@ -1855,17 +1850,15 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                 if (!emit_token(a, a.cur_tok)) { finish_act(a); return 1; }
                 return 0;
             } catch (const ling::GpuFaultError& e) {
-                std::printf("ERR %lld %s\nDONE %lld %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n", a.r.rid, e.what(),
+                maya::platform::protocol_printf("ERR %lld %s\nDONE %lld %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n", a.r.rid, e.what(),
                             a.r.rid, a.produced, a.r.ids.size(), a.read_ms, now_ms() - a.t1, a.d_acc, a.d_off,
                             a.reused);
-                std::fflush(stdout);
                 a.done = true;
                 return 3;
             } catch (const ling::RouteError& e) {
-                std::printf("ERR %lld route error: %s\nDONE %lld %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n",
+                maya::platform::protocol_printf("ERR %lld route error: %s\nDONE %lld %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n",
                             a.r.rid, e.what(), a.r.rid, a.produced, a.r.ids.size(), a.read_ms, now_ms() - a.t1,
                             a.d_acc, a.d_off, a.reused);
-                std::fflush(stdout);
                 cv.tokens.clear();
                 cv.pics.clear();
                 model.conv_bind(a.conv);
@@ -1873,10 +1866,9 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                 release_conv(a);
                 return 1;
             } catch (const std::exception& e) {
-                std::printf("ERR %lld decode failed: %s\nDONE %lld %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n",
+                maya::platform::protocol_printf("ERR %lld decode failed: %s\nDONE %lld %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n",
                             a.r.rid, e.what(), a.r.rid, a.produced, a.r.ids.size(), a.read_ms, now_ms() - a.t1,
                             a.d_acc, a.d_off, a.reused);
-                std::fflush(stdout);
                 cv.tokens.clear();
                 cv.pics.clear();
                 model.conv_bind(a.conv);
@@ -1903,21 +1895,18 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
             ServeReq r;
             const bool geni = line.rfind("GENI ", 0) == 0;
             if (!parse_serve_gen(line, r) || (geni && r.file.empty())) {
-                std::printf("ERR %lld bad GEN syntax\nDONE %lld 0 0 0.0 0.0 cancel 0 0 0 0 0\n", r.rid, r.rid);
-                std::fflush(stdout);
+                maya::platform::protocol_printf("ERR %lld bad GEN syntax\nDONE %lld 0 0 0.0 0.0 cancel 0 0 0 0 0\n", r.rid, r.rid);
                 return 0;
             }
             if (r.rid <= 0) {
                 std::fprintf(stderr, "ling parallel: a GEN without rid=<id> cannot join --parallel %d: refused\n",
                              nconv);
-                std::printf("ERR 0 --parallel needs rid=<id> on every GEN\n");
-                std::fflush(stdout);
+                maya::platform::protocol_printf("ERR 0 --parallel needs rid=<id> on every GEN\n");
                 return 0;
             }
             auto refuse = [&](const std::string& msg) {
-                std::printf("ERR %lld %s\nDONE %lld 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.rid, msg.c_str(), r.rid,
+                maya::platform::protocol_printf("ERR %lld %s\nDONE %lld 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.rid, msg.c_str(), r.rid,
                             r.ids.size());
-                std::fflush(stdout);
                 return 0;
             };
             if ((int) r.ids.size() >= model.max_ctx())
@@ -1991,15 +1980,13 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                         maya::program::BatchStallPhase _stp(stall_watch, "a conversation read back into its cache");
                         model.restore_kda_snapshot(*snaps[(size_t) best_snap]);
                     } catch (const ling::GpuFaultError& e) {
-                        std::printf("ERR %lld %s\nDONE %lld 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", a.r.rid, e.what(),
+                        maya::platform::protocol_printf("ERR %lld %s\nDONE %lld 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", a.r.rid, e.what(),
                                     a.r.rid, a.r.ids.size());
-                        std::fflush(stdout);
                         release_conv(a);
                         return 3;
                     } catch (const std::exception& e) {
-                        std::printf("ERR %lld restore failed: %s\nDONE %lld 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n",
+                        maya::platform::protocol_printf("ERR %lld restore failed: %s\nDONE %lld 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n",
                                     a.r.rid, e.what(), a.r.rid, a.r.ids.size());
-                        std::fflush(stdout);
                         cv.tokens.clear();
                         cv.pics.clear();
                         model.conv_bind(pick);
@@ -2044,9 +2031,8 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                     }
                 }
                 if (!vis_ok) {
-                    std::printf("ERR %lld %s\nDONE %lld 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", a.r.rid, err.c_str(),
+                    maya::platform::protocol_printf("ERR %lld %s\nDONE %lld 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", a.r.rid, err.c_str(),
                                 a.r.rid, a.r.ids.size());
-                    std::fflush(stdout);
                     cv.tokens.clear();
                     cv.pics.clear();
                     model.conv_bind(pick);
@@ -2105,18 +2091,15 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
             ServeReq r;
             const bool geni = wl.rfind("GENI ", 0) == 0;
             if (!parse_serve_gen(wl, r) || (geni && r.file.empty())) {
-                std::printf("ERR %lld bad GEN syntax\nDONE %lld 0 0 0.0 0.0 cancel 0 0 0 0 0\n", r.rid, r.rid);
-                std::fflush(stdout);
+                maya::platform::protocol_printf("ERR %lld bad GEN syntax\nDONE %lld 0 0 0.0 0.0 cancel 0 0 0 0 0\n", r.rid, r.rid);
                 return;
             }
             if (r.rid <= 0) {   // (the same answer admit gives a GEN without rid=<id>: nothing to track, no DONE)
-                std::printf("ERR 0 --parallel needs rid=<id> on every GEN\n");
-                std::fflush(stdout);
+                maya::platform::protocol_printf("ERR 0 --parallel needs rid=<id> on every GEN\n");
                 return;
             }
-            std::printf("ERR %lld the engine is shutting down\nDONE %lld 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.rid,
+            maya::platform::protocol_printf("ERR %lld the engine is shutting down\nDONE %lld 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.rid,
                         r.rid, r.ids.size());
-            std::fflush(stdout);
         };
         // (every queued line, with its pending mark released: the request it waits for is never coming)
         auto drain_waiting_refused = [&] {
@@ -2143,17 +2126,15 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                 maya::program::BatchStallPhase _stp(stall_watch, "the vision encoder's lend");   // (PLAN-nhs-other-engines)
                 size_t mib = 0;
                 std::string verr;
-                if (model.vlend(mib, verr)) std::printf("VLENT %zu\n", mib);
-                else std::printf("ERR %s\n", verr.c_str());
-                std::fflush(stdout);
+                if (model.vlend(mib, verr)) maya::platform::protocol_printf("VLENT %zu\n", mib);
+                else maya::platform::protocol_printf("ERR %s\n", verr.c_str());
                 return 0;
             }
             if (l == "VRECLAIM") {
                 maya::program::BatchStallPhase _stp(stall_watch, "the vision encoder's reclaim");   // (PLAN-nhs-other-engines)
                 std::string verr;
-                if (model.vreclaim(verr)) std::printf("VRECLAIMED\n");
-                else std::printf("ERR %s\n", verr.c_str());
-                std::fflush(stdout);
+                if (model.vreclaim(verr)) maya::platform::protocol_printf("VRECLAIMED\n");
+                else maya::platform::protocol_printf("ERR %s\n", verr.c_str());
                 return 0;
             }
             if (l.rfind("GEN ", 0) == 0 || l.rfind("GENI ", 0) == 0) {
@@ -2168,8 +2149,7 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                 else if (pr > 0) in.unmark_pending(pr);   // (admitted (cut_flags holds it now) or refused)
                 return ar == 3 ? 3 : 0;
             }
-            std::printf("ERR unsupported command '%s'\n", l.substr(0, l.find(' ')).c_str());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR unsupported command '%s'\n", l.substr(0, l.find(' ')).c_str());
             return 0;
         };
 
@@ -2247,22 +2227,19 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
             maya::program::BatchStallPhase _stp(stall_watch, "the vision encoder's lend");   // (PLAN-nhs-other-engines)
             size_t mib = 0;
             std::string verr;
-            if (model.vlend(mib, verr)) std::printf("VLENT %zu\n", mib);
-            else std::printf("ERR %s\n", verr.c_str());
-            std::fflush(stdout);
+            if (model.vlend(mib, verr)) maya::platform::protocol_printf("VLENT %zu\n", mib);
+            else maya::platform::protocol_printf("ERR %s\n", verr.c_str());
             continue;
         }
         if (line == "VRECLAIM") {
             maya::program::BatchStallPhase _stp(stall_watch, "the vision encoder's reclaim");   // (PLAN-nhs-other-engines)
             std::string verr;
-            if (model.vreclaim(verr)) std::printf("VRECLAIMED\n");
-            else std::printf("ERR %s\n", verr.c_str());
-            std::fflush(stdout);
+            if (model.vreclaim(verr)) maya::platform::protocol_printf("VRECLAIMED\n");
+            else maya::platform::protocol_printf("ERR %s\n", verr.c_str());
             continue;
         }
         if (line.rfind("GEN ", 0) != 0 && line.rfind("GENI ", 0) != 0) {
-            std::printf("ERR unsupported command '%s'\n", line.substr(0, line.find(' ')).c_str());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR unsupported command '%s'\n", line.substr(0, line.find(' ')).c_str());
             continue;
         }
         in.stop.store(false);
@@ -2274,15 +2251,13 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
 
         ServeReq r;
         if (!parse_serve_gen(line, r) || (line.rfind("GENI ", 0) == 0 && r.file.empty())) {
-            std::printf("ERR bad GEN syntax\nDONE 0 0 0.0 0.0 cancel 0 0 0 0 0\n");
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR bad GEN syntax\nDONE 0 0 0.0 0.0 cancel 0 0 0 0 0\n");
             g_wd_busy.store(false);
             continue;
         }
         if ((int) r.ids.size() >= model.max_ctx()) {
-            std::printf("ERR prompt length %zu exceeds max context %d\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n",
+            maya::platform::protocol_printf("ERR prompt length %zu exceeds max context %d\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n",
                         r.ids.size(), model.max_ctx(), r.ids.size());
-            std::fflush(stdout);
             g_wd_busy.store(false);
             continue;
         }
@@ -2296,9 +2271,8 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                 }
             }
             if (bad_pos >= 0) {
-                std::printf("ERR token id %d at index %d out of range [0, %d)\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n",
+                maya::platform::protocol_printf("ERR token id %d at index %d out of range [0, %d)\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n",
                             bad_id, bad_pos, c.vocab, r.ids.size());
-                std::fflush(stdout);
                 g_wd_busy.store(false);
                 continue;
             }
@@ -2310,8 +2284,7 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
             beat("vision_read");
             std::string err;
             if (!read_mmi1_file(r.file, cli_pics, err, /*restrict_temp=*/true)) {
-                std::printf("ERR %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", err.c_str(), r.ids.size());
-                std::fflush(stdout);
+                maya::platform::protocol_printf("ERR %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", err.c_str(), r.ids.size());
                 g_wd_busy.store(false);
                 continue;
             }
@@ -2339,15 +2312,13 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                     maya::program::BatchStallPhase _stp(stall_watch, "a conversation read back into its cache");
                     model.restore_kda_snapshot(*snaps[(size_t) best_snap]);
                 } catch (const ling::GpuFaultError& e) {
-                    std::printf("ERR %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", e.what(), r.ids.size());
-                    std::fflush(stdout);
+                    maya::platform::protocol_printf("ERR %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", e.what(), r.ids.size());
                     g_wd_busy.store(false);
                     bg_exit(true);   // (bl14 review N1: this fault exit drops the queued writes too, bounded)
                     return 3;
                 } catch (const std::exception& e) {
-                    std::printf("ERR restore failed: %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", e.what(),
+                    maya::platform::protocol_printf("ERR restore failed: %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", e.what(),
                                 r.ids.size());
-                    std::fflush(stdout);
                     live_tokens.clear();
                     live_pics.clear();
                     model.reset();
@@ -2380,8 +2351,7 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                 }
             }
             if (!vis_ok) {
-                std::printf("ERR %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", err.c_str(), r.ids.size());
-                std::fflush(stdout);
+                maya::platform::protocol_printf("ERR %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", err.c_str(), r.ids.size());
                 live_tokens.clear();
                 live_pics.clear();
                 g_wd_busy.store(false);
@@ -2428,9 +2398,8 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                         //  base never counts) and read_ms= the time it has actually run - appended key=value, an old
                         //  server reads the positional fields exactly as before; the solo read runs in one pass from
                         //  its t0, so its own clock is the line's ms, as maya-mm3's solo reads say it)
-                        std::printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", done_abs, r.ids.size(), ms,
+                        maya::platform::protocol_printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", done_abs, r.ids.size(), ms,
                                     ms > 0.0 ? 1000.0 * (double) tot_new / ms : 0.0, reused, tot_new, ms);
-                        std::fflush(stdout);
                         // (PLAN-pa10: the live beat - this callback runs while the segment's prefill runs; the
                         //  helper's rate limit keeps it to ~four a second, the belt keeps done= from walking back)
                         read_beat.beat(0, (long long) tot_new, (long long) (r.ids.size() - reused),
@@ -2458,20 +2427,17 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                 }
             }
         } catch (const ling::GpuFaultError& e) {
-            std::printf("ERR %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", e.what(), r.ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", e.what(), r.ids.size());
             fatal_gpu = true;
         } catch (const ling::RouteError& e) {
-            std::printf("ERR route error: %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", e.what(), r.ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR route error: %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", e.what(), r.ids.size());
             live_tokens.clear();
             live_pics.clear();
             model.reset();
             g_wd_busy.store(false);
             continue;
         } catch (const std::exception& e) {
-            std::printf("ERR prefill failed: %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", e.what(), r.ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR prefill failed: %s\nDONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", e.what(), r.ids.size());
             live_tokens.clear();
             live_pics.clear();
             model.reset();
@@ -2486,8 +2452,7 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
         const double t1 = now_ms();
         const double prompt_ms = t1 - t0;
         if (cancelled || logits == nullptr) {
-            std::printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", r.ids.size(), prompt_ms, reused);
-            std::fflush(stdout);
+            maya::platform::protocol_printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", r.ids.size(), prompt_ms, reused);
             // keepread / PAUSE (serve/server.py keeps a cut read on an engine saying these words): the read is cut
             // where it stands and the conversation stays at the deepest restore point prefix-matching this prompt
             // - the snapshots pushed at this read's cut marks (shared start / last user turn / every 16K) or an
@@ -2530,10 +2495,9 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
         // Emit guaranteed final PP line (with the read's own new_read= / read_ms=, QFN's meaning: the solo read
         // runs in one pass from its t0, so its own clock is the line's ms; appended key=value, the positional
         // fields are what an old server reads)
-        std::printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", r.ids.size(), r.ids.size(), prompt_ms,
+        maya::platform::protocol_printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", r.ids.size(), r.ids.size(), prompt_ms,
                     prompt_ms > 0.0 ? 1000.0 * (double) (r.ids.size() - reused) / prompt_ms : 0.0, reused,
                     r.ids.size() - reused, prompt_ms);
-        std::fflush(stdout);
 
         live_tokens = r.ids;
         live_pics = req_pic_sig;
@@ -2586,7 +2550,7 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
             const unsigned long long dssd = st.ssd_fetch - st0.ssd_fetch;
             const unsigned long long dpro = st.admitted - st0.admitted;
             const double per_tok = produced > 0 ? 1.0 / (double) produced : 0.0;
-            std::printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f ram_fetch=%.2f disk=%.2f promo=%.2f "
+            maya::platform::protocol_printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f ram_fetch=%.2f disk=%.2f promo=%.2f "
                         "vram_used=%zu vram_slots=%zu ram_used=%zu ram_slots=%zu ssd_slots=%zu "
                         "vram_gb=%.2f ram_gb=%.2f ssd_gb=%.2f kv_gb=%.3f "
                         "draft_rounds=%llu draft_acc=%llu draft_off=%llu draft_ms=%.1f verify_ms=%.1f "
@@ -2599,13 +2563,11 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                         model.experts_ssd(), model.vram_gb(), model.ram_gb(), model.ssd_gb(), model.kv_gb(),
                         d_rounds, d_acc, d_off, draft_ms_tot, verify_ms_tot,
                         model.vision_room(), st.graph_captures, st.launches_per_tok);
-            std::fflush(stdout);
         };
 
         auto emit_token = [&](int tok) -> bool {
-            std::printf("T %d\n", tok);
+            maya::platform::protocol_printf("T %d\n", tok);
             stall_watch.window_done(std::chrono::steady_clock::now());   // (PLAN-nhs-other-engines: a token went out - the gap resets)
-            std::fflush(stdout);
             ++produced;
             beat("decode");
             if (is_eos(tok)) {
@@ -2761,25 +2723,22 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
                 }
             }
         } catch (const ling::GpuFaultError& e) {
-            std::printf("ERR %s\nDONE %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n",
+            maya::platform::protocol_printf("ERR %s\nDONE %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n",
                         e.what(), produced, r.ids.size(), prompt_ms, now_ms() - t1, d_acc, d_off, reused);
-            std::fflush(stdout);
             g_wd_busy.store(false);
             bg_exit(true);   // (bl14 step 4: a fault exit drops the queued writes, noting them)
             return 3;
         } catch (const ling::RouteError& e) {
-            std::printf("ERR route error: %s\nDONE %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n",
+            maya::platform::protocol_printf("ERR route error: %s\nDONE %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n",
                         e.what(), produced, r.ids.size(), prompt_ms, now_ms() - t1, d_acc, d_off, reused);
-            std::fflush(stdout);
             live_tokens.clear();
             live_pics.clear();
             model.reset();
             g_wd_busy.store(false);
             continue;
         } catch (const std::exception& e) {
-            std::printf("ERR decode failed: %s\nDONE %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n",
+            maya::platform::protocol_printf("ERR decode failed: %s\nDONE %d %zu %.1f %.1f cancel %llu %llu %zu 0 0\n",
                         e.what(), produced, r.ids.size(), prompt_ms, now_ms() - t1, d_acc, d_off, reused);
-            std::fflush(stdout);
             live_tokens.clear();
             live_pics.clear();
             model.reset();
@@ -2797,9 +2756,8 @@ static int serve_loop(ling::Model& model, int default_spec_k, float default_floo
         std::fprintf(stderr, "ling stat: decode %.2f ms/tok (%.2f t/s) prompt %.1f ms\n",
                      produced > 0 ? decode_ms / (double) produced : 0.0,
                      decode_ms > 0.0 ? 1000.0 * (double) produced / decode_ms : 0.0, prompt_ms);
-        std::printf("DONE %d %zu %.1f %.1f %s %llu %llu %zu %llu %llu\n", produced, r.ids.size(), prompt_ms, decode_ms,
+        maya::platform::protocol_printf("DONE %d %zu %.1f %.1f %s %llu %llu %zu %llu %llu\n", produced, r.ids.size(), prompt_ms, decode_ms,
                     finish, d_acc, d_off, reused, dh, dp);
-        std::fflush(stdout);
         // PAUSE on the answer side: the request ended where the cut landed and the conversation stands with what it
         // wrote - the model holds the state, live_tokens names it (the prompt plus every token the decode fed; the
         // push_snap above also kept a restore point there, where restore points exist) - as a plain STOP cut did
@@ -3203,8 +3161,7 @@ int main(int argc, char** argv) {
             out.push_back(tok);
             if (print_text) {
                 const std::string piece = model.detokenize_one(tok);
-                std::fwrite(piece.data(), 1, piece.size(), stdout);
-                std::fflush(stdout);
+                maya::platform::protocol_write(piece.data(), piece.size());   // (PLAN-p1-stdout-swap: the one writer)
             }
             return true;
         };
@@ -3315,17 +3272,16 @@ int main(int argc, char** argv) {
         cudaStreamSynchronize(model.output_stream());
         const double dec_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_dec0).count();
         if (print_text && !out.empty()) {
-            std::printf("\n");
-            std::fflush(stdout);
+            maya::platform::protocol_printf("\n");
         }
 
         if (!out.empty()) {
             std::fprintf(stderr, "decode: %zu tokens in %.3f s (%.2f t/s)\n", out.size(), dec_s,
                          dec_s > 0.0 ? (double) out.size() / dec_s : 0.0);
             if (!print_text) {
-                std::printf("ids:");
-                for (int id : out) std::printf(" %d", id);
-                std::printf("\n");
+                maya::platform::protocol_printf("ids:");
+                for (int id : out) maya::platform::protocol_printf(" %d", id);
+                maya::platform::protocol_printf("\n");
             }
         }
 

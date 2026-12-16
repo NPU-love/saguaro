@@ -17,6 +17,7 @@
 #include "maya/platform/idle_gate.hpp"
 #include "maya/platform/env_report.hpp"
 #include "maya/platform/fatal_trace.hpp"
+#include "maya/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the protocol fd - stdout carries only protocol lines)
 #include "maya/program/exit_save.hpp"
 #include "maya/program/session_cap.hpp"
 #include "maya/program/vram_live.hpp"
@@ -1109,6 +1110,9 @@ struct ConvAlloc {
 }  // namespace
 
 static int glm_pack_generate(const Options& o) {
+    // PLAN-p1-stdout-swap: serve's first act - the protocol fd is the real stdout's dup, and fd 1 goes to stderr,
+    // so a stray printf from here on (or from linked code) cannot corrupt a line the server reads
+    if (o.serve) maya::platform::protocol_init();
 #if !defined(_WIN32)
     // serving: the server ends the engine with QUIT (or by closing its input), and the engine then sets the conversation
     // aside (SAGUARO_GLM_SLOT_KEEP).  A SIGTERM to the whole process group (systemd stopping a service, a supervisor
@@ -1158,7 +1162,7 @@ static int glm_pack_generate(const Options& o) {
         // PLAN-context-panel, output only: the K/V budget fields the Monitor's Context panel aggregates - what the
         // part can hold for chat state, the engine's pinned host K/V for streamed K/V, and its parked conversations
         // (this engine keeps none); the re-printed lines below carry them the same way.
-        std::printf("VRAM dev=%d pci=%s total=%llu free=%llu weights=%llu kv=%llu kv_ram=%llu act=%llu drafter=%llu "
+        maya::platform::protocol_printf("VRAM dev=%d pci=%s total=%llu free=%llu weights=%llu kv=%llu kv_ram=%llu act=%llu drafter=%llu "
                     "window=%llu pool=%llu tail=%llu borrow=%llu vision=%llu slots=%lld ctx=%lld layers=%d-%d "
                     "kv_room=%llu kv_ram_room=%llu parked=%llu\n",
                     r.dev, r.pci.empty() ? "-" : r.pci.c_str(), (unsigned long long) r.total,
@@ -1176,7 +1180,7 @@ static int glm_pack_generate(const Options& o) {
         // threads a request's cpu_threads gets - its pool's size)
         // kv_bytes_token: the latent cache's bytes of one position over every DSA layer, this engine's own dtype;
         // kv_ram_bytes (streaming only): the pinned host K/V it holds now - the Monitor's Context card, never a guess
-        std::printf("INFO context=%lld kv=%s kv_resident=%lld kv_bytes_token=%llu%s expert_slots=%lld expert_cache_mib=%lld engine_kind=glm-fast "
+        maya::platform::protocol_printf("INFO context=%lld kv=%s kv_resident=%lld kv_bytes_token=%llu%s expert_slots=%lld expert_cache_mib=%lld engine_kind=glm-fast "
                     "experts=%d vram_slots=%lld vram_gb=%.1f ram_slots=%lld ram_gb=%.1f mtp=%d dflash=%d vision_lend=%zu "
                     "cpu_threads=%d cpu_threads_max=%d pcie_share=%.2f logit_bias=1 logprobs=%d\n",
                     (long long) o.max_context, model.kv_int8() ? "int8" : "fp16", (long long) model.kv_resident(),
@@ -1193,10 +1197,10 @@ static int glm_pack_generate(const Options& o) {
         // (Windows on an APU: the commit - the page file - kept experts off the GPU; the server's log, Monitor and
         // /v1/status say so, as for DeepSeek's engine)
         if (const auto cc = model.commit_capped(); cc.first > 0) {
-            std::printf("NOTE experts: %.0f GB stay off the GPU - Windows' page file is too small to hold them there; "
+            maya::platform::protocol_printf("NOTE experts: %.0f GB stay off the GPU - Windows' page file is too small to hold them there; "
                         "a page file of %zu GB keeps them on the GPU (System > About > Advanced system settings > "
                         "Performance > Advanced > Virtual memory), then restart Saguaro\n", (double) cc.first / 1e9, cc.second);
-            std::printf("INFO gpu_commit_capped_gb=%.0f pagefile_hint_gb=%zu\n", std::ceil((double) cc.first / 1e9),
+            maya::platform::protocol_printf("INFO gpu_commit_capped_gb=%.0f pagefile_hint_gb=%zu\n", std::ceil((double) cc.first / 1e9),
                         cc.second);
         }
     }
@@ -1574,7 +1578,7 @@ static int glm_pack_generate(const Options& o) {
     // NOTE lines on stdout: the server shows them in its own log (what happens to the conversations)
     const auto note = [&](const std::string& m) {
         std::fprintf(stderr, "glm slots: %s\n", m.c_str());
-        if (o.serve) std::printf("NOTE sessions: %s\n", m.c_str());
+        if (o.serve) maya::platform::protocol_printf("NOTE sessions: %s\n", m.c_str());
     };
     const auto gb = [](uint64_t b) {
         char s[32];
@@ -2415,7 +2419,7 @@ static int glm_pack_generate(const Options& o) {
             if (!ok) {
                 snap_tokens.clear();
                 drop_if_poisoned(prompt, err);
-                std::printf("ERR %s%s\n", tag.c_str(), err.c_str());
+                maya::platform::protocol_printf("ERR %s%s\n", tag.c_str(), err.c_str());
                 return 1;
             }
             i += chunk;
@@ -2424,7 +2428,7 @@ static int glm_pack_generate(const Options& o) {
                 // (parity 1, as QFN's PP lines: new_read= this read's tokens from where it started (the reused base
                 //  never counts) and read_ms= the time it has actually run - appended key=value, an old server reads
                 //  the positional fields exactly as before)
-                std::printf("PP %s%zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", tag.c_str(), i, prompt.size(),
+                maya::platform::protocol_printf("PP %s%zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", tag.c_str(), i, prompt.size(),
                             ms, (double) (i - reuse) / (ms / 1000.0 + 1e-9), reuse, i - reuse, ms);
                 // (PLAN-pa10: the live beat - the chunk just read is [i - chunk, i))
                 read_beat.beat(bt_rid, (long long) (i - reuse), (long long) (prompt.size() - reuse),
@@ -2443,7 +2447,7 @@ static int glm_pack_generate(const Options& o) {
         reuse = prep_restore(prompt);
         // (parity 3: the exact read end after a restore - the line before the read says what the state already
         //  holds, so a restored read's fresh tokens and ms are its own: same shape as PP's, rid-tagged under multi)
-        if (o.serve) std::printf("RESUME %s%zu\n", tag.c_str(), reuse);
+        if (o.serve) maya::platform::protocol_printf("RESUME %s%zu\n", tag.c_str(), reuse);
         const maya::core::VramMark vram0 = maya::core::vram_mark(vram_devs());   // (the line at the read's end)
         size_t read_to = prompt.size();   // (where a cancelled read stopped)
         t0 = std::chrono::steady_clock::now();
@@ -2486,9 +2490,8 @@ static int glm_pack_generate(const Options& o) {
                 std::lock_guard<std::mutex> lk(pp_mu);
                 const double ms = read_ms_since(t0);   // (the read's own time: no decode gaps in it)
                 // (parity 1: new_read= / read_ms=, QFN's meaning - this read's own tokens and its own running time)
-                std::printf("PP %s%zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", tag.c_str(), reuse + done,
+                maya::platform::protocol_printf("PP %s%zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", tag.c_str(), reuse + done,
                             prompt.size(), ms, (double) done / (ms / 1000.0 + 1e-9), reuse, done, ms);
-                std::fflush(stdout);
                 // (PLAN-pa10: the live beat - the batched path's chunks land here as they finish)
                 read_beat.beat(tag.empty() ? 0 : std::atoll(tag.c_str()), (long long) done,
                                (long long) (prompt.size() - reuse), (long long) reuse, ms);
@@ -2581,7 +2584,7 @@ static int glm_pack_generate(const Options& o) {
             }
             if (between_failed) {   // every context was reset (multi_fail): nothing of this prompt is left to keep
                 drop_if_poisoned(prompt, prompt_between_err);   // (a non-finite error: its slots too, as below)
-                std::printf("ERR %s%s\n", tag.c_str(), prompt_between_err.c_str());
+                maya::platform::protocol_printf("ERR %s%s\n", tag.c_str(), prompt_between_err.c_str());
                 if (gap_reset) gap_reset();   // (a gap's failure: the reset multi_fail left for after the read)
                 return 1;
             }
@@ -2645,7 +2648,7 @@ static int glm_pack_generate(const Options& o) {
             } else if (!err.empty()) {
                 snap_tokens.clear();
                 drop_if_poisoned(prompt, err);
-                std::printf("ERR %s%s\n", tag.c_str(), err.c_str());
+                maya::platform::protocol_printf("ERR %s%s\n", tag.c_str(), err.c_str());
                 return 1;
             }
         }
@@ -2742,13 +2745,13 @@ static int glm_pack_generate(const Options& o) {
         prompt.reserve(ids.size());
         for (const int64_t t : ids) {
             if (t < 0 || t >= n_vocab) {
-                std::printf("ERR token %lld out of range [0, %lld)\n", (long long) t, (long long) n_vocab);
+                maya::platform::protocol_printf("ERR token %lld out of range [0, %lld)\n", (long long) t, (long long) n_vocab);
                 return 1;
             }
             prompt.push_back((int32_t) t);
         }
         if (prompt.empty() || max_new <= 0) {
-            std::printf("ERR empty prompt or max_new\n");
+            maya::platform::protocol_printf("ERR empty prompt or max_new\n");
             return 1;
         }
         // the penalties' history (#273): what the state is fed - the prompt, then every token written (on_token)
@@ -2801,11 +2804,11 @@ static int glm_pack_generate(const Options& o) {
             return 0;
         };
         const auto on_token = [&](int tok) -> bool {
-            std::printf("T %d\n", tok);
+            maya::platform::protocol_printf("T %d\n", tok);
             stall_watch.window_done(Clock::now());   // (PLAN-nhs-other-engines: a token went out - the stall detector's gap resets)
             if (sp.lp != nullptr) {
                 const std::string l = maya::kernels::logprob_line(sp.lp, -1, (int64_t) pen_hist.size(), tok);
-                if (!l.empty()) std::printf("%s\n", l.c_str());
+                if (!l.empty()) maya::platform::protocol_printf("%s\n", l.c_str());
             }
             ++produced;
             emitted.push_back((int32_t) tok);
@@ -2821,7 +2824,7 @@ static int glm_pack_generate(const Options& o) {
                     std::snprintf(m, sizeof m, "thinking was repeating a %d-token pattern (%d tokens in): closed, "
                                   "answering", per, (int) produced);
                     std::fprintf(stderr, "glm loop guard: %s\n", m);
-                    if (o.serve) std::printf("NOTE %s\n", m);
+                    if (o.serve) maya::platform::protocol_printf("NOTE %s\n", m);
                     gen_hist.clear();
                 }
             } else if (!in_think) {
@@ -2845,7 +2848,7 @@ static int glm_pack_generate(const Options& o) {
                                       "ended", per, (int) produced);
                     }
                     std::fprintf(stderr, "glm loop guard: %s\n", m);
-                    if (o.serve) std::printf("NOTE %s\n", m);
+                    if (o.serve) maya::platform::protocol_printf("NOTE %s\n", m);
                     gen_hist.clear();
                     if (guard_fired++ > 0) {   // it did not stop: the hard way
                         finish = "length";
@@ -2864,7 +2867,7 @@ static int glm_pack_generate(const Options& o) {
                 const double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
                 const double n = (double) produced;
                 const uint64_t h = sn.hits - st1.hits, m = sn.misses - st1.misses;
-                std::printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f ram_fetch=%.3f disk=%.3f promo=%.3f "
+                maya::platform::protocol_printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f ram_fetch=%.3f disk=%.3f promo=%.3f "
                             "vram_used=%lld vram_slots=%lld ram_used=%lld ram_slots=%lld ram_gb=%.1f vram_gb=%.1f "
                             "disk_gb=%.1f draft_acc=%llu draft_off=%llu\n",
                             n / std::max(1e-9, el), 1000.0 * el / n, (double) h / (double) std::max<uint64_t>(1, h + m),
@@ -2902,7 +2905,7 @@ static int glm_pack_generate(const Options& o) {
             if (!model.decode_dflash(sp, max_new, n_max, p_min, on_token, n_spec, err, req_spec_n_min,
                                      req_spec_cum >= 0.0 && req_spec_cum <= 1.0 ? (float) req_spec_cum : -1.0f)) {
                 drop_if_poisoned(prompt, err);
-                std::printf("ERR %s\n", err.c_str());
+                maya::platform::protocol_printf("ERR %s\n", err.c_str());
                 return 1;
             }
         } else if (std::strcmp(finish, "cancel") != 0 && model.fast() && model.mtp_ready() && req_spec != 1) {
@@ -2914,7 +2917,7 @@ static int glm_pack_generate(const Options& o) {
             std::copy(model.mtp_round_n_, model.mtp_round_n_ + 9, len0);
             if (!model.decode_mtp(sp, max_new, on_token, n_spec, err)) {
                 drop_if_poisoned(prompt, err);
-                std::printf("ERR %s\n", err.c_str());
+                maya::platform::protocol_printf("ERR %s\n", err.c_str());
                 return 1;
             }
             if (model.mtp_rounds_ > rounds0) {
@@ -2937,7 +2940,7 @@ static int glm_pack_generate(const Options& o) {
                                        : model.decode_spec(sp, max_new, on_token, n_spec, err);
             if (!done_ok) {
                 drop_if_poisoned(prompt, err);
-                std::printf("ERR %s\n", err.c_str());
+                maya::platform::protocol_printf("ERR %s\n", err.c_str());
                 return 1;
             }
         } else {
@@ -2949,7 +2952,7 @@ static int glm_pack_generate(const Options& o) {
                 int tok = model.sample_token(sp, err);
                 if (tok < 0) {
                     drop_if_poisoned(prompt, err);
-                    std::printf("ERR %s\n", err.c_str());
+                    maya::platform::protocol_printf("ERR %s\n", err.c_str());
                     return 1;
                 }
                 tok = model.forced(tok);
@@ -2957,7 +2960,7 @@ static int glm_pack_generate(const Options& o) {
                 if (!on_token(tok)) break;
                 if (!model.forward({(int32_t) tok}, lg, err)) {
                     drop_if_poisoned(prompt, err);
-                    std::printf("ERR %s\n", err.c_str());
+                    maya::platform::protocol_printf("ERR %s\n", err.c_str());
                     return 1;
                 }
             }
@@ -2968,11 +2971,10 @@ static int glm_pack_generate(const Options& o) {
         // the decode phase's expert-tier counters (the fast path; zeros on the reference path)
         const auto st2 = model.fast_stats();
         const uint64_t d_hits = st2.hits - st1.hits, d_miss = st2.misses - st1.misses;
-        std::printf("DONE %lld %lld %.1f %.1f %s %llu %llu %zu %llu %llu\n", (long long) produced,
+        maya::platform::protocol_printf("DONE %lld %lld %.1f %.1f %s %llu %llu %zu %llu %llu\n", (long long) produced,
                     (long long) prompt.size(), prompt_ms, decode_ms, finish,
                     (unsigned long long) (model.spec_hits_ - hits0), (unsigned long long) (model.spec_steps_ - spec0),
                     reuse, (unsigned long long) d_hits, (unsigned long long) (d_hits + d_miss));
-        std::fflush(stdout);
         if (pause_req.load() && std::strcmp(finish, "cancel") == 0) pause_snapshot(prompt, emitted, pause_keep.load(), cur_img_pos.empty());
         // this machine's expert usage, for the next start's warm-up (after DONE: the client is not kept waiting)
         if (model.fast()) model.save_usage();
@@ -3359,11 +3361,11 @@ static int glm_pack_generate(const Options& o) {
         if (conv.shadow) maya::core::Glm5Model::shadow_token();   // (every token: the stints' callback too)
         conv_tick();
         if (maya::core::Glm5Model::route_counting()) route_timeline();
-        std::printf("T %d %d\n", g.rid, tok);
+        maya::platform::protocol_printf("T %d %d\n", g.rid, tok);
         stall_watch.window_done(Clock::now());   // (PLAN-nhs-other-engines: a token went out - the stall detector's gap resets)
         if (g.sp.lp != nullptr) {
             const std::string l = maya::kernels::logprob_line(g.sp.lp, g.rid, (int64_t) g.pen.size(), tok);
-            if (!l.empty()) std::printf("%s\n", l.c_str());
+            if (!l.empty()) maya::platform::protocol_printf("%s\n", l.c_str());
         }
         ++g.produced;
         ++multi_n;
@@ -3392,7 +3394,7 @@ static int glm_pack_generate(const Options& o) {
                 std::snprintf(m, sizeof m, "thinking was repeating a %d-token pattern (%d tokens in): closed, "
                               "answering", per, (int) g.produced);
                 std::fprintf(stderr, "glm loop guard: %s\n", m);
-                std::printf("NOTE r%d %s\n", g.rid, m);   // (parity 4: a request's own line carries its rid)
+                maya::platform::protocol_printf("NOTE r%d %s\n", g.rid, m);   // (parity 4: a request's own line carries its rid)
                 g.hist.clear();
             }
         } else if (!g.in_think) {
@@ -3411,7 +3413,7 @@ static int glm_pack_generate(const Options& o) {
                                   per, (int) g.produced);
                 }
                 std::fprintf(stderr, "glm loop guard: %s\n", m);
-                std::printf("NOTE r%d %s\n", g.rid, m);   // (parity 4: a request's own line carries its rid)
+                maya::platform::protocol_printf("NOTE r%d %s\n", g.rid, m);   // (parity 4: a request's own line carries its rid)
                 g.hist.clear();
                 if (g.guard++ > 0) {
                     g.finish = "length";
@@ -3429,7 +3431,7 @@ static int glm_pack_generate(const Options& o) {
             const double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - multi_t1).count();
             const double n = (double) std::max<uint64_t>(1, multi_n);
             const uint64_t h = sn.hits - multi_st1.hits, m = sn.misses - multi_st1.misses;
-            std::printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f ram_fetch=%.3f disk=%.3f promo=%.3f "
+            maya::platform::protocol_printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f ram_fetch=%.3f disk=%.3f promo=%.3f "
                         "vram_used=%lld vram_slots=%lld ram_used=%lld ram_slots=%lld ram_gb=%.1f vram_gb=%.1f "
                         "disk_gb=%.1f draft_acc=%llu draft_off=%llu active=%zu\n",
                         n / std::max(1e-9, el), 1000.0 * el / n, (double) h / (double) std::max<uint64_t>(1, h + m),
@@ -3561,7 +3563,7 @@ static int glm_pack_generate(const Options& o) {
         const double decode_ms = std::chrono::duration<double, std::milli>(t2 - g.t1).count();
         const auto st2 = model.fast_stats();
         const uint64_t d_hits = st2.hits - g.st1.hits, d_miss = st2.misses - g.st1.misses;
-        std::printf("DONE %d %lld %lld %.1f %.1f %s %llu %llu %zu %llu %llu\n", g.rid, (long long) g.produced,
+        maya::platform::protocol_printf("DONE %d %lld %lld %.1f %.1f %s %llu %llu %zu %llu %llu\n", g.rid, (long long) g.produced,
                     (long long) g.prompt.size(), prompt_ms, decode_ms, g.finish,
                     (unsigned long long) (model.spec_hits_ - g.spec_hits0 + g.mtp_acc),
                     (unsigned long long) (model.spec_steps_ - g.spec_steps0 + g.mtp_drafts), g.reuse,
@@ -3780,7 +3782,7 @@ static int glm_pack_generate(const Options& o) {
                     if (t.size() <= gp->prompt.size() && std::equal(t.begin(), t.end(), gp->prompt.begin()))
                         slot_drop(i);
                 }
-            std::printf("ERR %d %s\n", gp->rid, why.c_str());
+            maya::platform::protocol_printf("ERR %d %s\n", gp->rid, why.c_str());
             ctxs[(size_t) gp->ctx].busy = false;
             failed.push_back(gp->ctx);
             gp->done = true;
@@ -3908,10 +3910,9 @@ static int glm_pack_generate(const Options& o) {
                 const double ms = read_ms_since(rt0);   // (the read's own time: the gaps this read took are not in it)
                 // (parity 1: new_read= / read_ms=, QFN's meaning - this read's own tokens and its own running time)
                 const size_t reread = rfrom + (size_t) done - rreuse;
-                std::printf("PP %s%zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", rtag.c_str(),
+                maya::platform::protocol_printf("PP %s%zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", rtag.c_str(),
                             rfrom + (size_t) done, rtotal, ms, (double) reread / (ms / 1000.0 + 1e-9), rreuse,
                             reread, ms);
-                std::fflush(stdout);
                 // (PLAN-pa10: the live beat - the Reader's chunks land here as they finish; the rid is the tag's)
                 read_beat.beat(std::atoll(rtag.c_str()), (long long) reread, (long long) (rtotal - rreuse),
                                (long long) rreuse, ms);
@@ -3971,7 +3972,7 @@ static int glm_pack_generate(const Options& o) {
             snap_tokens.clear();
             drop_if_poisoned(g.prompt, e);
             model.reset();
-            std::printf("ERR %s%s\n", tag.c_str(), e.c_str());
+            maya::platform::protocol_printf("ERR %s%s\n", tag.c_str(), e.c_str());
             rc = 1;
         } else {
             size_t from = r_to;   // the token path's start, if the read goes no further on the Reader
@@ -3990,7 +3991,7 @@ static int glm_pack_generate(const Options& o) {
                 admitting_rid.store(-1);
                 if (!err.empty()) {
                     snap_tokens.clear();
-                    std::printf("ERR %s%s\n", tag.c_str(), err.c_str());
+                    maya::platform::protocol_printf("ERR %s%s\n", tag.c_str(), err.c_str());
                     rc = 1;
                 }
             } else {
@@ -3998,7 +3999,7 @@ static int glm_pack_generate(const Options& o) {
                 if (o.serve) {
                     const double ms = read_ms_since(g.t0);   // (the read's own time: its gaps are not in it)
                     // (parity 1: new_read= / read_ms=, QFN's meaning - this read's own tokens and its own running time)
-                    std::printf("PP %s%zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", tag.c_str(), g.sa,
+                    maya::platform::protocol_printf("PP %s%zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", tag.c_str(), g.sa,
                                 g.prompt.size(), ms, (double) (g.sa - g.reuse) / (ms / 1000.0 + 1e-9), g.reuse,
                                 g.sa - g.reuse, ms);
                 }
@@ -4116,7 +4117,7 @@ static int glm_pack_generate(const Options& o) {
         if (!multi_drain() || !resolve_ready()) {
             const std::string why = err;
             multi_fail(why);
-            std::printf("ERR %d %s\n", rid, why.c_str());   // (this request too: its client would wait forever)
+            maya::platform::protocol_printf("ERR %d %s\n", rid, why.c_str());   // (this request too: its client would wait forever)
             return;
         }
         if (!deferred_pauses.empty()) flush_pauses();   // (a PAUSE in the last read's gaps: its state, kept first)
@@ -4129,13 +4130,13 @@ static int glm_pack_generate(const Options& o) {
         g->think_end = req_think_end;
         for (const int64_t t : ids) {
             if (t < 0 || t >= n_vocab) {
-                std::printf("ERR %d token %lld out of range [0, %lld)\n", rid, (long long) t, (long long) n_vocab);
+                maya::platform::protocol_printf("ERR %d token %lld out of range [0, %lld)\n", rid, (long long) t, (long long) n_vocab);
                 return;
             }
             g->prompt.push_back((int32_t) t);
         }
         if (g->prompt.empty() || max_new <= 0) {
-            std::printf("ERR %d empty prompt or max_new\n", rid);
+            maya::platform::protocol_printf("ERR %d empty prompt or max_new\n", rid);
             return;
         }
         if (g->sp.penalty_last_n > 0) {   // its penalties' history (#273; the Gen lives behind a unique_ptr: it stays put)
@@ -4194,7 +4195,7 @@ static int glm_pack_generate(const Options& o) {
             bool ever = false;
             for (int c = 0; c < (int) ctxs.size(); ++c) ever = ever || fits(c);
             if (!ever) {
-                std::printf("ERR %d prompt (%zu tokens) + room for the answer exceeds every context\n", rid,
+                maya::platform::protocol_printf("ERR %d prompt (%zu tokens) + room for the answer exceeds every context\n", rid,
                             g->prompt.size());
                 return;
             }
@@ -4206,7 +4207,7 @@ static int glm_pack_generate(const Options& o) {
         }
         if (model.elastic() && !ctx_reserve(best, want)) {
             if (gens.empty()) {
-                std::printf("ERR %d prompt (%zu tokens) + room for the answer exceeds the contexts' memory\n", rid,
+                maya::platform::protocol_printf("ERR %d prompt (%zu tokens) + room for the answer exceeds the contexts' memory\n", rid,
                             g->prompt.size());
                 return;
             }
@@ -4220,7 +4221,7 @@ static int glm_pack_generate(const Options& o) {
             std::string be;
             g->sp.logit_bias = model.logit_bias_table(best, req_bias, be);
             if (!be.empty()) {
-                std::printf("ERR %d %s\n", rid, be.c_str());
+                maya::platform::protocol_printf("ERR %d %s\n", rid, be.c_str());
                 return;
             }
         }
@@ -4321,7 +4322,7 @@ static int glm_pack_generate(const Options& o) {
             // others are decoding: the batched part on the Reader, they go on meanwhile - in segments ending at the
             // marks (the system prompt's end, a divergence point: their shared slots), then before the reply's opening
             g->reuse = prep_restore(g->prompt);
-            if (o.serve) std::printf("RESUME %s%zu\n", tag.c_str(), g->reuse);   // (its own restored base, as prep_prompt's)
+            if (o.serve) maya::platform::protocol_printf("RESUME %s%zu\n", tag.c_str(), g->reuse);   // (its own restored base, as prep_prompt's)
             g->t0 = std::chrono::steady_clock::now();
             gap_count = gap_tok = 0;   // (the Reader's read takes no gaps)
             gap_ms = 0.0;
@@ -4341,7 +4342,7 @@ static int glm_pack_generate(const Options& o) {
                 }
                 if (!err.empty()) {
                     snap_tokens.clear();
-                    std::printf("ERR %s%s\n", tag.c_str(), err.c_str());
+                    maya::platform::protocol_printf("ERR %s%s\n", tag.c_str(), err.c_str());
                     rc = 1;
                 }
             }
@@ -4391,7 +4392,7 @@ static int glm_pack_generate(const Options& o) {
                 }
             }
             if (stopped) {
-                std::printf("DONE %d 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", w.rid, w.ids.size());
+                maya::platform::protocol_printf("DONE %d 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", w.rid, w.ids.size());
                 pending.erase(pending.begin() + (long) i);
                 continue;
             }
@@ -4931,7 +4932,7 @@ static int glm_pack_generate(const Options& o) {
         const auto tiers = [](const char* what, const maya::core::Glm5Model::FastStats& a,
                               const maya::core::Glm5Model::FastStats& b, int tokens) {
             const double h = (double) (b.hits - a.hits), m = (double) (b.misses - a.misses), t = std::max(1, tokens);
-            std::printf("  %s: VRAM hit %.1f%%, a token: %.1f RAM fetches, %.2f disk reads, %.1f promotions, %.1f CPU "
+            maya::platform::protocol_printf("  %s: VRAM hit %.1f%%, a token: %.1f RAM fetches, %.2f disk reads, %.1f promotions, %.1f CPU "
                         "experts\n", what, 100.0 * h / std::max(1.0, h + m), (double) (b.ram_hits - a.ram_hits) / t,
                         (double) (b.disk_reads - a.disk_reads) / t, (double) (b.promotions - a.promotions) / t,
                         (double) (b.cpu_experts - a.cpu_experts) / t);
@@ -5085,7 +5086,7 @@ static int glm_pack_generate(const Options& o) {
                     since = 0;
                 }
             }
-            std::printf("  mtp windows: %llu of %llu drafts accepted (%.1f%%), %.2f tokens a window\n",
+            maya::platform::protocol_printf("  mtp windows: %llu of %llu drafts accepted (%.1f%%), %.2f tokens a window\n",
                         (unsigned long long) w_acc, (unsigned long long) w_drafts,
                         100.0 * (double) w_acc / (double) std::max<uint64_t>(1, w_drafts),
                         (double) (w_steps + w_acc) / (double) std::max<uint64_t>(1, w_steps));
@@ -5207,27 +5208,27 @@ static int glm_pack_generate(const Options& o) {
             return k;
         };
         const size_t same = agree(solo, out[0]);
-        std::printf("  solo vs its untimed warm-up run: %zu of %zu agree\n", agree(solo, solo2), solo.size());
+        maya::platform::protocol_printf("  solo vs its untimed warm-up run: %zu of %zu agree\n", agree(solo, solo2), solo.size());
         bool all_same = true;
         for (int s = 1; s < n; ++s) {
             const size_t own = agree(out[(size_t) s], solos[(size_t) s]);
             all_same = all_same && own == solos[(size_t) s].size();
-            std::printf("  seq %d vs seq 0: %zu agree, vs solo: %zu, vs its own run alone: %zu of %zu\n", s,
+            maya::platform::protocol_printf("  seq %d vs seq 0: %zu agree, vs solo: %zu, vs its own run alone: %zu of %zu\n", s,
                         agree(out[(size_t) s], out[0]), agree(out[(size_t) s], solo), own, solos[(size_t) s].size());
         }
-        std::printf("  every sequence wrote its own run's tokens: %s\n", all_same && same == solo.size() ? "yes" : "NO");
-        std::printf("MULTI BENCH %d seqs, prompt %d, %d tokens each: solo %.1f tok/s | %s %.1f tok/s total, "
+        maya::platform::protocol_printf("  every sequence wrote its own run's tokens: %s\n", all_same && same == solo.size() ? "yes" : "NO");
+        maya::platform::protocol_printf("MULTI BENCH %d seqs, prompt %d, %d tokens each: solo %.1f tok/s | %s %.1f tok/s total, "
                     "%.1f per sequence (%d boundaries) | sequence 0 same tokens: %zu of %zu\n", n, L, G,
                     (G - 1) / solo_s, path, (double) n * (G - 1) / multi_s,
                     (G - 1) / multi_s, boundaries, same, solo.size());
         for (int s = 0; s < n; ++s) {
-            std::printf("  seq %d:", s);
-            for (int i = 0; i < 12 && i < (int) out[(size_t) s].size(); ++i) std::printf(" %d", out[(size_t) s][(size_t) i]);
-            std::printf("\n");
+            maya::platform::protocol_printf("  seq %d:", s);
+            for (int i = 0; i < 12 && i < (int) out[(size_t) s].size(); ++i) maya::platform::protocol_printf(" %d", out[(size_t) s][(size_t) i]);
+            maya::platform::protocol_printf("\n");
         }
-        std::printf("  solo :");
-        for (int i = 0; i < 12 && i < (int) solo.size(); ++i) std::printf(" %d", solo[(size_t) i]);
-        std::printf("\n");
+        maya::platform::protocol_printf("  solo :");
+        for (int i = 0; i < 12 && i < (int) solo.size(); ++i) maya::platform::protocol_printf(" %d", solo[(size_t) i]);
+        maya::platform::protocol_printf("\n");
         // SAGUARO_GLM_MULTI_DUMP=<file>: every sequence's tokens, a line each (then the solo run's) - two builds' or
         // settings' runs compared whole, not by their first 12
         if (const char* dump = getenv("SAGUARO_GLM_MULTI_DUMP")) {
@@ -5242,7 +5243,6 @@ static int glm_pack_generate(const Options& o) {
                 std::fclose(f);
             }
         }
-        std::fflush(stdout);
         return 0;
     }
 
@@ -5289,14 +5289,14 @@ static int glm_pack_generate(const Options& o) {
                 c < o.tokens.size()) {
                 const std::vector<int32_t> part(o.tokens.begin(), o.tokens.begin() + (long) (c - 1));
                 if (!model.prefill(part, err, (int32_t) o.tokens[c - 1])) {
-                    std::printf("ERR %s\n", err.empty() ? "prefill" : err.c_str());
+                    maya::platform::protocol_printf("ERR %s\n", err.empty() ? "prefill" : err.c_str());
                     return 1;
                 }
                 i0 = c - 1;
             }
             for (size_t i = i0; i + 1 < o.tokens.size(); ++i) {
                 if (!model.forward({(int32_t) o.tokens[i]}, lg, err)) {
-                    std::printf("ERR %s\n", err.c_str());
+                    maya::platform::protocol_printf("ERR %s\n", err.c_str());
                     return 1;
                 }
                 if (i + 1 <= c) continue;
@@ -5350,13 +5350,13 @@ static int glm_pack_generate(const Options& o) {
             if (rf) std::fclose(rf);
             if (tf) std::fclose(tf);
             const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - ts).count();
-            std::printf("SCORE %zu tokens: nll %.5f ppl %.4f top1 %.2f%%", n, nll / (double) std::max<size_t>(1, n),
+            maya::platform::protocol_printf("SCORE %zu tokens: nll %.5f ppl %.4f top1 %.2f%%", n, nll / (double) std::max<size_t>(1, n),
                         std::exp(nll / (double) std::max<size_t>(1, n)), 100.0 * (double) top1 / (double) std::max<size_t>(1, n));
             if (nref > 0)
-                std::printf(" | vs ref: KL %.6f (max %.4f), same top token %.2f%%", kl / (double) nref, kl_max,
+                maya::platform::protocol_printf(" | vs ref: KL %.6f (max %.4f), same top token %.2f%%", kl / (double) nref, kl_max,
                             100.0 * (double) same / (double) nref);
             const auto stc = model.fast_stats();
-            std::printf(" | %.1f ms/token | cpu lane %llu experts, vram hit %.2f%%\n",
+            maya::platform::protocol_printf(" | %.1f ms/token | cpu lane %llu experts, vram hit %.2f%%\n",
                         1000.0 * sec / (double) std::max<size_t>(1, o.tokens.size() - 1),
                         (unsigned long long) stc.cpu_experts,
                         100.0 * (double) stc.hits / (double) std::max<uint64_t>(1, stc.hits + stc.misses));
@@ -5441,13 +5441,13 @@ static int glm_pack_generate(const Options& o) {
     // (#1026) a start that came out short of its VRAM reserve: the server starts the engine once more, which keeps
     // what this one measured free beside it
     if (model.fast())
-        if (const int short_mib = model.late_check(true); short_mib > 0) std::printf("INFO reserve_short=%d\n", short_mib);
+        if (const int short_mib = model.late_check(true); short_mib > 0) maya::platform::protocol_printf("INFO reserve_short=%d\n", short_mib);
     // the serve wire contract (serve/server.py): READY <max_context> [stop] once, then GEN <max_new>
     // [<key>=<value> ...] <id,id,...> lines - the sampling keys are per request and the ids are the LAST
     // token.  "stop" is NOT advertised: a request runs to its end (no mid-request cancel in M3.1).
     // "pause": PAUSE keeps the written state; "multi=<n>": n conversations at once (GEN rid=<id>, see gen_admit)
-    if (multi) std::printf("READY %lld stop pause multi=%d\n", (long long) o.max_context, model.seq_count());
-    else std::printf("READY %lld stop pause\n", (long long) o.max_context);
+    if (multi) maya::platform::protocol_printf("READY %lld stop pause multi=%d\n", (long long) o.max_context, model.seq_count());
+    else maya::platform::protocol_printf("READY %lld stop pause\n", (long long) o.max_context);
     // PLAN-vram-live: the elastic contexts back their KV as they grow and the expert pool gives way and takes back
     // (glm_multi.cu), a prompt borrows the pool's tail, VLEND lends it to the encoder - the Monitor's map of a GPU
     // follows: a card whose bookkeeping bytes moved re-prints its `VRAM dev=...` line (dirty at most every
@@ -5523,7 +5523,7 @@ static int glm_pack_generate(const Options& o) {
         ss >> cmd;
         if (cmd == "QUIT") break;
         if (multi && !gens.empty() && (cmd == "VLEND" || cmd == "VRECLAIM" || cmd == "LOGP")) {
-            std::printf("ERR %s needs the engine idle (%zu requests running)\n", cmd.c_str(), gens.size());
+            maya::platform::protocol_printf("ERR %s needs the engine idle (%zu requests running)\n", cmd.c_str(), gens.size());
             continue;
         }
         if (cmd == "STOP") continue;   // a stray one between requests: ignore
@@ -5551,16 +5551,14 @@ static int glm_pack_generate(const Options& o) {
         if (cmd == "VLEND") {
             maya::program::BatchStallPhase _stp(stall_watch, "the vision encoder's lend");   // (PLAN-nhs-other-engines)
             size_t lent = 0;
-            if (model.vision_lend(lent, err)) std::printf("VLENT %zu\n", lent);
-            else std::printf("ERR %s\n", err.c_str());
-            std::fflush(stdout);
+            if (model.vision_lend(lent, err)) maya::platform::protocol_printf("VLENT %zu\n", lent);
+            else maya::platform::protocol_printf("ERR %s\n", err.c_str());
             continue;
         }
         if (cmd == "VRECLAIM") {
             maya::program::BatchStallPhase _stp(stall_watch, "the vision encoder's reclaim");   // (PLAN-nhs-other-engines)
-            if (model.vision_reclaim(err)) std::printf("VRECLAIMED\n");
-            else std::printf("ERR %s\n", err.c_str());
-            std::fflush(stdout);
+            if (model.vision_reclaim(err)) maya::platform::protocol_printf("VRECLAIMED\n");
+            else maya::platform::protocol_printf("ERR %s\n", err.c_str());
             continue;
         }
         if (cmd == "LOGP") {
@@ -5570,8 +5568,7 @@ static int glm_pack_generate(const Options& o) {
             std::vector<int64_t> t64;
             std::string e;
             if (n_ctx < 2 || ids_s.empty() || !parse_i64_list(ids_s.c_str(), t64, e) || (int64_t) t64.size() <= n_ctx) {
-                std::printf("ERR malformed LOGP line\n");
-                std::fflush(stdout);
+                maya::platform::protocol_printf("ERR malformed LOGP line\n");
                 continue;
             }
             std::vector<int32_t> t(t64.begin(), t64.end());
@@ -5618,11 +5615,10 @@ static int glm_pack_generate(const Options& o) {
             model.set_host_logits(false);
             if (!ok) {
                 lp_ctx.clear();
-                std::printf("ERR %s\n", err.c_str());
+                maya::platform::protocol_printf("ERR %s\n", err.c_str());
             } else {
-                std::printf("LP %.6f %lld %d\n", lp, (long long) (t.size() - (size_t) n_ctx), greedy ? 1 : 0);
+                maya::platform::protocol_printf("LP %.6f %lld %d\n", lp, (long long) (t.size() - (size_t) n_ctx), greedy ? 1 : 0);
             }
-            std::fflush(stdout);
             continue;
         }
         if (cmd == "GEN" || cmd == "GENI") {
@@ -5742,9 +5738,8 @@ static int glm_pack_generate(const Options& o) {
                 rq.penalty_present = 0.0f;
             }
             if (!bias_err.empty()) {
-                if (multi && req_rid >= 0) std::printf("ERR %d %s\n", req_rid, bias_err.c_str());
-                else std::printf("ERR %s\n", bias_err.c_str());
-                std::fflush(stdout);
+                if (multi && req_rid >= 0) maya::platform::protocol_printf("ERR %d %s\n", req_rid, bias_err.c_str());
+                else maya::platform::protocol_printf("ERR %s\n", bias_err.c_str());
                 continue;
             }
             if (!req_bias.empty() && (rq.greedy || rq.temperature <= 0.0f)) {
@@ -5765,8 +5760,8 @@ static int glm_pack_generate(const Options& o) {
             std::vector<int64_t> toks;
             std::string e;
             if (max_new <= 0 || ids.empty() || !parse_i64_list(ids.c_str(), toks, e)) {
-                if (multi && req_rid >= 0) std::printf("ERR %d malformed GEN line\n", req_rid);
-                else std::printf("ERR malformed GEN line\n");
+                if (multi && req_rid >= 0) maya::platform::protocol_printf("ERR %d malformed GEN line\n", req_rid);
+                else maya::platform::protocol_printf("ERR malformed GEN line\n");
                 continue;
             }
             lp_ctx.clear();   // a generation saves its own state over LOGP's
@@ -5802,14 +5797,13 @@ static int glm_pack_generate(const Options& o) {
                 if (!ge.empty()) {
                     cur_img_pos.clear();
                     cur_img_rows.clear();
-                    if (multi && req_rid >= 0) std::printf("ERR %d %s\n", req_rid, ge.c_str());
-                    else std::printf("ERR %s\n", ge.c_str());
-                    std::fflush(stdout);
+                    if (multi && req_rid >= 0) maya::platform::protocol_printf("ERR %d %s\n", req_rid, ge.c_str());
+                    else maya::platform::protocol_printf("ERR %s\n", ge.c_str());
                     continue;
                 }
             }
             if (multi) {
-                if (req_rid < 0) std::printf("ERR this engine runs several conversations: GEN needs rid=<id>\n");
+                if (req_rid < 0) maya::platform::protocol_printf("ERR this engine runs several conversations: GEN needs rid=<id>\n");
                 else gen_admit(req_rid, toks, max_new, rq);
                 continue;
             }
@@ -5817,8 +5811,7 @@ static int glm_pack_generate(const Options& o) {
                 std::string be;
                 rq.logit_bias = model.logit_bias_table(0, req_bias, be);
                 if (!be.empty()) {
-                    std::printf("ERR %s\n", be.c_str());
-                    std::fflush(stdout);
+                    maya::platform::protocol_printf("ERR %s\n", be.c_str());
                     continue;
                 }
             }
@@ -5837,12 +5830,12 @@ static int glm_pack_generate(const Options& o) {
             continue;
         }
         if (cmd.empty()) continue;
-        std::printf("ERR unsupported command '%s' (GEN, GENI, LOGP, VLEND, VRECLAIM, STOP and QUIT)\n", cmd.c_str());
+        maya::platform::protocol_printf("ERR unsupported command '%s' (GEN, GENI, LOGP, VLEND, VRECLAIM, STOP and QUIT)\n", cmd.c_str());
     }
     reader_abort();
     // the engine ends (QUIT, or the server gone): the conversation in the model is kept for the next start
     if (multi) {   // the requests still running end here (their DONE lines), then every context's conversation
-        for (const Pending& w : pending) std::printf("DONE %d 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", w.rid, w.ids.size());
+        for (const Pending& w : pending) maya::platform::protocol_printf("DONE %d 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", w.rid, w.ids.size());
         pending.clear();
         multi_drain();
         for (auto& gp : gens)
@@ -5864,7 +5857,7 @@ static int glm_pack_generate(const Options& o) {
                 est += (uint64_t) t.size() * model.kv_bytes_token() + (256ull << 20);
             }
             if (!todo.empty()) {
-                maya::exit_save::Exit ex("glm slots", est, todo.size(), o.serve ? stdout : nullptr);
+                maya::exit_save::Exit ex("glm slots", est, todo.size(), o.serve);
                 slot_exit_clock = slot_clock;
                 slot_max = std::max(slot_max, (int) (slots.size() + todo.size()));
                 size_t n = 0;
@@ -5887,7 +5880,7 @@ static int glm_pack_generate(const Options& o) {
     }
     if (slot_keep && !slot_ram && slot_max > 0 && !snap_in_slot && snap_tokens.size() >= slot_min) {
         maya::exit_save::Exit ex("glm slots", (uint64_t) snap_tokens.size() * model.kv_bytes_token() + (256ull << 20), 1,
-                                 o.serve ? stdout : nullptr);
+                                 o.serve);
         slot_put(" on shutdown", true);   // the engine ends: the parked copy can go back
         maya::core::Glm5Model::slot_flush();
         ex.finish(1);

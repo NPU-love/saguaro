@@ -73,6 +73,7 @@
 #include "mm3_vision.hpp"
 #include "maya/program/prompt_chunks.hpp"
 #include "maya/platform/fatal_trace.hpp"
+#include "maya/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the protocol fd - stdout carries only protocol lines)
 #include "maya/program/restore.hpp"
 #include "maya/program/bg_writer.hpp"   // (turn_save_delay_s: SAGUARO_TURN_SAVE_DELAY_S - the write-behind delay
                                         //  of a park's file write, 120 s by default)
@@ -369,8 +370,8 @@ bool parse_gen(const std::string& line, Req& r) {
 
 // --serve's first lines: the load's notes, the Monitor's GPU map, the INFO facts (READY follows)
 void serve_header(mm3::Model& m, bool spec_on, const std::string& kv_fmt) {
-    for (const std::string& l : m.info_lines()) std::printf("NOTE %s\n", l.c_str());
-    for (const std::string& l : m.vram_lines()) std::printf("%s\n", l.c_str());   // (the Monitor's GPU map)
+    for (const std::string& l : m.info_lines()) maya::platform::protocol_printf("NOTE %s\n", l.c_str());
+    for (const std::string& l : m.vram_lines()) maya::platform::protocol_printf("%s\n", l.c_str());   // (the Monitor's GPU map)
     // PLAN-vram-live: SAGUARO_MM3_ELASTIC maps a conversation's index keys as it grows and the coldest resident
     // experts give their slots (ctx_take) and take them back (ctx_give), and a prompt's read borrows gather slots -
     // the Monitor's map follows: a card whose bookkeeping moved re-prints its VRAM lines (dirty a card at most every
@@ -380,21 +381,20 @@ void serve_header(mm3::Model& m, bool spec_on, const std::string& kv_fmt) {
         static maya::program::VramLive vram_live;   // (the beat thread below owns it for the process)
         maya::program::VramLive::beat([&m] {
             vram_live.tick(m.vram_live_fp(), [&](size_t) {   // (the device is asked only on a print round)
-                for (const std::string& l : m.vram_lines_live()) std::printf("%s\n", l.c_str());
-                std::fflush(stdout);
+                for (const std::string& l : m.vram_lines_live()) maya::platform::protocol_printf("%s\n", l.c_str());
             });
         });
     }
     const auto& st0 = m.stats();
-    std::printf("INFO engine=mm3 engine_kind=mm3 model=MiniMax-M3.1-Flash experts_vram=%ld experts=%ld "
+    maya::platform::protocol_printf("INFO engine=mm3 engine_kind=mm3 model=MiniMax-M3.1-Flash experts_vram=%ld experts=%ld "
                 "expert_slots=%ld ram_slots=%ld dspark=%d kv=%s cpu_threads=%d cpu_experts=%ld ctx=%d", st0.resident,
                 st0.experts, st0.resident, st0.pooled, m.draft_block() > 0 && spec_on ? 1 : 0, kv_fmt.c_str(),
                 st0.cpu_threads, st0.experts - st0.resident, m.max_ctx());
-    if (st0.kv_ring > 0) std::printf(" kv_resident=%d", st0.kv_ring);   // (KV streaming: a layer's positions in VRAM)
+    if (st0.kv_ring > 0) maya::platform::protocol_printf(" kv_resident=%d", st0.kv_ring);   // (KV streaming: a layer's positions in VRAM)
     // the engine's own K/V bytes of a position (every layer, the formats in use), and the pinned host K/V streaming holds
-    std::printf(" kv_bytes_token=%lld", st0.kv_pos_bytes);
-    if (st0.kv_ring > 0) std::printf(" kv_ram_bytes=%lld", st0.kv_host_bytes);
-    std::printf("\n");
+    maya::platform::protocol_printf(" kv_bytes_token=%lld", st0.kv_pos_bytes);
+    if (st0.kv_ring > 0) maya::platform::protocol_printf(" kv_ram_bytes=%lld", st0.kv_host_bytes);
+    maya::platform::protocol_printf("\n");
     // the same facts in the engine log (stderr) - the lines above reach the server only - for --report and a look at
     // where the model went, as the run without --serve prints them
     std::fprintf(stderr, "saguaro mm3: loaded in %.1f s, %ld of %ld experts in VRAM, %.1f GB pinned pool\n", st0.load_s,
@@ -402,15 +402,15 @@ void serve_header(mm3::Model& m, bool spec_on, const std::string& kv_fmt) {
     for (const std::string& l : m.info_lines()) std::fprintf(stderr, "saguaro mm3: %s\n", l.c_str());
     for (const std::string& l : m.vram_lines()) std::fprintf(stderr, "saguaro mm3: %s\n", l.c_str());
     if (m.ablate_loaded())   // (--ablate: GEN ablate=0|1 turns its projection off / on for the request)
-        std::printf("INFO ablate=1 ablate_default=%d\n", m.ablating() ? 1 : 0);
-    if (!m.vision()) std::printf("INFO vision=off\n");   // (no tower: the server answers text only)
+        maya::platform::protocol_printf("INFO ablate=1 ablate_default=%d\n", m.ablating() ? 1 : 0);
+    if (!m.vision()) maya::platform::protocol_printf("INFO vision=off\n");   // (no tower: the server answers text only)
     if (const mm3::VisionGeo* vg = m.vision())   // (serve/mm3_vision.py's Geometry.from_info)
-        std::printf("INFO vision=mm3 image_token=%d image_start=%d image_end=%d vision_patch=%d vision_merge=%d "
+        maya::platform::protocol_printf("INFO vision=mm3 image_token=%d image_start=%d image_end=%d vision_patch=%d vision_merge=%d "
                     "vision_max_pixels=%d vision_min_pixels=%d\n", vg->image_token, vg->image_start, vg->image_end,
                     vg->patch, vg->merge, vg->max_pixels, vg->min_pixels);
     // (#1026: a start that came out short of its VRAM reserve - the server starts the engine once more, which keeps
     //  what this one measured free beside it)
-    if (const int short_mib = m.late_check(true); short_mib > 0) std::printf("INFO reserve_short=%d\n", short_mib);
+    if (const int short_mib = m.late_check(true); short_mib > 0) maya::platform::protocol_printf("INFO reserve_short=%d\n", short_mib);
 }
 
 // Prompt lookup (--suffix-draft N, maya-ds4's): the suffix drafter (maya/spec/suffix_drafter.hpp) proposes the tokens
@@ -508,8 +508,7 @@ struct SlotStore {
     }
     static void note(const std::string& m) {
         std::fprintf(stderr, "mm3 sessions: %s\n", m.c_str());
-        std::printf("NOTE sessions: %s\n", m.c_str());
-        std::fflush(stdout);
+        maya::platform::protocol_printf("NOTE sessions: %s\n", m.c_str());
     }
     void open(const std::string& d, const std::string& id) {
         namespace fs = std::filesystem;
@@ -979,8 +978,7 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
     //  clears nothing - the conversation stands with the tokens it wrote).  It rides with `keepread`, which has no
     //  switch here either.  serve/server.py takes can_pause from the word (its `"pause" in f[2:]`), solo as multi -
     //  no name list.)
-    std::printf("READY %d stop pause keepread\n", m.max_ctx());
-    std::fflush(stdout);
+    maya::platform::protocol_printf("READY %d stop pause keepread\n", m.max_ctx());
     std::fprintf(stderr, "saguaro mm3 serve: GEN <max_new> [keys] <ids>; GENI <max_new> [keys] <file> <ids>; "
                          "STOP, PAUSE, QUIT\n");
 #if defined(SIGPIPE)
@@ -1010,9 +1008,8 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
             break;
         }
         if (line.rfind("GEN ", 0) != 0 && line.rfind("GENI ", 0) != 0) {
-            std::printf("ERR unsupported command '%s' (GEN, GENI, STOP, PAUSE and QUIT)\n",
+            maya::platform::protocol_printf("ERR unsupported command '%s' (GEN, GENI, STOP, PAUSE and QUIT)\n",
                         line.substr(0, line.find(' ')).c_str());
-            std::fflush(stdout);
             continue;
         }
         (void) m.late_check(false);   // (#1026: what the requests before allocated, against the reserve)
@@ -1022,24 +1019,21 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
         in.pause_all.store(false);
         Req r;
         if (!parse_gen(line, r) || (line.rfind("GENI ", 0) == 0 && r.file.empty())) {
-            std::printf("ERR expected: GEN <max_new> [keys] <id,id,...> (GENI: the pictures' file before the ids)\n");
-            std::printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR expected: GEN <max_new> [keys] <id,id,...> (GENI: the pictures' file before the ids)\n");
+            maya::platform::protocol_printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.ids.size());
             continue;
         }
         serving = true;   // (PLAN-nhs-other-engines: this request is being served - the detector watches the loop)
         std::vector<Pic> pics;
         if (!r.file.empty() && !read_pics(r.file, pics, err)) {
-            std::printf("ERR %s\n", err.c_str());
-            std::printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR %s\n", err.c_str());
+            maya::platform::protocol_printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.ids.size());
             continue;
         }
         if ((long long) r.ids.size() + std::max(0LL, r.max_new) > m.max_ctx()) {
-            std::printf("ERR the prompt (%zu tokens) and max_new %lld are more than the context %d\n", r.ids.size(),
+            maya::platform::protocol_printf("ERR the prompt (%zu tokens) and max_new %lld are more than the context %d\n", r.ids.size(),
                         r.max_new, m.max_ctx());
-            std::printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.ids.size());
             continue;
         }
         // the state's shared start (the last token is always read again: its logits are this request's first)
@@ -1104,9 +1098,8 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
         if (!(pics.empty() && std::find(r.ids.begin(), r.ids.end(), m.vision() ? m.vision()->image_token : -1) ==
                                   r.ids.end()) &&
             !picture_rows(m, pics, r.ids, from, rows, err)) {
-            std::printf("ERR %s\n", err.c_str());
-            std::printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR %s\n", err.c_str());
+            maya::platform::protocol_printf("DONE 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.ids.size());
             continue;
         }
         for (const Pic& x : pics) held.push_back({x.start, x.hash});
@@ -1128,9 +1121,8 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
             // (parity 1, as QFN's PP lines: new_read= this read's tokens from where it started (its reused base
             //  never counts) and read_ms= the time it has actually run, parity 2's clock - appended key=value,
             //  an old server reads the positional fields exactly as before)
-            std::printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", done, r.ids.size(), ms,
+            maya::platform::protocol_printf("PP %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", done, r.ids.size(), ms,
                         ms > 0 ? 1000.0 * (double) (done - from) / ms : 0.0, from, done - from, ms);
-            std::fflush(stdout);
             // (PLAN-pa10: the live beat - done= is the new tokens finished from the reused base; the whole
             //  (pipelined) path's chunks land here as they finish, the helper rate-limits them)
             read_beat.beat(0, (long long) (done - from), (long long) (r.ids.size() - from), (long long) from, ms);
@@ -1170,11 +1162,10 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
         m.set_images({});
         m.read_end();
         if (!ok) {
-            std::printf("ERR %s\n", err.c_str());
+            maya::platform::protocol_printf("ERR %s\n", err.c_str());
             // (parity 3: a read that partly happened reports its real end: the time it ran and the base it read
             //  from - not the zeros of a read that never began)
-            std::printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", r.ids.size(), t1 - t0, from);
-            std::fflush(stdout);
+            maya::platform::protocol_printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", r.ids.size(), t1 - t0, from);
             state.clear();
             held.clear();
             continue;
@@ -1190,8 +1181,7 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
             //  decode's - what its forwards routed, in VRAM and all; the literal 0 0 hid them)
             const auto& se = m.stats();
             const long long look = se.profiled - s_pre.profiled, cpu = se.cpu_experts - s_pre.cpu_experts;
-            std::printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu %lld %lld\n", r.ids.size(), t1 - t0, from, look - cpu, look);
-            std::fflush(stdout);
+            maya::platform::protocol_printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu %lld %lld\n", r.ids.size(), t1 - t0, from, look - cpu, look);
             continue;
         }
         // (a request's own seed alone: the same seed, the same answer - mixed with the request count it was not
@@ -1219,7 +1209,7 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
             const double ms = now() * 1e3 - t1;
             const double ex = (double) ((s.profiled - s_dec.profiled)), cx = (double) (s.cpu_experts - s_dec.cpu_experts);
             const double per = produced > 0 ? 1.0 / (double) produced : 0.0;
-            std::printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f cpu=%.3f vram_used=%ld ram_used=%ld vram_gb=%.2f "
+            maya::platform::protocol_printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f cpu=%.3f vram_used=%ld ram_used=%ld vram_gb=%.2f "
                         "ram_gb=%.2f %s=%.3f %s=0 promo=%.3f disk_gb=%.2f%s\n",
                         ms > 0 ? 1000.0 * (double) produced / ms : 0.0, produced > 0 ? ms / (double) produced : 0.0,
                         ex > 0 ? 1.0 - cx / ex : 1.0, cx * per, s.resident, s.pooled, s.vram_gb, s.pinned_gb,
@@ -1266,13 +1256,12 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
         std::string fail;   // (a forward or a draft that failed while the answer is written)
         // one token out: false when the answer ends with it (an end token, max_new, the context)
         auto emit = [&](int t) -> bool {
-            std::printf("T %d\n", t);
+            maya::platform::protocol_printf("T %d\n", t);
             stall_watch.window_done(std::chrono::steady_clock::now());   // (PLAN-nhs-other-engines: a token went out - the gap resets)
             ++produced;
             if (L != nullptr) L->sfx.append(t);
             if (in_think && t == r.think_end) in_think = false;
             if (produced % 8 == 0) stat_line();
-            std::fflush(stdout);
             for (int e : eos)
                 if (t == e) {
                     finish = "stop";
@@ -1426,7 +1415,7 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
                          L->offered - lk_o0);
         if (!fail.empty()) {
             std::fprintf(stderr, "mm3: %s\n", fail.c_str());
-            std::printf("ERR %s\n", fail.c_str());
+            maya::platform::protocol_printf("ERR %s\n", fail.c_str());
             finish = "cancel";
             state.clear();
             held.clear();
@@ -1441,9 +1430,8 @@ int serve(mm3::Model& m, const std::vector<int>& eos, int chunk, bool spec_on, f
         const double t2 = now() * 1e3;
         const auto& se = m.stats();
         const long long look = se.profiled - s_dec.profiled, cpu = se.cpu_experts - s_dec.cpu_experts;
-        std::printf("DONE %lld %zu %.1f %.1f %s %lld %lld %zu %lld %lld\n", produced, r.ids.size(), t1 - t0, t2 - t1,
+        maya::platform::protocol_printf("DONE %lld %zu %.1f %.1f %s %lld %lld %zu %lld %lld\n", produced, r.ids.size(), t1 - t0, t2 - t1,
                     finish, d_acc, d_off, from, look - cpu, look);
-        std::fflush(stdout);
         if (!profile_out.empty()) {   // (this PC's routing learned: the next start places its experts by it)
             std::string perr;
             const std::string tmp = profile_out + ".tmp";
@@ -1499,8 +1487,7 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
     //  prompt takes the sequence whose tokens it extends the most) - P124j - and `pause` says the server's fair
     //  slices and priority cuts land through PAUSE <rid> [keep] the same way, the answer standing at the token it
     //  wrote; serve/server.py tags them with the rid because this line says multi=, and takes can_pause from the word)
-    std::printf("READY %d stop pause multi=%d keepread\n", m.max_ctx(), N);
-    std::fflush(stdout);
+    maya::platform::protocol_printf("READY %d stop pause multi=%d keepread\n", m.max_ctx(), N);
     std::fprintf(stderr, "saguaro mm3 serve: %d conversations at once (--parallel); GEN <max_new> [keys] rid=<id> <ids>; "
                          "STOP <rid>, PAUSE <rid>, STOP, PAUSE, QUIT\n", N);
 #if defined(SIGPIPE)
@@ -1560,7 +1547,7 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
         const auto& s = m.stats();
         const double ms = now() * 1e3 - busy_t0, n = (double) std::max(1ULL, multi_n);
         const double xp = (double) (s.profiled - busy_s0.profiled), cx = (double) (s.cpu_experts - busy_s0.cpu_experts);
-        std::printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f cpu=%.3f vram_used=%ld ram_used=%ld vram_gb=%.2f "
+        maya::platform::protocol_printf("STAT tok_s=%.2f ms_tok=%.2f vram_hit=%.4f cpu=%.3f vram_used=%ld ram_used=%ld vram_gb=%.2f "
                     "ram_gb=%.2f %s=%.3f %s=0 promo=%.3f disk_gb=%.2f active=%zu\n",
                     ms > 0 ? 1000.0 * (double) multi_n / ms : 0.0, ms / n, xp > 0 ? 1.0 - cx / xp : 1.0, cx / n,
                     s.resident, s.pooled, s.vram_gb, s.pinned_gb, s.pooled ? "ram_fetch" : "disk",
@@ -1581,7 +1568,7 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
         const long long look = se.profiled - g.prof0, cpu = se.cpu_experts - g.cpu0;
         // (its read's own ms: the decode steps of the others between its chunks are not read time; the drafts fields
         //  are its own counters - real, and zero: this path has no drafter, unlike serve()'s DSpark / lookup)
-        std::printf("DONE %d %lld %zu %.1f %.1f %s %lld %lld %zu %lld %lld\n", g.rid, g.produced, g.r.ids.size(),
+        maya::platform::protocol_printf("DONE %d %lld %zu %.1f %.1f %s %lld %lld %zu %lld %lld\n", g.rid, g.produced, g.r.ids.size(),
                     g.t1 - g.t0 - g.gap_ms, t2 - g.t1, g.finish, g.d_acc, g.d_off, g.from, look - cpu, look);
         // PAUSE on the answer side: its conversation keeps the written tokens in its sequence - the next prompt that
         // continues them takes the sequence whose tokens it extends the most, as a finished turn's do (a STOP's
@@ -1599,7 +1586,7 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
         g.done = true;
     };
     auto emit = [&](Gen& g, int t) -> bool {
-        std::printf("T %d %d\n", g.rid, t);
+        maya::platform::protocol_printf("T %d %d\n", g.rid, t);
         stall_watch.window_done(std::chrono::steady_clock::now());   // (PLAN-nhs-other-engines: a token went out - the gap resets)
         ++g.produced;
         ++multi_n;
@@ -1646,7 +1633,6 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
             }
             g.shown = true;
         }
-        std::fflush(stdout);
     };
     // the requests whose written token is to be read
     auto ready = [&]() {
@@ -1683,7 +1669,7 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
         g.flight = false;
     };
     auto failed = [&](Gen& g, const std::string& err) {   // (its cache may hold part of the step: read again)
-        std::printf("ERR %d %s\n", g.rid, err.c_str());
+        maya::platform::protocol_printf("ERR %d %s\n", g.rid, err.c_str());
         seqs[(size_t) g.seq].state.clear();
         seqs[(size_t) g.seq].held.clear();
         g.flight = false;
@@ -1715,7 +1701,6 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
         } else {
             for (size_t i = 0; i < rows.size(); ++i) took(*rows[i], lg.data() + i * (size_t) V);
         }
-        std::fflush(stdout);
     };
     auto step = [&]() {
         show();
@@ -1782,7 +1767,6 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
         n = std::min<size_t>(n, 16);
         rows.resize(n);
         tick(rows);
-        std::fflush(stdout);
         sweep();
     };
     auto idle_seq = [&]() {
@@ -1797,20 +1781,17 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
         const bool geni = line.rfind("GENI ", 0) == 0;
         const bool parsed = parse_gen(line, r) && !(geni && r.file.empty());
         if (r.rid < 0) {
-            std::printf("ERR expected rid=<id> in each GEN line (this engine runs %d conversations at once)\n", N);
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR expected rid=<id> in each GEN line (this engine runs %d conversations at once)\n", N);
             return;
         }
         auto refuse = [&](const std::string& why) {
-            std::printf("ERR %d %s\n", r.rid, why.c_str());
-            std::printf("DONE %d 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.rid, r.ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR %d %s\n", r.rid, why.c_str());
+            maya::platform::protocol_printf("DONE %d 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.rid, r.ids.size());
             in.forget(r.rid);
         };
         if (!parsed) return refuse("expected: GEN <max_new> [keys] <id,id,...> (GENI: the pictures' file before the ids)");
         if (in.stopped(r.rid)) {   // (stopped while it waited)
-            std::printf("DONE %d 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.rid, r.ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("DONE %d 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", r.rid, r.ids.size());
             in.forget(r.rid);   // (... and its PAUSE <rid>, if the cut said pause: nothing here was kept or lost)
             return;
         }
@@ -1919,9 +1900,8 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
         S.held.clear();
         S.abl = abl;
         if (!m.ctx_fit(best, (int) ids.size(), err)) {   // (SAGUARO_MM3_ELASTIC: its index keys' VRAM, the rest given back)
-            std::printf("ERR %d %s\n", g.rid, err.c_str());
-            std::printf("DONE %d 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", g.rid, ids.size());
-            std::fflush(stdout);
+            maya::platform::protocol_printf("ERR %d %s\n", g.rid, err.c_str());
+            maya::platform::protocol_printf("DONE %d 0 %zu 0.0 0.0 cancel 0 0 0 0 0\n", g.rid, ids.size());
             S.state.clear();
             release(best);
             in.forget(g.rid);
@@ -1967,9 +1947,8 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
             a += (size_t) T;
             const double ms = now() * 1e3 - g.t0 - g.gap_ms;   // (the read's own time: the steps between are out)
             // (parity 1: new_read= / read_ms=, QFN's meaning - this read's own tokens and its own running time)
-            std::printf("PP %d %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", g.rid, a, ids.size(), ms,
+            maya::platform::protocol_printf("PP %d %zu %zu %.1f %.1f %zu new_read=%zu read_ms=%.1f\n", g.rid, a, ids.size(), ms,
                         ms > 0 ? 1000.0 * (double) (a - bfrom2) / ms : 0.0, bfrom2, a - bfrom2, ms);
-            std::fflush(stdout);
             // (PLAN-pa10: the live beat - the chunk just finished is [a - T, a))
             read_beat.beat(g.rid, (long long) (a - bfrom2), (long long) (ids.size() - bfrom2), (long long) bfrom2,
                            ms, 0.0, (long long) (a - (size_t) T), (long long) T);
@@ -1990,10 +1969,9 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
         m.read_end();
         g.t1 = now() * 1e3;
         if (!ok) {
-            std::printf("ERR %d %s\n", g.rid, err.c_str());
+            maya::platform::protocol_printf("ERR %d %s\n", g.rid, err.c_str());
             // (parity 3: the read that partly happened: its real end - the time it ran and the base it read from)
-            std::printf("DONE %d 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", g.rid, ids.size(), g.t1 - g.t0 - g.gap_ms, bfrom2);
-            std::fflush(stdout);
+            maya::platform::protocol_printf("DONE %d 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0\n", g.rid, ids.size(), g.t1 - g.t0 - g.gap_ms, bfrom2);
             S.state.clear();
             S.held.clear();
             release(best);
@@ -2005,9 +1983,8 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
             //  what its forwards routed, in VRAM and all; the literal 0 0 hid them)
             const auto& se = m.stats();
             const long long look = se.profiled - s_pre.profiled, cpu = se.cpu_experts - s_pre.cpu_experts;
-            std::printf("DONE %d 0 %zu %.1f 0.0 cancel 0 0 %zu %lld %lld\n", g.rid, ids.size(),
+            maya::platform::protocol_printf("DONE %d 0 %zu %.1f 0.0 cancel 0 0 %zu %lld %lld\n", g.rid, ids.size(),
                         g.t1 - g.t0 - g.gap_ms, bfrom2, look - cpu, look);
-            std::fflush(stdout);
             // PAUSE on the read side: the cut landed where a STOP <rid> lands and the sequence keeps the tokens it
             // read (P124j, as above) - the note says which word ended it
             if (in.paused(g.rid))
@@ -2047,9 +2024,8 @@ int serve_multi(mm3::Model& m, const std::vector<int>& eos, int chunk, const std
             (void) m.late_check(false);   // (#1026: what the requests before allocated, against the reserve)
             admit(l);
         } else {
-            std::printf("ERR unsupported command '%s' (GEN, GENI, STOP, PAUSE and QUIT)\n",
+            maya::platform::protocol_printf("ERR unsupported command '%s' (GEN, GENI, STOP, PAUSE and QUIT)\n",
                         l.substr(0, l.find(' ')).c_str());
-            std::fflush(stdout);
         }
     };
     // kv-priority (Ken 12-07 RULE context-wins-over-caches): the relief a growing conversation's K/V takes from
@@ -2203,8 +2179,7 @@ int rows_check(mm3::Model& m, const std::vector<int>& ids, int steps) {
             ++pos[(size_t) sq[(size_t) r]];
         }
         bad += R - same;
-        std::printf("rows check: step %d, %d rows: %d bit for bit, max |diff| %g\n", k, R, same, worst);
-        std::fflush(stdout);
+        maya::platform::protocol_printf("rows check: step %d, %d rows: %d bit for bit, max |diff| %g\n", k, R, same, worst);
     }
     // a layer split's pipeline (Model::pipe_tick): each step every sequence's token alone first, then the same tokens
     // as groups through the pipeline - the even steps one sequence a group, the odd ones two - entering a tick apart
@@ -2246,11 +2221,10 @@ int rows_check(mm3::Model& m, const std::vector<int>& ids, int steps) {
             ++pos[(size_t) s];
         }
         bad += N - same;
-        std::printf("rows check: pipeline step %d (%d GPUs, groups of %d): %d of %d bit for bit, max |diff| %g\n", k,
+        maya::platform::protocol_printf("rows check: pipeline step %d (%d GPUs, groups of %d): %d of %d bit for bit, max |diff| %g\n", k,
                     m.pipe_stages(), gs, same, N, worst);
-        std::fflush(stdout);
     }
-    std::printf("rows check: %s (%ld rows differ)\n", bad == 0 ? "PASS" : "FAIL", bad);
+    maya::platform::protocol_printf("rows check: %s (%ld rows differ)\n", bad == 0 ? "PASS" : "FAIL", bad);
     return bad == 0 ? 0 : 1;
 }
 
@@ -2371,10 +2345,9 @@ int score_main(mm3::Model& m, const std::string& path, const std::string& out_pa
         same_a += rsa;
         nll_a += rna;
         n_a += ra;
-        std::printf("SCORE row=%d tokens=%d asst=%ld asst_kl=%.5f asst_same=%.4f asst_nll=%.4f all_kl=%.5f all_same=%.4f "
+        maya::platform::protocol_printf("SCORE row=%d tokens=%d asst=%ld asst_kl=%.5f asst_same=%.4f asst_nll=%.4f all_kl=%.5f all_same=%.4f "
                     "all_nll=%.4f s=%.1f\n", r, T, ra, ra ? rka / ra : 0.0, ra ? rsa / ra : 0.0, ra ? rna / ra : 0.0,
                     rk / rnall, rs / rnall, rn / rnall, now() - t0);
-        std::fflush(stdout);
         if (fo) {
             std::fwrite(ids.data(), 4, ids.size(), fo);
             std::fwrite(oid.data(), 4, oid.size(), fo);
@@ -2383,7 +2356,7 @@ int score_main(mm3::Model& m, const std::string& path, const std::string& out_pa
         }
     }
     if (fo) std::fclose(fo);
-    std::printf("SCORE all rows=%d tokens=%ld asst=%ld asst_kl=%.5f asst_same=%.4f asst_nll=%.4f all_kl=%.5f "
+    maya::platform::protocol_printf("SCORE all rows=%d tokens=%ld asst=%ld asst_kl=%.5f asst_same=%.4f asst_nll=%.4f all_kl=%.5f "
                 "all_same=%.4f all_nll=%.4f\n", rows, n_all, n_a, n_a ? kl_a / n_a : 0.0, n_a ? same_a / n_a : 0.0,
                 n_a ? nll_a / n_a : 0.0, n_all ? kl_all / n_all : 0.0, n_all ? same_all / n_all : 0.0,
                 n_all ? nll_all / n_all : 0.0);
@@ -2569,7 +2542,7 @@ int calibrate_prefill(mm3::Model& m, std::vector<int> ids, const std::string& ou
             return 1;
         }
     } else {
-        std::printf("%s", js.c_str());
+        maya::platform::protocol_printf("%s", js.c_str());
     }
     return 0;
 }
@@ -2870,6 +2843,9 @@ int main(int argc, char** argv) {
         return score_main(m, score_path, ref_out);
     }
     if (serve_mode) {
+        // PLAN-p1-stdout-swap: serve's first act - the protocol fd is the real stdout's dup, and fd 1 goes to
+        // stderr, so a stray printf from here on (or from linked code) cannot corrupt a line the server reads
+        maya::platform::protocol_init();
         std::vector<int> eos = eos_arg.empty() ? std::vector<int>{m.eos()} : parse_list(eos_arg);
         const std::string kvf = o.kv_k == o.kv_v ? std::string(mm3::k::kv_name(o.kv_k))
                                                  : std::string(mm3::k::kv_name(o.kv_k)) + "," + mm3::k::kv_name(o.kv_v);
@@ -2921,13 +2897,13 @@ int main(int argc, char** argv) {
             bsum += nl[(size_t) p];
             ++cnt;
             if (++bn == ppl) {
-                std::printf("positions %6d-%6d: NLL %.4f  ppl %.3f\n", p + 1 - ppl, p, bsum / bn, std::exp(bsum / bn));
+                maya::platform::protocol_printf("positions %6d-%6d: NLL %.4f  ppl %.3f\n", p + 1 - ppl, p, bsum / bn, std::exp(bsum / bn));
                 bsum = 0;
                 bn = 0;
             }
         }
-        if (bn) std::printf("positions %6d-%6d: NLL %.4f  ppl %.3f\n", n - 1 - bn, n - 2, bsum / bn, std::exp(bsum / bn));
-        std::printf("all %d positions: NLL %.4f  ppl %.3f\n", cnt, sum / cnt, std::exp(sum / cnt));
+        if (bn) maya::platform::protocol_printf("positions %6d-%6d: NLL %.4f  ppl %.3f\n", n - 1 - bn, n - 2, bsum / bn, std::exp(bsum / bn));
+        maya::platform::protocol_printf("all %d positions: NLL %.4f  ppl %.3f\n", cnt, sum / cnt, std::exp(sum / cnt));
         return 0;
     }
     if (ppl > 0) {   // the next-token NLL of every position, by buckets of `ppl` positions
@@ -2952,15 +2928,15 @@ int main(int argc, char** argv) {
                 bsum += nll;
                 ++cnt;
                 if (++bn == ppl) {
-                    std::printf("positions %6d-%6d: NLL %.4f  ppl %.3f\n", a0 + t + 1 - ppl, a0 + t, bsum / bn,
+                    maya::platform::protocol_printf("positions %6d-%6d: NLL %.4f  ppl %.3f\n", a0 + t + 1 - ppl, a0 + t, bsum / bn,
                                 std::exp(bsum / bn));
                     bsum = 0;
                     bn = 0;
                 }
             }
         }
-        if (bn) std::printf("positions %6d-%6d: NLL %.4f  ppl %.3f\n", n - 1 - bn, n - 2, bsum / bn, std::exp(bsum / bn));
-        std::printf("all %d positions: NLL %.4f  ppl %.3f\n", cnt, sum / cnt, std::exp(sum / cnt));
+        if (bn) maya::platform::protocol_printf("positions %6d-%6d: NLL %.4f  ppl %.3f\n", n - 1 - bn, n - 2, bsum / bn, std::exp(bsum / bn));
+        maya::platform::protocol_printf("all %d positions: NLL %.4f  ppl %.3f\n", cnt, sum / cnt, std::exp(sum / cnt));
         return 0;
     }
     if (!images.empty()) {   // --images: an MMI1 file's pictures, for the prompt's spans
@@ -3012,7 +2988,7 @@ int main(int argc, char** argv) {
         return b;
     };
     int next = argmax(logits.data() + (size_t) (last - 1) * m.vocab());
-    std::printf("next %d\n", next);
+    maya::platform::protocol_printf("next %d\n", next);
     // (debugging, MM3_STRESS=N [MM3_STRESS_T=T]: one verify window's forward N more times - its logits may not change)
     if (const char* sv = ::mm3::env("MM3_STRESS"); sv && m.draft_block() > 0) {
         const int iters = std::atoi(sv);
@@ -3103,7 +3079,7 @@ int main(int argc, char** argv) {
             pos += j + 1;
         }
         t1 = now();
-        for (size_t i = 0; i < out.size(); ++i) std::printf("%d%s", out[i], i + 1 < out.size() ? " " : "\n");
+        for (size_t i = 0; i < out.size(); ++i) maya::platform::protocol_printf("%d%s", out[i], i + 1 < out.size() ? " " : "\n");
         std::fprintf(stderr, "decode (DSpark): %zu tokens in %.2f s (%.2f tok/s), %d rounds, %d of %d drafts kept "
                      "(%.2f a round), drafting %.1f ms a draft (%d drafts)\n", out.size(), t1 - t0, out.size() / (t1 - t0),
                      rounds, accepted, offered, rounds ? (double) accepted / rounds : 0.0,
@@ -3125,10 +3101,9 @@ int main(int argc, char** argv) {
         t0 = now();
         int pos = n, done = 0;
         for (int g = 0; g < gen; ++g) {
-            std::printf("%d%s", next, g + 1 < gen ? " " : "\n");
-            std::fflush(stdout);
+            maya::platform::protocol_printf("%d%s", next, g + 1 < gen ? " " : "\n");
             if (next == m.eos()) {
-                std::printf("\n");
+                maya::platform::protocol_printf("\n");
                 break;
             }
             if (const char* ns = ::mm3::env("MM3_NSYS")) {   // (profiling: tokens 8 .. 8 + N under nsys's capture)

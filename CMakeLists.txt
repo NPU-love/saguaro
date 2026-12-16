@@ -396,6 +396,13 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(exit_save_test PRIVATE include)
   target_link_libraries(exit_save_test PRIVATE maya_warnings)
   add_test(NAME exit_save_test COMMAND exit_save_test)
+  # PLAN-p1-stdout-swap: the engine's stdout carries only protocol lines - the swap (the real stdout's dup for the
+  # writer, fd 1 onto stderr), the writer bypassing stdio, the pre-init fallback (include/maya/platform/protocol_out.hpp):
+  # an engine-like harness prints junk to stdout and the protocol stream stays clean (no GPU)
+  add_executable(stdout_swap_test tests/stdout_swap_test.cpp)
+  target_include_directories(stdout_swap_test PRIVATE include)
+  target_link_libraries(stdout_swap_test PRIVATE maya_warnings)
+  add_test(NAME stdout_swap_test COMMAND stdout_swap_test)
   # the saved-conversation folder's cap, one policy for every engine (include/maya/program/session_cap.hpp, QFN's
   # session_dir policy; no GPU: real files measured through the stat and disk seams)
   add_executable(session_cap_test tests/session_cap_test.cpp)

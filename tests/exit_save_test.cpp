@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
+#include <string>
 #include <thread>
 #include <unistd.h>
 
@@ -35,16 +37,29 @@ int main() {
         r.note(200000000ull, 1.0);
         CHECK(std::fabs(r.rate() - 200e6) / 200e6 < 1e-3);
     }
-    // the INFO line and the deadline
+    // the INFO line and the deadline.  PLAN-p1-stdout-swap: the INFO line goes through the protocol writer, so
+    // the capture points fd 1 at a file (the swap's own shape) and reads the file back.
     {
-        char buf[256] = {0};
-        FILE* out = fmemopen(buf, sizeof buf, "w");
-        es::Exit ex("test", 1000000000ull, 2, out, nullptr, -1.0);
-        std::fclose(out);
-        CHECK(std::strncmp(buf, "INFO exit_save_s=", 17) == 0);
-        CHECK(std::strstr(buf, "exit_save_bytes=1000000000\n") != nullptr);
-        CHECK(ex.budget() >= 10.0 && ex.time_left());
-        es::Exit pinned("test", 1ull << 40, 1, nullptr, nullptr, 0.05);
+        namespace fs = std::filesystem;
+        const fs::path cap_path = fs::temp_directory_path() / ("exit_save_test_info_" + std::to_string(::getpid()));
+        std::string buf;
+        {
+            const int saved = dup(1);
+            const int cap_fd = open(cap_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            CHECK(cap_fd >= 0);
+            dup2(cap_fd, 1);
+            close(cap_fd);
+            es::Exit ex("test", 1000000000ull, 2, true, nullptr, -1.0);
+            CHECK(ex.budget() >= 10.0 && ex.time_left());
+            dup2(saved, 1);
+            close(saved);
+            std::ifstream f(cap_path);
+            buf.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
+        fs::remove(cap_path);
+        CHECK(buf.size() > 17 && buf.compare(0, 17, "INFO exit_save_s=") == 0);
+        CHECK(buf.find("exit_save_bytes=1000000000\n") != std::string::npos);
+        es::Exit pinned("test", 1ull << 40, 1, false, nullptr, 0.05);   // (say off: nothing more on the test's stdout)
         CHECK(pinned.budget() == 0.05);
         std::this_thread::sleep_for(std::chrono::milliseconds(80));
         CHECK(!pinned.time_left());
