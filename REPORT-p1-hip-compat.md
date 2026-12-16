@@ -148,7 +148,63 @@ unavailable to the gfx906 device set exactly as before (the probe asserts this).
 
 ## 3. No behaviour change (item 3)
 
-(to come)
+No ROCm on this host (`hipcc` is not on PATH; the cards serve other work and no CUDA/HIP binary was run), so
+the plan's alternative applies: "explain why only names moved if no ROCm here - use the HIP syntax check the
+repo has". Two things were done: the repo's own no-ROCm HIP check, and a preprocessing-equivalence probe that
+shows the calls did not move at all.
+
+### 3a. The repo's HIP syntax check (no ROCm needed)
+
+- `python3 tools/check_hip_compat.py` - rc 0: "every CUDA name and header the HIP build compiles has a
+  mapping, no inline PTX, no void* arithmetic, and no CUDA-only declaration the HIP build uses". (Its
+  SyntaxWarning line is pre-existing, the file untouched by this job.)
+- `python3 -m unittest tools.test_hip_compat` - Ran 10 tests, OK (the check's own test module, run once).
+- `tools/hip_syntax_check.py` (the compiler pass) needs a ROCm install (`--rocm`); not available here - owed
+  to the manager on mortar (section 6).
+
+### 3b. The preprocessing-equivalence probe (scratch/hipcompat-eq/, gitignored)
+
+Method: gcc's preprocessor (`gcc -E -P -x c++`) with stub `<hip/*>` / `<hipblas/hipblas.h>` headers - the
+preprocessor needs no declarations, only the files to exist - over a probe TU (probe_core.cu) that includes
+the layer's four intercepted/force-included entries (`cuda_runtime.h`, `cuda_fp16.h`, `math_constants.h`,
+`cublas_v2.h`) and calls every name where the two pre-merge sets differed, plus representative shared ones
+(the device intrinsics, the host-alloc family, the graph/symbol calls, the cuBLAS GEMM path, CUDART_*).
+Three configs, each preprocessed before and after the merge:
+
+- gfx906: `-DSAGUARO_HIP_GFX906=1 -D__HIP_PLATFORM_AMD__=1 -D__HIPCC__=1 -D__HIP_DEVICE_COMPILE__=1`
+  (before: the deleted platform/hip_compat first on the include path; after: the merged layer)
+- wave32: `-DMAYA_USE_HIP=1 -D__HIPCC__=1 -D__HIP_DEVICE_COMPILE__=1` (the root and qfn wave32 builds)
+- wave64: the same plus `-DMAYA_HIP_WAVE64=1` (the root wave64 CDNA builds; qfn's wave32 build force-includes
+  the same header with SAGUARO_USE_HIP instead of MAYA_USE_HIP - the layer branches on neither, so the two
+  are one config here)
+
+Results (before captured from the pre-merge tree, commit 06f64c6bc9; the raw outputs and the probe script
+are in scratch/hipcompat-eq/, gitignored - regenerate by extracting the two pre-merge directories from that
+commit):
+
+| config | entry | result |
+|---|---|---|
+| gfx906 | probe_core | TOKENS IDENTICAL (raw diff: 3 whitespace-only line shifts - gcc's `<cstdint>`/`<cstdlib>` expansion emits blank-ish lines whose positions moved with the file layout; the preprocessor ignores whitespace between tokens) |
+| gfx906 | probe_extra | additive: the three headers the copy lacked now resolve (section 2) |
+| wave32 | probe_core + probe_extra | BYTE IDENTICAL |
+| wave64 | probe_core + probe_extra | BYTE IDENTICAL |
+
+A second, whole-header cross-check (not only the probe's names): every `#define` (name, value) pair of the
+pre-merge cuda_runtime.h is present in the merged file, and the 23 pairs that are new are exactly the
+gfx906 set's variants from strata_hip.h (listed in the step-2 commit message's scope; e.g.
+`cudaFreeHost hipHostFree`, `cudaHostAllocMapped hipHostMallocMapped`, `cudaSetDeviceFlags hipSetDeviceFlags`).
+
+Why the two device-intrinsic sets stay distinct (section 2): they are different implementations (SWAR vs
+ext_vector_type packed byte ops, mask checks vs none, per-arch dot4 ladders); unifying them would change the
+generated device code of one path - a behaviour change the plan forbids. What moved is names and files only:
+each build path preprocesses to the same calls as before, shown above.
+
+Note: include/maya/hip_compat/cuda_runtime.h was a CRLF file in HEAD (the layer's only one); the merge keeps
+CRLF, so its diff is content-only. gcc's preprocessor normalizes line endings, so the probe is unaffected.
+
+The plan's "2 representative .cu files" cannot be preprocessed here for the same reason as hipcc -E: a real
+.cu pulls the engine's headers and the toolkit's; without ROCm/nvcc their includes cannot be satisfied. The
+probe TU covers the same four entries and the same call surface the merge touched.
 
 ## 4. CUDA configure (item 4)
 
