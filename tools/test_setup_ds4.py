@@ -549,6 +549,19 @@ class ExpertParallel(unittest.TestCase):
         self.assertIsNone(self.ep(c))
         self.assertNotIn("SAGUARO_DS4_EP_PAIRS", c.get("env") or {})
 
+    def test_the_kept_reserve_notice_ernie(self):
+        """1.3.11 hotfix item 4 for ERNIE (the review's LOW): a fresh setup writes the rule's --reserve-mib itself -
+        nothing kept from the config before, the notice silent - while a --reserve-mib the config before carried,
+        which the setup again keeps, says the line with the flag that applies the rule's figure."""
+        said = []
+        with patch.object(maya, "ok", lambda msg: said.append(msg)):
+            c = self.write(ernie=True)
+            self.assertEqual(c["args"][c["args"].index("--reserve-mib") + 1], "3072")
+            self.assertFalse(any("MiB stands" in s for s in said), said)   # (a fresh setup keeps nothing)
+            c = self.write(ernie=True, old={"args": ["--reserve-mib", "512"]})
+            self.assertEqual(c["args"][c["args"].index("--reserve-mib") + 1], "512")   # (kept: no silent change)
+            self.assertTrue(any("MiB stands" in s and "--vram-reserve-mib 3072" in s for s in said), said)
+
     def test_exl3_is_not_a_gguf(self):
         """The EXL3 quants are not GGUF packs: the engine refuses EP beside them, so the setup writes no EP."""
         for q in ("exl3", "exl3-3.5"):
