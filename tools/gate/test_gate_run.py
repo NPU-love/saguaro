@@ -21,6 +21,8 @@ What is pinned, per PLAN item 2's four refusals and item 3's two asks:
     /opt/llm/saguaro/.venv/bin/python tools/gate/test_gate_run.py    (or python3; stdlib only)"""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -418,6 +420,61 @@ class GateTest(unittest.TestCase):
                                clocks_run=locked_ok, arms="a,b")
         self.assertTrue(ok)
         self.assertTrue(any("NOTE: --arms a,b" in l for l in lines))
+
+    # ---------------------------------------------------------------- N7: the CLI surface (main/argparse)
+    @contextlib.contextmanager
+    def fake_status_file(self):
+        """Point the module's STATUS_FILE at the scratch fake for the duration - the tests never read or write
+        the real /tmp/gpu-status (and the host/config below make the clock check skip, so the real clock
+        runner is never called either)."""
+        real = G.STATUS_FILE
+        G.STATUS_FILE = self.status
+        try:
+            yield
+        finally:
+            G.STATUS_FILE = real
+
+    def test_main_pass_writes_the_result_json_with_the_tree_stamp(self):
+        # N7 + F1's CLI path: main() passes no tree and the real STATUS_FILE - the result JSON must still carry
+        # the stamp gs_checks resolved.
+        real = G.tree_stamp()
+        self.write_build(marker=real, stamp=real)
+        self.status.write_text(f"CLAIM {G.claim_tag('somebox')}: cli test\n")
+        out = WORK / "cli-out"
+        with self.fake_status_file(), contextlib.redirect_stdout(io.StringIO()):
+            rc = G.main(["tools/gate/run.py", "--gate", "GS", "--host", "somebox",
+                         "--config", str(self.make_config()), "--build-dir", str(self.build),
+                         "--out", str(out), "--arms", "a,b"])
+        self.assertEqual(rc, 0)
+        result = json.loads((out / f"gate-GS-somebox-{G.config_hash(self.make_config())}.json").read_text())
+        self.assertEqual(result["tree_stamp"], real)
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertEqual(result["arms"], "a,b")
+
+    def test_main_dry_run_writes_nothing(self):
+        real = G.tree_stamp()
+        self.write_build(marker=real, stamp=real)
+        self.status.write_text("CLAIM somebox: the caller's own tag (the --claim-tag seam)\n")
+        out = WORK / "cli-out"
+        with self.fake_status_file(), contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = G.main(["tools/gate/run.py", "--gate", "GS", "--host", "somebox",
+                         "--config", str(self.make_config()), "--build-dir", str(self.build),
+                         "--out", str(out), "--dry-run", "--claim-tag", "somebox"])
+        self.assertEqual(rc, 0)
+        self.assertIn("DRY-RUN: all GS checks pass", buf.getvalue())
+        self.assertFalse(out.exists())
+
+    def test_main_refusal_exits_one(self):
+        real = G.tree_stamp()
+        self.write_build(marker=real, stamp=real)   # no CLAIM line for somebox: the claim refuses
+        out = WORK / "cli-out"
+        with self.fake_status_file(), contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = G.main(["tools/gate/run.py", "--gate", "GS", "--host", "somebox",
+                         "--config", str(self.make_config()), "--build-dir", str(self.build),
+                         "--out", str(out)])
+        self.assertEqual(rc, 1)
+        self.assertIn("REFUSE [gpu claim]", buf.getvalue())
+        self.assertFalse(out.exists())
 
     def test_resolve_build_dir(self):
         cfg = fake_cfg()
