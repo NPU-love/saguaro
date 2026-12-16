@@ -5,13 +5,16 @@
 //     build/sm61_expert_grp_parity <ref file> dump    the switch OFF arm: run the calls, write the reference
 //                                                     (ctest sm61_expert_grp_parity_ref, SAGUARO_SM61_EXPERT_GRP=0)
 //     build/sm61_expert_grp_parity <ref file> check   the switch ON arm: re-run and compare
-//                                                     (ctest sm61_expert_grp_parity, SAGUARO_SM61_EXPERT_GRP=1)
+//                                                     (ctest sm61_expert_grp_parity, SAGUARO_SM61_EXPERT_GRP=1
+//                                                      and SAGUARO_SM61_EXPERT_GRP_SM75=1)
 //
-// Two arms of one binary because the switch is read once per process (the lambda's static): this file sets it before
-// the first kernel call (q8_one_copy_parity's pattern, the ctest ENVIRONMENT properties matching), and selects the
-// Qwen4 geo (compiled_geo.hpp's select(), the engine's load-time call) so the dispatching entry points route to the
-// compiled Qwen4 copy - the one the kernel exists in.  Needs a GPU and compute capability 6.1, where the kernel is
-// gated; elsewhere both arms skip (77).
+// Two arms of one binary because the switches are read once per process (the lambda's statics): this file sets them
+// before the first kernel call (q8_one_copy_parity's pattern, the ctest ENVIRONMENT properties matching), and selects
+// the Qwen4 geo (compiled_geo.hpp's select(), the engine's load-time call) so the dispatching entry points route to
+// the compiled Qwen4 copy - the one the kernel exists in.  Needs a GPU and compute capability 6.1 - or 7.5, where
+// the kernel is gated in by SAGUARO_SM61_EXPERT_GRP_SM75=1, which the check arm sets itself; elsewhere both arms
+// skip (77).  On a 7.5 card the off arm's reference is what the card's other expert paths answer (KQL's Turing
+// default there, the per-entry kernels on a P40) - the same row_dot bits, the bound below covering the re-ordering.
 //
 // The bound: the kernel is NOT row_dot's summation tree - the same terms in another order - and the fused call
 // requantizes the SwiGLU output to q8_1 between the two products, so a last-bit gate/up difference can flip a code:
@@ -325,7 +328,10 @@ int main(int argc, char** argv) {
         return 2;
     }
     const bool dump = mode == "dump";
-    set_env("SAGUARO_SM61_EXPERT_GRP", dump ? "0" : "1");   // before the first kernel call: the switch is read once
+    // before the first kernel call: the switches are read once (the SM75 one only matters on a 7.5 card - the check
+    // arm sets it so the kernel is gated in there, the dump arm keeps it off)
+    set_env("SAGUARO_SM61_EXPERT_GRP", dump ? "0" : "1");
+    set_env("SAGUARO_SM61_EXPERT_GRP_SM75", dump ? "0" : "1");
     strata::geo::select(true);   // the dispatching entry points route on geo::kQwen4; the kernel lives in the Qwen4 copy
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev <= 0) {
@@ -337,8 +343,9 @@ int main(int argc, char** argv) {
         std::printf("sm61_expert_grp_parity: SKIP (no device properties)\n");
         return 77;
     }
-    if (prop.major != 6 || prop.minor != 1) {
-        std::printf("sm61_expert_grp_parity: SKIP (the kernel is sm_61-gated; this card is %d.%d)\n", prop.major, prop.minor);
+    if (!((prop.major == 6 && prop.minor == 1) || (prop.major == 7 && prop.minor == 5))) {
+        std::printf("sm61_expert_grp_parity: SKIP (the kernel is gated to cc 6.1, and to 7.5 with "
+                    "SAGUARO_SM61_EXPERT_GRP_SM75=1; this card is %d.%d)\n", prop.major, prop.minor);
         return 77;
     }
     cudaStream_t s;

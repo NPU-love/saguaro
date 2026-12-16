@@ -1,5 +1,6 @@
 // SAGUARO_SM61_EXPERT_GRP=1 (off by default): the Qwen4 experts' gate/up and down products for Q4_K, Q5_K, Q6_K and
-// Q8_0 on a P40.
+// Q8_0 on a P40 - and, with the opt-in second gate SAGUARO_SM61_EXPERT_GRP_SM75=1 (also off by default), on a T4
+// (compute capability 7.5, where dp4a is native too).
 // RB rows of an expert are copied to shared memory with 16-byte loads, W lanes work on each row.  A lane takes 16 weights
 // of one scale group at a time: four dp4a into one int32, then one float conversion and one scale.  The activation sums
 // that Q6_K's -32 offset and the mins of Q4_K and Q5_K need are computed once per token, when the activations are staged
@@ -16,6 +17,10 @@
 //     unaligned base copies the rows byte at a time instead - the same bytes into the same shared memory, never the
 //     fast path in practice, every placement this tree has rounding expert slots to 256 bytes.
 //   - the sm_61 gate (the plan's scope): compute capability 6.1 only, per device and cached; off on HIP builds.
+//     The opt-in second gate SAGUARO_SM61_EXPERT_GRP_SM75=1 (sm61_expert_grp_sm75_on, default off) also admits
+//     compute capability 7.5 - the Tesla T4, where dp4a is native - and with SAGUARO_SM61_EXPERT_GRP=1 the grouped
+//     kernel then takes the covered calls ahead of the other sm_75 expert paths (sm61_grp_precedence); without the
+//     second switch nothing changes on any card.
 //   - the Q4_K instance (T == 12), so UD-Q4_K_XL's 24 Q4_K gate/up layers join the 17 Q5_K ones (issue-16-comment1's
 //     table: 41/41 gate/up, its downs Q6_K + Q5_K already covered): the proposal's Q5_K branch without the fifth
 //     bit - Q4_K and Q5_K share the qs packing (a byte's low nibble the value, its high nibble the value 32 on, as
@@ -185,22 +190,59 @@ inline bool sm61_expert_grp_on() {
     }();
     return on;
 }
-inline bool sm61_grp_cc_ok() {   // the plan's scope: a second sm_61 expert kernel (gu_swiglu_on's per-device shape)
+// SAGUARO_SM61_EXPERT_GRP_SM75=1 (off by default): the second card's gate - dp4a is native on compute capability
+// 7.5 (Turing, the Tesla T4) too, so with SAGUARO_SM61_EXPERT_GRP=1 the kernel also runs there.  Without it nothing
+// changes on any card: cc 7.5 stays out of sm61_grp_cc_ok, and on a P40 (6.1) the switch is inert (the precedence
+// below is the 7.5 card's).
+inline bool sm61_expert_grp_sm75_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("SAGUARO_SM61_EXPERT_GRP_SM75");
+        const bool yes = v != nullptr && v[0] == '1';
+        if (yes) std::fprintf(stderr, "saguaro sm61-expert-grp-sm75: the grouped dp4a expert kernel also takes a compute capability 7.5 card (T4), where dp4a is native - with SAGUARO_SM61_EXPERT_GRP=1 it takes the covered Qwen4 calls ahead of the other sm_75 expert paths (SAGUARO_SM61_EXPERT_GRP_SM75=1)\n");
+        return yes;
+    }();
+    return on;
+}
+// The card's class, per device and cached (the gu_swiglu_on shape): 0 unknown, 1 no, 2 cc 6.1, 3 cc 7.5 with
+// SAGUARO_SM61_EXPERT_GRP_SM75=1.  The switch is read once per process, so the answer cannot change under the cache.
+inline int sm61_grp_dev_class() {
 #if defined(__HIPCC__)
-    return false;
+    return 1;
 #else
-    static int per_dev[64];   // 0 unknown, 1 no, 2 yes
+    static int per_dev[64];
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return 1; }
     if (!per_dev[dev]) {
         int maj = 0, mnr = 0;
         const bool ok = cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
                         cudaDeviceGetAttribute(&mnr, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess;
         if (!ok) cudaGetLastError();
-        per_dev[dev] = ok && maj == 6 && mnr == 1 ? 2 : 1;
+        const bool c61 = ok && maj == 6 && mnr == 1;
+        const bool c75 = ok && maj == 7 && mnr == 5 && sm61_expert_grp_sm75_on();
+        per_dev[dev] = c61 ? 2 : c75 ? 3 : 1;
     }
-    return per_dev[dev] == 2;
+    return per_dev[dev];
 #endif
+}
+inline bool sm61_grp_cc_ok() {   // the plan's scope: a second sm_61 expert kernel (gu_swiglu_on's per-device shape)
+    return sm61_grp_dev_class() >= 2;   // 6.1, or 7.5 with SAGUARO_SM61_EXPERT_GRP_SM75=1
+}
+// The plan's precedence: with SAGUARO_SM61_EXPERT_GRP=1 and SAGUARO_SM61_EXPERT_GRP_SM75=1 both on, on a 7.5 card
+// the grouped kernel takes the calls it covers - the Qwen4 2048 / 512 shape with Q4_K / Q5_K / Q6_K / Q8_0 in both
+// halves, the launch's own alignment - ahead of the expert paths that would otherwise win there: the SAGUARO_SM75_EXPERT_MMA
+// branch (opt-in), KQL (kql_bits' Turing default) and SAGUARO_EXPERT_V2K (the sm_75 table's row), plus the fused
+// SwiGLU's; native_expert_grouped's branches check sm61_grp_precedence and yield, so the card A/B measures the
+// kernel against the T4 stack.  The T4 defaults table itself is unchanged.  A P40 (6.1) keeps today's precedence
+// whatever this switch says, and a layout with a type the kernel has no branch for in either half (Q5_1 7 among
+// them) keeps the paths below - the predicate is true only where the launch takes the whole call.  HIP never takes
+// it (sm61_grp_dev_class is 1 there).
+inline bool sm61_grp_precedence(const NativeExpertLayout& L) {
+    if (!sm61_expert_grp_on() || !sm61_expert_grp_sm75_on()) return false;
+    if (sm61_grp_dev_class() != 3) return false;
+    if (L.n_embd != kGeoN || L.n_ff != kGeoFF || L.tail_off || kGeoN != 2048) return false;
+    const bool gu = L.gu_type == 8 || L.gu_type == 12 || L.gu_type == 13 || L.gu_type == 14;
+    const bool dn = L.d_type == 8 || L.d_type == 12 || L.d_type == 13 || L.d_type == 14;
+    return gu && dn && L.down_off % 16 == 0;
 }
 template<int T, bool GU>
 bool sm61_grp_launch(unsigned gy, cudaStream_t s, const unsigned long long* gp, const int32_t* gs, const int32_t* ng, const int32_t* ent,
