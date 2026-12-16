@@ -2712,9 +2712,11 @@ if(MAYA_BUILD_TESTS)
   endif()
 endif()
 
-# ---- saguaro-qfn: Qwen3.8-Flash-Next's engine (engines/qfn, Strata's tree with its own CMake project - its targets share
-# names with this project's, so it builds as an external project) with the live QFN build's options (tools/qfn/build.sh;
-# the same compiler, flags, ggml checkout and kq-library types, so the same compiled code). Output in <build>/qfn:
+# ---- saguaro-qfn: Qwen3.8-Flash-Next's engine (engines/qfn, Strata's tree with its own CMake project - its targets
+# share names with this project's, so the tree yields the ones this project defines first: one target name per CMake
+# instance) with the live QFN build's options (tools/qfn/build.sh; the same compiler, flags, ggml checkout and
+# kq-library types, so the same compiled code). Since PLAN-migration P1.3 it joins this build with
+# add_subdirectory, where it used to be an ExternalProject with a cache of its own. Output in <build>/qfn:
 # saguaro-qfn (the strata target's OUTPUT_NAME - no renaming), libsaguaro_kq.so + libsaguaro_kq_tab.so (one set, loaded
 # from the binary's folder).
 option(SAGUARO_QFN "Build the QFN engine (engines/qfn) as saguaro-qfn" OFF)
@@ -2739,7 +2741,6 @@ if(SAGUARO_QFN)
   endif()
 endif()
 if(SAGUARO_QFN AND MAYA_ENABLE_CUDA)
-  include(ExternalProject)
   # (Pascal / Volta are a supported tier of engines/qfn since 1.2.5: its build takes the sm_6x / sm_70 archs when its
   #  arch list names them (CUDA 12.x) - for those archs, with this build's generator and compilers;
   #  any other arch list builds the engine for the 75+ archs of that list itself, its generator, ISA floor, tests and
@@ -2816,59 +2817,53 @@ if(SAGUARO_QFN AND MAYA_ENABLE_CUDA)
   if(_qfn_gen MATCHES "Makefiles")   # (the outer make's jobserver: `cmake --build` would start a serial make)
     set(_qfn_build $(MAKE) strata saguaro_kq saguaro_kq_tab)
   endif()
-  if(_qfn_gen MATCHES "Ninja")
-    set(_qfn_make_arg ${_qfn_make})
-  else()
-    set(_qfn_make_arg)   # (make finds itself; this build's compilers are in _qfn_extra)
-  endif()
-  ExternalProject_Add(qfn_engine
-    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/engines/qfn
-    BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/qfn
-    CMAKE_GENERATOR ${_qfn_gen}
-    CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release ${_qfn_make_arg}
-               -DCMAKE_CUDA_COMPILER=${CMAKE_CUDA_COMPILER} -DCMAKE_CUDA_ARCHITECTURES=${_qfn_archs}
-               -DSAGUARO_ENABLE_CUDA=ON ${_qfn_isa} ${_qfn_tests}
-               -DSAGUARO_GGML_DIR=${SAGUARO_QFN_GGML_DIR} -DSAGUARO_MMQ_TAB=ON
-               -DSAGUARO_BUILD_STAMP=${SAGUARO_BUILD_STAMP}
-               -DSAGUARO_MMQ_TAB_TYPES= "-DSAGUARO_MMQ_TAB_KQ_TYPES=q4_k$<SEMICOLON>q5_k$<SEMICOLON>q5_1$<SEMICOLON>q6_k$<SEMICOLON>q8_0"
-               ${_qfn_extra}
-    BUILD_COMMAND ${_qfn_build}
-    INSTALL_COMMAND ""          # (its strata target's OUTPUT_NAME is saguaro-qfn: nothing to copy or rename)
-    BUILD_ALWAYS ON
-    EXCLUDE_FROM_ALL ON)
-  add_custom_target(saguaro-qfn DEPENDS qfn_engine)
+  # (One CMake (PLAN-migration P1.3): engines/qfn joins this build with add_subdirectory, where the
+  #  ExternalProject's CMAKE_ARGS used to go - the same arguments, one by one.  The SAGUARO_* options are
+  #  directory-scope variables engines/qfn reads before anything looks at a cache; the two CMAKE_ arguments
+  #  (CMAKE_BUILD_TYPE=Release on every list, CMAKE_CUDA_ARCHITECTURES the filtered list) go as
+  #  SAGUARO_QFN_* markers and are set inside engines/qfn's own scope - a normal variable set here would
+  #  reach this build's own targets at generate time too.  The compilers need no forwarding - one CMake
+  #  instance shares one cache, so CMAKE_CUDA_COMPILER, CMAKE_CUDA_HOST_COMPILER and, on the lists that
+  #  named them, CMAKE_C_COMPILER / CMAKE_CXX_COMPILER are already engines/qfn's; _qfn_extra is applied on
+  #  top, the same values again.  SAGUARO_BUILD_STAMP is this build's cache entry already.  EXCLUDE_FROM_ALL
+  #  as the ExternalProject's: engines/qfn's own targets stay out of this build's default target - the
+  #  saguaro-qfn target below names the three the old BUILD_COMMAND built.)
+  set(SAGUARO_QFN_IN_PARENT ON)
+  set(SAGUARO_QFN_BUILD_TYPE Release)
+  string(REPLACE "$<SEMICOLON>" ";" _qfn_archs_value "${_qfn_archs}")   # (the joined list as the sub-build's cache had it)
+  set(SAGUARO_QFN_CUDA_ARCHS "${_qfn_archs_value}")
+  set(SAGUARO_ENABLE_CUDA ON)
+  set(SAGUARO_GGML_DIR "${SAGUARO_QFN_GGML_DIR}")
+  set(SAGUARO_MMQ_TAB ON)
+  set(SAGUARO_MMQ_TAB_TYPES "")
+  set(SAGUARO_MMQ_TAB_KQ_TYPES "q4_k;q5_k;q5_1;q6_k;q8_0")
+  set(SAGUARO_ISA_FLOOR "")
+  foreach(_x IN ITEMS ${_qfn_tests} ${_qfn_isa} ${_qfn_extra})
+    string(REGEX REPLACE "^-D([^=]+)=(.*)$" "\\1" _qfn_name "${_x}")
+    string(REGEX REPLACE "^-D[^=]+=(.*)$" "\\1" _qfn_value "${_x}")
+    set(${_qfn_name} "${_qfn_value}")
+  endforeach()
+  add_subdirectory(engines/qfn ${CMAKE_CURRENT_BINARY_DIR}/qfn EXCLUDE_FROM_ALL)
+  add_custom_target(saguaro-qfn DEPENDS strata saguaro_kq saguaro_kq_tab)
 elseif(SAGUARO_QFN AND MAYA_ENABLE_HIP)
   # AMD: the same tree through engines/qfn's own HIP backend (Strata's wave32 RDNA path), for this build's HIP
   # architectures, compiler and ROCm, with the same ggml checkout. No kq libraries on HIP: the K-quant MMQ stays in the
   # engine. Part of the default build on HIP, so a HIP compile break shows up in every HIP build.
-  include(ExternalProject)
-  string(REPLACE ";" "$<SEMICOLON>" _saguaro_qfn_hip_archs "${CMAKE_HIP_ARCHITECTURES}")
-  string(REPLACE ";" "$<SEMICOLON>" _saguaro_qfn_prefix "${CMAKE_PREFIX_PATH}")
-  set(_qfn_hip_extra)
-  if(WIN32)
-    # (Windows, the HIP SDK: CMake refuses to mix cl.exe with Clang HIP, so the sub-build takes this build's
-    #  compilers - the setup's ROCm clang - and its ROCm root and device-library flags, as the setup handed them here)
-    list(APPEND _qfn_hip_extra -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER})
-    if(CMAKE_HIP_COMPILER_ROCM_ROOT)
-      list(APPEND _qfn_hip_extra -DCMAKE_HIP_COMPILER_ROCM_ROOT=${CMAKE_HIP_COMPILER_ROCM_ROOT})
-    endif()
-    if(CMAKE_HIP_FLAGS)
-      list(APPEND _qfn_hip_extra "-DCMAKE_HIP_FLAGS=${CMAKE_HIP_FLAGS}")
-    endif()
-  endif()
-  ExternalProject_Add(qfn_engine
-    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/engines/qfn
-    BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/qfn
-    CMAKE_GENERATOR Ninja
-    CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release ${_qfn_make} -DCMAKE_HIP_COMPILER=${CMAKE_HIP_COMPILER}
-               -DCMAKE_HIP_ARCHITECTURES=${_saguaro_qfn_hip_archs} -DCMAKE_PREFIX_PATH=${_saguaro_qfn_prefix}
-               -DSAGUARO_ENABLE_HIP=ON -DSAGUARO_PREFILL_MMQ=ON -DSAGUARO_BUILD_TESTS=${MAYA_BUILD_TESTS}
-               -DSAGUARO_GGML_DIR=${SAGUARO_QFN_GGML_DIR} -DSAGUARO_BUILD_STAMP=${SAGUARO_BUILD_STAMP}
-               ${_qfn_hip_extra}
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target strata
-    INSTALL_COMMAND ""
-    BUILD_ALWAYS ON)
-  add_custom_target(saguaro-qfn DEPENDS qfn_engine)
+  # (One CMake (PLAN-migration P1.3), as the CUDA branch above: the ExternalProject's CMAKE_ARGS become
+  #  variables.  CMAKE_HIP_COMPILER, CMAKE_HIP_ARCHITECTURES and CMAKE_PREFIX_PATH named this build's own
+  #  values - cache entries engines/qfn reads directly now - and the Windows extras (the compilers, the ROCm
+  #  root, the device-library flags) are cache entries too, so nothing is forwarded: one CMake instance
+  #  shares one cache.  EXCLUDE_FROM_ALL as the CUDA branch's: the old BUILD_COMMAND built strata alone.)
+  set(SAGUARO_QFN_IN_PARENT ON)
+  set(SAGUARO_QFN_BUILD_TYPE Release)
+  set(SAGUARO_ENABLE_HIP ON)
+  set(SAGUARO_PREFILL_MMQ ON)
+  set(SAGUARO_BUILD_TESTS ${MAYA_BUILD_TESTS})
+  set(SAGUARO_BUILD_CONVERSATION_TESTS OFF)
+  set(SAGUARO_GGML_DIR "${SAGUARO_QFN_GGML_DIR}")
+  set(SAGUARO_ISA_FLOOR "")
+  add_subdirectory(engines/qfn ${CMAKE_CURRENT_BINARY_DIR}/qfn EXCLUDE_FROM_ALL)
+  add_custom_target(saguaro-qfn DEPENDS strata)
 endif()
 
 # the glm-dsa (GLM-5.3) sources and tests, kept in their own file
