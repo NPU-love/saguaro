@@ -356,6 +356,17 @@ class LongCtxStep(unittest.TestCase):
         self.assertIn("exit $RC", s)                                         # (one engine's FAIL fails the step)
         self.assertIn("no production engine config", s)                      # (an install without one says so)
 
+    def test_the_prepared_session_is_used_when_the_install_carries_one(self):
+        """The plan p0-gm-per-engine item 2: the max_context conversation comes from the per-release saved file
+        (<beta>/longctx-session-<engine>, prepare_long_session.py's artifact) when it is there - restored, not
+        grown again - and the step says so when it is not."""
+        s = steps()["long-ctx"]
+        self.assertIn('SESS="$BETA/longctx-session-$ENGINE"', s)
+        self.assertIn('--prepared-session "$SESS"', s)
+        self.assertIn("[ -d \"$SESS\" ]", s)
+        self.assertIn("prepare_long_session.py", s)                          # (the NOTE names the builder)
+        self.assertIn("grown live", s)                                       # (without the artifact: live, said)
+
     def test_a_named_config_covers_its_engine_alone(self):
         s = steps(config="saguaro-qwen4-35b-a3b.json")["long-ctx"]
         self.assertIn("tools/config_names.py --engine-plan --config \"$CFG\"", s)

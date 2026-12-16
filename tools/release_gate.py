@@ -44,15 +44,17 @@ Each host, in order (each step's exit code is its verdict; a FAIL stops the host
                 164k-20261215.md; per engine since the plan p0-gm-per-engine item 1): EVERY production engine
                 the install carries (QFN/Qwen4, DS4, GLM - tools/config_names.py's engine_plan, each named in
                 the output), on the install's own config per engine: one conversation grown in agent-style
-                turns to 200K tokens (--longctx-tokens), one to the configured --max-context (or the engine's
-                printed guaranteed context), the server restarted and it restored from the engine's saved-
-                conversation folder and continued one turn (the needle recalled, the restore's own lines in the
-                log), then two >=128K conversations at once.  Any refusal (EngineOutOfVram / EngineOutOfRam,
-                "no free memory", "could not hold"), truncation (the needle gone) or finish=length below
-                max_tokens FAILS the gate; the parsing is release_gate's own (longctx_refusal_lines and the
-                verdicts below), pinned by tools/test_release_gate.py against the Paul 12-15 lines.  Each
-                engine run also prints the impossible-config check's skip line (longctx_impossible_skip: the
-                CTX-3 planner and force_config are not in this tree yet - the plan names the check)
+                turns to 200K tokens (--longctx-tokens), the max_context conversation from the per-release
+                saved file when the install carries one (item 2: <beta>/longctx-session-<engine>, tools/
+                prepare_long_session.py built it once per release - otherwise grown live, with a NOTE), the
+                server restarted and it restored from the engine's saved-conversation folder and continued one
+                turn (the needle recalled, the restore's own lines in the log), then two >=128K conversations
+                at once.  Any refusal (EngineOutOfVram / EngineOutOfRam, "no free memory", "could not hold"),
+                truncation (the needle gone) or finish=length below max_tokens FAILS the gate; the parsing is
+                release_gate's own (longctx_refusal_lines and the verdicts below), pinned by
+                tools/test_release_gate.py against the Paul 12-15 lines.  Each engine run also prints the
+                impossible-config check's skip line (longctx_impossible_skip: the CTX-3 planner and
+                force_config are not in this tree yet - the plan names the check)
   load          (--load only, for the engines that changed) tools/parity_load.py --steady-s <n>
   soak          (rc tags by default; --soak forces it on any ref, --no-soak skips it; --soak-min N, 15-30,
                 default 20) the install's own server started like the other steps, then
@@ -1193,12 +1195,15 @@ def _step_long_ctx(beta: str, a) -> str:
     list, each named in the output) gets the run, on the install's own config per engine (the most recently
     used one per family, tools/config_names.py's engine_plan; --config names one config and covers its engine
     alone).  Per engine, tools/qwen4/long_ctx_check.py grows one conversation in agent-style turns to
-    --long-tokens (the plan: 200K, --longctx-tokens), one to the configured --max-context (or the engine's
-    printed guaranteed context), restarts the server and continues it from the engine's saved-conversation
-    folder (the needle recalled, the restore's own lines in the log), then runs two >=128K conversations at
-    once.  Any refusal (EngineOutOfVram / EngineOutOfRam, "no free memory", "could not hold"), truncation (the
-    needle gone) or finish=length below max_tokens fails the step - the parsing is release_gate's own (the tool
-    imports it the way the soak step's scripts do: the install is a checkout of this tree)."""
+    --long-tokens (the plan: 200K, --longctx-tokens), takes the max_context conversation from the per-release
+    saved file when the install carries one (the plan p0-gm-per-engine item 2: <beta>/longctx-session-<engine>
+    - tools/qwen4/prepare_long_session.py built it once per release per host, so the gate restores it instead
+    of growing it again; without it the conversation grows live, with a NOTE), restarts the server and
+    continues it from the engine's saved-conversation folder (the needle recalled, the restore's own lines in
+    the log), then runs two >=128K conversations at once.  Any refusal (EngineOutOfVram / EngineOutOfRam,
+    "no free memory", "could not hold"), truncation (the needle gone) or finish=length below max_tokens fails
+    the step - the parsing is release_gate's own (the tool imports it the way the soak step's scripts do: the
+    install is a checkout of this tree)."""
     pick = _config_pick(a) if a.config else ""
     only = ' --config "$CFG"' if a.config else ""
     return f"""BETA={beta}
@@ -1208,7 +1213,13 @@ if [ -z "$PLAN" ]; then echo "long-ctx: no production engine config in $BETA (qf
 RC=0
 while IFS=$'\\t' read -r ENGINE CFG; do
   echo "long-ctx [$ENGINE]: $CFG"
-  "$BETA/.venv/bin/python" tools/qwen4/long_ctx_check.py --config "$CFG" --root "$BETA" --port {a.port} --long-tokens {a.longctx_tokens} --timeout {a.longctx_timeout} || RC=1
+  SESS="$BETA/longctx-session-$ENGINE"
+  if [ -d "$SESS" ]; then
+    "$BETA/.venv/bin/python" tools/qwen4/long_ctx_check.py --config "$CFG" --root "$BETA" --port {a.port} --long-tokens {a.longctx_tokens} --timeout {a.longctx_timeout} --prepared-session "$SESS" || RC=1
+  else
+    echo "NOTE long-ctx [$ENGINE]: no prepared session $SESS - the max_context conversation is grown live (the plan p0-gm-per-engine item 2: prepare it once per release per host with tools/qwen4/prepare_long_session.py --config \\"$CFG\\" --out \\"$SESS\\")"
+    "$BETA/.venv/bin/python" tools/qwen4/long_ctx_check.py --config "$CFG" --root "$BETA" --port {a.port} --long-tokens {a.longctx_tokens} --timeout {a.longctx_timeout} || RC=1
+  fi
 done <<< "$PLAN"
 exit $RC
 """
