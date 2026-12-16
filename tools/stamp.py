@@ -52,7 +52,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 TU_FORMAT = "saguaro-tu-stamp-v1"          # the sidecar's format tag (a future change moves it)
@@ -174,7 +173,8 @@ def dep_closure(compiler: str, flags, sources, cwd=".") -> list | None:
             return None
         try:
             p = subprocess.run([compiler, "-E", "-MMD", "-MF", tmp, *flags, str(s)],
-                               cwd=str(cwd), capture_output=True, timeout=900)
+                               cwd=str(cwd), stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, timeout=900)
             if p.returncode != 0:
                 return None
             try:
