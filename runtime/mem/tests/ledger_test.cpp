@@ -458,6 +458,63 @@ int main() {
         check(fake.live_count() == 0, "the four views gave their bytes back");
     }
 
+    {   // observe-only accounting (p2-route-allocs): note_alloc / note_free count allocations the caller
+        // already made - the routed wrappers in engines/qfn record through these, the backend is not called.
+        // Fresh owner + slots (blas_ws dev 5, graph_pool conv 21, vision pinned node 1) so the checks are
+        // absolute whatever the earlier blocks left behind.
+        Tag tw;
+        tw.owner = Owner::blas_ws;
+        tw.dev = 5;
+        check(led.note_alloc(Where::device, 5, kNoNode, 8192, tw), "note_alloc on device 5");
+        check(led.bytes(Owner::blas_ws, 5) == 8192, "the noted bytes are the owner's");
+        check(led.peak(Owner::blas_ws, 5) == 8192, "the noted bytes raise the peak");
+        check(led.backed(Where::device, 5) == 8192, "the noted bytes count as backed");
+        check(led.reserved(Where::device, 5) == 0, "reserved stays the planner's room - a note never reserves");
+        check(fake.live_count() == 0, "the note never touches the backend");
+
+        Tag tk;
+        tk.owner = Owner::graph_pool;
+        tk.conv = 21;
+        tk.dev = 5;
+        check(led.note_alloc(Where::device, 5, kNoNode, 4096, tk), "note_alloc with a conversation");
+        Table tn = led.table();
+        bool conv_row = false;
+        for (const auto& v : tn.views) {
+            if (v.where != Where::device || v.dev != 5) continue;
+            for (const auto& row : v.owners) {
+                if (row.owner == Owner::graph_pool && row.conv == 21 && row.current == 4096) conv_row = true;
+            }
+        }
+        check(conv_row, "the per-conversation row carries the noted bytes");
+
+        led.note_free(Where::device, 5, kNoNode, 8192, tw);
+        check(led.bytes(Owner::blas_ws, 5) == 0, "note_free gives the owner's bytes back");
+        check(led.peak(Owner::blas_ws, 5) == 8192, "the peak stays after the free");
+        led.note_free(Where::device, 5, kNoNode, 4096, tk);
+        check(led.bytes(Owner::graph_pool, 5) == 0, "the conversation's bytes went back too");
+
+        // the refusals: an invalid owner, zero bytes and a slot out of the space count nothing
+        Tag bad;
+        bad.owner = static_cast<Owner>(999);
+        check(!led.note_alloc(Where::device, 5, kNoNode, 1024, bad), "an invalid owner is refused");
+        check(!led.note_alloc(Where::device, 5, kNoNode, 0, tw), "zero bytes are refused");
+        check(!led.note_alloc(Where::device, 99, kNoNode, 1024, tw), "a slot outside the space is refused");
+        check(led.bytes(Owner::blas_ws, 5) == 0, "the refusals counted nothing");
+
+        // a note_free without its note_alloc cannot drive the view's backed bytes below zero
+        uint64_t before = led.backed(Where::device, 5);
+        led.note_free(Where::device, 5, kNoNode, 1ull << 20, tw);
+        check(led.backed(Where::device, 5) == before, "an unpaired note_free is clamped, not underflowed");
+
+        // the host kinds take their slot from the node (the route passes node 0 for a pinned buffer)
+        Tag tp2;
+        tp2.owner = Owner::vision;
+        check(led.note_alloc(Where::host_pinned, kNoDevice, 1, 2048, tp2), "note_alloc on the pinned host view");
+        check(led.bytes(Owner::vision, Where::host_pinned, 1) == 2048, "the pinned host slot is node 1");
+        led.note_free(Where::host_pinned, kNoDevice, 1, 2048, tp2);
+        check(led.bytes(Owner::vision, Where::host_pinned, 1) == 0, "the pinned host bytes went back");
+    }
+
     std::printf("mem_ledger_test: %d checks OK\n", checks);
     return 0;
 }

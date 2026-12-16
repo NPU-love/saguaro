@@ -164,6 +164,40 @@ public:
         return true;
     }
 
+    // ---- observe-only accounting (p2-route-allocs, PLAN-migration P2 item 4) --------------------------
+
+    // Record an allocation the caller already made. The routed wrappers in engines/qfn
+    // (include/strata/core/mem_route.hpp) perform the raw runtime calls themselves - flags, device and
+    // error codes untouched, P2 is observe-only - and record each result here, so the Ledger is the one
+    // component that knows every allocation (MEM-1) without the Ledger's backend being in the engine
+    // build yet. No reservation and no chunk: the bytes are charged to the owner and the conversation row
+    // and counted in the view's backed bytes, exactly as a commit would count them; `reserved` stays the
+    // planner's room (P3's DeviceArena fills it). Returns false when the slot or the tag cannot hold the
+    // bytes (nothing is counted, the caller's allocation stands either way).
+    bool note_alloc(Where where, int dev, int node, size_t bytes, const Tag& tag) {
+        if (bytes == 0 || !owner_valid(tag.owner)) return false;
+        int slot = slot_of(where, dev, node);
+        if (slot < 0) return false;
+        std::lock_guard lock(mu_);
+        registered_[slot] = true;   // a slot with a noted allocation is always in the table, capacity or not
+        charge(slot, tag, bytes);
+        backed_[slot].fetch_add(bytes, std::memory_order_relaxed);
+        return true;
+    }
+
+    // The matching un-record: the routed free of a pointer the route tracked. The route only calls this
+    // after the raw free succeeded and only for pointers it recorded, so the pair stays balanced; the
+    // backed clamp keeps the table honest should a note_free ever arrive without its note_alloc.
+    void note_free(Where where, int dev, int node, size_t bytes, const Tag& tag) {
+        if (bytes == 0 || !owner_valid(tag.owner)) return;
+        int slot = slot_of(where, dev, node);
+        if (slot < 0) return;
+        std::lock_guard lock(mu_);
+        uncharge(slot, tag, bytes);
+        uint64_t b = backed_[slot].load(std::memory_order_relaxed);
+        if (b >= bytes) backed_[slot].fetch_sub(bytes, std::memory_order_relaxed);
+    }
+
     // ---- the one-shot shape (ARCH 5.1's `Block alloc(Where, size_t, Tag)`) ---------------------------
 
     bool alloc(Where where, int dev, size_t bytes, const Tag& tag, Block* out) {
