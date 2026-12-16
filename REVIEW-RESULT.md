@@ -1,31 +1,101 @@
-# REVIEW-RESULT-int-1310e
+# REVIEW-RESULT.md - p1-gpu-fake (review of git diff 03991d8aa7..HEAD, HEAD a88478c291)
 
-MERGE
+**Verdict: MERGE-WITH-NITS** - all four plan items are done and verified; every finding below is a nit or an
+informational leniency of the test fake, nothing blocks merge.
 
-Second pass. The first (4e5233ad74) was FIX-FIRST with one MEDIUM (docs-only) and three INFOs; the two fixes it asked for are verified correct here and INFO-2/INFO-3 are correctly no-action per the first review's own calls. No new findings - no correctness bug, no feature-OFF regression, no nit. The merge is sound.
+Review: read-only, this file the only one written and committed. Diff: 13 files +2320/-1 (steps 1-3's commits
+62c87b76c3, 68184f2ca4, feac2d4e64 + the report a88478c291), against PLAN-p1-gpu-fake.md and
+REPORT-p1-gpu-fake.md.
 
-## The two fixes, verified
+## Plan conformance (binding)
 
-MEDIUM-1 (docs/SETTINGS.md): the SAGUARO_RDNA_MALL section now sits at :2781-2793, between the SAGUARO_Q8_PACKED row and "## Ling-3.2-air" (:2795), and is byte-identical to 2eaf33c516:docs/SETTINGS.md:2780-2792 (scripted cmp, 13 lines). The section the rdna-mall-residency branch merged at step 4 and step 6's resolution dropped is back, on the plan's "keep docs/SETTINGS.md rows from both sides" clause - the same tie-break as the SM75 row's 8d7f48128c.
+| PLAN item | Status | Evidence |
+|---|---|---|
+| 1. gpu::fake - fake device backend behind the engines' memory interface: configurable VRAM, NUMA nodes, TTM-style pinned limit, timed no-op kernels; start with what serve/ and the QFN admission/give-way path need | **done** (62c87b76c3, fixes in feac2d4e64) | src/gpu/fake/gpu_fake.hpp:51-162 (Config with vram_bytes/node_caps/pinned_cap_bytes/kernel_seconds), gpu_fake.cpp (mem_get_info's free follows every allocation and VMM chunk :238-247, NUMA nodes :355-459, pinned cap :369-373/:411-415, launch_noop :510-526, VMM :559-682); the compat shim src/gpu/fake/compat/ (cuda.h, cuda_runtime.h, cuda_compat.cpp) forwards the CUDA runtime + driver names the metal_compat pattern proved; unit test tests/gpu_fake_test.cpp re-run here: 121 checks OK |
+| 2. models/fake + a saguaro-fake engine binary or Python stand-in speaking the engine protocol with fake tokens, so server tests run with no GPU | **done** (68184f2ca4) | models/fake/__init__.py (FakeSpec + logits = sha256-hash mod vocab, :51-71), models/fake/saguaro_fake.py (the stand-in, batch protocol + admission + give-way), serve/test_saguaro_fake.py (the real StrataEngine against it, no protocol mocks - the Popen mock only swaps the executable, :70-73); re-run here: 5 tests OK |
+| 3. Port two existing GPU-only tests (the admission/give-way ones) to run on the fake | **done** (feac2d4e64) | engines/qfn/tests/core/expert_cache_per_layer_test.cpp (#369, admission) and expert_cache_segmented_test.cpp (#533, the give-way's segments) - both files byte-identical to the base (absent from the diff), compiled unchanged against the shim as gpu_fake_expert_cache_per_layer_test / gpu_fake_expert_cache_segmented_test (CMakeLists.txt:2283-2301); both re-run here and pass. The report's claim that these are the only two GPU-only admission/give-way tests holds: vram_giveway_test.cpp and take_back_test.cpp have zero cuda/device references (pure policy), tests/give_back_policy_test.cpp is the top-level CPU target, serve/test_batch_admit_fallback.py and test_qwen4_yield.py exist and are fake-engine; the remaining GPU-only core tests (slot_guard, native_dense_ple_key, file_expert_source) are not admission/give-way subjects and are listed as follow-up in the report's open question 5 |
+| 4. REPORT-p1-gpu-fake.md maps 1-3, "Rules checked" | **done** (a88478c291) | REPORT section 1 maps items 1-3 with commits, section 6 is "Rules checked" |
 
-INFO-1 (engines/qfn/include/strata/kernels/rdna_mall.hpp): the file ends with a newline (tail bytes 6c 0a).
+Nothing required was deferred. No test changed from "answered" to "refused/fails" and no assertion was weakened -
+the diff modifies no existing test at all (the only pre-existing file touched is .gitignore, tracking-only).
 
-INFO-2 (the unsynchronised hot_set registry) and INFO-3 (the stubbed test_setup_ds4 run) are left as the first review called them: no action owed, the marks all happen at load before any dispatch, and the stubbed run stands.
+## Verification run (CPU-only, one module at a time, no GPU, no engine)
 
-## Merge fidelity, re-verified
+Forced a rebuild of all three C++ targets from HEAD's sources (touch + ninja, clean compile) then ran each:
 
-Step 6's tree (a4a758bce0) is byte-identical to the manager's d295b7931e except the +1 SM75 SETTINGS row; the whole tree vs fc6e9fda7d differs only by the excluded hc-fuse content, the agent files, and the two fixes. Every file each of the eight merged tips changed is present at HEAD. The wmma-gfx12-fix branch (the eighth) came in via step 8's cherry-pick (a1f0bb2f65, single parent, ancestor of HEAD, patch-id-verified to the manager's card-1215b tip); HEAD's wmma_gemm.cu is the branch tip e5d69776f1 plus rdna-followup's strata_wmma_gemm_status. The commit structure matches the report: seven merge commits (steps 1-7, one per branch) + step 8's cherry-pick + the three merge fixes (ff0092068e rdna_mall.hpp host pass, b5aba12ee0 generate.cpp brace, 27e2a3f0a2 CMake OBJECT_DEPENDS) + the report. The SM75 row count is 1, the SM61 GRP row reads "on on sm_61", the RDNA_MALL section is present.
+| Module | Result |
+|---|---|
+| scratch/build/gpu_fake_test | "gpu_fake_test: 121 checks OK" (rc 0) |
+| scratch/build/gpu_fake_expert_cache_per_layer_test | "uniform and sized caches passed" (rc 0) |
+| scratch/build/gpu_fake_expert_cache_segmented_test | "shrink gives VRAM back and keeps the slots, grow maps them again" (rc 0) |
+| TMPDIR=scratch python3 -m unittest serve.test_saguaro_fake | 5 tests OK (2.2 s) |
 
-## Correctness
+Every count matches REPORT section 3. No GPU, no engine, no nvidia-smi, no CUDA/HIP binary.
 
-The CPU test binaries and the plan's named modules re-run one at a time, CPU-only, TMPDIR=scratch, the nvidia-smi stubbed for test_setup_ds4: nv_defaults_test / arch_kernel_map_test / arch_defaults_test OK (the sm_61 row prints the six members incl. SAGUARO_SM61_EXPERT_GRP), gen_env_switch_table --check rc 0 (1898 switches), check_pre75 rc 0 (185 sources), check_hip_compat rc 0 (its SyntaxWarning is pre-existing - the file is untouched by this merge), test_repeatable_switches 5, test_settings_doc 5, test_p40_sweep_summary 15, test_drafter_vram 4, test_dspark1214_arms 16, test_drafter_pack_gguf 14, test_ds4_drafter 13, test_setup_ds4 128, serve.test_legacy_env_warn 13 - every count matching REPORT section 3. The first review's correctness spot-checks stand: sm61_grp_precedence's type set {8,12,13,14} is the kernel's compiled branches (Q5_1 excluded as the comment says), the rdna_mall load swaps are value-identical to the get_int_b2 / get_int_b4 / load_int_b2 reads, grp_wins gates exactly the four named branches and is false on HIP / P40 / either switch off, the WMMA gfx12 gate declines to hipBLASLt with GFX12_128 off and the 128x128 kernel's index ranges and 36,864 B LDS check out, dspark1214_arms' parse_facts reads the stderr serve lines with no KEPT/REQ double count and grade() walks --drafting-list's own modes.
+## The brief's checks
 
-## Hygiene
+- **Correctness**: no blocking bug found (details and the leniencies below). The step-3 fixes are right: cuMemMap's
+  placement/offset split (gpu_fake.cpp:641-657 with Mapping at :37-42) matches the driver's shape and the engine's
+  use (every segment mapped at its own address, chunk offset 0), and the piecewise memset/memcpy (resolve_piece at
+  :132-157, used at :296-311/:313-349) is what makes a span crossing chunk boundaries land - the unit test exercises
+  both through the compat shim end to end (tests/gpu_fake_test.cpp:271-335).
+- **Feature OFF unchanged**: every CMake addition is a new target under MAYA_BUILD_TESTS (CMakeLists.txt:2269-2301);
+  no existing target, source or build path changed. serve/qfn_engine.py, serve/server.py, saguaro.py and all of
+  engines/qfn are byte-identical to the base (empty diff). The .gitignore change (/models/ -> /models/* with
+  !/models/fake/ + !/models/__init__.py) is tracking-only and verified: a downloaded models/<family>/file is still
+  ignored (git check-ignore), models/fake is tracked, models/__pycache__ ignored.
+- **Locks / threads / stdout**: gpu_fake.cpp has one non-reentrant mutex (gpu_fake.cpp:68-71) and every helper that
+  runs under it is a lock-free variant (cur_or/node_of/alloc_allowed/live_device_bytes/pinned_now/resolve_piece, all
+  marked "(lock held)"); no public function acquires the lock twice (launch_noop_on -> launch_noop and
+  vmm_resolve -> resolve_piece are the only cross-calls and neither caller holds the lock) - no nested acquire.
+  The stand-in's say() serialises stdout under out_lock (saguaro_fake.py:98-101); note() is called only from the
+  request thread; the reader thread touches only the queue and the yields dict (GIL-atomic set/pop).
+- **Generated file**: serve/qfn_engine.py untouched (the extract-tool rule moot, as the report says - engines/qfn/serve
+  and tools/saguaro/extract_qfn_engine.py are gone from this tree).
+- **Tests exercise the change**: yes - the shim is exercised through the compiled engine sources (the two ported
+  tests' cudaMalloc/cudaMemGetInfo/cuMem* all land on the fake; the segmented test's free-VRAM check reads the fake's
+  figures), and serve/test_saguaro_fake.py runs the real driver with the real protocol lines.
+- **No paths outside the repo, no secrets**: no absolute repo path, no key/token material in the diff (grepped);
+  the stand-in derives its root from __file__ (saguaro_fake.py:34); the test's temp files go to TMPDIR (scratch when
+  run as the report says).
+- **Hygiene**: one commit per plan item + the report, named-path adds (git show --stat per commit), no
+  Co-Authored-By/Claude-Session/Assisted-by trailers (checked), git diff --check clean.
 
-serve/qfn_engine.py, serve/server.py, saguaro.py and serve/qfn_config.py are byte-identical to int-1310d (empty diff; the no-hand-edit rule owed nothing); serve/env_switches.py is the only serve/ change (+3 names in sort order). git diff --check clean. No secrets; the only absolute path in the diff is the sanctioned venv python in a test docstring. Tracked agent files: only FIX-REPORT.md and REVIEW-RESULT.md (the house pattern); REPORT-int-1310e.md and PLAN-int-1310e.md stay untracked past the shared exclude.
+## Findings (all nit / informational - none blocks merge)
+
+1. **NIT** - models/__init__.py:6 ends without a newline ("\ No newline at end of file" in the diff); every other
+   new file in this diff ends with one, and int-1310e's INFO-1 set the precedent. One byte, any future commit.
+2. **INFO** - gpu_fake.cpp:641-657 vmm_map validates neither that offset + bytes fits in the chunk nor that the
+   placement does not overlap an existing mapping. A caller mapping past a chunk's end would get a resolve_piece
+   pointer past the chunk's host memory with avail taken from the mapping's bytes (gpu_fake.cpp:151-152) - a write
+   past the mmap region where the driver would refuse. No current path hits it (the engine maps each segment at
+   offset 0 with the chunk's whole size; the tests too), and the fake refuses nothing the engine's code does by
+   design (:630-631); worth a guard when a future consumer appears.
+3. **INFO** - gpu_fake.cpp:385-396 free_host does not distinguish host_alloc from host_register (HostAlloc carries
+   no registered flag, :33-36): cudaFreeHost on a cudaHostRegister'd pointer would munmap a buffer the caller owns
+   where the driver returns an error. The engines never mix the two; the fake's leniency is deliberate in shape
+   ("refuses nothing the engine's code does") but this corner is a corruption, not a leniency - same caveat as
+   finding 2: guard when a consumer appears.
+4. **INFO** - gpu_fake.cpp:220-236 device_integrated and device_get_attribute accept a negative dev (the guard is
+   `dev >= device_count`, :222/:229), answering the current device's attribute where the driver returns
+   invalid-device; same leniency class, no current caller passes -1.
+5. **INFO** - saguaro_fake.py:183-185 a solo GEN admission takes the card's bytes but held/held_bytes are tracked
+   only for slot >= 0, so the bytes are never given back - repeated solo GEN against a small SAGUARO_FAKE_VRAM_MIB
+   would exhaust the FakeCard and start refusing. The tests use the batch path only.
+6. **INFO** - saguaro_fake.py:197 pops the BYIELD flag before the "more than a chunk left" test, so a yield that
+   arrives as the read finishes is consumed and dropped and the read runs to completion (the driver sees a normal
+   DONE). The tested path is unaffected (the real-driver give-way test passes with exactly one YIELDED); noted so a
+   future queued-BYIELD user does not read the stand-in as yield-always.
+7. **INFO** - gpu_fake.cpp:189-192 config() hands out a reference into the mutable global state after releasing the
+   lock; a concurrent configure() would silently rebind it under the reader. Test-only single-threaded use today.
 
 ## GPU owed to the manager
 
-REPORT section 5's nine items stand verbatim, nothing added - both fixes are docs/whitespace-only, no card run owed.
+None owed to merge - the job ran no card and owes none (the report's section 4 says the same; its three optional
+card items - the two ported originals on a real device, the give-way's card A/B, the engines/qfn build with a real
+CUDA toolkit - stand verbatim, nothing added by this review).
 
-REVIEW-RESULT.md the only file written and committed (force-added past the shared info/exclude that names it, the house way); no code edited, nothing else staged; no GPU, no engine, no nvidia-smi but the stub; no sub-agents; no questions asked; relative paths only; no git stash, no git add -A; no attribution lines.
+("none touched": plans/arch-next/SPEC-saguaro.md and tools/review_lint.py do not exist in this tree - the report's
+open question 6 records the spec infrastructure as waiting on P0 - and the diff touches no SPEC rule.)
+
+Rules checked: none touched
