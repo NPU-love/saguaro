@@ -1003,6 +1003,106 @@ int main() {
         }
         fs::remove_all(d7);
     }
+    // mortars-restore-200k (the gate's long-ctx RCA): the folder's auto cap - the folder's bytes plus the disk's
+    // free space less the reserve (kDirKeepFree on a production disk; a test-scale reserve here so the scenario
+    // holds with small files) - evicted the older conversation's file for a newer, larger one whose save would
+    // otherwise have left less than the reserve free.  The eviction gives the older file's bytes back, so free is
+    // over the reserve again and after the restart the newer file is kept while the older one is gone: its request
+    // re-reads from 0 (no restore line), the newer one restores.  Pinned end to end through the folder.
+    {
+        const fs::path d8 = fs::temp_directory_path() / ("strata-sessiondir-mortars-" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(d8);
+        auto grown = [&](const std::vector<int32_t>& ids, uint8_t seed) {
+            SavedConversation c = conv(ids, seed);
+            c.kv[0].k.resize(ids.size() * 64);
+            c.kv[0].k.visit(0, c.kv[0].k.size(), [&](uint8_t* p, size_t n, size_t at) {
+                for (size_t i = 0; i < n; ++i) p[i] = uint8_t((at + i) * 131u >> 5 ^ seed);
+                return true;
+            });
+            return c;
+        };
+        auto file_of = [&](const std::vector<int32_t>& ids) {
+            for (const auto& e : fs::directory_iterator(d8)) {
+                SessionPeek pk; std::string err;
+                if (e.path().extension() == kSessionLogExt && session_log_peek(e.path().string(), id, pk, err) &&
+                    pk.live.ids.size() >= ids.size() && std::equal(ids.begin(), ids.end(), pk.live.ids.begin()))
+                    return e.path();
+            }
+            return fs::path();
+        };
+        SessionDir::Options lo = opts(d8, id);
+        lo.append = true;
+        lo.log_format.chunk_bytes = 4096;
+        const uint64_t keep = 4000000ull;   // the reserve at test scale (mortars: kDirKeepFree, 16 GB)
+        std::atomic<uint64_t> room{0};
+        lo.disk_space = [&](uint64_t& f, uint64_t& t) {
+            const uint64_t in = folder_bytes(d8);
+            f = room.load() > in ? room.load() - in : 0;
+            t = 10000000000ull;
+            return true;
+        };
+        lo.keep_free_bytes = keep;
+        const auto a_ids = tokens(800000, 8000);            // the 200K conversation (test scale)
+        const auto b_ids = tokens(810000, 8000);            // the 1M conversation, turn 1
+        auto b_grown = b_ids;
+        for (int32_t t : tokens(820000, 60000)) b_grown.push_back(t);   // its growth (the needle save's delta)
+
+        uint64_t a_size = 0, b1_size = 0, dsize = 0;
+        {   // calibrate: with plenty of room, measure the older file, the newer's turn-1 file and the growth's delta
+            room = 10000000000ull;
+            SessionDir sd(lo);
+            sd.open();
+            sd.write(std::make_shared<SavedConversation>(grown(a_ids, 1)));
+            sd.flush();
+            a_size = folder_bytes(d8);
+            sd.write(std::make_shared<SavedConversation>(grown(b_ids, 2)));
+            sd.flush();
+            b1_size = folder_bytes(d8) - a_size;
+            sd.write(std::make_shared<SavedConversation>(grown(b_grown, 2)));
+            sd.flush();
+            dsize = folder_bytes(d8) - a_size - b1_size;   // what B's growth added to its file
+            check(a_size > 0 && b1_size > 0 && dsize > a_size,
+                  "mortars: the calibration sized the files (the growth's delta past the older file)");
+        }
+        fs::remove_all(d8);
+        fs::create_directories(d8);
+        {   // the run: free sits in the eviction window, B's growth evicts A and lands; the restart keeps B
+            // room chosen so free before B's growth is dsize + keep - a_size/2, the middle of the window
+            // [dsize + keep - a_size, dsize + keep), where free = room - a_size - b1_size
+            room = a_size + b1_size + (dsize + keep - a_size / 2);
+            SessionDir sd(lo);
+            sd.open();
+            check(sd.files() == 0, "mortars: the folder starts empty");
+            sd.write(std::make_shared<SavedConversation>(grown(a_ids, 1)));
+            sd.flush();
+            sd.write(std::make_shared<SavedConversation>(grown(b_ids, 2)));
+            sd.flush();
+            check(sd.files() == 2 && !file_of(a_ids).empty() && !file_of(b_ids).empty(),
+                  "mortars: both conversations saved before the growth");
+            sd.write(std::make_shared<SavedConversation>(grown(b_grown, 2)));
+            sd.flush();
+            check(file_of(a_ids).empty() && !file_of(b_grown).empty(),
+                  "mortars: the growth's save evicted the least recently used older conversation and landed");
+            check(folder_bytes(d8) <= sd.cap_bytes(), "mortars: the folder stays under the cap");
+            // the restart: free is back over the reserve (the eviction gave A's bytes back), so the folder is kept
+            {
+                SessionDir sd2(lo);
+                sd2.open();
+                check(sd2.files() == 1 && !file_of(b_grown).empty() && file_of(a_ids).empty(),
+                      "mortars: after the restart the newer file is kept, the older one gone");
+                std::vector<int32_t> prompt_a = a_ids; prompt_a.push_back(999999);   // A's request continues A
+                std::vector<int32_t> prompt_b = b_grown; prompt_b.push_back(999998);
+                int64_t t = 0;
+                check(!sd2.fetch(prompt_a, {}, false, 0, t), "mortars: the evicted conversation is not restorable");
+                int64_t tb = 0;
+                auto got = sd2.fetch(prompt_b, {}, false, 0, tb);
+                check(got.has_value() && tb == (int64_t) b_grown.size(),
+                      "mortars: the newer conversation restores from its file");
+            }
+        }
+        fs::remove_all(d8);
+    }
     // F10 (parallel restores): the folder's reader pool - submit_fetch / take_fetch_job / fetch_loop - pre-reads
     // returning conversations' files together while the serve loop is elsewhere, and a request takes its result at
     // its fetch site.  The bytes are the ones fetch() would have read: the same match, the same read_file.
