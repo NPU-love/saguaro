@@ -1102,6 +1102,19 @@ class Qwen4Gpus(unittest.TestCase):
         self.assertIsNone(a.gpus)
         self.assertIsNone(a.gpu)
 
+    def test_gpu_zero_counts_as_given_on_the_cuda_paths_too(self):
+        """1.3.11 hotfix: --gpu 0 is given (0 is not None) - the config's set is not kept over it, and the CUDA
+        picker reads a.gpu 0 as a named card (not the picker's); a kept single card flows through as a.gpu too."""
+        a = args(gpu=0)
+        maya.keep_config_gpus(a, {"gpu": [1]})
+        self.assertEqual((a.gpu, a.gpus), (0, None))
+        self.assertEqual(self.pick(self.P40, gpu=0), [0])
+        a = args()
+        maya.keep_config_gpus(a, {"gpu": [0]})
+        self.assertEqual((a.gpu, a.gpus), (0, None))
+        with mock.patch.object(maya, "mem_gb", return_value=(200.0, 190.0)):
+            self.assertEqual([g["index"] for g in maya.choose_gpus(a, self.P40, maya.QF.MIN_CC, "qwen4")], [0])
+
 
 class PackPerQuant(unittest.TestCase):
     """Two quants of Qwen4-35B-A3B in one model folder (UD-IQ3_XXS and UD-Q4_K_XL): each its own pack-<quant>, the
