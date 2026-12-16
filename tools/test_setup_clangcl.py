@@ -433,28 +433,33 @@ class CheckFlowFamilyResolution(unittest.TestCase):
     """The --check flow's family dict includes QWEN4 (and LING, MM3 for completeness), so --check --model Qwen4
     resolves to "qwen4" and check_pc prints the clang-cl line for it."""
 
+    def resolved_family(self, model):
+        """(was a pin over saguaro.py's source; P1 item 7: it runs - the real main()'s --check flow with the PC
+        check faked, so no card is probed: -> the family the flow resolved the model to.)"""
+        seen = []
+
+        def fake_check_pc(a, family="glm", gguf=False, ds4_quant="exl3"):
+            seen.append(family)
+            return {"backend": "cuda", "gpus": [{"index": 0, "name": "Tesla T4", "vram_gb": 16.0, "arch": "75"}]}
+
+        with patch.object(sys, "argv", ["saguaro.py", "--check", "--model", model]), \
+                patch.object(maya, "check_pc", fake_check_pc), \
+                patch.dict(os.environ, {"SAGUARO_SH": "1"}), \
+                patch.object(maya, "say", side_effect=lambda *a, **k: None):
+            # (SAGUARO_SH: never re-exec through saguaro.sh under a system Python - the flow must run here)
+            with patch("sys.stdout", new=io.StringIO()):
+                self.assertEqual(maya.main(), 0)
+        self.assertEqual(len(seen), 1, "the --check flow must consult the PC check exactly once")
+        return seen[0]
+
     def test_qwen4_is_in_the_family_dict(self):
-        """The --check flow at saguaro.py:14728 resolves the family from the model name.  QWEN4 must be in the
-        dict so that --check --model Qwen4 resolves to "qwen4" (not "glm"), which triggers the clang-cl check."""
-        import inspect
-        source = inspect.getsource(maya)
-        # Find the --check flow's family dict (around line 14728)
-        check_flow_start = source.index("if a.check:")
-        check_flow_section = source[check_flow_start:check_flow_start + 2000]
-        # The dict should include QWEN4
-        self.assertIn("QWEN4: \"qwen4\"", check_flow_section,
-                      "The --check flow's family dict does not include QWEN4: --check --model Qwen4 would "
-                      "resolve to \"glm\" and not print the clang-cl line")
+        """--check --model Qwen4 resolves to "qwen4" (not "glm"), which triggers the clang-cl check."""
+        self.assertEqual(self.resolved_family(maya.QWEN4), "qwen4")
 
     def test_ling_and_mm3_are_in_the_family_dict(self):
-        """LING and MM3 are also added for completeness (they don't need clang-cl, but the dict should match
-        choose_family's dict)."""
-        import inspect
-        source = inspect.getsource(maya)
-        check_flow_start = source.index("if a.check:")
-        check_flow_section = source[check_flow_start:check_flow_start + 2000]
-        self.assertIn("LING: \"ling\"", check_flow_section)
-        self.assertIn("MM3: \"minimax\"", check_flow_section)
+        """LING and MM3 are also in the dict (they don't need clang-cl, but it should match choose_family's)."""
+        self.assertEqual(self.resolved_family(maya.LING), "ling")
+        self.assertEqual(self.resolved_family(maya.MM3), "minimax")
 
 
 if __name__ == "__main__":
