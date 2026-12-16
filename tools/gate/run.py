@@ -22,15 +22,21 @@ box whose cards another run claims or whose clocks move under the measurement:
      unpinned multi-card measurement is void (mortar's 9070 XT is the noted exception: measured unlocked, noted
      per row).
 
-G0-G4 and GM are not landed here yet: P1 folds them under this entry (PLAN-migration P1 item 14) and the GM
-steps are tools/release_gate.py's until P0 item 3 wires them; the entry names every gate and refuses the ones
-that are not yet in, so callers have the one entry from now on.
+P1 folds G0-G4 under this entry (PLAN-migration P1 item 14, ARCH 15.1): each gate is a module beside this one
+(tools/gate/g0.py ... g4.py) with its inputs, its pass rule (a pure function over recorded sample results) and
+its machine-readable result; the GS checks above run BEFORE any of them measures (ARCH 15.1's all-gates row).
+The gate modules CALL the tools that measure today (p40_repeatability.py + its report, ds4_w4a8_kl.sh /
+p100_kl.py, maya_golden.bench_command over maya_bench's interleaved --compare, the card_tests behaviour scripts)
+- nothing is copied, nothing they measure changes.  GM's steps are tools/release_gate.py's until P0 item 3 wires
+them here; the entry names every gate and refuses the one that is not yet in.
 
-Nothing here touches a GPU: GS is the checks (its "measurement" is the verification), the tool starts no server
-in P0, and the clock-lock check only READS the clock state (`llm-gpu-clocks status`).  The card runs of the
-other gates come with P1, and the real-host GS runs are the manager's (REPORT-p0-gate-run.md lists them).
+Nothing here starts a server or runs a card in the tool itself: GS is the checks (its "measurement" is the
+verification), the clock-lock check only READS the clock state (`llm-gpu-clocks status`), and the gate modules'
+card runs go through an injectable runner - the real-host runs of G0-G4 are the manager's (this run's REPORT
+lists them; the CPU tests judge recorded sample results and never touch a card).
 
     tools/gate/run.py --gate GS --host mangonel --config saguaro-qwen4-....json
+    tools/gate/run.py --gate G1 --host p40 --config <cfg> [--engine qfn]     # P1: every gate, one entry
 """
 from __future__ import annotations
 
@@ -44,21 +50,24 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))     # the gate modules beside this one (g0 ... g4)
 sys.path.insert(0, str(ROOT / "tools" / "card_tests"))
 import cardrun as CR  # noqa: E402  (the helper every card check shares: family_of, verdict; ARCH 15.1's base)
+import g0 as G0MOD  # noqa: E402  (P1: the gate modules - inputs, pass rule, measurement call; PLAN item 1)
+import g1 as G1MOD  # noqa: E402
+import g2 as G2MOD  # noqa: E402
+import g3 as G3MOD  # noqa: E402
+import g4 as G4MOD  # noqa: E402
 
 STATUS_FILE = "/tmp/gpu-status"        # the host's card log: one CLAIM line per run (tools/release_gate.py:203)
 CLOCK_CMD_DEFAULT = "sudo -n llm-gpu-clocks"   # (tools/ik2/bench.py's SAGUARO_CLOCK_CMD convention)
 
-# Every card gate of ARCH 15.1's table.  P0 lands GS only; the others are refused with the pointer to where they
-# land (PLAN-migration: P1 item 14 folds G0-G4 in; the GM steps are tools/release_gate.py's until P0 item 3).
+# Every card gate of ARCH 15.1's table.  P0 landed GS; P1 (PLAN-migration item 14) folds G0-G4 in as the modules
+# above - each with its inputs, its pure pass rule and its measurement call.  GM's steps are tools/release_gate.py's
+# until P0 item 3 wires them here; the entry still names it and refuses it with the pointer.
 GATES = ("GS", "G0", "G1", "G2", "G3", "G4", "GM")
+GATE_MODULES = {"G0": G0MOD, "G1": G1MOD, "G2": G2MOD, "G3": G3MOD, "G4": G4MOD}
 PENDING_WHY = {
-    "G0": "P1 folds G0 (build-identical, the eq-compare method) under this entry (PLAN-migration P1 item 14)",
-    "G1": "P1 folds G1 (greedy-identical) under this entry (PLAN-migration P1 item 14)",
-    "G2": "P1 folds G2 (KL) under this entry (PLAN-migration P1 item 14)",
-    "G3": "P1 folds G3 (speed) under this entry (PLAN-migration P1 item 14)",
-    "G4": "P1 folds G4 (feature) under this entry (PLAN-migration P1 item 14)",
     "GM": "the GM steps are tools/release_gate.py's until P0 item 3 wires them here",
 }
 
@@ -91,10 +100,11 @@ def tree_stamp(root: Path = ROOT) -> str:
 # ------------------------------------------------------------------------------------------------ the checks
 # Every check answers "" when it passes, or the reason it refuses.  Each refusal names the fix (PLAN item 3).
 
-def engine_of(cfg: dict) -> str:
-    """The engine's name for the build-dir files (`build/<engine>.clean`, `<engine>.stamp`): the config's family,
-    the way cardrun.family_of reads a card box's config (its exe is what a test copy keeps)."""
-    return CR.family_of(cfg)
+def engine_of(cfg: dict, override: str | None = None) -> str:
+    """The engine's name for the build-dir files (`build/<engine>.clean`, `<engine>.stamp`): --engine when the
+    caller names one (P1's --gate G0|...|G4 [--engine ...]), else the config's family, the way cardrun.family_of
+    reads a card box's config (its exe is what a test copy keeps)."""
+    return override or CR.family_of(cfg)
 
 
 def config_hash(cfg_path: Path) -> str:
@@ -102,12 +112,12 @@ def config_hash(cfg_path: Path) -> str:
     return hashlib.sha256(Path(cfg_path).read_bytes()).hexdigest()[:16]
 
 
-def clean_build_refusal(cfg: dict, build_dir: Path, tree: str) -> str:
+def clean_build_refusal(cfg: dict, build_dir: Path, tree: str, engine: str | None = None) -> str:
     """PERF-8 / D-028 / BLD-2-3: the clean-build marker (`build/<engine>.clean`, the file the clean build writes
     after `ninja -t clean` / a fresh dir and any incremental build deletes, ARCH 14.1) present, and its tree
     stamp the checked-out tree's.  A missing marker, a missing stamp file, the two disagreeing, or a stamp of a
     different tree all refuse: the build is not from a clean build dir of this tree."""
-    engine = engine_of(cfg)
+    engine = engine_of(cfg, engine)
     marker = Path(build_dir) / f"{engine}.clean"
     stamp_file = Path(build_dir) / f"{engine}.stamp"
     if not marker.is_file():
@@ -259,7 +269,8 @@ def clocks_refusal(cfg: dict, host: str, runner=None) -> tuple:
 
 
 def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None = None,
-              tree: str | None = None, clocks_run=None, gate: str = "GS", claim_tag_override: str | None = None) -> tuple:
+              tree: str | None = None, clocks_run=None, gate: str = "GS", claim_tag_override: str | None = None,
+              engine: str | None = None) -> tuple:
     """The GS checks, in PLAN-p0-gate-run item 2's order, before any measurement.  Returns (checks, refusals,
     notes, tree): checks is [(name, ok, detail)] for EVERY check - the detail is the refusal's words when it
     refuses, the note when it passes (--dry-run prints all of them, PLAN item 3); refusals is [(name, why)] for
@@ -293,9 +304,9 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
                 checks.append((name, False, f"skipped: the tree stamp cannot be computed, so {name} does not run"))
             return checks, refusals, notes, None
     add("tree stamp", True, tree[:12])
-    why = clean_build_refusal(cfg, build_dir, tree)
+    why = clean_build_refusal(cfg, build_dir, tree, engine)
     add("clean build", not why, why or
-        f"{Path(build_dir) / (engine_of(cfg) + '.clean')} present, stamp matches the tree")
+        f"{Path(build_dir) / (engine_of(cfg, engine) + '.clean')} present, stamp matches the tree")
     why = config_refusal(cfg)
     add("config", not why, why or "no force_config, no Turbo")
     why = claim_refusal(status_path, tag)
@@ -340,25 +351,87 @@ def resolve_build_dir(cfg: dict, override: str | None) -> Path:
     return ROOT / "build"
 
 
+def command_runner(cmd, env=None, timeout=None):
+    """The real runner: one command, the process's environment plus the module's own keys (CFG= and the like),
+    its output captured.  The gate modules take any object with this shape - the CPU tests pass a fake and never
+    start a process."""
+    e = dict(os.environ)
+    e.update({str(k): str(v) for k, v in (env or {}).items()})
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, timeout=timeout, env=e)
+
+
 def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, build_dir: str | None = None,
              arms: str = "", status_path: Path | None = None, tree: str | None = None,
-             clocks_run=None, dry_run: bool = False, claim_tag_override: str | None = None) -> tuple:
+             clocks_run=None, dry_run: bool = False, claim_tag_override: str | None = None,
+             engine: str | None = None, runner=None, gate_args=None, python: str | None = None) -> tuple:
     """One card gate on one host with one config.  Returns (ok, lines): the lines are what the caller prints -
     every refusal with its fix, then the verdict.  GS runs its checks and nothing else (its measurement IS the
-    verification); the other gates are refused with where they land until P1 (and item 3 for GM).  status_path
-    None means the host's card log, STATUS_FILE (tests pass a fake).  claim_tag_override lets a caller that
-    holds the cards itself (release_gate.py's claim block) name the tag its CLAIM line carries."""
+    verification).  G0-G4 (P1, PLAN item 1) run the SAME GS checks first - ARCH 15.1's all-gates row: the GS
+    checks run before any measurement - then their module measures (or judges a recorded result) and applies its
+    pure pass rule; the result JSON carries the GS checks, the rule and the measurement.  runner substitutes the
+    command runner (tests pass a fake); gate_args is the parsed CLI namespace carrying the gate's own options;
+    engine overrides the config's family for the engine naming.  status_path None means the host's card log,
+    STATUS_FILE (tests pass a fake).  claim_tag_override lets a caller that holds the cards itself
+    (release_gate.py's claim block) name the tag its CLAIM line carries."""
     if gate not in GATES:
         return False, [f"REFUSE: unknown gate {gate!r} - the entry knows {', '.join(GATES)} (ARCH 15.1)"]
-    if gate != "GS":
+    mod = GATE_MODULES.get(gate)
+    if mod is None and gate in PENDING_WHY:
         return False, [f"REFUSE: gate {gate} is not landed yet - {PENDING_WHY[gate]}"]
     cfg = load_config(cfg_path)
     bdir = resolve_build_dir(cfg, build_dir)
+    eng = engine or engine_of(cfg)
     checks, refusals, notes, tree = gs_checks(cfg, host, build_dir=bdir, status_path=status_path, tree=tree,
-                                              clocks_run=clocks_run, gate=gate, claim_tag_override=claim_tag_override)
+                                              clocks_run=clocks_run, gate=gate, claim_tag_override=claim_tag_override,
+                                              engine=eng)
     lines = []
     if arms:
-        lines.append(f"NOTE: --arms {arms} - GS takes no arms; recorded for the gates that do (P1)")
+        lines.append(f"NOTE: --arms {arms} - recorded for the result JSON"
+                     + ("; G4 selects its steps with --g4-only" if mod is G4MOD else ""))
+    python = python or sys.executable
+    if mod is not None:
+        try:
+            inp = mod.inputs(cfg, host, engine=eng, build_dir=bdir, out=Path(out) if out else None,
+                             a=gate_args)
+        except ValueError as e:
+            return False, [f"REFUSE [{gate}]: {e}"]
+        if dry_run:
+            lines.append(f"dry-run: the GS checks, in order, then {gate}'s plan - nothing is measured, "
+                         f"nothing is written")
+            for name, ok, detail in checks:
+                mark = "OK    " if ok else ("SKIP  " if detail.startswith("skipped:") else "REFUSE")
+                lines.append(f"  {mark} [{name}]: {detail}")
+            if refusals:
+                lines.append("  (the gate would refuse before measuring - the plan below is what a clean run "
+                             "would issue)")
+            for c in mod.plan(inp, cfg_path, python, Path(out) if out else None):
+                lines.append(f"  plan: {c if isinstance(c, str) else ' '.join(str(x) for x in (c.get('cmd', c) if isinstance(c, dict) else c))}")
+            return (not refusals,
+                    lines + [f"DRY-RUN: {gate} would {'run' if not refusals else 'refuse before measuring'}"])
+        for name, why in refusals:
+            lines.append(f"REFUSE [{name}]: {why}")
+        if refusals:
+            return False, lines
+        try:
+            ok, detail, measure = mod.run(inp, runner=runner or command_runner, out=Path(out) if out else None,
+                                          cfg_path=cfg_path, python=python)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            return False, [f"FAIL [{gate}]: {e}"]
+        verdict = "PASS" if ok else "FAIL"
+        result = {"gate": gate, "host": host, "verdict": verdict, "engine": eng, "rule": mod.RULE,
+                  "config": {"path": str(cfg_path), "sha256": config_hash(cfg_path)},
+                  "build_dir": str(bdir), "tree_stamp": tree or "",
+                  "checks": [{"name": n, "ok": o, "detail": d} for n, o, d in checks],
+                  "notes": notes, "arms": arms or None, "dry_run": dry_run, "measure": measure}
+        if out is not None:
+            out = Path(out)
+            out.mkdir(parents=True, exist_ok=True)
+            result_path = out / f"gate-{gate}-{host}-{result['config']['sha256']}.json"
+            result_path.write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
+            lines.append(f"result: {result_path}")
+        lines.append(f"{verdict}: {gate} on {host} with {cfg_path.name}: {detail}")
+        return ok, lines
+    # ---------------------------------------------------------------- GS: the checks are the whole gate
     if dry_run:
         # PLAN item 3: a --dry-run that only prints the checks - every one with its verdict, nothing measured,
         # nothing written (no result JSON below).
@@ -375,9 +448,9 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
     # check actually verified locked clocks; a skipped check (AMD, single-card, unknown host) says so, so the
     # line can never be read as a locked-clocks confirmation it is not.
     clock_note = next((d for n, ok, d in checks if n == "clock lock" and ok), "clocks: not applicable")
-    verdict_line = (f"GS on {host} with {cfg_path.name}: clean build of tree {tree_stamp_short(cfg, bdir)}, "
+    verdict_line = (f"GS on {host} with {cfg_path.name}: clean build of tree {tree_stamp_short(cfg, bdir, eng)}, "
                     f"config ungated-clean, cards claimed, {clock_note}")
-    result = {"gate": gate, "host": host, "verdict": "PASS", "engine": engine_of(cfg),
+    result = {"gate": gate, "host": host, "verdict": "PASS", "engine": eng,
               "config": {"path": str(cfg_path), "sha256": config_hash(cfg_path)},
               "build_dir": str(bdir),
               "checks": [{"name": n, "ok": ok, "detail": d} for n, ok, d in checks],
@@ -393,32 +466,39 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
     return True, lines
 
 
-def tree_stamp_short(cfg: dict, bdir: Path) -> str:
+def tree_stamp_short(cfg: dict, bdir: Path, engine: str | None = None) -> str:
     try:
-        return (Path(bdir) / (engine_of(cfg) + ".stamp")).read_text(encoding="utf-8").strip()[:12]
+        return (Path(bdir) / (engine_of(cfg, engine) + ".stamp")).read_text(encoding="utf-8").strip()[:12]
     except OSError:
         return "?"
 
 
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser(prog="tools/gate/run.py",
-                                 description="the one entry for every card gate (ARCH 15.1); P0 lands GS")
-    ap.add_argument("--gate", required=True, choices=GATES, help="the card gate to run (GS now; the rest until P1)")
+                                 description="the one entry for every card gate (ARCH 15.1): GS, and P1's G0-G4 "
+                                             "under tools/gate/g0.py ... g4.py (GM until P0 item 3)")
+    ap.add_argument("--gate", required=True, choices=GATES, help="the card gate to run")
     ap.add_argument("--host", required=True, help="the card box (mangonel, mortar, p40, mac, ...) - the claim "
                     "tag and the clock-lock check's facts")
     ap.add_argument("--config", required=True, help="the run config JSON (only read)")
-    ap.add_argument("--arms", default="", help="the arms for the gates that take them (GS: recorded, unused)")
+    ap.add_argument("--engine", default=None, help="the engine's name (default: the config's family - the name "
+                    "the build-dir marker/stamp files and the gate modules use)")
+    ap.add_argument("--arms", default="", help="the arms for the result JSON (the gates' own selection: G4's "
+                    "--g4-only, G3's baseline)")
     ap.add_argument("--out", default="scratch/gate", help="where the result JSON lands (default scratch/gate)")
     ap.add_argument("--build-dir", default=None, help="where the clean marker and stamp file live (default: the "
                     "run's exe's folder - the TEST build when SAGUARO_TEST_EXE names one)")
-    ap.add_argument("--dry-run", action="store_true", help="print the checks and their verdicts only: no "
+    ap.add_argument("--dry-run", action="store_true", help="print the checks and the gate's plan: no "
                     "measurement, no result JSON")
     ap.add_argument("--claim-tag", default=None, help="the tag the run's CLAIM line in the card log carries "
                     "(default gate-<gate>-<host>; a caller that holds the cards itself - release_gate.py's "
                     "claim block - names its own)")
+    for mod in GATE_MODULES.values():       # each gate's own options (PLAN item 1's --gate G0|...|G4 surface)
+        mod.add_args(ap)
     a = ap.parse_args(argv[1:])
     ok, lines = run_gate(a.gate, a.host, Path(a.config), out=Path(a.out), build_dir=a.build_dir,
-                         arms=a.arms, dry_run=a.dry_run, claim_tag_override=a.claim_tag)
+                         arms=a.arms, dry_run=a.dry_run, claim_tag_override=a.claim_tag, engine=a.engine,
+                         gate_args=a)
     for ln in lines:
         print(ln, flush=True)
     return 0 if ok else 1
