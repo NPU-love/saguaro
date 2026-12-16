@@ -1,31 +1,121 @@
-# REVIEW-RESULT-int-1310e
+VERDICT: MERGE-WITH-NITS
 
-MERGE
+# REVIEW-RESULT.md - p0-review-lint review (local agent)
 
-Second pass. The first (4e5233ad74) was FIX-FIRST with one MEDIUM (docs-only) and three INFOs; the two fixes it asked for are verified correct here and INFO-2/INFO-3 are correctly no-action per the first review's own calls. No new findings - no correctness bug, no feature-OFF regression, no nit. The merge is sound.
+Rules checked: VER-6 (the spec rule this change itself implements - checked against ref/SPEC-saguaro.md:293),
+R10 (tests weakened to pass - checked: no existing test touched, all nine cases are new), R24 (the risk this
+lint closes - checked: the tool's detection gaps below are noted under that risk).
 
-## The two fixes, verified
+Read-only review of `git diff 03991d8aa7260178d0bd328d8dad13b285ba5427..HEAD` (HEAD cd5876d33b) against
+PLAN-p0-review-lint.md and REPORT-p0-review-lint.md. The diff is three new files plus the report:
+tools/review_lint.py (124 lines, 21a53df255), tools/test_review_lint.py (198 lines, a2ba6c43c6),
+docs/REVIEW-LINT.md (41 lines, 3f3affb855), REPORT-p0-review-lint.md (cd5876d33b) - 469 insertions, no
+existing file edited, one commit per plan step, tree clean.
 
-MEDIUM-1 (docs/SETTINGS.md): the SAGUARO_RDNA_MALL section now sits at :2781-2793, between the SAGUARO_Q8_PACKED row and "## Ling-3.2-air" (:2795), and is byte-identical to 2eaf33c516:docs/SETTINGS.md:2780-2792 (scripted cmp, 13 lines). The section the rdna-mall-residency branch merged at step 4 and step 6's resolution dropped is back, on the plan's "keep docs/SETTINGS.md rows from both sides" clause - the same tie-break as the SM75 row's 8d7f48128c.
+## Plan conformance
 
-INFO-1 (engines/qfn/include/strata/kernels/rdna_mall.hpp): the file ends with a newline (tail bytes 6c 0a).
+| Item | Status |
+|------|--------|
+| 1. tools/review_lint.py fails on: no "Plan conformance" table; a conformance row carrying either of the plan's two failure words under a MERGE/MERGE-WITH-NITS verdict (the plan text is at PLAN-p0-review-lint.md:3); no "rules checked" line | done (21a53df255) - all three checked in the plan's order; each verified by hand and by the test module (tools/review_lint.py:87-107) |
+| 2. one-line failing reason, exit codes 0/1 | done (21a53df255) - "OK"/"FAIL: <reason>", one line each, rc 0/1 incl. a file that is not there (tools/review_lint.py:110-120) |
+| 3. CPU tests with the plan's four sample files | done (a2ba6c43c6) - re-run independently: tools/test_review_lint.py 9/9 OK, also under -m unittest; the plan's four samples are the first four cases (tools/test_review_lint.py:138-173) |
+| 4. docs/ how the supervisor calls it; REPORT-p0-review-lint.md | done (3f3affb855 docs/REVIEW-LINT.md, cd5876d33b report) - the command, rc contract and one-line reason are documented (docs/REVIEW-LINT.md:26-37); the sup/ wiring is the manager's per the plan's own wording |
 
-INFO-2 (the unsynchronised hot_set registry) and INFO-3 (the stubbed test_setup_ds4 run) are left as the first review called them: no action owed, the marks all happen at load before any dispatch, and the stubbed run stands.
+No PLAN-UPDATE or RCA is named by the plan as binding (it names ref/PLAN-migration.md P0 item 5,
+ref/PLAN-migration.md:110-111, whose wording - fail a review without the table, or with MERGE while a row says
+missing/deferred - the local plan restates exactly, plus the rules-checked line from VER-6a). Nothing missing or
+deferred. No test changed from "answered" to "refused/fails" and no assertion weakened - R10 clean.
 
-## Merge fidelity, re-verified
+## Findings by severity
 
-Step 6's tree (a4a758bce0) is byte-identical to the manager's d295b7931e except the +1 SM75 SETTINGS row; the whole tree vs fc6e9fda7d differs only by the excluded hc-fuse content, the agent files, and the two fixes. Every file each of the eight merged tips changed is present at HEAD. The wmma-gfx12-fix branch (the eighth) came in via step 8's cherry-pick (a1f0bb2f65, single parent, ancestor of HEAD, patch-id-verified to the manager's card-1215b tip); HEAD's wmma_gemm.cu is the branch tip e5d69776f1 plus rdna-followup's strata_wmma_gemm_status. The commit structure matches the report: seven merge commits (steps 1-7, one per branch) + step 8's cherry-pick + the three merge fixes (ff0092068e rdna_mall.hpp host pass, b5aba12ee0 generate.cpp brace, 27e2a3f0a2 CMake OBJECT_DEPENDS) + the report. The SM75 row count is 1, the SM61 GRP row reads "on on sm_61", the RDNA_MALL section is present.
+### MEDIUM-1 - a verdict line with any prefix is not seen, so a MERGE review with a missing row passes (false pass)
 
-## Correctness
+tools/review_lint.py:30 - the VERDICT regex anchors `^\s*` then allows only whitespace and an optional
+`verdict[:\s-]*` label before the word. A verdict written as a blockquote or bullet - `> VERDICT: MERGE`,
+`- MERGE`, `**MERGE**` - does not match, find_verdict returns None, and the row check is skipped entirely.
+Verified by hand: a file with `> VERDICT: MERGE`, a conformance table whose row 1 says "missing" and a rules
+line lints `OK` rc 0. This is the false-pass direction of exactly the bug the lint exists for (R24): sup/ would
+queue the review on rc 0. The template (plans/REVIEW-TEMPLATE.md, outside this repo) and the brief's own
+"verdict line first" format use bare or labelled un-prefixed lines, so real reviews following the template are
+covered - but the guard has a one-character-class hole: allowing leading `-`, `*`, `>` and `**` in the regex
+(coupled with a test case for each) closes it. Not FIX-FIRST per the brief: every plan item is done and this
+is an edge of the implementation, not a skipped item; the manager should fold the fix into the sup/ wiring step
+so the tool is tight before anything starts trusting its rc 0.
 
-The CPU test binaries and the plan's named modules re-run one at a time, CPU-only, TMPDIR=scratch, the nvidia-smi stubbed for test_setup_ds4: nv_defaults_test / arch_kernel_map_test / arch_defaults_test OK (the sm_61 row prints the six members incl. SAGUARO_SM61_EXPERT_GRP), gen_env_switch_table --check rc 0 (1898 switches), check_pre75 rc 0 (185 sources), check_hip_compat rc 0 (its SyntaxWarning is pre-existing - the file is untouched by this merge), test_repeatable_switches 5, test_settings_doc 5, test_p40_sweep_summary 15, test_drafter_vram 4, test_dspark1214_arms 16, test_drafter_pack_gguf 14, test_ds4_drafter 13, test_setup_ds4 128, serve.test_legacy_env_warn 13 - every count matching REPORT section 3. The first review's correctness spot-checks stand: sm61_grp_precedence's type set {8,12,13,14} is the kernel's compiled branches (Q5_1 excluded as the comment says), the rdna_mall load swaps are value-identical to the get_int_b2 / get_int_b4 / load_int_b2 reads, grp_wins gates exactly the four named branches and is false on HIP / P40 / either switch off, the WMMA gfx12 gate declines to hipBLASLt with GFX12_128 off and the 128x128 kernel's index ranges and 36,864 B LDS check out, dspark1214_arms' parse_facts reads the stderr serve lines with no KEPT/REQ double count and grade() walks --drafting-list's own modes.
+### LOW-1 - a prose line starting with "Merge ..." is misread as the verdict (false fail)
 
-## Hygiene
+tools/review_lint.py:30,52-58 - find_verdict takes the first line anywhere in the file that starts with the
+word. A FIX-FIRST review containing a prose line like "Merge fidelity re-verified against the batch." before
+its real verdict line is read as verdict MERGE. Verified by hand: such a file with a missing row fails
+`verdict MERGE but the Plan conformance row at line 13 says "missing"` although its actual verdict is
+FIX-FIRST. False-fail direction (the review is bounced back, never wrongly merged), same regex as MEDIUM-1;
+preferring the first line that *is* a verdict (labelled or the file's first non-blank line) or requiring the
+label when the word is not the line's first token would fix both directions.
 
-serve/qfn_engine.py, serve/server.py, saguaro.py and serve/qfn_config.py are byte-identical to int-1310d (empty diff; the no-hand-edit rule owed nothing); serve/env_switches.py is the only serve/ change (+3 names in sort order). git diff --check clean. No secrets; the only absolute path in the diff is the sanctioned venv python in a test docstring. Tracked agent files: only FIX-REPORT.md and REVIEW-RESULT.md (the house pattern); REPORT-int-1310e.md and PLAN-int-1310e.md stay untracked past the shared exclude.
+### LOW-2 - "rules checked" matches anywhere, including prose that negates it
 
-## GPU owed to the manager
+tools/review_lint.py:36,104 - RULES_CHECKED matches the phrase on any line anywhere, so a review whose only
+mention is "the review never named the rules-checked line" would pass check 3. The plan says "there is no
+'rules checked' line" without defining where, and the template presumably puts it near the top; noted only
+because the coder's own test sample (tools/test_review_lint.py:100) shows the phrase appearing in prose.
 
-REPORT section 5's nine items stand verbatim, nothing added - both fixes are docs/whitespace-only, no card run owed.
+### LOW-3 - the row scan trips on the words "missing"/"deferred" anywhere in any cell
 
-REVIEW-RESULT.md the only file written and committed (force-added past the shared info/exclude that names it, the house way); no code edited, nothing else staged; no GPU, no engine, no nvidia-smi but the stub; no sub-agents; no questions asked; relative paths only; no git stash, no git add -A; no attribution lines.
+tools/review_lint.py:35,99-102 - a done row whose note happens to contain the word (e.g. "done - the missing
+item was fixed") fails a MERGE review. Live reproduction during this very review: the first draft of this
+file's own conformance table quoted the plan's two failure words inside an item description and a "done" note,
+and the lint failed this review on its own row until the wording was changed to describe them instead - the
+false-fail class is real, not hypothetical. The coder disclosed the design decision (REPORT
+lines 40-42); the plan's wording is row-level, so this is within it, but a status-column-only match would
+remove the false-fail class. Same family as LOW-1: all three are regex-scope nits, all fail-safe or
+fail-closed as noted.
+
+### INFO-1 - a review with no recognisable verdict passes the lint
+
+Disclosed as the coder's open question 1 (REPORT lines 87-90). The plan names exactly three failure modes and
+the coder stayed inside them - correct call against the binding plan. Noted because it compounds MEDIUM-1:
+with both, a review whose verdict line is prefixed *and* whose rows say missing passes silently. If the
+manager wants "no verdict" failed, it is the coder's four-line addition plus tests, and it belongs with the
+MEDIUM-1 fix.
+
+### INFO-2 - read_text() has no explicit encoding
+
+tools/review_lint.py:115 relies on the locale's preferred encoding. Verified harmless on the sanctioned
+interpreter (Python 3.13.5, UTF-8 even under LC_ALL=C - PEP 538 coercion) and errors="replace" means no
+crash either way; `encoding="utf-8"` would make it interpreter-independent. Trivial.
+
+## Brief checks
+
+- Correctness: the three plan failure modes are implemented and fire in the plan's order, first wins
+  (tools/review_lint.py:91-105); the verdict/row reason names the row's line number; FIX-FIRST with a missing
+  row passes, the legal pairing per VER-6 (tested, tools/test_review_lint.py:165-167). No correctness bug in
+  the shipped behaviour for template-shaped reviews; the detection gaps are MEDIUM-1/LOW-1 above.
+- Feature OFF: nothing existing is touched - the diff adds four new files only, no import hook, no behaviour
+  change to any existing path. Byte-identical requirement vacuously met.
+- Locks / threads / stdout: single-threaded CLI, no locks, exactly one print on either path
+  (tools/review_lint.py:113-119), no interleaving surface.
+- Generated files: serve/qfn_engine.py and everything under serve/, engines/ untouched (diff stat: the four
+  new files only).
+- Tests really exercise the change: yes - nine cases, the lint driven both through lint() and the real CLI
+  over real files under scratch/ (gitignored, verified via git check-ignore), asserting the exact reasons,
+  one-line output and 0/1 exit codes. Re-run here: 9/9 OK direct and under `python -m unittest
+  tools.test_review_lint`, matching the report's record. The repo's own pre-template REVIEW-RESULT.md fails
+  the lint (`no "Plan conformance" table`, rc 1) as the report says - expected, and this review's own file
+  carries the two pieces, so it passes the lint going forward.
+- Paths and secrets: no path outside the repo in the new files; the only absolute path anywhere in the diff
+  is the sanctioned venv python in the report's test record; no secrets.
+- Tests changed to refused/fails or weakened assertions: none (R10).
+
+## GPU tests owed to the manager
+
+None. The lint and its tests are pure Python text processing; no CUDA/HIP binary, no engine, no card, no
+nvidia-smi was touched by the change or needed to verify it (this review ran only the plan's named test
+module and read-only lint invocations, all CPU).
+
+## Verdict rationale
+
+All four plan items done, each in its own commit on named paths; the plan's four failure/edge cases are
+tested and pass under an independent re-run; no plan item missing or deferred, no weakened test - so no
+FIX-FIRST trigger. MEDIUM-1 (the prefixed-verdict false pass) is a real hole in a tool whose whole purpose is
+catching exactly that miss, but it sits outside every template-shaped review and outside the plan's letter;
+MERGE-WITH-NITS, with MEDIUM-1 and the LOW-1 regex fix to ride with the manager's sup/ wiring step.
