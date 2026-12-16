@@ -7539,7 +7539,9 @@ int main(int argc, char** argv) {
         return b;
     };
     // (the host copies only: the VRAM ring's residency map may name any of its slots, so the solo session's VRAM pools
-    // keep what they grew to - a slot trims its own only with its state reset)
+    // keep what they grew to - a slot trims its own only with its state reset.  paul-kv-giveway-164k-2 (RCA item A):
+    // the exception is the admission - copy_to_slot rests the ring first (solo_ring_rest), the conversation's K/V
+    // charged to the slot budget once, its residency restarted as a rested slot's is)
     auto solo_host_trim = [&](int64_t cells) {
         uint64_t n = strata::core::session_host_trim(ss, cells);
         for (auto& st : stages) n += strata::core::session_host_trim(st->ss, cells);
@@ -17596,6 +17598,47 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
                 return true;
             };
+        // paul-kv-giveway-164k-2 (RCA item A): ONE OWNER PER CONVERSATION'S K/V.  The admission's slot is fitted
+        // from the SAME per-card slot budget the solo session's VRAM window grew from (solo_vram_fit above), and
+        // the window is never trimmed ("the VRAM ring's residency map may name any of its slots" - session.hpp's
+        // own note), so the conversation would be charged to the budget twice - the double charge that left
+        // Paul's 164K read refused on a card with the room (the first job's REPORT, open question 1).  The solo
+        // session's ring RESTS before the admission's fit: its K/V pages go back to the budget (qsa_slot_rest -
+        // the slot sessions' own rest), its host copy keeps every cell, and the states it gave pages for start
+        // their K/V residency over (conversation_kv_wake - the restart slot_trim_restarts_residency gives a
+        // trimmed slot, slot_sizing.hpp).  The slot's fit is then the conversation's only charge; a later solo
+        // read re-stages what it needs from the host copy (a miss, never a wrong byte).  `cells`: the
+        // conversation's tokens (the residency restart's extent).  false: a card's ring could not rest - the
+        // caller says so and the admission goes on as before (the deep give covers the double charge).
+        std::function<bool(int64_t)> solo_ring_rest;
+        if (eslots_on)
+            solo_ring_rest = [&](int64_t cells) -> bool {
+                for (size_t k = 0; k < bslot_ss.size(); ++k) {
+                    strata::core::SessionState& u = k == 0 ? ss : stages[k - 1]->ss;
+                    const strata::core::OnDevice on_k(eslot_dev(k));
+                    if (strata::core::device_sync() != cudaSuccess) return false;
+                    int64_t gave = 0;
+                    for (int64_t j = 0; j < u.qsa_alloc; ++j) {
+                        strata::core::QsaState& st = u.qsa_states[u.qsa_ord0 + j];
+                        const int64_t gave_j = strata::core::qsa_slot_rest(st);
+                        if (gave_j <= 0) continue;   // (nothing budget-backed to give: a carved-whole state, or none)
+                        std::string we;
+                        if (!strata::core::conversation_kv_wake(st, g, cells, we)) {
+                            std::fprintf(stderr, "saguaro batch: the solo session's K/V residency could not start "
+                                                 "over after its ring rested (%s)\n", we.c_str());
+                            return false;
+                        }
+                        gave += gave_j;
+                    }
+                    if (gave == 0) continue;
+                    std::fprintf(stderr, "saguaro batch: the solo session's VRAM ring rests: %lld MiB of its K/V "
+                                         "pages on CUDA%d go back to the slot budget (the admission's slot is the "
+                                         "conversation's only charge); its K/V residency starts over\n",
+                                 (long long) ((uint64_t) gave * strata::core::vmm_granularity(eslot_dev(k)) >> 20),
+                                 eslot_dev(k));
+                }
+                return true;
+            };
         // the chunks card k's decoding slots need for their next step (what its budget keeps free)
         auto slots_low_water = [&](size_t k) -> int64_t {
             int64_t n = 0;
@@ -18336,6 +18379,13 @@ vs.d_skip_usage = gs.d_skip_usage;
         auto copy_to_slot = [&](int b, const std::vector<int32_t>& ids, std::string& e) -> bool {
             BatchStallPhase _stp(stall_watch, "copy a conversation into a slot");   // PLAN-no-hard-stalls: phase marker
             const int64_t upto = (int64_t) ids.size();
+            // paul-kv-giveway-164k-2 (RCA item A): the solo session's VRAM ring rests BEFORE the fit - the
+            // conversation's K/V is charged to the slot budget once, not twice (solo_ring_rest above).  A card
+            // that cannot rest says so and the admission goes on as before (the deep give covers it).
+            if (solo_ring_rest && !solo_ring_rest(upto))
+                std::fprintf(stderr, "saguaro batch: the solo session's VRAM ring could not rest on every card: "
+                                     "this admission's conversation is charged to the slot budget twice (the deep "
+                                     "give covers it)\n");
             if (!slot_admit_fit(b, upto, e)) return false;
             if (slot_copy_direct) {
                 if (!direct_slot_copy(true, b, ids, e)) return false;
@@ -28878,6 +28928,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // (the groups in flight land first: the fit's gives and the save's syncs then run on drained
                     // cards, as the read loop's drain after its reader does)
                     if (!pipe_drain()) return 1;   // (the failed window said ERR already)
+                    // paul-kv-giveway-164k-2 (RCA item A): the solo ring rests before the fit, as the serial
+                    // copy's does (the handoff's save reads the host copies after it)
+                    if (solo_ring_rest) (void) solo_ring_rest((int64_t) live.size());
                     auto j = std::make_unique<TakeoverJob>();
                     if (!slot_admit_fit(b, (int64_t) live.size(), se)) {
                         std::fprintf(stderr, "saguaro serve: batch admission failed: %s\n", se.c_str());
