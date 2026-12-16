@@ -40,10 +40,13 @@ def line_with(src: str, anchor: str, from_: int = 0) -> str:
     return src[i:src.index("\n", i)].strip()
 
 
-def run_fixture(fixture: str, includes: tuple[str, ...] = (), timeout: int = 120) -> subprocess.CompletedProcess:
+def run_fixture(fixture: str, includes: tuple[str, ...] = (), timeout: int = 120,
+                extra_flags: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
     """Compile `fixture` with the host C++ compiler and run it; the build must be clean (-Werror) or it raises.
 
-    Temp files live under scratch/ (gitignored).  CPU only: the host compiler, never nvcc/hipcc."""
+    Temp files live under scratch/ (gitignored).  CPU only: the host compiler, never nvcc/hipcc.  `extra_flags`
+    are appended to the build (a fixture that runs a prefix of an engine's main() - whose locals main() reads
+    later - may pass -Wno-unused-but-set-variable for exactly that reason)."""
     cxx = compiler()
     if cxx is None:
         raise RuntimeError("a host C++ compiler is needed")
@@ -55,7 +58,7 @@ def run_fixture(fixture: str, includes: tuple[str, ...] = (), timeout: int = 120
         src.write_text(fixture, encoding="utf-8")
         build = subprocess.run([cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                                 *[f"-I{inc}" for inc in (str(ROOT / "include"), *includes)],
-                                str(src), "-o", str(exe)],
+                                *extra_flags, str(src), "-o", str(exe)],
                                capture_output=True, text=True, timeout=timeout)
         if build.returncode != 0:
             raise AssertionError("the fixture does not build:\n" + build.stdout + build.stderr)

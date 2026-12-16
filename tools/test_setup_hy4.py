@@ -20,6 +20,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 import saguaro as maya  # noqa: E402
 import maya_quants as Q  # noqa: E402
 import hy4_fit as F  # noqa: E402
+from tools import engine_lines  # noqa: E402
 
 TRUNK = "Hy4-Flash-Maya-S-IQ2_S-00001-of-00002.gguf"
 NGRAM = "Hy4-Flash-Maya-XS-IQ2_XXS-00002-of-00002.gguf"
@@ -228,11 +229,70 @@ class Fit(unittest.TestCase):
         self.assertTrue(lay["fits"])
 
     def test_the_flags_are_the_engines_own(self):
+        """(was a pin over hy4_main.cpp's parser flag names and hy4_model.cu's SAGUARO_HY4_HOT read; P1 item 7:
+        it runs them.)
+
+        saguaro-hy4 stops at a flag it does not know: every flag a layout writes is one its parser reads.  The
+        engine's own argument parser - its Options (hy4_model.hpp), parse_list, the declarations before the loop
+        and the loop itself, host-compiled and run (CPU only, no engine build) - consumes the T4 layout's flags
+        and the server's, filling Options (max-context, tp, the pack, the KV type) with no "unknown argument";
+        and the engine reads SAGUARO_HY4_HOT by its prefixed name - set, it answers; unset, it does not."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
         src = (ROOT / "src" / "hy4" / "hy4_main.cpp").read_text(encoding="utf-8")
-        for flag in F.T4_ARGS[::2] + ["--pack", "--max-context", "--vision", "--cpu-threads", "--kv", "--kv-streaming",
-                                      "--main-gpu", "--vram-experts"]:
-            self.assertIn(f'a == "{flag}"', src, flag)
-        self.assertIn('"SAGUARO_HY4_HOT"', (ROOT / "src" / "hy4" / "hy4_model.cu").read_text(encoding="utf-8"))
+        parse_list = engine_lines.between(src, "std::vector<int> parse_list(const std::string& a) {", "return v;\n}")
+        decls_start = src.index("hy4::Options o;")
+        decls = engine_lines.between(src, "hy4::Options o;", "long long kv_res_arg = 0;")
+        loop_start = src.index("    for (int i = 1; i < argc; ++i) {", decls_start)
+        loop = src[loop_start:src.index("    if (o.pack.empty()) {", loop_start)]
+        # (the layout's flags and the server's, each with a value the engine's parser accepts)
+        argv = []
+        for flag, val in zip(F.T4_ARGS[::2], F.T4_ARGS[1::2]):
+            argv += [flag, val]
+        argv += ["--pack", "/m/x.gguf", "--max-context", "131072", "--vision", "on", "--cpu-threads", "8",
+                 "--kv", "f16", "--kv-streaming", "auto", "--main-gpu", "0", "--vram-experts", "1.0"]
+        flags = ", ".join(f'"{x}"' for x in argv)
+        fixture = r'''
+#include "hy4_model.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <sstream>
+#include <string>
+#include <vector>
+PARSE_LIST
+int main() {
+    const char* argv[] = { "saguaro-hy4", FLAGS };
+    const int argc = (int) (sizeof(argv) / sizeof(argv[0]));
+DECLS
+LOOP
+    if (o.max_ctx != 131072 || o.tp != 4 || o.pack != "/m/x.gguf" || o.kv != 0 || o.vram_experts != 1.0) return 3;
+    return 0;
+}
+'''.replace("PARSE_LIST", parse_list).replace("DECLS", decls).replace("LOOP", loop).replace("FLAGS", flags)
+        # (the loop is the engine's main() prefix: its locals are the figures main() reads on past the parser,
+        #  so the fixture - which stops at the loop - sets them without reading them)
+        run = engine_lines.run_fixture(fixture, includes=(str(ROOT / "src" / "hy4"),),
+                                       extra_flags=("-Wno-unused-but-set-variable",))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        # (and the engine reads SAGUARO_HY4_HOT by its prefixed name - the rename rule, run)
+        hot = (ROOT / "src" / "hy4" / "hy4_model.cu").read_text(encoding="utf-8")
+        line = engine_lines.line_with(hot, 'const char* on = std::getenv("SAGUARO_HY4_HOT")')
+        hot_fixture = f'''
+#include <cstdio>
+#include <cstdlib>
+int main() {{
+    setenv("SAGUARO_HY4_HOT", "1", 1);
+    {{ {line}
+      if (!on || on[0] != '1') return 1; }}
+    unsetenv("SAGUARO_HY4_HOT");
+    {{ {line}
+      if (on != nullptr) return 2; }}
+    return 0;
+}}
+'''
+        run = engine_lines.run_fixture(hot_fixture)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_recommended_size(self):
         sizes = {"maya-xs": 52.0, "maya-s": 64.0, "maya-m": 76.0, "maya-l": 100.0}
