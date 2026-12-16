@@ -308,8 +308,9 @@ work - one payment, both families.
   with `model_family_not_supported`, `:51-58`); the dense geometry/layout tables;
   `strata --families` says "recognised, not run yet"; setup/serve refuse in one
   line. The key checklist is Basalt's `meta.hpp:57-60` (`feed_forward_length`
-  where moe has the expert keys). CPU: `model_family_test`, layout tests,
-  `engines/qfn/serve/test_family_name.py`. Card: none.
+  where moe has the expert keys). CPU: `model_family_test`, layout tests (the old Python-side
+  `engines/qfn/serve/test_family_name.py` was deleted with Strata's server; a family-refusal
+  test, if needed, belongs beside `serve/qfn_engine.py`). Card: none.
 - **P2 - dense path, one card, one conversation.** The dense-FFN branch in the q36
   driver: SwiGLU gate/up/down through the hot-path-4 lanes (`native_mmvq` +
   packed Q8_0; prefix switch at `:976` reads `qwen35.`); int8 K/V cache option
