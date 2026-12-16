@@ -1050,9 +1050,10 @@ def _par_line(s) -> tuple:
 def parallel_phase(s, slices, n_new: int, turns: list | None = None) -> tuple:
     """ref/parallel.py's method on the engine's own lines: every request written before the first answer is read
     (all sent together), then read until every one of them has ended: its DONE / BDONE, an answer ending at its
-    admission (BADM <slot> 0), or a slot the engine says died (BRE <slot> <why> - "no RAM is left" - the
-    protocol's own terminal line for a slot: its part of the round ends there, "failed: <why>" in place of its
-    tok/s, and the round never hangs waiting for a BDONE that will not come).  Returns (total tok/s over the
+    admission (BADM <slot> 0), or a slot the engine says died (BRE <slot> <why>) or whose read ended without an
+    answer (BRA <slot> 0 <why>) - the protocol's own terminal lines for a slot: its part of the round ends there,
+    "failed: <why>" in place of its tok/s, and the round never hangs waiting for a BDONE that will not come.
+    Returns (total tok/s over the
     whole round - a failed slot's tokens are unknown and count for nothing - and every request's own figure in
     the order they were sent: its tok/s, its time from its own GEN line to its end, prompt read and turn
     waiting included, or its "failed:" line).  The two several-conversation protocols: rid (READY multi=<n>:
@@ -1122,6 +1123,12 @@ def parallel_phase(s, slices, n_new: int, turns: list | None = None) -> tuple:
                                             "prompt_ms": float(kv["read_ms"]) if _isnum(kv.get("read_ms", "x"))
                                             else None}
                 s.lines.append(line.rstrip())     # (kept with the engine's other lines, as before)
+                continue
+            elif f and f[0] == "BRA" and len(f) > 2 and f[1].isdigit():
+                j = int(f[1])                      # (BRA <slot> 0 <why>: the read ended without an answer - the
+                if j in waiting:                   #  slot's own terminal line, as BRE's: ending it here keeps the
+                    waiting.discard(j)             #  round from hanging on a slot that will answer nothing)
+                    failed[j] = " ".join(f[3:]) or "the engine ended the slot at its admission"
                 continue
             elif f and f[0] == "BRE" and len(f) > 1 and f[1].isdigit():
                 j = int(f[1])

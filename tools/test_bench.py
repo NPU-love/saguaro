@@ -882,7 +882,8 @@ class BenchBatchRequests(unittest.TestCase):
     the old way's admission on the control lines (T / DONE / BADM, then BT / BDONE) and SAGUARO_SLOT_ADMIT's
     read-beside-the-slots (BQ 1, BRA 1, BT, BDONE).  The fake engine below is CPU-only and speaks the compiled
     engine's lines word for word, refusal included: on the code before the fix its first request came back as
-    that ERR and the bench stopped with it."""
+    that ERR and the bench stopped with it.  A slot whose read ends without an answer (BRA <slot> 0 <why>, the
+    protocol's terminal line for the slot, as BRE's) ends its round "failed: <why>" instead of hanging it."""
 
     # the compiled engine's refusal of a GEN line of more than one token (generate.cpp:25295), word for word
     REFUSAL = ("the solo decode loop is gone: a request of more than one token decodes in a batch slot; "
@@ -890,7 +891,9 @@ class BenchBatchRequests(unittest.TestCase):
 
     # a fake QFN engine: INFO batch_slots=2 before READY; GEN 1 answered on the plain lines, GEN n>1 refused
     # with REFUSAL; BGEN answered in shape 'old' (T / DONE 1 / BADM 1, BT ... / BDONE) or 'direct' (BQ 1,
-    # BRA 1 with the read's figures, BT ..., BDONE); every request line it gets goes to requests.txt
+    # BRA 1 with the read's figures, BT ..., BDONE); shape 'bra0' answers slot 1's BGEN with BQ 1 then
+    # BRA 1 0 no RAM is left - its read ended, no answer, no BT / BDONE after - and slot 0's in the direct
+    # shape; every request line it gets goes to requests.txt
     MOCK = (
         "import sys\n"
         "reqs = open('__REQS__', 'a', encoding='utf-8')\n"
@@ -918,7 +921,12 @@ class BenchBatchRequests(unittest.TestCase):
         "    elif f[0] == 'BGEN':\n"
         "        slot, n_new = int(f[1]), int(f[2])\n"
         "        n_ids = len(f[-1].split(','))\n"
-        "        if shape == 'direct':\n"
+        "        if shape == 'bra0' and slot == 1:\n"
+        "            print('BQ 1 1', flush=True)\n"
+        "            print('BRA 1 0 no RAM is left', flush=True)\n"
+        "            continue\n"
+        "        shp = 'direct' if shape in ('direct', 'bra0') else shape\n"
+        "        if shp == 'direct':\n"
         "            print('BQ ' + str(slot) + ' 1', flush=True)\n"
         "            print('BRA ' + str(slot) + ' 1 prompt=' + str(n_ids) + ' reused=3 read_ms=50.0 wait_ms=1.0',"
         " flush=True)\n"
@@ -934,13 +942,14 @@ class BenchBatchRequests(unittest.TestCase):
         "            print('BDONE ' + str(slot) + ' ' + str(n_new) + ' length 400.0 0 0 5 6', flush=True)\n"
     )
 
-    def code(self, td, direct=False):
+    def code(self, td, shape="old"):
         return (self.MOCK.replace("__REQS__", str(Path(td) / "requests.txt"))
-                .replace("__SHAPE__", "direct" if direct else "old")
+                .replace("__SHAPE__", shape)
                 .replace("__REFUSAL__", repr(self.REFUSAL)))
 
     def session(self, td, direct=False):
-        sess = MB.Session([sys.executable, "-c", self.code(td, direct)], None, td, Path(td) / "b.log")
+        sess = MB.Session([sys.executable, "-c", self.code(td, "direct" if direct else "old")],
+                          None, td, Path(td) / "b.log")
         self.addCleanup(sess.close)      # (QUIT, and the pipes close with it)
         return sess
 
@@ -1004,6 +1013,26 @@ class BenchBatchRequests(unittest.TestCase):
         self.assertEqual(reqs, ["BGEN 0 256 temperature=0",     # (the 1-answer round)
                                 "BGEN 0 256 temperature=0",     # (the 2-answer round: slot 0 ...)
                                 "BGEN 1 256 temperature=0"])    # (... and slot 1)
+
+    def test_a_slot_whose_read_ended_is_not_hung_on(self):
+        # (BRA <slot> 0 <why> - the read beside the slots ended without an answer, the protocol's own terminal
+        #  line for the slot, as BRE's: that answer ends there "failed: <why>" while the other is still
+        #  measured.  Every round rides BGEN now, so the 1-answer round needs this too - the round would
+        #  otherwise wait for a BDONE that will not come)
+        plan = MB.plan_parallel(list(range(20000)), 32768)
+        with tempfile.TemporaryDirectory() as td:
+            sess = MB.Session([sys.executable, "-c", self.code(td, "bra0")], None, td, Path(td) / "b.log")
+            self.addCleanup(sess.close)
+            turns = []
+            out = MB.run_parallel(sess, plan, 256, 1, lambda *a: None, turns=turns)
+            self.assertEqual([n for n, _, _ in out["runs"]], [1, 2])
+            _, _, each1 = out["runs"][0]                       # (the 1-answer round: slot 0 answers as before)
+            self.assertTrue(all(isinstance(x, float) for x in each1))
+            _, total, each2 = out["runs"][1]
+            self.assertIsInstance(each2[0], float)
+            self.assertEqual(each2[1], "failed: no RAM is left")
+            self.assertGreater(total, 0.0)
+            self.assertEqual([t["error"] for t in turns if t["finish"] == "error"], ["no RAM is left"])
 
 
 class BenchTurnRecords(unittest.TestCase):
