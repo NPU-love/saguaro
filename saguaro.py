@@ -120,6 +120,8 @@ import host_mem as HM  # noqa: E402  "How much RAM may this process use?": MemAv
 #  container or a systemd slice (port-cgroup-free-mem; the C++ twin the engines go through is maya/platform/host_ram.hpp)
 import build_stamp as BS  # noqa: E402  the engine build stamp (PLAN-build-stamp-1310): one hash of everything an
 #  engine target is built from, compiled into it, written to build/<target>.stamp, and --update's clean-rebuild rule
+import stamp as ST  # noqa: E402  per-object freshness (PLAN-p1-bld5-freshness, SPEC BLD-5): the TU hashes, the
+#  link manifest beside an engine and verify - --update's object-by-object check on a stamp-current engine
 
 WIN = S.WIN
 ME = "START-SAGUARO.bat" if WIN else "./saguaro.sh"      # how this is started, for the messages
@@ -4105,17 +4107,52 @@ def engine_stamp_verdict(cfg: dict) -> tuple:
     return (verdict, target, expected)
 
 
-def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None) -> None:
+def engine_object_stamp_verdict(cfg: dict) -> tuple:
+    """(--update, PLAN-p1-bld5-freshness step 2; SPEC BLD-5) Per-object freshness of the engine a config runs: is
+    every object linked into it the one THIS tree compiles?  The tree stamp says WHICH TREE built a binary; this
+    asks the second question the 12-15 stale-object incident exposed - the link manifest beside the engine
+    (tools/stamp_link.py's, gathered at every link) names its objects, and tools/stamp.py verify recomputes each
+    one's hash from the tree, object by object.  Returns (verdict, detail):
+      ("fresh", None)       - every stamped object is the tree's: the engine is proven current, object by object;
+      ("stale", detail)     - objects are NOT the tree's: detail names them - the clean rebuild's reason;
+      ("legacy", None)      - no link manifest beside the engine: it was built before BLD-5 (or without the link
+                              launcher) - the tree stamp's answer stands, exactly as it always has;
+      ("unproven", detail)  - the manifest stamps no object: the build's stamping is broken - named, not refused;
+      ("unreadable", detail)- the manifest cannot be read - named, not refused;
+      ("unknown", None)     - the config names no engine.
+    Only "stale" takes the clean rebuild (the plan's "refuses ... on a mismatch"): the other answers leave the
+    tree stamp as the guard it already is, so a broken stamper can never trap --update in a rebuild loop."""
+    exe = cfg.get("exe")
+    if not exe:
+        return ("unknown", None)
+    mpath = ST.find_manifest(exe, search_dirs=(BUILD, BUILD / "qfn"))
+    if mpath is None:
+        return ("legacy", None)
+    verdict, stale, notes = ST.verify_manifest(mpath, ROOT)
+    if verdict == "fresh":
+        return ("fresh", None)
+    if verdict == "stale":
+        names = "; ".join(f"{Path(str(s['object'])).name}: {s['reason']}" for s in stale[:3])
+        if len(stale) > 3:
+            names += f"; +{len(stale) - 3} more"
+        return ("stale", f"{len(stale)} object(s) are not this tree's - {names}")
+    if verdict == "unreadable":
+        return ("unreadable", notes[0] if notes else f"{mpath} cannot be read")
+    return ("unproven", f"{mpath} stamps no object - the build's freshness records are missing")
+
+
+def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None, why: str | None = None) -> None:
     """--update's clean rebuild (PLAN-build-stamp-1310 item 2, UPDATE 1's "always ... never incrementally" on
-    EVERY backend): the engine is rebuilt from a clean build dir, so no object a missed dependency left stale can
-    link into it.  saguaro-qfn builds into its own build/qfn folder: that folder is moved aside, the engine
-    configured and built fresh into its place, and the folder from before deleted once the build worked (put back
-    when it did not - the update's rollback restores the engine and the stamp with it).  The top project's engines
-    share their backend's build folder (build/, build-metal/, build-sycl/), which cannot be moved aside per engine
-    without taking the others with it: they rebuild with --clean-first, which drops the target's own objects before
-    compiling.  Prints which engine and which stamps moved.  Returns None - or the source refresh's "nothing to
-    compare" answer when the install holds no build info at all (the fallback below): --update then says the engine
-    is not checked, as it always has."""
+    EVERY backend; PLAN-p1-bld5-freshness step 2 sends a stale-object engine here too, with `why` naming it): the
+    engine is rebuilt from a clean build dir, so no object a missed dependency left stale can link into it.
+    saguaro-qfn builds into its own build/qfn folder: that folder is moved aside, the engine configured and built
+    fresh into its place, and the folder from before deleted once the build worked (put back when it did not - the
+    update's rollback restores the engine and the stamp with it).  The top project's engines share their backend's
+    build folder (build/, build-metal/, build-sycl/), which cannot be moved aside per engine without taking the
+    others with it: they rebuild with --clean-first, which drops the target's own objects before compiling.
+    Prints which engine and which stamps moved (or `why`, when the rebuild is for an object, not a stamp).
+    Returns None - or the source refresh's "nothing to compare" answer when the install holds no build info at all
+    (the fallback below): --update then says the engine is not checked, as it always has."""
     meta = read_json(STAMP)
     if not meta:
         # (nothing names the compiler, the archs or llama.cpp: a clean rebuild cannot run - the source refresh's
@@ -4123,8 +4160,11 @@ def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None) -> None:
         return refresh_engine(cfg)
     old = BS.read_stamp(BUILD / f"{target}.stamp")
     old_s = (old or {}).get("stamp") or "missing"
-    say(f"  {target}: build stamp {old_s} != {expected or '(none - the engine has no record of this tree)'} - "
-        f"rebuilding it from a clean build dir ...")
+    if why:
+        say(f"  {target}: {why} - rebuilding it from a clean build dir ...")
+    else:
+        say(f"  {target}: build stamp {old_s} != {expected or '(none - the engine has no record of this tree)'} - "
+            f"rebuilding it from a clean build dir ...")
     backend = cfg.get("backend", "cuda")
     src = S.source_hash(S.ENGINE_SOURCES)
     llama = Path(meta.get("llama") or ROOT / "third_party" / "llama.cpp")
@@ -4564,7 +4604,19 @@ def do_update(a) -> int:
             #  source-hash refresh exactly as before)
             verdict, target, expected = engine_stamp_verdict(cfg)
             if verdict == "current":
-                say(f"  {target}: up to date (build stamp {expected})")
+                # (BLD-5 per-object freshness, PLAN-p1-bld5-freshness step 2: the tree stamp says WHICH tree built
+                #  this binary; the link manifest beside it says which objects are in it, and tools/stamp.py verify
+                #  recomputes each one from the tree.  An object that is not the tree's - an incremental build's
+                #  stale object, the 12-15 class - takes the same clean rebuild a differing stamp takes.  A binary
+                #  with no manifest was built before BLD-5: the tree stamp's answer stands, as it always has.)
+                ov, detail = engine_object_stamp_verdict(cfg)
+                if ov == "stale":
+                    unchecked = stamp_clean_rebuild(cfg, target, expected, why=detail)
+                else:
+                    if ov in ("unproven", "unreadable"):
+                        warn(f"  {target}: the link manifest cannot prove this engine's objects ({detail}) - the "
+                             f"build stamp is the only answer; if in doubt rebuild it ({ME} --setup --rebuild)")
+                    say(f"  {target}: up to date (build stamp {expected})")
             elif verdict == "rebuild":
                 unchecked = stamp_clean_rebuild(cfg, target, expected)   # (the no-build-info fallback's answer,
             else:                                                        #  or None: the engine was rebuilt)
