@@ -26,6 +26,7 @@ from serve.server import ByteTokenizer, Conversation, Service, StrataEngine  # n
 ROOT = Path(__file__).resolve().parents[1]
 KBT = 12672        # a position's K/V bytes, QFN Q8's own figure (12 QSA layers x 1056 B)
 CTX = 1048576      # 1M positions a slot
+GIB = 1 << 30      # (the host-RAM figures: the engine's headroom and its pinned K/V are counted in GiB)
 
 
 def vram_line(dev=0, kv_room=9_000_000_000_000, kv_ram_room=0, parked=0, kv=8_000_000_000,
@@ -492,6 +493,81 @@ class FileCacheModule(unittest.TestCase):
             else:
                 self.assertIsNone(r)                             # (Mac/Windows: omitted)
             self.assertIsNone(file_cache.resident_bytes(str(Path(d) / "gone.session")))
+
+
+class Unbacked(unittest.TestCase):
+    """PLAN-ctx-bar-unbacked: the part of the configured context the host cannot BACK now - the engine's pinned K/V
+    for every session at --max-context (its HMEM line's `whole`) against the RAM it may use (MemAvailable under the
+    cgroup limits less the 4 GiB headroom), read live on every /metrics refresh.  The width math - fits, short,
+    nothing to back, a room under the headroom - and the figures /metrics and /metrics/prometheus carry.  Fake
+    engines only, no GPU, no pack."""
+
+    def engine(self, whole=None):
+        """An engine whose HMEM line says `whole` (None: an engine that reports no whole-context figure - no elastic
+        slots, or every engine but QFN)."""
+        info = {"kv_bytes_token": KBT, "kv_resident": 0}
+        if whole is not None:
+            info["context_ram"] = {"pinned": whole // 4, "whole": whole, "slots": [whole // 4, whole // 4]}
+        return FakeEngine(multi=2, info=info, vram=[gpu_map.parse(vram_line(kv_room=1000 * CTX * KBT))])
+
+    def unbacked(self, whole, avail):
+        from unittest import mock
+        with mock.patch("serve.server.ram_available_bytes", return_value=avail):
+            return service(self.engine(whole))._context_unbacked()
+
+    def test_everything_fits_is_no_red(self):
+        """Paul's 2 x 512K on a box with the room: 17 GiB of pinned K/V against 21 GiB available (a 17 GiB room) -
+        nothing unbacked, the segment hidden."""
+        u = self.unbacked(17 * GIB, 21 * GIB)
+        self.assertEqual(u, {"bytes": 0, "need": 17 * GIB, "room": 17 * GIB})
+
+    def test_short_is_the_part_over_the_room(self):
+        """The same pair on Paul's own box: 17.02 GiB of pinned K/V against 14.82 GiB of room - the 2.2 GiB over is
+        what the host cannot back (the load check's numbers, live)."""
+        u = self.unbacked(int(17.02 * GIB), int(18.82 * GIB))
+        self.assertEqual(u["room"], int(18.82 * GIB) - 4 * GIB)
+        self.assertEqual(u["need"], int(17.02 * GIB))
+        self.assertEqual(u["bytes"], int(17.02 * GIB) - (int(18.82 * GIB) - 4 * GIB))
+        self.assertLess(u["bytes"], u["need"])              # (a part of it, never the whole)
+
+    def test_a_room_under_the_headroom_leaves_the_whole_need_unbacked(self):
+        """Less free RAM than the 4 GiB headroom: the room is 0 and the whole configured context is unbacked -
+        clamped to `need`, never past it."""
+        u = self.unbacked(9 * GIB, 2 * GIB)
+        self.assertEqual(u, {"bytes": 9 * GIB, "need": 9 * GIB, "room": 0})
+
+    def test_no_whole_context_figure_claims_nothing(self):
+        """An engine with no HMEM line (no elastic slots; every engine but QFN): no figure, no segment."""
+        self.assertIsNone(self.unbacked(None, 64 * GIB))
+        from unittest import mock
+        with mock.patch("serve.server.ram_available_bytes", return_value=64 * GIB):
+            self.assertIsNone(service(self.engine(0))._context_unbacked())
+
+    def test_no_ram_reading_claims_nothing(self):
+        from unittest import mock
+        with mock.patch("serve.server.ram_available_bytes", return_value=None):
+            self.assertIsNone(service(self.engine(9 * GIB))._context_unbacked())
+
+    def test_the_panel_and_the_metrics_carry_it(self):
+        """The Context panel's section, /metrics' context, and the Prometheus gauges - and its absence when there is
+        nothing to say (an engine without the figure, or a box whose RAM cannot be read)."""
+        from unittest import mock
+        with mock.patch("serve.server.ram_available_bytes", return_value=18 * GIB):
+            svc = service(self.engine(20 * GIB))
+            self.assertEqual(svc._engine_context([])["unbacked"],
+                             {"bytes": 6 * GIB, "need": 20 * GIB, "room": 14 * GIB})
+            m = svc.metrics()
+            json.dumps(m)
+            self.assertEqual(m["context"]["unbacked"]["bytes"], 6 * GIB)
+            text = svc.prometheus()
+        self.assertIn("# TYPE saguaro_context_unbacked_bytes gauge", text)
+        self.assertIn(f"saguaro_context_unbacked_bytes {6 * GIB}", text)
+        self.assertIn(f"saguaro_context_unbacked_need_bytes {20 * GIB}", text)
+        self.assertIn(f"saguaro_context_unbacked_room_bytes {14 * GIB}", text)
+        with mock.patch("serve.server.ram_available_bytes", return_value=64 * GIB):
+            quiet = service(self.engine(None)).prometheus()
+        self.assertNotIn("saguaro_context_unbacked", quiet)
+        self.assertNotIn("unbacked", service(self.engine(None))._engine_context([]))
 
 
 if __name__ == "__main__":
