@@ -32,6 +32,21 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   `SAGUARO_GEMM_AUTOTUNE`'s prompt buckets are the per-size place. Flash-Next's 2560-column thresholds are
   unchanged; `SAGUARO_DENSE_F32=0` or `SAGUARO_SM61_DEFAULTS=0` still turns the route off; `gemm_f32_parity`'s
   Qwen4 shape set carries the new first T per shape.
+- **Fixed: the setup could not be re-run on a single-card HIP install.** `keep_config_gpus` - the rule that keeps,
+  at a `--yes` setup again, the cards the install's config ran on - read `--gpu 0` as not given (`not
+  getattr(a, "gpu", None)`: 0 is falsy), and a single-card config's `"gpu": [0]` became `a.gpus = "0"`; the HIP
+  picker's `--gpus` branch is the split's, and it refused that with "Saguaro's HIP port runs on one GPU or splits
+  the model across two or more: --gpu 0, or --gpus 0,1,2,3" (`len(want) < 2`). Seen on a 9070 XT + iGPU box with
+  and without `--gpu 0`. `--gpu 0` now counts as given everywhere (`is not None`, not truthiness), and
+  `keep_config_gpus` keeps a single-card config as `a.gpu` (an int) and a several-card one as `a.gpus`, so the
+  install's card reaches the HIP check's lone-card branch. Also: a card that no longer drives the display (the
+  monitor moved to the iGPU) - a setup again with `--yes` keeps the old `--vram-reserve-mib` (keep_args), no
+  silent change, and the setup line says when the detected display state would now give a different reserve
+  (3072 desktop vs 512 headless) and how to apply it (`--vram-reserve-mib N`), in every setup whose keep keeps a
+  reserve (GLM, DeepSeek, ERNIE, MiniMax, Hy4-Flash, Ling). Tests: the setup again on a one-card HIP config with
+  `--yes` (no flag, and `--gpu 0`), a two-card one, and the CUDA paths unchanged (`tools/test_maya_hip`,
+  `tools/test_setup_qwen4`); the kept-reserve notice and its silence (`tools/test_setup_ds4`,
+  `tools/test_setup_mm3`, `tools/test_maya_prefill`).
 
 ### Saguaro 1.3.9 (2026-12-14)
 
