@@ -162,7 +162,6 @@ class Done:
 class LogFacts:
     def __init__(self):
         self.dones: list[Done] = []
-        self.tagged_lines = 0                  # any line carrying a [req ...] tag at all
         self.new_convs: dict[int, str] = {}    # conversation id -> client kind (from its new-conversation line)
         self.new_conv_apis: dict[int, str] = {}
         self.first_ts: float | None = None
@@ -181,7 +180,6 @@ def read_log(path: str | Path) -> LogFacts:
             rest = STAMP_RE.sub("", line, count=1).rstrip("\n")
             tag = TAG_RE.match(rest)
             if tag:
-                facts.tagged_lines += 1
                 rest = rest[tag.end():]
             m = DONE_RE.search(rest)
             if m:
@@ -411,8 +409,6 @@ def measure_one(path: str, client_log: str | None, args) -> tuple[dict | None, s
         gaps, stats = gaps_from_dones(facts.dones, args.family or family_of(p.name), finish)
         source = f"server log {p}"
         coverage = (facts.first_ts, facts.last_ts)
-        if facts.tagged_lines and not tagged:
-            notes.append("the log's tags carry no conv key (an old build?): its done lines stay unpairable")
         if facts.new_convs:
             notes.append(f"the log names {len(facts.new_convs)} new conversation(s)' clients "
                          f"({', '.join(sorted(set(facts.new_convs.values())))}) - but its conv tags are history "
