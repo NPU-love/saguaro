@@ -1139,6 +1139,25 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
     target_link_libraries(strata_prefill PRIVATE roc::rocblas)
   endif()
 
+  # BLD-4 (ARCH 13.1): the qwen4 variant of kernels.cu / gdn_chunk.cu - the kernels_qwen4.cu /
+  # gdn_chunk_qwen4.cu wrappers (deleted) were target sources here, unconditional but for gdn_chunk's CUDA
+  # gate.  With SAGUARO_NATIVE_EXPERTS off - a configuration this file supports (the guards in the MMQ section
+  # below only refuse the MMQ switches without it) - that section never runs, so the call there (after
+  # strata_prefill's SAGUARO_PREFILL_MMQ / SAGUARO_PREFILL_FUSED definitions) never happens; here the target's
+  # flags are final - those two definitions are the only flags strata_prefill ever gains after this point - so
+  # the variant reads them exactly.  The generic compiles of kernels.cu / gdn_chunk.cu reference geo_qwen4::
+  # entry points (core/kernel_geo.hpp's dispatch), which only the variant answers, whatever the
+  # native-experts setting: the undefined-symbol class 27e2a3f0a2 patched.
+  if(NOT SAGUARO_NATIVE_EXPERTS)
+    set(_strata_prefill_noexp_variant_sources src/prefill/kernels.cu)
+    if(SAGUARO_ENABLE_CUDA)
+      list(APPEND _strata_prefill_noexp_variant_sources src/prefill/gdn_chunk.cu)
+    endif()
+    saguaro_kernel_variants(TARGET strata_prefill
+        SOURCES ${_strata_prefill_noexp_variant_sources}
+        VARIANT qwen4 DEFINES SAGUARO_KGEO_QWEN4=1)
+  endif()
+
   # DFlash2 drafter tools (not built by default: cmake --build <dir> --target dflash2_parity dflash2_gemm_bench dflash2_attn_bench): the drafter against
   # the torch port on a synthetic case (needs the pack and a case file, tools/dflash2/mk_parity_case.py), and the timing of its Q8 GEMM and attention
   add_executable(dflash2_parity EXCLUDE_FROM_ALL src/core/dflash2_parity.cpp)
@@ -2831,13 +2850,19 @@ if(SAGUARO_NATIVE_EXPERTS)
   # above: strata_prefill's PUBLIC SAGUARO_PREFILL_MMQ / SAGUARO_PREFILL_FUSED definitions are part of its own
   # compile's flags, and the call reads the target's flags once, at the call.  gdn_chunk.cu is a CUDA-only
   # source (its dispatch is Volta-only), as its wrapper was; kernels.cu is in the target on every backend.
-  set(_strata_prefill_variant_sources src/prefill/kernels.cu)
-  if(SAGUARO_ENABLE_CUDA)
-    list(APPEND _strata_prefill_variant_sources src/prefill/gdn_chunk.cu)
+  # strata_prefill exists only with a GPU backend on (the block at the top of this file), while this section
+  # runs under SAGUARO_NATIVE_EXPERTS alone (ON by default): the call carries the backend condition of its
+  # own, or the CPU-only default configure fails the function's target check.  The no-native-experts
+  # configuration takes the call inside that block instead - the wrappers' old place, flags final there.
+  if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
+    set(_strata_prefill_variant_sources src/prefill/kernels.cu)
+    if(SAGUARO_ENABLE_CUDA)
+      list(APPEND _strata_prefill_variant_sources src/prefill/gdn_chunk.cu)
+    endif()
+    saguaro_kernel_variants(TARGET strata_prefill
+        SOURCES ${_strata_prefill_variant_sources}
+        VARIANT qwen4 DEFINES SAGUARO_KGEO_QWEN4=1)
   endif()
-  saguaro_kernel_variants(TARGET strata_prefill
-      SOURCES ${_strata_prefill_variant_sources}
-      VARIANT qwen4 DEFINES SAGUARO_KGEO_QWEN4=1)
   if(SAGUARO_ENABLE_HIP)
     # Optional real-model diagnostic: pass the GGUF shard containing the native PLE key.
     add_executable(hip_ple_iq4 tests/hip/ple_iq4.cpp)
