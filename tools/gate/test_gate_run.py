@@ -87,10 +87,11 @@ class GateTest(unittest.TestCase):
         real = G.tree_stamp
         G.tree_stamp = lambda: (_ for _ in ()).throw(RuntimeError("not a git repository"))
         try:
-            checks, refusals, _ = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
-                                              status_path=self.status, tree=None)
+            checks, refusals, _, tree = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
+                                                    status_path=self.status, tree=None)
         finally:
             G.tree_stamp = real
+        self.assertIsNone(tree)
         self.assertEqual([n for n, _ in refusals], ["tree stamp"])
         self.assertIn("build-stamp-1310", refusals[0][1])
         self.assertIn("fix:", refusals[0][1])
@@ -257,18 +258,19 @@ class GateTest(unittest.TestCase):
     def test_gs_checks_run_in_order_and_report_every_check(self):
         self.write_build(marker=self.tree, stamp=self.tree)
         self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
-        checks, refusals, notes = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
-                                              status_path=self.status, tree=self.tree, clocks_run=locked_ok)
+        checks, refusals, notes, tree = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
+                                                    status_path=self.status, tree=self.tree, clocks_run=locked_ok)
         self.assertEqual([n for n, _, _ in checks],
                          ["tree stamp", "clean build", "config", "gpu claim", "clock lock"])
         self.assertEqual(refusals, [])
         self.assertEqual(len(notes), 5)
+        self.assertEqual(tree, self.tree)   # F1: the resolved stamp comes back to the caller
 
     def test_gs_checks_keep_going_past_a_refusal(self):
         self.write_build(marker=self.tree, stamp=self.tree)
         self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
-        checks, refusals, _ = G.gs_checks(fake_cfg(force_config=True), "mangonel", build_dir=self.build,
-                                          status_path=self.status, tree=self.tree, clocks_run=locked_ok)
+        checks, refusals, _, _ = G.gs_checks(fake_cfg(force_config=True), "mangonel", build_dir=self.build,
+                                             status_path=self.status, tree=self.tree, clocks_run=locked_ok)
         self.assertEqual([n for n, ok, _ in checks if not ok], ["config"])
         self.assertEqual([n for n, _ in refusals], ["config"])
 
@@ -291,8 +293,22 @@ class GateTest(unittest.TestCase):
         self.assertEqual(result["host"], "mangonel")
         self.assertEqual(result["engine"], "qfn")
         self.assertEqual(len(result["config"]["sha256"]), 16)
+        self.assertEqual(result["tree_stamp"], self.tree)   # F1: the result JSON carries the stamp
         self.assertEqual([c["name"] for c in result["checks"]],
                          ["tree stamp", "clean build", "config", "gpu claim", "clock lock"])
+
+    def test_run_gate_tree_none_resolves_and_records_the_stamp(self):
+        # F1 (REVIEW-RESULT): the CLI path (main) passes no tree - the resolved stamp must still land in the
+        # result JSON, or a consumer reading result["tree_stamp"] silently gets nothing (PERF-8's audit point).
+        real = G.tree_stamp()                        # the checkout's own git-tree hash (CPU-only, in-repo)
+        self.write_build(marker=real, stamp=real)
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
+        out = WORK / "out-none"
+        ok, lines = G.run_gate("GS", "mangonel", self.make_config(), out=out, build_dir=str(self.build),
+                               status_path=self.status, tree=None, clocks_run=locked_ok)
+        self.assertTrue(ok, lines)
+        result = json.loads((out / f"gate-GS-mangonel-{G.config_hash(self.make_config())}.json").read_text())
+        self.assertEqual(result["tree_stamp"], real)
 
     def test_run_gate_refusal_writes_nothing(self):
         self.write_build(marker=self.tree, stamp=self.tree)   # no CLAIM line: the claim refuses

@@ -253,9 +253,11 @@ def clocks_refusal(cfg: dict, host: str, runner=None) -> tuple:
 def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None = None,
               tree: str | None = None, clocks_run=None, gate: str = "GS", claim_tag_override: str | None = None) -> tuple:
     """The GS checks, in PLAN-p0-gate-run item 2's order, before any measurement.  Returns (checks, refusals,
-    notes): checks is [(name, ok, detail)] for EVERY check - the detail is the refusal's words when it refuses,
-    the note when it passes (--dry-run prints all of them, PLAN item 3); refusals is [(name, why)] for the ones
-    that refuse - the gate stops there; notes are the passing checks' words (the result JSON records them).
+    notes, tree): checks is [(name, ok, detail)] for EVERY check - the detail is the refusal's words when it
+    refuses, the note when it passes (--dry-run prints all of them, PLAN item 3); refusals is [(name, why)] for
+    the ones that refuse - the gate stops there; notes are the passing checks' words (the result JSON records
+    them); tree is the checked-out tree's stamp the checks resolved (None only when the tree stamp refused, so
+    the caller records the stamp of the tree the checks actually ran against - REVIEW-RESULT F1).
     status_path None means the host's card log, STATUS_FILE (tests pass a fake).  claim_tag_override lets a
     caller that holds the cards itself (tools/release_gate.py's claim block writes "CLAIM release-gate: ...")
     name the tag its CLAIM line carries."""
@@ -277,7 +279,7 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
             add("tree stamp", False,
                 f"the checked-out tree's stamp cannot be computed: {e} - fix: run the gate from a git checkout "
                 f"(build-stamp-1310's stamp replaces this when it merges)")
-            return checks, refusals, notes
+            return checks, refusals, notes, None
     add("tree stamp", True, tree[:12])
     why = clean_build_refusal(cfg, build_dir, tree)
     add("clean build", not why, why or
@@ -288,7 +290,7 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
     add("gpu claim", not why, why or f"the {tag} line is in {status_path}")
     why, note = clocks_refusal(cfg, host, clocks_run)
     add("clock lock", not why, why or note)
-    return checks, refusals, notes
+    return checks, refusals, notes, tree
 
 
 def claim_tag(host: str, gate: str = "GS") -> str:
@@ -340,8 +342,8 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
         return False, [f"REFUSE: gate {gate} is not landed yet - {PENDING_WHY[gate]}"]
     cfg = load_config(cfg_path)
     bdir = resolve_build_dir(cfg, cfg_path, build_dir)
-    checks, refusals, notes = gs_checks(cfg, host, build_dir=bdir, status_path=status_path, tree=tree,
-                                        clocks_run=clocks_run, gate=gate, claim_tag_override=claim_tag_override)
+    checks, refusals, notes, tree = gs_checks(cfg, host, build_dir=bdir, status_path=status_path, tree=tree,
+                                              clocks_run=clocks_run, gate=gate, claim_tag_override=claim_tag_override)
     lines = []
     if arms:
         lines.append(f"NOTE: --arms {arms} - GS takes no arms; recorded for the gates that do (P1)")
