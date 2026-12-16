@@ -1,3 +1,4 @@
+// @rule LIFE-I5
 // P125v: which idle batch slot an admission beside the decoding slots takes its prefix from
 // (include/strata/program/admit_reuse.hpp): the deepest state a prompt continues from, the guards that make a
 // slot's state unusable, and what a checkpoint of a slot counts for.  The case it was written for (mangonel,

@@ -1,3 +1,5 @@
+// @rule MEM-7
+// @rule LIFE-11
 // The order of give-way under RAM pressure (include/strata/core/ram_giveback_policy.hpp, PLAN-p125y): the expert
 // RAM tier gives back its coldest experts FIRST (in steps, down to its floor), only the shortfall can take parked
 // conversations (and with a session folder, never unsaved), and the tier grows back only while the RAM is calm.

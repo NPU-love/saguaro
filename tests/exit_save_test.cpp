@@ -1,3 +1,5 @@
+// @rule PERS-4
+// @rule LIFE-15
 // tests/exit_save_test.cpp - include/maya/program/exit_save.hpp: the exit save's budget, its override, the INFO line
 // the server reads, the deadline, and the start's .tmp cleanup (CPU only).
 #include "maya/program/exit_save.hpp"

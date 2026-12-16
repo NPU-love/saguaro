@@ -237,6 +237,7 @@ class BatchAdmitFallback(unittest.TestCase):
         self.assertIn("waits for the engine's own give", src)
         self.assertIn('if finish == "vram":', src)            # (raise_bad_finish: the device-fault ends stay)
 
+    # @rule CTX-1
     def test_a_refusal_with_another_slot_decoding_waits_and_tries_a_slot_again(self):
         """With a request running the memory is coming back: the driver waits for its end (saying so), then tries a
         slot again - the prompt reads again into it - and the answer completes across both admissions, its end the
@@ -398,11 +399,16 @@ class EngineSpeaksIt(unittest.TestCase):
             self.skipTest("a host C++ compiler is needed")
         src = (ROOT / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
         classify = engine_lines.between(src, 'adm_ram = err.rfind("no RAM is left", 0) == 0;', "std::string::npos;")
-        badm = engine_lines.between(src, 'std::printf("BADM %d %d%s\\n", admit_slot, cont ? 1 : 0,',
+        badm = engine_lines.between(src, 'strata::platform::protocol_printf("BADM %d %d%s\\n", admit_slot, cont ? 1 : 0,',
                                     'adm_ram ? " ram" : adm_solo ? " solo" : "");')
         fixture = r'''
+#include <cstdarg>
 #include <cstdio>
 #include <string>
+namespace strata { namespace platform {
+void protocol_printf(const char* fmt, ...) {   // (the protocol fd's writer, stood in for by stdout: the format and its args are the engine's own)
+    va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap);
+} } }
 int main() {
     // (the engine's own errors, in the shapes copy_to_slot / the slot budget's fit answer them)
     const std::string errs[] = {

@@ -1,3 +1,5 @@
+// @rule PERS-3
+// @rule LIFE-12
 // tests/session_cap_test.cpp - the saved-conversation folder's cap, one policy for every engine
 // (include/maya/program/session_cap.hpp).  The pure rules (cap_of, plan_room, cap_setting), then one folder per
 // engine's file naming run through the same cases on real files in $TMPDIR, measured through the stat seam (file
