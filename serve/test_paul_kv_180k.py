@@ -274,9 +274,9 @@ class EngineSourcePins(unittest.TestCase):
         self.assertIn('std::getenv("SAGUARO_KV_HOST_MIB")', self.src)
         body = self.src.split("const strata::core::CtxVerdict gd = strata::core::guarantee_ctx_at_load(cf);")[1] \
                         .split("if (gd.checked && gd.fits)")[0]
-        self.assertIn("if (gd.checked && !gd.fits) {", body)
-        self.assertIn("return 1;", body)                       # (the config, not the conversation: rejected at load)
-        self.assertIn("saguaro generate: ERROR: the configured --max-context %lld is not guaranteed at load: %s - ",
+        self.assertIn("if (gd.checked && !gd.fits)", body)
+        self.assertNotIn("return 1;", body)                    # (1.3.x, Ken 12-16: a warning; the load goes on)
+        self.assertIn("saguaro generate: WARNING: the configured --max-context %lld is not guaranteed at load: %s - ",
                       body)
         self.assertIn("saguaro generate: the configured --max-context %lld is guaranteed at load: %s - ", self.src)
         self.assertIn("the context wins over the caches", self.src)     # (the rule, said both ways)

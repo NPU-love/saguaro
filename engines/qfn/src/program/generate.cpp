@@ -7683,17 +7683,16 @@ int main(int argc, char** argv) {
         if (const char* v = std::getenv("SAGUARO_KV_HOST_MIB"); v != nullptr && std::atoll(v) > 0)
             cf.pin_cap = (uint64_t) std::atoll(v) << 20;
         const strata::core::CtxVerdict gd = strata::core::guarantee_ctx_at_load(cf);
-        if (gd.checked && !gd.fits) {
+        // 1.3.x (Ken 12-16): a WARNING, not a refusal - the load goes on as in 1.3.9 (the box's RAM gives way to
+        // the conversations as they grow); the refusal + a force bypass come with 1.4's memory accounting
+        if (gd.checked && !gd.fits)
             std::fprintf(stderr,
-                         "saguaro generate: ERROR: the configured --max-context %lld is not guaranteed at load: %s - "
-                         "the box cannot hold what it is configured with, so the config is rejected here, with the "
-                         "numbers: the context it holds is %lld or less.  A conversation within --max-context is "
-                         "never refused mid-answer (RULE: the context wins over the caches); lower --max-context, "
-                         "or the conversations at once --batch/--parallel allows, or raise SAGUARO_KV_HOST_MIB when "
-                         "the cap is what binds\n",
+                         "saguaro generate: WARNING: the configured --max-context %lld is not guaranteed at load: %s - "
+                         "the box may not hold every conversation at the full context at once: it holds %lld or less "
+                         "for all of them together; the load goes on (a conversation that grows past what the RAM "
+                         "can pin then may be refused); lower --max-context or the conversations at once "
+                         "--batch/--parallel allows to make it guaranteed\n",
                          (long long) o.max_context, gd.why.c_str(), (long long) gd.ctx_fits);
-            return 1;
-        }
         if (gd.checked && gd.fits)
             std::fprintf(stderr, "saguaro generate: the configured --max-context %lld is guaranteed at load: %s - "
                                  "every conversation within it is answered, never refused for memory (RULE: the "

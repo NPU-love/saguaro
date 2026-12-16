@@ -19,8 +19,12 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.10-rc4 (unreleased)
+### Saguaro 1.3.10-rc5 (unreleased)
 
+- **Changed: a configured context the box's RAM cannot guarantee for every conversation at once is a warning at
+  load, not a refusal.** The load line gives the numbers and the context the RAM holds for all conversations
+  together; the server starts as before. Refusing such a config, with an explicit override, comes with 1.4's memory
+  accounting.
 - **Fixed: one conversation could be charged twice for VRAM** when its next turn came back for the batch slot that
   still held its last turn: the slot's old copy now gives way first (saved, then released), so a long conversation
   on a single 24 GB card keeps growing instead of being refused around 180K tokens.
