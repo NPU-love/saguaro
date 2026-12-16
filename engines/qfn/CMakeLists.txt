@@ -2133,6 +2133,11 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(idle_reclaim_test src/program/idle_reclaim_test.cpp)
   target_include_directories(idle_reclaim_test PRIVATE include)
   add_test(NAME idle_reclaim_test COMMAND idle_reclaim_test)
+  # q1-rc3-fixes: which idle conversation's VRAM gives way before a VRAM refusal, the admission's own slot
+  # included (one owner per conversation's K/V; header-only, CPU)
+  add_executable(vram_park_pick_test src/program/vram_park_pick_test.cpp)
+  target_include_directories(vram_park_pick_test PRIVATE include)
+  add_test(NAME vram_park_pick_test COMMAND vram_park_pick_test)
   # PLAN-no-hard-stalls step 2: the batch stall detector's policy - the bar's parsing and the one-line-per-stall
   # decision (header-only, CPU)
   add_executable(stall_watch_test src/program/stall_watch_test.cpp)

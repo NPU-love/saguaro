@@ -138,6 +138,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/program/slot_idle.hpp"
 #include "strata/program/slot_budget_order.hpp"   // PLAN-p40-slot-budget-order: the give decision the load-time budget shrink waits on
 #include "strata/program/idle_reclaim.hpp"
+#include "strata/program/vram_park_pick.hpp"   // q1-rc3-fixes: the admission's own slot gives way (one owner)
 #include "strata/program/eidle_park.hpp"
 #include "strata/program/split_rules.hpp"
 #include "strata/program/vram_live.hpp"
@@ -16846,6 +16847,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::fflush(stdout);
         };
         int admit_slot = -1;               ///< the slot the request being read will continue in (BGEN)
+        // q1-rc3-fixes: whether vram_reclaim may park admit_slot's kept conversation (set only around the
+        // request's first VRAM fit, before any source is copied or the slot's pregrow starts)
+        strata::program::AdmitGive admit_give = strata::program::AdmitGive::Never;
         int adm_fill = -1;                 ///< the slot adm_prepare is backing and filling: a window ending meanwhile must not trim it
         long long admit_max_new = 0;
         auto batch_on = [&] { for (const BSlot& b : bs) if (b.active) return true; return false; };
@@ -17797,6 +17801,18 @@ vs.d_skip_usage = gs.d_skip_usage;
                     strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
                     if (fresh_room(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16)) > 0 &&
                         strata::core::session_vram_fit(u, cells, rope_cells)) continue;
+                    // q1-rc3-fixes: the admission's slot keeping a dead copy of this conversation gives it up before
+                    // the expert cache gives (one owner; the cache's experts are not traded for a copy being replaced)
+                    if (vram_reclaim && admit_give == strata::program::AdmitGive::First) {
+                        admit_give = strata::program::AdmitGive::Only;
+                        const int r = vram_reclaim(k, -1);
+                        admit_give = strata::program::AdmitGive::First;
+                        if (r == 0) {
+                            strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
+                            (void) fresh_room(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16));
+                            if (strata::core::session_vram_fit(u, cells, rope_cells)) continue;
+                        }
+                    }
                     if (give_on && gv[k].lo > 0) {
                         strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
                         give(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16), 0);
@@ -17814,6 +17830,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                         strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
                         (void) fresh_room(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16));
                         fit = strata::core::session_vram_fit(u, cells, rope_cells);
+                        if (!fit && give_on && gv[k].lo > 0) {   // (q1-rc3-fixes: the park's room plus the cache's)
+                            strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
+                            give(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16), 0);
+                            fit = strata::core::session_vram_fit(u, cells, rope_cells);
+                        }
                     }
                     if (!fit) return false;
                 }
@@ -24535,15 +24556,18 @@ vs.d_skip_usage = gs.d_skip_usage;
                 share_live || cy_held_n > 0 || pipe_inflight()) return 2;
             // the idle conversation used longest ago that holds VRAM on the short card (a slot holding host copies
             // only has no ring to park - that conversation is ram_reclaim's)
-            int j = -1;
+            // q1-rc3-fixes: the admission's own slot is a candidate too (admit_give): Paul's rc3 refusal was ONE
+            // conversation charged twice - slot 0 kept turn N's ring while turn N+1, admitted back into slot 0, was
+            // fitted on the solo session - and this loop skipped slot 0 as the admission's slot (vram_park_pick.hpp)
+            std::vector<strata::program::ParkCand> pc(bs.size());
             for (int b = 0; b < (int) bs.size(); ++b) {
                 const BSlot& sl = bs[(size_t) b];
-                if (b == keep || b == admit_slot || sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||
-                    adm_paused[(size_t) b] || adm_reading == b || adm_stop_of[(size_t) b] != nullptr)
-                    continue;
-                const bool holds = bslot_ss[k][(size_t) b]->slot_cells > 1;   // (a resting slot's ring is already at 1)
-                if (holds && (j < 0 || sl.t0 < bs[(size_t) j].t0)) j = b;
+                pc[(size_t) b].busy = sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||
+                                      adm_paused[(size_t) b] || adm_reading == b || adm_stop_of[(size_t) b] != nullptr;
+                pc[(size_t) b].holds = bslot_ss[k][(size_t) b]->slot_cells > 1;   // (a resting slot's ring is already at 1)
+                pc[(size_t) b].t0 = std::chrono::duration<double>(sl.t0.time_since_epoch()).count();
             }
+            const int j = strata::program::vram_park_pick(pc, keep, admit_slot, admit_give);
             if (j < 0) return 1;
             BSlot& sj = bs[(size_t) j];
             const size_t held = sj.ids.size();
@@ -24568,7 +24592,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                          (double) strata::core::qsa_kv_host_bytes() / 1073741824.0);
             std::printf("BIDLE %d\n", j);   // (the server: the slot holds nothing now)
             std::fflush(stdout);
-            for (size_t q = 0; q < bslot_ss.size(); ++q) elastic_idle(q, true, -1);   // (the caches take it back, refilled)
+            // q1-rc3-fixes: settle only - may_give would hand the freed chunks straight back to the expert cache
+            // (elastic_idle's take_back) before the caller's fit retries, and the fit would fail again
+            for (size_t q = 0; q < bslot_ss.size(); ++q) elastic_idle(q, false, -1);
             return 0;
         };
         struct RamReclaimScope {   // (its captures end with this scope)
@@ -24814,6 +24840,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 return 1;
             }
             admit_slot = -1;
+            admit_give = strata::program::AdmitGive::Never;
             park_busy = false;
             req_pcie_hold = false;   // PLAN-solo-loop-removal step 3: each request starts without a held share (the GEN setup may set it)
             if (!adm_direct && (line.rfind("BGEN ", 0) == 0 || line.rfind("BGENI ", 0) == 0)) {
@@ -25547,7 +25574,18 @@ vs.d_skip_usage = gs.d_skip_usage;
             // need, once, at the start of the read); the RoPE rows are NOT - they are backed for the positions in
             // use plus the reply's ahead-step (the same rule and the same kSoloPinAhead the host copies use,
             // `solo_pin`), so a max_new that runs to the end of a 1M context does not pin the whole RoPE table.
-            if (solo_vram_fit && !solo_vram_fit(std::min<int64_t>(o.max_context, n + max_new + 64), solo_pin)) {
+            // q1-rc3-fixes (one owner per conversation's K/V): the admission's slot may keep this conversation's last
+            // turn; the hand-off overwrites it, so it may give way to this fit - first when it is not the prompt's
+            // source, else last (saved first).  Only here: before any source copy and before the slot's pregrow.
+            if (solo_vram_fit && admit_slot >= 0 && admit_slot < (int) bs.size()) {
+                const BSlot& as = bs[(size_t) admit_slot];
+                bool src = as.partial || (as.cached && strata::program::starts_prompt(ids, as.ids));
+                for (const ConvCheckpoint& c : as.checks) src = src || strata::program::starts_prompt(ids, c.ids);
+                admit_give = src ? strata::program::AdmitGive::Last : strata::program::AdmitGive::First;
+            }
+            const bool solo_fits = !solo_vram_fit || solo_vram_fit(std::min<int64_t>(o.max_context, n + max_new + 64), solo_pin);
+            admit_give = strata::program::AdmitGive::Never;
+            if (!solo_fits) {
                 strata::core::device_fatal_if_sticky("solo_vram_fit before the request");   // P125z, as above
                 std::printf("ERR no VRAM is left for this request's context (%lld tokens)\n", (long long) (n + max_new));
                 continue;

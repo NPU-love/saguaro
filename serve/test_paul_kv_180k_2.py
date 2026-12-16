@@ -415,7 +415,7 @@ class EngineSourcePins(unittest.TestCase):
         i_trim = body.find("(void) strata::core::session_slot_fit(u, 1, true);")
         i_zero = body.find("strata::core::session_zero(u, g, nullptr, nullptr);")
         i_bidle = body.find('std::printf("BIDLE %d\\n", j);')
-        i_refill = body.find("elastic_idle(q, true, -1);")
+        i_refill = body.find("elastic_idle(q, false, -1);")   # (q1-rc3-fixes: settle only, no take-back)
         self.assertGreater(i_save, 0)
         self.assertLess(i_save, i_trim)           # (saved before it is parked: no loss)
         self.assertLess(i_trim, i_zero)
@@ -429,10 +429,11 @@ class EngineSourcePins(unittest.TestCase):
         a host-copy-only slot has no VRAM to give); a read or window in flight answers 2 - not now."""
         body = self.src.split("vram_reclaim = [&](size_t k, int keep) -> int {")[1] \
                         .split("struct RamReclaimScope")[0]
-        self.assertIn("if (b == keep || b == admit_slot || sl.active || sl.reading || sl.partial || "
-                      "adm_queued[(size_t) b] ||", body)
-        self.assertIn("const bool holds = bslot_ss[k][(size_t) b]->slot_cells > 1;", body)
-        self.assertIn("if (holds && (j < 0 || sl.t0 < bs[(size_t) j].t0)) j = b;", body)
+        # (q1-rc3-fixes: the choice moved to vram_park_pick.hpp - the admission's own slot is a candidate too,
+        #  serve/test_paul_kv_rc3.py)
+        self.assertIn("pc[(size_t) b].busy = sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||", body)
+        self.assertIn("pc[(size_t) b].holds = bslot_ss[k][(size_t) b]->slot_cells > 1;", body)
+        self.assertIn("const int j = strata::program::vram_park_pick(pc, keep, admit_slot, admit_give);", body)
         self.assertIn("if (conc_serving || in_prompt_read || adm_active ||", body)
         self.assertIn("share_live || cy_held_n > 0 || pipe_inflight()) return 2;", body)
         # the declaration beside ram_reclaim's, with the same 0/1/2 contract
