@@ -668,7 +668,7 @@ def main() -> int:
         else:
             results.append(True)
             print('PASS refusals: no EngineOutOfVram / EngineOutOfRam / "no free memory" / "could not hold" '
-                  "/ slot-budget / BADM-ram-solo line over the whole run", flush=True)
+                  "/ slot-budget / BADM-ram-solo / DS4-GLM elastic line over the whole run", flush=True)
     except Exception as e:   # noqa: BLE001 - the run's own failure is the step's verdict
         results.append(False)
         print(f"FAIL run: {type(e).__name__}: {e}")

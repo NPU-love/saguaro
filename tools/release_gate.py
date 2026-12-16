@@ -1095,15 +1095,29 @@ exit 0
 # exceptions, serve/qfn_engine.py; "no free memory" - the no-VRAM end's wording, qfn_engine.py:389; "could not
 # hold" - the slot's admission-failure line, generate.cpp:28836), the engine's refusal reasons ("no RAM is
 # left" / "no VRAM is left" - generate.cpp:18178's err texts and qfn_engine.py's RAM_SHORT / VRAM_SHORT), the
-# slot budget's line (the RCA's, generate.cpp:18178), and BADM with a memory-refusal marker ("BADM <slot> 0
+# slot budget's line (the RCA's, generate.cpp:18178), BADM with a memory-refusal marker ("BADM <slot> 0
 # ram" / "BADM <slot> 0 solo" - generate.cpp:29078's rule: a memory refusal always says solo or ram; a bare
-# BADM 0 is the request ending as the engine said - a device refusal, nonfinite - and is not one).
+# BADM 0 is the request ending as the engine said - a device refusal, nonfinite - and is not one), and - the
+# plan p0-gm-per-engine item 3: any refusal within max_context fails the step on EVERY production engine -
+# GLM's elastic refusal ("glm elastic: CUDA<n> context budget (<n> MB) has no room for another conversation's
+# state", glm_multi.cu:849, and its "no expert slots left to give a context" err, :570 - the lines that stand
+# after paul-kv-giveway-164k-2's item E too, which only steps the pool down to its working minimum before it;
+# the give-down line itself - "the expert cache gives down to its working minimum" - is the cache yielding,
+# not a refusal, and stays out: the refusal that follows names itself), and item E's own last-resort refusals
+# on DS4 and GLM ("the expert cache beyond the load's take room gave all it can" - ds4_model.cu's
+# el_deep_take; "the expert pool gave all it can" - glm_multi.cu's pool_give; b2c4736473, merged in the
+# 1.3.10 rc - "gave all it can" names both).  The resident-budget's "has no room for any tier" line
+# (generate.cpp:7747) stays clean, as does DS4's load-time "has no room for its parts" (ds4_model.cu:8689 -
+# a load error the step's server-start fails on, not a request refusal).
 LONGCTX_REFUSAL_RE = re.compile(
     r"EngineOutOfVram|EngineOutOfRam"
     r"|no free memory"
     r"|could not hold"
     r"|no RAM is left|no VRAM is left"
     r"|the slot budget \(SAGUARO_ELASTIC_SLOTS_MIB\) has no room"
+    r"|has no room for another conversation's state"
+    r"|no expert slots left to give a context"
+    r"|gave all it can"
     r"|BADM \d+ 0 (?:ram|solo)\b")
 
 
@@ -1149,11 +1163,18 @@ def longctx_needle_verdict(finish, tokens, max_tokens, answer, needle) -> str | 
 
 # The restore's own evidence (the post-restart turn's lines): the engine's per-request context source
 # (generate.cpp:26034's "INFO ctx_source=...", disk / ram - gpu is the live session, not a restore), the
-# session folder's restore event, the conversation cache's own line, and the server's read-back lines
-# (qfn_engine.py:870's "reading ... back from disk", vision_smoke's check_disk anchors).  A turn with none of
-# them re-read the prompt from 0 - the restore path never ran, and the RCA's failure lives in it.
+# session folder's restore event, the conversation cache's own line, the server's read-back lines
+# (qfn_engine.py:870's "reading ... back from disk", vision_smoke's check_disk anchors), and - the plan
+# p0-gm-per-engine item 3, the GM gate on every production engine - DS4's slot keep taking a conversation back
+# ("saguaro ds4 slots: took back a <n>-token conversation from ...", ds4_main.cpp's note: its stderr line and
+# its "NOTE sessions:" line, which the server echoes) and GLM's slot take from disk ("glm slots: fast take
+# <n> positions, ..." - glm_fast_path.cu; the RAM move, "fast take <n> positions from RAM", is not a restore
+# of a saved conversation and stays out).  A turn with none of them re-read the prompt from 0 - the restore
+# path never ran, and the RCA's failure lives in it.
 LONGCTX_RESTORE_RE = re.compile(r"ctx_source=(?:disk|ram)\b|sess_event=restored|conversation cache: restored"
-                                r"|back from disk|read back a saved conversation")
+                                r"|back from disk|read back a saved conversation"
+                                r"|took back a \d+-token conversation"
+                                r"|glm slots: fast take \d+ positions(?! from RAM)")
 
 
 def longctx_restore_lines(text: str) -> list:

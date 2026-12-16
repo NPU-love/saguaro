@@ -1283,7 +1283,8 @@ class LongCtxParsing(unittest.TestCase):
     refusal words the plan names, the engine's own admission-failure lines (generate.cpp:18178's err texts,
     :28836's could-not-hold line, BADM with its ram/solo marker per :29078's rule), the 1.3.4 bug's shape (a
     budget refusal ending a request with its one token and finish length - test_batch_admit_fallback.py's
-    words), the needle (truncation's detector) and the restore's own evidence."""
+    words), the needle (truncation's detector), the restore's own evidence, and - the plan p0-gm-per-engine
+    item 3, the GM gate on every production engine - the DS4/GLM refusal and restore lines."""
 
     # ref/RCA-paul-164k-20261215.md's recorded lines, verbatim (the 12-15 16:26-18:14 PST run on Paul's P40):
     PAUL_LINES = [
@@ -1332,7 +1333,37 @@ class LongCtxParsing(unittest.TestCase):
             "took the serve thread 5.0 ms\n"
             "saguaro generate: session is up (engine 0.1.66)\n"
             "saguaro generate: resident budget: this 24.00 GiB host has no room for any tier beside the "
-            "weights - parking what it can")
+            "weights - parking what it can\n"
+            "the experts' VRAM: member 0 of group 0 (CUDA0) has no room for its parts\n"
+            "saguaro ds4 slots: the copy tier's slot table has no room reserved for its taken experts - they "
+            "compute from the file\n"
+            "glm slots: fast save 164374 positions to RAM, 12.00 GB - parts copied at once in 10 ms")
+        self.assertEqual(clean, [])
+
+    def test_the_ds4_glm_refusal_lines_fail_it(self):
+        """The plan p0-gm-per-engine item 3: any refusal within max_context fails the step on every production
+        engine - GLM's elastic refusals (glm_multi.cu:849's budget line and :570's no-slots err, the lines
+        that stand after item E too), item E's last-resort refusals on DS4 and GLM (b2c4736473: "the expert
+        cache beyond the load's take room gave all it can" / "the expert pool gave all it can" - the 1.3.10
+        rc's, named here so the parser catches them the day they land).  The give-down line - the cache
+        yielding to its working minimum - is not a refusal and stays clean."""
+        bad = RG.longctx_refusal_lines(
+            "glm elastic: CUDA0 context budget (16384 MB) has no room for another conversation's state\n"
+            "glm elastic: CUDA0 context budget (16384 MB) has no room for another conversation's state "
+            "(the expert pool gave all it can)\n"
+            "saguaro ds4: elastic: the experts' VRAM is short - the expert cache beyond the load's take room "
+            "gave all it can\n"
+            "glm elastic: CUDA1 no expert slots left to give a context (164374 MiB asked, 0 MiB given, every "
+            "expert slot given - the pool is at its working minimum)")
+        self.assertEqual(len(bad), 4)
+        joined = "\n".join(bad)
+        self.assertIn("has no room for another conversation's state", joined)
+        self.assertIn("no expert slots left to give a context", joined)
+        self.assertIn("gave all it can", joined)
+        clean = RG.longctx_refusal_lines(
+            "glm elastic: CUDA0: the contexts' budget is short - the expert cache gives down to its working "
+            "minimum: the 4 slots a layer it kept (a route's experts and the spares) compute from the RAM "
+            "tier or the file now")
         self.assertEqual(clean, [])
 
     def test_the_disguised_refusal(self):
@@ -1362,16 +1393,24 @@ class LongCtxParsing(unittest.TestCase):
     def test_the_restore_evidence(self):
         """The post-restart turn's own lines: the engine's ctx_source=disk/ram (generate.cpp:26034), the
         session folder's restore event, the cache's line, the server's read-back lines (qfn_engine.py:870,
-        vision_smoke's check_disk anchors).  ctx_source=gpu is the live session - not a restore."""
+        vision_smoke's check_disk anchors), and - the plan p0-gm-per-engine item 3 - DS4's slot keep taking a
+        conversation back (ds4_main.cpp's note: stderr and the NOTE the server echoes) and GLM's slot take
+        from disk (glm_fast_path.cu).  ctx_source=gpu is the live session - not a restore; GLM's take from
+        RAM is not a restore of a saved conversation."""
         got = RG.longctx_restore_lines(
             "INFO ctx_source=disk ctx_reused=163000 ctx_prompt=164374\n"
             "INFO sess_event=restored sess_tokens=164374 sess_bytes=1 sess_ms=1234.0 sess_why=request\n"
             "conversation cache: restored 164374 tokens (live) in 1.2 s\n"
             "reading conv 3 back from disk (1.2 s)\n"
-            "read back a saved conversation from the session folder")
-        self.assertEqual(len(got), 5)
+            "read back a saved conversation from the session folder\n"
+            "saguaro ds4 slots: took back a 164374-token conversation from disk (12.3 s); 512 new tokens to read\n"
+            "[saguaro] sessions: took back a 164374-token conversation from disk (12.3 s)\n"
+            "glm slots: fast take 164374 positions, 12.00 GB - read and copied at once in 900 ms (cuda)")
+        self.assertEqual(len(got), 8)
         self.assertEqual(RG.longctx_restore_lines("INFO ctx_source=gpu ctx_reused=163000 ctx_prompt=164374\n"),
                          [])
+        self.assertEqual(RG.longctx_restore_lines(
+            "glm slots: fast take 164374 positions from RAM, 12.00 GB - parts copied at once in 10 ms\n"), [])
 
 
 class TagRules(unittest.TestCase):
