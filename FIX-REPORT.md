@@ -1,16 +1,16 @@
 # FIX-REPORT.md - p0-agent-gaps: the review's findings, mapped to what changed or why not
 
-Input: REVIEW-RESULT.md (verdict FIX-FIRST, tenth cycle, review of HEAD f5d4353155; the review's own commit is
-e607961650) over `git diff 03991d8aa7260178d0bd328d8dad13b285ba5427..HEAD`. This pass ran unattended inside the
+Input: REVIEW-RESULT.md (verdict FIX-FIRST, eleventh cycle, review of HEAD 7dcf16bf0b; the review's own commit is
+45e08287ff) over `git diff 03991d8aa7260178d0bd328d8dad13b285ba5427..HEAD`. This pass ran unattended inside the
 worktree. The review found ONE FIX-FIRST (the carried, structurally manager-resolvable FIX-FIRST-1 - plan item
 3's production run + numbers, deferred by the coder), NO new finding at any severity, and the carried INFO-1/2/3/4/6
-each explicitly "no action owed" with reasons re-checked by the review. This pass therefore changed no code and
-no test: it re-verified FIX-FIRST-1's every leg in-worktree (several live, below), re-ran the plan's named test
-module, and routes FIX-FIRST-1 to the manager exactly as the review scoped it ("Disposition is the manager's in
-one step"; "Nothing further is owed coder-side"). FIX-FIRST-1 is not changeable coder-side: the run it requires
-is a read of a path the run rules forbid (refused AND run-ending), and the review agrees the conflict is only the
-manager's to resolve. No GPU, no engine build, no nvidia-smi; nothing read, listed or written outside the
-worktree; temp files under scratch/.
+each explicitly "no action owed, reasons standing". This pass therefore changed no code and no test: it re-verified
+FIX-FIRST-1's every leg in-worktree (several live, below), re-ran the plan's named test module, and routes
+FIX-FIRST-1 to the manager exactly as the review scoped it ("Disposition is the manager's in one step"; "Nothing
+further is owed coder-side"). FIX-FIRST-1 is not changeable coder-side: the run it requires is a read of a path the
+run rules forbid (refused AND run-ending), and the review agrees the conflict is only the manager's to resolve. No
+GPU, no engine build, no nvidia-smi; nothing read, listed or written outside the worktree; temp files under
+scratch/.
 
 ## FIX-FIRST-1 - plan item 3's production run and numbers: NOT CHANGED HERE, the deferral stands, the manager disposes it in one step
 
@@ -26,14 +26,16 @@ What stands in the way - every leg re-verified live in this pass, not trusted fr
   (REPORT-rc1-soak-paul.md) and tools/qwen4/test_ckpt_reuse_bench.py's docstring record the identical conflict
   and the identical routing.
 - **No copy of the log in the worktree or git history** (re-run this pass): `git log --all --diff-filter=A
-  --name-only -- '*.log'` adds only bench/results/*, docs/bench-results/*, ref/card-*.log, top-level
-  CARD-*.log and serve/testdata/load-*.log - no production log; no `*turns*.jsonl` anywhere in the tree except
-  this pass's own scratch/ synthetic (scratch/agent-gaps/qwen4-turns.jsonl, a test artifact).
+  --name-only -- '*.log'` adds only bench/results/*, docs/bench-results/*, ref/card-*.log, top-level CARD-*.log,
+  serve/testdata/load-*.log and the tools/card_tests console logs - no production log;
+  `git log --all --diff-filter=A --name-only -- '*turns*.jsonl*'` is empty over all history; an on-disk find over
+  the tree shows only the testdata load logs, the card_tests console logs and this task's own scratch/agent-gaps/
+  synthetics (test artifacts, gitignored).
 - **Caveat (a): even with access, the .log would refuse rc 2 on this build** (re-pinned live at HEAD):
   `grep -c logctx.begin serve/server.py` is 0 (re-run this pass) and `git log --first-parent -S logctx.begin --
   serve/server.py` is empty, so this build writes no `[req conv slot]` tags. Both real fixtures re-run through
   the tool this pass, each refused rc 2 with accurate turn-records guidance and never a guessed pairing:
-  serve/fixtures/mangonel-p124q-refusals.txt (2 done lines, 0 conv-tag matches) and
+  serve/fixtures/mangonel-p124q-refusals.txt (2 done lines, 0 conv matches) and
   serve/fixtures/qwen4-batch-reads-20261205.txt (0 done lines); stderr names the missing logctx.begin() wiring
   and points at `<stem>-turns.jsonl`.
 - **Caveat (b): the numbers can only come from `<stem>-turns.jsonl`**, which needs `"turn_log": true`
@@ -46,7 +48,7 @@ client log, mortar, and the pooled one-window run D-027 wants), or accept the ho
 tool prints the numbers AND the proposed recent_s (the pooled p90 rounded up to 30 s) when it runs. Nothing
 further is owed coder-side (the review says so verbatim), no substitute was invented (fixture or synthetic
 numbers as the run's would be false), and no PLAN-UPDATE/RCA was created to waive the item (re-verified this
-pass: `git ls-files | grep -iE 'PLAN-UPDATE|RCA'` is empty, none on disk either) - correct per the binding rule
+pass: `git ls-files | grep -icE 'PLAN-UPDATE|RCA'` is 0, none on disk either) - correct per the binding rule
 (REVIEW-BRIEF.md:11).
 
 ## Carried INFO items - no action owed, per the review; nothing cheap to change, reasons standing
@@ -63,7 +65,7 @@ pass: `git ls-files | grep -iE 'PLAN-UPDATE|RCA'` is empty, none on disk either)
 - **INFO-4** (kind_from_ua's deviations from logctx.client_kind): no fix made - the review rules them "the
   plan's ask and disclosed" (+hermes; Mozilla -> web-ui since the log carries no Referer), and the uniform
   `[:24]` matches logctx.py's truncation, pinned at test:141.
-- **INFO-6** (the FIX-REPORT.md overwrite each cycle): followed - this file overwrites the ninth-cycle version,
+- **INFO-6** (the FIX-REPORT.md overwrite each cycle): followed - this file overwrites the tenth-cycle version,
   the house per-task pattern; old content recoverable in git.
 
 ## What this pass changed
@@ -72,10 +74,12 @@ Nothing in code, tests or reports besides this file. Concretely:
 
 - Re-verified every leg of FIX-FIRST-1 live in-worktree (commands above): logctx.begin absent from
   serve/server.py at HEAD, first-parent pickaxe empty, no production *.log in history, no turns file in the
-  tree, both real fixtures refused rc 2 with the turn-records guidance, no PLAN-UPDATE/RCA on disk or tracked.
+  tree or history, both real fixtures refused rc 2 with the turn-records guidance, no PLAN-UPDATE/RCA on disk
+  or tracked.
 - Re-ran the plan's one named test module, one at a time, CPU only, temp files under scratch/:
-  `TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest tools.test_agent_gaps` - Ran 24, OK (0.043 s).
-- `py_compile` clean on tools/measure/agent_gaps.py, tools/measure/__init__.py, tools/test_agent_gaps.py.
+  `TMPDIR=scratch /opt/llm/saguaro/.venv/bin/python -m unittest tools.test_agent_gaps` - Ran 24, OK (0.041 s).
+- `py_compile` clean on tools/measure/agent_gaps.py, tools/measure/__init__.py, tools/test_agent_gaps.py;
+  `--help` rc 0.
 
 No commit other than this FIX-REPORT.md is in the pass; no test changed or weakened; serve/ and engines/
 untouched, so serve/qfn_engine.py (the generated file) was never engaged and the feature-OFF tree is
