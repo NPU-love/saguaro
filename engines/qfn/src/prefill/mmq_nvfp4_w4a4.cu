@@ -2,8 +2,10 @@
 //
 // RTX 50's FP4 MMA exists only in the arch-specific target (sm_120a), so this is the one translation unit CMake
 // builds with 12x -> 12xa (strata_mmq_w4a4); everything else, the default NVFP4 path included, keeps the plain
-// architectures and runs on every Blackwell card (sm_121 too). Here mmq.cuh's NVFP4 tile loader and quantize.cu's
-// FP4 activation quantizer see BLACKWELL_MMA_AVAILABLE together - they must agree on the activations' layout.
+// architectures and runs on every Blackwell card (sm_121 too). mmq.cuh's NVFP4 tile loader and the FP4 activation
+// quantizer must agree on the activations' layout - both see BLACKWELL_MMA_AVAILABLE from mmq.cuh under the same
+// 12xa compile: the quantizer (quantize.cu) is this target's second object, compiled by saguaro_kernel_variants()
+// under the same renames (BLD-4: no #include of a source), and quantize.cuh below declares its entry points.
 // Their non-static symbols are renamed so they cannot fold with strata_mmq's plain-arch copies.
 #include "common.cuh"
 
@@ -15,7 +17,7 @@
 #define quantize_scatter_mmq_fp4_cuda strata_w4a4_quantize_scatter_mmq_fp4_cuda
 #define quantize_mmq_fp4_cuda strata_w4a4_quantize_mmq_fp4_cuda
 #include "mmq.cuh"
-#include "quantize.cu"
+#include "quantize.cuh"
 
 DECL_MMQ_CASE(GGML_TYPE_NVFP4);
 

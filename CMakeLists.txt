@@ -2388,17 +2388,14 @@ if(MAYA_NATIVE_EXPERTS)
     set_source_files_properties(src/kernels/cpu/iq_avx512_one.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
     # (the second-generation IQ2 rows: VEX encodings throughout - without /arch the compiler's own SSE code beside
     #  them cost a third of their speed on Golden Cove.  Their AVX-512 forms are compiled on their own under
-    #  /arch:AVX512 (the *_z.cpp files, MAYA_IQV_SPLIT): under /arch:AVX2 they ran at about half their speed, so the
-    #  CPU's pick took AVX2 forms that lose once every thread runs - Windows decode -40% on a 48-thread Xeon, #1235.
-    #  The caller runs each form only where the CPU takes it)
-    target_sources(maya_kernels_cpu PRIVATE src/kernels/cpu/iq2v_rows_z.cpp src/kernels/cpu/iq3v_rows_z.cpp)
+    #  /arch:AVX512 (saguaro_kernel_variants' avx512 variant below, MAYA_IQV_SPLIT): under /arch:AVX2 they ran at
+    #  about half their speed, so the CPU's pick took AVX2 forms that lose once every thread runs - Windows decode
+    #  -40% on a 48-thread Xeon, #1235.  The caller runs each form only where the CPU takes it)
     set_source_files_properties(src/kernels/cpu/iq2v_rows.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:strict"
                                 COMPILE_DEFINITIONS "MAYA_IQV_SPLIT=1")
-    set_source_files_properties(src/kernels/cpu/iq2v_rows_z.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/fp:strict")
     # (the second-generation IQ3_XXS / IQ4_XS / 4-bit IQ2_XXS rows: the same, for the same reason)
     set_source_files_properties(src/kernels/cpu/iq3v_rows.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:strict"
                                 COMPILE_DEFINITIONS "MAYA_IQV_SPLIT=1")
-    set_source_files_properties(src/kernels/cpu/iq3v_rows_z.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/fp:strict")
   elseif(MAYA_CPU_X86)
     # (the second-generation IQ2 / IQ3 rows: each function's instruction set its own, no contraction; run only
     #  where the caller's CPU check says so - saguaro-hy4's src/hy4/ds4/ds4_iq_cpu.cpp)
@@ -2420,6 +2417,36 @@ if(MAYA_NATIVE_EXPERTS)
   endif()
   target_link_libraries(maya_kernels_cpu PUBLIC ggml-cpu ggml-base)
   target_compile_definitions(maya_kernels_cpu PUBLIC MAYA_NATIVE_EXPERTS=1)
+  if(MAYA_CPU_X86 AND MSVC)
+    # BLD-4 (SPEC S-18, ARCH 13.1, PLAN-migration P1 item 10): the AVX-512 forms' own compile - the *_z.cpp
+    # wrappers (deleted) were the base .cpp under IQ?V_PART=2 and /arch:AVX512; saguaro_kernel_variants()
+    # (engines/qfn/cmake/, included below for the pool's use) compiles each base under its PART=2 define instead,
+    # a variant object beside the target's own.  COPY_SOURCES: the bases' /arch:AVX2 is a source-file property
+    # (above), a source-file property has no per-target scope, and CMake puts those after the target's options -
+    # a same-file variant would compile the AVX-512 forms under /arch:AVX2 (cl takes the last /arch).  The
+    # variant compiles a build-tree copy (add_custom_command, the base its full DEPENDS - BLD-1's shape) carrying
+    # no per-file properties, and its OPTIONS name the ISA exactly as the wrappers' property did.  clang-cl:
+    # /arch:AVX512 leaves VNNI/VBMI off there, so the variant carries the same /clang: feature flags the
+    # clang-cl block below adds to a file with the /arch:AVX512 property (the copies live in the build tree,
+    # outside that block's glob).  Called after the links and MAYA_NATIVE_EXPERTS: the call reads the target's
+    # flags once, at the call.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/engines/qfn/cmake/saguaro_kernel_variants.cmake)
+    if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      set(_maya_iqv_z_opts "/arch:AVX512;/fp:strict;/clang:-mavx512f;/clang:-mavx512bw;/clang:-mavx512vl"
+                           "/clang:-mavx512dq;/clang:-mavx512vnni;/clang:-mavx512vbmi;/clang:-mavx512vpopcntdq"
+                           "/clang:-mbmi2;/clang:-mf16c;/clang:-mfma")
+    else()
+      set(_maya_iqv_z_opts "/arch:AVX512;/fp:strict")
+    endif()
+    saguaro_kernel_variants(TARGET maya_kernels_cpu
+        SOURCES src/kernels/cpu/iq2v_rows.cpp
+        VARIANT avx512 DEFINES IQ2V_PART=2 OPTIONS ${_maya_iqv_z_opts}
+        COPY_SOURCES)
+    saguaro_kernel_variants(TARGET maya_kernels_cpu
+        SOURCES src/kernels/cpu/iq3v_rows.cpp
+        VARIANT avx512 DEFINES IQ3V_PART=2 OPTIONS ${_maya_iqv_z_opts}
+        COPY_SOURCES)
+  endif()
   # DeepSeek's DSpark markov head as Q8_0 blocks (DS4_MARKOV_Q8, src/ds4/ds4_markov_q8.hpp) byte for byte against
   # ggml's quantize_row_q8_0_ref, a head group member's rows against the whole head's (no GPU)
   add_executable(ds4_markov_q8_test tests/ds4_markov_q8_test.cpp)

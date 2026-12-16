@@ -690,7 +690,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
                           src/kernels/cuda/rope.cu
                           src/kernels/cuda/sampler.cu
                           src/kernels/cuda/s2_gemv_q8.cu
-    src/kernels/cuda/s2_expert_grouped.cu src/kernels/cuda/s2_expert_grouped_qwen4.cu
+    src/kernels/cuda/s2_expert_grouped.cu
                           src/kernels/cuda/shared_expert.cu
                           src/kernels/cuda/gr.cu
                           src/kernels/cuda/gdn.cu
@@ -709,7 +709,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
                           src/kernels/cuda/native_gdn_preprocess.cu
                           src/kernels/cuda/native_qsa.cu
                           src/kernels/cuda/native_rope.cu
-                          src/kernels/cuda/native_ple_postops.cu src/kernels/cuda/native_ple_postops_qwen4.cu
+                          src/kernels/cuda/native_ple_postops.cu
                           src/kernels/cuda/native_flash_attn.cu
                           src/kernels/cuda/native_qsa_indexer.cu
                           src/kernels/cuda/native_qsa_score.cu
@@ -718,20 +718,20 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
                           src/kernels/cuda/yarn_step.cu
                           src/kernels/cuda/kv_stream.cu
                           src/kernels/cuda/kv_q4.cu
-                          src/kernels/cuda/fused_gr.cu src/kernels/cuda/fused_gr_qwen4.cu
+                          src/kernels/cuda/fused_gr.cu
                           src/kernels/cuda/cvec.cu
                           src/kernels/cuda/loop_adapter.cu
-                          src/kernels/cuda/qsa_decode_attn.cu src/kernels/cuda/qsa_decode_attn_qwen4.cu
-                          src/kernels/cuda/qsa_prompt_attn.cu src/kernels/cuda/qsa_prompt_attn_qwen4.cu
+                          src/kernels/cuda/qsa_decode_attn.cu
+                          src/kernels/cuda/qsa_prompt_attn.cu
                           src/kernels/cuda/fused_gdn.cu
                           src/kernels/cuda/dequant_bf16.cu
                           src/kernels/cuda/qsa_select.cu
-                          src/kernels/cuda/qsa_pattn.cu src/kernels/cuda/qsa_pattn_qwen4.cu
+                          src/kernels/cuda/qsa_pattn.cu
                           src/kernels/cuda/verify_kernels.cu
                           src/kernels/cuda/dflash2.cu
                           src/kernels/cuda/dmtp.cu
                           src/kernels/cuda/mtp_head2.cu
-                          src/kernels/cuda/iq_kernels.cu src/kernels/cuda/iq_kernels_qwen4.cu
+                          src/kernels/cuda/iq_kernels.cu
                           src/kernels/ngram.cpp
                           src/ngram/ple_reader.cpp
                           src/platform/direct_file.cpp)
@@ -878,7 +878,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
       src/kernels/cuda/native_gdn_preprocess.cu
       src/kernels/cuda/native_qsa.cu
       src/kernels/cuda/native_rope.cu
-      src/kernels/cuda/native_ple_postops.cu src/kernels/cuda/native_ple_postops_qwen4.cu
+      src/kernels/cuda/native_ple_postops.cu
       src/kernels/cuda/native_flash_attn.cu
       src/kernels/cuda/native_qsa_indexer.cu
       src/kernels/cuda/native_qsa_score.cu
@@ -889,6 +889,20 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
     set_source_files_properties(src/kernels/cuda/elementwise.cu src/kernels/cuda/quantize_act.cu
       PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
   endif()
+  # BLD-4 (ARCH 13.1): the per-model copies of these seven - the *_qwen4.cu wrappers, now deleted - are compiled
+  # by saguaro_kernel_variants() instead: the same source under SAGUARO_KGEO_QWEN4=1 (core/kernel_geo.hpp), each
+  # variant's object beside the target's own, the depfile complete by construction.  Called after the flags above
+  # (and the includes and links): the call reads the target's flags once, at the call.  The --use_fast_math pair
+  # above is a source-file property, so native_ple_postops' variant picks it up on its own, as the wrapper had it.
+  saguaro_kernel_variants(TARGET strata_kernels
+      SOURCES src/kernels/cuda/s2_expert_grouped.cu
+              src/kernels/cuda/native_ple_postops.cu
+              src/kernels/cuda/fused_gr.cu
+              src/kernels/cuda/qsa_decode_attn.cu
+              src/kernels/cuda/qsa_prompt_attn.cu
+              src/kernels/cuda/qsa_pattn.cu
+              src/kernels/cuda/iq_kernels.cu
+      VARIANT qwen4 DEFINES SAGUARO_KGEO_QWEN4=1)
 
   set(SAGUARO_ORACLE_SOURCE_DIR "" CACHE PATH "Pinned llama.cpp source for independent CUDA parity tests")
   set(SAGUARO_ORACLE_BUILD_DIR "" CACHE PATH "Matching existing shared llama.cpp build")
@@ -1103,7 +1117,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   # what composes them into a token.  No tokenizer - the prompt arrives as ids - because Gate C1 compares logits
   # against llama.cpp on the SAME ids and a tokenizer on one side of that comparison is a second variable.
   # plan v0.3 P5: batched prompt processing (tensor-core GEMMs through cuBLAS).
-  add_library(strata_prefill STATIC src/prefill/gemm.cu src/prefill/kernels.cu src/prefill/kernels_qwen4.cu src/prefill/prefill.cpp)
+  add_library(strata_prefill STATIC src/prefill/gemm.cu src/prefill/kernels.cu src/prefill/prefill.cpp)
   if(SAGUARO_ENABLE_HIP)
     # #313: the RDNA3 WMMA GEMMs include hip_runtime.h: AMD builds only (a CUDA build never sees this file)
     target_sources(strata_prefill PRIVATE src/prefill/wmma_gemm.cu)
@@ -1113,7 +1127,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   if(SAGUARO_ENABLE_CUDA)
     # v100/gdn-chunk: the chunked Volta GDN prompt recurrence.  The dispatch (src/prefill/kernels.cu) is
     # Volta-only (cc 7.0) and only in a pre-sm_75 build (SAGUARO_PRE75_BUILD); the path itself stays opt-in (SAGUARO_GDN_CHUNK).
-    target_sources(strata_prefill PRIVATE src/prefill/gdn_chunk.cu src/prefill/gdn_chunk_qwen4.cu)
+    target_sources(strata_prefill PRIVATE src/prefill/gdn_chunk.cu)
   endif()
   if(SAGUARO_ENABLE_HIP AND SAGUARO_HIPBLASLT_AVAILABLE)
     target_compile_definitions(strata_prefill PRIVATE SAGUARO_HIPBLASLT_AVAILABLE=1)
@@ -2431,7 +2445,6 @@ if(SAGUARO_NATIVE_EXPERTS)
     # only: the HIP branch below keeps MMQ, and an sm_75 device or an sm_75-only build reports them unavailable)
     # SAGUARO_MMQ_DP4A=1: src/kernels/cuda/dp4a_mmq.cu, the sm_6x dp4a expert tiles (the P40 read path)
     add_library(strata_mmq STATIC src/prefill/moe_mmq.cu src/kernels/cuda/dp4a_mmq.cu src/prefill/moe_fused.cu src/prefill/moe_fused_iq.cu
-                src/prefill/moe_fused_iq_qwen4.cu
                 src/prefill/mmq_nvfp4_w4a8.cu
                 src/prefill/ggml_cuda_host.cu ${_strata_quantize_cu})
     # q8_0: the drafter's matrices (E-9); SAGUARO_ORCA_Q4KS_MMQ adds q5_0 (#296, in _strata_mmq_types), and
@@ -2604,6 +2617,32 @@ if(SAGUARO_NATIVE_EXPERTS)
     if(_strata_mmq_tq)
       target_compile_definitions(strata_mmq PRIVATE SAGUARO_MMQ_TQ=1)
     endif()
+    # BLD-4 (ARCH 13.1): moe_fused_iq_qwen4.cu (deleted) is compiled by saguaro_kernel_variants() instead - the
+    # same source under SAGUARO_KGEO_QWEN4=1.  After the flags above (the MMQ tab / overlay / KQUANTS / ORCA /
+    # TQ definitions and the links): the call reads the target's flags once, at the call.
+    saguaro_kernel_variants(TARGET strata_mmq
+        SOURCES src/prefill/moe_fused_iq.cu
+        VARIANT qwen4 DEFINES SAGUARO_KGEO_QWEN4=1)
+    # BLD-4 (ARCH 13.1, SPEC BLD-4: "P1 makes quantize.cu a shared header + one object"): mmq_nvfp4_w4a4.cu's
+    # #include "quantize.cu" is gone - the TU includes quantize.cuh (declarations, renamed by the defines above
+    # them) and saguaro_kernel_variants() compiles quantize.cu as this target's second object under the same seven
+    # renames: the FP4 activation quantizer still sees BLACKWELL_MMA_AVAILABLE from mmq.cuh under the same compile
+    # (the target's 12x -> 12xa architectures and its flags are copied to the variant), and the renames keep it
+    # from folding with strata_mmq's plain-arch quantize copy.  The file compiled is the one the TU included
+    # before: "${_strata_mmq}/quantize.cu", the plain pinned copy - the trellis overlay's dir is not on this
+    # target's include path, as before.  Called after the w4a4 target's flags (architectures, includes, options,
+    # links above) and strata_mmq's: the call reads each target's flags once, at the call.
+    set(_strata_w4a4_renames
+        "mul_mat_q_switch_J=strata_w4a4_mul_mat_q_switch_J"
+        "mul_mat_q_case=strata_w4a4_mul_mat_q_case"
+        "quantize_row_q8_1_cuda=strata_w4a4_quantize_row_q8_1_cuda"
+        "quantize_mmq_q8_1_cuda=strata_w4a4_quantize_mmq_q8_1_cuda"
+        "quantize_scatter_mmq_q8_1_cuda=strata_w4a4_quantize_scatter_mmq_q8_1_cuda"
+        "quantize_scatter_mmq_fp4_cuda=strata_w4a4_quantize_scatter_mmq_fp4_cuda"
+        "quantize_mmq_fp4_cuda=strata_w4a4_quantize_mmq_fp4_cuda")
+    saguaro_kernel_variants(TARGET strata_mmq_w4a4
+        SOURCES "${_strata_mmq}/quantize.cu"
+        VARIANT w4a4 DEFINES ${_strata_w4a4_renames})
     target_link_libraries(strata_prefill PUBLIC strata_mmq)
     target_compile_definitions(strata_prefill PUBLIC SAGUARO_PREFILL_MMQ=1 SAGUARO_PREFILL_FUSED=1)
     if(SAGUARO_BUILD_TESTS)
@@ -2708,9 +2747,7 @@ if(SAGUARO_NATIVE_EXPERTS)
       src/prefill/moe_mmq.cu
       src/prefill/moe_fused.cu
       src/prefill/moe_fused_iq.cu
-      src/prefill/moe_fused_iq_qwen4.cu
       src/prefill/moe_f16_kq.cu
-      src/prefill/moe_f16_kq_qwen4.cu
       src/prefill/ggml_cuda_host.cu
       "${_strata_quantize_cu}")
     if(SAGUARO_MMQ_KQUANTS)
@@ -2731,7 +2768,6 @@ if(SAGUARO_NATIVE_EXPERTS)
     set_source_files_properties(${_strata_mmq_sources} PROPERTIES LANGUAGE HIP)
     # moe_fused.cu is Strata's own CUDA-shaped source: it takes the HIP compat headers, ggml's MMQ sources do not
     set_source_files_properties(src/prefill/moe_fused.cu src/prefill/moe_fused_iq.cu src/prefill/moe_f16_kq.cu
-                                src/prefill/moe_fused_iq_qwen4.cu src/prefill/moe_f16_kq_qwen4.cu
                                 PROPERTIES INCLUDE_DIRECTORIES "${SAGUARO_HIP_COMPAT_INCLUDE_DIR}")
     add_library(strata_mmq STATIC ${_strata_mmq_sources})
     target_include_directories(strata_mmq
@@ -2754,6 +2790,14 @@ if(SAGUARO_NATIVE_EXPERTS)
       target_compile_definitions(strata_mmq PRIVATE SAGUARO_MMQ_IQ1M=1)
     endif()
     target_link_libraries(strata_mmq PUBLIC ggml-base hip::host roc::hipblas)
+    # BLD-4 (ARCH 13.1): moe_fused_iq_qwen4.cu and moe_f16_kq_qwen4.cu (deleted) are compiled by
+    # saguaro_kernel_variants() instead - the same sources under SAGUARO_KGEO_QWEN4=1.  After the flags above
+    # (GGML_USE_HIP and the KQUANTS / ORCA / TQ / IQ1M definitions, the links): the call reads the target's flags
+    # once, at the call.  The bases keep their LANGUAGE HIP (the _strata_mmq_sources property above) and their
+    # HIP-compat INCLUDE_DIRECTORIES (source-file properties: the variant's compile of the same path gets them).
+    saguaro_kernel_variants(TARGET strata_mmq
+        SOURCES src/prefill/moe_fused_iq.cu src/prefill/moe_f16_kq.cu
+        VARIANT qwen4 DEFINES SAGUARO_KGEO_QWEN4=1)
     target_link_libraries(strata_prefill PUBLIC strata_mmq)
     target_compile_definitions(strata_prefill PUBLIC SAGUARO_PREFILL_MMQ=1 SAGUARO_PREFILL_FUSED=1)
     # Aurora: the gfx11 fused experts against the FP64 reference and MMQ (tests/cuda's test; exit 77 off gfx11)
@@ -2782,6 +2826,18 @@ if(SAGUARO_NATIVE_EXPERTS)
     set_tests_properties(hip_prefill_mmq_parity PROPERTIES TIMEOUT 120 ENVIRONMENT SAGUARO_MMQ_KQ=1)
     list(APPEND _strata_hip_tests hip_prefill_mmq_parity)
   endif()
+  # BLD-4 (ARCH 13.1): kernels_qwen4.cu and gdn_chunk_qwen4.cu (deleted) are compiled by
+  # saguaro_kernel_variants() instead - the same sources under SAGUARO_KGEO_QWEN4=1.  After the MMQ branches
+  # above: strata_prefill's PUBLIC SAGUARO_PREFILL_MMQ / SAGUARO_PREFILL_FUSED definitions are part of its own
+  # compile's flags, and the call reads the target's flags once, at the call.  gdn_chunk.cu is a CUDA-only
+  # source (its dispatch is Volta-only), as its wrapper was; kernels.cu is in the target on every backend.
+  set(_strata_prefill_variant_sources src/prefill/kernels.cu)
+  if(SAGUARO_ENABLE_CUDA)
+    list(APPEND _strata_prefill_variant_sources src/prefill/gdn_chunk.cu)
+  endif()
+  saguaro_kernel_variants(TARGET strata_prefill
+      SOURCES ${_strata_prefill_variant_sources}
+      VARIANT qwen4 DEFINES SAGUARO_KGEO_QWEN4=1)
   if(SAGUARO_ENABLE_HIP)
     # Optional real-model diagnostic: pass the GGUF shard containing the native PLE key.
     add_executable(hip_ple_iq4 tests/hip/ple_iq4.cpp)
@@ -3086,8 +3142,7 @@ if(SAGUARO_HIP_GFX906)
                                  ${_strata_tq_overlay_dir}/template-instances/mmq-instance-iq1_s.cu)
       list(APPEND _strata_cu ${_strata_tq_hip})
     endif()
-    target_sources(strata_mmq PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/moe_f16_kq.cu
-                                      ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/moe_f16_kq_qwen4.cu)
+    target_sources(strata_mmq PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/moe_f16_kq.cu)
   endif()
   set_source_files_properties(${_strata_cu} PROPERTIES LANGUAGE HIP)
 endif()
@@ -3121,13 +3176,3 @@ if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     set_source_files_properties("${_f}" PROPERTIES COMPILE_OPTIONS "${_o}")
   endforeach()
 endif()
-
-# The per-model copies (<name>_qwen4.cu = #define SAGUARO_KGEO_QWEN4 1 + #include "<name>.cu") rebuild when their base file
-# changes: the depfile did not carry the included .cu, so an update linked a stale copy (undefined geo_qwen4:: symbols).
-file(GLOB_RECURSE _saguaro_kgeo_copies CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*_qwen4.cu")
-foreach(_c IN LISTS _saguaro_kgeo_copies)
-  string(REGEX REPLACE "_qwen4\\.cu$" ".cu" _b "${_c}")
-  if(EXISTS "${_b}")
-    set_source_files_properties("${_c}" PROPERTIES OBJECT_DEPENDS "${_b}")
-  endif()
-endforeach()
