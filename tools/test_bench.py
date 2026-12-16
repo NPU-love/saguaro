@@ -892,8 +892,8 @@ class BenchBatchRequests(unittest.TestCase):
     # a fake QFN engine: INFO batch_slots=2 before READY; GEN 1 answered on the plain lines, GEN n>1 refused
     # with REFUSAL; BGEN answered in shape 'old' (T / DONE 1 / BADM 1, BT ... / BDONE) or 'direct' (BQ 1,
     # BRA 1 with the read's figures, BT ..., BDONE); shape 'bra0' answers slot 1's BGEN with BQ 1 then
-    # BRA 1 0 no RAM is left - its read ended, no answer, no BT / BDONE after - and slot 0's in the direct
-    # shape; every request line it gets goes to requests.txt
+    # BRA 1 0 ram - the admission read failed, the engine's word for it (generate.cpp:21707), no answer and no
+    # BT / BDONE after - and slot 0's in the direct shape; every request line it gets goes to requests.txt
     MOCK = (
         "import sys\n"
         "reqs = open('__REQS__', 'a', encoding='utf-8')\n"
@@ -923,7 +923,7 @@ class BenchBatchRequests(unittest.TestCase):
         "        n_ids = len(f[-1].split(','))\n"
         "        if shape == 'bra0' and slot == 1:\n"
         "            print('BQ 1 1', flush=True)\n"
-        "            print('BRA 1 0 no RAM is left', flush=True)\n"
+        "            print('BRA 1 0 ram', flush=True)\n"
         "            continue\n"
         "        shp = 'direct' if shape in ('direct', 'bra0') else shape\n"
         "        if shp == 'direct':\n"
@@ -1015,10 +1015,11 @@ class BenchBatchRequests(unittest.TestCase):
                                 "BGEN 1 256 temperature=0"])    # (... and slot 1)
 
     def test_a_slot_whose_read_ended_is_not_hung_on(self):
-        # (BRA <slot> 0 <why> - the read beside the slots ended without an answer, the protocol's own terminal
-        #  line for the slot, as BRE's: that answer ends there "failed: <why>" while the other is still
-        #  measured.  Every round rides BGEN now, so the 1-answer round needs this too - the round would
-        #  otherwise wait for a BDONE that will not come)
+        # (BRA <slot> 0 <why> - the read beside the slots ended without an answer (the admission read failed:
+        #  the engine's own word for it is "ram", generate.cpp:21707), the protocol's own terminal line for the
+        #  slot, as BRE's: that answer ends there "failed: <why>" while the other is still measured.  Every
+        #  round rides BGEN now, so the 1-answer round needs this too - the round would otherwise wait for a
+        #  BDONE that will not come)
         plan = MB.plan_parallel(list(range(20000)), 32768)
         with tempfile.TemporaryDirectory() as td:
             sess = MB.Session([sys.executable, "-c", self.code(td, "bra0")], None, td, Path(td) / "b.log")
@@ -1030,9 +1031,9 @@ class BenchBatchRequests(unittest.TestCase):
             self.assertTrue(all(isinstance(x, float) for x in each1))
             _, total, each2 = out["runs"][1]
             self.assertIsInstance(each2[0], float)
-            self.assertEqual(each2[1], "failed: no RAM is left")
+            self.assertEqual(each2[1], "failed: ram")
             self.assertGreater(total, 0.0)
-            self.assertEqual([t["error"] for t in turns if t["finish"] == "error"], ["no RAM is left"])
+            self.assertEqual([t["error"] for t in turns if t["finish"] == "error"], ["ram"])
 
 
 class BenchTurnRecords(unittest.TestCase):
