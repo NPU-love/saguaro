@@ -2848,7 +2848,9 @@ if(SAGUARO_QFN AND MAYA_ENABLE_CUDA)
 elseif(SAGUARO_QFN AND MAYA_ENABLE_HIP)
   # AMD: the same tree through engines/qfn's own HIP backend (Strata's wave32 RDNA path), for this build's HIP
   # architectures, compiler and ROCm, with the same ggml checkout. No kq libraries on HIP: the K-quant MMQ stays in the
-  # engine. Part of the default build on HIP, so a HIP compile break shows up in every HIP build.
+  # engine. It used to be part of the default build on HIP (the ExternalProject had no EXCLUDE_FROM_ALL), so a HIP
+  # compile break showed up in every HIP build; since P1.3 the saguaro-qfn target names it, as in the CUDA branch
+  # below - the builds that name the target keep that property.
   # (One CMake (PLAN-migration P1.3), as the CUDA branch above: the ExternalProject's CMAKE_ARGS become
   #  variables.  CMAKE_HIP_COMPILER, CMAKE_HIP_ARCHITECTURES and CMAKE_PREFIX_PATH named this build's own
   #  values - cache entries engines/qfn reads directly now - and the Windows extras (the compilers, the ROCm
