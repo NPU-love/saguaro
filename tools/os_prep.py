@@ -27,6 +27,7 @@ a pick below the top is the shared mode; a big-RAM box, never asked, runs dedica
 """
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import subprocess
@@ -278,6 +279,56 @@ def _llvm_clang_cl():
     return shutil.which("clang-cl")
 
 
+# ------------------------------------------------------------------------------------------------ macOS
+def mac_wired_limit_verdict(wired_mb, need_gib, mode):
+    """The wired-memory limit (iogpu.wired_limit_mb) reported against what the plan needs (D-020's Mac offer): how
+    much memory the GPU driver may wire; Metal's unified-memory allocations fail past it.  `wired_mb`: the sysctl's
+    value in MiB, None when unset or unreadable (the driver's default applies; older macOS has no such key).
+    `need_gib`: the wired memory the plan needs (GiB; None or 0: nothing to wire, ok).  `mode`: "dedicated" or
+    "shared".
+
+    Set and at-or-above the need: ok, reporting the reading.  Set under it: refuse under "dedicated" (the start
+    would not keep the pin), warn under "shared", with the fix - sudo sysctl iogpu.wired_limit_mb=<the need in
+    MiB>, at once and resetting at reboot (a LaunchDaemon makes it stick).  Unset: ok with an informational line -
+    the driver's default applies, and the fix if a map ever fails."""
+    if mode not in ("dedicated", "shared"):
+        raise ValueError(f"os_prep: unknown mode {mode!r}")
+    if not need_gib:
+        return {"status": "ok", "lines": []}
+    need_mb = int(math.ceil(need_gib * 1024))
+    if wired_mb is None:
+        return {"status": "ok",
+                "lines": [f"the wired-memory limit (iogpu.wired_limit_mb) is not set: the driver's default applies. "
+                          f"The plan needs {need_gib:g} GB wired; if a Metal map ever fails, raise it with "
+                          f"sudo sysctl iogpu.wired_limit_mb={need_mb}"]}
+    if wired_mb < need_mb:
+        return {"status": "refuse" if mode == "dedicated" else "warn",
+                "lines": [f"the wired-memory limit (iogpu.wired_limit_mb) is {wired_mb} MB, under the "
+                          f"{need_gib:g} GB ({need_mb} MB) the plan's memory needs: Metal's unified-memory "
+                          f"allocations fail past it. Fix: sudo sysctl iogpu.wired_limit_mb={need_mb} (at once, "
+                          f"resets at reboot; a LaunchDaemon makes it stick)"]}
+    return {"status": "ok",
+            "lines": [f"the wired-memory limit (iogpu.wired_limit_mb) is {wired_mb} MB, at or above the "
+                      f"{need_gib:g} GB the plan's memory needs"]}
+
+
+def mac_wired_limit_state():
+    """`sysctl -n iogpu.wired_limit_mb` in MiB (the figure the key holds), or None: not macOS, no sysctl, the key
+    absent (older macOS, or unset) or an unreadable answer."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        p = subprocess.run(["sysctl", "-n", "iogpu.wired_limit_mb"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode != 0:
+        return None
+    try:
+        return int(p.stdout.strip())
+    except ValueError:
+        return None
+
+
 # ------------------------------------------------------------------------------------------------ gather
 def merge_verdicts(verdicts: list) -> tuple:
     """(status, lines) over several verdicts: the lines in order, the status the worst of them ("refuse" beats
@@ -308,4 +359,6 @@ def os_prep_status(mode: str, need_gib=None) -> tuple:
     elif sys.platform == "win32":
         verdicts.append(windows_lock_pages_verdict(windows_lock_pages_state(), need_gib, mode))
         verdicts.append(windows_vs_clang_verdict(**windows_vs_clang_state()))
+    elif sys.platform == "darwin":
+        verdicts.append(mac_wired_limit_verdict(mac_wired_limit_state(), need_gib, mode))
     return merge_verdicts(verdicts)

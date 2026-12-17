@@ -5,6 +5,7 @@ namespace and a patched os_prep_status.
 
     python -m unittest tools.test_os_prep -v
 """
+import math
 from pathlib import Path
 import sys
 import unittest
@@ -171,6 +172,51 @@ class WindowsVsClang(unittest.TestCase):
         self.assertIn("Clang compiler for Windows", line)        # (VS's component)
         self.assertIn("Individual components", line)
         self.assertIn("LLVM", line)                              # (... or standalone LLVM)
+
+
+class MacWiredLimit(unittest.TestCase):
+    def v(self, wired=None, need=8.0, mode="shared"):
+        return OP.mac_wired_limit_verdict(wired, need, mode)
+
+    def test_nothing_to_wire_is_ok(self):
+        for need in (None, 0):
+            self.assertEqual(self.v(wired=16384, need=need), {"status": "ok", "lines": []})
+
+    def test_unset_reports_the_default_and_the_fix(self):
+        r = self.v(wired=None)
+        self.assertEqual(r["status"], "ok")
+        line = r["lines"][0]
+        self.assertIn("iogpu.wired_limit_mb", line)
+        self.assertIn("not set", line)
+        self.assertIn("sudo sysctl iogpu.wired_limit_mb=8192", line)   # (the need, in MiB)
+
+    def test_enough_wired_is_ok_reporting_the_reading(self):
+        r = self.v(wired=16384)
+        self.assertEqual(r["status"], "ok")
+        self.assertIn("16384 MB", r["lines"][0])
+        self.assertIn("8 GB", r["lines"][0])
+
+    def test_exactly_the_need_is_ok(self):
+        self.assertEqual(self.v(wired=8192)["status"], "ok")
+
+    def test_shared_warns_under_the_need_with_the_fix(self):
+        r = self.v(wired=4096, mode="shared")
+        self.assertEqual(r["status"], "warn")
+        line = r["lines"][0]
+        self.assertIn("4096 MB", line)
+        self.assertIn("sudo sysctl iogpu.wired_limit_mb=8192", line)
+        self.assertIn("LaunchDaemon", line)                             # (how it sticks past a reboot)
+
+    def test_dedicated_refuses_under_the_need(self):
+        self.assertEqual(self.v(wired=4096, mode="dedicated")["status"], "refuse")
+
+    def test_an_odd_need_rounds_up_to_whole_mb(self):
+        r = self.v(wired=None, need=7.4)
+        self.assertIn(f"sudo sysctl iogpu.wired_limit_mb={int(math.ceil(7.4 * 1024))}", r["lines"][0])
+
+    def test_an_unknown_mode_is_a_bug(self):
+        with self.assertRaises(ValueError):
+            self.v(mode="studio")
 
 
 class UnitNameParser(unittest.TestCase):
