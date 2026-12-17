@@ -2316,6 +2316,14 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(vram_park_pick_test src/program/vram_park_pick_test.cpp)
   target_include_directories(vram_park_pick_test PRIVATE include)
   add_test(NAME vram_park_pick_test COMMAND vram_park_pick_test)
+  # p3-evict-conversations: the conversations' evictables - MEM-7's ranks (1)/(3)/(6) as the adapter the three
+  # reclaim lambdas decide through (the ranks read from the compiled table, never retyped): the recent_s rank
+  # split, write-before-drop, never an active or reading slot, and the return-after-give counter (one .cpp, CPU)
+  add_executable(evict_conversations_test src/program/evict_conversations_test.cpp
+                 src/program/evict_conversations.cpp)
+  target_include_directories(evict_conversations_test PRIVATE include
+                         "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
+  add_test(NAME evict_conversations_test COMMAND evict_conversations_test)
   # PLAN-no-hard-stalls step 2: the batch stall detector's policy - the bar's parsing and the one-line-per-stall
   # decision (header-only, CPU)
   if(NOT TARGET stall_watch_test)   # (the top project defines this name too - one target per name in one CMake)
