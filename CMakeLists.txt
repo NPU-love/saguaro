@@ -2306,6 +2306,16 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(gpu_fake_expert_cache_segmented_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
   add_test(NAME gpu_fake_expert_cache_segmented_test COMMAND gpu_fake_expert_cache_segmented_test)
   set_tests_properties(gpu_fake_expert_cache_segmented_test PROPERTIES TIMEOUT 120)
+  # p3-host-arena (1.4 P3 item 7; ref/ARCH-saguaro.md 5.6 + 2.4, ref/SPEC-saguaro.md CTX-3a, MEM-1,
+  # PERF-9): the HostArena's CPU test on gpu::fake - per-NUMA-node placement, the TTM pinned bound,
+  # the bounce ring past it, and the rule the job exists for: alloc() makes no registration, so
+  # cudaHostRegister never runs on the decode path.  The runtime/mem library against the fake's host
+  # memory (NUMA nodes + the TTM cap); no GPU, no CUDA (the gpu_fake_test pattern).
+  add_executable(host_arena_test runtime/mem/tests/host_arena_test.cpp)
+  target_include_directories(host_arena_test PRIVATE runtime/mem/include)
+  target_link_libraries(host_arena_test PRIVATE maya_gpu_fake maya_warnings)
+  add_test(NAME host_arena_test COMMAND host_arena_test)
+  set_tests_properties(host_arena_test PROPERTIES TIMEOUT 120)
   # The planner's CLI and table test.  The planner library itself (maya_mem_planner -
   # runtime/mem/include/saguaro/mem/planner.hpp, namespace saguaro::mem) is defined above, out of this guard,
   # per PLAN-int-14b step 3 / ref/P3-BREAKDOWN.md Q3: the planner moved out of src/mem and is no longer

@@ -195,6 +195,8 @@ public:
         Sub& s = it->second;
         if (s.conv == conv) return true;
         note(kv_tag(s.node, s.conv), s.bytes, /*back=*/false);
+        uint64_t& old = conv_bytes_[s.conv];
+        old = old >= s.bytes ? old - s.bytes : 0;
         s.conv = conv;
         conv_bytes_[conv] += s.bytes;
         note(kv_tag(s.node, conv), s.bytes, /*back=*/true);
