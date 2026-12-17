@@ -114,6 +114,8 @@ public:
     /// conversation's Ledger row exactly once (Owner::kv, MEM-6).  Re-registering (conv, dev, part) gives the
     /// old handles back through `out` (the caller frees them) and re-charges for the new ones - the
     /// conversation grew, so the charge moves with it, still counted once.
+    /// A slot that shows the conversation is UNBOUND FIRST (REVIEW N-R5-1, the way release() does), so a
+    /// re-own never leaves a window mapped to chunks the conversation no longer holds.
     /// Returns false when `granularity` is 0 (nothing can be charged), `handles` is empty, or the re-own
     /// would have to DROP old handles the caller has not taken (`out_old == nullptr` with handles already
     /// registered: the registry cannot free them, so it refuses before mutating anything - REVIEW N4).

@@ -12,7 +12,10 @@
 //   5. a re-own that would drop the old handles is refused (REVIEW N4): the registry cannot free them, so
 //      own() refuses before mutating when the caller takes no `out`;
 //   6. a release that would drop the handles is refused (REVIEW N-R3-1): the registry cannot free them, so
-//      release() refuses before mutating when the caller takes no `out` - the same refusal own() makes.
+//      release() refuses before mutating when the caller takes no `out` - the same refusal own() makes;
+//   7. a re-own while a slot shows the conversation unbinds the slot first (REVIEW N-R5-1): the window never
+//      keeps the old chunks mapped, the unbind unmaps exactly what bind mapped, and the N4 refusal still
+//      stands before any unbind.
 //
 // Each block registers the slots it uses with its OWN window (the registry holds Window*, so a window must
 // outlive every bind/unbind that touches it); each block leaves its conversations unbound.
@@ -318,6 +321,39 @@ int main() {
               "the slot unbound first (release freed the conversation's row)");
         check(win.mapped_count() == 0, "and the window unmapped every chunk");
         check(reg.chunks(kConvA, kDev, 0) == nullptr, "the conversation holds nothing for that part");
+    }
+
+    // 7. A RE-OWN WHILE A SLOT SHOWS THE CONVERSATION UNBINDS THE SLOT FIRST (REVIEW N-R5-1): the window must
+    //    never keep the old chunks mapped under the conversation; the unbind unmaps exactly what bind mapped
+    //    (the count at bind time, not the new one), the old handles come back, and the charge moves with
+    //    them.  The N4 refusal still stands while bound - it refuses before any unbind.
+    {
+        const std::vector<VmmChunk> three = make_handles(3, 0x4000);
+        check(reg.own(kConvA, kDev, 0, three), "the conversation registers its chunks for the re-own check");
+        FakeWindow win(6);
+        reg.set_slot(6, kDev, win);
+        check(reg.bind(6, kConvA), "bind before the re-own check");
+        check(win.mapped_count() == 3, "the window maps the conversation's 3 chunks");
+        check(!reg.own(kConvA, kDev, 0, make_handles(4, 0x5000), nullptr),
+              "a re-own that would drop the old handles is refused even while the conversation is bound");
+        check(reg.bound_slot(kConvA) == 6 && reg.bound_conv(6) == kConvA,
+              "and the refusal changed nothing: the slot still shows the conversation");
+        check(win.mapped_count() == 3, "and the window still maps the old chunks (no unbind on refusal)");
+        const std::vector<VmmChunk> four = make_handles(4, 0x5000);
+        std::vector<VmmChunk> old;
+        check(reg.own(kConvA, kDev, 0, four, &old), "with the old handles taken, the re-own goes through");
+        check(reg.bound_slot(kConvA) == kNoSlot && reg.bound_conv(6) == kNoConv,
+              "the slot unbound first (the window is not left mapped to the old chunks)");
+        check(win.mapped_count() == 0 && win.op_count("unmap") == 3,
+              "and the unbind unmapped exactly the 3 chunks bind mapped (not the new count)");
+        check(old.size() == 3 && old[0] == (VmmChunk) 0x4000 && old[2] == (VmmChunk) 0x4002,
+              "the old handles come back to the caller (it frees them)");
+        const std::vector<VmmChunk>* now = reg.chunks(kConvA, kDev, 0);
+        check(now != nullptr && now->size() == 4 && (*now)[0] == (VmmChunk) 0x5000,
+              "and the conversation holds the new handles");
+        check(conv_bytes(led, kConvA) == 4 * G, "the charge moved with the handles, counted once (MEM-6)");
+        reg.unbind(6);   // idempotent: the slot is already unbound
+        check(win.op_count("unmap") == 3, "and the idempotent unbind unmapped nothing more");
     }
 
     std::printf("conv_chunks_test: %d checks OK\n", checks);

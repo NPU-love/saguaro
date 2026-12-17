@@ -27,9 +27,17 @@ bool ConvChunks::own(ConvId conv, int dev, int part, std::vector<VmmChunk> handl
         // them (it only holds the handles), so a caller that takes no `out` cannot replace them: refuse
         // BEFORE mutating anything, rather than overwrite the handles out of existence.
         if (out_old == nullptr && !it->second.handles.empty()) return false;
-        // the conversation grew into this part: give the old handles back and move the charge with them
         old_n = it->second.handles.size();
-        if (out_old != nullptr) *out_old = std::move(it->second.handles);
+    }
+    // REVIEW N-R5-1: a slot that shows the conversation lets it go FIRST, the way release() does: its window
+    // maps the conversation's chunks on its card, so moving handles under a live binding would leave the
+    // window mapped to chunks the conversation no longer holds (and unbind would then unmap by a different
+    // count than bind mapped).  The unbind runs before any handle moves, so it unmaps exactly what bind did.
+    const int bound = bound_slot(conv);
+    if (bound != kNoSlot) unbind_locked(bound);
+    if (it != parts.end() && out_old != nullptr) {
+        // the conversation grew into this part: give the old handles back and move the charge with them
+        *out_old = std::move(it->second.handles);
     }
     uncharge(conv, dev, old_n);
     Part& p = parts[PartKey{dev, part}];
