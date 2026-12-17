@@ -25,6 +25,7 @@
 
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/ram_giveback_policy.hpp"
+#include "strata/core/slot_give_guard.hpp"   // pure (no CUDA): the GiveLoan/GiveRegion types + the crossing check
 #include "strata/core/vmm.hpp"
 
 #include <cstddef>
@@ -67,9 +68,17 @@ struct VramPlumbing {
     // The blob size of a layer (the engine's expert_layout().blob_bytes), for the move's room check.
     // 0 when unknown.
     std::function<int64_t(int64_t layer)> blob_bytes;
+    // The take-back refill's source blob (the engine's srcp->blob_stable): nullptr when the source has no
+    // piece for that (layer, expert), and the refill skips it, as take_back did.
+    std::function<const uint8_t* (int64_t layer, int64_t expert)> blob_stable;
     // The lowest slot any ACTIVE prompt loan reaches into this cache (-1: none).  A move never lands in a
     // loan (the read's buffers live above it), exactly as give_body's `lend_lo`.
     std::function<int64_t()> loan_lo;
+    // (SAGUARO_DEBUG_SLOT_GUARD) the crossing guard's data providers, read LIVE at every check exactly as
+    // generate.cpp's guard_loans / guard_regions read it.  Null: the guard sees no loans / regions of this
+    // kind.  The check itself is strata::core::slot_give_guard - a no-op unless the env is set.
+    std::function<std::vector<strata::core::GiveLoan> (const void* cache)> guard_loans;
+    std::function<std::vector<strata::core::GiveRegion> (const void* cache)> guard_regions;
     // One give / take-back log line (the house logger's shape).  Default: the engine's stderr line, which
     // is kept byte-for-byte; a test swaps it to capture.
     std::function<void(std::string)> log;
@@ -80,26 +89,30 @@ struct VramPlumbing {
 // through the VMM range, coldest first down to the staging ring (MEM-8: the ring, not a fixed 128).
 //
 // State the engine owns and the class reads / writes through pointers (they outlive it - both are locals
-// of the same main() scope today): the host residency mirror (`host_res`, expert index -> slot), the heat
-// (`drive.d.usage`, expert index -> routing count) and the card's profile share (hottest first).  The
-// give region is [lo, top): slots [0, staging) are the staging ring (never given), [staging, lo) the kept
-// experts, [lo, top) the slots already given to the budget, [top, slots) the active prompt loan.
+// of the same main() scope today): the give band itself (`Give`'s lo/top - the gauges, the crossing guard
+// and elastic_idle read them LIVE while a give runs, so the class moves the engine's own cells, not a
+// copy), the host residency mirror (`host_res`, expert index -> slot), the heat (`drive.d.usage`, expert
+// index -> routing count) and the card's profile share (hottest first).  The give region is [lo, top):
+// slots [0, staging) are the staging ring (never given), [staging, lo) the kept experts, [lo, top) the
+// slots already given to the budget, [top, slots) the active prompt loan.
 class ExpertVramEvictable : public saguaro::mem::Evictable {
 public:
     // `layer_lo`/`layer_hi`: the card's layers [layer_lo, layer_hi) - the slice of the (global) residency /
-    // heat vectors this cache's experts live in, exactly as give_body bounds them with Give's lb/le.  The
-    // residency / heat / profile vectors outlive the class (both are locals of the same main() scope).
+    // heat vectors this cache's experts live in, exactly as give_body bounds them with Give's lb/le.
+    // `lo`/`top`: the engine's own give-band cells (Give's lo/top), moved in place.  `name`: this give-way's
+    // path in the crossing guard's line (the engine's Give::gpath, "gv CUDA<dev>").
     ExpertVramEvictable(strata::core::ExpertCache& cache, int dev, int64_t staging_slots, int64_t n_expert,
                         int64_t layer_lo, int64_t layer_hi, std::vector<int32_t>* residency,
                         const std::vector<float>* heat,
-                        const std::vector<std::pair<int32_t, int32_t>>* profile, VramPlumbing plumbing);
+                        const std::vector<std::pair<int32_t, int32_t>>* profile, VramPlumbing plumbing,
+                        int64_t* lo, int64_t* top, std::string name);
 
     saguaro::mem::Owner owner() const override;                       // Owner::experts (the ledger tag)
     saguaro::mem::GiveRank rank() const override;                     // expert_vram_cache (7)
     // The bytes still giveable: the kept experts above the staging ring.  Never reaches into the ring
     // (MEM-8), never counts the loan or the already-given band.
     size_t releasable(saguaro::mem::Where where, int dev) const override;
-    double cost_per_byte() const override;                            // ties inside the rank only (MEM-7)
+    double cost_per_byte() const override;                            // ties inside a rank only (MEM-7)
     // Give up to `want` bytes, coldest first, down to the staging ring, at the caller's quiet point.
     // Returns the bytes given.  The card must be quiet (the caller's gate); `quiet` names the point.
     size_t release(saguaro::mem::Where where, int dev, size_t want, saguaro::mem::QuietPoint quiet) override;
@@ -112,14 +125,13 @@ public:
     int64_t give_chunks(int64_t need, std::vector<int32_t>* deferred, int64_t floor);
     // Take up to `n` free budget chunks back and refill the slots they complete, hottest first.
     bool take_back_chunks(int64_t n);
-    // The current give band [lo, top) and the staging ring, for the caller's gauges (KMEM / give_tail).
-    int64_t give_lo() const { return lo_; }
-    int64_t give_top() const { return top_; }
-    void set_top(int64_t top) { top_ = top; if (lo_ > top_) lo_ = top_; }
+    // The current give band, for the caller's gauges (KMEM / give_tail) - the engine's own cells.
+    int64_t give_lo() const { return *lo_; }
+    int64_t give_top() const { return *top_; }
 
 private:
-    int64_t freeable() const;   // mapped chunks wholly inside [lo_, top_)
-    void upload_residency();    // push the mirror to the device when the hook says to
+    int64_t freeable() const;   // mapped chunks wholly inside [*lo_, *top_)
+    void guard_setup(std::vector<strata::core::GiveLoan>& loans, std::vector<strata::core::GiveRegion>& regions);
 
     strata::core::ExpertCache& cache_;
     int dev_;
@@ -130,8 +142,9 @@ private:
     const std::vector<float>* heat_;  // drive.d.usage: expert index -> routing count
     const std::vector<std::pair<int32_t, int32_t>>* profile_;   // the card's layers' share, hottest first
     VramPlumbing plumbing_;
-    int64_t top_ = 0;                 // the give band's top (the loan's first slot); [lo_, top) is given
-    int64_t lo_ = 0;                  // the give band's bottom (counts down from top_ to the staging ring)
+    int64_t* lo_;                     // the engine's Give::lo - the give band's bottom (counts down to the ring)
+    int64_t* top_;                    // the engine's Give::top - the loan's first slot; [*lo_, *top_) is given
+    std::string name_;                // this give-way's path in the guard's line
     int64_t gives_ = 0, backs_ = 0;   // diagnostics, as the engine's Give counters
 };
 

@@ -1269,7 +1269,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   target_include_directories(dflash2_attn_bench PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(dflash2_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
 
-  add_executable(strata src/program/generate.cpp)
+  add_executable(strata src/program/generate.cpp src/program/evict_experts.cpp)
   set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # the program's name (the target keeps its old one)
   strata_utf8_manifest(strata)
   target_include_directories(strata PRIVATE ${_strata_gpu_include_directories})
@@ -1278,6 +1278,11 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   # ../../include: the include path crosses the trees ("strata_fmt/sf_json.h"; the tree keeps engines/qfn
   # inside the repo)
   target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
+  # p3-evict-experts: evict_experts.hpp -> saguaro/mem/evictable.hpp reads the give-way rank from the compiled
+  # table (include/saguaro/config/tuning_table_generated.hpp; D-002 - read it, never retype it), and that table
+  # lives in the top tree's include/, so the engine's give-way crosses the trees for it (the same ../../include
+  # the settings reader's JSON and the HIP compat layer already reach through above).
+  target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
   target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec ${_strata_gpu_runtime_target})
   if(WIN32 AND SAGUARO_ENABLE_HIP)
     # 0.2.1.2: the ROCm math libraries live in <package>\rocm\bin, which is on PATH only when the launcher starts the engine; load them on first
