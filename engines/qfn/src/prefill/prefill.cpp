@@ -2933,7 +2933,18 @@ int64_t Prefill::plan_chunk(int64_t n, int64_t pos0) const {
         const double d = ((double) std::max<int64_t>(0, pos0) + 0.5 * (double) n) / 1024.0;
         ratio = std::max(2.0, pa.r0.load(std::memory_order_relaxed) / (1.0 + pa.eps.load(std::memory_order_relaxed) * d));
     }
-    return pipeline_chunk(n, impl_->T, stages, ratio);
+    int64_t c = pipeline_chunk(n, impl_->T, stages, ratio);
+    // issue #27's follow-up: while the value in force is not this run's checked fit (a fresh run measuring, or a
+    // saved value not yet checked) a workload of same-size prompts plans the same chunks every read, the fit's 1.25x
+    // spread gate never passes and the saved value is never checked; about one eligible read in five (pipe_auto.hpp
+    // kExploreEvery) plans elsewhere instead - >= 1.25x away from the plan's, downward where it can - so a fit forms
+    // within a few reads even then.  A per-request strata_tune.prefill_pipe value is the caller's own: never explored.
+    if (c > 0 && g_pipe_req < 0.0 && pipe_auto_on()) {
+        PipeAuto& pa = pipe_auto_state();
+        std::lock_guard<std::mutex> lk(pa.mu);
+        if (pa.est.explore((n + c - 1) / c)) c = pipe_auto::explore_chunk(c, impl_->T);
+    }
+    return c;
 }
 void Prefill::force_chunk(int64_t chunk, bool single, bool planned) {
     force_chunk_ = chunk;
