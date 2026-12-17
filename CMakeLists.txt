@@ -2243,14 +2243,14 @@ if(MAYA_BUILD_TESTS)
   add_executable(gpu_fake_expert_cache_per_layer_test
     engines/qfn/tests/core/expert_cache_per_layer_test.cpp ${_gpu_fake_ec_sources})
   target_include_directories(gpu_fake_expert_cache_per_layer_test PRIVATE
-    src/gpu/fake/compat src/gpu/fake engines/qfn/include)
+    src/gpu/fake/compat src/gpu/fake engines/qfn/include runtime/mem/include)
   target_link_libraries(gpu_fake_expert_cache_per_layer_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
   add_test(NAME gpu_fake_expert_cache_per_layer_test COMMAND gpu_fake_expert_cache_per_layer_test)
   set_tests_properties(gpu_fake_expert_cache_per_layer_test PROPERTIES TIMEOUT 120)
   add_executable(gpu_fake_expert_cache_segmented_test
     engines/qfn/tests/core/expert_cache_segmented_test.cpp ${_gpu_fake_ec_sources})
   target_include_directories(gpu_fake_expert_cache_segmented_test PRIVATE
-    src/gpu/fake/compat src/gpu/fake engines/qfn/include)
+    src/gpu/fake/compat src/gpu/fake engines/qfn/include runtime/mem/include)
   target_link_libraries(gpu_fake_expert_cache_segmented_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
   add_test(NAME gpu_fake_expert_cache_segmented_test COMMAND gpu_fake_expert_cache_segmented_test)
   set_tests_properties(gpu_fake_expert_cache_segmented_test PROPERTIES TIMEOUT 120)
