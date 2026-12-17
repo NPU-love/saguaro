@@ -40,6 +40,7 @@ from serve.engine_stats import EngineLog, EngineStats  # noqa: E402
 from serve import logctx  # noqa: E402
 from serve import lifeline  # noqa: E402
 from serve import turbo_live  # noqa: E402
+from serve.engine_client import EngineClient, EngineGone  # noqa: E402  (P5 item 3: the connection's owner)
 def popen(what: str, args: list, role: str = "engine", **kw):
     """#735: subprocess.Popen, but Windows' refusal to start a program (WinError 4551, or 1260 when a policy blocks it:
     Smart App Control on a clean Windows 11 blocks an exe that is not signed) is said in words instead of a bare
@@ -1169,36 +1170,19 @@ class StrataEngine:
             if log:
                 self.log.close()
             raise
-        # the READY read has a timeout (#1317): the lines come from a thread, up to READY, so the rest of the stream
-        # stays for _pump (one reader at a time)
-        ready_q: queue.Queue = queue.Queue()
-        ready_pump = threading.Thread(target=self._ready_pump, args=(self.proc, ready_q, self._session_note),
-                                      daemon=True)
-        ready_pump.start()
-        ready_deadline = None if ENGINE_READY_S is None else time.monotonic() + ENGINE_READY_S
-        timed_out = False
-        while True:
-            left = None if ready_deadline is None else ready_deadline - time.monotonic()
-            if left is not None and left <= 0:
-                timed_out = True
-                break
-            try:
-                line = ready_q.get(timeout=left)
-            except queue.Empty:
-                continue
-            if line is None:
-                break
-            if line.startswith("INFO "):
-                for kv in line.split()[1:]:
-                    k, _, v = kv.partition("=")
-                    self.info[k] = int(v) if v.lstrip("-").isdigit() else v
-            if line.startswith("READY"):
-                f = line.split()
-                self.max_context = int(f[1])
-                self.can_stop = "stop" in f[2:]
-                self.ready_words = tuple(f[2:])
-                break
+        # the connection is EngineClient's from here on (serve/engine_client.py, P5 item 3): the handshake read
+        # has a timeout (#1317) - the lines come from a thread, up to READY, so the rest of the stream stays for
+        # _pump (one reader at a time); the engine's INFO facts and session notes ride as its callbacks
+        self.client = EngineClient(proc=self.proc, mode="text", log=self.log, fatal_exit_s=ENGINE_FATAL_EXIT_S)
+        status, ready_ctx, ready_words = self.client.wait_ready(
+            timeout=None if ENGINE_READY_S is None else ENGINE_READY_S,
+            on_info=self._info_fact, on_note=self._session_note)
         loading.set()
+        timed_out = status == "timeout"
+        if status == "ready":
+            self.max_context = ready_ctx
+            self.can_stop = "stop" in ready_words
+            self.ready_words = ready_words
         if self.max_context <= 0:
             if timed_out:                               # still loading, or hung: end it, so the turn is not held for good
                 try:
@@ -1211,7 +1195,7 @@ class StrataEngine:
                 self.proc.wait(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
                 pass
-            ready_pump.join(timeout=2)
+            self.client.ready_reader.join(timeout=2)
             if self.proc.poll() is None:
                 # still running after the kill and the wait - on Windows a child stuck in ExitProcess whose
                 # TerminateProcess was refused, holding the GPU: starting again here would put two engines on
@@ -1225,9 +1209,9 @@ class StrataEngine:
                 # the engine is gone, but a Windows pipe can outlive it (a helper child that inherited the
                 # write end holds it): a stream its reader thread still blocks on must not be closed under
                 # that thread - the close would hang (upstream basalt 720f7f35c)
-                if not ready_pump.is_alive():
+                if not self.client.ready_reader.is_alive():
                     self.proc.stdout.close()
-                # the log's only writer on this path is err_pump (ready_pump only queues lines, and its
+                # the log's only writer on this path is err_pump (the ready reader only queues lines, and its
                 # session notes never touch the log): the log goes when that thread has ended - so the failed
                 # engine's last stderr lines reach the log the crash diagnostics read - and stays for it
                 # while it lives (as close() does)
@@ -1237,7 +1221,7 @@ class StrataEngine:
                 pass
             if not timed_out and _attempt < START_RETRIES and \
                     transient_start_failure(log, log_start, time.monotonic() - spawned_at, self.proc.returncode):
-                wait_s = 2.0 * (2 ** _attempt)              # 2, 4, 8 s: the previous process's GPU queues go away
+                wait_s = EngineClient.start_backoff_s(_attempt)   # 2, 4, 8 s: the previous process's GPU queues go away
                 exit_words = engine_exit_words(self.proc.returncode)
                 if start_log_marks(log, log_start):         # the runtime said so itself (hsa_exception ...)
                     print(f"[saguaro] the engine stopped while the GPU runtime was starting (most often right after "
@@ -1378,134 +1362,151 @@ class StrataEngine:
         self.gen = self.__dict__.get("gen", 0) + 1      # which engine process this is (a request notes its own)
         self._ctl_erred = False                         # #1059: the control lines ended on an ERR
         self._yielded = None                            # (slot, tokens read): the last request on them gave way
-        self.wlock = threading.Lock()                   # stdin writes from several request threads
         self.estats = EngineStats()                     # /metrics' engine-wide figures, counted by the pump
-        self.pump = threading.Thread(target=self._pump, daemon=True)
-        self.pump.start()
+        self.pump = self._client().open(self.lines, self.slot_q, **self._pump_hooks())
+
+    def _client(self):
+        """This engine's EngineClient (serve/engine_client.py - P5 item 3): the connection to the engine process -
+        the handshake, sending, the line stream, cancel, keep-alive, reconnect.  __init__ makes it with the process;
+        a test-built engine (object.__new__) gets one from the attributes it was handed, and a restart's new process
+        gets a new one."""
+        proc = getattr(self, "proc", None)
+        c = self.__dict__.get("client")
+        if c is None or c.proc is not proc:
+            c = EngineClient(proc=proc, mode="text", log=getattr(self, "log", None),
+                             fatal_exit_s=ENGINE_FATAL_EXIT_S)
+            self.client = c
+        return c
+
+    def _info_fact(self, key, value):
+        """One INFO fact before READY (the handshake's INFO lines): an int when it is one."""
+        self.info[key] = int(value) if value.lstrip("-").isdigit() else value
 
     def _pump(self):
-        proc, lines = self.proc, self.lines             # this process's: a restart replaces both (#344)
-        slot_q = self.slot_q
-        log = self.log
+        """The engine's stdout on a thread, so a request can wait with a timeout (heartbeats, cancel checks).  The
+        reader loop itself is EngineClient's (serve/engine_client.py, P5 item 3 - moved); this is the engine's half
+        of it: the per-line dispatch, the fatal line's marks and the stream's end."""
+        self._client().read_lines(self.lines, self.slot_q, **self._pump_hooks())
+
+    def _pump_hooks(self):
+        """The engine's half of the reader (read_lines' callbacks): the per-line dispatch with this process's own
+        captures (a restart replaces proc/lines/slot_q - #344), the fatal line's marks, the stream's end."""
+        proc, log, slot_q = self.proc, self.log, self.slot_q
         es = self.__dict__.get("estats") or self.__dict__.setdefault("estats", EngineStats())
-        line, fatal_proc = None, None
-        for line in proc.stdout:
+        return dict(on_line=lambda line: self._pump_dispatch(line, proc, log, slot_q, es),
+                    fatal_line=fatal_engine_line,
+                    on_eof=self._pump_eof, on_fatal=self._pump_fatal,
+                    fatal_exit_s=ENGINE_FATAL_EXIT_S)
+
+    def _pump_dispatch(self, line, proc, log, slot_q, es):
+        """One engine line (the reader loop is serve/engine_client.py's read_lines): True when the engine keeps the
+        line (a session note, an INFO fact, a telemetry sample, a parked slot, a slot's own line); False when it
+        belongs to the request on the control lines.  The fatal line (#267's words) is not dispatched: the reader
+        ends the stream at it, after this (P124s - _pump_fatal marks it)."""
+        try:
+            es.on_line(line)
+        except Exception:                           # (figures only: never the pump's end)
+            pass
+        if line.startswith("ERR") and hasattr(log, "write"):   # stdout only: the log shows why a request or the engine failed
             try:
-                es.on_line(line)
-            except Exception:                           # (figures only: never the pump's end)
+                log.write(f"[saguaro] engine said: {line.rstrip()}\n")
+                log.flush()
+            except (OSError, ValueError):
                 pass
-            if line.startswith("ERR") and hasattr(log, "write"):   # stdout only: the log shows why a request or the engine failed
+        if line.startswith("INFO ") and self._session_note(line):
+            return True                             # a session note: shown and kept, never an answer
+        if line.startswith("INFO ") and self.info is not None:
+            # an INFO after READY (the batch setup's vision_lend=1; W2: park_pinned_mib / park_credit_mib from
+            # the park tick): it joins the engine's facts, no request sees it (the shared server's _VlenLines
+            # folds the same lines for the batch driver - this pump answers for the standalone one, and its
+            # INFO must not fall through into a request's token stream)
+            for kv in line.split()[1:]:
+                k, _, v = kv.partition("=")
+                self.info[k] = int(v) if v.lstrip("-").isdigit() else v
+            return True
+        if line.startswith("BSTAT"):
+            sample = parse_batch_window_sample(line)
+            if sample is not None and self.proc is proc:
+                self.terminal_batch_sample = {**sample, "observed_monotonic": time.monotonic()}
+            return True                        # control telemetry never enters a request's token stream
+        if line.startswith("PSTAT"):
+            sample = parse_stage_in_flight_sample(line)
+            if sample is not None and self.proc is proc:
+                self.terminal_stage_sample = {**sample, "observed_monotonic": time.monotonic()}
+            return True
+        if line.startswith("BIDLE "):              # SAGUARO_ELASTIC_IDLE parked the slot's conversation: it holds nothing
+            try:
+                b = int(line.split()[1])
+                with self.slot_cv:
+                    if 0 <= b < len(self.slot_held) and not self.slot_busy[b]:
+                        self.slot_held[b] = []
+            except (IndexError, ValueError, AttributeError):
+                pass
+            return True
+        if line.startswith("HMEM "):               # HMEM <pinned> <whole> <slots> <bytes>...: RAM for the K/V host copies
+            f = line.split()
+            try:
+                ram = {"pinned": int(f[1]), "whole": int(f[2]), "slots": [int(x) for x in f[4:4 + int(f[3])]]}
+            except (IndexError, ValueError):
+                ram = None
+            if ram and self.proc is proc:
+                self.info["context_ram"] = ram
+            return True
+        if line.startswith("KMEM "):               # KMEM <cards> (<device> <budget> <free> [<givable>])...: context memory
+            f = line.split()
+            try:
+                n = int(f[1])
+                w = (len(f) - 2) // n if n > 0 else 0   # 3 per card, or 4 with what the expert cache can still give
+                cards = [{"device": int(f[2 + w * i]), "total": int(f[3 + w * i]), "free": int(f[4 + w * i]),
+                          "givable": int(f[5 + w * i]) if w >= 4 else 0} for i in range(n)] if w >= 3 else None
+            except (IndexError, ValueError, ZeroDivisionError):
+                cards = None
+            if cards and self.proc is proc:
+                self.info["slot_memory"] = cards
+            return True
+        if line.startswith("STAT "):              # the batch windows' Monitor line (tiers: vram_hit, the drafts):
+            self._parse_stat(line)                 # the Monitor's, never a request's line
+            return True
+        if line.startswith("RHB "):                # U5 read heartbeat: the live read state (read_live); the
+            self._rhb(line)                        #  reading request itself gets the line too, as its BRP lines
+            if slot_q and " slot=" in line:
                 try:
-                    log.write(f"[saguaro] engine said: {line.rstrip()}\n")
-                    log.flush()
-                except (OSError, ValueError):
-                    pass
-            if line.startswith("INFO ") and self._session_note(line):
-                continue                                # a session note: shown and kept, never an answer
-            if line.startswith("INFO ") and self.info is not None:
-                # an INFO after READY (the batch setup's vision_lend=1; W2: park_pinned_mib / park_credit_mib from
-                # the park tick): it joins the engine's facts, no request sees it (the shared server's _VlenLines
-                # folds the same lines for the batch driver - this pump answers for the standalone one, and its
-                # INFO must not fall through into a request's token stream)
-                for kv in line.split()[1:]:
-                    k, _, v = kv.partition("=")
-                    self.info[k] = int(v) if v.lstrip("-").isdigit() else v
-                continue
-            # checked before batch routing: a fatal line is never a slot's own
-            if fatal_engine_line(line):
-                # release_gpu_waits invalidates the verifier, even if the native
-                # process stays alive and prints DONE afterwards.  (A timed-out window whose waits drained is not
-                # one of those: the engine re-armed its verifier, P124x - the request ends with the error, the
-                # engine keeps the next one.)
-                if self.proc is proc:
-                    self.silent_note = "Unrecoverable native verification failure: " + line[4:].strip()
-                    self.ended = True
-                # P124s: do not SIGKILL a process that has just announced its own end.  The engine's timed-out
-                # verify ERR paths exit the process themselves now (a not-drained GPU: _Exit after the ERR, never
-                # unwinding onto the stuck stream), so the reload that follows reads "exit code 1", not -9.  The
-                # EOF published below ends every request with this error; the wait for the self-exit (and the
-                # kill of an engine that will not leave - an older build, the same -9 as before but only after
-                # its requests ended) runs after the EOF, at the loop's end.
-                fatal_proc = proc
-                break                           # publish EOF, never the trailing DONE
-            if line.startswith("BSTAT"):
-                sample = parse_batch_window_sample(line)
-                if sample is not None and self.proc is proc:
-                    self.terminal_batch_sample = {**sample, "observed_monotonic": time.monotonic()}
-                continue                        # control telemetry never enters a request's token stream
-            if line.startswith("PSTAT"):
-                sample = parse_stage_in_flight_sample(line)
-                if sample is not None and self.proc is proc:
-                    self.terminal_stage_sample = {**sample, "observed_monotonic": time.monotonic()}
-                continue
-            if line.startswith("BIDLE "):              # SAGUARO_ELASTIC_IDLE parked the slot's conversation: it holds nothing
-                try:
-                    b = int(line.split()[1])
-                    with self.slot_cv:
-                        if 0 <= b < len(self.slot_held) and not self.slot_busy[b]:
-                            self.slot_held[b] = []
-                except (IndexError, ValueError, AttributeError):
-                    pass
-                continue
-            if line.startswith("HMEM "):               # HMEM <pinned> <whole> <slots> <bytes>...: RAM for the K/V host copies
-                f = line.split()
-                try:
-                    ram = {"pinned": int(f[1]), "whole": int(f[2]), "slots": [int(x) for x in f[4:4 + int(f[3])]]}
-                except (IndexError, ValueError):
-                    ram = None
-                if ram and self.proc is proc:
-                    self.info["context_ram"] = ram
-                continue
-            if line.startswith("KMEM "):               # KMEM <cards> (<device> <budget> <free> [<givable>])...: context memory
-                f = line.split()
-                try:
-                    n = int(f[1])
-                    w = (len(f) - 2) // n if n > 0 else 0   # 3 per card, or 4 with what the expert cache can still give
-                    cards = [{"device": int(f[2 + w * i]), "total": int(f[3 + w * i]), "free": int(f[4 + w * i]),
-                              "givable": int(f[5 + w * i]) if w >= 4 else 0} for i in range(n)] if w >= 3 else None
-                except (IndexError, ValueError, ZeroDivisionError):
-                    cards = None
-                if cards and self.proc is proc:
-                    self.info["slot_memory"] = cards
-                continue
-            if line.startswith("STAT "):              # the batch windows' Monitor line (tiers: vram_hit, the drafts):
-                self._parse_stat(line)                 # the Monitor's, never a request's line
-                continue
-            if line.startswith("RHB "):                # U5 read heartbeat: the live read state (read_live); the
-                self._rhb(line)                        #  reading request itself gets the line too, as its BRP lines
-                if slot_q and " slot=" in line:
-                    try:
-                        slot_q[int(line.rsplit(" slot=", 1)[1].split()[0])].put(line)
-                        continue
-                    except (IndexError, ValueError):
-                        pass
-            if line.startswith("BRA "):                # its slot's read ended (or was refused): the heartbeat is stale
-                try:
-                    getattr(self, "read_live", {}).get("slots", {}).pop(int(line.split()[1]), None)
-                except (AttributeError, IndexError, ValueError):
-                    pass
-            if line.startswith(SLOT_LINES) and slot_q:   # --batch: a batch slot's own lines
-                try:
-                    slot_q[int(line.split()[1])].put(line)
-                    continue
+                    slot_q[int(line.rsplit(" slot=", 1)[1].split()[0])].put(line)
+                    return True
                 except (IndexError, ValueError):
                     pass
-            lines.put(line)
+        if line.startswith("BRA "):                # its slot's read ended (or was refused): the heartbeat is stale
+            try:
+                getattr(self, "read_live", {}).get("slots", {}).pop(int(line.split()[1]), None)
+            except (AttributeError, IndexError, ValueError):
+                pass
+        if line.startswith(SLOT_LINES) and slot_q:   # --batch: a batch slot's own lines
+            try:
+                slot_q[int(line.split()[1])].put(line)
+                return True
+            except (IndexError, ValueError):
+                pass
+        return False
+
+    def _pump_eof(self, line, proc):
+        """The stream ended: the engine is gone, even before the OS says so (#344 - its output closed).  Its last
+        ERR line is why it exited, though no request may read it (#997 #890 - a failed batch window: every request
+        reads its slot)."""
         if self.proc is proc:                           # a killed engine's pump must not mark its successor dead
             self.ended = True                           # its output closed: it is gone, even before the OS says so
-            if line and line.startswith("ERR"):         # #997 #890: why it exited, though no request may read it
-                self.last_err = line[4:].strip()        # (a failed batch window: every request reads its slot)
-        lines.put(None)
-        for q in slot_q:
-            q.put(None)
-        if fatal_proc is not None:              # P124s: EOF is out - now let the dying engine end itself
-            try:                                # (the ERR line's own words promise this for a fixed engine)
-                fatal_proc.wait(timeout=ENGINE_FATAL_EXIT_S)
-            except (subprocess.TimeoutExpired, OSError, ValueError):
-                try:
-                    fatal_proc.kill()           # the engine ignores SIGTERM in --serve
-                except OSError:
-                    pass
+            if line and line.startswith("ERR"):
+                self.last_err = line[4:].strip()
+
+    def _pump_fatal(self, line, proc):
+        """The engine's #267 words: the verifier cannot take another window.  release_gpu_waits invalidates the
+        verifier, even if the native process stays alive and prints DONE afterwards.  (A timed-out window whose waits
+        drained is not one of those: the engine re-armed its verifier, P124x - the request ends with the error, the
+        engine keeps the next one.)  P124s: do not SIGKILL a process that has just announced its own end - the EOF
+        the reader publishes ends every request with this error; the wait for the self-exit (and the kill of an
+        engine that will not leave) runs after the EOF."""
+        if self.proc is proc:
+            self.silent_note = "Unrecoverable native verification failure: " + line[4:].strip()
+            self.ended = True
 
     # --session-dir (engine notes on its stdout, from any of its threads): the folder's state for /status, the last
     # request's context source for the request line, and one plain line per event in the server's output
@@ -1646,24 +1647,6 @@ class StrataEngine:
 
     RESTART_RETRY_S = 15.0   # between the tries of restart(): a dying engine's VRAM may take a while to come back
 
-    @staticmethod
-    def _ready_pump(proc, out: queue.Queue, note=None) -> None:
-        """The engine's first lines up to READY, for a read that can time out; None when its output closed first."""
-        done = False
-        try:
-            for line in proc.stdout:
-                if note is not None and line.startswith("INFO ") and note(line):
-                    continue                            # a session note: shown and kept, never an answer
-                out.put(line)
-                if line.startswith("READY"):
-                    done = True
-                    return
-        except (OSError, ValueError):                   # the pipe closed under us (the engine was killed)
-            pass
-        finally:
-            if not done:
-                out.put(None)
-
     def restart(self, tries: int = 3):
         """Start the engine again (the same command) after it died; the new process has its own line queue.
         close() ends and waits for the old process first (EngineStuck when it cannot be ended).  A start that still
@@ -1671,20 +1654,21 @@ class StrataEngine:
         (PR #637).  A restart whose every try fails restores the context the last good start reported (F2): __init__
         zeroes max_context before READY, so without this every later request saw "the model is starting" for good
         and no start was ever tried again (the stuck server on a P40, 12-04: the card was held by another program).
-        The line driver has kept its context across a failed restart since #351; this is the same shape here."""
+        The line driver has kept its context across a failed restart since #351; this is the same shape here.
+        The retry ladder itself is EngineClient's (serve/engine_client.py's reconnect, P5 item 3 - moved)."""
         info = dict(self.info)
         ctx = getattr(self, "known_ctx", 0) or self.max_context   # the last context the engine reported
         self.starting = True                     # prepare() answers 503 "starting" meanwhile (#344)
         try:
             self.close()
-            for i in range(tries):
+
+            def start():
                 # #344: not alive until READY - __init__ sets max_context to 0 and blocks until the engine says
                 # READY, and a request that saw alive() in that window skipped load() and failed with "context
                 # (0)".  __init__ clears `ended` itself once READY (before its pump thread can set it again).
                 self.ended = True
                 try:
                     self.__init__(*self.spawn)
-                    break
                 except RuntimeError:
                     try:
                         self.proc.wait(timeout=60)
@@ -1695,14 +1679,22 @@ class StrataEngine:
                         # whose TerminateProcess was refused, still holding the GPU): starting it again here
                         # would put two engines on one card - say so, and let a later request try once this
                         # one has exited (upstream basalt c9b7991e5)
-                        raise EngineStuck("the engine is still releasing GPU/RAM; retry starting after it exits") from None
-                    if i == tries - 1:
-                        if ctx > 0:
-                            self.max_context = ctx   # (F2: the last known context stands - a request sizes itself
-                        raise                         #  against it and run() starts the engine again, as #351 does)
-                    print(f"[saguaro] the engine did not start (try {i + 1} of {tries}); again in "
-                          f"{self.RESTART_RETRY_S:g} s", flush=True)
-                    time.sleep(self.RESTART_RETRY_S)
+                        stuck = EngineStuck("the engine is still releasing GPU/RAM; retry starting after it exits")
+                        stuck.stuck = True        # the ladder ends the restart at once (the old loop's raise)
+                        raise stuck from None
+                    raise
+
+            def again(i):
+                print(f"[saguaro] the engine did not start (try {i + 1} of {tries}); again in "
+                      f"{self.RESTART_RETRY_S:g} s", flush=True)
+
+            try:
+                self._client().reconnect(start, tries=tries, retry_s=self.RESTART_RETRY_S, on_retry=again,
+                                         retryable=lambda e: not getattr(e, "stuck", False))
+            except RuntimeError as e:
+                if not getattr(e, "stuck", False) and ctx > 0:
+                    self.max_context = ctx       # (F2: the last known context stands - a request sizes itself
+                raise                            #  against it and run() starts the engine again, as #351 does)
         finally:
             self.starting = False
             # a lazy first start never reached the post-READY __init__ where slot_cv is made (#1527)
@@ -2008,10 +2000,8 @@ class StrataEngine:
     def _send(self, text: str):
         btrace("send>", text[:60])
         try:
-            with self.wlock:
-                self.proc.stdin.write(text + "\n")
-                self.proc.stdin.flush()
-        except (OSError, AttributeError, ValueError):    # the pipe is gone (a restart's close() took the process), or
+            self._client().send(text)            # the write lock and the pipe are the connection's (EngineClient)
+        except EngineGone:                       # the pipe is gone (a restart's close() took the process), or
             #  a stop/close shut stdin under this request (PLAN-shutdown-inflight: the ValueError used to reach the
             #  client as a 400 "I/O operation on closed file"): a death the server's stop_why words, never a 400
             raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})") from None
@@ -2036,7 +2026,7 @@ class StrataEngine:
                     stopped = True
                 if on_quiet is not None:
                     on_quiet()
-                if time.monotonic() - beat >= 10.0:
+                if self._client().heartbeat_due(beat):     # the keep-alive's cadence is the connection's
                     beat = time.monotonic()
                     yield None
                 continue
@@ -2348,7 +2338,7 @@ class StrataEngine:
                         self.slot_cv.wait(timeout=min(0.5, max(0, left)))
                 if cancel.is_set():
                     return False
-                if time.monotonic() - beat >= 10.0:     # a heartbeat every 10 s, as the engine's own wait
+                if self._client().heartbeat_due(beat):  # a heartbeat every 10 s, as the engine's own wait
                     beat = time.monotonic()
                     yield None
         finally:
