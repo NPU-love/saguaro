@@ -287,6 +287,19 @@ add_library(maya_mem_planner INTERFACE)
 target_include_directories(maya_mem_planner INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/mem/include)
 target_link_libraries(maya_mem_planner INTERFACE maya_warnings)
 
+# ---- saguaro_artifact --------------------------------------------------------
+# The artifact leaf (PLAN-migration P8 item 3, ref/ARCH-saguaro.md section 11): artifact::Source, the one
+# artifact reader, and its first adapters - GgufSource (over the engine's multi-shard GGUF reader) and
+# QfnSource (over the QFN pack folder the engine reads today).  A leaf utility like runtime/mem: defined out
+# of the MAYA_BUILD_TESTS guard so P3's load links it without tests.  The engines' own readers stay as they
+# are until each engine's switch-over job (P8 item 3 switches nothing); the parity test in
+# runtime/artifact/tests/ pins QfnSource's bytes against the engine's current reader.  GgufSource's adapter
+# is the only piece that sees the engine's headers (strata/artifact/gguf_reader.hpp), and it sees them
+# behind a pimpl in its .cpp, so the PUBLIC include path stays free of engines/qfn.
+add_library(saguaro_artifact STATIC runtime/artifact/src/source.cpp)
+target_include_directories(saguaro_artifact PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime/artifact/include)
+target_link_libraries(saguaro_artifact PUBLIC maya_warnings)
+
 if(MAYA_BUILD_TESTS)
   add_executable(exl3_hip_scalar_policy_test tests/exl3_hip_scalar_policy_test.cpp)
   add_test(NAME exl3_hip_scalar_policy_test COMMAND exl3_hip_scalar_policy_test)
