@@ -984,7 +984,7 @@ def gen_cpp_message(m: Message) -> str:
             out.append(f"        if (bin != nullptr && jnum(*bin, \"bin\") != (int64_t) h.payload.size())")
             out.append(f"            throw wire_error(\"{m.name}.bin: the header's bin does not match the payload\");")
             out.append(f"        m.{cn(n)}.resize(h.payload.size() / 4);")
-            out.append(f"        for (size_t k = 0; k < m.{n}.size(); ++k) {{")
+            out.append(f"        for (size_t k = 0; k < m.{cn(n)}.size(); ++k) {{")
             out.append("            int32_t v;")
             out.append("            std::memcpy(&v, h.payload.data() + k * 4, 4);")
             out.append(f"            m.{cn(n)}[k] = v;")
