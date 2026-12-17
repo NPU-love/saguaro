@@ -34,6 +34,13 @@ test release for the gates on every host, not a release candidate.
   back as a planned runtime backend).
 - **Tests:** a fake GPU for the server's behaviour tests, behaviour tests in place of source-text pins, and lints for
   layering and includes.
+- **Fixed: `--update` now migrates a build folder configured with another generator to Ninja.** Every 1.3.x install
+  upgrading with a `build-hip/` (or `build/`, `build-metal/`, `build-sycl/`) configured with the Unix Makefiles or
+  Visual Studio generator stopped at "was configured with the Unix Makefiles generator - delete it and run --setup
+  again" (BLD-1: every setup build is Ninja now). The stock update moves such a folder aside whole, configures it
+  fresh with Ninja, rebuilds every target that lived in it, and deletes the folder from before only once all of them
+  built - putting it back if one did not, so the update's rollback keeps working and a running server's engine keeps
+  its file. `--setup` migrates it the same way; `ninja_defs` still refuses a folder it is not going to rebuild.
 
 ### Saguaro 1.3.10 (2026-12-16)
 
