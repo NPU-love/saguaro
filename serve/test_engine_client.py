@@ -18,6 +18,10 @@ What is pinned, over the real pipe pair the wire runs on:
   * the keep-alive: quiet_s ages with the silence, heartbeat_due is the request loop's 10 s beat;
   * reconnect/backoff: the ladder retries a dead start (retry_s between, on_retry between), ends
     at once on a non-retryable failure, raises the last one, and start_backoff_s is 2, 4, 8 s;
+  * the text mode's handshake (QE's _ready_pump's shape, wait_ready / _ready_reader): the lines up
+    to READY with their context and capability words, the INFO facts, the session notes kept out of
+    the answers, the on_line hook the shared server's start-up VRAM capture rides, and the timeout
+    and eof ends;
   * the text mode's reader (QE's _pump's shape): the lines to the control and slot queues, None at
     the end everywhere, an on_line hook keeping its lines off the control queue, a fatal line
     ending the stream at once (EOF out, never the trailing DONE), and the last ERR line remembered.
@@ -32,6 +36,7 @@ import queue
 import struct
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from contextlib import contextmanager
@@ -283,6 +288,76 @@ class ReconnectLadder(unittest.TestCase):
         self.assertEqual(EngineClient.start_backoff_s(0), 2.0)    # the previous process's GPU queues go away
         self.assertEqual(EngineClient.start_backoff_s(1), 4.0)
         self.assertEqual(EngineClient.start_backoff_s(2), 8.0)
+
+
+class TextHandshake(unittest.TestCase):
+    """QE's _ready_pump's shape at the client level (the text mode's handshake, wait_ready / _ready_reader):
+    the lines up to READY, the INFO facts, the session notes, the on_line hook the shared server's start-up
+    VRAM capture rides, and the timeout and eof ends - driven directly (review N1: the move's most
+    behaviour-critical half had no unit test of its own)."""
+
+    class Proc:
+        def __init__(self, lines):
+            self.stdout = iter(lines)
+            self.stdin = io.StringIO()
+
+    class LoadingProc:
+        """stdout that never yields (an engine still loading): wait_ready must time out, not hang.  The
+        reader thread blocks in __next__ until released, so a timed-out start leaves no thread behind."""
+
+        def __init__(self):
+            self._gate = threading.Event()
+            self.stdout = self
+            self.stdin = io.StringIO()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            self._gate.wait()
+            raise StopIteration
+
+        def release(self):
+            self._gate.set()
+
+    def test_ready_returns_the_context_and_the_capability_words(self):
+        client = EngineClient(proc=self.Proc(["INFO kv=12672\n", "READY 4096 stop keepread\n"]), mode="text")
+        facts = {}
+        status, ctx, words = client.wait_ready(timeout=5, on_info=lambda k, v: facts.__setitem__(k, v))
+        self.assertEqual(status, "ready")
+        self.assertEqual(ctx, 4096)
+        self.assertEqual(words, ("stop", "keepread"))
+        self.assertEqual(facts, {"kv": "12672"})                    # the INFO fact before READY, as a string
+
+    def test_a_session_note_is_shown_and_kept_never_an_answer(self):
+        client = EngineClient(proc=self.Proc(["INFO sess_json=x\n", "READY 4096 stop\n"]), mode="text")
+        notes, facts = [], []
+        status, ctx, words = client.wait_ready(timeout=5, on_info=lambda k, v: facts.append((k, v)),
+                                               on_note=lambda line: (notes.append(line), True)[1])
+        self.assertEqual(status, "ready")
+        self.assertEqual(notes, ["INFO sess_json=x\n"])             # the note went to on_note ...
+        self.assertEqual(facts, [])                                 # ... never parsed as an INFO fact
+
+    def test_on_line_sees_every_forwarded_line_up_to_ready(self):
+        # the F1b hook: the shared server's QfnEngine diverts the engine's start-up `VRAM dev=` lines through it
+        client = EngineClient(proc=self.Proc(["VRAM dev=0 total=1\n", "INFO kv=1\n", "READY 4096 stop\n"]),
+                              mode="text")
+        seen = []
+        status, ctx, words = client.wait_ready(timeout=5, on_line=seen.append)
+        self.assertEqual(status, "ready")
+        self.assertEqual(seen, ["VRAM dev=0 total=1\n", "INFO kv=1\n", "READY 4096 stop\n"])
+
+    def test_a_still_loading_engine_times_out(self):
+        proc = self.LoadingProc()
+        client = EngineClient(proc=proc, mode="text")
+        try:
+            self.assertEqual(client.wait_ready(timeout=0.2), ("timeout", 0, ()))
+        finally:
+            proc.release()                                          # the blocked reader thread ends with the test
+
+    def test_output_that_closes_before_ready_is_an_eof(self):
+        client = EngineClient(proc=self.Proc([]), mode="text")      # the engine ended before it said READY
+        self.assertEqual(client.wait_ready(timeout=5), ("eof", 0, ()))
 
 
 class TextModeReader(unittest.TestCase):
