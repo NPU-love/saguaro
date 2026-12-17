@@ -10,7 +10,8 @@ behaviour test exists.  No GPU was used: nothing here builds or runs a CUDA/HIP 
 Criterion: a test whose assertion reads the TEXT of a source file (.py/.cpp/.cu/.hpp/.js) and checks substrings /
 regexes over it, instead of running the code.  Counted as source-text tests; "hybrid" = already a behaviour test
 (it extracts a function's text, host-compiles it with the host C++ compiler and RUNS it - CPU only, no GPU);
-"lint" = a repository-wide source scan that is a lint by design (P1 items 9/11 add the lint machinery).
+"lint" = a repository-wide source scan that is a lint by design (D-040, ref/DECISIONS.md, Ken-signed
+12-16, keeps the three remaining ones as lints by design).
 
 ### serve/ (28)
 
@@ -18,7 +19,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 |---|---|---|---|
 | 1 | test_batch_admit_fallback.py::EngineSpeaksIt::test_the_engine_speaks_it | generate.cpp error strings | remains for -b (engine side; needs the engine to run - P1 item 8 gpu::fake) |
 | 2 | test_dashboard.py::QfnStatsToMonitor::test_the_lines_are_the_formats_the_engine_prints | generate.cpp printf formats | remains for -b (same) |
-| 3 | test_dashboard.py::Offline::test_nothing_loaded_from_the_network | scans serve/web/*.{js,css,html,svg} | lint by design; remains (a lint, not convertible) |
+| 3 | test_dashboard.py::Offline::test_nothing_loaded_from_the_network | scans serve/web/*.{js,css,html,svg} | lint by design - D-040 (ref/DECISIONS.md, Ken-signed 12-16) keeps it a lint, not convertible; remains (a later behaviour test may add to it, never replace it) |
 | 4 | test_dashboard.py::Offline::test_the_vendored_code_keeps_its_notices | vendored preact.js / LICENSE texts | asset check, not a behaviour seam; remains |
 | 5 | test_dashboard.py::Offline::test_the_index_favicon_version_is_the_placeholder | web/index.html text | asset check; remains |
 | 6 | test_engine_exit_save.py::EveryEngine::test_each_engine_uses_the_helper | 5 engine mains + ik2_convs.hpp | remains for -b (engine side) |
@@ -57,7 +58,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 32 | test_ds4_tp_uneven.py::test_splitb_and_split128 | ds4_model.cu | hybrid - already behaviour |
 | 33 | test_ds4_tp_uneven.py::test_the_settings_are_documented_and_read_by_their_one_name | ds4_model.cu getenv + docs/SETTINGS.md | remains for -b (the rename-completeness lint family: gen_env_switch_table --check covers the names) |
 | 34 | test_ds4_w4a8_switch.py::test_no_config_pins_the_switch_on | configs scan + saguaro.py launcher text | CONVERTED (pass-21 fix, REVIEW F1': runs the real start path - maya.read_json + the two renames server_command runs (saguaro.py:6855-6856) + SV.child_env (serve/server.py:12726's builder) over every repo config, the switch scrubbed from the shell env; the bare and MAYA_ spellings the text scan could not see are negative controls in the test, so it is not vacuous) |
-| 35 | test_engine_env_names.py::EngineSources::test_no_bare_reads | every engine source | lint by design (the bare-name scan); remains until the P1 lints land |
+| 35 | test_engine_env_names.py::EngineSources::test_no_bare_reads | every engine source | lint by design (the bare-name scan) - D-040 (ref/DECISIONS.md, Ken-signed 12-16) keeps it a lint; remains (a later behaviour test may add to it, never replace it) |
 | 36 | test_engine_env_names.py::EngineSources::test_helper_has_no_fallback | saguaro_env.hpp text | CONVERTED (host-compiles a TU against the real header and runs it: the SAGUARO_ prefix read, no bare fallback) |
 | 37 | test_setup_clangcl.py::CheckFlowFamilyResolution::test_qwen4_is_in_the_family_dict | saguaro.py source (getsource) | CONVERTED (runs the real --check flow with the PC check faked; asserts the family it resolves) |
 | 38 | test_setup_clangcl.py::CheckFlowFamilyResolution::test_ling_and_mm3_are_in_the_family_dict | saguaro.py source (getsource) | CONVERTED (same run) |
@@ -75,7 +76,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 50 | test_page_check.py::ViewMarker::test_pages_match_the_app | serve/web/*.js + app.js route() text | CONVERTED (fix pass, REVIEW F1: each PAGES entry's view component renders under Node with the real preact and the check's own view_drawn says the page drew its view, and the real app.js route() is driven over the PAGES addresses, asserting the view/dialog state each lands; the chromium RealPage test still covers it end to end where a browser exists) |
 | 51 | test_crash_trace_page_parity.py::SharedHeader::test_the_header_is_the_qfn_handler_and_installs_the_five_signals | fatal_trace.hpp text | remains for -b (its sibling test_the_header_prints_a_stack_and_dies_by_the_signal IS the behaviour test - host-compiled and run) |
 | 52 | test_crash_trace_page_parity.py::LineEngines (2 tests) + CrashPageRouting (4 tests) | engine mains / drivers / page text | remains for -b |
-| 53 | test_repeatable_switches.py::test_every_switch_read_is_classified | engines/qfn/src scan | lint by design (the switch audit); remains |
+| 53 | test_repeatable_switches.py::test_every_switch_read_is_classified | engines/qfn/src scan | lint by design (the switch audit) - D-040 (ref/DECISIONS.md, Ken-signed 12-16) keeps it a lint; remains (a later behaviour test may add to it, never replace it) |
 | 55 | card_tests/test_page_load.py::Panels::test_the_app_really_draws_the_three_panels (was test_markers_live_in_the_app) | chat-view.js + sidebar.js text | CONVERTED (fix pass, REVIEW F2 - the list missed it, and tools/card_tests/ is in item 2's scope: the real ChatPage and Sidebar render under Node and the check's own missing_panels finds all three panels - the chat box, the model line, the Models link - in what the app draws) |
 
 Count: 56 numbered rows (28 serve/ + 28 tools/) carry 62 test methods counted literally - the 54
@@ -91,8 +92,9 @@ the engine-side family, row 52's six included.  The fix passes have since conver
 the 53 (section 2 - rows 45-47 in the pass-17 fix), leaving 36: the engine-side family (remains for -b,
 P1 item 8), row 27's tool-test and the asset checks (rows 4, 5, 56).  The pass-21 fix converted two of
 the five lints by design (rows 34 and 49 - section 2): the lint set stands at three (rows 3, 35, 53),
-none replaceable by a CPU-only run (section 2's why-not); the 53-method pure bucket is unchanged, the
-lints having been set aside from it at the count above.
+none replaceable by a CPU-only run (section 2's why-not) and D-040 (ref/DECISIONS.md, Ken-signed
+12-16) keeps these three as lints by design; the 53-method pure bucket is unchanged, the lints having
+been set aside from it at the count above.
 
 Not counted (checked and cleared): tests that read DATA files (configs, packs, fixtures, generated scripts,
 CHANGELOG/VERSION, docs/*.md) or that run code and assert on its output (test_release_gate's generated-script
@@ -276,7 +278,8 @@ What did NOT convert, and why (all listed "remains for -b" above):
   the bench-pipeline harness runs the real bench() / bench_compare() over fakes with every card-, build- and
   subprocess-touching path mocked or barred.  The pieces they pin were already behaviour-tested beside them
   (bench_start_command itself, throwaway_conversations, the one-command-per-side pair).
-- The lints by design that remain (rows 3, 35, 53 - rows 34 and 49 CONVERTED in the pass-21 fix above):
+- The lints by design that remain (rows 3, 35, 53 - rows 34 and 49 CONVERTED in the pass-21 fix above;
+  D-040, ref/DECISIONS.md, Ken-signed 12-16, keeps these three as lints by design):
   repo-wide source scans whose subject IS source text and whose code path cannot run on this box:
   - row 3, test_dashboard.py::Offline::test_nothing_loaded_from_the_network: the subject is serve/web's
     html/css/svg/webmanifest references - the only thing that RUNS them is a browser.  This box has no
@@ -292,8 +295,9 @@ What did NOT convert, and why (all listed "remains for -b" above):
     need the engine to RUN: GPU work, P1 item 8's gpu::fake / models/fake / saguaro-fake, barred on this
     box.  No host-compile extraction harness reaches them: row 35's guarantee is a universal negative over
     every file (extracting and running one function proves nothing about the others' getenv calls), and
-    row 53's audit enumerates getenv literals across the whole tree.  P1 items 9 and 11 land the lint
-    machinery; these belong there until item 8's fake engine runs.
+    row 53's audit enumerates getenv literals across the whole tree.  D-040 (ref/DECISIONS.md,
+    Ken-signed 12-16) settles their status: the three stay LINTS BY DESIGN, kept unchanged and labelled
+    as such in the inventory; a later behaviour test may add to them, never replace them.
 - The hybrids (rows 29..32) and the host-compiled crash-trace test (row 51's sibling): already behaviour tests
   - they extract C++ text, host-compile it with the host C++ compiler and RUN it.  Left as they are.
 
@@ -374,11 +378,12 @@ runnable CPU-only today and were not touched.
    style - works for pure logic like the wire classifiers and the exit-save helper) or deletion once P1 item 8's
    saguaro-fake can run the engine's protocol lines end to end.  The READY-word and RHB/YIELDED pins are the
    ones saguaro-fake would cover first (their driver-side fakes already exist).
-2. The three lints by design that remain (rows 3, 35, 53 - test_nothing_loaded_from_the_network,
-   test_no_bare_reads, test_every_switch_read_is_classified; rows 34 and 49 were CONVERTED in the pass-21
-   fix, section 2) should move under the P1 item 9/11 lint machinery rather than become behaviour tests -
-   rows 35/53 need P1 item 8's fake engine before any run-based check could replace them, and row 3's static
-   half needs a browser this box does not reliably have; whoever lands those lints should claim them.
+2. RESOLVED by D-040 (ref/DECISIONS.md, Ken-signed 12-16): the three lints by design that remain (rows
+   3, 35, 53 - test_nothing_loaded_from_the_network, test_no_bare_reads, test_every_switch_read_is_
+   classified; rows 34 and 49 were CONVERTED in the pass-21 fix, section 2) stay as lints by design, not
+   converted to behaviour tests - each is a universal property over every file that no run can prove.
+   Kept unchanged and labelled lint-by-design in the inventory; a later behaviour test may add to them,
+   never replace them.  No open question remains on this item.
 3. The three bench-orchestrator pins (rows 45..47): DONE in the pass-17 fix - the bench-pipeline harness
    exists (tools/test_bench.py: the real bench() / bench_compare() over fakes, every card-, build- and
    subprocess-touching path mocked or barred, the mock list ast-checked against the code).  If the harness
