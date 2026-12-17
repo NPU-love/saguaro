@@ -5987,8 +5987,12 @@ int main(int argc, char** argv) {
     if (split_ring_mib > 0) strata::prefill::Prefill::set_ring_override(96);
     if (o.prefill_pipe >= 0.0) strata::prefill::Prefill::set_pipe(o.prefill_pipe);
     // --prefill-pipe auto's saved value (prefill-pipe.txt beside the expert profile): one row per layout (the pack, the
-    // split, its cards) and state (what else moves b/a; the VRAM residency is added once the caches are filled)
-    std::string pipe_auto_path, pipe_auto_layout, pipe_auto_state;
+    // split, its cards) and state (what else moves b/a).  The state string is built where the row loads - once the
+    // caches are filled and the VRAM share is known - not here: --resident-budget's host cap and the arena's
+    // over-commit fallback move o.resident_budget, and the batch sizing moves o.batch, after this point, so the key
+    // built here would record the REQUESTED figures, not the effective ones the run executes with (REVIEW-RESULT N1)
+    std::string pipe_auto_path, pipe_auto_layout;
+    bool pipe_auto_stateful = false;
     if (o.prefill_pipe_auto && multi_gpu) {
         const std::string& prof = !o.expert_profile_save.empty() ? o.expert_profile_save : o.expert_profile;
         const size_t slash = prof.find_last_of("/\\");
@@ -5997,11 +6001,7 @@ int main(int argc, char** argv) {
         std::string devs;
         for (const int d : split_devs) devs += "," + std::to_string(d);
         pipe_auto_layout = o.pack + " split " + o.layer_split + " on 0" + devs;
-        char st[160];
-        std::snprintf(st, sizeof st, "parallel %d, resident budget %.2f GiB, expert blob %llu B, build %s",
-                      std::max(1, o.batch), (double) o.resident_budget / 1073741824.0,
-                      (unsigned long long) strata::kernels::cpu::expert_layout().max_blob, SAGUARO_BUILD_STAMP);
-        pipe_auto_state = st;
+        pipe_auto_stateful = true;
         strata::prefill::Prefill::set_pipe_auto(o.prefill_pipe_seed);
     }
     // SAGUARO_GEMM_AUTOTUNE: the table's home is the config's var dir - the one --session-dir's sessions are
@@ -11446,14 +11446,20 @@ int main(int argc, char** argv) {
                          ev, v.why.c_str());
         return false;
     };
-    if (!pipe_auto_state.empty()) {
+    if (pipe_auto_stateful) {
         int64_t held = xcache.slots();
         for (auto& st : stages) held += st->cache.slots();
         const int64_t all = (int64_t) g.n_layers * g.n_expert;
         const std::string vram = held >= all ? "all" : std::to_string(all > 0 ? held * 10 / all * 10 : 0) + "-" +
                                                            std::to_string(all > 0 ? held * 10 / all * 10 + 10 : 0) + " %";
+        // the state's figures are read here, at the load: o.resident_budget may already be capped by the host check
+        // or shrunk by the arena fallback, and o.batch by the sizing above - the key records the effective values
+        char state[160];
+        std::snprintf(state, sizeof state, "parallel %d, resident budget %.2f GiB, expert blob %llu B, build %s",
+                      std::max(1, o.batch), (double) o.resident_budget / 1073741824.0,
+                      (unsigned long long) strata::kernels::cpu::expert_layout().max_blob, SAGUARO_BUILD_STAMP);
         strata::prefill::Prefill::load_pipe_auto(pipe_auto_path, pipe_auto_layout,
-                                                 pipe_auto_state + ", experts in VRAM " + vram, SAGUARO_BUILD_STAMP);
+                                                 std::string(state) + ", experts in VRAM " + vram, SAGUARO_BUILD_STAMP);
     }
     if (o.serve) {
         if (o.spec < 2 || o.prefill_chunk <= 0 ||
