@@ -9,9 +9,10 @@ means. The full table of every setting is generated from the schema and lives at
 The schema ships with Saguaro at `config/settings.toml`, in the `config/` folder of your install. You do not edit it.
 It is the reference: one `[settings.name]` entry per setting, with its type, default, range and a one-line doc. Your own
 values go in your model config JSON, in its `"settings"` block. The setup writes these configs and they live in
-`configs/`. The Models page edits the same files. A start validates your `"settings"` block against the schema. An
-unknown or invalid key stops the load and names the key and the rule it serves. You can check a config yourself before a
-start:
+`configs/`. The Models page edits the same files. An unknown or invalid key in your `"settings"` block stops the load
+and names the key and the rule it serves: that is the schema's contract (rule CFG-1, error ERR-12), and the stop is the
+caller's (P3). The start does not run the check yet. Today the enforcement point is the self-check: you can check a
+config yourself before a start:
 
 ```
 python3 tools/settings_schema.py <config.json>
