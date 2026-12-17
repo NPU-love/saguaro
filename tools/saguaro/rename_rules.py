@@ -353,6 +353,67 @@ EXC_TEXT = [
     # the way every entry above does it.  Kept, reported by --check
     ("engines/qfn/tests/prefill/tuning_header_arch_family_test.cpp",
      re.compile(r"(?:MA" + r"YA|ST" + r"RATA)_HIPBLASLT_TUNING_V[0-9]+")),
+    # int-140b2 (MERGE-STATUS's MANAGER NOTE 2 item 3 / NOTE 3 item 2; the reviewer's B1.3): the tree's texts
+    # name the QFN engine's real strata side - engines/qfn keeps include/strata, its strata:: namespaces and
+    # its STRATA_ options, and the internal family stops before that tree - so each name below must stay: a
+    # strata->maya pass would make the text false (the test would stop matching generate.cpp's real lines, the
+    # fixture's includes would stop resolving, the quote would misname the engine's macro).  The exception
+    # list, not a reword - the way every entry above does it.  Kept, reported by --check.  One-line reason per
+    # entry, per NOTE 3.  (tools/test_no_include_source.py is NOT listed: its fixture's include/strata
+    # directory names nothing real - that lint scans include/ by root, name-blind - so the family's own rename
+    # of the fixture is the fix, applied with the tool itself; no engine code is renamed: engines/qfn stays skipped.)
+    # the CI comment names the route every engine raw allocation goes through - the real strata::mem_route
+    (".github/workflows/tests.yml", re.compile(r"strata::mem_route")),
+    # quotes the upstream Strata PR's own option name and says it is NOT in this tree: a rename would misquote the PR
+    ("bench/card-138/ports.py", re.compile(r"STRATA_Q8_V70")),
+    # the gating audit quotes the engine's real macros (STRATA_DP4A / STRATA_PA_SM80 / STRATA_SEL_SM80), strata::cc_major_of and its include/strata paths
+    ("docs/ARCH-NV-GATING.md", re.compile(r"STRATA_[A-Z0-9_]+|strata::|include/strata/")),
+    # quotes the engine's real strata::geo::kQwen4 (engines/qfn/include/strata/core/compiled_geo.hpp)
+    ("docs/MMVQ_IL_TABLE.md", re.compile(r"strata::geo")),
+    # the row quotes the engine's real STRATA_ROUTE_WIN option (Strata #3476's, ported as SAGUARO_ROUTE_WIN; engines/qfn keeps its STRATA_ options)
+    ("docs/SETTINGS.md", re.compile(r"STRATA_ROUTE_WIN")),
+    # quotes the engine's real #if STRATA_F16_DEVICE (engines/qfn/src/prefill/moe_f16_kq.cu:65)
+    ("docs/SM61-FP16-AUDIT.md", re.compile(r"STRATA_F16_DEVICE")),
+    # the header is the engine's strata_hip.h compat layer verbatim, force-included by engines/qfn's HIP build, and the engine's tree keeps STRATA_ names (mtp_head2.cu names "hip_compat's STRATA_SHFL_W")
+    ("include/maya/hip_compat/intrinsics.hpp", re.compile(r"STRATA_SHFL_W\w*")),
+    # the comment names the engine's real include/strata/spec/suffix_drafter.hpp
+    ("include/maya/spec/suffix_drafter.hpp", re.compile(r"include/strata/")),
+    # the comments name the engine's real include/strata/core/mem_route.hpp - the route the Ledger records through
+    ("runtime/mem/include/saguaro/mem/ledger.hpp", re.compile(r"include/strata/")),
+    # the Metal path forwards to the engine's real strata::gpu (engines/qfn/metal/include/metal_compat/cuda_runtime.h)
+    ("runtime/mem/src/backend_cuda.cpp", re.compile(r"strata::gpu")),
+    # pins generate.cpp's real strata::platform::protocol_printf("BADM ...) lines, and its compiled stand-in declares the engine's real namespace
+    ("serve/test_batch_admit_fallback.py", re.compile(r"strata::|namespace strata")),
+    # pins generate.cpp's real strata:: lines and the engine's real include/strata/core/kv_ctx_guarantee.hpp
+    ("serve/test_paul_kv_180k.py", re.compile(r"strata(?:::|/)")),
+    # pins generate.cpp's real strata::core / strata::program / strata::platform lines
+    ("serve/test_paul_kv_180k_2.py", re.compile(r"strata(?:::|/)")),
+    # pins generate.cpp's real strata::core::qsa_slot_rest line
+    ("serve/test_paul_kv_giveway.py", re.compile(r"strata(?:::|/)")),
+    # pins generate.cpp and the engine's real include/strata/program/vram_park_pick.hpp
+    ("serve/test_paul_kv_rc3.py", re.compile(r"strata(?:::|/)")),
+    # pins generate.cpp's real strata::platform::protocol_printf lines and the engine's real strata/platform/protocol_out.hpp include
+    ("serve/test_qfn_read_beats.py", re.compile(r"strata(?:::|/)")),
+    # pins generate.cpp's real YIELDED protocol_printf line and the engine's real protocol_out.hpp include
+    ("serve/test_qwen4_yield.py", re.compile(r"strata(?:::|/)")),
+    # pins generate.cpp's real protocol_printf lines and the engine's real protocol_out.hpp include
+    ("serve/test_read_heartbeat.py", re.compile(r"strata(?:::|/)")),
+    # pins generate.cpp's real PP / RDONE protocol_printf lines and the engine's real protocol_out.hpp include
+    ("serve/test_read_rate.py", re.compile(r"strata(?:::|/)")),
+    # names the engine's real gfx_arch.hpp (the file's own next comment gives the full engines/qfn/include/strata path)
+    ("src/ds4/ds4_arch_defaults.cpp", re.compile(r"strata/kernels/gfx_arch\.hpp")),
+    # names the engine's real Metal runtime the compat shim forwards to (engines/qfn/metal/include/metal_compat/cuda_runtime.h)
+    ("src/gpu/fake/gpu_fake.hpp", re.compile(r"strata::gpu")),
+    # the violation message names the engine's real route namespace; the lint's exempt paths are the engine's real include/strata files
+    ("tools/lint/raw_alloc.py", re.compile(r"strata::mem_route")),
+    # the test builds against the engine's real header (-I engines/qfn/include, via tools/test_mem_route_mini.py) and namespace; no maya/core/mem_route.hpp exists
+    ("tools/mem_route_mini/route_mini_test.cpp", re.compile(r"strata::mem_route|strata/core/mem_route\.hpp")),
+    # cites the engine's real strata::geo::select / geometry constants (compiled_geo.hpp, kernels/ngram.hpp)
+    ("tools/qwen4/engram_check.py", re.compile(r"strata::geo")),
+    # the fixture's engine sources include the engine tree's real strata/ prefix; the check resolves them under engines/qfn/include and EXPECTED_VIOLATIONS pins the resolved path
+    ("tools/test_layering.py", re.compile(r"strata/core/qc\.hpp")),
+    # the docstring's fact (every engine allocation goes through strata::mem_route) and the fixture's routed_* spellings under the real namespace
+    ("tools/test_raw_alloc_lint.py", re.compile(r"strata::mem_route")),
 ]
 
 
