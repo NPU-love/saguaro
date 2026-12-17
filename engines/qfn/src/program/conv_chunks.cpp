@@ -43,11 +43,16 @@ bool ConvChunks::release(ConvId conv, int dev, int part, std::vector<VmmChunk>* 
     if (cit == convs_.end()) return false;
     auto it = cit->second.find(PartKey{dev, part});
     if (it == cit->second.end()) return false;
+    // REVIEW N-R3-1: a release whose caller takes no `out` would destroy the handles with the map entry -
+    // the registry cannot free them (it only holds the handles), so nobody could ever free them: refuse
+    // BEFORE mutating anything, the same refusal own() makes for the same reason (REVIEW N4).
+    if (out == nullptr && !it->second.handles.empty()) return false;
     // a slot that shows this conversation lets it go first: its window still maps these chunks
     auto sit = conv_slot_.find(conv);
     if (sit != conv_slot_.end()) unbind_locked(sit->second);
+    const size_t n = it->second.handles.size();
     if (out != nullptr) *out = std::move(it->second.handles);
-    uncharge(conv, dev, out != nullptr ? out->size() : it->second.handles.size());
+    uncharge(conv, dev, n);
     cit->second.erase(it);
     if (cit->second.empty()) convs_.erase(cit);
     return true;

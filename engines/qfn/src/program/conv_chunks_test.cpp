@@ -10,7 +10,9 @@
 //   4. a captured-pointer checksum survives a remap: the window's base is fixed, the conversation's chunks
 //      keep their bytes across an unbind-rebind, so reading through the same base yields the same checksum;
 //   5. a re-own that would drop the old handles is refused (REVIEW N4): the registry cannot free them, so
-//      own() refuses before mutating when the caller takes no `out`.
+//      own() refuses before mutating when the caller takes no `out`;
+//   6. a release that would drop the handles is refused (REVIEW N-R3-1): the registry cannot free them, so
+//      release() refuses before mutating when the caller takes no `out` - the same refusal own() makes.
 //
 // Each block registers the slots it uses with its OWN window (the registry holds Window*, so a window must
 // outlive every bind/unbind that touches it); each block leaves its conversations unbound.
@@ -289,6 +291,33 @@ int main() {
         check(old.size() == 3 && old[0] == a_handles[0] && old[2] == a_handles[2],
               "the old handles come back to the caller (it frees them)");
         check(conv_bytes(led, kConvA) == 5 * G, "and the charge moves with the handles, counted once");
+    }
+
+    // 6. A RELEASE THAT WOULD DROP THE HANDLES IS REFUSED (REVIEW N-R3-1): the registry cannot free them, so a
+    //    caller that takes no `out` cannot give them back - release() refuses before mutating, and the handles,
+    //    their charge and the slot's binding stand.  With the handles taken, the release goes through: the slot
+    //    unbinds first, the handles come back to the caller, and the charge leaves the Ledger.
+    {
+        FakeWindow win(6);
+        reg.set_slot(5, kDev, win);
+        check(reg.bind(5, kConvA), "bind before the release check");
+        check(win.mapped_count() == 5, "the window maps the conversation's 5 chunks");
+        check(!reg.release(kConvA, kDev, 0, nullptr), "a release that takes no handles is refused");
+        const std::vector<VmmChunk>* still = reg.chunks(kConvA, kDev, 0);
+        check(still != nullptr && still->size() == 5 && (*still)[0] == (VmmChunk) 0x3000,
+              "and the conversation keeps its handles (nothing was destroyed)");
+        check(conv_bytes(led, kConvA) == 5 * G, "and the charge stands");
+        check(reg.bound_slot(kConvA) == 5, "and the slot still shows the conversation (nothing was unbound)");
+        check(win.mapped_count() == 5, "and the window still maps the chunks");
+        std::vector<VmmChunk> gone;
+        check(reg.release(kConvA, kDev, 0, &gone), "with the handles taken, the release goes through");
+        check(gone.size() == 5 && gone[0] == (VmmChunk) 0x3000 && gone[4] == (VmmChunk) 0x3004,
+              "the handles come back to the caller (it frees them)");
+        check(conv_bytes(led, kConvA) == 0, "and the charge leaves the Ledger");
+        check(reg.bound_slot(kConvA) == kNoSlot && reg.bound_conv(5) == kNoConv,
+              "the slot unbound first (release freed the conversation's row)");
+        check(win.mapped_count() == 0, "and the window unmapped every chunk");
+        check(reg.chunks(kConvA, kDev, 0) == nullptr, "the conversation holds nothing for that part");
     }
 
     std::printf("conv_chunks_test: %d checks OK\n", checks);

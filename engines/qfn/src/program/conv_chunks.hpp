@@ -121,7 +121,9 @@ public:
 
     /// Give conversation `conv`'s (dev, part) chunks back: unbinds a slot that holds the conversation first,
     /// hands the handles back through `out` (the caller frees them) and un-charges the Ledger.  True when a
-    /// part was there to give.
+    /// part was there to give.  False when there is no such conversation/part, or when `out == nullptr` with
+    /// handles registered - the registry cannot free them, so a caller that takes none cannot give them
+    /// back: it refuses before mutating anything (the same refusal own() makes - REVIEW N-R3-1).
     bool release(ConvId conv, int dev, int part, std::vector<VmmChunk>* out);
 
     /// The conversation's chunks for (dev, part), or null when it holds none.
