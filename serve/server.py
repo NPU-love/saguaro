@@ -4399,6 +4399,24 @@ class Service:
             self._note_priority_cap(req.get("_key_label"), level, cap)
             level = cap
         req["_priority"] = level
+        # SCHED-11 / ERR-10: the client's own deadline for its waits - the body's "max_wait_s", else the
+        # X-Saguaro-Max-Wait header the handler stamped in (the body wins) - in seconds, above 0.  It ends the
+        # waits as wait_expired (a 503 the client may retry) when it runs out; the server sets no deadline of its
+        # own (D-009), so without one a request waits as long as it must.  A value that cannot be read is the 400,
+        # as a bad sampling field is.
+        want = req.get("max_wait_s")
+        if want is None and req.get("_max_wait_header") is not None:
+            want = req.get("_max_wait_header")
+        if want is not None:
+            if isinstance(want, bool):
+                raise ValueError("max_wait_s: a number of seconds above 0")
+            try:
+                secs = float(want)
+            except (TypeError, ValueError):
+                raise ValueError("max_wait_s: a number of seconds above 0") from None
+            if secs != secs or secs in (float("inf"), float("-inf")) or secs <= 0:
+                raise ValueError("max_wait_s: a number of seconds above 0")
+            req["_max_wait_s"] = secs
         # PLAN-p124s: the model's live Turbo (control panel, sidecar) is the web app's own chats' setting only - an
         # API request (_api is the handler's own marker, never the client's word) runs exact unless its OWN `turbo`
         # field asks; one of the app's chats that says off keeps off - it overrides the panel's setting for itself
@@ -7441,7 +7459,9 @@ class Service:
         waiting).  hold[0] is True once the turn is this request's (_turn then holds it and gives it back); a client
         that goes away meanwhile - the GeneratorExit at a ping - gives its place back here.  `stat` (R122, Ken's
         trigger decision): a turn that does not come on the first look marks the request as one that had to wait -
-        from there on its client may get the padding / empty events; one granted straight off never does."""
+        from there on its client may get the padding / empty events; one granted straight off never does.  The
+        client's own deadline (SCHED-11: X-Saguaro-Max-Wait / max_wait_s, on `cancel`) ends the wait as
+        wait_expired (ERR-10, a 503 the client may retry); without one there is none (D-009)."""
         if cancel is None:                              # (no way to leave the line: _turn waits as before)
             return
         every = queue_ping_seconds()
@@ -7449,6 +7469,9 @@ class Service:
         try:
             last = time.monotonic()
             while not cancel.is_set():
+                deadline = getattr(cancel, "_strata_queue_deadline", None)
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise WaitExpired("the inference queue wait deadline expired; retry later")
                 if self.fifo.wait_turn(place, timeout=0.05):
                     hold[0] = True
                     return
@@ -8168,6 +8191,13 @@ class Service:
             self.status["queued"] += 1
             self.waiting.add(stat)                      # (the Monitor's "Now": queued until its turn comes)
             queued = True                               # counted as waiting until its turn comes (below, or in finally)
+        # SCHED-11 / ERR-10: the client's own deadline for this request's waits (check_request read it: the body's
+        # max_wait_s, else the X-Saguaro-Max-Wait header) - on `cancel` where the driver's queue wait reads it (its
+        # QueueWaitExpired), and the FIFO's and the card wait's own checks (SCHED-11: no server default deadline,
+        # D-009: waiting is not refusing).
+        mw = (sampling or {}).get("_max_wait_s")
+        if mw is not None and cancel is not None and not getattr(cancel, "_strata_queue_deadline", None):
+            cancel._strata_queue_deadline = time.monotonic() + float(mw)
         hold = [False, False]                           # holds the FIFO (fair slices let go of it); counts as active
         asked = time.monotonic()
         try:
@@ -9180,7 +9210,7 @@ class StreamJob:
         except EngineDied as e:
             self._add({"error": {"type": "server_error", "message": f"{e}; the next request restarts it"}})
         except Exception as e:  # noqa: BLE001 - the engine's ERR after the stream started, or anything else
-            self._add({"error": {"type": "server_error", "message": str(e)}})
+            self._add(error_body(e, "server_error"))    # (a WaitExpired's wait_expired code with it, ERR-10)
         finally:
             with self.cv:
                 self.done, self.ended = True, time.time()
@@ -9660,8 +9690,9 @@ def make_handler(svc: Service):
             except OSError:
                 cancel.set()                               # the client went away: stop the answer
                 return
-            out = ({"error": {"type": "server_error", "message": str(box["error"])}} if "error" in box
-                   else box["body"])
+            out = error_body(box["error"], "server_error") if "error" in box else box["body"]
+            # (error_body's shape, and a WaitExpired's wait_expired code with it: after the headers an error rides
+            #  the body - ERR-10's 503 became this stream's error, the client told what ended the wait)
             data = json.dumps(out, ensure_ascii=False).encode()
             self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n0\r\n\r\n")
             self.wfile.flush()
@@ -10033,6 +10064,7 @@ def make_handler(svc: Service):
             oreq = svc.with_shared(oreq, "openai")
             oreq["_api"] = "openai"
             self._priority_header(oreq)
+            self._max_wait_header(oreq)                          # (SCHED-11: the client's deadline for its waits)
             self._client_meta(oreq)                              # (PLAN-conv-titles: the client's identity fields)
             svc.check_request(oreq)
             messages, tools, kw = openai_to_messages(oreq, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False))
@@ -10758,6 +10790,20 @@ def make_handler(svc: Service):
                     self._shutdown_503(str(e))
                 else:
                     self._fail(503, "server_error", f"{e}; the next request restarts it")
+            except WaitExpired as e:
+                # (ERR-10 / SCHED-11: the client's own deadline ran out while it waited - a 503 that says
+                #  wait_expired and that the client may retry; nothing failed.  Mid-stream on a route without an
+                #  error event of its own the log has it, as _fail does.)
+                if self.answer_started:
+                    print(f"[saguaro] request ended by its wait deadline: {e}", file=sys.stderr, flush=True)
+                    self.close_connection = True
+                else:
+                    self._json(503, error_body(e, "server_error"))
+            except CardInUse as e:
+                # (MEM-9 / D-038: a foreign process holds the card, on a path that cannot wait with heartbeats
+                #  (image preparation, a load on request): the 503 says so - a request's own wait is
+                #  Service._ensure_engine)
+                self._json(503, error_body(e, "server_error"))
             except (KeyError, TypeError, AttributeError, IndexError) as e:
                 # a field of the wrong shape (Strata: a 400 with the traceback in the log, not a dropped connection)
                 traceback.print_exc()
@@ -10924,6 +10970,15 @@ def make_handler(svc: Service):
                         req[dst] = e[src]
                 # what the cap log calls the key: its name, or a short hash of it when it has none - never the key
                 req["_key_label"] = self._key_prio_cap()[1]
+
+        def _max_wait_header(self, req: dict):
+            """The X-Saguaro-Max-Wait header onto the request (SCHED-11): Service.check_request reads it together
+            with the body's own "max_wait_s" - the body wins - and a bad value of either is the 400.  The client's
+            deadline for its waits (ERR-10's wait_expired when it runs out); the server sets no deadline of its own
+            (D-009)."""
+            h = self.headers.get("X-Saguaro-Max-Wait")
+            if h is not None:
+                req["_max_wait_header"] = h
 
         def _client_meta(self, req: dict):
             """PLAN-conv-titles step 1: the client's identity fields - the session headers and the body's
@@ -11111,6 +11166,7 @@ def make_handler(svc: Service):
             sampling["_responses"] = True
             sampling["_cid"] = "resp-" + uuid.uuid4().hex[:24]   # (R122: the live state can name this request)
             self._priority_header(sampling)
+            self._max_wait_header(sampling)                      # (SCHED-11: the client's deadline for its waits)
             # (PLAN-conv-titles: the client's identity fields - read off the request as sent: normalize_request
             #  drops prompt_cache_key / metadata, and the headers are the handler's)
             sampling["_client_meta"] = client_identity(self.headers, req)
@@ -11190,6 +11246,7 @@ def make_handler(svc: Service):
             req = svc.with_shared(req, "openai")
             req["_api"] = "web" if req.get("strata_resume") is True else "openai"   # the Monitor's request table
             self._priority_header(req)
+            self._max_wait_header(req)                           # (SCHED-11: the client's deadline for its waits)
             self._client_meta(req)                              # (PLAN-conv-titles: the client's identity fields)
             svc.check_request(req)                             # a bad sampling field or logit_bias: a 400, now
             messages, tools, kw = openai_to_messages(req, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False))
@@ -11253,6 +11310,9 @@ def make_handler(svc: Service):
                 why = str(e) if svc.stopping else f"{e}; the next request restarts it"
                 err = {"error": {"type": "server_error", "message": why}}
                 self.wfile.write(b"data: " + json.dumps(err).encode() + b"\n\ndata: [DONE]\n\n")
+            except WaitExpired as e:                          # ERR-10: the client's deadline ran out mid-stream
+                err = error_body(e, "server_error")           # (the headers are sent, so it rides the stream,
+                self.wfile.write(b"data: " + json.dumps(err).encode() + b"\n\ndata: [DONE]\n\n")   #  code and all)
             except ValueError as e:                          # the engine's ERR after the stream started: the
                 err = {"error": {"type": "server_error", "message": str(e)}}   # headers are sent, so no 400 now
                 self.wfile.write(b"data: " + json.dumps(err).encode() + b"\n\ndata: [DONE]\n\n")
@@ -11308,6 +11368,7 @@ def make_handler(svc: Service):
             req = svc.with_shared(req, "anthropic")
             req["_api"] = "anthropic"
             self._priority_header(req)
+            self._max_wait_header(req)                           # (SCHED-11: the client's deadline for its waits)
             self._client_meta(req)                              # (PLAN-conv-titles: the client's identity fields)
             svc.check_request(req)                             # a bad sampling field: a 400, now
             messages, tools, kw = anthropic_to_messages(req, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False))
@@ -11348,6 +11409,9 @@ def make_handler(svc: Service):
                 # (PLAN-shutdown-inflight: the server's stop cut it - no "the next request restarts it" for that)
                 why = str(e) if svc.stopping else f"{e}; the next request restarts it"
                 err = {"type": "error", "error": {"type": "api_error", "message": why}}
+                self.wfile.write(b"event: error\ndata: " + json.dumps(err).encode() + b"\n\n")
+            except WaitExpired as e:                          # ERR-10: the client's deadline ran out mid-stream
+                err = {"type": "error", "error": {"type": "api_error", "message": str(e)}}
                 self.wfile.write(b"event: error\ndata: " + json.dumps(err).encode() + b"\n\n")
             except ValueError as e:                          # the engine's ERR after the stream started
                 err = {"type": "error", "error": {"type": "api_error", "message": str(e)}}
@@ -12651,10 +12715,12 @@ def _qfn_engine_class():
                                 cb(n_done, n_done / (ms_done / 1000.0) if n_done and ms_done > 0 else None,
                                    True, False, ms_done if ms_done > 0 else None)
                         yield t
-            except (QE.EngineDied, QE.QueueWaitExpired) as e:   # (F2: the driver's own death classes as this
-                raise self._as_death(e) from e                    #  server's: the request ends with a clean 503,
-                                                                  #  never an exception no handler catches - the
-                                                                  #  empty body after a kill -9 (P40, 12-04))
+            except QE.QueueWaitExpired as e:   # (ERR-10 / SCHED-11: the client's own deadline ran out in the
+                raise WaitExpired(str(e)) from e   #  driver's queue wait - a 503 that says wait_expired, never
+                                                   #  an engine's death)
+            except QE.EngineDied as e:         # (F2: the driver's own death classes as this server's: the request
+                raise self._as_death(e) from e     #  ends with a clean 503, never an exception no handler catches -
+                                                   #  the empty body after a kill -9 (P40, 12-04))
 
         def _admission_wait(self, slot, cancel, live):
             """SAGUARO_SLOT_ADMIT: the admission reads beside the decoding slots, on its own lines: BRP <slot>

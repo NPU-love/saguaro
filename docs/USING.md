@@ -105,9 +105,12 @@ high, xhigh or max`, DeepSeek also takes its 1-100 budget as a number -, the sam
 `repeat_penalty`), `penalty_last_n` (`repeat_last_n`), `logit_bias` (an engine that applies biases), `logprobs`
 with `top_logprobs` 0-20 (an engine that reports them: the ones `/health`'s capabilities count), `ignore_eos`
 (runs to `max_tokens`, [SETTINGS.md](SETTINGS.md#writing-to-max_tokens-ignore_eos)), `priority` (and the
-`X-Saguaro-Priority` header, which a body field beats), `loop_guard` and the lossy `turbo` extra-body field
-([SETTINGS.md](SETTINGS.md)). A non-streaming answer that has to wait for the model is padded with spaces
-before its JSON, so patient clients keep the connection.
+`X-Saguaro-Priority` header, which a body field beats), `max_wait_s` (and the `X-Saguaro-Max-Wait` header, which
+a body field beats, on every route: the seconds this request may wait - the queue, the engine, the card another
+program holds - and when they run out the answer is a 503 whose code is `wait_expired`, one the client may retry;
+without one a waiting request has no deadline, and its stream carries heartbeats saying what it waits for),
+`loop_guard` and the lossy `turbo` extra-body field ([SETTINGS.md](SETTINGS.md)). A non-streaming answer that has
+to wait for the model is padded with spaces before its JSON, so patient clients keep the connection.
 
 ```bash
 curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
