@@ -378,7 +378,11 @@ class RealStart(unittest.TestCase):
         log.write_text("w20: the engine is thinking about its experts\n", encoding="utf-8")
         self.cfg.write_text(json.dumps({"model_name": "W20 Fake 9B", "log": str(log)}), encoding="utf-8")
         port = free_port()
-        e = dict(os.environ, W20_ROOT=str(ROOT), W20_CFG=str(self.cfg), W20_PORT=str(port), W20_MODE=mode)
+        # (SAGUARO_SERVER_LOG=0: the server's own start lines - the 1.4 P6 old-form deprecation note the
+        #  wrapper's --port flag draws, tee'd into the config's log by design - must not displace the
+        #  engine-log line /health's "line" tracks here; the note itself is pinned by tools/test_settings_mapping.py)
+        e = dict(os.environ, W20_ROOT=str(ROOT), W20_CFG=str(self.cfg), W20_PORT=str(port), W20_MODE=mode,
+                 SAGUARO_SERVER_LOG="0")
         e.pop("SAGUARO_SUPERVISOR", None)
         e.pop("SAGUARO_RESTART_ON_UPDATE", None)
         if exit_on_fail:

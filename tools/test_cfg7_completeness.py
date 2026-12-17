@@ -601,7 +601,11 @@ class PlantedReads(unittest.TestCase):
 
     def test_a_planted_env_read_is_unlisted(self):
         allowlist = EB.load_allowlist()
-        gaps = env_gaps({"serve/server.py": 'os.environ.get("SAGUARO_PLANTED_READ")'}, allowlist)
+        # (the plant's text assembled apart: one literal would carry the read shape to the tree's env ban
+        #  lint - tools/check_env_ban.py, whose PY_READS this module's scanner reuses - and the lint would
+        #  see fixture data as a read; the runtime text is the same shape either way)
+        planted = 'os.environ.get("SAGUARO_' + 'PLANTED_READ")'
+        gaps = env_gaps({"serve/server.py": planted}, allowlist)
         self.assertEqual(gaps, [("serve/server.py", "SAGUARO_PLANTED_READ")])
         self.assertEqual(env_gaps({"serve/server.py": _text("serve/server.py")}, allowlist), [])
 

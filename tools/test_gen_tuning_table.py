@@ -213,10 +213,15 @@ class GeneratorTests(unittest.TestCase):
     def test_nothing_reads_the_header_yet(self):
         # The plan's "No behaviour change: the engines don't read it yet": P3 wires the table (claims with
         # answer_reserve, the broker over the give-way order, evictables idle by recent_s).  Until then
-        # the only files carrying the header's name are the generator, this test and the header itself.
+        # the files carrying the header's name are the generator, this test, the header itself and - the
+        # one named exception 1.4 P6 added - calibrate_driver/profile.py's current_tuning_abi seam: it
+        # reads the header for the kTuningAbi constant the generator deliberately mints nothing of today
+        # (it answers "pending", pinned by tools/test_calibrate_driver.py's Abi), so no tuning value is
+        # read anywhere - the table's values stay unwired until P3 does it on purpose.
         needle = b"tuning_table_generated"
         allowed = {GT.OUT.resolve(), (ROOT / "tools" / "gen_tuning_table.py").resolve(),
-                   Path(__file__).resolve()}
+                   Path(__file__).resolve(),
+                   (ROOT / "tools" / "calibrate_driver" / "profile.py").resolve()}
         hits = set()
         for tree in ("src", "engines", "serve", "tools", "include"):
             for p in (ROOT / tree).rglob("*"):

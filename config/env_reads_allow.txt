@@ -2222,7 +2222,7 @@ src/program/generate.cpp	SAGUARO_GLM_VRAM_EVICT_LOG
 src/program/generate.cpp	SAGUARO_GLM_WARM_PROMPT
 src/program/generate.cpp	SAGUARO_WATCHDOG_S
 tools/_paths.py	SAGUARO_GGUF_PY
-tools/calibrate_glm.py	SAGUARO_GLM_USAGE
+tools/calibrate_driver/glm.py	SAGUARO_GLM_USAGE
 tools/canonical_xcheck.py	SAGUARO_SHARD1
 tools/card_tests/cardrun.py	SAGUARO_TEST_EXE
 tools/card_tests/test_port_batch.py	SAGUARO_ONE
