@@ -62,8 +62,8 @@ def matches(stem, want) -> bool:
 
 
 def _has_folder(want) -> bool:
-    """A request or a page's `only` / `want` was given as a path (a folder in it: a separator of this platform,
-    Windows' alt separator or '/') rather than a bare name or stem."""
+    """A config name was given as a path (a folder in it: a separator of this platform, Windows' alt separator or
+    '/') rather than a bare name or a stem."""
     w = str(want or "")
     return any(sep and sep in w for sep in (os.sep, getattr(os, "altsep", None), "/"))
 
