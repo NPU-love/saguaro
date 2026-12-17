@@ -48,6 +48,7 @@ td.log
 /saguaro-*.json.prev
 /.maya-switch.json
 /.saguaro-last-good.json
+/.saguaro-update-blocked.json
 /token-savings.json*
 /vision-memory.json
 /run-maya-*.sh

@@ -129,6 +129,11 @@ UPDATE_EXIT = 75                                   # the server's exit after the
 RESTART_EXIT = 76                                  # ... after it saved a new port: start again on the saved one
 SWITCH_FILE = ".saguaro-switch.json"               # ... or the Models page's note: the config to start (serve/models.py);
 #                                                  #  a .maya-switch.json note of before the C122 rename is read too
+UPDATE_BLOCKED = ".saguaro-update-blocked.json"    # ... --update's CTX-8 block note (serve/models.py's, the same
+#                                                  #  folder): a config the new release's planner calls invalid
+#                                                  #  stopped the update - the config, the shortfall and the
+#                                                  #  choices, shown by the server under /health until an update
+#                                                  #  completes (D-033: the log and /health name the choice)
 ROOT = S.ROOT
 BUILD = ROOT / "build"
 EXE = BUILD / ("saguaro-glm.exe" if WIN else "saguaro-glm")
@@ -4526,6 +4531,140 @@ def plan_verdict(exe: Path, cfg_path: Path, timeout: int = 120) -> tuple[dict | 
     return verdict, ""
 
 
+def restore_engine_prev(p_name: str, exe: Path, aside: Path | None, backup: Path | None,
+                        lib_stage: list, stamp_before: bytes | None) -> Path | None:
+    """The files from before go back (do_update's failed-build restore, shared with the CTX-8 cancel - D-033's
+    "cancel and stay" restores from the same UPDATE_PREV_DIR copies): the engine from before at the config's path
+    (by the rename a running .exe allows when one was moved aside, else over whatever the build left), its
+    runtime libraries beside it, and the build stamp with it - a new stamp over the old engine, or the old over a
+    new, would call this install up to date for ever.  Returns aside's place after the restore (None: the
+    moved-aside file went back)."""
+    if backup is not None:
+        back = False
+        try:
+            if aside is not None and not exe.exists():
+                os.replace(aside, exe)            # (the engine from before IS the file moved aside
+                aside = None                       #  because a process ran it: the rename a running
+                back = True                        #  .exe allows puts it back)
+            else:
+                # (the build can take the folder itself with it - a failed compile before the output
+                #  dir is made: the engine from before goes back AT the config's path, over whatever
+                #  the build left)
+                exe.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(backup, exe)
+                back = True
+        except OSError as e:
+            warn(f"{p_name}: the engine from before could not be put back ({exe}: {e.strerror or e}); "
+                 f"run {ME} --setup --rebuild to compile it again")
+        if back:
+            for lib, kept in lib_stage:            # (its runtime libraries go back beside it: the
+                if file_in_use(lib):               #  engine from before is only working with its own
+                    continue                       #  set, and one a process holds IS its own already)
+                try:
+                    shutil.copy2(kept, lib)
+                except OSError as e:
+                    warn(f"{p_name}: {lib.name} could not be put back beside the engine "
+                         f"({e.strerror or e})")
+            warn(f"{p_name}: the engine from before is back in place ({exe})")
+    if stamp_before is not None:                  # (H2: the stamp goes back with the engine - a new
+        STAMP.write_bytes(stamp_before)           #  stamp over the old engine, or the old over a new,
+    elif STAMP.exists():                          #  would call this install up to date for ever, and
+        STAMP.unlink()                            #  both staleness checks compare only the stamp)
+    return aside
+
+
+def restore_reader_aside(p_name: str, vexe: Path | None, vaside: Path | None) -> Path | None:
+    """The reader from before, moved aside because a process ran it: back by the rename a running .exe allows
+    when nothing was built at its place.  Returns vaside's place after the restore."""
+    if vaside is not None and not vexe.exists():
+        os.replace(vaside, vexe)
+        return None
+    return vaside
+
+
+def restore_reader_prev(p_name: str, vexe: Path | None, vaside: Path | None,
+                        vbackup: Path | None) -> Path | None:
+    """The picture reader from before goes back at the config's path (do_update's failed-build restore for the
+    reader - the engine was built and stays, only the reader returns - and the CTX-8 cancel's, where both went
+    back together).  Returns vaside's place after the restore."""
+    if vbackup is None:
+        return restore_reader_aside(p_name, vexe, vaside)
+    if vaside is not None and not vexe.exists():
+        os.replace(vaside, vexe)              # (the reader from before, moved aside because a
+        vaside = None                         #  process ran it: back by the rename a running
+    else:                                     #  .exe allows)
+        # (its build folder, if the build took it with it, is made back: the reader from before
+        #  goes back at the config's path)
+        vexe.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(vbackup, vexe)
+    warn(f"{p_name}: the picture reader from before is back in place ({vexe})")
+    return vaside
+
+
+def write_update_blocked_note(cfg_path: Path, verdict: dict, why: str | None = None) -> None:
+    """The CTX-8 block, noted where the server shows it (/health's update_blocked - serve/server.py's
+    read_update_blocked): the config, the shortfall and the choices D-033 names, so an unattended stop says what
+    it is waiting for (D-033: "the log and /health name the choice").  A completed --update removes it."""
+    shortfall = verdict.get("shortfall")
+    note = {"config": str(cfg_path),
+            "shortfall": shortfall if shortfall is not None else plan_shortfall_text(verdict),
+            "choices": list(UPDATE_BLOCKED_CHOICES), "time": time.time()}
+    if why:
+        note["why"] = why
+    try:
+        (ROOT / UPDATE_BLOCKED).write_text(json.dumps(note, indent=1), encoding="utf-8")
+    except OSError as e:
+        warn(f"{cfg_path.name}: the update_blocked note could not be written ({UPDATE_BLOCKED}: "
+             f"{e.strerror or e})")
+
+
+def backup_config_before_fix(cfg_path: Path) -> None:
+    """The config from before, kept beside it before the CTX-8 fix writes to it (the migrations' rule:
+    <config>.bak-<date>-pre-<what>): a fix nobody meant can be undone by hand."""
+    bak = cfg_path.with_name(cfg_path.name + f".bak-{time.strftime('%Y-%m-%d')}-pre-update-plan")
+    shutil.copy2(cfg_path, bak)
+
+
+def offer_invalid_plan(cfg_path: Path, verdict: dict) -> str:
+    """The CTX-8 check's invalid-plan half at a terminal (D-033's three choices): show the shortfall, offer
+    (1) write the suggested valid context to the config - a backup of the config from before goes beside it
+    first, (2) keep the config and set "settings": {"force_config": true} - the engine loads it forced, the
+    shortfall real, (3) cancel and stay on the current release.  Returns "write", "force" or "cancel".  The
+    check is not re-run after a fix: choice 1 writes the planner's own suggestion, choice 2 is an explicit
+    force - and an engine without --plan would answer the same verdict again."""
+    say(f"{cfg_path.name}: the new release's planner says this config does not fit this machine "
+        f"({plan_shortfall_text(verdict)}).")
+    for i, choice in enumerate(UPDATE_BLOCKED_CHOICES, 1):
+        say(f"  ({i}) {choice}")
+    answer = ask("  What should the update do about it?", ["1", "2", "3"], "3", False)
+    if answer == "1":
+        suggestions = verdict.get("suggestions")
+        context = suggestions.get("max_context") if isinstance(suggestions, dict) else None
+        if context is None and isinstance(suggestions, dict):
+            context = suggestions.get("context")
+        if context is None:
+            warn("  the planner offered no context suggestion - there is nothing to write: the update stops "
+                 "(choice 3's restore)")
+            return "cancel"
+        cfg = read_json(cfg_path)
+        backup_config_before_fix(cfg_path)
+        set_arg(cfg.setdefault("args", []), "--max-context", context)
+        cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+        ok(f"  {cfg_path.name}: --max-context {context} written (the config from before is kept beside it)")
+        return "write"
+    if answer == "2":
+        cfg = read_json(cfg_path)
+        backup_config_before_fix(cfg_path)
+        settings = cfg.get("settings")
+        cfg["settings"] = dict(settings) if isinstance(settings, dict) else {}
+        cfg["settings"]["force_config"] = True
+        cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+        ok(f"  {cfg_path.name}: \"settings\": {{\"force_config\": true}} set - the engine loads the config "
+           f"forced (the shortfall is real); the config from before is kept beside it")
+        return "force"
+    return "cancel"
+
+
 def graft_qwen4_models(paths: list) -> None:
     """--update's model step (Qwen4-35B-A3B's updated MTP block, tools/qwen4_graft.py - a port of Unsloth's
     MTP/graft_mtp.py from unsloth/Qwen4-35B-A3B-GGUF, Apache-2.0, credited in NOTICE.md): every Qwen4 config's
@@ -4567,14 +4706,24 @@ def do_update(a) -> int:
     with it, so an install is never left with a stamp that says the new source is built over an engine that is not -
     and the exit code says so.  On Windows a running engine .exe cannot be replaced (though it can be renamed): the
     one from before is moved aside and the new engine is built at the config's path, so an update never has to stop
-    the server it updates under (H)."""
+    the server it updates under (H).  And before the run reports success, every config's just-built engine answers
+    the NEW release's planner on its config (CTX-8 / D-033, ARCH 5.2b): valid - as before; invalid at a terminal -
+    show the shortfall and offer (1) write the suggested valid context (the config from before is kept beside it),
+    (2) set "settings": {"force_config": true}, (3) cancel and stay; invalid unattended (--yes, supervised, no tty)
+    - stop without asking, with the checkout, the engines and the stamps from before back in place, the block noted
+    for /health and the exit code non-zero (never silently shrink, never silently force, never leave the old
+    release unable to start)."""
     running = _git(ROOT, "rev-parse", "HEAD").stdout.strip()
+    # the ref before this run's checkout moved it - CTX-8's cancel puts it back (D-033: "cancel and stay"): the
+    # re-exec'd run reads it from the environment (its own HEAD is already the new ref); None when HEAD has not
+    # moved, and so there is nothing to put back
+    prev_ref = os.environ.pop("SAGUARO_UPDATE_FROM", None) or None
     ref = checkout_ref(a.ref)
     now = _git(ROOT, "rev-parse", "--short", "HEAD").stdout.strip() or "?"
+    moved = bool(running) and _git(ROOT, "rev-parse", "HEAD").stdout.strip() != running
     # the checkout moved the code under this process: the rest of the update (which configs move, what is rebuilt)
     # runs as the NEW version's saguaro.py, once - else a release's own update rules only apply from the next one
-    if running and _git(ROOT, "rev-parse", "HEAD").stdout.strip() != running and \
-            not os.environ.get("SAGUARO_UPDATE_REEXEC") and HERE == ROOT.resolve():
+    if moved and not os.environ.get("SAGUARO_UPDATE_REEXEC") and HERE == ROOT.resolve():
         argv = [x for x in sys.argv[1:]]
         if "--ref" in argv[:-1]:
             argv[argv.index("--ref") + 1] = ref
@@ -4582,8 +4731,12 @@ def do_update(a) -> int:
             argv += ["--ref", ref]
         say(f"  continuing the update with {now}'s own saguaro.py ...")
         sys.stdout.flush()
+        os.environ["SAGUARO_UPDATE_FROM"] = running          # (the ref the CTX-8 cancel goes back to)
         os.environ["SAGUARO_UPDATE_REEXEC"] = "1"
         os.execv(sys.executable, [sys.executable, str(HERE / "saguaro.py"), *argv])
+    if moved and prev_ref is None:
+        prev_ref = running                                   # (HEAD moved without a re-exec: this process
+                                                             #  holds the old ref)
     paths = []
     for p in a.config_paths or []:                            # the configs a supervisor names (repeated --config)
         if p not in paths:
@@ -4711,53 +4864,12 @@ def do_update(a) -> int:
             broken = True                                     #  no trace of the real cause)
         if broken:
             if phase == "engine":
-                if backup is not None:
-                    back = False
-                    try:
-                        if aside is not None and not exe.exists():
-                            os.replace(aside, exe)            # (the engine from before IS the file moved aside
-                            aside = None                       #  because a process ran it: the rename a running
-                            back = True                        #  .exe allows puts it back)
-                        else:
-                            # (the build can take the folder itself with it - a failed compile before the output
-                            #  dir is made: the engine from before goes back AT the config's path, over whatever
-                            #  the build left)
-                            exe.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(backup, exe)
-                            back = True
-                    except OSError as e:
-                        warn(f"{p.name}: the engine from before could not be put back ({exe}: {e.strerror or e}); "
-                             f"run {ME} --setup --rebuild to compile it again")
-                    if back:
-                        for lib, kept in lib_stage:            # (its runtime libraries go back beside it: the
-                            if file_in_use(lib):               #  engine from before is only working with its own
-                                continue                       #  set, and one a process holds IS its own already)
-                            try:
-                                shutil.copy2(kept, lib)
-                            except OSError as e:
-                                warn(f"{p.name}: {lib.name} could not be put back beside the engine "
-                                     f"({e.strerror or e})")
-                        warn(f"{p.name}: the engine from before is back in place ({exe})")
-                if stamp_before is not None:                  # (H2: the stamp goes back with the engine - a new
-                    STAMP.write_bytes(stamp_before)           #  stamp over the old engine, or the old over a new,
-                elif STAMP.exists():                          #  would call this install up to date forever, and
-                    STAMP.unlink()                            #  both staleness checks compare only the stamp)
-                if vaside is not None and not vexe.exists():  # (the reader from before, moved aside because a
-                    os.replace(vaside, vexe)                  #  process ran it: the update never reached it, so
-                    vaside = None                             #  its file goes back)
+                aside = restore_engine_prev(p.name, exe, aside, backup, lib_stage, stamp_before)
+                vaside = restore_reader_aside(p.name, vexe, vaside)
             else:
                 # (the engine was built and stays - its copy from before goes with the staging folder; only the
                 #  reader goes back to the one from before)
-                if vbackup is not None:
-                    if vaside is not None and not vexe.exists():
-                        os.replace(vaside, vexe)              # (the reader from before, moved aside because a
-                        vaside = None                         #  process ran it: back by the rename a running
-                    else:                                     #  .exe allows)
-                        # (its build folder, if the build took it with it, is made back: the reader from before
-                        #  goes back at the config's path)
-                        vexe.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(vbackup, vexe)
-                    warn(f"{p.name}: the picture reader from before is back in place ({vexe})")
+                vaside = restore_reader_prev(p.name, vexe, vaside, vbackup)
             shutil.rmtree(stage, ignore_errors=True)          # (the copies from before have done their work)
             clear_aside(aside, p.name)                        # (the files from before, moved aside because a
             clear_aside(vaside, p.name)                       #  process ran them: gone when nothing holds them)
@@ -4772,15 +4884,40 @@ def do_update(a) -> int:
         if vaside is not None and not vexe.exists():
             os.replace(vaside, vexe)
             vaside = None
-        # (CTX-8 / D-033, step 1: the NEW release's planner answers for this config BEFORE the update commits to
-        #  it - the engine just built, --plan on the config.  An engine that cannot answer is not a refusal: the
-        #  update goes on as before.  The branches on the verdict - the terminal's three choices, the unattended
-        #  stop with the files from before back in place - land with step 2.)
+        # (CTX-8 / D-033: the NEW release's planner answers for this config BEFORE the update commits to it -
+        #  the engine just built, --plan on the config.  Valid: the update goes on as before.  Invalid: the
+        #  update stops on this config - at a terminal it offers the three choices, unattended it stops without
+        #  asking - and the files from before (UPDATE_PREV_DIR's copies, the checkout) go back, so the old
+        #  release keeps running and /health names the choice needed.  An engine that cannot answer is not a
+        #  refusal: the update goes on as it did before the check.)
         verdict, why = plan_verdict(exe, p)
         if verdict is None:
             say(f"  {p.name}: the engine cannot answer the plan check ({why}) - the update goes on as before")
         elif not verdict.get("valid"):
-            say(f"  {p.name}: the new release's planner says this config does not fit ({plan_shortfall_text(verdict)})")
+            why_stopped = unattended_start(a)               # (D-033: --yes, a systemd unit, no tty - nobody to
+            action = "cancel" if why_stopped else offer_invalid_plan(p, verdict)   #  ask: stop before switching)
+            if action == "cancel":
+                choices_text = "; ".join(f"({i}) {c}" for i, c in enumerate(UPDATE_BLOCKED_CHOICES, 1))
+                warn(f"update_blocked: {p.name}: the new release's planner says the config does not fit "
+                     f"({plan_shortfall_text(verdict)})" +
+                     (f"; unattended ({why_stopped})" if why_stopped else "") +
+                     f" - the update stopped before switching.  The choices: {choices_text}.  The note is at "
+                     f"{UPDATE_BLOCKED}, the server shows it under /health until an update completes")
+                write_update_blocked_note(p, verdict, why_stopped)
+                aside = restore_engine_prev(p.name, exe, aside, backup, lib_stage, stamp_before)
+                vaside = restore_reader_prev(p.name, vexe, vaside, vbackup)
+                if prev_ref:
+                    r = _git(ROOT, "checkout", prev_ref)    # (D-033's "stay": the checkout goes back to the
+                    if r.returncode:                        #  ref this run moved it from - the old release
+                        warn(f"{p.name}: the checkout could not go back to {prev_ref[:12]} "
+                             f"({_git_last(r.stderr)}): put it back by hand (git checkout {prev_ref[:12]})")
+                    else:
+                        ok(f"the checkout is back where it was ({prev_ref[:12]}) - the update stopped before "
+                           f"switching")
+                shutil.rmtree(stage, ignore_errors=True)
+                clear_aside(aside, p.name)
+                clear_aside(vaside, p.name)
+                return 1
         shutil.rmtree(stage, ignore_errors=True)          # (the copies from before: done with them)
         clear_aside(aside, p.name)
         clear_aside(vaside, p.name)
@@ -4801,6 +4938,10 @@ def do_update(a) -> int:
     if failed:
         say(f"  [X]  not up to date: {', '.join(str(p) for p in failed)} (the reason is above)")
         return 1
+    try:
+        (ROOT / UPDATE_BLOCKED).unlink(missing_ok=True)     # (a complete update clears the CTX-8 block note:
+    except OSError:                                         #  /health stops showing it - the configs went
+        pass                                                #  through the planner, or the engine cannot answer)
     return 0
 
 
