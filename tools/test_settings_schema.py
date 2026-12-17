@@ -1,0 +1,296 @@
+"""tools/test_settings_schema.py - config/settings.toml and its validator (PLAN-p2a items 1-2; SPEC CFG-1).
+
+  * the schema: every key P3-P5 needs is seeded (force_config, memory_mode, ram_cap_mib, vram_cap_mib,
+    full_context_conversations, turbo, ignore_machine_profile), each with its type, default, range, the
+    rule id it serves and a one-line doc; the defaults keep 1.3.10 behaviour (no force, shared, no caps,
+    every conversation guaranteed, Turbo off, profiles honoured); the env marker is false for every key -
+    a new setting goes to the schema, never to env (item 3's ban; CTX-7 for force_config);
+  * the validator: unknown keys (at any depth), type errors, range errors and value errors, each
+    reported with the key's path and the rule id; no key silently dropped - validate() reports every key
+    it cannot accept and resolve() refuses; validate_config reads a model config's "settings" block;
+  * the CLI: a config with a bad settings block exits 1 naming the key and the rule, a good one 0.
+
+CPU only, no engine, no GPU: python -m unittest tools.test_settings_schema -v
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
+import settings_schema as SS  # noqa: E402
+from serve import turbo_live  # noqa: E402  the schema's turbo range pins today's validation
+
+RULE_ID = re.compile(r"^[A-Z]+-[0-9A-Za-z]+$")
+
+EXPECTED_DEFAULTS = {
+    "force_config": False,
+    "full_context_conversations": "parallel",
+    "ignore_machine_profile": False,
+    "memory_mode": "shared",
+    "ram_cap_mib": 0,
+    "turbo": {"available": False, "level": {"drop": 0, "skip": "off"}},
+    "vram_cap_mib": [],
+}
+SEED_KEYS = {"force_config", "memory_mode", "ram_cap_mib", "vram_cap_mib",
+             "full_context_conversations", "turbo", "ignore_machine_profile"}
+
+
+def _scratch_root():
+    """Temp files stay under the worktree's git-ignored scratch/ (the house rule), never the system temp."""
+    scratch = ROOT / "scratch"
+    scratch.mkdir(exist_ok=True)
+    return str(scratch)
+
+
+def _walk(spec, prefix=""):
+    """Every entry of the schema as (dotted path, spec)."""
+    for key, entry in spec.items():
+        yield f"{prefix}{key}", entry
+        yield from _walk(entry["fields"], f"{prefix}{key}.")
+
+
+class SchemaFile(unittest.TestCase):
+    def setUp(self):
+        self.schema = SS.load_schema()
+
+    def test_the_file_is_the_one_it_seems(self):
+        self.assertEqual(SS.SCHEMA_PATH, ROOT / "config" / "settings.toml")
+        self.assertTrue(SS.SCHEMA_PATH.is_file())
+
+    def test_every_seed_key_is_there(self):
+        self.assertEqual(set(self.schema), SEED_KEYS)
+
+    def test_turbo_is_the_models_table(self):
+        turbo = self.schema["turbo"]
+        self.assertEqual(turbo["type"], "table")
+        self.assertEqual(set(turbo["fields"]), {"available", "level"})
+        self.assertEqual(set(turbo["fields"]["level"]["fields"]), {"drop", "skip"})
+
+    def test_every_entry_carries_its_fields(self):
+        for path, entry in _walk(self.schema):
+            self.assertIn(entry["type"], SS.TYPES, path)
+            self.assertTrue(entry["rule"].strip(), path)
+            self.assertTrue(entry["doc"].strip(), path)
+            self.assertNotIn("\n", entry["doc"], path)
+            self.assertIsInstance(entry["env"], bool, path)
+            if entry["type"] != "table":
+                self.assertIn("default", entry, path)
+
+    def test_the_rule_ids_are_spec_rules(self):
+        for path, entry in _walk(self.schema):
+            for rule in entry["rule"].split(","):
+                self.assertRegex(rule.strip(), RULE_ID, f"{path}: {rule}")
+
+    def test_no_key_may_come_from_env(self):
+        # (the ban, item 3: a new setting goes to config/settings.toml, never to env; CTX-7 on force_config)
+        for path, entry in _walk(self.schema):
+            self.assertFalse(entry["env"], f"{path} must not be readable from env")
+
+    def test_the_defaults_keep_1310_behaviour(self):
+        self.assertEqual(SS.defaults(self.schema), EXPECTED_DEFAULTS)
+
+    def test_the_turbo_range_is_todays(self):
+        # (serve/turbo_live.py validates the same shape today: drop 0..DROP_MAX, skip off|ssd|ram)
+        drop = self.schema["turbo"]["fields"]["level"]["fields"]["drop"]
+        skip = self.schema["turbo"]["fields"]["level"]["fields"]["skip"]
+        self.assertEqual((drop["min"], drop["max"]), (0, turbo_live.DROP_MAX))
+        self.assertEqual(skip["choices"], list(turbo_live.SKIP_LEVELS))
+
+
+class SchemaSelfCheck(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="settings-schema-", dir=_scratch_root()))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _refused(self, text, why):
+        p = self.dir / "schema.toml"
+        p.write_text(text, encoding="utf-8")
+        with self.assertRaises(ValueError, msg=why) as cm:
+            SS.load_schema(p)
+        return str(cm.exception)
+
+    def test_a_version_it_does_not_read_is_refused(self):
+        self.assertIn("version", self._refused(
+            'schema = 2\n[settings.x]\ntype = "bool"\nrule = "CTX-1"\ndoc = "d"\ndefault = false\n', "version"))
+
+    def test_an_entry_without_its_fields_is_refused(self):
+        for missing, why in (("rule", "rule"), ("doc", "doc"), ("default", "default")):
+            lines = ['schema = 1', '[settings.x]', 'type = "bool"']
+            if missing != "rule":
+                lines.append('rule = "CTX-1"')
+            if missing != "doc":
+                lines.append('doc = "d"')
+            if missing != "default":
+                lines.append("default = false")
+            self.assertIn(why, self._refused("\n".join(lines) + "\n", missing))
+
+    def test_a_table_with_a_default_of_its_own_is_refused(self):
+        self.assertIn("default", self._refused(
+            'schema = 1\n[settings.t]\ntype = "table"\nrule = "CTX-1"\ndoc = "d"\ndefault = {}\n'
+            '[settings.t.x]\ntype = "bool"\nrule = "CTX-1"\ndoc = "d"\ndefault = false\n', "table default"))
+
+    def test_an_inverted_range_is_refused(self):
+        self.assertIn("min", self._refused(
+            'schema = 1\n[settings.x]\ntype = "int"\nrule = "CTX-1"\ndoc = "d"\ndefault = 0\n'
+            "min = 5\nmax = 1\n", "inverted"))
+
+
+class Validate(unittest.TestCase):
+    def setUp(self):
+        self.schema = SS.load_schema()
+
+    def test_empty_settings_are_valid(self):
+        self.assertEqual(SS.validate({}, self.schema), [])
+
+    def test_a_good_settings_block_is_valid(self):
+        good = {"force_config": True, "memory_mode": "dedicated", "ram_cap_mib": 4096,
+                "vram_cap_mib": [0, 8192], "full_context_conversations": 2,
+                "ignore_machine_profile": True,
+                "turbo": {"available": True, "level": {"drop": 3, "skip": "ssd"}}}
+        self.assertEqual(SS.validate(good, self.schema), [])
+
+    def test_an_unknown_key_is_reported_with_its_path(self):
+        problems = SS.validate({"nope": 1}, self.schema)
+        self.assertEqual([(p.key, p.kind, p.rule) for p in problems], [("nope", "unknown", None)])
+        self.assertIn("settings.toml", problems[0].message)
+
+    def test_an_unknown_nested_key_is_reported_with_its_path(self):
+        problems = SS.validate({"turbo": {"mode": "fast"}}, self.schema)
+        self.assertEqual([(p.key, p.kind) for p in problems], [("turbo.mode", "unknown")])
+
+    def test_a_type_error_names_the_key_and_the_rule(self):
+        problems = SS.validate({"force_config": "yes", "ram_cap_mib": True}, self.schema)
+        self.assertEqual([(p.key, p.kind, p.rule) for p in problems],
+                         [("force_config", "type", "CTX-7"), ("ram_cap_mib", "type", "CTX-3")])
+
+    def test_a_range_error_names_the_key_and_the_rule(self):
+        problems = SS.validate({"ram_cap_mib": -1, "full_context_conversations": -5}, self.schema)
+        self.assertEqual([(p.key, p.kind, p.rule) for p in problems],
+                         [("full_context_conversations", "range", "CTX-3"),
+                          ("ram_cap_mib", "range", "CTX-3")])
+        self.assertIn("at least 0", str(problems[0]))
+
+    def test_a_choice_error_names_the_key_and_the_rule(self):
+        problems = SS.validate({"memory_mode": "cluster"}, self.schema)
+        self.assertEqual([(p.key, p.kind, p.rule) for p in problems], [("memory_mode", "value", "MEM-11")])
+        self.assertIn("shared", problems[0].message)
+
+    def test_the_sentinel_is_accepted_and_nothing_else(self):
+        self.assertEqual(SS.validate({"full_context_conversations": "parallel"}, self.schema), [])
+        problems = SS.validate({"full_context_conversations": "many"}, self.schema)
+        self.assertEqual([(p.key, p.kind, p.rule) for p in problems],
+                         [("full_context_conversations", "value", "CTX-3")])
+
+    def test_array_items_are_checked(self):
+        self.assertEqual(SS.validate({"vram_cap_mib": [0, 4096]}, self.schema), [])
+        problems = SS.validate({"vram_cap_mib": [0, -1, "x"]}, self.schema)
+        self.assertEqual([(p.key, p.kind) for p in problems],
+                         [("vram_cap_mib[1]", "range"), ("vram_cap_mib[2]", "type")])
+
+    def test_table_fields_are_checked(self):
+        problems = SS.validate({"turbo": {"available": "true", "level": {"drop": 10}}}, self.schema)
+        self.assertEqual([(p.key, p.kind, p.rule) for p in problems],
+                         [("turbo.available", "type", "DET-6"), ("turbo.level.drop", "range", "DET-6")])
+
+    def test_nothing_is_dropped_and_nothing_is_changed(self):
+        settings = {"force_config": True, "nope": 1, "memory_mode": "cluster",
+                    "turbo": {"available": False, "mode": "fast"}}
+        before = json.dumps(settings, sort_keys=True)
+        problems = SS.validate(settings, self.schema)
+        self.assertEqual(json.dumps(settings, sort_keys=True), before)
+        self.assertEqual({p.key for p in problems}, {"nope", "memory_mode", "turbo.mode"})
+        self.assertEqual({p.kind for p in problems}, {"unknown", "value"})
+
+    def test_problems_come_in_key_order(self):
+        problems = SS.validate({"turbo": {"z": 1, "a": 2}, "zzz": 3, "aaa": 4}, self.schema)
+        self.assertEqual([p.key for p in problems], ["aaa", "turbo.a", "turbo.z", "zzz"])
+
+
+class Resolve(unittest.TestCase):
+    def setUp(self):
+        self.schema = SS.load_schema()
+
+    def test_resolve_fills_every_default(self):
+        self.assertEqual(SS.resolve({}, self.schema), EXPECTED_DEFAULTS)
+        got = SS.resolve({"force_config": True}, self.schema)
+        self.assertEqual(got["force_config"], True)
+        self.assertEqual({k: v for k, v in got.items() if k != "force_config"},
+                         {k: v for k, v in EXPECTED_DEFAULTS.items() if k != "force_config"})
+
+    def test_resolve_merges_tables_over_the_field_defaults(self):
+        got = SS.resolve({"turbo": {"available": True}}, self.schema)
+        self.assertEqual(got["turbo"], {"available": True, "level": {"drop": 0, "skip": "off"}})
+
+    def test_resolve_keeps_the_sentinel(self):
+        # (mapping "parallel" to the config's parallel count is the caller's - P3)
+        self.assertEqual(SS.resolve({}, self.schema)["full_context_conversations"], "parallel")
+
+    def test_resolve_refuses_what_validate_refuses(self):
+        with self.assertRaises(SS.SettingsError) as cm:
+            SS.resolve({"nope": 1, "memory_mode": "cluster"}, self.schema)
+        self.assertEqual({p.key for p in cm.exception.problems}, {"nope", "memory_mode"})
+        self.assertIn("nope", str(cm.exception))
+
+
+class ValidateConfig(unittest.TestCase):
+    def setUp(self):
+        self.schema = SS.load_schema()
+
+    def test_a_config_without_a_settings_block_is_valid(self):
+        self.assertEqual(SS.validate_config({"exe": "bin/saguaro-qfn"}, self.schema), [])
+
+    def test_a_config_with_a_settings_block(self):
+        self.assertEqual(SS.validate_config({"settings": {"memory_mode": "dedicated"}}, self.schema), [])
+
+    def test_a_bad_block_is_reported_under_its_settings_prefix(self):
+        problems = SS.validate_config({"settings": {"memory_mode": "x"}}, self.schema)
+        self.assertEqual([(p.key, p.kind, p.rule) for p in problems],
+                         [("settings.memory_mode", "value", "MEM-11")])
+
+    def test_a_block_that_is_not_a_table(self):
+        problems = SS.validate_config({"settings": []}, self.schema)
+        self.assertEqual([(p.key, p.kind) for p in problems], [("settings", "type")])
+
+    def test_a_config_that_is_not_an_object(self):
+        problems = SS.validate_config("not a config", self.schema)
+        self.assertEqual([(p.key, p.kind) for p in problems], [("<config>", "type")])
+
+
+class Cli(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="settings-schema-cli-", dir=_scratch_root()))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _run(self, cfg):
+        p = self.dir / "cfg.json"
+        p.write_text(json.dumps(cfg), encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = SS.main([str(p)])
+        return rc, out.getvalue()
+
+    def test_a_good_config_exits_0(self):
+        rc, out = self._run({"exe": "bin/saguaro-qfn", "settings": {"memory_mode": "shared"}})
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, "")
+
+    def test_a_bad_config_exits_1_naming_the_key_and_the_rule(self):
+        rc, out = self._run({"settings": {"memory_mode": "cluster", "nope": 1}})
+        self.assertEqual(rc, 1)
+        self.assertIn("settings.memory_mode", out)
+        self.assertIn("MEM-11", out)
+        self.assertIn("settings.nope", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
