@@ -156,6 +156,25 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   CPU tests: `tools/qfn_fit.py`'s `peer_pair` / `peer_holds` / `split_args_out` and the three setup-test modules'
   `PeerTier` classes.
 
+- **Fixed: every new chat on the batch path re-read the system prompt (issue #26).** 1.3.10's root-checkpoint
+  fix ran on the solo prompt path only, and the server sends every request through a batch slot (even at
+  `--parallel 1`) - the batch admission's prompt read saved no root checkpoint at all, its one system-prompt
+  checkpoint being the message boundary's, which needs the prompt at or past 8,192 tokens. A client whose system
+  prompt is under that floor (the reporter's 6.3K: the header, 3 tools and the client's system) got "0 reused" on
+  every new chat: the segment encoder's trailing generation-prompt turn puts the batch turn checkpoint after the
+  question, so it is not a prefix of the next chat either. The batch admission now computes the root with the
+  solo path's read-side scan - one shared helper (`root_scan`, root_boundary.hpp), the same
+  `SAGUARO_CACHE_ROOT_RUN` switch, the same `--prompt-cache-root` floor - and saves it on both of the admission's
+  read paths (the reader thread's and the pieces'), the slot keeping it across chats like the message / turn
+  checkpoints; the retention policy already pinned that position (`root_length` reads the same switch), so the
+  saved root is the pinned one. The 8,192 floor is untouched - the per-message checkpoints keep their own rule -
+  and a prompt past the floor gets the checkpoint it had, now as the pinned root; `SAGUARO_CACHE_ROOT_RUN=0`
+  restores the first-boundary scan (the switch's solo semantics), which on the reporter's 6.3K prompt saves
+  nothing (the first boundary is below the 2,048 floor) - today's batch path unchanged. Tests: the new
+  `root_batch_test` (CPU only, 20 checks - the reporter's 6.3K / 10K shapes, the second chat continuing from the
+  root where today's chain reuses 0, the switch's two semantics, the save / pin agreement); `root_boundary_test`
+  and `conv_cache_test` re-run unchanged. The card effect (the re-read saved) is not yet measured.
+
 ### Saguaro 1.3.10 (2026-12-16)
 
 - **Fixed: a long conversation within `--max-context` could be refused for lack of VRAM** ("the GPU had no free
