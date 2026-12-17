@@ -4891,18 +4891,23 @@ class Service:
             eng._send(line)
 
     def _vision_used_mib(self) -> int | None:
-        """The vision encoder process's measured use in MiB, for the overrun check (the server owns its telemetry).
-        None when the process is gone or its use cannot be read.  This is the encoder's resident set; the GPU-side
-        figure the loan is planned against is the same process's device memory (the manager's GPU test reads it)."""
+        """The vision encoder process's measured use in MiB, for the overrun check (the server owns its telemetry):
+        the device memory NVML lists for the encoder's pid - the same figure the loan is planned against, read from
+        the Monitor's own card snapshot.  None when the encoder is gone or the card's processes cannot be listed (no
+        GPU, or a driver that will not say): the overrun check then does nothing rather than guess."""
         v = self.vision
         proc = getattr(v, "proc", None) if v is not None else None
         if proc is None:
             return None
         try:
-            import psutil
-            return psutil.Process(proc.pid).memory_info().rss >> 20
-        except Exception:                             # noqa: BLE001 - no psutil, or the process just ended
-            return None
+            tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else None
+        except Exception:                             # noqa: BLE001 - a telemetry read never breaks the encode
+            tel = None
+        for card in ((tel or {}).get("now") or {}).get("vram") or []:
+            used = (card.get("procs") or {}).get(proc.pid)
+            if isinstance(used, int) and not isinstance(used, bool) and used > 0:
+                return used >> 20
+        return None
 
     def _vision_overrun(self, used_mib: int | None = None, picture_wh=None) -> dict | None:
         """The overrun check for one encode (MEM-13, D-026, D-031): when the encoder's measured use passed the
@@ -7250,6 +7255,15 @@ class Service:
                             raise
                         finally:
                             self.last_image_at = time.time()  # (a turn that failed still restarts the idle clock)
+                        # P3 item 10 (MEM-13): the encoder's measured use against the planned loan.  An overrun is
+                        # logged, counted, absorbed (VOVER) and raises the stored peak - unless it wanted more than
+                        # ~2x the peak, which is flagged and not raised.  The pictures are already encoded and the
+                        # encoder is never stopped for it; no loan planned or no reading, nothing happens.
+                        if self.vision_loan_mib is not None:
+                            try:
+                                self._vision_overrun()
+                            except Exception:         # noqa: BLE001 - the overrun check never breaks the turn
+                                pass
                 if cancel is not None and cancel.is_set():
                     combined.unlink(missing_ok=True)
                     raise ValueError("image preparation was cancelled")
