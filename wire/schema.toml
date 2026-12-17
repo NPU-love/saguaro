@@ -6,13 +6,17 @@
 # generated files carry a "GENERATED - do not edit" header and `gen.py --check` fails CI while they
 # differ from this schema.  Nothing switches to the wire yet: the interim text protocol (ARCH 1.2,
 # serve/qfn_engine.py's line parser and the engine's protocol_out writers) stays in charge until P5
-# wires these codecs in (items 2-3: the handshake and EngineClient).
+# wires these codecs in (item 3: EngineClient).  Item 2's two-stage startup handshake (hello /
+# hello_ack, D-006) lands here as the library in both languages - serve/wire/handshake.py and
+# runtime/wire/handshake.hpp - and is not called by the live engine yet.
 #
-# The messages below are exactly what the interim line protocol carries today, listed from the current
-# code: serve/qfn_engine.py's parsers (_pump, _ready_pump, _control, generate_batched) and the engine's
+# The messages below are what the interim line protocol carries today, listed from the current code:
+# serve/qfn_engine.py's parsers (_pump, _ready_pump, _control, generate_batched) and the engine's
 # protocol_printf writers (engines/qfn/src/program/generate.cpp, engines/qfn/include/strata/platform/
 # protocol_out.hpp).  Each message's `line` note shows its text form today; the wire form is the frame
-# format below, which does not depend on the text.
+# format below, which does not depend on the text.  The two handshake messages (hello, hello_ack) are
+# the D-006 addition: no line protocol carries them today (docs/design/arch14/D-handshake.md: there is
+# no version check today).
 #
 # FRAMING (ref/ARCH-saguaro.md "Wire 3"):
 #   frame   = u32 length | u8 kind | header | optional binary payload      (all integers little-endian)
@@ -30,8 +34,9 @@
 #               ints    a JSON array of i64
 #               kv      a JSON object of string -> (i64 | f64 | bool | str): today's k=v lines
 #
-# KINDS are stable ids on the wire (u8).  1-2 are the TOKEN frames; 20-30 are the server->engine
-# commands; 40+ the engine->server events.  A kind is never reused for another message.
+# KINDS are stable ids on the wire (u8).  1-2 are the TOKEN frames; 3-4 the startup handshake
+# (hello engine->server, hello_ack server->engine, D-006); 20-30 are the server->engine commands;
+# 40+ the engine->server events.  A kind is never reused for another message.
 
 [meta]
 name = "saguaro-wire"
@@ -78,6 +83,61 @@ type = "tokens"
 [[message.field]]
 name = "flags"
 type = "u16"
+
+# ------------------------------------------------- startup handshake (D-006, PLAN-p5-handshake) ----
+# The two-stage handshake ARCH section 1 describes: stage 1 the engine announces its schema version
+# and capabilities, stage 2 the server sends the settings it resolved.  Either side refuses a proto
+# or schema_hash mismatch with one clear line carrying both values (ERR-12).  The libraries that
+# build and check these frames are serve/wire/handshake.py and runtime/wire/handshake.hpp; the live
+# engine does not speak them yet (P5 item 3 wires the wire in).
+
+[[message]]
+name = "hello"
+kind = 3
+direction = "engine->server"
+note = "Stage 1 of the startup handshake (D-006): the engine announces the wire proto and the schema hash it was generated from, its family, version and build stamp, and its capabilities (the kv the server checks before it sends settings).  No line-protocol form today: the engines print no handshake at all (docs/design/arch14/D-handshake.md section 0)."
+
+[[message.field]]
+name = "proto"
+type = "u32"
+
+[[message.field]]
+name = "schema_hash"
+type = "str"
+
+[[message.field]]
+name = "family"
+type = "str"
+
+[[message.field]]
+name = "version"
+type = "str"
+
+[[message.field]]
+name = "build_stamp"
+type = "str"
+
+[[message.field]]
+name = "caps"
+type = "kv"
+
+[[message]]
+name = "hello_ack"
+kind = 4
+direction = "server->engine"
+note = "Stage 2 of the startup handshake (D-006): the server answers with the proto and schema hash it was generated from (the engine checks them; a mismatch stops the load with both values, ERR-12) and the settings it resolved for this engine.  No line-protocol form today (D-handshake.md section 0)."
+
+[[message.field]]
+name = "proto"
+type = "u32"
+
+[[message.field]]
+name = "schema_hash"
+type = "str"
+
+[[message.field]]
+name = "settings"
+type = "kv"
 
 # ------------------------------------------------------------- commands (server -> engine) --------
 

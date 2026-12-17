@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tools/wire/fuzz_decode.py - the wire decoder's fuzz entry point (PLAN-p5-wire-schema item 1;
-ref/ARCH-saguaro.md "Wire 3"'s test list: "a decoder fuzz target", D-006).  CPU only, stdlib only -
-no libFuzzer needed, no Hypothesis needed, no card touched.
+PLAN-p5-handshake extends it to the handshake library; ref/ARCH-saguaro.md "Wire 3"'s test list:
+"a decoder fuzz target", D-006).  CPU only, stdlib only - no libFuzzer needed, no Hypothesis
+needed, no card touched.
 
     python3 tools/wire/fuzz_decode.py                       (seed 1, 20000 iterations)
     python3 tools/wire/fuzz_decode.py --seed 7 --iterations 100000
@@ -15,7 +16,12 @@ Each iteration hands decode_frame one of:
 and asserts:
   * decode_frame either returns (name, dict) or raises WireError - any other exception is a bug;
   * a frame that decodes re-encodes to a frame that decodes to the same thing (idempotence: the
-    decoder's answer is stable and encodable).
+    decoder's answer is stable and encodable);
+  * (PLAN-p5-handshake) a frame that decodes to hello or hello_ack ALSO goes through the handshake
+    library's check entry (serve/wire/handshake.py: check_engine_hello / check_hello_ack), which
+    must return or raise WireError (HandshakeError is one) - never a wrong answer, never anything
+    else.  The corpus carries the handshake library's own frames too, so the check's accept path is
+    exercised beside its refusal path.
 Exit 0 clean, 1 on the first violation (the offending input is printed under scratch/ too, for the
 reproducer).  Deterministic per --seed.
 """
@@ -31,10 +37,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from serve import wire  # noqa: E402
+from serve.wire import handshake  # noqa: E402
 
 VALUE = {"i32": 5, "i64": -7, "u16": 65535, "u32": 4294967295, "f64": 1.5, "bool": True,
          "str": "fuzz \u00e9 \"\\", "tokens": [1, -2, 3], "ints": [4, 5],
          "kv": {"a": 1, "b": 2.5, "c": True, "d": "s"}}
+
+# The handshake library's check entries (PLAN-p5-handshake), keyed by the message they accept:
+# each must return or raise WireError (HandshakeError is one) - never anything else.
+HANDSHAKE_CHECKS = {"hello": handshake.check_engine_hello,
+                    "hello_ack": handshake.check_hello_ack}
 
 
 def random_message(rng: random.Random, m) -> dict:
@@ -89,6 +101,18 @@ def check(rng: random.Random, it: int, data: bytes) -> bool:
     if name2 != name or obj2 != obj:
         raise SystemExit(f"iteration {it}: {name} is not idempotent: {obj!r} -> {obj2!r}\n"
                          f"input: {data!r}")
+    checker = HANDSHAKE_CHECKS.get(name)
+    if checker is not None:
+        # PLAN-p5-handshake: the handshake library's check entries share the wire's contract -
+        # return, or raise WireError (HandshakeError is one); never a wrong answer, never anything
+        # else.  A mismatched proto/schema_hash refuses loudly; a matching one returns.
+        try:
+            checker(data)
+        except wire.WireError:
+            pass                                        # a loud refusal: the answer
+        except Exception as e:                          # noqa: BLE001 - that is the point
+            raise SystemExit(f"iteration {it}: the {name} handshake check raised "
+                             f"{type(e).__name__}: {e}\ninput: {data!r}")
     return True
 
 
@@ -99,6 +123,10 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     rng = random.Random(a.seed)
     corpus = [(m.name, wire.encode(m.name, random_message(rng, m))) for m in wire.MESSAGES]
+    # The handshake library's own frames (the real proto + schema hash): the check's accept path
+    # must be exercised beside its refusal path, not just frames a mutation has mangled.
+    corpus.append(("hello", handshake.engine_hello("qfn", "1.4.2-rc1", "fuzz", {"images": True})))
+    corpus.append(("hello_ack", handshake.hello_ack({"max_context": 32768})))
     decoded = 0
     for it in range(a.iterations):
         if rng.random() < 0.25:                         # pure junk

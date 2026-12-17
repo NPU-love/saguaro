@@ -21,7 +21,7 @@ import struct as _struct
 
 PROTO = 3
 SCHEMA_NAME = "saguaro-wire"
-SCHEMA_HASH = "sha256:0970503b6dddc2a28b03fd2ebc378c54ba59e692786fc107514f345a47dfa5ae"
+SCHEMA_HASH = "sha256:2c352d6316485185cef1a5e32516a462c8f667919e990a1c8e3408123fe42731"
 
 #: the largest frame the decoder accepts
 MAX_FRAME = 1 << 28
@@ -82,6 +82,29 @@ Message(
     Field('req', 'u32', False),
     Field('tokens', 'tokens', False),
     Field('flags', 'u16', False),
+    ),
+),
+Message(
+    'hello', 3, 'engine->server', 'json',
+    '',
+    'Stage 1 of the startup handshake (D-006): the engine announces the wire proto and the schema hash it was generated from, its family, version and build stamp, and its capabilities (the kv the server checks before it sends settings).  No line-protocol form today: the engines print no handshake at all (docs/design/arch14/D-handshake.md section 0).',
+    (
+    Field('proto', 'u32', False),
+    Field('schema_hash', 'str', False),
+    Field('family', 'str', False),
+    Field('version', 'str', False),
+    Field('build_stamp', 'str', False),
+    Field('caps', 'kv', False),
+    ),
+),
+Message(
+    'hello_ack', 4, 'server->engine', 'json',
+    '',
+    'Stage 2 of the startup handshake (D-006): the server answers with the proto and schema hash it was generated from (the engine checks them; a mismatch stops the load with both values, ERR-12) and the settings it resolved for this engine.  No line-protocol form today (D-handshake.md section 0).',
+    (
+    Field('proto', 'u32', False),
+    Field('schema_hash', 'str', False),
+    Field('settings', 'kv', False),
     ),
 ),
 Message(

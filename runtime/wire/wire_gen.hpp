@@ -24,7 +24,7 @@ namespace saguaro::wire {
 /// The schema's protocol version and content hash (sha256 of wire/schema.toml): both sides check them
 /// at the handshake; a mismatch stops the load with both values (ERR-12).
 inline constexpr int proto = 3;
-inline constexpr const char* schema_hash = "sha256:0970503b6dddc2a28b03fd2ebc378c54ba59e692786fc107514f345a47dfa5ae";
+inline constexpr const char* schema_hash = "sha256:2c352d6316485185cef1a5e32516a462c8f667919e990a1c8e3408123fe42731";
 inline constexpr const char* schema_name = "saguaro-wire";
 
 /// The largest frame the decoders accept (a length over it, or a frame shorter than its length, fails).
@@ -79,6 +79,29 @@ struct BatchToken {
     uint16_t flags;
     static constexpr uint8_t msg_kind = 2;
     static constexpr const char* msg_name = "batch_token";
+};
+
+/// Stage 1 of the startup handshake (D-006): the engine announces the wire proto and the schema hash it was generated from, its family, version and build stamp, and its capabilities (the kv the server checks before it sends settings).  No line-protocol form today: the engines print no handshake at all (docs/design/arch14/D-handshake.md section 0).
+/// Today's line:  
+struct Hello {
+    uint32_t proto;
+    std::string schema_hash;
+    std::string family;
+    std::string version;
+    std::string build_stamp;
+    Kv caps;
+    static constexpr uint8_t msg_kind = 3;
+    static constexpr const char* msg_name = "hello";
+};
+
+/// Stage 2 of the startup handshake (D-006): the server answers with the proto and schema hash it was generated from (the engine checks them; a mismatch stops the load with both values, ERR-12) and the settings it resolved for this engine.  No line-protocol form today (D-handshake.md section 0).
+/// Today's line:  
+struct HelloAck {
+    uint32_t proto;
+    std::string schema_hash;
+    Kv settings;
+    static constexpr uint8_t msg_kind = 4;
+    static constexpr const char* msg_name = "hello_ack";
 };
 
 /// A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).
@@ -542,6 +565,10 @@ std::vector<uint8_t> finish_frame(uint8_t kind, const std::string& header_json,
     Token decode_token(const std::vector<uint8_t>& frame);
     std::vector<uint8_t> encode_batch_token(const BatchToken& m);
     BatchToken decode_batch_token(const std::vector<uint8_t>& frame);
+    std::vector<uint8_t> encode_hello(const Hello& m);
+    Hello decode_hello(const std::vector<uint8_t>& frame);
+    std::vector<uint8_t> encode_hello_ack(const HelloAck& m);
+    HelloAck decode_hello_ack(const std::vector<uint8_t>& frame);
     std::vector<uint8_t> encode_gen(const Gen& m);
     Gen decode_gen(const std::vector<uint8_t>& frame);
     std::vector<uint8_t> encode_geni(const Geni& m);

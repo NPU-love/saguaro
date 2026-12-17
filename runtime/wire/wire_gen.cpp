@@ -376,6 +376,105 @@ BatchToken decode_batch_token_impl(const std::vector<uint8_t>& frame) {
     }
     return m;
 }
+// ---- hello (kind 3, engine->server) ----
+std::vector<uint8_t> encode_hello_impl(const Hello& m) {
+    Json o = jmk_obj();
+    std::vector<uint8_t> payload;
+        o.obj.push_back(std::pair<std::string, Json>{"proto", jmk_i((int64_t) m.proto)});
+        o.obj.push_back(std::pair<std::string, Json>{"schema_hash", jmk_s(m.schema_hash)});
+        o.obj.push_back(std::pair<std::string, Json>{"family", jmk_s(m.family)});
+        o.obj.push_back(std::pair<std::string, Json>{"version", jmk_s(m.version)});
+        o.obj.push_back(std::pair<std::string, Json>{"build_stamp", jmk_s(m.build_stamp)});
+        {
+        Json ko = jmk_obj();
+        for (const auto& [k, v] : m.caps) ko.obj.push_back(std::pair<std::string, Json>{k, jval_out(v)});
+        o.obj.push_back(std::pair<std::string, Json>{"caps", ko});
+        }
+    return finish_frame(Hello::msg_kind, dump(o), payload);
+}
+Hello decode_hello_impl(const std::vector<uint8_t>& frame) {
+    RawHeader h = split_frame(frame);
+    if (h.kind != Hello::msg_kind) throw wire_error("decode_hello: kind " + std::to_string(h.kind) + " is not hello's");
+    Hello m;
+    Json o = JsonParse(h.json).parse();
+    if (o.t != Json::T::Obj) throw wire_error("decode_hello: the header is not an object");
+    {
+        const Json* p = jget(o, "proto");
+        if (p == nullptr) throw wire_error("hello: missing field 'proto'");
+        const Json& v = *p;
+        m.proto = jnum(v, "proto");
+    }
+    {
+        const Json* p = jget(o, "schema_hash");
+        if (p == nullptr) throw wire_error("hello: missing field 'schema_hash'");
+        const Json& v = *p;
+        m.schema_hash = jstr(v, "schema_hash");
+    }
+    {
+        const Json* p = jget(o, "family");
+        if (p == nullptr) throw wire_error("hello: missing field 'family'");
+        const Json& v = *p;
+        m.family = jstr(v, "family");
+    }
+    {
+        const Json* p = jget(o, "version");
+        if (p == nullptr) throw wire_error("hello: missing field 'version'");
+        const Json& v = *p;
+        m.version = jstr(v, "version");
+    }
+    {
+        const Json* p = jget(o, "build_stamp");
+        if (p == nullptr) throw wire_error("hello: missing field 'build_stamp'");
+        const Json& v = *p;
+        m.build_stamp = jstr(v, "build_stamp");
+    }
+    {
+        const Json* p = jget(o, "caps");
+        if (p == nullptr) throw wire_error("hello: missing field 'caps'");
+        const Json& v = *p;
+        m.caps = [](const Json& v) { if (v.t != Json::T::Obj) throw wire_error("hello.caps: not an object"); Kv r; for (const auto& [k, x] : v.obj) r.emplace(k, jval(x, k.c_str())); return r; }(v);
+    }
+    return m;
+}
+// ---- hello_ack (kind 4, server->engine) ----
+std::vector<uint8_t> encode_hello_ack_impl(const HelloAck& m) {
+    Json o = jmk_obj();
+    std::vector<uint8_t> payload;
+        o.obj.push_back(std::pair<std::string, Json>{"proto", jmk_i((int64_t) m.proto)});
+        o.obj.push_back(std::pair<std::string, Json>{"schema_hash", jmk_s(m.schema_hash)});
+        {
+        Json ko = jmk_obj();
+        for (const auto& [k, v] : m.settings) ko.obj.push_back(std::pair<std::string, Json>{k, jval_out(v)});
+        o.obj.push_back(std::pair<std::string, Json>{"settings", ko});
+        }
+    return finish_frame(HelloAck::msg_kind, dump(o), payload);
+}
+HelloAck decode_hello_ack_impl(const std::vector<uint8_t>& frame) {
+    RawHeader h = split_frame(frame);
+    if (h.kind != HelloAck::msg_kind) throw wire_error("decode_hello_ack: kind " + std::to_string(h.kind) + " is not hello_ack's");
+    HelloAck m;
+    Json o = JsonParse(h.json).parse();
+    if (o.t != Json::T::Obj) throw wire_error("decode_hello_ack: the header is not an object");
+    {
+        const Json* p = jget(o, "proto");
+        if (p == nullptr) throw wire_error("hello_ack: missing field 'proto'");
+        const Json& v = *p;
+        m.proto = jnum(v, "proto");
+    }
+    {
+        const Json* p = jget(o, "schema_hash");
+        if (p == nullptr) throw wire_error("hello_ack: missing field 'schema_hash'");
+        const Json& v = *p;
+        m.schema_hash = jstr(v, "schema_hash");
+    }
+    {
+        const Json* p = jget(o, "settings");
+        if (p == nullptr) throw wire_error("hello_ack: missing field 'settings'");
+        const Json& v = *p;
+        m.settings = [](const Json& v) { if (v.t != Json::T::Obj) throw wire_error("hello_ack.settings: not an object"); Kv r; for (const auto& [k, x] : v.obj) r.emplace(k, jval(x, k.c_str())); return r; }(v);
+    }
+    return m;
+}
 // ---- gen (kind 20, server->engine) ----
 std::vector<uint8_t> encode_gen_impl(const Gen& m) {
     Json o = jmk_obj();
@@ -2256,6 +2355,10 @@ std::vector<uint8_t> encode_token(const Token& m) { return encode_token_impl(m);
 Token decode_token(const std::vector<uint8_t>& frame) { return decode_token_impl(frame); }
 std::vector<uint8_t> encode_batch_token(const BatchToken& m) { return encode_batch_token_impl(m); }
 BatchToken decode_batch_token(const std::vector<uint8_t>& frame) { return decode_batch_token_impl(frame); }
+std::vector<uint8_t> encode_hello(const Hello& m) { return encode_hello_impl(m); }
+Hello decode_hello(const std::vector<uint8_t>& frame) { return decode_hello_impl(frame); }
+std::vector<uint8_t> encode_hello_ack(const HelloAck& m) { return encode_hello_ack_impl(m); }
+HelloAck decode_hello_ack(const std::vector<uint8_t>& frame) { return decode_hello_ack_impl(frame); }
 std::vector<uint8_t> encode_gen(const Gen& m) { return encode_gen_impl(m); }
 Gen decode_gen(const std::vector<uint8_t>& frame) { return decode_gen_impl(frame); }
 std::vector<uint8_t> encode_geni(const Geni& m) { return encode_geni_impl(m); }

@@ -16,8 +16,9 @@ frame = "token") carry the fixed binary header {u32 req, u16 n, u16 flags} + n x
 other kind's header is a NUL-terminated UTF-8 JSON object whose optional integer "bin" is the payload's
 byte count.  A bad length or kind fails loudly (wire_error / WireError): no resynchronisation.
 
-Nothing switches to the wire yet: the interim text protocol stays in charge until P5's items 2-3
-(the handshake, EngineClient) wire these codecs in.
+Nothing switches to the wire yet: the interim text protocol stays in charge until P5's item 3
+(EngineClient) wires these codecs in.  Item 2's two-stage startup handshake (hello / hello_ack,
+D-006) rides these codecs; its libraries are serve/wire/handshake.py and runtime/wire/handshake.hpp.
 """
 from __future__ import annotations
 
@@ -1047,8 +1048,9 @@ def gen_python(schema: Schema) -> tuple[str, str]:
           .replace("__NAME__", schema.name)
           .replace("__MESSAGES_PY__", "MESSAGES = [\n" + ",\n".join(msgs) + "\n]"))
     init = ('"""serve/wire - the generated engine<->server wire codecs (wire/schema.toml is the source).\n\n'
-            + GENERATED_NOTE + '\n\nNothing switches to the wire yet (PLAN-p5-wire-schema): the interim text\n'
-            'protocol stays in charge until P5 items 2-3 wire these codecs in.\n"""\n'
+            + GENERATED_NOTE + '\n\nNothing switches to the wire yet (PLAN-p5-handshake): the interim text\n'
+            'protocol stays in charge until P5\'s item 3 (EngineClient) wires these codecs in; the\n'
+            'two-stage startup handshake (D-006) lives in serve/wire/handshake.py.\n"""\n'
             "from .wire_gen import (MAX_FRAME, BY_KIND, BY_NAME, MESSAGES, Field, Message, PROTO,\n"
             "                       SCHEMA_HASH, SCHEMA_NAME, WireError, decode, decode_frame, encode)\n\n"
             "__all__ = [\"MAX_FRAME\", \"BY_KIND\", \"BY_NAME\", \"MESSAGES\", \"Field\", \"Message\",\n"
@@ -1066,9 +1068,12 @@ def gen_docs(schema: Schema) -> str:
            "",
            "One engine process per loaded model, driven by the server over a private pipe pair, framed",
            "messages (ref/ARCH-saguaro.md section 1, D-006).  **Nothing switches to this wire yet**:",
-           "the interim text protocol (ARCH 1.2) stays in charge until P5 items 2-3 (the handshake,",
-           "EngineClient) land.  The messages below are exactly what that interim protocol carries",
-           "today, listed from serve/qfn_engine.py's line parser and the engine's protocol_out writers.",
+           "the interim text protocol (ARCH 1.2) stays in charge until P5's item 3 (EngineClient) lands.",
+           "The messages below are what that interim protocol carries today, listed from",
+           "serve/qfn_engine.py's line parser and the engine's protocol_out writers - plus the two",
+           "startup-handshake messages (`hello`, `hello_ack`, D-006, PLAN-p5-handshake), which no line",
+           "protocol carries today; their libraries are `serve/wire/handshake.py` and",
+           "`runtime/wire/handshake.hpp`, not yet called by the live engine.",
            "",
            "## Framing",
            "",
@@ -1108,12 +1113,17 @@ def gen_docs(schema: Schema) -> str:
         out.append("")
     out += ["## Codecs", "",
             "- C++: `runtime/wire/wire_gen.hpp` / `wire_gen.cpp` (namespace `saguaro::wire`): one",
-            "  struct per message, `encode_<name>` / `decode_<name>`, `split_frame`, `wire_error`.",
+            "  struct per message, `encode_<name>` / `decode_<name>`, `split_frame`, `wire_error`;",
+            "  the two-stage startup handshake (D-006) is `runtime/wire/handshake.hpp` / `.cpp`:",
+            "  `engine_hello` / `hello_ack` / `check_engine_hello` / `check_hello_ack`,",
+            "  `handshake_error`.",
             "- Python: `serve/wire/wire_gen.py` (`serve.wire`): `encode(name, obj)`,",
-            "  `decode_frame(data) -> (name, dict)`, `WireError`, `PROTO`, `SCHEMA_HASH`.",
+            "  `decode_frame(data) -> (name, dict)`, `WireError`, `PROTO`, `SCHEMA_HASH`;",
+            "  the handshake is `serve/wire/handshake.py` with the same four entries, `HandshakeError`.",
             "- Tests: `serve/test_wire_codec.py` (Python round-trips),",
             "  `tools/test_wire_cpp_codec.py` (compiles and runs `runtime/wire/tests/wire_gen_test.cpp`",
-            "  with the host compiler - CPU only).",
+            "  with the host compiler - CPU only); the handshake's pipe-pair tests are",
+            "  `serve/test_wire_handshake.py` and `tools/test_wire_cpp_handshake.py`.",
             "- Fuzz: `python3 tools/wire/fuzz_decode.py --seed 1 --iterations 20000` (CPU; the decoder",
             "  must fail loudly or succeed - never anything else).",
             ""]

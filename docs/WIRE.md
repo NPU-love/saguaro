@@ -1,14 +1,17 @@
 # WIRE - the engine<->server message schema
 
 GENERATED - do not edit by hand:  python3 tools/wire/gen.py   (--check verifies it against wire/schema.toml) (from `wire/schema.toml`, saguaro-wire proto 3,
-`sha256:0970503b6dddc2a28b03fd2ebc378c54ba59e692786fc107514f345a47dfa5ae` - the handshake compares proto and hash on both sides; a mismatch stops
+`sha256:2c352d6316485185cef1a5e32516a462c8f667919e990a1c8e3408123fe42731` - the handshake compares proto and hash on both sides; a mismatch stops
 the load with both values (ERR-12)).
 
 One engine process per loaded model, driven by the server over a private pipe pair, framed
 messages (ref/ARCH-saguaro.md section 1, D-006).  **Nothing switches to this wire yet**:
-the interim text protocol (ARCH 1.2) stays in charge until P5 items 2-3 (the handshake,
-EngineClient) land.  The messages below are exactly what that interim protocol carries
-today, listed from serve/qfn_engine.py's line parser and the engine's protocol_out writers.
+the interim text protocol (ARCH 1.2) stays in charge until P5's item 3 (EngineClient) lands.
+The messages below are what that interim protocol carries today, listed from
+serve/qfn_engine.py's line parser and the engine's protocol_out writers - plus the two
+startup-handshake messages (`hello`, `hello_ack`, D-006, PLAN-p5-handshake), which no line
+protocol carries today; their libraries are `serve/wire/handshake.py` and
+`runtime/wire/handshake.hpp`, not yet called by the live engine.
 
 ## Framing
 
@@ -31,6 +34,8 @@ resynchronisation - the protocol fd pair is rebuilt (ARCH 1, "Protocol fd").
 |---:|---|---|---|---|
 | 1 | `token` | engine->server | token | `T <id>  (serve/qfn_engine.py _control's T branch; generate.cpp's BT/T writers)` |
 | 2 | `batch_token` | engine->server | token | `BT <slot> <id>  (SLOT_LINES; generate.cpp:19170/19263)` |
+| 3 | `hello` | engine->server | json | `` |
+| 4 | `hello_ack` | server->engine | json | `` |
 | 20 | `gen` | server->engine | json | `GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)` |
 | 21 | `geni` | server->engine | json | `GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')` |
 | 22 | `bgen` | server->engine | json | `BGEN <slot> <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2505/2518; generate.cpp:24796)` |
@@ -95,6 +100,29 @@ One generated token in batch slot <slot>.  flags carries the slot (0..65535); re
 | `req` | u32 |  |
 | `tokens` | tokens |  |
 | `flags` | u16 |  |
+
+### `hello` (kind 3)
+
+Stage 1 of the startup handshake (D-006): the engine announces the wire proto and the schema hash it was generated from, its family, version and build stamp, and its capabilities (the kv the server checks before it sends settings).  No line-protocol form today: the engines print no handshake at all (docs/design/arch14/D-handshake.md section 0).
+
+| field | type | |
+|---|---|---|
+| `proto` | u32 |  |
+| `schema_hash` | str |  |
+| `family` | str |  |
+| `version` | str |  |
+| `build_stamp` | str |  |
+| `caps` | kv |  |
+
+### `hello_ack` (kind 4)
+
+Stage 2 of the startup handshake (D-006): the server answers with the proto and schema hash it was generated from (the engine checks them; a mismatch stops the load with both values, ERR-12) and the settings it resolved for this engine.  No line-protocol form today (D-handshake.md section 0).
+
+| field | type | |
+|---|---|---|
+| `proto` | u32 |  |
+| `schema_hash` | str |  |
+| `settings` | kv |  |
 
 ### `gen` (kind 20)
 
@@ -543,11 +571,16 @@ A session error: its kind, whether the request saw it, and the words.
 ## Codecs
 
 - C++: `runtime/wire/wire_gen.hpp` / `wire_gen.cpp` (namespace `saguaro::wire`): one
-  struct per message, `encode_<name>` / `decode_<name>`, `split_frame`, `wire_error`.
+  struct per message, `encode_<name>` / `decode_<name>`, `split_frame`, `wire_error`;
+  the two-stage startup handshake (D-006) is `runtime/wire/handshake.hpp` / `.cpp`:
+  `engine_hello` / `hello_ack` / `check_engine_hello` / `check_hello_ack`,
+  `handshake_error`.
 - Python: `serve/wire/wire_gen.py` (`serve.wire`): `encode(name, obj)`,
-  `decode_frame(data) -> (name, dict)`, `WireError`, `PROTO`, `SCHEMA_HASH`.
+  `decode_frame(data) -> (name, dict)`, `WireError`, `PROTO`, `SCHEMA_HASH`;
+  the handshake is `serve/wire/handshake.py` with the same four entries, `HandshakeError`.
 - Tests: `serve/test_wire_codec.py` (Python round-trips),
   `tools/test_wire_cpp_codec.py` (compiles and runs `runtime/wire/tests/wire_gen_test.cpp`
-  with the host compiler - CPU only).
+  with the host compiler - CPU only); the handshake's pipe-pair tests are
+  `serve/test_wire_handshake.py` and `tools/test_wire_cpp_handshake.py`.
 - Fuzz: `python3 tools/wire/fuzz_decode.py --seed 1 --iterations 20000` (CPU; the decoder
   must fail loudly or succeed - never anything else).
