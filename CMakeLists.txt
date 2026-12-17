@@ -277,6 +277,16 @@ add_library(maya_artifact INTERFACE)
 target_include_directories(maya_artifact INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(maya_artifact INTERFACE maya_warnings)
 
+# ---- maya_mem_planner --------------------------------------------------------
+# The pure mem::Planner (PLAN-migration P2 item 8; CTX-3, CTX-3a, MEM-4), moved here by the P2 integration
+# (PLAN-int-14b step 3, ref/P3-BREAKDOWN.md Q3): the header now lives at
+# runtime/mem/include/saguaro/mem/planner.hpp under namespace saguaro::mem, with the rest of the runtime/mem
+# libraries.  Defined OUT of the MAYA_BUILD_TESTS guard so P3's load - the runtime's first consumer - links it
+# without tests.  The mem-plan CLI and the table test stay under the guard (dev tools / a test).
+add_library(maya_mem_planner INTERFACE)
+target_include_directories(maya_mem_planner INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/mem/include)
+target_link_libraries(maya_mem_planner INTERFACE maya_warnings)
+
 if(MAYA_BUILD_TESTS)
   add_executable(exl3_hip_scalar_policy_test tests/exl3_hip_scalar_policy_test.cpp)
   add_test(NAME exl3_hip_scalar_policy_test COMMAND exl3_hip_scalar_policy_test)
@@ -2254,17 +2264,13 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(gpu_fake_expert_cache_segmented_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
   add_test(NAME gpu_fake_expert_cache_segmented_test COMMAND gpu_fake_expert_cache_segmented_test)
   set_tests_properties(gpu_fake_expert_cache_segmented_test PROPERTIES TIMEOUT 120)
-  # the pure mem::Planner (PLAN-migration P2 item 8; CTX-3, CTX-3a, MEM-4): machine facts + config in,
-  # valid/invalid with the numbers per pool out - header-only and pure (src/mem/planner.hpp, ARCH's saguaro::mem
-  # Planner as maya::mem in today's tree, the p1-gpu-fake precedent).  No GPU, no allocation, no I/O in the plan
-  # itself; the fixture format and the report travel with it.  The target leaves this guard when the runtime's
-  # first consumer lands (P3's load runs the same function and stops on invalid).
-  add_library(maya_mem_planner INTERFACE)
-  target_include_directories(maya_mem_planner INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(maya_mem_planner INTERFACE maya_warnings)
+  # The planner's CLI and table test.  The planner library itself (maya_mem_planner -
+  # runtime/mem/include/saguaro/mem/planner.hpp, namespace saguaro::mem) is defined above, out of this guard,
+  # per PLAN-int-14b step 3 / ref/P3-BREAKDOWN.md Q3: the planner moved out of src/mem and is no longer
+  # test-only, so P3's load links it without MAYA_BUILD_TESTS.
   # the `mem-plan` CLI: the planner on its own, CPU-only - ARCH 3's `saguaro-<family> --plan <config>` until
   # the engine binaries carry the flag (P3/P4); it reads the tests/fixtures/mem_planner/ fixture format.
-  add_executable(mem_plan src/mem/plan_main.cpp)
+  add_executable(mem_plan runtime/mem/src/plan_main.cpp)
   target_link_libraries(mem_plan PRIVATE maya_mem_planner)
   # the planner's table test (the plan p2-planner's "Table tests: the four production configs ... as fixtures"):
   # the arithmetic's unit checks - ARCH 5.2's own three among them (the 8 x 1M config on a fake 8 GB GPU +

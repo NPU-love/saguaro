@@ -1,7 +1,7 @@
-// src/mem/planner.hpp - the pure mem::Planner (PLAN-migration P2 item 8, CTX-3, CTX-3a, MEM-4).
-//
-// ARCH's saguaro::mem Planner is maya::mem::plan in today's tree - the p1-gpu-fake precedent: ARCH's gpu::fake
-// landed as maya::gpu::fake under src/gpu/fake/ until the runtime's first consumer (P3) gives it its home.
+// runtime/mem/include/saguaro/mem/planner.hpp - the pure mem::Planner (PLAN-migration P2 item 8, CTX-3, CTX-3a,
+// MEM-4).  Moved here from src/mem/planner.hpp and renamed maya::mem -> saguaro::mem by the P2 integration
+// (PLAN-int-14b step 3, ref/P3-BREAKDOWN.md Q3): the planner now lives with the rest of the runtime/mem
+// libraries (ledger, reconcile, load_overheads) under ARCH's own namespace, out of the test-only guard.
 // A library and nothing else: inputs are machine facts (VRAM per card, RAM, NUMA nodes, the memory kinds - TTM
 // on ROCm, the Metal limit on Apple) plus a config; the output is valid/invalid with the numbers per pool
 // (weights, experts, K/V at full context x conversations, the named overheads as constants until P2 item 2
@@ -42,7 +42,7 @@
 #include <string>
 #include <vector>
 
-namespace maya::mem {
+namespace saguaro::mem {
 
 inline constexpr uint64_t kKiB = 1024ull;
 inline constexpr uint64_t kMiB = 1024ull * 1024ull;
@@ -624,4 +624,4 @@ inline std::string to_json(const PlanResult& r) {
     return s.str();
 }
 
-}  // namespace maya::mem
+}  // namespace saguaro::mem

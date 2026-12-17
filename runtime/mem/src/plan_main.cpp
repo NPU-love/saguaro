@@ -1,17 +1,17 @@
-// src/mem/plan_main.cpp - the `mem-plan` CLI: the pure mem::Planner on its own (PLAN-migration P2 item 8's
+// runtime/mem/src/plan_main.cpp - the `mem-plan` CLI: the pure mem::Planner on its own (PLAN-migration P2 item 8's
 // `--plan`, CTX-3, CTX-3a, MEM-4).
 //
 // ARCH 3's `saguaro-<family> --plan <config>` runs the planner without loading weights; the engine binaries
 // need a GPU toolkit to build, so the CLI lands here first - the same pure library P3's load will run, on its
 // own, CPU-only (the strata-plan precedent: engines/qfn/src/plan/plan_main.cpp, "testable without a GPU").
-// It reads a machine-facts + config fixture (the format src/mem/planner.hpp's parse() takes; the four
+// It reads a machine-facts + config fixture (the format runtime/mem's saguaro/mem/planner.hpp parse() takes; the four
 // production fixtures live in tests/fixtures/mem_planner/), prints the plan table - the verdict, the numbers
 // per pool, need vs have per device/node/kind, and when invalid the shortfall and the suggestions - and exits
 // 0 valid / 1 invalid / 2 usage or parse error.
 //
 // Nothing is refused: the exit code is the printed verdict, not a refusal of anything (P2 is observe-only;
 // P3's load stops on invalid, and --update's check reads the --json form, CTX-8 / D-033).
-#include "mem/planner.hpp"
+#include "saguaro/mem/planner.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -61,16 +61,16 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "mem-plan: cannot open '%s'\n", path.c_str());
         return 2;
     }
-    maya::mem::MachineFacts facts;
-    maya::mem::ModelDemand demand;
-    maya::mem::PlanConfig config;
+    saguaro::mem::MachineFacts facts;
+    saguaro::mem::ModelDemand demand;
+    saguaro::mem::PlanConfig config;
     std::string err;
-    if (!maya::mem::parse(in, facts, demand, config, err)) {
+    if (!saguaro::mem::parse(in, facts, demand, config, err)) {
         std::fprintf(stderr, "mem-plan: %s\n", err.c_str());
         return 2;
     }
-    const maya::mem::PlanResult r = maya::mem::plan(facts, demand, config);
-    const std::string out = json ? maya::mem::to_json(r) + "\n" : maya::mem::to_string(r);
+    const saguaro::mem::PlanResult r = saguaro::mem::plan(facts, demand, config);
+    const std::string out = json ? saguaro::mem::to_json(r) + "\n" : saguaro::mem::to_string(r);
     std::fputs(out.c_str(), stdout);
     return r.valid ? 0 : 1;
 }

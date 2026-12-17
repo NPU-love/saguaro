@@ -5,7 +5,7 @@
 // byte count.  The unit cases include ARCH 5.2's own three: the 8 x 1M config on a fake 8 GB GPU + 16 GB RAM
 // host rejected with its numbers, the asymmetric two-node host rejected for the full node, and the fake ROCm
 // host with TTM 49 GB rejecting 60 GB of pinned K/V.
-#include "mem/planner.hpp"
+#include "saguaro/mem/planner.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace mp = maya::mem;
+namespace mp = saguaro::mem;
 
 static int fails = 0;
 static long checks = 0;
