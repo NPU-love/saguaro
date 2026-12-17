@@ -85,6 +85,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
 from serve import ds4_vision, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, savings, turbo_live, turn_record  # noqa: E402
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
+import settings_schema  # noqa: E402  tools/settings_schema.py: the settings schema and its validator (P2a; CFG-1)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
 #                                                          (hy4_vision.Vision is an mm3_vision.Vision)
@@ -958,6 +959,14 @@ class ContextOverflow(ValueError):
     "maximum context length is N tokens" - which OpenAI-compatible clients (opencode, pi-ai, OpenClaw) recognise as a
     context overflow and answer by compacting the conversation (#432)."""
     code = "context_length_exceeded"
+
+
+class ConfigInvalid(RuntimeError):
+    """The config's "settings" block failed validation (ERR-12 config_invalid, CFG-1): the load stops before the
+    engine spawns - no engine process is started - and the message (every problem's key, rule and message) shows
+    where a failed load shows today: the standing failed page, the log's "the model failed to load" line and
+    /health's {"status": "failed", "error": ...}.  No new Monitor row.  tools/settings_schema.py is the report;
+    this is the stop (P3 item 1's wiring, qfn_settings_args)."""
 
 
 def error_body(e: Exception, kind: str = "invalid_request_error") -> dict:
@@ -12219,14 +12228,35 @@ def supervisor_name() -> str | None:
     return "llama-swap" if comm.startswith("llama-swap") else None
 
 
-def start_qfn(cfg: dict, tok):
+def qfn_settings_args(cfg: dict, config_path) -> list[str]:
+    """P3 (CFG-1, ERR-12): the config's "settings" block, validated before the QFN engine spawns.  A problem stops
+    the load as ConfigInvalid - the key, the rule and the message of every problem, shown where a failed load is
+    shown today (no new Monitor row).  The engine gets the config's PATH, never the values (CTX-7: force_config is
+    config-file only, and a path on argv is not the value): --settings-file <absolute path of the model config>,
+    and the engine reads only the "settings" block itself (engines/qfn/include/strata/core/settings_file.hpp).
+    A config without the block is valid (every 1.3.10 config passes) and still carries the flag - the engine's
+    reader defaults the block, so the feature-off path is the behaviour it has always had."""
+    problems = settings_schema.validate_config(cfg)
+    if problems:
+        raise ConfigInvalid("config_invalid: " + "; ".join(str(p) for p in problems))
+    try:
+        settings_schema.resolve(cfg.get("settings") or {})   # the block resolves; its values stay the engine's to read
+    except settings_schema.SettingsError as e:               # (belt: resolve refuses what validate refuses)
+        raise ConfigInvalid("config_invalid: " + "; ".join(str(p) for p in e.problems)) from e
+    return ["--settings-file", os.path.abspath(str(config_path))]
+
+
+def start_qfn(cfg: dict, tok, config_path):
     """Qwen3.8-Flash-Next's engine (engines/qfn) under this server: QFN's own driver (serve/qfn_engine.py - its arguments,
     environment and batch protocol: the server-side slot admission, BGEN / BDONE, wrap spill, session files) behind this
     server's engine interface, and its picture encoder (vision-qfn: the same ENC protocol as vision-glm) resident, or
-    elastic - not started until a picture arrives (the vision section's "elastic": true)."""
+    elastic - not started until a picture arrives (the vision section's "elastic": true).  config_path is the model
+    config's path: its "settings" block is validated before anything spawns (CFG-1, ERR-12), and its absolute path is
+    what the engine gets (--settings-file; CTX-7: the path, never the values)."""
     from serve import qfn_engine as QE
     if not cfg:
         raise SystemExit("the batch driver needs a config (its exe names the *qfn engine)")
+    settings_argv = qfn_settings_args(cfg, config_path)   # before the vision encoder and the engine spawn: a bad block stops here
     env = QE.child_env(cfg)
     QE.configure_batch_telemetry_env(env, cfg, None)
     sampling_defaults = sampling_defaults_from_config(cfg)
@@ -12250,7 +12280,7 @@ def start_qfn(cfg: dict, tok):
     silence = QE.engine_silence_s(cfg)
     effort_end = QE.effort_end_args(cfg, exe, tok) or []
     t0 = time.time()
-    engine = _qfn_engine_class()(exe, QE.engine_args(cfg) + effort_end, cwd=cfg.get("cwd"), log=cfg.get("log"), env=env)
+    engine = _qfn_engine_class()(exe, QE.engine_args(cfg) + effort_end + settings_argv, cwd=cfg.get("cwd"), log=cfg.get("log"), env=env)
     engine.silence_s = silence
     engine.load_s = round(time.time() - t0, 1)
     warn_tight_ram(engine.info.get("arena_mib"))
@@ -12863,7 +12893,7 @@ def main() -> int:
                           "runs on the CPU", flush=True)
                     vision = Vision(dict(vcfg, gpu=False), log=vlog, env=venv)
         elif kind == "batch":
-            engine, vision, sampling_defaults = start_qfn(cfg, tok)
+            engine, vision, sampling_defaults = start_qfn(cfg, tok, a.config)
         else:
             engine, vision, sampling_defaults = MockEngine(tok, a.script or [
                 "Thinking about it.</think>\n\nHello from the mock engine."],

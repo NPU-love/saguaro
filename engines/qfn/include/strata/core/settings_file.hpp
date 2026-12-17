@@ -1,0 +1,176 @@
+#pragma once
+// settings_file.hpp - P3 (p3-engine-settings; SPEC CFG-1, CTX-7, ERR-12): the model config's "settings"
+// block, the engine's own read of it.  The server validates the block before it spawns the engine
+// (serve/server.py's qfn_settings_args, over tools/settings_schema.py) and hands the engine the config's
+// PATH - --settings-file <config.json>: a path on argv is not the value (CTX-7: force_config is
+// config-file only, never env, never the command line), and the engine reads ONLY the config's "settings"
+// object - nothing else of the config but the top-level "parallel" the full_context_conversations
+// sentinel resolves against.  The JSON reader is the tree's own (src/strata_fmt/sf_json.h, the minimal
+// parser the .strata manifests read; engines/qfn's CMake puts the top tree's src/ on the include path
+// the way the engine takes Saguaro's shared hip_compat layer from ../../include).
+//
+// An unknown or invalid key stops the engine (CFG-1: an unknown or invalid key stops the load, ERR-12) -
+// the same stop the server's validation makes before the spawn, so a standalone run refuses what the
+// server refuses.  The known keys are config/settings.toml's top-level entries (p2a, kSettingsKeys): the
+// five the struct maps are read into it; ignore_machine_profile and turbo are recognised and
+// type-checked with their consumers landing later (CFG-6, DET-6), so a config the schema accepts never
+// stops here on a key the schema knows.  A test pins the set against the schema file
+// (serve/test_settings_load.py).
+//
+// The values are read and held; nothing consumes them yet - the P3 jobs after this one do (force, the
+// memory modes, the plan at load).  Header-only, pure file reading - no GPU (the kv_ctx_guarantee.hpp
+// pattern, unit-testable on a CPU: tests/core/settings_file_test.cpp).
+
+#include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "strata_fmt/sf_json.h"   // the tree's JSON reader (src/strata_fmt/sf_json.h)
+
+namespace strata::core {
+
+/// The settings the engine reads: the config's "settings" block's keys this tree consumes today, every
+/// one at its schema default (config/settings.toml) when the config does not set it.
+struct Settings {
+    bool force_config = false;              ///< CTX-7: accept a config the plan rejects, labelled FORCED; config-file only
+    std::string memory_mode = "shared";     ///< MEM-11: "shared" | "dedicated"
+    int64_t ram_cap_mib = 0;                ///< CTX-3: host RAM cap in MiB; 0 = no cap, as 1.3.10
+    std::vector<int64_t> vram_cap_mib;      ///< MEM-10: per-GPU VRAM caps in MiB; 0 or absent = no cap, as 1.3.10
+    int64_t full_context_conversations = 1; ///< CTX-3: G, the guarantee's conversation count; the "parallel"
+                                            ///< sentinel (or an absent key) resolves to the config's
+                                            ///< "parallel" - 1 when the config has none (the server's
+                                            ///< --batch 1 default, qfn_engine.py's parallel_args)
+};
+
+/// The keys the engine knows: config/settings.toml's top-level entries (p2a).  The five Settings maps are
+/// read into the struct; the rest are recognised, so a config the schema accepts never stops here on a
+/// key the schema knows - their consumers land later (ignore_machine_profile: CFG-6, turbo: DET-6).
+inline constexpr const char* kSettingsKeys[] = {
+    "force_config", "memory_mode", "ram_cap_mib", "vram_cap_mib", "full_context_conversations",
+    "ignore_machine_profile", "turbo",
+};
+
+inline bool settings_key_known(const std::string& key) {
+    for (const char* k : kSettingsKeys)
+        if (key == k)
+            return true;
+    return false;
+}
+
+/// Read the config at `path` and load its "settings" block into `out` (the struct's defaults when the
+/// config carries no block - a 1.3.10 config passes, and the sentinel resolves against the config's
+/// "parallel" either way).  False + `error` naming the key and what is wrong on anything the schema
+/// would refuse: a file that cannot be read, a config that is not an object or JSON, a "settings" that
+/// is not a table, a key config/settings.toml does not name (CFG-1), or a value of the wrong type or
+/// outside the schema's range.  The first problem in key order stops; the server's validation reports
+/// every one before the spawn.
+inline bool load_settings_file(const std::string& path, Settings& out, std::string& error) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        error = "cannot open the settings file " + path;
+        return false;
+    }
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (in.bad()) {
+        error = "cannot read the settings file " + path;
+        return false;
+    }
+    strata_fmt::JVal root;
+    try {
+        root = strata_fmt::json_parse(text);
+    } catch (const std::exception& e) {
+        error = path + ": not valid JSON: " + e.what();
+        return false;
+    }
+    if (root.t != strata_fmt::JVal::OBJ) {
+        error = path + ": expected a config object";
+        return false;
+    }
+    // The config's "parallel" - what the sentinel resolves to.  Absent, false, a non-number or below 1:
+    // 1, the one conversation the server's --batch 1 default gives (qfn_engine.py's parallel_args).
+    int64_t parallel = 1;
+    if (const strata_fmt::JVal* p = root.get("parallel");
+        p != nullptr && p->t == strata_fmt::JVal::NUM && p->is_int && p->inum >= 1)
+        parallel = p->inum;
+    Settings s;
+    s.full_context_conversations = parallel;   // the sentinel's answer: an absent key (or block) keeps it
+    const strata_fmt::JVal* block = root.get("settings");
+    if (block == nullptr || block->t == strata_fmt::JVal::NUL) {
+        out = s;                               // no block: every default, as 1.3.10 (the server: valid)
+        return true;
+    }
+    if (block->t != strata_fmt::JVal::OBJ) {
+        error = "settings: expected a settings table";
+        return false;
+    }
+    for (const auto& [key, value] : block->o) {   // std::map: the keys in order; the first problem stops
+        if (!settings_key_known(key)) {
+            error = "settings." + key + ": unknown setting - not in config/settings.toml "
+                    "(CFG-1: an unknown key stops the load)";
+            return false;
+        }
+        if (key == "force_config") {
+            if (value.t != strata_fmt::JVal::BOOL) {
+                error = "settings.force_config: expected a bool";
+                return false;
+            }
+            s.force_config = value.bv();
+        } else if (key == "memory_mode") {
+            if (value.t != strata_fmt::JVal::STR) {
+                error = "settings.memory_mode: expected a string";
+                return false;
+            }
+            if (value.s != "shared" && value.s != "dedicated") {
+                error = "settings.memory_mode: expected \"shared\" or \"dedicated\", got \"" + value.s + "\"";
+                return false;
+            }
+            s.memory_mode = value.s;
+        } else if (key == "ram_cap_mib") {
+            if (value.t != strata_fmt::JVal::NUM || !value.is_int || value.inum < 0) {
+                error = "settings.ram_cap_mib: expected an integer of at least 0";
+                return false;
+            }
+            s.ram_cap_mib = value.inum;
+        } else if (key == "vram_cap_mib") {
+            if (value.t != strata_fmt::JVal::ARR) {
+                error = "settings.vram_cap_mib: expected an array";
+                return false;
+            }
+            for (const auto& item : value.a) {
+                if (item.t != strata_fmt::JVal::NUM || !item.is_int || item.inum < 0) {
+                    error = "settings.vram_cap_mib: expected an array of integers of at least 0";
+                    return false;
+                }
+                s.vram_cap_mib.push_back(item.inum);
+            }
+        } else if (key == "full_context_conversations") {
+            if (value.t == strata_fmt::JVal::STR && value.s == "parallel")
+                continue;                      // the sentinel: the config's parallel, already in s
+            if (value.t != strata_fmt::JVal::NUM || !value.is_int || value.inum < 0) {
+                error = "settings.full_context_conversations: expected an integer of at least 0 or \"parallel\"";
+                return false;
+            }
+            s.full_context_conversations = value.inum;
+        } else if (key == "ignore_machine_profile") {
+            // Recognised, not read yet (CFG-6's consumer lands later): the shape is checked, so a
+            // wrong-typed value is a stop here rather than a surprise where the key is consumed.
+            if (value.t != strata_fmt::JVal::BOOL) {
+                error = "settings.ignore_machine_profile: expected a bool";
+                return false;
+            }
+        } else if (key == "turbo") {
+            // Recognised, not read yet (DET-6's consumer lands later); the table's fields are the
+            // schema's and the server's validation's, the engine's shallow check stops a wrong shape.
+            if (value.t != strata_fmt::JVal::OBJ) {
+                error = "settings.turbo: expected a table";
+                return false;
+            }
+        }
+    }
+    out = s;
+    return true;
+}
+
+}  // namespace strata::core
