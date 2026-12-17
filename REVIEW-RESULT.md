@@ -1,164 +1,150 @@
-VERDICT: FIX-FIRST
+VERDICT: MERGE-WITH-NITS
 
-# Review - p5-errors-envelope (`serve/errors.py`, the ERR lint, the SCHED-11a keep-alive)
+# Review - p5-errors-envelope (re-review after the fix run; supersedes `a80e7439de`)
 
-Reviewed `git diff edc1808e662446bf343af2cc2e0230237ed56eed..HEAD` (5 commits: `752ca535d9` step 1,
-`4e7ad8dd9f` step 2, `46584a92d8` step 3, `5bcc399c8a` tests, `9c2cd53e42` report) against
-`PLAN-p5-errors-envelope.md` and `REPORT-p5-errors-envelope.md`. Read-only: I changed no code. I ran only the
-plan-named module (`python -m unittest serve.test_errors` -> 24 tests, OK) and the lint
-(`python tools/lint/err_lint.py` -> exit 0). CPU-only throughout - no GPU, no engine, no `nvidia-smi`.
+Reviewed `git diff edc1808e662446bf343af2cc2e0230237ed56eed..HEAD` (13 commits: the plan's steps 1-3 +
+tests + report, then the previous review's FIX-FIRST record `a80e7439de` and the fixes it drove -
+`c417e49b81` F1, `7ba4466038` F2, `357d373634` F5, `8cd89df11b` FIX-REPORT) against
+`PLAN-p5-errors-envelope.md`, `REPORT-p5-errors-envelope.md` and `FIX-REPORT.md`. Read-only: I changed no
+code. I ran only the plan-named module (`python -m unittest serve.test_errors` -> 24 tests, OK) and the
+lint tool (`python tools/lint/err_lint.py` -> exit 0, "clean"). CPU-only throughout - no GPU, no engine,
+no `nvidia-smi`.
 
-The closed set, the one envelope, the lint and the keep-alive are well built and the new module genuinely
-exercises them. The FIX-FIRST verdict is driven by **F1**: the migration changes two wire shapes that six
-existing test assertions pin, and those assertions were not updated, so the test suite is red.
+The previous review's FIX-FIRST driver **F1 is resolved**: all seven stale assertions (its six plus the
+`test_switch.py:156` the fix run found) now read the new wire shapes, and an independent sweep of
+`serve/test_*.py` for old-shape reads found nothing left - the remaining `["loading"]` reads are 200
+bodies (`/models/load`'s `{"success": true, "loading": true}`, `test_model_api.py:191`,
+`test_switch_who.py:70`, `test_server.py:3212`) or Node page objects (`test_load_crash.py:393`,
+`test_load_progress.py:234-236`, `test_starting.py:510-512`, `test_switch.py:193`), not error answers.
+No test changed from answered to refused/failing; no assertion weakened (several are stronger - see
+below). **F2 is resolved** by `_job_error_kind` (`serve/server.py:985-997`), and I checked its mapping
+against every `JobError`/`StoreBusy` raise site (`serve/response_jobs.py:37,50,55,59,201,210,212,238`,
+`serve/server.py:10088,11000` - statuses 400/409/410/413/429/503 plus a status-less `StoreBusy`):
+409 -> ERR-6, 400/410/413 -> ERR-2 with the site's own status (no `Retry-After` - a permanent failure no
+longer says "retry in 5 s"), everything else -> ERR-7. Both former sites use it
+(`serve/server.py:10154`, `serve/server.py:10637`). **F5 is resolved** (`_refuse_model`'s dead
+`plain`/`llamacpp` gone, `serve/server.py:9781`, all six call sites updated). **F3/F4** were graded
+low/informational by the previous review and are documented in `FIX-REPORT.md` - accepted.
 
 ## Findings (by severity)
 
-### F1 - critical (the FIX-FIRST driver): the migration breaks 3 existing test modules; the suite is red
+No correctness bugs found. The nits and notes below are non-blocking.
 
-Steps 1/3 changed two wire shapes that existing tests pin:
+### N1 - nit: `envelope()` lets an `extra` field replace a kind's own fields
 
-- **(a) the switch-503's `loading` field moved from the top level of the body into the `error` object.**
-  Old (base `edc1808`): the Ollama plain path answered `{"error": "<msg>", "loading": <loading>}` and the
-  LoadingHandler's chat-during-switch answered `{"error": {...}, "loading": <model>}` - `loading` a top-level
-  sibling of `error`. New: `serve/server.py:9880-9884` (`self._err(errors.MODEL_LOADING, ..., retry_after=30,
-  loading=loading)`) and `serve/server.py:11835-11837` (`loading=state.model`) pass `loading` as an envelope
-  extra, so `errors.envelope()` puts it **inside** `error` (`serve/errors.py:104`, `err.update(extra)`).
-- **(b) LoadingHandler `_loading()` changed from the plain string `{"error": "the model is loading"}` to the
-  ERR-7 envelope** (`serve/server.py:11736-11737`).
+`serve/errors.py:104` - `err.update(extra)` runs after `message`/`type`/`code`/`saguaro_code` are set, so
+a caller passing `envelope(kind, msg, message=...)` or `code=...` would silently replace the kind's word;
+the docstring says extras are "never a field that replaces the kind's" but nothing enforces it. No caller
+today does (the two `extra` users pass `loading=` / `published=True`, `serve/server.py:9898`,
+`serve/server.py:10751`). A one-line guard (refuse an extra that collides with the kind's keys) would
+make the docstring true; fine to leave as a follow-up.
 
-Six existing assertions pin the old shapes and were **not** updated, so they fail:
+### N2 - nit: `from_exception()` would KeyError on a string `.kind` (latent, unreachable today)
 
-| test | assertion | why it now fails |
-|---|---|---|
-| `serve/test_switch.py:70` | `assertEqual(..., (503, "5", {"error": "the model is loading"}))` | `/v1/models` while loading (no switch) hits `_loading()`, now the envelope (`server.py:11737`) |
-| `serve/test_switch.py:84` | `j["loading"]` (top level) | chat-during-switch 503; `loading` is now inside `error` -> `KeyError` (`server.py:11837`) |
-| `serve/test_switch.py:91` | `assertEqual(..., (503, {"error": "the model is loading"}))` | chat route, plain start, `_loading()` |
-| `serve/test_switch.py:97` | `assertEqual(json.loads(...), {"error": "the model is loading"})` | `/metrics` while loading, `_loading()` |
-| `serve/test_wrong_model.py:238` | `assertIn("loading", b)` (top level) | Ollama switch 503; `loading` now inside `error` (`server.py:9884`) |
-| `serve/test_model_api.py:187` | `assertIn("loading", json.loads(body))` (top level) | `/api/chat` switch 503; `loading` now inside `error` (`server.py:9884`) |
+`serve/errors.py:129-131` - `from_exception` reads an exception's `.kind` and passes it to `kind_of()`,
+which raises `KeyError` on anything outside the closed set. `SessionRefused.kind` is a *string*
+(`"invalid"/"storage"/"memory"/"io"`, `serve/qfn_engine.py:393-403`), so a `SessionRefused` that reached
+`from_exception` would blow up. It cannot today: `_slot_file` catches `QE.SessionRefused` before the
+generic `ValueError` handler (`serve/server.py:10744-10753`) and maps the categories explicitly, and
+`session_file` is only called there. Noted because the trap is silent: if a future site converts one
+through `from_exception`, the failure is a `KeyError`, not the envelope.
 
-`test_switch.py` and `test_model_api.py` are **not in the diff at all** (the coder never touched them);
-`test_wrong_model.py` is in the report's list of 7 but only partially updated - the coder fixed the adjacent
-line 239 (`b["error"]` -> `b["error"]["message"]`) and missed line 238. The report (lines 24-25 and 156-169)
-says the affected assertions "were updated to read the new envelope (nothing weakened)" and lists 7 modules to
-"re-run to confirm the updates" - but it misses `test_switch.py` and `test_model_api.py` entirely, and
-`test_wrong_model.py:238`. Re-running would surface 6 failures the report does not anticipate.
+### N3 - note: the wire `error.type` of two 503s changed; the fix report documents the `loading` move but not this
 
-This is not inference - the code and the assertions are irreconcilable, and I confirmed the shape directly:
-`errors.envelope(errors.MODEL_LOADING, "...", loading=True)` yields `{"error": {..., "loading": True}}`, so
-`"loading"` is **not** a top-level key. Corroborating contradiction without running anything: `test_starting.py`
-(which the coder **did** update to the `LOADING` envelope) and `test_switch.py:70/91/97` drive the **same**
-`_loading()` path but now expect different bodies - they cannot both pass; the code produces the envelope, so
-`test_switch.py` fails.
+The switch 503s used to answer Anthropic-flavoured vendor types - `"overloaded_error"` on the non-plain
+paths and `"model_not_loaded"` on the LoadingHandler's chat-during-switch 503 - and now answer the closed
+set's `"server_error"` (ERR-7): `serve/server.py:9895-9898` and `serve/server.py:11849-11851`, pinned by
+`serve/test_wrong_model.py:226` (updated from `"overloaded_error"`). This is inherent to the plan's
+"one envelope" + the SPEC's closed ERR table (the old types are not in it), and `FIX-REPORT.md` documents
+the `loading` position change explicitly - but it does not call out the `type` change, and an Anthropic
+client that special-cases `overloaded_error` (its own 529 shape) would stop matching. Worth one line in
+the manager's client note alongside the existing "read `error.message` / `error.saguaro_code`" pointer.
 
-Two things for the manager to settle, either of which clears F1:
-1. If moving `loading` inside `error` (and the envelope on `_loading()`) is the intended "one envelope"
-   behaviour - which the plan and `REPORT` ("the `loading` field kept") imply - then update the 6 assertions
-   (`b["error"]["loading"]` / the ERR-7 envelope) and re-run. Note the report says `loading` was "kept" but
-   never says its **position** changed; Ollama/llama.cpp clients that read `loading` at the top level would
-   break, so this wire change deserves an explicit call, not a silent one.
-2. If the top-level `loading` / plain-string shapes are a client-compatibility requirement, keep them and say
-   so.
+### N4 - note: the seven updated modules were not re-run in this review (constraint), the fix run's claims stand
 
-The manager should re-run `serve.test_switch`, `serve.test_wrong_model`, `serve.test_model_api` (mock-engine /
-CPU; GPU-gated cases skip without a card). I did not run them here - the plan names only `serve.test_errors`,
-which I ran (24 OK).
+Per the run constraint I executed only the plan-named module (`serve.test_errors`, 24 OK). The
+`FIX-REPORT.md` claims `serve.test_switch` 13 OK, `serve.test_wrong_model` 15 OK, `serve.test_model_api`
+28 OK after F1/F5; I verified statically that all seven updated assertions match the code's current
+shapes (the `LOADING` constant, `error.loading`, `error.message` reads), and the sweep above found no
+other old-shape reader. The manager should re-run those three (plus the report's original list -
+`test_starting`, `test_priority`, `test_exit_save`, `test_security`, `test_server`, `test_switch_who`)
+as the report asks; they are mock-engine/CPU with GPU-gated cases that skip without a card.
 
-### F2 - medium: non-409 `JobError`/`StoreBusy` ride ERR-7 `model_loading` and gain a new `Retry-After: 5`
+### N5 - note (already flagged by the coder): SCHED-11a's doc clause has nowhere to land
 
-`serve/server.py:10621-10624` (do_POST) and `serve/server.py:10138-10140` (responses) map every `JobError` /
-`StoreBusy` whose status is not 409 to `errors.MODEL_LOADING` with the site's status:
-`st = getattr(e, "status", 503); self._fail(errors.CONFLICT if st == 409 else errors.MODEL_LOADING, str(e), st)`.
-`JobError` is raised with statuses 400, 410, 413, 429 as well as 409/503 (`serve/response_jobs.py:37,50,55,59,
-201,210,212,238`). So e.g. `JobError(400, "starting_after is beyond the latest event")` is now answered **400**
-with an ERR-7 `model_loading` envelope **and a `Retry-After: 5` header** (`MODEL_LOADING.retry_after = 5`,
-`serve/errors.py:63`, applied by `_err` because no explicit `retry_after` is passed). The old code answered
-those with `{"error": {"type": "server_error", ...}}` and **no** `Retry-After`. The HTTP status is preserved
-(no status regression) and `code`/`saguaro_code` are new fields, so the practical risk is low - but a 400/410/
-413 labelled "model_loading, retryable, try again in 5 s" is semantically wrong and could mislead a client that
-reads `saguaro_code` into retrying a permanently-failing request. The closed set has no kind for 410/413/429;
-this is a design gap the manager may want to decide (a new kind, or map these elsewhere).
-
-### F3 - low: `Retry-After: 5` now rides 503s that did not carry it
-
-Because `_err(errors.MODEL_LOADING, ...)` falls back to the kind's `retry_after` (`serve/errors.py:63,121`),
-several 503s that previously sent no `Retry-After` now send `Retry-After: 5`: the unload `EngineStuck`
-(`server.py:9594`), "the engine has no free place to start" / "the engine did not start" (`server.py:9616,9621`),
-the Ollama "the engine did not start" (`server.py:9913`), the mid-stream `EngineDied` 503 (`server.py:9982`),
-the slot-file "a request is still running" (`server.py:10684`), and `/props` "the engine is not running"
-(`server.py:10756`). Harmless-to-beneficial (a 503 with a retry hint), but it is a wire change the report does
-not list. The sites that **did** send `Retry-After` before (the switch 503's 30, `_shutdown_503`'s 5, the
-context-change 503's 30, the loading gate's 5) are preserved correctly.
-
-### F4 - low / informational: keep-alive defaults moved 20 -> 10 and 15 -> 10
-
-`wait_space_seconds()` / `wait_event_seconds()` defaults moved (`server.py:848,857`; `SAGUARO_WAIT_SPACE_S`
-20->10, `SAGUARO_WAIT_EVENT_S` 15->10), both still env-overridable. This matches SPEC SCHED-11a's 10 s beat
-(`ref/SPEC-saguaro.md:134`) and the report flags it (open question 2), but it is a behaviour change for any
-deployment that relied on the old defaults and did not set the env. `serve/test_priority.py`'s `WaitKeepAlive`
-sets the env explicitly (0.3 s), so no test rides the change. Noted, not a defect.
-
-### F5 - low: `_refuse_model`'s `plain` / `llamacpp` parameters are now dead
-
-`serve/server.py:9767-9780`: the answer is now one envelope on every path (`self._err(errors.CONFLICT if
-code == 409 else errors.NOT_FOUND, message)`), so `plain` and `llamacpp` no longer shape the response - the
-docstring says they are "kept for the callers". Fine, but they are now unused parameters; a follow-up could
-drop them or use `plain` for the log line as the docstring claims.
+`ref/SPEC-saguaro.md:134` (SCHED-11a) says "docs/API.md documents it"; `docs/API.md` does not exist in
+this tree (verified). `REPORT-p5-errors-envelope.md` open question 3 flags it - the keep-alive and the
+envelope are therefore undocumented. Not a plan item (the plan's numbered items are 1-3 + tests +
+report), so not conformance-blocking; whoever creates the doc owes it the envelope and the 10 s beat.
 
 ## Checked and clean
 
+- **Plan conformance:** every numbered item done and committed (table below). The plan names no
+  PLAN-UPDATE or RCA as binding (it cites `ref/PLAN-migration.md` P5 item 6 - whose text, line 236, is
+  exactly items 1-3 - the SPEC ERR-* rules and `ref/DECISIONS.md` D-038). Nothing deferred.
 - **`serve/qfn_engine.py` (generated) untouched:** 0-line diff over `serve/qfn_engine.py`,
-  `engines/qfn/serve/server.py` and `tools/saguaro/extract_qfn_engine.py` for the whole range. The one
-  engine-adjacent change (`_memory_refusal`, `server.py:969-982`) reads the generated classes lazily and does
-  not edit them.
-- **The closed set matches the SPEC:** `serve/errors.py`'s `KINDS` is exactly `ref/SPEC-saguaro.md:170-184`
-  (13 kinds, ERR-8 `gpu_busy` removed per D-038, ERR-12/13 not request answers); `kind_of`/`envelope` raise on
-  anything outside it. `serve/test_errors.py:87-98` pins this.
-- **The migration is complete:** `tools/lint/err_lint.py` exits 0 on this tree; the only remaining
-  `self._json(4xx/5xx, ...)` sites are the `from_exception` one (`server.py:10639`) and `/health`
-  (`server.py:11792`, a supervisor probe, intentionally not an envelope). The remaining `"error"` fields in
-  `serve/` are JSON-RPC (MCP), the Anthropic SSE event, the Responses object's field, state/progress/record
-  fields, the allowlisted `/api/pull` NDJSON line, and `/health` - none an HTTP error answer.
-- **The lint's rules are sound:** rule 1 scans the parsed AST for a `{"error": ...}` dict literal outside
-  `errors.py` (so a docstring naming the shape is not an offender); rule 2 flags `EngineOutOfVram`/`EngineOutOfRam`
-  references; both allowlists are shrink-only against the tool's first git commit (`err_lint.py:159-208`), with
-  a loud failure if the baseline format changes. `EngineOutOfRam` subclasses `EngineOutOfVram`
-  (`serve/qfn_engine.py:356`), so the `_memory_refusal` guard's `isinstance(e, QE.EngineOutOfVram)` catches both.
-- **No weakened assertion among the 7 listed modules:** the diffs read the new envelope and still pin the same
-  statuses and messages (`test_starting.py` now compares the whole `LOADING` body - stronger, not weaker). The
-  gap is F1's *missing* updates, not weakening.
-- **Locks / threads / stdout:** the diff adds no lock acquisition; `_memory_refusal`'s lazy import + global
-  cache is lock-free and idempotent (safe under concurrency); the keep-alive path (`server.py:9554-9568`) uses
-  `thread.join` + chunked writes, no nested acquire; no new stdout prints that could interleave.
-- **No secrets, no out-of-repo paths:** the diff adds no key/token; temp trees are pinned under `scratch/`
-  (`serve/test_errors.py:60-63`). The `/data`/`/opt` strings in the range are the REPORT's own prose and a test
-  docstring ("never /tmp").
+  `engines/qfn/serve/server.py` and `tools/saguaro/extract_qfn_engine.py` for the whole range. The
+  engine-adjacent changes (`_memory_refusal`, `serve/server.py:971-982`; the `SessionRefused` category
+  mapping) read the generated classes lazily / explicitly and do not edit them.
+- **The closed set matches the SPEC:** `serve/errors.py`'s `KINDS` is exactly `ref/SPEC-saguaro.md:172-184`
+  (13 kinds, ERR-8 removed per D-038, ERR-12/13 not request answers); `kind_of`/`envelope` raise outside
+  it. Pinned by `serve/test_errors.py:87-98`, which passed.
+- **The migration is complete:** `tools/lint/err_lint.py` exits 0 on this tree (ran it). The only
+  remaining raw `self._json(4xx/5xx, ...)` sites are the `from_exception` one (`serve/server.py:10653`)
+  and `/health` (`serve/server.py:11806`, a supervisor probe whose body is the health document, not an
+  error answer - intentional). The lint's two rules (AST scan for a `{"error": ...}` literal outside
+  `errors.py`; `EngineOutOfVram`/`EngineOutOfRam` references) and both shrink-only allowlists read sound
+  (`tools/lint/err_lint.py:103-208`); `EngineOutOfRam` subclasses `EngineOutOfVram`, so the guard's
+  `isinstance` catches both.
+- **`_job_error_kind` (F2's fix) is correct** against every raise site's status (see above), and the
+  wire consequence holds: ERR-2 carries no `Retry-After` (`serve/errors.py:51`), ERR-7 carries 5
+  (`serve/errors.py:63`); `_err` only sends the header when the value is truthy (`serve/server.py:9459`).
+- **No test weakened:** the updated assertions read the new envelope and keep every status, message and
+  `Retry-After` each test pinned; `serve/test_starting.py`'s `LOADING` constant (and `test_switch.py`'s
+  use of it) pins the whole ERR-7 body - stronger than the plain string it replaces. The `loading`
+  presence checks moved position, not strength (`serve/test_wrong_model.py:238`,
+  `serve/test_model_api.py:187`).
+- **Locks / threads / stdout:** the range adds no lock acquisition (the two `svc.fifo.acquire` lines in
+  the diff are unchanged context) and no new `print` - no nested acquire, no new stdout interleaving.
+  `_memory_refusal`'s lazy import + global cache (`serve/server.py:969-982`) is lock-free but idempotent
+  (benign under concurrency). The keep-alive path (`serve/server.py:9540-9577`) is R122's mechanism
+  unchanged except the beat: `t.join` + chunked single-space writes from the answering thread only.
+- **Behaviour without the feature:** the envelope has no off switch and the plan mandates it on every
+  error answer, so "feature OFF" does not apply; the one behaviour delta for an untouched deployment is
+  the keep-alive defaults (20->10, 15->10, `serve/server.py:842-863`), which ride only a request that
+  waited - a request that never waits answers whole exactly as before (F4, documented).
 - **`serve.test_errors` really exercises the change:** 24 tests over the closed set, the wire (ERR-5/404,
   ERR-2/400, ERR-3/401, the loading gate ERR-7/503 + `Retry-After: 5`), the lint on fixtures (offender,
-  allowlist, expiry, shrink-ratchet), and SCHED-11a (early headers, the space beat, the error-after-headers as
-  ERR-9). All pass.
+  allowlist quiets, expiry, shrink-ratchet against git, dead entries refused) and SCHED-11a (the 10 s
+  defaults, early headers + a space until the JSON, the error-after-headers as ERR-9). All pass.
+- **No secrets, no out-of-repo paths:** the diff adds no key/token; the test module's temp trees are
+  pinned under `scratch/` (`serve/test_errors.py:60-63`). The `/data` string in the range is the
+  REPORT's own prose.
 
 ## Plan conformance
 
-The plan names no PLAN-UPDATE or RCA as binding (it cites `ref/PLAN-migration.md` P5 item 6, the SPEC ERR-*
-rules and `ref/DECISIONS.md` D-038). Every numbered item is committed; the FIX-FIRST verdict comes from F1
-(the migration breaks the existing suite), not from a missing item.
+The plan names no PLAN-UPDATE or RCA as binding. Every numbered item is committed; nothing is missing or
+deferred. The verdict is MERGE-WITH-NITS on the strength of N1-N5 (notes), not any missing item.
 
 | # | Plan item | Status |
 |---|-----------|--------|
-| 1 | `serve/errors.py`: closed set + one envelope (OpenAI shape + `saguaro_code`) + per-kind status; every error in `serve/` routed through it, each site listed | done (`752ca535d9`) - but the move broke 3 existing test modules, F1 |
-| 2 | `tools/lint/err_lint.py`: fails on an error body built outside `errors.py` and on a memory-refusal kind as a client error; shrink-only allowlist | done (`4e7ad8dd9f`) |
-| 3 | SCHED-11a keep-alive for non-streaming requests (whitespace heartbeat until the body), behind the envelope | done (`46584a92d8`) |
-| - | Tests: each kind's envelope + status, the lint on fixtures, the keep-alive | done (`5bcc399c8a`, `serve.test_errors` 24 OK) - the existing suite is red, F1 |
-| - | `REPORT-p5-errors-envelope.md` + "Rules checked" | done (`9c2cd53e42`) - understates F1 (its re-run list misses 2 of the 3 broken modules) |
+| 1 | `serve/errors.py`: closed set (SPEC ERR-*, ERR-8 removed) + one JSON envelope (OpenAI shape + `saguaro_code`) + HTTP status per kind; every error in `serve/` routed through it, each site listed | done (`752ca535d9`; 72 `serve/server.py` sites + 2 `serve/turn_record.py` sites, listed in the report; lint-enforced) |
+| 2 | `tools/lint/err_lint.py`: fails on an error body built outside `errors.py` and on a memory-refusal kind as a client error; shrink-only allowlist | done (`4e7ad8dd9f`; exit 0 on this tree, re-verified here) |
+| 3 | SCHED-11a keep-alive for non-streaming requests (whitespace heartbeat until the body), behind the envelope | done (`46584a92d8`; 10 s defaults, error-after-headers rides as the ERR envelope, `serve/server.py:9540-9577`) |
+| - | Tests: each kind's envelope + status, the lint on fixtures, the keep-alive | done (`5bcc399c8a`; `serve.test_errors` 24 OK, re-run here) |
+| - | `REPORT-p5-errors-envelope.md` + "Rules checked" | done (`9c2cd53e42`) |
 | - | No GPU | done (CPU-only; this review ran no GPU code either) |
+| - | Previous review's F1 (critical) resolved | done (`c417e49b81`; the 7 assertions updated, sweep clean, N4 notes the re-run list) |
+| - | Previous review's F2 (medium) resolved | done (`7ba4466038`; `_job_error_kind`, checked against every raise site) |
+| - | Previous review's F5 (low) resolved | done (`357d373634`) |
+| - | Previous review's F3/F4 (low/informational) documented | done (`8cd89df11b` FIX-REPORT; accepted) |
 
-Rules checked: ERR-1..ERR-13 (the closed error set, `ref/SPEC-saguaro.md` section 7), SCHED-11a (keep-alive), MEM-9 / D-038 (no memory refusal as a client error).
+Rules checked: ERR-1..ERR-13 (the closed error set, `ref/SPEC-saguaro.md:170-184`), SCHED-11a (the keep-alive, `ref/SPEC-saguaro.md:134`), MEM-9 / D-038 (no memory refusal as a client error), CTX-1/CTX-2 (via the ERR-1 code's `context_length_exceeded` contract), LIFE-16 (the ERR-7 `device_reset_needed` cause note).
 
 ## GPU work owed to the manager
 
-None from this review - I ran no GPU code. The report's claim stands: the changes are HTTP-response and source
-level and `serve/qfn_engine.py` is untouched, so there is no CUDA/HIP build or engine run owed by these steps.
-Confirming the `_memory_refusal` guard against a real VRAM/OOM refusal on a card remains optional and rides with
-any GPU re-run the manager does.
+**None from this plan or this review** - I ran no GPU code. The changes are HTTP-response and source
+level and `serve/qfn_engine.py` is untouched (0-line diff holds), so there is no CUDA/HIP build or engine
+run owed by these steps. The standing optional item rides with any GPU re-run the manager does:
+confirming the `_memory_refusal` guard (`serve/server.py:971-982`, the mid-request memory refusal now the
+retryable ERR-7 503) against a real VRAM/OOM refusal on a card.
