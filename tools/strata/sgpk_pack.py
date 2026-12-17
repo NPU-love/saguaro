@@ -320,8 +320,9 @@ def build(gguf, out, skip_hash: bool = False) -> int:
 # ---- the pack, read back (independent of tools/strata/strata_pack.py: verify must not share code with what it checks)
 
 def parse(path):
-    """(manifest, identity dict, section table, mmap) of an SGPK pack, with the header, section table and S5
-    checksum checked.  Raises ValueError on anything that is not a well-formed SGPK pack."""
+    """(manifest, identity dict, section table, mmap, file handle) of an SGPK pack, with the header, section table
+    and S5 checksum checked.  The caller closes the mmap and the handle (the mapping needs the handle on Windows,
+    so the handle outlives the parse).  Raises ValueError on anything that is not a well-formed SGPK pack."""
     path = pathlib.Path(path)
     fh = path.open("rb")
     mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
@@ -344,7 +345,7 @@ def parse(path):
             raise ValueError("%s: S5 self-check mismatch - the pack changed after it was written" % path)
         man = json.loads(zstd_raw_decode(bytes(mm[secs[0][0]: secs[0][0] + secs[0][1]])))
         ident = json.loads(bytes(mm[secs[6][0]: secs[6][0] + secs[6][1]])) if nsec > 6 and secs[6][1] else None
-        return man, ident, secs, mm
+        return man, ident, secs, mm, fh
     except BaseException:
         mm.close()
         fh.close()
@@ -361,7 +362,12 @@ def verify(gguf, out, limit: int | None = None) -> int:
     source shard, bit for bit; check the S5 checksum, the identity and (unless --skip-hash wrote none) the source
     hash the manifest recorded.  Returns 0 on PASS, 1 on any bad check."""
     gguf, out = pathlib.Path(gguf), pathlib.Path(out)
-    man, ident, secs, mm = parse(out)
+    try:
+        man, ident, secs, mm, pfh = parse(out)
+    except ValueError as e:
+        print(e)
+        print("sgpk_pack verify FAIL")
+        return 1
     bad = 0
     if man.get("format") != "sgpk":
         print("%s: manifest format %r, not sgpk" % (out, man.get("format")))
@@ -460,6 +466,7 @@ def verify(gguf, out, limit: int | None = None) -> int:
         finally:
             smm.close()
             mm.close()
+            pfh.close()
     print()
     print("trunk: %d tensors, %d bytes | experts: %d parts, %d bytes | %d bad" % (n_t, n_b, n_e, n_eb, bad))
     print("sgpk_pack verify " + ("PASS" if bad == 0 else "FAIL"))
@@ -467,7 +474,7 @@ def verify(gguf, out, limit: int | None = None) -> int:
 
 
 def info(out) -> int:
-    man, ident, secs, mm = parse(out)
+    man, ident, secs, mm, pfh = parse(out)
     print("sgpk v%d  arch=%s  identity=%s" % (man.get("format_version", 0), man.get("architecture"),
                                               (ident or man).get("identity", "?")[:16]))
     names = ["manifest", "trunk", "engram", "directory", "bodies", "self-check", "identity"]
@@ -485,6 +492,7 @@ def info(out) -> int:
     src = man.get("source") or {}
     print("  source: %s%s" % (src.get("shard1", "?"), "" if src.get("shard1_sha256") else " (unhashed)"))
     mm.close()
+    pfh.close()
     return 0
 
 
