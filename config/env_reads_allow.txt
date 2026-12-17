@@ -988,6 +988,7 @@ serve/test_priority.py	SAGUARO_IK2_KEEP_READ
 serve/test_security.py	SAGUARO_MAX_BODY_MIB
 serve/test_server.py	SAGUARO_DEBUG
 serve/test_server.py	SAGUARO_PRIORITY_IDLE_S
+serve/test_wire_fuzz.py	SAGUARO_WIRE_FUZZ_SECONDS
 serve/update.py	SAGUARO_UPDATE_CHECK
 setup.py	SAGUARO_BUILD_OUTPUT
 src/core/ablate_capture.hpp	SAGUARO_ABLATE_CAPTURE
