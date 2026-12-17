@@ -1967,13 +1967,18 @@ class StrataEngine:
         (saguaro_paused_bytes{cause}), the slots paused / waiting now, and the last of the three lines (what the
         10 s HTTP heartbeats carry).  The pump is the only writer; this read is observability (OBS-1 keeps the
         Monitor page itself clean)."""
-        bytes_by_cause: dict = {}
-        for rec in self.pause_paused.values():
-            bytes_by_cause[rec["cause"]] = bytes_by_cause.get(rec["cause"], 0) + rec["bytes"]
-        return {"seconds_total": dict(self.pause_seconds_total), "bytes_by_cause": bytes_by_cause,
-                "paused": {b: dict(r) for b, r in self.pause_paused.items()},
-                "waiting": {b: dict(r) for b, r in self.pause_waiting.items()},
-                "last": dict(self.last_pause) if self.last_pause else None}
+        for _ in range(3):                       # (the pump may change a dict mid-copy: EngineStats' pattern)
+            try:
+                bytes_by_cause: dict = {}
+                for rec in self.pause_paused.values():
+                    bytes_by_cause[rec["cause"]] = bytes_by_cause.get(rec["cause"], 0) + rec["bytes"]
+                return {"seconds_total": dict(self.pause_seconds_total), "bytes_by_cause": bytes_by_cause,
+                        "paused": {b: dict(r) for b, r in self.pause_paused.items()},
+                        "waiting": {b: dict(r) for b, r in self.pause_waiting.items()},
+                        "last": dict(self.last_pause) if self.last_pause else None}
+            except RuntimeError:
+                continue
+        return {"seconds_total": {}, "bytes_by_cause": {}, "paused": {}, "waiting": {}, "last": None}
 
     def vram(self, reserve_mib: int | None, timeout: float = 120.0) -> dict:
         """#533: `VRAM <reserve_mib>` between requests (the caller holds the service's FIFO): the engine shrinks its
