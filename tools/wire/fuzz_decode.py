@@ -6,6 +6,12 @@ needed, no card touched.
 
     python3 tools/wire/fuzz_decode.py                       (seed 1, 20000 iterations)
     python3 tools/wire/fuzz_decode.py --seed 7 --iterations 100000
+    python3 tools/wire/fuzz_decode.py --seconds 60          (a bounded run: until the clock says so)
+
+The bounded run (PLAN-p5-fuzz-replay item 1: "a short bounded run (e.g. 60 s) is a unit test; the
+long run is a tool") is --seconds: the harness fuzzes until the deadline, whatever the pace; the
+unit test serve/test_wire_fuzz.py drives it (the budget overridable with SAGUARO_WIRE_FUZZ_SECONDS),
+and the long run is this tool with --iterations or a large --seconds.
 
 The decoder (serve/wire/wire_gen.py, generated from wire/schema.toml) must fail LOUDLY or succeed -
 never anything else (ARCH 1: "A bad length or kind fails loudly ... There is no resynchronisation").
@@ -30,6 +36,7 @@ from __future__ import annotations
 import argparse
 import random
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -119,8 +126,15 @@ def check(rng: random.Random, it: int, data: bytes) -> bool:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--iterations", type=int, default=20000)
+    ap.add_argument("--iterations", type=int, default=None,
+                    help="stop after this many iterations (the default bound: 20000, unless --seconds is given)")
+    ap.add_argument("--seconds", type=float, default=None,
+                    help="bounded run: fuzz until this many seconds have passed, whatever the pace "
+                         "(the plan's short bounded run; --iterations then caps it as well, if given)")
     a = ap.parse_args(argv)
+    deadline = time.monotonic() + a.seconds if a.seconds is not None else None
+    if a.iterations is None and deadline is None:
+        a.iterations = 20000
     rng = random.Random(a.seed)
     corpus = [(m.name, wire.encode(m.name, random_message(rng, m))) for m in wire.MESSAGES]
     # The handshake library's own frames (the real proto + schema hash): the check's accept path
@@ -128,7 +142,10 @@ def main(argv=None) -> int:
     corpus.append(("hello", handshake.engine_hello("qfn", "1.4.2-rc1", "fuzz", {"images": True})))
     corpus.append(("hello_ack", handshake.hello_ack({"max_context": 32768})))
     decoded = 0
-    for it in range(a.iterations):
+    it = 0
+    while a.iterations is None or it < a.iterations:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         if rng.random() < 0.25:                         # pure junk
             data = bytes(rng.randrange(256) for _ in range(rng.randint(0, 40)))
         else:
@@ -141,7 +158,9 @@ def main(argv=None) -> int:
             (ROOT / "scratch").mkdir(exist_ok=True)
             (ROOT / "scratch" / f"fuzz_decode_seed{a.seed}_iter{it}.bin").write_bytes(data)
             raise
-    print(f"fuzz_decode: {a.iterations} iterations clean (seed {a.seed}, {decoded} inputs decoded; "
+        it += 1
+    bound = f"bounded run: {a.seconds:g} s" if deadline is not None else f"{a.iterations} iterations"
+    print(f"fuzz_decode: {it} iterations clean ({bound}; seed {a.seed}, {decoded} inputs decoded; "
           f"the rest failed loudly, as the wire demands)")
     return 0
 
