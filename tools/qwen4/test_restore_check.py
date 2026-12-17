@@ -11,8 +11,8 @@ deeper than the slot's hold, the RAM cache and any resume; the RAM cache wins wh
 to the one already in hand.  So the tool's whole flow runs here - beside, ram (its own folder), alone (the throwaway
 seed), many (the seeds, the unbroken answers, the restart, the sends at once, the recall), beside-then-ram (the RAM
 restore still observable after a beside run), --compare - plus the engine's exact line formats pinned against the
-regexes, the q36 protocol and the deleted saves_check gone from the source, the chat-template ids following the model
-file, and max_gap.  The fake's flags the real engine does not have:
+regexes, the tool's launches carrying the new names and none of the old (the q36 protocol and the deleted saves_check
+gone from what it runs and prints), the chat-template ids following the model file, and max_gap.  The fake's flags the real engine does not have:
 --fake-read-ms (the disk read's milliseconds), --fake-serialized (the reads one at a time under a lock - the old
 build's stall: the window grows to the total read time), --fake-corrupt-restored (a disk restore's answer differs at
 token 0 - the recall check fails).  nvidia-smi is never invoked (the idle metric is n/a on a CPU box): subprocess.run
@@ -31,7 +31,7 @@ import struct
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -377,6 +377,62 @@ class RestoreCheckFlow(unittest.TestCase):
         self.assertIn("PASS alone", out)
         self.assertIn("ctx_source=disk", out)
 
+    def test_the_tool_runs_on_the_new_names_and_refuses_the_old(self):
+        # (was RestoreCheckPins.test_port_pins - a rename-residue text scan of restore_check.py's own source;
+        #  P1 item 7: it runs - the real tool over the fake engine, which records every launch's argv and env:
+        #  the ram item's engine lands in its own sessions-ram/ folder carrying the new names (--layer-split
+        #  auto in argv, SAGUARO_NO_LARGEPAGES=1 in env) and none of the old (no --split-gpus / --mtp in argv,
+        #  no SAGUARO_Q36* in env), --save-timeout rides along, the real parser refuses the old flags, the
+        #  deleted saves_check item runs nothing, and the real --help carries the new flag and none of the old
+        #  spellings.  The pin's sess_event= / ctx_source= and tokenizer.ggml.tokens presence checks have
+        #  behavioural twins beside this one: test_engine_line_regexes runs the real regexes over the engine's
+        #  exact lines and test_chat_ids_from_the_model runs the real rc.Chat over a real GGUF - and this run's
+        #  "PASS ram" needs the ctx_source= attribution to work.  What the scan caught that no run can: an old
+        #  spelling left in source text no code path reads - the rename lint machinery (P1 items 9/11) is that
+        #  check's home.)
+        r, out = run_tool(self.work, self.exe, "--items", "ram", "--save-timeout", "30")
+        self.assertEqual(r, 0, out)
+        self.assertIn("PASS ram", out)
+        self.assertIn("ctx_source=ram", out)
+        ram_sess = self.work / "sessions-ram"                     # the ram item's own folder
+        self.assertTrue(ram_sess.is_dir())
+        launches = [json.loads(x) for x in (ram_sess / "fake_launch.jsonl").read_text().splitlines()]
+        self.assertTrue(launches)
+        for rec in launches:
+            argv, env = rec["argv"], rec["env"]
+            self.assertNotIn("--split-gpus", argv)
+            self.assertNotIn("--mtp", argv)
+            self.assertIn("--layer-split", argv)
+            self.assertEqual(argv[argv.index("--layer-split") + 1], "auto")
+            self.assertEqual(env.get("SAGUARO_NO_LARGEPAGES"), "1")
+            for k in env:
+                self.assertFalse(k.startswith("SAGUARO_Q36"), k)
+            self.assertIn("--session-dir", argv)
+            self.assertEqual(pathlib.Path(argv[argv.index("--session-dir") + 1]).name, "sessions-ram")
+        for gone in ("--split-gpus", "--mtp"):                    # (the real parser refuses the old flags)
+            with self.subTest(flag=gone):
+                err, out2 = io.StringIO(), io.StringIO()
+                with mock.patch.object(sys, "argv", ["restore_check.py", "--model", str(self.work / "model.gguf"),
+                                                     "--exe", str(self.exe), gone]), \
+                        redirect_stdout(out2), redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as cm:
+                        rc.main()
+                self.assertEqual(cm.exception.code, 2, out2.getvalue() + err.getvalue())
+        r, out = run_tool(self.work, self.exe, "--items", "saves_check")   # (the deleted item: no verdict)
+        self.assertEqual(r, 1, out)
+        self.assertNotIn("PASS", out)
+        self.assertNotIn("FAIL", out)
+        out = io.StringIO()                                       # (the real --help: the parser's own output)
+        with mock.patch.object(sys, "argv", ["restore_check.py", "--help"]), redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                rc.main()
+        self.assertEqual(cm.exception.code, 0)
+        help_text = out.getvalue()
+        self.assertIn("--save-timeout", help_text)
+        for gone in ("--split-gpus", "--mtp", "saves_check", "read a saved conversation back",
+                     "read back a saved conversation", "SAGUARO_Q36"):
+            self.assertNotIn(gone, help_text, gone)
+
     def test_compare_identical(self):
         old, new = self.work / "old.json", self.work / "new.json"
         old.write_text(json.dumps({"A_first": [1, 2, 3]}))
@@ -401,15 +457,6 @@ class RestoreCheckFlow(unittest.TestCase):
 
 
 class RestoreCheckPins(unittest.TestCase):
-    def test_port_pins(self):
-        src = (HERE / "restore_check.py").read_text()
-        for gone in ("SAGUARO_Q36", "--split-gpus", "--mtp 3", "read a saved conversation back",
-                     "read back a saved conversation", "SAGUARO_Q36_RESTORE_BESIDE", "saves_check"):
-            self.assertNotIn(gone, src)
-        for here in ("SAGUARO_NO_LARGEPAGES", "--layer-split auto", "sess_event=", "ctx_source=",
-                     "sessions-ram", "--save-timeout", "tokenizer.ggml.tokens"):
-            self.assertIn(here, src)
-
     def test_chat_ids_from_the_model(self):
         # the ids are read from the model's own GGUF tokenizer, not hard-coded: they follow the file
         with tempfile.TemporaryDirectory() as d:
