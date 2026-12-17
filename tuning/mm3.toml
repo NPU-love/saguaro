@@ -48,7 +48,7 @@ match = "sm_60"
 tuning_parent = ""   # root: the backend generic (ARCH 4.1)
 arch_specific = false
 tuning_cut = []
-adjusters = []
+adjusters = ["pattn_sm60"]   # ARCH 4.1; inert elsewhere
 
 [class.capabilities]   # declared, never inherited (CFG-5): all twelve, every class
 dp4a = false
@@ -69,8 +69,8 @@ id = "nv.c61"
 match = "sm_61/62"
 tuning_parent = "nv.c60"
 arch_specific = false
-tuning_cut = ['fp16']   # not taken from the parent (CFG-5)
-adjusters = ['expert_grp']   # ARCH 4.1; inert elsewhere
+tuning_cut = ["fp16"]   # not taken from the parent (CFG-5)
+adjusters = ["expert_grp"]   # ARCH 4.1; inert elsewhere
 
 [class.capabilities]   # declared, never inherited (CFG-5): all twelve, every class
 dp4a = true
@@ -358,7 +358,7 @@ match = "gfx120x"
 tuning_parent = "amd.rdna35"
 arch_specific = false
 tuning_cut = []
-adjusters = ['q8_packed']   # ARCH 4.1; inert elsewhere
+adjusters = ["q8_packed"]   # ARCH 4.1; inert elsewhere
 
 [class.capabilities]   # declared, never inherited (CFG-5): all twelve, every class
 dp4a = false
