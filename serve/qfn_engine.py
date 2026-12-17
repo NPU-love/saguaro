@@ -2864,7 +2864,7 @@ class StrataEngine:
                 if retry:
                     yield None                          # a heartbeat on every retry: the wait never goes silent
                     return False
-                if time.monotonic() - beat >= 10.0:
+                if self._client().heartbeat_due(beat):
                     beat = time.monotonic()
                     yield None
             else:
@@ -2888,7 +2888,7 @@ class StrataEngine:
             try:
                 line = q.get(timeout=0.5)
             except queue.Empty:
-                if time.monotonic() - beat >= 10.0:
+                if self._client().heartbeat_due(beat):
                     beat = time.monotonic()
                     yield None
                 continue
@@ -2898,7 +2898,7 @@ class StrataEngine:
             if line.startswith("BRP "):                      # BRP <slot> <done> <total> <ms> <tok/s>
                 if len(f) >= 4 and f[2].isdigit():
                     live["prompt_read"] = int(f[2])
-                if time.monotonic() - beat >= 10.0:
+                if self._client().heartbeat_due(beat):
                     beat = time.monotonic()
                     yield None
             elif line.startswith("BRA "):                    # BRA <slot> 1 prompt=N reused=R read_ms=M wait_ms=W
@@ -3121,7 +3121,7 @@ class StrataEngine:
                             raise
                     if allow > 0 and time.monotonic() - heard >= allow:
                         continue                          # enforce the expired deadline before another heartbeat
-                    if time.monotonic() - beat >= 10.0:
+                    if self._client().heartbeat_due(beat):
                         beat = time.monotonic()
                         yield None                        # polling cancellation does not add HTTP heartbeats
                     continue
