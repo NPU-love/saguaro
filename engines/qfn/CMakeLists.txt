@@ -316,6 +316,14 @@ if(SAGUARO_BUILD_CONVERSATION_TESTS)
   target_include_directories(turn_save_test PRIVATE include)
   target_link_libraries(turn_save_test PRIVATE Threads::Threads)
   add_test(NAME turn_save_test COMMAND turn_save_test)
+  # issue #17 (PLAN-stop-save-backlog): a stop after 620 short requests - the fake engine's replay of that shape
+  # on the session folder: the queue at the stop against one latest copy per conversation, the flush, and what
+  # a superseded queued save costs (CPU only)
+  add_executable(stop_save_backlog_test src/core/stop_save_backlog_test.cpp src/core/session_dir.cpp
+                 src/core/session_log.cpp src/core/conversation_file.cpp)
+  target_include_directories(stop_save_backlog_test PRIVATE include)
+  target_link_libraries(stop_save_backlog_test PRIVATE Threads::Threads)
+  add_test(NAME stop_save_backlog_test COMMAND stop_save_backlog_test)
 endif()
 
 if(SAGUARO_HIP_GFX906)
