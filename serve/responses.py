@@ -391,7 +391,7 @@ def response_events(model, req, run, prompt_tokens=0, persist=None, response_id=
         yield event("response.created", response=response)
         yield event("response.in_progress", response=response)
         for kind, data in run:
-            if kind == "ping":
+            if kind in ("ping", "wait"):       # "wait": the card wait's heartbeat (MEM-9 / PLAN-p3-unloaded-wait)
                 yield None
                 if (waited is None or waited()) and time.monotonic() - last[0] >= wait_event_seconds():
                     yield event("response.in_progress", response=response)   # for clients that count only events

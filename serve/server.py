@@ -307,6 +307,14 @@ TEXT_FILE_MIN, TEXT_FILE_MAX = 512 * 1024, 16 * 1024 * 1024
 # F2: after a start that failed (the card held by another program, a GPU that fell off the bus), no request tries to
 # start the engine again for this long - it gets the 503 with the reason instead - and after it a request does.
 START_RETRY_S = max(0.0, float(os.environ.get("SAGUARO_START_RETRY_S", "30") or 0))
+# MEM-9 (the unloaded clause) / D-038: the reason a request's heartbeats carry while the model is unloaded and a
+# foreign process holds the card - the request WAITS (it is never refused: ERR-8's gpu_busy is gone) and the load
+# starts by itself when the memory frees.  No load is attempted while the foreign process holds it (the game wins).
+CARD_IN_USE = "card in use by another program"
+# The engine's `--plan --json` - the memory plan's need, what a load requires, measured against the card's free
+# memory before any load (MEM-9).  A plan is a manifest read, so seconds bound it; a start that cannot get the
+# answer in that time measures nothing and starts as today.
+PLAN_NEED_QUERY_S = 30.0
 
 
 def text_file_limit(context: int) -> int:
@@ -945,6 +953,21 @@ class EngineStartFailed(RuntimeError):
         super().__init__(message)
         self.exit_code = exit_code
         self.lines = list(lines or [])
+
+
+class CardInUse(RuntimeError):
+    """MEM-9 (the unloaded clause) / D-038: the model is unloaded and the card's free memory is below the load's
+    plan need - another program holds it (the game wins).  No load is attempted while it holds: a request WAITS
+    (heartbeats carrying the reason, Service._ensure_engine) and the load starts by itself when the memory frees.
+    On a path that cannot wait (image preparation, a load on request) it is the 503 with the reason."""
+
+
+class WaitExpired(RuntimeError):
+    """ERR-10 / SCHED-11: the request's own deadline for waiting ran out (X-Saguaro-Max-Wait / max_wait_s) - it
+    was only waiting (the FIFO, the engine, the card another program holds); nothing failed.  A 503 the client may
+    retry, the error's code saying wait_expired.  Only ever from a deadline the client set: the server has no
+    default one (D-009)."""
+    code = "wait_expired"
 
 
 class LendTimeout(ValueError):
@@ -4265,6 +4288,8 @@ class Service:
         self._engine_start = threading.Lock()            # ensure_engine: one start, also with --parallel's requests
         self._start_failure = None                       # (F2: (monotonic, why) of the last failed start: the
                                                          #  back-off and the 503's reason read it, ensure_engine)
+        self._plan_need_key = None                       # (MEM-9: the spawn command the cached plan need was asked
+        self._plan_need = None                           #  of; its answer in MiB, None when the engine has no --plan)
         self.vision_held = False                         # the elastic QFN encoder holds VRAM the expert cache gave it
         self.last_image_at = 0.0                         # when an image turn last ended (that encoder's idle stop)
         self._vision_enc = threading.Lock()              # the encode region of an elastic encoder that runs beside
@@ -4562,7 +4587,9 @@ class Service:
         earlier request (issue #27) instead of failing every request.  With --parallel several requests hold a place
         each: the first one starts it, the others wait for that start.  A start that fails is remembered (F2): for
         START_RETRY_S no request tries again - it gets the 503 with the reason - and after that a request tries to
-        start the engine again (a card another program held frees up; hammering it every request only delays that)."""
+        start the engine again (a card another program held frees up; hammering it every request only delays that).
+        Before the load, MEM-9's card check (_check_card_room): a card a foreign process holds is not loaded into -
+        CardInUse, and the request waits (Service._ensure_engine)."""
         if not hasattr(self.engine, "alive") or self.engine.alive():
             return
         with self._engine_start:
@@ -4572,6 +4599,10 @@ class Service:
             if fail is not None and time.monotonic() - fail[0] < START_RETRY_S:
                 left = START_RETRY_S - (time.monotonic() - fail[0])
                 raise EngineDied(f"the engine did not start ({fail[1]}); trying again in about {left:.0f} s")
+            # MEM-9 (the unloaded clause) / D-038: the card's free memory against the load's plan need.  Not enough
+            # because a foreign process holds it: no load is attempted (the game wins) - CardInUse, and the request
+            # waits (heartbeats, the reason) until the memory frees and the load starts by itself.
+            self._check_card_room()
             if self.unloaded:
                 print("[saguaro] loading the model again after an idle unload (a minute or so) ...", flush=True)
             else:
@@ -4595,6 +4626,102 @@ class Service:
             if places != self.fifo.capacity:
                 self.fifo.set_capacity(places)
             print("[saguaro] the engine is running again", flush=True)
+
+    def _plan_need_mib(self):
+        """The load's memory need in MiB, from the engine's `--plan --json` when it answers one (the plan's figure
+        for what a load requires, without loading); None when it does not - today's start measures nothing.  Asked
+        once per spawn command (the answer is cached; a context change rewrites the command and asks again)."""
+        spawn = getattr(self.engine, "spawn", None)
+        if not spawn:
+            return None
+        key = repr(spawn)
+        if self._plan_need_key != key:
+            self._plan_need_key, self._plan_need = key, self._ask_plan_need_mib(spawn)
+        return self._plan_need
+
+    def _ask_plan_need_mib(self, spawn) -> int | None:
+        """The engine's `--plan --json` answer as the load's need in MiB (`need_mib`, or `need_bytes`), or None:
+        no plan mode, it could not run, or its answer carries no need.  The engine's own environment and folder,
+        as its start gets them."""
+        exe, _args, cwd, _log, env = spawn[0], spawn[1], spawn[2], None, spawn[4] if len(spawn) > 4 else None
+        kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+        try:
+            r = subprocess.run([str(exe), "--plan", "--json"], cwd=cwd or None, env=env,
+                               capture_output=True, text=True, timeout=PLAN_NEED_QUERY_S, **kw)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None                      # (no plan mode, or it could not run: today's start)
+        if r.returncode != 0:
+            return None
+        try:
+            plan = json.loads(r.stdout or "")
+        except ValueError:
+            return None
+        if not isinstance(plan, dict):
+            return None
+        need = plan.get("need_mib")
+        if need is None and plan.get("need_bytes") is not None:
+            try:
+                need = int(plan["need_bytes"]) / (1 << 20)
+            except (TypeError, ValueError):
+                return None
+        try:
+            need = int(need)
+        except (TypeError, ValueError):
+            return None
+        return need if need > 0 else None
+
+    def _card_free_mib(self):
+        """The cards' free memory in MiB from the telemetry the server already has (the Monitor's readings: total
+        minus used, summed over the engine's cards); None when the telemetry cannot say (no readings, no card, a
+        Mac's unified memory): today's start measures nothing."""
+        now = getattr(getattr(self, "telemetry", None), "now", None) or {}
+        total, used = now.get("gpu_mem_total"), now.get("gpu_mem_used")
+        if not isinstance(total, (int, float)) or not isinstance(used, (int, float)):
+            return None
+        return int((total - used) >> 20)
+
+    def _check_card_room(self):
+        """MEM-9 (the unloaded clause) / D-038, before any load: the card's free memory against the load's plan
+        need.  Not enough - a foreign process holds the memory (the model is unloaded, so what it holds is not
+        ours): CardInUse.  No load is attempted while it holds (the game wins); the request waits and the load
+        starts by itself when the memory frees.  Without a plan need or a free-memory reading there is nothing to
+        measure against: today's start."""
+        need = self._plan_need_mib()
+        if need is None:
+            return
+        free = self._card_free_mib()
+        if free is None or free >= need:
+            return
+        raise CardInUse(f"the card has {free} MiB free and the load needs {need} MiB: {CARD_IN_USE}")
+
+    def _ensure_engine(self, cancel, stat):
+        """ensure_engine from a request's turn (Service._answer), with MEM-9 / D-038's wait: a start that finds the
+        card held by another program (its free memory below the load's plan need) does not run - the request WAITS,
+        a heartbeat every QUEUE_PING_S carrying the reason ("card in use by another program"), and the load starts
+        by itself when the memory frees.  The client's own deadline (SCHED-11: X-Saguaro-Max-Wait / max_wait_s, the
+        queue wait's deadline) ends the wait as wait_expired (ERR-10); without one there is none.  Every other
+        start failure keeps today's F2 shape (a clean 503 with the reason)."""
+        said = False
+        while True:
+            try:
+                self.ensure_engine()
+                return
+            except CardInUse as e:
+                if cancel is not None and cancel.is_set():
+                    return                              # (the caller's cancel ends the wait, as everywhere)
+                if self.stopping:
+                    raise EngineStopped(f"stopped: {self.stop_why or 'the server is shutting down'}")
+                deadline = getattr(cancel, "_strata_queue_deadline", None) if cancel is not None else None
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise WaitExpired("the inference queue wait deadline expired; retry later") from None
+                if not said:
+                    said = True
+                    stat.had_to_wait = True             # (R122's mark: it waits for the model - the non-streaming
+                    print(f"[saguaro] a request waits: {CARD_IN_USE} - the load starts by itself when the memory "
+                          f"frees ({e})", flush=True)   #  keep-alive and the streams' empty events are its)
+                self.touch_telemetry()                  # (the free-memory reading stays fresh through the wait)
+                yield "wait", {"reason": CARD_IN_USE}
+                time.sleep(queue_ping_seconds())
 
     def _engine_ready(self) -> bool:
         """The engine runs, so its stdin takes a command (engines without an alive() are always ready here)."""
@@ -8062,7 +8189,13 @@ class Service:
                     raise EngineStopped(f"stopped: {self.stop_why or 'the server is shutting down'}")
                 if self.vision is not None and getattr(self.vision, "owed", False):   # memory an encode borrowed, not back yet
                     self.vision.settle()
-                self.ensure_engine()   # after an idle unload, or issue #27: it died in an earlier request
+                # after an idle unload, or issue #27: it died in an earlier request - and MEM-9 / D-038: when a
+                # foreign process holds the card, the request waits here (heartbeats, the reason) and the load
+                # starts by itself when the memory frees
+                yield from self._ensure_engine(cancel, stat)
+                if cancel.is_set():
+                    yield "done", {"finish": "cancel", "completion_tokens": 0}
+                    return
                 with self.status_lock:
                     self.status.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0,
                                        started=time.time(), tool=None, tail="", max_tokens=max_new)
@@ -8912,6 +9045,12 @@ def _openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cance
                 c = chunk({})
                 c["strata_mcp"] = x
                 yield c
+            elif kind == "wait":
+                # MEM-9 / D-038: the request waits (the card another program holds): the heartbeat is an empty
+                # chunk carrying the reason - the stream stays alive, and the client can see what it waits for
+                c = chunk({})
+                c["strata_wait"] = x
+                yield c
             elif kind == "event":
                 ev: Event = x
                 if ev.kind == "reasoning" and ev.text:
@@ -9144,6 +9283,9 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
             if kind == "ping":
                 yield None
                 continue
+            if kind == "wait":
+                yield None                    # (MEM-9: the card wait's heartbeat - a keep-alive comment; the
+                continue                      #  reason is in the server's log, as the wait's line says it)
             if kind == "event":
                 ev: Event = x
                 if ev.kind == "tool_args":

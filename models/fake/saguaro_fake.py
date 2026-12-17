@@ -20,10 +20,18 @@ Knobs (environment; the stand-in is a child, so a test sets them before it start
     SAGUARO_FAKE_ADMIT_WHY   the refusal's marker (default "solo"; "ram" is the other the driver knows)
     SAGUARO_FAKE_CHUNK       prompt tokens per PP chunk (default 128)
     SAGUARO_FAKE_CHUNK_MS    wall milliseconds per chunk (default 2.0)
+    SAGUARO_FAKE_PLAN_MIB    the `--plan` need in MiB (default: the fake card's whole - its expert cache fills it)
+
+Modes:
+    --serve <args>           the engine protocol (the default; what the driver spawns)
+    --plan [--json]          the memory plan's need without loading (PLAN-p3-unloaded-wait / MEM-9: the server
+                             measures the card's free memory against it before a load): one JSON line,
+                             {"need_mib": N, "engine": "saguaro-fake"} - the shape p3-plan-at-load's engine gives
 """
 
 from __future__ import annotations
 
+import json
 import os
 import queue
 import sys
@@ -261,6 +269,13 @@ def main(argv: list[str]) -> int:
             i += 1   # the driver's own flag: accepted, nothing to do
         else:
             i += 1   # any other flag: ignored (the stand-in answers the protocol, not the engine's full CLI)
+    if "--plan" in args:
+        # --plan [--json]: the memory plan's need without loading (MEM-9 / PLAN-p3-unloaded-wait): the MiB a load
+        # requires - the fake card's whole (its expert cache fills it), or SAGUARO_FAKE_PLAN_MIB's figure.  One
+        # JSON line, the shape the server reads (need_mib).
+        need = _env_int("SAGUARO_FAKE_PLAN_MIB", _env_int("SAGUARO_FAKE_VRAM_MIB", 24576))
+        print(json.dumps({"need_mib": need, "engine": "saguaro-fake"}))
+        return 0
     SaguaroFake(slots, max_context, log_path).run()
     return 0
 
