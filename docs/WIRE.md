@@ -1,0 +1,553 @@
+# WIRE - the engine<->server message schema
+
+GENERATED - do not edit by hand:  python3 tools/wire/gen.py   (--check verifies it against wire/schema.toml) (from `wire/schema.toml`, saguaro-wire proto 3,
+`sha256:0970503b6dddc2a28b03fd2ebc378c54ba59e692786fc107514f345a47dfa5ae` - the handshake compares proto and hash on both sides; a mismatch stops
+the load with both values (ERR-12)).
+
+One engine process per loaded model, driven by the server over a private pipe pair, framed
+messages (ref/ARCH-saguaro.md section 1, D-006).  **Nothing switches to this wire yet**:
+the interim text protocol (ARCH 1.2) stays in charge until P5 items 2-3 (the handshake,
+EngineClient) land.  The messages below are exactly what that interim protocol carries
+today, listed from serve/qfn_engine.py's line parser and the engine's protocol_out writers.
+
+## Framing
+
+```
+frame   = u32 length | u8 kind | header | optional binary payload   (little-endian)
+          length counts the bytes AFTER the length field: kind + header + payload.
+TOKEN   (the hot message; kinds 1-2): fixed binary header {u32 req, u16 n, u16 flags}
+          + n x i32; no JSON.
+others: the header is a NUL-terminated UTF-8 JSON object; when the message carries a
+          binary payload (its one "tokens" field) the object holds the integer
+          "bin" = the payload's byte count, and the payload follows the NUL.
+```
+
+A bad length or an unknown kind fails loudly (`wire_error` / `WireError`); there is no
+resynchronisation - the protocol fd pair is rebuilt (ARCH 1, "Protocol fd").
+
+## Messages
+
+| kind | message | direction | frame | today's line |
+|---:|---|---|---|---|
+| 1 | `token` | engine->server | token | `T <id>  (serve/qfn_engine.py _control's T branch; generate.cpp's BT/T writers)` |
+| 2 | `batch_token` | engine->server | token | `BT <slot> <id>  (SLOT_LINES; generate.cpp:19170/19263)` |
+| 20 | `gen` | server->engine | json | `GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)` |
+| 21 | `geni` | server->engine | json | `GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')` |
+| 22 | `bgen` | server->engine | json | `BGEN <slot> <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2505/2518; generate.cpp:24796)` |
+| 23 | `bgeni` | server->engine | json | `BGENI <slot> <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2505)` |
+| 24 | `stop` | server->engine | json | `STOP  (qfn_engine.py _control; generate.cpp:15749)` |
+| 25 | `bstop` | server->engine | json | `BSTOP <slot>  (qfn_engine.py:2173; generate.cpp:24738)` |
+| 26 | `byield` | server->engine | json | `BYIELD <slot>  (qfn_engine.py:2534; generate.cpp:24772)` |
+| 27 | `vram_target` | server->engine | json | `VRAM [<reserve_mib>]  (qfn_engine.py:1889; generate.cpp's vram_command)` |
+| 28 | `vlend` | server->engine | json | `VLEND <mib>  (serve/server.py:12409; generate.cpp:15753)` |
+| 29 | `vreclaim` | server->engine | json | `VRECLAIM  (serve/server.py; generate.cpp:15753)` |
+| 30 | `quit` | server->engine | json | `QUIT  (serve/server.py:3039; generate.cpp:24820)` |
+| 40 | `ready` | engine->server | json | `READY <max_context> stop  (generate.cpp:16198; qfn_engine.py:1195)` |
+| 41 | `info` | engine->server | json | `INFO <k>=<v> ...  (qfn_engine.py:1191/1405; generate.cpp's INFO writers)` |
+| 42 | `pp` | engine->server | json | `PP <done> <total> <ms> <rate> new_read=<n> read_ms=<ms> rid=<id> [stage_ms=<ms>]  (generate.cpp:14578/26769; qfn_engine.py:2054)` |
+| 43 | `resume` | engine->server | json | `RESUME <reused>  (generate.cpp; qfn_engine.py:2067)` |
+| 44 | `reused` | engine->server | json | `REUSED <n>  (generate.cpp:28295)` |
+| 45 | `rhb` | engine->server | json | `RHB rid=<id> stage=<s> done=<n> new=<n> reused=<n> pass=<i>/<n> ms=<ms> stage_ms=<ms> pos0=<n> chunk=<n> [slot=<b>]  (generate.cpp:14224; qfn_engine.py:1810)` |
+| 46 | `rdone` | engine->server | json | `RDONE rid=<id> new=<n> ms=<ms> [stage_ms=<ms>]  (generate.cpp:28262; qfn_engine.py _rdone)` |
+| 47 | `done` | engine->server | json | `DONE <produced> <prompt> <prompt_ms> <decode_ms> <finish> <draft_acc> <draft_off> <resume> <hits> <lookups> <ram_reads> <file_reads> <file_mb> <read_n> <offload> <chain> [chunk=...] [experts_streamed=...] [paused_layer=... paused_chunk=... paused_at=...]  (generate.cpp:29133; qfn_engine.py _parse_done)` |
+| 48 | `bdone` | engine->server | json | `BDONE <slot> <produced> <finish> <ms> [<hits> <lookups> <drafts_acc> <drafts_off>]  (generate.cpp:18562; qfn_engine.py:2130)` |
+| 49 | `badm` | engine->server | json | `BADM <slot> <ok> [<reason>]  (generate.cpp:20122/29458; qfn_engine.py:2085)` |
+| 50 | `bq` | engine->server | json | `BQ <slot> <admit>  (generate.cpp:20860; qfn_engine.py:2089)` |
+| 51 | `brp` | engine->server | json | `BRP <slot> <pos> <total> <mib> <ms> new_read=<n> read_ms=<ms> [stage_ms=<ms>]  (generate.cpp:19138/22140; SLOT_LINES)` |
+| 52 | `bra` | engine->server | json | `BRA <slot> 1 prompt=<n> reused=<n> read_ms=<ms> wait_ms=<ms> [stage_ms=<ms>] | BRA <slot> 0 <reason> [kept=<n>]  (generate.cpp:19168/21291/21686; qfn_engine.py:1482)` |
+| 53 | `bre` | engine->server | json | `BRE <slot> <msg>  (generate.cpp; SLOT_LINES)` |
+| 54 | `yielded` | engine->server | json | `YIELDED <slot> <tokens_read>  (generate.cpp:29130; qfn_engine.py:2093)` |
+| 55 | `err` | engine->server | json | `ERR <msg>  (everywhere; qfn_engine.py:1397/2097)` |
+| 56 | `fatal` | engine->server | json | `FATAL <msg>  (generate.cpp:25190)` |
+| 57 | `bstat` | engine->server | json | `BSTAT <windows> <rows> <active> <elapsed_ms>  (generate.cpp:16848; qfn_engine.py:797)` |
+| 58 | `pstat` | engine->server | json | `PSTAT <stages> <elapsed_us> <us>...  (generate.cpp:19839; qfn_engine.py:811)` |
+| 59 | `stat` | engine->server | json | `STAT tok_s=... ms_tok=... [vram_hit=...] [v]ram_fetch=... disk=... promo=... vram_used=... ... active=<n>  (generate.cpp:16816; qfn_engine.py _parse_stat)` |
+| 60 | `hmem` | engine->server | json | `HMEM <pinned> <whole> <slots> <bytes>...  (qfn_engine.py:1450)` |
+| 61 | `kmem` | engine->server | json | `KMEM <cards> (<device> <total> <free> [<givable>])...  (qfn_engine.py:1459)` |
+| 62 | `bidle` | engine->server | json | `BIDLE <slot>  (generate.cpp; qfn_engine.py:1441)` |
+| 63 | `vram_report` | engine->server | json | `VRAM dev=<n> pci=<s> total=... free=... weights=... kv=... ...  |  VRAM reserve_mib=... ...  (generate.cpp:16067/16390/16603; qfn_engine.py:1902)` |
+| 64 | `vlent` | engine->server | json | `VLENT free_mib=<n> cache_mib=<n>  (generate.cpp:18218)` |
+| 65 | `vreclaimed` | engine->server | json | `VRECLAIMED cache_mib=<n>  (generate.cpp:18051)` |
+| 66 | `session` | engine->server | json | `SESSION <done> <total>  (generate.cpp:24888)` |
+| 67 | `swait` | engine->server | json | `SWAIT <phase> <seconds>  (generate.cpp:24895)` |
+| 68 | `saved` | engine->server | json | `SAVED <entries> <bytes> <ms>  (generate.cpp:25067)` |
+| 69 | `restored` | engine->server | json | `RESTORED <entries> <bytes> <ms>  (generate.cpp:25219)` |
+| 70 | `serr` | engine->server | json | `SERR <kind> <published> <msg>  (generate.cpp:24881)` |
+
+## Fields
+
+### `token` (kind 1)
+
+One generated token, solo request.  flags = 0.  req = the request's id.
+
+| field | type | |
+|---|---|---|
+| `req` | u32 |  |
+| `tokens` | tokens |  |
+| `flags` | u16 |  |
+
+### `batch_token` (kind 2)
+
+One generated token in batch slot <slot>.  flags carries the slot (0..65535); req = request id.
+
+| field | type | |
+|---|---|---|
+| `req` | u32 |  |
+| `tokens` | tokens |  |
+| `flags` | u16 |  |
+
+### `gen` (kind 20)
+
+A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).
+
+| field | type | |
+|---|---|---|
+| `max_new` | i64 |  |
+| `sampling` | kv | optional |
+| `tokens` | tokens |  |
+
+### `geni` (kind 21)
+
+A picture request: the embeddings' file path plus the prompt tokens.
+
+| field | type | |
+|---|---|---|
+| `max_new` | i64 |  |
+| `file` | str |  |
+| `sampling` | kv | optional |
+| `tokens` | tokens |  |
+
+### `bgen` (kind 22)
+
+A request admitted into batch slot <slot>: its prompt is read and decoded in that slot.
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `max_new` | i64 |  |
+| `sampling` | kv | optional |
+| `tokens` | tokens |  |
+
+### `bgeni` (kind 23)
+
+A picture request admitted into batch slot <slot>.
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `max_new` | i64 |  |
+| `file` | str |  |
+| `sampling` | kv | optional |
+| `tokens` | tokens |  |
+
+### `stop` (kind 24)
+
+End the request in flight at its next token (the engine answers with its DONE).
+
+(no fields)
+
+### `bstop` (kind 25)
+
+End batch slot <slot> at its next window; the engine answers BDONE (or BRA 0 cancel kept=<n>).
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+
+### `byield` (kind 26)
+
+A prompt read gives way to a waiting request; the engine answers YIELDED when the read ended.
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+
+### `vram_target` (kind 27)
+
+Set (or, bare, query) the VRAM reserve between requests; the engine answers a vram_report.
+
+| field | type | |
+|---|---|---|
+| `reserve_mib` | i64 | optional |
+
+### `vlend` (kind 28)
+
+The picture encoder lends the model card's VRAM: keep <mib> MiB free for it.  Answered by vlent (or ERR).
+
+| field | type | |
+|---|---|---|
+| `mib` | i64 |  |
+
+### `vreclaim` (kind 29)
+
+Take the encoder's lend back.  Answered by vreclaimed (or ERR).
+
+(no fields)
+
+### `quit` (kind 30)
+
+Save the conversations, free the memory, exit (the server's shutdown path).
+
+(no fields)
+
+### `ready` (kind 40)
+
+The load finished: the context window, and whether STOP is honoured.  Before it: info lines.
+
+| field | type | |
+|---|---|---|
+| `max_context` | i64 |  |
+| `stop` | bool |  |
+
+### `info` (kind 41)
+
+An engine fact, any time: engine=, batch_slots=, slot_admit=, sess_event=..., exit_save_s=..., vision_lend=...  The keys are the engine's to choose, so the wire form is a k=v map; values are i64 | f64 | bool | str.
+
+| field | type | |
+|---|---|---|
+| `entries` | kv |  |
+
+### `pp` (kind 42)
+
+Prompt-read progress: done of total tokens, the read's clock, the mean prefill rate.
+
+| field | type | |
+|---|---|---|
+| `done` | i64 |  |
+| `total` | i64 |  |
+| `ms` | f64 |  |
+| `rate` | f64 | optional |
+| `new_read` | i64 |  |
+| `read_ms` | f64 |  |
+| `rid` | i64 |  |
+| `stage_ms` | f64 | optional |
+
+### `resume` (kind 43)
+
+The read on these lines continues from <reused> prompt tokens already held (printed before the first PP).
+
+| field | type | |
+|---|---|---|
+| `reused` | i64 |  |
+
+### `reused` (kind 44)
+
+The prompt will be read; the first window comes next.
+
+| field | type | |
+|---|---|---|
+| `tokens_read` | i64 |  |
+
+### `rhb` (kind 45)
+
+Read heartbeat, about four times a second while a prompt is read (U5).
+
+| field | type | |
+|---|---|---|
+| `rid` | i64 |  |
+| `stage` | str |  |
+| `done` | i64 |  |
+| `new` | i64 |  |
+| `reused` | i64 |  |
+| `pass_i` | i64 |  |
+| `pass_n` | i64 |  |
+| `ms` | f64 |  |
+| `stage_ms` | f64 | optional |
+| `pos0` | i64 | optional |
+| `chunk` | i64 | optional |
+| `slot` | i32 | optional |
+
+### `rdone` (kind 46)
+
+The read on the control lines ended (per-request stats).
+
+| field | type | |
+|---|---|---|
+| `rid` | i64 |  |
+| `new` | i64 |  |
+| `ms` | f64 |  |
+| `stage_ms` | f64 | optional |
+
+### `done` (kind 47)
+
+A request ended: its figures.  finish: stop | length | cancel | nonfinite | ...  The bracketed fields are the engine's newer suffixes.  paused_layer/paused_chunk/paused_at (P125j, appended last) say WHERE a cancelled request's read paused between two layers of a chunk (layer l of chunk c, at token p) - the cancel response names the pause position from them (server.py:7810-7815); absent unless the read paused.
+
+| field | type | |
+|---|---|---|
+| `produced` | i64 |  |
+| `prompt` | i64 |  |
+| `prompt_ms` | f64 |  |
+| `decode_ms` | f64 |  |
+| `finish` | str |  |
+| `draft_accepted` | i64 |  |
+| `draft_offered` | i64 |  |
+| `resume` | i64 |  |
+| `hits` | i64 |  |
+| `lookups` | i64 |  |
+| `ram_reads` | i64 |  |
+| `file_reads` | i64 |  |
+| `file_mb` | f64 |  |
+| `read_tokens` | i64 |  |
+| `offload` | i64 |  |
+| `chain` | str |  |
+| `chunk` | i64 | optional |
+| `experts_streamed` | i64 | optional |
+| `paused_layer` | i64 | optional |
+| `paused_chunk` | i64 | optional |
+| `paused_at` | i64 | optional |
+
+### `bdone` (kind 48)
+
+Batch slot <slot>'s request ended, with its own figures (the last four: engine 0.1.50+).
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `produced` | i64 |  |
+| `finish` | str |  |
+| `ms` | f64 |  |
+| `hits` | i64 | optional |
+| `lookups` | i64 | optional |
+| `drafts_accepted` | i64 | optional |
+| `drafts_offered` | i64 | optional |
+
+### `badm` (kind 49)
+
+An admission ended without decoding: ok=1 the slot took the request and stopped it, ok=0 a refusal (reason: ram | solo | vram | ...).
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `ok` | bool |  |
+| `reason` | str | optional |
+
+### `bq` (kind 50)
+
+SAGUARO_SLOT_ADMIT: admit=1 the prompt is read beside the slots, on the slot's own lines.
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `admit` | bool |  |
+
+### `brp` (kind 51)
+
+A slot's read progress (the slot leg's PP).
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `pos` | i64 |  |
+| `total` | i64 |  |
+| `mib` | f64 |  |
+| `ms` | f64 |  |
+| `new_read` | i64 |  |
+| `read_ms` | f64 |  |
+| `stage_ms` | f64 | optional |
+
+### `bra` (kind 52)
+
+A slot's read ended: ok=1 it finished (the figures), ok=0 it was refused or stopped (reason: ram | solo | cancel; kept = the tokens the slot still holds).
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `ok` | bool |  |
+| `prompt` | i64 | optional |
+| `reused` | i64 | optional |
+| `read_ms` | f64 | optional |
+| `wait_ms` | f64 | optional |
+| `stage_ms` | f64 | optional |
+| `reason` | str | optional |
+| `kept` | i64 | optional |
+
+### `bre` (kind 53)
+
+A slot's read errored (the words go to the log and the request).
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `msg` | str |  |
+
+### `yielded` (kind 54)
+
+The read gave way (BYIELD): <tokens_read> tokens were read before it stopped.
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `tokens_read` | i64 |  |
+
+### `err` (kind 55)
+
+A request or the engine failed; the words end the request (a fatal ERR ends the engine - P124s).
+
+| field | type | |
+|---|---|---|
+| `msg` | str |  |
+
+### `fatal` (kind 56)
+
+An unrecoverable failure after the device state changed: the engine says so and ends.
+
+| field | type | |
+|---|---|---|
+| `msg` | str |  |
+
+### `bstat` (kind 57)
+
+The batch windows' verifier sample (opt-in): windows seen, rows processed, rows active, the window's clock.
+
+| field | type | |
+|---|---|---|
+| `windows` | i64 |  |
+| `processed_rows` | i64 |  |
+| `active_rows` | i64 |  |
+| `elapsed_ms` | i64 |  |
+
+### `pstat` (kind 58)
+
+Host scheduling spans: how many stages, the window's clock, each stage's in-flight microseconds.
+
+| field | type | |
+|---|---|---|
+| `stages` | i64 |  |
+| `elapsed_us` | i64 |  |
+| `in_flight_us` | ints |  |
+
+### `stat` (kind 59)
+
+The batch windows' Monitor sample (tiers: vram_hit, the drafts).  Today's line spells the third key vram_fetch or ram_fetch with the tier; the wire form names it ram_fetch.  vram_hit is the share of routed experts found in VRAM (0..1; the dashboard's tier series and a PROM_STAT gauge read it), emitted only when the tier sample has a hit rate - optional.
+
+| field | type | |
+|---|---|---|
+| `tok_s` | f64 |  |
+| `ms_tok` | f64 |  |
+| `vram_hit` | f64 | optional |
+| `ram_fetch` | f64 |  |
+| `disk` | f64 |  |
+| `promo` | f64 |  |
+| `vram_used` | i64 |  |
+| `vram_slots` | i64 |  |
+| `ram_used` | i64 |  |
+| `ram_gb` | f64 |  |
+| `vram_gb` | f64 |  |
+| `disk_gb` | f64 |  |
+| `draft_acc` | i64 |  |
+| `draft_off` | i64 |  |
+| `active` | i32 |  |
+
+### `hmem` (kind 60)
+
+RAM for the K/V host copies: pinned bytes, the whole, then each slot's bytes.
+
+| field | type | |
+|---|---|---|
+| `pinned` | i64 |  |
+| `whole` | i64 |  |
+| `slot_bytes` | ints |  |
+
+### `kmem` (kind 61)
+
+Context memory per card.  Today's line repeats one record per card; the wire form keeps four parallel lists (same order).
+
+| field | type | |
+|---|---|---|
+| `devices` | ints |  |
+| `totals` | ints |  |
+| `frees` | ints |  |
+| `givables` | ints |  |
+
+### `bidle` (kind 62)
+
+SAGUARO_ELASTIC_IDLE parked the slot's conversation: it holds nothing.
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+
+### `vram_report` (kind 63)
+
+The answer to a vram_target: the card's memory map (dev=...) or the reserve state (reserve_mib=...).  The keys are the engine's, so the wire form is a k=v map.
+
+| field | type | |
+|---|---|---|
+| `entries` | kv |  |
+
+### `vlent` (kind 64)
+
+The VLEND landed: the card's free MiB and what the expert cache still maps.
+
+| field | type | |
+|---|---|---|
+| `free_mib` | i64 |  |
+| `cache_mib` | i64 |  |
+
+### `vreclaimed` (kind 65)
+
+The VRECLAIM landed: what the expert cache still maps.
+
+| field | type | |
+|---|---|---|
+| `cache_mib` | i64 |  |
+
+### `session` (kind 66)
+
+Session save/restore progress: done of total.
+
+| field | type | |
+|---|---|---|
+| `done` | i64 |  |
+| `total` | i64 |  |
+
+### `swait` (kind 67)
+
+A session step waits <seconds> more in <phase> (the shutdown budget's countdown).
+
+| field | type | |
+|---|---|---|
+| `phase` | str |  |
+| `seconds` | i64 |  |
+
+### `saved` (kind 68)
+
+The conversations were saved: how many, how many bytes, how long.
+
+| field | type | |
+|---|---|---|
+| `entries` | i64 |  |
+| `bytes` | i64 |  |
+| `ms` | f64 |  |
+
+### `restored` (kind 69)
+
+The session file was restored: how many, how many bytes, how long.
+
+| field | type | |
+|---|---|---|
+| `entries` | i64 |  |
+| `bytes` | i64 |  |
+| `ms` | f64 |  |
+
+### `serr` (kind 70)
+
+A session error: its kind, whether the request saw it, and the words.
+
+| field | type | |
+|---|---|---|
+| `kind` | str |  |
+| `published` | bool |  |
+| `msg` | str |  |
+
+## Codecs
+
+- C++: `runtime/wire/wire_gen.hpp` / `wire_gen.cpp` (namespace `saguaro::wire`): one
+  struct per message, `encode_<name>` / `decode_<name>`, `split_frame`, `wire_error`.
+- Python: `serve/wire/wire_gen.py` (`serve.wire`): `encode(name, obj)`,
+  `decode_frame(data) -> (name, dict)`, `WireError`, `PROTO`, `SCHEMA_HASH`.
+- Tests: `serve/test_wire_codec.py` (Python round-trips),
+  `tools/test_wire_cpp_codec.py` (compiles and runs `runtime/wire/tests/wire_gen_test.cpp`
+  with the host compiler - CPU only).
+- Fuzz: `python3 tools/wire/fuzz_decode.py --seed 1 --iterations 20000` (CPU; the decoder
+  must fail loudly or succeed - never anything else).
