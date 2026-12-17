@@ -2865,7 +2865,9 @@ elseif(SAGUARO_QFN AND MAYA_ENABLE_HIP)
                -DSAGUARO_ENABLE_HIP=ON -DSAGUARO_PREFILL_MMQ=ON -DSAGUARO_BUILD_TESTS=${MAYA_BUILD_TESTS}
                -DSAGUARO_GGML_DIR=${SAGUARO_QFN_GGML_DIR} -DSAGUARO_BUILD_STAMP=${SAGUARO_BUILD_STAMP}
                ${_qfn_hip_extra}
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target strata
+    # (strata-device: the server's automatic HIP card choice runs its --list-devices; without it beside the engine an integrated
+    # chip stayed visible to every start)
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target strata strata-device
     INSTALL_COMMAND ""
     BUILD_ALWAYS ON)
   add_custom_target(saguaro-qfn DEPENDS qfn_engine)
