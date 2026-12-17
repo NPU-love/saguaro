@@ -312,6 +312,21 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   command from the server forces the engine's own tiers). An ops lever for the long-running serve instead of a
   restart (the idea of Basalt #2576, no code copied, credited in NOTICE.md). Default off; not yet witnessed on a
   real engine.
+- **New opt-in `SAGUARO_SPEC_PIPE=1`: while one conversation decodes alone on a two-card layer split, the first
+  card starts the next window from guesses while the second card finishes the current one** (port of issue #17,
+  code written by StrikeDeader's LLM and tested on 2x P40 only - a lead, not a claim; the reporter could not
+  confirm what the code says). While the window runs on the second card, the first launches the next, made of the
+  MTP drafts that cleared the gate (or the text after a long earlier match), supposing every row right; the verdict
+  gates every row and the bonus token - all kept and matching keeps the window ahead, else the state rolls back
+  (recurrence, indexer tail and the commit's block positions included - the author's own rollback bug, fixed here)
+  and the real prefix commits. Acts only while one conversation generates; the start logs one line saying ACTIVE or
+  not taken and why, and the batch summary counts the windows started ahead and kept. The author's figures (2x P40,
+  UD-Q6_K): +12-14 % over 14 long requests with the text identical 14 of 14, up to +65 % on copied text, +1-4 % on
+  prose. Tunables: `SAGUARO_SPEC_PIPE_ADAPT` (0: off; below the running draft-acceptance mean the window ahead
+  takes the short mode), `_ROWS` / `_GATE` (4 / 0.69), `_ROWS_LO` / `_GATE_LO` (2 / 0.2), `_COPY` / `_COPY_ROWS`
+  (6 / 8: the shortest match guessed from, and the rows copied text takes), `_CHAIN` (7: the drafts the drafter
+  chains). Default off; the ported gate handles exactly two cards (a 4-card split says so at the start and does
+  not run it); not yet measured on our stack.
 
 ### Saguaro 1.3.9 (2026-12-14)
 

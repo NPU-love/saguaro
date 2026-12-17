@@ -89,6 +89,16 @@ REVIEW: dict[str, str] = {
     "SAGUARO_SPEC_ADAPT_EVERY": 'inert: the dflash2 warm-up block is gated on adapt_every > 0, pinned 0',
     "SAGUARO_SPEC_ADAPT_SM86": 'inert: sm_86 only sets the two above, whose block is skipped',
     "SAGUARO_SPEC_ADAPT_WARM": 'inert: the warm-up block is gated on adapt_every > 0',
+    "SAGUARO_SPEC_PIPE": 'inert: --repeatable pins batch 0, so no batch slots exist and the window ahead '
+                         "(SAGUARO_SPEC_PIPE's gate: --batch-mtp, two groups over a one-pair split) never runs",
+    "SAGUARO_SPEC_PIPE_ADAPT": 'inert: SAGUARO_SPEC_PIPE never runs under --repeatable (batch pinned 0)',
+    "SAGUARO_SPEC_PIPE_CHAIN": 'inert: SAGUARO_SPEC_PIPE never runs under --repeatable (batch pinned 0)',
+    "SAGUARO_SPEC_PIPE_COPY": 'inert: SAGUARO_SPEC_PIPE never runs under --repeatable (batch pinned 0)',
+    "SAGUARO_SPEC_PIPE_COPY_ROWS": 'inert: SAGUARO_SPEC_PIPE never runs under --repeatable (batch pinned 0)',
+    "SAGUARO_SPEC_PIPE_GATE": 'inert: SAGUARO_SPEC_PIPE never runs under --repeatable (batch pinned 0)',
+    "SAGUARO_SPEC_PIPE_GATE_LO": 'inert: SAGUARO_SPEC_PIPE never runs under --repeatable (batch pinned 0)',
+    "SAGUARO_SPEC_PIPE_ROWS": 'inert: SAGUARO_SPEC_PIPE never runs under --repeatable (batch pinned 0)',
+    "SAGUARO_SPEC_PIPE_ROWS_LO": 'inert: SAGUARO_SPEC_PIPE never runs under --repeatable (batch pinned 0)',
 }
 
 # Every other SAGUARO_* switch engines/qfn/src reads at this commit - the frozen neutral baseline.  A new read that

@@ -126,6 +126,12 @@ public:
     /// How many of the last round's drafts clear `min_p`: a gated chain ends ON the draft that missed it, which the
     /// solo loop does not verify.  An ungated round: all of them.
     int sure_drafts() const { return sure_; }
+    /// SAGUARO_SPEC_PIPE: the drafts landed so far of a round still running (each cleared the gate), and its end now
+    /// (idle() still waits for its last writes).
+    bool draft_live() const { return live_; }
+    int draft_have() const { return live_n_; }
+    float draft_prob(int j) const { return ((volatile float*) h_prob_)[j]; }
+    void draft_cancel() { live_ = false; }
     /// Capture the round graphs for T = 1..max_T and the step graphs now, with nothing in flight.
     bool prepare_rounds(int max_T, std::string& err);
 
