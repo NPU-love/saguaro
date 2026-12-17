@@ -266,7 +266,12 @@ __global__ void __launch_bounds__(NW * 32) p40_gu_q6_kernel(const unsigned long 
 
 // false: not this shape or type (sm61_grp_kernel takes it).  gy: the launch's group rows, 8 for a one-row window (an expert has one entry there)
 inline bool p40_expert_on() {
-    static const bool on = [] { const char* v = std::getenv("SAGUARO_P40_EXPERT"); return v == nullptr || v[0] != '0'; }();
+    static const bool on = [] {
+        const char* v = std::getenv("SAGUARO_P40_EXPERT");
+        const bool yes = v == nullptr || v[0] != '0';
+        if (yes) std::fprintf(stderr, "saguaro p40-expert: the grouped expert kernel's Qwen4 Q5_K / Q6_K gate / up and Q6_K down on the fewer-waits register kernels where the sm_61 and shape guards allow (SAGUARO_P40_EXPERT=0 off)\n");
+        return yes;
+    }();
     return on;
 }
 template<int T, bool GU>
