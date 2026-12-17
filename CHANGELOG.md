@@ -19,6 +19,22 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
+### Saguaro 1.4.0-beta.1 (prerelease)
+
+The first 1.4 prerelease: the foundation of the 1.4 rework, with no intended change in how a model answers. It is a
+test release for the gates on every host, not a release candidate.
+
+- **One rule book and one harness:** a written spec with rule IDs that the code, tests and reviews trace to; the gate
+  runner folded into one tool (`tools/gate/run.py`) with the long-context, per-engine memory and agent-gap checks.
+- **Build:** two CUDA toolchains (an older one for Pascal/Turing, a current one for newer cards), a compatibility
+  header that keeps the CUDA and HIP sources one source, generated kernel variants instead of hand-copied wrappers,
+  a check that every object is fresh, and a Windows CI build of the engines the Windows setup installs.
+- **Cleaner engines:** the engine talks to the server on its own protocol channel instead of stdout; restoring a
+  saved conversation runs off the serving thread; dead code paths and the SYCL (Intel) target removed (Intel comes
+  back as a planned runtime backend).
+- **Tests:** a fake GPU for the server's behaviour tests, behaviour tests in place of source-text pins, and lints for
+  layering and includes.
+
 ### Saguaro 1.3.10 (2026-12-16)
 
 - **Fixed: a long conversation within `--max-context` could be refused for lack of VRAM** ("the GPU had no free
