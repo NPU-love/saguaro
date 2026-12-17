@@ -23,7 +23,8 @@
 // The ranks are read from the compiled table (saguaro::config::kGiveWayOrder), never retyped
 // (D-002: "a test pins the order"; MEM-7: "changing it needs Ken").  Every OS contact goes through
 // PageHooks, so the CPU test (evict_ple_cache_test.cpp) drives the arithmetic with fakes and the
-// real layer (system_page_hooks, evict_ple_cache.cpp) is the only OS-facing code.  Nothing calls
+// real layer (system_page_hooks, evict_ple_cache.cpp) is the only OS-facing code.  The registry at
+// the bottom is where p3-grow-path finds both (add_to hands them to the Broker); nothing calls
 // release in this job - the engine's load region sets the figures when the files are mapped, and
 // the Broker's walk (broker.hpp's give_through_table) is release's only caller once they are.
 //
@@ -180,5 +181,31 @@ private:
     std::vector<FileRange> ranges_;
     PageHooks hooks_;
 };
+
+// The registry p3-grow-path finds (plan item 2): one process-wide holder of the two evictables.
+// grow-path adds them to the Broker when it wires the grow path (add_to); nothing calls release in
+// this job - the engine's load region sets the figures (PleRows' table and keep, the page cache's
+// ranges, the platform hooks - system_page_hooks on Linux) when the files are mapped, and the
+// Broker's walk is release's only caller once they are.  The Broker holds the evictables by
+// pointer, so the registry must outlive it: the process-wide instance is a function-local static
+// (evict_registry), the test's and any other caller's a plain member.
+class EvictRegistry {
+public:
+    PleRows& ple_rows() { return ple_; }
+    WeightPageCache& page_cache() { return page_; }
+
+    // Hands both to the Broker (the pointers it holds are this registry's members').
+    void add_to(saguaro::mem::Broker& broker) {
+        broker.add(&ple_);
+        broker.add(&page_);
+    }
+
+private:
+    PleRows ple_;
+    WeightPageCache page_;
+};
+
+// The one registry (process-wide; thread-safe init, C++11's function-local static).
+EvictRegistry& evict_registry();
 
 }  // namespace strata::program

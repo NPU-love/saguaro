@@ -1,5 +1,6 @@
 // engines/qfn/src/program/evict_ple_cache.cpp - p3-evict-ple-pagecache: the two evictables'
-// arithmetic and the platform layer (the declarations and the why are in evict_ple_cache.hpp).
+// arithmetic, the platform layer and the registry (the declarations and the why are in
+// evict_ple_cache.hpp).
 //
 // The platform layer (system_page_hooks): Linux - mincore over the mapped ranges (the page cache's
 // resident bytes) and posix_fadvise(POSIX_FADV_DONTNEED) (the drop).  macOS/Windows - the no-op
@@ -136,6 +137,14 @@ PageHooks system_page_hooks() {
     };
 #endif
     return hooks;
+}
+
+// ---- the registry (plan item 2: where p3-grow-path finds both) -------------------------------------
+
+EvictRegistry& evict_registry() {
+    // Process-wide: the Broker holds the evictables by pointer, so the registry must outlive it.
+    static EvictRegistry registry;
+    return registry;
 }
 
 }  // namespace strata::program
