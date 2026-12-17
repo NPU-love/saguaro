@@ -10,7 +10,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "serve"), str(ROOT / "tools"), str(ROOT)]
 import maya_quants as Q  # noqa: E402
-import models as M  # noqa: E402
+from serve import models as M  # noqa: E402
 import server  # noqa: E402
 
 GLM = {"exe": "x/maya", "args": ["--glm-pack", "p"], "installer": {"quant": "Maya-XS-IQ1_S"}}
