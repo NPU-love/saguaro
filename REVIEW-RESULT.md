@@ -1,173 +1,189 @@
-# REVIEW-RESULT.md - review of `saguaro/q1-p2-planner` (PLAN-p2-planner.md / REPORT-p2-planner.md)
+# REVIEW-RESULT.md - review of `saguaro/q1-p2-planner-report` (PLAN-p2-planner-report.md / REPORT-p2-planner-report.md / REPORT-p2-planner-production.md)
 
 MERGE-WITH-NITS
 
-Rules checked: CTX-3, CTX-3a, MEM-4, MEM-10, D-007, D-019, D-031, D-033/CTX-8
+Rules checked: CTX-3, CTX-3a, MEM-4, D-019, D-033/CTX-8 (ref/SPEC-saguaro.md - plans/arch-next/SPEC-saguaro.md and tools/review_lint.py are absent from this tree, as the prior review found), plus ref/DECISIONS-ken-p3.md's CHANGE (over-allocated = flagged, not refused) as binding.
 
-Reviewed `git diff d252157acece3dc63bfe47a89495773890747577..HEAD` (4 commits a697621b0f, d83d217d29, f0167a1046,
-b6db8eb899; 9 files, 1568 insertions, 0 deletions - all additive) against PLAN-p2-planner.md, REPORT-p2-planner.md
-and the binding refs (ref/PLAN-migration.md P2 items 8-9, ref/ARCH-saguaro.md 5.2/5.2b/3, ref/SPEC-saguaro.md
-CTX-3/CTX-3a/MEM-3/MEM-4/MEM-10, ref/DECISIONS.md D-007/D-019/D-031/D-033). Re-ran the plan's one test module
-CPU-only; every figure below is one I reproduced myself, not one I took from the report.
+Reviewed `git diff 1ac682b9f68398159d487f4fb04e54a0c98b3178..HEAD` (4 commits: 6a54e4d650 the reservation fix +
+unit checks, 76989e423e the live fixtures + the table test's pins, 9ef95b3b18 REPORT-p2-planner-production.md,
+6a4f4f7c4b REPORT-p2-planner-report.md; 9 files, +713/-97) against PLAN-p2-planner-report.md, both reports and the
+binding refs (ref/PLAN-migration.md P2 item 9 + its exit, ref/DECISIONS-ken-p3.md's CHANGE, ref/SPEC-saguaro.md
+CTX-3/CTX-3a/MEM-4/D-033/CTX-8). Re-ran the plan's one test module CPU-only and reproduced every figure below
+myself, not one I took from the report.
 
 ## Findings by severity
 
 ### High / Medium
 
-None. No correctness bug found in the arithmetic on any real input: I hand-checked every pinned number in
-tests/mem_planner_test.cpp (host capacities incl. the max(4 GiB, 10 %) reserve and the cgroup case, the K/V pool
-and window, the even splits, the mul_div limb algebra incl. its wrap detection - the `hi < p11` catch is sound
-because `mid_wrap = 1` forces `p11` near its max and a wrapped `hi` then falls below it - the shortfalls, and the
-three suggestions' maximality), and re-planned each suggestion one past its bound exactly as the test does.
-Monotonicity, which the suggestion binary searches assume, holds: `kv_total`, `kv_window` and all three splits are
-non-decreasing in G and context (src/mem/planner.hpp:223-226, 300-302) while every capacity is constant in them.
-Both search loops strictly shrink (`mid >= lo + 1`, `hi = mid - 1`), so no infinite loop.
+None. No correctness bug found in the change. The new pool formula (src/mem/planner.hpp:233-238: `kv_slots =
+G + kv_slot_slack`, `kv_cells = max_context + kv_cell_slack`, `kv_total = slots x cells x bytes`, the window
+capped at the slot's cells and scaled with the slots) I hand-checked on every fixture and unit case - all the
+pinned products reproduce (mangonel 17 x 1048576 x 11616 = 207064399872, mortar 36540776448, Paul 18270388224 =
+the plan's 17.02 GiB, the Mac 3 x 524416 x 15636 = 24599305728 = 24.60 GB, the 473447/473448 suggestion bound
+and the 15636 B/cell derivation 24.6e9/(3 x 524416) floored, with the report's 15604-15668 band and its
+verdict-invariance across it). Monotonicity in G and context - which the suggestion binary searches assume -
+still holds (kv_slots and kv_cells are non-decreasing in G and context, the capacities constant), both search
+loops still strictly shrink, and the unified path (src/mem/planner.hpp:253) and the per-node/pinned splits
+(src/mem/planner.hpp:312-334) consume the new pools consistently. The feature-OFF behaviour is byte-identical:
+both keys default to 0 (src/mem/planner.hpp:91-94), every pre-existing check - all 183 of them, unchanged by the
+diff - still passes through the new formula at slack 0, and the base CLI's four fixture outputs reproduce
+byte-identical (below). The engine citations check out against the tree: generate.cpp:6977-6978 (the batch
+sessions carved like the main one), window.cpp:1892-1894 (every slot's K/V at --max-context; past the cap it
+grows anyway), window.cpp:762 (`MAXC_ = max(4096, (max_cells + 64) / 4 * 4 + 64)` - +128 cells at both 512K and
+1M), window.cpp:1907-1910 (the load line the Mac's note is), kv_ctx_guarantee.hpp:30-31 (reserved vs backed) and
+:49-52 (the growth rule; the report's ":49-50" points at that comment block), generate.cpp:7647-7654 (the CUDA
+K/V line the section-8 assumption rests on). The live-config claims in the fixture headers match the manager's
+copy: mangonel-config.json carries --max-context 1048576, --kv int8, --kv-resident 32768, --vram-reserve-mib
+512, --mtp, "parallel": 16, "gpu": [0,1,2,3], "layer_split": "11,22,33", written 2026-12-05. No locks, no
+threads, no stdout interleaving introduced (the planner is pure arithmetic; the CLI is untouched);
+serve/qfn_engine.py and everything under engines/ and tools/ are untouched by the diff (0 files - I checked the
+name list); no paths outside the repo are read or written at runtime (mangonel-config.json's /opt/llm paths are
+inert data - the copy the plan ordered - and nothing in the tree references the file, I grepped); no secrets in
+the diff (grepped the new JSON for keys/tokens/passwords/private blocks). Commits: one per step, named-path adds
+only (6a54e4d650 planner.hpp + the test; 76989e423e the 4 fixtures + the config copy + the test; 9ef95b3b18 and
+6a4f4f7c4b the two reports, force-added past the shared info/exclude's REPORT-*.md, the house way), no
+Co-Authored-By/Claude-Session/Assisted-by lines (grepped the bodies).
 
-### Low
+### Low (carried from the prior review, unchanged - neither is a plan item of this run)
 
-- L1 - degenerate fixture input reaches a saturated node capacity (display garbage; the verdict does not flip).
-  `ram 0` with two or more `node` lines passes parse()'s checks (src/mem/planner.hpp:520-525 rejects only
-  node_sum > ram and a device past the node list), and then `node_total` falls back to `ram_bytes` = 0, so
-  `mul_div(x, 0, 0)` saturates to `~0ull` (src/mem/planner.hpp:168) and the first node's capacity prints
-  18446744073709551615 (I reproduced this: scratch/review-p2-planner/edge3). The verdict stays correctly invalid
-  for any nonzero demand because `host_capacity` is 0 and the pinned-total check (src/mem/planner.hpp:335) then
-  fails - only a zero-K/V-demand plan could print "valid" over a garbage node line. A `ram == 0` refusal in
-  parse() (or a `node_total == 0` guard in core) closes it. Not reachable from the four fixtures or any tested
-  path.
-- L2 - unbounded products in the core: `kv_total = g * max_context * kv_bytes_per_token` (src/mem/planner.hpp:223)
-  and the pair-product `r.g * config.max_context` (src/mem/planner.hpp:407, 585) wrap uint64 on absurd fixture
-  values (parse() bounds nothing), which could in principle flip a verdict. Fixture/CLI input only - production
-  configs get their bounds from P2a's settings validation (ARCH 4), which does not exist yet; worth a
-  max_context/G sanity bound whenever that lands, or a cap in parse().
+- L1 - a degenerate `ram 0` fixture with two or more `node` lines still reaches mul_div's saturation
+  (src/mem/planner.hpp:174; node_total falls back to ram_bytes at :286-290; parse() refuses only node_sum > ram,
+  :536-541) - the node capacity prints ~0ull, the verdict stays invalid via the pinned-total check. Unfixed, as
+  the prior review left it; not this plan's scope.
+- L2 - the core's products are unbounded on absurd fixture inputs, and the fix makes the K/V product three
+  factors: `kv_slots * kv_cells * kv_bytes_per_token` (src/mem/planner.hpp:235), plus the pair product at :419
+  and the printed pair at :602. Fixture/CLI input only; P2a's settings validation (ARCH 4) still does not exist
+  to bound it. Same exposure as before, one factor wider.
 
 ### Nits
 
-- N1 - the fixtures' `overhead_device 2237241754` is `round(1.4 GiB) + 700 MiB`; the tree's own figures truncate
-  (`int(1.4 * 2^30) + 700 * 2^20` = 2237241753, tools/qfn_fit.py:55-56). One byte, immaterial to every verdict;
-  the test pins the fixture's value (tests/mem_planner_test.cpp:346). Fine as pinned - noting it so nobody
-  "discovers" the byte later.
-- N2 - P2's exit (ref/PLAN-migration.md:167-169) names the production report `REPORT-planner-production.md`;
-  this run delivers `REPORT-p2-planner.md`, the name PLAN-p2-planner.md gives, and says so explicitly
-  (REPORT-p2-planner.md:20-24). The content P2 item 9 / rv-Q4 asks for (each production config valid/invalid with
-  numbers) is there and pinned by the table test. Naming/rename is the manager's call, not a missing item.
-- N3 - the engine-side `saguaro-<family> --plan` (ref/ARCH-saguaro.md:330) is deferred to P3 with the strata-plan
-  precedent cited (REPORT-p2-planner.md:16). Accepted: PLAN-p2-planner.md's own ask is "A pure library ...
-  `--plan` prints it", which the `mem-plan` CLI discharges, and the engine binaries need a GPU toolkit to build -
-  which this run forbids. Not a required item of this plan, so not FIX-FIRST territory; recorded here so the
-  manager sees the deferral was reasoned, not silent.
+- N1 - REPORT-p2-planner-production.md:178-180, the Mac's "trained 262144 shape" aside, counts the pre-fix way:
+  "need 11.95 GiB (K/V 2 x 262144 x 15636 = 7.63 + weights 1.31 + the 3.00 reserve), leaving 13.05 GiB". Under
+  the fixture's own reservation shape (kv_slot_slack 1, kv_cell_slack 128: 3 x 262272 x 15636 = 11.46 GiB) need
+  is 15.77 GiB and the arena 9.23 GiB. The sentence's point - 262144 is valid at these figures - holds either
+  way (15.77 < 25.00 GiB), and it is a prose aside, not a pinned figure or a code path; but it contradicts the
+  fix the same report establishes, and should say the fixture-shape numbers if it stays.
+- N2 - REPORT-p2-planner-production.md:262, section 8 item 4's "(0.06 GiB at 512K)" does not match the product
+  it spells: 128 cells x slots x 11616 is 0.0042 GiB at 3 slots and 0.0235 GiB at mangonel's 17. "No verdict
+  moves" holds at any of the three figures (each is below every slack the report lists). Report-only.
+- N3 - carried: the fixtures' `overhead_device` is 1 byte over the tree's truncating arithmetic - paul.txt:29
+  (2237241754), mangonel.txt:51 and mortar.txt:27 (2040109466) are round(1.4 GiB) + 700/512 MiB where
+  tools/qfn_fit.py:55-56's figures truncate to 2237241753 / 2040109465. Immaterial to every verdict (the prior
+  review's N1); noting it so nobody "discovers" the byte later.
 
-## Plan conformance (every numbered ask of PLAN-p2-planner.md, and the refs it binds)
+## Plan conformance (every ask of PLAN-p2-planner-report.md, and the refs it binds)
 
-1. **Pure library: machine facts (VRAM per card, RAM, NUMA nodes, memory kinds, TTM limit, the Metal limit) + a
-   config in; valid/invalid with the numbers per pool (weights, experts, K/V at full context x conversations,
-   named overheads as constants until item 2 measures them) out** - DONE, commit `a697621b0f`.
-   src/mem/planner.hpp: MachineFacts (devices+node, ram, cgroup, node_bytes, ttm, metal), ModelDemand, PlanConfig
-   in; PlanResult (verdict, weights_must, expert_bytes + vram/ram/ssd tiers, kv_total/kv_window/kv_pinned,
-   overheads, per-device/per-node/pinned need-vs-have, shortfall, largest term, suggestions) out. No I/O, no
-   device, no allocation in the plan itself. The overheads are the named constants of today (1.4 GiB + 700 MiB per
-   card on Linux, 3.0 GiB --reserve-gib on Metal), 0 for driver/workspace/graphs/comm until P2 item 2 (D-007,
-   MEM-3) - exactly what the plan words ask.
-2. **`--plan` prints it; nothing is refused yet** - DONE, commit `d83d217d29`. src/mem/plan_main.cpp: the
-   `mem-plan --plan FILE [--json]` CLI prints the table (or the machine-readable form for P3's --update check,
-   CTX-8/D-033) and exits 0 valid / 1 invalid / 2 usage - the code is the printed verdict. No admission, engine or
-   load-time change anywhere in the diff (0 files under serve/, engines/, tools/ - I checked).
-3. **Table tests: the four production configs (mangonel 4xT4 16x1M, mortar 9070 XT 2x1M, Paul P40 2x512K, Mac)
-   as fixtures** - DONE, commits `d83d217d29` (tests/fixtures/mem_planner/{mangonel,mortar,paul,mac}.txt, every
-   figure cited to its in-tree source) + `f0167a1046` (tests/mem_planner_test.cpp table test pinning each
-   fixture's verdict and exact byte counts, plus ARCH 5.2's own three cases and the rule pins).
-4. **REPORT-p2-planner.md with each fixture's verdict + numbers, "Rules checked"** - DONE, commit `b6db8eb899`
-   (REPORT-p2-planner.md sections 4 and 6). I re-derived every number in section 4 independently (see below) and
-   it all reproduces.
-5. **No GPU** - DONE. The library is pure arithmetic; the run's tests are CPU-only byte counts. I ran nothing
-   GPU-bound either (no engine, no CUDA/HIP binary, no nvidia-smi).
+1. **Run the planner (--plan) on the live production configs as they are NOW** (mangonel 4x T4 / 251 GiB RAM;
+   mortar 9070 XT 16 GB / 96 GB RAM, --vram-reserve-mib 512 since 12-16; Paul P40 24 GB, 31 GB RAM, 2 x 512K;
+   the Mac M2 Max 32 GiB, Metal, 2 x 512K, parallel 2, the note's 3 x 524416 cells = 24.6 GB beside the 26.8 GB
+   cap) - DONE, commit 76989e423e: the four fixtures carry the live figures, each cited in its header (mangonel
+   parallel 16 from the live config, the 512 MiB reserves, Paul's 31 GiB, the Mac at 2 x 512K with the note's
+   shape). I re-ran `mem-plan` on all four (scratch/review-p2-planner-report/*.plan.txt): 0/0/0/1, every output
+   byte-identical to the coder's saved scratch/production-*.plan.txt, and every figure of the production
+   report's section 4 reproduces from them.
+2. **Copy the configs read-only into fixtures** (the manager placed mangonel's; describe the others from the
+   plan's numbers) - DONE: tests/fixtures/mem_planner/mangonel-config.json (the verbatim 150-line copy, inert -
+   nothing reads it), the other three described from the plan's numbers in their fixture headers.
+3. **REPORT-p2-planner-production.md: per config fits / over-allocated (flagged) / cannot run** (the
+   ref/DECISIONS-ken-p3.md CHANGE) - DONE, commit 9ef95b3b18, section 4: mangonel/mortar/Paul fit (valid); the
+   Mac over-allocated (flagged) - invalid by 2.22 GiB, but the weights + minimum working set (4.31 GiB) sit far
+   inside the 25.00 GiB cap, so per the CHANGE it is loaded/warned/flagged, not refused; none cannot-run. The
+   verdict vocabulary matches the CHANGE exactly, and the Mac's CTX-8 offer text is ready (473447 at 2 / 1 at the
+   full 512K, force_config, cancel), pinned maximal by re-planning in the test.
+4. **The numbers per pool** - DONE: section 4 gives every pool in bytes and GiB per config, and the table test
+   pins every one of them (I re-derived each: the host capacities incl. max(4 GiB, 10 %), the per-node halves,
+   the TTM-bound pinned capacity, the Metal min-of-three, the even splits, the expert tiers).
+5. **The planner's figure vs the engine's own load line where known (Paul: 17.02 vs 14.82 GiB)** - DONE,
+   section 5: the planner's figure is now 17.02 GiB exactly (3 x 524288 x 11616 - I reproduced it and the
+   `gib()` pin), the Mac's note reproduced to the digit (24.60 GB / 26.84 GB), and Paul's 2.20 GiB residual
+   recorded as the reserved-vs-backed distinction the guarantee header names (kv_ctx_guarantee.hpp:30-31,
+   49-52), with the verbatim-line ask to the manager (section 7 item 5). The plan's own parenthetical - "the
+   planner's figure vs the engine's own load line where known (Paul: 17.02 vs 14.82 GiB)" - names 17.02 as the
+   planner's figure and 14.82 as the engine's; the fix lands the planner on the plan's figure and the report
+   records the pair the plan asked to see. Not a deferred item: the residual is the plan's own pair, explained
+   and asked, not a skipped fix.
+6. **Fix the planner where it disagrees with the engine, with a test** - DONE, commits 6a54e4d650 + 76989e423e:
+   the pool now counts the engine's load-time reservation ((G + kv_slot_slack) slots x (max_context +
+   kv_cell_slack) cells x bytes, both keys defaulting to 0), and the test really exercises it - a new unit block
+   pins Paul's shape to 17.02 GiB, the Metal rounding to 524416 cells, the window capped at the slot's cells
+   past the context (524400 resident < 524416 cells) and the slack-0 default; the parser check pins both new
+   keys; the table test pins the reservation shape and every pool figure on all four fixtures. 197 checks OK
+   (I ran it; 183 -> 197 = the 14 added CHECK sites, counted).
+7. **No GPU** - DONE: the planner is pure arithmetic and every test a CPU-only byte count. I ran nothing
+   GPU-bound either: no engine, no CUDA/HIP binary built or run, no nvidia-smi; the engine files were read for
+   citations only.
 
 Bound refs, checked item by item:
 
-- ref/PLAN-migration.md P2 item 8 ("pure mem::Planner library + --plan (no admission change yet), with NUMA
-  nodes, memory kinds, TTM and the Metal limit (CTX-3a)") - DONE (items 1-2 above). NUMA: per-node capacity and
-  the pinned-share check (src/mem/planner.hpp:271-293, 320-331); memory kinds: pinned vs VRAM window vs the TTM
-  bound; TTM: src/mem/planner.hpp:295-297; Metal limit: the min-of-three at src/mem/planner.hpp:232-258.
-- ref/PLAN-migration.md P2 item 9 / rv-Q4 (the planner report on all four production configs) - DONE as content
-  (REPORT-p2-planner.md section 4 + the pinned table test); the exit's file-name difference is nit N2 above.
-- ref/ARCH-saguaro.md 5.2's three tests - all three present and passing: the 8 x 1M on a fake 8 GB GPU + 16 GB RAM
-  host (tests/mem_planner_test.cpp:118-147, short 75698798592 B, suggestions 1 / 152520 / pair 8 x 152520 each
-  pinned maximal by re-planning), the asymmetric two-node host rejected for node 1 (tests/mem_planner_test.cpp:
-  149-174), the ROCm TTM 49 GB rejecting 60 GiB of pinned K/V with the without-it control (tests/mem_planner_test.
-  cpp:176-195). The valid/invalid shape matches 5.2's formula block, and CTX-3's own example (8 x 1M on 8 GB +
-  16 GB invalid) is the first test.
-- ref/SPEC-saguaro.md CTX-3 - the guarantee physically exists; invalid with need-vs-have per device/node/kind,
-  the largest term and the three suggestions; "host RAM that counts = min(MemTotal, cgroup) - max(4 GiB, 10 %) -
-  ram_cap_mib" (src/mem/planner.hpp:263-269, plus host overheads - a superset the fixtures exercise at 0);
-  unified one pool counted once minus the OS working set (src/mem/planner.hpp:232-258); swap never counts (never
-  read). CTX-3a - per-node check, ROCm pages_limit, Apple min-of-three, all pinned by tests. MEM-4 - the library
-  computes `must + guarantee <= capacity` per device/node/kind and prints the guaranteed context x G
-  (src/mem/planner.hpp:555); the `- headroom` term and the ledger table are item 2's/items 1-3's, per the plan's
-  own "named overheads as constants until item 2 measures them". MEM-10 - the user caps lower capacity
-  (src/mem/planner.hpp:268, 308-309), pinned at tests/mem_planner_test.cpp:229-244.
-- ref/DECISIONS.md D-019 (the host formula, the 4 GiB floor, the 10 % case, the cgroup case, unified minus the OS
-  working set, swap never) - pinned at tests/mem_planner_test.cpp:130, 270-277, 373, 398; D-031 (the vision loan
-  counted inside the guarantee) - the seam at src/mem/planner.hpp:93, 313 counted on the lending card, pinned at
-  tests/mem_planner_test.cpp:246-254, 0 until MEM-13 as the plan allows; D-033/CTX-8 (valid/invalid with numbers
-  on all four configs; the machine-readable form for --update) - section 4 + `--json`.
+- ref/PLAN-migration.md P2 item 9 ("The planner report on all four production configs: valid/invalid with
+  numbers (rv-Q4)") and the P2 exit ("REPORT-planner-production.md lists each production config valid or
+  invalid. Invalid ones go to the manager before P3 ships, with the CTX-8 offer text ready") - DONE as content:
+  REPORT-p2-planner-production.md section 4 lists each config's verdict; the one invalid config (the Mac) goes
+  to the manager with its CTX-8 offer text ready. The file-name difference (the task plan names it
+  REPORT-p2-planner-production.md) is documented in the file's preamble and follows the prior review's N2
+  precedent - a manager naming call, not a missing item.
+- ref/DECISIONS-ken-p3.md's CHANGE (1.4 does not refuse over-allocated context; it loads, warns, FLAGS; refusal
+  only where the weights + minimum working set cannot fit) - the report's verdict vocabulary and the Mac's
+  treatment follow it exactly (section 4), and the report records that P2 is observe-only with P3's load landing
+  the flag.
 
 Nothing the plan requires is missing or deferred by the coder; no test was changed from "answered" to
-"refused/fails" (there were no pre-existing tests to change - the diff adds a new module and touches no existing
-test), and no assertion is weakened.
+"refused/fails" (the Mac fixture was invalid before this diff and is invalid after - the fixture's shape changed
+to the plan's live 2 x 512K, not the verdict's direction), and no assertion is weakened (every pre-existing
+CHECK either stands unchanged or is re-pinned to a new figure the test also re-plans for maximality; I diffed
+every changed CHECK).
 
 ## What I verified myself (CPU-only, in this worktree)
 
-- Build: `cmake -B scratch/review-p2-planner/build -G Ninja -DMAYA_BUILD_TESTS=ON -DMAYA_NATIVE_EXPERTS=OFF` rc 0;
-  `ninja mem_plan mem_planner_test` rc 0.
-- **mem_planner_test: 183 checks OK, rc 0** (direct run), and `ctest -R mem_planner_test` 1/1 - the plan's one
+- Build: the coder's scratch/build-p2prod is current - `ninja mem_plan mem_planner_test` "no work to do".
+- **mem_planner_test: 197 checks OK, rc 0** (direct run) and `ctest -R mem_planner_test` 1/1 - the plan's one
   test module, run one at a time. The report's count matches.
-- `g++ -std=c++20 -Wall -Wextra -Werror -Isrc -fsyntax-only` over the header (through a TU - a header with
-  `#pragma once` is not its own main file), the CLI and the test: clean, as the report claims.
-- `mem-plan` on the four fixtures: mangonel/mortar/Paul exit 0 (valid), the Mac exit 1 (invalid) - outputs under
-  scratch/review-p2-planner/*.plan.txt; the three valid ones are byte-identical to the coder's saved outputs
-  (scratch/p2-planner/*.plan.txt, which I diffed), and the Mac's every number matches REPORT-p2-planner.md
-  section 4 (need 30.87 vs have 25.00 GiB, short 5.87, largest term unified K/V, suggestions 1 / 816708 /
-  2 x 816708).
-- The fixtures' cited sources exist and say what the fixtures claim: tools/qwen4/models.json:267 (24719106144 B),
-  the qwen4 geometry (40 layers, 8 experts/tok, 2048 hidden, 512 moe intermediate, active 3e9, params 35e9) giving
-  dense_fraction 1993367040/35e9 and weights_must floor(24719106144 x that) = 1407835755 (I computed it),
-  experts 23311270389, the two summing to the GGUF size; tools/qfn_fit.py:24 (KV_BYTES 12672 -> 1056/layer via
-  tools/qwen4_fit.py:28, x 10 QSA layers = 10560 B/token), :28 (KV_RESIDENT 32768), :55-56 (ACTIVATIONS_GIB 1.4,
-  RESERVE_GIB 700 MiB), :61-64 (the HARDWARE rows: 4x T4 15.0 GiB/251 GiB/peer 2, RX 9070 XT 16.0/96, Tesla P40
-  24.0/32, M2 Max 32 GB), :86-88 (SPLIT_PARALLEL's "raised its own to 8" note); docs/METAL.md:36-41, 63, 75
-  ("32K to 1M, 1M recommended", "13.3 KB a cell", the 7 GiB macOS allowance, the 13.4 GiB/14.4 GB arena, parallel
-  "1 to 3 (default 2)"); docs/RELEASE-CHECKS.md:45 (Paul's Tesla P40); docs/MODELS.md:421 (the UD-Q4_K_XL fit
-  row: 4x T4 "VRAM", 9070 XT and P40 "VRAM + RAM" - the report's cross-checks).
-- Feature OFF unchanged: `cmake -B scratch/review-p2-planner/build-off -G Ninja -DMAYA_BUILD_TESTS=OFF` configures
-  rc 0 and its build.ninja contains zero references to maya_mem_planner/mem_plan/mem_planner_test - with the
-  feature off, nothing in the tree changes (the whole diff is additive and the CMake block sits inside
-  `if(MAYA_BUILD_TESTS)`).
-- Generated files: serve/qfn_engine.py and everything under engines/ and tools/saguaro/ are untouched by the diff
-  (0 files) - the generate-from-source rule is not engaged.
-- Locks/threads/stdout: the diff introduces no locks, no threads and no concurrent stdout; the CLI is
-  single-threaded with one fputs (src/mem/plan_main.cpp:74). Nothing to interleave.
-- No paths outside the repo and no secrets in the diff: the fixtures and tests reference in-tree paths only; the
-  CLI's fixture path is a user-supplied argument, not a hardcoded location.
-- Commits: one per step, named-path adds only (I checked each commit's --name-status: a697621b0f CMakeLists +
-  planner.hpp; d83d217d29 CMakeLists + plan_main.cpp + planner.hpp + the 4 fixtures; f0167a1046 CMakeLists +
-  planner.hpp + the test; b6db8eb899 the report), no `git add -A` residue, no Co-Authored-By/Claude-Session/
-  Assisted-by lines (grepped the bodies).
-- The two bugs the report says the later commits flushed out are real fixes visible in the diff: kMiB/kGiB are
-  2^20/2^30 with kKiB added (src/mem/planner.hpp:47-49), and the table test gives each fixture its own
-  facts/demand/config (tests/mem_planner_test.cpp:325-330, with the comment explaining why).
+- Baseline reproduced: I extracted the base commit's planner.hpp/plan_main.cpp/test/fixtures into
+  scratch/review-p2-planner-report/base/, built both with `g++ -std=c++20 -Wall -Wextra -Werror` (clean) and
+  ran the base test from the base root: **183 checks OK** - the report's baseline figure. The base CLI on the
+  base fixtures: 0/0/0/1, all four outputs byte-identical to the coder's saved scratch/baseline-*.plan.txt.
+- HEAD syntax: `-Wall -Wextra -Werror -fsyntax-only` over the header (through a TU), the CLI and the test:
+  clean, as the report claims.
+- `mem-plan` on the four live fixtures: mangonel/mortar/Paul exit 0 (valid), the Mac exit 1 (invalid), outputs
+  byte-identical to the coder's saved scratch/production-*.plan.txt; `--json` on the Mac parses (json.tool) and
+  carries the new kv_slots/kv_cells keys. Every number in REPORT-p2-planner-production.md section 4 reproduces
+  from these runs (I re-derived the bytes independently: the products, the splits, the shortfalls, the
+  15636 B/cell band and its verdict-invariance, the 262144 aside's 7.63/11.95/13.05 - see nit N1 for the shape
+  the aside should have used, the mangonel delta decomposition 12180258816 + 17716740096 = 29896998912, the
+  mortar's 188 MiB freed and 11.60 GiB of TTM room, Paul's 15.47/11.53 GiB no-drafter figures, section 8's
+  24.87 GiB decimal-31 GB reading).
+- Feature OFF unchanged: CMakeLists.txt is not in the diff (the targets sit under MAYA_BUILD_TESTS as before),
+  and at the code level the slack-0 default is pinned by the test (r4: 2 slots x 524288 cells, the plain count)
+  with all 183 pre-existing checks passing unchanged through the new formula.
+- Generated files: serve/qfn_engine.py, engines/ and tools/ - 0 files in the diff (name list checked). The
+  generate-from-source rule never engaged.
+- Locks/threads/stdout: none introduced; the CLI is untouched.
+- No paths outside the repo at runtime, no secrets: the fixtures' tests read only in-tree relative paths
+  (tests/mem_planner_test.cpp:68-76); mangonel-config.json is inert data (no code references it - grepped);
+  the new JSON carries no keys/tokens/passwords.
+- Commits: one per step, named-path adds only, no attribution lines (bodies grepped); the two report commits
+  force-added past the shared info/exclude (REPORT-*.md, line 28), the house way.
 
 ## GPU tests (left to the manager; none owed to merge this diff)
 
-This diff is a pure CPU library with no runtime consumer, so nothing here needs a card to merge. REPORT-p2-
-planner.md section 7 lists the four GPU-bound items that fall due later, for the record: (1) the live production
-configs through `mem-plan --plan` on each host (the fixtures are reconstructed from tools/qwen4_fit.py's HARDWARE
-table; the live figures may differ - the Mac's context is the one that can change a verdict, open question 1);
-(2) P2 item 2's named-overhead measurement replacing the constants (D-007/MEM-3); (3) P3's load-time use and the
-GM reconcile; (4) R26's G3 per-node witness on mangonel. I ran none of them and touched no GPU.
+This diff is pure CPU arithmetic plus fixtures and reports, so nothing here needs a card to merge. The
+production report's section 7 lists the six GPU-bound items for the manager, carried from the prior report:
+(1) the live configs through `mem-plan --plan` per host (mangonel's config now in-tree; confirm the fixtures'
+figures against the live machines - mortar's TTM pages_limit, Paul's live reserve); (2) P2 item 2's
+named-overhead measurement (the verdicts are insensitive at the margin: mangonel 11.27 GiB/card, mortar 11.73,
+Paul 19.55 of slack; the Mac's 2.22 GiB over-allocation can only widen with measured overheads); (3) P3's
+load-time use + the flag and the GM gate's reconcile; (4) R26's G3 on mangonel (2+2 sockets); (5) Paul's engine
+load line verbatim (to close the 2.20 GiB reserved-vs-backed residual with the engine's own numbers); (6) the
+Mac's/mortar's/Paul's live configs confirmed in their JSONs. I ran none of them and touched no GPU.
 
 ## Review process notes
 
-- The brief cites tools/review_lint.py and plans/arch-next/SPEC-saguaro.md; neither exists in this tree (the spec
-  lives at ref/SPEC-saguaro.md, untracked). The "Rules checked" line is written above regardless.
-- REVIEW-RESULT.md is named by the shared .git/info/exclude (line 42), so the commit uses `git add -f` - the same
-  house way the report's own commit used for REPORT-*.md.
-- Nothing else was edited or committed; my build outputs and probe programs live under scratch/review-p2-planner/.
+- The brief cites tools/review_lint.py and plans/arch-next/SPEC-saguaro.md; neither exists in this tree (the
+  spec lives at ref/SPEC-saguaro.md, untracked), as the prior review found. The "Rules checked" line is written
+  above regardless.
+- REVIEW-RESULT.md is named by the shared .git/info/exclude (line 42), so the commit uses `git add -f` - the
+  same house way the prior review and the report's own commits used.
+- Nothing else was edited or committed; my build outputs, the extracted base tree and the probe runs live under
+  scratch/review-p2-planner-report/.
+
+(End of REVIEW-RESULT.md)
