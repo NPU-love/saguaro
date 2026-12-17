@@ -21240,6 +21240,15 @@ vs.d_skip_usage = gs.d_skip_usage;
             ConvCheckpoint msg_ck;
             std::vector<ConvCheckpoint> mparts;
             std::vector<char> mpart_ok;
+            // 1.3.11 fix (#26): the root checkpoint - the end of the run of leading same-role turns (the system
+            // prompt's end), saved by a read that starts at token 0, as the solo path's read saves it (the same
+            // root_scan, root_boundary.hpp).  The batch path's only system-prompt checkpoint was the message
+            // boundary's (min_prefix 8,192), so a shorter system prompt was re-read by every new chat
+            int64_t root_at = -1;
+            bool have_root = false;
+            ConvCheckpoint root_ck;
+            std::vector<ConvCheckpoint> rparts;
+            std::vector<char> rpart_ok;
             // SAGUARO_SLOT_GRID: the grid checkpoints this read saves (slot_grid.hpp): path A's whole ones, path B's
             // stage parts (one entry per position, made before the pieces are queued; each stage writes its own part)
             std::vector<int64_t> grid_at;
@@ -21427,10 +21436,10 @@ vs.d_skip_usage = gs.d_skip_usage;
         // caller has drained everything the stopped read left in flight AND brought the slot's sessions back to
         // exactly `kept` (a read stopped mid-run restores its deepest checkpoint at or below the point reached first,
         // the solo path's P124b - its committed chunks left the sessions past the last completed position), and
-        // hands the read's grid checkpoints at or below `kept` in `grid`, plus its message / turn checkpoint when it
-        // holds one.  0: nothing kept (the caller drops the read as before).
+        // hands the read's grid checkpoints at or below `kept` in `grid`, plus its root / message / turn checkpoint
+        // when it holds one.  0: nothing kept (the caller drops the read as before).
         auto keep_stopped_read = [&](int b, const AdmReq& r, int64_t resume, int64_t kept,
-                                     std::vector<ConvCheckpoint>& grid, ConvCheckpoint* msg,
+                                     std::vector<ConvCheckpoint>& grid, ConvCheckpoint* root, ConvCheckpoint* msg,
                                      ConvCheckpoint* turn) -> int64_t {
             BSlot& sl = bs[(size_t) b];
             const int64_t n = (int64_t) r.ids.size();
@@ -21438,12 +21447,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                 //  reused from the slot; #879's tainted state may have seeded the read; a decoding slot has other work)
                 if (ckpt_pool.on()) {   // (what the caller moved in goes back to the pool, not just freed)
                     for (ConvCheckpoint& c : grid) ckpt_pool.give(std::move(c));
+                    if (root != nullptr && !root->ids.empty()) ckpt_pool.give(std::move(*root));
                     if (msg != nullptr && !msg->ids.empty()) ckpt_pool.give(std::move(*msg));
                     if (turn != nullptr && !turn->ids.empty()) ckpt_pool.give(std::move(*turn));
                 }
                 return 0;
             }
             std::vector<ConvCheckpoint> checks = slot_grid_settle(sl.checks, std::min(resume, kept), r.ids, grid);
+            if (root != nullptr && !root->ids.empty() && (int64_t) root->ids.size() <= kept) checks.push_back(std::move(*root));
             if (msg != nullptr && !msg->ids.empty() && (int64_t) msg->ids.size() <= kept) checks.push_back(std::move(*msg));
             if (turn != nullptr && !turn->ids.empty() && (int64_t) turn->ids.size() <= kept) checks.push_back(std::move(*turn));
             sl.checks = std::move(checks);
@@ -21458,7 +21469,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.cvec = cvec_cached;
             turn_slot[(size_t) b].reset();          // PLAN-p124a2: what the slot holds now is its file's next whole write
             turn_slot[(size_t) b].adopt_clear();
-            if (ckpt_pool.on()) {                   // (a message/turn checkpoint above `kept` was not taken along)
+            if (ckpt_pool.on()) {                   // (a root/message/turn checkpoint above `kept` was not taken along)
+                if (root != nullptr && !root->ids.empty()) ckpt_pool.give(std::move(*root));
                 if (msg != nullptr && !msg->ids.empty()) ckpt_pool.give(std::move(*msg));
                 if (turn != nullptr && !turn->ids.empty()) ckpt_pool.give(std::move(*turn));
             }
@@ -21467,7 +21479,7 @@ vs.d_skip_usage = gs.d_skip_usage;
         // the whole checkpoints a multi read had taken above `resume` and at or below `kept`: its stage parts
         // assembled the way finish() would, so a kept stopped read carries the same chain a finished read gets
         auto adm_keep_checkpoints = [&](AdmJob& j, int64_t kept, std::vector<ConvCheckpoint>& grid,
-                                        ConvCheckpoint& msg, ConvCheckpoint& turn) {
+                                        ConvCheckpoint& root, ConvCheckpoint& msg, ConvCheckpoint& turn) {
             const size_t ns = stages.size() + 1;
             for (auto& [gp, gparts] : j.gparts) {
                 const std::vector<char>& okv = j.gpart_ok[gp];
@@ -21477,6 +21489,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                 ConvCheckpoint gc = std::move(gparts[0]);
                 for (size_t k = 1; k < ns; ++k) gc.stage_parts.push_back(std::move(gparts[k]));
                 grid.push_back(std::move(gc));
+            }
+            bool have_root = j.root_at > j.resume && j.root_at <= kept && j.rparts.size() == ns && j.rpart_ok.size() == ns;
+            for (size_t k = 0; k < ns && have_root; ++k) have_root = j.rpart_ok[k] != 0;
+            if (have_root) {
+                root = std::move(j.rparts[0]);
+                for (size_t k = 1; k < ns; ++k) root.stage_parts.push_back(std::move(j.rparts[k]));
             }
             bool have_msg = j.msg_at > j.resume && j.msg_at <= kept && j.mparts.size() == ns && j.mpart_ok.size() == ns;
             for (size_t k = 0; k < ns && have_msg; ++k) have_msg = j.mpart_ok[k] != 0;
@@ -21507,9 +21525,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // G10: the read stands at a piece boundary with nothing of it in flight (held reads are only held
                 // once their fed pieces landed and their queued ones were taken back): keep its part read.
                 std::vector<ConvCheckpoint> grid;
-                ConvCheckpoint msg, turn;
-                adm_keep_checkpoints(j, j.at, grid, msg, turn);
-                const int64_t kept = keep_stopped_read(b, j.r, j.resume, j.at, grid, &msg, &turn);
+                ConvCheckpoint root, msg, turn;
+                adm_keep_checkpoints(j, j.at, grid, root, msg, turn);
+                const int64_t kept = keep_stopped_read(b, j.r, j.resume, j.at, grid, &root, &msg, &turn);
                 if (kept == 0) {
                     sl.reading = false;
                     sl.ids.clear();
@@ -22108,6 +22126,19 @@ vs.d_skip_usage = gs.d_skip_usage;
                 j.msg_at = msg_on && j.turn_at > 0
                     ? strata::program::message_checkpoint_boundary(j.r.ids, j.resume, j.turn_at, o.turn_token) : -1;
             }
+            // 1.3.11 fix (#26): the root checkpoint's position - the solo path's read-side scan as it is
+            // (root_scan, root_boundary.hpp): a read that starts at token 0 looks for the end of the run of
+            // leading same-role turns below the turn cut, kept only at or past --prompt-cache-root.  The
+            // retention pin (checkpoint_at's root_length, conv_cache.hpp) reads the same switch, so the root
+            // this admission saves and the root the chain's retention pins are the same position.
+            // SAGUARO_CACHE_ROOT_RUN=0 falls back to the first-boundary scan - the switch's solo semantics.
+            static const bool root_run = [] {
+                const char* e = std::getenv("SAGUARO_CACHE_ROOT_RUN");
+                return e == nullptr || std::atoi(e) != 0;
+            }();
+            if (o.prompt_cache > 0 && j.resume == 0 && j.turn_at > 0)
+                j.root_at = strata::program::root_scan(j.r.ids.data(), j.r.ids.size(), o.turn_token,
+                                                       o.prompt_cache_root, j.turn_at, root_run);
             // The last tokens of a prompt go through the slot's windows with its last token, not through a prompt pass of
             // their own: what follows the turn checkpoint when one window holds it, or a whole read the lane would take.
             j.read_end = n - 1;
@@ -22125,7 +22156,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     ? strata::program::spread_grid_new(j.at, n, o.prompt_cache_every, ckpt_spread, held)
                     : strata::program::slot_grid_new(j.at, n, o.prompt_cache_every, slot_grid_buckets, held);
                 for (const int64_t gp : gnew)
-                    if (gp != j.msg_at && gp != j.turn_at && gp < j.read_end) j.grid_at.push_back(gp);
+                    if (gp != j.msg_at && gp != j.turn_at && gp != j.root_at && gp < j.read_end) j.grid_at.push_back(gp);
             }
             sl.cached = false;
             sl.partial = false;
@@ -22197,6 +22228,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     for (ConvCheckpoint& c : j.grid_ck)
                         if (!c.ids.empty() && (int64_t) c.ids.size() <= j.at) grid.push_back(std::move(c));
                     kept = keep_stopped_read(b, j.r, j.resume, j.at, grid,
+                                             j.have_root && (int64_t) j.root_ck.ids.size() <= j.at ? &j.root_ck : nullptr,
                                              j.have_msg && (int64_t) j.msg_ck.ids.size() <= j.at ? &j.msg_ck : nullptr,
                                              j.have_ck && (int64_t) j.turn_ck.ids.size() <= j.at ? &j.turn_ck : nullptr);
                 }
@@ -22474,6 +22506,37 @@ vs.d_skip_usage = gs.d_skip_usage;
                     return true;
                 };
                 if (j.read_end <= j.at) return true;   // (the slot's windows read it all: nothing was lent)
+                // 1.3.11 fix (#26): the root checkpoint first - the end of the run of leading same-role turns,
+                // as the solo read saves it (its cuts list root_at before message_at: a message boundary the
+                // root's cut has passed is skipped there, and so is it here).  Below the message boundary's
+                // 8,192-token floor this is the batch path's only system-prompt checkpoint (the fix for #26).
+                if (j.root_at > j.at) {
+                    if (!run(j.root_at)) return false;
+                    if (paused) return true;
+                    if (!sync_stages()) { err = "a device sync before the slot's root checkpoint failed"; return false; }
+                    const ConvSyncScope own(true, &writers);
+                    j.root_ck = ConvCheckpoint{};
+                    j.root_ck.ids.assign(ids.begin(), ids.begin() + j.root_at);
+                    j.root_ck.imgs = imgs_below(j.imgs, j.root_at);   // (a picture's key and grid: empty for a text read)
+                    bool rk_ok = true;
+                    for (size_t k = 0; k < n_st && rk_ok; ++k) {
+                        const strata::core::OnDevice on(k == 0 ? adm_main_dev : stages[k - 1]->dev);
+                        ConvCheckpoint part;
+                        part.ids = j.root_ck.ids;
+                        if (!checkpoint_save(k == 0 ? j.root_ck : part, *bslot_ss[k][(size_t) b], g)) {
+                            // #3350: as the message / turn checkpoints below - a copy out of memory only costs
+                            // the checkpoint; an unwell GPU still fails the read
+                            if (!checkpoint_failure_is_survivable()) { err = "saving the slot's root checkpoint failed"; return false; }
+                            std::fprintf(stderr, "saguaro serve: slot %d: root checkpoint at %lld skipped: its state could "
+                                                 "not be copied out (see above)\n", b, (long long) j.root_at);
+                            rk_ok = false;
+                            break;
+                        }
+                        if (k > 0) j.root_ck.stage_parts.push_back(std::move(part));
+                    }
+                    if (rk_ok) j.have_root = true;
+                    else j.root_ck = ConvCheckpoint{};
+                }
                 if (j.msg_at > j.at) {
                     if (!run(j.msg_at)) return false;
                     if (paused) return true;
@@ -22597,6 +22660,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         };
                         for (const ConvCheckpoint& c : sl.checks) deeper(c);
                         for (const ConvCheckpoint& c : j.grid_ck) deeper(c);
+                        if (j.have_root) deeper(j.root_ck);
                         if (j.have_msg) deeper(j.msg_ck);
                         if (j.have_ck) deeper(j.turn_ck);
                         if (land != nullptr) {
@@ -22617,6 +22681,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         for (ConvCheckpoint& c : j.grid_ck)
                             if (!c.ids.empty() && (int64_t) c.ids.size() <= kept) grid.push_back(std::move(c));
                         kept = keep_stopped_read(b, j.r, j.resume, kept, grid,
+                                                 j.have_root && (int64_t) j.root_ck.ids.size() <= kept ? &j.root_ck : nullptr,
                                                  j.have_msg && (int64_t) j.msg_ck.ids.size() <= kept ? &j.msg_ck : nullptr,
                                                  j.have_ck && (int64_t) j.turn_ck.ids.size() <= kept ? &j.turn_ck : nullptr);
                     }
@@ -22693,6 +22758,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.look0 = drive.d.cache_hits + drive.d.cache_admitted + drive.d.cache_refused;
             adm_seat(sl, j);
             for (ConvCheckpoint& c : grid) sl.checks.push_back(std::move(c));
+            if (j.have_root) sl.checks.push_back(std::move(j.root_ck));   // 1.3.11 fix (#26): the root the next new chat reuses
             if (j.have_msg) sl.checks.push_back(std::move(j.msg_ck));
             if (j.have_ck) sl.checks.push_back(std::move(j.turn_ck));
             sl.adm_log = true;
@@ -23291,6 +23357,27 @@ vs.d_skip_usage = gs.d_skip_usage;
                                                   int64_t pos0, int64_t chunk) {
                     rhb_slot(*jp, b, n, jp->t_read, lb, pos0, (long long) pass, (long long) passes, staged, chunk);
                 };
+                // 1.3.11 fix (#26): stage k's part of the root checkpoint, as it reaches it (the pieces end at
+                // root_at like they end at msg_at; a stage that could not copy its state out leaves the set
+                // incomplete, as for the message / turn / grid parts below)
+                if (j.root_at > j.resume && z == j.root_at && (int64_t) jp->rparts.size() == (int64_t) n_st)
+                    for (size_t k = 0; k < n_st; ++k)
+                        pj->on_stage_chunk.push_back([&, jp, k, b](int64_t done, std::string& err) -> bool {
+                            if (done != jp->root_at) return true;
+                            ConvCheckpoint& part = jp->rparts[k];
+                            ConvStreams w = stage_writers(k);
+                            const ConvSyncScope own(true, &w);
+                            part.ids.assign(jp->r.ids.begin(), jp->r.ids.begin() + jp->root_at);
+                            if (!checkpoint_save(part, *bslot_ss[k][(size_t) b], g)) {
+                                if (!checkpoint_failure_is_survivable()) { err = "saving the slot's root checkpoint failed"; return false; }
+                                std::fprintf(stderr, "saguaro serve: slot %d: root checkpoint part %zu skipped: its state could "
+                                                     "not be copied out (see above)\n", b, k);
+                                part = ConvCheckpoint{};
+                                return true;
+                            }
+                            jp->rpart_ok[k] = 1;
+                            return true;
+                        });
                 if (j.msg_at > j.resume && z == j.msg_at && (int64_t) jp->mparts.size() == (int64_t) n_st)
                     for (size_t k = 0; k < n_st; ++k)   // stage k's part of the message checkpoint, as it reaches it
                         pj->on_stage_chunk.push_back([&, jp, k, b](int64_t done, std::string& err) -> bool {
@@ -23373,6 +23460,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                 j.part_ok.assign(n_st, 0);
                 j.mparts.assign(n_st, ConvCheckpoint{});
                 j.mpart_ok.assign(n_st, 0);
+                j.rparts.assign(n_st, ConvCheckpoint{});   // 1.3.11 fix (#26): the root checkpoint's stage parts
+                j.rpart_ok.assign(n_st, 0);
                 j.gparts.clear();
                 j.gpart_ok.clear();
                 j.align_grid(P);
@@ -23383,9 +23472,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                     }
                 const bool ck = j.turn_at > j.at;
                 const bool mk = j.msg_at > j.at;
+                const bool rk = j.root_at > j.at;
                 std::vector<std::pair<int64_t, int64_t>> cuts;
                 for (int64_t a = j.at; a < j.read_end;) {
                     int64_t z = std::min(j.read_end, a + P);
+                    if (rk && a < j.root_at && z > j.root_at) z = j.root_at;
                     if (mk && a < j.msg_at && z > j.msg_at) z = j.msg_at;
                     if (ck && a < j.turn_at && z > j.turn_at) z = j.turn_at;
                     for (const auto& gpe : j.gparts)   // SAGUARO_SLOT_GRID: a piece ends at each grid position (ascending)
@@ -23446,9 +23537,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // #1620, batch side), and say so on the BRA line for the driver.
                     const int64_t done_at = std::max(j.resume, j.done_at.load());
                     std::vector<ConvCheckpoint> grid;
-                    ConvCheckpoint msg, turn;
-                    adm_keep_checkpoints(j, done_at, grid, msg, turn);
-                    const int64_t kept = keep_stopped_read(b, j.r, j.resume, done_at, grid, &msg, &turn);
+                    ConvCheckpoint root, msg, turn;
+                    adm_keep_checkpoints(j, done_at, grid, root, msg, turn);
+                    const int64_t kept = keep_stopped_read(b, j.r, j.resume, done_at, grid, &root, &msg, &turn);
                     if (kept == 0) end_slot();
                     std::fprintf(stderr, "saguaro batch: slot %d: its admission was cancelled during the read (%.0f ms)%s\n",
                                  b, j.read_ms,
@@ -23497,6 +23588,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                     msg_ck.msg_tail = true;
                     for (size_t k = 1; k < n_st; ++k) msg_ck.stage_parts.push_back(std::move(j.mparts[k]));
                 }
+                // 1.3.11 fix (#26): the root checkpoint, assembled the way the message / turn ones are
+                bool have_root = j.root_at > j.resume && j.rpart_ok.size() == n_st;
+                for (size_t k = 0; k < n_st && have_root; ++k) have_root = j.rpart_ok[k] != 0;
+                ConvCheckpoint root_ck;
+                if (have_root) {
+                    root_ck = std::move(j.rparts[0]);
+                    for (size_t k = 1; k < n_st; ++k) root_ck.stage_parts.push_back(std::move(j.rparts[k]));
+                }
                 std::vector<ConvCheckpoint> grid_new;   // SAGUARO_SLOT_GRID: the grid checkpoints whose parts are all there
                 for (auto& [gp, gparts] : j.gparts) {
                     const std::vector<char>& okv = j.gpart_ok[gp];
@@ -23524,6 +23623,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 sl.look0 = drive.d.cache_hits + drive.d.cache_admitted + drive.d.cache_refused;
                 adm_seat(sl, j);
                 for (ConvCheckpoint& c : grid) sl.checks.push_back(std::move(c));
+                if (have_root) sl.checks.push_back(std::move(root_ck));   // 1.3.11 fix (#26): the root the next new chat reuses
                 if (have_msg) sl.checks.push_back(std::move(msg_ck));
                 if (have_ck) sl.checks.push_back(std::move(turn_ck));
                 sl.adm_log = true;
@@ -23614,6 +23714,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     if (j == nullptr || waiting >= br_max) break;
                     const int64_t a = j->at;
                     int64_t z = std::min(j->read_end, a + P);
+                    if (j->root_at > a && z > j->root_at) z = j->root_at;   // (a piece ends at the root checkpoint too)
                     if (j->msg_at > a && z > j->msg_at) z = j->msg_at;   // (a piece ends at the message checkpoint too)
                     const bool ck = j->turn_at > a;
                     if (ck && z > j->turn_at) z = j->turn_at;
@@ -23649,6 +23750,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     if (j == nullptr) return;
                     const int64_t a = j->at;
                     int64_t z = std::min(j->read_end, a + P);
+                    if (j->root_at > a && z > j->root_at) z = j->root_at;   // (a piece ends at the root checkpoint too)
                     if (j->msg_at > a && z > j->msg_at) z = j->msg_at;   // (a piece ends at the message checkpoint too)
                     const bool ck = j->turn_at > a;
                     if (ck && z > j->turn_at) z = j->turn_at;
@@ -23780,6 +23882,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                                 j->part_ok.assign(n_st, 0);
                                 j->mparts.assign(n_st, ConvCheckpoint{});   // (SAGUARO_CACHE_MESSAGE_BOUNDARY)
                                 j->mpart_ok.assign(n_st, 0);
+                                j->rparts.assign(n_st, ConvCheckpoint{});   // (1.3.11 fix #26: the root checkpoint)
+                                j->rpart_ok.assign(n_st, 0);
                                 j->align_grid(P);
                                 for (const int64_t gp : j->grid_at)   // SAGUARO_SLOT_GRID (the feeders end a piece at each)
                                     if (gp > j->at) {
@@ -28044,16 +28148,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             }();
             const int64_t last_turn = turn_at;   // ckpt=0 drops the split there, the root is still looked for before it
             if (!req_ckpt) turn_at = -1;
+            // (root_scan, root_boundary.hpp: the same lines a batch admission's prompt read runs - the 1.3.11
+            // fix for #26 gave the batch path the same root save, through the same helper.)
             int64_t root_at = -1;
-            if (o.prompt_cache > 0 && o.turn_token >= 0 && o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0)) {
-                int64_t found = -1;
-                if (root_run)
-                    found = strata::program::leading_run_end(ids.data(), ids.size(), o.turn_token, last_turn);
-                else
-                    for (int64_t i = 1; i < last_turn; ++i)
-                        if (ids[(size_t) i] == o.turn_token) { found = i; break; }
-                if (found >= o.prompt_cache_root) root_at = found;
-            }
+            if (o.prompt_cache > 0 && (read_from == 0 || resumed_from0))
+                root_at = strata::program::root_scan(ids.data(), ids.size(), o.turn_token,
+                                                     o.prompt_cache_root, last_turn, root_run);
             static const bool message_checkpoint = [] {
                 const char* e = std::getenv("SAGUARO_CACHE_MESSAGE_BOUNDARY");
                 return e != nullptr && std::atoi(e) != 0;

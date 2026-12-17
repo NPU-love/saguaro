@@ -68,4 +68,33 @@ inline int64_t leading_run_end(const int64_t* ids, size_t n, int64_t turn_token,
     return -1;
 }
 
+/// The read-side root scan (generate.cpp), as one helper because the two call sites - the solo prompt read's
+/// root_at and a batch admission's prompt read (the 1.3.11 fix for #26: the batch path had no root checkpoint
+/// at all, so a system prompt under the message boundary's 8,192-token floor was re-read by every new chat) -
+/// need the same lines.
+///
+/// `ids` / `n`  the prompt's token ids, starting at its token 0 (the read-from-0 gate: the caller only scans
+///              when its read starts at token 0).
+/// `turn_token` the <|im_start|> token id.
+/// `min_root`   --prompt-cache-root: the position is kept only at or past it (a smaller system prompt is
+///              cheaper to read again than the extra checkpoint costs); <= 0: no root.
+/// `last_turn`  the request's last boundary - where the split (turn) checkpoint goes, so the root is looked
+///              for before it; <= 0: no root.
+/// `root_run`   the caller's SAGUARO_CACHE_ROOT_RUN (on by default): off, the first-boundary scan the root
+///              had before Strata #9729; on, leading_run_end - the end of the run of leading same-role turns.
+///
+/// The position, or -1 when no root is saved (invalid inputs, no boundary found, or the one found below
+/// `min_root`).  Pure and header-only like leading_run_end.
+inline int64_t root_scan(const int64_t* ids, size_t n, int64_t turn_token, int64_t min_root,
+                         int64_t last_turn, bool root_run) {
+    if (turn_token < 0 || min_root <= 0 || last_turn <= 0) return -1;
+    int64_t found = -1;
+    if (root_run)
+        found = leading_run_end(ids, n, turn_token, last_turn);
+    else
+        for (int64_t i = 1; i < last_turn; ++i)
+            if (ids[(size_t) i] == turn_token) { found = i; break; }
+    return found >= min_root ? found : -1;
+}
+
 } // namespace strata::program
