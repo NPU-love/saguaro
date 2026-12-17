@@ -2271,6 +2271,20 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(gpu_fake_expert_cache_segmented_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
   add_test(NAME gpu_fake_expert_cache_segmented_test COMMAND gpu_fake_expert_cache_segmented_test)
   set_tests_properties(gpu_fake_expert_cache_segmented_test PROPERTIES TIMEOUT 120)
+  # p3-binding-probe: the engine's remap self-test (runtime/mem/src/binding_selftest.cpp, the shared core in
+  # binding_selftest_core.hpp) + vmm.cpp run on gpu::fake - the 10-iteration map/checksum/unmap loop the load runs on
+  # a card, on CPU against the fake's capacity-accounted VMM (no GPU, no CUDA toolkit).  The fake's compat shim goes
+  # first on the include path so vmm.cpp and the self-test compile unchanged; the fake answers the VMM-support
+  # attribute with 1, so the probe's VMM condition holds and the self-test exercises the real map/unmap path.
+  add_executable(gpu_fake_binding_selftest_test
+    runtime/mem/tests/binding_selftest_fake_test.cpp
+    runtime/mem/src/binding_selftest.cpp
+    engines/qfn/src/core/vmm.cpp)
+  target_include_directories(gpu_fake_binding_selftest_test PRIVATE
+    src/gpu/fake/compat src/gpu/fake engines/qfn/include runtime/mem/include)
+  target_link_libraries(gpu_fake_binding_selftest_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME gpu_fake_binding_selftest_test COMMAND gpu_fake_binding_selftest_test)
+  set_tests_properties(gpu_fake_binding_selftest_test PROPERTIES TIMEOUT 120)
   # The planner's CLI and table test.  The planner library itself (maya_mem_planner -
   # runtime/mem/include/saguaro/mem/planner.hpp, namespace saguaro::mem) is defined above, out of this guard,
   # per PLAN-int-14b step 3 / ref/P3-BREAKDOWN.md Q3: the planner moved out of src/mem and is no longer
