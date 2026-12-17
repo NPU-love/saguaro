@@ -900,6 +900,7 @@ engines/qfn/tools/_paths.py	SAGUARO_GGUF_PY
 engines/qfn/tools/_paths.py	SAGUARO_INSTALL_DIR
 engines/qfn/tools/vision/strata_vision.cpp	SAGUARO_READ_AHEAD
 engines/qfn/tools/vision/strata_vision.cpp	SAGUARO_VISION_ARCH_CHECK
+models/fake/saguaro_fake.py	SAGUARO_FAKE_ADMIT_WHY
 saguaro.py	SAGUARO_DS4_DRAFTER
 saguaro.py	SAGUARO_DS4_SLOT_DIR
 saguaro.py	SAGUARO_ELASTIC_SLOTS
@@ -2227,6 +2228,9 @@ tools/card_tests/cardrun.py	SAGUARO_TEST_EXE
 tools/card_tests/test_port_batch.py	SAGUARO_ONE
 tools/check_non_linux.py	SAGUARO_GGML_DIR
 tools/ds4/concurrent_check.py	SAGUARO_API_KEY
+tools/gate/g0.py	SAGUARO_G0_KERNEL_CMD
+tools/gate/run.py	SAGUARO_CLOCK_CMD
+tools/gate/test_gate_run.py	SAGUARO_TEST_EXE
 tools/gen_env_switch_table.py	SAGUARO_X
 tools/hip/bench_prefill.py	SAGUARO_API_KEY
 tools/hip_syntax_check.py	SAGUARO_HIP_SYNTAX_ROCM
@@ -2257,6 +2261,7 @@ tools/test_setup_ds4.py	SAGUARO_DS4_INDEX_TC_SM75
 tools/test_setup_ds4.py	SAGUARO_DS4_NUMA_STAGE
 tools/test_setup_ds4.py	SAGUARO_DS4_RING_MB
 tools/test_setup_ds4.py	SAGUARO_VRAM_RESERVE_SETUP_MB
+tools/test_setup_hy4.py	SAGUARO_HY4_HOT
 tools/test_update_cli.py	SAGUARO_UPDATE_REEXEC
 tools/test_win_syntax_check.py	SAGUARO_WIN_SYNTAX
 tools/vision_cache_e2e.py	SAGUARO_TEST_ENCODER_TRACE
