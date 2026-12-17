@@ -720,7 +720,6 @@ struct HostPool {
     int64_t pages = 0, unit = 0;      // logical pages; pages per growth step
     int64_t page_size = 4;            // cells per page
     int dev = -1;
-    int node = -1;                    // the binding NUMA node (p3-host-arena: the arena adopts the runs on it)
     // P124e prefix mode: every array registered as ONE prefix [off, off + backed*per), its device base in d
     bool prefix = false;
     int64_t backed = 0;               // pages every array's prefix covers
@@ -888,7 +887,6 @@ int32_t host_pool_make(const std::vector<uint64_t>& per, int64_t pages, int64_t 
     const int bind_node = strata::core::numa_place_current_node();   // SAGUARO_NUMA_PLACE: the stage's node
     if (bind_node >= 0)
         (void) strata::platform::numa_bind(pool->base, (size_t) pool->total, bind_node, strata::platform::numa_place_mode() == 2);
-    pool->node = bind_node;
     // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): the pool's array runs are ADOPTED by the process
     // HostArena - the arena puts their DMA registration ahead of need (the ensure at slot_admit_fit's
     // tail, off the step), so the growth path's is_backed check finds the pages already pinned and
