@@ -51,6 +51,10 @@ import ram_budget as RB  # noqa: E402  (tools/) "RAM for Saguaro": the menu the 
 SWITCH_FILE = ".saguaro-switch.json"
 DELETE_FILE = ".saguaro-delete.json"
 LAST_GOOD = ".saguaro-last-good.json"       # what loaded successfully last: a failed load's page offers to start it
+UPDATE_BLOCKED = ".saguaro-update-blocked.json"    # --update's CTX-8 block (D-033): a config the new release's
+                                                   #  planner calls invalid stopped the update - the config, the
+                                                   #  shortfall and the choices, shown by /health (server.py's
+                                                   #  read_update_blocked) until an update completes
 CONTEXTS = [8192, 32768, 65536, 131072, 262144, 524288, 1048576]   # the setup's choices (a config's own size is
                                                                    #  offered too; GLM's menu reaches 1M since 1.2.5)
 DS4_CONTEXTS = [32768, 65536, 131072, 262144, 524288, 1048576]   # ... for DeepSeek (saguaro.py's DS4_CONTEXTS)

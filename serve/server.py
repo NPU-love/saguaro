@@ -11583,10 +11583,15 @@ class LoadState:
         self._advance_progress()     # (P125m: the progress the answer carries is the engine's own lines, read now)
         out = {"status": self.status, "model": self.model, "elapsed_s": int(time.time() - self.t0),
                "line": self.last_log_line(), "supervisor": self.supervisor,
-               "pct": self.pct, "step": self.step,
-               # (PLAN-build-stamp-1310 item 1: the engine's build stamp, from build/<target>.stamp - which tree
-               #  the loading engine was compiled from; None when there is none to show)
-               "engine_stamp": engine_build_stamp(config_path=self.config_path)}
+                "pct": self.pct, "step": self.step,
+                # (PLAN-build-stamp-1310 item 1: the engine's build stamp, from build/<target>.stamp - which tree
+                #  the loading engine was compiled from; None when there is none to show)
+                "engine_stamp": engine_build_stamp(config_path=self.config_path)}
+        # (CTX-8 / D-033: an update that stopped on a config the new release's planner calls invalid - saguaro.py's
+        #  --update writes the note, a completed update removes it; /health names the choice needed)
+        blocked = read_update_blocked()
+        if blocked:
+            out["update_blocked"] = blocked
         if self.status == "loading" and self.switching:
             out["switch"] = True      # (P125m: a page that shows the app keeps it on screen and says "loading <model>")
         if self.status == "failed":
@@ -11639,6 +11644,25 @@ def write_last_good(config_path, model=None) -> None:
     note = {"config": str(Path(config_path).resolve()), "time": time.time(), "model": model or ""}
     with contextlib.suppress(OSError):
         last_good_note_path().write_text(json.dumps(note), encoding="utf-8")
+
+
+def update_blocked_note_path() -> Path:
+    """Where --update's CTX-8 block note is (saguaro.py's UPDATE_BLOCKED, the folder's root - the same place as
+    the last-good note)."""
+    return ROOT / models.UPDATE_BLOCKED
+
+
+def read_update_blocked() -> dict | None:
+    """The CTX-8 / D-033 block /health shows: {"config", "shortfall", "choices"} - the update that stopped and
+    the choices it is waiting for (D-033: "the log and /health name the choice"); None when no update is blocked
+    (the note's absence, the usual state)."""
+    try:
+        note = json.loads(update_blocked_note_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(note, dict):
+        return None
+    return {"config": note.get("config"), "shortfall": note.get("shortfall"), "choices": note.get("choices")}
 
 
 def ends_on_failed_load(supervisor, exit_on_fail) -> bool:
