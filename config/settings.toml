@@ -47,7 +47,19 @@
 #   - the engine-env mechanism (the config's "env" block, --env): the ~2,424 env names are
 #     PLAN-p6-names-classify's, and no key here may come from env;
 #   - the install descriptors the server reads but no one turns (exe, args, cwd, installer, lib_dirs,
-#     arch, label, log).
+#     arch, label, log);
+#   - the QFN engine's own keys (batch_telemetry, effort_position, engine_ready_s, engine_silence_s,
+#     exit_save_timeout_s, expert_profile_save, expert_profile_save_every, gpu_order, hip_ordinal,
+#     pool_cores, repeatable, split_skip_if_fits, vram_segment_mib): the engine's operational and
+#     experimental knobs, read from the run config with the engine's own defaults; nothing in this tree's
+#     setup, server or app turns them (hand-edits only, the engine's docstrings own their semantics) -
+#     PLAN-p6-cfg7-completeness's scan;
+#   - the Turbo toggle's record (serve/models.py: turbo_enable writes the config's "turbo" - since,
+#     before, args, env, parallel, applied, one_at_a_time - and turbo_info / turbo_disable read it): the
+#     mechanism's state, not a setting; the turbo entry below is ARCH 4's availability/level form (DET-6);
+#   - the MCP server descriptors' own fields (command, args, env, cwd, url, type, headers - serve/mcp.py
+#     reads them off each server entry): mcp_servers is free, the subtables are the user's own;
+#   - the tokenizer extract's pre / vocab_size (saguaro.py's qwen4_tokenizer_step): not config keys at all.
 # ARCH 4's key list crosswalks onto today's as: model -> model_name (identity, kept out, above);
 # max_context, parallel, gpus, vram_cap_mib, ram_cap_mib, memory_mode, force_config,
 # ignore_machine_profile, drafting, vision, turbo below; session_dir / session_cap -> today's
@@ -197,6 +209,15 @@ replaces = ["layer_split"]
 rule = "PLAT-3"
 doc = "The layer split across several GPUs (PLAT-3): \"auto\" (the default - the engine's own shares) or the first layer of each later GPU's share, e.g. \"18\" or \"16,32\"; a hand-tuned split, kept by a setup again."
 
+[settings.user_args]
+type = "array"
+item_type = "string"
+default = []
+env = false
+replaces = ["user_args"]
+rule = "CFG-1"
+doc = "The engine options the person set by hand (strata_control/user_args.py): merged over the generated arguments at every start, the person's value winning a same-flag clash, so a setup run or the app rewriting \"args\" cannot undo them (#3216 #3215 #3270); empty (the default): none."
+
 # -------------------------------------------------------------------------- drafting and vision
 
 [settings.drafter]
@@ -210,12 +231,20 @@ doc = "How the model drafts (DRAFT-1): its own MTP block (the default), a DFlash
 
 [settings.drafting]
 type = "string"
-choices = ["auto", "measure", "on", "off"]
+choices = ["auto", "measure", "on", "off", "mtp", "dflash2"]
 default = "auto"
 env = false
-replaces = ["--drafting", "--no-speed-calibration"]
+replaces = ["--drafting", "--no-speed-calibration", "drafting"]
 rule = "DRAFT-1"
-doc = "Whether the drafter runs (DRAFT-1): auto - measured at the engine's start; measure - the speed calibration keeps it only if it is faster on this PC (the setup's default with --yes); on - draft with it; off - without it; on and off skip the measuring."
+doc = "Whether and how the drafter runs (DRAFT-1): the setup's auto - measured at the engine's start, measure - the speed calibration keeps it only if it is faster on this PC, on - draft with it, off - without it; the QFN engine reads the same config key with its own drafter choice (auto, mtp, dflash2 or off - strata_control/drafting.py's MODES; a value it does not know falls back to auto)."
+
+[settings.mtp]
+type = "bool"
+default = true
+env = false
+replaces = ["mtp"]
+rule = "DRAFT-1"
+doc = "The draft layer's switch as the QFN engine reads it (DRAFT-1): false - every start takes the draft layer's options out of the engine's arguments (the person's key: setup carries it over when it writes the config again, the app's Models settings write it); absent or true: on."
 
 [settings.vision]
 type = "table"
@@ -293,6 +322,27 @@ env = false
 rule = "MEM-12"
 doc = "true: QFN's elastic reader - the encoder stays down until a picture needs it and starts and ends with the pictures (QFN's picture reader class)."
 
+[settings.vision.elastic_mib]
+type = "int"
+min = 0
+env = false
+rule = "MEM-12"
+doc = "MiB the expert cache keeps free for the elastic encoder when a picture arrives (MEM-12's loan); absent: the engine's 2048 - the setup adds the engine's prompt reserve to it where it writes vram_elastic."
+
+[settings.vision.elastic_idle_s]
+type = "float"
+min = 0
+env = false
+rule = "MEM-12"
+doc = "The elastic encoder stops after this many seconds without a picture (its VRAM back at once); absent: the engine's 30."
+
+[settings.vision.elastic_keep_s]
+type = "float"
+min = 0
+env = false
+rule = "MEM-12"
+doc = "The encoder's weight files stay hot in the OS file cache this many seconds after it stops, so the next restart loads from RAM (the cheap-restart state); absent: the engine's 600; 0: off."
+
 # ------------------------------------------------------------------------- sessions and idle
 
 [settings.session_saves]
@@ -342,6 +392,14 @@ env = false
 replaces = ["--vram-reserve-mib"]
 rule = "MEM-10"
 doc = "VRAM in MiB the expert pool leaves free on each GPU for the driver, the desktop and other programs (MEM-10); \"auto\" (the default): the setup's per-card rule (512-3072 MiB by card, display and memory)."
+
+[settings.vram_elastic]
+type = "bool"
+default = false
+env = false
+replaces = ["vram_elastic"]
+rule = "MEM-12"
+doc = "true: the QFN engine starts with --vram-elastic and its segmented expert cache keeps room for the picture encoder (MEM-12's loan on the VRAM-command path - one NVIDIA card at parallel 1, where the batch slots have no room to give; NVIDIA only, the engine answers VRAM then); the setup writes it where that is the only lend path; false or absent: off."
 
 [settings.mmap_experts]
 type = "string"
@@ -429,6 +487,41 @@ env = false
 replaces = ["--mcp-config", "mcp_servers", "mcpServers"]
 rule = "CFG-1"
 doc = "MCP servers the web app's chat can use their tools from, Claude Desktop's shape (name -> {command, args, env} or {url}); --mcp-config names a JSON file whose servers win a name clash."
+
+[settings.mcp]
+type = "table"
+env = false
+replaces = ["mcp"]
+rule = "CFG-1"
+doc = "The MCP client's limits (serve/mcp.py's settings_from): the run config's optional \"mcp\" block; a key it does not know is ignored with a line, as today."
+
+[settings.mcp.timeout_s]
+type = "float"
+min = 0
+env = false
+rule = "CFG-1"
+doc = "Seconds a tool call may run before it gives up; the reader refuses 0 and below (a number of seconds greater than 0)."
+
+[settings.mcp.start_timeout_s]
+type = "float"
+min = 0
+env = false
+rule = "CFG-1"
+doc = "Seconds an MCP server may take to start before it is given up on; the reader refuses 0 and below."
+
+[settings.mcp.max_result_chars]
+type = "int"
+min = 1
+env = false
+rule = "CFG-1"
+doc = "A tool result's characters cap, 1 or more; the reader refuses 0 and below."
+
+[settings.mcp.max_rounds]
+type = "int"
+min = 1
+env = false
+rule = "CFG-1"
+doc = "Tool-call rounds one request may use, 1 or more; the reader refuses 0 and below."
 
 [settings.model_management]
 type = "bool"
