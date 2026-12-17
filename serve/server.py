@@ -83,7 +83,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import ds4_vision, errors, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, savings, turbo_live, turn_record  # noqa: E402
+from serve import ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, savings, turbo_live, turn_record  # noqa: E402
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -4244,6 +4244,11 @@ class Service:
                        # P124v: the engine-total figures are kept SEPARATE and labelled as such (the summed rate
                        #  of several chats at once is not one answer's or one read's speed - mangonel's peaks were)
                        "peak_decode_engine": None, "peak_prefill_engine": None}
+        # P5 item 8 (SCHED-7 / OBS-3): the per-rank expert ledger - VRAM expert hits, misses and bytes moved per rank,
+        # monotonic for the server's life.  Until P5 item 4 gives requests a rank, every request counts under rank 5
+        # (the ceiling's default); /metrics carries the table ("expert_ranks") and the sum across the ranks
+        # ("expert_totals"), and /metrics/prometheus the per-rank counter series.
+        self.expert_counters = expert_counters.ExpertCounters()
         # every prompt read as its own INTERVAL [stat, t_start, t_end, tokens, steps] (the drivers' read hooks fill
         # it): the window's count = in-progress reads' steps inside it + finished reads' tokens spread over their
         # overlap with it - a top-up lands ACROSS the read it belongs to, not in the window it happens to end in.
@@ -6693,6 +6698,11 @@ class Service:
         return {"engine": engine, "live": live, "tiers": tiers, "gpu_map": self._gpu_map(cards),
                 "mem": mem_ledger.section(getattr(self.engine, "info", None)),   # (P2 item 5: the ledger per owner;
                 #  None until the engine reports - every build before the ledger's says nothing)
+                # P5 item 8 (SCHED-7 / OBS-3): the per-rank expert ledger - hits / misses / bytes per rank (monotonic),
+                # and the sum across the ranks (the per-rank table adds up to it).  Every request counts under rank 5
+                # until P5 item 4 gives requests theirs.
+                "expert_ranks": self.expert_counters.snapshot(),
+                "expert_totals": self.expert_counters.totals(),
                 "context": self._engine_context(convs),   # (the engine's Context panel: PLAN-context-panel)
                 "requests": hist[::-1][:None if all_requests else 12],
                 "requests_kept": len(hist), "totals": totals, "loop_guard": guard, "hardware": hw,
@@ -6830,6 +6840,19 @@ class Service:
             out += ("# HELP saguaro_mem_bytes Bytes the engine's memory ledger holds for an owner on a device "
                     "(the load line's table, in bytes)\n# TYPE saguaro_mem_bytes gauge\n")
             out += "".join(f"{sample} {value}\n" for sample, value in mem_rows)
+        # P5 item 8 (SCHED-7 / OBS-3): the per-rank expert counters - hits, misses and bytes moved per rank, monotonic.
+        # One HELP/TYPE block per figure, then one sample per rank that has a count (saguaro_expert_*_total{rank}).
+        # Absent until a request has been counted (rank 5 until P5 item 4 gives requests theirs).
+        expert_rows = self.expert_counters.ledger_rows()
+        if expert_rows:
+            for figure, idx, help_text in (("hits", 1, "VRAM expert cache hits per rank since server start"),
+                                           ("misses", 2, "Expert asks the VRAM cache did not have, per rank, since "
+                                                         "server start"),
+                                           ("bytes", 3, "Expert bytes moved per rank since server start")):
+                out += (f"# HELP saguaro_expert_{figure}_total {help_text}\n"
+                        f"# TYPE saguaro_expert_{figure}_total counter\n")
+                out += "".join(f'saguaro_expert_{figure}_total{{rank="{row[0]}"}} {row[idx]}\n'
+                               for row in expert_rows)
         return out
 
     def v1_status(self) -> dict:
@@ -8671,6 +8694,10 @@ class Service:
                     book = (len(ids), last.get("reused") or 0, n)
                     t["prompt_ms"] += last.get("prompt_ms") or 0.0
                     t["decode_ms"] += last.get("decode_ms") or 0.0
+                    # P5 item 8 (SCHED-7): this request's expert hits / misses / bytes into the per-rank ledger.  No
+                    # request carries a rank until P5 item 4, so stat.rank is absent and it counts under rank 5 (the
+                    # default); once item 4 gives requests theirs, the same line counts each under its own rank.
+                    self.expert_counters.record_request(last, rank=getattr(stat, "rank", None))
                     fresh = getattr(self.engine, "last", None)
                     if fresh is not None and fresh is not before:      # the engine's clock for THIS request
                         timings = request_timings(len(ids), n, last)
