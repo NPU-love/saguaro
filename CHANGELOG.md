@@ -32,6 +32,11 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   `SAGUARO_GEMM_AUTOTUNE`'s prompt buckets are the per-size place. Flash-Next's 2560-column thresholds are
   unchanged; `SAGUARO_DENSE_F32=0` or `SAGUARO_SM61_DEFAULTS=0` still turns the route off; `gemm_f32_parity`'s
   Qwen4 shape set carries the new first T per shape.
+- **Tesla P40 (sm_61): `SAGUARO_TSUM` is on by default (issue #16).** The decode kernels' transposed warp sums, already
+  a default on Strix Halo, measured on 2 x P40 (Qwen4 UD-Q6_K, all experts in VRAM, 3 rotated rounds): writing
+  +0.4 to +1.8 %, 4 chats at once +4.5 %, prompt reads flat. The sums run in another order, so a few answers can
+  differ (6 of 620 short answers in that test, the same score). `SAGUARO_TSUM=0` or `SAGUARO_SM61_DEFAULTS=0` turns
+  it off.
 - **Tesla P40 (sm_61): the defaults table no longer turns on the dense Q8_0 one-row GEMV rule
   (`SAGUARO_SM75_Q8ROWS1`, issue #16).** The rule - sm_86's one row per block for the dense Q8_0 GEMVs at
   `n_out >= 2048` - went into the sm_61 table in 1.3.10 marked not yet measured on a P40. The reporter's A/B on
