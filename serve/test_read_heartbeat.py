@@ -431,11 +431,11 @@ class EngineSideContract(unittest.TestCase):
         if engine_lines.compiler() is None:
             self.skipTest("a host C++ compiler is needed")
         cpp = (ROOT / "engines" / "qfn" / "src" / "program" / "generate.cpp").read_text(encoding="utf-8")
-        rhb_print = engine_lines.between(cpp, "auto rhb_print = [&](", "std::fflush(stdout);\n        };")
-        b0 = cpp.index('"RHB rid=0 stage=%s done=%lld')          # (the batch slot's beat: its printf backs up to std::printf()
-        batch = engine_lines.between(cpp, "std::printf(", "adm_stage_ms(j), (long long) pos0, (long long) chunk, b);",
-                                     cpp.rfind("std::printf(", 0, b0))
-        brp = engine_lines.between(cpp, 'std::printf("BRP %d %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f '
+        rhb_print = engine_lines.between(cpp, "auto rhb_print = [&](", "ms, stage_ms, pos0, chunk);\n        };")
+        b0 = cpp.index('"RHB rid=0 stage=%s done=%lld')          # (the batch slot's beat: its printf backs up to the writer call)
+        batch = engine_lines.between(cpp, "strata::platform::protocol_printf(", "adm_stage_ms(j), (long long) pos0, (long long) chunk, b);",
+                                     cpp.rfind("strata::platform::protocol_printf(", 0, b0))
+        brp = engine_lines.between(cpp, 'strata::platform::protocol_printf("BRP %d %lld %lld %.0f %.1f new_read=%lld read_ms=%.1f '
                                         'stage_ms=%.1f\\n", b,', "j.read_ms + ms, adm_stage_ms(j));")
         fixture = r'''
 #include <algorithm>
@@ -443,6 +443,7 @@ class EngineSideContract(unittest.TestCase):
 #include <cstdio>
 #include <cstdint>
 #include <mutex>
+#include <strata/platform/protocol_out.hpp>   // (the engine's own writer: before protocol_init() it writes fd 1, the captured stdout)
 using Clock = std::chrono::steady_clock;
 std::mutex rhb_mu;
 long long rhb_rid = 0;
@@ -469,7 +470,7 @@ BRP
     return 0;
 }
 '''.replace("RHBPRINT", rhb_print).replace("BATCH", batch).replace("BRP", brp)
-        run = engine_lines.run_fixture(fixture)
+        run = engine_lines.run_fixture(fixture, includes=(ROOT / "engines" / "qfn" / "include",))
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout.splitlines(), [
             "RHB rid=5 stage=read done=2048 new=4096 reused=100 pass=3/7 ms=900 stage_ms=12 pos0=0 chunk=256",

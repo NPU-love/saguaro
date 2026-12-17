@@ -138,14 +138,15 @@ class Qwen4LiveReadRate(unittest.TestCase):
             self.skipTest("a host C++ compiler is needed")
         src = (ROOT / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
         b0 = src.index('"RHB rid=0 stage=%s done=%lld')
-        batch = engine_lines.between(src, "std::printf(",
+        batch = engine_lines.between(src, "strata::platform::protocol_printf(",
                                      "adm_stage_ms(j), (long long) pos0, (long long) chunk, b);",
-                                     src.rfind("std::printf(", 0, b0))
+                                     src.rfind("strata::platform::protocol_printf(", 0, b0))
         fixture = r'''
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdint>
+#include <strata/platform/protocol_out.hpp>   // (the engine's own writer: before protocol_init() it writes fd 1, the captured stdout)
 using Clock = std::chrono::steady_clock;
 struct FakeProg { long long done() const { return 1234; } };
 struct FakeJob { FakeProg prog; long long resume = 100; double read_ms = 900.0; };
@@ -162,7 +163,7 @@ BATCH
     return 0;
 }
 '''.replace("BATCH", batch)
-        run = engine_lines.run_fixture(fixture)
+        run = engine_lines.run_fixture(fixture, includes=(ROOT / "engines" / "qfn" / "include",))
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout.strip(),
                          "RHB rid=0 stage=stage done=1234 new=1948 reused=100 pass=3/7 ms=900 stage_ms=12 "

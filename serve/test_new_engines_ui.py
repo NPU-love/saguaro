@@ -447,10 +447,11 @@ class Hy4KvBytesToken(unittest.TestCase):
         real start loop below reads into engine.info and the Monitor sizes with."""
         if engine_lines.compiler() is None:
             self.skipTest("a host C++ compiler is needed")
-        info = engine_lines.between(HY4_SRC, 'std::printf("INFO engine=hy4 engine_kind=hy4 model=Hy4-flash ctx=%lld',
+        info = engine_lines.between(HY4_SRC, 'maya::platform::protocol_printf("INFO engine=hy4 engine_kind=hy4 model=Hy4-flash ctx=%lld',
                                     "(long long) m.kv_bytes_token());")
         fixture = r'''
 #include <cstdio>
+#include <maya/platform/protocol_out.hpp>   // (the engine's own writer: before protocol_init() it writes fd 1, the captured stdout)
 struct FakeModel {
     long long max_ctx() const { return 131072; }
     bool has_mtp() const { return false; }
@@ -652,10 +653,10 @@ class Ds4PauseWords(unittest.TestCase):
     def test_the_words_of_the_ready_line_are_the_ones_ds4_prints(self):
         # the READY lines: `pause` and `keepread` together, both on the keep_read switch, solo and multi
         self.assertIn('const char* const pause_word = keep_read ? " pause" : "";', DS4_SRC)
-        self.assertIn('std::printf("READY %lld stop%s multi=%d%s\\n", (long long) m.max_context(), pause_word, '
+        self.assertIn('maya::platform::protocol_printf("READY %lld stop%s multi=%d%s\\n", (long long) m.max_context(), pause_word, '
                       'm.seq_count(), keep_word);', DS4_SRC)
-        self.assertIn('std::printf("READY %lld stop%s%s\\n", (long long) m.max_context(), pause_word, keep_word);',
-                      DS4_SRC)
+        self.assertIn('maya::platform::protocol_printf("READY %lld stop%s%s\\n", (long long) m.max_context(), '
+                      'pause_word, keep_word);', DS4_SRC)
         # the usage lines learned the word
         self.assertIn("STOP, PAUSE, QUIT\\n", DS4_SRC)
         self.assertIn("(GEN, GENI, STOP, PAUSE and QUIT)\\n", DS4_SRC)
@@ -1044,8 +1045,8 @@ class Mm3PauseWords(unittest.TestCase):
     def test_the_words_of_the_ready_line_are_the_ones_mm3_prints(self):
         # the READY lines: `pause` and `keepread` always together (neither keep nor pause has a switch here - no
         # word lies), solo and multi
-        self.assertIn('std::printf("READY %d stop pause keepread\\n", m.max_ctx());', MM3_SRC)
-        self.assertIn('std::printf("READY %d stop pause multi=%d keepread\\n", m.max_ctx(), N);', MM3_SRC)
+        self.assertIn('maya::platform::protocol_printf("READY %d stop pause keepread\\n", m.max_ctx());', MM3_SRC)
+        self.assertIn('maya::platform::protocol_printf("READY %d stop pause multi=%d keepread\\n", m.max_ctx(), N);', MM3_SRC)
         # the usage lines learned the word
         self.assertIn("STOP, PAUSE, QUIT\\n", MM3_SRC)
         self.assertIn("(GEN, GENI, STOP, PAUSE and QUIT)\\n", MM3_SRC)
@@ -1065,7 +1066,7 @@ class Mm3PauseWords(unittest.TestCase):
         self.assertIn("request %d paused at %zu of %zu prompt tokens", MM3_SRC)
         # the KV streaming and the saved conversations ride on as today: the streamed rows' INFO fields, the slot
         # dir read in both loops, and neither path gained a pause-dependent branch
-        self.assertIn('std::printf(" kv_resident=%d", st0.kv_ring);', MM3_SRC)
+        self.assertIn('maya::platform::protocol_printf(" kv_resident=%d", st0.kv_ring);', MM3_SRC)
         self.assertEqual(MM3_SRC.count('::mm3::env("MM3_SLOT_DIR")'), 2)   # (solo's and --parallel's)
         self.assertIn("saved conversations (SAGUARO_MM3_SLOT_DIR, every conversation the engine runs", MM3_SRC)   # (M2: streamed or resident, solo or --parallel)
 
