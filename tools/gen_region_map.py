@@ -59,7 +59,7 @@ MANIFEST: list[tuple[str, str, str]] = [
     ("R14", "Drive", "struct"),
     ("R15", "drive_pool", "func"),
     ("R16", "StageServe", "struct"),
-    ("R17", "GpuStage", "struct"),            # the biggest shared struct (1954-1986)
+    ("R17", "GpuStage", "struct"),            # the biggest shared struct (1954-1977)
     ("R18", "mem_sample", "func"),
     ("R19", "drive_read_gbps", "func"),
     ("R20", "g_req_vram_free_mib", "lit"),    # a file-scope global

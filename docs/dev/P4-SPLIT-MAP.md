@@ -85,7 +85,7 @@ the split; "split" notes whether P4 must break it into per-unit pieces (the big 
 | Struct / state | Range (this base) | Fields (abridged) | Today's home | Owner after P4 | Split? |
 |---|---|---|---|---|---|
 | `Options o` | 684-1114 (~430 lines, ~200 fields) | pack, tokens, max_new, max_context, greedy/seed/top_k/top_p/temperature, rope_*, native_*, ple_*, kv_*, dump_*, pool_*, split/layer-split, expert-cache, session, serve, turbo, batch, draft | `main()` local | `config/` (typed `Settings`/`ModelConfig` seed) + `app/` (the CLI parse) | yes: split into `config::Settings` (typed, validated) from `app::CliFlags`; the ~320 `getenv` reads move to `config/` (P6 classifies the names) |
-| `GpuStage` | 1954-1986 | dev, lb/le, pcie_frac, link_gbps, `WeightTable wt`, `NativeDense`, `NativeHead head`, `SessionState ss`, stream, `ExpertCache cache`, profile, d_res/d_ram/d_skip_usage/d_turbo_stats, `Verifier ver`/`ver_b`, `Prefill sp`, adapt stream/ev/live, mrope | file scope (anon ns) | `model/` (wt/dense/head/ss/sp) + `experts/` (cache/profile/d_res/d_ram) + `exec/` (stream/ver/adapt) | **yes - the biggest**: one struct today spans four units; P4 splits it into `model::Stage`, `experts::StageResidency`, `exec::StageExec` |
+| `GpuStage` | 1954-1977 | dev, lb/le, pcie_frac, link_gbps, `WeightTable wt`, `NativeDense`, `NativeHead head`, `SessionState ss`, stream, `ExpertCache cache`, profile, d_res/d_ram/d_skip_usage/d_turbo_stats, `Verifier ver`/`ver_b`, `Prefill sp`, adapt stream/ev/live, mrope | file scope (anon ns) | `model/` (wt/dense/head/ss/sp) + `experts/` (cache/profile/d_res/d_ram) + `exec/` (stream/ver/adapt) | **yes - the biggest**: one struct today spans four units; P4 splits it into `model::Stage`, `experts::StageResidency`, `exec::StageExec` |
 | `BSlot` | 16611-16665 | active/stop, x, draft[]/n_draft, p, produced/max_new, t0, `ids`+cached/cvec/img/imgs, `checks` (ConvCheckpoint[]), partial/tainted, lane_* (fast lane), adm_* (admission timing), cache0/look0/draft_acc/draft_off, `Turbo turbo` | `main()` local (serve scope) | `conv/` (the conversation record: ids/checks/imgs/turbo) + `sched/` (the row: active/stop/x/p/produced/draft) | **yes**: split into `conv::Record` + `sched::Row`; today one struct is both the conversation's cache and the scheduler's row |
 | `strata::core::SessionState ss` (+ `bslot_ss`) | 5403 (solo), 7077 (`bslot_ss`) | K/V, GDN, indexer, turbo_drop/turbo_skip, block | `strata::core` (library) | `conv/` (conversation state) over `model/` | no (already a library type); P4 moves the glue that fills/copies it |
 | `StageServe` | 1808-1905 | pool, vers[], drives[], cores, host_works, tasks, stop/serving/waiting, ready, mu/cv/th, group | file scope (anon ns) | `exec/` (the CPU-lane serve thread) | no |
@@ -160,8 +160,8 @@ section table, out of id order, and the tool's MANIFEST and its test's pin carry
 | R14 | 1637-1806 | the `StageServe` fwd decl (1637) + the Drive comment (1638), `Drive` (1639), `SplitDrive` (1706) | exec/ | jobs, host_res, pool, stage | CPU-lane drive | - |
 | R15 | 1651-1798 | `drive_pool`, `drive_pool_multi`, `drive_fold`, `drive_sync`, `drive_pool_stage`, `drive_pool_split` (1651-1798) | exec/ | Drive, expert jobs | the CPU-lane pool serve | - |
 | R16 | 1807-1953 | `StageServe` (1808), `StagePools` (1906) | exec/ | pool, vers, drives, cores, thread | the stage serve threads | - |
-| R17 | 1954-1986 | `GpuStage` (1954) | model/+experts/+exec (split) | see 4.1 | the per-GPU stages | - |
-| R18 | 1987-2042 | `MemSample` (1987), `mem_sample` (1990) | platform/ | host-memory reading | RAM guard, pressure | foreign-pressure |
+| R17 | 1954-1977 | `GpuStage` (1954; the struct closes at 1977 - the review's N1: 1978-1986 was swallowed by the stated end) | model/+experts/+exec (split) | see 4.1 | the per-GPU stages | - |
+| R18 | 1978-2042 | `ram_note` (1981, host-memory telemetry - the review's N1: it belonged to no region; platform/ beside the MemSample it reads), `MemSample` (1987), `mem_sample` (1990) | platform/ | host-memory reading | RAM guard, pressure | foreign-pressure |
 | R19 | 2043-2203 | `file_tier_activity` (2043), `disk_wait_thread_count` (2090), `stage_text` (2108), `on_rotational_disk` (2123), `disk_wait_threads` (2143), `drive_read_gbps` (2174), `launch_blocking` (2193) | platform/ | disk/IO probes | the file expert tier, read pacing | - |
 | R20 | 2204-2266 | `g_req_vram_free_mib` (2204), `kVramSafeMib` (2207) | mem/ | atomic VRAM free | the serve VRAM beat, alloc floor | foreign-pressure |
 | R21 | 2209-2387 | `stall_report` (2209), `mem_mark` (2267), `adapt_nowait/lag/overlap/evict_sync` (2286-2333), `res_check` (2333), `res_patch_pairs` (2356), `res_pairs_alloc` (2368) | obs/ + experts/ | stall report; residency check | the watchdog; the residency table | - |
@@ -367,7 +367,7 @@ G0 per move where flags are unchanged, G1 + G3 per 3-4 moves where they are not.
 1. **R54 + R55 + R57 - the give-way / slot-fit / admit / grow zone (G:17342-18625).** Both p3-grow-path and
    p3-foreign-pressure edit it; it is the memory hot path (G3-sensitive); `give_floor` and the refusal texts here are
    slated for deletion. The last, most-collaborative moves (M15-M17).
-2. **R17 `GpuStage` (1954-1986) + R51 `BSlot` (16611-16665).** The two big shared structs that span four units
+2. **R17 `GpuStage` (1954-1977) + R51 `BSlot` (16611-16665).** The two big shared structs that span four units
    (model/experts/exec and conv/sched). Splitting them is a *change*, not a move - it needs its own commit after the
    move, and it touches every region that captures them.
 3. **R76 the main serve loop (24593-25385).** The dispatch hub; p3-delete-solo (BGEN->GEN), p3-displace-policy and

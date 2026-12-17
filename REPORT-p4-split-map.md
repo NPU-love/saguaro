@@ -41,7 +41,7 @@ No engine code moved. `serve/qfn_engine.py` untouched (the generator rule is moo
 
 - 31,411 lines; `main()` is 3289-31410 (~28.1K lines). 396 named lambdas in `main()`, 204 flags, ~320 `getenv`.
 - The anonymous namespace (241-3288) holds the free helpers (~60 functions), the file-scope types
-  (`Options` 684-1114, `Turbo` 1527, `Drive`/`SplitDrive`, `StageServe`/`StagePools`, `GpuStage` 1954-1986,
+  (`Options` 684-1114, `Turbo` 1527, `Drive`/`SplitDrive`, `StageServe`/`StagePools`, `GpuStage` 1954-1977,
   `CheckpointPool`, `StageThreads`) and the file-scope globals (`g_turbo_*`, `g_req_vram_free_mib`, `kVramSafeMib`,
   `g_last_h2d_gbps`, `g_warm_thr`, `g_vl_slot_backed`).
 - ARCH's own counts (31,038 lines, `main()` 3282, 438 lambdas) are an older base; every range in the map is
@@ -73,7 +73,7 @@ The single most collaborative and most speed-sensitive zone. Why it is riskiest:
 - **The give-way order is pinned** (MEM-7 / D-002, `giveway_order_test`). A move that reorders or re-times a give can
   break the pin or the `mem.give{...}` log contract.
 
-### 4.2 R17 `GpuStage` (1954-1986) + R51 `BSlot` (16611-16665) - the two structs that must split
+### 4.2 R17 `GpuStage` (1954-1977) + R51 `BSlot` (16611-16665) - the two structs that must split
 
 - **A split is a change, not a move.** PLAN-migration P4 item 1: "moves separate from changes." `GpuStage` spans four
   units (model: `wt`/`dense`/`head`/`ss`/`sp`; experts: `cache`/`profile`/`d_res`/`d_ram`; exec: `stream`/`ver`/
