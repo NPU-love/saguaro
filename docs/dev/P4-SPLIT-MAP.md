@@ -3,7 +3,7 @@
 PLAN-p4-split-map deliverable 1 (+ deliverable 3, the state-struct list, section 4). **Analysis only - no engine code
 moves in this job.** Base: `int-14b` (`8136ddd990`). Host: mortar. CPU only.
 
-`generate.cpp` at this base is **31,411 lines**; `main()` is **3289-31410** (~28.1K lines, 396 named lambdas, 204
+`generate.cpp` at this base is **31,410 lines**; `main()` is **3289-31410** (~28.1K lines, 396 named lambdas, 204
 flags, ~320 `getenv`). ARCH's own count (31,038 lines, `main()` 3282-EOF, 438 lambdas) is an older base; every line
 range here is **at this base** and is re-anchored by `tools/gen_region_map.py` (deliverable 2) as the file moves.
 
@@ -383,7 +383,7 @@ G0 per move where flags are unchanged, G1 + G3 per 3-4 moves where they are not.
   untracked on the P3 branches). `ref/P3-JOBS.md` is reconstructed from `ref/PLAN-migration.md` P3 + the P3 branch
   REPORTs/commits. The manager should confirm the job names and the collision ranges against the real plans.
 - **ARCH's line cites are an older base** (31,038 lines; `main()` 3282). Every cite here is re-anchored at this base
-  (31,411 lines; `main()` 3289); `tools/gen_region_map.py` re-finds the anchors as the file moves.
+  (31,410 lines; `main()` 3289); `tools/gen_region_map.py` re-finds the anchors as the file moves.
 - **The 396 named lambdas are grouped into 91 regions** (R85-R91 added by the review's F1 fix to close the coverage
   gaps). A few small helpers share a region with a note; a move may split a region if its unit assignment forces it
   (the map is a planning tool, not a cage).

@@ -39,7 +39,7 @@ No engine code moved. `serve/qfn_engine.py` untouched (the generator rule is moo
 
 ## 3. The shape of generate.cpp at this base (what the map is built on)
 
-- 31,411 lines; `main()` is 3289-31410 (~28.1K lines). 396 named lambdas in `main()`, 204 flags, ~320 `getenv`.
+- 31,410 lines; `main()` is 3289-31410 (~28.1K lines). 396 named lambdas in `main()`, 204 flags, ~320 `getenv`.
 - The anonymous namespace (241-3288) holds the free helpers (~60 functions), the file-scope types
   (`Options` 684-1114, `Turbo` 1527, `Drive`/`SplitDrive`, `StageServe`/`StagePools`, `GpuStage` 1954-1977,
   `CheckpointPool`, `StageThreads`) and the file-scope globals (`g_turbo_*`, `g_req_vram_free_mib`, `kVramSafeMib`,
@@ -182,7 +182,7 @@ executor, not this prep job.
 3. **`Options o` is read by nearly every region.** M1 (`config/`) must land first and cleanly, or every later move
    re-plumbs the options read. The ~320 `getenv` reads move to `config/` in P4 without classifying the names - the
    classification is P6's job (D-005, `names.csv`).
-4. **ARCH's line cites are an older base** (31,038 lines; `main()` 3282). The map re-anchors at this base (31,411;
+4. **ARCH's line cites are an older base** (31,038 lines; `main()` 3282). The map re-anchors at this base (31,410;
    `main()` 3289); `tools/gen_region_map.py` re-finds the anchors as the file moves, but the manifest in the tool is
     a copy of the map's anchors - if the map's anchors change, change the manifest with them (the test pins R01-R91).
 5. **The solo path's fate.** The map sequences it last (M20) pending `p3-delete-solo`. If the deletion does not land
