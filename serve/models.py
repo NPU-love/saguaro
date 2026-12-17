@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # (the families/ descriptors at the root)
 import config_names  # noqa: E402  (tools/) the config name family: saguaro-<model>.json, the old maya- one found too
 import data_folders  # noqa: E402  (tools/) the data folder beside the project: saguaro-data, else Saguaro-data, else
 #  Maya-data, else saguaro-data (the one rule; models_dirs lists every one that exists for the leftover scan)
@@ -123,8 +124,8 @@ LING_KV = ("f16", "q8")                                           # saguaro-ling
 ONE_AT_A_TIME = {"hy4": "Answers at once: Hy4-Flash answers one request at a time for now"}
 IK2_KV = ("f16", "fp8")                                           # saguaro-ik2's SAGUARO_IK2_KV (f16: its own)
 IK2_OTHER_ENV = re.compile(r"^SAGUARO_(?:GLM|MM3|DS4)_")         # another engine's settings: not added to its configs
-import ik2_fit as IK2F  # noqa: E402  (tools/) where drafting runs: the setup's own rules
-import ling_fit as LINGF  # noqa: E402  (tools/) Ling-3.2-air: the cache's rows, where they are read from
+from families import ik2 as IK2F  # noqa: E402  where drafting runs: the family descriptor's own rules
+from families import ling as LINGF  # noqa: E402  Ling-3.2-air: the cache's rows, where they are read from
 
 
 def ik2_draft_of(args: list) -> str:

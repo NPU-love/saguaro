@@ -453,7 +453,7 @@ class SetupOneCardCheck(unittest.TestCase):
         kw.setdefault("shown", "Qwen4-35B-A3B-UD-Q4_K_XL")
         kw.setdefault("par", 2)
         kw.setdefault("ctx", 262144)
-        kw.setdefault("kv_bytes", 10560)           # (Qwen4-35B-A3B: 10 QSA layers x 1,056 B, qwen4_fit)
+        kw.setdefault("kv_bytes", 10560)           # (Qwen4-35B-A3B: 10 QSA layers x 1,056 B, families.qwen4)
         kw.setdefault("n_cards", 1)
         kw.setdefault("env", {})
         return kw

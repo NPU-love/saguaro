@@ -56,7 +56,7 @@ WORLD_QFN = {"__CUDA_ARCH__": "610", "SAGUARO_PRE75_BUILD": "1"}   # (strata's P
 WORLD_LING = {"__CUDA_ARCH__": "610", "MAYA_DS4_IQ_ONLY": "1", "DS4_IQ_MIN_FORMS": "1",
               "MAYA_LING_SWIGLU": "1"}   # (saguaro-ling and its CUDA tests' target_compile_definitions)
 WORLD_DS4 = {"__CUDA_ARCH__": "610"}   # (maya-ds4's Pascal pass defines nothing on the command line, 1.2.8 P3)
-# the sm_60 (Tesla P100, GP100) pass of the engines offered on compute capability 6.0 (qfn_fit / ik2_fit MIN_CC 60):
+# the sm_60 (Tesla P100, GP100) pass of the engines offered on compute capability 6.0 (families.qfn / families.ik2 MIN_CC 60):
 # besides the sm_70+ list, a raw __dp4a (6.1+) is an offender there - go through STRATA_DP4A (dp4a.hpp's VMAD form)
 WORLD_QFN60 = {"__CUDA_ARCH__": "600", "SAGUARO_PRE75_BUILD": "1"}
 WORLD_IK2_60 = {"__CUDA_ARCH__": "600", "SAGUARO_IK2_PASCAL": "1"}

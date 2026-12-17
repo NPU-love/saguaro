@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 import saguaro as maya  # noqa: E402
 import maya_quants as Q  # noqa: E402
-import ik2_fit as F  # noqa: E402
+from families import ik2 as F  # noqa: E402
 from tools import engine_lines  # noqa: E402
 
 

@@ -20,7 +20,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
 import saguaro as maya  # noqa: E402
 import maya_quants as Q  # noqa: E402
-import qwen4_fit as F  # noqa: E402
+from families import qwen4 as F  # noqa: E402
 try:
     import qwen4_dayone as D  # noqa: E402
 except ModuleNotFoundError as _e:      # (regex, via strata_tokenizer: without it this module fails to import)

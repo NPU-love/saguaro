@@ -166,7 +166,7 @@ class Backend(unittest.TestCase):
         self.assertIn("integrated GPU: not supported", why)
 
     def test_two_gpus_refused(self):
-        import ik2_fit as F
+        from families import ik2 as F
         self.assertIn("one GPU", F.unsupported("intel", 2, []))
         self.assertIsNone(F.unsupported("intel", 1, []))
         self.assertIsNone(F.unsupported("intel", 0, []))

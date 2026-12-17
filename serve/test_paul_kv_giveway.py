@@ -381,7 +381,7 @@ class LoadTimePlan(unittest.TestCase):
     def test_qwen4_fits_price_the_expert_rooms_give_way(self):
         """qwen4_fit.fit carries the card's expert room (the auto-sized cache's size - what the engine's give
         path may evict experts for): the number the setup check prices above reads from it."""
-        import qwen4_fit as Q4F
+        from families import qwen4 as Q4F
         f = Q4F.fit("35b-a3b", "ud-q4_k_xl", [24.0], 32.0)
         self.assertIn("expert_room_gib", f)
         self.assertGreater(f["expert_room_gib"], 0.0)

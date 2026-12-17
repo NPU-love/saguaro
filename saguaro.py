@@ -115,11 +115,11 @@ import qfn_calibrate as CQ  # noqa: E402  QFN's: the Lamina drafter measured on 
 import calibrate as CALH  # noqa: E402  QFN's engine family: the PCIe share, the draft floor, the CPU workers
 from families.glm import MODELS  # noqa: E402  GLM's quant catalogue (families/glm.py: the family
 #  descriptors carry the per-family data; the catalogue is imported under the name it was under)
-import hy4_fit as HY4F  # noqa: E402  Hy4-Flash: the layout for the cards a PC has
-import ik2_fit as IK2F  # noqa: E402  Inkling 2 Mini: one card or two
-import ling_fit as LINGF  # noqa: E402  Ling-3.2-air: the fit planner (the Models page reads the same one)
-import qfn_fit as QF  # noqa: E402  Qwen3.8-Flash-Next on NVIDIA: the fit, the context and the layer split
-import qwen4_fit as Q4F  # noqa: E402  the Qwen4 family on saguaro-qfn: its catalog and memory fit
+from families import hy4 as HY4F  # noqa: E402  Hy4-Flash: the family descriptor's layout for the cards a PC has
+from families import ik2 as IK2F  # noqa: E402  Inkling 2 Mini: one card or two (the family descriptor)
+from families import ling as LINGF  # noqa: E402  Ling-3.2-air: the fit planner (the Models page reads the same one)
+from families import qfn as QF  # noqa: E402  Qwen3.8-Flash-Next on NVIDIA: the fit, the context and the layer split
+from families import qwen4 as Q4F  # noqa: E402  the Qwen4 family on saguaro-qfn: its catalog and memory fit
 import ram_budget as RB  # noqa: E402  "How much RAM can Saguaro use?": the shared question's rule and words
 import host_mem as HM  # noqa: E402  "How much RAM may this process use?": MemAvailable under the cgroup limits of a
 #  container or a systemd slice (port-cgroup-free-mem; the C++ twin the engines go through is maya/platform/host_ram.hpp)
@@ -398,7 +398,7 @@ QFN_PROFILE = ROOT / "data" / "expert-profile-qfn.bin"   # (the experts QFN rout
 QWEN4_PROFILE = ROOT / "data" / "expert-profile-qwen4.bin"   # (path B: Qwen4-35B-A3B's ranking, as QFN_PROFILE)
 QFN_CONTEXTS = families.contexts("qfn")   # (C18: past 256K the elastic YaRN offers 512K
                                           #  and 1M; --context takes any 64K step up to
-                                          #  QF.CONTEXT_MAX, qfn_fit.YARN_ORIG_CTX)
+                                          #  QF.CONTEXT_MAX, families.qfn.YARN_ORIG_CTX)
 QFN_DEFAULT_CONTEXT = families.default_context("qfn")   # (measured: 64K, prompts up to 60K tokens)
 # the context question's own words, one place: step 2 asks it and the planner's "go back" (P3 item 1) asks the
 # same question again, so both show the same menu and the same explanation
@@ -431,7 +431,7 @@ def qfn_vision_exe(hip: bool) -> Path:
     return QFN_VBUILD / "bin" / (("vision-qfn-hip" if hip else "vision-qfn") + (".exe" if WIN else ""))
 # Hy4-Flash (Tencent's Hy4-flash, a 512-expert MoE with an n-gram table) on its own engine, build/saguaro-hy4:
 # Project Maya's GGUF quants (tools/hy4/download.json - a size's trunk, the n-gram table every size shares and the
-# vision tower's mmproj), packed by tools/hy4/pack_gguf.py.  NVIDIA on Linux; measured on 4x Tesla T4 (hy4_fit.py)
+# vision tower's mmproj), packed by tools/hy4/pack_gguf.py.  NVIDIA on Linux; measured on 4x Tesla T4 (families.hy4.py)
 HY4 = Q.MODEL["hy4"]                               # "Hy4-Flash" (its id: the installer record, --model)
 HY4_SHOWN = Q.SHOWN["hy4"]
 HY4_EXE = BUILD / ("saguaro-hy4.exe" if WIN else "saguaro-hy4")   # (.exe on Windows, as EXE / DS4_EXE / MM3_EXE / qfn_exe(): windows.yml builds and runs build/saguaro-hy4.exe)
@@ -446,7 +446,7 @@ HY4_MODEL_NAME = "hy4-flash"
 # Inkling 2 Mini (thinkingmachines' Inkling-2-Mini, 26B, a looped MoE) on its own engine, build/saguaro-ik2 (upstream
 # Maya v1.1.74's): unsloth's UD-Q4_K_XL GGUF read in place (tools/ik2/download.json) with the model's own chat template;
 # Linux, one or two NVIDIA cards from V100 / Tesla T4 on with 8 GB or more (the experts a card does not hold stay in
-# RAM: the offload path), or one AMD RDNA 3 / 3.5 / 4 GPU of 12 GB or more (the same: ik2_fit.py)
+# RAM: the offload path), or one AMD RDNA 3 / 3.5 / 4 GPU of 12 GB or more (the same: families.ik2.py)
 IK2 = Q.MODEL["ik2"]                               # "Inkling-2-Mini"
 IK2_SHOWN = Q.SHOWN["ik2"]
 IK2_EXE = BUILD / ("saguaro-ik2.exe" if WIN else "saguaro-ik2")   # (.exe on Windows, as EXE / DS4_EXE / MM3_EXE / qfn_exe(): the build lands build/saguaro-ik2.exe there)
@@ -508,8 +508,7 @@ def pascal_alternatives(cc: int) -> str:
 # stops on them. Take one out when its engine builds and runs there - and update docs/AMD_SAGUARO.md's table with it.
 def metal_engine(family: str) -> bool:
     """Whether this family has a Metal engine: the family descriptor's backends (families/), with Inkling 2
-    Mini's own switch (ik2_fit.METAL_READY - the descriptor carries it when the fit model dissolves into it,
-    PLAN-p11-family-descriptors step 2)."""
+    Mini's own switch (METAL_READY, in its descriptor's fit section - families/ik2.py)."""
     return families.supports_backend(family, "metal") and (family != "ik2" or IK2F.METAL_READY)
 
 
@@ -517,11 +516,11 @@ NO_ENGINE = {
     # (no model is HIP-less since G11: saguaro-hy4 builds for HIP like DeepSeek's and MiniMax's engines, and it has
     #  run on one since: Maya-S IQ2_S on the RX 9070 XT, 17.3 tok/s writing / 445 reading - the model list's line
     #  says so; nothing here stops it; the four-equal-cards recommendation still waits on HY4_AMD_RECOMMENDED)
-    # (saguaro-qfn runs on NVIDIA too since T2: one card, or the layers split across up to four - qfn_fit; the
+    # (saguaro-qfn runs on NVIDIA too since T2: one card, or the layers split across up to four - families.qfn; the
     #  live 4x Tesla T4 server's hand-made configs remain the reference for what the setup writes)
     # (Qwen3.8-Flash-Next: engines/qfn/metal, Strata's Metal engine over QFN's host code - docs/METAL.md)
     # (Qwen4-35B-A3B: the same saguaro-qfn, which reads its sizes from the GGUF: set_up_qwen4_mac)
-    # (Inkling 2 Mini: saguaro-ik2-metal, src/ik2/metal, once ik2_fit.METAL_READY: set_up_ik2_metal)
+    # (Inkling 2 Mini: saguaro-ik2-metal, src/ik2/metal, once families.ik2.METAL_READY: set_up_ik2_metal)
     "metal": {f: "Saguaro's Mac (Metal) engines run GLM-5.3-Flash, Qwen3.8-Flash-Next, Qwen4 and Inkling 2 Mini only"
               for f in FAMILIES if not metal_engine(f)},
 }
@@ -925,7 +924,7 @@ def glm_metal_budget(a, quant: str, ctx: int, ram: float, old: dict):
 # Qwen3.8-Flash-Next / Qwen4 on NVIDIA / AMD: the RAM answer less what the process holds beside the expert tier (the
 # engine's own resident headroom, generate.cpp: 4 GiB) is --resident-budget-gib - the tier that gives memory back
 QFN_RAM_HELD_GIB = 4.0
-QFN_RAM_TIER_FLOOR_GIB = 8.0                       # (qfn_fit's least tier)
+QFN_RAM_TIER_FLOOR_GIB = 8.0                       # (families.qfn's least tier)
 QFN_RAM_TIER_FLOOR_GIB_SMALL = 4.0                 # (a 16 GB PC's extra, slower line: Ken 12-06)
 QFN_SMALL_RAM_GIB = 16.5
 QFN_BARE_WORDS = "slowest - experts read from the disk (up to a 64K context)"
@@ -1992,7 +1991,7 @@ def ik2_gpus_asked(a) -> int:
 
 def choose_ik2_gpus(a, usable: list) -> list:
     """Inkling 2 Mini's cards: one where the largest holds every expert, else two where the PC has them (the split:
-    the larger first), else one with the offload path - asked when both are possible (ik2_fit.layout)."""
+    the larger first), else one with the offload path - asked when both are possible (families.ik2.layout)."""
     why = IK2F.unsupported("cuda", 0, usable or [{"arch": 0, "vram_gb": 0}], mem_gb()[0])
     if why:
         fail(why, f"a card with 8 GB or more of VRAM runs it; {ME} --check lists this PC's")
@@ -2010,7 +2009,7 @@ def choose_ik2_gpus(a, usable: list) -> list:
 def choose_qfn_gpus(a, usable: list) -> list:
     """Qwen3.8-Flash-Next's cards (NVIDIA): one card of 20 GB or more alone (no split over the bus), else up to
     four equal ones taking the layers in turn (the more cards, the more experts in VRAM - the live server: 4x
-    Tesla T4), else the largest one; asked when the PC has both (qfn_fit.best_gpus)."""
+    Tesla T4), else the largest one; asked when the PC has both (families.qfn.best_gpus)."""
     big = sorted(usable, key=lambda g: (-round(float(g.get("vram_gb") or 0)), g.get("index", 0)))
     best = QF.best_gpus(usable) or big[:1]             # (no size filter: a small card is the layout's "slow",
                                                        #  unsupported() refused only the ones that cannot run)
@@ -2644,7 +2643,7 @@ PARALLEL_FAMILIES = families.parallel_families()
 # (src/ds4/ds4_main.cpp); MiniMax's clamps its sequences to 8 (src/mm3/mm3_model.cu); Qwen3.8-Flash-Next's batch
 # window holds 8 rows but a layer split runs more in pipelined groups, so the setup offers up to 32 and the engine
 # says how many it uses (0545c2899).  Ling-3.2-air has no fixed count of its own - its engine answers as many
-# conversations as the card's memory backs (tools/ling_fit.py's max_parallel says how many, the engine refuses what
+# conversations as the card's memory backs (families/ling.py's max_parallel says how many, the engine refuses what
 # it cannot back) - so its cap is the card's, not a number here.
 PARALLEL_ENGINE_MAX = families.parallel_engine_max()
 
@@ -4257,7 +4256,7 @@ def offer_invalid_plan(cfg_path: Path, verdict: dict) -> str:
 # reads (plan_verdict above).  Valid - or no planner to ask - the setup goes on as it did.  Invalid: the numbers
 # and the planner's own suggestions are shown and the nearest valid pair is offered.
 #
-# WHERE (P3 item 2): the fit tools (qfn_fit.plan, qwen4_fit) choose the context and the answers at once in step 2,
+# WHERE (P3 item 2): the fit tools (families.qfn.plan, families.qwen4) choose the context and the answers at once in step 2,
 # where no engine is built yet (step 4) and no config exists yet - so the check runs after the build step and the
 # config write, the first point in the setup where both the engine and the config it reads are there.  An engine
 # that is not built yet at that point is a spoken skip, never a refusal: the check belongs after the build.
@@ -9537,7 +9536,7 @@ def ds4_model_for(a, prev: dict) -> str:
 
 
 # The live 4x T4 + 2-socket box's tuning by the hardware class it was measured on (PLAN-ds4-stock-config-parity:
-# ref/live-1017-mangonel.json against ref/stock-1214-mangonel.json; the shape is qfn_fit's plan - a stock --setup on
+# ref/live-1017-mangonel.json against ref/stock-1214-mangonel.json; the shape is families.qfn's plan - a stock --setup on
 # the box a setting was measured on writes it, and no other box gets it: QFN's T4_ENV gate's own rule).  What stays
 # out and why (REPORT-ds4-stock-config-parity.md's table has every key): the engine's own defaults already (EP and
 # its pairs above, SLOT_KEEP and ELASTIC_CONV since 1.2.5, --prefill-chunk's RAM/VRAM rule at the load, SETTLE_MS
@@ -9609,7 +9608,7 @@ DS4_SPLIT_ENV = {
 
 def ds4_tuning_env(pc: dict, gguf: bool, cpu: dict) -> dict:
     """The live box's tuning (the classes above) for this PC's hardware: the T4 class where every chosen card is
-    compute capability 7.5 (qfn_fit.sm75_only's rule), the host class on a two-socket-or-more Linux CPU (its
+    compute capability 7.5 (families.qfn.sm75_only's rule), the host class on a two-socket-or-more Linux CPU (its
     PIN_THREADS the host's physical cores, capped at the engine's 32), the split class on two or more cards' GGUF
     packs.  AMD gets no T4 or split class (the flow, the read helper and the T4 kernels are the live NVIDIA box's);
     the host class is the host's own, a vendor aside.  EXL3 quants get the T4 and host classes (kernel shapes and
@@ -10914,7 +10913,7 @@ def qfn_recommended_quant(cards: list, ram: float, backend: str = "cuda") -> str
     """The quant the setup recommends Qwen3.8-Flash-Next in on these cards and this RAM (P124o): the largest of
     QFN_RECOMMEND (UD-Q4_K_XL before GSQ IQ3_S before the Coder IQ1_M) its own fit check lets RUN
     (qfn_quant_fit), or None where none of them runs at all.  Priced on the cards the QFN setup would take from
-    these: AMD its one RDNA GPU (the largest, no APU - set_up_qfn refuses one), NVIDIA the group qfn_fit's picker
+    these: AMD its one RDNA GPU (the largest, no APU - set_up_qfn refuses one), NVIDIA the group families.qfn's picker
     takes, Pascal and newer.  A PC below every minimum still gets the model question - Inkling's rule or no
     recommendation - only the quant's never a recommendation of its own."""
     if backend == "hip":
@@ -11275,7 +11274,7 @@ def qfn_vision_step(a, pc: dict, meta: dict, llama: Path, d: Path, files: list) 
     while it is idle; the engine gets --vision, which lets picture requests through (serve/server.py start_qfn).
     The lend is not free: the server sends VLEND only after the engine said "INFO vision_lend=1", which it says only
     when SAGUARO_ELASTIC_SLOTS and SAGUARO_ELASTIC_SLOTS_GIVE are on with --batch slots and a VMM expert cache
-    (engines/qfn/src/program/generate.cpp, the give path); those keys are in qfn_fit's GENERIC_ENV, so a written
+    (engines/qfn/src/program/generate.cpp, the give path); those keys are in families.qfn's GENERIC_ENV, so a written
     config has them - without them the reader started into a full card and died on its first allocation
     (./ref/vision-fail.log).  --batch slots means answers at once 2 or more: the one-card config (parallel 1) has
     none, and its encoder gets its room from the other lend path instead - write_config_qfn puts "vram_elastic":
@@ -11501,7 +11500,7 @@ def qfn_expert_shape(pack: Path):
 
 def qfn_ram_said(lay: dict) -> str:
     """The tier's phrase in the setup's layout line: the pinned RAM tier and the SSD below it, or the OS file cache
-    when all the experts fit in RAM and no --resident-budget-gib is written (qfn_fit's page_cache_tier)."""
+    when all the experts fit in RAM and no --resident-budget-gib is written (families.qfn's page_cache_tier)."""
     b = lay["resident_budget_gib"]
     return (f"{b} GB of RAM the next ones, the SSD the rest" if b is not None
             else "the OS file cache the rest (no pinned tier: the experts all fit in RAM, or a thin-RAM layout "
@@ -11544,7 +11543,7 @@ def memlock_tier_warn(planned_gib) -> None:
 
 
 def qfn_cpu_info() -> dict:
-    """The PC's CPU as qfn_fit's plan reads it: {"sockets": the packages, "cores": the physical cores across them} -
+    """The PC's CPU as families.qfn's plan reads it: {"sockets": the packages, "cores": the physical cores across them} -
     /sys on Linux (one socket, or a PC without /sys: the TOPOLOGY keys and --pool-workers stay unwritten, the engine
     keeps its one-socket default)."""
     if WIN or sys.platform != "linux":
@@ -11601,7 +11600,7 @@ def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Pat
     keeps the model part of the name it always had) and its start script: the engine's settings as measured - on
     AMD on an RX 9070 XT
     (one GPU, the RAM tier, MTP drafting, INT8 K/V with 32K of it in VRAM, the K-quant prompt kernels; plain RoPE up
-    to 256K, YaRN past it), on NVIDIA the live 4x Tesla T4 configs' tuning by class - qfn_fit's plan: the generic
+    to 256K, YaRN past it), on NVIDIA the live 4x Tesla T4 configs' tuning by class - families.qfn's plan: the generic
     engine and conversation-cache keys everywhere, the T4 env only where every chosen card is compute capability
     7.5, the split's pipelined-read env and args only with a layer split, and the NUMA keys and --pool-workers only
     on a multi-socket CPU; pictures with the elastic vision entry when the reader is there, on one of the two lend
@@ -11686,7 +11685,7 @@ def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Pat
     args += lay["args"]                                # (the live configs' tuning by class: the conversation cache
                                                        #  every PC gets, the split's pipelined reads and stage
                                                        #  pools, the quant's --prompt-cache, --pool-workers on a
-                                                       #  multi-socket CPU - qfn_fit's plan says which)
+                                                       #  multi-socket CPU - families.qfn's plan says which)
     args += ["--rope-scaling", "yarn", "--rope-scale", QF.yarn_scale_text(ctx), "--yarn-orig-ctx",
              str(QF.YARN_ORIG_CTX)]     # (C18: past 262144 the factor follows the chosen max - 512K: 2, 1M: 4,
                                         #  384K: 1.5 as computed; inside the trained context the 4 stays as every
@@ -11703,7 +11702,7 @@ def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Pat
         # cache can hand the slot budget when a conversation's K/V needs it (the engine evicts experts down to its
         # working minimum at admission: slower, never refused).  The cache takes what is free after the must-stay
         # part (the dense weights, the resident K/V window, the activations, the reserve) and the slot budget made
-        # at load; all of it is give-way room (qfn_fit's constants, the engine's own sizing).
+        # at load; all of it is give-way room (families.qfn's constants, the engine's own sizing).
         slot_env = {**lay["env"], **(old.get("env") or {}), **parse_env(a.env)}
         give_mib = None
         if len(pc["gpus"]) == 1:
@@ -11806,7 +11805,7 @@ def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Pat
 
 def qfn_context_cost(par: int, ctx: int, lay: dict) -> None:
     """What the chosen context and the chosen answers at once cost on this PC, in one combined line beside
-    the questions (C18): about 12.7 KB of K/V a context token per conversation at --kv int8 (qfn_fit's
+    the questions (C18): about 12.7 KB of K/V a context token per conversation at --kv int8 (families.qfn's
     measured KV_BYTES) - about 13 GB a conversation at 1M - with the newest --kv-resident window of each
     conversation on the cards as well and the whole cache pinned RAM, times the answers at once (1M x 2 is
     about 27 GB).  Cross-checked against the RAM and the memory-lock limit: the plan's tier was warned for
@@ -11903,7 +11902,7 @@ def qfn_parallel_slot_check(shown: str, par: int, ctx: int, kv_bytes: int, n_car
 
 
 def qfn_check_line(quant: str, lay: dict) -> str:
-    """--check's line for what the setup would write for these cards (qfn_fit's plan): the live server's split
+    """--check's line for what the setup would write for these cards (families.qfn's plan): the live server's split
     sentence belongs to a split only - a measured one-card layout (the RX 9070 XT it was measured on) is not the
     4x Tesla T4 server's.  A slow layout (v1.2.1-B) is reported with its cause and the scale-down: --check only
     reports, nobody is asked."""
@@ -11918,7 +11917,7 @@ def qfn_check_line(quant: str, lay: dict) -> str:
 
 def set_up_qfn(a, prev: dict) -> Path | None:
     """Qwen3.8-Flash-Next on saguaro-qfn, steps 1-9: the PC (AMD: one RDNA GPU; NVIDIA: one card, or up to four
-    equal ones taking the layers in turn - qfn_fit; v1.2.1-B: refused only where it cannot run at all, and a PC
+    equal ones taking the layers in turn - families.qfn; v1.2.1-B: refused only where it cannot run at all, and a PC
     between the true minimum and the measured layout gets the scaled-down layout with a loud warning and a
     confirmation), the quant and the context, the engine (<build>/qfn/saguaro-qfn), the files (pinned,
     sha256-checked; --gguf-dir: yours, in place), the pack, the picture tower, the MTP draft layer, the config.
@@ -12090,7 +12089,7 @@ def set_up_qfn(a, prev: dict) -> Path | None:
 
 
 # ------------------------------------------------------------------------------------------------ Qwen4 on saguaro-qfn
-# The Qwen4 family (tools/qwen4/models.json, tools/qwen4_fit.py) on QFN's engine compiled for the model's sizes: the
+# The Qwen4 family (tools/qwen4/models.json, families/qwen4.py) on QFN's engine compiled for the model's sizes: the
 # qwen4exp graph, saguaro-qfn (which reads the sizes from the GGUF) - the compiled path is the only one (the q36
 # runtime driver is gone).  Unsloth's GGUFs are published (Qwen4-35B-A3B); a model the catalog has not released yet is
 # made on this PC from Qwen's own repo (tools/qwen4_dayone.py: download, convert with llama.cpp PR 33626, quantize); a
@@ -12543,7 +12542,7 @@ def write_config_qwen4(a, pc: dict, meta: dict, m: str, q: str, files: list, pac
         par = Q4F.default_parallel(fitted.get("where"), mem_gb()[0], dense) if len(cards) > 1 else 1
     if not hip and pc.get("backend") != "metal":   # (AMD forces lean slots: no VRAM budget for a slot's K/V to fail
         #  against; Metal's engine forces lean slots too - generate.cpp's elastic_slots_mode)
-        # paul-kv-giveway-164k step 5: the expert cache's give-way room on this card (qwen4_fit's own expert room:
+        # paul-kv-giveway-164k step 5: the expert cache's give-way room on this card (families.qwen4's own expert room:
         # the VRAM left after the must-stay part - the engine evicts experts down to its working minimum for K/V)
         qfn_parallel_slot_check(Q.shown("qwen4", f"{m}-{q}"), int(par), ctx,
                                 Q4F.kv_layers(m) * Q4F.KV_BYTES_LAYER, len(cards), env,
@@ -12740,7 +12739,7 @@ def qwen4_mac_pictures(a, pc: dict, meta: dict, llama: Path, d: Path, m: str) ->
 
 
 def set_up_qwen4_mac(a, prev: dict, pc: dict) -> Path | None:
-    """Qwen4-35B-A3B on a Mac, step 2: the quant (tools/qwen4_fit.py's Metal fit), the context, drafting and pictures,
+    """Qwen4-35B-A3B on a Mac, step 2: the quant (families/qwen4.py's Metal fit), the context, drafting and pictures,
     whether the experts stream from the SSD (and into how big an arena); steps 3-9 in set_up_qwen4_compiled_metal."""
     inst = prev.get("installer") or {}
     step(2, "your choices")
@@ -13547,7 +13546,7 @@ def hy4_pack_has_vision(pack: Path) -> bool:
 def hy4_pack_step(a, d: Path, files: dict) -> Path:
     """tools/hy4/pack_gguf.py's pack in <model folder>/saguaro-hy4: the geometry, where every tensor sits in the GGUF
     files (read in place), the n-gram table's small parts and the tokenizer with the model's chat template - built
-    again when its tools or the model's files changed.  No drafter is packed (hy4_fit.py: no gain measured on T4s)."""
+    again when its tools or the model's files changed.  No drafter is packed (families.hy4.py: no gain measured on T4s)."""
     step(6, "the pack (the engine's index of the model files)")
     pack = d / HY4_PACK
     tools = S.source_hash(HY4_PACK_TOOLS)
@@ -13579,7 +13578,7 @@ def hy4_pack_step(a, d: Path, files: dict) -> Path:
 
 def write_config_hy4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path, d: Path, quant: str,
                      lay: dict) -> Path:
-    """saguaro-hy4-flash-maya-s.json and its start script: the layout's flags for these cards (hy4_fit.layout), the
+    """saguaro-hy4-flash-maya-s.json and its start script: the layout's flags for these cards (families.hy4.layout), the
     model's own sampling and thinking level.  A setup again keeps the flags set by hand on the same cards, the env,
     where the server listens and its key.  saguaro-hy4 stops at a flag it does not know: only its own are written."""
     step(8, "the configuration and the start script")
@@ -14006,14 +14005,14 @@ def ik2_drafter_here(d: Path, amd: bool = False) -> tuple[Path, dict] | None:
 
 def ik2_drafting(a, default: str = "auto") -> str:
     """The engine's --drafting from the setup's --drafting: off / on by hand, else the layout's default
-    (ik2_fit.default_drafting: on where Ken's defaults say drafting pays - Turing, an AMD GPU holding every expert -
+    (families.ik2.default_drafting: on where Ken's defaults say drafting pays - Turing, an AMD GPU holding every expert -
     else auto, measured once on the PC at the engine's first start)."""
     how = getattr(a, "drafting", None)
     return how if how in ("on", "off") else default
 
 
 def ik2_default_drafting(pc: dict, lay: dict) -> str:
-    """ik2_fit.default_drafting for this layout."""
+    """families.ik2.default_drafting for this layout."""
     return IK2F.default_drafting((lay["gpus"][0] if lay.get("gpus") else {}).get("arch"), pc.get("backend") == "hip",
                                  bool(lay.get("resident")), len(lay.get("gpus") or []) == 2)
 
@@ -14023,7 +14022,7 @@ def ik2_drafter_step(a, d: Path, vram: float, ctx: int, kv: str, experts_gib: fl
     """The drafter beside the GGUF (in d) - the form this PC's engine drafts with best (ik2_drafter_model), downloaded
     from Maya's repo when it is not there (an earlier setup's mtp.safetensors stays on the disk, and is what
     the engine drafts with where the GGUF was not downloaded) - sha256-checked, or None: drafting off
-    (--drafting off), its room does not fit beside the model at this context (ik2_fit.draft_fits: not downloaded, the
+    (--drafting off), its room does not fit beside the model at this context (families.ik2.draft_fits: not downloaded, the
     engine would leave it out), or not downloaded - the engine then drafts with the prompt lookup alone."""
     how = ik2_drafting(a, default)
     if how == "off":
@@ -14121,7 +14120,7 @@ def ik2_user_flags(old: dict) -> tuple:
 
 
 def ik2_fit_user_flags(a, args: list, lay: dict, ctx: int) -> list:
-    """The user's kept flags against the layout worked out now (tools/ik2_fit.py): a --chunk past its chunk_max (a
+    """The user's kept flags against the layout worked out now (families/ik2.py): a --chunk past its chunk_max (a
     long prompt would run the card out of GPU memory) - the fitting one offered (taken with --yes); --parallel where
     one GPU does not hold every expert - dropped.  `args` is changed in place; what was said is returned."""
     said = []
@@ -14174,7 +14173,7 @@ def write_config_ik2(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, m
                      quant: str = Q.IK2_QUANT) -> Path:
     """saguaro-inkling-2-mini[-<file>][-gpu<the cards>].json (each file on each card selection its own:
     ik2_config_path) and its start script: the layout's flags
-    for one card or two (ik2_fit.layout; AMD: ik2_fit.amd_layout), drafting (ik2_fit.default_drafting: on or auto;
+    for one card or two (families.ik2.layout; AMD: families.ik2.amd_layout), drafting (families.ik2.default_drafting: on or auto;
     off where it does not run).  A setup again keeps the config before's env, where the server listens and its key (another
     Inkling config's where this file has none yet); of the flags, only those the user set on the same file and cards
     (ik2_user_flags), checked against the layout (ik2_fit_user_flags); the setup's own choices are recorded
@@ -14402,7 +14401,7 @@ def ik2_metal_build_step(a) -> Path:
 
 
 def ik2_metal_drafting_step(a, d: Path, ws: float, ctx: int) -> tuple[str, Path | None]:
-    """Drafting on a Mac: ("on", the drafter) where it was measured to pay (ik2_fit.METAL_DRAFTING, or --drafting on)
+    """Drafting on a Mac: ("on", the drafter) where it was measured to pay (families.ik2.METAL_DRAFTING, or --drafting on)
     and fits beside the model at this context, downloaded through the setup's own path and its sha256 checked;
     ("on", None): the prompt lookup alone; ("off", None): --drafting off, or not measured to pay here."""
     how = getattr(a, "drafting", None)
@@ -14436,7 +14435,7 @@ def ik2_metal_drafting_step(a, d: Path, ws: float, ctx: int) -> tuple[str, Path 
 
 def set_up_ik2_metal(a, prev: dict, pc: dict) -> Path | None:
     """Inkling 2 Mini on a Mac (saguaro-ik2-metal), steps 2-8: UD-Q4_K_XL only (the whole file in Metal's working
-    set: ik2_fit.metal_fit), the context, the engine, the file, the tokenizer, the drafter (where drafting
+    set: families.ik2.metal_fit), the context, the engine, the file, the tokenizer, the drafter (where drafting
     pays), the config.  Text only, one conversation at a time."""
     inst = prev.get("installer") or {}
     quant = Q.IK2_QUANT
@@ -14671,7 +14670,7 @@ def ling_parallel(a, prev_args: list, vrams: list[float], ctx: int, kv: str,
                   quant: str | None = None, gguf_gib: float | None = None) -> int:
     """Ling-3.2-air's --parallel (L9): what was given now, what the config before wrote, else 1 (nothing written).
     More than one stands only on the engine's shape for it: ONE GPU whose card backs that many full-context
-    conversation caches beside the expert pool (tools/ling_fit.py's max_parallel - every conversation keeps its
+    conversation caches beside the expert pool (families/ling.py's max_parallel - every conversation keeps its
     span of the elastic context cache, and the caches come out of the pool's share).  A number that does not fit
     is refused with the one that does; the engine itself says so at its start when the card runs with the elastic
     cache off, with --tp or over a layer split."""
@@ -14701,7 +14700,7 @@ def ling_drafting(a, prev_args: list) -> str:
 
 
 def ling_memory(pc: dict, ram_gb: float) -> tuple[list, float]:
-    """(each GPU's memory for the model, the RAM beside it) as the fit planner (tools/ling_fit.py) counts them: NVIDIA
+    """(each GPU's memory for the model, the RAM beside it) as the fit planner (families/ling.py) counts them: NVIDIA
     the cards' VRAM and the PC's RAM.  AMD: a card's VRAM less what the engines leave the desktop (gpu_reserve_mib);
     a unified-memory APU (hip_unified_memory: Strix / Gorgon Halo) its one memory less the system's margin
     max(8 GB, 10%) - the same count saguaro-ik2's AMD path makes (ik2_amd_room) - and only the rest of the RAM beside
@@ -14783,7 +14782,7 @@ def write_config_ling(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
     if LING_PROFILE.is_file():
         args += ["--profile", str(LING_PROFILE)]
     # --parallel (L9): the conversations to run at once, where this single card backs their caches beside the
-    # expert pool (tools/ling_fit.py's max_parallel; ling_parallel refuses a number that does not fit).  Given
+    # expert pool (families/ling.py's max_parallel; ling_parallel refuses a number that does not fit).  Given
     # now with --parallel, or kept from the config before; nothing written for one (the engine's default).
     par = ling_parallel(a, [str(x) for x in (prev.get("args") or [])],
                         [float(g.get("vram_gb") or 0) for g in pc.get("gpus") or []],
@@ -14849,7 +14848,7 @@ def set_up_ling(a, prev: dict) -> Path | None:
     so), the size
     (--model's, the one before, else the largest that fits this PC), the context (up to 1M: past the trained
     262,144 the conversation rides the engine's elastic YaRN - extrapolation, said plainly, like ERNIE's menu)
-    and the fit (tools/ling_fit.py, the planner the Models page reads too), the engine
+    and the fit (families/ling.py, the planner the Models page reads too), the engine
     (build/saguaro-ling, or build-hip/saguaro-ling on AMD, where
     select_build_backend points BUILD at the HIP folder), the file (pinned and sha256-checked for a Maya size, or a
     GGUF of your own in --model-dir), the tokenizer with the model's own chat template, the pictures
@@ -15737,7 +15736,7 @@ def main() -> int:
                 (lay["said"] + (f": {HY4F.speeds(lay, quant)}" if HY4F.speeds(lay, quant) else " (not measured)")
                  if lay["fits"] else f"it does not fit: about {lay['need_gib']:.0f} GB of VRAM are needed beside the "
                                      f"experts; {IK2_SHOWN} is the model for one or two 16 GB cards") + ".")
-        elif fam == "qfn":                             # (what the setup would write for these cards - qfn_fit)
+        elif fam == "qfn":                             # (what the setup would write for these cards - families.qfn)
             if pc.get("backend") == "hip" and len(pc["gpus"]) != 1:
                 fail(f"{QFN_SHOWN} runs on one GPU on AMD in this setup ({len(pc['gpus'])} chosen)",
                      "pick one with --gpu N")

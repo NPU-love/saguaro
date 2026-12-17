@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
 import saguaro as maya  # noqa: E402
-import qwen4_fit as F  # noqa: E402
+from families import qwen4 as F  # noqa: E402
 from serve import qfn_engine as QE  # noqa: E402  the server's own start env: the rule engine_env follows
 
 DLL_NOT_FOUND = 3221225781          # (0xC0000135, the tester's exit: subprocess reports it positive on Windows)

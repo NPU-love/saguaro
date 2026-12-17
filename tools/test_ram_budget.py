@@ -37,7 +37,7 @@ class BareMinimum(unittest.TestCase):
         self.assertEqual(cfg["args"][-2:], ["--resident-budget-gib", "12"])
 
     def test_floors_and_the_pc_minimum(self):
-        import qwen4_fit as Q4
+        from families import qwen4 as Q4
         self.assertEqual(Q4.engine_floor_gib("ud-q4_k_xl", 65536), 6.0)
         self.assertEqual(Q4.engine_floor_gib("ud-q4_k_xl", 262144), 12.0)
         self.assertEqual(Q4.min_ram_gib("ud-q4_k_xl"), 10.0)

@@ -8,8 +8,8 @@ Pinned here, against the values the branches carried before the descriptors (the
 tools/test_setup_*.py - keep the user-visible outputs identical):
 
 - the family list and its order (the model question's rows), every family's shown name and its --model ids;
-- the bl26 CC_FLOORS table and each family's engine floor (the fit modules' MIN_CC constants until they
-  dissolve into the descriptors, step 2);
+- the bl26 CC_FLOORS table and each family's engine floor (the fit models' MIN_CC constants, dissolved into
+  the descriptors - item 2);
 - family_target / the engine's build target and binary stem, and which families answer --plan --json (the
   engine's planner, p3-plan-at-load: saguaro-qfn's families, qfn and qwen4);
 - the supported backends (the Metal engines: GLM-5.3-Flash, Qwen3.8-Flash-Next, Qwen4 and Inkling 2 Mini);
@@ -136,22 +136,19 @@ class TestEngineAndBackends(unittest.TestCase):
                          "Inkling 2 Mini only")
 
     def test_compute_capability_floors(self):
-        # (the bl26 table: the families' floors, in the alternatives sentence's order - and the same numbers
-        #  the constants the branches carried hold; the fit modules' MIN_CC until they dissolve, step 2)
+        # (the bl26 table: the families' floors, in the alternatives sentence's order - the same numbers the
+        #  branches carried before the descriptors, and now the engine floors of their own: the fit models'
+        #  MIN_CC constants dissolved into the descriptors, PLAN-p11-family-descriptors item 2)
         self.assertEqual(maya.CC_FLOORS, (("glm", 60), ("deepseek", 61), ("qfn", 60), ("qwen4", 60),
                                           ("ik2", 60), ("ling", 61)))
-        import hy4_fit as HY4F
-        import ik2_fit as IK2F
-        import ling_fit as LINGF
-        import qfn_fit as QF
         self.assertEqual(dict(maya.CC_FLOORS)["glm"], maya.MIN_CC)
         self.assertEqual(dict(maya.CC_FLOORS)["deepseek"], maya.DS4_MIN_CC)
-        self.assertEqual(dict(maya.CC_FLOORS)["qfn"], QF.MIN_CC)
-        self.assertEqual(dict(maya.CC_FLOORS)["qwen4"], QF.MIN_CC)
-        self.assertEqual(dict(maya.CC_FLOORS)["ik2"], IK2F.MIN_CC)
-        self.assertEqual(dict(maya.CC_FLOORS)["ling"], LINGF.MIN_CC)
+        self.assertEqual(dict(maya.CC_FLOORS)["qfn"], families.min_cc("qfn"))
+        self.assertEqual(dict(maya.CC_FLOORS)["qwen4"], families.min_cc("qfn"))
+        self.assertEqual(dict(maya.CC_FLOORS)["ik2"], families.min_cc("ik2"))
+        self.assertEqual(dict(maya.CC_FLOORS)["ling"], families.min_cc("ling"))
         # (the descriptor's floors are the engine's own: Hy4's and ERNIE's ride their engines' gates)
-        self.assertEqual(families.min_cc("hy4"), HY4F.MIN_CC)
+        self.assertEqual(families.min_cc("hy4"), 70)
         self.assertEqual(families.min_cc("ernie"), maya.DS4_MIN_CC)
         self.assertIsNone(families.min_cc("minimax"))   # (gates dynamically: mm3_min_cc, SAGUARO_MM3_MIN_CC)
 

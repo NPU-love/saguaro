@@ -1,6 +1,6 @@
 """P125q: the elastic expert tail's mlock.  (1) The systemd service docs' unit carries LimitMEMLOCK=infinity and the
 section says why.  (2) saguaro.sh raises the soft memory-lock limit to the hard one at start and says ONCE, with the
-one-line fix, when even the hard limit is under 8 GiB (qfn_fit's smallest tier) - the logic runs here through fake
+one-line fix, when even the hard limit is under 8 GiB (families.qfn's smallest tier) - the logic runs here through fake
 uname/ulimit shells, and a non-Linux start touches nothing.
 
     python -m unittest tools.test_setup_memlock -v
@@ -84,7 +84,7 @@ class SaguaroShRaises(unittest.TestCase):
         self.assertEqual(out.count("hard memory-lock limit"), 1)   # (said ONCE)
 
     def test_a_hard_limit_at_or_over_the_smallest_tier_says_nothing(self):
-        for hard in ("8388608", "74448896"):                       # (8 GiB - qfn_fit's max(8, RAM - spare) - up)
+        for hard in ("8388608", "74448896"):                       # (8 GiB - families.qfn's max(8, RAM - spare) - up)
             out, calls = self.run_raise("Linux", "64", hard)
             self.assertEqual(calls, ["set " + hard])               # (still raised to the hard limit)
             self.assertEqual(out, "")
