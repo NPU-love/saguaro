@@ -402,6 +402,13 @@ if(MAYA_BUILD_TESTS)
   add_executable(give_back_policy_test tests/give_back_policy_test.cpp)
   target_include_directories(give_back_policy_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME give_back_policy_test COMMAND give_back_policy_test)
+  # p3-displace-policy: displacement by base rank and the equal-rank deadlock break (SCHED-9, SCHED-9a;
+  # D-030, D-032): the victim pick and the break, plus ARCH 5.4's termination property, on CPU
+  # (runtime/sched/include/saguaro/sched/displace.hpp; no GPU, no CUDA)
+  add_executable(displace_test runtime/sched/tests/displace_test.cpp)
+  target_include_directories(displace_test PRIVATE runtime/sched/include ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(displace_test PRIVATE maya_warnings)
+  add_test(NAME displace_test COMMAND displace_test)
   # port-cgroup-free-mem: the one RAM helper for the src/ engines' decisions - MemAvailable under the cgroup
   # limits, v2 and v1, on fixture directories standing in for /proc and /sys/fs/cgroup (no GPU, no CUDA)
   add_executable(host_ram_test tests/host_ram_test.cpp)
