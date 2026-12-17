@@ -1,92 +1,95 @@
-# REVIEW-RESULT - p40-dense-f32-thresholds
+# REVIEW-RESULT - metal-ctx-check-1311
 
 VERDICT: MERGE-WITH-NITS
 
-Scope note: the brief's range `16a8a61f50..HEAD` is empty - that hash IS HEAD (the REPORT commit). I reviewed
-the task's full diff `6741fa171e..HEAD` (the three commits of this run: d24486e27d step 1, ad8b6a8513 step 2,
-16a8a61f50 step 3/report; 7 files, +283/-13) against PLAN-p40-dense-f32-thresholds.md and
-REPORT-p40-dense-f32-thresholds.md, and against ref/issue-16-thresholds.md (the tester's measurements the plan
-names). Read-only: this file is the only thing written; nothing edited, nothing else committed.
+Scope: reviewed `git diff 84a81a62e8..HEAD` (6 commits: 408765821d step 1 empty, 3b0a459075 step 2, a5374e95e5
+step 3, bd93eb4123 step 4, 7e3ba3cca8 the CHANGELOG bullet, c493cdfd4e the REPORT; 8 files, +567/-8) against
+PLAN-metal-ctx-check-1311.md and REPORT-metal-ctx-check-1311.md. Read-only: this file is the only thing written;
+no GPU touched (two CPU-only g++ builds/runs below, nothing else); relative paths only.
+
+The disclosed base fact holds and changes the verdict's frame: this 1.3.11-dev tree forked from 1.3.9 before the
+1.3.10 guarantee lineage merged - `engines/qfn/include/strata/core/kv_ctx_guarantee.hpp` does not exist here and
+`guarantee_ctx_at_load` appears nowhere in generate.cpp (both verified). The run built the check Metal-native on
+this tree (ctx_check.h beside arena_budget.h) instead of porting a block that is not present; the report says so
+up front, and the plan's premise ("v1.3.10 prints ... on CUDA/HIP") is addressed by that disclosure rather than by
+a port. That is a faithful reading of the plan's items 1-4 on this tree.
 
 ## Plan conformance
 
 | item | what the PLAN requires | state |
 |---|---|---|
-| 1 | sm_61 DENSE_F32 minimum T per shape set to gate 768, qkv 640, out 8192 (from 256/512/4096); change only the Pascal defaults; env overrides keep working | done (d24486e27d) - engines/qfn/src/prefill/gemm.cu:1094-1096 carry 640 / 768 / 8192, matching the plan and the reporter's suggestion (ref/issue-16-thresholds.md:30); only the kQwen4 branch moved, Flash-Next's gemm.cu:1099-1101 untouched; the env overrides are untouched (gemm.cu:1071-1081 `SAGUARO_DENSE_F32` + `dense_f32_on`'s cc 6.x gate, gemm.hpp:147 `gemm_set_dense_f32`, nv_defaults.cpp:85's sm_61 row) and the new test asserts they stay wired; the route reads the table live at its two use sites (gemm.cu:1558, gemm.cu:2018), both under the pre-sm_75 build / cc 6.x gates, so no stale copy exists |
-| 2 | CPU/source test for the table asserting the new values; one docs line; a CHANGELOG bullet under the unreleased 1.3.11 heading, no names | done (ad8b6a8513) - tools/test_dense_f32_thresholds.py (new, 7 tests; I ran it: OK, and the negative control below); docs/SETTINGS.md:2497's one line carries the new values; CHANGELOG.md:22-35's bullet under "### Saguaro 1.3.11 (unreleased)", no names. The heading did not exist in this tree, so the run created it and moved VERSION 1.3.9 -> 1.3.11-dev - a decision beyond the plan's letter, disclosed (REPORT open question 1); I verified the pin it serves (serve/test_update.py:112-119, regex re-run by hand: heading 1.3.11 == VERSION 1.3.11-dev) and the cited precedents (86ed5f00b7, c75989d8b0 exist and did what the report says). The bullet itself is under the unreleased 1.3.11 heading as the plan asks, so the item is satisfied, with the VERSION move flagged to the release owner (the sibling 1.3.10 branches make a merge collision likely - the report says so) |
-| 3 | No GPU runs here; Paul's P40 checks it at the batch with the PR #19/#20 card tests | done (16a8a61f50) - no GPU run in the diff or the report; the two .cu changes were compile-checked only (scratch/p40-thresholds/*.o; nvcc is not on this review shell's PATH so I could not re-run the syntax check - the real CUDA 12.x sm_61 build is the manager's GPU-list item 3 anyway); REPORT-p40-dense-f32-thresholds.md:98-115 hands the manager a 4-item GPU list (gemm_f32_parity on the P40, the engine read A/B at the batch, the real pre-sm_75 build, the optional P100 smoke) |
+| 1 | find why the check is skipped on Metal (file:line) | done (408765821d, the empty investigation commit; findings REPORT §step 1). Spot-verified against this tree: the __APPLE__ branch of the RAM reading sets `m.available` but never `m.commit` (set only in the Linux branch, engines/qfn/src/core/expert_source.cpp:394; the Apple branch is at :473-482 as cited) so a `min(available, commit)` read is 0 on macOS; the host tier the guarantee would key on is serve-only (`qsa_set_host_elastic_main(o.serve)`, engines/qfn/src/program/generate.cpp:6621); the HMEM gauge is emitted only with elastic slots and a nonzero whole (generate.cpp:17043-17066's `if (!eslots_on) return;` + `h[1] > 0`) - never on Metal; 5e736824f0 ("the K/V never refuses a request within --max-context") exists in history as cited |
+| 2 | run it on Metal with unified memory's numbers, the same warning format, never refuse | done (3b0a459075): `engines/qfn/metal/src/engine/ctx_check.h` (the pure arithmetic - `need` = slots x cells x per-cell bytes, `room` = available less the guard's floor with the 0 clamp, `fits` = `need <= room`, `ctx_fits` rounded down, the one-line `why`), `Window::ctx_figures` (window.cpp:3461-3482) + the `window_ctx_figures` seam (window.cpp:3689-3693), and the load block at generate.cpp:12495-12527 under `#if defined(SAGUARO_GPU_METAL)`, after the batch slots' init. No refusal path exists in the block (no return/exit; the load goes on - the 1.3.x rule). The plan's Mac case is pinned by the test: 2 x 1048704 x 14494 = 30,399,831,552 B need, 17.8 - 7.5 = 10.3 GB room, 355319 the context the room holds - all reproduced by my run below |
+| 3 | expose need/room the same way CUDA/HIP does, so ctx-bar-unbacked's metric works on the Mac | done (a5374e95e5): `metal_kv_note` (generate.cpp:17001-17041), driven by `kmem_note`'s five existing call sites - :17077 (load), :18184, :19443, :24063, :29081 (all five verified) - emitting `HMEM <held> <whole> <slots> <per-slot...>` (whole = the check's need) and `KMEM 1 0 0 <available> <room>` (one unified card, no slot budget). The parse shapes match the server's untouched parsers: `serve/qfn_engine.py:1450-1458` (HMEM: pinned/whole/slots + per-slot bytes) and :1459-1470 (KMEM: cards, then device/budget/free[/givable] - `w = (len(f)-2)//n` = 4 with givable). The server-side macOS consumption is the sibling branch's (report open question 1: its `ram_available_bytes()` is /proc-based) - disclosed, and the plan's step 3 is the engine side, which is done |
+| 4 | tests: CPU test of the Metal arithmetic; compile check of the Metal path where the tree allows on Linux | done (bd93eb4123): `engines/qfn/metal/tests/ctx_check_test.cpp` (26 checks, the arena_budget_test pattern) + the macos.yml qfn-metal CPU-tests step runs it (:179-183, verified) + the two gpuless-ci.md rows updated (their line cites :128-183 / :179-183 verified against the file). **Re-run here**: `g++ -std=c++20 -Wall -Wextra -Werror -O1` build + run - 26/26 ok, rc 0. **Compile check re-run here**: the coder's scratch TU (scratch/metal-ctx-check-1311/blockcheck.cpp - the step-2 block and step-3 lambda extracted verbatim from generate.cpp against the real ctx_check.h with a stubbed seam) rebuilt -Werror clean and run: it prints the warning line and both gauge lines in the server's parse shapes; the extraction is current at HEAD (the WARNING format string matches generate.cpp:12517-12523). What Linux cannot check - `window.cpp`'s `ctx_figures` plumbing and the real `kv_cell_bytes()` - needs the Mac toolchain and is the qfn-metal CI job's and the manager's (disclosed); the plan's "where the tree allows" is satisfied |
+| CHANGELOG bullet (1.3.11) | done (7e3ba3cca8) - under "### Saguaro 1.3.11 (unreleased)" (CHANGELOG.md:22), before the 1.3.9 section, no names |
+| REPORT + "Rules checked" | done (c493cdfd4e) - REPORT-metal-ctx-check-1311.md carries both, the Rules section at :178-199 |
 
-No required item is absent or postponed by the coder; the autotune 4096/8192-bucket follow-up is the reporter's
-suggestion (ref/issue-16-thresholds.md:30), not a plan item, and the report carries it as open question 2.
+No required item is missing or "deferred" by the coder. No test was changed from "answered" to "refused/fails" and
+no assertion weakened: the diff touches no existing test file; macos.yml only adds a second CPU-test run beside the
+first; the new test only adds checks.
 
-## Findings
+## The brief's other checks
 
-No correctness bug found.
+- **Feature OFF unchanged (byte-identical paths)**: every C++ edit is inside `#if defined(SAGUARO_GPU_METAL)`
+  guards - the seam include at generate.cpp:3-10 sits inside the file's existing Metal guard, the load block at
+  :12495-12528, the gauge lambda at :17000-17041, and `kmem_note`'s early `metal_kv_note(); return;` at
+  :17039-17042 - or the change is a new file (ctx_check.h, ctx_check_test.cpp). Non-Metal builds see zero source
+  change. On Metal the K/V data path (`kv_room`/`kv_resize`/`add_slots`) is untouched (diff-verified), so behaviour
+  with the check "off" - there is no switch; it is a warning at load - cannot regress.
+- **Locks**: none introduced. `window_ctx_figures` follows the read-only `window_vram_parts` pattern (window.cpp:
+  3702-3706: no `Window::Use`, no lock - `Use` is a current-slot pointer swap, window.cpp:218-229, not a lock),
+  called from the same serve-loop thread as the `kmem_note` sites it rides. No nested acquire anywhere in the diff.
+- **Threads / stdout interleaving**: each gauge line is one `fwrite` + `fflush` (generate.cpp:17024-17025 HMEM,
+  :17035-17036 KMEM) - the file's existing "one write: other threads print lines too" pattern (:17069). The
+  warning/guaranteed lines are single `fprintf(stderr, ...)` calls, as the neighbouring load lines are.
+- **Generated file**: `serve/qfn_engine.py` untouched (not in the diff). The never-hand-edit rule is moot in this
+  tree, and the report says so accurately: the file's own header says "This file is the source: edit it directly"
+  (serve/qfn_engine.py:3) and `tools/saguaro/extract_qfn_engine.py` does not exist here (verified). Its HMEM/KMEM
+  parsers are unchanged and match the new lines (above).
+- **Tests really exercise the change**: ctx_check_test exercises exactly the arithmetic generate.cpp consumes (the
+  boundary `<=`, the round-down of `ctx_fits`, the room clamp at the floor, the unchecked shapes, HMEM's whole ==
+  the check's need), and the scratch TU exercises the real generate.cpp blocks. The coder's three negative controls
+  (fits `<=`->`<`, round-down->up, clamp removed) are present under scratch/metal-ctx-check-1311/negctl/ and their
+  .out files end in FAILURES with the check counts the report claims (3 and 1); the perturbed header copy was
+  restored afterwards, so the scratch tree does not contradict HEAD.
+- **No paths outside the repo, no secrets**: the diff's only new paths are inside the repo; the one cross-directory
+  reference is the relative include `"../../metal/src/engine/ctx_check.h"` (generate.cpp:5), inside the Metal
+  guard. No tokens, no absolute paths, no user data.
+- **Commits**: one per numbered step + the CHANGELOG + the REPORT; per-commit stats show the named-files-only
+  discipline (the step-2/step-3 split of generate.cpp's hunks: 3b0a459075 +36, a5374e95e5 +42). No
+  Co-Authored-By / Claude-Session / Assisted-by lines in any of the six (verified in the log).
 
-- The three new values match the plan and the measurement they cite: at 640 the qkv route is +2 %, at 768 the
-  gate +2 %, at 8192 all three win (+6 % to +13 %), and every loss below is avoided (ref/issue-16-thresholds.md's
-  table: gate -16 % at 512, out -12 % at 768); all three sit above the measured bitwise-divergence region
-  (T 128 / 256 / 512), so the bitwise side is kept (gemm.cu:1089-1093's comment and the CHANGELOG bullet
-  reproduce the reporter's numbers correctly - I checked each against ref/issue-16-thresholds.md).
-- Feature OFF is unchanged: the route's gate (gemm.cu:1558-1559) needs `dense_f32_on() || at_f32`; with
-  `SAGUARO_DENSE_F32` unset/0 and no autotune table the condition fails whatever min_t says and the FP16 call
-  runs as before. Off pre-sm_75 builds never read the table at all (gemm.cu:1546's compile guard, gemm.cu:2017's).
-  A stale autotune table cannot resurrect the route below a new min_t either: gemm.cu:1558-1559 re-reads the live
-  table, so an old "fp32" winner at T 512 now fails `T >= min_t` (640/768) and the FP16 call runs - the intended
-  direction. Decode (`beta != 0`) never took the route (gemm.cu:1558) and is untouched.
-- Locks / threads / stdout: the diff adds no lock, thread or output; the route's one stderr line (gemm.cu:1565-1570)
-  and the parity test's `setvbuf` (gemm_f32_parity.cu:48) are as before. Nothing to interleave.
-- Generated file: serve/qfn_engine.py is untouched and carries no copy of the table (no `dense_f32`/`DENSE_F32`
-  match in it), so nothing needed regeneration; the table lives only in gemm.cu and its two consumers read it live.
-- Tests really exercise the change: tools/test_dense_f32_thresholds.py parses the table out of gemm.cu's source and
-  evaluates it, pins the kQwen4 values to exactly 640/768/8192 and nothing else (:55-58), refuses every other shape
-  (:60-63), keeps Flash-Next's branch on issue #14's values (:65-73), and pins gemm_f32_parity's eight first-Ts to
-  the table (:92-96). I re-ran the negative control the report claims (REPORT:54-55): the test's own parser on the
-  pre-change table (`git show 6741fa171e:engines/qfn/src/prefill/gemm.cu`) answers 256/512/4096 and fails every new
-  assertion (scratch/review/negative_control.py, output kept). The parity test's new sweep starts are not a weakened
-  assertion: below a shape's min_t the route's own gate (gemm.cu:1558) makes both arms the same FP16 call whatever
-  the hook says, so those sizes would pass vacuously; "qwen4 out" covering the single T 8192 is forced by the table
-  (min_t == TMAX), as the report discloses (REPORT:38-40).
-- gemm_f32_parity.cu's header and shape comments are spent accurately (gemm_f32_parity.cu:5-7, :70-73); the ik2
-  engine's separate "from 512" route (docs/INKLING2-MINI.md:138, src/ik2/ik2_pascal.cu) is a different engine and
-  correctly untouched; no other doc or test carries the Qwen4 thresholds (DIVERGENCE.md:599-605 and FEATURES.md:399
-  name the route without values; no test pins the old 256/512/4096 for these shapes).
-- No paths outside the repo (the new test reads ROOT-relative paths only), no secrets, no attribution lines in the
-  three commits, each commit carries only its step's files, working tree clean, scratch/ gitignored.
+## Findings (nits only - nothing blocking)
 
-Nits (none blocking):
+- **NIT-1** - `engines/qfn/metal/src/engine/ctx_check.h:80`: the file has no trailing newline (verified: the last
+  byte is the `e` of `strata::metal_engine`). The house has fixed exactly this before (the p40 review's NIT-1);
+  a one-byte follow-up, optional.
+- **NIT-2** - `engines/qfn/metal/src/engine/ctx_check.h:69`: the `per_slot > 0 ? ... : f.max_context` else-arm is
+  dead - the `checked` gate (`f.slots > 0 && f.per_cell > 0`, :60) guarantees `per_slot > 0`. Harmless.
+- **NIT-3** - a cosmetic boundary inconsistency: `need` is computed from `f.cells`, the window's `max_cells_`
+  (window.cpp:3462), which `Window::init` rounds UP from the configured context - `(max_cells + 64) / 4 * 4 + 64`
+  (window.cpp:764-765; for --max-context 1048704 the window's cells are 1048832) - while `ctx_fits` is capped at
+  `f.max_context` = `o.max_context` (ctx_check.h:69). In a room that holds exactly `max_context` cells the warning
+  would print "not guaranteed" while reporting `ctx_fits` == the configured context. Sub-0.02% of the need
+  (128 cells of 1048704 per slot); no action needed. Related: ctx_check_test.cpp:31's comment calls 1048704 "the
+  window's max_cells" - the engine's real `max_cells_` for that configuration is 1048832; the test pins the
+  arithmetic, not the engine's rounding, which is fine, but the comment idealises it.
+- **NIT-4** - report trivia: REPORT says ctx_check.h is "79 lines" (it is 80 - the count likely predates the
+  missing final newline, NIT-1). Everything else I spot-checked in the report's citations was exact (the
+  generate.cpp call sites, the expert_source.cpp:473-482 range, window.cpp:3461/:3689, macos.yml/gpuless-ci.md's
+  new line refs).
 
-- N-1 (REPORT:33 and the step-1 commit message): the autotune sweep's use of the table is cited as gemm.cu:2015;
-  the line is gemm.cu:2018 (2015 is the bf16 branch). Wording only.
-- N-2 (gemm.cu:1082-1086): the function-level comment above `dense_f32_min_t` still says "the measured shapes only"
-  and lists only the Flash-Next shapes; the Qwen4 shapes are now measured too (the why sits in the branch comment at
-  gemm.cu:1089-1093). Cosmetic.
-- N-3 (gemm_f32_parity.cu:121-122): the `--bench` T set {560, 2048, 4096, 7040, 7041} was not revisited with the
-  new first-Ts - "qwen4 out" (t_min 8192) now prints no bench line at all (every entry is skipped at :122), and 560
-  falls below qkv's 640. The bitwise sweep still covers T 8192 for out (:94-95), so this costs timing visibility
-  only; if the manager wants the out route timed at 8192, add 8192 to that set.
-- N-4 (REPORT:54-55): "the pre-change table ... out of HEAD~1's gemm.cu" - from the report commit, HEAD~1 is
-  ad8b6a8513, which already carries the new table; the pre-change table is at the base 6741fa171e. The claim itself
-  reproduces against that base (verified above); wording only.
+## For the manager
 
-## Tests run (this review, CPU only, one module at a time)
+The report's 4-item GPU/real-box list stands complete and I add nothing to it: (1) the Mac Metal build via the
+qfn-metal CI job + a real `saguaro-qfn --help`; (2) the Mac load A/B at 2 x 1M (the warning with 30.4 GB against
+the box's room, the HMEM/KMEM lines on stdout, the guaranteed line on a roomy box); (3) ctx_check_test through CI;
+(4) the optional long-context run. What this review ran, all CPU-only: ctx_check_test (26/26, rc 0) and the
+scratch-TU compile check (-Werror clean, prints the warning + both gauge lines). The open questions in the report
+(the context bar branch's /proc-based room read, the 1.3.10 merge's inert CUDA/HIP block and its macOS commit-0
+read, KMEM's Metal semantics, the serve-only placement) are disclosed and none is a plan item.
 
-| what | command | result |
-|---|---|---|
-| the plan's named test | `/opt/llm/saguaro/.venv/bin/python -m unittest tools.test_dense_f32_thresholds -v` | 7 tests, OK |
-| the report's negative control | scratch/review/negative_control.py (the test's own parser on 6741fa171e's gemm.cu) | fails every new assertion, as claimed |
-| the VERSION/CHANGELOG pin | the regex of serve/test_update.py:117-119, re-run by hand | heading 1.3.11 == VERSION 1.3.11-dev, ok |
-
-No other test module was run (the plan names no other); no GPU, engine or `nvidia-smi` touched; the nvcc syntax
-checks were not re-run (no nvcc on this shell's PATH) - the real sm_61 build stays the manager's.
-
-## GPU tests left to the manager
-
-The report's list (REPORT:98-115) stands as written and complete - gemm_f32_parity on the P40 (exit 0; the box's
-cuBLAS is the authority), the engine read A/B at the batch with the PR #19/#20 card tests, the real CUDA 12.x sm_61
-build of both changed files, the optional P100 smoke. This review adds nothing to it.
-
-Rules checked: none touched - plans/arch-next/SPEC-saguaro.md is not in this tree and the diff (a default-table
-constant, its CPU/source test, docs, CHANGELOG, VERSION) names no SPEC rule; this review carries the lint's two
-format pieces itself (the conformance table above and this line, per tools/review_lint.py on
-saguaro/q1-p0-review-lint, VER-6 / VER-6a / VER-6b).
+Rules checked: RULE-context-wins-over-caches (the change refuses nothing - a warning and gauges only; the K/V data
+path is untouched; plans/arch-next/SPEC-saguaro.md and tools/review_lint.py do not exist in this tree, so there are
+no SPEC rule ids to cite)
