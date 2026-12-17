@@ -393,6 +393,19 @@ add_library(maya_artifact INTERFACE)
 target_include_directories(maya_artifact INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(maya_artifact INTERFACE maya_warnings)
 
+# ---- saguaro_conv_claims --------------------------------------------------
+# P3 item 1 (PLAN-p3-claims-lib): the conversation claim book (SPEC MEM-6, CTX-1, CTX-2, SCHED-3;
+# ARCH 5.4; D-001) - runtime/conv/include/saguaro/conv/claims.hpp, namespace saguaro::conv.
+# Header-only and pure like maya_artifact (ARCH 0's library rule; P3-BREAKDOWN Q3's ledger-lib
+# pattern: header-only + a CPU test from the first commit); it reads the compiled tuning table's
+# answer_reserve (include/saguaro/config/tuning_table_generated.hpp) and nothing else.  P3's grow
+# path (p3-grow-path, wave C) links it; main() only calls it (PLAN P3 item 14).
+add_library(saguaro_conv_claims INTERFACE)
+target_include_directories(saguaro_conv_claims INTERFACE
+  ${CMAKE_CURRENT_SOURCE_DIR}/runtime/conv/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(saguaro_conv_claims INTERFACE maya_warnings)
+
 if(MAYA_BUILD_TESTS)
   add_executable(exl3_hip_scalar_policy_test tests/exl3_hip_scalar_policy_test.cpp)
   add_test(NAME exl3_hip_scalar_policy_test COMMAND exl3_hip_scalar_policy_test)
@@ -650,6 +663,16 @@ if(MAYA_BUILD_TESTS)
   find_package(Threads REQUIRED)
   target_link_libraries(hy4_tp_summer_test PRIVATE Threads::Threads)
   add_test(NAME hy4_tp_summer_test COMMAND hy4_tp_summer_test)
+  # p3-claims-lib item 2: the claim book's property tests over random prompt/max_new/max_context
+  # sequences - claim never exceeds max_context, growth inside a claim always succeeds, sum of
+  # claims == charged bytes, release returns all, at_max_context only at max_context, and no
+  # refusal outcome exists in the API (runtime/conv/tests/claims_test.cpp; no GPU, no CUDA).  This
+  # is the registration the plan names "beside mem_ledger_test": the P2 ledger library
+  # (runtime/mem) is not on this base yet - it merges with the P2 integration (int-14b,
+  # P3-BREAKDOWN Q3/Q4) - and claims_test sits beside it once it lands.
+  add_executable(claims_test runtime/conv/tests/claims_test.cpp)
+  target_link_libraries(claims_test PRIVATE saguaro_conv_claims)
+  add_test(NAME claims_test COMMAND claims_test)
 endif()
 # maya-ds4's Engram reader: a batch read ahead (a prompt's next part's rows) waits behind the others, every read the
 # file's bytes (src/ds4/ds4_engram_io.hpp; a file in the temp folder, host code only)
