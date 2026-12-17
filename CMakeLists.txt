@@ -292,6 +292,14 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(host_ram_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(host_ram_test PRIVATE maya_warnings)
   add_test(NAME host_ram_test COMMAND host_ram_test)
+  # p2-ledger-lib: the runtime/mem Ledger (MEM-1, MEM-2, observe-only): owner tags, per device + host views,
+  # reserve/commit/release/retag, named overheads - the whole ledger on CPU against a fake device backend
+  # (runtime/mem/tests/ledger_test.cpp; no GPU, no CUDA)
+  find_package(Threads REQUIRED)
+  add_executable(mem_ledger_test runtime/mem/tests/ledger_test.cpp)
+  target_include_directories(mem_ledger_test PRIVATE runtime/mem/include)
+  target_link_libraries(mem_ledger_test PRIVATE maya_warnings Threads::Threads)
+  add_test(NAME mem_ledger_test COMMAND mem_ledger_test)
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)
