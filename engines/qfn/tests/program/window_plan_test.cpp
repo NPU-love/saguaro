@@ -228,6 +228,57 @@ void lookup_alone_window() {
     check(!plan(l, 1, &m, 1, bad).copy[0], "copies that fail are dropped: one row, no drafts");
 }
 
+// P5 item 4 (SCHED-6): the decode share follows the rank - the leftover rows split by w(r) = 2^((r-5)/2),
+// and every member at the default rank gets the round-robin this has always given, row for row.
+void rank_share() {
+    const DraftPolicy pol(5);
+    Limits l = limits();
+    l.mtp_shared = 3;
+    Slot m[3] = {slot(0), slot(1), slot(2)};
+    m[0].rank = 9;
+    m[1].rank = 5;
+    m[2].rank = 1;
+    Plan P = plan(l, 3, m, 3, pol);   // wants 3 each, budget 5: the weights' own split (4 : 1 : 0.25)
+    check(P.n[0] == 4 && P.n[1] == 2 && P.n[2] == 2 && P.S == 8 && valid(P),
+          "rows short: the higher rank's drafts win, the window still fills");
+    Slot d[3] = {slot(0), slot(1), slot(2)};   // every member at the default 5
+    P = plan(l, 3, d, 3, pol);
+    check(P.n[0] == 3 && P.n[1] == 3 && P.n[2] == 2 && valid(P), "all rank 5: the old round-robin, row for row");
+    Slot h[2] = {slot(0), slot(1)};
+    h[0].rank = 9;
+    h[1].rank = 0;
+    P = plan(l, 2, h, 2, pol);   // wants: rank 9's 3, rank 0 paused - no contention at all
+    check(P.n[0] == 4 && P.first[1] == -1, "a rank-0 beside one decoding: paused (SCHED-8), the other full");
+}
+
+// P5 item 4 (SCHED-8): rank 0 runs in idle time only - a rank-0 member's decode is paused at the window a
+// rank >= 1 decodes beside it, and runs again when the box is idle.  A rank-0 prompt read is not paused.
+void rank0_idle() {
+    const DraftPolicy pol(5);
+    const Limits l = limits();
+    Slot m[2] = {slot(0), slot(1)};
+    m[0].rank = 0;
+    Plan P = plan(l, 2, m, 2, pol);
+    check(P.first[0] == -1 && P.first[1] >= 0 && P.active == 1 && valid(P),
+          "a rank >= 1 decoding beside it pauses the rank-0 decode: no row, no budget");
+    m[1].active = false;
+    P = plan(l, 1, m, 2, pol);
+    check(P.first[0] >= 0 && P.n[0] == 3 && P.active == 1, "alone again (idle): the rank-0 one runs at full width");
+    Slot z[2] = {slot(0), slot(1)};
+    z[0].rank = 0;
+    z[1].rank = 0;
+    P = plan(l, 2, z, 2, pol);
+    check(P.first[0] >= 0 && P.first[1] >= 0 && P.active == 2, "two rank-0: idle time, both run");
+    std::vector<int32_t> ids(4, 7);
+    Slot q[2] = {slot(0), slot(1)};
+    q[0].rank = 0;
+    q[0].prompt = ids.data();
+    q[0].n_prompt = 4;
+    q[0].p = 0;
+    Plan Q = plan(l, 2, q, 2, pol);
+    check(Q.first[0] >= 0 && Q.n[0] == 4, "a rank-0's prompt read is not paused (admission gated it)");
+}
+
 void cells() {
     const Limits l = limits();
     check(cells_ahead(l, 1) == 7, "alone: a five-row copy, then two drafts");
@@ -255,6 +306,8 @@ int main() {
     copies();
     lookup_alone_window();
     state_across_chats();
+    rank_share();
+    rank0_idle();
     cells();
     keeps();
     std::printf("window_plan_test: %s\n", fails == 0 ? "all passed" : "FAILED");
