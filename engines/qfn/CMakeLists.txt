@@ -2202,6 +2202,15 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(draft_kv_plan_test src/program/draft_kv_plan_test.cpp)
   target_include_directories(draft_kv_plan_test PRIVATE include)
   add_test(NAME draft_kv_plan_test COMMAND draft_kv_plan_test)
+  # p3-evict-ple-pagecache: the PLE rows (MEM-7 rank 4) and the weight files' page cache (rank 2) as
+  # Evictables - the releasable arithmetic and the DONTNEED ranges over a fake platform hook, and the
+  # registry's add_to over the Broker (CPU; no GPU, no model, no engine).  The include dirs: the
+  # adapter's own directory + the top's include/ for the generated tuning table the ranks are read
+  # from (runtime/mem/include is directory-scoped above); the platform layer (posix_fadvise/mincore on
+  # Linux) is compiled with it, no engine involved.
+  add_executable(evict_ple_cache_test src/program/evict_ple_cache_test.cpp src/program/evict_ple_cache.cpp)
+  target_include_directories(evict_ple_cache_test PRIVATE src/program "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
+  add_test(NAME evict_ple_cache_test COMMAND evict_ple_cache_test)
   # the MTP draft layer's prefill elision plan (QEngine's MTPB_KV + MTP_1ROW): which rows get K/V, prefill K/V-only,
   # the full layer one row at a time (header-only, CPU; MtpDrafter::first_needed and Prefill::draft_kv call it)
   add_executable(mtp_prefill_elision_test src/core/mtp_prefill_elision_test.cpp)
