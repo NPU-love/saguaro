@@ -63,7 +63,7 @@ are marked with the file they come from.
 | How to find any other one: the generated table | docs/SETTINGS.md:2844-2921 (generated section); tools/gen_settings_doc.py |
 | Over-allocation: the planner checks the guarantee at setup and load, stops an invalid config with numbers and a suggestion | ref/SPEC-saguaro.md:37 (CTX-3); settings.toml:73 names CTX-3 |
 | `force_config: true` runs shared, labelled FORCED, with the shortfall; within `max_context` nothing is refused | settings.toml:73; ref/SPEC-saguaro.md:42 (CTX-7); ref/DECISIONS.md D-019, D-001 |
-| Memory pressure never refuses a request; the one size refusal is ContextTooLong | ref/SPEC-saguaro.md:35-36 (CTX-1, CTX-2), :187 (ERR-8 removed); ref/DECISIONS.md D-038 |
+| Memory pressure never refuses a request; the one size refusal is ContextTooLong | ref/SPEC-saguaro.md:35-36 (CTX-1, CTX-2), :179 with :186-187 (the ERR-8 row and the Removed note); ref/DECISIONS.md D-038 |
 | The start's "RAM is tight" line is a warning, not a refusal | serve/server.py:11320-11337 (`warn_tight_ram`) |
 
 ## Tests run and their results
