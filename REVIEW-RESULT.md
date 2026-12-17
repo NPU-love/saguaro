@@ -1,160 +1,183 @@
 VERDICT: MERGE-WITH-NITS
 
-# REVIEW-RESULT - int-p3a (P3 integration a): the wave A branches onto int-14b
+# REVIEW-RESULT - p3-evict-conversations: idle conversations (ranks 3/6) and saved RAM copies (rank 1) as Evictables
 
-Read-only review of `git diff 8136ddd99080d235aed6b12d7c31070089edbab7..HEAD` (10 first-parent commits:
-the 8 `--no-ff` merges in MERGE-STATUS.md's order, the integration fix `3f74dfa9fb`, the report
-`75783068f4`) against PLAN-int-p3a.md and REPORT-int-p3a.md. No blocking finding: every plan item is
-done, every conflict resolution verified present and coherent against a fresh auto-merge, the feature-OFF
-paths are gated and unchanged, locks clean, `serve/qfn_engine.py` byte-identical to the branch that
-sources it, no test weakened, no paths outside the repo, no secrets. Nits below, all disclosed or
-cosmetic. The final tree re-verified CPU-only in this review: ctest 91/91, serve 2128 OK (skipped=24),
-tools 3143 with only the pre-existing set, mem-plan 0/0/0/1, tuning `--check` / check_env_ban /
-raw_alloc rc 0, `tools.test_settings_doc` 5 OK, the standalone `settings_file_test` ok.
+Read-only review of `git diff bcd95ddcbc54fccfb97f88c226f8a827bbb9d2b7..HEAD` (3 commits: the adapter
+`ef29c4d20f`, the wiring `07adcd11ab`, the report `5f92bc9aa7`) against PLAN-p3-evict-conversations.md
+and REPORT-p3-evict-conversations.md. No blocking finding: every plan item is done with a commit, the
+picks are the same picks as before (the delegation through `vram_park_pick` verified rule by rule), the
+behaviour is kept (the two observable additions are the disclosed counter INFO line and the disclosed
+rank-(1) clause on one diagnostic stderr line), no new locks and no new cross-thread access,
+`serve/qfn_engine.py` and the generated tuning header untouched, no test weakened (the pin's allowlist
+widening is Q19's own scheduled update, said in its commit), no paths outside the repo, no secrets.
+Seven nits, all comment/cosmetic or theoretical; none changes behaviour. The plan's three test modules
+re-run here CPU-only, one at a time, on a fresh GPU-off configure: 96 + 76 + 25 checks, all pass.
 
 ## Findings
 
 ### Blocking (FIX-FIRST triggers) - none
 
-- No required plan item is skipped or postponed (Plan conformance below, all done).
-- No test was changed from "answered" to "refused/fails" and no assertion weakened: the only test-file
-  change in the diff is the tuning-table inertness pin's give-way (tools/test_gen_tuning_table.py:217-251),
-  which P3-BREAKDOWN Q19 itself schedules ("the first job that includes it (p3-claims-lib) updates the
-  pin's allowlist to runtime/{mem,conv,sched} in a commit that says so") and which the branch committed
-  saying so (`8afa581778`, mutation-checked both ways): the scan widens to `runtime/`, the allow is
-  exactly `runtime/{mem,conv,sched}` as an exact-dir-or-below path check, the assertion stays
-  `assertEqual(offenders, set())` for everything else, and the module's other pins stand (17 OK in the
-  run). `runtime/mem/tests/ledger_test.cpp` is purely additive (no `-` lines; the new P3 owners' checks
-  at :113-138). The two agent files the base tracks (REVIEW-RESULT.md, REPORT-int-14b.md) are untouched
-  by the diff (0-line diff on REVIEW-RESULT.md).
-- Merge structure verified: the 8 merges are the 8 branches MERGE-STATUS.md lists as not merged, in its
-  order, one `--no-ff` each (parents and tips match REPORT-int-p3a.md's table: `d784daa349`<-`1fdd4d426c`,
-  `fc3250ad10`<-`f94b63ba99`, `3f2115dfae`<-`2992be74be`, `e4f4d4c3f8`<-`d7f7635910`, `62b27b2f55`<-`eac946972d`,
-  `9d4629a595`<-`ab62411924`, `1c3a552b72`<-`9babb46ebf`, `9a85b44845`<-`1600f3be45`); nothing skipped,
-  and MERGE-STATUS.md's one CONFLICT (claims-lib's CMakeLists.txt) is resolved (below).
-- Every merge tree compared against a fresh `git merge-tree --write-tree` of the same parents: the ONLY
-  differences are the files the report names as conflict-resolved plus the agent-file drops
-  (REPORT-p3-*.md, FIX-REPORT.md deleted; the four REVIEW-RESULT.md add/adds keep HEAD's side - the final
-  REVIEW-RESULT.md is byte-identical to the base's). The agent files of the merged branches never entered
-  the tree (they sit untracked on disk behind the shared info/exclude, as the report says); the tracked
-  agent files at HEAD are the base's two plus this run's own REPORT-int-p3a.md (`75783068f4`), the house
-  pattern.
-- The scripted merge's conflict, claims-lib's CMakeLists.txt anchor, resolved keeping BOTH sides: the
-  planner block then `saguaro_conv_claims` (CMakeLists.txt:281-301); the broker merge's second anchor
-  keeps mem_overheads/mem_reconcile then giveway_order/broker (CMakeLists.txt:326-358). Both verified
-  against the auto-merge diff.
-- serve/server.py's two conflicts verified hunk by hunk:
-  - /metrics prom_rows (serve/server.py:7188-7217): the shared `out = ...` join first, then the ledger
-    block gated on `if mem_rows:` (:7194-7198), then the pause block gated on `if pv:` / `if causes:`
-    (:7204-7216). An engine that reports nothing (no ledger, no pause_view) appends nothing to either -
-    the feature-OFF output is byte-identical to before.
-  - vision-scale-server's three: the import line carries both `mem_ledger` and `vision_scale`
-    (serve/server.py:86); `start_qfn`'s merged signature `(cfg, tok, config_path, vmem_file=None)` with
-    both docstring sentences and `settings_argv` still computed before the spawn
-    (serve/server.py:12753-12764); the engine argv keeps both `settings_argv` and `loan_args`
-    (serve/server.py:12795), `loan_args` empty when `vmem_file is None` (:12793). The one caller passes
-    both (serve/server.py:13430-13431). The merged function carries every line of the branch's own
-    version (compared against `9babb46ebf`'s blob) plus HEAD's.
-- Locks / threads / stdout: no nested acquire of the non-reentrant `status_lock` - `prometheus()` copies
-  the overrun counters under it (serve/server.py:7175-7176) and its only caller holds nothing
-  (serve/server.py:10682); `_vision_overrun`'s increments (serve/server.py:5120-5123) run from prepare's
-  encode region (serve/server.py:7495) with the lock free. The pause state's only writer is the pump
-  (`_pause_line`, serve/qfn_engine.py) and `pause_view()` copies with the retry pattern; /metrics builds
-  one string and writes it once. No new direct stdout writes outside the branch's own reviewed code.
-- `serve/qfn_engine.py`: byte-identical to the line-protocol tip `eac946972d` (0-line diff) - it changed
-  because that branch's own commits changed it, not by any hand edit in the merge. The brief's generator
-  route (engines/qfn/serve/server.py + tools/saguaro/extract_qfn_engine.py) does not exist in this tree:
-  `3b064de7d9` ("serve/qfn_engine.py is the source; delete Strata's dead server", an ancestor of the
-  base) removed both, so there was nothing to regenerate - the report discloses exactly this, and the
-  0-line diff against the branch confirms no hand edit.
-- Behaviour with the features OFF: the ledger and pause /metrics blocks append nothing without data
-  (above); `loan_args` is `[]` without `vmem_file`; the `--settings-file` flag is always present but the
-  engine's reader defaults the block (the engine-settings branch's reviewed design,
-  serve/server.py:12735-12750); the update-check's `plan_verdict` falls through to "the update goes on
-  as before" when the engine cannot answer (saguaro.py:4895-4897), which is the state of every engine
-  until p3-plan-at-load lands.
-- New files are byte-identical to their branch tips (claims.hpp, broker.hpp, displace.hpp,
-  vision_scale.py, the four new serve test modules, settings_file.hpp - each diffed against its
-  introducing commit: 0 lines). The enum insertion in runtime/mem/include/saguaro/mem/types.hpp:40-41
-  and the matching kNames in ledger.hpp:39 stay count-consistent (the static_assert at ledger.hpp:41
-  would fail the build otherwise; the build and mem_ledger_test pass).
-- No secrets and no outside-repo paths in the diff (scanned both). The integration fix `3f74dfa9fb` is
-  the docs/SETTINGS.md row only (docs/SETTINGS.md:290, modelled on the SAGUARO_UPDATE_REEXEC row), the
-  fix the failing test asks for - a row, not an exemption; `tools.test_settings_doc` 5 OK on re-run.
-- Test results re-verified in this review (CPU-only, `CUDA_VISIBLE_DEVICES=` empty, TMPDIR=$PWD/scratch,
-  the coder's configured build in scratch/build): ctest **91/91** (the four new tests are among them -
-  displace_test #4, giveway_order_test #9, broker_test #10, claims_test #63); serve **2128 OK
-  (skipped=24)** - the report's count (2065 + 13 settings_load + 9 line_pause + 31 vision_scale + 10
-  unloaded_wait); tools **3143** with 4 failures + 2 errors + 33 skipped; mem-plan **0/0/0/1** over the
-  four fixtures; tuning `--check` rc 0; check_env_ban rc 0 (3115 reads / 2262 pairs); raw_alloc rc 0;
-  `scratch/settings_file_test` prints ok, rc 0.
-- The tools set is the report's pre-existing set minus its documented flaky pair: the report's fifth
-  failure is the ZFS-mtime pair (test_setup_ling's `test_model_step_checks_the_sha256`, which the report
-  measured failing on the second full run and passing on the first); it passed in this run, hence 4
-  instead of 5. The 2 errors are the module-import pair (glm / load - `ref/` absent from this worktree,
-  environmental). The 4 failures: rename_upstream x2 (its 7 flagged files intersect
-  `git diff --name-only 8136ddd990..HEAD` in exactly 0 files - re-verified), repo_tidy's task-file list
-  (see N1), api_doc's `POST /slots/` (documented pre-existing). The `FAIL: the on arm's mean KL ...`
-  line in the log is the ds4_w4a8_kl script's own verdict output inside
-  tools/card_tests/test_ds4_w4a8_kl.py - a CPU-only test over fake logprobs ("no card and no GPU" per
-  its docstring), pinning the verdict paths; it is not a unittest failure and used no card.
+- No required plan item is skipped or postponed (Plan conformance below, all done with commits). The
+  plan names no PLAN-UPDATE or RCA as binding (its references are SPEC/ARCH/DECISIONS/P3-BREAKDOWN;
+  q1-rc3-fixes appears only as history inside comments).
+- No test changed from "answered" to "refused/fails" and no assertion weakened: the only test-file
+  change is the tuning-table inertness pin's allowlist (tools/test_gen_tuning_table.py:233, :252-254),
+  which P3-BREAKDOWN Q19 itself schedules ("the first job that includes it ... updates the pin's
+  allowlist ... in a commit that says so. It is not a weakened test"): the widening adds exactly one
+  file (engines/qfn/src/program/evict_conversations.hpp - the engine's one header that names the
+  table), the assertion stays `assertEqual(offenders, set())` for everything else, every other
+  offender still fails, and the commit says so. evict_conversations_test.cpp is purely additive (new
+  file, no `-` lines in the diff).
+- The G3 order reversal (Q7) is not this job's: P3-BREAKDOWN's job table puts the `ClaimBook` +
+  `Broker::grow` walk that reverses the order in p3-grow-path (ref/P3-BREAKDOWN.md:89), and this plan
+  keeps behaviour until then (PLAN item 2). The report's "The G3 resume arm the manager must look at
+  (Q7)" section is present and accurate (REPORT:152-175): the arm is a GPU card test (the job's CB1
+  acceptance criterion) and is listed under "GPU owed to the manager".
 
-### Nits (non-blocking)
+### Nits (no behaviour change; fix when convenient)
 
-- **N1** - `test_repo_tidy` now lists FOUR task files, not the THREE the report records
-  (REPORT-int-p3a.md §"Pre-existing" item 4): `REPORT-int-14b.md`, `REVIEW-RESULT.md`,
-  `docs/REVIEW-LINT.md` plus `REPORT-int-p3a.md` - this run's own report, force-added past the exclude
-  after the coder's tools run, per the house pattern (every integration's report matches the regex; the
-  base's two are the report's open question 1). Pre-existing in kind, but the report's stated count is
-  stale on HEAD. Left to the manager with open question 1.
-- **N2** - CMakeLists.txt:613-616's claims_test comment is stale: "the P2 ledger library (runtime/mem)
-  is not on this base yet" - it is (the base's `4e5f076ffc` moved it to runtime/mem). Disclosed as the
-  report's open question 3; cosmetic, left as the branch wrote it.
-- **N3** - the generated tuning header's "nothing reads it yet" banner is stale for
-  runtime/{conv,mem,sched} (the report's open question 4); a generator one-liner, outside this plan's
-  scope.
-- **N4** - `start_qfn`'s merged parameter order `(cfg, tok, config_path, vmem_file=None)`
-  (serve/server.py:12753) is the coder's choice where two branches each added a parameter (the report's
-  open question 2). Both are used, the one caller passes both; correct, just noting the order is not
-  dictated by either branch.
+- N1 engines/qfn/src/program/evict_conversations.hpp:98-99: "the coldest candidate is the oldest
+  one's, so coldest-first already walks rank 3 before rank 6" is false where `t0` and the turn-end
+  stamp diverge - the test's own mixed case (evict_conversations_test.cpp:87-96) picks the Recent
+  candidate (slot 0, t0 10) before the two Old ones. generate.cpp:24601-24606 hedges it correctly
+  ("wherever t0 and the turn-end stamp agree") and REPORT Notes 2 states the truth; the header
+  comment should carry the same hedge.
+- N2 evict_conversations_test.cpp:87: the comment "coldest first == rank 3 before rank 6" contradicts
+  its own example (the pick returns the Recent slot 0). The assertion itself is right (the pick keeps
+  `vram_park_pick`'s coldest-`t0` rule, D-002); reword the comment.
+- N3 engines/qfn/src/program/evict_conversations.hpp, evict_conversations.cpp,
+  evict_conversations_test.cpp: no trailing newline at EOF (the tree's neighbouring headers end with one).
+- N4 generate.cpp:24564-24576: `clean_mib` is computed before `conversations.evict_oldest()` while
+  the line's other figures are post-eviction - "holds %zu MiB clean" describes the pre-drop state. A
+  diagnostic line nothing parses (checked: serve/, tools/, tests/, bench/ - no reader of
+  "drops its oldest"/"still parked"); wording only.
+- N5 engines/qfn/src/program/evict_conversations.cpp:18-31: `SavedRamCopies::pick` returns the serial
+  as `long` - a serial above LONG_MAX would wrap negative and read as "-1: none clean". Theoretical
+  (serials are small counters) and `pick` is not wired yet (only `releasable` is, generate.cpp:24570).
+- N6 generate.cpp:24518: ram_reclaim's slot pick now compares `t0` as double seconds where the loop
+  it replaces compared `time_point`s exactly - two `t0`s within ~1 ULP (~190 ns at this epoch) could
+  tie-break by index instead of true age. vram_reclaim already used the double form (generate.cpp:
+  24614, base code), the corner needs two near-simultaneous admissions both idle at the same pick,
+  and either winner is a valid D-002 pick; behaviour-kept holds in every practical case.
+- N7 tools/test_gen_tuning_table.py:217: the pin test's name `test_nothing_reads_the_header_yet` is
+  now stale (the comment at :218-228 explains the scheduled update); a rename would keep the name honest.
 
-## GPU work owed to the manager (none run in this review - no GPU, no engine, no nvidia-smi)
+## The checks the brief names
 
-Carried from REPORT-int-p3a.md and verified against the tree:
-
-1. The merged tree's **CUDA + HIP gfx906 and Mac Metal engine builds**: p3-engine-settings is the one
-   merged branch touching the engine's build - the crossing include path for `strata_fmt/sf_json.h` in
-   engines/qfn/CMakeLists.txt:1280 (CUDA/HIP) and engines/qfn/metal/CMakeLists.txt:153 (Metal), plus
-   `--settings-file` in engines/qfn/src/program/generate.cpp:3844-3854 and the new
-   engines/qfn/include/strata/core/settings_file.hpp. `generate.cpp` cannot be syntax-checked without
-   the toolkit (`mem_route.hpp` includes `<cuda_runtime.h>`).
-2. **`settings_file_test` under the engine's own ctest** (its CMake seat, engines/qfn/CMakeLists.txt:535-541,
-   needs the engine's `SAGUARO_BUILD_TESTS`, which only configures with a GPU toolkit). The standalone
-   CPU build passes here.
-3. **p3-unloaded-wait's card-side check** - needs a build whose engine answers `--plan --json`
-   (p3-plan-at-load's engine half); the fake answers it and the 10 tests pass against the fake.
-4. **p3-vision-scale-server on a real card** - the tower-scaling bound and the planned loan
-   (`--vision-loan-mib`); the CPU side (31 tests) passes.
+- **Correctness**: the adapter is pure and its reads are the compiled table's - `give_way_rank` over
+  `saguaro::config::kGiveWayOrder` (evict_conversations.hpp:57-61; the table's ids/ranks 1/3/6 at
+  include/saguaro/config/tuning_table_generated.hpp:96-102, `kRecentS = 120.0` at :76, Q6-signed).
+  `idle_step`'s "more than recent_s" is strict (evict_conversations.hpp:86-89; tested at the edge,
+  evict_conversations_test.cpp:41-45). The split reads `turn_end`, not `t0` (tested :57-60). The
+  pick is `vram_park_pick`'s over the mapped fields (evict_conversations.hpp:101-109): the old
+  ram_reclaim loop (exclude keep/admit_slot/busy-set, "big" holds, strict-smallest `t0`, earlier
+  index on ties) and `vram_park_pick` with `AdmitGive::Never` (engines/qfn/include/strata/program/
+  vram_park_pick.hpp:37-46) exclude and order identically - the same pick (N6's sub-ULP corner aside).
+  vram_reclaim's pick is unchanged field-for-field plus the unused `turn_end` (generate.cpp:24607-
+  24616 vs base). The gives are noted only after the park/drop succeeded (device-sync failure returns
+  first: generate.cpp:18525-18526 before :18531, :24535-24536 before :24541, :24630-24631 before
+  :24636); the return keys match
+  the give keys on the common path (give: the dropped conversation's `sj.ids`; return: the saved/
+  adopted conversation's own tokens - generate.cpp:21629 `from.live.ids`, :26409 `back_key` taken
+  before the paused-branch can truncate `live`, :26492). `ReturnAfterGive`'s window/once-only/
+  re-read/replacement/prune rules (evict_conversations.cpp:34-65) match MEM-7's "within 2 x recent_s"
+  and are tested edge by edge (evict_conversations_test.cpp:157-216). `ConversationCache::Info`'s
+  fields map positionally onto `RamCopyRec` (engines/qfn/include/strata/core/conversation_cache.hpp:
+  432-438 vs evict_conversations.hpp:140-147). `park_policy.hpp`'s `Limits::keep_unsaved` is at the
+  plan's cited line (engines/qfn/include/strata/core/park_policy.hpp:65).
+- **Behaviour kept (the feature-OFF requirement - there is no flag; the plan's word is "behaviour
+  kept")**: control flow is unchanged - `note_give` returns void, `note_return` gates only an INFO
+  line and falls through (generate.cpp:21629-21633, :26492-26495); every give line, `BIDLE` line and
+  return code is untouched. The two observable additions are the disclosed ones: the counter's INFO
+  line (event-driven - only after a give plus a counted return) and the rank-(1) clause on the
+  cache-eviction stderr line (generate.cpp:24571-24575; nothing parses it - checked). The write-first
+  mechanisms are the pre-existing ones (`slot_drop_save` before the drop, generate.cpp:18518;
+  `persist_slot` -> `park_body`, generate.cpp:20064; `sdir->flush()` before the cache eviction,
+  generate.cpp:24556 - the line itself unchanged, a comment added). `SAGUARO_ELASTIC_IDLE_S` still
+  read and still in charge of the elastic-idle parks (generate.cpp:339-347, read at :23878), noted
+  for the P6 names CSV at its read site (:340-343).
+- **Locks, threads, stdout interleaving**: no new locks anywhere in the diff (no mutex/lock_guard/
+  atomic in either new file), so no nested-acquire question arises; `ReturnAfterGive`/`IdleVram` are
+  lock-free and touched only from serve-thread sites (the six call sites above; the stdin thread
+  touches only `StdinShared`, generate.cpp:15743+, the reader thread only runs the prompt read,
+  :22346-22360 - neither reaches the new state, and the state sits beside the already-shared `bs`/
+  `conversations`/`sdir` on the same paths). The new stdout line goes through `protocol_printf` - one
+  `write(2)` per line, atomic however many threads emit (engines/qfn/include/strata/platform/
+  protocol_out.hpp:87-125); the stderr clause rides an existing single `fprintf`. The server folds
+  `INFO return_after_give_qfn=<n>` into its engine facts (serve/qfn_engine.py:1209-1212, :1423-1430;
+  `_session_note` takes only `sess_json=`/`exit_save_s=`, :1552-1572, so the key is never swallowed)
+  and `/metrics` spreads the engine's info (serve/server.py:6935+), no request ever sees the line -
+  the report's "no server and no Monitor change" verified, and the Prometheus-series note is accurate
+  (the explicit-row precedent `saguaro_ram_pressure_stage` at serve/server.py:7169).
+- **Generated files**: `serve/qfn_engine.py` is not in the diff (0-line change); the generated tuning
+  header (include/saguaro/config/tuning_table_generated.hpp) and its generator (tools/
+  gen_tuning_table.py) are untouched - the pin's render test keeps header == generator. The branch's
+  only generated-adjacent change is the pin test's allowlist, which Q19 schedules (above).
+- **Tests that really exercise the change**: evict_conversations_test.cpp covers all four areas the
+  plan names - the table's ranks read (test:26-33), the rank split at recent_s incl. the strict edge
+  and a caller-supplied window (:35-63), write-before-drop/clean/releasable/pick (:115-146), never
+  active or reading (:50-56, :83-86), the pick's parity with `vram_park_pick` (:65-96), the stamps
+  (:98-112) and the counter's window/once-only/re-read/replacement/key-0/prune rules (:157-216). The
+  wiring in generate.cpp is not unit-testable CPU-only (the TU needs the CUDA toolkit): the coder's
+  `-fsyntax-only` rc 0 is disclosed (REPORT:107) and was NOT re-verified here (the toolkit headers
+  are outside the worktree - containment); the wiring was reviewed line by line instead, and the
+  manager's CUDA/HIP/Metal builds cover it (below). Re-run here: a fresh GPU-off configure of
+  engines/qfn (rc 0), the three targets built clean, then each run one at a time -
+  evict_conversations_test 96 checks OK, park_policy_test 76 checks passed, park_release_test 25
+  checks passed (the report's counts, matching); evict_conversations.cpp clean under
+  `-Wall -Wextra -Werror` re-verified. The pin module was not re-run (the plan's "Run ONLY" names the
+  three above); the coder's 17-OK run of it is disclosed (REPORT Notes 6) and the change itself was
+  verified statically here.
+- **No paths outside the repo, no secrets**: every added line in the diff grepped for /data, /tmp,
+  /opt, /home, password, secret, api_key, TODO/FIXME/HACK - clean. The new files take no environment
+  and touch no device (the idle_reclaim/vram_park_pick pattern the plan asked for).
+- **CMake**: the `strata` target on CUDA/HIP (engines/qfn/CMakeLists.txt:1272, :1281-1284) and Metal
+  (engines/qfn/metal/CMakeLists.txt:149, :153-156) compile `evict_conversations.cpp` and take the top
+  tree's `include/` for the compiled table; no header path exists in both include trees, so the
+  crossing cannot shadow (checked by path comparison). The test target sits in the CPU block, not
+  GPU-gated (engines/qfn/CMakeLists.txt:2323-2330). The Metal change is unverifiable here (macOS
+  only) - owed to the manager below, as the report says.
 
 ## Plan conformance
 
-PLAN-int-p3a.md carries its requirements in prose (a scripted-merge plan; no PLAN-UPDATE or RCA names
-further binding items - none exists in the tree). Every requirement, with the commit that satisfies it:
+The PLAN's numbered items, each with its commit (the plan names no PLAN-UPDATE / RCA as binding):
 
-| # | Plan requirement | Status |
-|---|------------------|--------|
-| 1 | MERGE-STATUS.md exists: resolve the conflict and failing checks where the scripted merge stopped (its one CONFLICT: claims-lib's CMakeLists.txt), keeping BOTH sides' intent, never weakening a test | done (`d784daa349` - both anchors kept, CMakeLists.txt:281-301; verified against the auto-merge; no test weakened anywhere in the range) |
-| 2 | Merge the branches MERGE-STATUS.md lists as not merged, in order, one `--no-ff` each; agent files (REPORT/PLAN/REVIEW/FIX-REPORT, scratch/, ref/) never merged | done (8 merges `d784daa349`, `fc3250ad10`, `3f2115dfae`, `e4f4d4c3f8`, `62b27b2f55`, `9d4629a595`, `1c3a552b72`, `9a85b44845` in the list's order, each `--no-ff` with the branch tip as second parent; every branch's agent files kept out of the tree - verified per merge against the auto-merge) |
-| 3 | Run the CPU checks MERGE-STATUS.md lists, once at the end | done (MERGE-STATUS.md lists no checks; the report ran the standard CPU suite on the final tree `3f74dfa9fb` - this review re-ran ctest 91/91, serve 2128 OK (skipped=24), tools 3143 with only the pre-existing set, mem-plan 0/0/0/1, tuning `--check`, check_env_ban, raw_alloc, all rc 0, `tools.test_settings_doc` 5 OK, standalone settings_file_test ok) |
-| 4 | Write REPORT-int-p3a.md: merged per branch, conflicts and how resolved, test results, "Rules checked" | done (`75783068f4` - all four sections present; the GPU-owed list and the six open questions included) |
-| 5 | No GPU | done (the report ran CPU-only; this review re-ran CPU-only - no CUDA/HIP test binary, no engine build, no nvidia-smi) |
+| # | PLAN item | Status |
+|---|-----------|--------|
+| 1 | New `engines/qfn/src/program/evict_conversations.{hpp,cpp}`: `SavedRamCopies` (rank `saved_ram_copies`; unsaved written first then counted, `Limits::keep_unsaved` park_policy.hpp:65), `IdleVram` with `idle_vram_old`/`idle_vram_recent` split at `config::kRecentS`, release parks the VRAM window through the park path (LIFE-10), never an active or reading slot; each records its turn-end time; `saguaro_return_after_give_total{family}` counts a return within 2 x recent_s with bytes re-read (INFO line, no Monitor change) | done (`ef29c4d20f`; adapter as specified, pure; the release stays the park path - `persist_slot` -> `park_body`, generate.cpp:20064; the counter rides `INFO return_after_give_qfn=<n>`, fold verified) |
+| 2 | The three lambdas call these classes (behaviour kept until p3-grow-path hands them to the Broker); `SAGUARO_ELASTIC_IDLE_S` stays read, noted for the P6 names CSV as replaced | done (`07adcd11ab`; drop loop notes the give :18531, ram_reclaim picks through the class :24522 + notes :24541 + `SavedRamCopies::releasable` :24570, vram_reclaim picks through the class :24618 + notes :24636; the env var still read :23878, noted :340-343) |
+| 3 | CPU tests: rank split at recent_s, write-before-drop, active/reading never released, the counter | done (`ef29c4d20f`; all four areas in evict_conversations_test.cpp, re-run here: 96 checks OK) |
+| 4 | Run ONLY: the new tests + park_policy_test, park_release_test | done (coder: ctest 3/3; reviewer re-ran the three one at a time on a fresh GPU-off configure: 96/76/25, all pass; the coder's one extra run of the changed pin module is disclosed with its reason, REPORT Notes 6 - a changed test module verified, the shape the int-p3a review accepted) |
+| 5 | REPORT-p3-evict-conversations.md with "Rules checked" (MEM-7 ranks 1/3/6, LIFE-10/11, PERS-1, D-027) + the G3 resume arm the manager must look at (Q7) | done (`5f92bc9aa7`; the report's "Rules checked" line names all of them, REPORT:224-225, and the Q7 section is at REPORT:152-175) |
 
-Rules checked: CFG-1, CTX-7, CTX-8, D-033, ERR-12 (engine-settings, update-check); MEM-6, CTX-1, CTX-2,
-SCHED-3, D-001 (claims-lib); MEM-5, MEM-7, MEM-9, MEM-12, D-002, D-008, D-031 (broker-lib); SCHED-9,
-SCHED-9a, D-030, D-032 (displace-policy); MEM-9, D-038, SCHED-11, ERR-10 (unloaded-wait); MEM-13,
-D-026, D-031 (vision-scale-server); ARCH 1.2, MEM-9, OBS-1 (line-protocol); OBS-3 (metrics-owner, at
-the base) - as cited by the merged branches' own commits; plans/arch-next/SPEC-saguaro.md is absent from
-this worktree (no plans/ directory), so no SPEC rule ids could be read here. Plus the review's own
-constraints: read-only (no code edited), no GPU/engine/nvidia-smi, worktree containment, relative paths
-only, scratch/ for every temp and log, the plan's test modules one at a time, no sub-agents, no
-questions asked, no cd .., no git stash, no pkill/pgrep -f, named-path commit of REVIEW-RESULT.md only.
+No item was left undone by the coder; the deviations the report discloses (the pin module's extra run,
+Notes 6; the cache-eviction path not noting the counter - a RAM give, not a VRAM one, Notes 1; the
+rank split not consumed by any pick yet, Notes 2; the timer's parks not counted, Notes 3; the counter's
+key matching best-effort, Notes 4; the Prometheus row when wanted, Notes 5) are all plan-consistent or
+scope notes for p3-grow-path, none of them a required item skipped.
+
+## Rules checked
+
+Rules checked: MEM-7 (ranks (1)/(3)/(6) + the write rule + one-log-line-per-give + the counter), LIFE-10, LIFE-11, PERS-1, OBS-1 (ref/SPEC-saguaro.md); D-002, D-027 (ref/DECISIONS.md); Q6, Q7, Q19 (ref/P3-BREAKDOWN.md, ref/DECISIONS-ken-p3.md) - checked against the implementation at the lines cited above; the report's own rule claims (REPORT:114-150) all verified true, including LIFE-10's "never an active or reading slot" (the busy set, tested) and LIFE-11's write-first at every acting path.
+
+## GPU owed to the manager (none run here)
+
+1. The engine builds with the wiring: CUDA and HIP gfx906 (`strata` now compiles
+   `evict_conversations.cpp` and crosses to the top tree's `include/`) and the Mac Metal build
+   (engines/qfn/metal/CMakeLists.txt - unverifiable here, macOS only). The CPU-side evidence this
+   review adds: the GPU-off configure rc 0, the three test targets built clean, and the full manual
+   review of the wiring; the `generate.cpp` `-fsyntax-only` re-check was not run here (the CUDA
+   toolkit headers are outside the worktree) - the manager's CUDA build covers it.
+2. The G3 "resume" and "lone-chat-after-a-neighbour" arms (Q7, ref/DECISIONS-ken-p3.md:5) with the
+   `return_after_give_qfn` counter beside the resume TTFT - the job's CB1 acceptance criterion; a
+   resume TTFT regression beyond noise goes to Ken with the numbers, not a silent order change.
+3. A serve run with `--batch` to see the counter live (`INFO return_after_give_qfn=<n>` after a
+   give-way plus a return within 2 x 120 s; the give lines and `BIDLE`s are unchanged).
+
+## Process
+
+REVIEW-RESULT.md the only file written and committed (the house way - the previous review's commit
+`bcd95ddcbc` is the same shape); no code edited; no GPU, no engine, no `nvidia-smi`; the plan's test
+modules run one at a time; relative paths only; `scratch/build-cpu` (gitignored) for the configure,
+build and runs; no sub-agents; no questions asked (unattended); no `cd ..`, no `git stash`, no
+`pkill -f`; named-path commit, never `git add -A`; no attribution lines. tools/review_lint.py: OK.
