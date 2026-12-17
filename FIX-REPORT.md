@@ -1,118 +1,116 @@
-# FIX-REPORT.md - p3-binding-probe, the pass-6 review-fix run's report
+# FIX-REPORT.md - the pass-7 review-fix run's report
 
-Replaces the pass-5 round's report (88c469e386). Answers every REVIEW-RESULT (pass 6, 53796b65ec, diff
-edc1808e66..HEAD) finding: finding -> what changed or why not. The round's turning point: the manager dropped
-`PLAN-UPDATE-manager-remap-verdicts.md` into the worktree (manager, 12-17 03:45 PST; untracked + excluded by the
-house `PLAN-*.md` rule, like `PLAN-p3-binding-probe.md` and `REVIEW-BRIEF.md`), which **re-scopes item 1(b)** and
-says "Reviewers: grade 1(b) against THIS text". It overrides the brief **for 1(b) only** - so F1 is now closable
-inside this worktree and is closed below; 2(b) stands, and F2 remains what the review says it is: a manager act.
+Replaces the pass-6 round's report (c7fcbdb1b7). Answers every REVIEW-RESULT.md (pass 7, a5969f06eb, diff
+edc1808e66..a5969f06eb) finding finding -> what changed or why not. **No code commit this round**: the review
+found no new code defects and lists no nits, and its single FIX-FIRST item (F1) is a manager act that no coder
+round inside this worktree can close - re-verified first-hand below, not from the prior rounds' memory. The
+plan's test list was re-run CPU-only, one at a time, and is green on this state.
 
-## The manager's plan update (the spec this round implements for 1(b))
+## F1 (FIX-FIRST) - PLAN 2(b): "a header both use" - the bench does not adopt the shared core
 
-REPORT-vmm-remap.md is the product of P2.5's CB0 card runs (~40 min a host on mangonel / Paul's P40 / mortar),
-which the manager runs later; no coder round can produce it. So 1(b) is now: (i) `kRemapVerdictTable` ships with
-every backend/OS row = Unknown, date "not measured", and the probe treats Unknown as the conservative path (the
-documented fallback, never remap-by-assumption); (ii) binding_test.cpp checks the table's STRUCTURE (one row per
-backend/OS the build knows, no duplicates, Unknown handled as conservative), not specific verdicts; (iii) a
-TODO-free note in the header names REPORT-vmm-remap.md as the source the manager fills the rows from after CB0.
-"With that, item 1(b) is complete for this job."
+**NO CHANGE - not fixable in this worktree; resolution is the manager's.** Every blocking claim re-verified
+first-hand this round against the tree and the git history:
 
-## Finding F1 (FIX-FIRST, PLAN 1(b)): FIXED - commit d594673dd0
-
-The blocker behind the old FIX-FIRST is re-verified first-hand this round: REPORT-vmm-remap.md exists nowhere -
-`git log --all -- '*REPORT-vmm-remap*'` = 0 commits, no tree file at HEAD matches "remap", and the sibling
-`saguaro/q1-p25-remap-bench` carries `tools/bench/vmm_remap_bench.cu` + `REPORT-p25-remap-bench.md` but no such
-report. That is exactly why the override ships Unknown rows instead of copied verdicts, and this round implements
-the override bullet by bullet:
-
-- **(i) the table** (`runtime/mem/include/saguaro/mem/binding.hpp`): `RemapVerdict::unmeasured` renamed to
-  `RemapVerdict::unknown` - the override's "Unknown" verdict, spelled C++-style - across binding.hpp,
-  binding_selftest.hpp's `BindingProbe` default, binding_test.cpp and binding_selftest_fake_test.cpp; all five
-  rows' `date` changed from "pending"/"n/a" to **"not measured"**; `remap_verdict_for()`'s unlisted-pair default
-  reads `unknown`; the Unknown `why`-string now reads "P2.5 verdict unknown; pointer table until measured" (the
-  substring binding_test pins, "until measured", kept). **choose()'s logic is untouched**: it still never returns
-  remap unless verdict == ok + VMM supported + self-test passed - the probe already treated the shipped verdict as
-  the conservative path (pointer_table where the backend has that path, else copy), which is the override's
-  "never remap-by-assumption".
-- **(iii) the TODO-free note** (binding.hpp, above the enum + above the table): names REPORT-vmm-remap.md as the
-  source the manager fills the verdict + date rows from after P2.5's CB0 card runs, states that every row ships
-  Unknown ("not measured") until then, and documents Unknown-as-conservative-path. Verified TODO-free: no "TODO"
-  token anywhere under runtime/mem (grep).
-- **(ii) the test** (`runtime/mem/tests/binding_test.cpp`): the shipped-table section now checks STRUCTURE, not
-  specific verdicts - exactly one row per backend/OS the build knows (cuda/hip x linux+windows, metal/macos - the
-  pairs the table is keyed by, ARCH 20's cards + Q11), no rows outside those pairs, `remap_verdict_for()` reads
-  each row's own verdict, an unlisted pair reads `unknown` (the lookup's defensive default), and every row whose
-  verdict is Unknown lands on the documented fallback (pointer_table where the backend has that path, else copy)
-  with a reason, even with VMM claimed. The old specific-verdict pins ("every verdict row is unmeasured", the
-  per-pair `== unmeasured` checks, and the "shipped table: no backend remaps" sweep) are **gone by design** - the
-  override asks for structure checks so the test **keeps holding when the manager fills the rows after CB0** (a
-  row turned `ok` is simply skipped by the Unknown-conditional check; its behavior stays pinned by the explicit
-  truth-table section, which is unchanged apart from the rename + labels).
-- The rename ripple: `binding_selftest_fake_test.cpp` keeps pinning the shipped state (probe -> pointer_table,
-  verdict Unknown, self-test dormant) with the new name + wording; `binding_selftest.cpp` /
-  `binding_selftest_core.hpp` comments follow the Unknown/CB0 wording. No behavior change in either.
-
-## Finding F2 (FIX-FIRST, PLAN 2(b)): NO CHANGE - not fixable in this worktree; the resolution is a manager act
-
-Re-verified first-hand this round:
-
-- `tools/bench` is not in this worktree: `git ls-tree HEAD tools/bench` is empty. The bench lives only on the
-  unmerged sibling `saguaro/q1-p25-remap-bench` (`git ls-tree saguaro/q1-p25-remap-bench tools/bench/` shows
-  `README.md` + `vmm_remap_bench.cu`), and that bench has **0** references to `binding_selftest`
-  (`git show saguaro/q1-p25-remap-bench:tools/bench/vmm_remap_bench.cu | grep -c binding_selftest` = 0) - the
-  adoption has not happened on the sibling side either. "A header both use" has no second consumer reachable from
-  here.
-- The plan update overrides **1(b) only**, so 2(b) stands as written - and its remaining half (the bench adopting
-  `binding_selftest_core.hpp`) happens at P2.5's merge: an integration judgment, not a coder act (the pass-4
-  first-hand read stands - the sibling bench's selftest() is a richer on-card variant: captured-graph replay
-  fill_k/partial_k/reduce_k, --selftest-n, kernel-side expected checksum). The shared core
-  (binding_selftest_core.hpp:1-17) already names the bench as the intended second consumer, and the bench will
-  inherit the device pin (25f07639cf) + fail-fast (e09924f3dd) for free at adoption.
-
-**Resolution (manager), unchanged:** merge P2.5 and have the bench adopt `binding_selftest_map_checksum_unmap()`,
-or re-scope. Nothing further inside this worktree can close it (the review agrees - sixth pass on this blocker).
-
-## Process note (review's O1)
-
-Acknowledged - and the manager has now acted on it: the PLAN-UPDATE (12-17) re-scopes 1(b) precisely so a coder
-round can close it, which this round does (F1 above). 2(b) remains a merge-time act. Nothing in the tree for O1.
+- The bench is not here: `git ls-tree HEAD tools/bench` is empty, and no vmm-remap bench exists anywhere in
+  this worktree's tree (the root `bench/` is a different set of tools - card-1310, card-138, hy4, micro,
+  p2p_fetch_probe.cu, results - nothing remap-related; `git ls-tree -r HEAD --name-only | grep -i remap` has
+  no tool match).
+- The bench lives only on the unmerged sibling `saguaro/q1-p25-remap-bench` (tip 0b014d67b8): its
+  `tools/bench/` is README.md + vmm_remap_bench.cu, and `git grep -l binding_selftest
+  saguaro/q1-p25-remap-bench -- tools/` = no match - the adoption has not happened on that side either. The
+  sibling carries none of this branch's binding work either (`git ls-tree saguaro/q1-p25-remap-bench
+  runtime/mem/include/saguaro/mem/` empty), so the two lineages are disjoint there.
+- Adoption is an integration judgment, not a drop-in - first-hand read of the sibling's selftest() this round
+  (extracted via `git show` to scratch/fix7_sibling_bench.cu, :1144-1239): it is the same
+  reserve/map/checksum/unmap skeleton but a richer on-card variant built on the bench's OWN CUDA driver-API
+  wrappers (vmm_query/vmm_reserve/vmm_create/vmm_map/vmm_access/vmm_unmap/vmm_release), with a captured graph
+  replayed every cycle via cudaGraphLaunch (partial_k + reduce_k), fill_k + a kernel-side expected_checksum,
+  a vmm_access check between map and replay, `--selftest-n`-configurable chunk count and a per-iteration pass
+  counter. The shared core (binding_selftest_core.hpp:110-162) is built on the engine's strata::core::VmmRange
+  API with a fixed kChunks = 4 and a host-side checksum. "Both use" therefore means either the bench links the
+  engine's VMM core and gives up its on-card graph replay / access check / configurable n, or the shared core
+  is refactored into a superset of both - an integration judgment for the manager at P2.5's merge, exactly as
+  F1 says.
+- Why not pull the bench in from the sibling instead: (a) it would create a diverged add/add of
+  tools/bench/vmm_remap_bench.cu (modified here, untouched there) that conflicts at precisely the P2.5 merge
+  the resolution depends on; (b) the bench is GPU-only code that cannot be built or exercised in this
+  CPU-only worktree (no card, and the cards are off-limits this round), so any adaptation here would ship
+  unverified; (c) the keep-the-rich-variant-vs-unify choice is the manager's, the prior rounds' reports (which
+  the manager has read) scoped it as a manager act, and the manager's PLAN-UPDATE responded to 1(b) only - it
+  did not direct a merge or a pull-in for 2(b).
+- Why not re-scope 2(b) here: re-scoping is a manager act - the manager's own PLAN-UPDATE document, as it did
+  for 1(b) on 12-17 03:45. A coder round cannot write that document.
+- Current state is the best achievable here, per the review itself ("the header is the single home of the
+  loop, which is the best achievable state here"): the shared core exists, is the single home of the loop,
+  names the bench as the intended second consumer (binding_selftest_core.hpp:1-17, :95-97), and already
+  carries the device pin (25f07639cf) + fail-fast (e09924f3dd) that the bench inherits for free at adoption;
+  the engine's self-test (binding_selftest.cpp) and its CPU test (binding_selftest_fake_test.cpp) use it
+  today.
+- **Resolution (manager), spelled out:** merge P2.5 and have the bench adopt
+  `binding_selftest_map_checksum_unmap()` (deciding what happens to the richer on-card steps - graph replay,
+  vmm_access, --selftest-n - which the shared core does not cover), or re-scope 2(b) as it re-scoped 1(b).
 
 ## Nits
 
-None - the pass-6 review lists no nits and found no new code defects ("Code review - no new defects found").
+None - the pass-7 review lists no nits ("Code review - no new defects found"). Nothing cheap to fix in the
+tree: O2 below is an instruction for a future commit (the manager's post-CB0 table fill), not a current one.
 
-## Tests re-run (the plan's list only, one at a time, all CPU; no GPU, no engine, no nvidia-smi)
+## Observations for the manager (nothing in the tree - acknowledged)
 
-Build: `ninja -C scratch/build mem_binding_test gpu_fake_binding_selftest_test` rc 0 (scratch/fix6_build.log).
-Logs under `scratch/fix6_*.log`.
+- **O1 (the loop has converged):** acknowledged. The single remaining blocker is closable only at P2.5's merge
+  or by re-scope; the recommendation stands - take the manager act rather than queue another coder/reviewer
+  round. This round added no code change for that reason.
+- **O2 (the fake-test pin must move with the fill):** confirmed. When the manager fills the verdict rows from
+  REPORT-vmm-remap.md after CB0, binding_selftest_fake_test.cpp's "verdict is Unknown -> probe ->
+  pointer_table / self-test dormant" pin (binding_selftest_fake_test.cpp:83-96) must be updated in the same
+  commit - with a cuda/linux `ok` row + the fake's VMM + its passing self-test the fake's probe would reach
+  `remap`. binding_test.cpp's structure checks survive the fill by design (verified this round: the Unknown-
+  conditional checks skip an `ok` row, and the truth-table section pins that corner explicitly). The pass-6
+  FIX-REPORT lists the same obligation; nothing new to add.
+
+## Plan conformance state (after this round)
+
+Every PLAN item is done except 2(b)'s second half: 1 (`binding.hpp` enum + `choose()`, 2eba1e8b7a/d594673dd0),
+1(a) (VMM gate, binding.hpp:137 + vmm.cpp:96-132), 1(b) (graded DONE against the manager's PLAN-UPDATE text
+per its own instruction - d594673dd0: all five rows Unknown + "not measured" (binding.hpp:102-113), the
+TODO-free note naming REPORT-vmm-remap.md as the CB0 fill source (binding.hpp:79-85), structure checks
+(binding_test.cpp:72-100)), 1(c) (self-test gate, binding.hpp:157-164), 1 fallback (pointer_table/copy per Q11),
+2 (the off-card self-test, f8407d94f3/d594673dd0 - the captured-graph replay + D-025 stall check are ARCH 20's
+on-card items, with the bench / the manager's CB1 list), 2(b) **missing - the bench half happens at P2.5's
+merge (F1 above)**, 3 (the per-device load line, dd423717c1 - generate.cpp:8630-8646, nothing consumes the
+choice), 3 tests (binding_test.cpp + binding_selftest_fake_test.cpp), the run list (below), and the REPORT
+(de8b9a1c2f). No test changed from passing to failing this round; none weakened by the coder at any point (the
+pass-7 review weighed the d594673dd0 pin changes against the weakened-assertion rule and accepted them as
+manager-mandated).
+
+## Tests re-run this round (the plan's list only, one at a time, all CPU - no GPU, no engine, no nvidia-smi)
 
 | test | result |
 |---|---|
-| `mem_binding_test` | **PASS** - direct run: 79 checks OK (scratch/fix6_binding_test.log) |
-| `gpu_fake_binding_selftest_test` | **PASS** - self-test 10/10 on gpu::fake; unpinnable device fails fast; probe -> pointer_table, verdict Unknown (scratch/fix6_selftest_test.log) |
-| `tools/check_hip_compat.py` | **PASS** - rc 0; "every CUDA name and header the HIP build compiles has a mapping..."; the `<string>:1 SyntaxWarning` is pre-existing/environmental - the tool is untouched by this branch (scratch/fix6_hip_compat.log) |
+| build (scratch/build, both test targets, ninja) | up to date, rc 0 - no work to do, the tree is unchanged since the pass-7 review's build (scratch/fix7_build.log) |
+| `mem_binding_test` (direct) | **PASS** - 79 checks OK (scratch/fix7_binding_test.log) |
+| `gpu_fake_binding_selftest_test` (direct) | **PASS** - self-test 10/10 on gpu::fake, unpinnable device fails fast, probe -> pointer_table, verdict Unknown (scratch/fix7_selftest_test.log) |
+| `tools/check_hip_compat.py` | **PASS** - rc 0; the `<string>:1 SyntaxWarning` is pre-existing/environmental (the tool is untouched by this branch's diff) (scratch/fix7_hip_compat.log) |
 
-## GPU work left to the manager (not run here; listed per the brief)
+## GPU work left to the manager (unchanged from the review's list)
 
-1. The engine's CUDA + HIP builds: `binding_selftest.cpp` compiles into `strata_engine` and `generate.cpp`
-   carries the load line; neither is compiled on this CPU-only box. Build and confirm the TU + load line compile
-   and link.
-2. The Mac/Metal build + link: `binding_selftest.cpp` joins `strata_metal_host`
-   (engines/qfn/metal/CMakeLists.txt:139-142); the syntax-only proxies passed, the real build is the manager's.
-3. The on-card load-line smoke: start the engine on a card, confirm `saguaro generate: binding CUDA<n>: ...`
-   prints once per device (today: `pointer_table` on CUDA/HIP Linux, `copy` on Metal/Windows, every reason naming
-   the Unknown verdict) and that the self-test does not run while the table is Unknown; once verdicts land, the
-   multi-device pin/fail-fast path.
-4. P2.5's CB0 card runs -> REPORT-vmm-remap.md -> fill `kRemapVerdictTable`'s verdict + date rows. binding_test
-   's structure checks **survive the fill by design** (that was the point of the rework); the fill commit must
-   also update `binding_selftest_fake_test.cpp`'s "verdict is Unknown -> pointer_table" pin in the same commit -
-   with a cuda/linux row `ok` + the fake's VMM + its passing self-test, the fake's probe would reach `remap`.
-   Then merge P2.5 and have the bench adopt `binding_selftest_map_checksum_unmap` (closes 2(b)). The D-025
-   pointer-table <= 0.5 % A/B rides with it.
+1. The engine's CUDA + HIP builds (`binding_selftest.cpp` in `strata_engine` + the load line in generate.cpp -
+   neither compiles on this CPU-only box; the fake-compat runs are proxies, not substitutes).
+2. The Mac/Metal build + link (`binding_selftest.cpp` joined `strata_metal_host`, metal/CMakeLists.txt:139-142).
+3. The on-card load line: `saguaro generate: binding CUDA<n>: ...` once per device with the expected binding
+   (today `pointer_table` on CUDA/HIP Linux, `copy` on Metal/Windows, every reason naming the Unknown verdict)
+   and the self-test not running while the table is Unknown; the multi-device pin/fail-fast smoke once verdicts
+   land.
+4. P2.5's CB0 card runs -> REPORT-vmm-remap.md -> fill `kRemapVerdictTable`'s verdict + date rows (updating
+   binding_selftest_fake_test.cpp's Unknown pin in the same commit, per O2); merge P2.5 and have the bench adopt
+   `binding_selftest_map_checksum_unmap` - which closes 2(b) (F1). The D-025 pointer-table <= 0.5 % A/B rides
+   with it.
 
-Rules checked: PERF-7 (ref/SPEC-saguaro.md:219), D-025 (ref/DECISIONS.md), ARCH 5.5/20 (ref/ARCH-saguaro.md),
-Q11 (ref/P3-BREAKDOWN.md) - the binding conformance rules the plan names; 1(b) graded against the manager's
-PLAN-UPDATE text, per its own instruction.
+Rules checked: PERF-7 (ref/SPEC-saguaro.md:219 - unchanged this round; the load probe names the binding per
+device, remap gated on VMM + verdict + self-test, fallback per Q11), D-025, ARCH 5.5/20, Q11 (DECISIONS/ARCH
+entries, checked as plan references as in prior rounds). No code changed, so no new rule surface.
 
-No GPU, no engine, no nvidia-smi; no path outside the worktree; relative paths only; no cd, no git stash, no
-git add -A; no sub-agents; no questions asked; no attribution lines.
+Conventions for this run: no code edited - the only file written and committed is this report (replacing the
+pass-6 round's); no GPU, no engine, no nvidia-smi; no path outside the worktree (the sibling bench was read via
+git object reads into scratch/fix7_sibling_bench.cu); relative paths only; no cd, no git stash, no git add -A;
+no sub-agents; no questions asked; no attribution lines.
