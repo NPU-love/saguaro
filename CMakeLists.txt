@@ -2293,6 +2293,13 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(mem_planner_test PRIVATE maya_mem_planner)
   add_test(NAME mem_planner_test COMMAND mem_planner_test)
   set_tests_properties(mem_planner_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  # p9-exec-choose: the pure exec::choose (PLAN-migration P9 item 1; PLAT-3 - multi-GPU designs are N-way
+  # and topology-aware): the five topologies of the plan as fake facts (mangonel's 4xT4 two-socket box,
+  # mortar's one card, Paul's P40 + GTX 1080 without P2P, a fake 4xV100 NVLink box, a fake 8-card box), the
+  # rule table's rows and the cost model's arithmetic (runtime/exec/tests/choose_test.cpp; no GPU, no CUDA)
+  add_executable(exec_choose_test runtime/exec/tests/choose_test.cpp)
+  target_link_libraries(exec_choose_test PRIVATE maya_exec_choose)
+  add_test(NAME exec_choose_test COMMAND exec_choose_test)
 endif()
 
 set(_maya_cpu_sources src/kernels/cpu/pool.cpp src/kernels/cpu/expert_layout.cpp

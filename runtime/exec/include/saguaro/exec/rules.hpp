@@ -12,8 +12,9 @@
 //   socket-pairs    2+2 cards across sockets, P2P only within a pair (mangonel's 4xT4): TP and EP stay within
 //                   a socket pair so the all-reduce stays on the local bridge (two-plus-two-concurrency,
 //                   ARCH 6); stages go across sockets; DS4's EP pairs default "0:1,2:3" (ds4_model.cu's
-//                   SAGUARO_DS4_EP_PAIRS).  Generalised N-way: every socket holds the same card count, so
-//                   the fake 8-card box (4 sockets x 2) takes the same row with 4 stages.
+//                   SAGUARO_DS4_EP_PAIRS).  Generalised N-way: every socket holds the same count of the SAME
+//                   card, so the fake 8-card box (4 sockets x 2) takes the same row with 4 stages - a mixed
+//                   box layer-splits instead (the plan's rule; the mixed-split row below).
 //   peer-tier       the P40 + 1080 case (Paul): a mixed box without P2P whose small card holds under half
 //                   the big card's VRAM - the 8 GB card is a peer expert tier (SAGUARO_PEER_HOT's measured
 //                   0.45 hot-pair share, generate.cpp:5927), not a layer stage; its rows travel the host
@@ -59,7 +60,7 @@ struct Rule {
     int nvlink;              // kAnyInt / 0 = no NVLink / 1 = every pair NVLink
     int p2p_local;           // kAnyInt / 0 = P2P must cross sockets / 1 = P2P must stay within sockets
     int even_groups;         // kAnyInt / 0 = the sockets must hold uneven card counts / 1 = even, >= 2 each
-    int small;               // kAnyInt / 0 = the smallest card must be under the ratio / 1 = at least the ratio
+    int small;               // kAnyInt / 0 = the smallest card is NOT under the ratio / 1 = it IS (a peer tier)
     Mode mode;
 };
 
@@ -73,9 +74,9 @@ inline const std::vector<Rule>& measured_rules() {
         {"nvlink-flat", "ARCH 6: an NVLink V100 box is a different LinkMatrix",
          2, INT_MAX, kAnyInt, kAnyInt, kAnyInt, 1, kAnyInt, kAnyInt, kAnyInt, Mode::FlatAll},
         {"socket-pairs", "ARCH 6 two-plus-two; DS4_EP_PAIRS default 0:1,2:3; mangonel 2+2 (R26)",
-         2, INT_MAX, kAnyInt, kAnyInt, 1, kAnyInt, 1, 1, kAnyInt, Mode::SocketPairs},
+         2, INT_MAX, kAnyInt, 1, 1, kAnyInt, 1, 1, kAnyInt, Mode::SocketPairs},
         {"peer-tier", "Paul P40 + GTX 1080: SAGUARO_PEER_HOT 0.45 (generate.cpp:5927); no P2P -> host route",
-         2, INT_MAX, kAnyInt, 0, 0, kAnyInt, kAnyInt, kAnyInt, 0, Mode::PeerTier},
+         2, INT_MAX, kAnyInt, 0, 0, kAnyInt, kAnyInt, kAnyInt, 1, Mode::PeerTier},
         {"no-p2p-split", "the plan's rule: layer split is the default for a no-P2P box; peer_experts.cpp's host route",
          2, INT_MAX, kAnyInt, kAnyInt, 0, kAnyInt, kAnyInt, kAnyInt, kAnyInt, Mode::LayerSplit},
         {"mixed-split", "gpu_roles.py: Main runs the last stage, the others Helper; SETTINGS.md's \"gpu\" row",

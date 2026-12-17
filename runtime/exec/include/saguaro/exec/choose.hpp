@@ -184,8 +184,9 @@ inline std::vector<int> split_layers(int n_layers, const std::vector<uint64_t>& 
     std::vector<int> cuts;
     if (n_layers <= 0 || weights.empty()) return cuts;
     if (static_cast<int>(weights.size()) >= n_layers) {   // more stages than layers: one layer each, the rest empty
-        cuts.assign(weights.size(), 0);
-        for (size_t i = 0; i < weights.size(); ++i) cuts[i] = static_cast<int>(i) < n_layers ? 1 : 0;
+        cuts.assign(weights.size() - 1, 0);
+        for (size_t i = 0; i + 1 < weights.size(); ++i)
+            cuts[i] = std::min(static_cast<int>(i) + 1, n_layers);
         return cuts;
     }
     uint64_t total = 0;
@@ -311,7 +312,7 @@ inline Plan choose(const ModelShape& model, const TopologyFacts& topo, const Cho
             const std::vector<int> cuts = detail::split_layers(model.n_layers, weights);
             int prev = 0;
             for (size_t g = 0; g < groups.size(); ++g) {
-                const int le = g + 1 < cuts.size() ? cuts[g] : model.n_layers;
+                const int le = g < cuts.size() ? cuts[g] : model.n_layers;
                 const bool moe_ep = model.moe() && cfg.allow_ep;
                 int tp = 1, ep = 1;
                 if (moe_ep) ep = static_cast<int>(groups[g].size());
@@ -391,7 +392,7 @@ inline Plan choose(const ModelShape& model, const TopologyFacts& topo, const Cho
             const std::vector<int> cuts = detail::split_layers(model.n_layers, weights);
             int prev = 0;
             for (size_t i = 0; i < devs.size(); ++i) {
-                const int le = i + 1 < cuts.size() ? cuts[i] : model.n_layers;
+                const int le = i < cuts.size() ? cuts[i] : model.n_layers;
                 const size_t si = add_stage({devs[i].id}, prev, le, 1, 1, CommKind::None);
                 expert_homes(si);
                 prev = le;
