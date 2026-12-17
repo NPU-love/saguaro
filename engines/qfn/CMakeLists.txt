@@ -539,6 +539,13 @@ if(SAGUARO_BUILD_TESTS)
   add_executable(settings_file_test tests/core/settings_file_test.cpp)
   target_include_directories(settings_file_test PRIVATE include "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
   add_test(NAME settings_file_test COMMAND settings_file_test)
+  # the load-time plan's glue (P3, p3-plan-at-load; CTX-3, CTX-3a, MEM-4, ERR-12): the verdict (valid /
+  # over-allocated / physically infeasible - Ken 12-16: an over-allocated context is never refused), the
+  # ERR-12 and warning lines, the named-overhead constants and the fact parsers (header-only, CPU; the
+  # runtime/mem include directory is already on this tree's path, p2-route-allocs - no GPU, no model)
+  add_executable(load_plan_test src/core/load_plan_test.cpp)
+  target_include_directories(load_plan_test PRIVATE include)
+  add_test(NAME load_plan_test COMMAND load_plan_test)
   # BasinKV (ported from PolyStrata, src/basinkv/): the host-side config, window partitioning, footprint
   # estimate and WHT sign generation (CPU; the pool's GPU tests - basinkv_test below - are the card's)
   add_executable(basinkv_host_test src/basinkv/basinkv_host_test.cpp src/basinkv/basinkv.cpp)

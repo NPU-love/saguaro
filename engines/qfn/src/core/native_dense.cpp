@@ -245,6 +245,35 @@ bool NativeDense::weight_bytes_for(const std::vector<std::string>& shards, Weigh
         return false;
     }
 }
+// p3-plan-at-load (Q16): the whole model's served matrices, the GGUF headers only - the same filters as
+// served_names (the set the canonical arena skips) and the same per-matrix figure as weight_bytes_for
+// (native_mmvq_weight_bytes, rounded to the granule), with no canonical table and no device.  The plan's
+// must-stay weights price the native dense with it before the weights move; a repeated name is skipped
+// rather than refused (`load` refuses it, and the plan is an estimate, not the load's verdict).
+bool NativeDense::served_weight_bytes(const std::vector<std::string>& shards, bool include_ple_key,
+                                      uint64_t& out, std::string& err) {
+    out = 0;
+    try {
+        std::set<std::string> seen;
+        uint64_t total = 0;
+        for (const auto& path : shards) {
+            strata::GgufFile gguf(path);
+            for (const auto& tensor : gguf.tensors()) {
+                if (!eligible(tensor, include_ple_key)) continue;
+                if (!seen.insert(tensor.name).second) continue;
+                if (!strata::kernels::native_mmvq_supported(tensor.type)) continue;
+                if (tensor.shape.size() != 2) continue;
+                total += alloc_bytes(strata::kernels::native_mmvq_weight_bytes(
+                    tensor.type, (int) tensor.shape[0], (int) tensor.shape[1]));
+            }
+        }
+        out = total;
+        return true;
+    } catch (const std::exception& error) {
+        err = std::string("native dense: ") + error.what();
+        return false;
+    }
+}
 bool NativeDense::keep_unquantized_ple_key(const std::string& pack_dir, std::set<std::string>& skip,
                                            std::string& err) {
     const std::string key = "blk.1.ple_key.weight";
