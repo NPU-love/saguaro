@@ -43,6 +43,8 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/core/session.hpp"
 #include "strata/core/devnotes.hpp"
 #include "strata/core/vmm.hpp"
+#include "saguaro/mem/binding.hpp"          // p3-binding-probe: the K/V binding probe's selection (ARCH 5.5, PERF-7)
+#include "saguaro/mem/binding_selftest.hpp"  // p3-binding-probe: the load probe the per-device binding line calls
 #include "strata/core/remote_expert_opt.hpp"
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/residency_report.hpp"   // S3 (a): SAGUARO_QFN_RESIDENCY, the VRAM breakdown in expert slots
@@ -8624,6 +8626,23 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "saguaro generate: VRAM follows use: OFF on CUDA%d (%s): the sessions' context device "
                              "state is carved whole for --max-context %lld, as before P124e\n",
                      primary_device, why, (long long) o.max_context);
+    }
+    // p3-binding-probe (PLAN-p3-binding-probe item 6 part 1 step 3; ref/ARCH-saguaro.md 5.5, ref/SPEC-saguaro.md
+    // PERF-7, ref/DECISIONS.md D-025, ref/P3-BREAKDOWN.md Q11): the K/V binding probe runs once per device at load and
+    // says its one line - which binding (remap / pointer_table / copy) this device's conversation K/V rows will use,
+    // and why.  The probe (saguaro::mem::binding_probe) gathers the device's facts, reads the compiled per-backend/OS
+    // verdict (P2.5's REPORT-vmm-remap.md - unmeasured until it lands, so nothing remaps yet), runs the 10-iteration
+    // self-test only where remap is possible, and chooses.  Nothing consumes the choice yet (p3-conv-owned-kv binds the
+    // rows to it); this is the probe the plan asks for, one line per device.
+    {
+        int n_bind_dev = 1;
+        if (cudaGetDeviceCount(&n_bind_dev) != cudaSuccess || n_bind_dev < 1) n_bind_dev = 1;
+        (void) cudaGetLastError();
+        for (int d = 0; d < n_bind_dev; ++d) {
+            const saguaro::mem::BindingProbe bp = saguaro::mem::binding_probe(d);
+            std::fprintf(stderr, "saguaro generate: binding CUDA%d: %s (%s)\n", d,
+                         saguaro::mem::binding_name(bp.binding), bp.why);
+        }
     }
     mem_mark("the weights, the session and the drafter");
     // P124e (round 5, manager card): the load-time VRAM accounting the card asked for - every named device allocation
