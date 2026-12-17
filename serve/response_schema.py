@@ -196,7 +196,7 @@ class ResponseValidation:
         held, used, done, context_token = [], 0, None, None
         try:
             for kind, data in run:
-                if kind == "ping":
+                if kind in ("ping", "wait"):   # "wait": the card wait's heartbeat (MEM-9 / PLAN-p3-unloaded-wait)
                     yield kind, data
                     continue
                 if kind == "done":
