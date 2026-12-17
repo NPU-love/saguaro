@@ -84,7 +84,7 @@ the split; "split" notes whether P4 must break it into per-unit pieces (the big 
 
 | Struct / state | Range (this base) | Fields (abridged) | Today's home | Owner after P4 | Split? |
 |---|---|---|---|---|---|
-| `Options o` | 684-1114 (~430 lines, ~200 fields) | pack, tokens, max_new, max_context, greedy/seed/top_k/top_p/temperature, rope_*, native_*, ple_*, kv_*, dump_*, pool_*, split/layer-split, expert-cache, session, serve, turbo, batch, draft | `main()` local | `config/` (typed `Settings`/`ModelConfig` seed) + `app/` (the CLI parse) | yes: split into `config::Settings` (typed, validated) from `app::CliFlags`; the ~320 `getenv` reads move to `config/` (P6 classifies the names) |
+| `Options o` (region R85, moved by M1) | 684-1114 (~430 lines, ~200 fields) | pack, tokens, max_new, max_context, greedy/seed/top_k/top_p/temperature, rope_*, native_*, ple_*, kv_*, dump_*, pool_*, split/layer-split, expert-cache, session, serve, turbo, batch, draft | `main()` local | `config/` (typed `Settings`/`ModelConfig` seed) + `app/` (the CLI parse) | yes: split into `config::Settings` (typed, validated) from `app::CliFlags`; the ~320 `getenv` reads move to `config/` (P6 classifies the names) |
 | `GpuStage` | 1954-1977 | dev, lb/le, pcie_frac, link_gbps, `WeightTable wt`, `NativeDense`, `NativeHead head`, `SessionState ss`, stream, `ExpertCache cache`, profile, d_res/d_ram/d_skip_usage/d_turbo_stats, `Verifier ver`/`ver_b`, `Prefill sp`, adapt stream/ev/live, mrope | file scope (anon ns) | `model/` (wt/dense/head/ss/sp) + `experts/` (cache/profile/d_res/d_ram) + `exec/` (stream/ver/adapt) | **yes - the biggest**: one struct today spans four units; P4 splits it into `model::Stage`, `experts::StageResidency`, `exec::StageExec` |
 | `BSlot` | 16611-16665 | active/stop, x, draft[]/n_draft, p, produced/max_new, t0, `ids`+cached/cvec/img/imgs, `checks` (ConvCheckpoint[]), partial/tainted, lane_* (fast lane), adm_* (admission timing), cache0/look0/draft_acc/draft_off, `Turbo turbo` | `main()` local (serve scope) | `conv/` (the conversation record: ids/checks/imgs/turbo) + `sched/` (the row: active/stop/x/p/produced/draft) | **yes**: split into `conv::Record` + `sched::Row`; today one struct is both the conversation's cache and the scheduler's row |
 | `strata::core::SessionState ss` (+ `bslot_ss`) | 5403 (solo), 7077 (`bslot_ss`) | K/V, GDN, indexer, turbo_drop/turbo_skip, block | `strata::core` (library) | `conv/` (conversation state) over `model/` | no (already a library type); P4 moves the glue that fills/copies it |
@@ -287,7 +287,7 @@ section table, out of id order, and the tool's MANIFEST and its test's pin carry
 
 **Coverage check:** R01-R91 span 1-31410 with no gap - re-verified by parsing the 91 rows against 1-31410
 (`scratch/p4/gaps.py`; the review's F1 found 17 gaps / 3,406 lines: R85-R91 were added and R03/R04/R09/R14/R32/R34/
-R41/R42/R44/R45/R54/R55/R56/R73/R77 extended or re-cut to close them). The anonymous namespace (241-3288) is R02-R26
+R35/R41/R42/R44/R45/R54/R55/R56/R73/R77 extended or re-cut to close them). The anonymous namespace (241-3288) is R02-R26
 + R85, main()'s startup/load R27-R40 + R86-R90, the conversation state R41-R46, the serve scope R47-R60, the
 decode/pump R61-R66, the admission protocol R67-R75, the serve loop R76, the solo path R77-R80, the snapshot R81-R83,
 the teardown R84.
