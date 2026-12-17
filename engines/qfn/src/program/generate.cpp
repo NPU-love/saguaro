@@ -149,6 +149,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/program/slot_budget_order.hpp"   // PLAN-p40-slot-budget-order: the give decision the load-time budget shrink waits on
 #include "strata/program/idle_reclaim.hpp"
 #include "strata/program/vram_park_pick.hpp"   // q1-rc3-fixes: the admission's own slot gives way (one owner)
+#include "evict_conversations.hpp"   // p3-evict-conversations: MEM-7's ranks (1)/(3)/(6) for the conversations' evictables
 #include "strata/program/eidle_park.hpp"
 #include "strata/program/split_rules.hpp"
 #include "strata/program/vram_live.hpp"
@@ -343,6 +344,10 @@ bool elastic_idle_env() {
     return on;
 }
 double elastic_idle_seconds() {
+    // p3-evict-conversations: this timer stays read and in charge of the elastic-idle parks, but MEM-7 replaces
+    // its timing with the compiled give-way table + config::kRecentS (the conversations' evictables' rank split,
+    // evict_conversations.hpp) - noted here for the P6 names CSV as replaced; nothing reads this value for the
+    // give-way ranks (the table's, not this timer's).
     const char* v = std::getenv("SAGUARO_ELASTIC_IDLE_S");
     const double s = v != nullptr ? std::atof(v) : 0.0;
     return s > 0.0 ? s : 120.0;
@@ -17125,6 +17130,19 @@ vs.d_skip_usage = gs.d_skip_usage;
             Turbo turbo;
         };
         std::vector<BSlot> bs((size_t) std::max(o.batch, 0));
+        // p3-evict-conversations (MEM-7's ranks (1)/(3)/(6), D-002's recency split, D-027): the conversations'
+        // evictables the three reclamation paths decide through - the ranks and the recent_s split read from the
+        // compiled give-way table (evict_conversations.hpp), never retyped.  The release actions stay where they
+        // are (the lambdas' parks and evictions, their lines and return codes - behaviour kept until p3-grow-path
+        // hands the ranks to the Broker); what the classes carry is the table's face of them: the slot turn-end
+        // stamps the recent_s split reads (noted at slot_end), the write-before-drop rule for the RAM copies, and
+        // the return-after-give counter - a give noted where a conversation's VRAM gives way, a return noted where
+        // one comes back with its bytes re-read, and the count on an INFO line the server's /metrics already folds
+        // (no server, no Monitor change).  The cache's eviction path (ram_reclaim's last customer) gives RAM, not
+        // VRAM, and the counter measures VRAM gives; its returns count when the conversation gave way through one
+        // of the slot paths first.
+        strata::program::IdleVram idle_vram(bs.size());
+        strata::program::ReturnAfterGive return_after_give(saguaro::config::kRecentS, "qfn");
         // fix 5: the slots routing with a skip bar (g_turbo_skip_live's per-slot truth).  Per-slot set/clear:
         // idempotent, so a request that runs slot_turbo twice, or never reaches its off-call, cannot drift the
         // count down (and a drift up only keeps the fold running as it did before the gate)
@@ -18827,6 +18845,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                         strata::core::session_zero(u, g, nullptr, nullptr);   // its K/V map named the slots given back
                         if (strata::core::device_sync() != cudaSuccess) { e = "elastic slots: device sync failed"; return false; }
                     }
+                    // p3-evict-conversations: this slot's conversation's VRAM gave way here (its memory went to the
+                    // admitting slot; the conversation itself is dropped - saved to --session-dir first when there is
+                    // one, the write-before-drop rule, LIFE-11).  MEM-7's counter ties a return of it back to this
+                    // give by the conversation's tokens (D-027).
+                    return_after_give.note_give(strata::program::conv_key(sj.ids), park_clock());
                     std::fprintf(stderr, "saguaro batch: elastic slots: slot %d gives its memory to slot %d and drops the "
                                          "%zu tokens it kept%s\n", j, b, sj.ids.size(), sj.partial ? " (a parked read)" : "");
                     sj.cached = false;
@@ -18889,6 +18912,10 @@ vs.d_skip_usage = gs.d_skip_usage;
         // `keep`: the slot holds exactly sl.ids (no window of it in flight) and stays a cache
         auto slot_end = [&](int b, const char* fin, bool keep) {
             BSlot& sl = bs[(size_t) b];
+            // p3-evict-conversations: the slot's turn ends here - the stamp the recent_s rank split reads (MEM-7's
+            // idle_vram_old / idle_vram_recent: a turn that ended more than config::kRecentS ago is the old one).
+            // Every ending notes it, kept slot or not: a kept slot's conversation is the cache's next candidate.
+            idle_vram.note_turn_end(b, park_clock());
             if (sl.lane) {
                 const strata::program::fast_lane::ReadEnd e = strata::program::fast_lane::read_end(fin);
                 if (sl.lane_ctl) {
@@ -21916,6 +21943,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                          borrowed ? " (the conversation they belong to stays parked)" : "");
             strata::platform::protocol_printf("INFO sess_event=restored sess_tokens=%lld sess_bytes=%zu sess_ms=%.0f sess_why=%s\n",
                         (long long) sv.tokens, bytes, ms, sv.disk ? "disk" : "ram");
+            // p3-evict-conversations: this conversation came back with its bytes re-read - MEM-7's counter ties it
+            // to a give of it within 2 x recent_s (D-027), keyed by the conversation's tokens as the gives are.
+            // The count rides an INFO line the server's /metrics already folds into the engine's facts (no server
+            // change, no Monitor change).
+            if (return_after_give.note_return(strata::program::conv_key(from.live.ids), bytes, park_clock()))
+                strata::platform::protocol_printf("INFO %s=%llu\n", return_after_give.info_key().c_str(),
+                            (unsigned long long) return_after_give.count());
             return 1;
         };
         // a slot whose prompt the prompt path read up to `j.read_end`: its windows read the rest (one token or a lane's)
@@ -24784,17 +24818,29 @@ vs.d_skip_usage = gs.d_skip_usage;
             // the idle conversation used longest ago that holds more than its first cells
             // (adm_self: none looked for - the drop loop above rested the idle slots, and the one a park could still
             //  take is the conversation the fit keeps)
+            // p3-evict-conversations: the same pick through the evictables' face - the busy set and the keep /
+            // admission exclusions are vram_park_pick's (AdmitGive::Never: the admission's slot keeps its place
+            // here, as before), `holds` is P124e's "big" (VRAM-ring cells or host-copy cells past the start step -
+            // parking gives both back), and the order is D-002's coldest t0 first.  Identical result to the loop
+            // it replaces.
             int j = -1;
-            for (int b = 0; !adm_self && b < (int) bs.size(); ++b) {
-                const BSlot& sl = bs[(size_t) b];
-                if (b == keep || b == admit_slot || sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||
-                    adm_paused[(size_t) b] || adm_reading == b || adm_stop_of[(size_t) b] != nullptr)
-                    continue;
-                bool big = false;   // (P124e: VRAM-ring cells or host-copy cells past the start step - parking gives both back)
-                for (const auto& v : bslot_ss)
-                    big = big || v[(size_t) b]->slot_cells > 1 ||
-                          strata::core::session_host_backed_cells(*v[(size_t) b]) > ehost_step;
-                if (big && (j < 0 || sl.t0 < bs[(size_t) j].t0)) j = b;
+            if (!adm_self) {
+                std::vector<strata::program::ConvCand> cc(bs.size());
+                for (int b = 0; b < (int) bs.size(); ++b) {
+                    const BSlot& sl = bs[(size_t) b];
+                    cc[(size_t) b].slot = b;
+                    cc[(size_t) b].busy = sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||
+                                          adm_paused[(size_t) b] || adm_reading == b || adm_stop_of[(size_t) b] != nullptr;
+                    bool big = false;   // (P124e: VRAM-ring cells or host-copy cells past the start step - parking gives both back)
+                    for (const auto& v : bslot_ss)
+                        big = big || v[(size_t) b]->slot_cells > 1 ||
+                              strata::core::session_host_backed_cells(*v[(size_t) b]) > ehost_step;
+                    cc[(size_t) b].holds = big;
+                    cc[(size_t) b].t0 = std::chrono::duration<double>(sl.t0.time_since_epoch()).count();
+                    cc[(size_t) b].turn_end = idle_vram.turn_end(b);   // (0.0: never ended a turn this run - fall back to t0)
+                    if (cc[(size_t) b].turn_end == 0.0) cc[(size_t) b].turn_end = cc[(size_t) b].t0;
+                }
+                j = strata::program::idle_vram_pick(cc, keep, admit_slot, strata::program::AdmitGive::Never);
             }
             const double pinned0 = (double) strata::core::qsa_kv_host_bytes() / 1073741824.0;
             if (j >= 0) {
@@ -24809,6 +24855,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                     strata::core::session_zero(u, g, nullptr, nullptr);   // its K/V map named the page slots given back
                     if (strata::core::device_sync() != cudaSuccess) return 1;
                 }
+                // p3-evict-conversations: this conversation's VRAM gave way here (its ring and host copies went back
+                // to the budget; its conversation was saved first when it is a cache - the write-before-drop rule,
+                // LIFE-11).  MEM-7's counter ties a return of it back to this give by the conversation's tokens
+                // (D-027), within 2 x recent_s (config::kRecentS).
+                return_after_give.note_give(strata::program::conv_key(sj.ids), park_clock());
                 sj.cached = false;
                 if (ckpt_pool.on())
                     for (ConvCheckpoint& c : sj.checks) ckpt_pool.give(std::move(c));
@@ -24823,12 +24874,26 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             // no idle conversation pinned: the RAM conversation cache gives its oldest (written to --session-dir first)
             if (conversations.size() > 0) {
-                if (sdir) sdir->flush();
+                if (sdir) sdir->flush();   // (the write-first rule, LIFE-11: the queued saves reach their files first)
+                // p3-evict-conversations: rank (1)'s face of the cache (SavedRamCopies) - what the RAM copies give
+                // now, the bytes whose disk copies are clean (the unsaved ones were just written by the flush above,
+                // the write-before-drop rule, LIFE-11; a pinned / guarded copy never counts).  The eviction itself
+                // stays the cache's (evict_oldest - behaviour kept until p3-grow-path hands the rank to the Broker,
+                // which will walk SavedRamCopies::pick's coldest-clean order); the clean bytes ride the line the
+                // path prints.  This path gives RAM, not VRAM, so the return-after-give counter (MEM-7: VRAM gives)
+                // is not noted here.
+                std::vector<strata::program::RamCopyRec> recs;
+                recs.reserve(conversations.size());
+                const double now_s = park_clock();
+                for (const strata::core::ConversationCache::Info& e : conversations.list())
+                    recs.push_back({e.serial, e.bytes, e.tokens, e.parked_at > 0.0 ? now_s - e.parked_at : 0.0,
+                                    e.on_disk, e.keep});
+                const size_t clean_mib = strata::program::SavedRamCopies::releasable(recs) >> 20;
                 if (conversations.evict_oldest()) {
                     std::fprintf(stderr, "saguaro serve: no RAM to pin %s's context: the conversation cache drops its oldest "
-                                         "(%zu still parked, %zu MiB)\n",
+                                         "(%zu still parked, %zu MiB; rank (1) saved_ram_copies holds %zu MiB clean)\n",
                                  keep < 0 ? "the solo session" : ("slot " + std::to_string(keep)).c_str(), conversations.size(),
-                                 conversations.bytes() >> 20);
+                                 conversations.bytes() >> 20, clean_mib);
                     return 0;
                 }
             }
@@ -24854,15 +24919,24 @@ vs.d_skip_usage = gs.d_skip_usage;
             // q1-rc3-fixes: the admission's own slot is a candidate too (admit_give): Paul's rc3 refusal was ONE
             // conversation charged twice - slot 0 kept turn N's ring while turn N+1, admitted back into slot 0, was
             // fitted on the solo session - and this loop skipped slot 0 as the admission's slot (vram_park_pick.hpp)
-            std::vector<strata::program::ParkCand> pc(bs.size());
+            // p3-evict-conversations: the candidates are the conversations' evictables' face (ConvCand: the busy
+            // set, what the card holds, D-002's t0, and the slot's turn-end stamp idle_vram records at slot_end);
+            // the pick is idle_vram_pick's - vram_park_pick's rules over them, the same pick as before.  The
+            // recent_s rank split (idle_step: idle_vram_old / idle_vram_recent) is the table's order the Broker
+            // walks when p3-grow-path hands the ranks over; coldest-first already walks it wherever t0 and the
+            // turn-end stamp agree.
+            std::vector<strata::program::ConvCand> cc(bs.size());
             for (int b = 0; b < (int) bs.size(); ++b) {
                 const BSlot& sl = bs[(size_t) b];
-                pc[(size_t) b].busy = sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||
+                cc[(size_t) b].slot = b;
+                cc[(size_t) b].busy = sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||
                                       adm_paused[(size_t) b] || adm_reading == b || adm_stop_of[(size_t) b] != nullptr;
-                pc[(size_t) b].holds = bslot_ss[k][(size_t) b]->slot_cells > 1;   // (a resting slot's ring is already at 1)
-                pc[(size_t) b].t0 = std::chrono::duration<double>(sl.t0.time_since_epoch()).count();
+                cc[(size_t) b].holds = bslot_ss[k][(size_t) b]->slot_cells > 1;   // (a resting slot's ring is already at 1)
+                cc[(size_t) b].t0 = std::chrono::duration<double>(sl.t0.time_since_epoch()).count();
+                cc[(size_t) b].turn_end = idle_vram.turn_end(b);   // (0.0: never ended a turn this run - fall back to t0)
+                if (cc[(size_t) b].turn_end == 0.0) cc[(size_t) b].turn_end = cc[(size_t) b].t0;
             }
-            const int j = strata::program::vram_park_pick(pc, keep, admit_slot, admit_give);
+            const int j = strata::program::idle_vram_pick(cc, keep, admit_slot, admit_give);
             if (j < 0) return 1;
             BSlot& sj = bs[(size_t) j];
             const size_t held = sj.ids.size();
@@ -24876,6 +24950,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                 strata::core::session_zero(u, g, nullptr, nullptr);   // its K/V map named the page slots given back
                 if (strata::core::device_sync() != cudaSuccess) return 1;
             }
+            // p3-evict-conversations: this conversation's VRAM gave way here (its ring, follow pools and backing
+            // went back to the budget; its conversation was saved first when it is a cache - the write-before-drop
+            // rule, LIFE-11; the release parks the window through the park path, LIFE-10).  MEM-7's counter ties a
+            // return of it back to this give by the conversation's tokens (D-027), within 2 x recent_s.
+            return_after_give.note_give(strata::program::conv_key(sj.ids), park_clock());
             sj.cached = false;
             if (ckpt_pool.on())
                 for (ConvCheckpoint& c : sj.checks) ckpt_pool.give(std::move(c));
@@ -26646,6 +26725,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                     ckpt_use_counted = true;
                 }
                 live = std::move(incoming->live.ids);
+                // p3-evict-conversations: the adopted conversation's tokens, keyed as the gives are - captured
+                // before the paused-branch below can truncate `live` (the give keyed the whole conversation)
+                const uint64_t back_key = strata::program::conv_key(live);
                 live_imgs = std::move(incoming->live.imgs);
                 live_since = Clock::now();   // ckpt-usage: the adopted conversation is the session's now
                 if (stages.empty()) {
@@ -26724,6 +26806,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                             ctx_from ? ctx_from : "ram",
                             r_batched > 0 ? " sess_copy_batched=" : "",
                             r_batched > 0 ? std::to_string(r_batched).c_str() : "");
+                // p3-evict-conversations: this conversation came back with its bytes re-read - MEM-7's counter ties
+                // it to a give of it within 2 x recent_s (D-027), keyed by the conversation's tokens as the gives
+                // are (the key taken above, before the paused-branch could truncate it).  The count rides an INFO
+                // line the server's /metrics already folds into the engine's facts (no server change).
+                if (return_after_give.note_return(back_key, incoming_bytes, park_clock()))
+                    strata::platform::protocol_printf("INFO %s=%llu\n", return_after_give.info_key().c_str(),
+                                (unsigned long long) return_after_give.count());
                 // save-tuning (PLAN-save-tuning): the checkpoint kind this restore actually used - the disk
                 // saves' checkpoint density (SAGUARO_CKPT_SPREAD) is set from these counts: disk_live = the
                 // whole conversation came back from disk (no checkpoint mount needed); disk_ckpt and slot_grid

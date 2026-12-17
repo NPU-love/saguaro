@@ -1276,7 +1276,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   target_include_directories(dflash2_attn_bench PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(dflash2_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
 
-  add_executable(strata src/program/generate.cpp src/program/evict_experts.cpp)
+  add_executable(strata src/program/generate.cpp src/program/evict_experts.cpp src/program/evict_conversations.cpp)
   set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # the program's name (the target keeps its old one)
   strata_utf8_manifest(strata)
   target_include_directories(strata PRIVATE ${_strata_gpu_include_directories})
@@ -1289,6 +1289,9 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   # table (include/saguaro/config/tuning_table_generated.hpp; D-002 - read it, never retype it), and that table
   # lives in the top tree's include/, so the engine's give-way crosses the trees for it (the same ../../include
   # the settings reader's JSON and the HIP compat layer already reach through above).
+  # p3-evict-conversations: the conversations' evictables (src/program/evict_conversations.hpp) read the
+  # compiled give-way table's ids and recent_s from the top tree's include/ (the same crossing the table's
+  # three runtime libraries make; Q19 pins every file that names the table directly)
   target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
   target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec ${_strata_gpu_runtime_target})
   if(WIN32 AND SAGUARO_ENABLE_HIP)
@@ -2328,6 +2331,14 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(vram_park_pick_test src/program/vram_park_pick_test.cpp)
   target_include_directories(vram_park_pick_test PRIVATE include)
   add_test(NAME vram_park_pick_test COMMAND vram_park_pick_test)
+  # p3-evict-conversations: the conversations' evictables - MEM-7's ranks (1)/(3)/(6) as the adapter the three
+  # reclaim lambdas decide through (the ranks read from the compiled table, never retyped): the recent_s rank
+  # split, write-before-drop, never an active or reading slot, and the return-after-give counter (one .cpp, CPU)
+  add_executable(evict_conversations_test src/program/evict_conversations_test.cpp
+                 src/program/evict_conversations.cpp)
+  target_include_directories(evict_conversations_test PRIVATE include
+                         "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
+  add_test(NAME evict_conversations_test COMMAND evict_conversations_test)
   # PLAN-no-hard-stalls step 2: the batch stall detector's policy - the bar's parsing and the one-line-per-stall
   # decision (header-only, CPU)
   if(NOT TARGET stall_watch_test)   # (the top project defines this name too - one target per name in one CMake)
