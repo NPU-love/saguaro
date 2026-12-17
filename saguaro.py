@@ -4773,6 +4773,20 @@ def setup_plan_keep_said(cfg_path: Path) -> None:
        f"the notice at the top)")
 
 
+def setup_plan_engine_ready(exe: Path, cfg_path: Path) -> bool:
+    """Whether the engine at `exe` is there to answer the plan check for `cfg_path` (P3 item 2).  The fit tools
+    choose the context and the answers at once in step 2 of the setup, where no engine is built yet (step 4) and no
+    config exists - so the check runs after the build step and the config write, the first point in the setup where
+    both are there, and an engine that is not built at that point is a spoken skip that says where the planner
+    runs, never a refusal: the build's own failure has already stopped the setup."""
+    if exe.exists():
+        return True
+    say(f"{cfg_path.name}: the planner has not answered - the engine is not built yet ({exe}).  The check belongs "
+        f"after the build (setup step 9): {ME} --setup --rebuild compiles it and the setup checks the config it "
+        f"writes")
+    return False
+
+
 def setup_plan_check(a, cfg_path: Path, exe: Path, shown: str, reask, rewrite) -> Path:
     """CTX-3's setup half (P3 item 1): the engine the setup just built answers `--plan --settings-file <config>
     --json` for the config it has just written (plan_verdict - the p3-plan-at-load format, the same one
@@ -4789,10 +4803,7 @@ def setup_plan_check(a, cfg_path: Path, exe: Path, shown: str, reask, rewrite) -
     `reask(ctx, par)` asks the two questions again and returns the new (context, answers at once), or None to keep
     what is there; `rewrite(par, ctx)` writes the config with that pair and returns its path.  Returns the
     config's path after the answer - the caller's, when nothing was rewritten."""
-    if not exe.exists():
-        say(f"{cfg_path.name}: the planner has not answered - the engine is not built yet ({exe}).  The check "
-            f"belongs after the build (setup step 9): {ME} --setup --rebuild compiles it and the setup checks the "
-            f"config it writes")
+    if not setup_plan_engine_ready(exe, cfg_path):
         return cfg_path
     while True:
         verdict, why = plan_verdict(exe, cfg_path)
