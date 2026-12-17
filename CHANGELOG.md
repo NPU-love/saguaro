@@ -21,6 +21,11 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 
 ### Saguaro 1.3.11 (unreleased)
 
+- **AMD: the engine no longer opens the integrated chip it cannot run on.** An automatic start shows the engine only the
+  devices this build has code for (`HIP_VISIBLE_DEVICES`): a Ryzen 9800X3D's display Radeon (gfx1036) beside a 9070 XT no
+  longer gets a context of its own (about 16 MB). An integrated GPU the build was compiled for - a laptop's or a Strix
+  Halo's - stays visible, and a card named in the config or in `HIP_VISIBLE_DEVICES` is used as named. The stock HIP build
+  now also builds the `strata-device` probe this choice runs, which it had not: the automatic choice had never run there.
 - **Tesla P40 (sm_61): the dense FP32 route's minimum T per Qwen4 shape follows the P40 speed measurements
   (issue #16).** The route - the dense projections' FP16 GEMMs as `cublasSgemm` on exact FP32 copies of the FP16
   operands, `SAGUARO_DENSE_F32` - took Qwen4's qkv/query 8192x2048 from T 256, the gate 4096x2048 from 512 and the

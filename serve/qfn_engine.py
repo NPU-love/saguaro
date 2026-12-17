@@ -4550,7 +4550,13 @@ def pick_hip_devices(devices: list[dict]) -> tuple[list[int] | None, str | None]
         return None, hip_no_card_message(devices)
     pool = [d for d in runnable if not d["integrated"]] or runnable
     if devices[0] in pool:
-        return None, None
+        # (device 0 is right: still hide the chips this build has no code for - a 9800X3D's display Radeon (gfx1036) beside a
+        # 9070 XT. Setup compiles for every chip it finds worth running on, so a chip with code stays visible - a laptop's or a
+        # Strix Halo's integrated GPU may be the best device; its reported memory (a share of system RAM) cannot tell them apart.)
+        keep = runnable
+        if len(keep) == len(devices):
+            return None, None
+        return [d["index"] for d in keep], None
     best = max(pool, key=lambda d: (round(d["vram_gb"]), -d["index"]))
     return [best["index"]], None
 
@@ -4580,8 +4586,8 @@ def hip_auto_devices(cfg: dict, env: dict) -> list[int] | None:
         raise SystemExit(problem)
     if visible:
         d = next(x for x in devices if x["index"] == visible[0])
-        print(f"[saguaro] automatic GPU choice: GPU {d['index']} ({d['name']}, {d['arch']}); the engine skips cards it has no code for and "
-              f"integrated chips while a card of its own can run", flush=True)
+        print(f"[saguaro] automatic GPU choice: GPU {', '.join(str(i) for i in visible)} ({d['name']}, {d['arch']}{', ...' if len(visible) > 1 else ''}); "
+              f"the engine skips cards it has no code for and integrated chips while a card of its own can run", flush=True)
     return visible
 
 DS41_SLOT_KEEP_DEFAULT = "1"      # the engine keeps a displaced conversation in RAM and in the slot folder (see below)
