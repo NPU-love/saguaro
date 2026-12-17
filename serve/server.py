@@ -3195,6 +3195,7 @@ class Vision:
         # patch grid; None when it names neither (the tower sizes the picture itself, nothing for the server to bound).
         self.max_pixels = vision_scale.tower_max_pixels(max_tokens=cfg.get("max_tokens"),
                                                         explicit=cfg.get("max_pixels"))
+        self.last_picture_wh = None                # the (w, h) the last encode scaled to (the overrun's picture_wh)
         if start:
             self._start()
 
@@ -3337,6 +3338,7 @@ class Vision:
         # encoder never sees more than the input its stored peak was measured at (the loan the load plans).  A
         # picture already inside the budget passes through untouched (the cache key is then exactly what it was).
         data, _w, _h = vision_scale.scale_to_tower(data, self.max_pixels)
+        self.last_picture_wh = (_w, _h) if _w else None   # (the overrun's picture_wh: what the encoder was given)
         key = hashlib.sha256(data).hexdigest()[:32]
         with self.lock:
             if key in self.cache:
@@ -7261,7 +7263,7 @@ class Service:
                         # encoder is never stopped for it; no loan planned or no reading, nothing happens.
                         if self.vision_loan_mib is not None:
                             try:
-                                self._vision_overrun()
+                                self._vision_overrun(picture_wh=getattr(self.vision, "last_picture_wh", None))
                             except Exception:         # noqa: BLE001 - the overrun check never breaks the turn
                                 pass
                 if cancel is not None and cancel.is_set():

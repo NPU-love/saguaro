@@ -115,6 +115,7 @@ class VisionScalesToTower(unittest.TestCase):
         w, h = Image.open(io.BytesIO(captured["bytes"])).size
         self.assertLessEqual(w * h, 256 * 28 * 28)             # the encoder got a picture inside the budget
         self.assertLess(w * h, 2000 * 2000)                    # ... scaled, not the original
+        self.assertEqual(v.last_picture_wh, (w, h))            # ... and the overrun's picture_wh is what it saw
 
 
 class LoanPlan(unittest.TestCase):
