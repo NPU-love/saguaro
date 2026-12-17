@@ -3651,7 +3651,10 @@ def vision_raise_peak(cache_file: Path, peak_key: str, used_mib: int) -> bool:
     if isinstance(m, dict) and isinstance(m.get("bytes"), int) and m["bytes"] >= new_bytes:
         return True                                     # already at or above: nothing to raise
     if not isinstance(m, dict):
-        m = {"bytes": 0, "total": 0}
+        # an entry created by a raise (the measurement was lost): total is the raised peak itself - the card held at
+        # least that much - so the entry passes vision_footprint's validity check (bytes>0 AND total>0) and the next
+        # load plans the raised peak instead of measuring again and overwriting it (MEM-13: the next load plans it)
+        m = {"bytes": new_bytes, "total": new_bytes}
         cache[peak_key] = m
     m["bytes"] = new_bytes
     try:

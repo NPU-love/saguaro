@@ -234,7 +234,12 @@ class LoanPlan(unittest.TestCase):
 
     def test_raise_peak_creates_the_entry_when_there_is_none(self):
         self.assertTrue(vision_raise_peak(self.cache, self.key, 1200))
-        self.assertEqual(json.loads(self.cache.read_text())[self.key]["bytes"], 1200 << 20)
+        entry = json.loads(self.cache.read_text())[self.key]
+        self.assertEqual(entry["bytes"], 1200 << 20)
+        # the created entry is a VALID measurement (bytes>0 AND total>0, vision_footprint's check), so the next
+        # on-demand load plans the raised peak instead of measuring again and overwriting it (MEM-13)
+        self.assertIsInstance(entry["total"], int)
+        self.assertGreater(entry["total"], 0)
 
     def test_the_loan_is_read_at_the_cap_the_measurement_chosen(self):
         """M1: on the on-demand path the measurement is stored under the cap it CHOSE and vision_plan re-stamps the
