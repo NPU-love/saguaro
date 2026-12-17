@@ -19,6 +19,7 @@
 //
 // Random bytes are valid codes for every format here (all grid indices are in range); only the fp16 block scales
 // are set, small enough that the grouped path's SwiGLU output keeps a finite fp16 q8_1 scale.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/emulate.hpp"
 #include "strata/core/geometry.hpp"
 #include "strata/kernels/f16_bits.hpp"
@@ -53,7 +54,7 @@ void ck(cudaError_t e, const char* w) {
 template<typename T>
 T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
@@ -183,7 +184,7 @@ void check_mmvq(int t, int n_in, int n_out, cudaStream_t s, std::mt19937& rng) {
     std::printf("%-8s type %2d  %5d x %5d  iq_mmvq ncols 1..8, 11: %s (ref rel <= %.2e)\n", name_of(t), t, n_out, n_in,
                 bad ? "FAIL" : "bitwise equal to the old kernel", worst);
     g_fail += bad;
-    cudaFree(dw); cudaFree(dwf); cudaFree(dx); cudaFree(dxq); cudaFree(dy_old); cudaFree(dy_new);
+    strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dwf); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dy_old); strata::mem_route::routed_cudaFree(dy_new);
 }
 
 // ---------------------------------------------------------------------------------- (2) native_expert_grouped
@@ -248,9 +249,9 @@ struct Grouped {
         dout = dalloc<float>(out_floats);
     }
     ~Grouped() {
-        for (auto* b : blobs) cudaFree(b);
-        cudaFree(dptr); cudaFree(dstart); cudaFree(dn); cudaFree(ddst); cudaFree(dtok);
-        cudaFree(dx); cudaFree(dxq); cudaFree(dscr); cudaFree(dout);
+        for (auto* b : blobs) strata::mem_route::routed_cudaFree(b);
+        strata::mem_route::routed_cudaFree(dptr); strata::mem_route::routed_cudaFree(dstart); strata::mem_route::routed_cudaFree(dn); strata::mem_route::routed_cudaFree(ddst); strata::mem_route::routed_cudaFree(dtok);
+        strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dscr); strata::mem_route::routed_cudaFree(dout);
     }
     void run(bool old, cudaStream_t s) {
         k::iq_set_old_kernels(old);
@@ -420,7 +421,7 @@ void bench(cudaStream_t s, std::mt19937& rng) {
         }
         std::printf("\n");
         k::iq_set_old_kernels(false);
-        cudaFree(dw); cudaFree(dx); cudaFree(dxq); cudaFree(dy);
+        strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dy);
     }
     // the verify window's shape: 2560 x 640 experts, 16 groups of m entries each
     for (int gu : {16, 17, 18, 21, 22, 29}) {
@@ -506,10 +507,10 @@ void check_q8_1_finite(cudaStream_t s, std::mt19937& rng) {
                     same, clamped, bad ? "  FAIL" : "");
         g_fail += bad + (clamped != 3);
     }
-    cudaFree(dx);
-    cudaFree(dg);
-    cudaFree(du);
-    cudaFree(dq);
+    strata::mem_route::routed_cudaFree(dx);
+    strata::mem_route::routed_cudaFree(dg);
+    strata::mem_route::routed_cudaFree(du);
+    strata::mem_route::routed_cudaFree(dq);
 }
 
 }  // namespace

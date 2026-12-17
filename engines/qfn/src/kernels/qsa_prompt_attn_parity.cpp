@@ -9,6 +9,7 @@
 // then times both over a prompt chunk (the old one in batches of 32, as prefill.cpp calls it).
 // HIP builds (S6): the same checks for the RDNA4 matrix-core kernel (SAGUARO_HIP_WMMA), skipped (77) off gfx12.
 // Usage: qsa_prompt_attn_parity [context=32768] [queries=2048] [reps=5]
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_decode_attn.hpp"
 #include "strata/kernels/qsa_prompt_attn.hpp"
@@ -33,7 +34,7 @@ void ck(cudaError_t e, const char* w) {
 }
 template <typename T> T* up(const std::vector<T>& h) {
     T* d = nullptr;
-    ck(cudaMalloc(&d, h.size() * sizeof(T) + 64), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d, h.size() * sizeof(T) + 64), "malloc");
     ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "upload");
     return d;
 }
@@ -201,9 +202,9 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
     const float* d_q = up(q);
     float *d_old = nullptr, *d_new = nullptr, *scratch = nullptr;
     const int64_t batch = 32;
-    ck(cudaMalloc(&d_old, nq * NH * HD * 4), "malloc");
-    ck(cudaMalloc(&d_new, nq * NH * HD * 4), "malloc");
-    ck(cudaMalloc(&scratch, batch * k::qsa_decode_attn_scratch_floats(cap, s) * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_old, nq * NH * HD * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_new, nq * NH * HD * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&scratch, batch * k::qsa_decode_attn_scratch_floats(cap, s) * 4), "malloc");
     auto old_run = [&]() {
         for (int64_t t0 = 0; t0 < nq; t0 += batch)
             k::qsa_decode_attn_batch(d_q + t0 * NH * HD, pl, d_ids + t0 * cap, d_steps + t0 * k::kStepCount, cap, s,
@@ -218,7 +219,7 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
         }
     };
     float* d_im = nullptr;
-    ck(cudaMalloc(&d_im, nq * NH * HD * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_im, nq * NH * HD * 4), "malloc");
     auto imma_run = [&]() {
         k::qsa_prompt_attn_set_imma(1);
         const bool ok = k::qsa_prompt_attn_batch(d_q, pl, d_ids, d_steps, cap, s, d_im, nq, nullptr);
@@ -321,7 +322,7 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
                     err_im, err_new, err_old, d_iv, d_iv / scale, ms_v2 / reps, ms_im / reps, ms_v2 / ms_im);
     }
     k::qsa_prompt_attn_set_imma(-1);
-    cudaFree(d_im);
+    strata::mem_route::routed_cudaFree(d_im);
     const bool ok1 = err_new <= std::max(4.0 * err_old, 1e-6 * ref_scale) && ok_im;
     const bool ok2 = diff <= 1e-4 * scale;
     uint64_t sum = 1469598103934665603ull;   // the new kernel's output bits: two builds of it compare by this
@@ -334,11 +335,11 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
                 "scale); %.3f -> %.3f ms per chunk (%.2fx); new output checksum %016llx\n",
                 ok1 && ok2 ? "PASS" : "FAIL", fmt == 2 ? "q4_0" : fmt == 1 ? "int8" : "fp16", (long long) ctx, (long long) nq, err_old,
                 err_new, ref_scale, diff, diff / scale, ms_old / reps, ms_new / reps, ms_old / ms_new, (unsigned long long) sum);
-    cudaFree((void*) d_ids); cudaFree((void*) d_steps); cudaFree((void*) d_q); cudaFree(d_old); cudaFree(d_new);
-    cudaFree(scratch);
-    cudaFree((void*) pl.k_q); cudaFree((void*) pl.v_q); cudaFree((void*) pl.k_scale); cudaFree((void*) pl.v_scale);
-    cudaFree((void*) pl.k_pool); cudaFree((void*) pl.v_pool); cudaFree((void*) pl.page_table);
-    cudaFree((void*) pl.k_q4); cudaFree((void*) pl.v_q4);
+    strata::mem_route::routed_cudaFree((void*) d_ids); strata::mem_route::routed_cudaFree((void*) d_steps); strata::mem_route::routed_cudaFree((void*) d_q); strata::mem_route::routed_cudaFree(d_old); strata::mem_route::routed_cudaFree(d_new);
+    strata::mem_route::routed_cudaFree(scratch);
+    strata::mem_route::routed_cudaFree((void*) pl.k_q); strata::mem_route::routed_cudaFree((void*) pl.v_q); strata::mem_route::routed_cudaFree((void*) pl.k_scale); strata::mem_route::routed_cudaFree((void*) pl.v_scale);
+    strata::mem_route::routed_cudaFree((void*) pl.k_pool); strata::mem_route::routed_cudaFree((void*) pl.v_pool); strata::mem_route::routed_cudaFree((void*) pl.page_table);
+    strata::mem_route::routed_cudaFree((void*) pl.k_q4); strata::mem_route::routed_cudaFree((void*) pl.v_q4);
     return ok1 && ok2 ? 0 : 1;
 }
 }  // namespace

@@ -14,6 +14,7 @@
 // with the per-entry ones: those two are bitwise equal to each other.
 // (d) the GPU dequantizers of the prompt path and the embedding against `to_float` (Q8_0: bit for bit).
 // The synthetic mode and (d) follow eddoursul/Strata 8029fa9.
+#include "strata/core/mem_route.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/core/kernel_geo.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
@@ -386,16 +387,16 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
         float* dout;
         unsigned long long* dptr;
         int32_t *dstart, *dn, *ddst, *dtok;
-        cudaMalloc(&dblob, blob.size());
-        cudaMalloc(&dx, x.size() * 4);
-        cudaMalloc(&dxq, (size_t) NT * H / 32 * 36);
-        cudaMalloc(&dscr, strata::kernels::native_expert_scratch_bytes(NT, FF));
-        cudaMalloc((void**) &dout, (size_t) NT * H * 4);
-        cudaMalloc((void**) &dptr, 8);
-        cudaMalloc((void**) &dstart, 8);
-        cudaMalloc((void**) &dn, 4);
-        cudaMalloc((void**) &ddst, NT * 4);
-        cudaMalloc((void**) &dtok, NT * 4);
+        strata::mem_route::routed_cudaMalloc(&dblob, blob.size());
+        strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4);
+        strata::mem_route::routed_cudaMalloc(&dxq, (size_t) NT * H / 32 * 36);
+        strata::mem_route::routed_cudaMalloc(&dscr, strata::kernels::native_expert_scratch_bytes(NT, FF));
+        strata::mem_route::routed_cudaMalloc((void**) &dout, (size_t) NT * H * 4);
+        strata::mem_route::routed_cudaMalloc((void**) &dptr, 8);
+        strata::mem_route::routed_cudaMalloc((void**) &dstart, 8);
+        strata::mem_route::routed_cudaMalloc((void**) &dn, 4);
+        strata::mem_route::routed_cudaMalloc((void**) &ddst, NT * 4);
+        strata::mem_route::routed_cudaMalloc((void**) &dtok, NT * 4);
         cudaMemcpy(dblob, blob.data(), blob.size(), cudaMemcpyHostToDevice);
         cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
         const unsigned long long p = (unsigned long long) dblob;
@@ -419,13 +420,13 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
             std::vector<uint16_t> xh(x.size()), xh_out(x.size());
             for (size_t i = 0; i < x.size(); ++i) xh[i] = ggml_fp32_to_fp16(x[i]);
             uint16_t* dxh = nullptr;
-            cudaMalloc((void**) &dxh, xh.size() * 2);
+            strata::mem_route::routed_cudaMalloc((void**) &dxh, xh.size() * 2);
             cudaMemcpy(dxh, xh.data(), xh.size() * 2, cudaMemcpyHostToDevice);
             strata::kernels::hadamard_rows_f16(dxh, NT, H, f.had_block,
                                                strata::kernels::hadamard_device_signs(f.gu_signs, (int) H), s);
             cudaStreamSynchronize(s);
             cudaMemcpy(xh_out.data(), dxh, xh.size() * 2, cudaMemcpyDeviceToHost);
-            cudaFree(dxh);
+            strata::mem_route::routed_cudaFree(dxh);
             std::vector<float> xf(x.size());
             for (size_t i = 0; i < xf.size(); ++i) xf[i] = ggml_fp16_to_fp32(xh_out[i]);
             std::printf("          gpu hadamard_rows_f16 vs cpu float rotation: rel %.2e\n", rel(xf, xr));
@@ -452,9 +453,9 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
             float* dq = nullptr;
             uint16_t* dh = nullptr;
             int32_t* dtk = nullptr;
-            cudaMalloc((void**) &dq, (size_t) FF * H * 4);
-            cudaMalloc((void**) &dh, (size_t) FF * H * 2);
-            cudaMalloc((void**) &dtk, (size_t) FF * 4);
+            strata::mem_route::routed_cudaMalloc((void**) &dq, (size_t) FF * H * 4);
+            strata::mem_route::routed_cudaMalloc((void**) &dh, (size_t) FF * H * 2);
+            strata::mem_route::routed_cudaMalloc((void**) &dtk, (size_t) FF * 4);
             std::vector<float> got_dq((size_t) FF * H);
             std::vector<uint16_t> got_h((size_t) FF * H);
             std::vector<int32_t> tk((size_t) FF);
@@ -484,7 +485,7 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
             size_t emb_differ = 0;
             for (int64_t r = 0; r < FF; ++r)
                 emb_differ += std::memcmp(got_dq.data() + r * H, G.data() + (FF - 1 - r) * H, (size_t) H * 4) != 0;
-            cudaFree(dq); cudaFree(dh); cudaFree(dtk);
+            strata::mem_route::routed_cudaFree(dq); strata::mem_route::routed_cudaFree(dh); strata::mem_route::routed_cudaFree(dtk);
             std::printf("          GPU dequant vs ggml to_float: rel %.2e, %zu of %lld values differ in any bit; fp16 of "
                         "it: %zu differ; embedding rows: %zu of %lld differ\n", dq_err, differ, (long long) (3 * FF * H),
                         h_differ, emb_differ, (long long) FF);
@@ -492,8 +493,8 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
             const bool exact = f.gu_type == 8 && f.d_type == 8;
             if (!(dq_err < 1e-6) || h_differ || (exact && (differ || emb_differ))) ++failures;
         }
-        cudaFree(dblob); cudaFree(dx); cudaFree(dxq); cudaFree(dscr); cudaFree(dout); cudaFree(dptr);
-        cudaFree(dstart); cudaFree(dn); cudaFree(ddst); cudaFree(dtok);
+        strata::mem_route::routed_cudaFree(dblob); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dscr); strata::mem_route::routed_cudaFree(dout); strata::mem_route::routed_cudaFree(dptr);
+        strata::mem_route::routed_cudaFree(dstart); strata::mem_route::routed_cudaFree(dn); strata::mem_route::routed_cudaFree(ddst); strata::mem_route::routed_cudaFree(dtok);
     }
     const double ec = rel(got_c, ref), eg = rel(got_g, ref), ecg = rel(got_c, got_g);
     const bool ok = ec < 3e-2 && eg < 3e-2 && std::isfinite(ec) && std::isfinite(eg);
@@ -561,10 +562,10 @@ int check_q5_1_min(cudaStream_t s) {
     // the GPU: its own q8_1 quantizer, then iq_mmvq on Q5_1
     void *dw, *dx, *dxq;
     float* dy;
-    cudaMalloc(&dw, wq.size());
-    cudaMalloc(&dx, n * 4);
-    cudaMalloc(&dxq, (size_t) n / 32 * 36);
-    cudaMalloc((void**) &dy, rows * 4);
+    strata::mem_route::routed_cudaMalloc(&dw, wq.size());
+    strata::mem_route::routed_cudaMalloc(&dx, n * 4);
+    strata::mem_route::routed_cudaMalloc(&dxq, (size_t) n / 32 * 36);
+    strata::mem_route::routed_cudaMalloc((void**) &dy, rows * 4);
     cudaMemcpy(dw, wq.data(), wq.size(), cudaMemcpyHostToDevice);
     cudaMemcpy(dx, x.data(), n * 4, cudaMemcpyHostToDevice);
     strata::kernels::quantize_q8_1_rows((const float*) dx, 1, n, dxq, s);
@@ -574,7 +575,7 @@ int check_q5_1_min(cudaStream_t s) {
     std::vector<uint8_t> xq((size_t) n / 32 * 36);
     cudaMemcpy(gpu.data(), dy, rows * 4, cudaMemcpyDeviceToHost);
     cudaMemcpy(xq.data(), dxq, xq.size(), cudaMemcpyDeviceToHost);
-    cudaFree(dw); cudaFree(dx); cudaFree(dxq); cudaFree(dy);
+    strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dy);
     // ggml-cpu on the GPU's own blocks: once with s = d * sum(q) (the quantized sum), once with s = ds.y as stored
     struct Q81 { ggml_fp16_t d, s; int8_t qs[32]; };   // ggml's block_q8_1: {d, s} halves, 32 codes
     static_assert(sizeof(Q81) == 36, "block_q8_1 layout");
@@ -634,19 +635,19 @@ int check_q5_0_offset(cudaStream_t s) {
     }
     void *dw = nullptr, *dxq = nullptr;
     float* dy = nullptr;
-    cudaMalloc(&dw, wq.size());
+    strata::mem_route::routed_cudaMalloc(&dw, wq.size());
     // bytes, not xq.size()'s element count: the reverted port gave iq_mmvq 20 of the nb * 36 = 720 bytes the kernel
     // reads, and dotted the weights against uninitialized device memory for 19.44 of the 20 blocks - the card's FAIL
     // (GPU uncorrelated with both references, rel ~1) while the pairs that size their buffers in bytes passed
-    cudaMalloc(&dxq, xq.size() * sizeof(Q81));
-    cudaMalloc((void**) &dy, rows * 4);
+    strata::mem_route::routed_cudaMalloc(&dxq, xq.size() * sizeof(Q81));
+    strata::mem_route::routed_cudaMalloc((void**) &dy, rows * 4);
     cudaMemcpy(dw, wq.data(), wq.size(), cudaMemcpyHostToDevice);
     cudaMemcpy(dxq, xq.data(), xq.size() * sizeof(Q81), cudaMemcpyHostToDevice);
     strata::kernels::iq_mmvq(GGML_TYPE_Q5_0, dw, dxq, dy, n, rows, 1, s);
     cudaStreamSynchronize(s);
     std::vector<float> gpu(rows);
     cudaMemcpy(gpu.data(), dy, rows * 4, cudaMemcpyDeviceToHost);
-    cudaFree(dw); cudaFree(dxq); cudaFree(dy);
+    strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dy);
     // float64 references from the stored blocks: w = (code - 16) * d5, x = d8 * qs per value
     struct Q50 { ggml_fp16_t d; uint8_t qh[4]; uint8_t qs[16]; };   // ggml's block_q5_0: d, 32 high bits, 16 low pairs
     static_assert(sizeof(Q50) == 22, "block_q5_0 layout");
@@ -708,10 +709,10 @@ int check_bf16_embd(cudaStream_t s) {
     void* dt = nullptr;
     int32_t* dtok = nullptr;
     float* dout = nullptr;
-    cudaMalloc(&dt, table.size() * 2);
-    cudaMalloc((void**) &dtok, tok.size() * 4);
+    strata::mem_route::routed_cudaMalloc(&dt, table.size() * 2);
+    strata::mem_route::routed_cudaMalloc((void**) &dtok, tok.size() * 4);
     const int64_t out_rows = NT > V ? NT : V;   // the gathered rows (NT) and the whole table (V) share the buffer
-    cudaMalloc((void**) &dout, (size_t) (out_rows * H) * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dout, (size_t) (out_rows * H) * 4);
     cudaMemcpy(dt, table.data(), table.size() * 2, cudaMemcpyHostToDevice);
     cudaMemcpy(dtok, tok.data(), tok.size() * 4, cudaMemcpyHostToDevice);
     auto widen = [](uint16_t b) { const uint32_t u = (uint32_t) b << 16; float f; std::memcpy(&f, &u, 4); return f; };
@@ -733,7 +734,7 @@ int check_bf16_embd(cudaStream_t s) {
         const float want = widen(table[i]);
         values_differ += std::memcmp(&got[i], &want, 4) != 0;
     }
-    cudaFree(dt); cudaFree(dtok); cudaFree(dout);
+    strata::mem_route::routed_cudaFree(dt); strata::mem_route::routed_cudaFree(dtok); strata::mem_route::routed_cudaFree(dout);
     std::printf("bf16 embedding: %lld gathered rows, %zu differ; dequant of %lld values, %zu differ in any bit\n",
                 (long long) NT, rows_differ, (long long) (V * H), values_differ);
     if (rows_differ || values_differ) ++failures;
@@ -763,9 +764,9 @@ int check_gguf_embd(const char* path, int n, cudaStream_t s) {
     std::vector<int32_t> idx((size_t) n);
     for (int i = 0; i < n; ++i) idx[(size_t) i] = n - 1 - i;     // gathered in reverse
     void* dt = nullptr; int32_t* dtok = nullptr; float* dout = nullptr;
-    cudaMalloc(&dt, small.size());
-    cudaMalloc((void**) &dtok, (size_t) n * 4);
-    cudaMalloc((void**) &dout, (size_t) n * H * 4);
+    strata::mem_route::routed_cudaMalloc(&dt, small.size());
+    strata::mem_route::routed_cudaMalloc((void**) &dtok, (size_t) n * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dout, (size_t) n * H * 4);
     cudaMemcpy(dt, small.data(), small.size(), cudaMemcpyHostToDevice);
     cudaMemcpy(dtok, idx.data(), (size_t) n * 4, cudaMemcpyHostToDevice);
     strata::kernels::iq_embed_rows(type, dt, rb, dtok, n, H, dout, s);
@@ -786,7 +787,7 @@ int check_gguf_embd(const char* path, int n, cudaStream_t s) {
     cudaMemcpy(got.data(), dout, (size_t) H * 4, cudaMemcpyDeviceToHost);
     tr->to_float(small.data(), want.data(), H);
     const bool one = std::memcmp(got.data(), want.data(), (size_t) H * 4) == 0;
-    cudaFree(dt); cudaFree(dtok); cudaFree(dout);
+    strata::mem_route::routed_cudaFree(dt); strata::mem_route::routed_cudaFree(dtok); strata::mem_route::routed_cudaFree(dout);
     std::printf("%s token_embd (%s, %lld rows): %d random rows gathered on the GPU, %zu rows / %zu values differ from "
                 "ggml to_float; iq_dequant_f32 row: %s\n", path, ggml_type_name((ggml_type) type), (long long) V, n,
                 rows_differ, values_differ, one ? "bitwise equal" : "DIFFERS");

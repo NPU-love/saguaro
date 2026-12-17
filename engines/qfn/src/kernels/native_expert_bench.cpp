@@ -6,6 +6,7 @@
 // Modes are SAGUARO_EXP_MODE values.  A group is one expert (distinct blobs, ~2 MB each, so G >= 8 does not fit
 // in L2); its entries read distinct tokens of an 8-token window.  The output must be bitwise equal to the
 // reference mode's: the verify window's text depends on it.
+#include "strata/core/mem_route.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/kernels/iq_kernels.hpp"
@@ -94,16 +95,16 @@ int main(int argc, char** argv) {
         float* dout;
         unsigned long long* dptr;
         int32_t *dstart, *dn, *ddst, *dtok;
-        cudaMalloc((void**) &dblob, blobs.size());
-        cudaMalloc(&dx, x.size() * 4);
-        cudaMalloc(&dxq, (size_t) NTOK * H / 32 * 36);
-        cudaMalloc(&dscr, K::native_expert_scratch_bytes(CAPE, FF));
-        cudaMalloc((void**) &dout, (size_t) NE * H * 4);
-        cudaMalloc((void**) &dptr, (size_t) G * 8);
-        cudaMalloc((void**) &dstart, (size_t) (G + 1) * 4);
-        cudaMalloc((void**) &dn, 4);
-        cudaMalloc((void**) &ddst, (size_t) NE * 4);
-        cudaMalloc((void**) &dtok, (size_t) NE * 4);
+        strata::mem_route::routed_cudaMalloc((void**) &dblob, blobs.size());
+        strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4);
+        strata::mem_route::routed_cudaMalloc(&dxq, (size_t) NTOK * H / 32 * 36);
+        strata::mem_route::routed_cudaMalloc(&dscr, K::native_expert_scratch_bytes(CAPE, FF));
+        strata::mem_route::routed_cudaMalloc((void**) &dout, (size_t) NE * H * 4);
+        strata::mem_route::routed_cudaMalloc((void**) &dptr, (size_t) G * 8);
+        strata::mem_route::routed_cudaMalloc((void**) &dstart, (size_t) (G + 1) * 4);
+        strata::mem_route::routed_cudaMalloc((void**) &dn, 4);
+        strata::mem_route::routed_cudaMalloc((void**) &ddst, (size_t) NE * 4);
+        strata::mem_route::routed_cudaMalloc((void**) &dtok, (size_t) NE * 4);
         for (int g = 0; g < G; ++g) {
             ptr[g] = (unsigned long long) (dblob + (size_t) g * f.bytes);
             start[g] = g * T;
@@ -179,8 +180,8 @@ int main(int argc, char** argv) {
             ++failures;
         }
         K::native_expert_set_mode(-1, 0);
-        cudaFree(dblob); cudaFree(dx); cudaFree(dxq); cudaFree(dscr); cudaFree(dout); cudaFree(dptr);
-        cudaFree(dstart); cudaFree(dn); cudaFree(ddst); cudaFree(dtok);
+        strata::mem_route::routed_cudaFree(dblob); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dscr); strata::mem_route::routed_cudaFree(dout); strata::mem_route::routed_cudaFree(dptr);
+        strata::mem_route::routed_cudaFree(dstart); strata::mem_route::routed_cudaFree(dn); strata::mem_route::routed_cudaFree(ddst); strata::mem_route::routed_cudaFree(dtok);
     }
     std::printf("native_expert_bench: %d differing\n", failures);
     return failures ? 1 : 0;

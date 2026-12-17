@@ -1,3 +1,4 @@
+#include "strata/core/mem_route.hpp"
 #include "strata/platform/mac_memory.hpp"
 #if defined(SAGUARO_GPU_METAL)
 #include <sys/mman.h>
@@ -499,7 +500,7 @@ int pin_blobs(std::vector<std::pair<uintptr_t, uintptr_t>> r, std::vector<void*>
     }
     r.resize(k + 1);
     for (const auto& [a, e] : r) {
-        if (cudaHostRegister((void*) a, (size_t) (e - a), cudaHostRegisterReadOnly | cudaHostRegisterPortable) ==
+        if (strata::mem_route::routed_cudaHostRegister((void*) a, (size_t) (e - a), cudaHostRegisterReadOnly | cudaHostRegisterPortable) ==
             cudaSuccess)
             live.push_back((void*) a);
         else {
@@ -513,7 +514,7 @@ int pin_blobs(std::vector<std::pair<uintptr_t, uintptr_t>> r, std::vector<void*>
     return failed;
 }
 void unpin_blobs(std::vector<void*>& v) {
-    for (void* p : v) (void) cudaHostUnregister(p);
+    for (void* p : v) (void) strata::mem_route::routed_cudaHostUnregister(p);
     (void) cudaGetLastError();
     v.clear();
 }
@@ -2366,7 +2367,7 @@ int64_t res_patch_pairs(const std::vector<int32_t>& idx, const std::vector<int32
 /// it at the host's address: each of `devs` (-1: the current device) must map it there, else the whole table goes up.
 int32_t* res_pairs_alloc(size_t cap, const std::vector<int>& devs) {
     void* p = nullptr;
-    if (cudaHostAlloc(&p, cap * 2 * sizeof(int32_t), cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
+    if (strata::mem_route::routed_cudaHostAlloc(&p, cap * 2 * sizeof(int32_t), cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
         (void) cudaGetLastError();
         return nullptr;
     }
@@ -2375,7 +2376,7 @@ int32_t* res_pairs_alloc(size_t cap, const std::vector<int>& devs) {
         void* d = nullptr;
         if (cudaHostGetDevicePointer(&d, p, 0) != cudaSuccess || d != p) {
             (void) cudaGetLastError();
-            (void) cudaFreeHost(p);
+            (void) strata::mem_route::routed_cudaFreeHost(p);
             return nullptr;
         }
     }
@@ -2858,9 +2859,9 @@ double probe_pcie_h2d_gbps(std::string* samples = nullptr) {
     constexpr int kBursts = 4;
     void* h = nullptr;
     void* d = nullptr;
-    if (cudaMallocHost(&h, kBytes) != cudaSuccess) return -1.0;
-    if (cudaMalloc(&d, kBytes) != cudaSuccess) {
-        (void) cudaFreeHost(h);
+    if (strata::mem_route::routed_cudaMallocHost(&h, kBytes) != cudaSuccess) return -1.0;
+    if (strata::mem_route::routed_cudaMalloc(&d, kBytes) != cudaSuccess) {
+        (void) strata::mem_route::routed_cudaFreeHost(h);
         return -1.0;
     }
     std::memset(h, 0, kBytes);   // fault the pages in before timing
@@ -2906,8 +2907,8 @@ double probe_pcie_h2d_gbps(std::string* samples = nullptr) {
         }
     }
     if (!ok) (void) cudaGetLastError();
-    (void) cudaFree(d);
-    (void) cudaFreeHost(h);
+    (void) strata::mem_route::routed_cudaFree(d);
+    (void) strata::mem_route::routed_cudaFreeHost(h);
     if (bw > 0.0) g_last_h2d_gbps = bw;
     return bw;
 }
@@ -3141,7 +3142,7 @@ static void prime_hw_queues() {
     }
     if (dev != 0 && cudaSetDevice(dev) != cudaSuccess) { (void) cudaGetLastError(); return; }
     void* buf = nullptr;
-    if (cudaMalloc(&buf, 256) != cudaSuccess) { (void) cudaGetLastError(); return; }
+    if (strata::mem_route::routed_cudaMalloc(&buf, 256) != cudaSuccess) { (void) cudaGetLastError(); return; }
     int lo = 0, hi = 0;
     const bool have_prio = hipDeviceGetStreamPriorityRange(&lo, &hi) == hipSuccess;
     std::vector<cudaStream_t> ss;
@@ -3155,7 +3156,7 @@ static void prime_hw_queues() {
         ss.push_back(s);
     }
     for (cudaStream_t s : ss) cudaStreamDestroy(s);
-    (void) cudaFree(buf);
+    (void) strata::mem_route::routed_cudaFree(buf);
     (void) cudaGetLastError();
     std::fprintf(stderr, "saguaro generate: opened %zu GPU queues in a fixed order (SAGUARO_HIP_QUEUE_PRIME=0 turns it off)\n", ss.size());
 }
@@ -3242,7 +3243,7 @@ static cudaError_t arena_malloc_wait(void*& ptr, uint64_t bytes, const char* who
         last_free = free_b;
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         (void) cudaGetLastError();                                  // the failed malloc's status, then retry
-        const cudaError_t again = cudaMalloc(&ptr, (size_t) bytes);
+        const cudaError_t again = strata::mem_route::routed_cudaMalloc(&ptr, (size_t) bytes);
         if (again == cudaSuccess) {
             std::fprintf(stderr, "saguaro generate: %s: the memory arrived after %.1f s - allocated\n", who,
                          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
@@ -5080,9 +5081,13 @@ int main(int argc, char** argv) {
         return 1;
     }
     void* arena = nullptr;
-    cudaError_t ce = cudaMalloc(&arena, pool_bytes);
-    if (ce == cudaErrorMemoryAllocation)              // #1 item 5: the card may still be handing its memory back
-        ce = arena_malloc_wait(arena, pool_bytes, "the weight arena");
+    cudaError_t ce;
+    {   // p2-route-allocs (MEM-1): the weight arena is the weights owner's, from the first byte to the retry
+        strata::mem_route::Scope weights_scope{strata::mem_route::Owner::weights};
+        ce = strata::mem_route::routed_cudaMalloc(&arena, pool_bytes);
+        if (ce == cudaErrorMemoryAllocation)          // #1 item 5: the card may still be handing its memory back
+            ce = arena_malloc_wait(arena, pool_bytes, "the weight arena");
+    }
     if (ce != cudaSuccess) {
         // #486: the arena is the first large allocation and its size does not depend on the context, so what is
         // missing is held by something else: say how much was free
@@ -5360,11 +5365,14 @@ int main(int argc, char** argv) {
         mrope_host.resize((size_t) cells * 3);
         for (int64_t c = 0; c < cells; ++c)
             mrope_host[(size_t) c * 3] = mrope_host[(size_t) c * 3 + 1] = mrope_host[(size_t) c * 3 + 2] = (int32_t) c;
-        if (cudaMalloc(&d_mrope, mrope_host.size() * sizeof(int32_t)) != cudaSuccess ||
-            cudaMemcpy(d_mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), cudaMemcpyHostToDevice) !=
-                cudaSuccess) {
-            std::fprintf(stderr, "saguaro generate: cannot allocate the image position table\n");
-            return 1;
+        {   // p2-route-allocs (MEM-1): the image position table is model weights
+            strata::mem_route::Scope weights_scope{strata::mem_route::Owner::weights};
+            if (strata::mem_route::routed_cudaMalloc(&d_mrope, mrope_host.size() * sizeof(int32_t)) != cudaSuccess ||
+                cudaMemcpy(d_mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), cudaMemcpyHostToDevice) !=
+                    cudaSuccess) {
+                std::fprintf(stderr, "saguaro generate: cannot allocate the image position table\n");
+                return 1;
+            }
         }
         strata::kernels::mrope_table_set(d_mrope);
     }
@@ -5425,7 +5433,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         const size_t n = (size_t) g.n_layers * (size_t) half_stride;
-        if (cudaHostAlloc((void**) &half_stage, n * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaHostAlloc((void**) &half_stage, n * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
             std::fprintf(stderr, "saguaro generate: cannot pin the half-dump staging buffer\n");
             return 1;
         }
@@ -5648,8 +5656,8 @@ int main(int argc, char** argv) {
         // `ss.ple.hist` and the ready() check wait for `session_init`, which carves the history - the session is
         // now allocated after the layer-split search (see the carve), and the wiring lands there
         ss.ple.emb_host = ple_emb_host.data();
-        if (cudaMalloc((void**) &ple_emb_dev, (size_t) strata::kernels::NG_N_EMBD * 4) != cudaSuccess ||
-            cudaMalloc((void**) &ple_scratch, strata::core::ple_run_scratch_bytes()) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaMalloc((void**) &ple_emb_dev, (size_t) strata::kernels::NG_N_EMBD * 4) != cudaSuccess ||
+            strata::mem_route::routed_cudaMalloc((void**) &ple_scratch, strata::core::ple_run_scratch_bytes()) != cudaSuccess) {
             std::fprintf(stderr, "saguaro generate: the PLE buffers failed\n");
             return 1;
         }
@@ -5662,7 +5670,7 @@ int main(int argc, char** argv) {
     }
 
     float* d_parts = nullptr;
-    if (cudaMalloc(&d_parts, (size_t) K * g.n_embd * 4) != cudaSuccess ||
+    if (strata::mem_route::routed_cudaMalloc(&d_parts, (size_t) K * g.n_embd * 4) != cudaSuccess ||
         cudaMemset(d_parts, 0, (size_t) K * g.n_embd * 4) != cudaSuccess) {
         std::fprintf(stderr, "saguaro generate: the parts buffer failed\n");
         return 1;
@@ -5801,10 +5809,14 @@ int main(int argc, char** argv) {
             skip_s = skip;
         }
         void* arena_s = nullptr;
-        cudaError_t ce_s = cudaMalloc(&arena_s, pool_s);
-        if (ce_s == cudaErrorMemoryAllocation)   // #1 item 5: the card may still be handing back the memory of
-            ce_s = arena_malloc_wait(arena_s, pool_s,   // a just-exited process (the reporter's very line: this
-                                      ("CUDA" + std::to_string(st.dev) + " weights").c_str());   // split stage)
+        cudaError_t ce_s;
+        {   // p2-route-allocs (MEM-1): the split-stage weight arena is the weights owner's
+            strata::mem_route::Scope weights_scope{strata::mem_route::Owner::weights};
+            ce_s = strata::mem_route::routed_cudaMalloc(&arena_s, pool_s);
+            if (ce_s == cudaErrorMemoryAllocation)   // #1 item 5: the card may still be handing back the memory of
+                ce_s = arena_malloc_wait(arena_s, pool_s,   // a just-exited process (the reporter's very line: this
+                                          ("CUDA" + std::to_string(st.dev) + " weights").c_str());   // split stage)
+        }
         if (ce_s != cudaSuccess ||
             !st.wt.load(o.pack, arena_s, pool_s, err, skip_s.empty() ? nullptr : &skip_s)) {
             cudaGetLastError();
@@ -5858,7 +5870,7 @@ int main(int argc, char** argv) {
         // --vision: this device's image-position table (the identity until a picture request), read by every rope
         // kernel its stage runs - set before any of its graphs is captured
         if (o.vision) {
-            if (cudaMalloc(&st.mrope, mrope_host.size() * sizeof(int32_t)) != cudaSuccess ||
+            if (strata::mem_route::routed_cudaMalloc(&st.mrope, mrope_host.size() * sizeof(int32_t)) != cudaSuccess ||
                 cudaMemcpy(st.mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), cudaMemcpyHostToDevice) !=
                     cudaSuccess) {
                 std::fprintf(stderr, "saguaro generate: layer split, CUDA%d: the image position table failed\n", st.dev);
@@ -6884,7 +6896,7 @@ int main(int argc, char** argv) {
             solo_alloc = sbuf != MAP_FAILED ? cudaSuccess : cudaErrorMemoryAllocation;
             if (sbuf == MAP_FAILED) sbuf = nullptr;
 #else
-            solo_alloc = cudaMalloc(&sbuf, solo_carve);
+            solo_alloc = strata::mem_route::routed_cudaMalloc(&sbuf, solo_carve);
 #endif
         }
         if (solo_alloc != cudaSuccess) {
@@ -6953,7 +6965,7 @@ int main(int argc, char** argv) {
         cudaError_t stage_alloc;
         {   // P124e (round 5, manager card): accounted by name (the tight scope: the init's pools note themselves)
             const strata::core::DeviceNote dn("a stage session's device state (one carve)", stage_carve);
-            stage_alloc = cudaMalloc(&sbuf_s, stage_carve);
+            stage_alloc = strata::mem_route::routed_cudaMalloc(&sbuf_s, stage_carve);
         }
         if (stage_alloc != cudaSuccess ||
             strata::core::session_init(g, o.max_context, K, sbuf_s, st.ss, st.lb, st.le) == 0) {
@@ -7232,7 +7244,7 @@ int main(int argc, char** argv) {
                     slot_alloc = buf != MAP_FAILED ? cudaSuccess : cudaErrorMemoryAllocation;
                     if (buf == MAP_FAILED) buf = nullptr;
 #else
-                    slot_alloc = cudaMalloc(&buf, bytes);
+                    slot_alloc = strata::mem_route::routed_cudaMalloc(&buf, bytes);
 #endif
                 }
                 if (slot_alloc != cudaSuccess ||
@@ -7786,7 +7798,7 @@ int main(int argc, char** argv) {
     cudaError_t logits_alloc;
     {   // P124e (round 5, manager card): accounted by name
         const strata::core::DeviceNote dn("the logits buffer (n_vocab fp32)", (uint64_t) n_vocab * 4);
-        logits_alloc = cudaMalloc(&d_logits, (size_t) n_vocab * 4);
+        logits_alloc = strata::mem_route::routed_cudaMalloc(&d_logits, (size_t) n_vocab * 4);
     }
     if (logits_alloc != cudaSuccess) {
         (void) cudaGetLastError();
@@ -9718,15 +9730,15 @@ int main(int argc, char** argv) {
     float* d_hit_out = nullptr;
     if (o.expert_cache > 0 && !o.no_pool) {
         const uint64_t sb = strata::kernels::moe_hit_grouped_scratch_bytes(K, g.n_embd, strata::kernels::cpu::FF);
-        if (cudaMalloc(&hit_scratch, (size_t) sb) != cudaSuccess ||
-            cudaMalloc((void**) &d_hit_slot, (size_t) K * sizeof(int32_t)) != cudaSuccess ||
-            cudaMalloc((void**) &d_hit_dst, (size_t) K * sizeof(int32_t)) != cudaSuccess ||
-            cudaMalloc((void**) &d_hit_q8, (size_t) (g.n_embd / 32) * 34) != cudaSuccess ||
+        if (strata::mem_route::routed_cudaMalloc(&hit_scratch, (size_t) sb) != cudaSuccess ||
+            strata::mem_route::routed_cudaMalloc((void**) &d_hit_slot, (size_t) K * sizeof(int32_t)) != cudaSuccess ||
+            strata::mem_route::routed_cudaMalloc((void**) &d_hit_dst, (size_t) K * sizeof(int32_t)) != cudaSuccess ||
+            strata::mem_route::routed_cudaMalloc((void**) &d_hit_q8, (size_t) (g.n_embd / 32) * 34) != cudaSuccess ||
             // R4.2h: the fp32 activation scales.  Without this the GPU's hits use the block's fp16 `d`
             // while the CPU's misses use `ActQ::scale`, which is fp32 - a 4.761e-04 relative disagreement on
             // every chunk, and the reason enabling the cache changed the tokens.
-            cudaMalloc((void**) &d_hit_q8_scale, (size_t) (g.n_embd / 32) * sizeof(float)) != cudaSuccess ||
-            cudaMalloc((void**) &d_hit_out, (size_t) K * g.n_embd * 4) != cudaSuccess) {
+            strata::mem_route::routed_cudaMalloc((void**) &d_hit_q8_scale, (size_t) (g.n_embd / 32) * sizeof(float)) != cudaSuccess ||
+            strata::mem_route::routed_cudaMalloc((void**) &d_hit_out, (size_t) K * g.n_embd * 4) != cudaSuccess) {
             std::fprintf(stderr, "saguaro generate: the R4 hit path could not allocate its device buffers\n");
             return 1;
         }
@@ -9909,7 +9921,7 @@ int main(int argc, char** argv) {
                native_head.run(ss.block.mixed, d_logits, stream, err);
     };
     float* d_emb = nullptr;
-    if (cudaMalloc(&d_emb, (size_t) g.n_embd * 4) != cudaSuccess) {
+    if (strata::mem_route::routed_cudaMalloc(&d_emb, (size_t) g.n_embd * 4) != cudaSuccess) {
         std::fprintf(stderr, "saguaro generate: the embedding buffer failed\n");
         return 1;
     }
@@ -9918,7 +9930,7 @@ int main(int argc, char** argv) {
     // error surfaces at the NEXT synchronising call, which here was the next token's `embed_row`, reporting an
     // illegal access on a weight plane.  Nothing in the parameter names said device.
     int* d_next = nullptr;
-    if (cudaMalloc(&d_next, sizeof(int)) != cudaSuccess) {
+    if (strata::mem_route::routed_cudaMalloc(&d_next, sizeof(int)) != cudaSuccess) {
         std::fprintf(stderr, "saguaro generate: the sampler output buffer failed\n");
         return 1;
     }
@@ -10003,7 +10015,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "saguaro generate: cannot write %s\n", o.dump_layers.c_str());
             return 1;
         }
-        if (cudaHostAlloc((void**) &layer_stage, layer_floats * sizeof(float), cudaHostAllocDefault) !=
+        if (strata::mem_route::routed_cudaHostAlloc((void**) &layer_stage, layer_floats * sizeof(float), cudaHostAllocDefault) !=
             cudaSuccess) {
             std::fprintf(stderr, "saguaro generate: cannot pin the layer-dump staging buffer\n");
             return 1;
@@ -10319,8 +10331,8 @@ int main(int argc, char** argv) {
                 host_res[(size_t) (l * g.n_expert + e)] = slot;
                 if (slot != strata::core::kNotResident) ++resident;
             }
-        if (cudaMalloc((void**) &d_res, host_res.size() * sizeof(int32_t)) != cudaSuccess ||
-            cudaMalloc((void**) &d_hit_count, sizeof(int32_t)) != cudaSuccess ||
+        if (strata::mem_route::routed_cudaMalloc((void**) &d_res, host_res.size() * sizeof(int32_t)) != cudaSuccess ||
+            strata::mem_route::routed_cudaMalloc((void**) &d_hit_count, sizeof(int32_t)) != cudaSuccess ||
             res_put(d_res) != cudaSuccess) {
             std::fprintf(stderr, "saguaro generate: the device residency table could not be staged\n");
             return 1;
@@ -10354,7 +10366,7 @@ int main(int argc, char** argv) {
         }
         for (auto& st : stages) {   // layer split across GPUs: the same table on every device
             const strata::core::OnDevice on(st->dev);
-            if (cudaMalloc((void**) &st->d_res, host_res.size() * sizeof(int32_t)) != cudaSuccess ||
+            if (strata::mem_route::routed_cudaMalloc((void**) &st->d_res, host_res.size() * sizeof(int32_t)) != cudaSuccess ||
                 res_put(st->d_res) !=
                     cudaSuccess) {
                 std::fprintf(stderr, "saguaro generate: layer split: CUDA%d residency table failed\n", st->dev);
@@ -12107,7 +12119,7 @@ int main(int argc, char** argv) {
         int32_t* d_hist = nullptr;
         std::vector<int32_t> hist_stage(kHistSlots, -1);
         const int hist_dev = last_st ? last_st->dev : -1;   // with the head: the last stage's device
-        if (const strata::core::OnDevice on_h(hist_dev); cudaMalloc(&d_hist, kHistSlots * sizeof(int32_t)) != cudaSuccess) {
+        if (const strata::core::OnDevice on_h(hist_dev); strata::mem_route::routed_cudaMalloc(&d_hist, kHistSlots * sizeof(int32_t)) != cudaSuccess) {
             std::fprintf(stderr, "saguaro serve: the penalty-history allocation failed\n");
             return 1;
         }
@@ -12152,7 +12164,7 @@ int main(int argc, char** argv) {
                 }
             if (outside == 0 && std::getenv("SAGUARO_RAM_ADAPT") == nullptr)
                 g_turbo_ssd = 1;   // the copy holds exactly what the GPU does not, and nothing else moves it
-            else if (cudaMalloc((void**) &d_ram, host_res.size() * sizeof(int32_t)) == cudaSuccess) {
+            else if (strata::mem_route::routed_cudaMalloc((void**) &d_ram, host_res.size() * sizeof(int32_t)) == cudaSuccess) {
                 host_ram.assign(host_res.size(), -1);
                 for (int64_t l = 0; l < g.n_layers; ++l)
                     for (int64_t e = 0; e < g.n_expert; ++e)
@@ -12161,7 +12173,7 @@ int main(int argc, char** argv) {
                                            cudaMemcpyHostToDevice);
                 for (auto& st : stages) {
                     const strata::core::OnDevice on(st->dev);
-                    if (cudaMalloc((void**) &st->d_ram, host_ram.size() * sizeof(int32_t)) != cudaSuccess) {
+                    if (strata::mem_route::routed_cudaMalloc((void**) &st->d_ram, host_ram.size() * sizeof(int32_t)) != cudaSuccess) {
                         r = cudaErrorMemoryAllocation;
                         continue;
                     }
@@ -12216,7 +12228,7 @@ int main(int argc, char** argv) {
         // own usage once a round, so hot skipped experts are brought in outside the skipping request's path.
         float* d_skip_usage = nullptr;
         if (g_turbo_res && o.adapt_every > 0 && o.adapt_swaps > 0 &&
-            cudaMalloc((void**) &d_skip_usage, (size_t) (g.n_layers * g.n_expert) * sizeof(float)) == cudaSuccess) {
+            strata::mem_route::routed_cudaMalloc((void**) &d_skip_usage, (size_t) (g.n_layers * g.n_expert) * sizeof(float)) == cudaSuccess) {
             if (cudaMemset(d_skip_usage, 0, (size_t) (g.n_layers * g.n_expert) * sizeof(float)) != cudaSuccess)
                 d_skip_usage = nullptr;
         } else
@@ -12225,7 +12237,7 @@ int main(int argc, char** argv) {
             const strata::core::OnDevice on(st->dev);
             st->d_skip_usage = nullptr;
             if (d_skip_usage != nullptr &&
-                cudaMalloc((void**) &st->d_skip_usage, (size_t) (g.n_layers * g.n_expert) * sizeof(float)) == cudaSuccess &&
+                strata::mem_route::routed_cudaMalloc((void**) &st->d_skip_usage, (size_t) (g.n_layers * g.n_expert) * sizeof(float)) == cudaSuccess &&
                 cudaMemset(st->d_skip_usage, 0, (size_t) (g.n_layers * g.n_expert) * sizeof(float)) == cudaSuccess)
                 continue;
             std::fprintf(stderr, "saguaro serve: the skipped-pick usage table could not be staged on CUDA%d: a skipping "
@@ -12259,12 +12271,12 @@ int main(int argc, char** argv) {
         // The bucket is cleared when the request starts and taken when it ends.
         unsigned long long* d_turbo_stats = nullptr;
         constexpr size_t kTurboStatsN = 16 * 3;
-        if (cudaMalloc((void**) &d_turbo_stats, kTurboStatsN * sizeof(unsigned long long)) == cudaSuccess &&
+        if (strata::mem_route::routed_cudaMalloc((void**) &d_turbo_stats, kTurboStatsN * sizeof(unsigned long long)) == cudaSuccess &&
             cudaMemset(d_turbo_stats, 0, kTurboStatsN * sizeof(unsigned long long)) == cudaSuccess) {
             for (auto& st : stages) {
                 const strata::core::OnDevice on(st->dev);
                 st->d_turbo_stats = nullptr;
-                if (cudaMalloc((void**) &st->d_turbo_stats, kTurboStatsN * sizeof(unsigned long long)) == cudaSuccess &&
+                if (strata::mem_route::routed_cudaMalloc((void**) &st->d_turbo_stats, kTurboStatsN * sizeof(unsigned long long)) == cudaSuccess &&
                     cudaMemset(st->d_turbo_stats, 0, kTurboStatsN * sizeof(unsigned long long)) == cudaSuccess)
                     continue;
                 std::fprintf(stderr, "saguaro serve: the Turbo counters could not be staged on CUDA%d: those "
@@ -12364,7 +12376,7 @@ int main(int argc, char** argv) {
             }
             if (why == nullptr) {
                 const strata::core::OnDevice on(r);
-                if (cudaMalloc((void**) &p, bytes) != cudaSuccess || cudaMemset(p, 0, bytes) != cudaSuccess) {
+                if (strata::mem_route::routed_cudaMalloc((void**) &p, bytes) != cudaSuccess || cudaMemset(p, 0, bytes) != cudaSuccess) {
                     if (p != nullptr) (void) cudaFree(p);
                     p = nullptr;
                     why = "no VRAM for it";
@@ -12410,7 +12422,7 @@ int main(int argc, char** argv) {
                 float*& h = hand[b];
                 if (!overlap && (h = p2p_handoff((int) b, hb)) != nullptr) continue;   // (the ready flag stays mapped)
                 float* hh = nullptr;
-                if (cudaHostAlloc((void**) &hh, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+                if (strata::mem_route::routed_cudaHostAlloc((void**) &hh, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
                     cudaHostGetDevicePointer((void**) &h, hh, 0) != cudaSuccess) {
                     std::fprintf(stderr, "saguaro serve: the layer-split hand-off allocation failed\n");
                     return 1;
@@ -12452,7 +12464,7 @@ int main(int argc, char** argv) {
                 const int64_t nt = (int64_t) dm.tap_layers().size();
                 {
                     const strata::core::OnDevice on(stages.back()->dev);   // the gather staging lives on the drafter's card
-                    if (cudaMalloc((void**) &dm_tap_gather, (size_t) ver_t * (size_t) nt * (size_t) g.n_embd * 4) != cudaSuccess) {
+                    if (strata::mem_route::routed_cudaMalloc((void**) &dm_tap_gather, (size_t) ver_t * (size_t) nt * (size_t) g.n_embd * 4) != cudaSuccess) {
                         (void) cudaGetLastError();
                         std::fprintf(stderr, "saguaro serve: --draft dmtp on the layer split: the tap gather staging does not fit\n");
                         return 1;
@@ -12601,7 +12613,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                  gs.dev, st + 1, err.c_str());
                     return 1;
                 }
-                if (last && !mtp_first && cudaMalloc((void**) &pl_mtp_R, (size_t) strata::kernels::kVerifyMaxT * (size_t) (g.hc * g.n_embd) *
+                if (last && !mtp_first && strata::mem_route::routed_cudaMalloc((void**) &pl_mtp_R, (size_t) strata::kernels::kVerifyMaxT * (size_t) (g.hc * g.n_embd) *
                                                                sizeof(float)) != cudaSuccess) {
                     std::fprintf(stderr, "saguaro serve: --pipeline-windows: the drafter's row buffer does not fit\n");
                     return 1;
@@ -12609,7 +12621,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             if (mtp_first) {   // the drafter's row buffer on its own card (the first)
                 const strata::core::OnDevice on_m(mtp.device());
-                if (cudaMalloc((void**) &pl_mtp_R, (size_t) strata::kernels::kVerifyMaxT * (size_t) (g.hc * g.n_embd) *
+                if (strata::mem_route::routed_cudaMalloc((void**) &pl_mtp_R, (size_t) strata::kernels::kVerifyMaxT * (size_t) (g.hc * g.n_embd) *
                                                        sizeof(float)) != cudaSuccess) {
                     std::fprintf(stderr, "saguaro serve: --pipeline-windows: the drafter's row buffer does not fit\n");
                     return 1;
@@ -12697,7 +12709,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // (SAGUARO_FAST_LANE: a whole window's rows, for the drafter's catch-up over a lane window)
                 const size_t rows = fast_lane_max > 0 ? std::max<size_t>((size_t) o.spec, strata::kernels::kVerifyMaxT) : (size_t) o.spec;
                 const size_t bytes = rows * (size_t) g.hc * (size_t) g.n_embd * sizeof(float);
-                if (cudaMalloc((void**) &r, bytes) != cudaSuccess) {
+                if (strata::mem_route::routed_cudaMalloc((void**) &r, bytes) != cudaSuccess) {
                     std::fprintf(stderr, "saguaro serve: batch MTP slot %d residual buffer does not fit%s\n",
                                  b, vram_free_note().c_str());
                     return 1;
@@ -12819,7 +12831,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 sn.bytes = gdn_snapshot_bytes(sst);
                 sn.state = (void*) sst.gdn_state;
                 const strata::core::OnDevice on(sn.dev);
-                if (cudaMalloc((void**) &sn.buf[0], sn.bytes) != cudaSuccess) {
+                if (strata::mem_route::routed_cudaMalloc((void**) &sn.buf[0], sn.bytes) != cudaSuccess) {
                     std::fprintf(stderr, "saguaro serve: --pipeline-windows 2: the GDN snapshot of stage %d (%.1f MiB) does "
                                          "not fit; the decode stays serial\n", st + 1, (double) sn.bytes / 1048576.0);
                     cudaGetLastError();
@@ -12828,7 +12840,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     break;
                 }
                 if (pl_snap_overlap) {
-                    bool ok_s = cudaMalloc((void**) &sn.buf[1], sn.bytes) == cudaSuccess &&
+                    bool ok_s = strata::mem_route::routed_cudaMalloc((void**) &sn.buf[1], sn.bytes) == cudaSuccess &&
                                 cudaStreamCreateWithFlags(&sn.side, cudaStreamNonBlocking) == cudaSuccess;
                     for (int i = 0; i < 2 && ok_s; ++i)
                         ok_s = cudaEventCreateWithFlags(&sn.pre[i], cudaEventDisableTiming) == cudaSuccess &&
@@ -14869,9 +14881,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                     int32_t* vals = nullptr; void* hp = nullptr;
                     std::vector<int32_t> iota((size_t) g.n_layers + 1);
                     for (size_t i = 0; i < iota.size(); ++i) iota[i] = (int32_t) i;
-                    if (cudaMalloc((void**) &vals, iota.size() * 4) == cudaSuccess &&
+                    if (strata::mem_route::routed_cudaMalloc((void**) &vals, iota.size() * 4) == cudaSuccess &&
                         cudaMemcpy(vals, iota.data(), iota.size() * 4, cudaMemcpyHostToDevice) == cudaSuccess &&
-                        cudaHostAlloc(&hp, 64, cudaHostAllocPortable) == cudaSuccess) {
+                        strata::mem_route::routed_cudaHostAlloc(&hp, 64, cudaHostAllocPortable) == cudaSuccess) {
                         *(volatile int32_t*) hp = -1;
                         agate.hland = (volatile int32_t*) hp;
                         agate.dvals = vals;
@@ -15901,8 +15913,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             sa.conc_off = strata::program::concurrent_read_off(cs);
             const char* why = strata::program::slot_admit_off(sa);
             if (why == nullptr && ss.ple.ready() &&
-                (cudaMalloc((void**) &adm_ple_scratch, strata::core::ple_run_scratch_bytes()) != cudaSuccess ||
-                 cudaMalloc((void**) &adm_ple_emb, (size_t) strata::kernels::NG_N_EMBD * 4) != cudaSuccess)) {
+                (strata::mem_route::routed_cudaMalloc((void**) &adm_ple_scratch, strata::core::ple_run_scratch_bytes()) != cudaSuccess ||
+                 strata::mem_route::routed_cudaMalloc((void**) &adm_ple_emb, (size_t) strata::kernels::NG_N_EMBD * 4) != cudaSuccess)) {
                 cudaGetLastError();
                 why = "no VRAM for its PLE scratch";
             }
@@ -27883,8 +27895,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                 static float* pfm_ple_emb = nullptr;
                 if (ss.ple.ready() && pfm_ple_scratch == nullptr) {
                     const strata::core::OnDevice on0(0);
-                    if (cudaMalloc((void**) &pfm_ple_scratch, strata::core::ple_run_scratch_bytes()) != cudaSuccess ||
-                        cudaMalloc((void**) &pfm_ple_emb, (size_t) strata::kernels::NG_N_EMBD * 4) != cudaSuccess) {
+                    if (strata::mem_route::routed_cudaMalloc((void**) &pfm_ple_scratch, strata::core::ple_run_scratch_bytes()) != cudaSuccess ||
+                        strata::mem_route::routed_cudaMalloc((void**) &pfm_ple_emb, (size_t) strata::kernels::NG_N_EMBD * 4) != cudaSuccess) {
                         cudaGetLastError();
                         err = "PFMULTI: no VRAM for the PLE scratch";
                         return false;

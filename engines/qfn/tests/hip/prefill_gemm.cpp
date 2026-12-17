@@ -3,6 +3,7 @@
 // Each shape runs twice: on the engine's GEMM as every card runs it (FP32 out), and with Gemm::set_f16_io(true), the
 // gfx103x prompt path's FP16-out GEMM widened in place in Y's own rows (bench/results/2026-10-04-rdna2-fp16-prompt).
 // The second mode is forced here on any HIP card, so the path is covered wherever the test runs.
+#include "strata/core/mem_route.hpp"
 #include <hip/hip_runtime.h>
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_fp16.h>
@@ -20,8 +21,8 @@
 
 struct Buffer {
     void* p = nullptr;
-    explicit Buffer(size_t bytes) { CHECK(hipMalloc(&p, bytes)); }
-    ~Buffer() { if (p) (void) hipFree(p); }
+    explicit Buffer(size_t bytes) { CHECK(strata::mem_route::routed_hipMalloc(&p, bytes)); }
+    ~Buffer() { if (p) (void) strata::mem_route::routed_hipFree(p); }
 };
 
 // `f16_io`: the Gemm was set_f16_io(true).  bf16() then takes X as the prompt path's FP16 image (W stays BF16), and

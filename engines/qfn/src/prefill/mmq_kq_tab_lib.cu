@@ -3,6 +3,7 @@
 // in their cache slots.  A library of its own, like saguaro_kq: the engine loads every kernel of a module at start
 // (CUDA_MODULE_LOADING=EAGER), and these load only when the switch is on.  Built from the same mmq.cuh, flags and
 // architectures as saguaro_kq, whose mul_mat_q_case runs the gathered products: same tiles, same launch, same bits.
+#include "strata/core/mem_route.hpp"
 #include "moe_mmq_tab.hpp"
 
 #include "strata/prefill/mmq_kq_abi.hpp"
@@ -55,7 +56,7 @@ STRATA_KQ_EXPORT int saguaro_kq_tab_abi() { return STRATA_KQ_ABI_VERSION * 10000
 
 STRATA_KQ_EXPORT int saguaro_kq_tab_init(int device) {
     cudaError_t e = cudaSetDevice(device);
-    if (e == cudaSuccess) e = cudaFree(nullptr);
+    if (e == cudaSuccess) e = strata::mem_route::routed_cudaFree(nullptr);
     return (int) e;
 }
 

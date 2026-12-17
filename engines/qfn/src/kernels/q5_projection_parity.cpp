@@ -1,5 +1,6 @@
 // Q5_1 shared-expert projection: Strata CUDA dequantization vs ggml.
 #define NOMINMAX
+#include "strata/core/mem_route.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/kernels/dequant_bf16.hpp"
 #include "ggml.h"
@@ -28,9 +29,9 @@ int main(int argc, char** argv) {
     const size_t elements = (size_t) rows * (size_t) cols;
     const uint8_t* source = gguf.tensor_data(*t);
     void *dweight = nullptr, *dfloat = nullptr, *dbf16 = nullptr;
-    if (cudaMalloc(&dweight, weight_bytes) != cudaSuccess ||
-        cudaMalloc(&dfloat, elements * sizeof(float)) != cudaSuccess ||
-        cudaMalloc(&dbf16, elements * sizeof(uint16_t)) != cudaSuccess) {
+    if (strata::mem_route::routed_cudaMalloc(&dweight, weight_bytes) != cudaSuccess ||
+        strata::mem_route::routed_cudaMalloc(&dfloat, elements * sizeof(float)) != cudaSuccess ||
+        strata::mem_route::routed_cudaMalloc(&dbf16, elements * sizeof(uint16_t)) != cudaSuccess) {
         std::fprintf(stderr, "CUDA allocation failed\n");
         return 1;
     }
@@ -41,7 +42,7 @@ int main(int argc, char** argv) {
     std::vector<uint16_t> got_bf16(elements);
     cudaMemcpy(got.data(), dfloat, elements * sizeof(float), cudaMemcpyDeviceToHost);
     cudaMemcpy(got_bf16.data(), dbf16, elements * sizeof(uint16_t), cudaMemcpyDeviceToHost);
-    cudaFree(dweight); cudaFree(dfloat); cudaFree(dbf16);
+    strata::mem_route::routed_cudaFree(dweight); strata::mem_route::routed_cudaFree(dfloat); strata::mem_route::routed_cudaFree(dbf16);
     const auto* traits = ggml_get_type_traits(GGML_TYPE_Q5_1);
     for (int64_t r = 0; r < rows; ++r)
         traits->to_float(source + (size_t) r * (size_t) (cols / 32) * 24,

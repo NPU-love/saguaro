@@ -1,4 +1,5 @@
 // src/kernels/cuda/loop_adapter.cu - Looped Qwen3.8-Flash-Next (qwen4_exp) safetensors loader & CUDA kernels.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/loop_adapter.hpp"
 #include "strata/kernels/bf16_bits.hpp"
 #include "strata/kernels/f16_bits.hpp"
@@ -258,7 +259,7 @@ struct LoopAdapterStore {
 
     void* alloc_dev(size_t bytes, std::string& err) {
         void* p = nullptr;
-        const cudaError_t e = cudaMalloc(&p, bytes);
+        const cudaError_t e = strata::mem_route::routed_cudaMalloc(&p, bytes);
         if (e != cudaSuccess) {
             err = std::string("loop_adapter: cudaMalloc failed (") + std::to_string(bytes >> 20) + " MiB): " +
                   cudaGetErrorString(e);
@@ -285,11 +286,11 @@ struct LoopAdapterStore {
             cudaGetDevice(&prev);
             cudaSetDevice(device);
             if (blas != nullptr) { cublasDestroy(blas); blas = nullptr; }
-            for (void* p : dev_allocs) cudaFree(p);
+            for (void* p : dev_allocs) strata::mem_route::routed_cudaFree(p);
             if (prev >= 0 && prev != device) cudaSetDevice(prev);
         } else {
             if (blas != nullptr) { cublasDestroy(blas); blas = nullptr; }
-            for (void* p : dev_allocs) cudaFree(p);
+            for (void* p : dev_allocs) strata::mem_route::routed_cudaFree(p);
         }
         dev_allocs.clear();
         we = WorkspaceEntryDev{};

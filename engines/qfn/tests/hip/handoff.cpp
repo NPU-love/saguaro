@@ -1,4 +1,5 @@
 // Real asynchronous CPU/GPU handoff and graph replay, including changing payloads.
+#include "strata/core/mem_route.hpp"
 #include <hip/hip_runtime.h>
 #include "strata/kernels/elementwise.hpp"
 #include <atomic>
@@ -11,13 +12,13 @@ int main(){
  constexpr int N=4096, rounds=100;
  float *host=nullptr,*mapped=nullptr,*device=nullptr;
  uint32_t *flag=nullptr,*seq=nullptr,*dflag=nullptr,*dseq=nullptr;
- CHECK(hipHostMalloc((void**)&host,N*4,hipHostMallocMapped));
- CHECK(hipHostMalloc((void**)&flag,4,hipHostMallocMapped));
- CHECK(hipHostMalloc((void**)&seq,4,hipHostMallocMapped));
+ CHECK(strata::mem_route::routed_hipHostMalloc((void**)&host,N*4,hipHostMallocMapped));
+ CHECK(strata::mem_route::routed_hipHostMalloc((void**)&flag,4,hipHostMallocMapped));
+ CHECK(strata::mem_route::routed_hipHostMalloc((void**)&seq,4,hipHostMallocMapped));
  CHECK(hipHostGetDevicePointer((void**)&mapped,host,0));
  CHECK(hipHostGetDevicePointer((void**)&dflag,flag,0));
  CHECK(hipHostGetDevicePointer((void**)&dseq,seq,0));
- CHECK(hipMalloc((void**)&device,N*4));
+ CHECK(strata::mem_route::routed_hipMalloc((void**)&device,N*4));
  hipStream_t stream;CHECK(hipStreamCreateWithFlags(&stream,hipStreamNonBlocking));
  hipGraph_t graph;hipGraphExec_t exec;
  *flag=0;*seq=1;
@@ -46,16 +47,16 @@ int main(){
  int32_t *copy_ids=nullptr,*mapped_copy_ids=nullptr,*copy_ids_device=nullptr;
  float *copy_weights_device=nullptr;
  uint32_t *copy_seq=nullptr,*device_copy_seq=nullptr;
- CHECK(hipHostMalloc((void**)&copy_out,N*4,hipHostMallocMapped));
- CHECK(hipHostMalloc((void**)&copy_ids,10*4,hipHostMallocMapped));
- CHECK(hipHostMalloc((void**)&copy_weights,10*4,hipHostMallocMapped));
- CHECK(hipHostMalloc((void**)&copy_seq,4,hipHostMallocMapped));
+ CHECK(strata::mem_route::routed_hipHostMalloc((void**)&copy_out,N*4,hipHostMallocMapped));
+ CHECK(strata::mem_route::routed_hipHostMalloc((void**)&copy_ids,10*4,hipHostMallocMapped));
+ CHECK(strata::mem_route::routed_hipHostMalloc((void**)&copy_weights,10*4,hipHostMallocMapped));
+ CHECK(strata::mem_route::routed_hipHostMalloc((void**)&copy_seq,4,hipHostMallocMapped));
  CHECK(hipHostGetDevicePointer((void**)&mapped_copy_out,copy_out,0));
  CHECK(hipHostGetDevicePointer((void**)&mapped_copy_ids,copy_ids,0));
  CHECK(hipHostGetDevicePointer((void**)&mapped_copy_weights,copy_weights,0));
  CHECK(hipHostGetDevicePointer((void**)&device_copy_seq,copy_seq,0));
- CHECK(hipMalloc((void**)&copy_ids_device,10*4));
- CHECK(hipMalloc((void**)&copy_weights_device,10*4));
+ CHECK(strata::mem_route::routed_hipMalloc((void**)&copy_ids_device,10*4));
+ CHECK(strata::mem_route::routed_hipMalloc((void**)&copy_weights_device,10*4));
  *copy_seq=0;
  std::vector<int32_t> copy_route_ids(10);std::vector<float> copy_route_weights(10);
  CHECK(hipStreamBeginCapture(stream,hipStreamCaptureModeThreadLocal));
@@ -84,13 +85,13 @@ int main(){
  CHECK(hipGraphExecDestroy(exec));CHECK(hipGraphDestroy(graph));
  float *published=nullptr,*dpublished=nullptr,*weights=nullptr,*dweights=nullptr,*gw=nullptr;
  int32_t *ids=nullptr,*dids=nullptr,*gi=nullptr;
- CHECK(hipHostMalloc((void**)&published,N*4,hipHostMallocMapped));
- CHECK(hipHostMalloc((void**)&weights,40,hipHostMallocMapped));
- CHECK(hipHostMalloc((void**)&ids,40,hipHostMallocMapped));
+ CHECK(strata::mem_route::routed_hipHostMalloc((void**)&published,N*4,hipHostMallocMapped));
+ CHECK(strata::mem_route::routed_hipHostMalloc((void**)&weights,40,hipHostMallocMapped));
+ CHECK(strata::mem_route::routed_hipHostMalloc((void**)&ids,40,hipHostMallocMapped));
  CHECK(hipHostGetDevicePointer((void**)&dpublished,published,0));
  CHECK(hipHostGetDevicePointer((void**)&dweights,weights,0));
  CHECK(hipHostGetDevicePointer((void**)&dids,ids,0));
- CHECK(hipMalloc((void**)&gw,40));CHECK(hipMalloc((void**)&gi,40));
+ CHECK(strata::mem_route::routed_hipMalloc((void**)&gw,40));CHECK(strata::mem_route::routed_hipMalloc((void**)&gi,40));
  std::vector<int32_t> ids_src(10);std::vector<float> ws(10);
  *flag=0;
  CHECK(hipStreamBeginCapture(stream,hipStreamCaptureModeThreadLocal));
@@ -114,9 +115,9 @@ int main(){
   CHECK(hipStreamSynchronize(stream));
  }
  CHECK(hipGraphExecDestroy(exec));CHECK(hipGraphDestroy(graph));CHECK(hipStreamDestroy(stream));
- CHECK(hipFree(gi));CHECK(hipFree(gw));CHECK(hipHostFree(published));CHECK(hipHostFree(ids));CHECK(hipHostFree(weights));
- CHECK(hipFree(device));CHECK(hipHostFree(host));CHECK(hipHostFree(flag));CHECK(hipHostFree(seq));
- CHECK(hipFree(copy_weights_device));CHECK(hipFree(copy_ids_device));
- CHECK(hipHostFree(copy_out));CHECK(hipHostFree(copy_ids));CHECK(hipHostFree(copy_weights));CHECK(hipHostFree(copy_seq));
+ CHECK(strata::mem_route::routed_hipFree(gi));CHECK(strata::mem_route::routed_hipFree(gw));CHECK(strata::mem_route::routed_hipHostFree(published));CHECK(strata::mem_route::routed_hipHostFree(ids));CHECK(strata::mem_route::routed_hipHostFree(weights));
+ CHECK(strata::mem_route::routed_hipFree(device));CHECK(strata::mem_route::routed_hipHostFree(host));CHECK(strata::mem_route::routed_hipHostFree(flag));CHECK(strata::mem_route::routed_hipHostFree(seq));
+ CHECK(strata::mem_route::routed_hipFree(copy_weights_device));CHECK(strata::mem_route::routed_hipFree(copy_ids_device));
+ CHECK(strata::mem_route::routed_hipHostFree(copy_out));CHECK(strata::mem_route::routed_hipHostFree(copy_ids));CHECK(strata::mem_route::routed_hipHostFree(copy_weights));CHECK(strata::mem_route::routed_hipHostFree(copy_seq));
  std::puts("PASS asynchronous mapped-memory handoff: 100 CPU-to-GPU waits, 100 separate copy/rings, 100 fused publishes; 1232800 values checked");
 }

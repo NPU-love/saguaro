@@ -12,6 +12,7 @@
 //      instead of decaying, so the sign is checked as a property and not assumed.
 //   3. `silu` IS COMPUTED IN DOUBLE then cast, because `ref/gdn.py`'s numpy does.  f32 `expf` differs in the
 //      last bits, and the test measures that rather than asserting it away.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/dequant_bf16.hpp"
 #include "strata/kernels/elementwise.hpp"
 #include "strata/kernels/f16_bits.hpp"
@@ -99,10 +100,10 @@ int main(int argc, char** argv) {
         if (positive) ++bad;
 
         float *d_a = nullptr, *d_dt = nullptr, *d_sa = nullptr, *d_g = nullptr;
-        check(cudaMalloc(&d_a, n * 4), "a");
-        check(cudaMalloc(&d_dt, n * 4), "dt");
-        check(cudaMalloc(&d_sa, n * 4), "sa");
-        check(cudaMalloc(&d_g, n * 4), "g");
+        check(strata::mem_route::routed_cudaMalloc(&d_a, n * 4), "a");
+        check(strata::mem_route::routed_cudaMalloc(&d_dt, n * 4), "dt");
+        check(strata::mem_route::routed_cudaMalloc(&d_sa, n * 4), "sa");
+        check(strata::mem_route::routed_cudaMalloc(&d_g, n * 4), "g");
         check(cudaMemcpy(d_a, alpha.data(), n * 4, cudaMemcpyHostToDevice), "ca");
         check(cudaMemcpy(d_dt, dt.data(), n * 4, cudaMemcpyHostToDevice), "cd");
         check(cudaMemcpy(d_sa, a.data(), n * 4, cudaMemcpyHostToDevice), "cs");
@@ -152,7 +153,7 @@ int main(int argc, char** argv) {
                         over ? "*** NO ***" : "yes", over, n);
             if (over) ++bad;
         }
-        cudaFree(d_a); cudaFree(d_dt); cudaFree(d_sa); cudaFree(d_g);
+        strata::mem_route::routed_cudaFree(d_a); strata::mem_route::routed_cudaFree(d_dt); strata::mem_route::routed_cudaFree(d_sa); strata::mem_route::routed_cudaFree(d_g);
     }
 
     // ---- 2. silu, in double then cast
@@ -167,7 +168,7 @@ int main(int argc, char** argv) {
             want[(size_t) i] = (float) (v / (1.0 + std::exp(-v)));
         }
         float* d_x = nullptr;
-        check(cudaMalloc(&d_x, n * 4), "sx");
+        check(strata::mem_route::routed_cudaMalloc(&d_x, n * 4), "sx");
         check(cudaMemcpy(d_x, x.data(), n * 4, cudaMemcpyHostToDevice), "csx");
         strata::kernels::silu_inplace(d_x, n, nullptr);
         std::vector<float> got((size_t) n);
@@ -175,7 +176,7 @@ int main(int argc, char** argv) {
         const double rel = rel_l1(want, got);
         std::printf("\n  %-44s rel %.3e\n", "silu (double) vs the reference", rel);
         if (!(rel <= 1e-7)) { std::printf("    *** over 1e-7 ***\n"); ++bad; }
-        cudaFree(d_x);
+        strata::mem_route::routed_cudaFree(d_x);
     }
 
     // ---- 3. scale and the f32->f16 bridge
@@ -188,8 +189,8 @@ int main(int argc, char** argv) {
 
         float* d_x = nullptr;
         uint16_t* d_h = nullptr;
-        check(cudaMalloc(&d_x, n * 4), "ex");
-        check(cudaMalloc(&d_h, n * 2), "eh");
+        check(strata::mem_route::routed_cudaMalloc(&d_x, n * 4), "ex");
+        check(strata::mem_route::routed_cudaMalloc(&d_h, n * 2), "eh");
         check(cudaMemcpy(d_x, x.data(), n * 4, cudaMemcpyHostToDevice), "cex");
         strata::kernels::scale_inplace(d_x, n, s, nullptr);
         std::vector<float> got((size_t) n);
@@ -207,7 +208,7 @@ int main(int argc, char** argv) {
             if (h[(size_t) i] != strata::kernels::f16_from_f32(got[(size_t) i])) ++hbad;
         std::printf("  %-44s %d of %d differ\n", "f32_to_f16_bulk uses the shared conversion", hbad, n);
         if (hbad) ++bad;
-        cudaFree(d_x); cudaFree(d_h);
+        strata::mem_route::routed_cudaFree(d_x); strata::mem_route::routed_cudaFree(d_h);
     }
 
     // ---- 4. rms_norm_weighted, and the TWO RIVAL READINGS it exists to be told apart from.
@@ -265,8 +266,8 @@ int main(int argc, char** argv) {
 
         float* d_x = nullptr;
         float* d_w = nullptr;
-        check(cudaMalloc(&d_x, x.size() * 4), "m rmsx");
-        check(cudaMalloc(&d_w, w.size() * 4), "m rmsw");
+        check(strata::mem_route::routed_cudaMalloc(&d_x, x.size() * 4), "m rmsx");
+        check(strata::mem_route::routed_cudaMalloc(&d_w, w.size() * 4), "m rmsw");
         check(cudaMemcpy(d_x, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "c rmsx");
         check(cudaMemcpy(d_w, w.data(), w.size() * 4, cudaMemcpyHostToDevice), "c rmsw");
         strata::kernels::rms_norm_weighted(d_x, d_w, rows, cols, eps, nullptr);
@@ -304,8 +305,8 @@ int main(int argc, char** argv) {
             if (std::fabs((double) got[i] - (double) want_null[i]) > 1e-6) ++null_bad;
         std::printf("  %-44s %d of %zu differ\n", "a null weight is legal", null_bad, got.size());
         if (null_bad) ++bad;
-        cudaFree(d_x);
-        cudaFree(d_w);
+        strata::mem_route::routed_cudaFree(d_x);
+        strata::mem_route::routed_cudaFree(d_w);
     }
 
     // Packed embedding rows: every code width, scale-group size, optional offset,
@@ -340,10 +341,10 @@ int main(int argc, char** argv) {
                     offsets[0] = 0.0f;
                     uint8_t* dc = nullptr;
                     float *ds = nullptr, *dof = nullptr, *out = nullptr;
-                    check(cudaMalloc(&dc, codes.size()), "embedding codes");
-                    check(cudaMalloc(&ds, scales.size() * sizeof(float)), "embedding scales");
-                    check(cudaMalloc(&dof, offsets.size() * sizeof(float)), "embedding offsets");
-                    check(cudaMalloc(&out, ((size_t) n + 2) * sizeof(float)), "embedding output");
+                    check(strata::mem_route::routed_cudaMalloc(&dc, codes.size()), "embedding codes");
+                    check(strata::mem_route::routed_cudaMalloc(&ds, scales.size() * sizeof(float)), "embedding scales");
+                    check(strata::mem_route::routed_cudaMalloc(&dof, offsets.size() * sizeof(float)), "embedding offsets");
+                    check(strata::mem_route::routed_cudaMalloc(&out, ((size_t) n + 2) * sizeof(float)), "embedding output");
                     check(cudaMemcpyAsync(dc, codes.data(), codes.size(), cudaMemcpyHostToDevice, stream), "embedding codes upload");
                     check(cudaMemcpyAsync(ds, scales.data(), scales.size() * sizeof(float), cudaMemcpyHostToDevice, stream), "embedding scales upload");
                     check(cudaMemcpyAsync(dof, offsets.data(), offsets.size() * sizeof(float), cudaMemcpyHostToDevice, stream), "embedding offsets upload");
@@ -400,7 +401,7 @@ int main(int argc, char** argv) {
                             }
                         }
                     }
-                    cudaFree(dc); cudaFree(ds); cudaFree(dof); cudaFree(out);
+                    strata::mem_route::routed_cudaFree(dc); strata::mem_route::routed_cudaFree(ds); strata::mem_route::routed_cudaFree(dof); strata::mem_route::routed_cudaFree(out);
                 }
             }
         }
@@ -427,8 +428,8 @@ int main(int argc, char** argv) {
         const size_t n = bits.size();
         float* dx = nullptr;
         uint16_t* dy = nullptr;
-        check(cudaMalloc(&dx, n * 4), "bf16 x");
-        check(cudaMalloc(&dy, n * 2), "bf16 y");
+        check(strata::mem_route::routed_cudaMalloc(&dx, n * 4), "bf16 x");
+        check(strata::mem_route::routed_cudaMalloc(&dy, n * 2), "bf16 y");
         check(cudaMemcpy(dx, bits.data(), n * 4, cudaMemcpyHostToDevice), "bf16 cx");
         strata::kernels::f32_to_bf16_bulk(dx, dy, (int64_t) n, nullptr);
         std::vector<uint16_t> got(n);
@@ -447,8 +448,8 @@ int main(int argc, char** argv) {
         }
         uint8_t* db = nullptr;
         uint16_t* dq = nullptr;
-        check(cudaMalloc(&db, blk.size()), "q8 blk");
-        check(cudaMalloc(&dq, 64 * 2), "q8 out");
+        check(strata::mem_route::routed_cudaMalloc(&db, blk.size()), "q8 blk");
+        check(strata::mem_route::routed_cudaMalloc(&dq, 64 * 2), "q8 out");
         check(cudaMemcpy(db, blk.data(), blk.size(), cudaMemcpyHostToDevice), "q8 cblk");
         strata::kernels::dequant_bf16(8, db, 0, 2, 32, dq, nullptr);
         check(cudaDeviceSynchronize(), "dequant_bf16");
@@ -465,7 +466,7 @@ int main(int argc, char** argv) {
         std::printf("  f32 -> bf16 (NaN kept): bulk %d of %zu differ from ggml, dequant_bf16 %d of 64 wrong\n",
                     wrong, n, dq_wrong);
         if (wrong || dq_wrong) ++bad;
-        cudaFree(dx); cudaFree(dy); cudaFree(db); cudaFree(dq);
+        strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dy); strata::mem_route::routed_cudaFree(db); strata::mem_route::routed_cudaFree(dq);
     }
 
     std::printf("\nelementwise: %d failures\n", bad);

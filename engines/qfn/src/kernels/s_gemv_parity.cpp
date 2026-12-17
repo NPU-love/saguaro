@@ -17,6 +17,7 @@
 // ones `bench/micro/dequant_xcheck` checks against **ggml's own** dequantizers.  Reconstructing raw from
 // canonical is the inverse of what the packer does, and it is written here independently of the packer so the
 // two are not the same code.
+#include "strata/core/mem_route.hpp"
 #include "strata/artifact/dequant.hpp"
 #include "strata/kernels/s_gemv.hpp"
 
@@ -234,11 +235,11 @@ void test_q4k(long long n_in, long long n_out, double tol, int* total_bad) {
     uint16_t* d_x = nullptr;
     uint8_t* d_codes = nullptr;
     float *d_scales = nullptr, *d_offsets = nullptr, *d_y = nullptr;
-    check(cudaMalloc(&d_x, x.size() * sizeof(uint16_t)), "cudaMalloc x");
-    check(cudaMalloc(&d_codes, codes.size()), "cudaMalloc codes");
-    check(cudaMalloc(&d_scales, scales.size() * sizeof(float)), "cudaMalloc scales");
-    check(cudaMalloc(&d_offsets, offsets.size() * sizeof(float)), "cudaMalloc offsets");
-    check(cudaMalloc(&d_y, (size_t) n_out * sizeof(float)), "cudaMalloc y");
+    check(strata::mem_route::routed_cudaMalloc(&d_x, x.size() * sizeof(uint16_t)), "cudaMalloc x");
+    check(strata::mem_route::routed_cudaMalloc(&d_codes, codes.size()), "cudaMalloc codes");
+    check(strata::mem_route::routed_cudaMalloc(&d_scales, scales.size() * sizeof(float)), "cudaMalloc scales");
+    check(strata::mem_route::routed_cudaMalloc(&d_offsets, offsets.size() * sizeof(float)), "cudaMalloc offsets");
+    check(strata::mem_route::routed_cudaMalloc(&d_y, (size_t) n_out * sizeof(float)), "cudaMalloc y");
     check(cudaMemcpy(d_x, x.data(), x.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "copy x");
     check(cudaMemcpy(d_codes, codes.data(), codes.size(), cudaMemcpyHostToDevice), "copy codes");
     check(cudaMemcpy(d_scales, scales.data(), scales.size() * sizeof(float), cudaMemcpyHostToDevice),
@@ -283,11 +284,11 @@ void test_q4k(long long n_in, long long n_out, double tol, int* total_bad) {
         std::exit(1);
     }
     *total_bad += (int) bad;
-    cudaFree(d_x);
-    cudaFree(d_codes);
-    cudaFree(d_scales);
-    cudaFree(d_offsets);
-    cudaFree(d_y);
+    strata::mem_route::routed_cudaFree(d_x);
+    strata::mem_route::routed_cudaFree(d_codes);
+    strata::mem_route::routed_cudaFree(d_scales);
+    strata::mem_route::routed_cudaFree(d_offsets);
+    strata::mem_route::routed_cudaFree(d_y);
 }
 
 }  // namespace
@@ -313,10 +314,10 @@ void bench_s2_gemv(long long n_in, long long n_out, int iters, int* split_bad) {
     uint16_t* d_x = nullptr;
     uint8_t* d_codes = nullptr;
     float *d_scales = nullptr, *d_y = nullptr;
-    check(cudaMalloc(&d_x, x.size() * sizeof(uint16_t)), "bench x");
-    check(cudaMalloc(&d_codes, codes.size()), "bench codes");
-    check(cudaMalloc(&d_scales, scales.size() * sizeof(float)), "bench scales");
-    check(cudaMalloc(&d_y, (size_t) n_out * sizeof(float)), "bench y");
+    check(strata::mem_route::routed_cudaMalloc(&d_x, x.size() * sizeof(uint16_t)), "bench x");
+    check(strata::mem_route::routed_cudaMalloc(&d_codes, codes.size()), "bench codes");
+    check(strata::mem_route::routed_cudaMalloc(&d_scales, scales.size() * sizeof(float)), "bench scales");
+    check(strata::mem_route::routed_cudaMalloc(&d_y, (size_t) n_out * sizeof(float)), "bench y");
     check(cudaMemcpy(d_x, x.data(), x.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "bench copy x");
     check(cudaMemcpy(d_codes, codes.data(), codes.size(), cudaMemcpyHostToDevice), "bench copy codes");
     check(cudaMemcpy(d_scales, scales.data(), scales.size() * sizeof(float), cudaMemcpyHostToDevice),
@@ -464,10 +465,10 @@ void bench_s2_gemv(long long n_in, long long n_out, int iters, int* split_bad) {
                     sms.front(), weights / sms.front() / 1e6, sp);
     }
 
-    cudaFree(d_x);
-    cudaFree(d_codes);
-    cudaFree(d_scales);
-    cudaFree(d_y);
+    strata::mem_route::routed_cudaFree(d_x);
+    strata::mem_route::routed_cudaFree(d_codes);
+    strata::mem_route::routed_cudaFree(d_scales);
+    strata::mem_route::routed_cudaFree(d_y);
 }
 
 int main(int argc, char** argv) {
@@ -566,10 +567,10 @@ int main(int argc, char** argv) {
         uint16_t* d_x = nullptr;
         uint8_t* d_codes = nullptr;
         float *d_scales = nullptr, *d_y = nullptr;
-        check(cudaMalloc(&d_x, x.size() * sizeof(uint16_t)), "cudaMalloc x");
-        check(cudaMalloc(&d_codes, codes.size()), "cudaMalloc codes");
-        check(cudaMalloc(&d_scales, scales.size() * sizeof(float)), "cudaMalloc scales");
-        check(cudaMalloc(&d_y, (size_t) n_out * sizeof(float)), "cudaMalloc y");
+        check(strata::mem_route::routed_cudaMalloc(&d_x, x.size() * sizeof(uint16_t)), "cudaMalloc x");
+        check(strata::mem_route::routed_cudaMalloc(&d_codes, codes.size()), "cudaMalloc codes");
+        check(strata::mem_route::routed_cudaMalloc(&d_scales, scales.size() * sizeof(float)), "cudaMalloc scales");
+        check(strata::mem_route::routed_cudaMalloc(&d_y, (size_t) n_out * sizeof(float)), "cudaMalloc y");
         check(cudaMemcpy(d_x, x.data(), x.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "copy x");
         check(cudaMemcpy(d_codes, codes.data(), codes.size(), cudaMemcpyHostToDevice), "copy codes");
         check(cudaMemcpy(d_scales, scales.data(), scales.size() * sizeof(float), cudaMemcpyHostToDevice),
@@ -599,10 +600,10 @@ int main(int argc, char** argv) {
         }
         total_bad += (int) bad;
 
-        cudaFree(d_x);
-        cudaFree(d_codes);
-        cudaFree(d_scales);
-        cudaFree(d_y);
+        strata::mem_route::routed_cudaFree(d_x);
+        strata::mem_route::routed_cudaFree(d_codes);
+        strata::mem_route::routed_cudaFree(d_scales);
+        strata::mem_route::routed_cudaFree(d_y);
     }
 
     std::printf("s_gemv: %zu type cases, %d rows over tolerance (tol %.1e)\n", cases.size(), total_bad, tol);

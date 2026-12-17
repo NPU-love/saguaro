@@ -7,6 +7,7 @@
 // Random bytes are valid trellis codes (any 15-bit state indexes the codebook); only the fp16 block scales are set,
 // small enough that the grouped path's SwiGLU output keeps a finite fp16 q8_1 scale.  No model, needs the GPU.
 // The checksum lines ("SUM ...") are what two builds are compared by: same lines, same bits.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
@@ -40,7 +41,7 @@ void ck(cudaError_t e, const char* w) {
 template<typename T>
 T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
@@ -110,7 +111,7 @@ void check_mmvq(int t, int n_in, int n_out, cudaStream_t s, std::mt19937& rng) {
     std::printf("SUM mmvq %-6s %5d x %5d  %016llx  %s\n", name_of(t), n_out, n_in, (unsigned long long) sum,
                 bad ? "FAIL" : "decode-once == per-column");
     g_fail += bad;
-    cudaFree(dw); cudaFree(dx); cudaFree(dxq); cudaFree(dy_old); cudaFree(dy_new);
+    strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dy_old); strata::mem_route::routed_cudaFree(dy_new);
 }
 
 struct Grouped {
@@ -170,9 +171,9 @@ struct Grouped {
         dout = dalloc<float>(out_floats);
     }
     ~Grouped() {
-        for (auto* b : blobs) cudaFree(b);
-        cudaFree(dptr); cudaFree(dstart); cudaFree(dn); cudaFree(ddst); cudaFree(dtok);
-        cudaFree(dx); cudaFree(dxq); cudaFree(dscr); cudaFree(dout);
+        for (auto* b : blobs) strata::mem_route::routed_cudaFree(b);
+        strata::mem_route::routed_cudaFree(dptr); strata::mem_route::routed_cudaFree(dstart); strata::mem_route::routed_cudaFree(dn); strata::mem_route::routed_cudaFree(ddst); strata::mem_route::routed_cudaFree(dtok);
+        strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dscr); strata::mem_route::routed_cudaFree(dout);
     }
     void run(bool old, cudaStream_t s) {
         k::iq_set_old_kernels(old);
@@ -243,7 +244,7 @@ void bench(cudaStream_t s, std::mt19937& rng) {
             std::printf("  nc%d %.1f us (%.0f GB/s)", nc, us, gb / (us * 1e-6));
         }
         std::printf("\n");
-        cudaFree(dw); cudaFree(dx); cudaFree(dxq); cudaFree(dy);
+        strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dy);
     }
     // the same 21M weights as rows of different lengths: a per-row cost shows as a falling time with longer rows
     for (int t : {145}) {
@@ -260,7 +261,7 @@ void bench(cudaStream_t s, std::mt19937& rng) {
             float* dy = dalloc<float>((size_t) 8 * no);
             const float us = 1e3f * time_ms(s, it, [&] { k::iq_mmvq(t, dw, dxq, dy, ni, no, 1, s); });
             std::printf("BENCH rows %-6s %5d x %5d nc1 %.1f us\n", name_of(t), no, ni, us);
-            cudaFree(dw); cudaFree(dx); cudaFree(dxq); cudaFree(dy);
+            strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dy);
         }
     }
     // the verify window's shape: 2560 x 640 experts, 16 groups of m entries each

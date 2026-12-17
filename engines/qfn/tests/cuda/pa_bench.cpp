@@ -2,6 +2,7 @@
 // record of one QSA layer and chunk (int32 {layer, p0, T, cap}, T * cap cells, then T * kStepCount steps, written
 // with SAGUARO_QSA_DUMP_STEPS=1), random q and int8 K/V (the values do not change the work), one page per 4 cells.
 // usage: pa_bench DUMP [reps]   - prints the median time and a hash of the output (for A/B of kernel variants)
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_decode_attn.hpp"
 #include "strata/kernels/qsa_prompt_attn.hpp"
@@ -57,15 +58,15 @@ int main(int argc, char** argv) {
     int8_t *dk, *dv;
     uint16_t *dks, *dvs;
     int32_t *dids, *dsteps, *dpt;
-    CK(cudaMalloc(&dq, q.size() * 4));
-    CK(cudaMalloc(&dattn, (size_t) (T * NH * HD) * 4));
-    CK(cudaMalloc(&dk, kv_n));
-    CK(cudaMalloc(&dv, kv_n));
-    CK(cudaMalloc(&dks, sc_n * 2));
-    CK(cudaMalloc(&dvs, sc_n * 2));
-    CK(cudaMalloc(&dids, ids.size() * 4));
-    CK(cudaMalloc(&dsteps, steps.size() * 4));
-    CK(cudaMalloc(&dpt, pt.size() * 4));
+    CK(strata::mem_route::routed_cudaMalloc(&dq, q.size() * 4));
+    CK(strata::mem_route::routed_cudaMalloc(&dattn, (size_t) (T * NH * HD) * 4));
+    CK(strata::mem_route::routed_cudaMalloc(&dk, kv_n));
+    CK(strata::mem_route::routed_cudaMalloc(&dv, kv_n));
+    CK(strata::mem_route::routed_cudaMalloc(&dks, sc_n * 2));
+    CK(strata::mem_route::routed_cudaMalloc(&dvs, sc_n * 2));
+    CK(strata::mem_route::routed_cudaMalloc(&dids, ids.size() * 4));
+    CK(strata::mem_route::routed_cudaMalloc(&dsteps, steps.size() * 4));
+    CK(strata::mem_route::routed_cudaMalloc(&dpt, pt.size() * 4));
     CK(cudaMemcpy(dq, q.data(), q.size() * 4, cudaMemcpyHostToDevice));
     CK(cudaMemcpy(dk, kq.data(), kv_n, cudaMemcpyHostToDevice));
     CK(cudaMemcpy(dv, vq.data(), kv_n, cudaMemcpyHostToDevice));

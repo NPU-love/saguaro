@@ -1,4 +1,5 @@
 // GPU contract test for the optional gfx1100 port of PR1825. Synthetic, no model or coding score.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_select.hpp"
 #include "strata/kernels/gfx_arch.hpp"
@@ -28,8 +29,8 @@ void require(bool ok, const char* why) {
 }
 struct Buffer {
     void* p = nullptr; size_t bytes;
-    explicit Buffer(size_t n): bytes(n) { ck(cudaMalloc(&p, n + 64)); ck(cudaMemset(p, 0xd3, n + 64)); }
-    ~Buffer() { ck(cudaFree(p)); }
+    explicit Buffer(size_t n): bytes(n) { ck(strata::mem_route::routed_cudaMalloc(&p, n + 64)); ck(cudaMemset(p, 0xd3, n + 64)); }
+    ~Buffer() { ck(strata::mem_route::routed_cudaFree(p)); }
     template<typename T> T* as() { return static_cast<T*>(p); }
     void guard() {
         unsigned char v[64];

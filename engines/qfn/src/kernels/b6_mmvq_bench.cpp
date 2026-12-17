@@ -12,6 +12,7 @@
 // Two layouts side by side: the default exact layout (A) and SAGUARO_B6_MMVQ_ROWS (B, native_mmvq_set_b6_rows).  For
 // every case and ncols: B's output against A's, bit for bit (memcmp), and both against ncols single-column calls.
 // Exit code 1 if any comparison differs.  GPU time only: immune to the host and to any generated text.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
@@ -164,22 +165,22 @@ int main(int argc, char** argv) {
             bool ok = true;
             for (size_t k = 0; k < copies && ok; ++k) {
                 void* d = nullptr;
-                ok = ck(cudaMalloc(&d, b.wbytes), "malloc w") && ck(cudaMemcpy(d, w.data(), b.wbytes, cudaMemcpyHostToDevice), "copy w");
+                ok = ck(strata::mem_route::routed_cudaMalloc(&d, b.wbytes), "malloc w") && ck(cudaMemcpy(d, w.data(), b.wbytes, cudaMemcpyHostToDevice), "copy w");
                 b.w.push_back(d);
             }
             std::vector<float> x((size_t) 8 * c.n_in);
             std::normal_distribution<float> nx(0.f, 1.f);
             for (auto& v : x) v = nx(rng);
             const size_t ybytes = (size_t) 8 * c.n_out * 4;
-            ok = ok && ck(cudaMalloc(&b.xf, x.size() * 4), "malloc x") &&
+            ok = ok && ck(strata::mem_route::routed_cudaMalloc(&b.xf, x.size() * 4), "malloc x") &&
                  ck(cudaMemcpy(b.xf, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "copy x") &&
-                 ck(cudaMalloc(&b.y, ybytes), "malloc y");
+                 ck(strata::mem_route::routed_cudaMalloc(&b.y, ybytes), "malloc y");
             if (ok && c.type != 30) {
-                ok = ck(cudaMalloc(&b.xq, K::native_q8_1_bytes(c.n_in, 8)), "malloc xq");
+                ok = ck(strata::mem_route::routed_cudaMalloc(&b.xq, K::native_q8_1_bytes(c.n_in, 8)), "malloc xq");
                 if (ok) K::quantize_q8_1_rows(b.xf, 8, c.n_in, b.xq, s);
             }
             float *ya = nullptr, *yb = nullptr, *y1 = nullptr;
-            ok = ok && ck(cudaMalloc(&ya, ybytes), "ya") && ck(cudaMalloc(&yb, ybytes), "yb") && ck(cudaMalloc(&y1, ybytes), "y1");
+            ok = ok && ck(strata::mem_route::routed_cudaMalloc(&ya, ybytes), "ya") && ck(strata::mem_route::routed_cudaMalloc(&yb, ybytes), "yb") && ck(strata::mem_route::routed_cudaMalloc(&y1, ybytes), "y1");
             if (!ok) return 1;
             double a1 = 0, b1 = 0;
             for (int T : WIDTHS) {
@@ -207,8 +208,8 @@ int main(int argc, char** argv) {
                             T > 1 ? (ta - a1) / (T - 1) : 0.0, T > 1 ? (tb - b1) / (T - 1) : 0.0, ba ? "ok" : "DIFF",
                             a_1 ? "ok" : "diff", b_1 ? "ok" : "DIFF", nonfinite ? " NONFINITE" : "");
             }
-            for (void* d : b.w) cudaFree(d);
-            cudaFree(b.xq); cudaFree(b.xf); cudaFree(b.y); cudaFree(ya); cudaFree(yb); cudaFree(y1);
+            for (void* d : b.w) strata::mem_route::routed_cudaFree(d);
+            strata::mem_route::routed_cudaFree(b.xq); strata::mem_route::routed_cudaFree(b.xf); strata::mem_route::routed_cudaFree(b.y); strata::mem_route::routed_cudaFree(ya); strata::mem_route::routed_cudaFree(yb); strata::mem_route::routed_cudaFree(y1);
         }
         for (auto& e : ev) cudaEventDestroy(e);
         cudaStreamDestroy(s);

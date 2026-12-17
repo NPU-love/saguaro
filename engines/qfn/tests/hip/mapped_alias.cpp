@@ -17,6 +17,7 @@
 // D2D copy is not attempted (it may fault rather than report); the kernel read is, since that is
 // what the engine relies on.
 
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/elementwise.hpp"
 
 #include <hip/hip_runtime.h>
@@ -37,12 +38,12 @@ void report(const char* what, bool holds) {
 bool kernel_reads(const float* alias, const std::vector<float>& want) {
     const int64_t n = (int64_t) want.size();
     float* out = nullptr;
-    if (hipMalloc(reinterpret_cast<void**>(&out), want.size() * sizeof(float)) != hipSuccess) return false;
+    if (strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&out), want.size() * sizeof(float)) != hipSuccess) return false;
     strata::kernels::copy_from_mapped(out, alias, n, nullptr);
     std::vector<float> got(want.size(), -1.0f);
     const bool ran = hipDeviceSynchronize() == hipSuccess &&
                      hipMemcpy(got.data(), out, want.size() * sizeof(float), hipMemcpyDeviceToHost) == hipSuccess;
-    hipFree(out);
+    strata::mem_route::routed_hipFree(out);
     hipGetLastError();
     return ran && got == want;
 }
@@ -65,12 +66,12 @@ int main() {
     for (int64_t i = 0; i < n; ++i) pattern[size_t(i)] = float(i + 1);
 
     float* host = nullptr;
-    if (hipHostMalloc(reinterpret_cast<void**>(&host), bytes, hipHostMallocMapped) != hipSuccess) return 1;
+    if (strata::mem_route::routed_hipHostMalloc(reinterpret_cast<void**>(&host), bytes, hipHostMallocMapped) != hipSuccess) return 1;
     void* alias = nullptr;
     if (hipHostGetDevicePointer(&alias, host, 0) != hipSuccess || alias == nullptr) {
         std::printf("hipHostGetDevicePointer failed: native_head.cpp keeps the embedding in VRAM here\n");
         hipGetLastError();
-        hipHostFree(host);
+        strata::mem_route::routed_hipHostFree(host);
         return 0;
     }
     const bool distinct = alias != reinterpret_cast<void*>(host);
@@ -87,7 +88,7 @@ int main() {
         float* device = nullptr;
         std::vector<float> twice(pattern);
         for (float& v : twice) v *= 2.0f;
-        if (hipMalloc(reinterpret_cast<void**>(&device), bytes) == hipSuccess &&
+        if (strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device), bytes) == hipSuccess &&
             hipMemcpy(device, twice.data(), bytes, hipMemcpyHostToDevice) == hipSuccess) {
             const hipError_t copy = hipMemcpy(alias, device, bytes, hipMemcpyDeviceToDevice);
             report("a D2D copy into the alias succeeds", copy == hipSuccess);
@@ -95,7 +96,7 @@ int main() {
             for (int64_t i = 0; seen && i < n; ++i) seen = host[i] == twice[size_t(i)];
             report("the host sees a D2D copy into the alias", seen);
         }
-        if (device) hipFree(device);
+        if (device) strata::mem_route::routed_hipFree(device);
         hipGetLastError();
     } else {
         std::printf("  the D2D copy into the alias is not attempted: with alias == host it may fault rather than\n"
@@ -103,6 +104,6 @@ int main() {
     }
 
     std::printf("\n%d check(s) did not hold (a Windows host is expected to fail some)\n", not_held);
-    hipHostFree(host);
+    strata::mem_route::routed_hipHostFree(host);
     return 0;
 }

@@ -1,4 +1,5 @@
 // src/core/numa_place.cpp - see include/strata/core/numa_place.hpp.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/numa_place.hpp"
 
 #include "strata/platform/numa.hpp"
@@ -59,10 +60,11 @@ int numa_place_current_node() {
 }
 
 cudaError_t numa_host_alloc(void** p, size_t bytes, unsigned flags, int node) {
+    strata::mem_route::Scope ps_scope{strata::mem_route::Owner::pinned_staging};   // p2-route-allocs (MEM-1)
     // (write-combined has no registration equivalent: those stay cudaHostAlloc)
     if (node >= 0 && node < 64 && (flags & cudaHostAllocWriteCombined) == 0) {
         if (void* m = strata::platform::numa_map(bytes, node, strata::platform::numa_place_mode() == 2)) {
-            if (cudaHostRegister(m, bytes, flags & (cudaHostRegisterPortable | cudaHostRegisterMapped)) == cudaSuccess) {
+            if (strata::mem_route::routed_cudaHostRegister(m, bytes, flags & (cudaHostRegisterPortable | cudaHostRegisterMapped)) == cudaSuccess) {
                 *p = m;
                 g_placed[node] += bytes;
                 return cudaSuccess;
@@ -71,7 +73,7 @@ cudaError_t numa_host_alloc(void** p, size_t bytes, unsigned flags, int node) {
             strata::platform::numa_unmap(m);
         }
     }
-    return cudaHostAlloc(p, bytes, flags);
+    return strata::mem_route::routed_cudaHostAlloc(p, bytes, flags);
 }
 
 void numa_host_free(void* p) {

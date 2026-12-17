@@ -24,6 +24,7 @@
 //
 //   qsa_merge_daily_parity [--device N]           the sweep; exit 0 when every case is bit-identical (77: no GPU)
 //   qsa_merge_daily_parity [--device N] --bench   plus each merge's time per call at target/drafter caps2051/32768
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
 #include "strata/kernels/qsa.hpp"
@@ -52,7 +53,7 @@ void ck(cudaError_t e, const char* what) {
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc((void**) &p, n * sizeof(T) + 256), "cudaMalloc");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &p, n * sizeof(T) + 256), "cudaMalloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 256), "cudaMemset");
     return p;
 }
@@ -189,7 +190,7 @@ struct Harness {
                        static_cast<void*>(attn_new), static_cast<void*>(pools.k16), static_cast<void*>(pools.v16),
                        static_cast<void*>(pools.k8), static_cast<void*>(pools.v8), static_cast<void*>(pools.k8s),
                        static_cast<void*>(pools.v8s), static_cast<void*>(pools.k4), static_cast<void*>(pools.v4)})
-            if (p) ck(cudaFree(p), "free harness");
+            if (p) ck(strata::mem_route::routed_cudaFree(p), "free harness");
     }
 
     // uploads the case's queries, selections and widths, and runs ONE chunk pass into NaN-filled scratch

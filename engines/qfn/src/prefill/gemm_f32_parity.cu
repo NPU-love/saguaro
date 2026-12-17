@@ -11,6 +11,7 @@
 // to 8192, every T of 7000-7100 and around the powers of two, 8192; --quick: every 251st T; --full: every T.
 // --bench prints both times for a few T.  Exit 0: every output bitwise equal (or the route is not built here: not
 // the experimental CUDA 12 engine).
+#include "strata/core/mem_route.hpp"
 #include "strata/core/compiled_geo.hpp"
 #include "strata/prefill/gemm.hpp"
 
@@ -73,7 +74,7 @@ int main(int argc, char** argv) {
                             {"qwen4 out", 2048, 4096, 4096, true}};
     const int64_t TMAX = 8192;
     unsigned* cnt = nullptr;
-    if (!ok(cudaMalloc((void**) &cnt, 4), "counter")) return 1;
+    if (!ok(strata::mem_route::routed_cudaMalloc((void**) &cnt, 4), "counter")) return 1;
     cudaEvent_t e0, e1;
     cudaEventCreate(&e0);
     cudaEventCreate(&e1);
@@ -85,8 +86,8 @@ int main(int argc, char** argv) {
         const int64_t N = s.N, K = s.K;
         uint16_t *W = nullptr, *X = nullptr;
         float *Ya = nullptr, *Yb = nullptr;
-        if (!ok(cudaMalloc((void**) &W, (size_t) N * K * 2), "W") || !ok(cudaMalloc((void**) &X, (size_t) TMAX * K * 2), "X") ||
-            !ok(cudaMalloc((void**) &Ya, (size_t) TMAX * N * 4), "Ya") || !ok(cudaMalloc((void**) &Yb, (size_t) TMAX * N * 4), "Yb")) return 1;
+        if (!ok(strata::mem_route::routed_cudaMalloc((void**) &W, (size_t) N * K * 2), "W") || !ok(strata::mem_route::routed_cudaMalloc((void**) &X, (size_t) TMAX * K * 2), "X") ||
+            !ok(strata::mem_route::routed_cudaMalloc((void**) &Ya, (size_t) TMAX * N * 4), "Ya") || !ok(strata::mem_route::routed_cudaMalloc((void**) &Yb, (size_t) TMAX * N * 4), "Yb")) return 1;
         fill_f16<<<(unsigned) ((N * K + 255) / 256), 256, 0, st>>>((__half*) W, N * K, 1u + (unsigned) N, 0.05f);
         fill_f16<<<(unsigned) ((TMAX * K + 255) / 256), 256, 0, st>>>((__half*) X, TMAX * K, 7u + (unsigned) K, 2.0f);
         std::set<int64_t> ts;
@@ -136,7 +137,7 @@ int main(int argc, char** argv) {
                             ms[1], ms[0] / ms[1]);
             }
         }
-        cudaFree(W); cudaFree(X); cudaFree(Ya); cudaFree(Yb);
+        strata::mem_route::routed_cudaFree(W); strata::mem_route::routed_cudaFree(X); strata::mem_route::routed_cudaFree(Ya); strata::mem_route::routed_cudaFree(Yb);
     }
     strata::geo::select(false);
     strata::prefill::gemm_set_dense_f32(-1);

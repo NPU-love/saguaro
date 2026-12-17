@@ -1,4 +1,5 @@
 // src/core/expert_source.cpp - the adapter.  See the header for the three clauses of the contract.
+#include "strata/core/mem_route.hpp"
 #include "strata/platform/mac_memory.hpp"
 #include "strata/core/compiled_geo.hpp"
 #include "strata/core/capture_lock.hpp"
@@ -1865,6 +1866,7 @@ void FileExpertSource::StageBufFree::operator()(uint8_t* p) const noexcept {
 // `claim_stage` finds or reserves the buffer of `key` (stage_mu_ held): true when the blob is already there (or
 // being filled by another thread - the caller then waits), false when the caller must fill buffer `v`.
 bool FileExpertSource::claim_stage(int64_t key, size_t& v, bool& fill, bool ahead) {
+    strata::mem_route::Scope experts_scope{strata::mem_route::Owner::experts};   // p2-route-allocs (MEM-1)
     constexpr uint64_t kStageSeq = 256;
     const uint64_t seq = ++stage_seq_;
     auto it = stage_of_.find(key);
@@ -1903,7 +1905,7 @@ bool FileExpertSource::claim_stage(int64_t key, size_t& v, bool& fill, bool ahea
         }
         void* p = nullptr;
         cudaError_t pin_err = cudaSuccess;
-        if (want_pin) pin_err = cudaHostAlloc(&p, (size_t) stage_blob_, cudaHostAllocDefault);
+        if (want_pin) pin_err = strata::mem_route::routed_cudaHostAlloc(&p, (size_t) stage_blob_, cudaHostAllocDefault);
         const bool pinned = want_pin && pin_err == cudaSuccess && p != nullptr;
         if (!pinned) (void) cudaGetLastError();   // the failed alloc's sticky error is ours, not the caller's
         uint8_t* raw = pinned ? (uint8_t*) p : new (std::nothrow) uint8_t[(size_t) stage_blob_];
@@ -3766,7 +3768,7 @@ bool FileExpertSource::re_register_prefix(uint64_t want) {
     // idle-gate invariant covers those.  The launch-side gating of the complement (report candidate #5) stays open.
     strata::core::host_gate_lock(complement_gate_);
     const cudaError_t hreg =
-        cudaHostRegister(complement_arena_, (size_t) w, cudaHostRegisterMapped | cudaHostRegisterPortable);
+        strata::mem_route::routed_cudaHostRegister(complement_arena_, (size_t) w, cudaHostRegisterMapped | cudaHostRegisterPortable);
     strata::core::host_gate_unlock(complement_gate_, /*bump=*/true);
     if (hreg != cudaSuccess) {
         (void) cudaGetLastError();
@@ -3977,6 +3979,7 @@ bool FileExpertSource::pin_cache_complement(
     const std::vector<std::pair<int32_t, int32_t>>& additional_gpu_pairs, int64_t lend_from_slot,
     uint64_t headroom_bytes, uint64_t budget_bytes, const std::vector<std::pair<int32_t, int32_t>>* rank,
     const hostram::Wants* others, uint64_t kv_bytes) {
+    strata::mem_route::Scope experts_scope{strata::mem_route::Owner::experts};   // p2-route-allocs (MEM-1)
     err.clear();
     const auto pin_t0 = std::chrono::steady_clock::now();
     if (base_ == nullptr) { err = "FileExpertSource: open the mapped experts before pinning a complement"; return false; }
@@ -4358,7 +4361,7 @@ bool FileExpertSource::pin_cache_complement(
         }
 #endif
         if (pin && !paced) {
-            const cudaError_t allocated = cudaHostAlloc(&arena, (size_t) bytes,
+            const cudaError_t allocated = strata::mem_route::routed_cudaHostAlloc(&arena, (size_t) bytes,
                                                          cudaHostAllocMapped | cudaHostAllocPortable);
             if (allocated == cudaSuccess) {
                 void* alias = nullptr;
@@ -4469,7 +4472,7 @@ bool FileExpertSource::pin_cache_complement(
                         if (offsets[i] < reg && offsets[i] + b > reg) { w = offsets[i]; break; }
                     }
                     if (w > 0) {
-                        if (cudaHostRegister(arena, (size_t) w, cudaHostRegisterMapped | cudaHostRegisterPortable) ==
+                        if (strata::mem_route::routed_cudaHostRegister(arena, (size_t) w, cudaHostRegisterMapped | cudaHostRegisterPortable) ==
                             cudaSuccess) {
                             void* alias = nullptr;
                             if (cudaHostGetDevicePointer(&alias, arena, 0) == cudaSuccess && alias != nullptr) {
@@ -4512,7 +4515,7 @@ bool FileExpertSource::pin_cache_complement(
                             if (offsets[i] < want && offsets[i] + b > want) { w = offsets[i]; break; }
                         }
                         if (w == 0) break;
-                        if (cudaHostRegister(arena, (size_t) w, cudaHostRegisterMapped | cudaHostRegisterPortable) ==
+                        if (strata::mem_route::routed_cudaHostRegister(arena, (size_t) w, cudaHostRegisterMapped | cudaHostRegisterPortable) ==
                             cudaSuccess) {
                             void* alias = nullptr;
                             if (cudaHostGetDevicePointer(&alias, arena, 0) == cudaSuccess && alias != nullptr) {
@@ -4769,6 +4772,7 @@ void FileExpertSource::resident_expert_stats(int64_t& count, uint64_t& bytes) co
 }
 
 bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err, int64_t bounce) {
+    strata::mem_route::Scope experts_scope{strata::mem_route::Owner::experts};   // p2-route-allocs (MEM-1)
     err.clear();
     if (n <= xstage_cap_) return true;
     if (!staged_.empty()) { err = "FileExpertSource: exchange buffers are in use"; return false; }
@@ -4798,7 +4802,7 @@ bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err, int64_t bo
                           complement_host_ && complement_device_ && complement_bytes_ > 0;
     const size_t total = eligible ? (size_t) rotate_total : (size_t) n * (size_t) blob;
     void* p = nullptr;
-    if (cudaHostAlloc(&p, total, eligible ? cudaHostAllocMapped : cudaHostAllocDefault) == cudaSuccess && p != nullptr) {
+    if (strata::mem_route::routed_cudaHostAlloc(&p, total, eligible ? cudaHostAllocMapped : cudaHostAllocDefault) == cudaSuccess && p != nullptr) {
         xstage_pinned_ = true;
     } else {
         (void) cudaGetLastError();
@@ -7168,6 +7172,7 @@ namespace strata::core {
 
 bool ForesightSwap::init(int slots_per_layer, int64_t layers, int64_t experts, const std::vector<int>& card_of_layer,
                          const std::vector<int>& devices, std::string& err) {
+    strata::mem_route::Scope experts_scope{strata::mem_route::Owner::experts};   // p2-route-allocs (MEM-1)
     slots = slots_per_layer > 64 ? 64 : slots_per_layer;   // the reuse rule stack-indexes a layer's slots (see ring_pick_slot)
     n_layers = layers;
     n_expert = experts;
@@ -7191,7 +7196,7 @@ bool ForesightSwap::init(int slots_per_layer, int64_t layers, int64_t experts, c
         if (bytes == 0) continue;
         const OnDevice on(devices[c]);
         cudaStream_t s = nullptr;
-        if (cudaMalloc(&card_mem[c], bytes) != cudaSuccess ||
+        if (strata::mem_route::routed_cudaMalloc(&card_mem[c], bytes) != cudaSuccess ||
             cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) != cudaSuccess) {
             cudaGetLastError();
             err = "cannot allocate " + std::to_string(bytes >> 20) + " MiB on CUDA" + std::to_string(devices[c]) +

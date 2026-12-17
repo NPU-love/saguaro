@@ -7,6 +7,7 @@
 // clean-room implementation inspired by BasinKV (Zellige AI, Apache-2.0) and OasisKV (Xiao, Cho,
 // et al., arXiv:2608.08097, 2026).  The one rename this port makes beyond the header: upstream's
 // STRATA_USE_HIP guard is this tree's SAGUARO_USE_HIP (cmake/hip_backend.cmake defines it).
+#include "strata/core/mem_route.hpp"
 #include "basinkv.hpp"
 
 #include <cuda_fp16.h>
@@ -2722,6 +2723,8 @@ BasinKvPool::~BasinKvPool() {
 }
 
 void BasinKvPool::init(const BasinKvConfig& cfg) {
+    // p2-route-allocs (MEM-1): every byte the pool takes here is conversation K/V - the kv owner tags them.
+    strata::mem_route::Scope kv_scope{strata::mem_route::Owner::kv};
     destroy();
     basinkv_validate_config(cfg);
     ScopedDevice dev(cfg.device_id);
@@ -2746,12 +2749,12 @@ void BasinKvPool::init(const BasinKvConfig& cfg) {
     try {
         bck(cudaStreamCreateWithFlags(&impl_->bg_stream, cudaStreamNonBlocking), "bg_stream");
         bck(cudaEventCreateWithFlags(&impl_->capture_join_event, cudaEventDisableTiming), "capture_join_event");
-        bck(cudaMalloc(&impl_->shared_scores, static_cast<size_t>(Hk) * M * sizeof(float)), "shared_scores");
+        bck(strata::mem_route::routed_cudaMalloc(&impl_->shared_scores, static_cast<size_t>(Hk) * M * sizeof(float)), "shared_scores");
 
         if (cfg.index_mode == BasinIndexMode::kSphereInt4 || cfg.host_quant == BasinHostQuant::kWhtInt4) {
             std::vector<float> signs;
             basinkv_generate_wht_signs(D, cfg.wht_seed, signs);
-            bck(cudaMalloc(&impl_->d_wht_signs, static_cast<size_t>(D) * sizeof(float)), "d_wht_signs");
+            bck(strata::mem_route::routed_cudaMalloc(&impl_->d_wht_signs, static_cast<size_t>(D) * sizeof(float)), "d_wht_signs");
             bck(cudaMemcpy(impl_->d_wht_signs, signs.data(), static_cast<size_t>(D) * sizeof(float),
                            cudaMemcpyHostToDevice), "upload d_wht_signs");
         }
@@ -2763,18 +2766,18 @@ void BasinKvPool::init(const BasinKvConfig& cfg) {
 
         for (int32_t l = 0; l < L; ++l) {
             LayerState& st = impl_->layers[static_cast<size_t>(l)];
-            bck(cudaMalloc(&st.hot_k, hot_bytes), "hot_k");
-            bck(cudaMalloc(&st.hot_v, hot_bytes), "hot_v");
+            bck(strata::mem_route::routed_cudaMalloc(&st.hot_k, hot_bytes), "hot_k");
+            bck(strata::mem_route::routed_cudaMalloc(&st.hot_v, hot_bytes), "hot_v");
             bck(cudaMemset(st.hot_k, 0, hot_bytes), "zero hot_k");
             bck(cudaMemset(st.hot_v, 0, hot_bytes), "zero hot_v");
 
             // Allocate pinned host KV tier; fall back cleanly to non-UVA if mapped host alloc fails
             if (impl_->use_uva) {
                 const unsigned flags = cudaHostAllocMapped | cudaHostAllocPortable;
-                cudaError_t ek = cudaHostAlloc(&st.host_k_i8, host_kv_bytes, flags);
-                cudaError_t ev = (ek == cudaSuccess) ? cudaHostAlloc(&st.host_v_i8, host_kv_bytes, flags) : ek;
-                cudaError_t esk = (ev == cudaSuccess) ? cudaHostAlloc(&st.host_k_scale, host_sc_bytes, flags) : ev;
-                cudaError_t esv = (esk == cudaSuccess) ? cudaHostAlloc(&st.host_v_scale, host_sc_bytes, flags) : esk;
+                cudaError_t ek = strata::mem_route::routed_cudaHostAlloc(&st.host_k_i8, host_kv_bytes, flags);
+                cudaError_t ev = (ek == cudaSuccess) ? strata::mem_route::routed_cudaHostAlloc(&st.host_v_i8, host_kv_bytes, flags) : ek;
+                cudaError_t esk = (ev == cudaSuccess) ? strata::mem_route::routed_cudaHostAlloc(&st.host_k_scale, host_sc_bytes, flags) : ev;
+                cudaError_t esv = (esk == cudaSuccess) ? strata::mem_route::routed_cudaHostAlloc(&st.host_v_scale, host_sc_bytes, flags) : esk;
                 if (esv == cudaSuccess) {
                     void *pk = nullptr, *pv = nullptr, *psk = nullptr, *psv = nullptr;
                     ek  = cudaHostGetDevicePointer(&pk, st.host_k_i8, 0);
@@ -2791,47 +2794,47 @@ void BasinKvPool::init(const BasinKvConfig& cfg) {
                 if (esv != cudaSuccess) {
                     cudaGetLastError();
                     // Fall back to non-UVA across all layers
-                    if (st.host_k_i8) { cudaFreeHost(st.host_k_i8); st.host_k_i8 = nullptr; }
-                    if (st.host_v_i8) { cudaFreeHost(st.host_v_i8); st.host_v_i8 = nullptr; }
-                    if (st.host_k_scale) { cudaFreeHost(st.host_k_scale); st.host_k_scale = nullptr; }
-                    if (st.host_v_scale) { cudaFreeHost(st.host_v_scale); st.host_v_scale = nullptr; }
+                    if (st.host_k_i8) { strata::mem_route::routed_cudaFreeHost(st.host_k_i8); st.host_k_i8 = nullptr; }
+                    if (st.host_v_i8) { strata::mem_route::routed_cudaFreeHost(st.host_v_i8); st.host_v_i8 = nullptr; }
+                    if (st.host_k_scale) { strata::mem_route::routed_cudaFreeHost(st.host_k_scale); st.host_k_scale = nullptr; }
+                    if (st.host_v_scale) { strata::mem_route::routed_cudaFreeHost(st.host_v_scale); st.host_v_scale = nullptr; }
                     st.dev_host_k_i8 = st.dev_host_v_i8 = nullptr;
                     st.dev_host_sk = st.dev_host_sv = nullptr;
                     impl_->use_uva = false;
                 }
             }
             if (!st.host_k_i8) {
-                bck(cudaMallocHost(&st.host_k_i8, host_kv_bytes), "host_k_i8");
-                bck(cudaMallocHost(&st.host_v_i8, host_kv_bytes), "host_v_i8");
-                bck(cudaMallocHost(&st.host_k_scale, host_sc_bytes), "host_k_scale");
-                bck(cudaMallocHost(&st.host_v_scale, host_sc_bytes), "host_v_scale");
+                bck(strata::mem_route::routed_cudaMallocHost(&st.host_k_i8, host_kv_bytes), "host_k_i8");
+                bck(strata::mem_route::routed_cudaMallocHost(&st.host_v_i8, host_kv_bytes), "host_v_i8");
+                bck(strata::mem_route::routed_cudaMallocHost(&st.host_k_scale, host_sc_bytes), "host_k_scale");
+                bck(strata::mem_route::routed_cudaMallocHost(&st.host_v_scale, host_sc_bytes), "host_v_scale");
             }
 
             if (cfg.index_mode == BasinIndexMode::kSphereInt4) {
-                bck(cudaMalloc(&st.sphere_packed, static_cast<size_t>(Hk) * M * (D / 2)), "sphere_packed");
-                bck(cudaMalloc(&st.sphere_scale,  static_cast<size_t>(Hk) * M * sizeof(float)), "sphere_scale");
-                bck(cudaMalloc(&st.sphere_radii,  static_cast<size_t>(Hk) * M * 2 * sizeof(half)), "sphere_radii");
+                bck(strata::mem_route::routed_cudaMalloc(&st.sphere_packed, static_cast<size_t>(Hk) * M * (D / 2)), "sphere_packed");
+                bck(strata::mem_route::routed_cudaMalloc(&st.sphere_scale,  static_cast<size_t>(Hk) * M * sizeof(float)), "sphere_scale");
+                bck(strata::mem_route::routed_cudaMalloc(&st.sphere_radii,  static_cast<size_t>(Hk) * M * 2 * sizeof(half)), "sphere_radii");
             } else {
-                bck(cudaMalloc(&st.idx_k_min,  static_cast<size_t>(Hk) * M * D), "idx_k_min");
-                bck(cudaMalloc(&st.idx_k_max,  static_cast<size_t>(Hk) * M * D), "idx_k_max");
-                bck(cudaMalloc(&st.idx_smin,   static_cast<size_t>(Hk) * M * sizeof(float)), "idx_smin");
-                bck(cudaMalloc(&st.idx_smax,   static_cast<size_t>(Hk) * M * sizeof(float)), "idx_smax");
-                bck(cudaMalloc(&st.tail_k_min, static_cast<size_t>(Hk) * D * sizeof(float)), "tail_k_min");
-                bck(cudaMalloc(&st.tail_k_max, static_cast<size_t>(Hk) * D * sizeof(float)), "tail_k_max");
+                bck(strata::mem_route::routed_cudaMalloc(&st.idx_k_min,  static_cast<size_t>(Hk) * M * D), "idx_k_min");
+                bck(strata::mem_route::routed_cudaMalloc(&st.idx_k_max,  static_cast<size_t>(Hk) * M * D), "idx_k_max");
+                bck(strata::mem_route::routed_cudaMalloc(&st.idx_smin,   static_cast<size_t>(Hk) * M * sizeof(float)), "idx_smin");
+                bck(strata::mem_route::routed_cudaMalloc(&st.idx_smax,   static_cast<size_t>(Hk) * M * sizeof(float)), "idx_smax");
+                bck(strata::mem_route::routed_cudaMalloc(&st.tail_k_min, static_cast<size_t>(Hk) * D * sizeof(float)), "tail_k_min");
+                bck(strata::mem_route::routed_cudaMalloc(&st.tail_k_max, static_cast<size_t>(Hk) * D * sizeof(float)), "tail_k_max");
             }
 
-            bck(cudaMalloc(&st.d_seq_len, sizeof(int32_t)), "d_seq_len");
-            bck(cudaMalloc(&st.d_step,    sizeof(int64_t)), "d_step");
-            bck(cudaMalloc(&st.d_eff_pos, sizeof(long long)), "d_eff_pos");
+            bck(strata::mem_route::routed_cudaMalloc(&st.d_seq_len, sizeof(int32_t)), "d_seq_len");
+            bck(strata::mem_route::routed_cudaMalloc(&st.d_step,    sizeof(int64_t)), "d_step");
+            bck(strata::mem_route::routed_cudaMalloc(&st.d_eff_pos, sizeof(long long)), "d_eff_pos");
 
-            bck(cudaMalloc(&st.gpu_to_cpu,         static_cast<size_t>(Hk) * W * sizeof(int32_t)), "gpu_to_cpu");
-            bck(cudaMalloc(&st.cpu_to_gpu,         static_cast<size_t>(Hk) * M * sizeof(int32_t)), "cpu_to_gpu");
-            bck(cudaMalloc(&st.last_selected_step, static_cast<size_t>(Hk) * W * sizeof(int64_t)), "last_selected_step");
-            bck(cudaMalloc(&st.src_cpu_blocks,     static_cast<size_t>(Hk) * plan_cap * sizeof(int32_t)), "src_cpu_blocks");
-            bck(cudaMalloc(&st.dst_gpu_slots,      static_cast<size_t>(Hk) * plan_cap * sizeof(int32_t)), "dst_gpu_slots");
-            bck(cudaMalloc(&st.admit_valid,        static_cast<size_t>(Hk) * plan_cap * sizeof(uint8_t)), "admit_valid");
-            bck(cudaMalloc(&st.admitted_counter,   sizeof(uint64_t)), "admitted_counter");
-            bck(cudaMalloc(&st.q_staging,          static_cast<size_t>(Hq) * D * sizeof(float)), "q_staging");
+            bck(strata::mem_route::routed_cudaMalloc(&st.gpu_to_cpu,         static_cast<size_t>(Hk) * W * sizeof(int32_t)), "gpu_to_cpu");
+            bck(strata::mem_route::routed_cudaMalloc(&st.cpu_to_gpu,         static_cast<size_t>(Hk) * M * sizeof(int32_t)), "cpu_to_gpu");
+            bck(strata::mem_route::routed_cudaMalloc(&st.last_selected_step, static_cast<size_t>(Hk) * W * sizeof(int64_t)), "last_selected_step");
+            bck(strata::mem_route::routed_cudaMalloc(&st.src_cpu_blocks,     static_cast<size_t>(Hk) * plan_cap * sizeof(int32_t)), "src_cpu_blocks");
+            bck(strata::mem_route::routed_cudaMalloc(&st.dst_gpu_slots,      static_cast<size_t>(Hk) * plan_cap * sizeof(int32_t)), "dst_gpu_slots");
+            bck(strata::mem_route::routed_cudaMalloc(&st.admit_valid,        static_cast<size_t>(Hk) * plan_cap * sizeof(uint8_t)), "admit_valid");
+            bck(strata::mem_route::routed_cudaMalloc(&st.admitted_counter,   sizeof(uint64_t)), "admitted_counter");
+            bck(strata::mem_route::routed_cudaMalloc(&st.q_staging,          static_cast<size_t>(Hq) * D * sizeof(float)), "q_staging");
 
             bck(cudaEventCreateWithFlags(&st.q_ready_event, cudaEventDisableTiming), "q_ready_event");
             bck(cudaEventCreateWithFlags(&st.ready_event,   cudaEventDisableTiming), "ready_event");
@@ -2840,12 +2843,12 @@ void BasinKvPool::init(const BasinKvConfig& cfg) {
         if (!impl_->use_uva) {
             impl_->stage_cap_blks = std::max<int32_t>(Hk * plan_cap, Hk * std::min<int32_t>(kPrefillTile, M));
             const size_t cap = static_cast<size_t>(impl_->stage_cap_blks);
-            bck(cudaMalloc(&impl_->stage_k_dev,  cap * B * static_cast<size_t>(hd)), "stage_k_dev");
-            bck(cudaMalloc(&impl_->stage_v_dev,  cap * B * static_cast<size_t>(hd)), "stage_v_dev");
-            bck(cudaMalloc(&impl_->stage_sk_dev, cap * B * sizeof(float)), "stage_sk_dev");
-            bck(cudaMalloc(&impl_->stage_sv_dev, cap * B * sizeof(float)), "stage_sv_dev");
-            bck(cudaMalloc(&impl_->stage_h_dev,  cap * sizeof(int32_t)), "stage_h_dev");
-            bck(cudaMalloc(&impl_->stage_s_dev,  cap * sizeof(int32_t)), "stage_s_dev");
+            bck(strata::mem_route::routed_cudaMalloc(&impl_->stage_k_dev,  cap * B * static_cast<size_t>(hd)), "stage_k_dev");
+            bck(strata::mem_route::routed_cudaMalloc(&impl_->stage_v_dev,  cap * B * static_cast<size_t>(hd)), "stage_v_dev");
+            bck(strata::mem_route::routed_cudaMalloc(&impl_->stage_sk_dev, cap * B * sizeof(float)), "stage_sk_dev");
+            bck(strata::mem_route::routed_cudaMalloc(&impl_->stage_sv_dev, cap * B * sizeof(float)), "stage_sv_dev");
+            bck(strata::mem_route::routed_cudaMalloc(&impl_->stage_h_dev,  cap * sizeof(int32_t)), "stage_h_dev");
+            bck(strata::mem_route::routed_cudaMalloc(&impl_->stage_s_dev,  cap * sizeof(int32_t)), "stage_s_dev");
         }
 
         impl_->initialized = true;
@@ -2861,44 +2864,44 @@ void BasinKvPool::destroy() {
     if (!impl_) return;
     if (impl_->bg_stream) (void) cudaStreamSynchronize(impl_->bg_stream);
     for (auto& st : impl_->layers) {
-        if (st.hot_k) cudaFree(st.hot_k);
-        if (st.hot_v) cudaFree(st.hot_v);
-        if (st.host_k_i8) cudaFreeHost(st.host_k_i8);
-        if (st.host_v_i8) cudaFreeHost(st.host_v_i8);
-        if (st.host_k_scale) cudaFreeHost(st.host_k_scale);
-        if (st.host_v_scale) cudaFreeHost(st.host_v_scale);
-        if (st.idx_k_min) cudaFree(st.idx_k_min);
-        if (st.idx_k_max) cudaFree(st.idx_k_max);
-        if (st.idx_smin) cudaFree(st.idx_smin);
-        if (st.idx_smax) cudaFree(st.idx_smax);
-        if (st.tail_k_min) cudaFree(st.tail_k_min);
-        if (st.tail_k_max) cudaFree(st.tail_k_max);
-        if (st.sphere_packed) cudaFree(st.sphere_packed);
-        if (st.sphere_scale) cudaFree(st.sphere_scale);
-        if (st.sphere_radii) cudaFree(st.sphere_radii);
-        if (st.d_seq_len) cudaFree(st.d_seq_len);
-        if (st.d_step) cudaFree(st.d_step);
-        if (st.d_eff_pos) cudaFree(st.d_eff_pos);
-        if (st.gpu_to_cpu) cudaFree(st.gpu_to_cpu);
-        if (st.cpu_to_gpu) cudaFree(st.cpu_to_gpu);
-        if (st.last_selected_step) cudaFree(st.last_selected_step);
-        if (st.src_cpu_blocks) cudaFree(st.src_cpu_blocks);
-        if (st.dst_gpu_slots) cudaFree(st.dst_gpu_slots);
-        if (st.admit_valid) cudaFree(st.admit_valid);
-        if (st.admitted_counter) cudaFree(st.admitted_counter);
-        if (st.q_staging) cudaFree(st.q_staging);
+        if (st.hot_k) strata::mem_route::routed_cudaFree(st.hot_k);
+        if (st.hot_v) strata::mem_route::routed_cudaFree(st.hot_v);
+        if (st.host_k_i8) strata::mem_route::routed_cudaFreeHost(st.host_k_i8);
+        if (st.host_v_i8) strata::mem_route::routed_cudaFreeHost(st.host_v_i8);
+        if (st.host_k_scale) strata::mem_route::routed_cudaFreeHost(st.host_k_scale);
+        if (st.host_v_scale) strata::mem_route::routed_cudaFreeHost(st.host_v_scale);
+        if (st.idx_k_min) strata::mem_route::routed_cudaFree(st.idx_k_min);
+        if (st.idx_k_max) strata::mem_route::routed_cudaFree(st.idx_k_max);
+        if (st.idx_smin) strata::mem_route::routed_cudaFree(st.idx_smin);
+        if (st.idx_smax) strata::mem_route::routed_cudaFree(st.idx_smax);
+        if (st.tail_k_min) strata::mem_route::routed_cudaFree(st.tail_k_min);
+        if (st.tail_k_max) strata::mem_route::routed_cudaFree(st.tail_k_max);
+        if (st.sphere_packed) strata::mem_route::routed_cudaFree(st.sphere_packed);
+        if (st.sphere_scale) strata::mem_route::routed_cudaFree(st.sphere_scale);
+        if (st.sphere_radii) strata::mem_route::routed_cudaFree(st.sphere_radii);
+        if (st.d_seq_len) strata::mem_route::routed_cudaFree(st.d_seq_len);
+        if (st.d_step) strata::mem_route::routed_cudaFree(st.d_step);
+        if (st.d_eff_pos) strata::mem_route::routed_cudaFree(st.d_eff_pos);
+        if (st.gpu_to_cpu) strata::mem_route::routed_cudaFree(st.gpu_to_cpu);
+        if (st.cpu_to_gpu) strata::mem_route::routed_cudaFree(st.cpu_to_gpu);
+        if (st.last_selected_step) strata::mem_route::routed_cudaFree(st.last_selected_step);
+        if (st.src_cpu_blocks) strata::mem_route::routed_cudaFree(st.src_cpu_blocks);
+        if (st.dst_gpu_slots) strata::mem_route::routed_cudaFree(st.dst_gpu_slots);
+        if (st.admit_valid) strata::mem_route::routed_cudaFree(st.admit_valid);
+        if (st.admitted_counter) strata::mem_route::routed_cudaFree(st.admitted_counter);
+        if (st.q_staging) strata::mem_route::routed_cudaFree(st.q_staging);
         if (st.q_ready_event) cudaEventDestroy(st.q_ready_event);
         if (st.ready_event) cudaEventDestroy(st.ready_event);
     }
     impl_->layers.clear();
-    if (impl_->stage_k_dev) { cudaFree(impl_->stage_k_dev); impl_->stage_k_dev = nullptr; }
-    if (impl_->stage_v_dev) { cudaFree(impl_->stage_v_dev); impl_->stage_v_dev = nullptr; }
-    if (impl_->stage_sk_dev) { cudaFree(impl_->stage_sk_dev); impl_->stage_sk_dev = nullptr; }
-    if (impl_->stage_sv_dev) { cudaFree(impl_->stage_sv_dev); impl_->stage_sv_dev = nullptr; }
-    if (impl_->stage_h_dev) { cudaFree(impl_->stage_h_dev); impl_->stage_h_dev = nullptr; }
-    if (impl_->stage_s_dev) { cudaFree(impl_->stage_s_dev); impl_->stage_s_dev = nullptr; }
-    if (impl_->shared_scores) { cudaFree(impl_->shared_scores); impl_->shared_scores = nullptr; }
-    if (impl_->d_wht_signs) { cudaFree(impl_->d_wht_signs); impl_->d_wht_signs = nullptr; }
+    if (impl_->stage_k_dev) { strata::mem_route::routed_cudaFree(impl_->stage_k_dev); impl_->stage_k_dev = nullptr; }
+    if (impl_->stage_v_dev) { strata::mem_route::routed_cudaFree(impl_->stage_v_dev); impl_->stage_v_dev = nullptr; }
+    if (impl_->stage_sk_dev) { strata::mem_route::routed_cudaFree(impl_->stage_sk_dev); impl_->stage_sk_dev = nullptr; }
+    if (impl_->stage_sv_dev) { strata::mem_route::routed_cudaFree(impl_->stage_sv_dev); impl_->stage_sv_dev = nullptr; }
+    if (impl_->stage_h_dev) { strata::mem_route::routed_cudaFree(impl_->stage_h_dev); impl_->stage_h_dev = nullptr; }
+    if (impl_->stage_s_dev) { strata::mem_route::routed_cudaFree(impl_->stage_s_dev); impl_->stage_s_dev = nullptr; }
+    if (impl_->shared_scores) { strata::mem_route::routed_cudaFree(impl_->shared_scores); impl_->shared_scores = nullptr; }
+    if (impl_->d_wht_signs) { strata::mem_route::routed_cudaFree(impl_->d_wht_signs); impl_->d_wht_signs = nullptr; }
     if (impl_->capture_join_event) { cudaEventDestroy(impl_->capture_join_event); impl_->capture_join_event = nullptr; }
     if (impl_->bg_stream) { cudaStreamDestroy(impl_->bg_stream); impl_->bg_stream = nullptr; }
     impl_->bg_capture_stream.store(Impl::kNoCapture, std::memory_order_release);
@@ -3631,6 +3634,7 @@ void BasinKvPool::submit_lookahead_graph_f32(int32_t layer, const float* q_f32, 
 
 void BasinKvPool::export_rows_f16(int32_t layer, int32_t first, int32_t count,
                                   uint16_t* dst_k_host, uint16_t* dst_v_host, void* main_stream) {
+    strata::mem_route::Scope kv_scope{strata::mem_route::Owner::kv};   // p2-route-allocs (MEM-1)
     impl_->validate_layer(layer);
     if (count <= 0) return;
     ScopedDevice dev(impl_->cfg.device_id);
@@ -3643,9 +3647,9 @@ void BasinKvPool::export_rows_f16(int32_t layer, int32_t first, int32_t count,
     const int32_t chunk_cap = std::min<int32_t>(count, 2048);
 
     uint16_t *tmp_k = nullptr, *tmp_v = nullptr;
-    bck(cudaMalloc(&tmp_k, static_cast<size_t>(chunk_cap) * row_bytes), "export tmp_k");
+    bck(strata::mem_route::routed_cudaMalloc(&tmp_k, static_cast<size_t>(chunk_cap) * row_bytes), "export tmp_k");
     try {
-        bck(cudaMalloc(&tmp_v, static_cast<size_t>(chunk_cap) * row_bytes), "export tmp_v");
+        bck(strata::mem_route::routed_cudaMalloc(&tmp_v, static_cast<size_t>(chunk_cap) * row_bytes), "export tmp_v");
         for (int32_t off = 0; off < count; off += chunk_cap) {
             const int32_t m = std::min(count - off, chunk_cap);
             materialize_range_f16(layer, first + off, m, tmp_k, tmp_v, main_stream);
@@ -3656,16 +3660,17 @@ void BasinKvPool::export_rows_f16(int32_t layer, int32_t first, int32_t count,
             bck(cudaStreamSynchronize(ms), "export sync");
         }
     } catch (...) {
-        if (tmp_v) cudaFree(tmp_v);
-        if (tmp_k) cudaFree(tmp_k);
+        if (tmp_v) strata::mem_route::routed_cudaFree(tmp_v);
+        if (tmp_k) strata::mem_route::routed_cudaFree(tmp_k);
         throw;
     }
-    cudaFree(tmp_v);
-    cudaFree(tmp_k);
+    strata::mem_route::routed_cudaFree(tmp_v);
+    strata::mem_route::routed_cudaFree(tmp_k);
 }
 
 void BasinKvPool::import_rows_f16(int32_t layer, const uint16_t* src_k_host, const uint16_t* src_v_host,
                                   int32_t first, int32_t count, void* main_stream) {
+    strata::mem_route::Scope kv_scope{strata::mem_route::Owner::kv};   // p2-route-allocs (MEM-1)
     impl_->validate_layer(layer);
     if (count <= 0) return;
     ScopedDevice dev(impl_->cfg.device_id);
@@ -3681,10 +3686,10 @@ void BasinKvPool::import_rows_f16(int32_t layer, const uint16_t* src_k_host, con
     half *hk = nullptr, *hv = nullptr;
     float *fk = nullptr, *fv = nullptr;
     try {
-        bck(cudaMalloc(&hk, static_cast<size_t>(chunk_cap) * row_f16_bytes), "import hk");
-        bck(cudaMalloc(&hv, static_cast<size_t>(chunk_cap) * row_f16_bytes), "import hv");
-        bck(cudaMalloc(&fk, static_cast<size_t>(chunk_cap) * row_f32_bytes), "import fk");
-        bck(cudaMalloc(&fv, static_cast<size_t>(chunk_cap) * row_f32_bytes), "import fv");
+        bck(strata::mem_route::routed_cudaMalloc(&hk, static_cast<size_t>(chunk_cap) * row_f16_bytes), "import hk");
+        bck(strata::mem_route::routed_cudaMalloc(&hv, static_cast<size_t>(chunk_cap) * row_f16_bytes), "import hv");
+        bck(strata::mem_route::routed_cudaMalloc(&fk, static_cast<size_t>(chunk_cap) * row_f32_bytes), "import fk");
+        bck(strata::mem_route::routed_cudaMalloc(&fv, static_cast<size_t>(chunk_cap) * row_f32_bytes), "import fv");
         for (int32_t off = 0; off < count; off += chunk_cap) {
             const int32_t m = std::min(count - off, chunk_cap);
             const int64_t elems = static_cast<int64_t>(m) * row_elems;
@@ -3699,16 +3704,16 @@ void BasinKvPool::import_rows_f16(int32_t layer, const uint16_t* src_k_host, con
             bck(cudaStreamSynchronize(ms), "import sync");
         }
     } catch (...) {
-        if (fv) cudaFree(fv);
-        if (fk) cudaFree(fk);
-        if (hv) cudaFree(hv);
-        if (hk) cudaFree(hk);
+        if (fv) strata::mem_route::routed_cudaFree(fv);
+        if (fk) strata::mem_route::routed_cudaFree(fk);
+        if (hv) strata::mem_route::routed_cudaFree(hv);
+        if (hk) strata::mem_route::routed_cudaFree(hk);
         throw;
     }
-    cudaFree(fv);
-    cudaFree(fk);
-    cudaFree(hv);
-    cudaFree(hk);
+    strata::mem_route::routed_cudaFree(fv);
+    strata::mem_route::routed_cudaFree(fk);
+    strata::mem_route::routed_cudaFree(hv);
+    strata::mem_route::routed_cudaFree(hk);
 }
 
 // ---- Test & diagnostic helpers ----

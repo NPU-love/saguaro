@@ -2,6 +2,7 @@
 // against the column-split kernels + the norm kernel (variant 0, the default before it):
 // y, its FP16 bits and the final state must be BITWISE equal, over chunk lengths around the 8-token staging and a
 // long one, from a nonzero state.  Synthetic inputs in the model's ranges (unit q/k rows, log-decay gates < 0).
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -21,7 +22,7 @@ void ck(cudaError_t e, const char* w) {
 }
 template <typename T> T* dev(const std::vector<T>& h) {
     T* d = nullptr;
-    ck(cudaMalloc(&d, h.size() * sizeof(T)), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d, h.size() * sizeof(T)), "malloc");
     ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "upload");
     return d;
 }
@@ -73,8 +74,8 @@ int main() {
             float* dst = dev(state);
             float* dy = nullptr;
             uint16_t* dy16 = nullptr;
-            ck(cudaMalloc(&dy, (size_t) T * HV * S * 4), "malloc");
-            ck(cudaMalloc(&dy16, (size_t) T * HV * S * 2), "malloc");
+            ck(strata::mem_route::routed_cudaMalloc(&dy, (size_t) T * HV * S * 4), "malloc");
+            ck(strata::mem_route::routed_cudaMalloc(&dy16, (size_t) T * HV * S * 2), "malloc");
             strata::prefill::gdn_recurrence_variant(variant, dst, dh, dg, db, dz, dgm, 1e-6f, dy, dy16, T, nullptr);
             ck(cudaDeviceSynchronize(), "run");
             auto y = host(dy, (size_t) T * HV * S);
@@ -94,15 +95,15 @@ int main() {
                 std::printf("%s T %lld variant %d vs 0: y %zu, y16 %zu, state %zu values differ\n", ok ? "PASS" : "FAIL",
                             (long long) T, variant, dy_n, d16, dsn);
             }
-            cudaFree(dst); cudaFree(dy); cudaFree(dy16);
+            strata::mem_route::routed_cudaFree(dst); strata::mem_route::routed_cudaFree(dy); strata::mem_route::routed_cudaFree(dy16);
         }
         // timing at the long lengths: variant 0 vs 1
         if (T >= 2048) {
             float* dst = dev(state);
             float* dy = nullptr;
             uint16_t* dy16 = nullptr;
-            ck(cudaMalloc(&dy, (size_t) T * HV * S * 4), "malloc");
-            ck(cudaMalloc(&dy16, (size_t) T * HV * S * 2), "malloc");
+            ck(strata::mem_route::routed_cudaMalloc(&dy, (size_t) T * HV * S * 4), "malloc");
+            ck(strata::mem_route::routed_cudaMalloc(&dy16, (size_t) T * HV * S * 2), "malloc");
             for (int variant : {0, 1}) {
                 cudaEvent_t a, b;
                 cudaEventCreate(&a); cudaEventCreate(&b);
@@ -117,9 +118,9 @@ int main() {
                 std::printf("  T %lld variant %d: %.3f ms per call (%.2f us per token)\n", (long long) T, variant, ms / 3,
                             ms / 3 * 1000 / (double) T);
             }
-            cudaFree(dst); cudaFree(dy); cudaFree(dy16);
+            strata::mem_route::routed_cudaFree(dst); strata::mem_route::routed_cudaFree(dy); strata::mem_route::routed_cudaFree(dy16);
         }
-        cudaFree((void*) dh); cudaFree((void*) dg); cudaFree((void*) db); cudaFree((void*) dz); cudaFree((void*) dgm);
+        strata::mem_route::routed_cudaFree((void*) dh); strata::mem_route::routed_cudaFree((void*) dg); strata::mem_route::routed_cudaFree((void*) db); strata::mem_route::routed_cudaFree((void*) dz); strata::mem_route::routed_cudaFree((void*) dgm);
     }
     std::printf("FAILURES: %d\n", failures);
     return failures ? 1 : 0;

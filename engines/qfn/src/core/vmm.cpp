@@ -1,3 +1,4 @@
+#include "strata/core/mem_route.hpp"
 #include "strata/core/vmm.hpp"
 #include "strata/core/window_guard.hpp"
 #include "strata/core/vmm_exit.hpp"   // P124e round 9 (manager card): do not call a torn-down runtime at exit
@@ -154,6 +155,12 @@ VmmChunk vmm_chunk_new(int dev) {
         note_err("cuMemCreate (a VMM chunk)", r, d->gran);
         return 0;
     }
+    // p2-route-allocs (MEM-1): the driver-API chunk is recorded in the Ledger through the route - the raw
+    // cuMemCreate call is behind a resolved function pointer, so the text lint cannot see it; the handle
+    // doubles as the tracked pointer (a driver handle is never a process pointer), and vmm_chunk_free
+    // un-records it with the bytes and tag stored here. The ambient Scope (kv / experts) tags the owner.
+    strata::mem_route::track_alloc((void*) (uintptr_t) h, strata::mem_route::Where::device, dev,
+                                   strata::mem_route::kNoNode, d->gran, strata::mem_route::ambient_tag());
     return (VmmChunk) h;
 }
 
@@ -161,7 +168,10 @@ void vmm_chunk_free(VmmChunk h) {
     // P124e round 9: at exit the physical chunk is the kernel's to reclaim - the CUDA runtime may already be
     // gone by the time a static pool lets its chunks go (the driver entry points outlive it, its internals do not).
     if (h == 0 || vmm_exiting()) return;
-    if (api().ok) api().release((CUmemGenericAllocationHandle) h);
+    if (api().ok) {
+        const CUresult r = api().release((CUmemGenericAllocationHandle) h);
+        if (r == CUDA_SUCCESS) strata::mem_route::track_free((void*) (uintptr_t) h);
+    }
 }
 
 bool VmmRange::reserve(uint64_t bytes, int dev) {
@@ -340,12 +350,19 @@ VmmChunk vmm_chunk_new(int) {
     const hipMemAllocationProp prop = alloc_prop(a.dev);
     hipMemGenericAllocationHandle_t h = nullptr;
     if (const hipError_t e = hipMemCreate(&h, (size_t) a.gran, &prop, 0); e != hipSuccess) { fail("hipMemCreate", e); return 0; }
+    // p2-route-allocs (MEM-1): as the CUDA branch - the hipMemCreate chunk is recorded through the route,
+    // the handle doubles as the tracked pointer, vmm_chunk_free un-records it.
+    strata::mem_route::track_alloc((void*) (uintptr_t) h, strata::mem_route::Where::device, a.dev,
+                                   strata::mem_route::kNoNode, a.gran, strata::mem_route::ambient_tag());
     return (VmmChunk) (uintptr_t) h;
 }
 
 void vmm_chunk_free(VmmChunk h) {
     if (h == 0 || vmm_exiting()) return;   // (round 9: at exit the runtime may already be gone - see vmm_exit.hpp)
-    if (api().ok) (void) hipMemRelease((hipMemGenericAllocationHandle_t) (uintptr_t) h);
+    if (api().ok) {
+        const hipError_t e = hipMemRelease((hipMemGenericAllocationHandle_t) (uintptr_t) h);
+        if (e == hipSuccess) strata::mem_route::track_free((void*) (uintptr_t) h);
+    }
 }
 
 bool VmmRange::reserve(uint64_t bytes, int) {   // (one device under HIP)
@@ -414,8 +431,8 @@ bool VmmRange::set_access(int64_t lo, int64_t hi) {
 // host buffer unmaps it through the driver's other path, which flushes them and waits.
 bool VmmRange::flush_translations() {
     void* p = nullptr;
-    hipError_t e = hipHostMalloc(&p, 4096, 0);
-    if (e == hipSuccess) e = hipHostFree(p);
+    hipError_t e = strata::mem_route::routed_hipHostMalloc(&p, 4096, 0);
+    if (e == hipSuccess) e = strata::mem_route::routed_hipHostFree(p);
     if (e != hipSuccess) fail("the translation flush after a map", e);
     return e == hipSuccess;
 }

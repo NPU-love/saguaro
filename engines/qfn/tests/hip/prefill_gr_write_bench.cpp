@@ -2,6 +2,7 @@
 // half's norm row scale and BF16 image) timed at the prompt path's shapes, with the bytes it moves, and a checksum of its
 // outputs so a variant can be compared bit for bit (run twice with SAGUARO_GRW_V=0 / 1).
 //   gr_write_bench [T=16384] [reps=20]
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -38,10 +39,10 @@ int main(int argc, char** argv) {
     for (auto& v : w) v = 0.5f + 0.1f * nd(rng);
     float *dR = nullptr, *dR0 = nullptr, *dbo = nullptr, *dinj = nullptr, *dw = nullptr, *drs = nullptr;
     uint16_t* dx = nullptr;
-    bool ok = ck(cudaMalloc(&dR, R0.size() * 4), "R") && ck(cudaMalloc(&dR0, R0.size() * 4), "R0") &&
-              ck(cudaMalloc(&dbo, bo.size() * 4), "bo") && ck(cudaMalloc(&dinj, inj.size() * 4), "inj") &&
-              ck(cudaMalloc(&dw, w.size() * 4), "w") && ck(cudaMalloc(&drs, (size_t) T * HC * 4), "rs") &&
-              ck(cudaMalloc(&dx, (size_t) T * D * 2), "xn16");
+    bool ok = ck(strata::mem_route::routed_cudaMalloc(&dR, R0.size() * 4), "R") && ck(strata::mem_route::routed_cudaMalloc(&dR0, R0.size() * 4), "R0") &&
+              ck(strata::mem_route::routed_cudaMalloc(&dbo, bo.size() * 4), "bo") && ck(strata::mem_route::routed_cudaMalloc(&dinj, inj.size() * 4), "inj") &&
+              ck(strata::mem_route::routed_cudaMalloc(&dw, w.size() * 4), "w") && ck(strata::mem_route::routed_cudaMalloc(&drs, (size_t) T * HC * 4), "rs") &&
+              ck(strata::mem_route::routed_cudaMalloc(&dx, (size_t) T * D * 2), "xn16");
     if (!ok) return 2;
     cudaMemcpy(dR0, R0.data(), R0.size() * 4, cudaMemcpyHostToDevice);
     cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);

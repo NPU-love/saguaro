@@ -5,6 +5,7 @@
 // MIT license, third_party/ggml/LICENSE).  The block structs and codebook grids come from its ggml-common.h,
 // included unchanged.
 #define SAGUARO_KGEO_TU 1   // compiled once per shape: see core/kernel_geo.hpp
+#include "strata/core/mem_route.hpp"
 #include "strata/core/kernel_geo.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/core/sm75_series.hpp"
@@ -5607,7 +5608,7 @@ const float* hadamard_device_signs(const float* host, int width) {
     std::lock_guard<std::mutex> lock(mu);
     float*& d = table[std::make_tuple(dev, host, width)];
     if (d == nullptr) {
-        if (cudaMalloc((void**) &d, (size_t) width * sizeof(float)) != cudaSuccess ||
+        if (strata::mem_route::routed_cudaMalloc((void**) &d, (size_t) width * sizeof(float)) != cudaSuccess ||
             cudaMemcpy(d, host, (size_t) width * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) {
             std::fprintf(stderr, "hadamard_device_signs: %s\n", cudaGetErrorString(cudaGetLastError()));
             std::exit(1);

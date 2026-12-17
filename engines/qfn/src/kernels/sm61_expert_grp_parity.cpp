@@ -26,6 +26,7 @@
 // run aligned: the same bits, and nothing but zeros written (zero weights).  The down_off misalignment fall-through
 // is not constructible here: native_expert_layout derives down_off, and for these shapes it is always a 16-byte
 // multiple (2 * n_ff * gu_row), so that half of the check is launch-time insurance the layout cannot violate.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/core/compiled_geo.hpp"
 
@@ -68,7 +69,7 @@ void set_env(const char* name, const char* value) {
 template<typename T>
 T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
@@ -154,7 +155,7 @@ struct Setup {
         xq = dalloc<uint8_t>((size_t) T * (H / 32) * 36);
         k::quantize_q8_1_rows(dx, T, H, xq, s);
         ck(cudaStreamSynchronize(s), "quantize");
-        cudaFree(dx);
+        strata::mem_route::routed_cudaFree(dx);
         scr_bytes = k::native_expert_scratch_bytes(cap, FF);
         scr = dalloc<uint8_t>(scr_bytes);
         out_floats = (size_t) cap * H;
@@ -166,8 +167,8 @@ struct Setup {
         tok = dalloc<int32_t>(cap);
     }
     ~Setup() {
-        cudaFree(blobs); cudaFree(xq); cudaFree(scr); cudaFree(out);
-        cudaFree(ptr); cudaFree(start); cudaFree(n); cudaFree(dst); cudaFree(tok);
+        strata::mem_route::routed_cudaFree(blobs); strata::mem_route::routed_cudaFree(xq); strata::mem_route::routed_cudaFree(scr); strata::mem_route::routed_cudaFree(out);
+        strata::mem_route::routed_cudaFree(ptr); strata::mem_route::routed_cudaFree(start); strata::mem_route::routed_cudaFree(n); strata::mem_route::routed_cudaFree(dst); strata::mem_route::routed_cudaFree(tok);
     }
     // groups of these sizes from entry `base` on, each its own blob, scattered destinations, random tokens
     int plan_sizes(const std::vector<int>& sizes, int base, std::mt19937& rng) {

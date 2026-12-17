@@ -1,4 +1,5 @@
 // src/core/expert_cache.cpp - R4's slot storage and residency table.  Read the header first.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/capture_lock.hpp"
 #include "strata/core/expert_cache.hpp"
 
@@ -461,9 +462,10 @@ bool ExpertCache::grow(int64_t want_bytes, std::string& err) {
 
 #if defined(SAGUARO_USE_HIP)
 bool ExpertCache::ensure_blocking_staging(std::size_t bytes, std::string& err) {
+    strata::mem_route::Scope experts_scope{strata::mem_route::Owner::experts};   // p2-route-allocs (MEM-1)
     if (bytes <= blocking_staging_bytes_) return true;
     void* next = nullptr;
-    const cudaError_t status = cudaHostAlloc(&next, bytes, cudaHostAllocDefault);
+    const cudaError_t status = strata::mem_route::routed_cudaHostAlloc(&next, bytes, cudaHostAllocDefault);
     if (status != cudaSuccess) {
         err = std::string("ExpertCache: HIP blocking staging allocation: ") + cudaGetErrorString(status);
         return false;
@@ -483,6 +485,7 @@ void ExpertCache::set_vmm(bool enabled) { g_cache_vmm = enabled; }
 
 bool ExpertCache::open(int64_t n_slots, int64_t n_layers, int64_t n_expert, int64_t blob_bytes,
                        std::string& err) {
+    strata::mem_route::Scope experts_scope{strata::mem_route::Owner::experts};   // p2-route-allocs (MEM-1)
     close();
     if (n_slots <= 0) {
         err = "ExpertCache: n_slots must be positive";
@@ -536,7 +539,7 @@ bool ExpertCache::open(int64_t n_slots, int64_t n_layers, int64_t n_expert, int6
         }
         base_ = r->base();
         vmm_ = std::move(r);
-    } else if (cudaMalloc((void**) &base_, (size_t) want) != cudaSuccess) {
+    } else if (strata::mem_route::routed_cudaMalloc((void**) &base_, (size_t) want) != cudaSuccess) {
         base_ = nullptr;
         char buf[256];
         std::snprintf(buf, sizeof buf, "ExpertCache: cudaMalloc(%.2f GiB) failed: %s",

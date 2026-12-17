@@ -15,6 +15,7 @@
 // common layers, with the grouping checked and a sample of rows against the reference.  --no-ref, --no-timing,
 // --only=NAME, --chunks=A,B, --geo=qwen4 (Qwen4-35B-A3B's shape - the one PR 9285's Qwen4 downs exist for).  Exit 77
 // without a CUDA device of sm_80 or newer (Turing: with SAGUARO_PF_FUSED_SM75=1, its own set-up).
+#include "strata/core/mem_route.hpp"
 #include "strata/core/compiled_geo.hpp"
 #include "strata/prefill/moe_fused_iq.hpp"
 #include "strata/prefill/moe_mmq.hpp"
@@ -52,8 +53,8 @@ void ck(cudaError_t e, const char* what) {
 
 struct Dev {
     void* p = nullptr;
-    explicit Dev(size_t n) { ck(cudaMalloc(&p, n), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t n) { ck(strata::mem_route::routed_cudaMalloc(&p, n), "cudaMalloc"); }
+    ~Dev() { strata::mem_route::routed_cudaFree(p); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     template <typename T> T* as() const { return (T*) p; }

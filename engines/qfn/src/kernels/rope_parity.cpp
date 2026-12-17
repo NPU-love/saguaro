@@ -24,6 +24,7 @@
 // Check 5 holds the TWO PATHS together: the table path's float64 host trig and the native path's float32
 // fast-math device trig must answer to the same `RopeScaling`, yarn and none alike, so one cache never
 // mixes two rotations.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/rope.hpp"
 #include "strata/kernels/native_qsa.hpp"
 #include "strata/kernels/native_rope.hpp"
@@ -108,11 +109,11 @@ int main(int argc, char** argv) {
 
     float *d_x = nullptr, *d_out = nullptr, *d_cos = nullptr, *d_sin = nullptr;
     int* d_pos = nullptr;
-    check(cudaMalloc(&d_x, x.size() * sizeof(float)), "malloc x");
-    check(cudaMalloc(&d_out, ref.size() * sizeof(float)), "malloc out");
-    check(cudaMalloc(&d_cos, hcos.size() * sizeof(float)), "malloc cos");
-    check(cudaMalloc(&d_sin, hsin.size() * sizeof(float)), "malloc sin");
-    check(cudaMalloc(&d_pos, pos.size() * sizeof(int)), "malloc pos");
+    check(strata::mem_route::routed_cudaMalloc(&d_x, x.size() * sizeof(float)), "malloc x");
+    check(strata::mem_route::routed_cudaMalloc(&d_out, ref.size() * sizeof(float)), "malloc out");
+    check(strata::mem_route::routed_cudaMalloc(&d_cos, hcos.size() * sizeof(float)), "malloc cos");
+    check(strata::mem_route::routed_cudaMalloc(&d_sin, hsin.size() * sizeof(float)), "malloc sin");
+    check(strata::mem_route::routed_cudaMalloc(&d_pos, pos.size() * sizeof(int)), "malloc pos");
     check(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "copy x");
     check(cudaMemcpy(d_cos, hcos.data(), hcos.size() * sizeof(float), cudaMemcpyHostToDevice), "copy cos");
     check(cudaMemcpy(d_sin, hsin.data(), hsin.size() * sizeof(float), cudaMemcpyHostToDevice), "copy sin");
@@ -370,12 +371,12 @@ int main(int argc, char** argv) {
 
         float *d_x2 = nullptr, *d_t2 = nullptr, *d_n2 = nullptr, *d_c2 = nullptr, *d_s2 = nullptr;
         int* d_p2 = nullptr;
-        check(cudaMalloc(&d_x2, x2.size() * sizeof(float)), "malloc x2");
-        check(cudaMalloc(&d_t2, x2.size() * sizeof(float)), "malloc t2");
-        check(cudaMalloc(&d_n2, x2.size() * sizeof(float)), "malloc n2");
-        check(cudaMalloc(&d_c2, sc.size() * sizeof(float)), "malloc c2");
-        check(cudaMalloc(&d_s2, ss.size() * sizeof(float)), "malloc s2");
-        check(cudaMalloc(&d_p2, pos2.size() * sizeof(int)), "malloc p2");
+        check(strata::mem_route::routed_cudaMalloc(&d_x2, x2.size() * sizeof(float)), "malloc x2");
+        check(strata::mem_route::routed_cudaMalloc(&d_t2, x2.size() * sizeof(float)), "malloc t2");
+        check(strata::mem_route::routed_cudaMalloc(&d_n2, x2.size() * sizeof(float)), "malloc n2");
+        check(strata::mem_route::routed_cudaMalloc(&d_c2, sc.size() * sizeof(float)), "malloc c2");
+        check(strata::mem_route::routed_cudaMalloc(&d_s2, ss.size() * sizeof(float)), "malloc s2");
+        check(strata::mem_route::routed_cudaMalloc(&d_p2, pos2.size() * sizeof(int)), "malloc p2");
         check(cudaMemcpy(d_x2, x2.data(), x2.size() * sizeof(float), cudaMemcpyHostToDevice), "copy x2");
         check(cudaMemcpy(d_c2, sc.data(), sc.size() * sizeof(float), cudaMemcpyHostToDevice), "copy c2");
         check(cudaMemcpy(d_s2, ss.data(), ss.size() * sizeof(float), cudaMemcpyHostToDevice), "copy s2");
@@ -457,11 +458,11 @@ int main(int argc, char** argv) {
 
             float *d_xs6 = nullptr, *d_g6 = nullptr, *d_ref6 = nullptr, *d_fus6 = nullptr;
             int* d_pos6 = nullptr;
-            check(cudaMalloc(&d_xs6, x6_strided.size() * sizeof(float)), "malloc xs6");
-            check(cudaMalloc(&d_g6, gamma6.size() * sizeof(float)), "malloc g6");
-            check(cudaMalloc(&d_ref6, (size_t) rows6 * hd6 * sizeof(float)), "malloc ref6");
-            check(cudaMalloc(&d_fus6, (size_t) rows6 * hd6 * sizeof(float)), "malloc fus6");
-            check(cudaMalloc(&d_pos6, pos6.size() * sizeof(int)), "malloc pos6");
+            check(strata::mem_route::routed_cudaMalloc(&d_xs6, x6_strided.size() * sizeof(float)), "malloc xs6");
+            check(strata::mem_route::routed_cudaMalloc(&d_g6, gamma6.size() * sizeof(float)), "malloc g6");
+            check(strata::mem_route::routed_cudaMalloc(&d_ref6, (size_t) rows6 * hd6 * sizeof(float)), "malloc ref6");
+            check(strata::mem_route::routed_cudaMalloc(&d_fus6, (size_t) rows6 * hd6 * sizeof(float)), "malloc fus6");
+            check(strata::mem_route::routed_cudaMalloc(&d_pos6, pos6.size() * sizeof(int)), "malloc pos6");
             check(cudaMemcpy(d_xs6, x6_strided.data(), x6_strided.size() * sizeof(float), cudaMemcpyHostToDevice), "copy xs6");
             check(cudaMemcpy(d_g6, gamma6.data(), gamma6.size() * sizeof(float), cudaMemcpyHostToDevice), "copy g6");
             check(cudaMemcpy(d_pos6, pos6.data(), pos6.size() * sizeof(int), cudaMemcpyHostToDevice), "copy pos6");
@@ -505,11 +506,11 @@ int main(int argc, char** argv) {
             std::printf("  native_qsa_rms_norm_rope hd=%3d nr=%2d      %s (%lld of %d elements differ)\n",
                         hd6, nr6, fbad ? "*** WRONG ***" : "bit-identical", fbad, rows6 * hd6 * 4);
             bad += (int) fbad;
-            cudaFree(d_xs6);
-            cudaFree(d_g6);
-            cudaFree(d_ref6);
-            cudaFree(d_fus6);
-            cudaFree(d_pos6);
+            strata::mem_route::routed_cudaFree(d_xs6);
+            strata::mem_route::routed_cudaFree(d_g6);
+            strata::mem_route::routed_cudaFree(d_ref6);
+            strata::mem_route::routed_cudaFree(d_fus6);
+            strata::mem_route::routed_cudaFree(d_pos6);
         }
     }
 

@@ -1,5 +1,6 @@
 // The elastic K/V's VMM ranges (vmm.hpp): chunks map readable and writable, a chunk unmapped from one range and mapped
 // into another keeps its bytes (what the expert cache hands the K/V), and a range releases what it holds.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/vmm.hpp"
 
 #include <cuda_runtime.h>
@@ -16,7 +17,7 @@ static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++fails; } } while (0)
 
 int main() {
-    if (cudaFree(nullptr) != cudaSuccess || !strata::core::vmm_available()) {
+    if (strata::mem_route::routed_cudaFree(nullptr) != cudaSuccess || !strata::core::vmm_available()) {
         std::printf("vmm_test: no CUDA device with virtual memory - skipped\n");
         return 0;
     }

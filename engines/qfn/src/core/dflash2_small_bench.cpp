@@ -1,6 +1,7 @@
 // src/core/dflash2_small_bench.cpp - time of each of the drafter's small kernels, back to back (graph-free), on dummy data.
 //
 //     dflash2_small_bench [iters]
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/dflash2.hpp"
 
 #include <cuda_runtime.h>
@@ -15,7 +16,7 @@ using namespace strata::kernels;
 
 static float* dev(size_t n, float v = 0.5f) {
     float* p;
-    cudaMalloc((void**) &p, n * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &p, n * 4);
     std::vector<float> h(n);
     for (size_t i = 0; i < n; ++i) h[i] = v * (float) ((i * 2654435761u >> 12) % 1000) / 1000.0f + 0.01f;
     cudaMemcpy(p, h.data(), n * 4, cudaMemcpyHostToDevice);
@@ -29,25 +30,25 @@ int main(int argc, char** argv) {
     float *q = dev(B * 4096), *k = dev(B * 1024), *qn = dev(B * 4096), *kb = dev(B * 1024), *tab = dev(B * 128), *xd = dev(5 * N / 32 * 8);
     float *kr = dev((size_t) 2064 * 1024), *vr = dev((size_t) 2064 * 1024), *lg = dev((size_t) 7 * 106299), *tv = dev(7 * 16), *scr = dev(7 * 64 * 32), *hp = dev(7 * 256);
     uint8_t* xq;
-    cudaMalloc((void**) &xq, 5 * N * 8 + 4096);
+    strata::mem_route::routed_cudaMalloc((void**) &xq, 5 * N * 8 + 4096);
     cudaMemset(xq, 1, 5 * N * 8);
     int32_t *pos, *tok, *outt;
     float* outp;
-    cudaMalloc((void**) &pos, 64);
-    cudaMalloc((void**) &tok, 7 * 16 * 4);
-    cudaMalloc((void**) &outt, 64);
-    cudaMalloc((void**) &outp, 64);
+    strata::mem_route::routed_cudaMalloc((void**) &pos, 64);
+    strata::mem_route::routed_cudaMalloc((void**) &tok, 7 * 16 * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &outt, 64);
+    strata::mem_route::routed_cudaMalloc((void**) &outp, 64);
     int32_t hpos[16] = {100, 101, 102, 103, 104, 105, 106, 107};
     cudaMemcpy(pos, hpos, 64, cudaMemcpyHostToDevice);
     cudaMemset(tok, 0, 7 * 16 * 4);
     uint16_t* cb;
-    cudaMalloc((void**) &cb, (size_t) 1000 * 256 * 2);
+    strata::mem_route::routed_cudaMalloc((void**) &cb, (size_t) 1000 * 256 * 2);
     cudaMemset(cb, 0, (size_t) 1000 * 256 * 2);
     float* part;
-    cudaMalloc((void**) &part, (size_t) kDf2MaxChunks * 8 * 32 * 130 * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &part, (size_t) kDf2MaxChunks * 8 * 32 * 130 * 4);
     cudaMemset(part, 0, (size_t) kDf2MaxChunks * 8 * 32 * 130 * 4);
     uint8_t* w;
-    cudaMalloc((void**) &w, (size_t) 640 * N * 34 / 32);
+    strata::mem_route::routed_cudaMalloc((void**) &w, (size_t) 640 * N * 34 / 32);
     cudaMemset(w, 1, (size_t) 640 * N * 34 / 32);
     float* y = dev(8 * 640);
     cudaEvent_t a, b;

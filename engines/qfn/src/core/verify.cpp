@@ -1,4 +1,5 @@
 // src/core/verify.cpp - see include/strata/core/verify.hpp.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/capture_lock.hpp"
 #include "strata/core/compiled_geo.hpp"
 #include "strata/core/route_window.hpp"
@@ -134,7 +135,7 @@ struct RouteResidentCfg {
         unsigned long long* p = nullptr;
         {
             const OnDevice on(dev);
-            if (cudaMalloc((void**) &p, 8 * sizeof(unsigned long long)) != cudaSuccess ||
+            if (strata::mem_route::routed_cudaMalloc((void**) &p, 8 * sizeof(unsigned long long)) != cudaSuccess ||
                 cudaMemset(p, 0, 8 * sizeof(unsigned long long)) != cudaSuccess) {
                 (void) cudaGetLastError();
                 if (p != nullptr) cudaFree(p);
@@ -481,7 +482,7 @@ bool one_token_self_commit() {
 bool mapped(size_t bytes, void** h, void** d) {
 #if defined(SAGUARO_USE_HIP)
     if (g_coherent) {
-        if (hipHostMalloc(h, bytes, hipHostMallocMapped | hipHostMallocCoherent |
+        if (strata::mem_route::routed_hipHostMalloc(h, bytes, hipHostMallocMapped | hipHostMallocCoherent |
                                         (peer_portable() ? hipHostMallocPortable : 0)) != hipSuccess)
             return false;
         std::memset(*h, 0, bytes);
@@ -826,7 +827,7 @@ bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) 
     }
     if (bias != logit_bias_host_ && !bias.empty()) {
         const size_t bytes = bias.size() * sizeof(float);
-        if ((!logit_bias_device_ && cudaMalloc((void**) &logit_bias_device_, bytes) != cudaSuccess) ||
+        if ((!logit_bias_device_ && strata::mem_route::routed_cudaMalloc((void**) &logit_bias_device_, bytes) != cudaSuccess) ||
             cudaMemcpy(logit_bias_device_, bias.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
             err = "cannot upload logit_bias"; return false;
         }
@@ -838,6 +839,7 @@ bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) 
 
 bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
                     const NativeHead* head, int max_t, std::string& err) {
+    strata::mem_route::Scope scratch_scope{strata::mem_route::Owner::scratch};   // p2-route-allocs (MEM-1): the verifier's step buffers
     g_diag_verifier.store(this);
     diag_verify_fn().store(&diag_active_verifier);
     for (auto& slot : g_live) {
@@ -992,8 +994,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             else tap_mslot_[(size_t) l + 1] = (int) i;
         }
         const size_t nt = whole ? tap_layers_.size() : owned.size();
-        if (cudaMalloc((void**) &tap_dev_, (size_t) T * nt * N * 4) != cudaSuccess ||
-            (tap_path != nullptr && (cudaMalloc((void**) &tap_scratch_, (size_t) HC * N * 4) != cudaSuccess ||
+        if (strata::mem_route::routed_cudaMalloc((void**) &tap_dev_, (size_t) T * nt * N * 4) != cudaSuccess ||
+            (tap_path != nullptr && (strata::mem_route::routed_cudaMalloc((void**) &tap_scratch_, (size_t) HC * N * 4) != cudaSuccess ||
                                      !mapped((size_t) T * nt * N * 4, (void**) &h_tap_, (void**) &m_tap_)))) {
             err = "verify: the DFlash2 tap buffers could not be allocated";
             return false;
@@ -1134,13 +1136,13 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     };
     Bump count;
     carve(count);
-    if (cudaMalloc(&arena_, count.used) != cudaSuccess) {
+    if (strata::mem_route::routed_cudaMalloc(&arena_, count.used) != cudaSuccess) {
         err = "verify: the device arena (" + std::to_string(count.used >> 20) + " MiB) does not fit";
         return false;
     }
     cudaMemset(arena_, 0, count.used);
     if (hflag_out_d_ != nullptr && hcount_d_ == nullptr) {   // the overlapped split's hand-off counter
-        if (cudaMalloc((void**) &hcount_d_, 64) != cudaSuccess) { err = "verify: hand-off counter allocation failed"; return false; }
+        if (strata::mem_route::routed_cudaMalloc((void**) &hcount_d_, 64) != cudaSuccess) { err = "verify: hand-off counter allocation failed"; return false; }
         cudaMemset(hcount_d_, 0, 64);
         if (!mapped(64, (void**) &hdrop_h_, (void**) &hdrop_d_)) { err = "verify: hand-off test word allocation failed"; return false; }
     }
@@ -1166,7 +1168,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     prof_on_ = std::getenv("SAGUARO_VERIFY_PROFILE") != nullptr;
     if (const char* rs = std::getenv("SAGUARO_ROUTE_STATS"); rs != nullptr && rs[0] == '1') {
         const size_t nrs = (size_t) 9 * (size_t) g.n_layers * 8;
-        if (cudaMalloc((void**) &rs_dev_, nrs * 8) == cudaSuccess) {
+        if (strata::mem_route::routed_cudaMalloc((void**) &rs_dev_, nrs * 8) == cudaSuccess) {
             cudaMemset(rs_dev_, 0, nrs * 8);
             rs_on_ = true;
         } else {
@@ -1176,7 +1178,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
     if (prof_on_) {
         const size_t np = (size_t) g.n_layers * kProfPer + 4;
-        if (cudaMalloc((void**) &prof_, np * 8) != cudaSuccess) { prof_on_ = false; prof_ = nullptr; cudaGetLastError(); }
+        if (strata::mem_route::routed_cudaMalloc((void**) &prof_, np * 8) != cudaSuccess) { prof_on_ = false; prof_ = nullptr; cudaGetLastError(); }
         else { cudaMemset(prof_, 0, np * 8); prof_h_.assign(np, 0); }
     }
     Bump real;
@@ -1298,7 +1300,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
     // (halo's STRATA_VERIFY_RESIDENT=1 is this window's all_resident_ graph above, which 0.1.39 has on by default)
     if (g_qfuse() || g_qfuse_hc()) {   // S26: the HC read's q8_1 group counters, zeroed once (each launch leaves them zero)
-        if (cudaMalloc((void**) &qcnt_, sizeof(unsigned) * (size_t) (g.n_embd / 32)) != cudaSuccess ||
+        if (strata::mem_route::routed_cudaMalloc((void**) &qcnt_, sizeof(unsigned) * (size_t) (g.n_embd / 32)) != cudaSuccess ||
             cudaMemset(qcnt_, 0, sizeof(unsigned) * (size_t) (g.n_embd / 32)) != cudaSuccess) {
             cudaGetLastError();
             if (qcnt_) cudaFree(qcnt_);
@@ -1308,9 +1310,9 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     if (all_resident_ || device_plan_) {
         bool ok2 = true;
         if (device_plan_)
-            ok2 = cudaMalloc((void**) &skip_, 64) == cudaSuccess && cudaMemset(skip_, 0, 64) == cudaSuccess;
+            ok2 = strata::mem_route::routed_cudaMalloc((void**) &skip_, 64) == cudaSuccess && cudaMemset(skip_, 0, 64) == cudaSuccess;
         if (ok2 && hits.slot_off != nullptr && hits.n_slots > 0) {
-            ok2 = cudaMalloc((void**) &slot_off_d_, (size_t) hits.n_slots * sizeof(unsigned long long)) == cudaSuccess &&
+            ok2 = strata::mem_route::routed_cudaMalloc((void**) &slot_off_d_, (size_t) hits.n_slots * sizeof(unsigned long long)) == cudaSuccess &&
                   cudaMemcpy(slot_off_d_, hits.slot_off, (size_t) hits.n_slots * sizeof(unsigned long long),
                              cudaMemcpyHostToDevice) == cudaSuccess;
         }
@@ -4039,7 +4041,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         bool judged = false;
         if (sampled && spec_q_ != nullptr && spec_nq_ > 0 && T > 1 && T <= strata::kernels::kVerifyWideMaxT) {   // burst-b1: the wide window's rows
             if (d_spec_ == nullptr &&
-                cudaMalloc((void**) &d_spec_, (size_t) strata::kernels::kVerifyWideMaxT * (1 + strata::core::kSpecQStride) * sizeof(int32_t)) !=
+                strata::mem_route::routed_cudaMalloc((void**) &d_spec_, (size_t) strata::kernels::kVerifyWideMaxT * (1 + strata::core::kSpecQStride) * sizeof(int32_t)) !=
                     cudaSuccess) {
                 (void) cudaGetLastError();
                 d_spec_ = nullptr;
@@ -4386,7 +4388,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
         return false;
     }
     const uint64_t a = ((uint64_t) S * CB * 4 + 255) & ~255ull;
-    if (cudaMalloc(&d, a + (uint64_t) S * std::max<int64_t>(nQ, 1) * TS * 4) != cudaSuccess) {
+    if (strata::mem_route::routed_cudaMalloc(&d, a + (uint64_t) S * std::max<int64_t>(nQ, 1) * TS * 4) != cudaSuccess) {
         err = "verify: the batch buffers do not fit";
         return false;
     }
@@ -5071,7 +5073,7 @@ bool Verifier::reserve_deferred(int n, std::string& err) {
     const size_t bytes = deferred_floats() * sizeof(float);
     while ((int) dsave_.size() < n) {
         void* d = nullptr;
-        if (cudaMalloc(&d, bytes) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaMalloc(&d, bytes) != cudaSuccess) {
             cudaGetLastError();
             err = "verify: the deferred commit buffers do not fit";
             return false;
@@ -5557,7 +5559,7 @@ bool Verifier::capture_all(std::string& err) {
         return false;
     }
     if (prof_on_ && prof_pin_ == nullptr &&
-        cudaHostAlloc((void**) &prof_pin_, prof_h_.size() * 8, cudaHostAllocDefault) != cudaSuccess) {
+        strata::mem_route::routed_cudaHostAlloc((void**) &prof_pin_, prof_h_.size() * 8, cudaHostAllocDefault) != cudaSuccess) {
         prof_pin_ = nullptr;   // the pipelined windows go unprofiled
         cudaGetLastError();
     }

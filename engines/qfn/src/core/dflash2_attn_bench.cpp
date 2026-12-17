@@ -1,6 +1,7 @@
 // src/core/dflash2_attn_bench.cpp - the drafter's attention (kernels/dflash2.hpp df2_attention) on random K/V: time per call and GB/s of K/V read.
 //
 //     dflash2_attn_bench [iters] [context]
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/dflash2.hpp"
 
 #include <cuda_runtime.h>
@@ -17,16 +18,16 @@ int main(int argc, char** argv) {
     using namespace strata::kernels;
     float *q, *kr, *vr, *kb, *vb, *part, *out;
     int32_t* pos;
-    cudaMalloc((void**) &q, 8 * 32 * 128 * 4);
-    cudaMalloc((void**) &kr, (size_t) ring * 1024 * 4);
-    cudaMalloc((void**) &vr, (size_t) ring * 1024 * 4);
-    cudaMalloc((void**) &kb, 8 * 1024 * 4);
-    cudaMalloc((void**) &vb, 8 * 1024 * 4);
-    cudaMalloc((void**) &part, (size_t) kDf2MaxChunks * 8 * 32 * 130 * 4);
-    cudaMalloc((void**) &out, 8 * 32 * 128 * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &q, 8 * 32 * 128 * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &kr, (size_t) ring * 1024 * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &vr, (size_t) ring * 1024 * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &kb, 8 * 1024 * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &vb, 8 * 1024 * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &part, (size_t) kDf2MaxChunks * 8 * 32 * 130 * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &out, 8 * 32 * 128 * 4);
     float* xdb;
-    cudaMalloc((void**) &xdb, 8 * 128 * 4);
-    cudaMalloc((void**) &pos, 4);
+    strata::mem_route::routed_cudaMalloc((void**) &xdb, 8 * 128 * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &pos, 4);
     std::vector<float> h((size_t) ring * 1024);
     for (size_t i = 0; i < h.size(); ++i) h[i] = (float) ((int) (i * 2654435761u >> 20) % 2001 - 1000) / 1000.0f;
     cudaMemcpy(kr, h.data(), h.size() * 4, cudaMemcpyHostToDevice);

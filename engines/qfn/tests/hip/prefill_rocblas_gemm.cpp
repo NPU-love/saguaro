@@ -4,6 +4,7 @@
 // first two shapes, at their token bucket and at a smaller odd T that resolves to the same row.  Like the hipBLASLt
 // test it does not check that rocBLAS ran the table's solution: an id the library refuses falls back to the default
 // kernel and the test still passes; SAGUARO_ROCBLAS_VERBOSE=1 prints the "tuned_launches=... fallbacks=..." summary.
+#include "strata/core/mem_route.hpp"
 #include <cuda_runtime.h>
 #include <hip/hip_fp16.h>
 #include <hipblas/hipblas.h>
@@ -43,8 +44,8 @@ namespace {
 
 struct DeviceBuffer {
     void* p = nullptr;
-    explicit DeviceBuffer(size_t bytes) { if (bytes) HIP_CHECK(hipMalloc(&p, bytes)); }
-    ~DeviceBuffer() { if (p) (void) hipFree(p); }
+    explicit DeviceBuffer(size_t bytes) { if (bytes) HIP_CHECK(strata::mem_route::routed_hipMalloc(&p, bytes)); }
+    ~DeviceBuffer() { if (p) (void) strata::mem_route::routed_hipFree(p); }
     DeviceBuffer(const DeviceBuffer&) = delete;
     DeviceBuffer& operator=(const DeviceBuffer&) = delete;
 };

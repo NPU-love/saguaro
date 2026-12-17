@@ -8,6 +8,7 @@
 // path's shapes: the hyper-connection down / up projections, the router and indexer rows, the PLE value matrix, a T
 // large enough to slice the activations, beta = 1 accumulation (the bf16x2 low parts) and an output row stride wider
 // than N.  --bench adds the time of each against the cuBLAS BF16 product.
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/gemm.hpp"
 
 #include <cublas_v2.h>
@@ -85,9 +86,9 @@ int main(int argc, char** argv) {
         uint16_t *dx = nullptr, *dxlo = nullptr, *dw = nullptr;
         float *dy = nullptr, *dr = nullptr;
         const size_t ybytes = (size_t) (s.T * ldy) * 4;
-        bool ok = ok_or(cudaMalloc((void**) &dx, x.size() * 2), "x") && ok_or(cudaMalloc((void**) &dxlo, x.size() * 2), "xlo") &&
-                  ok_or(cudaMalloc((void**) &dw, w.size() * 2), "w") && ok_or(cudaMalloc((void**) &dy, ybytes), "y") &&
-                  ok_or(cudaMalloc((void**) &dr, ybytes), "ref");
+        bool ok = ok_or(strata::mem_route::routed_cudaMalloc((void**) &dx, x.size() * 2), "x") && ok_or(strata::mem_route::routed_cudaMalloc((void**) &dxlo, x.size() * 2), "xlo") &&
+                  ok_or(strata::mem_route::routed_cudaMalloc((void**) &dw, w.size() * 2), "w") && ok_or(strata::mem_route::routed_cudaMalloc((void**) &dy, ybytes), "y") &&
+                  ok_or(strata::mem_route::routed_cudaMalloc((void**) &dr, ybytes), "ref");
         if (!ok) return 1;
         cudaMemcpy(dx, x.data(), x.size() * 2, cudaMemcpyHostToDevice);
         cudaMemcpy(dxlo, xlo.data(), xlo.size() * 2, cudaMemcpyHostToDevice);
@@ -146,7 +147,7 @@ int main(int argc, char** argv) {
             std::printf("      bench: Gemm::bf16 %9.1f us   cuBLAS BF16 %9.1f us   (%.2fx)\n", us_gemm, us_ref,
                         us_ref / us_gemm);
         }
-        cudaFree(dx); cudaFree(dxlo); cudaFree(dw); cudaFree(dy); cudaFree(dr);
+        strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dxlo); strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dy); strata::mem_route::routed_cudaFree(dr);
     }
     cublasDestroy(h);
     cudaStreamDestroy(st);

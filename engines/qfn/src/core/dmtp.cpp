@@ -1,5 +1,6 @@
 // src/core/dmtp.cpp - see include/strata/core/dmtp.hpp.  The loader's JSON / safetensors reading and the BF16 -> Q8_0 rounding come from
 // the parked q36 port (saguaro/opus-qwen4-dflash q36_dflash_load.cpp); the round's structure is QFN's Dflash2Drafter.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/dmtp.hpp"
 #include "strata/core/devnotes.hpp"
 
@@ -33,7 +34,7 @@ using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
 bool mapped(size_t bytes, void** h, void** d) {
-    if (cudaHostAlloc(h, bytes, cudaHostAllocMapped) != cudaSuccess) return false;
+    if (strata::mem_route::routed_cudaHostAlloc(h, bytes, cudaHostAllocMapped) != cudaSuccess) return false;
     std::memset(*h, 0, bytes);
     return cudaHostGetDevicePointer(d, *h, 0) == cudaSuccess;
 }
@@ -262,15 +263,15 @@ DmtpDrafter::~DmtpDrafter() {
     if (cs_) cudaStreamSynchronize(cs_);
     for (cudaGraphExec_t& e : exec_)
         if (e) cudaGraphExecDestroy(e);
-    auto fr = [](void* p) { if (p) cudaFree(p); };
+    auto fr = [](void* p) { if (p) strata::mem_route::routed_cudaFree(p); };
     fr(blob_); fr(d_meta_); fr(xq_); fr(xqp_); fr(xdp_); fr(rt_ctx_); fr(rt_blk_);
     for (int l = 0; l < kMaxLayers; ++l) { fr(kring_[l]); fr(vring_[l]); }
     float* fs[] = {fcy_, kc_, vc_, hmtp_, rlo_, res_, e_, x_, xn_, lo_, up_, mixed_, dyn_, q_, k_, v_, gate_, qn_, kblk_, ao_, o_, mg_, mu_, part_, fn_,
                    logits_, topval_, hsel_};
     for (float* p : fs) fr(p);
     fr(toptok_); fr(topscratch_);
-    if (h_meta_) cudaFreeHost(h_meta_);
-    if (h_out_) cudaFreeHost(h_out_);
+    if (h_meta_) strata::mem_route::routed_cudaFreeHost(h_meta_);
+    if (h_out_) strata::mem_route::routed_cudaFreeHost(h_out_);
     if (cs_) cudaStreamDestroy(cs_);
     if (ev_a_) cudaEventDestroy(ev_a_);
     if (ev_b_) cudaEventDestroy(ev_b_);
@@ -479,15 +480,15 @@ bool DmtpDrafter::load(const std::string& dir, int device, int full_window, std:
     cudaError_t blob_alloc;
     {
         const strata::core::DeviceNote blob_note("the DMTP drafter's weights", total);
-        blob_alloc = cudaMalloc((void**) &blob_, total);
+        blob_alloc = strata::mem_route::routed_cudaMalloc((void**) &blob_, total);
     }
     if (blob_alloc != cudaSuccess) { err = "dmtp: the drafter's weights do not fit in VRAM (" + std::to_string(total >> 20) + " MiB)"; return false; }
     vram_ += total;
     uint64_t max_bytes = 0;
     for (const Tensor& t : tensors_) max_bytes = std::max(max_bytes, t.bytes);
     uint8_t* tmp = nullptr;
-    if (cudaMalloc((void**) &tmp, max_bytes) != cudaSuccess) { err = "dmtp: upload scratch"; return false; }
-    struct TmpFree { uint8_t* p; ~TmpFree() { cudaFree(p); } } tmp_free{tmp};
+    if (strata::mem_route::routed_cudaMalloc((void**) &tmp, max_bytes) != cudaSuccess) { err = "dmtp: upload scratch"; return false; }
+    struct TmpFree { uint8_t* p; ~TmpFree() { strata::mem_route::routed_cudaFree(p); } } tmp_free{tmp};
     std::vector<uint8_t> blocks;
     for (size_t i = 0; i < prep.size(); ++i) {
         const Prep& p = prep[i];
@@ -522,7 +523,7 @@ bool DmtpDrafter::load(const std::string& dir, int device, int full_window, std:
 bool DmtpDrafter::alloc(std::string& err) {
     auto dev = [&](auto** p, size_t n) {
         using T = std::remove_pointer_t<std::remove_reference_t<decltype(*p)>>;
-        if (cudaMalloc((void**) p, n * sizeof(T)) != cudaSuccess) return false;
+        if (strata::mem_route::routed_cudaMalloc((void**) p, n * sizeof(T)) != cudaSuccess) return false;
         vram_ += n * sizeof(T);
         cudaMemset(*p, 0, n * sizeof(T));
         return true;
@@ -563,8 +564,8 @@ bool DmtpDrafter::bind(EmbedFn embed, const void* head_w, int head_type, int64_t
     n_dvocab_ = head_rows;
     dvocab_ = vocab_dev;
     if ((n_dvocab_ + kernels::kDf2TopBlocks - 1) / kernels::kDf2TopBlocks > 4096) { err = "dmtp: the head has too many rows for the top-k"; return false; }
-    if (logits_) { cudaFree(logits_); logits_ = nullptr; }
-    if (cudaMalloc((void**) &logits_, (size_t) kTail * (size_t) n_dvocab_ * 4) != cudaSuccess) { err = "dmtp: the draft logits do not fit"; return false; }
+    if (logits_) { strata::mem_route::routed_cudaFree(logits_); logits_ = nullptr; }
+    if (strata::mem_route::routed_cudaMalloc((void**) &logits_, (size_t) kTail * (size_t) n_dvocab_ * 4) != cudaSuccess) { err = "dmtp: the draft logits do not fit"; return false; }
     vram_ += (uint64_t) kTail * (uint64_t) n_dvocab_ * 4;
     bound_ = true;
     return true;

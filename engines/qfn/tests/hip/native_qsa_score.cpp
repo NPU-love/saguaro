@@ -1,4 +1,5 @@
 // Device parity for the scalar HIP implementation of the optional native QSA scorer.
+#include "strata/core/mem_route.hpp"
 #include <hip/hip_runtime.h>
 #include "strata/kernels/native_qsa_score.hpp"
 
@@ -57,11 +58,11 @@ int main() {
 
     float *device_pooled = nullptr, *device_query = nullptr, *device_bias = nullptr, *device_scores = nullptr;
     int32_t* device_step = nullptr;
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_pooled), pooled.size() * sizeof(float)));
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_query), query.size() * sizeof(float)));
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_bias), bias.size() * sizeof(float)));
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_scores), scores.size() * sizeof(float)));
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_step), sizeof(step)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_pooled), pooled.size() * sizeof(float)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_query), query.size() * sizeof(float)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_bias), bias.size() * sizeof(float)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_scores), scores.size() * sizeof(float)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_step), sizeof(step)));
     CHECK(hipMemcpy(device_pooled, pooled.data(), pooled.size() * sizeof(float), hipMemcpyHostToDevice));
     CHECK(hipMemcpy(device_query, query.data(), query.size() * sizeof(float), hipMemcpyHostToDevice));
     CHECK(hipMemcpy(device_bias, bias.data(), bias.size() * sizeof(float), hipMemcpyHostToDevice));
@@ -84,11 +85,11 @@ int main() {
     }
 
     CHECK(hipStreamDestroy(stream));
-    CHECK(hipFree(device_step));
-    CHECK(hipFree(device_scores));
-    CHECK(hipFree(device_bias));
-    CHECK(hipFree(device_query));
-    CHECK(hipFree(device_pooled));
+    CHECK(strata::mem_route::routed_hipFree(device_step));
+    CHECK(strata::mem_route::routed_hipFree(device_scores));
+    CHECK(strata::mem_route::routed_hipFree(device_bias));
+    CHECK(strata::mem_route::routed_hipFree(device_query));
+    CHECK(strata::mem_route::routed_hipFree(device_pooled));
     if (!ok) return 1;
     std::puts("native QSA HIP scalar parity OK: FMA order, per-head ReLU, bias, partial tail and padding");
     return 0;

@@ -28,6 +28,7 @@
 // reported as that coincidence rather than skipped.  The control needs a row long enough for the two layouts to
 // group blocks differently: IQ4_XS takes 16 blocks per iteration with 4 warps and 8 with 2, so at n_in = 2048 (8
 // blocks of 256) each thread holds at most one block in both layouts and they coincide; its case uses n_in = 4096.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 
@@ -121,9 +122,9 @@ long long compare(const Case& c, int T, cudaStream_t s, long long& nonfinite, lo
     float* dmulti = nullptr;
     float* dsingle = nullptr;
     const std::size_t ybytes = (std::size_t) T * c.n_out * 4;
-    if (!ck(cudaMalloc(&dw, wbytes), "malloc w") || !ck(cudaMalloc(&xq, qall), "malloc xq") ||
-        !ck(cudaMalloc(&dx, x.size() * 4), "malloc x") || !ck(cudaMalloc(&dmulti, ybytes), "malloc multi") ||
-        !ck(cudaMalloc(&dsingle, ybytes), "malloc single"))
+    if (!ck(strata::mem_route::routed_cudaMalloc(&dw, wbytes), "malloc w") || !ck(strata::mem_route::routed_cudaMalloc(&xq, qall), "malloc xq") ||
+        !ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4), "malloc x") || !ck(strata::mem_route::routed_cudaMalloc(&dmulti, ybytes), "malloc multi") ||
+        !ck(strata::mem_route::routed_cudaMalloc(&dsingle, ybytes), "malloc single"))
         return -1;
     if (!ck(cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice), "copy w") ||
         !ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "copy x"))
@@ -163,7 +164,7 @@ long long compare(const Case& c, int T, cudaStream_t s, long long& nonfinite, lo
             if (both_finite) ++diff_finite;
         }
     }
-    cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(dmulti); cudaFree(dsingle);
+    strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(xq); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dmulti); strata::mem_route::routed_cudaFree(dsingle);
     ran = true;
     return diff;
 }
@@ -237,9 +238,9 @@ int q8g_sweep(cudaStream_t s) {
         void *dw = nullptr, *xq = nullptr;
         float *dx = nullptr, *ya = nullptr, *yb = nullptr;
         const std::size_t ybytes = (std::size_t) Tmax * sh.n_out * 4;
-        if (!ck(cudaMalloc(&dw, wbytes), "malloc w") || !ck(cudaMalloc(&xq, K::native_q8_1_bytes(sh.n_in, Tmax)), "malloc xq") ||
-            !ck(cudaMalloc(&dx, x.size() * 4), "malloc x") || !ck(cudaMalloc(&ya, ybytes), "malloc ya") ||
-            !ck(cudaMalloc(&yb, ybytes), "malloc yb"))
+        if (!ck(strata::mem_route::routed_cudaMalloc(&dw, wbytes), "malloc w") || !ck(strata::mem_route::routed_cudaMalloc(&xq, K::native_q8_1_bytes(sh.n_in, Tmax)), "malloc xq") ||
+            !ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4), "malloc x") || !ck(strata::mem_route::routed_cudaMalloc(&ya, ybytes), "malloc ya") ||
+            !ck(strata::mem_route::routed_cudaMalloc(&yb, ybytes), "malloc yb"))
             return 1;
         ck(cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice), "copy w");
         ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "copy x");
@@ -276,7 +277,7 @@ int q8g_sweep(cudaStream_t s) {
                             ok ? "ok" : "FAIL");
                 if (!ok) ++bad;
             }
-        cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(ya); cudaFree(yb);
+        strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(xq); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(ya); strata::mem_route::routed_cudaFree(yb);
     }
     if (ran == 0) { std::printf("SAGUARO_SM75_Q8G: the kernel never ran\n"); ++bad; }
     std::printf("SAGUARO_SM75_Q8G: %d calls compared, %d differ or are non-finite\n", ran, bad);

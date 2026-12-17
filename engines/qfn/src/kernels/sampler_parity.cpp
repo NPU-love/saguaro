@@ -8,6 +8,7 @@
 // So this builds a fixture where that happens, computes the greedy pick under BOTH orders, and requires them to
 // DIFFER - then requires the kernel to agree with the specified one.  Without the first half, the test would
 // pass against either order.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/sampler.hpp"
 
 #include <cuda_runtime.h>
@@ -105,15 +106,15 @@ int run(const char* name, const std::vector<float>& logits, int n_tokens, const 
         const std::vector<int>& want, const std::vector<int>& hist = {}, int hist_len = 0) {
     float* d_l = nullptr;
     int* d_o = nullptr;
-    check(cudaMalloc(&d_l, logits.size() * sizeof(float)), "malloc logits");
-    check(cudaMalloc(&d_o, (size_t) n_tokens * sizeof(int)), "malloc out");
+    check(strata::mem_route::routed_cudaMalloc(&d_l, logits.size() * sizeof(float)), "malloc logits");
+    check(strata::mem_route::routed_cudaMalloc(&d_o, (size_t) n_tokens * sizeof(int)), "malloc out");
     check(cudaMemcpy(d_l, logits.data(), logits.size() * sizeof(float), cudaMemcpyHostToDevice), "copy");
     // -1 in every output slot first: a row the kernel leaves unwritten can never match (a verify window reads
     // every row, so "no output" is a wrong answer, not a skipped one)
     check(cudaMemset(d_o, 0xFF, (size_t) n_tokens * sizeof(int)), "fill out");
     int* d_h = nullptr;
     if (hist_len > 0) {
-        check(cudaMalloc(&d_h, hist.size() * sizeof(int)), "malloc hist");
+        check(strata::mem_route::routed_cudaMalloc(&d_h, hist.size() * sizeof(int)), "malloc hist");
         check(cudaMemcpy(d_h, hist.data(), hist.size() * sizeof(int), cudaMemcpyHostToDevice), "copy hist");
     }
     strata::kernels::sample_tokens(d_l, n_tokens, (int) (logits.size() / n_tokens), d_h, hist_len, p, d_o,
@@ -125,9 +126,9 @@ int run(const char* name, const std::vector<float>& logits, int n_tokens, const 
     std::printf("  %-34s %s (%d of %d differ)", name, bad ? "*** WRONG ***" : "matches", bad, n_tokens);
     if (bad) std::printf("   first: want %d got %d", want[0], got[0]);
     std::printf("\n");
-    cudaFree(d_l);
-    cudaFree(d_o);
-    if (d_h) cudaFree(d_h);
+    strata::mem_route::routed_cudaFree(d_l);
+    strata::mem_route::routed_cudaFree(d_o);
+    if (d_h) strata::mem_route::routed_cudaFree(d_h);
     return bad;
 }
 
@@ -384,20 +385,20 @@ struct DeviceRows {
     int n_tokens = 0, nv = 0, hist_len = 0;
     DeviceRows(const std::vector<float>& logits, int n_tokens_, const std::vector<int>& hist, int hist_len_)
         : n_tokens(n_tokens_), nv((int) (logits.size() / (size_t) n_tokens_)), hist_len(hist_len_) {
-        check(cudaMalloc(&l, logits.size() * sizeof(float)), "malloc logits");
-        check(cudaMalloc(&o, (size_t) n_tokens * sizeof(int)), "malloc out");
+        check(strata::mem_route::routed_cudaMalloc(&l, logits.size() * sizeof(float)), "malloc logits");
+        check(strata::mem_route::routed_cudaMalloc(&o, (size_t) n_tokens * sizeof(int)), "malloc out");
         check(cudaMemcpy(l, logits.data(), logits.size() * sizeof(float), cudaMemcpyHostToDevice), "copy");
         if (hist_len > 0) {
-            check(cudaMalloc(&h, hist.size() * sizeof(int)), "malloc hist");
+            check(strata::mem_route::routed_cudaMalloc(&h, hist.size() * sizeof(int)), "malloc hist");
             check(cudaMemcpy(h, hist.data(), hist.size() * sizeof(int), cudaMemcpyHostToDevice), "copy hist");
         }
     }
     DeviceRows(const DeviceRows&) = delete;
     DeviceRows& operator=(const DeviceRows&) = delete;
     ~DeviceRows() {
-        cudaFree(l);
-        cudaFree(o);
-        if (h) cudaFree(h);
+        strata::mem_route::routed_cudaFree(l);
+        strata::mem_route::routed_cudaFree(o);
+        if (h) strata::mem_route::routed_cudaFree(h);
     }
     std::vector<int> sample(const strata::kernels::SamplerParams& p, cudaStream_t stream) {
         check(cudaMemset(o, 0xFF, (size_t) n_tokens * sizeof(int)), "fill out");
@@ -429,8 +430,8 @@ void bench_sampled() {
         for (auto& v : l) v = g(rng);
         float* d_l = nullptr;
         int* d_o = nullptr;
-        check(cudaMalloc(&d_l, l.size() * sizeof(float)), "bench logits");
-        check(cudaMalloc(&d_o, (size_t) T * sizeof(int)), "bench out");
+        check(strata::mem_route::routed_cudaMalloc(&d_l, l.size() * sizeof(float)), "bench logits");
+        check(strata::mem_route::routed_cudaMalloc(&d_o, (size_t) T * sizeof(int)), "bench out");
         check(cudaMemcpy(d_l, l.data(), l.size() * sizeof(float), cudaMemcpyHostToDevice), "bench copy");
         for (int k : {20, 64}) {
             strata::kernels::SamplerParams p;
@@ -455,8 +456,8 @@ void bench_sampled() {
             cudaEventDestroy(e0);
             cudaEventDestroy(e1);
         }
-        cudaFree(d_l);
-        cudaFree(d_o);
+        strata::mem_route::routed_cudaFree(d_l);
+        strata::mem_route::routed_cudaFree(d_o);
     }
     cudaStreamDestroy(s);
 }
@@ -498,7 +499,7 @@ int main(int argc, char** argv) {
         for (int t = 0; t < NT; ++t)
             for (int v = 0; v < NV; ++v) adjusted[t * NV + v] += bias[v];
         float* db = nullptr;
-        check(cudaMalloc(&db, NV * sizeof(float)), "bias malloc");
+        check(strata::mem_route::routed_cudaMalloc(&db, NV * sizeof(float)), "bias malloc");
         check(cudaMemcpy(db, bias.data(), NV * sizeof(float), cudaMemcpyHostToDevice), "bias upload");
         std::vector<int> hist(NT * 4, 7);
         DeviceRows raw(l, NT, hist, 4), expected(adjusted, NT, hist, 4);
@@ -521,15 +522,15 @@ int main(int argc, char** argv) {
         const int vocab = 248320;
         std::vector<float> large(vocab, 100), bans(vocab, -std::numeric_limits<float>::infinity());
         bans[109266] = 0; large[109266] = -50;
-        cudaFree(db);
-        check(cudaMalloc(&db, vocab * sizeof(float)), "large bias malloc");
+        strata::mem_route::routed_cudaFree(db);
+        check(strata::mem_route::routed_cudaMalloc(&db, vocab * sizeof(float)), "large bias malloc");
         check(cudaMemcpy(db, bans.data(), bans.size() * sizeof(float), cudaMemcpyHostToDevice), "large bias upload");
         DeviceRows many(large, 1, {}, 0);
         for (bool greedy : {true, false}) {
             strata::kernels::SamplerParams p; p.greedy = greedy; p.logit_bias = db;
             if (many.sample(p, nullptr) != std::vector<int>{109266}) ++bad;
         }
-        cudaFree(db);
+        strata::mem_route::routed_cudaFree(db);
     }
 
     // ---- fixture 1: plain greedy.  top_k = 0 (disabled), top_p = 1 (disabled), T = 1 -> argmax.
@@ -592,9 +593,9 @@ int main(int argc, char** argv) {
         std::vector<int> wa((size_t) NT);
         for (int t = 0; t < NT; ++t) wa[(size_t) t] = reference_pick({l.begin() + (size_t) t * NV, l.begin() + (size_t) (t + 1) * NV}, a, false);
         float* d_l = nullptr; int *d_a = nullptr, *d_b = nullptr;
-        check(cudaMalloc(&d_l, l.size() * sizeof(float)), "m1");
-        check(cudaMalloc(&d_a, (size_t) NT * sizeof(int)), "m2");
-        check(cudaMalloc(&d_b, (size_t) NT * sizeof(int)), "m3");
+        check(strata::mem_route::routed_cudaMalloc(&d_l, l.size() * sizeof(float)), "m1");
+        check(strata::mem_route::routed_cudaMalloc(&d_a, (size_t) NT * sizeof(int)), "m2");
+        check(strata::mem_route::routed_cudaMalloc(&d_b, (size_t) NT * sizeof(int)), "m3");
         check(cudaMemcpy(d_l, l.data(), l.size() * sizeof(float), cudaMemcpyHostToDevice), "c1");
         strata::kernels::sample_tokens(d_l, NT, NV, nullptr, 0, a, d_a, nullptr);
         strata::kernels::sample_tokens(d_l, NT, NV, nullptr, 0, b, d_b, nullptr);
@@ -610,7 +611,7 @@ int main(int argc, char** argv) {
                     "greedy ignores the seed", (!mismatch && !wrong) ? "matches" : "*** WRONG ***", mismatch,
                     wrong);
         bad += mismatch + wrong;
-        cudaFree(d_l); cudaFree(d_a); cudaFree(d_b);
+        strata::mem_route::routed_cudaFree(d_l); strata::mem_route::routed_cudaFree(d_a); strata::mem_route::routed_cudaFree(d_b);
     }
 
 
@@ -1080,8 +1081,8 @@ int main(int argc, char** argv) {
         std::vector<float> uniform(count * vocab, 0.0f);
         float* input = nullptr;
         int* output = nullptr;
-        check(cudaMalloc(&input, uniform.size() * sizeof(float)), "counter logits");
-        check(cudaMalloc(&output, count * sizeof(int)), "counter output");
+        check(strata::mem_route::routed_cudaMalloc(&input, uniform.size() * sizeof(float)), "counter logits");
+        check(strata::mem_route::routed_cudaMalloc(&output, count * sizeof(int)), "counter output");
         check(cudaMemcpy(input, uniform.data(), uniform.size() * sizeof(float), cudaMemcpyHostToDevice), "counter upload");
         strata::kernels::SamplerParams p;
         p.top_k = vocab; p.top_p = 1.0f; p.seed = 123; p.counter = (uint64_t(1) << 32) + 7;
@@ -1100,7 +1101,7 @@ int main(int argc, char** argv) {
         const bool valid = batch == singles && batch == repeated && varies;
         std::printf("  sampler draw counter segmentation/repeat: %s\n", valid ? "PASS" : "FAIL");
         bad += !valid;
-        cudaFree(input); cudaFree(output);
+        strata::mem_route::routed_cudaFree(input); strata::mem_route::routed_cudaFree(output);
     }
 
     // ---- fixture 16: THE WHOLE top_k LIST, POSITION BY POSITION, UNDER TIES.  A pick shows the list

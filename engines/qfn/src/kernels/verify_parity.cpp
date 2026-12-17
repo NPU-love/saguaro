@@ -4,6 +4,7 @@
 // accepted exactly when greedy decode would have produced them), so every kernel here is checked against the
 // one it stands in for, on random inputs that include -0.0, denormals, NaN, -inf and large values.  The tests
 // follow eddoursul's fork (MIT; verify_parity.cpp), ported to this tree's kernels.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/sampler.hpp"
 #include "strata/kernels/verify_kernels.hpp"
 
@@ -35,7 +36,7 @@ void check(cudaError_t e, const char* what) {
 
 template <typename T> T* dev(size_t n) {
     T* p = nullptr;
-    check(cudaMalloc(&p, n * sizeof(T)), "cudaMalloc");
+    check(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T)), "cudaMalloc");
     return p;
 }
 template <typename T> void up(T* d, const std::vector<T>& h) {
@@ -97,11 +98,11 @@ int test_argmax(std::mt19937& rng, cudaStream_t s) {
                         ++bad;
                     }
             }
-            cudaFree(d_l); cudaFree(d_ref); cudaFree(d_out); cudaFree(d_p1); cudaFree(d_p2);
+            strata::mem_route::routed_cudaFree(d_l); strata::mem_route::routed_cudaFree(d_ref); strata::mem_route::routed_cudaFree(d_out); strata::mem_route::routed_cudaFree(d_p1); strata::mem_route::routed_cudaFree(d_p2);
         }
     }
-    cudaFree(sa);
-    cudaFree(st);
+    strata::mem_route::routed_cudaFree(sa);
+    strata::mem_route::routed_cudaFree(st);
     std::printf("argmax_rows, row_top_prob_split: %s\n",
                 bad ? "MISMATCH" : "bitwise equal to the one-block kernels (ties, NaN, -inf, 1-8 rows on one scratch)");
     return bad;

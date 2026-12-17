@@ -1,5 +1,6 @@
 // Exact multi-row BF16/F32 GEMV checks against independent single-row calls.
 // Run with SAGUARO_MMVF_ROWS=1; synthetic data, no model or private prompts.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
 #include <cuda_runtime.h>
 #include <cstdint>
@@ -14,7 +15,7 @@ static void ck(cudaError_t e) {
     if (e != cudaSuccess) { std::fprintf(stderr, "%s\n", cudaGetErrorString(e)); std::exit(2); }
 }
 template<class T> static T* alloc(size_t n) {
-    T* p = nullptr; ck(cudaMalloc(&p, n * sizeof(T))); return p;
+    T* p = nullptr; ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T))); return p;
 }
 int main() {
     const char* flag = std::getenv("SAGUARO_MMVF_ROWS");
@@ -67,7 +68,7 @@ int main() {
         if (fused) { ck(cudaStreamSynchronize(s)); compare(ref,got,count); compare(aref,aux,(size_t)nt*3); }
         if (fused != (nt >= 2 && no >= 64)) { std::printf("FAIL eligibility\n"); ++mismatches; }
         ck(cudaGraphExecDestroy(exec)); ck(cudaGraphDestroy(graph));
-        ck(cudaFree(dx)); ck(cudaFree(dw)); ck(cudaFree(ref)); ck(cudaFree(got)); ck(cudaFree(aux)); ck(cudaFree(aref));
+        ck(strata::mem_route::routed_cudaFree(dx)); ck(strata::mem_route::routed_cudaFree(dw)); ck(strata::mem_route::routed_cudaFree(ref)); ck(strata::mem_route::routed_cudaFree(got)); ck(strata::mem_route::routed_cudaFree(aux)); ck(strata::mem_route::routed_cudaFree(aref));
         ++cases;
     }
     ck(cudaStreamDestroy(s));

@@ -9,6 +9,7 @@
 //      fixed without being fixed.
 //   3. The measured size of that difference is reported, so the number in the state file is one this test
 //      produces rather than one quoted from elsewhere.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/quantize_act.hpp"
 #include "strata/kernels/s_gemv.hpp"
 #include "strata/kernels/s2_gemv_q8.hpp"
@@ -57,12 +58,12 @@ int main(int argc, char** argv) {
     uint8_t* d_act = nullptr;
     uint8_t* d_codes = nullptr;
     float *d_scales = nullptr, *d_y_fp16 = nullptr, *d_y_q8 = nullptr;
-    check(cudaMalloc(&d_x, (size_t) n_in * sizeof(float)), "m x");
-    check(cudaMalloc(&d_act, (size_t) (n_in / 32) * 34), "m act");
-    check(cudaMalloc(&d_codes, codes.size()), "m codes");
-    check(cudaMalloc(&d_scales, scales.size() * sizeof(float)), "m scales");
-    check(cudaMalloc(&d_y_fp16, (size_t) n_out * sizeof(float)), "m y1");
-    check(cudaMalloc(&d_y_q8, (size_t) n_out * sizeof(float)), "m y2");
+    check(strata::mem_route::routed_cudaMalloc(&d_x, (size_t) n_in * sizeof(float)), "m x");
+    check(strata::mem_route::routed_cudaMalloc(&d_act, (size_t) (n_in / 32) * 34), "m act");
+    check(strata::mem_route::routed_cudaMalloc(&d_codes, codes.size()), "m codes");
+    check(strata::mem_route::routed_cudaMalloc(&d_scales, scales.size() * sizeof(float)), "m scales");
+    check(strata::mem_route::routed_cudaMalloc(&d_y_fp16, (size_t) n_out * sizeof(float)), "m y1");
+    check(strata::mem_route::routed_cudaMalloc(&d_y_q8, (size_t) n_out * sizeof(float)), "m y2");
     check(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "c x");
     check(cudaMemcpy(d_codes, codes.data(), codes.size(), cudaMemcpyHostToDevice), "c codes");
     check(cudaMemcpy(d_scales, scales.data(), scales.size() * sizeof(float), cudaMemcpyHostToDevice), "c scales");
@@ -153,7 +154,7 @@ int main(int argc, char** argv) {
     std::vector<uint16_t> hx((size_t) n_in);
     for (long long i = 0; i < n_in; ++i) hx[(size_t) i] = f32_to_f16(x[(size_t) i]);
     uint16_t* d_hx = nullptr;
-    check(cudaMalloc(&d_hx, hx.size() * sizeof(uint16_t)), "m hx");
+    check(strata::mem_route::routed_cudaMalloc(&d_hx, hx.size() * sizeof(uint16_t)), "m hx");
     check(cudaMemcpy(d_hx, hx.data(), hx.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "c hx");
     strata::kernels::SForm form{2, -1, 64, strata::kernels::Codebook::Affine, false};
     strata::kernels::s_gemv_split(d_hx, d_codes, d_scales, nullptr, d_y_fp16, n_in, n_out, form, tpr);

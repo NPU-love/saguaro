@@ -2,6 +2,7 @@
 // kernel, BITWISE: ids and weights of 65,536 rows of 512 logits - normal rows, rows with many exact ties, near-ties,
 // a wide spread (tiny probabilities), all-equal rows and rows with a NaN - plus the fast kernel forced onto its
 // serial-sum path, and a 256-expert / k=8 geometry. Then the time per single-token call of each.
+#include "strata/core/mem_route.hpp"
 #include <hip/hip_runtime.h>
 #include "strata/kernels/router_top10.hpp"
 
@@ -38,13 +39,13 @@ static int compare(int n_expert, int topk, int rows, unsigned seed) {
     const size_t out = (size_t) rows * topk;
     float *d_l = nullptr, *d_w[3] = {};
     int* d_i[3] = {};
-    CHECK(hipMalloc(&d_l, lg.size() * 4));
+    CHECK(strata::mem_route::routed_hipMalloc(&d_l, lg.size() * 4));
     CHECK(hipMemcpy(d_l, lg.data(), lg.size() * 4, hipMemcpyHostToDevice));
     std::vector<int> ids[3];
     std::vector<float> w[3];
     for (int v = 0; v < 3; ++v) {
-        CHECK(hipMalloc(&d_w[v], out * 4));
-        CHECK(hipMalloc(&d_i[v], out * 4));
+        CHECK(strata::mem_route::routed_hipMalloc(&d_w[v], out * 4));
+        CHECK(strata::mem_route::routed_hipMalloc(&d_i[v], out * 4));
         CHECK(hipMemset(d_w[v], 0x3c, out * 4));   // what an unwritten rank keeps (NaN rows)
         CHECK(hipMemset(d_i[v], 0x11, out * 4));
         if (!k::router_top10_variant(d_l, rows, n_expert, topk, d_i[v], d_w[v], nullptr, v)) {
@@ -87,8 +88,8 @@ static int compare(int n_expert, int topk, int rows, unsigned seed) {
         CHECK(hipEventElapsedTime(&ms, e0, e1));
         std::printf("  %s: %.2f us per single-token call\n", v ? "fast" : "portable", 1000.0f * ms / reps);
     }
-    for (int v = 0; v < 3; ++v) { (void) hipFree(d_w[v]); (void) hipFree(d_i[v]); }
-    (void) hipFree(d_l);
+    for (int v = 0; v < 3; ++v) { (void) strata::mem_route::routed_hipFree(d_w[v]); (void) strata::mem_route::routed_hipFree(d_i[v]); }
+    (void) strata::mem_route::routed_hipFree(d_l);
     return fails;
 }
 

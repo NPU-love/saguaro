@@ -4,6 +4,7 @@
 // Cells land at scattered positions through a non-identity page table; the K/V rows are random with small, large and
 // all-zero groups. Three layouts: INT8 K and V, Q4_0 K and V, and the K8V4 hybrid's folded call (the K pool passed as
 // both halves, one plane). GPU, synthetic, no model.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
 #include "strata/kernels/qsa.hpp"
@@ -30,7 +31,7 @@ void ck(cudaError_t e, const char* w) {
 template <typename T>
 T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 64), "memset");
     return p;
 }
@@ -125,7 +126,7 @@ int main() {
                     ++g_fail;
                 }
             }
-            cudaFree(d_k); cudaFree(d_v); cudaFree(d_step);
+            strata::mem_route::routed_cudaFree(d_k); strata::mem_route::routed_cudaFree(d_v); strata::mem_route::routed_cudaFree(d_step);
         }
     }
     std::printf("kv_steps: %d checks, %d failures\n", total_cases, g_fail);

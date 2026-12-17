@@ -1,4 +1,5 @@
 // src/prefill/gemm.cu - see include/strata/prefill/gemm.hpp.
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/gemm.hpp"
 #include "strata/prefill/gemm_autotune.hpp"
 #include "strata/kernels/dequant_bf16.hpp"
@@ -723,14 +724,14 @@ std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
     // fails (rocblas_status_internal_error) although the index is valid.  One tiny default product opens it.
     {
         uint16_t* tiny = nullptr;
-        if (hipMalloc(&tiny, 4 * 64 * 64 * 2) == hipSuccess) {
+        if (strata::mem_route::routed_hipMalloc(&tiny, 4 * 64 * 64 * 2) == hipSuccess) {
             const float one = 1.0f, zero = 0.0f;
             (void) rocblas_gemm_ex(state->handle, rocblas_operation_transpose, rocblas_operation_none, 64, 64, 64, &one,
                                    tiny, rocblas_datatype_f16_r, 64, tiny + 64 * 64, rocblas_datatype_f16_r, 64, &zero,
                                    tiny + 2 * 64 * 64, rocblas_datatype_f16_r, 128, tiny + 2 * 64 * 64,
                                    rocblas_datatype_f16_r, 128, rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0);
             (void) hipStreamSynchronize((hipStream_t) stream);
-            (void) hipFree(tiny);
+            (void) strata::mem_route::routed_hipFree(tiny);
         }
     }
     size_t tuned_rows = 0;
@@ -840,7 +841,7 @@ namespace {
 bool grow(uint16_t*& p, int64_t& have, int64_t want, std::vector<void*>& retired) {   // `have`, `want`: 2-byte elements
     if (have >= want) return true;
     uint16_t* q = nullptr;
-    if (cudaMalloc((void**) &q, (size_t) want * 2) != cudaSuccess) { cudaGetLastError(); return false; }
+    if (strata::mem_route::routed_cudaMalloc((void**) &q, (size_t) want * 2) != cudaSuccess) { cudaGetLastError(); return false; }
     if (p) retired.push_back(p);
     p = q;
     have = want;
@@ -869,7 +870,7 @@ const uint16_t* Gemm::unpad_x(const uint16_t* X, int64_t T, int64_t K, int64_t l
 Gemm::~Gemm() {
 #if defined(SAGUARO_PREFILL_MMQ) && defined(__HIPCC__)
     delete static_cast<strata::prefill::mmq::Context*>(mmq_ctx_);
-    if (mmq_buf_) cudaFree(mmq_buf_);
+    if (mmq_buf_) strata::mem_route::routed_cudaFree(mmq_buf_);
 #endif
 #if defined(__HIPCC__) && defined(SAGUARO_HIPBLASLT_AVAILABLE)
     delete static_cast<HipLtState*>(hipblaslt_state_);
@@ -878,14 +879,14 @@ Gemm::~Gemm() {
     delete static_cast<RocBlasState*>(rocblas_state_);
 #endif
     if (handle_) cublasDestroy((cublasHandle_t) handle_);
-    if (tc_w_) cudaFree(tc_w_);
-    if (tc_x_) cudaFree(tc_x_);
-    if (unpadded_x_) cudaFree(unpadded_x_);
+    if (tc_w_) strata::mem_route::routed_cudaFree(tc_w_);
+    if (tc_x_) strata::mem_route::routed_cudaFree(tc_x_);
+    if (unpadded_x_) strata::mem_route::routed_cudaFree(unpadded_x_);
     release_retired();
-    if (h16_part_) cudaFree(h16_part_);
+    if (h16_part_) strata::mem_route::routed_cudaFree(h16_part_);
     if (!external_) {
-        if (scratch_) cudaFree(scratch_);
-        if (workspace_) cudaFree(workspace_);
+        if (scratch_) strata::mem_route::routed_cudaFree(scratch_);
+        if (workspace_) strata::mem_route::routed_cudaFree(workspace_);
     }
 }
 
@@ -941,7 +942,7 @@ bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {
     note(cublasSetStream(h, (cudaStream_t) stream), "cublasSetStream");
     // A fixed workspace so the handle never allocates on the way (and graphs could capture it later).
     const size_t ws = 32u << 20;
-    if (const cudaError_t e = cudaMalloc(&workspace_, ws); e != cudaSuccess) {
+    if (const cudaError_t e = strata::mem_route::routed_cudaMalloc(&workspace_, ws); e != cudaSuccess) {
         err = std::string("prefill gemm: workspace of 32 MiB: ") + cudaGetErrorString(e);
         return false;
     }
@@ -954,7 +955,7 @@ bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {
     rocblas_state_ = create_rocblas_state(stream).release();
 #endif
     if (scratch_elems > 0) {
-        if (const cudaError_t e = cudaMalloc((void**) &scratch_, (size_t) scratch_elems * 2); e != cudaSuccess) {
+        if (const cudaError_t e = strata::mem_route::routed_cudaMalloc((void**) &scratch_, (size_t) scratch_elems * 2); e != cudaSuccess) {
             err = "prefill gemm: dequant scratch of " + std::to_string(scratch_elems * 2 >> 20) + " MiB: " +
                   cudaGetErrorString(e);
             return false;
@@ -1357,7 +1358,7 @@ bool Gemm::grow_tc(uint16_t*& p, int64_t& have, int64_t want) {
 // Frees the buffers grow() retired.  Only where nothing can be in flight on this Gemm's device that waits for the host:
 // a cudaFree synchronizes the device (stall-132).
 void Gemm::release_retired() {
-    for (void* p : retired_) cudaFree(p);
+    for (void* p : retired_) strata::mem_route::routed_cudaFree(p);
     retired_.clear();
 }
 
@@ -1639,7 +1640,7 @@ bool Gemm::native_mmq(const uint16_t* X, int type, const void* W, float* Y, int6
     const size_t ident_off = up(mmq::q8_bytes(kRows, kMaxK));
     const size_t bounds_off = ident_off + up((size_t) (kRows + mmq::ids_pad()) * 4);   // + the MMQ ids pad (see mmq::ids_pad)
     if (!mmq_buf_) {
-        if (cudaMalloc(&mmq_buf_, bounds_off + 256) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaMalloc(&mmq_buf_, bounds_off + 256) != cudaSuccess) {
             cudaGetLastError();
             mmq_failed_ = true;
             return false;
@@ -1831,13 +1832,13 @@ struct SweepBuffers {
     float* x32 = nullptr;                      // the FP32 route's conversion targets
     float* w32 = nullptr;
     ~SweepBuffers() {
-        if (x) cudaFree(x);
-        if (w) cudaFree(w);
-        if (y) cudaFree(y);
-        if (x16) cudaFree(x16);
-        if (w16) cudaFree(w16);
-        if (x32) cudaFree(x32);
-        if (w32) cudaFree(w32);
+        if (x) strata::mem_route::routed_cudaFree(x);
+        if (w) strata::mem_route::routed_cudaFree(w);
+        if (y) strata::mem_route::routed_cudaFree(y);
+        if (x16) strata::mem_route::routed_cudaFree(x16);
+        if (w16) strata::mem_route::routed_cudaFree(w16);
+        if (x32) strata::mem_route::routed_cudaFree(x32);
+        if (w32) strata::mem_route::routed_cudaFree(w32);
     }
 };
 
@@ -1875,14 +1876,14 @@ int autotune_sweep_hip(void* handle_v, void* stream_v) {
     const bool ok = hipblasLtMatmulPreferenceCreate(&pref) == HIPBLAS_STATUS_SUCCESS &&
                     hipblasLtMatmulPreferenceSetAttribute(pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &ws_bytes,
                                                           sizeof(ws_bytes)) == HIPBLAS_STATUS_SUCCESS &&
-                    hipMalloc(&ws, ws_bytes) == hipSuccess && hipEventCreate(&ev0) == hipSuccess &&
+                    strata::mem_route::routed_hipMalloc(&ws, ws_bytes) == hipSuccess && hipEventCreate(&ev0) == hipSuccess &&
                     hipEventCreate(&ev1) == hipSuccess;
     if (!ok) {
         (void) hipGetLastError();
         std::fprintf(stderr, "saguaro prefill: gemm autotune: the sweep's preference / workspace / events could not "
                              "be created; nothing measured\n");
         if (pref) hipblasLtMatmulPreferenceDestroy(pref);
-        if (ws) hipFree(ws);
+        if (ws) strata::mem_route::routed_hipFree(ws);
         if (ev0) hipEventDestroy(ev0);
         if (ev1) hipEventDestroy(ev1);
         hipblasLtDestroy(lt);
@@ -1900,9 +1901,9 @@ int autotune_sweep_hip(void* handle_v, void* stream_v) {
             hx[i] = sweep_pattern_bits((float) ((int) (i % 17) - 8) * 0.125f, bf16);
         for (size_t i = 0; i < hw.size(); ++i)
             hw[i] = sweep_pattern_bits((float) ((int) (i % 13) - 6) * 0.0625f, bf16);
-        if (hipMalloc((void**) &bufs.x, (size_t) t * k * 2) != hipSuccess ||
-            hipMalloc((void**) &bufs.w, (size_t) n * k * 2) != hipSuccess ||
-            hipMalloc((void**) &bufs.y, (size_t) ldy * t * 4) != hipSuccess) {
+        if (strata::mem_route::routed_hipMalloc((void**) &bufs.x, (size_t) t * k * 2) != hipSuccess ||
+            strata::mem_route::routed_hipMalloc((void**) &bufs.w, (size_t) n * k * 2) != hipSuccess ||
+            strata::mem_route::routed_hipMalloc((void**) &bufs.y, (size_t) ldy * t * 4) != hipSuccess) {
             (void) hipGetLastError();
             std::fprintf(stderr, "saguaro prefill: gemm autotune: no GPU memory for the sweep's %lld x %lld at T "
                                  "%lld; shape skipped\n",
@@ -1972,7 +1973,7 @@ int autotune_sweep_hip(void* handle_v, void* stream_v) {
     }
     hipEventDestroy(ev0);
     hipEventDestroy(ev1);
-    hipFree(ws);
+    strata::mem_route::routed_hipFree(ws);
     hipblasLtMatmulPreferenceDestroy(pref);
     hipblasLtDestroy(lt);
     return measured;
@@ -2025,14 +2026,14 @@ int autotune_sweep_cuda(void* handle_v, void* stream_v) {
             hx[i] = sweep_pattern_bits((float) ((int) (i % 17) - 8) * 0.125f, bf16);
         for (size_t i = 0; i < hw.size(); ++i)
             hw[i] = sweep_pattern_bits((float) ((int) (i % 13) - 6) * 0.0625f, bf16);
-        bool oom = cudaMalloc((void**) &bufs.x, (size_t) t * k * 2) != cudaSuccess ||
-                   cudaMalloc((void**) &bufs.w, (size_t) n * k * 2) != cudaSuccess ||
-                   cudaMalloc((void**) &bufs.y, (size_t) ldy * t * 4) != cudaSuccess;
-        if (!oom && need16 && (cudaMalloc((void**) &bufs.w16, (size_t) n * k * 2) != cudaSuccess ||
-                               cudaMalloc((void**) &bufs.x16, (size_t) t * k * 2) != cudaSuccess))
+        bool oom = strata::mem_route::routed_cudaMalloc((void**) &bufs.x, (size_t) t * k * 2) != cudaSuccess ||
+                   strata::mem_route::routed_cudaMalloc((void**) &bufs.w, (size_t) n * k * 2) != cudaSuccess ||
+                   strata::mem_route::routed_cudaMalloc((void**) &bufs.y, (size_t) ldy * t * 4) != cudaSuccess;
+        if (!oom && need16 && (strata::mem_route::routed_cudaMalloc((void**) &bufs.w16, (size_t) n * k * 2) != cudaSuccess ||
+                               strata::mem_route::routed_cudaMalloc((void**) &bufs.x16, (size_t) t * k * 2) != cudaSuccess))
             oom = true;
-        if (!oom && need32 && (cudaMalloc((void**) &bufs.w32, (size_t) n * k * 4) != cudaSuccess ||
-                               cudaMalloc((void**) &bufs.x32, (size_t) t * k * 4) != cudaSuccess))
+        if (!oom && need32 && (strata::mem_route::routed_cudaMalloc((void**) &bufs.w32, (size_t) n * k * 4) != cudaSuccess ||
+                               strata::mem_route::routed_cudaMalloc((void**) &bufs.x32, (size_t) t * k * 4) != cudaSuccess))
             oom = true;
         if (oom) {
             (void) cudaGetLastError();

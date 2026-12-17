@@ -15,6 +15,7 @@
 // native_q8_0_planes_register as the matrix's pointer - native_mmvq_il must decline that key (the interleaved kernel
 // would walk the planes as GGUF Q80Blocks) and give native_mmvq's bits, with the kernel's counter untouched, while a
 // two-copy GGUF key beside it keeps taking the kernel (run_one_copy; the rule's pure half is q8il_one_copy_select_test).
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 
@@ -117,7 +118,7 @@ int run_case(const Case& c, bool bench, cudaStream_t s) {
     const int copies = bench ? (int) std::max<std::size_t>(1, std::min<std::size_t>(24, (192u << 20) / wbytes)) : 1;
     std::vector<void*> dw(copies, nullptr);
     for (int i = 0; i < copies; ++i) {
-        if (!ck(cudaMalloc(&dw[i], wbytes), "malloc w") || !ck(cudaMemcpy(dw[i], w.data(), wbytes, cudaMemcpyHostToDevice), "copy w"))
+        if (!ck(strata::mem_route::routed_cudaMalloc(&dw[i], wbytes), "malloc w") || !ck(cudaMemcpy(dw[i], w.data(), wbytes, cudaMemcpyHostToDevice), "copy w"))
             return 1;
     }
     int bad = 0;
@@ -130,10 +131,10 @@ int run_case(const Case& c, bool bench, cudaStream_t s) {
         void *xq = nullptr, *xil = nullptr;
         float *yref = nullptr, *yil = nullptr;
         const std::size_t ybytes = (std::size_t) T * c.n_out * 4;
-        if (!ck(cudaMalloc(&dx, x.size() * 4), "malloc x") ||
-            !ck(cudaMalloc(&xq, native_q8_1_bytes(c.n_in, T)), "malloc xq") ||
-            !ck(cudaMalloc(&xil, native_q8_1_il_bytes(c.n_in, T)), "malloc xil") ||
-            !ck(cudaMalloc((void**) &yref, ybytes), "malloc yref") || !ck(cudaMalloc((void**) &yil, ybytes), "malloc yil"))
+        if (!ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4), "malloc x") ||
+            !ck(strata::mem_route::routed_cudaMalloc(&xq, native_q8_1_bytes(c.n_in, T)), "malloc xq") ||
+            !ck(strata::mem_route::routed_cudaMalloc(&xil, native_q8_1_il_bytes(c.n_in, T)), "malloc xil") ||
+            !ck(strata::mem_route::routed_cudaMalloc((void**) &yref, ybytes), "malloc yref") || !ck(strata::mem_route::routed_cudaMalloc((void**) &yil, ybytes), "malloc yil"))
             return 1;
         ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "copy x");
         quantize_q8_1_rows(dx, T, c.n_in, xq, s);
@@ -201,9 +202,9 @@ int run_case(const Case& c, bool bench, cudaStream_t s) {
             std::printf("BENCH %-26s T=%d  multi %.1f us | il rows1 %.1f rows2 %.1f rows4 %.1f us\n", c.name, T, best_ref,
                         best_il[1], best_il[2], best_il[4]);
         }
-        cudaFree(dx); cudaFree(xq); cudaFree(xil); cudaFree(yref); cudaFree(yil);
+        strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(xq); strata::mem_route::routed_cudaFree(xil); strata::mem_route::routed_cudaFree(yref); strata::mem_route::routed_cudaFree(yil);
     }
-    for (void* p : dw) cudaFree(p);
+    for (void* p : dw) strata::mem_route::routed_cudaFree(p);
     return bad;
 }
 
@@ -237,12 +238,12 @@ int run_one_copy(const Case& c, cudaStream_t s) {
     std::vector<uint8_t> planes(wbytes);
     native_q8_0_pack_host(w.data(), planes.data(), c.n_in, c.n_out);
     void *dw_gguf = nullptr, *dw_planes = nullptr;
-    if (!ck(cudaMalloc(&dw_gguf, wbytes), "malloc gguf") ||
+    if (!ck(strata::mem_route::routed_cudaMalloc(&dw_gguf, wbytes), "malloc gguf") ||
         !ck(cudaMemcpy(dw_gguf, w.data(), wbytes, cudaMemcpyHostToDevice), "copy gguf") ||
-        !ck(cudaMalloc(&dw_planes, wbytes), "malloc planes") ||
+        !ck(strata::mem_route::routed_cudaMalloc(&dw_planes, wbytes), "malloc planes") ||
         !ck(cudaMemcpy(dw_planes, planes.data(), wbytes, cudaMemcpyHostToDevice), "copy planes")) {
-        cudaFree(dw_gguf);
-        cudaFree(dw_planes);
+        strata::mem_route::routed_cudaFree(dw_gguf);
+        strata::mem_route::routed_cudaFree(dw_planes);
         return 1;
     }
     native_q8_0_planes_register(dw_planes, c.n_in, c.n_out);
@@ -262,15 +263,15 @@ int run_one_copy(const Case& c, cudaStream_t s) {
         void *xq = nullptr, *xil = nullptr;
         float *yref = nullptr, *yil = nullptr;
         const std::size_t ybytes = (std::size_t) T * c.n_out * 4;
-        if (!ck(cudaMalloc(&dx, x.size() * 4), "malloc x") ||
-            !ck(cudaMalloc(&xq, native_q8_1_bytes(c.n_in, T)), "malloc xq") ||
-            !ck(cudaMalloc(&xil, native_q8_1_il_bytes(c.n_in, T)), "malloc xil") ||
-            !ck(cudaMalloc((void**) &yref, ybytes), "malloc yref") || !ck(cudaMalloc((void**) &yil, ybytes), "malloc yil")) {
-            cudaFree(dx);
-            cudaFree(xq);
-            cudaFree(xil);
-            cudaFree(yref);
-            cudaFree(yil);
+        if (!ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4), "malloc x") ||
+            !ck(strata::mem_route::routed_cudaMalloc(&xq, native_q8_1_bytes(c.n_in, T)), "malloc xq") ||
+            !ck(strata::mem_route::routed_cudaMalloc(&xil, native_q8_1_il_bytes(c.n_in, T)), "malloc xil") ||
+            !ck(strata::mem_route::routed_cudaMalloc((void**) &yref, ybytes), "malloc yref") || !ck(strata::mem_route::routed_cudaMalloc((void**) &yil, ybytes), "malloc yil")) {
+            strata::mem_route::routed_cudaFree(dx);
+            strata::mem_route::routed_cudaFree(xq);
+            strata::mem_route::routed_cudaFree(xil);
+            strata::mem_route::routed_cudaFree(yref);
+            strata::mem_route::routed_cudaFree(yil);
             break;
         }
         ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "copy x");
@@ -317,11 +318,11 @@ int run_one_copy(const Case& c, cudaStream_t s) {
             }
         }
         native_mmvq_il_tune(0);
-        cudaFree(dx);
-        cudaFree(xq);
-        cudaFree(xil);
-        cudaFree(yref);
-        cudaFree(yil);
+        strata::mem_route::routed_cudaFree(dx);
+        strata::mem_route::routed_cudaFree(xq);
+        strata::mem_route::routed_cudaFree(xil);
+        strata::mem_route::routed_cudaFree(yref);
+        strata::mem_route::routed_cudaFree(yil);
     }
     native_q8_0_packed_unregister(dw_planes);
     native_q8_0_packed_unregister(dw_gguf);
@@ -329,8 +330,8 @@ int run_one_copy(const Case& c, cudaStream_t s) {
         std::printf("FAIL one-copy %s: unregister left the planes key\n", c.name);
         ++bad;
     }
-    cudaFree(dw_gguf);
-    cudaFree(dw_planes);
+    strata::mem_route::routed_cudaFree(dw_gguf);
+    strata::mem_route::routed_cudaFree(dw_planes);
     return bad;
 }
 

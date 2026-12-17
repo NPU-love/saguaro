@@ -7,6 +7,7 @@
 // 12xa compile: the quantizer (quantize.cu) is this target's second object, compiled by saguaro_kernel_variants()
 // under the same renames (BLD-4: no #include of a source), and quantize.cuh below declares its entry points.
 // Their non-static symbols are renamed so they cannot fold with strata_mmq's plain-arch copies.
+#include "strata/core/mem_route.hpp"
 #include "common.cuh"
 
 #define mul_mat_q_switch_J strata_w4a4_mul_mat_q_switch_J
@@ -37,11 +38,11 @@ namespace strata::prefill::mmq {
 bool w4a4_available() {
     int* d = nullptr;
     int h = 0;
-    if (cudaMalloc(&d, sizeof(int)) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    if (strata::mem_route::routed_cudaMalloc(&d, sizeof(int)) != cudaSuccess) { (void) cudaGetLastError(); return false; }
     w4a4_probe_kernel<<<1, 1>>>(d);
     const bool ran = cudaGetLastError() == cudaSuccess && cudaMemcpy(&h, d, sizeof(int), cudaMemcpyDeviceToHost) == cudaSuccess;
     (void) cudaGetLastError();
-    cudaFree(d);
+    strata::mem_route::routed_cudaFree(d);
     return ran && h == 1;
 }
 void run_nvfp4_w4a4(ggml_backend_cuda_context& ctx, const mmq_args& a, cudaStream_t s) {

@@ -12,6 +12,7 @@
 //
 // Random bytes are valid codes for every format here (every grid index is in range); only the fp16 block scales are
 // set, small enough that the SwiGLU outputs keep a finite fp16 q8_1 scale.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -42,7 +43,7 @@ void ck(cudaError_t e, const char* what) {
 template<typename T>
 T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
@@ -132,7 +133,7 @@ struct Setup {
         xq = dalloc<uint8_t>((size_t) T * (H / 32) * 36);
         k::quantize_q8_1_rows(dx, T, H, xq, s);
         ck(cudaStreamSynchronize(s), "quantize");
-        cudaFree(dx);
+        strata::mem_route::routed_cudaFree(dx);
         scr_bytes = k::native_expert_scratch_bytes(cap, FF);
         scr = dalloc<uint8_t>(scr_bytes);
         out_floats = (size_t) cap * H;
@@ -144,8 +145,8 @@ struct Setup {
         tok = dalloc<int32_t>(cap);
     }
     ~Setup() {
-        cudaFree(blobs); cudaFree(xq); cudaFree(scr); cudaFree(out);
-        cudaFree(ptr); cudaFree(start); cudaFree(n); cudaFree(dst); cudaFree(tok);
+        strata::mem_route::routed_cudaFree(blobs); strata::mem_route::routed_cudaFree(xq); strata::mem_route::routed_cudaFree(scr); strata::mem_route::routed_cudaFree(out);
+        strata::mem_route::routed_cudaFree(ptr); strata::mem_route::routed_cudaFree(start); strata::mem_route::routed_cudaFree(n); strata::mem_route::routed_cudaFree(dst); strata::mem_route::routed_cudaFree(tok);
     }
     // a plan: `groups` groups of 1..T entries from entry `base` on (as many as fit in cap)
     int plan(int groups, int base, std::mt19937& rng) {
@@ -269,8 +270,8 @@ struct Layers {
     Layers(const Layers&) = delete;
     Layers& operator=(const Layers&) = delete;
     ~Layers() {
-        for (auto* p : ptr) cudaFree(p);
-        cudaFree(arena);
+        for (auto* p : ptr) strata::mem_route::routed_cudaFree(p);
+        strata::mem_route::routed_cudaFree(arena);
     }
 };
 

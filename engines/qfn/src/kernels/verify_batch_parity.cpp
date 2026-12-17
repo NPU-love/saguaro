@@ -8,6 +8,7 @@
 //    native_ple_postops, ple_history_advance and a copy of the history (the commit's snapshot); the results, the final
 //    history and every snapshot, for windows of 2..8 tokens.
 // GPU, synthetic, no model.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_stream.hpp"
@@ -45,7 +46,7 @@ void ck(cudaError_t e, const char* what) {
 template <typename T>
 T* dalloc(size_t n, int fill = 0) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
     ck(cudaMemset(p, fill, n * sizeof(T) + 64), "memset");
     ck(cudaDeviceSynchronize(), "memset sync");
     return p;
@@ -93,7 +94,7 @@ void gr_post(cudaStream_t s) {
         char what[128];
         std::snprintf(what, sizeof what, "native_gr_post_multi, %d tokens (in place)", n);
         report(what, read(r0, r.size()) == read(r1, r.size()));
-        cudaFree(r0); cudaFree(r1); cudaFree(d_bo); cudaFree(d_inj);
+        strata::mem_route::routed_cudaFree(r0); strata::mem_route::routed_cudaFree(r1); strata::mem_route::routed_cudaFree(d_bo); strata::mem_route::routed_cudaFree(d_inj);
     }
 }
 
@@ -152,7 +153,7 @@ void ple(cudaStream_t s) {
         report(what, read(snap_a, (size_t) n * HS) == read(snap_b, (size_t) n * HS));
         for (float* p : {key0, hid0, val0, hist_a, snap_a, q, nrm, g, gd, cv, key1, hid1, val1, hist_b, snap_b, qn, gated,
                          gate})
-            cudaFree(p);
+            strata::mem_route::routed_cudaFree(p);
     }
 }
 

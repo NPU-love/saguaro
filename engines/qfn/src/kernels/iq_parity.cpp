@@ -12,6 +12,7 @@
 // MMVQ dot (q8_1 activations) must match the float matrix-vector product over that reference within the
 // activation rounding (a few 1e-3 relative), for 1 to 8 columns, every column of a multi-column call bitwise
 // equal to a one-column call on it.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 
@@ -54,8 +55,8 @@ int main(int argc, char** argv) {
         std::fclose(g);
         void* dw = nullptr;
         float* dq = nullptr;
-        cudaMalloc(&dw, raw.size());
-        cudaMalloc(&dq, ref.size() * 4);
+        strata::mem_route::routed_cudaMalloc(&dw, raw.size());
+        strata::mem_route::routed_cudaMalloc(&dq, ref.size() * 4);
         cudaMemcpy(dw, raw.data(), raw.size(), cudaMemcpyHostToDevice);
         double dq_err = 0.0;
         if (strata::kernels::iq_supported(type) && ((size_t) rows * cols) % 256 == 0) {
@@ -76,9 +77,9 @@ int main(int argc, char** argv) {
         float* dx = nullptr;
         void* xq = nullptr;
         float* dy = nullptr;
-        cudaMalloc(&dx, x.size() * 4);
-        cudaMalloc(&xq, (size_t) MC * cols / 32 * 36);
-        cudaMalloc(&dy, (size_t) MC * rows * 4);
+        strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4);
+        strata::mem_route::routed_cudaMalloc(&xq, (size_t) MC * cols / 32 * 36);
+        strata::mem_route::routed_cudaMalloc(&dy, (size_t) MC * rows * 4);
         cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
         strata::kernels::quantize_q8_1_rows(dx, MC, cols, xq, s);
         std::vector<float> y((size_t) MC * rows), yn(y.size());
@@ -113,7 +114,7 @@ int main(int argc, char** argv) {
         std::printf("%-8s type %2d %4d x %5d  dequant rel %.2e  mmvq rel %.2e (ncols 1..%d)  %s\n", nm, type, rows, cols,
                     dq_err, mm_err, MC, ok ? "ok" : "FAIL");
         if (!ok) ++failures;
-        cudaFree(dw); cudaFree(dq); cudaFree(dx); cudaFree(xq); cudaFree(dy);
+        strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dq); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(xq); strata::mem_route::routed_cudaFree(dy);
     }
     std::printf("iq_parity: %d failures\n", failures);
     // no fixture at all: the generator was skipped (no numpy / vendored gguf-py) - a skip (3), not a failure

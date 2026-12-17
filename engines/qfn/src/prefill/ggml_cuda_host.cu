@@ -1,5 +1,6 @@
 // src/prefill/ggml_cuda_host.cu - prompt-speed plan step 2b: the host-side symbols of llama.cpp's ggml-cuda that its MMQ
 // and quantize code reference, for the MMQ kernels compiled into strata_mmq without the rest of ggml-cuda.cu.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/emulate.hpp"
 #include "common.cuh"
 
@@ -124,7 +125,7 @@ struct CachingPool : ggml_cuda_pool {
         for (auto & b : bufs)
             if (!b.used && b.size >= size) { b.used = true; *actual_size = b.size; return b.p; }
         void * p = nullptr;
-        CUDA_CHECK(cudaMalloc(&p, size));
+        CUDA_CHECK(strata::mem_route::routed_cudaMalloc(&p, size));
         bufs.push_back({p, size, true});
         *actual_size = size;
         return p;
@@ -135,7 +136,7 @@ struct CachingPool : ggml_cuda_pool {
             if (b.p == ptr) { b.used = false; return; }
     }
     ~CachingPool() override {
-        for (auto & b : bufs) cudaFree(b.p);
+        for (auto & b : bufs) strata::mem_route::routed_cudaFree(b.p);
     }
 };
 }  // namespace

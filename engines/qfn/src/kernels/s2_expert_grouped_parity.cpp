@@ -23,6 +23,7 @@
 // the projection.  Bitwise equality with the previous kernels is the contract; on top of it a double-precision
 // host reference of every up row and every down row checks that the fixture computes an expert at all - two
 // kernels agreeing on garbage would otherwise pass.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/kernels/s2_expert_grouped.hpp"
 
@@ -60,7 +61,7 @@ void ck(cudaError_t e, const char* w) {
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
@@ -371,7 +372,7 @@ void check_all() {
         const int T = 8, n = T * K;
         uint8_t* h_host = nullptr;
         uint8_t* d_host = nullptr;
-        ck(cudaHostAlloc((void**) &h_host, BLOB, cudaHostAllocMapped), "host blob");
+        ck(strata::mem_route::routed_cudaHostAlloc((void**) &h_host, BLOB, cudaHostAllocMapped), "host blob");
         std::memcpy(h_host, fx.hb(fx.nb - 1), BLOB);
         ck(cudaHostGetDevicePointer((void**) &d_host, h_host, 0), "host blob ptr");
         // group sizes: 8, 1, 5, 2, 7, 3, 1, 6, 4, ... up to n entries
@@ -421,7 +422,7 @@ void check_all() {
             }, &r);
             reference(name.c_str(), r, s, ent, x, scaled ? &xs : nullptr);
         }
-        ck(cudaFreeHost(h_host), "free host blob");
+        ck(strata::mem_route::routed_cudaFreeHost(h_host), "free host blob");
     }
 
     // ---- 5. moe_group_resident + moe_grouped_s2: the MTP layer (experts resident at base + id * BLOB)

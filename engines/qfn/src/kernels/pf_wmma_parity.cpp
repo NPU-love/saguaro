@@ -8,6 +8,7 @@
 // 200 and 300 rows (one past the 256-row chunk); the rows placed past a nonzero first bound.  The sums are FP32 on
 // tensor cores in another order than the reference, so the check is a tolerance: max |got - ref| <= 2e-3 * (max |ref|
 // of the matrix) + 1e-6.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 
 #include <cuda_fp16.h>
@@ -95,15 +96,15 @@ int run(int ty, int n_out, int K, std::mt19937& rng) {
     std::vector<__half> x((size_t) total * K);
     for (auto& v : x) v = __float2half(nd(rng));
     uint8_t* dw; __half* dx; int32_t* db; float* dy; uint16_t* dq;
-    ck(cudaMalloc(&dw, w.size() + 4096), "w");
+    ck(strata::mem_route::routed_cudaMalloc(&dw, w.size() + 4096), "w");
     ck(cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice), "w");
-    ck(cudaMalloc(&dx, x.size() * 2), "x");
+    ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * 2), "x");
     ck(cudaMemcpy(dx, x.data(), x.size() * 2, cudaMemcpyHostToDevice), "x");
-    ck(cudaMalloc(&db, bounds.size() * 4), "b");
+    ck(strata::mem_route::routed_cudaMalloc(&db, bounds.size() * 4), "b");
     ck(cudaMemcpy(db, bounds.data(), bounds.size() * 4, cudaMemcpyHostToDevice), "b");
-    ck(cudaMalloc(&dy, (size_t) total * n_out * 4), "y");
+    ck(strata::mem_route::routed_cudaMalloc(&dy, (size_t) total * n_out * 4), "y");
     ck(cudaMemset(dy, 0xff, (size_t) total * n_out * 4), "y");
-    ck(cudaMalloc(&dq, (size_t) E * n_out * K * 2), "dq");
+    ck(strata::mem_route::routed_cudaMalloc(&dq, (size_t) E * n_out * K * 2), "dq");
     const int maxr = *std::max_element(rows.begin(), rows.end());
     if (!k::gemm_iq_f16_grouped(ty, dw, eb, n_out, K, dx, K, db, E, maxr, dy, n_out, nullptr)) {
         std::printf("%-8s %5d x %4d: not launched\n", name_of(ty), n_out, K);
@@ -131,7 +132,7 @@ int run(int ty, int n_out, int K, std::mt19937& rng) {
     const bool ok = worst <= 2e-3 * scale + 1e-6;
     std::printf("%-8s %5d x %4d, %d rows in %d experts: max |err| %.3g of max |ref| %.3g  %s\n", name_of(ty), n_out, K,
                 total - base, E, worst, scale, ok ? "ok" : "FAIL");
-    cudaFree(dw); cudaFree(dx); cudaFree(db); cudaFree(dy); cudaFree(dq);
+    strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(db); strata::mem_route::routed_cudaFree(dy); strata::mem_route::routed_cudaFree(dq);
     return ok ? 0 : 1;
 }
 

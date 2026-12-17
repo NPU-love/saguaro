@@ -1,5 +1,6 @@
 // Exercise the public opt-in dispatch, including tails, padded rows and a nonzero carried state.  The FP32
 // recurrence is the all-head reference; short cases also use an independent double-precision CPU recurrence.
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/kernels.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include <cuda_runtime.h>
@@ -28,7 +29,7 @@ void setting(const char* key, const char* value) {
 }
 template<class X> X* upload(const std::vector<X>& v) {
     X* p = nullptr;
-    ck(cudaMalloc(&p, v.size() * sizeof(X)), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, v.size() * sizeof(X)), "malloc");
     ck(cudaMemcpy(p, v.data(), v.size() * sizeof(X), cudaMemcpyHostToDevice), "upload");
     return p;
 }
@@ -94,8 +95,8 @@ Output run(const Input& in, int ld, bool reference, int64_t split = 0) {
     if (split) { call(0, split); call(split, in.n - split); }
     else call(0, in.n);
     Output out{download(y, std::max<int64_t>(in.n, 1) * ld + 8), download(state, in.state.size())};
-    ck(cudaFree(h), "free"); ck(cudaFree(g), "free"); ck(cudaFree(b), "free"); ck(cudaFree(z), "free");
-    ck(cudaFree(gm), "free"); ck(cudaFree(state), "free"); ck(cudaFree(y), "free"); ck(cudaFree(scratch), "free");
+    ck(strata::mem_route::routed_cudaFree(h), "free"); ck(strata::mem_route::routed_cudaFree(g), "free"); ck(strata::mem_route::routed_cudaFree(b), "free"); ck(strata::mem_route::routed_cudaFree(z), "free");
+    ck(strata::mem_route::routed_cudaFree(gm), "free"); ck(strata::mem_route::routed_cudaFree(state), "free"); ck(strata::mem_route::routed_cudaFree(y), "free"); ck(strata::mem_route::routed_cudaFree(scratch), "free");
     return out;
 }
 bool compare(const Input& in, int ld, const Output& ref, const Output& got, bool exact, const char* label) {
@@ -181,8 +182,8 @@ void bench(const char* path) {
         std::sort(times.begin(), times.end());
         std::printf("BENCH path=%s T=%lld ms=%.6f repeats=7\n", path, (long long) t, times[3]);
         ck(cudaEventDestroy(start), "event"); ck(cudaEventDestroy(end), "event");
-        ck(cudaFree(h), "free"); ck(cudaFree(g), "free"); ck(cudaFree(b), "free"); ck(cudaFree(z), "free");
-        ck(cudaFree(gm), "free"); ck(cudaFree(state), "free"); ck(cudaFree(y), "free"); ck(cudaFree(scratch), "free");
+        ck(strata::mem_route::routed_cudaFree(h), "free"); ck(strata::mem_route::routed_cudaFree(g), "free"); ck(strata::mem_route::routed_cudaFree(b), "free"); ck(strata::mem_route::routed_cudaFree(z), "free");
+        ck(strata::mem_route::routed_cudaFree(gm), "free"); ck(strata::mem_route::routed_cudaFree(state), "free"); ck(strata::mem_route::routed_cudaFree(y), "free"); ck(strata::mem_route::routed_cudaFree(scratch), "free");
     }
 }
 }

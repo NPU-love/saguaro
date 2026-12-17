@@ -6,6 +6,7 @@
 // probability checked to 0.05) and half random (x uniform: any row - the exact best in all but at most 2 of the
 // 20, the probability checked to 0.25, rows near the best that the copy scores low counting at the copy's
 // score).  Exit 77 without a CUDA device.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/mtp_head2.hpp"
 
 #include "ggml.h"
@@ -54,11 +55,11 @@ void test_head2_pick(cudaStream_t st) {
     void *d_head = nullptr, *d_copy = nullptr, *d_scr = nullptr;
     float* d_x = nullptr;
     strata::kernels::MtpHead2Guess* d_out = nullptr;
-    ck(cudaMalloc(&d_head, head.size()), "m");
-    ck(cudaMalloc(&d_copy, strata::kernels::mtp_head2_bytes(n_rows)), "m");
-    ck(cudaMalloc(&d_scr, strata::kernels::mtp_head2_scratch_bytes(n_rows)), "m");
-    ck(cudaMalloc(&d_x, (size_t) n_in * sizeof(float)), "m");
-    ck(cudaMalloc(&d_out, sizeof(strata::kernels::MtpHead2Guess)), "m");
+    ck(strata::mem_route::routed_cudaMalloc(&d_head, head.size()), "m");
+    ck(strata::mem_route::routed_cudaMalloc(&d_copy, strata::kernels::mtp_head2_bytes(n_rows)), "m");
+    ck(strata::mem_route::routed_cudaMalloc(&d_scr, strata::kernels::mtp_head2_scratch_bytes(n_rows)), "m");
+    ck(strata::mem_route::routed_cudaMalloc(&d_x, (size_t) n_in * sizeof(float)), "m");
+    ck(strata::mem_route::routed_cudaMalloc(&d_out, sizeof(strata::kernels::MtpHead2Guess)), "m");
     ck(cudaMemcpy(d_head, head.data(), head.size(), cudaMemcpyHostToDevice), "c");
     strata::kernels::mtp_head2_pack(d_head, n_in, n_rows, d_copy, st);
     // half the trials: x leans towards one row, as a model's output does towards its likely token (a clear best,
@@ -111,7 +112,7 @@ void test_head2_pick(cudaStream_t st) {
         std::fprintf(stderr, "FAIL mtp_head2_pick: the exact best in %d of %d trials\n", exact, trials);
         std::exit(1);
     }
-    cudaFree(d_head); cudaFree(d_copy); cudaFree(d_scr); cudaFree(d_x); cudaFree(d_out);
+    strata::mem_route::routed_cudaFree(d_head); strata::mem_route::routed_cudaFree(d_copy); strata::mem_route::routed_cudaFree(d_scr); strata::mem_route::routed_cudaFree(d_x); strata::mem_route::routed_cudaFree(d_out);
     std::printf("mtp_head2_test: PASS head2_pick (%d of %d the exact best; probabilities within 0.05 leaning, 0.25 random)\n",
                 exact, trials);
 }

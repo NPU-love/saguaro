@@ -1,3 +1,4 @@
+#include "strata/core/mem_route.hpp"
 #include <cstring>
 // src/kernels/qsa_select_bench.cpp - the prompt path's QSA selection (qsa_select.hpp) timed per stage, block scores
 // (the warp kernel and the fast one: tensor cores, or the FP32 tiled kernel on CUDA below sm_80) and top-k, for a batch of consecutive queries at a given context, and
@@ -35,7 +36,7 @@ void ck(cudaError_t e, const char* w) {
 }
 template <typename T> T* up(const std::vector<T>& h) {
     T* d = nullptr;
-    ck(cudaMalloc(&d, h.size() * sizeof(T) + 64), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d, h.size() * sizeof(T) + 64), "malloc");
     ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "upload");
     return d;
 }
@@ -83,10 +84,10 @@ int run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity) {
     const int32_t* d_steps = up(steps);
     float *sc_old = nullptr, *sc_new = nullptr;
     int32_t *ids_old = nullptr, *ids_new = nullptr;
-    ck(cudaMalloc(&sc_old, (size_t) (nq * max_blocks) * 4), "malloc");
-    ck(cudaMalloc(&sc_new, (size_t) (nq * max_blocks) * 4), "malloc");
-    ck(cudaMalloc(&ids_old, (size_t) (nq * cap) * 4), "malloc");
-    ck(cudaMalloc(&ids_new, (size_t) (nq * cap) * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&sc_old, (size_t) (nq * max_blocks) * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&sc_new, (size_t) (nq * max_blocks) * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&ids_old, (size_t) (nq * cap) * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&ids_new, (size_t) (nq * cap) * 4), "malloc");
     const int64_t active = steps[(size_t) ((nq - 1) * k::kStepCount + k::kStepNBid)] + 1;
     if (std::getenv("QSA_BENCH_DECODE")) {   // a decode window's call: no block count (block_scores_multi_kernel)
         auto run_dec = [&] { k::qsa_block_scores(d_pooled, d_dead, d_q, d_steps, nq, max_blocks, s, sc_old, nullptr, -1); };
@@ -125,7 +126,7 @@ int run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity) {
     k::qsa_block_topk_ref(sc_old, d_steps, nq, max_blocks, cap, s, ids_old, nullptr);
     k::qsa_block_topk(sc_new, d_steps, nq, max_blocks, cap, s, ids_new, nullptr, active);
     int32_t* ids_reg = nullptr;   // the register top-k on the OLD scores: must equal the reference exactly
-    ck(cudaMalloc(&ids_reg, (size_t) (nq * cap) * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&ids_reg, (size_t) (nq * cap) * 4), "malloc");
     k::qsa_block_topk(sc_old, d_steps, nq, max_blocks, cap, s, ids_reg, nullptr, active);
     ck(cudaDeviceSynchronize(), "warm");
     // compare
@@ -284,8 +285,8 @@ int run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity) {
         std::printf("  vs FP64 signed mean error (bias): warp %+.3g, fast %+.3g of scale; per score (>= 1e-3 of scale) "
                     "warp %+.3g, fast %+.3g\n", bias_old, bias_new, rbias_old, rbias_new);
     }
-    cudaFree((void*) d_pooled); cudaFree((void*) d_dead); cudaFree((void*) d_q); cudaFree((void*) d_steps);
-    cudaFree(sc_old); cudaFree(sc_new); cudaFree(ids_old); cudaFree(ids_new); cudaFree(ids_reg);
+    strata::mem_route::routed_cudaFree((void*) d_pooled); strata::mem_route::routed_cudaFree((void*) d_dead); strata::mem_route::routed_cudaFree((void*) d_q); strata::mem_route::routed_cudaFree((void*) d_steps);
+    strata::mem_route::routed_cudaFree(sc_old); strata::mem_route::routed_cudaFree(sc_new); strata::mem_route::routed_cudaFree(ids_old); strata::mem_route::routed_cudaFree(ids_new); strata::mem_route::routed_cudaFree(ids_reg);
     cudaEventDestroy(e0); cudaEventDestroy(e1);
     return acc_ok && reg_same == nq ? 0 : 1;
 }

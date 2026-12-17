@@ -13,6 +13,7 @@
 //   5. nothing faulted (a stray store or load of the append / copy / attention kernels ends the run in a CUDA error).
 // Every window runs twice per format: as plain launches and replayed from a graph captured per window size. Issue #2403
 // (q4_0 KV + KV streaming + MTP) is the case this was written for.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
 #include "strata/kernels/kv_stream.hpp"
@@ -37,7 +38,7 @@ void ck(cudaError_t e, const char* w) {
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 64), "memset");
     return p;
 }
@@ -47,7 +48,7 @@ struct HostBuf {   // pinned, mapped: `d` is what kernels get, `h` what the test
 };
 HostBuf halloc(size_t bytes) {
     HostBuf b;
-    ck(cudaHostAlloc(&b.h, bytes + 64, cudaHostAllocMapped), "hostalloc");
+    ck(strata::mem_route::routed_cudaHostAlloc(&b.h, bytes + 64, cudaHostAllocMapped), "hostalloc");
     std::memset(b.h, 0, bytes + 64);
     ck(cudaHostGetDevicePointer(&b.d, b.h, 0), "devptr");
     return b;

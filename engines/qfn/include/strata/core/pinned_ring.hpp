@@ -15,6 +15,7 @@
 // thread at a time.
 #pragma once
 
+#include "strata/core/mem_route.hpp"
 #include <cuda_runtime.h>
 
 #include <cstddef>
@@ -58,12 +59,15 @@ public:
             if (cudaEventSynchronize(sl.ev) != cudaSuccess) { cudaGetLastError(); return nullptr; }
         }
         if (sl.cap < bytes) {
-            if (sl.p) { cudaFreeHost(sl.p); sl.p = nullptr; sl.cap = 0; }   // idle: its last copy was waited for above
+            if (sl.p) { strata::mem_route::routed_cudaFreeHost(sl.p); sl.p = nullptr; sl.cap = 0; }   // idle: its last copy was waited for above
             const size_t cap = bytes < kMinCap ? kMinCap : bytes;
-            if (cudaHostAlloc(&sl.p, cap, cudaHostAllocPortable) != cudaSuccess) {
-                cudaGetLastError();
-                sl.p = nullptr;
-                return nullptr;
+            {   // p2-route-allocs (MEM-1): the staging ring's slots are pinned_staging
+                strata::mem_route::Scope ps_scope{strata::mem_route::Owner::pinned_staging};
+                if (strata::mem_route::routed_cudaHostAlloc(&sl.p, cap, cudaHostAllocPortable) != cudaSuccess) {
+                    cudaGetLastError();
+                    sl.p = nullptr;
+                    return nullptr;
+                }
             }
             sl.cap = cap;
         }
@@ -130,12 +134,15 @@ public:
                 if (cudaEventSynchronize(sl.ev) != cudaSuccess) { cudaGetLastError(); return false; }
             }
             if (sl.cap < bytes) {
-                if (sl.p) { cudaFreeHost(sl.p); sl.p = nullptr; sl.cap = 0; }
+                if (sl.p) { strata::mem_route::routed_cudaFreeHost(sl.p); sl.p = nullptr; sl.cap = 0; }
                 const size_t cap = bytes < kMinCap ? kMinCap : bytes;
-                if (cudaHostAlloc(&sl.p, cap, cudaHostAllocPortable) != cudaSuccess) {
-                    cudaGetLastError();
-                    sl.p = nullptr;
-                    return false;
+                {   // p2-route-allocs (MEM-1): the staging ring's slots are pinned_staging
+                    strata::mem_route::Scope ps_scope{strata::mem_route::Owner::pinned_staging};
+                    if (strata::mem_route::routed_cudaHostAlloc(&sl.p, cap, cudaHostAllocPortable) != cudaSuccess) {
+                        cudaGetLastError();
+                        sl.p = nullptr;
+                        return false;
+                    }
                 }
                 sl.cap = cap;
             }
@@ -152,7 +159,7 @@ public:
         for (Slot& sl : slots_) {
             if (sl.pending && sl.ev) cudaEventSynchronize(sl.ev);
             if (sl.ev) cudaEventDestroy(sl.ev);
-            if (sl.p) cudaFreeHost(sl.p);
+            if (sl.p) strata::mem_route::routed_cudaFreeHost(sl.p);
             sl = Slot{};
         }
         cudaGetLastError();

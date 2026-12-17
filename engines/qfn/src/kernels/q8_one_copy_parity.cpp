@@ -6,6 +6,7 @@
 // CPU reference (int8 x the fp16 scale widened); the planes read back and unpacked vs the GGUF blocks.
 //
 //     build/q8_one_copy_parity          exit 0: every case bitwise equal; 77: not a CUDA build with the Pascal path
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/dequant_bf16.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 
@@ -52,8 +53,8 @@ static float h2f(uint16_t h) {   // FP16 bits -> FP32, exact (every FP16 value i
 
 struct Dev {
     void* p = nullptr;
-    explicit Dev(size_t n) { ck(cudaMalloc(&p, n), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t n) { ck(strata::mem_route::routed_cudaMalloc(&p, n), "cudaMalloc"); }
+    ~Dev() { strata::mem_route::routed_cudaFree(p); }
 };
 
 int main() {

@@ -32,6 +32,14 @@ if(SAGUARO_QFN_IN_PARENT)
   endif()
 endif()
 
+# p2-route-allocs (PLAN-migration P2 item 4): the Ledger's headers (runtime/mem) for
+# strata/core/mem_route.hpp, which every routed allocation site in this tree includes. Directory scope on
+# purpose: the engine, its tests and the benches all compile routed sources. The Ledger's backend source
+# (runtime/mem/src/backend_cuda.cpp) is NOT compiled here yet - P2's route records allocations in the
+# Ledger, it does not allocate through it (P3's DeviceArena does); the Metal build already compiles the
+# backend for its own target (metal/CMakeLists.txt).
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/mem/include)
+
 # windows.h defines min/max macros that break std::min/std::max wherever it is included before <algorithm>;
 # some headers set NOMINMAX themselves, but the include order cannot be relied on - set it for every target.
 if(WIN32)
@@ -2662,7 +2670,8 @@ if(SAGUARO_NATIVE_EXPERTS)
     list(TRANSFORM _strata_w4a4_archs REPLACE "^(12[0-9])-(real|virtual)$" "\\1a-\\2")
     add_library(strata_mmq_w4a4 STATIC src/prefill/mmq_nvfp4_w4a4.cu)
     set_target_properties(strata_mmq_w4a4 PROPERTIES CUDA_ARCHITECTURES "${_strata_w4a4_archs}")
-    target_include_directories(strata_mmq_w4a4 PRIVATE ${_strata_gg}/include ${_strata_gg}/src ${_strata_mmq})
+    target_include_directories(strata_mmq_w4a4 PRIVATE ${_strata_gg}/include ${_strata_gg}/src ${_strata_mmq}
+                               ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(strata_mmq_w4a4 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda -use_fast_math>)
     if(MSVC)
       target_compile_options(strata_mmq_w4a4 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/bigobj>)

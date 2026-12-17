@@ -1,4 +1,5 @@
 // src/core/dflash2.cpp - see include/strata/core/dflash2.hpp.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/dflash2.hpp"
 #include "strata/core/df2_pack_gate.hpp"
 #include "strata/core/compiled_geo.hpp"
@@ -32,7 +33,7 @@ using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
 bool mapped(size_t bytes, void** h, void** d) {
-    if (cudaHostAlloc(h, bytes, cudaHostAllocMapped) != cudaSuccess) return false;
+    if (strata::mem_route::routed_cudaHostAlloc(h, bytes, cudaHostAllocMapped) != cudaSuccess) return false;
     std::memset(*h, 0, bytes);
     return cudaHostGetDevicePointer(d, *h, 0) == cudaSuccess;
 }
@@ -53,14 +54,14 @@ Dflash2Drafter::~Dflash2Drafter() {
         if (e) cudaGraphExecDestroy(e);
     for (cudaGraphExec_t& e : exec_full_)
         if (e) cudaGraphExecDestroy(e);
-    auto fr = [](void* p) { if (p) cudaFree(p); };
+    auto fr = [](void* p) { if (p) strata::mem_route::routed_cudaFree(p); };
     fr(blob_); fr(d_meta_); fr(xq_); fr(xqp_); fr(xdp_); fr(xqc_); fr(xdc_); fr(rt_ctx_); fr(rt_blk_);
     for (int l = 0; l < 8; ++l) { fr(kring_[l]); fr(vring_[l]); }
     fr(fcy_); fr(hctx_); fr(kc_); fr(vc_); fr(h_); fr(xn_); fr(xc_); fr(dyn_); fr(q_); fr(qn_); fr(k_); fr(v_); fr(kblk_); fr(ao_); fr(o_);
     fr(gate_); fr(up_); fr(mlp_); fr(part_); fr(fn_); fr(logits_); fr(topval_); fr(hsel_); fr(toptok_); fr(topscratch_);
     fr(dvocab_); fr(dhead_);
-    if (h_meta_) cudaFreeHost(h_meta_);
-    if (h_out_) cudaFreeHost(h_out_);
+    if (h_meta_) strata::mem_route::routed_cudaFreeHost(h_meta_);
+    if (h_out_) strata::mem_route::routed_cudaFreeHost(h_out_);
     if (cs_) cudaStreamDestroy(cs_);
     if (cs2_) cudaStreamDestroy(cs2_);
     if (ev_fork_) cudaEventDestroy(ev_fork_);
@@ -255,7 +256,7 @@ bool Dflash2Drafter::load(const std::string& path, int device, std::string& err)
     cudaError_t blob_alloc;
     {   // P124e (round 5, manager card): the load's VRAM accounting says the drafter's pack by name
         const strata::core::DeviceNote blob_note("the DFlash2 drafter's pack", total);
-        blob_alloc = cudaMalloc((void**) &blob_, total);
+        blob_alloc = strata::mem_route::routed_cudaMalloc((void**) &blob_, total);
     }
     if (blob_alloc != cudaSuccess) { err = "dflash2: the pack does not fit in VRAM (" + std::to_string(total >> 20) + " MiB)"; return false; }
     vram_ += total;
@@ -263,8 +264,8 @@ bool Dflash2Drafter::load(const std::string& path, int device, std::string& err)
     for (const Tensor& t : tensors_) max_bytes = std::max(max_bytes, t.bytes);
     std::vector<uint8_t> stage(max_bytes);
     uint8_t* tmp = nullptr;
-    if (cudaMalloc((void**) &tmp, max_bytes) != cudaSuccess) { err = "dflash2: upload scratch"; return false; }
-    struct TmpFree { uint8_t* p; ~TmpFree() { cudaFree(p); } } tmp_free{tmp};
+    if (strata::mem_route::routed_cudaMalloc((void**) &tmp, max_bytes) != cudaSuccess) { err = "dflash2: upload scratch"; return false; }
+    struct TmpFree { uint8_t* p; ~TmpFree() { strata::mem_route::routed_cudaFree(p); } } tmp_free{tmp};
     for (const Tensor& t : tensors_) {
 #if defined(_WIN32)
         _fseeki64(f, data_off + (long long) t.off, SEEK_SET);
@@ -323,7 +324,7 @@ bool Dflash2Drafter::load(const std::string& path, int device, std::string& err)
 bool Dflash2Drafter::alloc(std::string& err) {
     auto dev = [&](auto** p, size_t n) {
         using T = std::remove_pointer_t<std::remove_reference_t<decltype(*p)>>;
-        if (cudaMalloc((void**) p, n * sizeof(T)) != cudaSuccess) return false;
+        if (strata::mem_route::routed_cudaMalloc((void**) p, n * sizeof(T)) != cudaSuccess) return false;
         vram_ += n * sizeof(T);
         return true;
     };
@@ -380,12 +381,12 @@ bool Dflash2Drafter::bind_raw(EmbedFn embed, const void* head_w, int head_type, 
     midvocab_.reset();
     if (!vocab.empty()) {
         n_dvocab_ = (int64_t) vocab.size();
-        if (cudaMalloc((void**) &dvocab_, vocab.size() * 4) != cudaSuccess) { err = "dflash2: draft vocabulary"; return false; }
+        if (strata::mem_route::routed_cudaMalloc((void**) &dvocab_, vocab.size() * 4) != cudaSuccess) { err = "dflash2: draft vocabulary"; return false; }
         vram_ += vocab.size() * 4;
         cudaMemcpy(dvocab_, vocab.data(), vocab.size() * 4, cudaMemcpyHostToDevice);
     }
     if ((n_dvocab_ + kernels::kDf2TopBlocks - 1) / kernels::kDf2TopBlocks > 4096) { err = "dflash2: the head has too many rows for the top-k"; return false; }
-    if (!logits_ && cudaMalloc((void**) &logits_, (size_t) kDrafts * (size_t) n_dvocab_ * 4) != cudaSuccess) { err = "dflash2: the draft logits do not fit"; return false; }
+    if (!logits_ && strata::mem_route::routed_cudaMalloc((void**) &logits_, (size_t) kDrafts * (size_t) n_dvocab_ * 4) != cudaSuccess) { err = "dflash2: the draft logits do not fit"; return false; }
     vram_ += (uint64_t) kDrafts * (uint64_t) n_dvocab_ * 4;
     bound_ = true;
     return true;
@@ -425,15 +426,15 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
     int64_t head_rows = row_bytes > 0 ? (int64_t) (head->weight_bytes() / (uint64_t) row_bytes) : 0;
     if (!vocab.empty()) {
         int32_t* dv = nullptr;
-        if (cudaMalloc((void**) &dv, vocab.size() * 4) != cudaSuccess || cudaMalloc((void**) &dhead_, (size_t) ((int64_t) vocab.size() * row_bytes)) != cudaSuccess) {
-            if (dv) cudaFree(dv);
+        if (strata::mem_route::routed_cudaMalloc((void**) &dv, vocab.size() * 4) != cudaSuccess || strata::mem_route::routed_cudaMalloc((void**) &dhead_, (size_t) ((int64_t) vocab.size() * row_bytes)) != cudaSuccess) {
+            if (dv) strata::mem_route::routed_cudaFree(dv);
             err = "dflash2: the draft vocabulary's head rows do not fit";
             return false;
         }
         cudaMemcpy(dv, vocab.data(), vocab.size() * 4, cudaMemcpyHostToDevice);
         kernels::gather_rows((const uint8_t*) hw, row_bytes, dv, (int64_t) vocab.size(), dhead_, nullptr);
         cudaDeviceSynchronize();
-        cudaFree(dv);
+        strata::mem_route::routed_cudaFree(dv);
         vram_ += (uint64_t) ((int64_t) vocab.size() * row_bytes);
         hw = dhead_;
         head_rows = (int64_t) vocab.size();
@@ -458,7 +459,7 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
             const uint64_t old_bytes = (uint64_t) head_rows * (uint64_t) row_bytes;
             const uint64_t new_bytes = (uint64_t) head_rows * (uint64_t) (N_ / 32) * 18;
             uint8_t* q4 = nullptr;
-            if (cudaMalloc((void**) &q4, (size_t) new_bytes) != cudaSuccess) {
+            if (strata::mem_route::routed_cudaMalloc((void**) &q4, (size_t) new_bytes) != cudaSuccess) {
                 std::fprintf(stderr, "saguaro dflash2: SAGUARO_DF2_HEAD_Q4=1 refused: the Q4_0 head (%.1f MiB) does not fit (left as it is)\n",
                              (double) new_bytes / 1048576.0);
             } else {
@@ -468,14 +469,14 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
                     if (e == cudaSuccess) e = cudaDeviceSynchronize();
                     if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e));
                     vram_ -= old_bytes;
-                    cudaFree(dhead_);
+                    strata::mem_route::routed_cudaFree(dhead_);
                     dhead_ = q4;
                     vram_ += new_bytes;
                     hw = dhead_;
                     head_type = GGML_Q4_0;
                     head_q4_bytes = new_bytes;
                 } catch (const std::exception& ex) {
-                    cudaFree(q4);
+                    strata::mem_route::routed_cudaFree(q4);
                     std::fprintf(stderr, "saguaro dflash2: SAGUARO_DF2_HEAD_Q4=1 refused: %s (the head is left as it is)\n", ex.what());
                 }
             }

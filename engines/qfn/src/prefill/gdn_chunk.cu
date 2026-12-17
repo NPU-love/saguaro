@@ -10,6 +10,7 @@
 // registers - the chunk-serial scan of the reference's fwd kernel).  The per-chunk 64x64 matrices A and P are
 // computed once per (chunk, head) by the kkt kernel and read by the four column slices.
 #define SAGUARO_KGEO_TU 1   // compiled once per shape: see core/kernel_geo.hpp
+#include "strata/core/mem_route.hpp"
 #include "strata/core/kernel_geo.hpp"
 #include "strata/prefill/gdn_chunk.hpp"
 
@@ -476,16 +477,16 @@ struct Ws {
     // VRAM): nothing has been launched, so the caller's fallback recurrence runs from the untouched state.
     bool ensure(size_t chunks) {
         if (chunks <= cap) return true;
-        if (A) cudaFree(A);
-        if (P) cudaFree(P);
-        if (gcum) cudaFree(gcum);
+        if (A) strata::mem_route::routed_cudaFree(A);
+        if (P) strata::mem_route::routed_cudaFree(P);
+        if (gcum) strata::mem_route::routed_cudaFree(gcum);
         A = P = gcum = nullptr;   // (a failed malloc below must not leave a freed pointer behind)
         cudaGetLastError();   // a free of another device's pointer must not surface in the mallocs below
         cap = chunks;
         const size_t mat = chunks * HV * CH * CH;
-        if (cudaMalloc((void**) &A, mat * sizeof(float)) != cudaSuccess ||
-            cudaMalloc((void**) &P, mat * sizeof(float)) != cudaSuccess ||
-            cudaMalloc((void**) &gcum, (size_t) chunks * CH * HV * sizeof(float)) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaMalloc((void**) &A, mat * sizeof(float)) != cudaSuccess ||
+            strata::mem_route::routed_cudaMalloc((void**) &P, mat * sizeof(float)) != cudaSuccess ||
+            strata::mem_route::routed_cudaMalloc((void**) &gcum, (size_t) chunks * CH * HV * sizeof(float)) != cudaSuccess) {
             int dev = 0;
             cudaGetDevice(&dev);
             size_t fb = 0, tb = 0;
@@ -495,9 +496,9 @@ struct Ws {
                          cudaGetErrorString(cudaGetLastError()));
             // the partial allocation (if any) goes back: the next call's ensure starts clean, and a card that
             // cannot size the workspace does not leak it per failed request
-            if (A) cudaFree(A);
-            if (P) cudaFree(P);
-            if (gcum) cudaFree(gcum);
+            if (A) strata::mem_route::routed_cudaFree(A);
+            if (P) strata::mem_route::routed_cudaFree(P);
+            if (gcum) strata::mem_route::routed_cudaFree(gcum);
             A = P = gcum = nullptr;
             cap = 0;
             return false;
@@ -507,9 +508,9 @@ struct Ws {
     ~Ws() {
         // A prompt's stage threads are created per request (std::async in the layer split): without this, each
         // request would leak its device's ~50 MB workspace until the card runs out.
-        if (A) cudaFree(A);
-        if (P) cudaFree(P);
-        if (gcum) cudaFree(gcum);
+        if (A) strata::mem_route::routed_cudaFree(A);
+        if (P) strata::mem_route::routed_cudaFree(P);
+        if (gcum) strata::mem_route::routed_cudaFree(gcum);
     }
 };
 

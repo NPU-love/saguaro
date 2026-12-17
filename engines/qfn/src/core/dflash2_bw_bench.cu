@@ -1,4 +1,5 @@
 // read-bandwidth probe: sum of a 256 MB buffer with float4 loads, a few launch shapes
+#include "strata/core/mem_route.hpp"
 #include <cstdio>
 #include <cuda_runtime.h>
 __global__ void rd(const float4* __restrict__ p, size_t n, float* out) {
@@ -22,7 +23,7 @@ __global__ void rd_unroll(const int4* __restrict__ p, size_t n, int* out) {
 int main() {
     const size_t bytes = 256u << 20, n = bytes / 16;
     void* p; float* o;
-    cudaMalloc(&p, bytes); cudaMalloc(&o, 4);
+    strata::mem_route::routed_cudaMalloc(&p, bytes); strata::mem_route::routed_cudaMalloc(&o, 4);
     cudaMemset(p, 1, bytes);
     cudaEvent_t a, b; cudaEventCreate(&a); cudaEventCreate(&b);
     for (int blocks : {112, 224, 448, 896, 3584, 14336}) {

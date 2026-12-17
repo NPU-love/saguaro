@@ -10,6 +10,7 @@
 //   * random residency (and drop on top of it): against a host replay of the contract - ids exact, weights
 //     within 2e-6 - and the per-request counters plus the skipped-pick usage table against the same replay.
 // Run: turbo_skip_parity   (ctest: turbo_skip_parity; GPU, synthetic, no model)
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/native_router.hpp"
 #include "strata/kernels/router_top10.hpp"
 
@@ -35,7 +36,7 @@ void check(cudaError_t e, const char* what) {
 template <typename T>
 T* up(const std::vector<T>& h) {
     void* p = nullptr;
-    check(cudaMalloc(&p, h.size() * sizeof(T) + 64), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&p, h.size() * sizeof(T) + 64), "malloc");
     check(cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "h2d");
     return (T*) p;
 }
@@ -131,8 +132,8 @@ int main() {
         float* d_l = up(lg);
         int32_t* d_i = nullptr;
         float* d_w = nullptr;
-        check(cudaMalloc(&d_i, (size_t) n * k * 4), "i");
-        check(cudaMalloc(&d_w, (size_t) n * k * 4), "w");
+        check(strata::mem_route::routed_cudaMalloc(&d_i, (size_t) n * k * 4), "i");
+        check(strata::mem_route::routed_cudaMalloc(&d_w, (size_t) n * k * 4), "w");
         native_router_top10_multi(d_l, d_i, d_w, n, st);   // today's call: no table at all
         check(cudaDeviceSynchronize(), "off");
         const auto off_i = down(d_i, (size_t) n * k);
@@ -159,8 +160,8 @@ int main() {
             const auto w2 = down(d_w, (size_t) n * k);
             expect(std::memcmp(i2.data(), off_i.data(), i2.size() * 4) == 0, "fused: a zero table changed ids");
             expect(std::memcmp(w2.data(), off_w.data(), w2.size() * 4) == 0, "fused: a zero table changed weights");
-            cudaFree((void*) tr.drop);
-            cudaFree((void*) tr.skip);
+            strata::mem_route::routed_cudaFree((void*) tr.drop);
+            strata::mem_route::routed_cudaFree((void*) tr.skip);
         }
         for (int c = 0; c < 4; ++c) {   // all resident / none resident / random, with and without the bar-2 ram row
             TurboRoute tr;
@@ -216,8 +217,8 @@ int main() {
         }
         std::printf("  %-52s %s\n", "fused 512x10 skip (off bitwise / all / none / random x2)",
                     g_bad != bad0 ? "*** NO ***" : "matches the contract");
-        cudaFree(d_l); cudaFree(d_i); cudaFree(d_w); cudaFree(d_drop); cudaFree(d_skip);
-        cudaFree(d_res_all); cudaFree(d_res_none); cudaFree(d_res_rand); cudaFree(d_ram);
+        strata::mem_route::routed_cudaFree(d_l); strata::mem_route::routed_cudaFree(d_i); strata::mem_route::routed_cudaFree(d_w); strata::mem_route::routed_cudaFree(d_drop); strata::mem_route::routed_cudaFree(d_skip);
+        strata::mem_route::routed_cudaFree(d_res_all); strata::mem_route::routed_cudaFree(d_res_none); strata::mem_route::routed_cudaFree(d_res_rand); strata::mem_route::routed_cudaFree(d_ram);
     }
 
     // ================================ the generic top-k + turbo_drop_apply ================================
@@ -235,8 +236,8 @@ int main() {
         float* d_l = up(lg);
         int32_t* d_i = nullptr;
         float* d_w = nullptr;
-        check(cudaMalloc(&d_i, (size_t) n * k * 4), "i");
-        check(cudaMalloc(&d_w, (size_t) n * k * 4), "w");
+        check(strata::mem_route::routed_cudaMalloc(&d_i, (size_t) n * k * 4), "i");
+        check(strata::mem_route::routed_cudaMalloc(&d_w, (size_t) n * k * 4), "w");
         int32_t* d_drop = up(drop);
         int32_t* d_skip = up(skip);
         const int32_t* res_d[3] = {up(res_all), up(res_none), up(res_rand)};
@@ -298,8 +299,8 @@ int main() {
             }
         }
         std::printf("  %-52s %s\n", name, g_bad != bad1 ? "*** NO ***" : "matches the contract");
-        cudaFree(d_l); cudaFree(d_i); cudaFree(d_w); cudaFree(d_drop); cudaFree(d_skip);
-        cudaFree((void*) res_d[0]); cudaFree((void*) res_d[1]); cudaFree((void*) res_d[2]);
+        strata::mem_route::routed_cudaFree(d_l); strata::mem_route::routed_cudaFree(d_i); strata::mem_route::routed_cudaFree(d_w); strata::mem_route::routed_cudaFree(d_drop); strata::mem_route::routed_cudaFree(d_skip);
+        strata::mem_route::routed_cudaFree((void*) res_d[0]); strata::mem_route::routed_cudaFree((void*) res_d[1]); strata::mem_route::routed_cudaFree((void*) res_d[2]);
     }
 
     // ================================ the counters and the skipped-pick usage ================================
@@ -314,18 +315,18 @@ int main() {
         float* d_l = up(lg);
         int32_t* d_i = nullptr;
         float* d_w = nullptr;
-        check(cudaMalloc(&d_i, (size_t) n * k * 4), "i");
-        check(cudaMalloc(&d_w, (size_t) n * k * 4), "w");
+        check(strata::mem_route::routed_cudaMalloc(&d_i, (size_t) n * k * 4), "i");
+        check(strata::mem_route::routed_cudaMalloc(&d_w, (size_t) n * k * 4), "w");
         int32_t* d_drop = up(drop);
         int32_t* d_skip = up(skip);
         int32_t* d_tag = up(tag);
         int32_t* d_res = up(res);
         int32_t* d_ram = up(ram);
         unsigned long long* d_stats = nullptr;
-        check(cudaMalloc(&d_stats, 16 * 3 * sizeof(unsigned long long)), "stats");
+        check(strata::mem_route::routed_cudaMalloc(&d_stats, 16 * 3 * sizeof(unsigned long long)), "stats");
         check(cudaMemset(d_stats, 0, 16 * 3 * sizeof(unsigned long long)), "stats0");
         float* d_usage = nullptr;
-        check(cudaMalloc(&d_usage, 512 * sizeof(float)), "usage");
+        check(strata::mem_route::routed_cudaMalloc(&d_usage, 512 * sizeof(float)), "usage");
         check(cudaMemset(d_usage, 0, 512 * sizeof(float)), "usage0");
         TurboRoute tr;
         tr.drop = d_drop; tr.skip = d_skip; tr.tag = d_tag; tr.res = d_res; tr.ram = d_ram;
@@ -366,8 +367,8 @@ int main() {
         expect(cb == 0, "counters / usage do not match the rows");
         std::printf("  %-52s %s\n", "counters (P/D/S per bucket) and the skipped-pick usage",
                     cb == 0 ? "match" : "*** NO ***");
-        cudaFree(d_l); cudaFree(d_i); cudaFree(d_w); cudaFree(d_drop); cudaFree(d_skip); cudaFree(d_tag);
-        cudaFree(d_res); cudaFree(d_ram); cudaFree(d_stats); cudaFree(d_usage);
+        strata::mem_route::routed_cudaFree(d_l); strata::mem_route::routed_cudaFree(d_i); strata::mem_route::routed_cudaFree(d_w); strata::mem_route::routed_cudaFree(d_drop); strata::mem_route::routed_cudaFree(d_skip); strata::mem_route::routed_cudaFree(d_tag);
+        strata::mem_route::routed_cudaFree(d_res); strata::mem_route::routed_cudaFree(d_ram); strata::mem_route::routed_cudaFree(d_stats); strata::mem_route::routed_cudaFree(d_usage);
     }
 
     std::printf("\nturbo_skip_parity: %d failures\n", g_bad);

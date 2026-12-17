@@ -10,6 +10,7 @@
 //   3. **THE Q8_K-vs-FP16 GAP IS MEASURED**, because that is the number the whole activation-contract
 //      decision rests on and it has only ever been measured on Q2_0 weights (0.6175%) and on BF16 ones
 //      (0.141-0.156%).  A K-quant weight is a third case and it is the one the dense projections use.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/kernels/quantize_act.hpp"
 #include "strata/kernels/s_gemv.hpp"
@@ -103,13 +104,13 @@ int ragged_rows(const Case& cs, long long n_out) {
     uint8_t *d_xk = nullptr, *d_x0 = nullptr, *d_codes = nullptr;
     float *d_scales = nullptr, *d_offs = nullptr, *d_y = nullptr;
     std::vector<uint8_t> xk((size_t) (n_in / 256) * 292), x0((size_t) (n_in / 32) * 34);
-    check(cudaMalloc(&d_xf, (size_t) n_in * 4), "rxf");
-    check(cudaMalloc(&d_xk, xk.size()), "rxk");
-    check(cudaMalloc(&d_x0, x0.size()), "rx0");
-    check(cudaMalloc(&d_codes, codes.size()), "rcodes");
-    check(cudaMalloc(&d_scales, scales.size() * 4), "rscales");
-    check(cudaMalloc(&d_offs, offs.size() * 4), "roffs");
-    check(cudaMalloc(&d_y, (size_t) (n_out + guard) * 4), "ry");
+    check(strata::mem_route::routed_cudaMalloc(&d_xf, (size_t) n_in * 4), "rxf");
+    check(strata::mem_route::routed_cudaMalloc(&d_xk, xk.size()), "rxk");
+    check(strata::mem_route::routed_cudaMalloc(&d_x0, x0.size()), "rx0");
+    check(strata::mem_route::routed_cudaMalloc(&d_codes, codes.size()), "rcodes");
+    check(strata::mem_route::routed_cudaMalloc(&d_scales, scales.size() * 4), "rscales");
+    check(strata::mem_route::routed_cudaMalloc(&d_offs, offs.size() * 4), "roffs");
+    check(strata::mem_route::routed_cudaMalloc(&d_y, (size_t) (n_out + guard) * 4), "ry");
     check(cudaMemcpy(d_xf, xf.data(), (size_t) n_in * 4, cudaMemcpyHostToDevice), "rcxf");
     check(cudaMemcpy(d_codes, codes.data(), codes.size(), cudaMemcpyHostToDevice), "rcc");
     check(cudaMemcpy(d_scales, scales.data(), scales.size() * 4, cudaMemcpyHostToDevice), "rcs");
@@ -169,8 +170,8 @@ int ragged_rows(const Case& cs, long long n_out) {
                     kind == 0 ? "Q8_K" : "Q8_0", n_out, rel, touched, ok ? "ok" : "*** WRONG ***");
         if (!ok) ++bad;
     }
-    cudaFree(d_xf); cudaFree(d_xk); cudaFree(d_x0); cudaFree(d_codes); cudaFree(d_scales); cudaFree(d_offs);
-    cudaFree(d_y);
+    strata::mem_route::routed_cudaFree(d_xf); strata::mem_route::routed_cudaFree(d_xk); strata::mem_route::routed_cudaFree(d_x0); strata::mem_route::routed_cudaFree(d_codes); strata::mem_route::routed_cudaFree(d_scales); strata::mem_route::routed_cudaFree(d_offs);
+    strata::mem_route::routed_cudaFree(d_y);
     return bad;
 }
 
@@ -220,8 +221,8 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> xq8k((size_t) (n_in / 256) * 292);
         float* d_xf = nullptr;
         uint8_t* d_xq = nullptr;
-        check(cudaMalloc(&d_xf, (size_t) n_in * 4), "xf");
-        check(cudaMalloc(&d_xq, xq8k.size()), "xq");
+        check(strata::mem_route::routed_cudaMalloc(&d_xf, (size_t) n_in * 4), "xf");
+        check(strata::mem_route::routed_cudaMalloc(&d_xq, xq8k.size()), "xq");
         check(cudaMemcpy(d_xf, xf.data(), (size_t) n_in * 4, cudaMemcpyHostToDevice), "cxf");
         strata::kernels::quantize_q8_K(d_xf, d_xq, n_in, nullptr);
         check(cudaMemcpy(xq8k.data(), d_xq, xq8k.size(), cudaMemcpyDeviceToHost), "cxq");
@@ -238,10 +239,10 @@ int main(int argc, char** argv) {
         // ---- device
         uint8_t* d_codes = nullptr;
         float *d_scales = nullptr, *d_offs = nullptr, *d_y = nullptr;
-        check(cudaMalloc(&d_codes, codes.size()), "codes");
-        check(cudaMalloc(&d_scales, scales.size() * 4), "scales");
-        check(cudaMalloc(&d_offs, offs.size() * 4), "offs");
-        check(cudaMalloc(&d_y, (size_t) n_out * 4), "y");
+        check(strata::mem_route::routed_cudaMalloc(&d_codes, codes.size()), "codes");
+        check(strata::mem_route::routed_cudaMalloc(&d_scales, scales.size() * 4), "scales");
+        check(strata::mem_route::routed_cudaMalloc(&d_offs, offs.size() * 4), "offs");
+        check(strata::mem_route::routed_cudaMalloc(&d_y, (size_t) n_out * 4), "y");
         check(cudaMemcpy(d_codes, codes.data(), codes.size(), cudaMemcpyHostToDevice), "cc");
         check(cudaMemcpy(d_scales, scales.data(), scales.size() * 4, cudaMemcpyHostToDevice), "cs");
         check(cudaMemcpy(d_offs, offs.data(), offs.size() * 4, cudaMemcpyHostToDevice), "co");
@@ -272,7 +273,7 @@ int main(int argc, char** argv) {
         {
             std::vector<uint8_t> xq0((size_t) (n_in / 32) * 34);
             uint8_t* d_x0 = nullptr;
-            check(cudaMalloc(&d_x0, xq0.size()), "x0");
+            check(strata::mem_route::routed_cudaMalloc(&d_x0, xq0.size()), "x0");
             strata::kernels::quantize_q8_0(d_xf, d_x0, n_in, nullptr);
             check(cudaMemcpy(xq0.data(), d_x0, xq0.size(), cudaMemcpyDeviceToHost), "cx0");
 
@@ -304,7 +305,7 @@ int main(int argc, char** argv) {
                 std::printf("    *** the Q8_0 activation loader is WRONG ***\n");
                 ++bad;
             }
-            check(cudaFree(d_x0), "fx0");
+            check(strata::mem_route::routed_cudaFree(d_x0), "fx0");
         }
 
         // ---- 3. THE Q8_K vs FP16 GAP, on a K-quant weight - the case the contract decision needs
@@ -312,7 +313,7 @@ int main(int argc, char** argv) {
             std::vector<uint16_t> x16((size_t) n_in);
             for (long long i = 0; i < n_in; ++i) x16[(size_t) i] = strata::kernels::f16_from_f32(xf[(size_t) i]);
             uint16_t* d_x16 = nullptr;
-            check(cudaMalloc(&d_x16, (size_t) n_in * 2), "x16");
+            check(strata::mem_route::routed_cudaMalloc(&d_x16, (size_t) n_in * 2), "x16");
             check(cudaMemcpy(d_x16, x16.data(), (size_t) n_in * 2, cudaMemcpyHostToDevice), "cx16");
             std::vector<float> fp16out((size_t) n_out);
             strata::kernels::s_gemv(d_x16, d_codes, d_scales, cs.has_offset ? d_offs : nullptr, d_y, n_in, n_out,
@@ -326,9 +327,9 @@ int main(int argc, char** argv) {
             std::printf("      %-24s %s (%.4f%% apart, tolerance 0.1%%)\n", "Q8_K vs fp16 activation",
                         visible ? "yes" : "*** NO ***", rel * 100);
             if (!visible) ++bad;
-            cudaFree(d_x16);
+            strata::mem_route::routed_cudaFree(d_x16);
         }
-        cudaFree(d_xf); cudaFree(d_xq); cudaFree(d_codes); cudaFree(d_scales); cudaFree(d_offs); cudaFree(d_y);
+        strata::mem_route::routed_cudaFree(d_xf); strata::mem_route::routed_cudaFree(d_xq); strata::mem_route::routed_cudaFree(d_codes); strata::mem_route::routed_cudaFree(d_scales); strata::mem_route::routed_cudaFree(d_offs); strata::mem_route::routed_cudaFree(d_y);
     }
 
     // ---- 4. output widths that are NOT a multiple of the eight rows per block

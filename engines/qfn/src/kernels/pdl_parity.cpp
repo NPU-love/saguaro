@@ -14,6 +14,7 @@
 //   3. power: where pdl_supported() (sm_90+ with code built for it) the PDL graph has programmatic edges, elsewhere
 //      it has none.
 // Also copy_rows_strided against the cudaMemcpy2DAsync it replaces in the verify window.  GPU, synthetic, no model.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/bf16_bits.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
 #include "strata/kernels/native_mmvq.hpp"
@@ -50,7 +51,7 @@ void ck(cudaError_t e, const char* what) {
 template <typename T>
 T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T)), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T)), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T)), "memset");
     ck(cudaDeviceSynchronize(), "memset sync");
     return p;
@@ -77,7 +78,7 @@ void* quant_weights(int type, int n_in, int n_out, int block_elems, int block_by
         std::memcpy(&w[i * (size_t) block_bytes], &h, 2);
     }
     void* d = nullptr;
-    ck(cudaMalloc(&d, bytes), "malloc w");
+    ck(strata::mem_route::routed_cudaMalloc(&d, bytes), "malloc w");
     ck(cudaMemcpy(d, w.data(), bytes, cudaMemcpyHostToDevice), "copy w");
     ck(cudaDeviceSynchronize(), "copy w sync");
     return d;
@@ -198,7 +199,7 @@ void copy_rows_strided_check(cudaStream_t s) {
     std::printf("copy_rows_strided vs cudaMemcpy2DAsync (%lld rows of %lld of %lld): %s\n", (long long) rows,
                 (long long) w, (long long) src_w, ok ? "bitwise equal" : "DIFFERENT");
     if (!ok) ++g_fail;
-    cudaFree(ds); cudaFree(da); cudaFree(db);
+    strata::mem_route::routed_cudaFree(ds); strata::mem_route::routed_cudaFree(da); strata::mem_route::routed_cudaFree(db);
 }
 
 }  // namespace
