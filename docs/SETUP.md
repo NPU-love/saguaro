@@ -474,3 +474,35 @@ lines back after it.
   Select wheel versions that match your toolkit. This include layout was checked with CUDA 13.3,
   `nvidia-cuda-profiler-api==13.3.27` and `nvidia-nvtx==13.3.29`; other CUDA major versions can use a different
   layout. Use the same `CPATH` when rebuilding after an update. No shared toolkit files need changing.
+
+## Adding a model family: the family descriptors
+
+Every model family the setup knows is one descriptor file under `families/` (`families/qfn.py`,
+`families/qwen4.py`, `families/glm.py`, ...): its name and shown name, the `--model` ids that resolve to it,
+its engine (build target, binary, and whether that engine answers `--plan --json` - the memory plan p3
+added), its quants and where their files are pinned (the manifest or catalog under `tools/`), its vision
+companion, its drafter, the default context menu and recommendation, the `--parallel` rule and the engine's
+own cap, the backends it runs on and its compute-capability floor - and, until its engine has a planner of
+its own (P7), the family's fit rules: the layout and memory arithmetic the setup's questions read (moved
+there from the old per-family `tools/*_fit.py` fit models, which are gone).
+
+**A new family is a new descriptor file.** Copy the nearest family's file, set its fields, and register it:
+
+1. `families/<family>.py` - every field the loader requires (`FAMILY`, `NAME`, `SHOWN`, `IDS`, `ENGINE`,
+   `QUANTS`, `VISION`, `DRAFTER`, `CONTEXTS`, `DEFAULT_CONTEXT`, `PARALLEL`, `BACKENDS`, `MIN_CC`; `None`
+   where the family has none) - a descriptor that misses one fails to load, by name.
+2. `families/__init__.py`'s `ORDER` - one line: the family's place in the model question's rows (the order
+   is the menu's order).
+3. The engine's build target must exist (`family_target` / `exe_for_target` resolve it; the engines live
+   under `engines/` and `src/`).
+
+`tools/test_family_descriptors.py` fails on a file that is not registered, a registration without a file, or
+a missing field, and pins the values the setup's screens carry; the setup's golden transcripts
+(`tools/test_setup_*.py`, one per family, on fake hardware facts) pin what the setup asks and shows. The
+setup reads the descriptors everywhere it used to carry per-family branches: the family list and its order,
+the shown names, the `--model` id map, the build targets and engine binaries, the compute-capability floors
+(the bl26 table), the Metal engines, the `--parallel` families and caps, the context menus and defaults, the
+quant name tables and their manifests. Fit is the engine's: where the descriptor's `ENGINE["planner"]` is
+true the setup asks the engine's `--plan --json` for the config it wrote (`setup_plan_check`, the same
+verdict `--update`'s CTX-8 check reads) and offers the nearest valid pair; until every engine plans, the
+descriptor's fit rules price the layouts the questions offer.
