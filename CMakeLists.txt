@@ -2306,6 +2306,18 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(gpu_fake_expert_cache_segmented_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
   add_test(NAME gpu_fake_expert_cache_segmented_test COMMAND gpu_fake_expert_cache_segmented_test)
   set_tests_properties(gpu_fake_expert_cache_segmented_test PROPERTIES TIMEOUT 120)
+  # PLAN-p3-evict-experts: the expert VRAM cache as an Evictable (MEM-7 rank 7) - the give-way mechanism
+  # (engines/qfn/src/program/evict_experts.cpp) run on gpu::fake beside the same expert_cache.cpp + vmm.cpp
+  # the two tests above use.  The three properties the plan names: releasable never cuts the staging ring
+  # (MEM-8), coldest-first order (MEM-7), release/offer round trip keeps the bytes (D-008).  No GPU, no
+  # CUDA toolkit; the top `include` is for the compiled give-way table the Evictable's rank is read from.
+  add_executable(evict_experts_test
+    engines/qfn/tests/core/evict_experts_test.cpp engines/qfn/src/program/evict_experts.cpp ${_gpu_fake_ec_sources})
+  target_include_directories(evict_experts_test PRIVATE
+    src/gpu/fake/compat src/gpu/fake engines/qfn/include runtime/mem/include engines/qfn/src/program include)
+  target_link_libraries(evict_experts_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME evict_experts_test COMMAND evict_experts_test)
+  set_tests_properties(evict_experts_test PROPERTIES TIMEOUT 120)
   # The planner's CLI and table test.  The planner library itself (maya_mem_planner -
   # runtime/mem/include/saguaro/mem/planner.hpp, namespace saguaro::mem) is defined above, out of this guard,
   # per PLAN-int-14b step 3 / ref/P3-BREAKDOWN.md Q3: the planner moved out of src/mem and is no longer

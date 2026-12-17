@@ -86,6 +86,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/core/peer_experts.hpp"
 #include "strata/core/read_backing.hpp"
 #include "strata/core/slot_give_guard.hpp"
+#include "evict_experts.hpp"   // p3-evict-experts (MEM-7 rank 7/5): the expert give-way as saguaro::mem::Evictables - give_body / take_back's mechanism, moved out of main()
 #include "strata/core/layer.hpp"
 #include "strata/core/layout.hpp"
 #include "strata/core/session.hpp"
@@ -17814,6 +17815,51 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             return true;
         };
+        // p3-evict-experts (MEM-7 rank 7): the give mechanism itself - the body of give_body / take_back below -
+        // moved into strata::program::ExpertVramEvictable (src/program/evict_experts.{hpp,cpp}), so p3-grow-path
+        // can hand the same objects to the Broker as one Evictable (owner Owner::experts, the rank read from the
+        // compiled give-way table, never retyped).  One per card, built on first use with this card's LIVE state:
+        // the give band (Give's lo/top, moved IN PLACE - the gauges, elastic_idle and the crossing guard read those
+        // cells live), the residency mirror, the heat, the profile share, and the hooks to the slot budget, the
+        // expert source, the residency upload, the device sync and the log.  The staging ring (MEM-8's floor, in
+        // place of the fixed give_floor) is the caller's to size: until p3-grow-path's Broker lands it is the
+        // routine floor, so the give's behaviour and its lines are exactly what they were.  Lazy: gv is empty when
+        // the give path is off, and this is reached only from give_body / take_back, which run only when it is on.
+        std::vector<std::unique_ptr<strata::program::ExpertVramEvictable>> gvev(gv_parts);
+        auto evictable = [&](size_t k) -> strata::program::ExpertVramEvictable& {
+            if (gvev[k] != nullptr) return *gvev[k];
+            Give& v = gv[k];
+            const size_t kk = k;
+            strata::program::VramPlumbing pl;
+            pl.chunk_give = [](int d, strata::core::VmmChunk h) { strata::core::qsa_slot_budget_give(d, h); };
+            pl.chunk_take = [](int d, int64_t want) {
+                std::vector<strata::core::VmmChunk> got;
+                strata::core::qsa_slot_budget_take(d, want, got);
+                return got;
+            };
+            pl.evicted = [&srcp](int64_t l, int64_t e) { srcp->prefetch(l, e); };
+            pl.blob_stable = [&srcp](int64_t l, int64_t e) { return srcp->blob_stable(l, e); };
+            pl.residency_uploaded = [&give_upload, &gv, kk] { return give_upload(gv[kk]); };
+            pl.synced = [] { return strata::core::device_sync() == cudaSuccess; };
+            pl.blob_bytes = [](int64_t l) { return (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(l); };
+            pl.loan_lo = [&gv, kk, &guard_loans] {
+                strata::core::ExpertCache* xc = gv[kk].cache;
+                int64_t lend_lo = xc->slots();
+                if (guard_loans)
+                    for (const auto& l : guard_loans(xc)) if (l.first >= 0) lend_lo = std::min<int64_t>(lend_lo, l.first);
+                return lend_lo;
+            };
+            pl.guard_loans = [&guard_loans](const void* xc) {
+                return guard_loans ? guard_loans(xc) : std::vector<strata::core::GiveLoan>{};
+            };
+            pl.guard_regions = [&guard_regions](const void* xc) {
+                return guard_regions ? guard_regions(xc) : std::vector<strata::core::GiveRegion>{};
+            };
+            gvev[k] = std::make_unique<strata::program::ExpertVramEvictable>(
+                *v.cache, v.dev, give_floor, g.n_expert, v.lb, v.le, &host_res, &drive.d.usage, &v.prof,
+                std::move(pl), &v.lo, &v.top, v.gpath);
+            return *gvev[k];
+        };
         // card k's cache gives its budget at least `need` chunks (fewer when it is at its floor); the card is quiet.
         // PLAN-slot-takeover-stall (a): the body is split from the apply so several cards' bodies can run at once
         // (give_parallel, one thread per card, after ONE apply_pending on the serve thread): `deferred` collects the
@@ -17822,116 +17868,11 @@ vs.d_skip_usage = gs.d_skip_usage;
         // give did.  What the bodies share is per card only: their own cache, VMM range, residency rows and budget;
         // the pending-swap apply and the prefetches are the two shared pieces, and both stay on the serve thread.
         auto give_body = [&](size_t k, int64_t need, std::vector<int32_t>* deferred, int64_t floor) -> int64_t {
-            Give& v = gv[k];
-            strata::core::ExpertCache& xc = *v.cache;
-            strata::core::VmmRange& r = *xc.vmm_range();
-            const uint64_t G = r.granularity();
-            const strata::core::OnDevice on(v.dev);
-            if (strata::core::device_sync() != cudaSuccess) return 0;
-            std::vector<strata::core::GiveLoan> s_loans;   // (SAGUARO_DEBUG_SLOT_GUARD)
-            std::vector<strata::core::GiveRegion> s_regions;
-            if (strata::core::slot_give_guard_on()) {
-                if (guard_loans) s_loans = guard_loans(v.cache);
-                if (guard_regions) s_regions = guard_regions(v.cache);
-            }
-            auto freeable = [&]() -> int64_t {   // mapped chunks wholly inside [lo, top): a chunk a live slot shares stays
-                const int64_t c0 = (int64_t) ((xc.slot_offset(v.lo) + G - 1) / G), c1 = (int64_t) (xc.slot_offset(v.top) / G);
-                int64_t n = 0;
-                for (int64_t c = c0; c < c1; ++c) n += r.mapped(c) ? 1 : 0;
-                return n;
-            };
-            const size_t i0 = (size_t) v.lb * (size_t) g.n_expert, i1 = (size_t) v.le * (size_t) g.n_expert;
-            std::vector<int32_t> owner, rank;
-            std::vector<std::pair<float, int32_t>> cold;   // the loan region's residents, hottest first
-            auto heat = [&](int32_t i) -> float {
-                const float u = drive.d.usage.empty() ? 0.0f : drive.d.usage[(size_t) i];
-                return u * 1048576.0f - (float) rank[(size_t) i];
-            };
-            const auto& lay = strata::kernels::cpu::expert_layout();
-            int64_t gave = 0, moved = 0;
-            std::vector<int32_t> out;   // experts evicted
-            // P124e r11: a move never lands in an active prompt loan (the read's buffers live in [first_now, slots))
-            int64_t lend_lo = xc.slots();
-            if (guard_loans)
-                for (const auto& l : guard_loans(v.cache)) if (l.first >= 0) lend_lo = std::min<int64_t>(lend_lo, l.first);
-            while (freeable() < need && v.lo > floor) {
-                if (owner.empty()) {
-                    owner.assign((size_t) xc.slots(), -1);
-                    for (size_t i = i0; i < i1; ++i)
-                        if (host_res[i] >= 0 && host_res[i] < xc.slots()) owner[(size_t) host_res[i]] = (int32_t) i;
-                    rank.assign(host_res.size(), (int32_t) v.prof.size());
-                    for (size_t q = 0; q < v.prof.size(); ++q)
-                        rank[(size_t) v.prof[q].first * (size_t) g.n_expert + (size_t) v.prof[q].second] = (int32_t) q;
-                    for (size_t i = i0; i < i1; ++i)
-                        if (host_res[i] >= v.top && host_res[i] < lend_lo) cold.emplace_back(heat((int32_t) i), (int32_t) i);
-                    std::sort(cold.begin(), cold.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-                }
-                --v.lo;
-                ++gave;
-                if (strata::core::slot_give_guard_on())   // this slot must be the cache's to give (kvg's own?)
-                    strata::core::slot_give_guard(v.cache, {v.gpath.c_str(), "gives a slot up to the budget", v.lo,
-                                                            v.lo + 1,
-                                                            (int64_t) (xc.slot_offset(v.lo) / G),
-                                                            (int64_t) ((xc.slot_offset(v.lo + 1) + G - 1) / G)},
-                                                   s_loans, s_regions);
-                const int32_t oi = owner[(size_t) v.lo];
-                if (oi < 0) continue;
-                const int64_t layer = oi / g.n_expert;
-                int32_t vi = -1;
-                if (!cold.empty() && cold.back().first < heat(oi)) {   // a hotter expert takes the coldest one's slot
-                    vi = cold.back().second;
-                    const int32_t vs = host_res[(size_t) vi];
-                    if (strata::core::slot_give_guard_on())   // the target slot is the cache's, never the loan's
-                        strata::core::slot_give_guard(v.cache, {v.gpath.c_str(), "moves a hotter expert into a slot",
-                                                                vs, vs + 1, -1, -1}, s_loans, s_regions);
-                    if (xc.slot_room(vs) < lay.blob_bytes(layer) ||
-                        cudaMemcpy(xc.device_slot(vs), xc.device_slot((int32_t) v.lo), (size_t) lay.blob_bytes(layer),
-                                   cudaMemcpyDeviceToDevice) != cudaSuccess)
-                        vi = -1;
-                    else {
-                        cold.pop_back();
-                        host_res[(size_t) oi] = vs;
-                        host_res[(size_t) vi] = strata::core::kNotResident;
-                        out.push_back(vi);
-                        ++moved;
-                    }
-                }
-                if (vi < 0) {
-                    host_res[(size_t) oi] = strata::core::kNotResident;
-                    out.push_back(oi);
-                }
-                ++v.evicted;
-            }
-            // the moves still read the slots given up: they land before a chunk is unmapped
-            if (gave > 0 && strata::core::device_sync() != cudaSuccess) {
-                std::fprintf(stderr, "saguaro: elastic slots: moving experts failed on CUDA%d: %s\n", v.dev,
-                             cudaGetErrorString(cudaGetLastError()));
-                return 0;
-            }
-            if (gave > 0 && !give_upload(v)) return 0;
-            int64_t given = 0;
-            const int64_t c0 = (int64_t) ((xc.slot_offset(v.lo) + G - 1) / G), c1 = (int64_t) (xc.slot_offset(v.top) / G);
-            if (strata::core::slot_give_guard_on())   // the region goes to the slot budget: no other owner
-                strata::core::slot_give_guard(v.cache, {v.gpath.c_str(), "unmaps the given slots' chunks for the budget",
-                                                        v.lo, v.top, c0, c1}, s_loans, s_regions);
-            for (int64_t c = c0; c < c1; ++c)
-                if (r.mapped(c))
-                    if (const strata::core::VmmChunk h = r.unmap(c)) {
-                        strata::core::qsa_slot_budget_give(v.dev, h);
-                        ++given;
-                    }
-            if (deferred != nullptr)
-                deferred->insert(deferred->end(), out.begin(), out.end());
-            else
-                for (const int32_t i : out) srcp->prefetch((int64_t) i / g.n_expert, (int64_t) i % g.n_expert);
-            ++v.gives;
-            v.moved += moved;
-            std::fprintf(stderr, "saguaro batch: elastic slots: CUDA%d's expert cache gives %lld MiB to the slots or the "
-                                 "context state (%lld slots, %lld hotter experts moved to colder ones' slots); %lld of "
-                                 "%lld slots hold experts\n",
-                         v.dev, (long long) (given * (int64_t) G >> 20), (long long) gave, (long long) moved,
-                         (long long) (v.lo + (xc.slots() - v.top)), (long long) xc.slots());
-            return given;
+            // p3-evict-experts: the body is strata::program::ExpertVramEvictable::give_chunks - this same mechanism
+            // moved out of main() (the evictable(k) above wires it to this card's live state); the card's OnDevice
+            // and the quiet device_sync stay here, as they were, and the give's lines are the class's, byte for byte.
+            const strata::core::OnDevice on(gv[k].dev);
+            return evictable(k).give_chunks(need, deferred, floor);
         };
         // card k's cache gives its budget at least `need` chunks (fewer when it is at `floor`: the routine give stops
         // at give_floor, an admission or a decoding slot's grow to the working minimum 0 - paul-kv-giveway-164k).
@@ -18051,75 +17992,17 @@ vs.d_skip_usage = gs.d_skip_usage;
         std::function<void(const char*)> xc_hook;   // SAGUARO_XCACHE_VERIFY (debug; set below)
         std::function<bool()> xc_busy;              // a window is in flight (set where the windows are)
         auto take_back = [&](size_t k, int64_t n) -> bool {
+            // p3-evict-experts: the body is strata::program::ExpertVramEvictable::take_back_chunks - this same
+            // mechanism moved out of main() (evictable(k) wires it to this card's live state).  The early return,
+            // the card's OnDevice, the apply_pending and the xcache verify hook stay here, as they were; the
+            // take-back's lines are the class's, byte for byte.
             Give& v = gv[k];
-            strata::core::ExpertCache& xc = *v.cache;
             if (n <= 0 || v.lo >= v.top) return true;
-            strata::core::VmmRange& r = *xc.vmm_range();
-            const uint64_t G = r.granularity();
             const strata::core::OnDevice on(v.dev);
             apply_pending(true);
-            if (strata::core::device_sync() != cudaSuccess) return false;
-            std::vector<strata::core::GiveLoan> s_loans;   // (SAGUARO_DEBUG_SLOT_GUARD)
-            std::vector<strata::core::GiveRegion> s_regions;
-            if (strata::core::slot_give_guard_on()) {
-                if (guard_loans) s_loans = guard_loans(v.cache);
-                if (guard_regions) s_regions = guard_regions(v.cache);
-            }
-            const int64_t c0 = (int64_t) (xc.slot_offset(v.lo) / G), c1 = (int64_t) (xc.slot_offset(v.top) / G);
-            int64_t holes = 0;
-            for (int64_t c = c0; c < c1; ++c) holes += r.mapped(c) ? 0 : 1;
-            std::vector<strata::core::VmmChunk> got;
-            strata::core::qsa_slot_budget_take(v.dev, std::min(n, holes), got);
-            int64_t cend = c0, want = (int64_t) got.size();   // one run from the lowest hole, as many holes as chunks taken
-            while (cend < c1 && want > 0) want -= r.mapped(cend++) ? 0 : 1;
-            if (strata::core::slot_give_guard_on())   // a hole the K/V handed out is not this budget's to refill
-                strata::core::slot_give_guard(v.cache, {v.gpath.c_str(), "maps budget chunks back into the cache",
-                                                        v.lo, v.top, c0, cend}, s_loans, s_regions);
-            size_t gi = 0;
-            const bool mapped = r.map_range(c0, cend, [&]() -> strata::core::VmmChunk { return gi < got.size() ? got[gi++] : 0; });
-            for (; gi < got.size(); ++gi) strata::core::qsa_slot_budget_give(v.dev, got[gi]);   // (not used)
-            if (!mapped) std::fprintf(stderr, "saguaro: elastic slots: CUDA%d's expert cache could not map its chunks "
-                                              "back: %s\n", v.dev, strata::core::vmm_last_error());   // round 6: named
-            const int64_t lo0 = v.lo;
-            while (v.lo < v.top) {   // a slot whose chunks are all mapped again holds an expert again
-                const int64_t a = (int64_t) (xc.slot_offset(v.lo) / G), b = (int64_t) ((xc.slot_offset(v.lo + 1) + G - 1) / G);
-                bool all = true;
-                for (int64_t c = a; c < b && all; ++c) all = r.mapped(c);
-                if (!all) break;
-                ++v.lo;
-            }
-            const auto& lay = strata::kernels::cpu::expert_layout();
-            std::vector<std::pair<size_t, int32_t>> filled;
-            size_t pi = 0;
-            for (int64_t s = lo0; s < v.lo; ++s) {
-                const uint64_t room = xc.slot_room((int32_t) s);
-                for (; pi < v.prof.size(); ++pi) {
-                    const int32_t l = v.prof[pi].first, e = v.prof[pi].second;
-                    const size_t i = (size_t) l * (size_t) g.n_expert + (size_t) e;
-                    if (host_res[i] >= 0 || lay.blob_bytes(l) > room) continue;
-                    const uint8_t* b = srcp->blob_stable(l, e);
-                    if (b == nullptr) continue;
-                    cudaMemcpyAsync(xc.device_slot((int32_t) s), b, (size_t) lay.blob_bytes(l), cudaMemcpyHostToDevice, nullptr);
-                    filled.emplace_back(i, (int32_t) s);
-                    ++pi;
-                    break;
-                }
-            }
-            if (strata::core::device_sync() != cudaSuccess) {
-                std::fprintf(stderr, "saguaro: elastic slots: refilling CUDA%d's expert cache failed: %s\n", v.dev,
-                             cudaGetErrorString(cudaGetLastError()));
-                return false;
-            }
-            for (const auto& [i, s] : filled) host_res[i] = s;
-            if (!filled.empty() && !give_upload(v)) return false;
-            ++v.backs;
-            v.refilled += (int64_t) filled.size();
-            std::fprintf(stderr, "saguaro batch: elastic slots: CUDA%d's expert cache takes %lld MiB back, %lld slots refilled "
-                                 "from the profile; %lld of %lld slots hold experts\n", v.dev,
-                         (long long) ((int64_t) got.size() * (int64_t) G >> 20), (long long) filled.size(),
-                         (long long) (v.lo + (xc.slots() - v.top)), (long long) xc.slots());
-            if (xc_hook) xc_hook("take-back");
-            return true;
+            const bool ok = evictable(k).take_back_chunks(n);
+            if (ok && xc_hook) xc_hook("take-back");
+            return ok;
         };
         // SAGUARO_XCACHE_VERIFY=1 (debug): every expert the residency table places in a VRAM slot is compared with its
         // source blob (first and last 4 KiB; 64 of them, others each time, from end to end), and slots named by two experts
