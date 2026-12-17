@@ -200,6 +200,18 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   and hidden (width 0) when everything fits, on Metal and on CUDA/HIP alike; an engine that reports no
   whole-context figure (no elastic slots, and every engine but QFN) shows no tail.
 
+- **A red notice at the top of the Monitor while the run config's context is over-allocated, and `/health` flags
+  it.** A config is never refused for over-allocated context - it is flagged (Ken 12-16). While the unbacked part
+  is non-zero the Monitor shows one line at the very top, above the first card: *"This configuration's context
+  needs X GB of RAM at full depth; Y GB is really available - conversations that grow past that may swap."* - the
+  same live figures as the context bar's red tail (the whole-context K/V the host must hold at full depth against
+  the RAM it may give), recomputed on every refresh; hidden when it fits or the server says nothing. This one line
+  is the explicit exception to "no new text rows" - nothing else is added, and the Context card keeps its four
+  legend cells. The bar itself is pinned for the overlap case: a conversation that reaches into the red is still
+  drawn as in use (in-use from the left over the red from the right, however wide the two get together). `/health`
+  now carries `over_allocated` (true/false - false when the engine reports no whole-context figure) with the two
+  figures `unbacked_need_bytes` and `unbacked_room_bytes`, read live from the same source as the tail.
+
 ### Saguaro 1.3.9 (2026-12-14)
 
 **Fixes**
