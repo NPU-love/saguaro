@@ -19,6 +19,14 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
+### Saguaro 1.4.0-beta.3 (prerelease)
+
+- **Fixed: the NVIDIA engine build stopped in a build folder that holds Qwen4's engine as well** - the 1.4.0-beta.2
+  update on every CUDA host: "ninja: error: ... third_party/ggml-tq/tq.cuh is defined as an output multiple times".
+  The trellis prompt-kernel overlay listed `tq.cuh` as a configure input a second time (`configure_file` already
+  does), which ninja refuses. Checked with a fresh configure of the stock setup's options: it fails without the fix
+  and builds with it.
+
 ### Saguaro 1.4.0-beta.2 (prerelease)
 
 The second 1.4 prerelease: 1.4's memory accounting foundation, with no intended change in how a model answers.
