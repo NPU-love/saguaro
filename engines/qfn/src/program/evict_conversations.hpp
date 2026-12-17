@@ -132,13 +132,16 @@ private:
     std::vector<double> turn_end_;
 };
 
-// One parked RAM copy as the give-way sees it (the serve loop fills it from ConversationCache::
-// Info: the serial, the bytes, the idle stretch from the cache's parked_at stamp, the disk flag and
-// the keep flag - a pinned shared prefix or the guarded donor never leaves).
+// One parked RAM copy as the give-way sees it - the shape of park_policy.hpp's Entry (minus `paused`,
+// which ConversationCache::Info does not carry), so the two read alike.  The serve loop fills it from
+// ConversationCache::Info: the serial, the bytes and tokens, the idle stretch from the cache's parked_at
+// stamp (an entry is parked right after its turn ends), the disk flag and the keep flag - a pinned
+// shared prefix or the guarded donor never leaves.
 struct RamCopyRec {
     uint64_t serial = 0;
-    double idle_s = 0.0;
     uint64_t bytes = 0;
+    uint64_t tokens = 0;
+    double idle_s = 0.0;
     bool on_disk = false;   // its session file (or a newer one of the same conversation) is written
     bool keep = false;      // pinned shared prefix or guarded donor: never released
 };

@@ -220,13 +220,17 @@ class GeneratorTests(unittest.TestCase):
         # P3 wires the table on purpose (ref/PLAN-migration.md P3 items 1-3), so P3's three runtime
         # libraries are allowed: runtime/conv (claims over kAnswerReserve - this branch's
         # claims.hpp), runtime/mem (the broker over kGiveWayOrder) and runtime/sched (displace over
-        # kResumeGraceS/kDefaultRank), per P3-BREAKDOWN Q3's ledger-lib pattern.  The scan covers
-        # runtime/ now; everything outside those, the generator, this test and the header itself is
-        # still pinned - no other check is weakened.
+        # kResumeGraceS/kDefaultRank), per P3-BREAKDOWN Q3's ledger-lib pattern.  p3-evict-conversations
+        # adds the engine's one header: the conversations' evictables (engines/qfn's
+        # evict_conversations.hpp) read the table's give-way ids, ranks and recent_s - the engine's
+        # other files still name nothing of the table directly (they go through that header).  The scan
+        # covers runtime/ and engines/qfn's one header now; everything else, the generator, this test
+        # and the header itself is still pinned - no other check is weakened.
         needle = b"tuning_table_generated"
         allowed = {GT.OUT.resolve(), (ROOT / "tools" / "gen_tuning_table.py").resolve(),
                    Path(__file__).resolve()}
         p3_runtime_libs = ("runtime/mem", "runtime/conv", "runtime/sched")
+        p3_engine_headers = ("engines/qfn/src/program/evict_conversations.hpp",)
 
         def is_p3_runtime_lib(p: Path) -> bool:
             rel = p.relative_to(ROOT).as_posix()
@@ -245,11 +249,13 @@ class GeneratorTests(unittest.TestCase):
                         hits.add(p.resolve())
                 except OSError:
                     continue
-        offenders = {p for p in hits - allowed if not is_p3_runtime_lib(p)}
+        offenders = {p for p in hits - allowed
+                     if not is_p3_runtime_lib(p)
+                     and p.relative_to(ROOT).as_posix() not in p3_engine_headers}
         self.assertEqual(offenders, set(),
-                         "a file outside the generator, this test and P3's runtime/{mem,conv,sched} "
-                         "names the table - P2's 'No behaviour change' is broken until P3 wires it "
-                         "on purpose (Q19)")
+                         "a file outside the generator, this test, P3's runtime/{mem,conv,sched} and "
+                         "the engine's evict_conversations.hpp names the table - P2's 'No behaviour "
+                         "change' is broken until P3 wires it on purpose (Q19)")
 
 
 if __name__ == "__main__":

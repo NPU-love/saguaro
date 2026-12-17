@@ -114,10 +114,10 @@ int main() {
 
     // ---- SavedRamCopies: the write-before-drop rule (MEM-7 (1), LIFE-11, keep_unsaved) ----
     {
-        const RamCopyRec clean_old{1, 100.0, 1000, true, false};   // on disk, idle 100 s
-        const RamCopyRec clean_new{2, 10.0, 2000, true, false};
-        const RamCopyRec unsaved{3, 500.0, 3000, false, false};    // the oldest, but not on disk
-        const RamCopyRec kept{4, 900.0, 4000, true, true};         // pinned / guarded: never leaves
+        const RamCopyRec clean_old{1, 1000, 10, 100.0, true, false};   // on disk, idle 100 s
+        const RamCopyRec clean_new{2, 2000, 20, 10.0, true, false};
+        const RamCopyRec unsaved{3, 3000, 30, 500.0, false, false};    // the oldest, but not on disk
+        const RamCopyRec kept{4, 4000, 40, 900.0, true, true};         // pinned / guarded: never leaves
         const std::vector<RamCopyRec> es{clean_old, clean_new, unsaved, kept};
         // an unsaved copy is written first, then counts: it is not rank (1) until its file is complete
         CHECK(SavedRamCopies::write_first(unsaved));
@@ -142,7 +142,7 @@ int main() {
         CHECK(SavedRamCopies::releasable(written) == 6000);
         CHECK(SavedRamCopies::pick(written) == 3);
         // a tie on the stamp: the earlier entry (the cache's order breaks it)
-        CHECK(SavedRamCopies::pick({{7, 50.0, 1, true, false}, {8, 50.0, 2, true, false}}) == 7);
+        CHECK(SavedRamCopies::pick({{7, 1, 1, 50.0, true, false}, {8, 2, 1, 50.0, true, false}}) == 7);
     }
 
     // ---- the conversation key (the give and its return tie by it) ----
