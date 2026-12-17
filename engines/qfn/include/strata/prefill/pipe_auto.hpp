@@ -11,7 +11,11 @@
 // stages' sums give r(D) = sum b / (sum a + sum e D).  Settled once the chunks span enough sizes; after that a slow
 // EWMA follows drift and the value in force moves only when it is 15 % off, so a prompt's chunks stay put.  A value
 // saved by an earlier run is used only for the same setup (Row: layout | state) and is replaced at once when this
-// run's first fit is more than 2x off it (issue #27: a stale 92 held 1024-token chunks for 14-59 reads).
+// run's first fit is more than 2x off it (issue #27: a stale 92 held 1024-token chunks for 14-59 reads).  While the
+// value in force is not this run's own checked fit - a fresh run measuring, or a saved value not yet checked - a
+// workload of same-size prompts plans the same chunks every read and the fit's 1.25x spread never forms, so about
+// one eligible read in five plans elsewhere instead (explore / explore_chunk) until a fit forms and the value is
+// checked (issue #27's follow-up: the 2x rule can then fire on such a workload too).
 #pragma once
 
 #include <algorithm>
@@ -185,6 +189,16 @@ inline int64_t chunk_for_ratio(int64_t n, int64_t cap, int stages, int64_t r) {
     return (best < today && 100 * best_cost < 97 * today_cost) ? best : cap;
 }
 
+/// The exploring read's chunk size for a read the plan in force cuts in `c`-token chunks (issue #27's follow-up):
+/// at least kMinSpread away from it, downward where there is room - 512 is the least chunk a stage records - because
+/// smaller chunks give the exploring read more of them than a planned read, enough of the ring's sizes for the fit's
+/// spread gate (upward the exploring read would carry fewer chunks than a fifth of the ring and the gate could never
+/// pass).  With no room down (c < 640) it doubles, at most `cap`.
+inline int64_t explore_chunk(int64_t c, int64_t cap) {
+    if (c >= 640) return std::max<int64_t>(512, std::min<int64_t>(c, (c / 2 / 256) * 256));
+    return std::min(cap, std::max<int64_t>(512, 2 * c));
+}
+
 /// The run's estimate: per-stage rings of chunks, their fits, the r in force.  Not thread-safe (the caller locks).
 class Estimator {
 public:
@@ -194,6 +208,14 @@ public:
     static constexpr double kMove = 0.15;       // the value in force moves when the EWMA is this far off it
 
     static constexpr double kAdopt = 2.0;       // a saved value this far off the run's first fit is replaced at once
+
+    // While the value in force is not this run's own checked fit (a fresh run measuring, or a saved value not yet
+    // checked), a workload of same-size prompts plans the same chunks every read, the fit's kMinSpread gate never
+    // passes and the saved value is never checked (issue #27's follow-up).  About one read in kExploreEvery plans
+    // elsewhere instead - a prompt planned in kExploreMinChunks chunks or more only - so the fit forms within a few
+    // reads; exploring stops as soon as the value is checked.
+    static constexpr int kExploreEvery = 5;
+    static constexpr int kExploreMinChunks = 4;
 
     struct Event {
         bool settled = false;    ///< the first estimate is in force now
@@ -247,6 +269,19 @@ public:
     }
     void read_done() { ++reads_; }
 
+    /// Whether this read plans its chunks elsewhere (issue #27's follow-up): while the value in force is not this
+    /// run's own checked fit - a fresh run measuring, or a saved value not yet checked - every kExploreEvery-th
+    /// eligible read (kExploreMinChunks planned chunks or more) does, so a fit forms within a few reads even on a
+    /// workload of same-size prompts.  Never once the value is checked.  `planned_chunks` is the chunk count the
+    /// plan in force gives this prompt; the exploring size is explore_chunk's.
+    bool explore(int64_t planned_chunks) {
+        if (settled_ && !from_saved_) return false;
+        if (planned_chunks < kExploreMinChunks) return false;
+        const bool go = explore_n_ % kExploreEvery == 0;
+        ++explore_n_;
+        return go;
+    }
+
     bool settled() const { return settled_; }
     bool loaded() const { return loaded_; }
     /// the value in force is still the saved one, not yet checked against a fit of this run
@@ -280,7 +315,7 @@ private:
     std::map<int, Fit> fits_;
     bool settled_ = false, loaded_ = false, from_saved_ = false;
     double r0_ = 0, eps_ = 0, ewma_r0_ = 0, ewma_eps_ = 0;
-    int64_t n_obs_ = 0, reads_ = 0;
+    int64_t n_obs_ = 0, reads_ = 0, explore_n_ = 0;
 };
 
 /// prefill-pipe.txt: "<layout> | <state>\t<b/a>\t<depth term>\t<chunks>\t<reads>\t<date>\t<build>" per setup, where the

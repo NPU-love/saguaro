@@ -278,6 +278,82 @@ int main() {
         expect(est.from_saved() && std::fabs(est.r0() - 92) < 1e-9, "one chunk size: the saved value stays, unchecked");
     }
 
+    // issue #27's follow-up: repeated same-size reads under a planted 92 (true ~900).  The plan's chunks never vary
+    // on their own - the fit needs sizes kMinSpread apart - so the exploring read (one eligible read in five while
+    // the value is unchecked) must reach a fit and replace the saved value within a few reads; nothing explores once
+    // the value is checked.  (plan_chunk's loop: the plan in force's chunks, then explore()'s verdict, then the
+    // exploring size - exactly what Prefill::plan_chunk does per read.)
+    {
+        const Rig g{"explore rig", 2, 150.0, 1.0 / 6.0, 0.0004, 6144};   // true b/a 900
+        pa::Estimator est;
+        est.load(92, 0);
+        int reads = 0, explored = 0;
+        bool replaced = false;
+        double saved = 0;
+        for (; reads < 30 && !replaced; ++reads) {
+            const int64_t n = 12000;   // the same size every read: the workload that locked in
+            const int64_t c0 = pa::chunk_for_ratio(n, g.cap, g.stages, std::llround(est.r0()));
+            int64_t c = c0;
+            if (est.explore((n + c0 - 1) / c0)) { c = pa::explore_chunk(c0, g.cap); ++explored; }
+            for (int64_t x = 0; x < n; x += c) {
+                const int64_t t = std::min(c, n - x);
+                if (t < 512) continue;   // (a stage records no chunk smaller than 512)
+                for (int s = 0; s < g.stages; ++s) {
+                    const double d = (x + 0.5 * t) / 1024.0;
+                    const pa::Estimator::Event ev = est.add(s, (double) t, d, g.b + g.a * t + g.e * t * d);
+                    if (ev.replaced) { replaced = true; saved = ev.saved; }
+                }
+            }
+            est.read_done();
+        }
+        std::snprintf(what, sizeof what,
+                      "planted 92, true 900, same-size reads: replaced at once by the first fit (after %d reads, %d of "
+                      "them exploring, now %.0f)", reads, explored, est.r0());
+        expect(replaced && std::fabs(saved - 92) < 1e-9 && !est.from_saved() && std::fabs(est.r0() / 900 - 1) < 0.15 &&
+                   reads <= 5 && explored >= 1, what);
+        std::printf("pipe_auto_test: explore: planted 92 replaced by the first fit after %d reads (%d exploring), "
+                    "in force %.0f\n", reads, explored, est.r0());
+        expect(!est.explore(12) && !est.explore(1000), "nothing explores once the value is checked");
+    }
+    {   // a fresh run on the same workload (no saved value): the seed's chunks never vary either; the exploring read
+        // must settle it within a few reads too, and exploring stops at settling
+        const Rig g{"explore fresh", 2, 150.0, 1.0 / 6.0, 0.0004, 6144};
+        pa::Estimator est;
+        int reads = 0, explored = 0;
+        for (; reads < 30 && !est.settled(); ++reads) {
+            const int64_t n = 24000;   // the seed plans 4 chunks for it (>= kExploreMinChunks)
+            const int64_t c0 = pa::chunk_for_ratio(n, g.cap, g.stages, std::llround(est.r0()));
+            int64_t c = c0;
+            if (est.explore((n + c0 - 1) / c0)) { c = pa::explore_chunk(c0, g.cap); ++explored; }
+            for (int64_t x = 0; x < n; x += c) {
+                const int64_t t = std::min(c, n - x);
+                if (t < 512) continue;
+                for (int s = 0; s < g.stages; ++s) {
+                    const double d = (x + 0.5 * t) / 1024.0;
+                    est.add(s, (double) t, d, g.b + g.a * t + g.e * t * d);
+                }
+            }
+            est.read_done();
+        }
+        double r0 = 0, eps = 0;
+        est.combined(r0, eps);
+        std::snprintf(what, sizeof what, "fresh run, same-size reads: settled after %d reads (%d exploring), fitted "
+                      "b/a %.0f", reads, explored, r0);
+        expect(est.settled() && reads <= 5 && explored >= 1 && std::fabs(r0 / 900 - 1) < 0.15 && !est.explore(12),
+               what);
+    }
+    {   // the exploring size: at least kMinSpread away from the plan's, downward where there is room, never below
+        // the 512 a stage records, at most the buffers' chunk
+        expect(pa::explore_chunk(1024, 6144) == 512 && pa::explore_chunk(1536, 6144) == 768 &&
+                   pa::explore_chunk(2048, 6144) == 1024 && pa::explore_chunk(6144, 6144) == 3072 &&
+                   pa::explore_chunk(768, 6144) == 512,
+               "the exploring chunk is half the plan's on the 256 grid, clamped to >= 512");
+        expect(1024.0 >= pa::kMinSpread * 512 && 768.0 >= pa::kMinSpread * 512 && 640.0 >= pa::kMinSpread * 512,
+               "512 is >= kMinSpread away from 1024, 768 and 640");
+        expect(pa::explore_chunk(512, 6144) == 1024 && pa::explore_chunk(512, 768) == 768,
+               "with no room down (512 < 640) it doubles, at most the buffers' chunk");
+    }
+
     // prefill-pipe.txt rows: the key covers the state; an old-format row loads as unknown age
     {
         const std::string layout = "/m/pack-ud-q4_k_xl split 22 on 0,1";
