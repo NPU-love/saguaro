@@ -1,0 +1,22 @@
+# tests/fixtures/mem_planner/mortar.txt - the mortar production fixture ("mortar 9070 XT 2x1M"), the pure
+# planner's table-test input.  The model is Qwen4-35B-A3B UD-Q4_K_XL on saguaro-qfn (as mangonel's).
+#
+# Machine (tools/qwen4_fit.py's HARDWARE table, the "RX 9070 XT" row): one RX 9070 XT, 16.0 GiB, 96 GiB RAM,
+#   HIP (gfx1201).  The tree carries no NUMA figure for mortar: one node.  ROCm's TTM pages_limit: 49 GB
+#   (ref/SPEC-saguaro.md CTX-3a: "half the RAM by default; 49 GB on mortar"), in decimal GB as the rule names
+#   it - hipHostMalloc's pinned host memory is at most it (CTX-3a; PLAN-migration R27).
+# Config: 2 conversations x 1048576 context (the plan's "2x1M"), parallel 2.
+# Demand: as mangonel's (the same model/quant): K/V 10560 B/token over the 10 QSA layers, the resident window
+#   32768 cells, the named overhead constants of today (activations 1.4 GiB + the 700 MiB reserve, per card).
+device 17179869184 0
+ram 103079215104
+node 103079215104
+ttm 49000000000
+max_context 1048576
+parallel 2
+conversations 2
+weights_must 1407835755
+experts 23311270389
+kv_bytes_per_token 10560
+kv_resident_cells 32768
+overhead_device 2237241754
