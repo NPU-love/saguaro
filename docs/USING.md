@@ -165,6 +165,7 @@ curl -s localhost:8080/v1/responses -H "Authorization: Bearer $KEY" \
 | GET | `/v1/models` | the same listing under its `/v1` name |
 | GET | `/props` | llama.cpp's props: default generation params, slots, the chat template |
 | GET | `/slots` | llama.cpp's slots: one row per parallel conversation |
+| POST | `/slots/{id}` | llama-server's disk-session API: `?action=save` or `?action=restore` with `{"filename": NAME}` writes the held conversation to, or reads it back from, `--slot-save-path` between requests (`{id}` is 0 or auto; off by default - 501 without `--slot-save-path`, with an engine that writes no session files, or with parallel requests) |
 | GET | `/mcp` | the MCP servers, their state and tool count |
 | GET | `/settings` | the shared defaults every client gets for what it leaves out |
 | POST | `/settings` | **own page** sets them: `{"defaults": {...}}`, `{}` to clear |

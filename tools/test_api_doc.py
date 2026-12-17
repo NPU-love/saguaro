@@ -41,6 +41,7 @@ PREFIX_ROUTES = {
     ("GET", "/fonts/"): "/fonts/{name}",
     ("GET", "/web/"): "/web/{name}",
     ("POST", "/api/conversations/"): "/api/conversations/{id}/priority",   # (and endswith "/priority")
+    ("POST", "/slots/"): "/slots/{id}",                     # (and ?action=save|restore, serve/server.py's _slot_file)
 }
 
 # the table rows of docs/USING.md: | GET | `/path` | ... |  (a header or separator row never matches)
