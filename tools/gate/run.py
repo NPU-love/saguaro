@@ -13,8 +13,10 @@ box whose cards another run claims or whose clocks move under the measurement:
      the tree stamp, that any incremental build deletes - is missing, or its stamp is not the checked-out tree's.
      The tree stamp is build-stamp-1310's (D-029, D-037) once that plan merges; until then a git-tree hash
      placeholder stands in (tree_stamp's TODO names it).
-  2. the config (VER-4, CTX-7): a config with force_config on or Turbo on - the release gate never runs a FORCED
-     or Turbo config.
+  2. the config (VER-4, CTX-7): a config with force_config on (its "settings" block, or the top level) or
+     Turbo on - the release gate never runs a FORCED or Turbo config.  When the caller names the RUNNING
+     engine's /health (gs_checks' health), the forced read is the engine's own: a config edited after the
+     load leaves the engine FORCED and the file check cannot see it (forced_health_refusal).
   3. the GPU claim (the card protocol, PERF-8): no CLAIM line for THIS run in the host's card log
      (/tmp/gpu-status - the file tools/release_gate.py, tools/ik2/claim.sh and tools/ik2/bench.py use): the run
      must have claimed the cards it is about to measure on.
@@ -142,14 +144,36 @@ def clean_build_refusal(cfg: dict, build_dir: Path, tree: str, engine: str | Non
 
 def config_refusal(cfg: dict) -> str:
     """VER-4 / CTX-7: the gate never runs a FORCED or Turbo config.  force_config is the config key CTX-7 names
-    (it lands with P3; the check reads it now so a forced config is refused from the day it exists); Turbo on is
-    the config's "turbo" note (serve/models.py's turbo_on: a dict is on)."""
-    if cfg.get("force_config"):
+    (CTX-7: it lands with P3): it lives in the config's "settings" block (config/settings.toml; the server
+    validates that block before the engine spawns - serve/server.py's qfn_settings_args), and the top level is
+    read too (the P0 shape - a config that never grew the block); Turbo on is the config's "turbo" note
+    (serve/models.py's turbo_on: a dict is on).  A config edited AFTER a load is the running engine's story,
+    not the file's - that is forced_health_refusal's."""
+    settings = cfg.get("settings")
+    forced = bool(cfg.get("force_config")) or \
+        (isinstance(settings, dict) and bool(settings.get("force_config")))
+    if forced:
         return ("the config has force_config: true - a forced load, which the release gate never runs (VER-4, "
                 "CTX-7); fix: take force_config out, or gate a config CTX-3 accepts")
     if isinstance(cfg.get("turbo"), dict):
         return ("the config has Turbo on (its \"turbo\" note) - the gate never runs Turbo (VER-4); fix: switch "
                 "Turbo off for the model (serve/models.py's turbo_disable) before gating")
+    return ""
+
+
+def forced_health_refusal(health) -> str:
+    """VER-4 / CTX-7: the gate never runs a FORCED engine - read from the RUNNING engine's /health, not the
+    config file: a config edited after the load (force_config taken out while the server ran) leaves the
+    running engine FORCED, and the file check above cannot see it (serve/server.py's /health carries
+    forced: true from the engine's INFO forced= fact).  `health` is the parsed /health JSON body, or None
+    when nothing is running (the check then does not run - the config check covers the file)."""
+    if not isinstance(health, dict):
+        return ""
+    if health.get("forced"):
+        return ("the running engine is FORCED (its /health says forced: true) - the release gate never runs a "
+                "forced config (VER-4, CTX-7): the config was likely edited after the load, so the file check "
+                "above cannot see it; fix: stop the engine, take force_config out (or gate a config CTX-3 "
+                "accepts) and start it again before gating")
     return ""
 
 
@@ -270,7 +294,7 @@ def clocks_refusal(cfg: dict, host: str, runner=None) -> tuple:
 
 def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None = None,
               tree: str | None = None, clocks_run=None, gate: str = "GS", claim_tag_override: str | None = None,
-              engine: str | None = None) -> tuple:
+              engine: str | None = None, health=None) -> tuple:
     """The GS checks, in PLAN-p0-gate-run item 2's order, before any measurement.  Returns (checks, refusals,
     notes, tree): checks is [(name, ok, detail)] for EVERY check - the detail is the refusal's words when it
     refuses, the note when it passes (--dry-run prints all of them, PLAN item 3); refusals is [(name, why)] for
@@ -279,7 +303,10 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
     the caller records the stamp of the tree the checks actually ran against - REVIEW-RESULT F1).
     status_path None means the host's card log, STATUS_FILE (tests pass a fake).  claim_tag_override lets a
     caller that holds the cards itself (tools/release_gate.py's claim block writes "CLAIM release-gate: ...")
-    name the tag its CLAIM line carries."""
+    name the tag its CLAIM line carries.  health is the RUNNING engine's parsed /health JSON when a server is
+    up (the caller that starts one reads it and passes it): the forced-engine check then runs against the
+    engine's own word, not the file's (a config edited after the load - CTX-7).  None: the check does not run
+    (the config check above covers the file)."""
     status_path = Path(status_path or STATUS_FILE)
     tag = claim_tag_override or claim_tag(host, gate)
     checks, refusals, notes = [], [], []
@@ -302,6 +329,9 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
             # be compared without the tree), so --dry-run still prints every check, PLAN item 3's contract.
             for name in ("clean build", "config", "gpu claim", "clock lock"):
                 checks.append((name, False, f"skipped: the tree stamp cannot be computed, so {name} does not run"))
+            if health is not None:
+                checks.append(("forced engine", False,
+                               "skipped: the tree stamp cannot be computed, so forced engine does not run"))
             return checks, refusals, notes, None
     add("tree stamp", True, tree[:12])
     why = clean_build_refusal(cfg, build_dir, tree, engine)
@@ -309,6 +339,11 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
         f"{Path(build_dir) / (engine_of(cfg, engine) + '.clean')} present, stamp matches the tree")
     why = config_refusal(cfg)
     add("config", not why, why or "no force_config, no Turbo")
+    if health is not None:
+        # p3-force (CTX-7, VER-4): the RUNNING engine's own word - a config edited after the load leaves the
+        # engine FORCED and the file check cannot see it (the server's /health carries forced: true).
+        why = forced_health_refusal(health)
+        add("forced engine", not why, why or "the running engine's /health says not forced")
     why = claim_refusal(status_path, tag)
     add("gpu claim", not why, why or f"the {tag} line is in {status_path}")
     why, note = clocks_refusal(cfg, host, clocks_run)
@@ -363,7 +398,8 @@ def command_runner(cmd, env=None, timeout=None):
 def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, build_dir: str | None = None,
              arms: str = "", status_path: Path | None = None, tree: str | None = None,
              clocks_run=None, dry_run: bool = False, claim_tag_override: str | None = None,
-             engine: str | None = None, runner=None, gate_args=None, python: str | None = None) -> tuple:
+             engine: str | None = None, runner=None, gate_args=None, python: str | None = None,
+             health=None) -> tuple:
     """One card gate on one host with one config.  Returns (ok, lines): the lines are what the caller prints -
     every refusal with its fix, then the verdict.  GS runs its checks and nothing else (its measurement IS the
     verification).  G0-G4 (P1, PLAN item 1) run the SAME GS checks first - ARCH 15.1's all-gates row: the GS
@@ -372,7 +408,10 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
     command runner (tests pass a fake); gate_args is the parsed CLI namespace carrying the gate's own options;
     engine overrides the config's family for the engine naming.  status_path None means the host's card log,
     STATUS_FILE (tests pass a fake).  claim_tag_override lets a caller that holds the cards itself
-    (release_gate.py's claim block) name the tag its CLAIM line carries."""
+    (release_gate.py's claim block) name the tag its CLAIM line carries.  health is the RUNNING engine's parsed
+    /health JSON when a server is up (the caller that starts one reads it and passes it): the forced-engine
+    check then runs against the engine's own word - a config edited after the load leaves the engine FORCED
+    and the file check cannot see it (CTX-7, VER-4); None: the check does not run."""
     if gate not in GATES:
         return False, [f"REFUSE: unknown gate {gate!r} - the entry knows {', '.join(GATES)} (ARCH 15.1)"]
     mod = GATE_MODULES.get(gate)
@@ -383,7 +422,7 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
     eng = engine or engine_of(cfg)
     checks, refusals, notes, tree = gs_checks(cfg, host, build_dir=bdir, status_path=status_path, tree=tree,
                                               clocks_run=clocks_run, gate=gate, claim_tag_override=claim_tag_override,
-                                              engine=eng)
+                                              engine=eng, health=health)
     lines = []
     if arms:
         lines.append(f"NOTE: --arms {arms} - recorded for the result JSON"

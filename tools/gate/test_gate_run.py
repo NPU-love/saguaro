@@ -9,7 +9,9 @@ placeholder's own (a git rev-parse of the checkout - CPU-only, in-repo) or a lit
 What is pinned, per PLAN item 2's four refusals and item 3's two asks:
   * the clean-build marker / stamp file missing, disagreeing, or of another tree each refuse, and the refusal
     names the fix (rebuild clean / rebuild from this tree);
-  * force_config and Turbo on refuse; a plain config passes;
+  * force_config (top level or the config's "settings" block) and Turbo on refuse; a plain config passes;
+    p3-force (CTX-7, VER-4): the RUNNING engine's /health is read too - a forced engine refuses even over a
+    clean config file (the config-edited-after-the-load case), and the check runs only when a health is named;
   * a missing card log, and a log with another run's CLAIM, refuse; this run's CLAIM line passes;
   * clocks unlocked, or the status unreadable, refuse on a multi-card NVIDIA host; locked passes; AMD and
     single-card hosts skip with a note (PERF-6's own exception);
@@ -159,6 +161,29 @@ class GateTest(unittest.TestCase):
         self.assertIn("force_config", why)
         self.assertIn("fix:", why)
 
+    def test_force_config_in_the_settings_block_refuses(self):
+        """p3-force (CTX-7): force_config lives in the config's "settings" block (config/settings.toml's shape;
+        the server validates that block before the engine spawns) - the check reads the block, and the top
+        level too (the P0 shape)."""
+        why = G.config_refusal(fake_cfg(settings={"force_config": True}))
+        self.assertIn("force_config", why)
+        self.assertIn("fix:", why)
+        self.assertEqual(G.config_refusal(fake_cfg(settings={"force_config": False})), "")
+        self.assertEqual(G.config_refusal(fake_cfg(settings={})), "")
+        self.assertEqual(G.config_refusal(fake_cfg(settings=None)), "")
+
+    def test_forced_health_refuses_the_engine_the_file_cannot_see(self):
+        """p3-force (CTX-7, VER-4): the RUNNING engine's /health says forced - a config edited after the load
+        leaves the engine FORCED and the file check above cannot see it.  Absent / false / nothing running:
+        no refusal."""
+        why = G.forced_health_refusal({"forced": True})
+        self.assertIn("FORCED", why)
+        self.assertIn("fix:", why)
+        self.assertEqual(G.forced_health_refusal({"forced": False}), "")
+        self.assertEqual(G.forced_health_refusal({}), "")          # the server omits the key unless forced
+        self.assertEqual(G.forced_health_refusal(None), "")        # nothing running: the check does not run
+        self.assertEqual(G.forced_health_refusal("not a dict"), "")
+
     def test_turbo_on_refuses(self):
         why = G.config_refusal(fake_cfg(turbo={"since": "2026-12-15", "drop": 3}))
         self.assertIn("Turbo", why)
@@ -288,7 +313,9 @@ class GateTest(unittest.TestCase):
         refusals = [
             G.clean_build_refusal(fake_cfg(), self.build, self.tree),
             G.config_refusal(fake_cfg(force_config=True)),
+            G.config_refusal(fake_cfg(settings={"force_config": True})),
             G.config_refusal(fake_cfg(turbo={})),
+            G.forced_health_refusal({"forced": True}),
             G.claim_refusal(self.status, "gate-GS-x"),
             G.clocks_refusal(fake_cfg(), "mangonel", unlocked)[0],
             G.clocks_refusal(fake_cfg(), "mangonel", lambda: (None, "gone"))[0],
@@ -318,6 +345,50 @@ class GateTest(unittest.TestCase):
                                              status_path=self.status, tree=self.tree, clocks_run=locked_ok)
         self.assertEqual([n for n, ok, _ in checks if not ok], ["config"])
         self.assertEqual([n for n, _ in refusals], ["config"])
+
+    # ------------------------------------------------- p3-force (CTX-7, VER-4): the running engine's /health
+    def test_forced_engine_check_runs_only_with_a_health(self):
+        """The check reads the RUNNING engine's /health - it runs when the caller names one (a config edited
+        after the load leaves the engine FORCED and the file check cannot see it), and does not run when
+        nothing is running (the config check covers the file; the five-check list stays the five-check list)."""
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
+        # nothing running: the check does not run - the order and the count stand as they were
+        checks, refusals, _, _ = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
+                                             status_path=self.status, tree=self.tree, clocks_run=locked_ok)
+        self.assertEqual([n for n, _, _ in checks],
+                         ["tree stamp", "clean build", "config", "gpu claim", "clock lock"])
+        self.assertEqual(refusals, [])
+        # a running engine that says not forced: the check runs and passes
+        checks, refusals, notes, _ = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
+                                                 status_path=self.status, tree=self.tree, clocks_run=locked_ok,
+                                                 health={})
+        self.assertEqual([n for n, _, _ in checks],
+                         ["tree stamp", "clean build", "config", "forced engine", "gpu claim", "clock lock"])
+        self.assertEqual(refusals, [])
+        self.assertTrue(any(n.startswith("forced engine:") for n in notes))
+        # a running engine that says FORCED: the gate refuses it even though the config file is clean
+        checks, refusals, _, _ = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
+                                             status_path=self.status, tree=self.tree, clocks_run=locked_ok,
+                                             health={"forced": True})
+        self.assertEqual([n for n, ok, _ in checks if not ok], ["forced engine"])
+        self.assertEqual([n for n, _ in refusals], ["forced engine"])
+        self.assertIn("fix:", refusals[0][1])
+
+    def test_run_gate_refuses_a_forced_engine_over_a_clean_config(self):
+        """The entry, end to end with a fake health: a clean config but a FORCED running engine refuses
+        (VER-4, CTX-7 - the gate never runs forced), before any measurement."""
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
+        ok, lines = G.run_gate("GS", "mangonel", self.make_config(), build_dir=str(self.build),
+                               status_path=self.status, tree=self.tree, clocks_run=locked_ok,
+                               health={"forced": True})
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith("REFUSE [forced engine]:") and "fix:" in l for l in lines))
+        ok, lines = G.run_gate("GS", "mangonel", self.make_config(), build_dir=str(self.build),
+                               status_path=self.status, tree=self.tree, clocks_run=locked_ok,
+                               health={"forced": False})
+        self.assertTrue(ok)
 
     def make_config(self, **over) -> Path:
         p = WORK / "cfg.json"
