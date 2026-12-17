@@ -323,10 +323,10 @@ class EngineClient:
         return max(0.0, time.monotonic() - self.last_heard)
 
     def heartbeat_due(self, beat: float, interval: float | None = None) -> bool:
-        """The request loop's keep-alive (QE's beat: _control, _take_control, _admission_wait, the
-        room wait and generate): True when `beat` - the last heartbeat the loop yielded - is older
-        than `interval` seconds (the loop yields one and resets the beat).  The 10 s default is the
-        engine's own wait cadence (ARCH 1.2: the heartbeat carries the wait reason)."""
+        """The request loop's keep-alive (QE's beat: _control, _take_control, _leave_slot,
+        _admission_wait x2 and generate): True when `beat` - the last heartbeat the loop yielded -
+        is older than `interval` seconds (the loop yields one and resets the beat).  The 10 s
+        default is the engine's own wait cadence (ARCH 1.2: the heartbeat carries the wait reason)."""
         return time.monotonic() - beat >= (self.HEARTBEAT_S if interval is None else interval)
 
     # ---- reconnect / backoff ---------------------------------------------------------------------------
