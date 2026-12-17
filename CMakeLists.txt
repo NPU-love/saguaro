@@ -356,6 +356,21 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(broker_test PRIVATE runtime/mem/include ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(broker_test PRIVATE maya_warnings)
   add_test(NAME broker_test COMMAND broker_test)
+  # p3-grow-path (PLAN-migration P3 items 1, 2, 3; wave C; ref/ARCH-saguaro.md 5.3 + 5.4; SPEC MEM-5,
+  # MEM-6, MEM-7, SCHED-3, CTX-1, CTX-2; D-001, D-002): the glue between the conversation claim book
+  # (saguaro::conv::ClaimBook), the give-way broker (saguaro::mem::Broker over config::kGiveWayOrder) and
+  # the slot-fit decision - engines/qfn/src/program/grow_path.hpp - pinned on fake evictables: the table's
+  # order (ranks 1..7, cost breaking ties inside a rank only), wait instead of end (a shortfall the table
+  # cannot serve WAITS, kWaitMemory; an in-flight vision loan WAITS for the encode, kWaitVision; the ONLY
+  # end is kAtMaxContext - CTX-1 / Q13: a running answer is never ended for memory), claim growth (inside
+  # the claim nothing waits and the broker is not asked, MEM-6; beyond it the same broker call; at max the
+  # `length` end) and the conversation adapter's face (HookEvictable).  CPU only: no GPU, no CUDA, no
+  # engine (the broker_test pattern); the top `include` is for the compiled give-way table + answer_reserve.
+  add_executable(grow_path_test engines/qfn/tests/core/grow_path_test.cpp)
+  target_include_directories(grow_path_test PRIVATE
+    engines/qfn/src/program runtime/conv/include runtime/mem/include ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(grow_path_test PRIVATE maya_warnings)
+  add_test(NAME grow_path_test COMMAND grow_path_test)
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)

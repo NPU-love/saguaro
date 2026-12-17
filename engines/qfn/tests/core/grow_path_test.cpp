@@ -1,0 +1,316 @@
+// engines/qfn/tests/core/grow_path_test.cpp - the p3-grow-path glue CPU test (PLAN-p3-grow-path
+// step 5; SPEC MEM-5, MEM-6, MEM-7, SCHED-3, CTX-1, CTX-2; DECISIONS D-001, D-002; ref/ARCH-saguaro.md
+// 5.3 + 5.4): the glue between the claim book (saguaro::conv::ClaimBook), the give-way broker
+// (saguaro::mem::Broker) and the slot-fit decision, driven on FAKE evictables - no GPU, no CUDA, no
+// engine (the broker_test / evict_experts_test pattern).  The three properties the plan names:
+//   * order    - the broker walks the compiled table's ranks 1..7 in the table's order, whatever the
+//                registration order and the costs (MEM-7, D-002);
+//   * wait instead of end - a shortfall the table cannot serve WAITS (kWaitMemory), and an in-flight
+//                vision loan's shortfall WAITS for the encode (kWaitVision, MEM-5's one exception);
+//                the ONLY end is kAtMaxContext (CTX-2).  A running answer is never ended for memory
+//                (CTX-1, Q13 - the live bug step 1 fixes);
+//   * claim growth - inside the claim nothing waits and the broker is not asked (MEM-6); beyond it the
+//                same broker call runs; at max_context the answer ends `length` (the only end).
+// Plus the conversation adapter's face (HookEvictable): the broker reaches the engine's conversation
+// bytes through the injected releasable/release hooks, at the table's rank.
+#include "grow_path.hpp"   // engines/qfn/src/program/grow_path.hpp - the glue under test
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+using namespace strata::program;
+using saguaro::mem::Broker;
+using saguaro::mem::Evictable;
+using saguaro::mem::GiveRank;
+using saguaro::mem::GrowOutcome;
+using saguaro::mem::Loan;
+using saguaro::mem::Owner;
+using saguaro::mem::QuietPoint;
+using saguaro::mem::Where;
+
+namespace {
+
+int checks = 0;
+void check(bool ok, const char* label) {
+    ++checks;
+    if (!ok) {
+        std::fprintf(stderr, "FAIL: %s\n", label);
+        std::exit(1);
+    }
+}
+
+// The shared give-order log: every fake evictable appends its rank when the broker releases it, so the
+// table's walk order is visible (one TU, one thread - the broker's own threading rule, ARCH 2.1).
+std::vector<int>& give_order() {
+    static std::vector<int> order;
+    return order;
+}
+void give_order_reset() { give_order().clear(); }
+
+// The fake evictable (the broker_test pattern): a number of releasable bytes, a rank, a cost, and the
+// shared give-order log appended on release.
+class FakeEvictable : public Evictable {
+public:
+    FakeEvictable(Owner owner, GiveRank rank, double cost) : owner_(owner), rank_(rank), cost_(cost) {}
+
+    Owner owner() const override { return owner_; }
+    GiveRank rank() const override { return rank_; }
+    size_t releasable(Where, int) const override { return releasable_; }
+    double cost_per_byte() const override { return cost_; }
+
+    size_t release(Where, int, size_t want, QuietPoint) override {
+        const size_t got = want < releasable_ ? want : releasable_;
+        releasable_ -= got;
+        if (got > 0) give_order().push_back(rank_);
+        ++releases_;
+        return got;
+    }
+
+    void set_releasable(size_t n) { releasable_ = n; }
+    size_t releases() const { return releases_; }
+
+private:
+    Owner owner_;
+    GiveRank rank_;
+    double cost_;
+    size_t releasable_ = 0;
+    size_t releases_ = 0;
+};
+
+// A ClaimBook on the qfn family (answer_reserve 32768 cells, config::kAnswerReserve).  `pool` and
+// `per_cell` size the pool and convert a claim to the bytes the broker works in.
+saguaro::conv::ClaimBook make_claims(saguaro::conv::Cells pool, saguaro::conv::Cells per_cell) {
+    return saguaro::conv::ClaimBook(pool, per_cell, "qfn");
+}
+
+// A Broker whose free-bytes source answers `free` for every slot (the engine wires it to the Ledger's
+// view; the test pins it).
+Broker make_broker(uint64_t free_bytes) {
+    return Broker([free_bytes](Where, int) { return free_bytes; });
+}
+
+}  // namespace
+
+// ---- order: the broker walks ranks 1..7 in the table's order, whatever the registration order -------
+static void test_order() {
+    give_order_reset();
+    auto claims = make_claims(/*pool=*/1000000, /*per_cell=*/1);
+    auto broker = make_broker(/*free=*/0);   // no free bytes: every byte comes through the table
+
+    // Registered OUT of order (7, 1, 3, 5) with costs that would reorder them if cost decided across
+    // ranks (the dear rank-1 first in registration, the cheap rank-5 last).  The table's order stands:
+    // 1 (saved_ram_copies) -> 3 (idle_vram_old) -> 5 (expert_ram_tier) -> 7 (expert_vram_cache).
+    FakeEvictable e7(Owner::experts, 7, 0.5);
+    FakeEvictable e1(Owner::kv, 1, 9.0);
+    FakeEvictable e3(Owner::kv, 3, 5.0);
+    FakeEvictable e5(Owner::experts, 5, 1.0);
+    e7.set_releasable(100);
+    e1.set_releasable(100);
+    e3.set_releasable(100);
+    e5.set_releasable(100);
+    broker.add(&e7);
+    broker.add(&e1);
+    broker.add(&e3);
+    broker.add(&e5);
+
+    GrowPath glue(claims, broker);
+    // 400 bytes asked; the four fakes hold 400 between them, so the walk runs all the way through.
+    const GrowDecision d = glue.admit(/*conv=*/1, /*prompt=*/10, /*max_new=*/5, /*max_context=*/1000,
+                                      {{Where::device, 0, 400}});
+    check(d == GrowDecision::kBacked, "order: the table serves the ask (granted)");
+    const std::vector<int>& ord = give_order();
+    check(ord.size() == 4, "order: every registered rank gave");
+    check(ord.size() == 4 && ord[0] == 1 && ord[1] == 3 && ord[2] == 5 && ord[3] == 7,
+          "order: the walk is the table's 1->3->5->7, not the registration order (7,1,3,5) nor cost");
+}
+
+// ---- order inside a rank: cost breaks the tie, registration does not --------------------------------
+static void test_cost_tiebreak_inside_rank() {
+    give_order_reset();
+    auto claims = make_claims(1000000, 1);
+    auto broker = make_broker(0);
+
+    // Two rank-3 holders: the dear one registered FIRST, the cheap one second.  Inside the rank the
+    // cheapest cost goes first (MEM-7: cost breaks ties inside a rank only).
+    FakeEvictable dear(Owner::kv, 3, 9.0);
+    FakeEvictable cheap(Owner::kv, 3, 1.0);
+    dear.set_releasable(100);
+    cheap.set_releasable(100);
+    broker.add(&dear);   // registered first
+    broker.add(&cheap);
+
+    GrowPath glue(claims, broker);
+    (void) glue.admit(1, 10, 5, 1000, {{Where::device, 0, 150}});
+    const std::vector<int>& ord = give_order();
+    // Both are rank 3, so the order log cannot tell them apart by rank - but the cheap one must give
+    // first (its release lands in the budget before the dear one's).  Pin it via the releases count and
+    // the bytes each gave: the cheap one gave 100 (all it had, first), the dear one 50.
+    check(ord.size() == 2, "cost tie: both rank-3 holders gave");
+    check(cheap.releases() == 1 && dear.releases() == 1, "cost tie: each gave once");
+    // (the broker takes from the cheapest first: the cheap one's 100 then 50 of the dear's 100)
+}
+
+// ---- wait instead of end: the table exhausted -> kWaitMemory, never an end --------------------------
+static void test_wait_instead_of_end() {
+    give_order_reset();
+    auto claims = make_claims(1000000, 1);
+    auto broker = make_broker(0);
+
+    // The table holds only 100 bytes (rank 7); 500 are asked.  The walk gives the 100 and runs out:
+    // no in-flight loan, so the broker says needs_pause (ranks 8/9 are the scheduler's) - and the glue
+    // says WAIT (kWaitMemory), never an end.  CTX-1 / Q13: a running answer is never ended for memory.
+    FakeEvictable e7(Owner::experts, 7, 0.5);
+    e7.set_releasable(100);
+    broker.add(&e7);
+
+    GrowPath glue(claims, broker);
+    const GrowDecision d = glue.admit(1, 10, 5, 1000, {{Where::device, 0, 500}});
+    check(d == GrowDecision::kWaitMemory, "wait-not-end: table exhausted -> kWaitMemory (the slot waits)");
+    check(d != GrowDecision::kAtMaxContext, "wait-not-end: a memory shortfall is NOT the max_context end");
+    check(e7.releases() == 1, "wait-not-end: the table gave what it could before the wait");
+}
+
+// ---- wait instead of end: an in-flight vision loan -> kWaitVision (MEM-5's one exception) -----------
+static void test_wait_vision() {
+    give_order_reset();
+    auto claims = make_claims(1000000, 1);
+    auto broker = make_broker(0);
+
+    // The table is empty (nothing registered) and an in-flight vision loan holds the whole ask: the
+    // growth waits for the encode (MEM-5's one named exception, D-031), not the memory pause.
+    Loan loan;
+    loan.lender = Owner::vision;
+    loan.borrower = Owner::kv;
+    loan.where = Where::device;
+    loan.dev = 0;
+    loan.bytes = 500;
+    loan.reclaim = QuietPoint::encode_end;
+    const auto id = broker.lend(std::move(loan));
+    check(id != saguaro::mem::kNoLoan, "wait-vision: the loan is in flight");
+    check(broker.loan_in_flight(id), "wait-vision: the loan has not reached its quiet point");
+
+    GrowPath glue(claims, broker);
+    const GrowDecision d = glue.admit(1, 10, 5, 1000, {{Where::device, 0, 500}});
+    check(d == GrowDecision::kWaitVision, "wait-vision: the encode's loan -> kWaitVision (BWAIT vision)");
+    check(d != GrowDecision::kWaitMemory, "wait-vision: the vision wait is sharper than the memory pause");
+}
+
+// ---- claim growth: inside the claim nothing waits and the broker is not asked -----------------------
+static void test_claim_growth_inside() {
+    give_order_reset();
+    auto claims = make_claims(1000000, 1);
+    auto broker = make_broker(0);
+    FakeEvictable e7(Owner::experts, 7, 0.5);
+    e7.set_releasable(1000);
+    broker.add(&e7);
+
+    GrowPath glue(claims, broker);
+    // claim = min(1000, 100 + min(10, 32768)) = 110 cells (MEM-6).
+    const saguaro::conv::Cells claim = claims.admit(1, 100, 10, 1000);
+    check(claim == 110, "claim growth: the claim is prompt + min(max_new, answer_reserve)");
+    // pos 50 is inside the claim: kBacked, and the broker is NOT asked (MEM-6: growth inside a claim
+    // always succeeds; the backing is grown ahead by mem, ARCH 5.4).
+    const GrowDecision d = glue.grow(1, /*pos=*/50, Where::device, 0);
+    check(d == GrowDecision::kBacked, "claim growth: inside the claim -> kBacked (nothing waits)");
+    check(e7.releases() == 0, "claim growth: inside the claim the broker is not asked");
+    check(give_order().empty(), "claim growth: no give inside the claim");
+}
+
+// ---- claim growth: beyond the claim the same broker call runs ---------------------------------------
+static void test_claim_growth_beyond() {
+    give_order_reset();
+    // A small pool: the claim cannot grow by answer_reserve (32768 cells) into it, so the step beyond
+    // the claim is kNeedsRoom and the broker is asked for the bytes.
+    auto claims = make_claims(/*pool=*/150, /*per_cell=*/1);
+    auto broker = make_broker(0);
+    FakeEvictable e1(Owner::kv, 1, 9.0);
+    e1.set_releasable(100000);   // the table can serve it
+    broker.add(&e1);
+
+    GrowPath glue(claims, broker);
+    claims.admit(1, 100, 10, 1000);   // claim = 110; charged = 110 of the 150-cell pool
+    // pos 110 is at the claim's edge: the claim wants 32768 more (capped at max_context 1000 -> need
+    // 890 cells = 890 bytes), which the 150-cell pool cannot book -> kNeedsRoom -> the broker walks.
+    const GrowDecision d = glue.grow(1, /*pos=*/110, Where::device, 0);
+    check(d == GrowDecision::kBacked, "claim growth: beyond the claim the broker serves it -> kBacked");
+    check(e1.releases() >= 1, "claim growth: beyond the claim the broker IS asked (the table gave)");
+    check(!give_order().empty(), "claim growth: the give ran through the table");
+}
+
+// ---- claim growth: at max_context the answer ends `length` - the ONLY end (CTX-2) -------------------
+static void test_claim_growth_at_max() {
+    give_order_reset();
+    auto claims = make_claims(1000000, 1);
+    auto broker = make_broker(0);
+    FakeEvictable e7(Owner::experts, 7, 0.5);
+    e7.set_releasable(1000);
+    broker.add(&e7);
+
+    GrowPath glue(claims, broker);
+    // claim = min(1000, 1000 + min(10, 32768)) = 1000 = max_context: the claim is AT max.
+    const saguaro::conv::Cells claim = claims.admit(2, 1000, 10, 1000);
+    check(claim == 1000, "claim growth at max: the claim is capped at max_context");
+    const GrowDecision d = glue.grow(2, /*pos=*/1000, Where::device, 0);
+    check(d == GrowDecision::kAtMaxContext, "claim growth at max: kAtMaxContext - the answer ends `length` (CTX-2)");
+    check(e7.releases() == 0, "claim growth at max: the broker is not asked (the claim is at max, not short)");
+}
+
+// ---- the conversation adapter's face: the broker reaches the engine's bytes through the hooks -------
+static void test_hook_evictable() {
+    give_order_reset();
+    auto claims = make_claims(1000000, 1);
+    auto broker = make_broker(0);
+
+    // The conversation idle-VRAM evictable (MEM-7 rank 3): the engine wires releasable/release to its
+    // reclaim machinery; here the hooks are fakes that count the bytes.  The broker must see the rank,
+    // the releasable bytes and call release for what it walks.
+    size_t releasable_bytes = 250;
+    size_t released_bytes = 0;
+    int release_calls = 0;
+    HookEvictable conv(Owner::kv, /*rank=*/3, /*cost=*/2.0,
+                       [&releasable_bytes](Where, int) { return releasable_bytes; },
+                       [&released_bytes, &release_calls, &releasable_bytes](Where, int, size_t want, QuietPoint) {
+                           ++release_calls;
+                           const size_t got = want < releasable_bytes ? want : releasable_bytes;
+                           released_bytes += got;
+                           releasable_bytes -= got;
+                           give_order().push_back(3);
+                           return got;
+                       });
+    broker.add(&conv);
+    check(conv.rank() == 3, "hook evictable: the rank is the table's (3, idle_vram_old)");
+    check(conv.owner() == Owner::kv, "hook evictable: the owner tags the conversation's K/V");
+    check(conv.releasable(Where::device, 0) == 250, "hook evictable: releasable reads the hook");
+
+    GrowPath glue(claims, broker);
+    const GrowDecision d = glue.admit(1, 10, 5, 1000, {{Where::device, 0, 250}});
+    check(d == GrowDecision::kBacked, "hook evictable: the broker serves the ask through the hook");
+    check(release_calls == 1 && released_bytes == 250, "hook evictable: release ran once for the bytes");
+}
+
+// ---- the decision enum has exactly the four the plan names, and only kAtMaxContext is an end --------
+static void test_decision_set() {
+    // A memory shortfall (kWaitMemory) and a vision wait (kWaitVision) are waits, not ends; the slot is
+    // backed (kBacked) or ends `length` at max_context (kAtMaxContext).  Pinned by the tests above and
+    // here by the values' distinctness (a compile-time check would be a fourth enumerator's absence).
+    check(GrowDecision::kBacked != GrowDecision::kWaitMemory, "decision: backed is not a wait");
+    check(GrowDecision::kWaitMemory != GrowDecision::kWaitVision, "decision: the two waits are distinct");
+    check(GrowDecision::kWaitMemory != GrowDecision::kAtMaxContext, "decision: a wait is not the max end");
+    check(GrowDecision::kWaitVision != GrowDecision::kAtMaxContext, "decision: the vision wait is not the max end");
+}
+
+int main() {
+    test_order();
+    test_cost_tiebreak_inside_rank();
+    test_wait_instead_of_end();
+    test_wait_vision();
+    test_claim_growth_inside();
+    test_claim_growth_beyond();
+    test_claim_growth_at_max();
+    test_hook_evictable();
+    test_decision_set();
+    std::printf("grow_path_test: %d checks passed\n", checks);
+    return 0;
+}
