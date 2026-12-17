@@ -1,24 +1,47 @@
-# REVIEW-RESULT.md - int-14b review (read-only; this file is the only one written)
-
 MERGE-WITH-NITS
 
-Review of `git diff ec13d46d15155dadac13b73e718f3690a7d214e3..HEAD` (branch `saguaro/q1-int-14b`, HEAD
-`edc1808e66`, 15 first-parent commits: 10 `--no-ff` merges, 3 `int-14b integration fix:` commits, the Q3 move
-`4e5f076ffc`, the report `edc1808e66`) against `PLAN-int-14b.md` and `REPORT-int-14b.md`. Working tree clean.
-All runs CPU-only: configure rc 0 (`scratch/build`, `-G Ninja -DCMAKE_BUILD_TYPE=Release -DMAYA_BUILD_TESTS=ON
--DMAYA_NATIVE_EXPERTS=OFF`, `SAGUARO_QFN=OFF`), build rc 0 (up to date, ninja), ctest 87/87, serve suite 2065 OK
-(skipped=24), tools suite 3135 (4 failures + 2 errors + 33 skipped, all in the report's pre-existing set - see O1),
-`mem-plan` 0/0/0/1 over the four fixtures, `tools/lint/raw_alloc.py` rc 0, `tools/gen_tuning_table.py --check`
-rc 0, `tools/check_env_ban.py` rc 0 (3115 reads / 2262 pairs). No GPU: no CUDA/HIP target built, `CUDA_VISIBLE_DEVICES=`
-for every test run, no engine binary touched.
+# REVIEW-RESULT.md - p6-tuning-tomls review (read-only; this file is the only one written)
+
+Review of `git diff 8136ddd99080d235aed6b12d7c31070089edbab7..HEAD` (branch `saguaro/q1-p6-tuning-tomls`,
+HEAD `8898beff8f`, 5 commits on the int-14b tip: step 1 `c60d7dcd8a` the seven tuning/<family>.toml,
+step 2 `99f20cff49` the loader, the step-1 fix `0991b2dc72`, step 3 `bd553314ce` the test, step 4
+`8898beff8f` the report) against `PLAN-p6-tuning-tomls.md` and `REPORT-p6-tuning-tomls.md`. The diff is
+10 new files, 5272 insertions, and touches no existing file (`c60d7dcd8a`'s parent is `8136ddd` - the
+int-14b tip, the plan's base - verified). Working tree clean before this file.
+
+All runs CPU-only, nothing GPU-bound built or run: `python3 -m unittest tools.test_tuning_tomls -v` -
+**27/27 OK** (the plan's named test module, run one at a time; the per-class breakdown matches the
+report exactly: SchemaTests 4, ClassTreeTests 13, PolicyTests 1, QfnRowTests 4, Ds4RowTests 2,
+NoTableFamilyTests 2, NoBehaviourChangeTests 1); `python3 tools/tuning_schema.py` rc 0 (all seven
+clean, 25 classes each - qfn 7 rows, ds4 3, the rest 0); eight negative probes against
+`tuning_schema.check()` with in-memory mutations (missing class, missing capability, extra capability,
+parent cycle, dangling parent, non-bool arch_specific, string value, family mismatch - all reported
+except the dangling parent, N1); and the verification greps/scans below. No engine, no nvidia-smi, no
+CUDA/HIP binary.
 
 ## Verdict
 
-**MERGE-WITH-NITS.** No correctness bug found in the merge work; no required plan item skipped; no test weakened;
-feature-OFF paths unchanged; the generated file untouched; locks/threads/stdout clean; nothing outside the repo, no
-secrets. The nits are a stale line citation in the report and a cosmetic leftover; the observations ride for the
-manager (one of them the manager's own confirmation of the conditional branches' review status, and the tools-suite
-failure-count delta that corroborates the report's flake analysis).
+**MERGE-WITH-NITS.** No correctness bug in the shipped data: I re-read every cited C++ table and
+compared it against the TOML rows myself, on top of the test's mechanical re-parse - the values, off
+switches and cited line ranges all hold (qfn's 7 rows against `engines/qfn/src/core/nv_defaults.cpp:21-107`
+and `engines/qfn/src/core/arch_defaults.cpp:14-124`, ds4's 3 empty rows against
+`src/ds4/ds4_arch_defaults.cpp:35-78`, the policy against `tools/gen_tuning_table.py:36,46` and the
+committed header `include/saguaro/config/tuning_table_generated.hpp:57-76`). The class tree is identical
+in all seven files (I parsed all seven independently) and equals the generator's `ARCH_CLASSES` /
+`ARCH_CUTS` / `ARCH_ADJUSTERS` (`tools/gen_tuning_table.py:89-128`). Feature-OFF behaviour is unchanged
+by construction - the change is purely additive and nothing reads the new files. The generated-file rule
+holds: `serve/qfn_engine.py`, `engines/qfn/serve/server.py`, `tools/gen_tuning_table.py` and
+`include/saguaro/config/tuning_table_generated.hpp` are 0-line diffs (verified by `git diff --stat`
+over them). No locks, no threads, no new stdout writes; no paths outside the repo; no secrets; no test
+changed or weakened (all 10 files are new; `tools/test_gen_tuning_table.py` and `.github/workflows/`
+are untouched, so the CI tools-discover pin at `.github/workflows/tests.yml:118` picks the new test up
+without disturbing the existing pins - the new files carry 0 occurrences of the literal
+`tuning_table_generated` that `tools/test_gen_tuning_table.py:212-233` scans for, grep-verified, and
+no getenv/environ read shape that `tools/check_env_ban.py:44-56` fails on). The nits are loader
+robustness edges and a commit-message count slip; the observations ride for the manager (the sibling
+p6-arch-rows branch's data duplication, and the plan's p6-arch-rows PLAN.md copy, which is impossible
+in this repo - the file is in no commit of no ref - with the item's binding constraint honored and
+verified).
 
 ## Findings
 
@@ -28,125 +51,142 @@ None.
 
 ### Nits
 
-- **N1 (report accuracy, cosmetic).** `REPORT-int-14b.md:106` cites the unmapped `POST /slots/` as
-  `serve/server.py:10431`; on the final tree it is `serve/server.py:10446` (the metrics-owner merge's +28 lines in
-  `serve/server.py` shifted it). The finding itself stands - verified pre-existing: the route is at
-  `serve/server.py:10431` at base `ec13d46d15`, and the run's `serve/server.py` diff adds no route mapping.
+- **N1 (loader completeness, future-edit risk only).** `tools/tuning_schema.py:206-219` walks each
+  class's `tuning_parent` chain to catch cycles, but a parent name that is neither `""` nor a declared
+  class ends the walk silently (`next(...)` at :217 returns None, :219 stops) - no problem is reported.
+  Probe: `nv.c61` with `tuning_parent = "nv.c999"` passes `check()` clean. The module's stated contract
+  is "reports every problem in it" (`tools/tuning_schema.py:20-24`), and a future hand-edit could plant
+  exactly this typo; the shipped data is correct and pinned (`tools/test_tuning_tomls.py:148-163`), so
+  nothing is wrong today. Suggest the dangling-reference check lands with P3's resolver, which is the
+  first real consumer.
+- **N2 (loader edges).** `tools/tuning_schema.py:237-241`: `load()` catches `OSError` and
+  `TOMLDecodeError` but not `UnicodeDecodeError` - a non-UTF-8 family file would crash the CLI with a
+  traceback instead of the contract's clean `TuningError` line. And :166's `data.get("schema") != 1`
+  accepts `schema = true` (Python `True == 1`). Both are edges no shipped file hits; same fix-up
+  window as N1.
+- **N3 (commit-message count slip, historical).** `0991b2dc72`'s message says "the diff is the three
+  adjuster/tuning_cut lines per file, 7 files x 3 lines"; `git show --stat` gives 28 insertions / 28
+  deletions over the 7 files - 4 lines each: the nv.c60 `adjusters` content line (`[]` ->
+  `["pattn_sm60"]`, the defect the test found) plus the 3 quoting-style lines (nv.c61's
+  `tuning_cut`/`adjusters`, amd.rdna4's `adjusters`). The resulting tree is correct -
+  `test_cuts_and_adjusters_match_the_generator` (`tools/test_tuning_tomls.py:158-163`) pins all three
+  adjusters and the cut against the generator - so this is a miscount in a historical message, not a
+  content issue. `REPORT-p6-tuning-tomls.md:162-165` describes the fix accurately.
 
 ### Observations (for the manager, not defects of this change)
 
-- **O1 (tools-suite count, corroborates the report).** This review's full tools re-run: 3135 tests, **4** failures +
-  2 errors + 33 skipped; the report's run had **5** failures. The deterministic set is identical in both
-  (`test_api_doc.test_no_unmapped_route_families`, `test_rename_upstream.RealTree` x2,
-  `test_repo_tidy.test_no_task_files_tracked`, plus the `test_glm_oracle`/`test_shards` loader errors - the two
-  `ref/`-module environmental ones). The delta is exactly the ZFS-mtime flaky pair the report itself characterizes
-  (`REPORT-int-14b.md:117-125`): `test_setup_ling.Steps.test_model_step_checks_the_sha256` FAILS in this review's
-  isolation run (matching the report's "failed 4/5 in isolation"), and
-  `test_setup_hy4.Steps.test_files_in_place_are_checked_not_downloaded` PASSES in this review's full run (matching
-  "passes in isolation"). `saguaro.py`'s whole-run diff is docstring-only (verified), so `sha256_checked` is
-  unchanged - the flake is pre-existing and environmental, as disclosed.
-- **O2 (cosmetic).** An empty `src/mem/` directory remains in the worktree after `4e5f076ffc`'s `git mv` (untracked,
-  zero references anywhere - `git ls-files src/mem` is empty; tree-wide grep finds no `maya::mem` or `src/mem`
-  reference outside two comments that describe the move).
-- **O3 (the plan's STATUS.md check, substituted - disclosed).** `PLAN-int-14b.md:7` says to check
-  `../../sup/STATUS.md` for the three conditional branches' review status. That path is outside the worktree and
-  unreadable under the run's hard containment constraint (as for this review); the coder took the status from the
-  branches' own tips instead and disclosed it (`REPORT-int-14b.md:58-72`). This review verified the substitute's
-  evidence: each conditional branch tip carries its own `REVIEW-RESULT.md` commit - `466a8fa41f` (reconcile,
-  MERGE-WITH-NITS), `fb8c7848cc` (route-allocs pass 2, MERGE-WITH-NITS), `95eb9b5453` (metrics-owner,
-  MERGE-WITH-NITS) - and each is an ancestor of the merge that took the branch (`git merge-base --is-ancestor`
-  verified for all three), so the branches were reviewed before the merges. The plan's gate (merge only reviewed
-  branches; skip and list the rest) is satisfied - nothing was skipped, nothing to list. The manager may still want
-  to cross-check the three against `sup/STATUS.md` from outside the worktree.
+- **O1 (integration: the same 10 tables will live in two TOML homes until reconciled).** The sibling
+  branch `saguaro/q1-p6-arch-rows` (P6 item 6) shares this base (`git merge-base` = `8136ddd`) and
+  moves the same compiled default tables - nv_defaults.cpp's four cc tables, arch_defaults.cpp's
+  gfx12/gfx1151/integrated tables, ds4's three - into `runtime/tuning/qfn.toml` + `runtime/tuning/ds4.toml`
+  -> `include/saguaro/config/arch_rows_generated.hpp`, rewiring the lookups (commits `66a7c1e4df`,
+  `3cf2f925a5`, `4bbb0f7ac0`, `933e25235b`; report `bf388c1fde`; reviewed MERGE-WITH-NITS at its tip
+  `7e010f6859`). The two branches have **zero file overlap** (this branch adds `tuning/*.toml`,
+  `tools/tuning_schema.py`, `tools/test_tuning_tomls.py`, the report; the sibling never touches those
+  paths and this branch never touches the sibling's), so merging is file-conflict-free - but the same
+  values will then exist in two places (`tuning/<family>.toml`'s rows vs `runtime/tuning/*.toml`'s
+  rows), each pinned to the same C++ sources. The sibling's report already anticipates this item's
+  involvement ("item 2 re-keys the rows"; "the gfx12 two-row duplication collapses to one amd.rdna4
+  row in item 2"), and neither branch reads the other's files (verified here: nothing under
+  src/, engines/, serve/, include/ names a `tuning/<family>.toml` - my grep plus the test's scan at
+  `tools/test_tuning_tomls.py:328-347`; `runtime/tuning/` does not exist on this branch), so neither
+  branch changes behaviour on its own. The reconciliation order belongs to the manager, not to a fix
+  on either branch.
+- **O2 (the plan's p6-arch-rows PLAN.md copy is impossible in this repo - binding constraint honored).**
+  `PLAN-p6-tuning-tomls.md:3-4` says to check what p6-arch-rows is doing via
+  `plans/q1/p6-arch-rows/PLAN.md` - "copy it to ref/; do not edit the same files: it owns
+  arch_defaults.cpp/nv_defaults.cpp rows". The copy could not be made: that path exists neither in
+  this worktree nor in any commit of any ref of this repo (verified: `git log --all -- "plans/*"` is
+  empty; the sibling branch's tree carries `REPORT-p6-arch-rows.md` and `REVIEW-RESULT.md` but no PLAN
+  file). The coder disclosed it (`REPORT-p6-tuning-tomls.md:206-210`, open question 6) and honored the
+  item's binding half: `engines/qfn/src/core/nv_defaults.cpp` and `engines/qfn/src/core/arch_defaults.cpp`
+  are 0-line diffs on this branch (verified), and the qfn rows keep the exact-cc `arch` keys so item 6's
+  matching removal has the mapping to convert (`tuning/qfn.toml:608-626`'s notes say so). This review
+  judges the sub-item impossible rather than skipped - the file to copy does not exist anywhere the
+  coder could reach - so it is not a conformance failure; the manager should coordinate the two items
+  from the supervisor's `plans/q1/p6-arch-rows/PLAN.md`, which is outside this worktree.
 
-## Verification detail (each item the brief names)
+## The brief's checks, item by item
 
-- **Correctness of the conflict resolutions.** The both-sides-kept CMake anchors are all present and coherent:
-  `CMakeLists.txt:305-326` (ledger + overloads + reconcile test blocks beside each other),
-  `CMakeLists.txt:2255-2283` (the `gpu::fake` expert-cache block above the planner's CLI + table test, one anchor,
-  both kept), `CMakeLists.txt:281-288` (`maya_mem_planner` out of the guard, beside `maya_artifact`),
-  `engines/qfn/CMakeLists.txt:26-41` (HEAD's `SAGUARO_QFN_IN_PARENT` block above the branch's
-  `runtime/mem/include` include directory - both intents kept), `.github/workflows/windows.yml:116-123` (HEAD's
-  clang-cl structure kept, comment-only update to the sub-build reality). The `p1-one-cmake` migration is intact at
-  `CMakeLists.txt:2754-2899` (`add_subdirectory(engines/qfn ... EXCLUDE_FROM_ALL)` in both the CUDA and HIP
-  branches, no `ExternalProject_Add` left).
-- **Generated file.** `git diff --stat` over `serve/qfn_engine.py`, `engines/qfn/serve/server.py`,
-  `tools/saguaro/extract_qfn_engine.py` for the whole range: empty (0-line diff), as the report claims. The run's
-  one generated header, `include/saguaro/config/tuning_table_generated.hpp`, matches its generator
-  (`tools/gen_tuning_table.py --check` rc 0) and its inertness is pinned by `tools/test_gen_tuning_table.py`
-  (17 tests, green in this review's tools run).
-- **Feature OFF unchanged.** `SAGUARO_QFN` defaults OFF and every one-cmake change sits inside the `SAGUARO_QFN`
-  region. The ledger/overheads/reconcile/planner/settings/tuning pieces are observe-only (nothing in the engines
-  links them; `tools/test_gen_tuning_table.py` fails the day anything reads the tuning header). The engine's routed
-  allocations (`engines/qfn/include/strata/core/mem_route.hpp`) perform the exact raw calls and only record -
-  verified by the branch's own review (F1-F8 fixed) and by the two `gpu_fake_expert_cache_*` tests, which exercise
-  the routed path against the fake and pass here. The metrics-owner server side is gated:
-  `serve/mem_ledger.py:53-58` (`section(None)` -> None), `:61-65` (`prom_rows(None)` -> []), and
-  `serve/server.py`'s `if mem_rows:` guard means `/metrics` output is byte-identical when the engine reports no
-  ledger (every pre-ledger build); the engine-info comprehension drops only a `"mem"` key older builds never carry.
-- **Locks / threads / stdout.** `runtime/mem/include/saguaro/mem/ledger.hpp` is one `std::mutex` with the `_locked`
-  bodies taken only by callers already holding it (`ledger.hpp:471` - the single-acquisition shape the branch's
-  step-2 TSan fix established); no nested acquire of the non-reentrant mutex. `mem_route.hpp`'s `tracked_mu()`
-  scopes are strictly limited and every Ledger call happens outside them (`mem_route.hpp:188-195`, `:209-222`,
-  `:231-238`); the Ledger never calls back into the route, so no lock cycle. Per-owner atomics read lock-free
-  (TSan-verified on the branch). No new direct stdout writes in production code - the runtime pieces format into
-  buffers (`reconcile.hpp:106,113`; `load_overheads.hpp:134,139`); the one load-time print
-  (`serve/mem_ledger.py:92-104`) is once-per-start and exception-guarded so a print can never end a load. The added
-  `std::printf` lines in the diff are all test-harness result lines in the house style.
-- **Tests really exercise the change.** ctest 87/87 in this review's run, including the four new runtime modules
-  (`mem_ledger_test` 139, `mem_overheads_test` 83, `mem_reconcile_test` 81, `mem_planner_test` 183 checks - the last
-  against the moved header, proving the Q3 move), both `gpu_fake_expert_cache_*` tests (the routed allocation path
-  on CPU), and the two repaired `read_beat_test`/`read_layers_test` (the `f52c09b905` fix). The new tools modules
-  (`test_mem_route_mini`, `test_raw_alloc_lint`, `test_settings_schema` 35, `test_check_env_ban` 11,
-  `test_gen_tuning_table` 17) and `serve/test_mem_ledger.py` (21) are green. No test weakened: the only assertion
-  changes in the whole diff are (a) the two ExternalProject-mechanism pins retired in `tools/test_qfn_cmake.py:29-32`
-  - the reviewed F-1 retirement (`c737de9c94`), pins on strings that count 0 after the migration they ordered, with
-  the remaining pins holding (this review re-ran the module's tree checks via the tools suite; `text.count` of both
-  retired strings is 0 in `CMakeLists.txt`); (b) the route-allocs mechanical `cudaMalloc` -> `routed_cudaMalloc`
-  rewrites in the engine test files, which keep every `CK`/`CHECK` assertion (sampled:
-  `engines/qfn/tests/hip/handoff.cpp`, `engines/qfn/tests/cuda/pa_bench.cpp`,
-  `engines/qfn/src/core/pin_budget_test.cpp`).
-- **The three fix commits.** `f52c09b905`: the read-beat include-path break verified pre-existing at base
-  `2b1823be41` (`read_beat.hpp` carries the `protocol_out.hpp` include there, the two targets carry no `include`
-  path); the fix is the house pattern, both tests pass. `fc4cd5e426`: the five added allowlist pairs each match a
-  real `SAGUARO_*` read in the tree (verified by grep), 2257 -> 2262 pairs, and `tools/check_env_ban.py` passes on
-  the merged tree (3115 reads). `c4eaed0521`: adds `runtime/mem/include` to the two top-level `gpu_fake_expert_cache`
-  targets only (`CMakeLists.txt:2256,2263`), the same path the engine gets; both pass.
-- **No paths outside the repo, no secrets.** Scanned every added/modified file: the only absolute paths in the diff
-  are in `REPORT-int-14b.md`'s own text (the run's venv python - the permitted one - and the worktree path). No
-  credential-like content. No `scratch/` or agent working file in the tree (`REVIEW-RESULT.md`/`FIX-REPORT.md`
-  dropped per the house convention; `REPORT-int-14b.md` tracked, the force-add past `info/exclude` the house way).
-- **Commit hygiene.** All 10 merges are real `--no-ff` merges (two parents each, parents verified), in the plan's
-  order; zero `Co-Authored-By`/`Claude-Session`/`Assisted-by` lines in the range; single author; named-path adds
-  only (no stray file in any commit).
+- **Correctness.** The row values, off switches, `when` conditions, class assignments and source
+  citations were verified two ways: the test's mechanical re-parse (`tools/test_tuning_tomls.py:251-280`
+  compares every pair and checks every cited line range covers its pairs; :282-288 pins the igpu row's
+  off switch to the enable rule `arch_defaults.cpp:84-91`; :298-310 pins ds4's tables empty) and my own
+  reading of `engines/qfn/src/core/nv_defaults.cpp`, `arch_defaults.cpp`, `src/ds4/ds4_arch_defaults.cpp`
+  against `tuning/qfn.toml:608-740` and `tuning/ds4.toml:608-631`. Spot-verified evidence cites too:
+  `dp4a`'s 6.1 note (`engines/qfn/include/strata/kernels/dp4a.hpp:7`), the WMMA target lists
+  (`engines/qfn/include/strata/kernels/gfx_arch.hpp:23-31`), sm_100/RDNA4 non-inheritance
+  (`ref/ARCH-saguaro.md:417-418`), the igpu default-on ruling
+  (`engines/qfn/include/strata/core/arch_defaults.hpp:28-33`), the int8-TC-needs-sm_75 note
+  (`src/ds4/ds4_arch_defaults.cpp:38-40`), the policy decisions (`ref/DECISIONS.md:15,19,41` - D-001's
+  "answer_reserve 32K, compiled per family", D-005's "tuned values must be real defaults", D-027's
+  "DS4's 120 s folds in"), and the item's exact text (`ref/PLAN-migration.md:251-252`). The report's
+  claims I could check all held, including the test counts, the CLI rc, the "stays compiled" reasoning
+  (the opt-in spec-adapt pair really is gated on `SAGUARO_SPEC_ADAPT_SM86=1`,
+  `nv_defaults.cpp:146`; the UMA-arena really is marked "NOT a default", `arch_defaults.cpp:93-103`),
+  and the seven-open-questions honesty.
+- **Feature OFF / behaviour unchanged.** Byte-identical paths: the diff adds 10 files and edits none,
+  so every existing code path is untouched by construction; and nothing reads the new files - my grep
+  over src/, engines/, serve/, include/, tools/, config/, configs/ finds no reader outside
+  `tools/tuning_schema.py` + `tools/test_tuning_tomls.py`, matching the test's own scan
+  (`tools/test_tuning_tomls.py:328-347`, passing).
+- **Locks / threads / stdout.** The change adds no locks and no threads; the two new modules are
+  single-threaded; the schema CLI prints one sequential line per family (`tools/tuning_schema.py:269-285`);
+  no engine stdout or startup line is touched.
+- **Generated file.** `serve/qfn_engine.py` 0-line diff (as are `engines/qfn/serve/server.py`,
+  `tools/extract_qfn_engine.py`, `tools/gen_tuning_table.py`, `include/saguaro/config/tuning_table_generated.hpp`
+  - verified by `git diff --stat` over all of them); the committed header still matches its generator's
+  data (the policy test reads the header directly, `tools/test_tuning_tomls.py:231-241`).
+- **Tests exercise the change.** Yes: the test imports the shipped loader and generator, loads all
+  seven TOMLs, re-parses the cited C++ and the committed header, and compares - it does not restate the
+  TOML's own claims. It earned its keep: the step-1 defect it found (nv.c60's missing `pattn_sm60`
+  adjuster, fix `0991b2dc72`) is real against the generator's `ARCH_ADJUSTERS`
+  (`tools/gen_tuning_table.py:123-127`). No pre-existing test was changed or weakened - all 10 files
+  are new, and the adjacent pins (`tools/test_gen_tuning_table.py`, `.github/workflows/tests.yml`) are
+  0-line diffs; the report's grep-verified adjacency claims (the header-scan literal, the env-ban read
+  shapes) check out against `tools/test_gen_tuning_table.py:212-233` and `tools/check_env_ban.py:14-56`.
+- **Paths / secrets.** No absolute paths, no secrets, no attribution lines in any new file or commit
+  message (grepped); the new code is root-relative (`tools/tuning_schema.py:41-42`).
 
 ## Plan conformance
 
-Every numbered item of `PLAN-int-14b.md` (no PLAN-UPDATE or RCA names other binding plans; the plan names
-`ref/P3-BREAKDOWN.md` Q3 for step 3 - read in-tree, conformance checked against its text):
+`PLAN-p6-tuning-tomls.md` carries no numbered items - it is one paragraph of requirements; each is
+listed below with its status and commit.
 
-| # | plan item | status |
-|---|-----------|--------|
-| 1 | Merge `saguaro/q1-p1-one-cmake`, one `--no-ff`, conflicts resolved keeping both sides' intent | done - merge `465a52d875`; the three conflict resolutions verified above (`CMakeLists.txt`, `engines/qfn/CMakeLists.txt`, `windows.yml`) |
-| 2 | Merge the P2 branches in order - settings-toml, tuning-gen, ledger-lib, overloads, planner - then any of reconcile / route-allocs / metrics-owner reviewed by then (check `../../sup/STATUS.md`), skip and list the rest | done - all eight merged in order, none skipped: `a7b0c23511`, `baaecbac5c`, `cdedff87db`, `a40a76662b`, `0be75a9ac5`, `9741a3dda5`, `9d223782dc`, `6d9f732b23`. The STATUS.md check was substituted by the branches' own `REVIEW-RESULT.md` commits (the path is outside the worktree; disclosed, `REPORT-int-14b.md:58-72`); all three verdicts MERGE-WITH-NITS and ancestors of their merges - verified, see O3 |
-| 3 | Move the planner to `runtime/mem` as namespace `saguaro::mem` (Q3), one commit | done - `4e5f076ffc`: `git mv` of `planner.hpp` + `plan_main.cpp`, namespace + includes moved, `maya_mem_planner` out of the `MAYA_BUILD_TESTS` guard; matches Q3's text (`ref/P3-BREAKDOWN.md:26`) exactly; no stale reference tree-wide; `mem_planner_test` 183 checks pass against the moved header |
-| 4 | After each merge: build (cmake, CPU targets) + the CPU test suites (serve + tools + runtime); breakage fixed in a separate `int-14b integration fix:` commit; never weaken a test; design calls written in the REPORT | done - the three fix commits (`f52c09b905`, `fc4cd5e426`, `c4eaed0521`), each named per the convention and each verified above; final tree re-verified by this review (configure rc 0, build rc 0, ctest 87/87, serve 2065 OK, tools 3135 with only the pre-existing set, `mem-plan` 0/0/0/1); no test weakened (above); the two design-call items (rename exception list, repo-tidy regex) and the ZFS-mtime flake are in the REPORT per the plan's rule (`REPORT-int-14b.md:108-125`) |
-| 5 | `REPORT-int-14b.md`: merged/skipped per branch, conflicts and how resolved, test results, "Rules checked" | done - `edc1808e66`; all four elements present; the headline claims re-verified by this review (counts, verdicts, fix contents); the one stale line citation is N1 |
-| 6 | Re-merge `saguaro/q1-int-14a` at the end ("its agent may still push fixes") | done (no-op, verified) - `ec13d46d15` is an ancestor of HEAD (`git merge-base --is-ancestor`), the local `saguaro/q1-int-14a` tip is `ec13d46d15`, so the end-of-plan re-merge is "Already up to date" as the report states; no commit needed |
-| 7 | No GPU | observed - no CUDA/HIP target in the build (`SAGUARO_QFN=OFF`, no toolkit), `CUDA_VISIBLE_DEVICES=` on every test run, no engine binary executed |
+| # | Plan requirement | Status | Evidence |
+|---|---|---|---|
+| 1 | Read ref/PLAN-migration.md P6 item 2 (exact text), the SPEC rules it names, ref/DECISIONS.md | done | The item's exact text at `ref/PLAN-migration.md:251-252`, CFG-5/6/7 at `ref/SPEC-saguaro.md:254-256`, D-001/D-005/D-027 at `ref/DECISIONS.md:15,19,41` - all verified present and quoted correctly by `REPORT-p6-tuning-tomls.md:8-26`; the work commits cite them |
+| 2 | Check what p6-arch-rows is doing; copy plans/q1/p6-arch-rows/PLAN.md to ref/ | impossible - the file exists in no commit of no ref of this repo (verified: `git log --all -- "plans/*"` empty; the sibling branch carries no PLAN file either); disclosed, and the item's binding constraint (row 3) honored | `REPORT-p6-tuning-tomls.md:206-210` (open question 6); this review's O2; the manager coordinates from the supervisor's tree, outside this worktree |
+| 3 | Do not edit the same files p6-arch-rows owns (arch_defaults.cpp / nv_defaults.cpp rows) | done | Both files 0-line diffs on this branch (verified); the whole diff is 10 new files; the qfn rows keep the exact-cc keys item 6 converts (`tuning/qfn.toml:608-626` notes) |
+| 4 | Build tuning/<family>.toml for the seven families (qfn, ds4, glm, ik2, hy4, ling, mm3) | done (`c60d7dcd8a`) | `tuning/` holds exactly the seven (pinned by `tools/test_tuning_tomls.py:134-136`; verified by directory listing) |
+| 5 | With the class tree | done (`c60d7dcd8a` + fix `0991b2dc72`) | The 25 CFG-5 classes identical in all seven files (I parsed all seven independently; pinned at `tools/test_tuning_tomls.py:148-156`) and equal to the generator's `ARCH_CLASSES` in the spec's order (`tools/gen_tuning_table.py:89-117`) |
+| 6 | Capabilities declared per class, not inherited; tuning cuts (CFG-5) | done (`c60d7dcd8a` + fix `0991b2dc72`) | All twelve CFG-5 capabilities declared on every class (`tools/tuning_schema.py:115-125` enforces; `tools/test_tuning_tomls.py:225-227` pins), declarations evidence-cited (dp4a.hpp:7, gfx_arch.hpp:23-31, ARCH-saguaro.md:417-418, ds4_arch_defaults.cpp:38-40, the Metal/CPU kernels - test :177-223); the cut (nv.c61 fp16) and the three adjusters equal the generator's `ARCH_CUTS`/`ARCH_ADJUSTERS` (`tools/gen_tuning_table.py:119-128`, test :158-168); `arch_specific` only on the two `a` classes (test :170-172) |
+| 7 | Values moved from today's compiled defaults with their source line cited | done (`c60d7dcd8a` + fix `0991b2dc72`) | qfn's 7 rows (`tuning/qfn.toml:608-740`) and ds4's 3 empty rows (`tuning/ds4.toml:608-631`) verified pair by pair against `nv_defaults.cpp:21-107`, `arch_defaults.cpp:14-124`, `ds4_arch_defaults.cpp:35-78` - by my reading and by the test's re-parse with cited-range coverage (`tools/test_tuning_tomls.py:251-310`); the five no-table families verified to have no arch-default source (test :313-324; my independent grep agrees) |
+| 8 | A loader + schema check in tools/ | done (`99f20cff49`) | `tools/tuning_schema.py`; ran rc 0 on all seven here; eight negative probes reported except the dangling-parent edge (N1) |
+| 9 | A test that the TOML values equal today's compiled defaults (no behaviour change) | done (`bd553314ce`) | `tools/test_tuning_tomls.py` 27/27 OK re-run here (CPU only); the policy pins equal the generator's constants AND the committed header's `kAnswerReserve`/`kRecentS` (test :231-241; header :57-76); the no-behaviour-change scan (test :328-347) passes and my independent grep agrees |
+| 10 | REPORT-p6-tuning-tomls.md: per family what moved, what stays compiled and why, open questions | done (`8898beff8f`) | `REPORT-p6-tuning-tomls.md:69-132` (per family), :88-124 (what stays compiled and why, each with its reason verified above), :183-212 (seven open questions, all honest) |
+| 11 | Constraints: base int-14b, CPU only, one commit per step | done | `c60d7dcd8a`'s parent is `8136ddd` (verified); every run CPU-only (mine and the report's - no binary built or run); 5 commits as the report lists (:38-44) |
 
-No item is unmet, and no item was left by the coder as a design call that the plan required it to decide (the two
-design-call items are pre-existing-failure disclosures the plan routes to the manager, not plan items of this
-integration).
+No required item was skipped by the coder: the one sub-item not done (row 2's copy) is impossible in
+this repo - the file to copy exists nowhere in it - and the constraint that sub-item exists to serve
+(row 3) is honored and verified. No test was changed from answering to refusing, and no assertion was
+weakened anywhere in the diff.
 
-Rules checked: VER-6, R24 (the review-lint contract this file is written under); MEM-1, MEM-2, MEM-3, MEM-7, CFG-1,
-CFG-2, CTX-3, OBS-3, OBS-4, BLD-1, BLD-2, BLD-3 as cited by the merged branches' own reviews and reports
-(`plans/arch-next/SPEC-saguaro.md` is not in this worktree - `plans/` is absent - so the ids are taken from the
-in-tree SPEC citations of the merged branches).
+## GPU tests owed to the manager
+
+None from this item - it is CPU-only Python and data, nothing was built or run (the report's
+`REPORT-p6-tuning-tomls.md:173-181` says the same and I agree; the CFG-7 build matrix, the fake-device
+resolves and the kernel-variant registry are P6 items 3/7, not this one). When P3's resolver or the
+arch-row conversion wires these files on, the card hosts (mangonel/mortar/Paul/the Mac) owe the usual
+gate rounds; nothing here changes a running engine, so no card time is owed for this diff itself.
+
+Rules checked: CFG-5, CFG-6 (ref/SPEC-saguaro.md - the plans/arch-next/SPEC-saguaro.md this brief names
+is absent from this worktree); D-001, D-005, D-027 (ref/DECISIONS.md); ARCH 4/4.1 (ref/ARCH-saguaro.md)
+as cited by the change; plus the plan's own constraints (base, CPU only, the owned-files boundary).
 
 ---
 
-Review process: read-only apart from this file and `scratch/` logs; relative paths only (the one permitted
-absolute path: `/opt/llm/saguaro/.venv/bin/python`); no `cd`, no `git stash`, no `pkill -f`/`pgrep -f`; no
-sub-agents; no questions asked; test modules the plan names run one at a time (ctest, then serve, then tools);
-nothing GPU touched; `git status` clean before and after.
+REVIEW-RESULT.md the only file written and committed; no code edited; no GPU, no engine, no
+nvidia-smi; no path outside the worktree (the sibling branch checked via in-repo git objects only);
+relative paths only; no cd, no git stash, no git add -A; the plan's named test module run one at a
+time; no sub-agents; no questions asked; no attribution lines.
