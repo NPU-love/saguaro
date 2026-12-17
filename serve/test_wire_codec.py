@@ -185,6 +185,15 @@ class Generator(unittest.TestCase):
                                       field=[dict(good["message"][0]["field"][0])])]}
         with self.assertRaises(gen.SchemaError):
             gen.Schema(bad_token, raw)              # a token frame without req/tokens/flags
+        toks_msg = next(m for m in good["message"]
+                        if m.get("frame") != "token"
+                        and any(f["type"] == "tokens" for f in m.get("field", [])))
+        bad_bin = {"meta": good["meta"],
+                   "message": [dict(toks_msg,
+                                    field=list(toks_msg.get("field", []))
+                                    + [{"name": "bin", "type": "i64"}])]}
+        with self.assertRaises(gen.SchemaError):
+            gen.Schema(bad_bin, raw)                # a field named bin collides with the framing's key
 
 
 if __name__ == "__main__":

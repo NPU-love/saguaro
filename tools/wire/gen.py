@@ -123,6 +123,9 @@ class Schema:
                 fields.append((fname, ftype, bool(f.get("optional", False))))
             if sum(1 for _, t, _ in fields if t == "tokens") > 1:
                 raise SchemaError(f"message {name!r} carries more than one binary payload")
+            if "bin" in fnames and any(t == "tokens" for _, t, _ in fields):
+                raise SchemaError(f"message {name!r}: field 'bin' collides with the framing's own "
+                                  "payload-length key")
             if frame == "token":
                 spec = [(n, t, o) for n, t, o in fields]
                 if spec != [("req", "u32", False), ("tokens", "tokens", False), ("flags", "u16", False)]:
