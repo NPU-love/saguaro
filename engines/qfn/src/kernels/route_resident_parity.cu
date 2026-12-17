@@ -13,6 +13,7 @@
 // softmax bits, are the same function in both.
 //
 // Run: route_resident_parity   (ctest: route_resident_parity; GPU, synthetic, no model)
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/native_router.hpp"
 
 #include <cuda_runtime.h>
@@ -125,13 +126,13 @@ int main() {
     int32_t* d_ids_par = nullptr;
     int32_t* d_res = nullptr;
     unsigned long long* d_stats = nullptr;
-    ck(cudaMalloc(&d_logits, logits.size() * 4), "logits");
-    ck(cudaMalloc(&d_w_ref, weights.size() * 4), "w_ref");
-    ck(cudaMalloc(&d_w_par, weights.size() * 4), "w_par");
-    ck(cudaMalloc(&d_ids_ref, ids.size() * 4), "ids_ref");
-    ck(cudaMalloc(&d_ids_par, ids.size() * 4), "ids_par");
-    ck(cudaMalloc(&d_res, res.size() * 4), "res");
-    ck(cudaMalloc(&d_stats, 4 * sizeof(unsigned long long)), "stats");
+    ck(strata::mem_route::routed_cudaMalloc(&d_logits, logits.size() * 4), "logits");
+    ck(strata::mem_route::routed_cudaMalloc(&d_w_ref, weights.size() * 4), "w_ref");
+    ck(strata::mem_route::routed_cudaMalloc(&d_w_par, weights.size() * 4), "w_par");
+    ck(strata::mem_route::routed_cudaMalloc(&d_ids_ref, ids.size() * 4), "ids_ref");
+    ck(strata::mem_route::routed_cudaMalloc(&d_ids_par, ids.size() * 4), "ids_par");
+    ck(strata::mem_route::routed_cudaMalloc(&d_res, res.size() * 4), "res");
+    ck(strata::mem_route::routed_cudaMalloc(&d_stats, 4 * sizeof(unsigned long long)), "stats");
     cudaStream_t stream = nullptr;
     ck(cudaStreamCreate(&stream), "stream");
 
@@ -248,8 +249,8 @@ int main() {
         ++bad;
     }
     std::printf(bad ? "route_resident_parity: %d FAILURES\n" : "route_resident_parity OK\n", bad);
-    cudaFree(d_logits); cudaFree(d_w_ref); cudaFree(d_w_par);
-    cudaFree(d_ids_ref); cudaFree(d_ids_par); cudaFree(d_res); cudaFree(d_stats);
+    strata::mem_route::routed_cudaFree(d_logits); strata::mem_route::routed_cudaFree(d_w_ref); strata::mem_route::routed_cudaFree(d_w_par);
+    strata::mem_route::routed_cudaFree(d_ids_ref); strata::mem_route::routed_cudaFree(d_ids_par); strata::mem_route::routed_cudaFree(d_res); strata::mem_route::routed_cudaFree(d_stats);
     cudaStreamDestroy(stream);
     return bad ? 1 : 0;
 }

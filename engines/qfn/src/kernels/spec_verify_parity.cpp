@@ -8,6 +8,7 @@
 // ties to the lowest index, top_p's cut in double, min_p in logit space, temperature), the Philox draws of the kernel
 // (u_pick = pos, u_accept = pos | 1<<62, u_resid = pos | 1<<63), and judges every row with spec_verify_row /
 // spec_sample.  Every out[t] must match, accepted or not.  Needs a GPU.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/spec_prob.hpp"
 #include "strata/kernels/sampler.hpp"
 
@@ -131,11 +132,11 @@ int main(int argc, char** argv) {
     int32_t* d_hist = nullptr;
     int32_t* d_dtok = nullptr;
     int32_t* d_q = nullptr;
-    check(cudaMalloc((void**) &d_logits, (size_t) kMaxT * 248320 * sizeof(float)), "malloc logits");
-    check(cudaMalloc((void**) &d_out, kMaxT * sizeof(int)), "malloc out");
-    check(cudaMalloc((void**) &d_hist, (size_t) kMaxT * 64 * sizeof(int32_t)), "malloc hist");
-    check(cudaMalloc((void**) &d_dtok, kMaxT * sizeof(int32_t)), "malloc dtok");
-    check(cudaMalloc((void**) &d_q, (size_t) kMaxT * strata::core::kSpecQStride * sizeof(int32_t)), "malloc q");
+    check(strata::mem_route::routed_cudaMalloc((void**) &d_logits, (size_t) kMaxT * 248320 * sizeof(float)), "malloc logits");
+    check(strata::mem_route::routed_cudaMalloc((void**) &d_out, kMaxT * sizeof(int)), "malloc out");
+    check(strata::mem_route::routed_cudaMalloc((void**) &d_hist, (size_t) kMaxT * 64 * sizeof(int32_t)), "malloc hist");
+    check(strata::mem_route::routed_cudaMalloc((void**) &d_dtok, kMaxT * sizeof(int32_t)), "malloc dtok");
+    check(strata::mem_route::routed_cudaMalloc((void**) &d_q, (size_t) kMaxT * strata::core::kSpecQStride * sizeof(int32_t)), "malloc q");
     for (int nv : vocabs) {
         for (int T : Ts) {
             for (int rep = 0; rep < 24; ++rep) {
@@ -242,6 +243,6 @@ int main(int argc, char** argv) {
     }
     std::printf("spec_verify_parity: %lld rows (%lld drafts kept, %lld rejected, %lld plain last rows, %lld with a q list): %lld mismatches\n",
                 rows, accepted, rejected, plain, qrows_total, bad);
-    cudaFree(d_logits); cudaFree(d_out); cudaFree(d_hist); cudaFree(d_dtok); cudaFree(d_q);
+    strata::mem_route::routed_cudaFree(d_logits); strata::mem_route::routed_cudaFree(d_out); strata::mem_route::routed_cudaFree(d_hist); strata::mem_route::routed_cudaFree(d_dtok); strata::mem_route::routed_cudaFree(d_q);
     return bad == 0 ? 0 : 1;
 }

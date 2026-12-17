@@ -22,6 +22,7 @@
 // outstanding, which is what the WDDM ceiling does on Windows.  It lets Linux reproduce the exhaustion.
 #pragma once
 
+#include "strata/core/mem_route.hpp"
 #include <cuda_runtime.h>
 
 #include "strata/core/numa_place.hpp"
@@ -103,10 +104,10 @@ inline uint64_t soft_reserve_default_mib() {
 /// cudaHostRegister through the (test) budget.
 inline cudaError_t pin_register(void* p, size_t bytes, unsigned flags) {
     auto& s = pin_detail::st();
-    if (s.sim_budget == 0) return cudaHostRegister(p, bytes, flags);
+    if (s.sim_budget == 0) return strata::mem_route::routed_cudaHostRegister(p, bytes, flags);
     std::lock_guard<std::mutex> g(s.mu);
     if (s.sim_used + bytes > s.sim_budget) return cudaErrorMemoryAllocation;
-    const cudaError_t e = cudaHostRegister(p, bytes, flags);
+    const cudaError_t e = strata::mem_route::routed_cudaHostRegister(p, bytes, flags);
     if (e == cudaSuccess) pin_detail::sim_charge(s, p, bytes);
     return e;
 }
@@ -116,7 +117,7 @@ inline cudaError_t pin_unregister(void* p) {
         std::lock_guard<std::mutex> g(s.mu);
         pin_detail::sim_uncharge(s, p);
     }
-    return cudaHostUnregister(p);
+    return strata::mem_route::routed_cudaHostUnregister(p);
 }
 
 /// Take the reserves (call before the expert arena pins).  Never fails.

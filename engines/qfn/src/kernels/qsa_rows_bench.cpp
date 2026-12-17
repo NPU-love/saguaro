@@ -18,6 +18,7 @@
 //
 //   qsa_rows_bench [--device N] [--iters 100] [--ctx 131072] [--max-context 262144] [--rows] [--no-dense]
 //   exit 0 (77: no GPU; 1: a --rows parity failure)
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/kv_q8.hpp"
 #include "strata/kernels/native_qsa_indexer.hpp"
 #include "strata/kernels/qsa.hpp"
@@ -50,7 +51,7 @@ void ck(cudaError_t e, const char* what) {
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc((void**) &p, n * sizeof(T) + 256), "cudaMalloc");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &p, n * sizeof(T) + 256), "cudaMalloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 256), "cudaMemset");
     return p;
 }
@@ -334,20 +335,20 @@ int main(int argc, char** argv) {
                 ++cases;
                 if (std::memcmp(a.data(), b.data(), a.size() * 4) != 0) { ++failed; std::printf("  FAIL short context T=%d\n", T); }
             }
-            ck(cudaFree(steps2), "free");
+            ck(strata::mem_route::routed_cudaFree(steps2), "free");
         }
         std::printf("  parity: %lld cases, %lld differ -> %s\n", cases, failed, failed ? "FAIL" : "bit-identical");
         ok = failed == 0;
         t_scores.print("scores  qsa_block_scores (multi, reference)");
         t_rows.print("scores  qsa_block_scores_rows");
-        ck(cudaFree(scores_b), "free");
-        ck(cudaFree(ids_b), "free");
+        ck(strata::mem_route::routed_cudaFree(scores_b), "free");
+        ck(strata::mem_route::routed_cudaFree(ids_b), "free");
     }
     for (void* p : {(void*) k8, (void*) v8, (void*) k8s, (void*) v8s, (void*) table, (void*) pooled, (void*) dead,
                     (void*) tail, (void*) block_pos, (void*) gamma, (void*) q_idx, (void*) raw, (void*) q, (void*) steps,
                     (void*) steps_d, (void*) ids_d, (void*) scores, (void*) ids, (void*) scratch, (void*) attn,
                     (void*) scratch_d, (void*) attn_d})
-        ck(cudaFree(p), "free");
+        ck(strata::mem_route::routed_cudaFree(p), "free");
     std::printf("qsa_rows_bench: %s\n", ok ? "done" : "FAIL");
     return ok ? 0 : 1;
 }

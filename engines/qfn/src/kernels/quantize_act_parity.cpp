@@ -11,6 +11,7 @@
 //     d16 = fp16(d32)                           (stored, and used to DEQUANTIZE)
 //     q   = clip(rint(x / (double)d32), -128, 127)
 //     round trip = q * d16
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/quantize_act.hpp"
 #include "strata/kernels/f16_bits.hpp"
 
@@ -77,9 +78,9 @@ int run_case(const char* name, const std::vector<float>& x, bool check_bytes) {
     float* d_x = nullptr;
     uint8_t* d_b = nullptr;
     float* d_back = nullptr;
-    check(cudaMalloc(&d_x, (size_t) n * sizeof(float)), "malloc x");
-    check(cudaMalloc(&d_b, g_blocks.size()), "malloc blocks");
-    check(cudaMalloc(&d_back, (size_t) n * sizeof(float)), "malloc back");
+    check(strata::mem_route::routed_cudaMalloc(&d_x, (size_t) n * sizeof(float)), "malloc x");
+    check(strata::mem_route::routed_cudaMalloc(&d_b, g_blocks.size()), "malloc blocks");
+    check(strata::mem_route::routed_cudaMalloc(&d_back, (size_t) n * sizeof(float)), "malloc back");
     check(cudaMemcpy(d_x, x.data(), (size_t) n * sizeof(float), cudaMemcpyHostToDevice), "copy x");
     // PROBE: does the DEVICE hold what the host thinks it sent?  The scale byte differs with the SAME
     // exponent and a zeroed mantissa, which says the kernel's amax differs from the host's on identical
@@ -124,9 +125,9 @@ int run_case(const char* name, const std::vector<float>& x, bool check_bytes) {
     std::printf("  %-26s blocks %s (%lld bad bytes)   round trip %s (%lld differ)\n", name,
                 !check_bytes ? "not compared" : (byte_bad ? "*** WRONG ***" : "byte-exact"), byte_bad,
                 val_bad ? "*** WRONG ***" : "bit-exact", val_bad);
-    cudaFree(d_x);
-    cudaFree(d_b);
-    cudaFree(d_back);
+    strata::mem_route::routed_cudaFree(d_x);
+    strata::mem_route::routed_cudaFree(d_b);
+    strata::mem_route::routed_cudaFree(d_back);
     return (int) (byte_bad + val_bad);
 }
 
@@ -184,9 +185,9 @@ int run_case_k(const char* name, const std::vector<float>& x, bool check_bytes, 
     float* d_x = nullptr;
     uint8_t* d_b = nullptr;
     float* d_back = nullptr;
-    check(cudaMalloc(&d_x, (size_t) n * sizeof(float)), "malloc x");
-    check(cudaMalloc(&d_b, g_blocks.size()), "malloc blocks");
-    check(cudaMalloc(&d_back, (size_t) n * sizeof(float)), "malloc back");
+    check(strata::mem_route::routed_cudaMalloc(&d_x, (size_t) n * sizeof(float)), "malloc x");
+    check(strata::mem_route::routed_cudaMalloc(&d_b, g_blocks.size()), "malloc blocks");
+    check(strata::mem_route::routed_cudaMalloc(&d_back, (size_t) n * sizeof(float)), "malloc back");
     check(cudaMemcpy(d_x, x.data(), (size_t) n * sizeof(float), cudaMemcpyHostToDevice), "copy x");
     strata::kernels::quantize_q8_K(d_x, d_b, n, nullptr);
     strata::kernels::dequant_q8_K(d_b, d_back, n, nullptr);
@@ -225,9 +226,9 @@ int run_case_k(const char* name, const std::vector<float>& x, bool check_bytes, 
             std::printf("      d: ref %.9g  got %.9g\n", (double) rd, (double) gd);
         }
     }
-    cudaFree(d_x);
-    cudaFree(d_b);
-    cudaFree(d_back);
+    strata::mem_route::routed_cudaFree(d_x);
+    strata::mem_route::routed_cudaFree(d_b);
+    strata::mem_route::routed_cudaFree(d_back);
     return (int) (byte_bad + val_bad);
 }
 

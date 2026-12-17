@@ -27,6 +27,7 @@
 // One line per cell:  dev T shape gu/d choice all_us gu_us down_us GB/s pct identical|DIFFERENT   (GB/s = groups x blob
 // bytes / all_us; pct = of the peak DRAM bandwidth 2 x memory clock x bus width / 8).  Lines starting with '#' are
 // context.  Exit code 1 if any choice differs or a CUDA error occurred.  GPU time only.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -192,10 +193,10 @@ Window build_single(int T) {
 
 struct DevMem {
     std::vector<void*> ptrs;
-    ~DevMem() { for (void* p : ptrs) cudaFree(p); }
+    ~DevMem() { for (void* p : ptrs) strata::mem_route::routed_cudaFree(p); }
     void* alloc(size_t n) {
         void* p = nullptr;
-        if (!ck(cudaMalloc(&p, n), "malloc")) return nullptr;
+        if (!ck(strata::mem_route::routed_cudaMalloc(&p, n), "malloc")) return nullptr;
         ptrs.push_back(p);
         return p;
     }

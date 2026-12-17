@@ -7,6 +7,7 @@
 // The activations are exact in q8_1 (x = q * 2^-6, a +-127 in every 32 values, |sum q| <= 2048), so the reference - the
 // float64 sum of ggml's to_float(weights) times x - is the product the format's integer dot computes; the bound is 1e-6
 // of sum |w x| per output (float32 accumulation).  T 7 (a part tile), 64, 300 (several tiles).
+#include "strata/core/mem_route.hpp"
 #include "strata/core/compiled_geo.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 
@@ -65,15 +66,15 @@ int product(int type, int64_t rows, int64_t cols, int T, std::mt19937& rng) {
         }
     const size_t wbytes = mmq::matrix_bytes(type, rows, cols);
     uint8_t* dw = nullptr; float* dx = nullptr; void* dq = nullptr; float* dd = nullptr; int32_t *dids = nullptr, *dbounds = nullptr;
-    ck(cudaMalloc(&dw, wbytes + 4096), "w");
+    ck(strata::mem_route::routed_cudaMalloc(&dw, wbytes + 4096), "w");
     ck(cudaMemset(dw, 0, wbytes + 4096), "w");
     ck(cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice), "w");
-    ck(cudaMalloc(&dx, x.size() * 4), "x");
+    ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4), "x");
     ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-    ck(cudaMalloc(&dq, mmq::q8_bytes(T, cols)), "xq");
-    ck(cudaMalloc(&dd, (size_t) T * rows * 4), "dst");
-    ck(cudaMalloc(&dids, (size_t) (T + mmq::ids_pad()) * 4), "ids");
-    ck(cudaMalloc(&dbounds, 8), "bounds");
+    ck(strata::mem_route::routed_cudaMalloc(&dq, mmq::q8_bytes(T, cols)), "xq");
+    ck(strata::mem_route::routed_cudaMalloc(&dd, (size_t) T * rows * 4), "dst");
+    ck(strata::mem_route::routed_cudaMalloc(&dids, (size_t) (T + mmq::ids_pad()) * 4), "ids");
+    ck(strata::mem_route::routed_cudaMalloc(&dbounds, 8), "bounds");
     const int32_t bounds[2] = {0, T};
     ck(cudaMemcpy(dbounds, bounds, 8, cudaMemcpyHostToDevice), "bounds");
     mmq::iota(dids, T + mmq::ids_pad(), nullptr);
@@ -86,7 +87,7 @@ int product(int type, int64_t rows, int64_t cols, int T, std::mt19937& rng) {
     ck(cudaDeviceSynchronize(), "run");
     std::vector<float> got((size_t) T * rows);
     ck(cudaMemcpy(got.data(), dd, got.size() * 4, cudaMemcpyDeviceToHost), "dst");
-    cudaFree(dw); cudaFree(dx); cudaFree(dq); cudaFree(dd); cudaFree(dids); cudaFree(dbounds);
+    strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dq); strata::mem_route::routed_cudaFree(dd); strata::mem_route::routed_cudaFree(dids); strata::mem_route::routed_cudaFree(dbounds);
     double worst = 0;
     for (int t = 0; t < T; ++t)
         for (int64_t r = 0; r < rows; ++r) {

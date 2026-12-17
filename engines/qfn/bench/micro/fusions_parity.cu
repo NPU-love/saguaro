@@ -16,6 +16,7 @@
 //      bitwise.  All four side kinds the pack's `attn_qkv` uses (Q8_K+S4+offset, Q8_K+S4+IQ4NL,
 //      Q8_0+S8+offset, S2); the S2 side pins `row_s2_q8` against `s2_gemv_q8`, which nothing else in
 //      this file exercised (`gemv_dispatch` refuses code_bits 2).
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
 #include "strata/kernels/bf16_bits.hpp"
 #include "strata/kernels/elementwise.hpp"
@@ -49,7 +50,7 @@ void ck(cudaError_t e, const char* w) {
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T)), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T)), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T)), "memset");
     return p;
 }
@@ -129,8 +130,8 @@ void check_swilu_quantize(int kind, bool scaled, const char* name) {
         ok = ok && std::memcmp(s1.data(), s2.data(), nb80 * sizeof(float)) == 0;
     }
     report(name, ok);
-    cudaFree(dg); cudaFree(du); cudaFree(dfused); cudaFree(dref); cudaFree(db80); cudaFree(db80r);
-    cudaFree(ds); cudaFree(dsr);
+    strata::mem_route::routed_cudaFree(dg); strata::mem_route::routed_cudaFree(du); strata::mem_route::routed_cudaFree(dfused); strata::mem_route::routed_cudaFree(dref); strata::mem_route::routed_cudaFree(db80); strata::mem_route::routed_cudaFree(db80r);
+    strata::mem_route::routed_cudaFree(ds); strata::mem_route::routed_cudaFree(dsr);
 }
 
 void check_swilu_quantize_q8_K() {
@@ -149,7 +150,7 @@ void check_swilu_quantize_q8_K() {
     ck(cudaDeviceSynchronize(), "sync");
     bool ok = down(df, n) == down(dr, n) && down(dK, nbK * 292) == down(dKr, nbK * 292);
     report("swilu_quantize_q8_K (legacy silu)", ok);
-    cudaFree(dg); cudaFree(du); cudaFree(df); cudaFree(dr); cudaFree(dK); cudaFree(dKr);
+    strata::mem_route::routed_cudaFree(dg); strata::mem_route::routed_cudaFree(du); strata::mem_route::routed_cudaFree(df); strata::mem_route::routed_cudaFree(dr); strata::mem_route::routed_cudaFree(dK); strata::mem_route::routed_cudaFree(dKr);
 }
 
 void check_images() {
@@ -177,7 +178,7 @@ void check_images() {
     report("quantize_act_images (q8_0 + q8_K + bf16)",
            down(i80, nb80 * 34) == down(r80, nb80 * 34) && down(iK, nbK * 292) == down(rK, nbK * 292) &&
            std::memcmp(got16.data(), hb.data(), n * sizeof(uint16_t)) == 0);
-    cudaFree(dx); cudaFree(i80); cudaFree(iK); cudaFree(i16); cudaFree(r80); cudaFree(rK);
+    strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(i80); strata::mem_route::routed_cudaFree(iK); strata::mem_route::routed_cudaFree(i16); strata::mem_route::routed_cudaFree(r80); strata::mem_route::routed_cudaFree(rK);
 }
 
 void check_pair() {
@@ -199,7 +200,7 @@ void check_pair() {
     ck(cudaDeviceSynchronize(), "sync");
     report("bf16_gemv_pair vs 2x bf16_gemv_split(32)",
            down(dy1, n1) == down(dr1, n1) && down(dy2, n2) == down(dr2, n2));
-    cudaFree(dx); cudaFree(dw1); cudaFree(dw2); cudaFree(dy1); cudaFree(dy2); cudaFree(dr1); cudaFree(dr2);
+    strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dw1); strata::mem_route::routed_cudaFree(dw2); strata::mem_route::routed_cudaFree(dy1); strata::mem_route::routed_cudaFree(dy2); strata::mem_route::routed_cudaFree(dr1); strata::mem_route::routed_cudaFree(dr2);
 }
 
 // ---- micro bench: fused vs unfused kernel time at decode shapes, CUDA events -------------------------
@@ -252,7 +253,7 @@ void run_bench() {
                        k::quantize_q8_0(dout, d80, pairs, nullptr);
                    },
                    [&] { k::swilu_quantize_q8_0(dg, du, dout, pairs, 1, d80, nullptr); }, reps);
-        cudaFree(dg); cudaFree(du); cudaFree(dout); cudaFree(d80); cudaFree(ds);
+        strata::mem_route::routed_cudaFree(dg); strata::mem_route::routed_cudaFree(du); strata::mem_route::routed_cudaFree(dout); strata::mem_route::routed_cudaFree(d80); strata::mem_route::routed_cudaFree(ds);
     }
 
     {
@@ -274,7 +275,7 @@ void run_bench() {
                        k::f32_to_bf16_bulk(dx, o16, n, nullptr);
                    },
                    [&] { k::quantize_act_images(dx, n, o80, oK, o16, nullptr); }, reps);
-        cudaFree(dx); cudaFree(o80); cudaFree(oK); cudaFree(o16);
+        strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(o80); strata::mem_route::routed_cudaFree(oK); strata::mem_route::routed_cudaFree(o16);
     }
 
     {
@@ -316,8 +317,8 @@ void run_bench() {
                        k::s_gemv_pair_silu(dx80, nullptr, fg, dcg, dsg, dog, fu, dcu, dsu, dou, d_pair,
                                            n_in, n_out, 32, 0, nullptr);
                    }, reps);
-        cudaFree(dx2); cudaFree(dx80); cudaFree(dcg); cudaFree(dcu); cudaFree(dsg); cudaFree(dsu);
-        cudaFree(dog); cudaFree(dou); cudaFree(d_gate); cudaFree(d_up); cudaFree(d_pair);
+        strata::mem_route::routed_cudaFree(dx2); strata::mem_route::routed_cudaFree(dx80); strata::mem_route::routed_cudaFree(dcg); strata::mem_route::routed_cudaFree(dcu); strata::mem_route::routed_cudaFree(dsg); strata::mem_route::routed_cudaFree(dsu);
+        strata::mem_route::routed_cudaFree(dog); strata::mem_route::routed_cudaFree(dou); strata::mem_route::routed_cudaFree(d_gate); strata::mem_route::routed_cudaFree(d_up); strata::mem_route::routed_cudaFree(d_pair);
     }
 
     for (int m : {1, 8}) {
@@ -338,7 +339,7 @@ void run_bench() {
                        k::bf16_gemv_split(dx, dw2, dy2, n_in, n2, 32, nullptr);
                    },
                    [&] { k::bf16_gemv_pair(dx, dw1, dy1, n1, dw2, dy2, n2, n_in, nullptr); }, reps);
-        cudaFree(dx); cudaFree(dw1); cudaFree(dw2); cudaFree(dy1); cudaFree(dy2);
+        strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dw1); strata::mem_route::routed_cudaFree(dw2); strata::mem_route::routed_cudaFree(dy1); strata::mem_route::routed_cudaFree(dy2);
     }
 
     {
@@ -383,8 +384,8 @@ void run_bench() {
                                             dc, nullptr);
                    },
                    reps);
-        cudaFree(dx); cudaFree(dx8k); cudaFree(dcodes); cudaFree(dscales); cudaFree(doff); cudaFree(dcw);
-        cudaFree(dcs); cudaFree(dcs2); cudaFree(dqkv); cudaFree(dcout); cudaFree(dh);
+        strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dx8k); strata::mem_route::routed_cudaFree(dcodes); strata::mem_route::routed_cudaFree(dscales); strata::mem_route::routed_cudaFree(doff); strata::mem_route::routed_cudaFree(dcw);
+        strata::mem_route::routed_cudaFree(dcs); strata::mem_route::routed_cudaFree(dcs2); strata::mem_route::routed_cudaFree(dqkv); strata::mem_route::routed_cudaFree(dcout); strata::mem_route::routed_cudaFree(dh);
     }
 }
 
@@ -451,8 +452,8 @@ void check_dual_gemv(int swilu_kind, const char* name) {
     ck(cudaDeviceSynchronize(), "sync");
     report(name, ok_launch && down(d_pair, n_out) == down(d_ref, n_out));
 
-    cudaFree(dx80); cudaFree(dx); cudaFree(dcg); cudaFree(dcu); cudaFree(dsg); cudaFree(dsu);
-    cudaFree(dog); cudaFree(dou); cudaFree(d_pair); cudaFree(d_gate); cudaFree(d_up); cudaFree(d_ref);
+    strata::mem_route::routed_cudaFree(dx80); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dcg); strata::mem_route::routed_cudaFree(dcu); strata::mem_route::routed_cudaFree(dsg); strata::mem_route::routed_cudaFree(dsu);
+    strata::mem_route::routed_cudaFree(dog); strata::mem_route::routed_cudaFree(dou); strata::mem_route::routed_cudaFree(d_pair); strata::mem_route::routed_cudaFree(d_gate); strata::mem_route::routed_cudaFree(d_up); strata::mem_route::routed_cudaFree(d_ref);
 }
 
 // ---- (b) the GDN qkv in-proj + causal conv + SiLU kernel against its unfused pipeline, bitwise -------
@@ -526,8 +527,8 @@ void check_gdn_conv_fuse(int side, const char* name) {
              std::memcmp(sf.data(), sref.data(), hcs0.size() * sizeof(float)) == 0;
     }
     report(name, ok);
-    cudaFree(dcodes); cudaFree(dscales); cudaFree(dcw); cudaFree(dcsf); cudaFree(dcsr); cudaFree(doff);
-    cudaFree(dhf); cudaFree(dqkv); cudaFree(dcout); cudaFree(dx80); cudaFree(dxK); cudaFree(dx);
+    strata::mem_route::routed_cudaFree(dcodes); strata::mem_route::routed_cudaFree(dscales); strata::mem_route::routed_cudaFree(dcw); strata::mem_route::routed_cudaFree(dcsf); strata::mem_route::routed_cudaFree(dcsr); strata::mem_route::routed_cudaFree(doff);
+    strata::mem_route::routed_cudaFree(dhf); strata::mem_route::routed_cudaFree(dqkv); strata::mem_route::routed_cudaFree(dcout); strata::mem_route::routed_cudaFree(dx80); strata::mem_route::routed_cudaFree(dxK); strata::mem_route::routed_cudaFree(dx);
 }
 
 }  // namespace

@@ -4,6 +4,7 @@
 //
 //     build/dequant_wide_parity [--bench]
 // --bench adds each kernel's time per call on the prompt path's shapes (FP16 out).  Exit 0: every case bitwise equal.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/dequant_bf16.hpp"
 
 #include <cuda_runtime.h>
@@ -70,13 +71,13 @@ int main(int argc, char** argv) {
                 const int64_t rows = sh.rows, cols = sh.cols, n = rows * cols;
                 const std::vector<uint8_t> hb = make_blocks(t, rows, cols, sane != 0, (uint32_t) (t.id * 1000003 + rows * 31 + cols + sane));
                 uint8_t* db = nullptr;
-                ck(cudaMalloc((void**) &db, hb.size()), "blocks");
+                ck(strata::mem_route::routed_cudaMalloc((void**) &db, hb.size()), "blocks");
                 ck(cudaMemcpy(db, hb.data(), hb.size(), cudaMemcpyHostToDevice), "upload");
                 const int64_t ldp = cols + 64;                      // the padded stride (dequant_f16_ld)
                 const size_t cap = (size_t) rows * (size_t) ldp * 4;
                 uint8_t *o0 = nullptr, *o1 = nullptr;
-                ck(cudaMalloc((void**) &o0, cap), "out0");
-                ck(cudaMalloc((void**) &o1, cap), "out1");
+                ck(strata::mem_route::routed_cudaMalloc((void**) &o0, cap), "out0");
+                ck(strata::mem_route::routed_cudaMalloc((void**) &o1, cap), "out1");
                 std::vector<uint8_t> h0(cap), h1(cap);
                 // what: 0 FP16, 1 BF16, 2 FP32, 3 FP16 with the padded stride, 4 FP16 of a row slice
                 for (int what = 0; what < 5; ++what) {
@@ -133,9 +134,9 @@ int main(int argc, char** argv) {
                     cudaEventDestroy(e0);
                     cudaEventDestroy(e1);
                 }
-                cudaFree(db);
-                cudaFree(o0);
-                cudaFree(o1);
+                strata::mem_route::routed_cudaFree(db);
+                strata::mem_route::routed_cudaFree(o0);
+                strata::mem_route::routed_cudaFree(o1);
             }
         }
     }

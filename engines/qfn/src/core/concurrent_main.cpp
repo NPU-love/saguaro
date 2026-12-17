@@ -13,6 +13,7 @@
 // The CPU side is a READ LOOP over the same pinned arena rather than the real VNNI kernel, and that is
 // deliberate: the question is whether the two paths contend for DRAM BANDWIDTH, and a read loop is a pure
 // measurement of that demand, with no compute that could mask it.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/pinned.hpp"
 #include "strata/kernels/s_gemv.hpp"
 
@@ -94,12 +95,12 @@ int main(int argc, char** argv) {
                 (double) arena.capacity / (1024.0 * 1024 * 1024), cpu_threads, gpu_roles);
 
     uint8_t* d_codes = nullptr;
-    check(cudaMalloc(&d_codes, role_codes), "cudaMalloc codes");
+    check(strata::mem_route::routed_cudaMalloc(&d_codes, role_codes), "cudaMalloc codes");
     uint16_t* d_x = nullptr;
     float *d_scales = nullptr, *d_y = nullptr;
-    check(cudaMalloc(&d_x, n_in * sizeof(uint16_t)), "cudaMalloc x");
-    check(cudaMalloc(&d_scales, (size_t) n_out * (n_in / 64) * sizeof(float)), "cudaMalloc scales");
-    check(cudaMalloc(&d_y, n_out * sizeof(float)), "cudaMalloc y");
+    check(strata::mem_route::routed_cudaMalloc(&d_x, n_in * sizeof(uint16_t)), "cudaMalloc x");
+    check(strata::mem_route::routed_cudaMalloc(&d_scales, (size_t) n_out * (n_in / 64) * sizeof(float)), "cudaMalloc scales");
+    check(strata::mem_route::routed_cudaMalloc(&d_y, n_out * sizeof(float)), "cudaMalloc y");
     std::vector<uint16_t> hx((size_t) n_in, 0x3C00);
     std::vector<float> hs((size_t) n_out * (size_t) (n_in / 64), 0.001f);
     check(cudaMemcpy(d_x, hx.data(), hx.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "copy x");
@@ -187,10 +188,10 @@ int main(int argc, char** argv) {
     std::printf("\n  NOTE: the CPU side is a READ LOOP, not the VNNI kernel - it measures DRAM DEMAND, which is the\n"
                 "        resource the question is about.  L9's 129 tok/s assumes these two do not contend.\n");
 
-    cudaFree(d_codes);
-    cudaFree(d_x);
-    cudaFree(d_scales);
-    cudaFree(d_y);
+    strata::mem_route::routed_cudaFree(d_codes);
+    strata::mem_route::routed_cudaFree(d_x);
+    strata::mem_route::routed_cudaFree(d_scales);
+    strata::mem_route::routed_cudaFree(d_y);
     cudaStreamDestroy(s_copy);
     cudaStreamDestroy(s_comp);
     return 0;

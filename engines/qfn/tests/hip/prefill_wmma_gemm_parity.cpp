@@ -1,4 +1,5 @@
 // tests/hip/prefill_wmma_gemm_parity.cpp - Numerical parity test for RDNA3 / RDNA4 WMMA GEMM kernels.
+#include "strata/core/mem_route.hpp"
 #include <cuda_runtime.h>
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_fp16.h>
@@ -62,8 +63,8 @@ constexpr float kSentinel = -999.5f;
 
 struct DeviceBuffer {
     void* p = nullptr;
-    explicit DeviceBuffer(size_t bytes) { if (bytes) HIP_CHECK(hipMalloc(&p, bytes)); }
-    ~DeviceBuffer() { if (p) (void) hipFree(p); }
+    explicit DeviceBuffer(size_t bytes) { if (bytes) HIP_CHECK(strata::mem_route::routed_hipMalloc(&p, bytes)); }
+    ~DeviceBuffer() { if (p) (void) strata::mem_route::routed_hipFree(p); }
     DeviceBuffer(const DeviceBuffer&) = delete;
     DeviceBuffer& operator=(const DeviceBuffer&) = delete;
 };

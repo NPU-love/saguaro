@@ -5,6 +5,7 @@
 //      (fused_gr_read with apply), which is what keeps a loaded-but-off vector identical to the stock engine.
 //   4. a layer without a direction is untouched.
 
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/cvec.hpp"
 #include "strata/kernels/fused_gr.hpp"
 
@@ -33,7 +34,7 @@ void ck(cudaError_t e, const char* w) {
 template <typename T>
 T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T)), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T)), "malloc");
     return p;
 }
 

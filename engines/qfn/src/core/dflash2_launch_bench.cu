@@ -1,6 +1,7 @@
 // src/core/dflash2_launch_bench.cpp - what a dependent kernel costs inside a captured graph on this GPU: N tiny kernels in a chain, and N kernels of 256 blocks.
 //
 //     dflash2_launch_bench [n=100]
+#include "strata/core/mem_route.hpp"
 #include <cuda_runtime.h>
 
 #include <chrono>
@@ -15,7 +16,7 @@ __global__ void tiny(float* x, int n) {
 int main(int argc, char** argv) {
     const int n = argc > 1 ? std::atoi(argv[1]) : 100;
     float* x;
-    cudaMalloc((void**) &x, 1 << 24);
+    strata::mem_route::routed_cudaMalloc((void**) &x, 1 << 24);
     cudaMemset(x, 0, 1 << 24);
     cudaStream_t cs;
     cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking);

@@ -3,6 +3,7 @@
 //     dflash2_gemm_bench [iters]
 //
 // Weight sets are cycled through 2 GiB of distinct matrices so the L2 cache cannot hold them (the drafter reads each matrix once per round).
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/dflash2.hpp"
 
 #include <cuda_runtime.h>
@@ -26,14 +27,14 @@ int main(int argc, char** argv) {
         const int sets = (int) std::max<size_t>(2, ((size_t) 1 << 30) / per_set);
         std::vector<uint8_t*> w((size_t) sets * sh.mats);
         for (auto& p : w) {
-            if (cudaMalloc((void**) &p, wbytes) != cudaSuccess) { std::fprintf(stderr, "alloc\n"); return 1; }
+            if (strata::mem_route::routed_cudaMalloc((void**) &p, wbytes) != cudaSuccess) { std::fprintf(stderr, "alloc\n"); return 1; }
             cudaMemset(p, 0x11, wbytes);
         }
         uint8_t* xq;
         float *xd, *y;
-        cudaMalloc((void**) &xq, (size_t) sh.n_in * 8);
-        cudaMalloc((void**) &xd, (size_t) sh.n_in / 32 * 8 * 4);
-        cudaMalloc((void**) &y, (size_t) 8 * sh.n_out * 3 * 4);
+        strata::mem_route::routed_cudaMalloc((void**) &xq, (size_t) sh.n_in * 8);
+        strata::mem_route::routed_cudaMalloc((void**) &xd, (size_t) sh.n_in / 32 * 8 * 4);
+        strata::mem_route::routed_cudaMalloc((void**) &y, (size_t) 8 * sh.n_out * 3 * 4);
         cudaMemset(xq, 3, (size_t) sh.n_in * 8);
         std::vector<float> ones((size_t) sh.n_in / 32 * 8, 0.01f);
         cudaMemcpy(xd, ones.data(), ones.size() * 4, cudaMemcpyHostToDevice);
@@ -55,8 +56,8 @@ int main(int argc, char** argv) {
             const double bytes = sh.mats == 3 ? (double) (4096 + 1024 + 1024) * sh.n_in * 34 / 32 : (double) per_set;
             std::printf("%-30s variant %d: %7.1f us  %6.1f GB/s\n", sh.name, var, 1000.0 * ms / iters, bytes * iters / (ms / 1000.0) / 1e9);
         }
-        for (auto p : w) cudaFree(p);
-        cudaFree(xq); cudaFree(xd); cudaFree(y);
+        for (auto p : w) strata::mem_route::routed_cudaFree(p);
+        strata::mem_route::routed_cudaFree(xq); strata::mem_route::routed_cudaFree(xd); strata::mem_route::routed_cudaFree(y);
     }
     return 0;
 }

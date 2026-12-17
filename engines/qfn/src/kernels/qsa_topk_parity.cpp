@@ -9,6 +9,7 @@
 //
 // Usage: qsa_topk_parity --selftest
 //        qsa_topk_parity CONTEXT [QUERIES=256] [REPS=10] [CAPACITY=CONTEXT] [COUNT=1]   (COUNT=0: no block count)
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_select.hpp"
 
@@ -55,10 +56,10 @@ bool run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity, bool counted)
     }
     int32_t *d_steps = nullptr, *ids_ref = nullptr, *ids_new = nullptr;
     float* d_scores = nullptr;
-    ck(cudaMalloc(&d_steps, steps.size() * 4), "malloc");
-    ck(cudaMalloc(&d_scores, scores.size() * 4), "malloc");
-    ck(cudaMalloc(&ids_ref, (size_t) (nq * cap) * 4), "malloc");
-    ck(cudaMalloc(&ids_new, (size_t) (nq * cap) * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_steps, steps.size() * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_scores, scores.size() * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&ids_ref, (size_t) (nq * cap) * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&ids_new, (size_t) (nq * cap) * 4), "malloc");
     ck(cudaMemcpy(d_steps, steps.data(), steps.size() * 4, cudaMemcpyHostToDevice), "upload");
     const int64_t active = counted ? steps[(size_t) ((nq - 1) * k::kStepCount + k::kStepNBid)] + 1 : -1;
     std::vector<int32_t> a((size_t) (nq * cap)), b(a.size());
@@ -94,7 +95,7 @@ bool run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity, bool counted)
     const float t_ref = timed([&] { k::qsa_block_topk_ref(d_scores, d_steps, nq, max_blocks, cap, s, ids_ref, nullptr); });
     const float t_new = timed([&] { k::qsa_block_topk(d_scores, d_steps, nq, max_blocks, cap, s, ids_new, nullptr, active); });
     cudaEventDestroy(e0); cudaEventDestroy(e1);
-    cudaFree(d_steps); cudaFree(d_scores); cudaFree(ids_ref); cudaFree(ids_new);
+    strata::mem_route::routed_cudaFree(d_steps); strata::mem_route::routed_cudaFree(d_scores); strata::mem_route::routed_cudaFree(ids_ref); strata::mem_route::routed_cudaFree(ids_new);
     const bool ok = same_cont == nq && same_tied == nq && same_equal == nq;
     std::printf("%s context %lld under a capacity of %lld (%lld blocks), %lld queries %s: reference %.3f ms, "
                 "dispatched %.3f ms (%.1fx); identical ids: continuous %lld/%lld, 64 levels %lld/%lld, equal scores "

@@ -1,4 +1,5 @@
 // src/core/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/capture_lock.hpp"
 #include "strata/core/session.hpp"
 #include "strata/core/pin_budget.hpp"
@@ -861,9 +862,12 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
     const size_t r_floats = (size_t) g.hc * (size_t) g.n_embd;
 
     float* saved = nullptr;
-    if (cudaMalloc((void**) &saved, r_floats * sizeof(float)) != cudaSuccess) {
-        err = "session_replay_stage_prefixes: could not save the residual";
-        return false;
+    {   // p2-route-allocs (MEM-1): the replay's saved residual is step scratch
+        strata::mem_route::Scope scratch_scope{strata::mem_route::Owner::scratch};
+        if (strata::mem_route::routed_cudaMalloc((void**) &saved, r_floats * sizeof(float)) != cudaSuccess) {
+            err = "session_replay_stage_prefixes: could not save the residual";
+            return false;
+        }
     }
     std::vector<cudaEvent_t> ev((size_t) (n * 6));
     bool ev_ok = true;

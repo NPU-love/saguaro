@@ -7,6 +7,7 @@
 //
 // Needs SAGUARO_HIPBLASLT_TUNING (the gfx1151 table in tools/hip) on a gfx11 card: exit 77 (SKIP) otherwise, or when no
 // T is taken by the kernel at all.
+#include "strata/core/mem_route.hpp"
 #include <cuda_runtime.h>
 
 #include "strata/core/compiled_geo.hpp"
@@ -58,7 +59,7 @@ int main(int argc, char** argv) {
     std::vector<uint16_t> w((size_t) N * K);
     for (auto& v : w) v = strata::kernels::bf16_from_f32(0.05f * dist(rng));
     uint16_t* dw = nullptr;
-    HIP_CHECK(hipMalloc((void**) &dw, w.size() * 2));
+    HIP_CHECK(strata::mem_route::routed_hipMalloc((void**) &dw, w.size() * 2));
     HIP_CHECK(hipMemcpy(dw, w.data(), w.size() * 2, hipMemcpyHostToDevice));
     int ran = 0, bad = 0, declined = 0;
     for (const int64_t T : Ts) {
@@ -67,9 +68,9 @@ int main(int argc, char** argv) {
             for (int64_t k = 0; k < K; ++k) x[(size_t) t * LDX + k] = strata::kernels::bf16_from_f32(dist(rng));
         uint16_t* dx = nullptr;
         float *dy_ref = nullptr, *dy = nullptr;
-        HIP_CHECK(hipMalloc((void**) &dx, x.size() * 2));
-        HIP_CHECK(hipMalloc((void**) &dy_ref, (size_t) T * N * 4));
-        HIP_CHECK(hipMalloc((void**) &dy, (size_t) T * N * 4));
+        HIP_CHECK(strata::mem_route::routed_hipMalloc((void**) &dx, x.size() * 2));
+        HIP_CHECK(strata::mem_route::routed_hipMalloc((void**) &dy_ref, (size_t) T * N * 4));
+        HIP_CHECK(strata::mem_route::routed_hipMalloc((void**) &dy, (size_t) T * N * 4));
         HIP_CHECK(hipMemcpy(dx, x.data(), x.size() * 2, hipMemcpyHostToDevice));
         HIP_CHECK(hipMemset(dy_ref, 0xff, (size_t) T * N * 4));
         HIP_CHECK(hipMemset(dy, 0xee, (size_t) T * N * 4));
@@ -90,11 +91,11 @@ int main(int argc, char** argv) {
             if (diff) ++bad;
             ++ran;
         }
-        HIP_CHECK(hipFree(dx));
-        HIP_CHECK(hipFree(dy_ref));
-        HIP_CHECK(hipFree(dy));
+        HIP_CHECK(strata::mem_route::routed_hipFree(dx));
+        HIP_CHECK(strata::mem_route::routed_hipFree(dy_ref));
+        HIP_CHECK(strata::mem_route::routed_hipFree(dy));
     }
-    HIP_CHECK(hipFree(dw));
+    HIP_CHECK(strata::mem_route::routed_hipFree(dw));
     if (ran == 0) {
         std::printf("SKIP: the table sends no tested T to solution 1176 / 1177\n");
         return 77;

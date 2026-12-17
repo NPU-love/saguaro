@@ -10,6 +10,7 @@
 //      `ple_layer_xcheck.cpp`.  That file records EVERY intermediate (key, value, gate, gated, normalized,
 //      conv_out, result), so a mismatch can be attributed to a stage instead of guessed at - and the weights
 //      in it were checked to be the artifact's real ones before this test was written.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/ple.hpp"
 #include "strata/kernels/ngram.hpp"
 #include "strata/kernels/f16_bits.hpp"
@@ -192,8 +193,8 @@ int history_advance_regression() {
     for (size_t c = 0; c < channels; ++c)
         for (size_t r = 0; r < rows; ++r) expected[c * rows + r] = -float(c * 16 + r + 1);
     float *history_storage = nullptr, *norm_storage = nullptr;
-    ck(cudaMalloc(&history_storage, (count + 2 * guard) * sizeof(float)), "history regression allocation");
-    ck(cudaMalloc(&norm_storage, (channels + 2 * guard) * sizeof(float)), "history norm allocation");
+    ck(strata::mem_route::routed_cudaMalloc(&history_storage, (count + 2 * guard) * sizeof(float)), "history regression allocation");
+    ck(strata::mem_route::routed_cudaMalloc(&norm_storage, (channels + 2 * guard) * sizeof(float)), "history norm allocation");
     ck(cudaMemset(history_storage, 0xa5, (count + 2 * guard) * sizeof(float)), "history guard init");
     ck(cudaMemset(norm_storage, 0xa5, (channels + 2 * guard) * sizeof(float)), "history norm guard init");
     float* history = history_storage + guard;
@@ -243,7 +244,7 @@ int history_advance_regression() {
     ck(cudaGraphExecDestroy(executable), "history graph exec destroy");
     ck(cudaGraphDestroy(graph), "history graph destroy");
     ck(cudaStreamDestroy(stream), "history stream destroy");
-    cudaFree(history_storage); cudaFree(norm_storage);
+    strata::mem_route::routed_cudaFree(history_storage); strata::mem_route::routed_cudaFree(norm_storage);
     return bad;
 }
 
@@ -659,24 +660,24 @@ int main(int argc, char** argv) {
     uint8_t* d_kc = nullptr;
     uint16_t *d_vb = nullptr, *d_c1 = nullptr;
     float *d_g = nullptr, *d_v = nullptr, *d_gd = nullptr, *d_nm = nullptr, *d_co = nullptr;
-    ck(cudaMalloc(&d_emb, nd * 4), "emb");
-    ck(cudaMalloc(&d_hid, hcd * 4), "hid");
-    ck(cudaMalloc(&d_hist, (size_t) k::NG_HIST * hcd * 4), "hist");
-    ck(cudaMalloc(&d_nk, hcd * 4), "nk");
-    ck(cudaMalloc(&d_nq, hcd * 4), "nq");
-    ck(cudaMalloc(&d_nc, hcd * 4), "nc");
-    ck(cudaMalloc(&d_kc, key_codes.size()), "kc");
-    ck(cudaMalloc(&d_vb, value_bf16.size() * 2), "vb");
-    ck(cudaMalloc(&d_c1, conv1d_f16.size() * 2), "c1");
-    ck(cudaMalloc(&d_g, k::NG_HC * 4), "g");
-    ck(cudaMalloc(&d_v, nd * 4), "v");
-    ck(cudaMalloc(&d_gd, hcd * 4), "gd");
-    ck(cudaMalloc(&d_nm, hcd * 4), "nm");
-    ck(cudaMalloc(&d_co, hcd * 4), "co");
-    ck(cudaMalloc(&d_ck, hcd * 4), "ck");
-    ck(cudaMalloc(&d_cv, nd * 4), "cv");
-    ck(cudaMalloc(&d_cn, hcd * 4), "cn");
-    ck(cudaMalloc(&d_cr, hcd * 4), "cr");
+    ck(strata::mem_route::routed_cudaMalloc(&d_emb, nd * 4), "emb");
+    ck(strata::mem_route::routed_cudaMalloc(&d_hid, hcd * 4), "hid");
+    ck(strata::mem_route::routed_cudaMalloc(&d_hist, (size_t) k::NG_HIST * hcd * 4), "hist");
+    ck(strata::mem_route::routed_cudaMalloc(&d_nk, hcd * 4), "nk");
+    ck(strata::mem_route::routed_cudaMalloc(&d_nq, hcd * 4), "nq");
+    ck(strata::mem_route::routed_cudaMalloc(&d_nc, hcd * 4), "nc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_kc, key_codes.size()), "kc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_vb, value_bf16.size() * 2), "vb");
+    ck(strata::mem_route::routed_cudaMalloc(&d_c1, conv1d_f16.size() * 2), "c1");
+    ck(strata::mem_route::routed_cudaMalloc(&d_g, k::NG_HC * 4), "g");
+    ck(strata::mem_route::routed_cudaMalloc(&d_v, nd * 4), "v");
+    ck(strata::mem_route::routed_cudaMalloc(&d_gd, hcd * 4), "gd");
+    ck(strata::mem_route::routed_cudaMalloc(&d_nm, hcd * 4), "nm");
+    ck(strata::mem_route::routed_cudaMalloc(&d_co, hcd * 4), "co");
+    ck(strata::mem_route::routed_cudaMalloc(&d_ck, hcd * 4), "ck");
+    ck(strata::mem_route::routed_cudaMalloc(&d_cv, nd * 4), "cv");
+    ck(strata::mem_route::routed_cudaMalloc(&d_cn, hcd * 4), "cn");
+    ck(strata::mem_route::routed_cudaMalloc(&d_cr, hcd * 4), "cr");
     ck(cudaMemcpy(d_nk, cap.w_nk.data(), hcd * 4, cudaMemcpyHostToDevice), "cnk");
     ck(cudaMemcpy(d_nq, cap.w_nq.data(), hcd * 4, cudaMemcpyHostToDevice), "cnq");
     ck(cudaMemcpy(d_nc, cap.w_nc.data(), hcd * 4, cudaMemcpyHostToDevice), "cnc");
@@ -693,7 +694,7 @@ int main(int argc, char** argv) {
     w.norm_conv = d_nc;
     w.conv1d_f16 = d_c1;
     float* d_ks = nullptr;
-    ck(cudaMalloc(&d_ks, key_scales.size() * 4), "ks");
+    ck(strata::mem_route::routed_cudaMalloc(&d_ks, key_scales.size() * 4), "ks");
     ck(cudaMemcpy(d_ks, key_scales.data(), key_scales.size() * 4, cudaMemcpyHostToDevice), "cks");
     w.key_scales = d_ks;
 
@@ -725,7 +726,7 @@ int main(int argc, char** argv) {
         out.normalized = d_nm; out.conv = d_co; out.result = d_cr;
         // the workspace is the caller's, and the sync the block used to do is now the caller's too
     void* ple_ws = nullptr;
-    ck(cudaMalloc(&ple_ws, k::ple_block_scratch_bytes()), "ple_block scratch");
+    ck(strata::mem_route::routed_cudaMalloc(&ple_ws, k::ple_block_scratch_bytes()), "ple_block scratch");
     if (t == 0) {
         const size_t bytes = (size_t) k::ple_block_scratch_bytes();
         ck(cudaMemset(ple_ws, 0xa5, bytes), "PLE prelaunch guard sentinel");
@@ -868,9 +869,9 @@ int main(int argc, char** argv) {
             }
             void *native_storage = nullptr, *q_storage = nullptr;
             float* raw_projection = nullptr;
-            ck(cudaMalloc(&native_storage, native_bytes + 2 * guard), "native PLE weights");
-            ck(cudaMalloc(&q_storage, qbytes + 2 * guard), "native PLE q8 scratch");
-            ck(cudaMalloc(&raw_projection, hcd * 4), "native PLE raw projection");
+            ck(strata::mem_route::routed_cudaMalloc(&native_storage, native_bytes + 2 * guard), "native PLE weights");
+            ck(strata::mem_route::routed_cudaMalloc(&q_storage, qbytes + 2 * guard), "native PLE q8 scratch");
+            ck(strata::mem_route::routed_cudaMalloc(&raw_projection, hcd * 4), "native PLE raw projection");
             ck(cudaMemset(native_storage, 0xa5, native_bytes + 2 * guard), "native PLE weight guards");
             ck(cudaMemset(q_storage, 0xa5, qbytes + 2 * guard), "native PLE q8 guards");
             void* native_data = static_cast<uint8_t*>(native_storage) + guard;
@@ -954,7 +955,7 @@ int main(int argc, char** argv) {
                 if (!std::all_of(ends.begin(), ends.end(), [](uint8_t x) { return x == 0xa5; })) ++bad;
             }
             ck(cudaStreamDestroy(stream), "native PLE key stream destroy");
-            cudaFree(raw_projection); cudaFree(q_storage); cudaFree(native_storage);
+            strata::mem_route::routed_cudaFree(raw_projection); strata::mem_route::routed_cudaFree(q_storage); strata::mem_route::routed_cudaFree(native_storage);
             ck(cudaMemcpy(d_emb, cap.emb.data(), nd * 4, cudaMemcpyHostToDevice), "native PLE restore input");
             k::ple_block(d_emb, d_hid, d_hist, w, out, ple_ws, nullptr);
             ck(cudaDeviceSynchronize(), "native PLE default restore sync");
@@ -969,7 +970,7 @@ int main(int argc, char** argv) {
             // workspace; result may overwrite hidden once its original values are no longer needed.
             const size_t workspace_bytes = (size_t) k::ple_block_scratch_bytes();
             void* compact_workspace = nullptr;
-            ck(cudaMalloc(&compact_workspace, workspace_bytes + hcd * sizeof(float)), "compact PLE workspace");
+            ck(strata::mem_route::routed_cudaMalloc(&compact_workspace, workspace_bytes + hcd * sizeof(float)), "compact PLE workspace");
             k::PleOut compact{};
             compact.normalized = reinterpret_cast<float*>(static_cast<uint8_t*>(compact_workspace) + workspace_bytes);
             compact.result = d_hid;
@@ -983,7 +984,7 @@ int main(int argc, char** argv) {
             std::printf("  PLE separate exports and in-place hidden result: %s\n", equal ? "byte-identical" : "FAIL");
             if (!equal) ++bad;
             ck(cudaMemcpy(d_hid, cap.hidden.data(), hcd * sizeof(float), cudaMemcpyHostToDevice), "restore PLE hidden input");
-            cudaFree(compact_workspace);
+            strata::mem_route::routed_cudaFree(compact_workspace);
         }
 
         // slide the conv state by one NORMALIZED row, which is what the next token's window needs
@@ -992,7 +993,7 @@ int main(int argc, char** argv) {
                 hist_state[r + (size_t) k::NG_HIST * c] = hist_state[(r + 1) + (size_t) k::NG_HIST * c];
         for (size_t c = 0; c < hcd; ++c)
             hist_state[((size_t) k::NG_HIST - 1) + (size_t) k::NG_HIST * c] = dev_norm[c];
-        cudaFree(ple_ws);
+        strata::mem_route::routed_cudaFree(ple_ws);
     }
 
     // ---- the trap that matters most: gated vs normalized as the conv input --------------------------

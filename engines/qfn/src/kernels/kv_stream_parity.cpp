@@ -10,6 +10,7 @@
 //   4. a ring (the MTP drafter's layout) restored from the host copy reads the same values as the resident pool.
 // INT8, FP16, Q4_0 (PR #21) and hybrid K8V4 pools; K8V4's appends are the engine's folded calls (layer.cpp), its host
 // copy written through kv_hybrid_k_half / kv_hybrid_v_half.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
 #include "strata/kernels/kv_stream.hpp"
@@ -35,14 +36,14 @@ void ck(cudaError_t e, const char* w) {
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 64), "memset");
     return p;
 }
 template <typename T> T* halloc(size_t n) {   // pinned, mapped; returns the device pointer
     void* h = nullptr;
     void* d = nullptr;
-    ck(cudaHostAlloc(&h, n * sizeof(T) + 64, cudaHostAllocMapped), "hostalloc");
+    ck(strata::mem_route::routed_cudaHostAlloc(&h, n * sizeof(T) + 64, cudaHostAllocMapped), "hostalloc");
     std::memset(h, 0, n * sizeof(T) + 64);
     ck(cudaHostGetDevicePointer(&d, h, 0), "devptr");
     return (T*) d;

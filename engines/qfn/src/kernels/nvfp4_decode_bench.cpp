@@ -7,6 +7,7 @@
 // Defaults: 40 40 (NVFP4), 64 groups (distinct ~2.7 MB blobs: far past L2), 2 tokens each, 50 iterations.  UD-IQ4_XS's
 // experts: 21 20 (IQ3_S gate/up, IQ4_NL down).  Random bytes: the values are meaningless, the timing is not (the
 // kernels have no data-dependent branches but the NVFP4 scale decode), and the hash is stable for a given build.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -90,7 +91,7 @@ int main(int argc, char** argv) {
     std::vector<unsigned long long> ptr(G);
     std::vector<int32_t> start(G + 1), dst(E), tok(E);
     uint8_t* db;
-    ck(cudaMalloc(&db, blobs.size()), "blobs");
+    ck(strata::mem_route::routed_cudaMalloc(&db, blobs.size()), "blobs");
     ck(cudaMemcpy(db, blobs.data(), blobs.size(), cudaMemcpyHostToDevice), "blobs");
     for (int g = 0; g < G; ++g) {
         ptr[g] = (unsigned long long) (db + (size_t) g * L.bytes);
@@ -100,20 +101,20 @@ int main(int argc, char** argv) {
     start[G] = E;
     for (int e = 0; e < E; ++e) dst[e] = e;            // one output row per entry (no summation races in the hash)
     float *dx, *dout; void *dxq, *scr; unsigned long long* dptr; int32_t *dstart, *dng, *ddst, *dtok;
-    ck(cudaMalloc(&dx, x.size() * 4), "x");
+    ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4), "x");
     ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-    ck(cudaMalloc(&dxq, (size_t) T * N / 32 * 36), "xq");
-    ck(cudaMalloc(&dout, (size_t) E * N * 4), "out");
-    ck(cudaMalloc(&scr, k::native_expert_scratch_bytes(E, FF)), "scratch");
-    ck(cudaMalloc(&dptr, 8 * G), "p");
+    ck(strata::mem_route::routed_cudaMalloc(&dxq, (size_t) T * N / 32 * 36), "xq");
+    ck(strata::mem_route::routed_cudaMalloc(&dout, (size_t) E * N * 4), "out");
+    ck(strata::mem_route::routed_cudaMalloc(&scr, k::native_expert_scratch_bytes(E, FF)), "scratch");
+    ck(strata::mem_route::routed_cudaMalloc(&dptr, 8 * G), "p");
     ck(cudaMemcpy(dptr, ptr.data(), 8 * G, cudaMemcpyHostToDevice), "p");
-    ck(cudaMalloc(&dstart, 4 * (G + 1)), "s");
+    ck(strata::mem_route::routed_cudaMalloc(&dstart, 4 * (G + 1)), "s");
     ck(cudaMemcpy(dstart, start.data(), 4 * (G + 1), cudaMemcpyHostToDevice), "s");
-    ck(cudaMalloc(&dng, 4), "n");
+    ck(strata::mem_route::routed_cudaMalloc(&dng, 4), "n");
     ck(cudaMemcpy(dng, &G, 4, cudaMemcpyHostToDevice), "n");
-    ck(cudaMalloc(&ddst, 4 * E), "d");
+    ck(strata::mem_route::routed_cudaMalloc(&ddst, 4 * E), "d");
     ck(cudaMemcpy(ddst, dst.data(), 4 * E, cudaMemcpyHostToDevice), "d");
-    ck(cudaMalloc(&dtok, 4 * E), "t");
+    ck(strata::mem_route::routed_cudaMalloc(&dtok, 4 * E), "t");
     ck(cudaMemcpy(dtok, tok.data(), 4 * E, cudaMemcpyHostToDevice), "t");
     k::quantize_q8_1_rows(dx, T, N, dxq, nullptr);
     // NVFP4_BENCH_PHASE=1: gate/up + SwiGLU + quantize only, 2: down only (native_expert_set_mode), 0/unset: all

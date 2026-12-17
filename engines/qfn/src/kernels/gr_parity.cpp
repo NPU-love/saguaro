@@ -19,6 +19,7 @@
 //      rounding from reduction order, and graph replay must preserve the precision chosen at capture.
 //   6. `gr_write`'s `2*sigmoid`, which centres the gate on 1 so a ZERO injection is a plain residual add.
 //      Asserted as a property, not as a value, because that is what the source comment claims.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/gr.hpp"
 #include "strata/kernels/fused_gr.hpp"
 #include "strata/kernels/native_mmvq.hpp"
@@ -174,12 +175,12 @@ int scalar_activation_contract() {
     float *d_R = nullptr, *d_norm = nullptr, *d_mixed = nullptr, *d_inject = nullptr;
     uint16_t* d_weights = nullptr;
     void* d_scratch = nullptr;
-    check(cudaMalloc(&d_R, 2 * sizeof(float)), "scalar R");
-    check(cudaMalloc(&d_norm, 2 * sizeof(float)), "scalar norm");
-    check(cudaMalloc(&d_mixed, 2 * sizeof(float)), "scalar mixed");
-    check(cudaMalloc(&d_inject, sizeof(float)), "scalar inject");
-    check(cudaMalloc(&d_weights, 10 * sizeof(uint16_t)), "scalar weights");
-    check(cudaMalloc(&d_scratch, gr_workspace_bytes(sh)), "scalar scratch");
+    check(strata::mem_route::routed_cudaMalloc(&d_R, 2 * sizeof(float)), "scalar R");
+    check(strata::mem_route::routed_cudaMalloc(&d_norm, 2 * sizeof(float)), "scalar norm");
+    check(strata::mem_route::routed_cudaMalloc(&d_mixed, 2 * sizeof(float)), "scalar mixed");
+    check(strata::mem_route::routed_cudaMalloc(&d_inject, sizeof(float)), "scalar inject");
+    check(strata::mem_route::routed_cudaMalloc(&d_weights, 10 * sizeof(uint16_t)), "scalar weights");
+    check(strata::mem_route::routed_cudaMalloc(&d_scratch, gr_workspace_bytes(sh)), "scalar scratch");
     GrWorkspace ws;
     gr_workspace_init(sh, d_scratch, ws);
     const float ones[] = {1.0f, 1.0f};
@@ -270,8 +271,8 @@ int scalar_activation_contract() {
     }
     select_activation_mode(0);
     check(cudaStreamDestroy(stream), "scalar stream destroy");
-    cudaFree(d_R); cudaFree(d_norm); cudaFree(d_mixed); cudaFree(d_inject);
-    cudaFree(d_weights); cudaFree(d_scratch);
+    strata::mem_route::routed_cudaFree(d_R); strata::mem_route::routed_cudaFree(d_norm); strata::mem_route::routed_cudaFree(d_mixed); strata::mem_route::routed_cudaFree(d_inject);
+    strata::mem_route::routed_cudaFree(d_weights); strata::mem_route::routed_cudaFree(d_scratch);
     return bad;
 }
 
@@ -288,15 +289,15 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
 
     float *d_r = nullptr, *d_r_out = nullptr, *d_bo = nullptr, *d_inj = nullptr;
     float *d_lo = nullptr, *d_rs = nullptr, *d_inj_out = nullptr, *d_mixed = nullptr, *d_xn = nullptr;
-    check(cudaMalloc(&d_r, r.size() * sizeof(float)), "multi R");
-    check(cudaMalloc(&d_r_out, r.size() * sizeof(float)), "multi R_out");
-    check(cudaMalloc(&d_bo, bo.size() * sizeof(float)), "multi bo");
-    check(cudaMalloc(&d_inj, inj.size() * sizeof(float)), "multi inj");
-    check(cudaMalloc(&d_lo, (size_t) T * LR * sizeof(float)), "multi lo");
-    check(cudaMalloc(&d_rs, (size_t) T * HC * sizeof(float)), "multi rs");
-    check(cudaMalloc(&d_inj_out, (size_t) T * HC * sizeof(float)), "multi injection");
-    check(cudaMalloc(&d_mixed, (size_t) T * N * sizeof(float)), "multi mixed");
-    check(cudaMalloc(&d_xn, (size_t) T * D * sizeof(float)), "multi xn");
+    check(strata::mem_route::routed_cudaMalloc(&d_r, r.size() * sizeof(float)), "multi R");
+    check(strata::mem_route::routed_cudaMalloc(&d_r_out, r.size() * sizeof(float)), "multi R_out");
+    check(strata::mem_route::routed_cudaMalloc(&d_bo, bo.size() * sizeof(float)), "multi bo");
+    check(strata::mem_route::routed_cudaMalloc(&d_inj, inj.size() * sizeof(float)), "multi inj");
+    check(strata::mem_route::routed_cudaMalloc(&d_lo, (size_t) T * LR * sizeof(float)), "multi lo");
+    check(strata::mem_route::routed_cudaMalloc(&d_rs, (size_t) T * HC * sizeof(float)), "multi rs");
+    check(strata::mem_route::routed_cudaMalloc(&d_inj_out, (size_t) T * HC * sizeof(float)), "multi injection");
+    check(strata::mem_route::routed_cudaMalloc(&d_mixed, (size_t) T * N * sizeof(float)), "multi mixed");
+    check(strata::mem_route::routed_cudaMalloc(&d_xn, (size_t) T * D * sizeof(float)), "multi xn");
     check(cudaMemcpy(d_r, r.data(), r.size() * sizeof(float), cudaMemcpyHostToDevice), "multi copy R");
     check(cudaMemcpy(d_bo, bo.data(), bo.size() * sizeof(float), cudaMemcpyHostToDevice), "multi copy bo");
     check(cudaMemcpy(d_inj, inj.data(), inj.size() * sizeof(float), cudaMemcpyHostToDevice), "multi copy inj");
@@ -419,9 +420,9 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
         uint8_t *d_q = nullptr, *d_ref = nullptr;
         unsigned* d_cnt = nullptr;
         const size_t qbytes = (size_t) T * (N / 32) * 36;
-        check(cudaMalloc(&d_q, qbytes), "qfuse q8");
-        check(cudaMalloc(&d_ref, qbytes), "qfuse ref");
-        check(cudaMalloc(&d_cnt, (N / 32) * sizeof(unsigned)), "qfuse counters");
+        check(strata::mem_route::routed_cudaMalloc(&d_q, qbytes), "qfuse q8");
+        check(strata::mem_route::routed_cudaMalloc(&d_ref, qbytes), "qfuse ref");
+        check(strata::mem_route::routed_cudaMalloc(&d_cnt, (N / 32) * sizeof(unsigned)), "qfuse counters");
         check(cudaMemset(d_cnt, 0, (N / 32) * sizeof(unsigned)), "qfuse counters zero");
         int qbad = 0;
         std::vector<uint8_t> hq(qbytes), hr(qbytes);
@@ -458,22 +459,22 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
         }
         std::printf("  fused GR read + q8_1 (SAGUARO_QFUSE), T 1..8, direct and graph replays: %s\n", qbad ? "FAIL" : "pass");
         bad += qbad;
-        cudaFree(d_q); cudaFree(d_ref); cudaFree(d_cnt);
+        strata::mem_route::routed_cudaFree(d_q); strata::mem_route::routed_cudaFree(d_ref); strata::mem_route::routed_cudaFree(d_cnt);
     }
     std::printf("  fused GR multi max-T=8 LDS launch and changing graph replay %s\n",
                 bad == 0 ? "pass" : "FAIL");
     check(cudaGraphExecDestroy(graph_exec), "multi graph exec destroy");
     check(cudaGraphDestroy(graph), "multi graph destroy");
     check(cudaStreamDestroy(stream), "multi stream destroy");
-    check(cudaFree(d_xn), "free multi xn");
-    check(cudaFree(d_mixed), "free multi mixed");
-    check(cudaFree(d_inj_out), "free multi injection");
-    check(cudaFree(d_rs), "free multi rs");
-    check(cudaFree(d_lo), "free multi lo");
-    check(cudaFree(d_inj), "free multi inj");
-    check(cudaFree(d_bo), "free multi bo");
-    check(cudaFree(d_r_out), "free multi R_out");
-    check(cudaFree(d_r), "free multi R");
+    check(strata::mem_route::routed_cudaFree(d_xn), "free multi xn");
+    check(strata::mem_route::routed_cudaFree(d_mixed), "free multi mixed");
+    check(strata::mem_route::routed_cudaFree(d_inj_out), "free multi injection");
+    check(strata::mem_route::routed_cudaFree(d_rs), "free multi rs");
+    check(strata::mem_route::routed_cudaFree(d_lo), "free multi lo");
+    check(strata::mem_route::routed_cudaFree(d_inj), "free multi inj");
+    check(strata::mem_route::routed_cudaFree(d_bo), "free multi bo");
+    check(strata::mem_route::routed_cudaFree(d_r_out), "free multi R_out");
+    check(strata::mem_route::routed_cudaFree(d_r), "free multi R");
     return bad;
 }
 
@@ -529,13 +530,13 @@ int main(int argc, char** argv) {
     // ---- device side
     float *d_R = nullptr, *d_norm = nullptr, *d_mixed = nullptr, *d_inject = nullptr;
     uint16_t *d_down = nullptr, *d_up = nullptr, *d_inj = nullptr;
-    check(cudaMalloc(&d_R, R.size() * sizeof(float)), "m R");
-    check(cudaMalloc(&d_norm, w_norm.size() * sizeof(float)), "m norm");
-    check(cudaMalloc(&d_down, q_down.size() * sizeof(uint16_t)), "m down");
-    check(cudaMalloc(&d_up, q_up.size() * sizeof(uint16_t)), "m up");
-    check(cudaMalloc(&d_inj, q_inject.size() * sizeof(uint16_t)), "m inj");
-    check(cudaMalloc(&d_mixed, (size_t) n_embd * sizeof(float)), "m mixed");
-    check(cudaMalloc(&d_inject, (size_t) hc * sizeof(float)), "m inject");
+    check(strata::mem_route::routed_cudaMalloc(&d_R, R.size() * sizeof(float)), "m R");
+    check(strata::mem_route::routed_cudaMalloc(&d_norm, w_norm.size() * sizeof(float)), "m norm");
+    check(strata::mem_route::routed_cudaMalloc(&d_down, q_down.size() * sizeof(uint16_t)), "m down");
+    check(strata::mem_route::routed_cudaMalloc(&d_up, q_up.size() * sizeof(uint16_t)), "m up");
+    check(strata::mem_route::routed_cudaMalloc(&d_inj, q_inject.size() * sizeof(uint16_t)), "m inj");
+    check(strata::mem_route::routed_cudaMalloc(&d_mixed, (size_t) n_embd * sizeof(float)), "m mixed");
+    check(strata::mem_route::routed_cudaMalloc(&d_inject, (size_t) hc * sizeof(float)), "m inject");
     check(cudaMemcpy(d_R, R.data(), R.size() * sizeof(float), cudaMemcpyHostToDevice), "c R");
     check(cudaMemcpy(d_norm, w_norm.data(), w_norm.size() * sizeof(float), cudaMemcpyHostToDevice), "c norm");
     check(cudaMemcpy(d_down, q_down.data(), q_down.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "c down");
@@ -545,7 +546,7 @@ int main(int argc, char** argv) {
     const strata::kernels::GrShapes sh{n_embd, hc, hc_lr};
     // DEVICE memory: the workspace is written by the kernel.
     void* d_ws_raw = nullptr;
-    check(cudaMalloc(&d_ws_raw, strata::kernels::gr_workspace_bytes(sh)), "m ws");
+    check(strata::mem_route::routed_cudaMalloc(&d_ws_raw, strata::kernels::gr_workspace_bytes(sh)), "m ws");
     strata::kernels::GrWorkspace ws;
     strata::kernels::gr_workspace_init(sh, d_ws_raw, ws);
     strata::kernels::gr_read(d_R, d_norm, d_down, d_up, d_inj, eps, sh, ws, d_mixed, d_inject, nullptr);
@@ -639,8 +640,8 @@ int main(int argc, char** argv) {
     // output.  Feed transposed copies through the same code path and require the answer to differ.
     {
         uint16_t *d_down_bad = nullptr, *d_up_bad = nullptr;
-        check(cudaMalloc(&d_down_bad, q_down.size() * sizeof(uint16_t)), "m down_bad");
-        check(cudaMalloc(&d_up_bad, q_up.size() * sizeof(uint16_t)), "m up_bad");
+        check(strata::mem_route::routed_cudaMalloc(&d_down_bad, q_down.size() * sizeof(uint16_t)), "m down_bad");
+        check(strata::mem_route::routed_cudaMalloc(&d_up_bad, q_up.size() * sizeof(uint16_t)), "m up_bad");
         std::vector<uint16_t> tr_down(q_down.size()), tr_up(q_up.size());
         for (long long k = 0; k < hc_lr; ++k)
             for (long long i = 0; i < hc_dim; ++i)
@@ -652,7 +653,7 @@ int main(int argc, char** argv) {
         check(cudaMemcpy(d_up_bad, tr_up.data(), tr_up.size() * 2, cudaMemcpyHostToDevice), "cb u");
         std::vector<float> bad_mixed((size_t) n_embd);
         float* d_bad = nullptr;
-        check(cudaMalloc(&d_bad, bad_mixed.size() * sizeof(float)), "m bad");
+        check(strata::mem_route::routed_cudaMalloc(&d_bad, bad_mixed.size() * sizeof(float)), "m bad");
         strata::kernels::gr_read(d_R, d_norm, d_down_bad, d_up_bad, d_inj, eps, sh, ws, d_bad, d_inject,
                                  nullptr);
         check(cudaMemcpy(bad_mixed.data(), d_bad, bad_mixed.size() * sizeof(float), cudaMemcpyDeviceToHost), "cb b");
@@ -661,7 +662,7 @@ int main(int argc, char** argv) {
         std::printf("  %-40s %s (%.1f%% apart)\n", "weight orientation is observable",
                     visible ? "yes" : "*** NO ***", rel * 100);
         if (!visible) ++bad;
-        cudaFree(d_down_bad); cudaFree(d_up_bad); cudaFree(d_bad);
+        strata::mem_route::routed_cudaFree(d_down_bad); strata::mem_route::routed_cudaFree(d_up_bad); strata::mem_route::routed_cudaFree(d_bad);
     }
 
     // ---- the FINAL mixer passes w_inject = nullptr, and then nothing may be written
@@ -679,10 +680,10 @@ int main(int argc, char** argv) {
     for (auto& x : block_out) x = gauss(rng);
     std::vector<float> zero_inj((size_t) hc, 0.0f);
     float *d_Rw = nullptr, *d_bo = nullptr, *d_zi = nullptr, *d_outw = nullptr;
-    check(cudaMalloc(&d_Rw, R.size() * sizeof(float)), "m Rw");
-    check(cudaMalloc(&d_bo, block_out.size() * sizeof(float)), "m bo");
-    check(cudaMalloc(&d_zi, zero_inj.size() * sizeof(float)), "m zi");
-    check(cudaMalloc(&d_outw, R.size() * sizeof(float)), "m outw");
+    check(strata::mem_route::routed_cudaMalloc(&d_Rw, R.size() * sizeof(float)), "m Rw");
+    check(strata::mem_route::routed_cudaMalloc(&d_bo, block_out.size() * sizeof(float)), "m bo");
+    check(strata::mem_route::routed_cudaMalloc(&d_zi, zero_inj.size() * sizeof(float)), "m zi");
+    check(strata::mem_route::routed_cudaMalloc(&d_outw, R.size() * sizeof(float)), "m outw");
     check(cudaMemcpy(d_Rw, R.data(), R.size() * sizeof(float), cudaMemcpyHostToDevice), "c Rw");
     check(cudaMemcpy(d_bo, block_out.data(), block_out.size() * sizeof(float), cudaMemcpyHostToDevice), "c bo");
     check(cudaMemcpy(d_zi, zero_inj.data(), zero_inj.size() * sizeof(float), cudaMemcpyHostToDevice), "c zi");
@@ -776,13 +777,13 @@ int main(int argc, char** argv) {
 
         float *dR = nullptr, *dN = nullptr, *dM = nullptr, *dI = nullptr;
         uint16_t *dD = nullptr, *dU = nullptr, *dJ = nullptr;
-        check(cudaMalloc(&dR, rR.size() * 4), "rR");
-        check(cudaMalloc(&dN, rnorm.size() * 4), "rN");
-        check(cudaMalloc(&dD, qd.size() * 2), "rD");
-        check(cudaMalloc(&dU, qu.size() * 2), "rU");
-        check(cudaMalloc(&dJ, qi.size() * 2), "rJ");
-        check(cudaMalloc(&dM, (size_t) rn * 4), "rM");
-        check(cudaMalloc(&dI, (size_t) rhc * 4), "rI");
+        check(strata::mem_route::routed_cudaMalloc(&dR, rR.size() * 4), "rR");
+        check(strata::mem_route::routed_cudaMalloc(&dN, rnorm.size() * 4), "rN");
+        check(strata::mem_route::routed_cudaMalloc(&dD, qd.size() * 2), "rD");
+        check(strata::mem_route::routed_cudaMalloc(&dU, qu.size() * 2), "rU");
+        check(strata::mem_route::routed_cudaMalloc(&dJ, qi.size() * 2), "rJ");
+        check(strata::mem_route::routed_cudaMalloc(&dM, (size_t) rn * 4), "rM");
+        check(strata::mem_route::routed_cudaMalloc(&dI, (size_t) rhc * 4), "rI");
         check(cudaMemcpy(dR, rR.data(), rR.size() * 4, cudaMemcpyHostToDevice), "crR");
         check(cudaMemcpy(dN, rnorm.data(), rnorm.size() * 4, cudaMemcpyHostToDevice), "crN");
         check(cudaMemcpy(dD, qd.data(), qd.size() * 2, cudaMemcpyHostToDevice), "crD");
@@ -791,7 +792,7 @@ int main(int argc, char** argv) {
 
         const strata::kernels::GrShapes rsh{rn, rhc, rlr};
         void* rws_raw = nullptr;
-        check(cudaMalloc(&rws_raw, strata::kernels::gr_workspace_bytes(rsh)), "m rws");
+        check(strata::mem_route::routed_cudaMalloc(&rws_raw, strata::kernels::gr_workspace_bytes(rsh)), "m rws");
         strata::kernels::GrWorkspace rws;
         strata::kernels::gr_workspace_init(rsh, rws_raw, rws);
         for (int mode = 0; mode < 3; ++mode) {
@@ -813,8 +814,8 @@ int main(int argc, char** argv) {
         }
         bad += fused_multi_lds_parity(dN, dD, dU, dJ, eps);
         select_activation_mode(0);
-        cudaFree(rws_raw);
-        cudaFree(dR); cudaFree(dN); cudaFree(dD); cudaFree(dU); cudaFree(dJ); cudaFree(dM); cudaFree(dI);
+        strata::mem_route::routed_cudaFree(rws_raw);
+        strata::mem_route::routed_cudaFree(dR); strata::mem_route::routed_cudaFree(dN); strata::mem_route::routed_cudaFree(dD); strata::mem_route::routed_cudaFree(dU); strata::mem_route::routed_cudaFree(dJ); strata::mem_route::routed_cudaFree(dM); strata::mem_route::routed_cudaFree(dI);
     }
 
     bad += scalar_activation_contract();

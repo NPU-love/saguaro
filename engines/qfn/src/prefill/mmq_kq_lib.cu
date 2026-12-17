@@ -5,6 +5,7 @@
 // P100).  Here they load only when moe_mmq.cu opens this library - for a model with these experts, before the expert
 // cache is sized - and never otherwise.  The library has its own copy of ggml_cuda_host.cu's symbols and of the static
 // CUDA runtime; it works in the engine's context on the stream it is given.
+#include "strata/core/mem_route.hpp"
 #include "common.cuh"
 #include "mmq.cuh"
 
@@ -37,7 +38,7 @@ STRATA_KQ_EXPORT int saguaro_kq_abi() { return STRATA_KQ_ABI_VERSION * 100000 + 
 // 0 = ready, else the cudaError_t.
 STRATA_KQ_EXPORT int saguaro_kq_init(int device) {
     cudaError_t e = cudaSetDevice(device);
-    if (e == cudaSuccess) e = cudaFree(nullptr);
+    if (e == cudaSuccess) e = strata::mem_route::routed_cudaFree(nullptr);
     return (int) e;
 }
 

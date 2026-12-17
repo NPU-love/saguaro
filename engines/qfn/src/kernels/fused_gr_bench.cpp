@@ -4,6 +4,7 @@
 //     build/fused_gr_bench [--qwen4] [iters] [T min] [T max] [cold sets]
 // With "cold sets" > 1 it also times the read with the weights rotating over that many copies (a layer's weights are
 // cold in the engine) and prints the per-stage split (norm / down / up) from the GPU stamps.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/compiled_geo.hpp"
 #include "strata/kernels/fused_gr.hpp"
 #include "strata/kernels/verify_kernels.hpp"
@@ -81,18 +82,18 @@ int main(int argc, char** argv) {
     for (auto& x : wi) x = bf16(0.02f * nd(rng));
     float *dR, *dbo, *dinj, *dwn, *dxn, *dlo, *drs, *dio, *dmix;
     uint16_t *dwd, *dwu, *dwi;
-    cudaMalloc((void**) &dR, R.size() * 4);
-    cudaMalloc((void**) &dbo, bo.size() * 4);
-    cudaMalloc((void**) &dinj, inj.size() * 4);
-    cudaMalloc((void**) &dwn, wn.size() * 4);
-    cudaMalloc((void**) &dxn, (size_t) TM * D * 4);
-    cudaMalloc((void**) &dlo, (size_t) TM * LR * 4);
-    cudaMalloc((void**) &drs, (size_t) TM * HC * 4);
-    cudaMalloc((void**) &dio, (size_t) TM * HC * 4);
-    cudaMalloc((void**) &dmix, (size_t) TM * N * 4);
-    cudaMalloc((void**) &dwd, wd.size() * 2);
-    cudaMalloc((void**) &dwu, wu.size() * 2);
-    cudaMalloc((void**) &dwi, wi.size() * 2);
+    strata::mem_route::routed_cudaMalloc((void**) &dR, R.size() * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dbo, bo.size() * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dinj, inj.size() * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dwn, wn.size() * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dxn, (size_t) TM * D * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dlo, (size_t) TM * LR * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &drs, (size_t) TM * HC * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dio, (size_t) TM * HC * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dmix, (size_t) TM * N * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dwd, wd.size() * 2);
+    strata::mem_route::routed_cudaMalloc((void**) &dwu, wu.size() * 2);
+    strata::mem_route::routed_cudaMalloc((void**) &dwi, wi.size() * 2);
     cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);
     cudaMemcpy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice);
     cudaMemcpy(dwn, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
@@ -158,9 +159,9 @@ int main(int argc, char** argv) {
     {   // the Q8_0 read against the bf16 read: relative RMS error of lo / mixed / R / inject, and the q8_1 image against mixed
         const std::vector<uint8_t> qd = q8_0_of_bf16(wd, D), qu = q8_0_of_bf16(wu, LR);
         uint8_t *dqd, *dqu, *dqm; unsigned* dcnt;
-        cudaMalloc((void**) &dqd, qd.size()); cudaMemcpy(dqd, qd.data(), qd.size(), cudaMemcpyHostToDevice);
-        cudaMalloc((void**) &dqu, qu.size()); cudaMemcpy(dqu, qu.data(), qu.size(), cudaMemcpyHostToDevice);
-        cudaMalloc((void**) &dqm, (size_t) TM * (N / 32) * 36); cudaMalloc((void**) &dcnt, (N / 32) * 4);
+        strata::mem_route::routed_cudaMalloc((void**) &dqd, qd.size()); cudaMemcpy(dqd, qd.data(), qd.size(), cudaMemcpyHostToDevice);
+        strata::mem_route::routed_cudaMalloc((void**) &dqu, qu.size()); cudaMemcpy(dqu, qu.data(), qu.size(), cudaMemcpyHostToDevice);
+        strata::mem_route::routed_cudaMalloc((void**) &dqm, (size_t) TM * (N / 32) * 36); strata::mem_route::routed_cudaMalloc((void**) &dcnt, (N / 32) * 4);
         cudaMemset(dcnt, 0, (N / 32) * 4);
         for (int T = t_lo; T <= t_hi; ++T) for (int apply = 0; apply < 2; ++apply) {
             K::FusedGrArgs a[TM];
@@ -221,19 +222,19 @@ int main(int argc, char** argv) {
         std::vector<uint8_t*> cqd(cold_sets), cqu(cold_sets);
         std::vector<float*> cwn(cold_sets);
         for (int c = 0; c < cold_sets; ++c) {
-            cudaMalloc((void**) &cwd[c], wd.size() * 2); cudaMemcpy(cwd[c], wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
-            cudaMalloc((void**) &cwu[c], wu.size() * 2); cudaMemcpy(cwu[c], wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
-            cudaMalloc((void**) &cwi[c], wi.size() * 2); cudaMemcpy(cwi[c], wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
-            cudaMalloc((void**) &cqd[c], qd.size()); cudaMemcpy(cqd[c], qd.data(), qd.size(), cudaMemcpyHostToDevice);
-            cudaMalloc((void**) &cqu[c], qu.size()); cudaMemcpy(cqu[c], qu.data(), qu.size(), cudaMemcpyHostToDevice);
-            cudaMalloc((void**) &cwn[c], wn.size() * 4); cudaMemcpy(cwn[c], wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
+            strata::mem_route::routed_cudaMalloc((void**) &cwd[c], wd.size() * 2); cudaMemcpy(cwd[c], wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
+            strata::mem_route::routed_cudaMalloc((void**) &cwu[c], wu.size() * 2); cudaMemcpy(cwu[c], wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
+            strata::mem_route::routed_cudaMalloc((void**) &cwi[c], wi.size() * 2); cudaMemcpy(cwi[c], wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
+            strata::mem_route::routed_cudaMalloc((void**) &cqd[c], qd.size()); cudaMemcpy(cqd[c], qd.data(), qd.size(), cudaMemcpyHostToDevice);
+            strata::mem_route::routed_cudaMalloc((void**) &cqu[c], qu.size()); cudaMemcpy(cqu[c], qu.data(), qu.size(), cudaMemcpyHostToDevice);
+            strata::mem_route::routed_cudaMalloc((void**) &cwn[c], wn.size() * 4); cudaMemcpy(cwn[c], wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
         }
         uint8_t* dqm; unsigned* dcnt;   // the q8_1 image of mixed (SAGUARO_QFUSE_HC) as the engine asks for it
-        cudaMalloc((void**) &dqm, (size_t) TM * (N / 32) * 36); cudaMalloc((void**) &dcnt, (N / 32) * 4);
+        strata::mem_route::routed_cudaMalloc((void**) &dqm, (size_t) TM * (N / 32) * 36); strata::mem_route::routed_cudaMalloc((void**) &dcnt, (N / 32) * 4);
         cudaMemset(dcnt, 0, (N / 32) * 4);
         const bool with_q = std::getenv("SAGUARO_BENCH_QMIXED") != nullptr;
         unsigned long long* dst;
-        cudaMalloc((void**) &dst, (size_t) iters * 4 * 8);
+        strata::mem_route::routed_cudaMalloc((void**) &dst, (size_t) iters * 4 * 8);
         std::vector<unsigned long long> hst((size_t) iters * 4);
         std::vector<K::FusedGrArgs> as((size_t) cold_sets * 8);
         for (int T = t_lo; T <= t_hi; ++T) for (int f = 0; f < 3; ++f) {
@@ -328,9 +329,9 @@ int main(int argc, char** argv) {
                 }
             const std::vector<uint8_t> qd = q8_0_of_bf16(wd, D);
             uint8_t *dqd, *dku, *dqu;
-            cudaMalloc((void**) &dqd, qd.size()); cudaMemcpy(dqd, qd.data(), qd.size(), cudaMemcpyHostToDevice);
-            cudaMalloc((void**) &dku, kq.size()); cudaMemcpy(dku, kq.data(), kq.size(), cudaMemcpyHostToDevice);
-            cudaMalloc((void**) &dqu, q8.size()); cudaMemcpy(dqu, q8.data(), q8.size(), cudaMemcpyHostToDevice);
+            strata::mem_route::routed_cudaMalloc((void**) &dqd, qd.size()); cudaMemcpy(dqd, qd.data(), qd.size(), cudaMemcpyHostToDevice);
+            strata::mem_route::routed_cudaMalloc((void**) &dku, kq.size()); cudaMemcpy(dku, kq.data(), kq.size(), cudaMemcpyHostToDevice);
+            strata::mem_route::routed_cudaMalloc((void**) &dqu, q8.size()); cudaMemcpy(dqu, q8.data(), q8.size(), cudaMemcpyHostToDevice);
             for (int T = 1; T <= TM; ++T) {
                 std::vector<float> o[2];
                 for (int v = 0; v < 2; ++v) {
@@ -355,7 +356,7 @@ int main(int argc, char** argv) {
                             same ? "bitwise equal" : "DIFFERS");
                 if (!same) ++failures;
             }
-            cudaFree(dqd); cudaFree(dku); cudaFree(dqu);
+            strata::mem_route::routed_cudaFree(dqd); strata::mem_route::routed_cudaFree(dku); strata::mem_route::routed_cudaFree(dqu);
         }
     }
     std::printf("fused_gr_bench: %d differing\n", failures);

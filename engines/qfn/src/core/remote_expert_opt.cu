@@ -1,3 +1,4 @@
+#include "strata/core/mem_route.hpp"
 #include "strata/core/remote_expert_opt.hpp"
 #include "strata/core/remote_experts.hpp"
 #include "strata/core/kernel_geo.hpp"
@@ -61,7 +62,7 @@ void RemoteExpertOpt::attach(RemoteExperts& remote) {
 
 bool RemoteExpertOpt::init(std::string& err) {
     void* mapped = nullptr;
-    if (!check(cudaHostAlloc((void**) &h_sum_, MAXT * (H + K) * sizeof(float),
+    if (!check(strata::mem_route::routed_cudaHostAlloc((void**) &h_sum_, MAXT * (H + K) * sizeof(float),
                              cudaHostAllocPortable | cudaHostAllocMapped), err) ||
         !check(cudaHostGetDevicePointer(&mapped, h_sum_, 0), err)) return false;
     m_sum_ = (float*) mapped;
@@ -69,7 +70,7 @@ bool RemoteExpertOpt::init(std::string& err) {
     m_mask_ = reinterpret_cast<int32_t*>(m_sum_ + MAXT * H);
     for (auto& p : peers_) {
         const OnDevice on(p.remote->device_);
-        if (!check(cudaMalloc((void**) &p.sum, MAXT * H * sizeof(float)), err)) return false;
+        if (!check(strata::mem_route::routed_cudaMalloc((void**) &p.sum, MAXT * H * sizeof(float)), err)) return false;
     }
     return true;
 }
@@ -78,10 +79,10 @@ RemoteExpertOpt::~RemoteExpertOpt() {
     for (auto& p : peers_) {
         const OnDevice on(p.remote->device_);
         if (p.remote->stream_) cudaStreamSynchronize(p.remote->stream_);
-        if (p.sum) cudaFree(p.sum);
+        if (p.sum) strata::mem_route::routed_cudaFree(p.sum);
         p.remote->remote_opt_ = nullptr;
     }
-    if (h_sum_) cudaFreeHost(h_sum_);
+    if (h_sum_) strata::mem_route::routed_cudaFreeHost(h_sum_);
 }
 
 size_t RemoteExpertOpt::metadata_bytes() { return sizeof(ReduceMeta); }

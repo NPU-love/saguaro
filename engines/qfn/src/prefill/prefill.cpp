@@ -1,4 +1,5 @@
 // src/prefill/prefill.cpp - see include/strata/prefill/prefill.hpp.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/capture_lock.hpp"
 #include "strata/core/emulate.hpp"   // cc_major_of / cc_minor_of (SAGUARO_EMULATE_CC), as the fused kernels' dev_info() reads the card
 #include "strata/core/kernel_geo.hpp"
@@ -593,7 +594,7 @@ struct Alloc {
         }
         if (base != nullptr && !spill) { ok = false; failed_bytes = bytes; return nullptr; }
         void* p = nullptr;
-        if (cudaMalloc(&p, bytes) != cudaSuccess) { ok = false; failed_bytes = bytes; return nullptr; }
+        if (strata::mem_route::routed_cudaMalloc(&p, bytes) != cudaSuccess) { ok = false; failed_bytes = bytes; return nullptr; }
         spilled = true;
         owned->push_back(p);
         used += bytes;
@@ -643,7 +644,7 @@ struct Stager {
         dma_done.assign((size_t) kRing, nullptr);
         pageable.resize(kRing);
         for (int i = 0; i < kRing; ++i) {
-            pinned[i] = !force_pageable() && cudaHostAlloc((void**) &buf[i], blob_bytes, cudaHostAllocDefault) == cudaSuccess;
+            pinned[i] = !force_pageable() && strata::mem_route::routed_cudaHostAlloc((void**) &buf[i], blob_bytes, cudaHostAllocDefault) == cudaSuccess;
             if (!pinned[i]) {
                 cudaGetLastError();
                 pageable[(size_t) i].resize(blob_bytes);
@@ -927,7 +928,7 @@ struct PinnedUpload {
     cudaEvent_t ev = nullptr;
     void init(size_t count) {
         if (p || force_pageable()) return;
-        if (cudaHostAlloc((void**) &p, count * sizeof(int32_t), cudaHostAllocDefault) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaHostAlloc((void**) &p, count * sizeof(int32_t), cudaHostAllocDefault) != cudaSuccess) {
             cudaGetLastError();
             p = nullptr;
             return;
@@ -1230,14 +1231,14 @@ bool Prefill::alloc_tap_staging(int64_t n_layers, int64_t n_embd, std::string& e
     const bool gatherer = on_taps != nullptr;
     if (whole || gatherer) {
         if (tap_dev_ == nullptr &&
-            cudaMalloc((void**) &tap_dev_, (size_t) tap_cap_ * tap_layers_.size() * (size_t) n_embd * 4) != cudaSuccess) {
+            strata::mem_route::routed_cudaMalloc((void**) &tap_dev_, (size_t) tap_cap_ * tap_layers_.size() * (size_t) n_embd * 4) != cudaSuccess) {
             (void) cudaGetLastError();
             err = "prefill: the DFlash2 tap staging does not fit in VRAM";
             return false;
         }
     } else if (!owned.empty()) {
         if (tap_local_ == nullptr &&
-            cudaMalloc((void**) &tap_local_, (size_t) tap_cap_ * owned.size() * (size_t) n_embd * 4) != cudaSuccess) {
+            strata::mem_route::routed_cudaMalloc((void**) &tap_local_, (size_t) tap_cap_ * owned.size() * (size_t) n_embd * 4) != cudaSuccess) {
             (void) cudaGetLastError();
             err = "prefill: the layer split's tap slice does not fit in VRAM";
             return false;
@@ -1624,8 +1625,8 @@ void warm_gemm_libraries(int device) {
     uint16_t *x = nullptr, *w = nullptr;
     float* y = nullptr;
     cudaStream_t st = nullptr;
-    bool ok = cudaStreamCreate(&st) == cudaSuccess && cudaMalloc((void**) &x, (size_t) T * K * 2) == cudaSuccess &&
-              cudaMalloc((void**) &w, (size_t) Nn * K * 2) == cudaSuccess && cudaMalloc((void**) &y, (size_t) T * Nn * 4) == cudaSuccess;
+    bool ok = cudaStreamCreate(&st) == cudaSuccess && strata::mem_route::routed_cudaMalloc((void**) &x, (size_t) T * K * 2) == cudaSuccess &&
+              strata::mem_route::routed_cudaMalloc((void**) &w, (size_t) Nn * K * 2) == cudaSuccess && strata::mem_route::routed_cudaMalloc((void**) &y, (size_t) T * Nn * 4) == cudaSuccess;
     if (ok) {
         Gemm gm;
         std::string err;
@@ -1723,7 +1724,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         m.hand_pieces = handoff_pipe_pieces();
     }
     if (m.tok_dev == nullptr) {
-        if (const cudaError_t e = cudaMalloc((void**) &m.tok_dev, (size_t) chunk * sizeof(int32_t)); e != cudaSuccess) {
+        if (const cudaError_t e = strata::mem_route::routed_cudaMalloc((void**) &m.tok_dev, (size_t) chunk * sizeof(int32_t)); e != cudaSuccess) {
             err = std::string("prefill: the token id buffer (") + cudaGetErrorString(e) + ")";
             return false;
         }
@@ -1788,7 +1789,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
             m.grp_n = m.grp_tk = 0;
             void *h = nullptr, *d = nullptr;
             if (!force_pageable() &&
-                cudaHostAlloc(&h, need * 4, cudaHostAllocMapped | (core::peer_portable() ? cudaHostAllocPortable : 0)) == cudaSuccess &&
+                strata::mem_route::routed_cudaHostAlloc(&h, need * 4, cudaHostAllocMapped | (core::peer_portable() ? cudaHostAllocPortable : 0)) == cudaSuccess &&
                 cudaHostGetDevicePointer(&d, h, 0) == cudaSuccess) {
                 m.grp_host = (int32_t*) h;
                 m.grp_dev = (int32_t*) d;
@@ -1802,7 +1803,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     }
     for (int b = 0; b < 2; ++b) {
         if (!m.ple_emb_host[b] &&
-            (force_pageable() || cudaHostAlloc((void**) &m.ple_emb_host[b], (size_t) T * N * 4, cudaHostAllocDefault) != cudaSuccess)) {
+            (force_pageable() || strata::mem_route::routed_cudaHostAlloc((void**) &m.ple_emb_host[b], (size_t) T * N * 4, cudaHostAllocDefault) != cudaSuccess)) {
             cudaGetLastError();
             m.ple_pageable[b].resize(T * N);          // pageable: the upload is staged before it returns
             m.ple_emb_host[b] = m.ple_pageable[b].data();
@@ -1815,7 +1816,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         const int64_t pages = ss.qsa_states[ss.qsa_primary()].n_pages;
         std::vector<int32_t> ident((size_t) pages);
         for (int64_t i = 0; i < pages; ++i) ident[(size_t) i] = (int32_t) i;
-        if (cudaMalloc((void**) &m.ident_table, ident.size() * 4) != cudaSuccess ||
+        if (strata::mem_route::routed_cudaMalloc((void**) &m.ident_table, ident.size() * 4) != cudaSuccess ||
             cudaMemcpy(m.ident_table, ident.data(), ident.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess)
             ok = false;
         else
@@ -2020,9 +2021,9 @@ bool Prefill::carve(size_t T, void* alloc) {
             const size_t n = (size_t) std::max<int64_t>(g.n_qsa_layers(), 1);
             void* h = nullptr;
             void* o = nullptr;
-            if (force_pageable() || cudaHostAlloc(&h, n * 8, cudaHostAllocMapped) != cudaSuccess ||
+            if (force_pageable() || strata::mem_route::routed_cudaHostAlloc(&h, n * 8, cudaHostAllocMapped) != cudaSuccess ||
                 cudaHostGetDevicePointer((void**) &m.keep_hash_dev, h, 0) != cudaSuccess ||
-                cudaHostAlloc(&o, n * 4, cudaHostAllocMapped) != cudaSuccess ||
+                strata::mem_route::routed_cudaHostAlloc(&o, n * 4, cudaHostAllocMapped) != cudaSuccess ||
                 cudaHostGetDevicePointer((void**) &m.keep_ok_dev, o, 0) != cudaSuccess) {
                 cudaGetLastError();
                 if (h != nullptr) cudaFreeHost(h);
@@ -2505,7 +2506,7 @@ bool Prefill::bind_stage_helper(int64_t T, double frac_override) {
             retire_host(p);
             p = nullptr;
             cap = 0;
-            if (cudaHostAlloc((void**) &p, n * sizeof(*p), cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) {
+            if (strata::mem_route::routed_cudaHostAlloc((void**) &p, n * sizeof(*p), cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) {
                 cudaGetLastError();
                 p = nullptr;
                 return false;
@@ -2577,7 +2578,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, int64_t cap_rows, std::string& e
     }
     auto take = [&](size_t bytes) -> void* {
         void* p = nullptr;
-        if (!ok || cudaMalloc(&p, bytes) != cudaSuccess) { ok = false; return nullptr; }
+        if (!ok || strata::mem_route::routed_cudaMalloc(&p, bytes) != cudaSuccess) { ok = false; return nullptr; }
         pp->owned.push_back(p);
         return p;
     };
@@ -2656,7 +2657,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, int64_t cap_rows, std::string& e
     }
     if (ok && !pp->p2p) {   // the host route's mapped buffers, sized for the largest chunk
         auto host = [&](auto*& ptr, size_t& cap, size_t n) {
-            if (cudaHostAlloc((void**) &ptr, n * sizeof(*ptr), cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) {
+            if (strata::mem_route::routed_cudaHostAlloc((void**) &ptr, n * sizeof(*ptr), cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) {
                 cudaGetLastError();
                 ptr = nullptr;
                 ok = false;
@@ -3078,7 +3079,7 @@ std::string Prefill::enable_peer_handoff() {
     const core::OnDevice on(r);
     float* p[2] = {};
     for (float*& q : p)
-        if (cudaMalloc((void**) &q, (size_t) m.hand_bytes) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaMalloc((void**) &q, (size_t) m.hand_bytes) != cudaSuccess) {
             (void) cudaGetLastError();
             for (float* f : p) if (f != nullptr) cudaFree(f);
             return what + " stays in host memory (2 x " + std::to_string(m.hand_bytes >> 20) + " MiB do not fit in CUDA" +
@@ -3161,7 +3162,7 @@ bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, 
             const core::QuietDevice quiet(dev);   // (a free waits for the card)
             if (!quiet.ok()) { err = "prefill: the SAGUARO_HC_REQ8 scratch: the card was never free"; return false; }
             if (scratch) cudaFree(scratch);
-            if (cudaMalloc((void**) &scratch, (size_t) w->elements * 2) != cudaSuccess) {
+            if (strata::mem_route::routed_cudaMalloc((void**) &scratch, (size_t) w->elements * 2) != cudaSuccess) {
                 scratch = nullptr; cap = 0; err = "prefill: the SAGUARO_HC_REQ8 scratch"; return false;
             }
             cap = w->elements;
@@ -3588,7 +3589,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         const bool full = whole || gatherer;
         if (full) {
             if (tap_dev_ == nullptr &&
-                cudaMalloc((void**) &tap_dev_, (size_t) tap_cap_ * tap_layers_.size() * (size_t) g.n_embd * 4) != cudaSuccess) {
+                strata::mem_route::routed_cudaMalloc((void**) &tap_dev_, (size_t) tap_cap_ * tap_layers_.size() * (size_t) g.n_embd * 4) != cudaSuccess) {
                 (void) cudaGetLastError();
                 tap_dev_ = nullptr;
                 err = "prefill: the DFlash2 tap staging does not fit in VRAM";
@@ -3596,7 +3597,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             }
         } else if (!tap_owned.empty()) {
             if (tap_local_ == nullptr &&
-                cudaMalloc((void**) &tap_local_, (size_t) tap_cap_ * tap_owned.size() * (size_t) g.n_embd * 4) != cudaSuccess) {
+                strata::mem_route::routed_cudaMalloc((void**) &tap_local_, (size_t) tap_cap_ * tap_owned.size() * (size_t) g.n_embd * 4) != cudaSuccess) {
                 (void) cudaGetLastError();
                 tap_local_ = nullptr;
                 err = "prefill: the layer split's tap slice does not fit in VRAM";
@@ -3634,7 +3635,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 else tap_mslot[(size_t) tap_owned[i].layer] = sl;
             }
             const size_t fin = (size_t) strata::kernels::kFusedGrMaxT * ((size_t) g.hc_lr + (size_t) g.hc + (size_t) g.hc * (size_t) g.n_embd);
-            if (tap_fslot >= 0 && tap_fin_ == nullptr && cudaMalloc((void**) &tap_fin_, fin * 4) != cudaSuccess) {
+            if (tap_fslot >= 0 && tap_fin_ == nullptr && strata::mem_route::routed_cudaMalloc((void**) &tap_fin_, fin * 4) != cudaSuccess) {
                 (void) cudaGetLastError();
                 tap_fin_ = nullptr;
                 err = "prefill: the DMTP tap scratch does not fit in VRAM";
@@ -4729,9 +4730,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             static long long queries = 0, same = 0, sel_queries = 0;
                             const int64_t rows = st.idx_pooled_rows;
                             if (pooled16 == nullptr &&
-                                (cudaMalloc((void**) &pooled16, (size_t) rows * s.idx_dim * 4) != cudaSuccess ||
-                                 cudaMalloc((void**) &dead16, (size_t) s.idx_dim * 4) != cudaSuccess ||
-                                 cudaMalloc((void**) &ids16, (size_t) (m.T * m.cap) * 4) != cudaSuccess)) {
+                                (strata::mem_route::routed_cudaMalloc((void**) &pooled16, (size_t) rows * s.idx_dim * 4) != cudaSuccess ||
+                                 strata::mem_route::routed_cudaMalloc((void**) &dead16, (size_t) s.idx_dim * 4) != cudaSuccess ||
+                                 strata::mem_route::routed_cudaMalloc((void**) &ids16, (size_t) (m.T * m.cap) * 4) != cudaSuccess)) {
                                 err = "SAGUARO_IDX_FP16_CHECK: no room for its buffers";
                                 return false;
                             }
@@ -5096,7 +5097,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 m.cpu_x = nullptr;
                                 m.cpu_x_n = 0;
                                 const size_t room = host_room(want, (size_t) m.T_max * N);
-                                if (cudaHostAlloc((void**) &m.cpu_x, room * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
+                                if (strata::mem_route::routed_cudaHostAlloc((void**) &m.cpu_x, room * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
                                     (void) cudaGetLastError();
                                     m.cpu_x = nullptr;
                                     cpu_share_off("the activation buffer");
@@ -5121,7 +5122,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 retire_host(m.cpu_rows);
                                 m.cpu_rows = nullptr;
                                 m.cpu_rows_n = 0;
-                                if (cudaHostAlloc((void**) &m.cpu_rows, cap * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
+                                if (strata::mem_route::routed_cudaHostAlloc((void**) &m.cpu_rows, cap * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
                                     (void) cudaGetLastError();
                                     m.cpu_rows = nullptr;
                                     cpu_share_off("the rows buffer");
@@ -5320,7 +5321,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 m.cpu_rows = nullptr;
                                 m.cpu_rows_n = 0;
                                 const size_t cap_rows = (size_t) rows_cpu * 2;   // headroom: few reallocations
-                                if (cudaHostAlloc((void**) &m.cpu_rows, cap_rows * N * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
+                                if (strata::mem_route::routed_cudaHostAlloc((void**) &m.cpu_rows, cap_rows * N * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
                                     err = "prefill: cannot allocate the CPU experts' rows";
                                     return false;
                                 }
@@ -5333,7 +5334,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 m.cpu_ones = nullptr;
                                 m.cpu_ones_n = 0;
                                 const size_t n1 = std::max<size_t>((size_t) rows_cpu * 2, m.cpu_rows_n / N);
-                                if (cudaHostAlloc((void**) &m.cpu_ones, n1 * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
+                                if (strata::mem_route::routed_cudaHostAlloc((void**) &m.cpu_ones, n1 * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
                                     err = "prefill: cannot allocate the CPU experts' row scales";
                                     return false;
                                 }
@@ -6191,8 +6192,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         --checks;
                         float *Rc = nullptr, *rc = nullptr;
                         uint16_t* xc = nullptr;
-                        cudaMalloc(&Rc, (size_t) T * D * 4); cudaMalloc(&rc, (size_t) T * HC * 4);
-                        cudaMalloc(&xc, (size_t) T * D * 2);
+                        strata::mem_route::routed_cudaMalloc(&Rc, (size_t) T * D * 4); strata::mem_route::routed_cudaMalloc(&rc, (size_t) T * HC * 4);
+                        strata::mem_route::routed_cudaMalloc(&xc, (size_t) T * D * 2);
                         cudaMemcpyAsync(Rc, m.R, (size_t) T * D * 4, cudaMemcpyDeviceToDevice, m.cs);
                         gr_write(Rc, m.bo, m.inj, HC, T, m.cs);
                         strata::kernels::cvec_apply(Rc, l, T, D, nullptr, 0, nullptr, 0, false, m.cs);

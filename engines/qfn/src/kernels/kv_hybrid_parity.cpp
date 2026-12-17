@@ -8,6 +8,7 @@
 //   3. the composed gathers bitwise vs the host dequantization of those codes;
 //   4. qsa_decode_attn<3> + output fwht vs a host attention over the SAME dequantized K/V (fp32 math), and
 //      bounded against the fp32-true attention from the unquantized K/V.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
@@ -34,7 +35,7 @@ void ck(cudaError_t e, const char* w) {
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 64), "memset");
     return p;
 }

@@ -5,6 +5,7 @@
 // attention output must be bitwise identical.  Synthetic data, no model.  Run it once more with
 // SAGUARO_ATTN_LANECELL=1 for the lane-cell kernels.  Where a launcher declines by design (SAGUARO_SCORES_MULTI=0, the
 // pre-sm_75 attention, the gfx906 query swizzle) the engine keeps its per-row calls and the test skips (77).
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
 #include "strata/kernels/qsa.hpp"
@@ -33,7 +34,7 @@ void ck(cudaError_t e) {
 }
 template <typename T> T* up(const std::vector<T>& h) {
     T* d = nullptr;
-    ck(cudaMalloc(&d, h.size() * sizeof(T)));
+    ck(strata::mem_route::routed_cudaMalloc(&d, h.size() * sizeof(T)));
     ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice));
     return d;
 }
@@ -104,8 +105,8 @@ Slot make_slot(int fmt, const k::QsaShapes& s, int64_t max_blocks, std::mt19937&
 }
 
 void free_slot(Slot& sl) {
-    ck(cudaFree(sl.pooled)); ck(cudaFree(sl.dead)); ck(cudaFree(sl.page_table));
-    for (void* b : sl.bufs) if (b) ck(cudaFree(b));
+    ck(strata::mem_route::routed_cudaFree(sl.pooled)); ck(strata::mem_route::routed_cudaFree(sl.dead)); ck(strata::mem_route::routed_cudaFree(sl.page_table));
+    for (void* b : sl.bufs) if (b) ck(strata::mem_route::routed_cudaFree(b));
 }
 
 enum Result { kPass, kFail, kSkip };
@@ -132,10 +133,10 @@ Result check(int fmt, int m, const int64_t* ctx, uint32_t seed) {
     float *sc[2], *scratch[2], *attn[2];
     int32_t* sel[2];
     for (int v = 0; v < 2; ++v) {
-        ck(cudaMalloc(&sc[v], (size_t) (m * max_blocks) * 4));
-        ck(cudaMalloc(&sel[v], (size_t) (m * cap) * 4));
-        ck(cudaMalloc(&scratch[v], (size_t) (m * sf) * 4));
-        ck(cudaMalloc(&attn[v], (size_t) (m * NH * HD) * 4));
+        ck(strata::mem_route::routed_cudaMalloc(&sc[v], (size_t) (m * max_blocks) * 4));
+        ck(strata::mem_route::routed_cudaMalloc(&sel[v], (size_t) (m * cap) * 4));
+        ck(strata::mem_route::routed_cudaMalloc(&scratch[v], (size_t) (m * sf) * 4));
+        ck(strata::mem_route::routed_cudaMalloc(&attn[v], (size_t) (m * NH * HD) * 4));
         ck(cudaMemset(sc[v], 0, (size_t) (m * max_blocks) * 4));
         ck(cudaMemset(sel[v], 0, (size_t) (m * cap) * 4));
         ck(cudaMemset(attn[v], 0, (size_t) (m * NH * HD) * 4));
@@ -190,8 +191,8 @@ Result check(int fmt, int m, const int64_t* ctx, uint32_t seed) {
     for (float v : a0) mag += std::fabs(v);
     if (ok && !(mag > 0)) { std::fprintf(stderr, "FAIL fmt=%d rows=%d: attention output is zero\n", fmt, m); ok = false; }
     if (res == kPass && !ok) res = kFail;
-    for (int v = 0; v < 2; ++v) { ck(cudaFree(sc[v])); ck(cudaFree(sel[v])); ck(cudaFree(scratch[v])); ck(cudaFree(attn[v])); }
-    ck(cudaFree(d_qidx)); ck(cudaFree(d_qcur)); ck(cudaFree(d_steps));
+    for (int v = 0; v < 2; ++v) { ck(strata::mem_route::routed_cudaFree(sc[v])); ck(strata::mem_route::routed_cudaFree(sel[v])); ck(strata::mem_route::routed_cudaFree(scratch[v])); ck(strata::mem_route::routed_cudaFree(attn[v])); }
+    ck(strata::mem_route::routed_cudaFree(d_qidx)); ck(strata::mem_route::routed_cudaFree(d_qcur)); ck(strata::mem_route::routed_cudaFree(d_steps));
     for (auto& sl : slots) free_slot(sl);
     return res;
 }

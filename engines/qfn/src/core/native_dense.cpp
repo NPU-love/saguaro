@@ -1,3 +1,4 @@
+#include "strata/core/mem_route.hpp"
 #include "strata/core/compiled_geo.hpp"
 #include "strata/core/capture_lock.hpp"
 #include "strata/core/native_dense.hpp"
@@ -171,7 +172,7 @@ bool eligible(const strata::TensorInfo& tensor, bool include_ple_key) {
     for (const char* suffix : suffixes) if (name.ends_with(suffix)) return true;
     return false;
 }
-struct DeviceFree { void operator()(void* p) const { if (p) cudaFree(p); } };
+struct DeviceFree { void operator()(void* p) const { if (p) strata::mem_route::routed_cudaFree(p); } };
 using DevicePtr = std::unique_ptr<void, DeviceFree>;
 struct Pending {
     WeightRef* ref;
@@ -266,8 +267,8 @@ NativeDense::~NativeDense() {
             for (void*& b : cl)
                 if (b != nullptr && std::find(weights_.begin(), weights_.end(), b) != weights_.end()) b = nullptr;
     for (const void* p : packed_keys_) strata::kernels::native_q8_0_packed_unregister(p);
-    if (scratch_) cudaFree(scratch_);
-    for (void* p : weights_) cudaFree(p);
+    if (scratch_) strata::mem_route::routed_cudaFree(scratch_);
+    for (void* p : weights_) strata::mem_route::routed_cudaFree(p);
 }
 
 bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& table, std::string& err,
@@ -402,7 +403,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                                                            (int) ref.ne1);
                 }
                 void* allocation = nullptr;
-                auto status = cudaMalloc(&allocation, bytes);
+                auto status = strata::mem_route::routed_cudaMalloc(&allocation, bytes);
                 DevicePtr data(allocation);
                 if (status == cudaSuccess)
                     status = cudaMemcpy(data.get(), one_copy ? (const void*) planes.data() : gguf.tensor_data(tensor), bytes,
@@ -425,7 +426,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     strata::kernels::native_q8_0_pack_host(gguf.tensor_data(tensor), host.data(), (int) ref.ne0,
                                                            (int) ref.ne1);
                     void* packed_allocation = nullptr;
-                    auto packed_status = cudaMalloc(&packed_allocation, bytes);
+                    auto packed_status = strata::mem_route::routed_cudaMalloc(&packed_allocation, bytes);
                     packed.reset(packed_allocation);
                     if (packed_status == cudaSuccess)
                         packed_status = cudaMemcpy(packed.get(), host.data(), bytes, cudaMemcpyHostToDevice);
@@ -456,7 +457,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     const uint64_t bytes = kq_up ? (uint64_t) strata::kernels::native_mmvq_weight_bytes((int) tensor.type, (int) ref.ne0, (int) ref.ne1)
                                                  : (uint64_t) ref.ne0 / 32 * 34 * (uint64_t) ref.ne1;
                     void* p = nullptr;
-                    if (cudaMalloc(&p, bytes) != cudaSuccess ||
+                    if (strata::mem_route::routed_cudaMalloc(&p, bytes) != cudaSuccess ||
                         cudaMemcpy(p, gguf.tensor_data(tensor), bytes,
                                    cudaMemcpyHostToDevice) != cudaSuccess) {
                         err = "native dense (SAGUARO_HC_Q8) upload " + tensor.name; return false;
@@ -490,7 +491,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 }
                 const uint64_t nb = (uint64_t) ref.elements / 32, bytes = nb * 34;
                 void* p = nullptr;
-                if (cudaMalloc(&p, bytes) != cudaSuccess) { err = "native dense (SAGUARO_HC_Q8) alloc " + name; return false; }
+                if (strata::mem_route::routed_cudaMalloc(&p, bytes) != cudaSuccess) { err = "native dense (SAGUARO_HC_Q8) alloc " + name; return false; }
                 weights_.push_back(p);
                 if (skipped) {
                     std::vector<uint16_t> host;
@@ -520,7 +521,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 for (int c = 0; c < 2; ++c)
                     for (int i = 0; i < 2; ++i) {
                         void* b = nullptr;
-                        if (cudaMalloc(&b, (size_t) elems * 2) != cudaSuccess) { err = "native dense (SAGUARO_HC_Q8): scratch alloc"; return false; }
+                        if (strata::mem_route::routed_cudaMalloc(&b, (size_t) elems * 2) != cudaSuccess) { err = "native dense (SAGUARO_HC_Q8): scratch alloc"; return false; }
                         weights_.push_back(b);
                         g_hc_scratch[dev][c][i] = b;
                     }
@@ -532,7 +533,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
         }
         if (pending.empty() && bf16_refs.empty()) { err = "native dense: no supported GDN/QSA matrices in supplied shards"; return false; }
         void* allocation = nullptr;
-        const auto status = cudaMalloc(&allocation, strata::kernels::native_q8_1_bytes(max_in));
+        const auto status = strata::mem_route::routed_cudaMalloc(&allocation, strata::kernels::native_q8_1_bytes(max_in));
         DevicePtr scratch(allocation);
         if (status != cudaSuccess) { err = std::string("native dense scratch: ") + cudaGetErrorString(status); return false; }
         // All checks and allocations finish before publishing any reference.

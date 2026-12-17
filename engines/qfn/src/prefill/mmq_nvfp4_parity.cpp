@@ -17,6 +17,7 @@
 // Activations are random rows; the reference dequantizes the weights with ggml's own NVFP4 decode and sums in double.
 // Reported per product: relative Frobenius error and the worst element relative to the row's largest output.
 // 8-bit activations land near 0.5%; FP4 activations near 10% - the difference between the two modes.
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 
 #include "ggml.h"
@@ -74,16 +75,16 @@ int product(const uint8_t* w_host, int64_t rows, int64_t cols, int T, const char
 
     uint8_t* dw = nullptr; float* dx = nullptr; void* dq = nullptr; float* dys = nullptr; float* dd = nullptr;
     int32_t* dids = nullptr; int32_t* dbounds = nullptr;
-    ck(cudaMalloc(&dw, wbytes + 4096), "w");
+    ck(strata::mem_route::routed_cudaMalloc(&dw, wbytes + 4096), "w");
     ck(cudaMemset(dw, 0, wbytes + 4096), "w");
     ck(cudaMemcpy(dw, w_host, wbytes, cudaMemcpyHostToDevice), "w");
-    ck(cudaMalloc(&dx, x.size() * sizeof(float)), "x");
+    ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * sizeof(float)), "x");
     ck(cudaMemcpy(dx, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "x");
-    ck(cudaMalloc(&dq, mmq::q8_bytes(T, cols)), "xq");
-    ck(cudaMalloc(&dys, T * sizeof(float)), "yscale");
-    ck(cudaMalloc(&dd, (size_t) T * rows * sizeof(float)), "dst");
-    ck(cudaMalloc(&dids, (size_t) (T + mmq::ids_pad()) * sizeof(int32_t)), "ids");   // + the MMQ ids pad (mmq::ids_pad)
-    ck(cudaMalloc(&dbounds, 2 * sizeof(int32_t)), "bounds");
+    ck(strata::mem_route::routed_cudaMalloc(&dq, mmq::q8_bytes(T, cols)), "xq");
+    ck(strata::mem_route::routed_cudaMalloc(&dys, T * sizeof(float)), "yscale");
+    ck(strata::mem_route::routed_cudaMalloc(&dd, (size_t) T * rows * sizeof(float)), "dst");
+    ck(strata::mem_route::routed_cudaMalloc(&dids, (size_t) (T + mmq::ids_pad()) * sizeof(int32_t)), "ids");   // + the MMQ ids pad (mmq::ids_pad)
+    ck(strata::mem_route::routed_cudaMalloc(&dbounds, 2 * sizeof(int32_t)), "bounds");
     const int32_t bounds[2] = {0, T};
     ck(cudaMemcpy(dbounds, bounds, sizeof bounds, cudaMemcpyHostToDevice), "bounds");
     mmq::iota(dids, T + mmq::ids_pad(), nullptr);
@@ -97,7 +98,7 @@ int product(const uint8_t* w_host, int64_t rows, int64_t cols, int T, const char
     ck(cudaDeviceSynchronize(), "run");
     std::vector<float> got((size_t) T * rows);
     ck(cudaMemcpy(got.data(), dd, got.size() * sizeof(float), cudaMemcpyDeviceToHost), "dst");
-    cudaFree(dw); cudaFree(dx); cudaFree(dq); cudaFree(dys); cudaFree(dd); cudaFree(dids); cudaFree(dbounds);
+    strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dq); strata::mem_route::routed_cudaFree(dys); strata::mem_route::routed_cudaFree(dd); strata::mem_route::routed_cudaFree(dids); strata::mem_route::routed_cudaFree(dbounds);
 
     double num = 0, den = 0, worst = 0;
     for (int t = 0; t < T; ++t) {
@@ -180,16 +181,16 @@ int group(const char* path) {
     for (int i = 0; i <= 4; ++i) relB[i] = bounds[16 + i] - rB;
 
     uint8_t *dG, *dD; float *dx, *dh, *dgu, *ddn, *dys, *dhs; void *dxq, *dhq; int32_t *dids, *dbounds, *drel;
-    ck(cudaMalloc(&dG, G.size()), "G"); ck(cudaMemcpy(dG, G.data(), G.size(), cudaMemcpyHostToDevice), "G");
-    ck(cudaMalloc(&dD, D.size()), "D"); ck(cudaMemcpy(dD, D.data(), D.size(), cudaMemcpyHostToDevice), "D");
-    ck(cudaMalloc(&dx, x.size() * 4), "x"); ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-    ck(cudaMalloc(&dh, h.size() * 4), "h"); ck(cudaMemcpy(dh, h.data(), h.size() * 4, cudaMemcpyHostToDevice), "h");
-    ck(cudaMalloc(&dgu, (size_t) T * 2 * FF * 4), "gu"); ck(cudaMemset(dgu, 0, (size_t) T * 2 * FF * 4), "gu");
-    ck(cudaMalloc(&ddn, (size_t) std::max(nB, 1) * N * 4), "dn");
-    ck(cudaMalloc(&dxq, mmq::q8_bytes(T, N)), "xq"); ck(cudaMalloc(&dhq, mmq::q8_bytes(std::max(nB, 1), FF)), "hq");
-    ck(cudaMalloc(&dys, T * 4), "ys"); ck(cudaMalloc(&dhs, std::max(nB, 1) * 4), "hs");
-    ck(cudaMalloc(&dids, (size_t) (T + mmq::ids_pad()) * 4), "ids");   // + the MMQ ids pad (mmq::ids_pad)
-    ck(cudaMalloc(&dbounds, (E + 1) * 4), "b"); ck(cudaMalloc(&drel, 5 * 4), "rel");
+    ck(strata::mem_route::routed_cudaMalloc(&dG, G.size()), "G"); ck(cudaMemcpy(dG, G.data(), G.size(), cudaMemcpyHostToDevice), "G");
+    ck(strata::mem_route::routed_cudaMalloc(&dD, D.size()), "D"); ck(cudaMemcpy(dD, D.data(), D.size(), cudaMemcpyHostToDevice), "D");
+    ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4), "x"); ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
+    ck(strata::mem_route::routed_cudaMalloc(&dh, h.size() * 4), "h"); ck(cudaMemcpy(dh, h.data(), h.size() * 4, cudaMemcpyHostToDevice), "h");
+    ck(strata::mem_route::routed_cudaMalloc(&dgu, (size_t) T * 2 * FF * 4), "gu"); ck(cudaMemset(dgu, 0, (size_t) T * 2 * FF * 4), "gu");
+    ck(strata::mem_route::routed_cudaMalloc(&ddn, (size_t) std::max(nB, 1) * N * 4), "dn");
+    ck(strata::mem_route::routed_cudaMalloc(&dxq, mmq::q8_bytes(T, N)), "xq"); ck(strata::mem_route::routed_cudaMalloc(&dhq, mmq::q8_bytes(std::max(nB, 1), FF)), "hq");
+    ck(strata::mem_route::routed_cudaMalloc(&dys, T * 4), "ys"); ck(strata::mem_route::routed_cudaMalloc(&dhs, std::max(nB, 1) * 4), "hs");
+    ck(strata::mem_route::routed_cudaMalloc(&dids, (size_t) (T + mmq::ids_pad()) * 4), "ids");   // + the MMQ ids pad (mmq::ids_pad)
+    ck(strata::mem_route::routed_cudaMalloc(&dbounds, (E + 1) * 4), "b"); ck(strata::mem_route::routed_cudaMalloc(&drel, 5 * 4), "rel");
     ck(cudaMemcpy(dbounds, bounds.data(), (E + 1) * 4, cudaMemcpyHostToDevice), "b");
     ck(cudaMemcpy(drel, relB.data(), 5 * 4, cudaMemcpyHostToDevice), "rel");
     mmq::iota(dids, T + mmq::ids_pad(), nullptr);
@@ -215,8 +216,8 @@ int group(const char* path) {
     std::vector<float> gu((size_t) T * 2 * FF), dn((size_t) std::max(nB, 1) * N);
     ck(cudaMemcpy(gu.data(), dgu, gu.size() * 4, cudaMemcpyDeviceToHost), "gu");
     ck(cudaMemcpy(dn.data(), ddn, dn.size() * 4, cudaMemcpyDeviceToHost), "dn");
-    cudaFree(dG); cudaFree(dD); cudaFree(dx); cudaFree(dh); cudaFree(dgu); cudaFree(ddn); cudaFree(dxq); cudaFree(dhq);
-    cudaFree(dys); cudaFree(dhs); cudaFree(dids); cudaFree(dbounds); cudaFree(drel);
+    strata::mem_route::routed_cudaFree(dG); strata::mem_route::routed_cudaFree(dD); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dh); strata::mem_route::routed_cudaFree(dgu); strata::mem_route::routed_cudaFree(ddn); strata::mem_route::routed_cudaFree(dxq); strata::mem_route::routed_cudaFree(dhq);
+    strata::mem_route::routed_cudaFree(dys); strata::mem_route::routed_cudaFree(dhs); strata::mem_route::routed_cudaFree(dids); strata::mem_route::routed_cudaFree(dbounds); strata::mem_route::routed_cudaFree(drel);
 
     Err ea, eb, ed;
     std::vector<float> wf((size_t) 2 * FF * N), wd((size_t) N * FF);

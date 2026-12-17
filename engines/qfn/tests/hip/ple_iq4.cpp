@@ -1,5 +1,6 @@
 // Real PLE IQ3_XXS/IQ4_XS matrix parity: ggml CPU dequantization versus HIP native MMVQ.
 // Usage: hip_ple_iq4 <model-shard-1.gguf> [expected-type-id]
+#include "strata/core/mem_route.hpp"
 #include <hip/hip_runtime.h>
 
 #include "ggml.h"
@@ -147,10 +148,10 @@ int main(int argc, char** argv) {
         float* device_x = nullptr;
         float* device_y = nullptr;
         void* device_q8_1 = nullptr;
-        CHECK(hipMalloc(reinterpret_cast<void**>(&device_weights), weight_bytes));
-        CHECK(hipMalloc(reinterpret_cast<void**>(&device_x), kNIn * sizeof(float)));
-        CHECK(hipMalloc(reinterpret_cast<void**>(&device_y), kNOut * sizeof(float)));
-        CHECK(hipMalloc(&device_q8_1, strata::kernels::native_q8_1_bytes(kNIn)));
+        CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_weights), weight_bytes));
+        CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_x), kNIn * sizeof(float)));
+        CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_y), kNOut * sizeof(float)));
+        CHECK(strata::mem_route::routed_hipMalloc(&device_q8_1, strata::kernels::native_q8_1_bytes(kNIn)));
         CHECK(hipMemcpy(device_weights, host_weights, weight_bytes, hipMemcpyHostToDevice));
 
         hipStream_t stream = nullptr;
@@ -187,10 +188,10 @@ int main(int argc, char** argv) {
         CHECK(hipGraphExecDestroy(graph_exec));
         CHECK(hipGraphDestroy(graph));
         CHECK(hipStreamDestroy(stream));
-        CHECK(hipFree(device_q8_1));
-        CHECK(hipFree(device_y));
-        CHECK(hipFree(device_x));
-        CHECK(hipFree(device_weights));
+        CHECK(strata::mem_route::routed_hipFree(device_q8_1));
+        CHECK(strata::mem_route::routed_hipFree(device_y));
+        CHECK(strata::mem_route::routed_hipFree(device_x));
+        CHECK(strata::mem_route::routed_hipFree(device_weights));
         if (!ok) return 1;
         std::printf("PLE %s native MMVQ parity OK: real GGUF matrix, CPU dequant reference, %d graph replays\n",
                     tensor->type_name(), kReplayCount);

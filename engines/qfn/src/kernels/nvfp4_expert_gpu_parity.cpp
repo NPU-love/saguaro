@@ -5,6 +5,7 @@
 //
 // Eight tokens of N(0,1) activations through one expert: q8_1 input, gate/up with s_gate / s_up, SwiGLU, q8_1 of the
 // hidden, down with s_down on its output. Only the two activation roundings separate it from the reference (~1%).
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 
 #include "ggml.h"
@@ -73,20 +74,20 @@ int main(int argc, char** argv) {
             }
         }
         uint8_t* db; float *dx, *dout; void *dxq, *scr; unsigned long long* dptr; int32_t *dstart, *dng, *ddst, *dtok;
-        ck(cudaMalloc(&db, blob.size()), "blob");
+        ck(strata::mem_route::routed_cudaMalloc(&db, blob.size()), "blob");
         ck(cudaMemcpy(db, blob.data(), blob.size(), cudaMemcpyHostToDevice), "blob");
-        ck(cudaMalloc(&dx, x.size() * 4), "x");
+        ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4), "x");
         ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-        ck(cudaMalloc(&dxq, (size_t) T * N / 32 * 36), "xq");
-        ck(cudaMalloc(&dout, (size_t) T * N * 4), "out");
-        ck(cudaMalloc(&scr, k::native_expert_scratch_bytes(T, FF)), "scratch");
+        ck(strata::mem_route::routed_cudaMalloc(&dxq, (size_t) T * N / 32 * 36), "xq");
+        ck(strata::mem_route::routed_cudaMalloc(&dout, (size_t) T * N * 4), "out");
+        ck(strata::mem_route::routed_cudaMalloc(&scr, k::native_expert_scratch_bytes(T, FF)), "scratch");
         const unsigned long long ptr = (unsigned long long) db;
         const int32_t start[2] = {0, T}, ng = 1, ids[T] = {0, 1, 2, 3, 4, 5, 6, 7};
-        ck(cudaMalloc(&dptr, 8), "p"); ck(cudaMemcpy(dptr, &ptr, 8, cudaMemcpyHostToDevice), "p");
-        ck(cudaMalloc(&dstart, 8), "s"); ck(cudaMemcpy(dstart, start, 8, cudaMemcpyHostToDevice), "s");
-        ck(cudaMalloc(&dng, 4), "n"); ck(cudaMemcpy(dng, &ng, 4, cudaMemcpyHostToDevice), "n");
-        ck(cudaMalloc(&ddst, 4 * T), "d"); ck(cudaMemcpy(ddst, ids, 4 * T, cudaMemcpyHostToDevice), "d");
-        ck(cudaMalloc(&dtok, 4 * T), "t"); ck(cudaMemcpy(dtok, ids, 4 * T, cudaMemcpyHostToDevice), "t");
+        ck(strata::mem_route::routed_cudaMalloc(&dptr, 8), "p"); ck(cudaMemcpy(dptr, &ptr, 8, cudaMemcpyHostToDevice), "p");
+        ck(strata::mem_route::routed_cudaMalloc(&dstart, 8), "s"); ck(cudaMemcpy(dstart, start, 8, cudaMemcpyHostToDevice), "s");
+        ck(strata::mem_route::routed_cudaMalloc(&dng, 4), "n"); ck(cudaMemcpy(dng, &ng, 4, cudaMemcpyHostToDevice), "n");
+        ck(strata::mem_route::routed_cudaMalloc(&ddst, 4 * T), "d"); ck(cudaMemcpy(ddst, ids, 4 * T, cudaMemcpyHostToDevice), "d");
+        ck(strata::mem_route::routed_cudaMalloc(&dtok, 4 * T), "t"); ck(cudaMemcpy(dtok, ids, 4 * T, cudaMemcpyHostToDevice), "t");
         k::quantize_q8_1_rows(dx, T, N, dxq, nullptr);
         k::native_expert_grouped(L, dptr, dstart, dng, ddst, dtok, 1, T, dxq, scr, dout, nullptr);
         ck(cudaDeviceSynchronize(), "run");
@@ -94,7 +95,7 @@ int main(int argc, char** argv) {
         ck(cudaMemcpy(got.data(), dout, got.size() * 4, cudaMemcpyDeviceToHost), "out");
         for (void* p : {(void*) db, (void*) dx, dxq, (void*) dout, scr, (void*) dptr, (void*) dstart, (void*) dng,
                         (void*) ddst, (void*) dtok})
-            cudaFree(p);
+            strata::mem_route::routed_cudaFree(p);
         double num = 0, den = 0;
         for (size_t i = 0; i < got.size(); ++i) { num += (got[i] - ref[i]) * (got[i] - ref[i]); den += ref[i] * ref[i]; }
         const double rel = std::sqrt(num / den);

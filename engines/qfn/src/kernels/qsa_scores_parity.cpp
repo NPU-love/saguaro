@@ -1,5 +1,6 @@
 // The prompt path's block scores on the thread-per-head kernel (an active-block count) against block_scores_kernel
 // (no count, more than 8 queries), every score of blocks 0..n_bid bitwise; then the time of each.  GPU, synthetic.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_select.hpp"
 #include <cuda_runtime.h>
@@ -50,8 +51,8 @@ bool check(Case c) {
     float *dp = nullptr, *dd = nullptr, *dq = nullptr, *da = nullptr, *db = nullptr;
     int32_t* dt = nullptr;
     const size_t n_out = (size_t) (c.queries * max_blocks);
-    ck(cudaMalloc(&dp, pooled.size() * 4)); ck(cudaMalloc(&dd, dead.size() * 4)); ck(cudaMalloc(&dq, q.size() * 4));
-    ck(cudaMalloc(&dt, steps.size() * 4)); ck(cudaMalloc(&da, n_out * 4)); ck(cudaMalloc(&db, n_out * 4));
+    ck(strata::mem_route::routed_cudaMalloc(&dp, pooled.size() * 4)); ck(strata::mem_route::routed_cudaMalloc(&dd, dead.size() * 4)); ck(strata::mem_route::routed_cudaMalloc(&dq, q.size() * 4));
+    ck(strata::mem_route::routed_cudaMalloc(&dt, steps.size() * 4)); ck(strata::mem_route::routed_cudaMalloc(&da, n_out * 4)); ck(strata::mem_route::routed_cudaMalloc(&db, n_out * 4));
     ck(cudaMemcpy(dp, pooled.data(), pooled.size() * 4, cudaMemcpyHostToDevice));
     ck(cudaMemcpy(dd, dead.data(), dead.size() * 4, cudaMemcpyHostToDevice));
     ck(cudaMemcpy(dq, q.data(), q.size() * 4, cudaMemcpyHostToDevice));
@@ -98,7 +99,7 @@ bool check(Case c) {
                     t_old / t_new);
         cudaEventDestroy(e0); cudaEventDestroy(e1); cudaEventDestroy(e2);
     }
-    ck(cudaFree(dp)); ck(cudaFree(dd)); ck(cudaFree(dq)); ck(cudaFree(dt)); ck(cudaFree(da)); ck(cudaFree(db));
+    ck(strata::mem_route::routed_cudaFree(dp)); ck(strata::mem_route::routed_cudaFree(dd)); ck(strata::mem_route::routed_cudaFree(dq)); ck(strata::mem_route::routed_cudaFree(dt)); ck(strata::mem_route::routed_cudaFree(da)); ck(strata::mem_route::routed_cudaFree(db));
     return ok;
 }
 }  // namespace

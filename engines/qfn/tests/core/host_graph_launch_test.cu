@@ -1,3 +1,4 @@
+#include "strata/core/mem_route.hpp"
 #include "strata/core/host_graph_launch.hpp"
 #include <chrono>
 #include <cstdio>
@@ -20,9 +21,9 @@ int main(int argc, char** argv) {
     cudaStream_t stream;
     gpu(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
     unsigned *host, *flag, *value;
-    gpu(cudaHostAlloc(&host, sizeof(unsigned), cudaHostAllocMapped));
+    gpu(strata::mem_route::routed_cudaHostAlloc(&host, sizeof(unsigned), cudaHostAllocMapped));
     gpu(cudaHostGetDevicePointer(&flag, host, 0));
-    gpu(cudaMalloc(&value, sizeof(unsigned)));
+    gpu(strata::mem_route::routed_cudaMalloc(&value, sizeof(unsigned)));
     gpu(cudaMemset(value, 0, sizeof(unsigned)));
     *host = 0;
     cudaGraph_t graph;
@@ -75,8 +76,8 @@ int main(int argc, char** argv) {
     }
     gpu(cudaGraphExecDestroy(exec));
     gpu(cudaGraphDestroy(graph));
-    gpu(cudaFree(value));
-    gpu(cudaFreeHost(host));
+    gpu(strata::mem_route::routed_cudaFree(value));
+    gpu(strata::mem_route::routed_cudaFreeHost(host));
     gpu(cudaStreamDestroy(stream));
     std::puts("PASS: graph launch, CPU doorbell service and cleanup");
 }

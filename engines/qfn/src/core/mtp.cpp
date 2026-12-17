@@ -1,4 +1,5 @@
 // src/core/mtp.cpp - see include/strata/core/mtp.hpp.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/capture_lock.hpp"
 #include "strata/core/devnotes.hpp"
 #include "strata/core/emulate.hpp"
@@ -248,6 +249,7 @@ const void* MtpDrafter::wq(const char* name, int& type) const {
 
 // --mtp-q4: every Q8_0 tensor of dense.bin as Q4_0 (ggml's reference quantizer), in one device buffer
 bool MtpDrafter::make_q4_dense(const std::vector<uint8_t>& blob, std::string& err) {
+    strata::mem_route::Scope weights_scope{strata::mem_route::Owner::weights};   // p2-route-allocs (MEM-1)
 #ifdef SAGUARO_NATIVE_EXPERTS
     uint64_t total = 0;
     std::vector<std::pair<const Tensor*, uint64_t>> plan;
@@ -269,7 +271,7 @@ bool MtpDrafter::make_q4_dense(const std::vector<uint8_t>& blob, std::string& er
         }
         q4_off_.push_back({t->name, off});
     }
-    if (cudaMalloc((void**) &dense4_, (size_t) total) != cudaSuccess) { err = "mtp: the Q4_0 projections do not fit"; return false; }
+    if (strata::mem_route::routed_cudaMalloc((void**) &dense4_, (size_t) total) != cudaSuccess) { err = "mtp: the Q4_0 projections do not fit"; return false; }
     cudaMemcpy(dense4_, host.data(), (size_t) total, cudaMemcpyHostToDevice);
     vram_ += total;
     std::fprintf(stderr, "saguaro mtp: --mtp-q4: %zu projections as Q4_0 (%.1f MiB)\n", plan.size(), (double) total / 1048576.0);
@@ -349,6 +351,7 @@ bool MtpDrafter::draft_vocab_raw(std::vector<uint8_t>& raw, int64_t n_vocab) con
 
 bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, SessionState& ss, int max_t, std::string& err,
                       int64_t window, const MtpDrafter* shared) {
+    strata::mem_route::Scope weights_scope{strata::mem_route::Owner::weights};   // p2-route-allocs (MEM-1): draft-model weights
 #if defined(SAGUARO_GPU_METAL)
     (void) window; (void) shared;
     g_ = &g;
@@ -400,7 +403,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         cudaError_t alloc;
         {
             const strata::core::DeviceNote dense_note("the MTP drafter's dense weights (from the GGUF)", (uint64_t) grt.dense.size());
-            alloc = cudaMalloc((void**) &dense_, grt.dense.size());
+            alloc = strata::mem_route::routed_cudaMalloc((void**) &dense_, grt.dense.size());
         }
         if (alloc != cudaSuccess) { err = "mtp: dense weights allocation failed (" + std::string(cudaGetErrorString(alloc)) + ")"; return false; }
         cudaMemcpy(dense_, grt.dense.data(), grt.dense.size(), cudaMemcpyHostToDevice);
@@ -435,7 +438,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         cudaError_t alloc;
         {
             const strata::core::DeviceNote dense_note("the MTP drafter's dense weights (dense.bin)", (uint64_t) blob.size());
-            alloc = cudaMalloc((void**) &dense_, blob.size());
+            alloc = strata::mem_route::routed_cudaMalloc((void**) &dense_, blob.size());
         }
         if (alloc != cudaSuccess) {
             size_t free_bytes = 0, total_bytes = 0;
@@ -459,7 +462,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         cudaError_t experts_alloc;
         {
             const strata::core::DeviceNote experts_note("the MTP drafter's expert blobs (from the GGUF)", bytes);
-            experts_alloc = cudaMalloc((void**) &experts_, bytes);
+            experts_alloc = strata::mem_route::routed_cudaMalloc((void**) &experts_, bytes);
         }
         if (experts_alloc != cudaSuccess) { err = "mtp: the drafter's experts do not fit in VRAM"; return false; }
         cudaMemcpy(experts_, grt.experts.data(), bytes, cudaMemcpyHostToDevice);
@@ -482,7 +485,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         cudaError_t experts_alloc;
         {   // P124e (round 5, manager card): accounted by name
             const strata::core::DeviceNote experts_note("the MTP drafter's 512 expert blobs (experts.bin)", bytes);
-            experts_alloc = cudaMalloc((void**) &experts_, bytes);
+            experts_alloc = strata::mem_route::routed_cudaMalloc((void**) &experts_, bytes);
         }
         if (experts_alloc != cudaSuccess) { err = "mtp: the 512 experts do not fit in VRAM"; return false; }
 #if !defined(_WIN32)
@@ -547,7 +550,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     cudaError_t dstate_alloc;
     {   // P124e (round 5, manager card): accounted by name (its follow pool, if any, notes itself in qsa_state_init)
         const strata::core::DeviceNote dstate_note("the MTP drafter's K/V state (one carve)", sb);
-        dstate_alloc = cudaMalloc(&state_arena_, sb);
+        dstate_alloc = strata::mem_route::routed_cudaMalloc(&state_arena_, sb);
     }
     if (dstate_alloc != cudaSuccess) { err = "mtp: the K/V state does not fit"; return false; }
     // (its session's host copy grows: so does its own, through the session's host_follow)
@@ -563,7 +566,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         cudaError_t dstate_alloc2;
         {
             const strata::core::DeviceNote dstate_note2("the MTP drafter's K/V state (one carve)", sb);
-            dstate_alloc2 = cudaMalloc(&state_arena_, sb);
+            dstate_alloc2 = strata::mem_route::routed_cudaMalloc(&state_arena_, sb);
         }
         if (dstate_alloc2 != cudaSuccess) { err = "mtp: the K/V state does not fit"; return false; }
         if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], ring) == 0) { err = "mtp: state init failed"; return false; }
@@ -628,7 +631,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     };
     Bump count;
     carve(count);
-    if (cudaMalloc(&arena_, count.used) != cudaSuccess) { err = "mtp: buffers do not fit"; return false; }
+    if (strata::mem_route::routed_cudaMalloc(&arena_, count.used) != cudaSuccess) { err = "mtp: buffers do not fit"; return false; }
     cudaMemset(arena_, 0, count.used);
     Bump real;
     real.base = (uint8_t*) arena_;
@@ -799,8 +802,8 @@ bool MtpDrafter::setup_coupled(std::string& err) {
         return true;
     }
     const size_t ring = (size_t) (kCoupledHistCap + max_t_) * sizeof(int32_t);
-    if (cudaMalloc((void**) &cparams_, sizeof(strata::kernels::SamplerParams)) != cudaSuccess ||
-        cudaMalloc((void**) &cring_, ring) != cudaSuccess || cudaMalloc(&cscratch_, scratch) != cudaSuccess ||
+    if (strata::mem_route::routed_cudaMalloc((void**) &cparams_, sizeof(strata::kernels::SamplerParams)) != cudaSuccess ||
+        strata::mem_route::routed_cudaMalloc((void**) &cring_, ring) != cudaSuccess || strata::mem_route::routed_cudaMalloc(&cscratch_, scratch) != cudaSuccess ||
         !mapped(sizeof(strata::kernels::SamplerParams), (void**) &h_cparams_, (void**) &m_cparams_) ||
         !mapped((size_t) kCoupledHistCap * sizeof(int32_t), (void**) &h_chist_, (void**) &m_chist_)) {
         err = "mtp: the coupled draft sampler's buffers do not fit";
@@ -819,7 +822,7 @@ bool MtpDrafter::setup_coupled(std::string& err) {
         cudaMemcpy(sub.data(), dvocab_, sub.size() * sizeof(int32_t), cudaMemcpyDeviceToHost);
         for (size_t i = 0; i < sub.size(); ++i)
             if (sub[i] >= 0 && sub[i] < n_vocab_ && inv[(size_t) sub[i]] < 0) inv[(size_t) sub[i]] = (int32_t) i;
-        if (cudaMalloc((void**) &dinv_, inv.size() * sizeof(int32_t)) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaMalloc((void**) &dinv_, inv.size() * sizeof(int32_t)) != cudaSuccess) {
             err = "mtp: the coupled draft sampler's token map does not fit";
             return false;
         }
@@ -895,6 +898,7 @@ void draft_head_hint(int64_t n_tokens, int64_t row_bytes) {
 
 bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float* window_R, std::string& err,
                       const MtpDrafter* shared) {
+    strata::mem_route::Scope weights_scope{strata::mem_route::Owner::weights};   // p2-route-allocs (MEM-1): draft-model head weights
 #if defined(SAGUARO_GPU_METAL)
     (void) wt; (void) head; (void) window_R; (void) err; (void) shared;
     return true;
@@ -908,7 +912,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
     n_vocab_ = wo->ne1;
     if (head == nullptr || !head->loaded()) { err = "mtp: the draft layer needs the native head (--native)"; return false; }
     if (head_logits_ == nullptr &&
-        cudaMalloc((void**) &head_logits_, (size_t) max_t_ * (size_t) n_vocab_ * sizeof(float)) != cudaSuccess) {
+        strata::mem_route::routed_cudaMalloc((void**) &head_logits_, (size_t) max_t_ * (size_t) n_vocab_ * sizeof(float)) != cudaSuccess) {
         err = "mtp: the draft logits do not fit";
         return false;
     }
@@ -958,9 +962,9 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
             const size_t copy_b = strata::kernels::mtp_head2_bytes(head2_rows_);
             const size_t scr_b = strata::kernels::mtp_head2_scratch_bytes(head2_rows_);
             const size_t guess_b = (size_t) max_t_ * sizeof(strata::kernels::MtpHead2Guess);
-            if (cudaMalloc((void**) &head2_, copy_b) != cudaSuccess ||
-                cudaMalloc((void**) &head2_scratch_, scr_b) != cudaSuccess ||
-                cudaMalloc((void**) &head2_guess_, guess_b) != cudaSuccess) {
+            if (strata::mem_route::routed_cudaMalloc((void**) &head2_, copy_b) != cudaSuccess ||
+                strata::mem_route::routed_cudaMalloc((void**) &head2_scratch_, scr_b) != cudaSuccess ||
+                strata::mem_route::routed_cudaMalloc((void**) &head2_guess_, guess_b) != cudaSuccess) {
                 std::fprintf(stderr, "saguaro mtp: SAGUARO_MTP_HEAD2=1 refused: the 2-bit copy (%.0f MiB) does not fit (the head is left as it is)\n",
                              (double) copy_b / 1048576.0);
                 if (head2_) cudaFree(head2_);
@@ -997,8 +1001,8 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
         // a --batch-mtp slot: the copy is the shared drafter's (read-only); the scratch and the guess array are its own
         const size_t scr_b = strata::kernels::mtp_head2_scratch_bytes(head2_rows_);
         const size_t guess_b = (size_t) max_t_ * sizeof(strata::kernels::MtpHead2Guess);
-        if (cudaMalloc((void**) &head2_scratch_, scr_b) != cudaSuccess ||
-            cudaMalloc((void**) &head2_guess_, guess_b) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaMalloc((void**) &head2_scratch_, scr_b) != cudaSuccess ||
+            strata::mem_route::routed_cudaMalloc((void**) &head2_guess_, guess_b) != cudaSuccess) {
             err = "mtp: the shared 2-bit draft head's scratch does not fit";
             return false;
         }
@@ -1011,8 +1015,8 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
         if (draft_vocab_raw(raw, n_vocab_) && raw.size() >= 4 && raw.size() % 4 == 0) {
             n_dvocab_ = (int64_t) (raw.size() / 4);
             const int64_t row_bytes = (int64_t) head->row_bytes();   // a vocabulary row of the native head
-            if (cudaMalloc((void**) &dvocab_, raw.size()) != cudaSuccess ||
-                cudaMalloc((void**) &dhead_, (size_t) (n_dvocab_ * row_bytes)) != cudaSuccess) {
+            if (strata::mem_route::routed_cudaMalloc((void**) &dvocab_, raw.size()) != cudaSuccess ||
+                strata::mem_route::routed_cudaMalloc((void**) &dhead_, (size_t) (n_dvocab_ * row_bytes)) != cudaSuccess) {
                 err = "mtp: the draft head does not fit";
                 draft_head_hint(n_dvocab_, row_bytes);
                 return false;
@@ -1029,8 +1033,8 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                 bool ok_x = true;
                 {
                     const OnDevice on_head(head_dev);
-                    ok_x = cudaMalloc((void**) &tmp, (size_t) (n_dvocab_ * row_bytes)) == cudaSuccess &&
-                           cudaMalloc((void**) &dv, raw.size()) == cudaSuccess &&
+                    ok_x = strata::mem_route::routed_cudaMalloc((void**) &tmp, (size_t) (n_dvocab_ * row_bytes)) == cudaSuccess &&
+                           strata::mem_route::routed_cudaMalloc((void**) &dv, raw.size()) == cudaSuccess &&
                            cudaMemcpy(dv, raw.data(), raw.size(), cudaMemcpyHostToDevice) == cudaSuccess;
                     if (ok_x) {
                         strata::kernels::gather_rows((const uint8_t*) head->weights(), row_bytes, dv, n_dvocab_,
@@ -1093,7 +1097,7 @@ struct MtpProf {
     }
     void init() {
         if (!on || d != nullptr) return;
-        if (cudaMalloc((void**) &d, (size_t) kMpSlots * kMpGraphs * 8) != cudaSuccess) { on = false; d = nullptr; (void) cudaGetLastError(); return; }
+        if (strata::mem_route::routed_cudaMalloc((void**) &d, (size_t) kMpSlots * kMpGraphs * 8) != cudaSuccess) { on = false; d = nullptr; (void) cudaGetLastError(); return; }
         cudaMemset(d, 0, (size_t) kMpSlots * kMpGraphs * 8);
         h.assign((size_t) kMpSlots * kMpGraphs, 0);
     }
@@ -1729,7 +1733,7 @@ bool MtpDrafter::pass_setup(std::string& err) {
     const OnDevice on_device(device_);
     if (pass_attn_scratch_ != nullptr) return true;
     const int64_t floats = (int64_t) max_t_ * attn_scratch_floats_;
-    if (cudaMalloc((void**) &pass_attn_scratch_, (size_t) floats * sizeof(float)) != cudaSuccess) {
+    if (strata::mem_route::routed_cudaMalloc((void**) &pass_attn_scratch_, (size_t) floats * sizeof(float)) != cudaSuccess) {
         (void) cudaGetLastError();
         err = "mtp: the pass attention scratch does not fit";
         return false;
@@ -2175,10 +2179,10 @@ void MtpDrafter::kv_restore(int64_t upto) {
 
 // the prompt records' device buffer: a failed allocation asks for VRAM once (vram_relief) and tries again
 static bool records_alloc(int32_t** p, size_t bytes, int dev) {
-    if (cudaMalloc((void**) p, bytes) == cudaSuccess) return true;
+    if (strata::mem_route::routed_cudaMalloc((void**) p, bytes) == cudaSuccess) return true;
     (void) cudaGetLastError();
     if (vram_relief(dev, bytes + (2ull << 20)) == 0) return false;
-    if (cudaMalloc((void**) p, bytes) == cudaSuccess) return true;
+    if (strata::mem_route::routed_cudaMalloc((void**) p, bytes) == cudaSuccess) return true;
     (void) cudaGetLastError();
     return false;
 }

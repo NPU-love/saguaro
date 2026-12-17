@@ -8,6 +8,7 @@
 // Synthetic weights of the right format (valid scales), random activations of row-varying magnitude.  Per product:
 // the median of 25 runs, and the rate in int8-equivalent TOPS (2 x rows x out x in).  Default R: 12 (a 600-token
 // chunk: 600 x 10 / 512), 160 (8K), 626 (32K).
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 
 #include "ggml.h"
@@ -69,13 +70,13 @@ double run_case(const Case& c, int R, std::mt19937& rng, float* ms_out) {
     for (int e = 0; e <= E; ++e) bounds[e] = e * R;
 
     uint8_t* dw; float *dx, *dd, *dys; void* dq; int32_t *dids, *db;
-    ck(cudaMalloc(&dw, w.size()), "w"); ck(cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice), "w");
-    ck(cudaMalloc(&dx, x.size() * 4), "x"); ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-    ck(cudaMalloc(&dq, mmq::q8_bytes(T, c.cols)), "xq");
-    ck(cudaMalloc(&dys, (size_t) T * 4), "ys");
-    ck(cudaMalloc(&dd, (size_t) T * c.rows * 4), "dst");
-    ck(cudaMalloc(&dids, (size_t) (T + mmq::ids_pad()) * 4), "ids");   // + the MMQ ids pad (mmq::ids_pad)
-    ck(cudaMalloc(&db, (E + 1) * 4), "bounds");
+    ck(strata::mem_route::routed_cudaMalloc(&dw, w.size()), "w"); ck(cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice), "w");
+    ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4), "x"); ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
+    ck(strata::mem_route::routed_cudaMalloc(&dq, mmq::q8_bytes(T, c.cols)), "xq");
+    ck(strata::mem_route::routed_cudaMalloc(&dys, (size_t) T * 4), "ys");
+    ck(strata::mem_route::routed_cudaMalloc(&dd, (size_t) T * c.rows * 4), "dst");
+    ck(strata::mem_route::routed_cudaMalloc(&dids, (size_t) (T + mmq::ids_pad()) * 4), "ids");   // + the MMQ ids pad (mmq::ids_pad)
+    ck(strata::mem_route::routed_cudaMalloc(&db, (E + 1) * 4), "bounds");
     ck(cudaMemcpy(db, bounds.data(), (E + 1) * 4, cudaMemcpyHostToDevice), "bounds");
     mmq::iota(dids, T + mmq::ids_pad(), nullptr);
     mmq::quantize(dx, nullptr, dq, c.t, c.cols, c.cols, T, nullptr, dys);
@@ -98,7 +99,7 @@ double run_case(const Case& c, int R, std::mt19937& rng, float* ms_out) {
     std::sort(ts.begin(), ts.end());
     const float ms = ts[ts.size() / 2];
     if (ms_out) *ms_out = ms;
-    cudaFree(dw); cudaFree(dx); cudaFree(dq); cudaFree(dys); cudaFree(dd); cudaFree(dids); cudaFree(db);
+    strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dq); strata::mem_route::routed_cudaFree(dys); strata::mem_route::routed_cudaFree(dd); strata::mem_route::routed_cudaFree(dids); strata::mem_route::routed_cudaFree(db);
     cudaEventDestroy(e0); cudaEventDestroy(e1);
     return 2.0 * T * (double) c.rows * c.cols / (ms * 1e9);
 }

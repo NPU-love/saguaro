@@ -9,6 +9,7 @@
 //   4. extreme groups (a value past fp16's range, a lone NaN, an all-NaN group) store finite scales and gather
 //      finite values, a page stored with an inf scale reads as zero codes' lost group, and the FP16 pool's append
 //      holds past-range values to the finite half range (basalt PR 1999's finite hold).
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/kernels/kv_q8.hpp"
 #include "strata/kernels/qsa.hpp"
@@ -29,7 +30,7 @@ int g_fail = 0;
 void ck(cudaError_t e, const char* w) {
     if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
 }
-template <typename T> T* dalloc(size_t n) { T* p = nullptr; ck(cudaMalloc(&p, n * sizeof(T) + 64), "malloc"); ck(cudaMemset(p, 0, n * sizeof(T) + 64), "memset"); return p; }
+template <typename T> T* dalloc(size_t n) { T* p = nullptr; ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 64), "malloc"); ck(cudaMemset(p, 0, n * sizeof(T) + 64), "memset"); return p; }
 // the finite-scale quantization every KV writer runs (q8_group_quant in q8_1_finite.hpp), as a host mirror
 struct group_ref {
     uint16_t sbits;
@@ -297,11 +298,11 @@ int main(int argc, char** argv) {
                 }
             }
             if (bad_fp) { std::fprintf(stderr, "FAIL: %ld fp16-pool words are not the clamped value or are not finite\n", bad_fp); ++g_fail; }
-            ck(cudaFree(kp1), "free"); ck(cudaFree(vp1), "free");
+            ck(strata::mem_route::routed_cudaFree(kp1), "free"); ck(strata::mem_route::routed_cudaFree(vp1), "free");
         }
-        ck(cudaFree(t1), "free"); ck(cudaFree(kq1), "free"); ck(cudaFree(vq1), "free");
-        ck(cudaFree(ks1), "free"); ck(cudaFree(vs1), "free"); ck(cudaFree(kg1), "free"); ck(cudaFree(vg1), "free");
-        ck(cudaFree(d_id0), "free");
+        ck(strata::mem_route::routed_cudaFree(t1), "free"); ck(strata::mem_route::routed_cudaFree(kq1), "free"); ck(strata::mem_route::routed_cudaFree(vq1), "free");
+        ck(strata::mem_route::routed_cudaFree(ks1), "free"); ck(strata::mem_route::routed_cudaFree(vs1), "free"); ck(strata::mem_route::routed_cudaFree(kg1), "free"); ck(strata::mem_route::routed_cudaFree(vg1), "free");
+        ck(strata::mem_route::routed_cudaFree(d_id0), "free");
     }
     std::printf("kv_q8_parity: %s (worst INT8-vs-FP16 error %.3f quantization steps)\n", g_fail ? "FAILED" : "OK", worst);
     return g_fail ? 1 : 0;

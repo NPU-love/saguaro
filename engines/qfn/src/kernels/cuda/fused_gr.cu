@@ -1,5 +1,6 @@
 // src/kernels/cuda/fused_gr.cu - see include/strata/kernels/fused_gr.hpp.
 #define SAGUARO_KGEO_TU 1   // compiled once per shape: see core/kernel_geo.hpp
+#include "strata/core/mem_route.hpp"
 #include "strata/core/kernel_geo.hpp"
 #include "strata/core/emulate.hpp"
 #include "strata/core/sm75_series.hpp"
@@ -2556,7 +2557,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
     const size_t bytes = h_down.size() * 2 + h_up.size() * 2 + h_inj.size() * 2 +
                          (h_norm.size() + h_R.size() + h_bo.size() + h_ip.size() + NV * n_set) * 4 + 32 * 256;
     uint8_t* base = nullptr;
-    if (cudaMalloc((void**) &base, bytes) != cudaSuccess) {
+    if (strata::mem_route::routed_cudaMalloc((void**) &base, bytes) != cudaSuccess) {
         cudaGetLastError();
         why[0] = "no room for the check (" + std::to_string(bytes >> 20) + " MiB)";
         return false;
@@ -2662,7 +2663,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
         cudaStreamSynchronize(st);
         cudaStreamDestroy(st);
     }
-    cudaFree(base);
+    strata::mem_route::routed_cudaFree(base);
     cudaGetLastError();
     if (!ok) ok_variant[2] = ok_variant[3] = false;
     return ok;
@@ -3038,11 +3039,11 @@ void fused_gr_persist_init() {
         return;
     }
     const int mp = prop.multiProcessorCount;   // only for the confirmation line (WGPs on RDNA)
-    bool ok = cudaMalloc((void**) &st.part, (size_t) kFusedGrMaxT * hcp::NR * hcp::NB * sizeof(float)) == cudaSuccess &&
-              cudaMalloc((void**) &st.ssp, (size_t) kFusedGrMaxT * hcp::NB * sizeof(float)) == cudaSuccess &&
-              cudaMalloc((void**) &st.bar, 64 * sizeof(unsigned)) == cudaSuccess &&
-              cudaMalloc((void**) &st.partd, (size_t) kFusedGrMaxT * hcp::NR * hcp::NB * sizeof(double)) == cudaSuccess &&
-              cudaMalloc((void**) &st.sspd, (size_t) kFusedGrMaxT * hcp::NB * sizeof(double)) == cudaSuccess &&
+    bool ok = strata::mem_route::routed_cudaMalloc((void**) &st.part, (size_t) kFusedGrMaxT * hcp::NR * hcp::NB * sizeof(float)) == cudaSuccess &&
+              strata::mem_route::routed_cudaMalloc((void**) &st.ssp, (size_t) kFusedGrMaxT * hcp::NB * sizeof(float)) == cudaSuccess &&
+              strata::mem_route::routed_cudaMalloc((void**) &st.bar, 64 * sizeof(unsigned)) == cudaSuccess &&
+              strata::mem_route::routed_cudaMalloc((void**) &st.partd, (size_t) kFusedGrMaxT * hcp::NR * hcp::NB * sizeof(double)) == cudaSuccess &&
+              strata::mem_route::routed_cudaMalloc((void**) &st.sspd, (size_t) kFusedGrMaxT * hcp::NB * sizeof(double)) == cudaSuccess &&
               cudaMemset(st.bar, 0, 64 * sizeof(unsigned)) == cudaSuccess;
     if (!ok) {
         cudaGetLastError();
@@ -3069,12 +3070,12 @@ void fused_gr_persist_init() {
     for (auto& x : wi) x = bf(0.02f * nd(rng));
     float *dR, *dbo, *dinj, *dwn, *dxn, *dlo, *drs, *dio, *dmix;
     uint16_t *dwd, *dwu, *dwi;
-    cudaMalloc((void**) &dR, R.size() * 4); cudaMalloc((void**) &dbo, bo.size() * 4);
-    cudaMalloc((void**) &dinj, inj.size() * 4); cudaMalloc((void**) &dwn, wn.size() * 4);
-    cudaMalloc((void**) &dxn, (size_t) TM * D * 4); cudaMalloc((void**) &dlo, (size_t) TM * LR * 4);
-    cudaMalloc((void**) &drs, (size_t) TM * HC * 4); cudaMalloc((void**) &dio, (size_t) TM * HC * 4);
-    cudaMalloc((void**) &dmix, (size_t) TM * N * 4);
-    cudaMalloc((void**) &dwd, wd.size() * 2); cudaMalloc((void**) &dwu, wu.size() * 2); cudaMalloc((void**) &dwi, wi.size() * 2);
+    strata::mem_route::routed_cudaMalloc((void**) &dR, R.size() * 4); strata::mem_route::routed_cudaMalloc((void**) &dbo, bo.size() * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dinj, inj.size() * 4); strata::mem_route::routed_cudaMalloc((void**) &dwn, wn.size() * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dxn, (size_t) TM * D * 4); strata::mem_route::routed_cudaMalloc((void**) &dlo, (size_t) TM * LR * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &drs, (size_t) TM * HC * 4); strata::mem_route::routed_cudaMalloc((void**) &dio, (size_t) TM * HC * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dmix, (size_t) TM * N * 4);
+    strata::mem_route::routed_cudaMalloc((void**) &dwd, wd.size() * 2); strata::mem_route::routed_cudaMalloc((void**) &dwu, wu.size() * 2); strata::mem_route::routed_cudaMalloc((void**) &dwi, wi.size() * 2);
     cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);
     cudaMemcpy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice);
     cudaMemcpy(dwn, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
@@ -3135,8 +3136,8 @@ void fused_gr_persist_init() {
         if (r != 0) break;
         max_t = T;
     }
-    cudaFree(dR); cudaFree(dbo); cudaFree(dinj); cudaFree(dwn); cudaFree(dxn); cudaFree(dlo); cudaFree(drs);
-    cudaFree(dio); cudaFree(dmix); cudaFree(dwd); cudaFree(dwu); cudaFree(dwi);
+    strata::mem_route::routed_cudaFree(dR); strata::mem_route::routed_cudaFree(dbo); strata::mem_route::routed_cudaFree(dinj); strata::mem_route::routed_cudaFree(dwn); strata::mem_route::routed_cudaFree(dxn); strata::mem_route::routed_cudaFree(dlo); strata::mem_route::routed_cudaFree(drs);
+    strata::mem_route::routed_cudaFree(dio); strata::mem_route::routed_cudaFree(dmix); strata::mem_route::routed_cudaFree(dwd); strata::mem_route::routed_cudaFree(dwu); strata::mem_route::routed_cudaFree(dwi);
     cudaMemset(st.bar, 0, 64 * sizeof(unsigned));
     cudaDeviceSynchronize();
     cudaGetLastError();

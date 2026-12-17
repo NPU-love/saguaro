@@ -13,6 +13,7 @@
 // (float32 accumulation; a weight rounded to BF16 - what --compat-bf16 did to the hc projections - is ~4e-3).  The
 // decode-once kernels must also be bitwise equal to the per-entry ones (SAGUARO_OLD_IQ_MMVQ's).
 // CPU (native_gu_rows / native_down_rows at 1..8 tokens): bitwise equal to ggml-cpu's own vec_dot (the reference).
+#include "strata/core/mem_route.hpp"
 #include "strata/core/kernel_geo.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/kernels/iq_kernels.hpp"
@@ -46,7 +47,7 @@ void ck(cudaError_t e, const char* what) {
 }
 template<typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
@@ -293,8 +294,8 @@ int check_gpu(int gu, int dt, std::mt19937& rng, cudaStream_t s, double& worst_g
         }
         if (!floats) g_fused = true;
     }
-    cudaFree(blobs); cudaFree(dx); cudaFree(xq); cudaFree(scr); cudaFree(out);
-    cudaFree(ptr); cudaFree(start); cudaFree(ng); cudaFree(dst); cudaFree(tok);
+    strata::mem_route::routed_cudaFree(blobs); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(xq); strata::mem_route::routed_cudaFree(scr); strata::mem_route::routed_cudaFree(out);
+    strata::mem_route::routed_cudaFree(ptr); strata::mem_route::routed_cudaFree(start); strata::mem_route::routed_cudaFree(ng); strata::mem_route::routed_cudaFree(dst); strata::mem_route::routed_cudaFree(tok);
     return bad;
 }
 

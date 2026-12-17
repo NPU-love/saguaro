@@ -12,6 +12,7 @@
 // rows (UT 12 / 14) are out of scope: the loader reads Q8_0 blocks.  For the manager's P40 / T4 run:
 // SAGUARO_HC_Q8_COALESCED's default stays 0 until a card says otherwise, and this bench picks the loader
 // with a template parameter (COAL), so it needs no switch.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/kernel_geo.hpp"
 #include "strata/kernels/fused_gr.hpp"
 #include "q8_warp_load.cuh"
@@ -427,20 +428,20 @@ void run_shape(int iters, int t_lo, int t_hi, bool check, int& failures) {
     uint8_t *dqd, *dqu, *dqi;
     uint16_t *dwi;
     float *dR, *dbo, *dinj, *dwn, *dlo, *drs, *dio, *dmix, *dpart, *dssg;
-    ck(cudaMalloc((void**) &dqd, qd.size()), "malloc q8_down");
-    ck(cudaMalloc((void**) &dqu, qu.size()), "malloc q8_up");
-    ck(cudaMalloc((void**) &dqi, qi.size()), "malloc q8_inject");
-    ck(cudaMalloc((void**) &dwi, wi.size() * 2), "malloc w_inject");
-    ck(cudaMalloc((void**) &dR, R.size() * 4), "malloc R");
-    ck(cudaMalloc((void**) &dbo, bo.size() * 4), "malloc bo");
-    ck(cudaMalloc((void**) &dinj, inj.size() * 4), "malloc inj");
-    ck(cudaMalloc((void**) &dwn, wn.size() * 4), "malloc w_norm");
-    ck(cudaMalloc((void**) &dlo, (size_t) TM * LR * 4), "malloc lo");
-    ck(cudaMalloc((void**) &drs, (size_t) TM * HC * 4), "malloc rs");
-    ck(cudaMalloc((void**) &dio, (size_t) TM * HC * 4), "malloc inject_out");
-    ck(cudaMalloc((void**) &dmix, (size_t) TM * N * 4), "malloc mixed");
-    ck(cudaMalloc((void**) &dpart, (size_t) TM * Q8_NKC * PR * 4), "malloc part");
-    ck(cudaMalloc((void**) &dssg, (size_t) TM * Q8_NKC * 4), "malloc ssg");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dqd, qd.size()), "malloc q8_down");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dqu, qu.size()), "malloc q8_up");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dqi, qi.size()), "malloc q8_inject");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dwi, wi.size() * 2), "malloc w_inject");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dR, R.size() * 4), "malloc R");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dbo, bo.size() * 4), "malloc bo");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dinj, inj.size() * 4), "malloc inj");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dwn, wn.size() * 4), "malloc w_norm");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dlo, (size_t) TM * LR * 4), "malloc lo");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &drs, (size_t) TM * HC * 4), "malloc rs");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dio, (size_t) TM * HC * 4), "malloc inject_out");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dmix, (size_t) TM * N * 4), "malloc mixed");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dpart, (size_t) TM * Q8_NKC * PR * 4), "malloc part");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &dssg, (size_t) TM * Q8_NKC * 4), "malloc ssg");
     ck(cudaMemcpy(dqd, qd.data(), qd.size(), cudaMemcpyHostToDevice), "copy q8_down");
     ck(cudaMemcpy(dqu, qu.data(), qu.size(), cudaMemcpyHostToDevice), "copy q8_up");
     ck(cudaMemcpy(dqi, qi.data(), qi.size(), cudaMemcpyHostToDevice), "copy q8_inject");
@@ -468,9 +469,9 @@ void run_shape(int iters, int t_lo, int t_hi, bool check, int& failures) {
             case 7: run_T<Q4, 7>(b, iters, check, failures); break;
             default: run_T<Q4, 8>(b, iters, check, failures); break;
         }
-    cudaFree(dqd); cudaFree(dqu); cudaFree(dqi); cudaFree(dwi);
-    cudaFree(dR); cudaFree(dbo); cudaFree(dinj); cudaFree(dwn);
-    cudaFree(dlo); cudaFree(drs); cudaFree(dio); cudaFree(dmix); cudaFree(dpart); cudaFree(dssg);
+    strata::mem_route::routed_cudaFree(dqd); strata::mem_route::routed_cudaFree(dqu); strata::mem_route::routed_cudaFree(dqi); strata::mem_route::routed_cudaFree(dwi);
+    strata::mem_route::routed_cudaFree(dR); strata::mem_route::routed_cudaFree(dbo); strata::mem_route::routed_cudaFree(dinj); strata::mem_route::routed_cudaFree(dwn);
+    strata::mem_route::routed_cudaFree(dlo); strata::mem_route::routed_cudaFree(drs); strata::mem_route::routed_cudaFree(dio); strata::mem_route::routed_cudaFree(dmix); strata::mem_route::routed_cudaFree(dpart); strata::mem_route::routed_cudaFree(dssg);
     cudaStreamDestroy(s);
     cudaEventDestroy(e0); cudaEventDestroy(e1);
 }

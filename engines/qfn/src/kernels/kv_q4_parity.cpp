@@ -6,6 +6,7 @@
 // 3. kv_append_q4_step and kv_gather_q4_step through paged pool against host reference.
 // 4. Invariance of dot products under Walsh-Hadamard rotation: (H*q) . (H*k) == q . k.
 
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/qsa.hpp"
@@ -36,7 +37,7 @@ void ck(cudaError_t e, const char* w) {
 template <typename T>
 T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 64), "memset");
     return p;
 }
@@ -324,17 +325,17 @@ int main() {
     }
     std::printf("  -> Max reconstruction error after 4-bit quant + dequant: %.4f (OK)\n", worst_quant_err);
 
-    cudaFree(d_src);
-    cudaFree(d_dst);
-    cudaFree(d_table);
-    cudaFree(d_k_q4);
-    cudaFree(d_v_q4);
-    cudaFree(d_kcur);
-    cudaFree(d_vcur);
-    cudaFree(d_step);
-    cudaFree(d_ids);
-    cudaFree(d_k_scratch);
-    cudaFree(d_v_scratch);
+    strata::mem_route::routed_cudaFree(d_src);
+    strata::mem_route::routed_cudaFree(d_dst);
+    strata::mem_route::routed_cudaFree(d_table);
+    strata::mem_route::routed_cudaFree(d_k_q4);
+    strata::mem_route::routed_cudaFree(d_v_q4);
+    strata::mem_route::routed_cudaFree(d_kcur);
+    strata::mem_route::routed_cudaFree(d_vcur);
+    strata::mem_route::routed_cudaFree(d_step);
+    strata::mem_route::routed_cudaFree(d_ids);
+    strata::mem_route::routed_cudaFree(d_k_scratch);
+    strata::mem_route::routed_cudaFree(d_v_scratch);
 
     if (g_fail == 0) {
         std::printf("=== kv_q4_parity: ALL TESTS PASSED SUCCESSFULLY! ===\n");

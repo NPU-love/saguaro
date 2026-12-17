@@ -9,6 +9,7 @@
 // tiles - an all-zero token, per-expert blobs at unrelated addresses, three launches of different expert ranges.
 // Part 2 (timing): one layer at a real chunk (2048 tokens, 512 experts, top 10) on both paths, with their agreement.
 // Exit 77 without a CUDA device of sm_80 or newer.
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/moe_fused.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 
@@ -42,8 +43,8 @@ void ck(cudaError_t e, const char* what) {
 
 struct Dev {
     void* p = nullptr;
-    explicit Dev(size_t n) { ck(cudaMalloc(&p, n), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t n) { ck(strata::mem_route::routed_cudaMalloc(&p, n), "cudaMalloc"); }
+    ~Dev() { strata::mem_route::routed_cudaFree(p); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     template <typename T> T* as() const { return (T*) p; }

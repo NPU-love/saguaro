@@ -18,6 +18,7 @@
 //                             fraction of a second (see native_grouped_parity); then both at 1 to 6 blocks per
 //                             SM, as on cards with more or fewer SMs (scale), and both with the engine's grids on
 //                             32 to all of this card's SMs, the others held by a sleeping kernel (fewer_sms)
+#include "strata/core/mem_route.hpp"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -538,7 +539,7 @@ float* gdn_chunk_scratch() {
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return nullptr; }
     if (bufs[dev] == nullptr) {
         const size_t n = (size_t) (GSB / GCH) * HV * (2 * GCH * GCH + GCH);
-        if (cudaMalloc((void**) &bufs[dev], n * sizeof(float)) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaMalloc((void**) &bufs[dev], n * sizeof(float)) != cudaSuccess) {
             cudaGetLastError();
             bufs[dev] = nullptr;
         }
@@ -728,7 +729,7 @@ __global__ void land(int* where, unsigned* landed, unsigned* apart) {
 
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc((void**) &p, n * sizeof(T) + 16), "cudaMalloc");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &p, n * sizeof(T) + 16), "cudaMalloc");
     return p;
 }
 unsigned long long diff_words(const void* a, const void* b, size_t bytes) {
@@ -760,7 +761,7 @@ struct Inputs {
     }
     Inputs(const Inputs&) = delete;
     Inputs& operator=(const Inputs&) = delete;
-    ~Inputs() { cudaFree(h); cudaFree(gate); cudaFree(beta); cudaFree(z); cudaFree(gamma); cudaFree(state0); }
+    ~Inputs() { strata::mem_route::routed_cudaFree(h); strata::mem_route::routed_cudaFree(gate); strata::mem_route::routed_cudaFree(beta); strata::mem_route::routed_cudaFree(z); strata::mem_route::routed_cudaFree(gamma); strata::mem_route::routed_cudaFree(state0); }
 };
 
 enum Rec { kBefore, kKeyHead, kRecCount };
@@ -805,8 +806,8 @@ int check_bits(int64_t T, uint64_t seed) {
         ++fails;
     }
     std::printf("T=%-6lld %s\n", (long long) T, fails ? "DIFFERENT" : "the same bits (output, state, FP16 output)");
-    for (int v = 0; v < kRecCount; ++v) { cudaFree(state[v]); cudaFree(oc[v]); }
-    cudaFree(y16a); cudaFree(y16b); cudaFree(yb);
+    for (int v = 0; v < kRecCount; ++v) { strata::mem_route::routed_cudaFree(state[v]); strata::mem_route::routed_cudaFree(oc[v]); }
+    strata::mem_route::routed_cudaFree(y16a); strata::mem_route::routed_cudaFree(y16b); strata::mem_route::routed_cudaFree(yb);
     return fails;
 }
 
@@ -873,7 +874,7 @@ int check_chunked(int64_t T, uint64_t seed) {
     const cudaError_t e = gdn_rec_chunked(s1, in.h, in.gate, in.beta, o1, in.T, 0);
     if (e == cudaErrorNotSupported) {
         std::printf("     T=%-6lld chunked: not on this card (sm_80+, 128 SMs, 93.7 KB a block)\n", (long long) T);
-        cudaFree(s0); cudaFree(s1); cudaFree(o0); cudaFree(o1);
+        strata::mem_route::routed_cudaFree(s0); strata::mem_route::routed_cudaFree(s1); strata::mem_route::routed_cudaFree(o0); strata::mem_route::routed_cudaFree(o1);
         return 0;
     }
     ck(e, "chunked");
@@ -890,9 +891,9 @@ int check_chunked(int64_t T, uint64_t seed) {
         ck(cudaDeviceSynchronize(), "FP64 run");
         std::printf("            against FP64: gdn_rec_kh_kernel output %.2e, state %.2e; chunked output %.2e, state %.2e\n",
                     max_rel_f64(o0, od, oc_n), max_rel_f64(s0, sd, st), max_rel_f64(o1, od, oc_n), max_rel_f64(s1, sd, st));
-        cudaFree(sd); cudaFree(od);
+        strata::mem_route::routed_cudaFree(sd); strata::mem_route::routed_cudaFree(od);
     }
-    cudaFree(s0); cudaFree(s1); cudaFree(o0); cudaFree(o1);
+    strata::mem_route::routed_cudaFree(s0); strata::mem_route::routed_cudaFree(s1); strata::mem_route::routed_cudaFree(o0); strata::mem_route::routed_cudaFree(o1);
     return bad ? 1 : 0;
 }
 
@@ -912,7 +913,7 @@ int check_chunked_sm75(int64_t T, uint64_t seed) {
     const cudaError_t e = gdn_rec_chunked_sm75(s1, in.h, in.gate, in.beta, o1, in.T, 0);
     if (e == cudaErrorNotSupported) {
         std::printf("     T=%-6lld chunked sm75: not on this card (sm_75+)\n", (long long) T);
-        cudaFree(s0); cudaFree(s1); cudaFree(o0); cudaFree(o1);
+        strata::mem_route::routed_cudaFree(s0); strata::mem_route::routed_cudaFree(s1); strata::mem_route::routed_cudaFree(o0); strata::mem_route::routed_cudaFree(o1);
         return 0;
     }
     ck(e, "chunked sm75");
@@ -938,9 +939,9 @@ int check_chunked_sm75(int64_t T, uint64_t seed) {
         ck(cudaDeviceSynchronize(), "FP64 run");
         std::printf("            against FP64: gdn_rec_kh_kernel output %.2e, state %.2e; chunked sm75 output %.2e, state %.2e\n",
                     max_rel_f64(o0, od, oc_n), max_rel_f64(s0, sd, st), max_rel_f64(o1, od, oc_n), max_rel_f64(s1, sd, st));
-        cudaFree(sd); cudaFree(od);
+        strata::mem_route::routed_cudaFree(sd); strata::mem_route::routed_cudaFree(od);
     }
-    cudaFree(s0); cudaFree(s1); cudaFree(o0); cudaFree(o1);
+    strata::mem_route::routed_cudaFree(s0); strata::mem_route::routed_cudaFree(s1); strata::mem_route::routed_cudaFree(o0); strata::mem_route::routed_cudaFree(o1);
     return bad ? 1 : 0;
 }
 
@@ -1033,7 +1034,7 @@ void bench(int64_t T) {
                 (long long) T, 36.0f * (r0 + n0), 36.0f * (r1 + n1), 36.0f * (r0 + n0 - r1 - n1));
     cudaEventDestroy(e0);
     cudaEventDestroy(e1);
-    cudaFree(state); cudaFree(oc); cudaFree(y16);
+    strata::mem_route::routed_cudaFree(state); strata::mem_route::routed_cudaFree(oc); strata::mem_route::routed_cudaFree(y16);
 }
 
 // gdn_rec_kh_kernel against the chunked recurrence on short chunks (the chunked one's launches, host side included:
@@ -1071,7 +1072,7 @@ void chunked_sweep() {
             std::printf("    chunked: not on this card\n");
         }
         cudaEventDestroy(e0); cudaEventDestroy(e1);
-        cudaFree(state); cudaFree(oc);
+        strata::mem_route::routed_cudaFree(state); strata::mem_route::routed_cudaFree(oc);
         if (!can) return;
     }
 }
@@ -1171,8 +1172,8 @@ void scale(int64_t T) {
                         u0 / u1);
     }
     for (int c = 0; c < kMaxLaunches; ++c) {
-        cudaFree(state[c]);
-        cudaFree(oc[c]);
+        strata::mem_route::routed_cudaFree(state[c]);
+        strata::mem_route::routed_cudaFree(oc[c]);
         cudaStreamDestroy(stream[c]);
         cudaEventDestroy(done[c]);
     }
@@ -1285,7 +1286,7 @@ void fewer_sms(int64_t T) {
         cudaEventDestroy(e1);
         cudaStreamDestroy(s_hold);
         cudaStreamDestroy(s_run);
-        cudaFree(state); cudaFree(oc); cudaFree(sitting); cudaFree(flags); cudaFree(where);
+        strata::mem_route::routed_cudaFree(state); strata::mem_route::routed_cudaFree(oc); strata::mem_route::routed_cudaFree(sitting); strata::mem_route::routed_cudaFree(flags); strata::mem_route::routed_cudaFree(where);
     };
 
     // where the grids land, once per N

@@ -1,4 +1,5 @@
 // Numerical parity for the CUDA intrinsics supplied by the HIP compatibility layer.
+#include "strata/core/mem_route.hpp"
 #include <hip/hip_runtime.h>
 #include "intrinsics.hpp"   // (Saguaro's shared include/maya/hip_compat, on the HIP include path)
 
@@ -140,11 +141,11 @@ int main() {
     double* device_double_shuffle = nullptr;
     unsigned* device_ballot = nullptr;
     uint32_t* device_dot_inputs = nullptr;
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_integers), kLanes * kIntegerResults * sizeof(int)));
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_float_shuffle), kLanes * 4 * sizeof(float)));
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_double_shuffle), kLanes * sizeof(double)));
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_ballot), sizeof(unsigned)));
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_dot_inputs), kLanes * 2 * sizeof(uint32_t)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_integers), kLanes * kIntegerResults * sizeof(int)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_float_shuffle), kLanes * 4 * sizeof(float)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_double_shuffle), kLanes * sizeof(double)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_ballot), sizeof(unsigned)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_dot_inputs), kLanes * 2 * sizeof(uint32_t)));
 
     uint32_t dot_inputs[kLanes * 2]{};
     for (int lane = 0; lane < kLanes; ++lane) {
@@ -204,8 +205,8 @@ int main() {
     }
     uint32_t* device_perm_inputs = nullptr;
     uint32_t* device_perm_results = nullptr;
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_perm_inputs), sizeof(perm_inputs)));
-    CHECK(hipMalloc(reinterpret_cast<void**>(&device_perm_results), kPermCases * kPermResults * sizeof(uint32_t)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_perm_inputs), sizeof(perm_inputs)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&device_perm_results), kPermCases * kPermResults * sizeof(uint32_t)));
     CHECK(hipMemcpy(device_perm_inputs, perm_inputs, sizeof(perm_inputs), hipMemcpyHostToDevice));
     hipLaunchKernelGGL(byte_perm_probe, dim3(kPermCases / 256), dim3(256), 0, 0, device_perm_inputs, device_perm_results);
     CHECK(hipDeviceSynchronize());
@@ -219,14 +220,14 @@ int main() {
         ok = ok && r[2] == signed_saturating_sub_reference(x, y);
         ok = ok && r[3] == not_equal_reference(x, x ^ (s & 0xff00ff00u));
     }
-    CHECK(hipFree(device_perm_results));
-    CHECK(hipFree(device_perm_inputs));
+    CHECK(strata::mem_route::routed_hipFree(device_perm_results));
+    CHECK(strata::mem_route::routed_hipFree(device_perm_inputs));
 
-    CHECK(hipFree(device_ballot));
-    CHECK(hipFree(device_dot_inputs));
-    CHECK(hipFree(device_double_shuffle));
-    CHECK(hipFree(device_float_shuffle));
-    CHECK(hipFree(device_integers));
+    CHECK(strata::mem_route::routed_hipFree(device_ballot));
+    CHECK(strata::mem_route::routed_hipFree(device_dot_inputs));
+    CHECK(strata::mem_route::routed_hipFree(device_double_shuffle));
+    CHECK(strata::mem_route::routed_hipFree(device_float_shuffle));
+    CHECK(strata::mem_route::routed_hipFree(device_integers));
     if (!ok) {
         std::fprintf(stderr, "HIP intrinsic parity failed (ballot 0x%08x)\n", ballot);
         return 1;

@@ -7,6 +7,7 @@
 //
 // --gguf: the files' own Q8_0 matrices (n_out >= 64) by shape instead of random ones.  --ab: each shape and column count
 // on the default kernel and on SAGUARO_SM75_Q8G's (A B B A), with both outputs compared bit for bit.
+#include "strata/core/mem_route.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 
@@ -116,7 +117,7 @@ int main(int argc, char** argv) {
         const int copies = (int) std::max<size_t>(s.copies.size(), std::min<size_t>(16, ((size_t) 512 << 20) / bytes));
         std::vector<void*> w(copies);
         for (int i = 0; i < copies; ++i) {
-            ck(cudaMalloc(&w[i], bytes), "malloc w");
+            ck(strata::mem_route::routed_cudaMalloc(&w[i], bytes), "malloc w");
             ck(cudaMemcpy(w[i], s.copies[i % s.copies.size()].data(), bytes, cudaMemcpyHostToDevice), "copy w");
         }
         const int maxc = *std::max_element(cols.begin(), cols.end());
@@ -124,11 +125,11 @@ int main(int argc, char** argv) {
         for (auto& v : xh) v = std::normal_distribution<float>(0.f, 1.f)(rng);
         float *x = nullptr, *y = nullptr, *y2 = nullptr;
         void* xq = nullptr;
-        ck(cudaMalloc(&x, xh.size() * 4), "x");
+        ck(strata::mem_route::routed_cudaMalloc(&x, xh.size() * 4), "x");
         ck(cudaMemcpy(x, xh.data(), xh.size() * 4, cudaMemcpyHostToDevice), "x copy");
-        ck(cudaMalloc(&xq, K::native_q8_1_bytes(s.n_in, maxc)), "xq");
-        ck(cudaMalloc(&y, (size_t) s.n_out * maxc * 4), "y");
-        ck(cudaMalloc(&y2, (size_t) s.n_out * maxc * 4), "y2");
+        ck(strata::mem_route::routed_cudaMalloc(&xq, K::native_q8_1_bytes(s.n_in, maxc)), "xq");
+        ck(strata::mem_route::routed_cudaMalloc(&y, (size_t) s.n_out * maxc * 4), "y");
+        ck(strata::mem_route::routed_cudaMalloc(&y2, (size_t) s.n_out * maxc * 4), "y2");
         cudaStream_t st;
         ck(cudaStreamCreate(&st), "stream");
         cudaEvent_t e0, e1;
@@ -180,11 +181,11 @@ int main(int argc, char** argv) {
                         t[1] / t[0], took ? "" : "(B = default kernel) ",
                         diff ? ("DIFFER in " + std::to_string(diff) + " outputs").c_str() : "bitwise equal");
         }
-        for (auto p : w) cudaFree(p);
-        cudaFree(x);
-        cudaFree(xq);
-        cudaFree(y);
-        cudaFree(y2);
+        for (auto p : w) strata::mem_route::routed_cudaFree(p);
+        strata::mem_route::routed_cudaFree(x);
+        strata::mem_route::routed_cudaFree(xq);
+        strata::mem_route::routed_cudaFree(y);
+        strata::mem_route::routed_cudaFree(y2);
         cudaStreamDestroy(st);
     }
     if (ab) std::printf("\nq8_gemv_bench: %d shape/column count(s) differing\n", differing);

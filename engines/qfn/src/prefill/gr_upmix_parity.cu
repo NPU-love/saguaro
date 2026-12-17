@@ -6,6 +6,7 @@
 // against an FP64 reference on sampled tokens (the fused one must be as close to it as cuBLAS).
 //   gr_upmix_parity            the checks (T = 1 .. 32768)
 //   gr_upmix_parity --bench    and the timings of the pair and the fused kernel at T = 2048 / 8192 / 32768
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/gemm.hpp"
 #include "strata/prefill/kernels.hpp"
 
@@ -42,7 +43,7 @@ bool ck(cudaError_t e, const char* what) {
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    if (!ck(cudaMalloc(&p, n * sizeof(T)), "cudaMalloc")) std::exit(2);
+    if (!ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T)), "cudaMalloc")) std::exit(2);
     return p;
 }
 
@@ -76,7 +77,7 @@ struct Inputs {
         cudaMemcpy(d_rs, rs.data(), rs.size() * 4, cudaMemcpyHostToDevice);
         cudaMemcpy(d_w, w.data(), w.size() * 4, cudaMemcpyHostToDevice);
     }
-    ~Inputs() { cudaFree(d_lo16); cudaFree(d_wu); cudaFree(d_R); cudaFree(d_rs); cudaFree(d_w); }
+    ~Inputs() { strata::mem_route::routed_cudaFree(d_lo16); strata::mem_route::routed_cudaFree(d_wu); strata::mem_route::routed_cudaFree(d_R); strata::mem_route::routed_cudaFree(d_rs); strata::mem_route::routed_cudaFree(d_w); }
 };
 
 struct Outputs {
@@ -87,7 +88,7 @@ struct Outputs {
         bf = dalloc<uint16_t>((size_t) T * N);
         h = dalloc<uint16_t>((size_t) T * N);
     }
-    ~Outputs() { cudaFree(mixed); cudaFree(bf); cudaFree(h); }
+    ~Outputs() { strata::mem_route::routed_cudaFree(mixed); strata::mem_route::routed_cudaFree(bf); strata::mem_route::routed_cudaFree(h); }
 };
 
 // mixed[t][d] in FP64 from the same BF16 inputs (the exact result both GPU paths round)
@@ -231,7 +232,7 @@ int main(int argc, char** argv) {
         std::printf("--bench: the hyper-connection read's up projection + mix (medians of 20 alternating runs)\n");
         for (const int64_t T : {2048, 8192, 32768}) bench(gm, st, gated, T);
     }
-    cudaFree(gated);
+    strata::mem_route::routed_cudaFree(gated);
     std::printf("gr_upmix_parity: %d failures\n", fails);
     return fails ? 1 : 0;
 }

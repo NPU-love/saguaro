@@ -3,6 +3,7 @@
 // It compares GGML's MMQ result (with its intended q8_1 activation rounding) to a CPU FP32 product using
 // GGML's own dequantizer for the exact same weight blocks. The tolerances screen layout/stride/bounds errors;
 // they do not assert bitwise or FP16 parity.
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 #include "ggml.h"
 #include <hip/hip_runtime.h>
@@ -34,8 +35,8 @@ void hip_check(hipError_t e, const char * what) {
 
 struct DeviceBuffer {
     void * p = nullptr;
-    explicit DeviceBuffer(size_t n) { hip_check(hipMalloc(&p, n), "hipMalloc"); }
-    ~DeviceBuffer() { if (p) hipFree(p); }
+    explicit DeviceBuffer(size_t n) { hip_check(strata::mem_route::routed_hipMalloc(&p, n), "hipMalloc"); }
+    ~DeviceBuffer() { if (p) strata::mem_route::routed_hipFree(p); }
     DeviceBuffer(const DeviceBuffer &) = delete;
     DeviceBuffer & operator=(const DeviceBuffer &) = delete;
     template<class T> T * as() const { return static_cast<T *>(p); }

@@ -7,6 +7,7 @@
 //     build/gemm_h16_parity [--bench]          # on a P100; anywhere else SAGUARO_HGEMM_SM60=force is implied
 //
 // Exit 0: every shape within the gate.  On a P40 / GTX 10 (FP16 at 1/64 rate) it checks correctness only.
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/gemm.hpp"
 
 #include <cuda_fp16.h>
@@ -71,8 +72,8 @@ int main(int argc, char** argv) {
         const int64_t N = s.N, K = s.K;
         uint16_t *W = nullptr, *X = nullptr;
         float *Yf = nullptr, *Yh = nullptr;
-        if (!ok(cudaMalloc((void**) &W, (size_t) N * K * 2), "W") || !ok(cudaMalloc((void**) &X, (size_t) TMAX * K * 2), "X") ||
-            !ok(cudaMalloc((void**) &Yf, (size_t) TMAX * N * 4), "Yf") || !ok(cudaMalloc((void**) &Yh, (size_t) TMAX * N * 4), "Yh"))
+        if (!ok(strata::mem_route::routed_cudaMalloc((void**) &W, (size_t) N * K * 2), "W") || !ok(strata::mem_route::routed_cudaMalloc((void**) &X, (size_t) TMAX * K * 2), "X") ||
+            !ok(strata::mem_route::routed_cudaMalloc((void**) &Yf, (size_t) TMAX * N * 4), "Yf") || !ok(strata::mem_route::routed_cudaMalloc((void**) &Yh, (size_t) TMAX * N * 4), "Yh"))
             return 1;
         fill_f16<<<(unsigned) ((N * K + 255) / 256), 256, 0, st>>>((__half*) W, N * K, 1u + (unsigned) N, 0.05f);
         fill_f16<<<(unsigned) ((TMAX * K + 255) / 256), 256, 0, st>>>((__half*) X, TMAX * K, 7u + (unsigned) K, s.xscale);
@@ -136,7 +137,7 @@ int main(int argc, char** argv) {
             cudaEventDestroy(e0);
             cudaEventDestroy(e1);
         }
-        cudaFree(W); cudaFree(X); cudaFree(Yf); cudaFree(Yh);
+        strata::mem_route::routed_cudaFree(W); strata::mem_route::routed_cudaFree(X); strata::mem_route::routed_cudaFree(Yf); strata::mem_route::routed_cudaFree(Yh);
     }
     strata::prefill::gemm_set_hgemm_sm60(-1);
     std::printf("gemm_h16_parity: %s\n", bad ? "FAILED" : "OK");

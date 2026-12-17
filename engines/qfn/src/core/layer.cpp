@@ -1,5 +1,6 @@
 
 // src/core/layer.cpp - the GDN layer, composed.  See the header for the operation order and its traps.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/verify_kernels.hpp"
 #include "strata/core/capture_lock.hpp"
 #include "strata/core/route_window.hpp"
@@ -660,7 +661,7 @@ uint8_t* kv_host_alloc(uint64_t bytes) {
         if (m == MAP_FAILED) return nullptr;
         if (const int node = strata::core::numa_place_current_node(); node >= 0)   // SAGUARO_NUMA_PLACE: the stage's node
             (void) strata::platform::numa_bind(m, n, node, strata::platform::numa_place_mode() == 2);
-        if (cudaHostRegister(m, (size_t) n, cudaHostRegisterPortable | cudaHostRegisterMapped) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaHostRegister(m, (size_t) n, cudaHostRegisterPortable | cudaHostRegisterMapped) != cudaSuccess) {
             (void) cudaGetLastError();
             munmap(m, (size_t) n);
             return nullptr;
@@ -749,7 +750,7 @@ bool probe_registered_page_address() {
     uint8_t* a = (uint8_t*) (((uintptr_t) m + kHostPiece - 1) / kHostPiece * kHostPiece);
     bool ok = false;
     if (strata::platform::commit_range(a, kHostPiece) &&
-        cudaHostRegister(a, (size_t) kHostPiece, cudaHostRegisterPortable | cudaHostRegisterMapped) == cudaSuccess) {
+        strata::mem_route::routed_cudaHostRegister(a, (size_t) kHostPiece, cudaHostRegisterPortable | cudaHostRegisterMapped) == cudaSuccess) {
         void* d = nullptr;
         ok = cudaHostGetDevicePointer(&d, a, 0) == cudaSuccess && d == (void*) a;
         (void) cudaHostUnregister(a);
@@ -1000,7 +1001,7 @@ uint64_t host_prefix_reregister_locked(HostPool& p, int64_t pages, bool& ok, boo
         if (!strata::platform::commit_range(at, bytes)) {
             e = cudaErrorMemoryAllocation;   // (Windows: commit first)
         } else {
-            e = cudaHostRegister(at, (size_t) bytes, cudaHostRegisterPortable | cudaHostRegisterMapped);
+            e = strata::mem_route::routed_cudaHostRegister(at, (size_t) bytes, cudaHostRegisterPortable | cudaHostRegisterMapped);
 #if defined(_WIN32)
             // (nit: a committed range whose registration was refused keeps its commit charge until it is decommitted -
             // give it back here or the pressure monitor reads RAM the run no longer uses; Linux commits nothing.
@@ -1076,7 +1077,7 @@ uint64_t host_prefix_reregister_locked(HostPool& p, int64_t pages, bool& ok, boo
                 if (!strata::platform::commit_range(at, bytes)) {
                     e = cudaErrorMemoryAllocation;
                 } else {
-                    e = cudaHostRegister(at, (size_t) bytes, cudaHostRegisterPortable | cudaHostRegisterMapped);
+                    e = strata::mem_route::routed_cudaHostRegister(at, (size_t) bytes, cudaHostRegisterPortable | cudaHostRegisterMapped);
                     // (no Windows give-back here, unlike the grow loop above: pg is always at or below the call's
                     // start size, so this commit_range adds no new charge - the range is the old prefix's, already
                     // committed and holding the conversation's live K/V, which a discard would decommit)
@@ -1290,7 +1291,7 @@ bool qsa_host_grow(const QsaState& st, int64_t cells) {
                 if (capped || !strata::platform::commit_range(a, kHostPiece)) {
                     e = cudaErrorMemoryAllocation;
                 } else {
-                    e = cudaHostRegister(a, (size_t) kHostPiece, cudaHostRegisterPortable | cudaHostRegisterMapped);
+                    e = strata::mem_route::routed_cudaHostRegister(a, (size_t) kHostPiece, cudaHostRegisterPortable | cudaHostRegisterMapped);
 #if defined(_WIN32)
                     if (e != cudaSuccess) strata::platform::discard_range(a, kHostPiece);   // (nit: the refused piece's commit charge back - the give-back below only walks pinned pieces)
 #endif
@@ -3070,9 +3071,9 @@ bool qsa_rope_move(const QsaShapes& s, const std::vector<std::pair<const QsaStat
     float* tab_dev = nullptr;
     int32_t* pthw = nullptr;
     int32_t* pthw_dev = nullptr;
-    if (cudaHostAlloc((void**) &tab, (size_t) M * half * 4 * sizeof(float), cudaHostAllocMapped | cudaHostAllocPortable) !=
+    if (strata::mem_route::routed_cudaHostAlloc((void**) &tab, (size_t) M * half * 4 * sizeof(float), cudaHostAllocMapped | cudaHostAllocPortable) !=
             cudaSuccess || cudaHostGetDevicePointer((void**) &tab_dev, tab, 0) != cudaSuccess ||
-        (thw != nullptr && (cudaHostAlloc((void**) &pthw, (size_t) P * 3 * sizeof(int32_t),
+        (thw != nullptr && (strata::mem_route::routed_cudaHostAlloc((void**) &pthw, (size_t) P * 3 * sizeof(int32_t),
                                           cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
                             cudaHostGetDevicePointer((void**) &pthw_dev, pthw, 0) != cudaSuccess))) {
         std::fprintf(stderr, "saguaro: SAGUARO_YARN_ELASTIC: no pinned memory for the re-rotation table\n");
@@ -4041,7 +4042,7 @@ namespace {}
 uint64_t doorbell_init(const ModelGeometry& g, int64_t k, Doorbell& db) {    db.n_embd = g.n_embd;    db.k = k;    uint64_t bytes = 0;
 // ONE region per field, each MAPPED PINNED, so the device and the host have different pointers to the same
 // bytes and no copy is needed to publish them.
-auto alloc = [&](size_t n, void** h, void** d, const char* what) {        if (cudaHostAlloc(h, n, cudaHostAllocMapped) != cudaSuccess) {            std::fprintf(stderr, "doorbell_init: cudaHostAlloc(%s) failed\n", what);            return false;        }        if (cudaHostGetDevicePointer(d, *h, 0) != cudaSuccess) {            std::fprintf(stderr, "doorbell_init: cudaHostGetDevicePointer(%s) failed\n", what);            return false;        }        std::memset(*h, 0, n);        bytes += n;        return true;    };    if (!alloc((size_t) g.n_embd * 4, (void**) &db.h_x_f, (void**) &db.d_x_f, "x_f")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_weights, (void**) &db.d_weights, "weights")) return 0;    if (!alloc(4, (void**) &db.h_seq, (void**) &db.d_seq, "seq")) return 0;    if (!alloc(4, (void**) &db.h_flag, (void**) &db.d_flag, "flag")) return 0;    return bytes;}
+auto alloc = [&](size_t n, void** h, void** d, const char* what) {        if (strata::mem_route::routed_cudaHostAlloc(h, n, cudaHostAllocMapped) != cudaSuccess) {            std::fprintf(stderr, "doorbell_init: cudaHostAlloc(%s) failed\n", what);            return false;        }        if (cudaHostGetDevicePointer(d, *h, 0) != cudaSuccess) {            std::fprintf(stderr, "doorbell_init: cudaHostGetDevicePointer(%s) failed\n", what);            return false;        }        std::memset(*h, 0, n);        bytes += n;        return true;    };    if (!alloc((size_t) g.n_embd * 4, (void**) &db.h_x_f, (void**) &db.d_x_f, "x_f")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_weights, (void**) &db.d_weights, "weights")) return 0;    if (!alloc(4, (void**) &db.h_seq, (void**) &db.d_seq, "seq")) return 0;    if (!alloc(4, (void**) &db.h_flag, (void**) &db.d_flag, "flag")) return 0;    return bytes;}
 void doorbell_free(Doorbell& db) {    if (db.h_x_f) (void) cudaFreeHost(db.h_x_f);    if (db.h_ids) (void) cudaFreeHost(db.h_ids);    if (db.h_weights) (void) cudaFreeHost(db.h_weights);    if (db.h_seq) (void) cudaFreeHost(db.h_seq);    if (db.h_flag) (void) cudaFreeHost(db.h_flag);    db = Doorbell{};}
 void doorbell_reset(const Doorbell& db) {
     if (db.h_seq) *db.h_seq = 0;

@@ -25,6 +25,7 @@
 // next chunk's rows are not loaded ahead.  T4, T = 8192, one layer: prep 1.8 ms + scan 8.5 ms against
 // gdn_rec_kh_kernel's 17-18 ms (strata's gdn_t_bench; the shipped timing harness is gdn_rec_parity --bench).
 
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/gdn_chunk_sm75.hpp"   // the host rules: kGdnChunkedMin, the cc gate, the take rule
 
 #if !defined(__HIPCC__)
@@ -483,7 +484,7 @@ float* gdn_chunk_t_scratch() {
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return nullptr; }
     if (bufs[dev] == nullptr) {
         const size_t n = (size_t) (GSB_T / GCH) * HV * (GT_TP / 2 + GCH + 2);
-        if (cudaMalloc((void**) &bufs[dev], n * sizeof(float)) != cudaSuccess) {
+        if (strata::mem_route::routed_cudaMalloc((void**) &bufs[dev], n * sizeof(float)) != cudaSuccess) {
             cudaGetLastError();
             bufs[dev] = nullptr;
         }

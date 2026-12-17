@@ -8,6 +8,7 @@
 // once (or on CUDA, where the read is not built) the read reports that it did not run and the test passes as a skip.
 // `--off`: with SAGUARO_HC_PERSIST unset the persistent read must never run (the default path is untouched).
 // GPU, synthetic, no model.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/fused_gr.hpp"
 
 #include <cuda_runtime.h>
@@ -38,14 +39,14 @@ uint16_t bf16(float x) {
 template <typename T>
 T* up(const std::vector<T>& h) {
     void* p = nullptr;
-    ck(cudaMalloc(&p, h.size() * sizeof(T)), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, h.size() * sizeof(T)), "malloc");
     ck(cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "h2d");
     return (T*) p;
 }
 template <typename T>
 T* dev(size_t n) {
     void* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T)), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T)), "malloc");
     return (T*) p;
 }
 }  // namespace

@@ -7,6 +7,7 @@
 // relative difference it saw so a silent divergence cannot hide behind a speedup.
 //
 //   usage: gdn_chunk_bench [T ...]        (default 1024 4096 8192)
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -80,15 +81,15 @@ int main(int argc, char** argv) {
     const size_t n_h = (size_t) tmax * C, n_y = (size_t) tmax * HV * S, n_g = (size_t) tmax * HV;
     float *d_h, *d_y, *d_z, *d_g, *d_b, *d_ga, *d_st, *d_st0;
     uint16_t* d_y16;
-    check(cudaMalloc(&d_h, n_h * 4), "malloc");
-    check(cudaMalloc(&d_y, n_y * 4), "malloc");
-    check(cudaMalloc(&d_z, n_y * 4), "malloc");
-    check(cudaMalloc(&d_g, n_g * 4), "malloc");
-    check(cudaMalloc(&d_b, n_g * 4), "malloc");
-    check(cudaMalloc(&d_ga, S * 4), "malloc");
-    check(cudaMalloc(&d_st, (size_t) S * HV * S * 4), "malloc");
-    check(cudaMalloc(&d_st0, (size_t) S * HV * S * 4), "malloc");
-    check(cudaMalloc(&d_y16, n_y * 2), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_h, n_h * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_y, n_y * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_z, n_y * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_g, n_g * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_b, n_g * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_ga, S * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_st, (size_t) S * HV * S * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_st0, (size_t) S * HV * S * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_y16, n_y * 2), "malloc");
 
     std::vector<float> tmp((size_t) tmax * C);
     for (size_t i = 0; i < tmp.size(); ++i) tmp[i] = rng.uni() - 0.5f;

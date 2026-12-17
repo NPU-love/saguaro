@@ -8,6 +8,7 @@
 //      stays skipped and is served natively.
 //   3. index_code_bits on a missing row and a missing index.
 // Synthetic files at small dimensions; needs a CUDA device for the arena (exits 77 without one).
+#include "strata/core/mem_route.hpp"
 #include "gguf_fixture.hpp"
 
 #include "strata/core/native_dense.hpp"
@@ -83,7 +84,7 @@ struct Loaded {
     WeightTable wt;
     NativeDense dense;
     void* arena = nullptr;
-    ~Loaded() { if (arena) cudaFree(arena); }
+    ~Loaded() { if (arena) strata::mem_route::routed_cudaFree(arena); }
 };
 
 // generate.cpp's order: served_names, keep_unquantized_ple_key (native packs), pool_bytes, load, NativeDense::load.
@@ -93,7 +94,7 @@ void load(const fs::path& pack, const std::string& shard, Loaded& l) {
     if (!NativeDense::keep_unquantized_ple_key(pack.string(), l.skip, l.err)) return;
     uint64_t pool = 0;
     if (!WeightTable::pool_bytes(pack.string(), pool, l.err, &l.skip)) return;
-    if (cudaMalloc(&l.arena, pool ? pool : 256) != cudaSuccess) { l.err = "cudaMalloc"; return; }
+    if (strata::mem_route::routed_cudaMalloc(&l.arena, pool ? pool : 256) != cudaSuccess) { l.err = "cudaMalloc"; return; }
     if (!l.wt.load(pack.string(), l.arena, pool ? pool : 256, l.err, &l.skip)) return;
     l.ok = l.dense.load(shards, l.wt, l.err, true);
 }

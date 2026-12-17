@@ -7,6 +7,7 @@
 //   3. gdn_step_norm_groups    == gdn_step_norm_multi, one call per slot group, in the window (all outputs, the state
 //      untouched) and in the 1-row commit (the state written after `keep` tokens).
 // Every case compares with memcmp, not a tolerance. Usage: batch_rows_parity
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_decode_attn.hpp"
 #include "strata/kernels/qsa_select.hpp"
@@ -31,7 +32,7 @@ void ck(cudaError_t e, const char* w) {
 }
 template <typename T> T* up(const std::vector<T>& h) {
     T* d = nullptr;
-    ck(cudaMalloc(&d, h.size() * sizeof(T) + 64), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d, h.size() * sizeof(T) + 64), "malloc");
     ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "upload");
     return d;
 }
@@ -89,8 +90,8 @@ void scores_case(int rows, bool f16 = false) {
     const int32_t* d_steps = up(steps);
     float *d_rows = nullptr, *d_ref = nullptr;
     const size_t n = (size_t) rows * max_blocks;
-    ck(cudaMalloc(&d_rows, n * 4), "malloc");
-    ck(cudaMalloc(&d_ref, n * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_rows, n * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_ref, n * 4), "malloc");
     ck(cudaMemset(d_rows, 0, n * 4), "memset");
     ck(cudaMemset(d_ref, 0, n * 4), "memset");
     k::qsa_block_scores_rows(sr, d_q, d_steps, rows, max_blocks, s, d_rows, nullptr);
@@ -106,8 +107,8 @@ void scores_case(int rows, bool f16 = false) {
     // the window selects with one top-k launch over all rows (row-independent) where the per-row path ran one per row
     const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
     int32_t *i_rows = nullptr, *i_ref = nullptr;
-    ck(cudaMalloc(&i_rows, (size_t) rows * cap * 4), "malloc");
-    ck(cudaMalloc(&i_ref, (size_t) rows * cap * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&i_rows, (size_t) rows * cap * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&i_ref, (size_t) rows * cap * 4), "malloc");
     ck(cudaMemset(i_rows, 0, (size_t) rows * cap * 4), "memset");
     ck(cudaMemset(i_ref, 0, (size_t) rows * cap * 4), "memset");
     k::qsa_block_topk(d_rows, d_steps, rows, max_blocks, cap, s, i_rows, nullptr);
@@ -177,10 +178,10 @@ void attn_case(int rows, bool int8) {
     const int32_t* d_steps = up(steps);
     const int64_t scr = (int64_t) k::qsa_decode_attn_scratch_floats(cap, s);
     float *scratch = nullptr, *d_rows = nullptr, *d_ref = nullptr;
-    ck(cudaMalloc(&scratch, (size_t) rows * scr * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&scratch, (size_t) rows * scr * 4), "malloc");
     const size_t n = (size_t) rows * NH * HD;
-    ck(cudaMalloc(&d_rows, n * 4), "malloc");
-    ck(cudaMalloc(&d_ref, n * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_rows, n * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_ref, n * 4), "malloc");
     ck(cudaMemset(d_rows, 0, n * 4), "memset");
     ck(cudaMemset(d_ref, 0, n * 4), "memset");
     k::qsa_decode_attn_batch_rows(d_q, pr, d_ids, d_steps, cap, s, scratch, d_rows, rows, nullptr);
@@ -236,8 +237,8 @@ void gdn_case(const std::vector<int>& ntok, bool commit) {
     const float* d_z = up(z);
     const float* d_gm = up(gamma);
     float *d_y = nullptr, *d_yr = nullptr;
-    ck(cudaMalloc(&d_y, (size_t) T * vd * 4), "malloc");
-    ck(cudaMalloc(&d_yr, (size_t) T * vd * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_y, (size_t) T * vd * 4), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&d_yr, (size_t) T * vd * 4), "malloc");
     ck(cudaMemset(d_y, 0, (size_t) T * vd * 4), "memset");
     ck(cudaMemset(d_yr, 0, (size_t) T * vd * 4), "memset");
     k::gdn_step_norm_groups(gg, d_h, C, d_gate, d_beta, d_z, d_gm, eps, d_y, h_k, h_v, commit, nullptr);

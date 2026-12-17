@@ -17,6 +17,7 @@
 // junk before each call, so a read of a block that was not written shows up as a difference.
 //
 //   qsa_pattn_parity [--device N]     exit 0: every case is bit-identical; 77: no GPU or a build without the kernels
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_decode_attn.hpp"
 #include "strata/kernels/qsa_pattn.hpp"
@@ -43,7 +44,7 @@ void ck(cudaError_t e, const char* what) {
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc((void**) &p, n * sizeof(T) + 256), "cudaMalloc");
+    ck(strata::mem_route::routed_cudaMalloc((void**) &p, n * sizeof(T) + 256), "cudaMalloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 256), "cudaMemset");
     return p;
 }
@@ -120,7 +121,7 @@ struct Harness {
         attn_new = keep(dalloc<float>((size_t) (max_q * s.n_head * D)));
     }
     ~Harness() {
-        for (void* p : to_free) cudaFree(p);
+        for (void* p : to_free) strata::mem_route::routed_cudaFree(p);
     }
 
     // returns 0 identical, 1 differs, -1 the candidate declined (build without the kernels)

@@ -16,6 +16,7 @@
 //
 // The old paths are reached through the public dispatchers with SAGUARO_QSA_CLUSTER=0 / SAGUARO_ARGMAX_MULTI=0, set
 // here before their first call (they read the variables once).
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_select.hpp"
 #include "strata/kernels/sampler.hpp"
@@ -54,8 +55,8 @@ void set_env(const char* name, const char* value) {
 template <typename T> struct Dev {
     T* p = nullptr;
     size_t n = 0;
-    explicit Dev(size_t count) : n(count) { ck(cudaMalloc(&p, count * sizeof(T) + 64), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t count) : n(count) { ck(strata::mem_route::routed_cudaMalloc(&p, count * sizeof(T) + 64), "cudaMalloc"); }
+    ~Dev() { strata::mem_route::routed_cudaFree(p); }
     void put(const std::vector<T>& h) {
         ck(cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up");
         // #548 #536: a pageable cudaMemcpy can return before its DMA lands, and the graph replays and the timing

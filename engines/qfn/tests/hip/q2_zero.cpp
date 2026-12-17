@@ -1,5 +1,6 @@
 // Q2_0 dequant must preserve signed zero when a negative scale meets code 1.
 // This caught HIP 5.7/gfx1012 folding the half product to positive zero.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
@@ -31,8 +32,8 @@ int main() {
     }
     void* weights = nullptr;
     uint16_t* output = nullptr;
-    CHECK(hipMalloc(&weights, input.size() * sizeof(Block)));
-    CHECK(hipMalloc(reinterpret_cast<void**>(&output), values * sizeof(uint16_t)));
+    CHECK(strata::mem_route::routed_hipMalloc(&weights, input.size() * sizeof(Block)));
+    CHECK(strata::mem_route::routed_hipMalloc(reinterpret_cast<void**>(&output), values * sizeof(uint16_t)));
     CHECK(hipMemcpy(weights, input.data(), input.size() * sizeof(Block), hipMemcpyHostToDevice));
     strata::kernels::iq_dequant_f16(42, weights, values, output, nullptr);
     CHECK(hipDeviceSynchronize());
@@ -43,8 +44,8 @@ int main() {
         if (failures++ < 4)
             std::printf("index=%d got=0x%04x expected=0x%04x\n", i, unsigned(got[i]), unsigned(expected[i]));
     }
-    CHECK(hipFree(weights));
-    CHECK(hipFree(output));
+    CHECK(strata::mem_route::routed_hipFree(weights));
+    CHECK(strata::mem_route::routed_hipFree(output));
     std::printf("hip_q2_zero: %d values, %d failures\n", values, failures);
     return failures ? 1 : 0;
 }

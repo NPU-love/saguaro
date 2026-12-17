@@ -4,6 +4,7 @@
 // Real geometry (n_embd 2560, hc 4, hc_lr 320), the pinned native MMVF path, every T = 1..8, with and without an
 // injection weight (a layer read vs the final mixer), and the write both out of place and in place (R_out == R).
 // Each output of the multi call must equal the token-by-token one bit for bit. GPU, synthetic, no model.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/gr.hpp"
 
 #include <cuda_runtime.h>
@@ -27,14 +28,14 @@ void ck(cudaError_t e, const char* w) {
 template <typename T>
 T* up(const std::vector<T>& h) {
     void* p = nullptr;
-    ck(cudaMalloc(&p, h.size() * sizeof(T) + 64), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, h.size() * sizeof(T) + 64), "malloc");
     ck(cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "h2d");
     return (T*) p;
 }
 template <typename T>
 T* dev(size_t n) {
     void* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
+    ck(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 64), "memset");
     return (T*) p;
 }
@@ -69,7 +70,7 @@ int main() {
 
     const k::GrShapes sh{n_embd, hc, hc_lr};
     void* ws_raw = nullptr;
-    ck(cudaMalloc(&ws_raw, k::gr_workspace_bytes(sh)), "ws");
+    ck(strata::mem_route::routed_cudaMalloc(&ws_raw, k::gr_workspace_bytes(sh)), "ws");
     k::GrWorkspace ws;
     k::gr_workspace_init(sh, ws_raw, ws);
 
@@ -105,7 +106,7 @@ int main() {
                 std::printf("    *** gr_read_multi T=%d %s differs from gr_read ***\n", T, with_inj ? "with injection" : "final mixer");
                 ++bad;
             }
-            cudaFree(d_mixed_m); cudaFree(d_mixed_s); cudaFree(d_inject_m); cudaFree(d_inject_s);
+            strata::mem_route::routed_cudaFree(d_mixed_m); strata::mem_route::routed_cudaFree(d_mixed_s); strata::mem_route::routed_cudaFree(d_inject_m); strata::mem_route::routed_cudaFree(d_inject_s);
         }
 
         // the write: R_out[t] = R[t] + block_out[t] * 2 sigmoid(inject[t] / hc)
@@ -131,10 +132,10 @@ int main() {
                 std::printf("    *** gr_write_multi T=%d %s differs from gr_write ***\n", T, inplace ? "in place" : "out of place");
                 ++bad;
             }
-            cudaFree(d_Rm); cudaFree(d_Rs);
-            if (!inplace) { cudaFree(d_om); cudaFree(d_os); }
+            strata::mem_route::routed_cudaFree(d_Rm); strata::mem_route::routed_cudaFree(d_Rs);
+            if (!inplace) { strata::mem_route::routed_cudaFree(d_om); strata::mem_route::routed_cudaFree(d_os); }
         }
-        cudaFree(d_R); cudaFree(d_xn); cudaFree(d_lo); cudaFree(d_g); cudaFree(d_bo); cudaFree(d_in);
+        strata::mem_route::routed_cudaFree(d_R); strata::mem_route::routed_cudaFree(d_xn); strata::mem_route::routed_cudaFree(d_lo); strata::mem_route::routed_cudaFree(d_g); strata::mem_route::routed_cudaFree(d_bo); strata::mem_route::routed_cudaFree(d_in);
     }
     std::printf("gr_multi: %d cases, %d failures\n", cases, bad);
     if (bad) return 1;

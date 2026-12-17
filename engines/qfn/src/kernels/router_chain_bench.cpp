@@ -3,6 +3,7 @@
 // weights (cold), as one graph, per-layer microseconds.  Bench only (no parity: the kernels are the engine's own).
 //
 //     build/router_chain_bench [T=2] [reps=20]
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
 #include "strata/kernels/elementwise.hpp"
 #include "strata/kernels/native_router.hpp"
@@ -41,29 +42,29 @@ int main(int argc, char** argv) {
     for (auto& x : xh) x = nd(rng);
     std::vector<uint16_t*> dw(L);
     for (int l = 0; l < L; ++l) {
-        CK(cudaMalloc((void**) &dw[l], w.size() * 2));
+        CK(strata::mem_route::routed_cudaMalloc((void**) &dw[l], w.size() * 2));
         CK(cudaMemcpy(dw[l], w.data(), w.size() * 2, cudaMemcpyHostToDevice));
     }
     float *dx, *dlog, *dwt, *dxo;
     int32_t *dids, *dids_o, *dres;
-    CK(cudaMalloc((void**) &dx, xh.size() * 4));
+    CK(strata::mem_route::routed_cudaMalloc((void**) &dx, xh.size() * 4));
     CK(cudaMemcpy(dx, xh.data(), xh.size() * 4, cudaMemcpyHostToDevice));
-    CK(cudaMalloc((void**) &dlog, (size_t) T * NE * 4));
-    CK(cudaMalloc((void**) &dwt, (size_t) T * KK * 4));
-    CK(cudaMalloc((void**) &dids, (size_t) T * KK * 4));
-    CK(cudaMalloc((void**) &dids_o, (size_t) T * KK * 4));
-    CK(cudaMalloc((void**) &dxo, xh.size() * 4));
-    CK(cudaMalloc((void**) &dres, NE * 4));
+    CK(strata::mem_route::routed_cudaMalloc((void**) &dlog, (size_t) T * NE * 4));
+    CK(strata::mem_route::routed_cudaMalloc((void**) &dwt, (size_t) T * KK * 4));
+    CK(strata::mem_route::routed_cudaMalloc((void**) &dids, (size_t) T * KK * 4));
+    CK(strata::mem_route::routed_cudaMalloc((void**) &dids_o, (size_t) T * KK * 4));
+    CK(strata::mem_route::routed_cudaMalloc((void**) &dxo, xh.size() * 4));
+    CK(strata::mem_route::routed_cudaMalloc((void**) &dres, NE * 4));
     std::vector<int32_t> res(NE);
     for (int i = 0; i < NE; ++i) res[i] = i;
     CK(cudaMemcpy(dres, res.data(), NE * 4, cudaMemcpyHostToDevice));
     uint32_t* hseq;
-    CK(cudaHostAlloc((void**) &hseq, 64, cudaHostAllocMapped | cudaHostAllocPortable));
+    CK(strata::mem_route::routed_cudaHostAlloc((void**) &hseq, 64, cudaHostAllocMapped | cudaHostAllocPortable));
     *hseq = 0;
     uint32_t* dseq;
     CK(cudaHostGetDevicePointer((void**) &dseq, hseq, 0));
     int* dz;
-    CK(cudaMalloc((void**) &dz, 16));
+    CK(strata::mem_route::routed_cudaMalloc((void**) &dz, 16));
     CK(cudaMemset(dz, 0, 16));
     cudaStream_t s;
     CK(cudaStreamCreate(&s));
@@ -82,11 +83,11 @@ int main(int argc, char** argv) {
             for (auto& v : xs) v = nd(rng);
             uint16_t* dwp;
             float *dxp, *dyp;
-            CK(cudaMalloc((void**) &dwp, wh.size() * 2));
+            CK(strata::mem_route::routed_cudaMalloc((void**) &dwp, wh.size() * 2));
             CK(cudaMemcpy(dwp, wh.data(), wh.size() * 2, cudaMemcpyHostToDevice));
-            CK(cudaMalloc((void**) &dxp, xs.size() * 4));
+            CK(strata::mem_route::routed_cudaMalloc((void**) &dxp, xs.size() * 4));
             CK(cudaMemcpy(dxp, xs.data(), xs.size() * 4, cudaMemcpyHostToDevice));
-            CK(cudaMalloc((void**) &dyp, (size_t) 8 * no * 4));
+            CK(strata::mem_route::routed_cudaMalloc((void**) &dyp, (size_t) 8 * no * 4));
             for (int tk = 1; tk <= 8; ++tk) {
                 CK(cudaMemset(dyp, 0xff, (size_t) 8 * no * 4));
                 K::bf16_gemv_fp32_mmvf_multi(dxp, ni, dwp, dyp, no, ni, no, tk, s);
@@ -97,7 +98,7 @@ int main(int argc, char** argv) {
                 for (size_t b = 0; b < yh.size() * 4; ++b) h = (h ^ ((const unsigned char*) yh.data())[b]) * 1099511628211ull;
                 std::printf("PARITY n_in %d n_out %d T %d hash %016llx\n", ni, no, tk, h);
             }
-            cudaFree(dwp); cudaFree(dxp); cudaFree(dyp);
+            strata::mem_route::routed_cudaFree(dwp); strata::mem_route::routed_cudaFree(dxp); strata::mem_route::routed_cudaFree(dyp);
         }
     }
     cudaEvent_t e0, e1;
@@ -110,7 +111,7 @@ int main(int argc, char** argv) {
             const int no = outs[si], ni = ins[si];
             std::vector<uint16_t*> dws(L);
             for (int l = 0; l < L; ++l) {
-                CK(cudaMalloc((void**) &dws[l], (size_t) no * ni * 2));
+                CK(strata::mem_route::routed_cudaMalloc((void**) &dws[l], (size_t) no * ni * 2));
                 CK(cudaMemcpy(dws[l], w.data(), (size_t) no * ni * 2 < w.size() * 2 ? (size_t) no * ni * 2 : w.size() * 2, cudaMemcpyHostToDevice));
             }
             for (int tk : {1, 2, 3, 4, 6}) {
@@ -137,7 +138,7 @@ int main(int argc, char** argv) {
                 cudaGraphExecDestroy(ge);
                 cudaGraphDestroy(g);
             }
-            for (int l = 0; l < L; ++l) cudaFree(dws[l]);
+            for (int l = 0; l < L; ++l) strata::mem_route::routed_cudaFree(dws[l]);
         }
     }
     // mode bits: 1 mmvf, 2 route, 4 doorbell, 8 an empty kernel per layer (the node floor)

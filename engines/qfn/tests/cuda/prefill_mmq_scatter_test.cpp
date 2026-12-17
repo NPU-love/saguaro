@@ -5,6 +5,7 @@
 // token and token counts that are not multiples of anything.  --bench: both at 2K, 8K and 32K tokens.
 // Also SAGUARO_MMQ_SWIGLU_Q8's fused kernel (mmq::swiglu_quantize) against swiglu / swiglu_scaled + quantize: the same
 // q8_1 bytes for the down product's activations (n_ff 640, split / interleaved / scaled gate-up rows), every layout.
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 
 #include "ggml.h"
@@ -30,8 +31,8 @@ void ck(cudaError_t e, const char* what) {
 
 struct Dev {
     void* p = nullptr;
-    explicit Dev(size_t n) { ck(cudaMalloc(&p, n), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t n) { ck(strata::mem_route::routed_cudaMalloc(&p, n), "cudaMalloc"); }
+    ~Dev() { strata::mem_route::routed_cudaFree(p); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
 };

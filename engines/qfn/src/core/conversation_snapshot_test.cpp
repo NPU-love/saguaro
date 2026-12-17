@@ -1,3 +1,4 @@
+#include "strata/core/mem_route.hpp"
 #include "strata/core/conversation_snapshot.hpp"
 #include "strata/core/conversation_file.hpp"
 #include "strata/kernels/f16_bits.hpp"
@@ -39,13 +40,13 @@ struct Fixture {
         if (!n) return;
         void* raw = nullptr;
         if (pinned) {
-            cuda_check(cudaHostAlloc(&raw, n, cudaHostAllocMapped));
+            cuda_check(strata::mem_route::routed_cudaHostAlloc(&raw, n, cudaHostAllocMapped));
             host.push_back(raw);
             void* mapped = nullptr;
             cuda_check(cudaHostGetDevicePointer(&mapped, raw, 0));
             p = static_cast<T*>(mapped);
         } else {
-            cuda_check(cudaMalloc(&raw, n)); device.push_back(raw); p = static_cast<T*>(raw);
+            cuda_check(strata::mem_route::routed_cudaMalloc(&raw, n)); device.push_back(raw); p = static_cast<T*>(raw);
         }
     }
     // idx16: SAGUARO_IDX_FP16's layout, the pooled keys as fp16 bits (2 bytes a key)
@@ -108,7 +109,7 @@ struct Fixture {
                 cuda_check(cudaMemset(static_cast<uint8_t*>(sources[i])+offset, salt, sizes[i]-offset));
         }
     }
-    ~Fixture() { for (void* p:device) cudaFree(p); for (void* p:host) cudaFreeHost(p); }
+    ~Fixture() { for (void* p:device) strata::mem_route::routed_cudaFree(p); for (void* p:host) strata::mem_route::routed_cudaFreeHost(p); }
 };
 bool equal(const ConversationKv& a,const ConversationKv& b) {
     return a.k==b.k && a.v==b.v && a.k_scale==b.k_scale && a.v_scale==b.v_scale && a.pooled==b.pooled;

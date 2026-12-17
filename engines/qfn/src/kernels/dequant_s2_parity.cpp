@@ -6,6 +6,7 @@
 // decodes to the same values on every block of the artifact.  So this compares "GPU canonical decode" against
 // "CPU decode already proven equal to ggml", and a fault in either the canonicaliser or the kernel shows up
 // here.  A parity test whose two sides were written together would show neither.
+#include "strata/core/mem_route.hpp"
 #include "strata/artifact/dequant.hpp"
 #include "strata/kernels/dequant_s2.hpp"
 
@@ -80,9 +81,9 @@ int main(int argc, char** argv) {
 
     uint8_t* d_codes = nullptr;
     float *d_scales = nullptr, *d_out = nullptr;
-    check(cudaMalloc(&d_codes, codes.size()), "cudaMalloc codes");
-    check(cudaMalloc(&d_scales, scales.size() * sizeof(float)), "cudaMalloc scales");
-    check(cudaMalloc(&d_out, cpu.size() * sizeof(float)), "cudaMalloc out");
+    check(strata::mem_route::routed_cudaMalloc(&d_codes, codes.size()), "cudaMalloc codes");
+    check(strata::mem_route::routed_cudaMalloc(&d_scales, scales.size() * sizeof(float)), "cudaMalloc scales");
+    check(strata::mem_route::routed_cudaMalloc(&d_out, cpu.size() * sizeof(float)), "cudaMalloc out");
     check(cudaMemcpy(d_codes, codes.data(), codes.size(), cudaMemcpyHostToDevice), "copy codes");
     check(cudaMemcpy(d_scales, scales.data(), scales.size() * sizeof(float), cudaMemcpyHostToDevice),
           "copy scales");
@@ -136,8 +137,8 @@ int main(int argc, char** argv) {
     std::printf("  bit-exact against the scalar dequantizer that dequant_xcheck proved equal to ggml\n");
     if (selftest) std::printf("dequant_s2_parity OK\n");
 
-    cudaFree(d_codes);
-    cudaFree(d_scales);
-    cudaFree(d_out);
+    strata::mem_route::routed_cudaFree(d_codes);
+    strata::mem_route::routed_cudaFree(d_scales);
+    strata::mem_route::routed_cudaFree(d_out);
     return 0;
 }

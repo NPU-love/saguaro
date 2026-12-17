@@ -1,4 +1,5 @@
 // src/core/device.cu - P2.S1: the CUDA side of the runtime core.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/device.hpp"
 
 #include <cuda_runtime.h>
@@ -244,7 +245,7 @@ IDXGIAdapter3* budget_adapter(int device) {
 // error, and a failure of the retry, are returned as they are (a real failure is never retried).
 static hipError_t first_mem_get_info(size_t* free_bytes, size_t* total_bytes) {
     static std::atomic<bool> warmed{false}, retried{false};
-    if (!warmed.exchange(true)) (void) hipFree(nullptr);
+    if (!warmed.exchange(true)) (void) strata::mem_route::routed_hipFree(nullptr);
     hipError_t e = hipMemGetInfo(free_bytes, total_bytes);
     if (e == hipErrorInvalidValue && !retried.exchange(true)) {
         (void) hipGetLastError();
@@ -399,7 +400,10 @@ DeviceArena::DeviceArena(uint64_t bytes, int ordinal, bool poison)
     check(cudaSetDevice(ordinal), "cudaSetDevice");
     // One allocation for the whole region.  cudaMalloc of a large block is the thing that can fail late, so it
     // happens once, here, before anything depends on it.
-    check(cudaMalloc(&base_, (size_t) bytes), "cudaMalloc");
+    {   // p2-route-allocs (MEM-1): the DeviceArena is step scratch (P3 folds it into the Ledger's device arena)
+        strata::mem_route::Scope scratch_scope{strata::mem_route::Owner::scratch};
+        check(strata::mem_route::routed_cudaMalloc(&base_, (size_t) bytes), "cudaMalloc");
+    }
 #if defined(SAGUARO_GPU_METAL)   // unified memory: the CPU writes the pattern through the allocation's CPU view
     if (poison_) {
         uint32_t* h = (uint32_t*) strata::gpu::host_view(base_);
@@ -424,7 +428,7 @@ DeviceArena::DeviceArena(uint64_t bytes, int ordinal, bool poison)
 }
 
 DeviceArena::~DeviceArena() {
-    if (base_) cudaFree(base_);          // best effort: a destructor must not throw
+    if (base_) strata::mem_route::routed_cudaFree(base_);          // best effort: a destructor must not throw
 }
 
 void* DeviceArena::alloc(uint64_t bytes, uint64_t align) {

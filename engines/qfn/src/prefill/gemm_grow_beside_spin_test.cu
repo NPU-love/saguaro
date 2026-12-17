@@ -14,6 +14,7 @@
 // the pre-fix grow (cudaFree) blocking, --grow an unreserved grow, --lazy a first-use module load under
 // CUDA_MODULE_LOADING=LAZY blocking (the engine loads every module at start; T4, CUDA 13.1).
 // Exit 0 pass, 1 fail, 77 skip (a card whose BF16 products take no conversion buffer).
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/gemm.hpp"
 
 #include <cuda_runtime.h>
@@ -43,7 +44,7 @@ bool beside_spinner(strata::prefill::Gemm& gemm, cudaStream_t st, int64_t T, int
                     const uint16_t* W, float* Y, const char* what) {
     unsigned* h_word = nullptr;
     unsigned* d_word = nullptr;
-    if (!ok_or(cudaHostAlloc((void**) &h_word, 64, cudaHostAllocMapped), "mapped word") ||
+    if (!ok_or(strata::mem_route::routed_cudaHostAlloc((void**) &h_word, 64, cudaHostAllocMapped), "mapped word") ||
         !ok_or(cudaHostGetDevicePointer((void**) &d_word, h_word, 0), "mapped word pointer"))
         return false;
     *(volatile unsigned*) h_word = 0;
@@ -68,7 +69,7 @@ bool beside_spinner(strata::prefill::Gemm& gemm, cudaStream_t st, int64_t T, int
     reader.join();
     cudaStreamSynchronize(spin);
     cudaStreamDestroy(spin);
-    cudaFreeHost(h_word);
+    strata::mem_route::routed_cudaFreeHost(h_word);
     std::printf("%s: %s (T %lld, %zu buffer(s) retired)\n", what,
                 finished ? "finished beside the spinner" : "FAIL - waited for the spinner (a device-wide sync)",
                 (long long) T, gemm.retired_count());
@@ -82,18 +83,18 @@ bool beside_spinner(strata::prefill::Gemm& gemm, cudaStream_t st, int64_t T, int
 bool old_grow_beside_spinner() {
     unsigned* h_word = nullptr;
     unsigned* d_word = nullptr;
-    cudaHostAlloc((void**) &h_word, 64, cudaHostAllocMapped);
+    strata::mem_route::routed_cudaHostAlloc((void**) &h_word, 64, cudaHostAllocMapped);
     cudaHostGetDevicePointer((void**) &d_word, h_word, 0);
     *(volatile unsigned*) h_word = 0;
     void* buf = nullptr;
-    cudaMalloc(&buf, 1 << 20);
+    strata::mem_route::routed_cudaMalloc(&buf, 1 << 20);
     cudaStream_t spin = nullptr;
     cudaStreamCreateWithFlags(&spin, cudaStreamNonBlocking);
     spin_until<<<1, 32, 0, spin>>>(d_word, 1);
     std::atomic<bool> done{false};
     std::thread t([&] {
-        cudaFree(buf);                    // the old grow: free the outgrown buffer ...
-        cudaMalloc(&buf, 2 << 20);        // ... and take the larger one
+        strata::mem_route::routed_cudaFree(buf);                    // the old grow: free the outgrown buffer ...
+        strata::mem_route::routed_cudaMalloc(&buf, 2 << 20);        // ... and take the larger one
         done.store(true);
     });
     const auto t0 = std::chrono::steady_clock::now();
@@ -123,8 +124,8 @@ int main(int argc, char** argv) {
     constexpr int64_t kT = 4096, kN = 512, kK = 2048;
     uint16_t *X = nullptr, *W = nullptr;
     float* Y = nullptr;
-    if (!ok_or(cudaMalloc((void**) &X, kT * kK * 2), "X") || !ok_or(cudaMalloc((void**) &W, kN * kK * 2), "W") ||
-        !ok_or(cudaMalloc((void**) &Y, kT * kN * 4), "Y"))
+    if (!ok_or(strata::mem_route::routed_cudaMalloc((void**) &X, kT * kK * 2), "X") || !ok_or(strata::mem_route::routed_cudaMalloc((void**) &W, kN * kK * 2), "W") ||
+        !ok_or(strata::mem_route::routed_cudaMalloc((void**) &Y, kT * kN * 4), "Y"))
         return 1;
     cudaMemset(X, 0, kT * kK * 2);
     cudaMemset(W, 0, kN * kK * 2);
@@ -193,9 +194,9 @@ int main(int argc, char** argv) {
                                                          : "FAIL - not counted / not retired");
         pass = counted && gemm.retired_count() == 0 && pass;
     }
-    cudaFree(X);
-    cudaFree(W);
-    cudaFree(Y);
+    strata::mem_route::routed_cudaFree(X);
+    strata::mem_route::routed_cudaFree(W);
+    strata::mem_route::routed_cudaFree(Y);
     std::printf("gemm_grow_beside_spin_test (cc %d.%d): %s\n", maj, min, pass ? "PASS" : "FAIL");
     return pass ? 0 : 1;
 }

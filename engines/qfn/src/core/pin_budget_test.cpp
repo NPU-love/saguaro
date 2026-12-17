@@ -1,5 +1,6 @@
 // pin_budget_test: the pinned-memory headroom (include/strata/core/pin_budget.hpp) with the simulated ceiling.
 // Needs a GPU for the pinned calls; without one it prints SKIP and passes.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/pin_budget.hpp"
 
 #include <cstdio>
@@ -23,7 +24,7 @@ int main() {
     SETENV("SAGUARO_TEST_PIN_BUDGET_MIB", "100");
     SETENV("SAGUARO_PIN_RESERVE_MIB", "32");   // soft 32 MiB, hard 64 MiB (a quarter of 32 is below the 64 MiB floor)
     using namespace strata::core;
-    if (cudaFree(0) != cudaSuccess) {
+    if (strata::mem_route::routed_cudaFree(0) != cudaSuccess) {
         std::printf("pin_budget_test: SKIP (no GPU)\n");
         return 0;
     }

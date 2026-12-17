@@ -9,6 +9,7 @@
 //
 // Measured against a SERIAL baseline in the same process, because the interesting quantity is the ratio and
 // not the absolute figure - and L6 established that absolute figures on this machine move by 20%.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/pinned.hpp"
 #include "strata/kernels/s_gemv.hpp"
 
@@ -86,12 +87,12 @@ int main(int argc, char** argv) {
 
     // device side: double buffered codes, plus x / scales / y
     uint8_t* d_codes[2] = {nullptr, nullptr};
-    for (int b = 0; b < 2; ++b) check(cudaMalloc(&d_codes[b], role_codes), "cudaMalloc codes");
+    for (int b = 0; b < 2; ++b) check(strata::mem_route::routed_cudaMalloc(&d_codes[b], role_codes), "cudaMalloc codes");
     uint16_t* d_x = nullptr;
     float *d_scales = nullptr, *d_y = nullptr;
-    check(cudaMalloc(&d_x, n_in * sizeof(uint16_t)), "cudaMalloc x");
-    check(cudaMalloc(&d_scales, (size_t) n_out * (n_in / 64) * sizeof(float)), "cudaMalloc scales");
-    check(cudaMalloc(&d_y, n_out * sizeof(float)), "cudaMalloc y");
+    check(strata::mem_route::routed_cudaMalloc(&d_x, n_in * sizeof(uint16_t)), "cudaMalloc x");
+    check(strata::mem_route::routed_cudaMalloc(&d_scales, (size_t) n_out * (n_in / 64) * sizeof(float)), "cudaMalloc scales");
+    check(strata::mem_route::routed_cudaMalloc(&d_y, n_out * sizeof(float)), "cudaMalloc y");
     std::vector<uint16_t> hx((size_t) n_in, 0x3C00);
     std::vector<float> hs((size_t) n_out * (size_t) (n_in / 64), 0.001f);
     check(cudaMemcpy(d_x, hx.data(), hx.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "copy x");
@@ -157,12 +158,12 @@ int main(int argc, char** argv) {
                 "      stream rather than %d.\n", experts);
 
     for (int b = 0; b < 2; ++b) {
-        cudaFree(d_codes[b]);
+        strata::mem_route::routed_cudaFree(d_codes[b]);
         cudaEventDestroy(ev[b]);
     }
-    cudaFree(d_x);
-    cudaFree(d_scales);
-    cudaFree(d_y);
+    strata::mem_route::routed_cudaFree(d_x);
+    strata::mem_route::routed_cudaFree(d_scales);
+    strata::mem_route::routed_cudaFree(d_y);
     cudaStreamDestroy(s_copy);
     cudaStreamDestroy(s_comp);
     return 0;

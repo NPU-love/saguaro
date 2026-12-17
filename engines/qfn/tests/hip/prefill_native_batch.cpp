@@ -1,6 +1,7 @@
 // Focused parity for the opt-in native QSA append and native embedding gather
 // selectively ported from q8atnight/Strata PR #108
 // (acd487233c0bbe2217a6881c5bb43f8a283b0de5).
+#include "strata/core/mem_route.hpp"
 #include <cuda_runtime.h>
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/native_qsa_indexer.hpp"
@@ -35,17 +36,17 @@ struct IndexState {
 };
 
 bool alloc_state(IndexState& s, int64_t max_cells) {
-    CHECK(cudaMalloc((void**) &s.tail, (BLOCK - 1) * IDX * sizeof(float)));
-    CHECK(cudaMalloc((void**) &s.dead, IDX * sizeof(float)));
-    CHECK(cudaMalloc((void**) &s.pooled, (size_t) (max_cells / BLOCK + 1) * IDX * sizeof(float)));
-    CHECK(cudaMalloc((void**) &s.block_pos, sizeof(int32_t)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &s.tail, (BLOCK - 1) * IDX * sizeof(float)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &s.dead, IDX * sizeof(float)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &s.pooled, (size_t) (max_cells / BLOCK + 1) * IDX * sizeof(float)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &s.block_pos, sizeof(int32_t)));
     return true;
 }
 void free_state(IndexState& s) {
-    if (s.tail) cudaFree(s.tail);
-    if (s.dead) cudaFree(s.dead);
-    if (s.pooled) cudaFree(s.pooled);
-    if (s.block_pos) cudaFree(s.block_pos);
+    if (s.tail) strata::mem_route::routed_cudaFree(s.tail);
+    if (s.dead) strata::mem_route::routed_cudaFree(s.dead);
+    if (s.pooled) strata::mem_route::routed_cudaFree(s.pooled);
+    if (s.block_pos) strata::mem_route::routed_cudaFree(s.block_pos);
     s = {};
 }
 bool upload_state(const IndexState& s, int64_t max_cells) {
@@ -69,9 +70,9 @@ bool qsa_case(cudaStream_t stream, int64_t max_cells, int64_t pos0, int64_t T, s
 
     float *raw_d = nullptr, *gamma_d = nullptr;
     int32_t* pos_d = nullptr;
-    CHECK(cudaMalloc((void**) &raw_d, raw.size() * sizeof(float)));
-    CHECK(cudaMalloc((void**) &gamma_d, gamma.size() * sizeof(float)));
-    CHECK(cudaMalloc((void**) &pos_d, sizeof(int32_t)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &raw_d, raw.size() * sizeof(float)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &gamma_d, gamma.size() * sizeof(float)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &pos_d, sizeof(int32_t)));
     CHECK(cudaMemcpyAsync(raw_d, raw.data(), raw.size() * sizeof(float), cudaMemcpyHostToDevice, stream));
     CHECK(cudaMemcpyAsync(gamma_d, gamma.data(), gamma.size() * sizeof(float), cudaMemcpyHostToDevice, stream));
 
@@ -120,7 +121,7 @@ bool qsa_case(cudaStream_t stream, int64_t max_cells, int64_t pos0, int64_t T, s
                             (long long) max_cells, (long long) pos0, (long long) T);
 
     free_state(serial); free_state(batched);
-    CHECK(cudaFree(raw_d)); CHECK(cudaFree(gamma_d)); CHECK(cudaFree(pos_d));
+    CHECK(strata::mem_route::routed_cudaFree(raw_d)); CHECK(strata::mem_route::routed_cudaFree(gamma_d)); CHECK(strata::mem_route::routed_cudaFree(pos_d));
     return same;
 }
 
@@ -133,9 +134,9 @@ bool qsa_chunks_case(cudaStream_t stream, std::mt19937& rng, int64_t max_cells,
     for (float& x : gamma) x = 0.5f + 0.5f * std::fabs(dist(rng));
     float *raw_d = nullptr, *gamma_d = nullptr;
     int32_t* pos_d = nullptr;
-    CHECK(cudaMalloc((void**) &raw_d, raw.size() * sizeof(float)));
-    CHECK(cudaMalloc((void**) &gamma_d, gamma.size() * sizeof(float)));
-    CHECK(cudaMalloc((void**) &pos_d, sizeof(int32_t)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &raw_d, raw.size() * sizeof(float)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &gamma_d, gamma.size() * sizeof(float)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &pos_d, sizeof(int32_t)));
     CHECK(cudaMemcpyAsync(raw_d, raw.data(), raw.size() * sizeof(float), cudaMemcpyHostToDevice, stream));
     CHECK(cudaMemcpyAsync(gamma_d, gamma.data(), gamma.size() * sizeof(float), cudaMemcpyHostToDevice, stream));
     IndexState serial, chunked;
@@ -173,7 +174,7 @@ bool qsa_chunks_case(cudaStream_t stream, std::mt19937& rng, int64_t max_cells,
     if (!same) std::fprintf(stderr, "QSA consecutive chunk parity mismatch %lld+%lld, capacity=%lld\n",
                             (long long) first, (long long) second, (long long) max_cells);
     free_state(serial); free_state(chunked);
-    CHECK(cudaFree(raw_d)); CHECK(cudaFree(gamma_d)); CHECK(cudaFree(pos_d));
+    CHECK(strata::mem_route::routed_cudaFree(raw_d)); CHECK(strata::mem_route::routed_cudaFree(gamma_d)); CHECK(strata::mem_route::routed_cudaFree(pos_d));
     return same;
 }
 
@@ -187,7 +188,7 @@ bool embed_case(cudaStream_t stream, int type, int64_t T) {
         return false;
     }
     void* host_table = nullptr;
-    CHECK(cudaHostAlloc(&host_table, table_bytes, cudaHostAllocMapped | cudaHostAllocPortable));
+    CHECK(strata::mem_route::routed_cudaHostAlloc(&host_table, table_bytes, cudaHostAllocMapped | cudaHostAllocPortable));
     auto* table_bytes_u8 = (uint8_t*) host_table;
     std::memset(table_bytes_u8, 0, table_bytes);
     // Both test formats begin with a finite fp16 scale; the remaining packed code bits are all legal values.
@@ -223,9 +224,9 @@ bool embed_case(cudaStream_t stream, int type, int64_t T) {
 
     float *batched = nullptr, *serial = nullptr;
     int32_t* ids_d = nullptr;
-    CHECK(cudaMalloc((void**) &batched, (size_t) T * EMB * sizeof(float)));
-    CHECK(cudaMalloc((void**) &serial, (size_t) T * EMB * sizeof(float)));
-    CHECK(cudaMalloc((void**) &ids_d, (size_t) T * sizeof(int32_t)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &batched, (size_t) T * EMB * sizeof(float)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &serial, (size_t) T * EMB * sizeof(float)));
+    CHECK(strata::mem_route::routed_cudaMalloc((void**) &ids_d, (size_t) T * sizeof(int32_t)));
     CHECK(cudaMemcpyAsync(ids_d, ids.data(), (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, stream));
     strata::kernels::iq_embed_rows(type, table_dev, row_bytes, ids_d, T, EMB, batched, stream);
     for (int64_t t = 0; t < T; ++t) if (!image_rows[(size_t) t])
@@ -261,8 +262,8 @@ bool embed_case(cudaStream_t stream, int type, int64_t T) {
     if (T > 3 && (!image_rows[1] || !image_rows[3] || ids[1] != 0 || ids[3] != 0)) same = false;
     if (!same) std::fprintf(stderr, "NativeEmbed image placeholder sanitization mismatch type=%d T=%lld\n",
                             type, (long long) T);
-    CHECK(cudaFree(batched)); CHECK(cudaFree(serial)); CHECK(cudaFree(ids_d));
-    CHECK(cudaFreeHost(host_table));
+    CHECK(strata::mem_route::routed_cudaFree(batched)); CHECK(strata::mem_route::routed_cudaFree(serial)); CHECK(strata::mem_route::routed_cudaFree(ids_d));
+    CHECK(strata::mem_route::routed_cudaFreeHost(host_table));
     return same;
 }
 

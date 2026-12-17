@@ -2,6 +2,7 @@
 // f16() and bf16() (its weights BF16, its activations the FP16 image) write FP16 into Y's own rows and widen them in
 // place; the columns past N must stay untouched and a beta = 1 call must keep the ordinary FP32 path.  The tolerance
 // is FP16's: one rounding of each output.
+#include "strata/core/mem_route.hpp"
 #include <hip/hip_runtime.h>
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_fp16.h>
@@ -20,8 +21,8 @@
 
 struct Buffer {
     void* p = nullptr;
-    explicit Buffer(size_t bytes) { CHECK(hipMalloc(&p, bytes)); }
-    ~Buffer() { if (p) (void) hipFree(p); }
+    explicit Buffer(size_t bytes) { CHECK(strata::mem_route::routed_hipMalloc(&p, bytes)); }
+    ~Buffer() { if (p) (void) strata::mem_route::routed_hipFree(p); }
 };
 
 // bf16_w: the weights are BF16 (the bf16() entry); the activations are always the FP16 image on this path.

@@ -14,6 +14,7 @@
 //   2. THE SCALAR GATE.  `ffn_gate_inp_shexp` is (n_embd,) and yields ONE value per token; the two rival
 //      readings are a per-dimension elementwise gate and a per-expert gate.  The elementwise reading is
 //      checked the same way - it is computed and required to differ.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/bf16_bits.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/kernels/quantize_act.hpp"
@@ -196,17 +197,17 @@ int main(int argc, char** argv) {
     uint16_t *d_xb = nullptr, *d_ginpb = nullptr;
     uint8_t *d_gc = nullptr, *d_uc = nullptr, *d_dc = nullptr;
     float *d_gs = nullptr, *d_us = nullptr, *d_ds = nullptr, *d_ginp = nullptr, *d_out = nullptr;
-    check(cudaMalloc(&d_x, hx.size() * sizeof(uint16_t)), "m x");
-    check(cudaMalloc(&d_gc, gc.size()), "m gc");
-    check(cudaMalloc(&d_uc, uc.size()), "m uc");
-    check(cudaMalloc(&d_dc, dc.size()), "m dc");
-    check(cudaMalloc(&d_gs, gs.size() * sizeof(float)), "m gs");
-    check(cudaMalloc(&d_us, us.size() * sizeof(float)), "m us");
-    check(cudaMalloc(&d_ds, ds.size() * sizeof(float)), "m ds");
-    check(cudaMalloc(&d_ginp, ginp.size() * sizeof(float)), "m ginp");
-    check(cudaMalloc(&d_xb, hx_bf16.size() * sizeof(uint16_t)), "m xb");
-    check(cudaMalloc(&d_ginpb, hginp_bf16.size() * sizeof(uint16_t)), "m ginpb");
-    check(cudaMalloc(&d_out, (size_t) n_embd * sizeof(float)), "m out");
+    check(strata::mem_route::routed_cudaMalloc(&d_x, hx.size() * sizeof(uint16_t)), "m x");
+    check(strata::mem_route::routed_cudaMalloc(&d_gc, gc.size()), "m gc");
+    check(strata::mem_route::routed_cudaMalloc(&d_uc, uc.size()), "m uc");
+    check(strata::mem_route::routed_cudaMalloc(&d_dc, dc.size()), "m dc");
+    check(strata::mem_route::routed_cudaMalloc(&d_gs, gs.size() * sizeof(float)), "m gs");
+    check(strata::mem_route::routed_cudaMalloc(&d_us, us.size() * sizeof(float)), "m us");
+    check(strata::mem_route::routed_cudaMalloc(&d_ds, ds.size() * sizeof(float)), "m ds");
+    check(strata::mem_route::routed_cudaMalloc(&d_ginp, ginp.size() * sizeof(float)), "m ginp");
+    check(strata::mem_route::routed_cudaMalloc(&d_xb, hx_bf16.size() * sizeof(uint16_t)), "m xb");
+    check(strata::mem_route::routed_cudaMalloc(&d_ginpb, hginp_bf16.size() * sizeof(uint16_t)), "m ginpb");
+    check(strata::mem_route::routed_cudaMalloc(&d_out, (size_t) n_embd * sizeof(float)), "m out");
     check(cudaMemcpy(d_x, hx.data(), hx.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "c x");
     check(cudaMemcpy(d_gc, gc.data(), gc.size(), cudaMemcpyHostToDevice), "c gc");
     check(cudaMemcpy(d_uc, uc.data(), uc.size(), cudaMemcpyHostToDevice), "c uc");
@@ -228,19 +229,19 @@ int main(int argc, char** argv) {
     {
         float* d_xf = nullptr;
         uint8_t* d_x0 = nullptr;
-        check(cudaMalloc(&d_xf, (size_t) n_embd * 4), "xf");
-        check(cudaMalloc(&d_x0, hx0.size()), "x0");
+        check(strata::mem_route::routed_cudaMalloc(&d_xf, (size_t) n_embd * 4), "xf");
+        check(strata::mem_route::routed_cudaMalloc(&d_x0, hx0.size()), "x0");
         check(cudaMemcpy(d_xf, fx.data(), (size_t) n_embd * 4, cudaMemcpyHostToDevice), "cxf");
         strata::kernels::quantize_q8_0(d_xf, d_x0, n_embd, nullptr);
         check(cudaMemcpy(hx0.data(), d_x0, hx0.size(), cudaMemcpyDeviceToHost), "cx0");
         d_x_used = d_x0;
-        cudaFree(d_xf);
+        strata::mem_route::routed_cudaFree(d_xf);
     }
     // THE SCRATCH IS THE CALLER'S NOW.  It used to be four `cudaMalloc`s inside the kernel - illegal during
     // stream capture AND a token-path allocation that P2.T10 forbids.  The fixture owns it here, exactly as the
     // layer does, so the test exercises the real contract instead of a private one.
     float* d_scratch = nullptr;
-    check(cudaMalloc(&d_scratch, strata::kernels::shared_expert_scratch_bytes(n_ff)), "m scratch");
+    check(strata::mem_route::routed_cudaMalloc(&d_scratch, strata::kernels::shared_expert_scratch_bytes(n_ff)), "m scratch");
     strata::kernels::shared_expert(d_x_used, nullptr, d_xb, f, d_gc, d_gs, nullptr, f, d_uc, d_us, nullptr, f,
                                    d_dc, d_ds, nullptr, d_ginpb, d_scratch, d_out, n_embd, n_ff, tpr, nullptr);
     std::vector<float> got((size_t) n_embd);
@@ -340,7 +341,7 @@ int main(int argc, char** argv) {
         std::vector<uint16_t> witness_bf16((size_t) n_embd, 0);
         witness_bf16[0] = bf16_from_f32(witness[0]);
         float* d_witness = nullptr;
-        check(cudaMalloc(&d_witness, witness.size() * sizeof(float)), "native shared x");
+        check(strata::mem_route::routed_cudaMalloc(&d_witness, witness.size() * sizeof(float)), "native shared x");
         check(cudaMemcpy(d_witness, witness.data(), witness.size() * sizeof(float), cudaMemcpyHostToDevice), "native shared upload x");
         auto run = [&](void* stream, const float* x_float = nullptr) {
             shared_expert(d_x_used, nullptr, d_xb, f, d_gc, d_gs, nullptr, f, d_uc, d_us, nullptr, f,
@@ -399,7 +400,7 @@ int main(int argc, char** argv) {
         const bool restored = std::memcmp(got.data(), replay.data(), got.size() * sizeof(float)) == 0;
         std::printf("  restored shared default: %s\n", restored ? "byte-identical" : "FAIL");
         if (!restored) ++bad;
-        cudaFree(d_witness);
+        strata::mem_route::routed_cudaFree(d_witness);
     }
 
     // ================= moe_combine: the two readings it exists to pin =================
@@ -439,10 +440,10 @@ int main(int argc, char** argv) {
         const std::vector<float> want = ref(true, false);
 
         float *d_p = nullptr, *d_w = nullptr, *d_s = nullptr, *d_y = nullptr;
-        check(cudaMalloc(&d_p, parts.size() * 4), "mc p");
-        check(cudaMalloc(&d_w, w.size() * 4), "mc w");
-        check(cudaMalloc(&d_s, shared.size() * 4), "mc s");
-        check(cudaMalloc(&d_y, (size_t) n_embd2 * 4), "mc y");
+        check(strata::mem_route::routed_cudaMalloc(&d_p, parts.size() * 4), "mc p");
+        check(strata::mem_route::routed_cudaMalloc(&d_w, w.size() * 4), "mc w");
+        check(strata::mem_route::routed_cudaMalloc(&d_s, shared.size() * 4), "mc s");
+        check(strata::mem_route::routed_cudaMalloc(&d_y, (size_t) n_embd2 * 4), "mc y");
         check(cudaMemcpy(d_p, parts.data(), parts.size() * 4, cudaMemcpyHostToDevice), "mc cp");
         check(cudaMemcpy(d_w, w.data(), w.size() * 4, cudaMemcpyHostToDevice), "mc cw");
         check(cudaMemcpy(d_s, shared.data(), shared.size() * 4, cudaMemcpyHostToDevice), "mc cs");
@@ -473,7 +474,7 @@ int main(int argc, char** argv) {
         std::printf("  %-42s %s (%.2f%% apart - null shared really omits it)\n",
                     "a null `shared` is observable", differs ? "yes" : "*** NO ***", rel_no_shared * 100);
         if (!differs) ++bad;
-        cudaFree(d_p); cudaFree(d_w); cudaFree(d_s); cudaFree(d_y);
+        strata::mem_route::routed_cudaFree(d_p); strata::mem_route::routed_cudaFree(d_w); strata::mem_route::routed_cudaFree(d_s); strata::mem_route::routed_cudaFree(d_y);
     }
 
     std::printf("\nshared_expert: %d failures\n", bad);

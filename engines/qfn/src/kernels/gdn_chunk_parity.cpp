@@ -15,6 +15,7 @@
 // (< 64 tokens) and the output norm are part of what is compared - the recurrence kernels' raw FP32 output for
 // the kernel comparisons (0.1.38's gdn_out_norm_kernel leaves it in place and writes only the FP16 copy), and
 // the norm's FP16 output once against the host reference's normalized values.
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/gdn_chunk.hpp"
 #include "strata/prefill/kernels.hpp"
 
@@ -162,15 +163,15 @@ void run_case(int64_t T, uint64_t seed) {
     float *d_st = nullptr, *d_h = nullptr, *d_g = nullptr, *d_b = nullptr, *d_z = nullptr, *d_ga = nullptr,
           *d_y = nullptr, *d_st0 = nullptr;
     uint16_t* d_y16 = nullptr;
-    check(cudaMalloc(&d_st, st0.size() * 4), "malloc");
-    check(cudaMalloc(&d_st0, st0.size() * 4), "malloc");
-    check(cudaMalloc(&d_h, h.size() * 4), "malloc");
-    check(cudaMalloc(&d_g, gate.size() * 4), "malloc");
-    check(cudaMalloc(&d_b, beta.size() * 4), "malloc");
-    check(cudaMalloc(&d_z, z.size() * 4), "malloc");
-    check(cudaMalloc(&d_ga, gamma.size() * 4), "malloc");
-    check(cudaMalloc(&d_y, y_ref.size() * 4), "malloc");
-    check(cudaMalloc(&d_y16, y_ref.size() * 2), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_st, st0.size() * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_st0, st0.size() * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_h, h.size() * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_g, gate.size() * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_b, beta.size() * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_z, z.size() * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_ga, gamma.size() * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_y, y_ref.size() * 4), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&d_y16, y_ref.size() * 2), "malloc");
     check(cudaMemcpy(d_st0, st0.data(), st0.size() * 4, cudaMemcpyHostToDevice), "H2D");
     check(cudaMemcpy(d_h, h.data(), h.size() * 4, cudaMemcpyHostToDevice), "H2D");
     check(cudaMemcpy(d_g, gate.data(), gate.size() * 4, cudaMemcpyHostToDevice), "H2D");
@@ -246,8 +247,8 @@ void run_case(int64_t T, uint64_t seed) {
     expect("chunked wmma vs host ref (state)", e_s, 3e-4f, 2e0f);
     expect("chunked wmma vs recurrence (state)", e_sc, 3e-4f, 2e0f);
 
-    cudaFree(d_st); cudaFree(d_st0); cudaFree(d_h); cudaFree(d_g); cudaFree(d_b); cudaFree(d_z);
-    cudaFree(d_ga); cudaFree(d_y); cudaFree(d_y16);
+    strata::mem_route::routed_cudaFree(d_st); strata::mem_route::routed_cudaFree(d_st0); strata::mem_route::routed_cudaFree(d_h); strata::mem_route::routed_cudaFree(d_g); strata::mem_route::routed_cudaFree(d_b); strata::mem_route::routed_cudaFree(d_z);
+    strata::mem_route::routed_cudaFree(d_ga); strata::mem_route::routed_cudaFree(d_y); strata::mem_route::routed_cudaFree(d_y16);
 }
 
 }  // namespace

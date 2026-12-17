@@ -10,6 +10,7 @@
 //      f32 instead is a 2^-9 = 1.95e-03 relative change, which is above any 1e-3 tolerance.  An fp16
 //      activation is the rival reading, computed and required to differ, because it is what the engine did
 //      before `docs/activation-contract.md` settled the question and it produces perfectly plausible output.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/bf16_bits.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
 #include "strata/kernels/f16_bits.hpp"
@@ -95,9 +96,9 @@ int main(int argc, char** argv) {
 
         uint16_t *d_x = nullptr, *d_w = nullptr;
         float *d_y = nullptr;
-        check(cudaMalloc(&d_x, x.size() * 2), "x");
-        check(cudaMalloc(&d_w, w.size() * 2), "w");
-        check(cudaMalloc(&d_y, (size_t) s.n_out * 4), "y");
+        check(strata::mem_route::routed_cudaMalloc(&d_x, x.size() * 2), "x");
+        check(strata::mem_route::routed_cudaMalloc(&d_w, w.size() * 2), "w");
+        check(strata::mem_route::routed_cudaMalloc(&d_y, (size_t) s.n_out * 4), "y");
         check(cudaMemcpy(d_x, x.data(), x.size() * 2, cudaMemcpyHostToDevice), "cx");
         check(cudaMemcpy(d_w, w.data(), w.size() * 2, cudaMemcpyHostToDevice), "cw");
 
@@ -138,7 +139,7 @@ int main(int argc, char** argv) {
                         visible ? "yes" : "*** NO ***", r * 100);
             if (!visible) ++bad;
         }
-        cudaFree(d_x); cudaFree(d_w); cudaFree(d_y);
+        strata::mem_route::routed_cudaFree(d_x); strata::mem_route::routed_cudaFree(d_w); strata::mem_route::routed_cudaFree(d_y);
     }
 
     std::printf("\nbf16_gemv: %d failures\n", bad);

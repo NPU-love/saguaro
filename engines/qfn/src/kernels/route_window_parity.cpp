@@ -4,6 +4,7 @@
 // n-token top-k.  Speculative decoding is exact only if a token's route does not depend on how many tokens share
 // its window, so both batched kernels must equal their one-token forms exactly - this checks that on random data
 // shaped like the router (2560 -> 256, top-10) and like the shared-expert gate (2560 -> 1).
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
 #include "strata/kernels/router_top10.hpp"
 
@@ -34,8 +35,8 @@ int main() {
             for (auto& v : w) v = bf16(nd(rng) * 0.05f);
             for (auto& v : x) v = nd(rng);
             uint16_t* dw; float *dx, *dy1, *dyn;
-            ck(cudaMalloc(&dw, w.size() * 2), "w"); ck(cudaMalloc(&dx, x.size() * 4), "x");
-            ck(cudaMalloc(&dy1, (size_t) T * n_out * 4), "y1"); ck(cudaMalloc(&dyn, (size_t) T * n_out * 4), "yn");
+            ck(strata::mem_route::routed_cudaMalloc(&dw, w.size() * 2), "w"); ck(strata::mem_route::routed_cudaMalloc(&dx, x.size() * 4), "x");
+            ck(strata::mem_route::routed_cudaMalloc(&dy1, (size_t) T * n_out * 4), "y1"); ck(strata::mem_route::routed_cudaMalloc(&dyn, (size_t) T * n_out * 4), "yn");
             ck(cudaMemcpy(dw, w.data(), w.size() * 2, cudaMemcpyHostToDevice), "up w");
             ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "up x");
             for (int t = 0; t < T; ++t)
@@ -50,8 +51,8 @@ int main() {
             if (!same) ++bad;
             if (n_out == E) {
                 int *i1, *in_; float *w1, *wn;
-                ck(cudaMalloc(&i1, (size_t) T * K * 4), "i1"); ck(cudaMalloc(&in_, (size_t) T * K * 4), "in");
-                ck(cudaMalloc(&w1, (size_t) T * K * 4), "w1"); ck(cudaMalloc(&wn, (size_t) T * K * 4), "wn");
+                ck(strata::mem_route::routed_cudaMalloc(&i1, (size_t) T * K * 4), "i1"); ck(strata::mem_route::routed_cudaMalloc(&in_, (size_t) T * K * 4), "in");
+                ck(strata::mem_route::routed_cudaMalloc(&w1, (size_t) T * K * 4), "w1"); ck(strata::mem_route::routed_cudaMalloc(&wn, (size_t) T * K * 4), "wn");
                 for (int t = 0; t < T; ++t)
                     strata::kernels::router_top10(dy1 + (size_t) t * E, 1, E, K, i1 + t * K, w1 + t * K, nullptr);
                 strata::kernels::router_top10(dy1, T, E, K, in_, wn, nullptr);
@@ -65,9 +66,9 @@ int main() {
                 const bool s2 = a == b && std::memcmp(fa.data(), fb.data(), fa.size() * 4) == 0;
                 std::printf("  top10 n    T %d            %s\n", T, s2 ? "bit-identical" : "*** DIFFERS ***");
                 if (!s2) ++bad;
-                cudaFree(i1); cudaFree(in_); cudaFree(w1); cudaFree(wn);
+                strata::mem_route::routed_cudaFree(i1); strata::mem_route::routed_cudaFree(in_); strata::mem_route::routed_cudaFree(w1); strata::mem_route::routed_cudaFree(wn);
             }
-            cudaFree(dw); cudaFree(dx); cudaFree(dy1); cudaFree(dyn);
+            strata::mem_route::routed_cudaFree(dw); strata::mem_route::routed_cudaFree(dx); strata::mem_route::routed_cudaFree(dy1); strata::mem_route::routed_cudaFree(dyn);
         }
     }
     std::printf(bad ? "route_window_parity: %d FAILURES\n" : "route_window_parity OK\n", bad);

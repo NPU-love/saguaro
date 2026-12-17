@@ -1,5 +1,6 @@
 // Capacity 262144, live prefill up to the register boundary, and the legacy fallbacks.
 // Compare selected IDs only: unused output padding is not part of the API contract.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_select.hpp"
 #include <cuda_runtime.h>
@@ -43,10 +44,10 @@ bool check(Case c) {
     if (c.mode == 4) active = stride + 1;
     float* ds = nullptr;
     int32_t *dt = nullptr, *da = nullptr, *db = nullptr;
-    ck(cudaMalloc(&ds, scores.size() * sizeof(float)));
-    ck(cudaMalloc(&dt, steps.size() * sizeof(int32_t)));
-    ck(cudaMalloc(&da, (size_t)(c.queries * cap) * sizeof(int32_t)));
-    ck(cudaMalloc(&db, (size_t)(c.queries * cap) * sizeof(int32_t)));
+    ck(strata::mem_route::routed_cudaMalloc(&ds, scores.size() * sizeof(float)));
+    ck(strata::mem_route::routed_cudaMalloc(&dt, steps.size() * sizeof(int32_t)));
+    ck(strata::mem_route::routed_cudaMalloc(&da, (size_t)(c.queries * cap) * sizeof(int32_t)));
+    ck(strata::mem_route::routed_cudaMalloc(&db, (size_t)(c.queries * cap) * sizeof(int32_t)));
     ck(cudaMemcpy(ds, scores.data(), scores.size() * sizeof(float), cudaMemcpyHostToDevice));
     ck(cudaMemcpy(dt, steps.data(), steps.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
     // No bound: the exact capacity-based dispatch used by captured decode.
@@ -66,7 +67,7 @@ bool check(Case c) {
             break;
         }
     }
-    ck(cudaFree(ds)); ck(cudaFree(dt)); ck(cudaFree(da)); ck(cudaFree(db));
+    ck(strata::mem_route::routed_cudaFree(ds)); ck(strata::mem_route::routed_cudaFree(dt)); ck(strata::mem_route::routed_cudaFree(da)); ck(strata::mem_route::routed_cudaFree(db));
     return ok;
 }
 }

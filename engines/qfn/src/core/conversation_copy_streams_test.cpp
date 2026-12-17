@@ -1,6 +1,7 @@
 // The conversation copy streams and events are pooled across threads (#3350, #3470): short-lived threads (the layer
 // split's later stages run each prompt chunk on a fresh std::async thread) must not leave a stream and an event behind
 // each.  Synthetic 4 KiB copies, no model; needs a CUDA device (skips, exit 77, without one).
+#include "strata/core/mem_route.hpp"
 #include "conversation_copy.hpp"
 
 #include <atomic>
@@ -37,7 +38,7 @@ int main() {
     }
     constexpr size_t bytes = 4096;
     void* d = nullptr;
-    check(cudaMalloc(&d, bytes) == cudaSuccess, "device buffer");
+    check(strata::mem_route::routed_cudaMalloc(&d, bytes) == cudaSuccess, "device buffer");
     std::vector<char> h(bytes, 7);
 
     // 0. #2409: what the first copy stream and event of a card cost, on a context that is warm (the buffer above is
@@ -105,15 +106,15 @@ int main() {
             std::thread t([&] {
                 ok = cudaSetDevice(1) == cudaSuccess;
                 void* d1 = nullptr;
-                ok = ok && cudaMalloc(&d1, bytes) == cudaSuccess && one_thread(1, d1, h.data(), bytes);
-                if (d1) cudaFree(d1);
+                ok = ok && strata::mem_route::routed_cudaMalloc(&d1, bytes) == cudaSuccess && one_thread(1, d1, h.data(), bytes);
+                if (d1) strata::mem_route::routed_cudaFree(d1);
             });
             t.join();
             check(ok, "device 1: a short-lived thread's copies succeed");
         }
         check(copy_streams_created() - s2 <= 1, "device 1: 50 sequential threads create at most one stream");
     }
-    cudaFree(d);
+    strata::mem_route::routed_cudaFree(d);
     std::printf("conversation_copy_streams_test: %d checks passed (%ld streams, %ld events created in all)\n", checks,
                 copy_streams_created(), copy_events_created());
     return 0;

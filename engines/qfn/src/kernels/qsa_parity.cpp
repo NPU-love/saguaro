@@ -46,6 +46,7 @@
 //   * the attention against a reference reading the f32 keys: REPORTED and then checked against the phase's
 //     1e-3 for FP16 paths.  That difference is the FP16 CACHE's cost, not the kernel's, and it is kept
 //     separate so a kernel bug cannot hide inside it.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/native_qsa_indexer.hpp"
 #include "strata/kernels/qsa_select.hpp"
@@ -84,12 +85,12 @@ struct Dev {
     T* p = nullptr;
     Dev() = default;
     explicit Dev(size_t n) { alloc(n); }
-    ~Dev() { if (p) cudaFree(p); }
+    ~Dev() { if (p) strata::mem_route::routed_cudaFree(p); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     void alloc(size_t n) {
-        if (p) { cudaFree(p); p = nullptr; }
-        if (n) check(cudaMalloc(&p, n * sizeof(T)), "cudaMalloc");
+        if (p) { strata::mem_route::routed_cudaFree(p); p = nullptr; }
+        if (n) check(strata::mem_route::routed_cudaMalloc(&p, n * sizeof(T)), "cudaMalloc");
     }
     void put(const std::vector<T>& v) {
         if (!p) alloc(v.size());

@@ -1,4 +1,5 @@
 // Byte parity and event ordering for independent pinned-host expert uploads.
+#include "strata/core/mem_route.hpp"
 #include "strata/core/dma_batch.hpp"
 #include <algorithm>
 #include <chrono>
@@ -22,12 +23,12 @@ int main(int argc, char** argv) {
     if (registered) {
         host=(uint8_t*)VirtualAlloc(nullptr,capacity,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
         if (!host) return 3;
-        CK(cudaHostRegister(host,capacity,cudaHostRegisterPortable));
+        CK(strata::mem_route::routed_cudaHostRegister(host,capacity,cudaHostRegisterPortable));
     } else
 #endif
-    CK(cudaMallocHost(&host,capacity));
-    CK(cudaMallocHost(&out,capacity));
-    CK(cudaMalloc(&device,capacity));
+    CK(strata::mem_route::routed_cudaMallocHost(&host,capacity));
+    CK(strata::mem_route::routed_cudaMallocHost(&out,capacity));
+    CK(strata::mem_route::routed_cudaMalloc(&device,capacity));
     for(size_t i=0;i<capacity;++i) host[i]=(uint8_t)((i*17+(i>>8)*31+(i>>17))&255);
     cudaStream_t copy,consume; cudaEvent_t ready;
     CK(cudaStreamCreateWithFlags(&copy,cudaStreamNonBlocking));
@@ -97,11 +98,11 @@ int main(int argc, char** argv) {
         }
     }
     CK(cudaEventDestroy(ready)); CK(cudaStreamDestroy(copy)); CK(cudaStreamDestroy(consume));
-    CK(cudaFree(device));
+    CK(strata::mem_route::routed_cudaFree(device));
 #if defined(_WIN32)
-    if (registered) { CK(cudaHostUnregister(host)); VirtualFree(host,0,MEM_RELEASE); } else
+    if (registered) { CK(strata::mem_route::routed_cudaHostUnregister(host)); VirtualFree(host,0,MEM_RELEASE); } else
 #endif
-    CK(cudaFreeHost(host));
-    CK(cudaFreeHost(out));
+    CK(strata::mem_route::routed_cudaFreeHost(host));
+    CK(strata::mem_route::routed_cudaFreeHost(out));
     return 0;
 }

@@ -18,6 +18,7 @@
 // It also checks the STATE LAYOUT, which is the one place these kernels intentionally differ from the
 // reference: (S, h_v, S) with j fastest instead of (S, S, h_v).  A layout mix-up is silent, so the state is
 // filled with a value that encodes its own coordinates.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/gdn.hpp"
 #include "strata/kernels/fused_gdn.hpp"
 #include "strata/kernels/verify_kernels.hpp"
@@ -162,13 +163,13 @@ int main(int argc, char** argv) {
         // the kernel
         float *d_st = nullptr, *d_q = nullptr, *d_k = nullptr, *d_v = nullptr, *d_g = nullptr, *d_b = nullptr,
               *d_o = nullptr;
-        check(cudaMalloc(&d_st, st_dev.size() * 4), "st");
-        check(cudaMalloc(&d_q, q.size() * 4), "q");
-        check(cudaMalloc(&d_k, k.size() * 4), "k");
-        check(cudaMalloc(&d_v, v.size() * 4), "v");
-        check(cudaMalloc(&d_g, gate.size() * 4), "g");
-        check(cudaMalloc(&d_b, beta.size() * 4), "b");
-        check(cudaMalloc(&d_o, (size_t) h_v * S * 4), "o");
+        check(strata::mem_route::routed_cudaMalloc(&d_st, st_dev.size() * 4), "st");
+        check(strata::mem_route::routed_cudaMalloc(&d_q, q.size() * 4), "q");
+        check(strata::mem_route::routed_cudaMalloc(&d_k, k.size() * 4), "k");
+        check(strata::mem_route::routed_cudaMalloc(&d_v, v.size() * 4), "v");
+        check(strata::mem_route::routed_cudaMalloc(&d_g, gate.size() * 4), "g");
+        check(strata::mem_route::routed_cudaMalloc(&d_b, beta.size() * 4), "b");
+        check(strata::mem_route::routed_cudaMalloc(&d_o, (size_t) h_v * S * 4), "o");
         check(cudaMemcpy(d_st, st_dev.data(), st_dev.size() * 4, cudaMemcpyHostToDevice), "cst");
         check(cudaMemcpy(d_q, q.data(), q.size() * 4, cudaMemcpyHostToDevice), "cq");
         check(cudaMemcpy(d_k, k.data(), k.size() * 4, cudaMemcpyHostToDevice), "ck");
@@ -220,7 +221,7 @@ int main(int argc, char** argv) {
         }
 
         // ephemeral state: unchanged when the state is untouched but beta=1 — the delta rule writing k*d
-        cudaFree(d_st); cudaFree(d_q); cudaFree(d_k); cudaFree(d_v); cudaFree(d_g); cudaFree(d_b); cudaFree(d_o);
+        strata::mem_route::routed_cudaFree(d_st); strata::mem_route::routed_cudaFree(d_q); strata::mem_route::routed_cudaFree(d_k); strata::mem_route::routed_cudaFree(d_v); strata::mem_route::routed_cudaFree(d_g); strata::mem_route::routed_cudaFree(d_b); strata::mem_route::routed_cudaFree(d_o);
     }
 
     // ================= 2. the conv =================
@@ -282,10 +283,10 @@ int main(int argc, char** argv) {
         }
 
         float *d_cs = nullptr, *d_x = nullptr, *d_w = nullptr, *d_o = nullptr;
-        check(cudaMalloc(&d_cs, cs.size() * 4), "cs");
-        check(cudaMalloc(&d_x, x.size() * 4), "cx");
-        check(cudaMalloc(&d_w, kW.size() * 4), "cw");
-        check(cudaMalloc(&d_o, (size_t) C * 4), "co");
+        check(strata::mem_route::routed_cudaMalloc(&d_cs, cs.size() * 4), "cs");
+        check(strata::mem_route::routed_cudaMalloc(&d_x, x.size() * 4), "cx");
+        check(strata::mem_route::routed_cudaMalloc(&d_w, kW.size() * 4), "cw");
+        check(strata::mem_route::routed_cudaMalloc(&d_o, (size_t) C * 4), "co");
         check(cudaMemcpy(d_cs, cs.data(), cs.size() * 4, cudaMemcpyHostToDevice), "ccs");
         check(cudaMemcpy(d_x, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "ccx");
         check(cudaMemcpy(d_w, kW.data(), kW.size() * 4, cudaMemcpyHostToDevice), "ccw");
@@ -298,7 +299,7 @@ int main(int argc, char** argv) {
         std::printf("  %-42s rel %.3e\n", "conv state slide (mapped) vs reference", rel_cs);
         if (!(rel_out <= 1e-6)) { std::printf("    *** conv out ***\n"); ++bad; }
         if (!(rel_cs <= 1e-6)) { std::printf("    *** conv state ***\n"); ++bad; }
-        cudaFree(d_cs); cudaFree(d_x); cudaFree(d_w); cudaFree(d_o);
+        strata::mem_route::routed_cudaFree(d_cs); strata::mem_route::routed_cudaFree(d_x); strata::mem_route::routed_cudaFree(d_w); strata::mem_route::routed_cudaFree(d_o);
     }
 
     // ================= 3. l2_norm =================
@@ -331,7 +332,7 @@ int main(int argc, char** argv) {
         if (!(rel_trap > 0.05)) ++bad;
 
         float* d_x = nullptr;
-        check(cudaMalloc(&d_x, x.size() * 4), "lx");
+        check(strata::mem_route::routed_cudaMalloc(&d_x, x.size() * 4), "lx");
         check(cudaMemcpy(d_x, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "lcx");
         strata::kernels::gdn_l2_norm(d_x, rows, cols, eps, nullptr);
         std::vector<float> got(x.size());
@@ -339,7 +340,7 @@ int main(int argc, char** argv) {
         const double rel = rel_l1(x_ref, got);
         std::printf("  %-42s rel %.3e\n", "l2_norm vs reference", rel);
         if (!(rel <= 1e-6)) ++bad;
-        cudaFree(d_x);
+        strata::mem_route::routed_cudaFree(d_x);
     }
 
     // ================= 4. the closing norm =================
@@ -359,10 +360,10 @@ int main(int argc, char** argv) {
                                               sigmoid_f(z[(size_t) (h * S2 + i)]);
         }
         float *d_o = nullptr, *d_z = nullptr, *d_sn = nullptr, *d_y = nullptr;
-        check(cudaMalloc(&d_o, o.size() * 4), "no");
-        check(cudaMalloc(&d_z, z.size() * 4), "nz");
-        check(cudaMalloc(&d_sn, sn.size() * 4), "ns");
-        check(cudaMalloc(&d_y, y_ref.size() * 4), "ny");
+        check(strata::mem_route::routed_cudaMalloc(&d_o, o.size() * 4), "no");
+        check(strata::mem_route::routed_cudaMalloc(&d_z, z.size() * 4), "nz");
+        check(strata::mem_route::routed_cudaMalloc(&d_sn, sn.size() * 4), "ns");
+        check(strata::mem_route::routed_cudaMalloc(&d_y, y_ref.size() * 4), "ny");
         check(cudaMemcpy(d_o, o.data(), o.size() * 4, cudaMemcpyHostToDevice), "nco");
         check(cudaMemcpy(d_z, z.data(), z.size() * 4, cudaMemcpyHostToDevice), "ncz");
         check(cudaMemcpy(d_sn, sn.data(), sn.size() * 4, cudaMemcpyHostToDevice), "ncs");
@@ -389,7 +390,7 @@ int main(int argc, char** argv) {
         std::printf("  %-42s %-4s (%.2f%% apart)\n", "sigmoid vs SiLU on the gate is observable",
                     rel_silu > 0.05 ? "yes" : "*** NO ***", rel_silu * 100);
         if (!(rel_silu > 0.05)) ++bad;
-        cudaFree(d_o); cudaFree(d_z); cudaFree(d_sn); cudaFree(d_y);
+        strata::mem_route::routed_cudaFree(d_o); strata::mem_route::routed_cudaFree(d_z); strata::mem_route::routed_cudaFree(d_sn); strata::mem_route::routed_cudaFree(d_y);
     }
 
     // ================= 5. the verify-window kernels, T = 1..8, bitwise against the single-token kernels =================
@@ -416,7 +417,7 @@ int main(int argc, char** argv) {
 
         auto dev = [&](size_t bytes) {
             void* p = nullptr;
-            check(cudaMalloc(&p, bytes), "m5");
+            check(strata::mem_route::routed_cudaMalloc(&p, bytes), "m5");
             return p;
         };
         auto up = [&](const void* h, size_t bytes) {
@@ -451,7 +452,7 @@ int main(int argc, char** argv) {
                 std::printf("    *** gdn_ab_multi T=%d differs from fused_gdn_ab (memcmp) ***\n", T);
                 ++ab_bad;
             }
-            cudaFree(d_x); cudaFree(d_g); cudaFree(d_b); cudaFree(d_gr); cudaFree(d_br);
+            strata::mem_route::routed_cudaFree(d_x); strata::mem_route::routed_cudaFree(d_g); strata::mem_route::routed_cudaFree(d_b); strata::mem_route::routed_cudaFree(d_gr); strata::mem_route::routed_cudaFree(d_br);
 
             // --- the recurrence + output norm
             std::vector<float> h((size_t) T * C), gate((size_t) T * h_v), beta((size_t) T * h_v), z((size_t) T * vd);
@@ -511,10 +512,10 @@ int main(int argc, char** argv) {
                     ++sn_bad;
                 }
             }
-            cudaFree(d_h); cudaFree(d_gate); cudaFree(d_beta); cudaFree(d_z); cudaFree(d_y); cudaFree(d_yr); cudaFree(d_st);
-            cudaFree(d_sr); cudaFree(d_nk);
+            strata::mem_route::routed_cudaFree(d_h); strata::mem_route::routed_cudaFree(d_gate); strata::mem_route::routed_cudaFree(d_beta); strata::mem_route::routed_cudaFree(d_z); strata::mem_route::routed_cudaFree(d_y); strata::mem_route::routed_cudaFree(d_yr); strata::mem_route::routed_cudaFree(d_st);
+            strata::mem_route::routed_cudaFree(d_sr); strata::mem_route::routed_cudaFree(d_nk);
         }
-        cudaFree(d_wa); cudaFree(d_wb); cudaFree(d_dt); cudaFree(d_sa); cudaFree(d_gm);
+        strata::mem_route::routed_cudaFree(d_wa); strata::mem_route::routed_cudaFree(d_wb); strata::mem_route::routed_cudaFree(d_dt); strata::mem_route::routed_cudaFree(d_sa); strata::mem_route::routed_cudaFree(d_gm);
         std::printf("\n  %-42s %s (%d cases)\n", "gdn_ab_multi T=1..8 == fused_gdn_ab", ab_bad ? "*** NO ***" : "bitwise", ab_n);
         std::printf("  %-42s %s (%d cases)\n", "gdn_step_norm_multi T=1..8 == single-token", sn_bad ? "*** NO ***" : "bitwise", sn_n);
         bad += ab_bad + sn_bad;
@@ -537,11 +538,11 @@ int main(int argc, char** argv) {
         float *d_a = nullptr, *d_b = nullptr, *d_h = nullptr, *d_qkv = nullptr, *d_g = nullptr, *d_bt = nullptr,
               *d_z = nullptr, *d_y = nullptr, *d_gm = nullptr;
         int32_t* d_nk = nullptr;
-        check(cudaMalloc(&d_a, st0.size() * 4), "la"); check(cudaMalloc(&d_b, st0.size() * 4), "lb");
-        check(cudaMalloc(&d_h, hb.size() * 4), "lh"); check(cudaMalloc(&d_qkv, qkv.size() * 4), "lq");
-        check(cudaMalloc(&d_g, gt.size() * 4), "lg"); check(cudaMalloc(&d_bt, bt.size() * 4), "lbt");
-        check(cudaMalloc(&d_z, zdummy.size() * 4), "lz"); check(cudaMalloc(&d_y, zdummy.size() * 4), "ly");
-        check(cudaMalloc(&d_gm, gm.size() * 4), "lgm"); check(cudaMalloc(&d_nk, 4), "lnk");
+        check(strata::mem_route::routed_cudaMalloc(&d_a, st0.size() * 4), "la"); check(strata::mem_route::routed_cudaMalloc(&d_b, st0.size() * 4), "lb");
+        check(strata::mem_route::routed_cudaMalloc(&d_h, hb.size() * 4), "lh"); check(strata::mem_route::routed_cudaMalloc(&d_qkv, qkv.size() * 4), "lq");
+        check(strata::mem_route::routed_cudaMalloc(&d_g, gt.size() * 4), "lg"); check(strata::mem_route::routed_cudaMalloc(&d_bt, bt.size() * 4), "lbt");
+        check(strata::mem_route::routed_cudaMalloc(&d_z, zdummy.size() * 4), "lz"); check(strata::mem_route::routed_cudaMalloc(&d_y, zdummy.size() * 4), "ly");
+        check(strata::mem_route::routed_cudaMalloc(&d_gm, gm.size() * 4), "lgm"); check(strata::mem_route::routed_cudaMalloc(&d_nk, 4), "lnk");
         check(cudaMemcpy(d_h, hb.data(), hb.size() * 4, cudaMemcpyHostToDevice), "lch");
         check(cudaMemcpy(d_qkv, qkv.data(), qkv.size() * 4, cudaMemcpyHostToDevice), "lcq");
         check(cudaMemcpy(d_g, gt.data(), gt.size() * 4, cudaMemcpyHostToDevice), "lcg");
@@ -574,8 +575,8 @@ int main(int argc, char** argv) {
                 ++lb_bad;
             }
         }
-        cudaFree(d_a); cudaFree(d_b); cudaFree(d_h); cudaFree(d_qkv); cudaFree(d_g); cudaFree(d_bt); cudaFree(d_z);
-        cudaFree(d_y); cudaFree(d_gm); cudaFree(d_nk);
+        strata::mem_route::routed_cudaFree(d_a); strata::mem_route::routed_cudaFree(d_b); strata::mem_route::routed_cudaFree(d_h); strata::mem_route::routed_cudaFree(d_qkv); strata::mem_route::routed_cudaFree(d_g); strata::mem_route::routed_cudaFree(d_bt); strata::mem_route::routed_cudaFree(d_z);
+        strata::mem_route::routed_cudaFree(d_y); strata::mem_route::routed_cudaFree(d_gm); strata::mem_route::routed_cudaFree(d_nk);
         if (launched)
             std::printf("  %-42s %s (%d cases, %d layers)\n", "gdn_commit_layers == per-layer commit", lb_bad ? "*** NO ***" : "bitwise",
                         lb_n, L);

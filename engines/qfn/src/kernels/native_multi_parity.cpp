@@ -12,6 +12,7 @@
 //     zeroed + moe_hit_add + native_moe_combine_multi) and the same host replay, from both sources: the fused
 //     path's zeroed VRAM parts, and the zero-copy one's mapped pinned block whose hit rows hold NaN the kernel
 //     must never read: memcmp.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/native_moe.hpp"
 #include "strata/kernels/native_router.hpp"
 #include "strata/kernels/router_top10.hpp"
@@ -41,7 +42,7 @@ void check(cudaError_t e, const char* what) {
 template <typename T>
 T* up(const std::vector<T>& h) {
     void* p = nullptr;
-    check(cudaMalloc(&p, h.size() * sizeof(T) + 64), "malloc");
+    check(strata::mem_route::routed_cudaMalloc(&p, h.size() * sizeof(T) + 64), "malloc");
     check(cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "h2d");
     return (T*) p;
 }
@@ -77,10 +78,10 @@ int main(int argc, char**) {
             float* d_l = up(lg);
             int32_t *d_i, *d_ir;
             float *d_w, *d_wr;
-            check(cudaMalloc(&d_i, (size_t) n * 10 * 4), "i");
-            check(cudaMalloc(&d_ir, (size_t) n * 10 * 4), "ir");
-            check(cudaMalloc(&d_w, (size_t) n * 10 * 4), "w");
-            check(cudaMalloc(&d_wr, (size_t) n * 10 * 4), "wr");
+            check(strata::mem_route::routed_cudaMalloc(&d_i, (size_t) n * 10 * 4), "i");
+            check(strata::mem_route::routed_cudaMalloc(&d_ir, (size_t) n * 10 * 4), "ir");
+            check(strata::mem_route::routed_cudaMalloc(&d_w, (size_t) n * 10 * 4), "w");
+            check(strata::mem_route::routed_cudaMalloc(&d_wr, (size_t) n * 10 * 4), "wr");
             native_router_top10_multi(d_l, d_i, d_w, n, st);
             for (int t = 0; t < n; ++t) native_router_top10(d_l + (size_t) t * 512, d_ir + t * 10, d_wr + t * 10, st);
             check(cudaDeviceSynchronize(), "sync");
@@ -91,7 +92,7 @@ int main(int argc, char**) {
                 std::printf("    *** native_router_top10_multi n=%d (%s) differs from native_router_top10 ***\n", n, names[mode]);
                 ++mode_bad;
             }
-            cudaFree(d_l); cudaFree(d_i); cudaFree(d_ir); cudaFree(d_w); cudaFree(d_wr);
+            strata::mem_route::routed_cudaFree(d_l); strata::mem_route::routed_cudaFree(d_i); strata::mem_route::routed_cudaFree(d_ir); strata::mem_route::routed_cudaFree(d_w); strata::mem_route::routed_cudaFree(d_wr);
         }
         std::printf("  %-52s %s (%d cases)\n", (std::string("router multi == single, ") + names[mode]).c_str(),
                     mode_bad ? "*** NO ***" : "bitwise", cases);
@@ -108,8 +109,8 @@ int main(int argc, char**) {
         float* d_l = up(lg);
         int32_t* d_i = nullptr;
         float* d_w = nullptr;
-        check(cudaMalloc(&d_i, (size_t) n * K * 4), "i");
-        check(cudaMalloc(&d_w, (size_t) n * K * 4), "w");
+        check(strata::mem_route::routed_cudaMalloc(&d_i, (size_t) n * K * 4), "i");
+        check(strata::mem_route::routed_cudaMalloc(&d_w, (size_t) n * K * 4), "w");
         router_top10(d_l, n, NE, K, d_i, d_w, st);
         check(cudaDeviceSynchronize(), "sync");
         const auto gi = down(d_i, (size_t) n * K);
@@ -129,7 +130,7 @@ int main(int argc, char**) {
         }
         std::printf("  %-52s %s\n", "router_top10 on 256 experts (non-512 fallback)", rbad ? "*** NO ***" : "matches the host reference");
         bad += rbad;
-        cudaFree(d_l); cudaFree(d_i); cudaFree(d_w);
+        strata::mem_route::routed_cudaFree(d_l); strata::mem_route::routed_cudaFree(d_i); strata::mem_route::routed_cudaFree(d_w);
     }
 
     // ---- the combine
@@ -148,7 +149,7 @@ int main(int argc, char**) {
             float* d_w = up(w);
             float* d_s = up(sh);
             float* d_o = nullptr;
-            check(cudaMalloc(&d_o, (size_t) n * N * 4 + 64), "o");
+            check(strata::mem_route::routed_cudaMalloc(&d_o, (size_t) n * N * 4 + 64), "o");
             float* out = d_o + c.out_off;
             if (c.out_off) {
                 // a misaligned output cannot take a multi launch of rows with the 4-float stride contract either way:
@@ -183,7 +184,7 @@ int main(int argc, char**) {
                     ++cfg_bad;
                 }
             }
-            cudaFree(d_p); cudaFree(d_w); cudaFree(d_s); cudaFree(d_o);
+            strata::mem_route::routed_cudaFree(d_p); strata::mem_route::routed_cudaFree(d_w); strata::mem_route::routed_cudaFree(d_s); strata::mem_route::routed_cudaFree(d_o);
         }
         std::printf("  %-52s %s (%d cases)\n", (std::string("combine ") + c.name).c_str(), cfg_bad ? "*** NO ***" : "bitwise", cases);
         bad += cfg_bad;
@@ -209,8 +210,8 @@ int main(int argc, char**) {
                     if (rng() % 2) { is_hit[(size_t) t * K + e] = 1; dst.push_back(t * K + e); }
             const int32_t cnt = (int32_t) dst.size();
             int32_t *d_dst = nullptr, *d_cnt = nullptr;
-            check(cudaMalloc(&d_dst, (dst.empty() ? 1 : dst.size()) * 4), "dst");
-            check(cudaMalloc(&d_cnt, 4), "cnt");
+            check(strata::mem_route::routed_cudaMalloc(&d_dst, (dst.empty() ? 1 : dst.size()) * 4), "dst");
+            check(strata::mem_route::routed_cudaMalloc(&d_cnt, 4), "cnt");
             if (!dst.empty()) check(cudaMemcpy(d_dst, dst.data(), dst.size() * 4, cudaMemcpyHostToDevice), "dst h2d");
             check(cudaMemcpy(d_cnt, &cnt, 4, cudaMemcpyHostToDevice), "cnt h2d");
             float *d_hits = up(hits), *d_w = up(w), *d_s = up(sh);
@@ -220,9 +221,9 @@ int main(int argc, char**) {
                 if (is_hit[r]) std::fill(pa.begin() + (long) r * N, pa.begin() + ((long) r + 1) * N, 0.0f);
             float *d_pa = up(pa), *d_pc = up(pa);
             float *d_oa = nullptr, *d_ob = nullptr, *d_oc = nullptr;
-            check(cudaMalloc(&d_oa, (size_t) n * N * 4 + 64), "oa");
-            check(cudaMalloc(&d_ob, (size_t) n * N * 4 + 64), "ob");
-            check(cudaMalloc(&d_oc, (size_t) n * N * 4 + 64), "oc");
+            check(strata::mem_route::routed_cudaMalloc(&d_oa, (size_t) n * N * 4 + 64), "oa");
+            check(strata::mem_route::routed_cudaMalloc(&d_ob, (size_t) n * N * 4 + 64), "ob");
+            check(strata::mem_route::routed_cudaMalloc(&d_oc, (size_t) n * N * 4 + 64), "oc");
             moe_hit_add(d_pa, d_hits, d_dst, d_cnt, (int64_t) n * K, N, st);
             native_moe_combine_multi(d_pa, d_w, d_s, d_oa, N, K, n, st);
             // the fused path's kernel: the same zeroed VRAM parts, the add folded in
@@ -230,7 +231,7 @@ int main(int argc, char**) {
             // the zero-copy source: a mapped pinned block like m_ymiss_ - miss rows real, hit rows NaN
             void* h_pin = nullptr;
             void* d_pin = nullptr;
-            check(cudaHostAlloc(&h_pin, parts.size() * sizeof(float), cudaHostAllocMapped), "pin");
+            check(strata::mem_route::routed_cudaHostAlloc(&h_pin, parts.size() * sizeof(float), cudaHostAllocMapped), "pin");
             check(cudaHostGetDevicePointer(&d_pin, h_pin, 0), "pin dev");
             std::memcpy(h_pin, parts.data(), parts.size() * sizeof(float));
             for (size_t r = 0; r < parts.size() / (size_t) N; ++r)
@@ -259,9 +260,9 @@ int main(int argc, char**) {
                 std::printf("    *** native_moe_combine_multi_hits_added n=%d differs from the old path / the host replay ***\n", n);
                 ++hits_bad;
             }
-            cudaFree(d_pa); cudaFree(d_pc); cudaFree(d_hits); cudaFree(d_w); cudaFree(d_s);
-            cudaFree(d_dst); cudaFree(d_cnt); cudaFree(d_oa); cudaFree(d_ob); cudaFree(d_oc);
-            cudaFreeHost(h_pin);
+            strata::mem_route::routed_cudaFree(d_pa); strata::mem_route::routed_cudaFree(d_pc); strata::mem_route::routed_cudaFree(d_hits); strata::mem_route::routed_cudaFree(d_w); strata::mem_route::routed_cudaFree(d_s);
+            strata::mem_route::routed_cudaFree(d_dst); strata::mem_route::routed_cudaFree(d_cnt); strata::mem_route::routed_cudaFree(d_oa); strata::mem_route::routed_cudaFree(d_ob); strata::mem_route::routed_cudaFree(d_oc);
+            strata::mem_route::routed_cudaFreeHost(h_pin);
         }
         std::printf("  %-52s %s (%d cases)\n", "combine hits-added == old path == host replay",
                     hits_bad ? "*** NO ***" : "bitwise", hits_cases);

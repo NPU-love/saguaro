@@ -12,6 +12,7 @@
 // then the plan is untouched) and without one (the all-resident graph: a non-resident expert gives an empty plan and
 // sets *plan_err).
 // Every word of the plan the host pool would read is compared with memcmp. GPU, synthetic, no model.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/verify_kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -46,13 +47,13 @@ int main() {
     int32_t *d_ids, *d_res, *d_plan;
     unsigned long long* d_off;
     uint32_t* d_skip;
-    ck(cudaMalloc(&d_ids, (size_t) k::kResidentPlanEntries * 4), "ids");
-    ck(cudaMalloc(&d_res, NE * 4), "res");
-    ck(cudaMalloc(&d_off, 1024 * 8), "off");
-    ck(cudaMalloc(&d_plan, plan_words * 4), "plan");
-    ck(cudaMalloc(&d_skip, 4), "skip");
+    ck(strata::mem_route::routed_cudaMalloc(&d_ids, (size_t) k::kResidentPlanEntries * 4), "ids");
+    ck(strata::mem_route::routed_cudaMalloc(&d_res, NE * 4), "res");
+    ck(strata::mem_route::routed_cudaMalloc(&d_off, 1024 * 8), "off");
+    ck(strata::mem_route::routed_cudaMalloc(&d_plan, plan_words * 4), "plan");
+    ck(strata::mem_route::routed_cudaMalloc(&d_skip, 4), "skip");
     uint32_t* d_err = nullptr;
-    ck(cudaMalloc(&d_err, 4), "err");
+    ck(strata::mem_route::routed_cudaMalloc(&d_err, 4), "err");
 
     std::vector<int32_t> res(NE);
     for (int e = 0; e < NE; ++e) res[e] = (e * 37 + 11) % 1000;      // distinct slots, not the identity

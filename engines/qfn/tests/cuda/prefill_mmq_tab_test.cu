@@ -25,6 +25,7 @@
 // SAGUARO_MMQ_KQ=1 SAGUARO_MMQ_DIRECT=1); every type is checked only if CMake's SAGUARO_TAB_TEST_TYPES lists it, and a
 // listed type without a table, or an unlisted one with a table, fails.
 // Exit 77 without a CUDA device of sm_75 or newer or without the pointer-table build.
+#include "strata/core/mem_route.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 
 #include "ggml.h"
@@ -59,8 +60,8 @@ void ck(cudaError_t e, const char* what) {
 struct Dev {
     void* p = nullptr;
     size_t n = 0;
-    explicit Dev(size_t bytes) : n(bytes) { ck(cudaMalloc(&p, bytes), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t bytes) : n(bytes) { ck(strata::mem_route::routed_cudaMalloc(&p, bytes), "cudaMalloc"); }
+    ~Dev() { strata::mem_route::routed_cudaFree(p); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     uint8_t* b() const { return (uint8_t*) p; }

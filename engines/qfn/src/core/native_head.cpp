@@ -1,3 +1,4 @@
+#include "strata/core/mem_route.hpp"
 #include "strata/core/native_head.hpp"
 #include "strata/core/devnotes.hpp"
 #include "strata/artifact/gguf_reader.hpp"
@@ -20,8 +21,8 @@ NativeHead::~NativeHead() {
 void NativeHead::unload() {
     if (weights_) strata::kernels::native_q6_k_unpack(weights_);
     if (weights_) strata::kernels::native_q8_0_sm60_release(weights_);
-    if (scratch_) cudaFree(scratch_);
-    if (weights_) cudaFree(weights_);
+    if (scratch_) strata::mem_route::routed_cudaFree(scratch_);
+    if (weights_) strata::mem_route::routed_cudaFree(weights_);
     scratch_ = nullptr;
     weights_ = nullptr;
 }
@@ -57,16 +58,16 @@ bool NativeHead::load(const std::vector<std::string>& shards, int64_t n_in, int6
         cudaError_t status;
         {   // P124e (round 5, manager card): accounted by name (the load's table before the expert cache sizes)
             const strata::core::DeviceNote head_note("the native head (output.weight on the card)", bytes);
-            status = cudaMalloc(&weights, bytes);
+            status = strata::mem_route::routed_cudaMalloc(&weights, bytes);
             if (status == cudaSuccess)
-                status = cudaMalloc(&scratch, strata::kernels::native_q8_1_bytes((int) n_in, 1));
+                status = strata::mem_route::routed_cudaMalloc(&scratch, strata::kernels::native_q8_1_bytes((int) n_in, 1));
         }
         strata::platform::advise_willneed(gguf.tensor_data(*tensor), bytes);
         if (status == cudaSuccess)
             status = cudaMemcpy(weights, gguf.tensor_data(*tensor), bytes, cudaMemcpyHostToDevice);
         if (status != cudaSuccess) {
-            if (scratch) cudaFree(scratch);
-            if (weights) cudaFree(weights);
+            if (scratch) strata::mem_route::routed_cudaFree(scratch);
+            if (weights) strata::mem_route::routed_cudaFree(weights);
             err = std::string("native head upload: ") + cudaGetErrorString(status);
             return false;
         }
@@ -121,8 +122,8 @@ void set_native_embed(const NativeEmbed* e) { g_embed = e; }
 const NativeEmbed* native_embed() { return g_embed; }
 
 NativeEmbed::~NativeEmbed() {
-    if (host_) cudaFreeHost(host_);
-    else if (dev_) cudaFree(const_cast<void*>(dev_));   // the VRAM fallback below
+    if (host_) strata::mem_route::routed_cudaFreeHost(host_);
+    else if (dev_) strata::mem_route::routed_cudaFree(const_cast<void*>(dev_));   // the VRAM fallback below
 }
 
 bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, int64_t n_vocab, std::string& err) {
@@ -151,7 +152,7 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
             return false;
         }
         strata::platform::advise_willneed(gguf.tensor_data(*t), bytes_);   // copied out of the mapping below
-        cudaError_t host_err = cudaHostAlloc(&host_, bytes_, cudaHostAllocMapped | cudaHostAllocPortable);
+        cudaError_t host_err = strata::mem_route::routed_cudaHostAlloc(&host_, bytes_, cudaHostAllocMapped | cudaHostAllocPortable);
         if (host_err != cudaSuccess) {
             // Under WSL2 the driver's pinned/mapped host budget (~1 GiB) can be spent by the GPU contexts
             // themselves (three cards). The table is only gathered from, so keep it in the current device's VRAM
@@ -159,9 +160,9 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
             cudaGetLastError();
             host_ = nullptr;
             void* d = nullptr;
-            if (cudaMalloc(&d, bytes_) != cudaSuccess ||
+            if (strata::mem_route::routed_cudaMalloc(&d, bytes_) != cudaSuccess ||
                 cudaMemcpy(d, gguf.tensor_data(*t), bytes_, cudaMemcpyHostToDevice) != cudaSuccess) {
-                if (d) cudaFree(d);
+                if (d) strata::mem_route::routed_cudaFree(d);
                 cudaGetLastError();
                 err = "native embedding: cannot pin " + std::to_string(bytes_ >> 20) + " MiB: " +
                       cudaGetErrorString(host_err) + ", nor place it in VRAM";
@@ -181,14 +182,14 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
             if (cudaHostGetDevicePointer(&d, host_, 0) != cudaSuccess || d == nullptr) {
                 cudaGetLastError();
                 d = nullptr;
-                if (cudaMalloc(&d, bytes_) != cudaSuccess ||
+                if (strata::mem_route::routed_cudaMalloc(&d, bytes_) != cudaSuccess ||
                     cudaMemcpy(d, gguf.tensor_data(*t), bytes_, cudaMemcpyHostToDevice) != cudaSuccess) {
-                    if (d) cudaFree(d);
+                    if (d) strata::mem_route::routed_cudaFree(d);
                     cudaGetLastError();
                     err = "native embedding: no device alias for the mapped table, and no VRAM to copy it into";
                     return false;
                 }
-                cudaFreeHost(host_);   // the destructor frees dev_ when host_ is null
+                strata::mem_route::routed_cudaFreeHost(host_);   // the destructor frees dev_ when host_ is null
                 host_ = nullptr;
                 std::fprintf(stderr, "saguaro: native embedding: no device alias for the mapped table, kept in VRAM\n");
             }

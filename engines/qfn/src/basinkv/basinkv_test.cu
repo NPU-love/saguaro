@@ -8,6 +8,7 @@
 // its FP16 store path, and the effective_pos()/d_eff_pos() wiring.  The graph instantiation uses this
 // tree's mapped cudaGraphInstantiate(&exec, graph, 0) (include/maya/hip_compat) in place of upstream's
 // cudaGraphInstantiateWithFlags - the same call with flags 0.
+#include "strata/core/mem_route.hpp"
 #include "basinkv.hpp"
 
 #include <cuda_fp16.h>
@@ -262,10 +263,10 @@ void test_quest_index_and_scoring() {
             }
 
             float *d_k = nullptr, *d_v = nullptr, *d_q = nullptr, *d_scores = nullptr;
-            check_cuda(cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t1 dk");
-            check_cuda(cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t1 dv");
-            check_cuda(cudaMalloc(&d_q, static_cast<size_t>(Hq) * D * sizeof(float)), "t1 dq");
-            check_cuda(cudaMalloc(&d_scores, static_cast<size_t>(Hk) * cfg.max_blocks() * sizeof(float)), "t1 ds");
+            check_cuda(strata::mem_route::routed_cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t1 dk");
+            check_cuda(strata::mem_route::routed_cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t1 dv");
+            check_cuda(strata::mem_route::routed_cudaMalloc(&d_q, static_cast<size_t>(Hq) * D * sizeof(float)), "t1 dq");
+            check_cuda(strata::mem_route::routed_cudaMalloc(&d_scores, static_cast<size_t>(Hk) * cfg.max_blocks() * sizeof(float)), "t1 ds");
             check_cuda(cudaMemcpy(d_k, h_k.data(), h_k.size() * sizeof(float), cudaMemcpyHostToDevice), "t1 h2d k");
             check_cuda(cudaMemcpy(d_v, h_v.data(), h_v.size() * sizeof(float), cudaMemcpyHostToDevice), "t1 h2d v");
 
@@ -338,10 +339,10 @@ void test_quest_index_and_scoring() {
             }
             expect_true(max_err < 1e-3, "Quest shrunk-box GPU score matches FP64 reference");
 
-            cudaFree(d_scores);
-            cudaFree(d_q);
-            cudaFree(d_v);
-            cudaFree(d_k);
+            strata::mem_route::routed_cudaFree(d_scores);
+            strata::mem_route::routed_cudaFree(d_q);
+            strata::mem_route::routed_cudaFree(d_v);
+            strata::mem_route::routed_cudaFree(d_k);
         }
     }
 }
@@ -392,10 +393,10 @@ void test_sphere_index_and_scoring() {
         }
 
         float *d_k = nullptr, *d_v = nullptr, *d_q = nullptr, *d_scores = nullptr;
-        check_cuda(cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t2 dk");
-        check_cuda(cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t2 dv");
-        check_cuda(cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t2 dq");
-        check_cuda(cudaMalloc(&d_scores, static_cast<size_t>(Hk) * cfg.max_blocks() * sizeof(float)), "t2 ds");
+        check_cuda(strata::mem_route::routed_cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t2 dk");
+        check_cuda(strata::mem_route::routed_cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t2 dv");
+        check_cuda(strata::mem_route::routed_cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t2 dq");
+        check_cuda(strata::mem_route::routed_cudaMalloc(&d_scores, static_cast<size_t>(Hk) * cfg.max_blocks() * sizeof(float)), "t2 ds");
         check_cuda(cudaMemcpy(d_k, h_k.data(), h_k.size() * sizeof(float), cudaMemcpyHostToDevice), "t2 h2d k");
         check_cuda(cudaMemcpy(d_v, h_v.data(), h_v.size() * sizeof(float), cudaMemcpyHostToDevice), "t2 h2d v");
         check_cuda(cudaMemcpy(d_q, h_q.data(), h_q.size() * sizeof(float), cudaMemcpyHostToDevice), "t2 h2d q");
@@ -466,10 +467,10 @@ void test_sphere_index_and_scoring() {
         }
         expect_true(max_err < 1e-2, "SphereIndex GPU score matches FP64 WHT-INT4 reference");
 
-        cudaFree(d_scores);
-        cudaFree(d_q);
-        cudaFree(d_v);
-        cudaFree(d_k);
+        strata::mem_route::routed_cudaFree(d_scores);
+        strata::mem_route::routed_cudaFree(d_q);
+        strata::mem_route::routed_cudaFree(d_v);
+        strata::mem_route::routed_cudaFree(d_k);
     }
 }
 
@@ -496,9 +497,9 @@ void test_topk_successor_eviction() {
     const int32_t seq_len = 640;
     std::vector<float> zeros(static_cast<size_t>(seq_len) * cfg.n_head_kv * cfg.head_dim, 0.25f);
     float *d_k = nullptr, *d_v = nullptr, *d_scores = nullptr;
-    check_cuda(cudaMalloc(&d_k, zeros.size() * sizeof(float)), "t3 dk");
-    check_cuda(cudaMalloc(&d_v, zeros.size() * sizeof(float)), "t3 dv");
-    check_cuda(cudaMalloc(&d_scores, static_cast<size_t>(cfg.n_head_kv) * cfg.max_blocks() * sizeof(float)), "t3 ds");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_k, zeros.size() * sizeof(float)), "t3 dk");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_v, zeros.size() * sizeof(float)), "t3 dv");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_scores, static_cast<size_t>(cfg.n_head_kv) * cfg.max_blocks() * sizeof(float)), "t3 ds");
     check_cuda(cudaMemcpy(d_k, zeros.data(), zeros.size() * sizeof(float), cudaMemcpyHostToDevice), "t3 h2d k");
     check_cuda(cudaMemcpy(d_v, zeros.data(), zeros.size() * sizeof(float), cudaMemcpyHostToDevice), "t3 h2d v");
     pool.append_prefill_chunk_f32(0, d_k, d_v, 0, seq_len);
@@ -554,9 +555,9 @@ void test_topk_successor_eviction() {
         expect_true(c[16] >= cfg.sink_blocks && c[16] < cfg.local_slot_start(), "successor block 16 admitted");
     }
 
-    cudaFree(d_scores);
-    cudaFree(d_v);
-    cudaFree(d_k);
+    strata::mem_route::routed_cudaFree(d_scores);
+    strata::mem_route::routed_cudaFree(d_v);
+    strata::mem_route::routed_cudaFree(d_k);
 }
 
 // ---- Test 4: Short-context (<= resident) 100% BIT-IDENTICAL hot slab & attend() vs dense FP16 ----
@@ -593,14 +594,14 @@ void test_short_context_bit_identical() {
 
     float *d_k = nullptr, *d_v = nullptr, *d_q = nullptr, *d_score = nullptr, *d_out_dense = nullptr, *d_out_basin = nullptr;
     uint16_t *d_dense_k = nullptr, *d_dense_v = nullptr;
-    check_cuda(cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t4 dk");
-    check_cuda(cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t4 dv");
-    check_cuda(cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t4 dq");
-    check_cuda(cudaMalloc(&d_score, static_cast<size_t>(Hq) * total_n * 4 * sizeof(float)), "t4 dscore");
-    check_cuda(cudaMalloc(&d_out_dense, h_q.size() * sizeof(float)), "t4 od");
-    check_cuda(cudaMalloc(&d_out_basin, h_q.size() * sizeof(float)), "t4 ob");
-    check_cuda(cudaMalloc(&d_dense_k, h_k.size() * sizeof(uint16_t)), "t4 ddk");
-    check_cuda(cudaMalloc(&d_dense_v, h_v.size() * sizeof(uint16_t)), "t4 ddv");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t4 dk");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t4 dv");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t4 dq");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_score, static_cast<size_t>(Hq) * total_n * 4 * sizeof(float)), "t4 dscore");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_out_dense, h_q.size() * sizeof(float)), "t4 od");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_out_basin, h_q.size() * sizeof(float)), "t4 ob");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_dense_k, h_k.size() * sizeof(uint16_t)), "t4 ddk");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_dense_v, h_v.size() * sizeof(uint16_t)), "t4 ddv");
     check_cuda(cudaMemcpy(d_k, h_k.data(), h_k.size() * sizeof(float), cudaMemcpyHostToDevice), "t4 h2d k");
     check_cuda(cudaMemcpy(d_v, h_v.data(), h_v.size() * sizeof(float), cudaMemcpyHostToDevice), "t4 h2d v");
     check_cuda(cudaMemcpy(d_q, h_q.data(), h_q.size() * sizeof(float), cudaMemcpyHostToDevice), "t4 h2d q");
@@ -637,14 +638,14 @@ void test_short_context_bit_identical() {
     check_cuda(cudaMemcpy(ob.data(), d_out_basin, ob.size() * sizeof(uint32_t), cudaMemcpyDeviceToHost), "t4 d2h ob");
     expect_true(od == ob, "short-context attend() output is 100% bit-identical to dense FP16");
 
-    cudaFree(d_dense_v);
-    cudaFree(d_dense_k);
-    cudaFree(d_out_basin);
-    cudaFree(d_out_dense);
-    cudaFree(d_score);
-    cudaFree(d_q);
-    cudaFree(d_v);
-    cudaFree(d_k);
+    strata::mem_route::routed_cudaFree(d_dense_v);
+    strata::mem_route::routed_cudaFree(d_dense_k);
+    strata::mem_route::routed_cudaFree(d_out_basin);
+    strata::mem_route::routed_cudaFree(d_out_dense);
+    strata::mem_route::routed_cudaFree(d_score);
+    strata::mem_route::routed_cudaFree(d_q);
+    strata::mem_route::routed_cudaFree(d_v);
+    strata::mem_route::routed_cudaFree(d_k);
 }
 
 // ---- Test 5: Long-context decode + UVA & non-UVA gather (INT8 & WHT-INT4) ----
@@ -698,9 +699,9 @@ void test_long_context_gather(BasinIndexMode idx_mode, BasinHostQuant hq_mode, b
     }
 
     float *d_k = nullptr, *d_v = nullptr, *d_q = nullptr;
-    check_cuda(cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t5 dk");
-    check_cuda(cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t5 dv");
-    check_cuda(cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t5 dq");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t5 dk");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t5 dv");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t5 dq");
     check_cuda(cudaMemcpy(d_k, h_k.data(), h_k.size() * sizeof(float), cudaMemcpyHostToDevice), "t5 h2d k");
     check_cuda(cudaMemcpy(d_v, h_v.data(), h_v.size() * sizeof(float), cudaMemcpyHostToDevice), "t5 h2d v");
     check_cuda(cudaMemcpy(d_q, h_q.data(), h_q.size() * sizeof(float), cudaMemcpyHostToDevice), "t5 h2d q");
@@ -754,9 +755,9 @@ void test_long_context_gather(BasinIndexMode idx_mode, BasinHostQuant hq_mode, b
         }
     }
 
-    cudaFree(d_q);
-    cudaFree(d_v);
-    cudaFree(d_k);
+    strata::mem_route::routed_cudaFree(d_q);
+    strata::mem_route::routed_cudaFree(d_v);
+    strata::mem_route::routed_cudaFree(d_k);
 }
 
 // ---- Test 6: CUDA Graph Capture & Multi-Step Replay Across Linear->Sparse & Block Boundaries ----
@@ -803,16 +804,16 @@ void test_cuda_graph_replay() {
     float *d_k = nullptr, *d_v = nullptr, *d_q = nullptr, *d_cur_k = nullptr, *d_cur_v = nullptr, *d_cur_q = nullptr;
     float *d_score = nullptr, *d_out_e = nullptr, *d_out_g = nullptr;
     long long* d_pos = nullptr;
-    check_cuda(cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t6 dk");
-    check_cuda(cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t6 dv");
-    check_cuda(cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t6 dq");
-    check_cuda(cudaMalloc(&d_cur_k, kv_stride * sizeof(float)), "t6 dck");
-    check_cuda(cudaMalloc(&d_cur_v, kv_stride * sizeof(float)), "t6 dcv");
-    check_cuda(cudaMalloc(&d_cur_q, static_cast<size_t>(Hq) * D * sizeof(float)), "t6 dcq");
-    check_cuda(cudaMalloc(&d_score, static_cast<size_t>(Hq) * cfg.max_seq_len * 4 * sizeof(float)), "t6 dscore");
-    check_cuda(cudaMalloc(&d_out_e, static_cast<size_t>(Hq) * D * sizeof(float)), "t6 oe");
-    check_cuda(cudaMalloc(&d_out_g, static_cast<size_t>(Hq) * D * sizeof(float)), "t6 og");
-    check_cuda(cudaMalloc(&d_pos, sizeof(long long)), "t6 dpos");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t6 dk");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t6 dv");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t6 dq");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_cur_k, kv_stride * sizeof(float)), "t6 dck");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_cur_v, kv_stride * sizeof(float)), "t6 dcv");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_cur_q, static_cast<size_t>(Hq) * D * sizeof(float)), "t6 dcq");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_score, static_cast<size_t>(Hq) * cfg.max_seq_len * 4 * sizeof(float)), "t6 dscore");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_out_e, static_cast<size_t>(Hq) * D * sizeof(float)), "t6 oe");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_out_g, static_cast<size_t>(Hq) * D * sizeof(float)), "t6 og");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_pos, sizeof(long long)), "t6 dpos");
 
     check_cuda(cudaMemcpy(d_k, h_k.data(), h_k.size() * sizeof(float), cudaMemcpyHostToDevice), "t6 h2d k");
     check_cuda(cudaMemcpy(d_v, h_v.data(), h_v.size() * sizeof(float), cudaMemcpyHostToDevice), "t6 h2d v");
@@ -877,16 +878,16 @@ void test_cuda_graph_replay() {
 
     cudaGraphExecDestroy(exec);
     cudaStreamDestroy(st);
-    cudaFree(d_pos);
-    cudaFree(d_out_g);
-    cudaFree(d_out_e);
-    cudaFree(d_score);
-    cudaFree(d_cur_q);
-    cudaFree(d_cur_v);
-    cudaFree(d_cur_k);
-    cudaFree(d_q);
-    cudaFree(d_v);
-    cudaFree(d_k);
+    strata::mem_route::routed_cudaFree(d_pos);
+    strata::mem_route::routed_cudaFree(d_out_g);
+    strata::mem_route::routed_cudaFree(d_out_e);
+    strata::mem_route::routed_cudaFree(d_score);
+    strata::mem_route::routed_cudaFree(d_cur_q);
+    strata::mem_route::routed_cudaFree(d_cur_v);
+    strata::mem_route::routed_cudaFree(d_cur_k);
+    strata::mem_route::routed_cudaFree(d_q);
+    strata::mem_route::routed_cudaFree(d_v);
+    strata::mem_route::routed_cudaFree(d_k);
 }
 
 // ---- Test 7: Materialize, Truncate, Reset, and Export/Import FP16 rows ----
@@ -921,10 +922,10 @@ void test_truncate_materialize_export_import() {
 
     float *d_k = nullptr, *d_v = nullptr;
     uint16_t *d_mk = nullptr, *d_mv = nullptr;
-    check_cuda(cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t7 dk");
-    check_cuda(cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t7 dv");
-    check_cuda(cudaMalloc(&d_mk, h_k.size() * sizeof(uint16_t)), "t7 dmk");
-    check_cuda(cudaMalloc(&d_mv, h_v.size() * sizeof(uint16_t)), "t7 dmv");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t7 dk");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t7 dv");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_mk, h_k.size() * sizeof(uint16_t)), "t7 dmk");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_mv, h_v.size() * sizeof(uint16_t)), "t7 dmv");
     check_cuda(cudaMemcpy(d_k, h_k.data(), h_k.size() * sizeof(float), cudaMemcpyHostToDevice), "t7 h2d k");
     check_cuda(cudaMemcpy(d_v, h_v.data(), h_v.size() * sizeof(float), cudaMemcpyHostToDevice), "t7 h2d v");
 
@@ -972,10 +973,10 @@ void test_truncate_materialize_export_import() {
     }
     expect_true(imp_err < 0.05f, "export -> reset -> import preserves K values accurately");
 
-    cudaFree(d_mv);
-    cudaFree(d_mk);
-    cudaFree(d_v);
-    cudaFree(d_k);
+    strata::mem_route::routed_cudaFree(d_mv);
+    strata::mem_route::routed_cudaFree(d_mk);
+    strata::mem_route::routed_cudaFree(d_v);
+    strata::mem_route::routed_cudaFree(d_k);
 }
 
 // ---- Test 8: Regression test for #444 (cap_override = 64 > cfg.transfer_cap = 8) ----
@@ -1032,10 +1033,10 @@ void test_cap_override_exceeds_transfer_cap() {
         }
 
         float *d_k = nullptr, *d_v = nullptr, *d_q = nullptr, *d_scores = nullptr;
-        check_cuda(cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t8 dk");
-        check_cuda(cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t8 dv");
-        check_cuda(cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t8 dq");
-        check_cuda(cudaMalloc(&d_scores, static_cast<size_t>(Hk) * cfg.max_blocks() * sizeof(float)), "t8 ds");
+        check_cuda(strata::mem_route::routed_cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t8 dk");
+        check_cuda(strata::mem_route::routed_cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t8 dv");
+        check_cuda(strata::mem_route::routed_cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t8 dq");
+        check_cuda(strata::mem_route::routed_cudaMalloc(&d_scores, static_cast<size_t>(Hk) * cfg.max_blocks() * sizeof(float)), "t8 ds");
         check_cuda(cudaMemcpy(d_k, h_k.data(), h_k.size() * sizeof(float), cudaMemcpyHostToDevice), "t8 h2d k");
         check_cuda(cudaMemcpy(d_v, h_v.data(), h_v.size() * sizeof(float), cudaMemcpyHostToDevice), "t8 h2d v");
         check_cuda(cudaMemcpy(d_q, h_q.data(), h_q.size() * sizeof(float), cudaMemcpyHostToDevice), "t8 h2d q");
@@ -1082,10 +1083,10 @@ void test_cap_override_exceeds_transfer_cap() {
         check_cuda(cudaDeviceSynchronize(), "t8 select sync");
         verify_page_table_invariants(pool, 0, disable_uva ? "t8_non_uva_select64" : "t8_uva_select64");
 
-        cudaFree(d_scores);
-        cudaFree(d_q);
-        cudaFree(d_v);
-        cudaFree(d_k);
+        strata::mem_route::routed_cudaFree(d_scores);
+        strata::mem_route::routed_cudaFree(d_q);
+        strata::mem_route::routed_cudaFree(d_v);
+        strata::mem_route::routed_cudaFree(d_k);
     }
 }
 
@@ -1112,8 +1113,8 @@ void test_qsa_reduce_blocks() {
 
     float* d_qsa = nullptr;
     float* d_out = nullptr;
-    check_cuda(cudaMalloc(&d_qsa, h_qsa.size() * sizeof(float)), "t9 dqsa");
-    check_cuda(cudaMalloc(&d_out, h_out.size() * sizeof(float)), "t9 dout");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_qsa, h_qsa.size() * sizeof(float)), "t9 dqsa");
+    check_cuda(strata::mem_route::routed_cudaMalloc(&d_out, h_out.size() * sizeof(float)), "t9 dout");
     check_cuda(cudaMemcpy(d_qsa, h_qsa.data(), h_qsa.size() * sizeof(float), cudaMemcpyHostToDevice), "t9 h2d qsa");
     check_cuda(cudaMemcpy(d_out, h_out.data(), h_out.size() * sizeof(float), cudaMemcpyHostToDevice), "t9 h2d out");
 
@@ -1176,8 +1177,8 @@ void test_qsa_reduce_blocks() {
     check_cuda(cudaDeviceSynchronize(), "t9 degenerate sync");
     expect_true(true, "degenerate reduce arguments return cleanly");
 
-    cudaFree(d_out);
-    cudaFree(d_qsa);
+    strata::mem_route::routed_cudaFree(d_out);
+    strata::mem_route::routed_cudaFree(d_qsa);
 }
 
 // ---- Test 10: submit_select_from_scores - an external QSA score plane drives admit/evict ----
@@ -1229,13 +1230,13 @@ void test_qsa_submit_select(bool disable_uva) {
     for (int32_t l = 0; l < cfg.n_layers; ++l) {
         float* d_k = nullptr;
         float* d_v = nullptr;
-        check_cuda(cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t10 dk");
-        check_cuda(cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t10 dv");
+        check_cuda(strata::mem_route::routed_cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t10 dk");
+        check_cuda(strata::mem_route::routed_cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t10 dv");
         check_cuda(cudaMemcpy(d_k, h_k.data(), h_k.size() * sizeof(float), cudaMemcpyHostToDevice), "t10 h2d k");
         check_cuda(cudaMemcpy(d_v, h_v.data(), h_v.size() * sizeof(float), cudaMemcpyHostToDevice), "t10 h2d v");
         pool.append_prefill_chunk_f32(l, d_k, d_v, 0, prefill_n);
-        cudaFree(d_v);
-        cudaFree(d_k);
+        strata::mem_route::routed_cudaFree(d_v);
+        strata::mem_route::routed_cudaFree(d_k);
     }
     check_cuda(cudaDeviceSynchronize(), "t10 prefill sync");
     expect_true(pool.seq_len(0) == prefill_n, "prefill advanced the layer to 1024 tokens (64 blocks, W=16)");
@@ -1270,7 +1271,7 @@ void test_qsa_submit_select(bool disable_uva) {
                 h_scores[static_cast<size_t>(h) * M + targets[i]] = 1000.0f - static_cast<float>(i);
             }
         }
-        check_cuda(cudaMalloc(&d_scores[l], h_scores.size() * sizeof(float)), "t10 dscore");
+        check_cuda(strata::mem_route::routed_cudaMalloc(&d_scores[l], h_scores.size() * sizeof(float)), "t10 dscore");
         check_cuda(cudaMemcpy(d_scores[l], h_scores.data(), h_scores.size() * sizeof(float), cudaMemcpyHostToDevice),
                    "t10 h2d score");
         pool.submit_select_from_scores(l, d_scores[l], nullptr, cap);
@@ -1330,7 +1331,7 @@ void test_qsa_submit_select(bool disable_uva) {
                 "a layer that never calls submit_select_from_scores keeps its page tables byte-identical");
 
     for (float* p : d_scores) {
-        if (p) cudaFree(p);
+        if (p) strata::mem_route::routed_cudaFree(p);
     }
 }
 

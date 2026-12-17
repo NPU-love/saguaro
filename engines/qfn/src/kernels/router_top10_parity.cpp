@@ -9,6 +9,7 @@
 // logit distributions including ties (where the "smallest index wins" rule is the only thing that decides) and
 // near-ties (where a float difference decides).  It also asserts that the 2**-14 CLAMP CANNOT TRIGGER for this
 // model's geometry - see below - so the absence of a clamp test is a proven fact rather than an omission.
+#include "strata/core/mem_route.hpp"
 #include "strata/kernels/router_top10.hpp"
 
 #include <cuda_runtime.h>
@@ -72,9 +73,9 @@ int run_case(const char* name, const std::vector<float>& logits, int n_tokens, i
     float* d_l = nullptr;
     int* d_ids = nullptr;
     float* d_w = nullptr;
-    check(cudaMalloc(&d_l, logits.size() * sizeof(float)), "malloc logits");
-    check(cudaMalloc(&d_ids, h_ids.size() * sizeof(int)), "malloc ids");
-    check(cudaMalloc(&d_w, h_w.size() * sizeof(float)), "malloc w");
+    check(strata::mem_route::routed_cudaMalloc(&d_l, logits.size() * sizeof(float)), "malloc logits");
+    check(strata::mem_route::routed_cudaMalloc(&d_ids, h_ids.size() * sizeof(int)), "malloc ids");
+    check(strata::mem_route::routed_cudaMalloc(&d_w, h_w.size() * sizeof(float)), "malloc w");
     check(cudaMemcpy(d_l, logits.data(), logits.size() * sizeof(float), cudaMemcpyHostToDevice), "copy");
     strata::kernels::router_top10(d_l, n_tokens, n_expert, k, d_ids, d_w, nullptr);
     check(cudaMemcpy(h_ids.data(), d_ids, h_ids.size() * sizeof(int), cudaMemcpyDeviceToHost), "back ids");
@@ -101,9 +102,9 @@ int run_case(const char* name, const std::vector<float>& logits, int n_tokens, i
     }
     std::printf("  %-26s ids %s (%lld bad)   weights worst rel %.3e (%lld over tol)   |sum-1| %.1e\n", name,
                 id_bad ? "*** WRONG ***" : "exact", id_bad, worst, w_bad, worst_sum);
-    cudaFree(d_l);
-    cudaFree(d_ids);
-    cudaFree(d_w);
+    strata::mem_route::routed_cudaFree(d_l);
+    strata::mem_route::routed_cudaFree(d_ids);
+    strata::mem_route::routed_cudaFree(d_w);
     return (int) (id_bad + w_bad);
 }
 
