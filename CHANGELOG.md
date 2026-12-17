@@ -17,7 +17,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   `maya-mm3`, `maya-qfn`), the quant names (Maya-XS to Maya-L), the config, log, report and storage file names
   (`maya-<model>.json`, `maya-report.txt`, the `maya.*` browser keys), session formats and this version line.
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
-    see NOTICE.md. Everything below the next section is upstream Project Maya history.
+   see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
 ### Saguaro 1.4 beta (unreleased)
 
