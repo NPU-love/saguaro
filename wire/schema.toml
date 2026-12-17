@@ -421,8 +421,8 @@ optional = true
 name = "done"
 kind = 47
 direction = "engine->server"
-line = "DONE <produced> <prompt> <prompt_ms> <decode_ms> <finish> <draft_acc> <draft_off> <resume> <hits> <lookups> <ram_reads> <file_reads> <file_mb> <read_n> <offload> <chain> [chunk=...] [experts_streamed=...]  (generate.cpp:29133; qfn_engine.py _parse_done)"
-note = "A request ended: its figures.  finish: stop | length | cancel | nonfinite | ...  The bracketed fields are the engine's newer suffixes."
+line = "DONE <produced> <prompt> <prompt_ms> <decode_ms> <finish> <draft_acc> <draft_off> <resume> <hits> <lookups> <ram_reads> <file_reads> <file_mb> <read_n> <offload> <chain> [chunk=...] [experts_streamed=...] [paused_layer=... paused_chunk=... paused_at=...]  (generate.cpp:29133; qfn_engine.py _parse_done)"
+note = "A request ended: its figures.  finish: stop | length | cancel | nonfinite | ...  The bracketed fields are the engine's newer suffixes.  paused_layer/paused_chunk/paused_at (P125j, appended last) say WHERE a cancelled request's read paused between two layers of a chunk (layer l of chunk c, at token p) - the cancel response names the pause position from them (server.py:7810-7815); absent unless the read paused."
 
 [[message.field]]
 name = "produced"
@@ -495,6 +495,21 @@ optional = true
 
 [[message.field]]
 name = "experts_streamed"
+type = "i64"
+optional = true
+
+[[message.field]]
+name = "paused_layer"
+type = "i64"
+optional = true
+
+[[message.field]]
+name = "paused_chunk"
+type = "i64"
+optional = true
+
+[[message.field]]
+name = "paused_at"
 type = "i64"
 optional = true
 

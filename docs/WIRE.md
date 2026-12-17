@@ -1,7 +1,7 @@
 # WIRE - the engine<->server message schema
 
 GENERATED - do not edit by hand:  python3 tools/wire/gen.py   (--check verifies it against wire/schema.toml) (from `wire/schema.toml`, saguaro-wire proto 3,
-`sha256:332e0865ef9260aaee732d840f985f1ffe10e6e870ae7cdfc078947b8b5c21fc` - the handshake compares proto and hash on both sides; a mismatch stops
+`sha256:d28d047739d93166ba4e91b93749026b6510b395a7dd8e751b133636182a00fb` - the handshake compares proto and hash on both sides; a mismatch stops
 the load with both values (ERR-12)).
 
 One engine process per loaded model, driven by the server over a private pipe pair, framed
@@ -49,7 +49,7 @@ resynchronisation - the protocol fd pair is rebuilt (ARCH 1, "Protocol fd").
 | 44 | `reused` | engine->server | json | `REUSED <n>  (generate.cpp:28295)` |
 | 45 | `rhb` | engine->server | json | `RHB rid=<id> stage=<s> done=<n> new=<n> reused=<n> pass=<i>/<n> ms=<ms> stage_ms=<ms> pos0=<n> chunk=<n> [slot=<b>]  (generate.cpp:14224; qfn_engine.py:1810)` |
 | 46 | `rdone` | engine->server | json | `RDONE rid=<id> new=<n> ms=<ms> [stage_ms=<ms>]  (generate.cpp:28262; qfn_engine.py _rdone)` |
-| 47 | `done` | engine->server | json | `DONE <produced> <prompt> <prompt_ms> <decode_ms> <finish> <draft_acc> <draft_off> <resume> <hits> <lookups> <ram_reads> <file_reads> <file_mb> <read_n> <offload> <chain> [chunk=...] [experts_streamed=...]  (generate.cpp:29133; qfn_engine.py _parse_done)` |
+| 47 | `done` | engine->server | json | `DONE <produced> <prompt> <prompt_ms> <decode_ms> <finish> <draft_acc> <draft_off> <resume> <hits> <lookups> <ram_reads> <file_reads> <file_mb> <read_n> <offload> <chain> [chunk=...] [experts_streamed=...] [paused_layer=... paused_chunk=... paused_at=...]  (generate.cpp:29133; qfn_engine.py _parse_done)` |
 | 48 | `bdone` | engine->server | json | `BDONE <slot> <produced> <finish> <ms> [<hits> <lookups> <drafts_acc> <drafts_off>]  (generate.cpp:18562; qfn_engine.py:2130)` |
 | 49 | `badm` | engine->server | json | `BADM <slot> <ok> [<reason>]  (generate.cpp:20122/29458; qfn_engine.py:2085)` |
 | 50 | `bq` | engine->server | json | `BQ <slot> <admit>  (generate.cpp:20860; qfn_engine.py:2089)` |
@@ -270,7 +270,7 @@ The read on the control lines ended (per-request stats).
 
 ### `done` (kind 47)
 
-A request ended: its figures.  finish: stop | length | cancel | nonfinite | ...  The bracketed fields are the engine's newer suffixes.
+A request ended: its figures.  finish: stop | length | cancel | nonfinite | ...  The bracketed fields are the engine's newer suffixes.  paused_layer/paused_chunk/paused_at (P125j, appended last) say WHERE a cancelled request's read paused between two layers of a chunk (layer l of chunk c, at token p) - the cancel response names the pause position from them (server.py:7810-7815); absent unless the read paused.
 
 | field | type | |
 |---|---|---|
@@ -292,6 +292,9 @@ A request ended: its figures.  finish: stop | length | cancel | nonfinite | ... 
 | `chain` | str |  |
 | `chunk` | i64 | optional |
 | `experts_streamed` | i64 | optional |
+| `paused_layer` | i64 | optional |
+| `paused_chunk` | i64 | optional |
+| `paused_at` | i64 | optional |
 
 ### `bdone` (kind 48)
 

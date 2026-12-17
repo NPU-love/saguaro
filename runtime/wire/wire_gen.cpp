@@ -1085,6 +1085,15 @@ std::vector<uint8_t> encode_done_impl(const Done& m) {
     if (m.experts_streamed) {
         o.obj.push_back(std::pair<std::string, Json>{"experts_streamed", jmk_i((int64_t) *m.experts_streamed)});
     }
+    if (m.paused_layer) {
+        o.obj.push_back(std::pair<std::string, Json>{"paused_layer", jmk_i((int64_t) *m.paused_layer)});
+    }
+    if (m.paused_chunk) {
+        o.obj.push_back(std::pair<std::string, Json>{"paused_chunk", jmk_i((int64_t) *m.paused_chunk)});
+    }
+    if (m.paused_at) {
+        o.obj.push_back(std::pair<std::string, Json>{"paused_at", jmk_i((int64_t) *m.paused_at)});
+    }
     return finish_frame(Done::msg_kind, dump(o), payload);
 }
 Done decode_done_impl(const std::vector<uint8_t>& frame) {
@@ -1201,6 +1210,27 @@ Done decode_done_impl(const std::vector<uint8_t>& frame) {
         if (p != nullptr) {
             const Json& v = *p;
             m.experts_streamed = jnum(v, "experts_streamed");
+        }
+    }
+    {
+        const Json* p = jget(o, "paused_layer");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.paused_layer = jnum(v, "paused_layer");
+        }
+    }
+    {
+        const Json* p = jget(o, "paused_chunk");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.paused_chunk = jnum(v, "paused_chunk");
+        }
+    }
+    {
+        const Json* p = jget(o, "paused_at");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.paused_at = jnum(v, "paused_at");
         }
     }
     return m;

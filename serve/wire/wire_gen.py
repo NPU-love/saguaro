@@ -21,7 +21,7 @@ import struct as _struct
 
 PROTO = 3
 SCHEMA_NAME = "saguaro-wire"
-SCHEMA_HASH = "sha256:332e0865ef9260aaee732d840f985f1ffe10e6e870ae7cdfc078947b8b5c21fc"
+SCHEMA_HASH = "sha256:d28d047739d93166ba4e91b93749026b6510b395a7dd8e751b133636182a00fb"
 
 #: the largest frame the decoder accepts
 MAX_FRAME = 1 << 28
@@ -261,8 +261,8 @@ Message(
 ),
 Message(
     'done', 47, 'engine->server', 'json',
-    'DONE <produced> <prompt> <prompt_ms> <decode_ms> <finish> <draft_acc> <draft_off> <resume> <hits> <lookups> <ram_reads> <file_reads> <file_mb> <read_n> <offload> <chain> [chunk=...] [experts_streamed=...]  (generate.cpp:29133; qfn_engine.py _parse_done)',
-    "A request ended: its figures.  finish: stop | length | cancel | nonfinite | ...  The bracketed fields are the engine's newer suffixes.",
+    'DONE <produced> <prompt> <prompt_ms> <decode_ms> <finish> <draft_acc> <draft_off> <resume> <hits> <lookups> <ram_reads> <file_reads> <file_mb> <read_n> <offload> <chain> [chunk=...] [experts_streamed=...] [paused_layer=... paused_chunk=... paused_at=...]  (generate.cpp:29133; qfn_engine.py _parse_done)',
+    "A request ended: its figures.  finish: stop | length | cancel | nonfinite | ...  The bracketed fields are the engine's newer suffixes.  paused_layer/paused_chunk/paused_at (P125j, appended last) say WHERE a cancelled request's read paused between two layers of a chunk (layer l of chunk c, at token p) - the cancel response names the pause position from them (server.py:7810-7815); absent unless the read paused.",
     (
     Field('produced', 'i64', False),
     Field('prompt', 'i64', False),
@@ -282,6 +282,9 @@ Message(
     Field('chain', 'str', False),
     Field('chunk', 'i64', True),
     Field('experts_streamed', 'i64', True),
+    Field('paused_layer', 'i64', True),
+    Field('paused_chunk', 'i64', True),
+    Field('paused_at', 'i64', True),
     ),
 ),
 Message(

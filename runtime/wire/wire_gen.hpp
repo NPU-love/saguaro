@@ -24,7 +24,7 @@ namespace saguaro::wire {
 /// The schema's protocol version and content hash (sha256 of wire/schema.toml): both sides check them
 /// at the handshake; a mismatch stops the load with both values (ERR-12).
 inline constexpr int proto = 3;
-inline constexpr const char* schema_hash = "sha256:332e0865ef9260aaee732d840f985f1ffe10e6e870ae7cdfc078947b8b5c21fc";
+inline constexpr const char* schema_hash = "sha256:d28d047739d93166ba4e91b93749026b6510b395a7dd8e751b133636182a00fb";
 inline constexpr const char* schema_name = "saguaro-wire";
 
 /// The largest frame the decoders accept (a length over it, or a frame shorter than its length, fails).
@@ -256,8 +256,8 @@ struct Rdone {
     static constexpr const char* msg_name = "rdone";
 };
 
-/// A request ended: its figures.  finish: stop | length | cancel | nonfinite | ...  The bracketed fields are the engine's newer suffixes.
-/// Today's line:  DONE <produced> <prompt> <prompt_ms> <decode_ms> <finish> <draft_acc> <draft_off> <resume> <hits> <lookups> <ram_reads> <file_reads> <file_mb> <read_n> <offload> <chain> [chunk=...] [experts_streamed=...]  (generate.cpp:29133; qfn_engine.py _parse_done)
+/// A request ended: its figures.  finish: stop | length | cancel | nonfinite | ...  The bracketed fields are the engine's newer suffixes.  paused_layer/paused_chunk/paused_at (P125j, appended last) say WHERE a cancelled request's read paused between two layers of a chunk (layer l of chunk c, at token p) - the cancel response names the pause position from them (server.py:7810-7815); absent unless the read paused.
+/// Today's line:  DONE <produced> <prompt> <prompt_ms> <decode_ms> <finish> <draft_acc> <draft_off> <resume> <hits> <lookups> <ram_reads> <file_reads> <file_mb> <read_n> <offload> <chain> [chunk=...] [experts_streamed=...] [paused_layer=... paused_chunk=... paused_at=...]  (generate.cpp:29133; qfn_engine.py _parse_done)
 struct Done {
     int64_t produced;
     int64_t prompt;
@@ -277,6 +277,9 @@ struct Done {
     std::string chain;
     std::optional<int64_t> chunk;
     std::optional<int64_t> experts_streamed;
+    std::optional<int64_t> paused_layer;
+    std::optional<int64_t> paused_chunk;
+    std::optional<int64_t> paused_at;
     static constexpr uint8_t msg_kind = 47;
     static constexpr const char* msg_name = "done";
 };
