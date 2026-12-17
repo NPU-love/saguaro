@@ -26,13 +26,14 @@ CHANGELOG change of their own).
 
 Engine C++ (16 under `engines/qfn/src/kernels/cuda`, 4 under `src/core`, 2 under `src/prefill`, 1 under
 `src/program`, 5 headers): the new `attn_p40.cuh`, `scores_p40.cuh`, `topk_p40.cuh`, `expert_p40.cuh`,
-`hc_p40.cuh`, `q8_sm60.cuh`, `router_p40.cuh`, `resident_plan_body.cuh`; the dispatch sites in `qsa_select.cu`,
+`hc_p40.cuh`, `router_p40.cuh`, `resident_plan_body.cuh` (the seven added files; `q8_sm60.cuh` is modified, not
+added); the dispatch sites in `qsa_select.cu`,
 `qsa_decode_attn.cu`, `native_mmvq.cu`, `fused_gr.cu`, `native_router.cu`, `native_moe.cu`,
 `verify_kernels.cu`, `sm61_expert_grp.cuh`; `nv_defaults.cpp`'s sixth sm_61 row; the prefill estimator
 (`pipe_auto.hpp`, `prefill.cpp`, `prefill.hpp`) and `generate.cpp`'s copy gate; the two table tests
 (`nv_defaults_test.cpp`, `arch_kernel_map_test.cpp`) and `sm61_expert_grp_parity.cpp`'s reworked fb-1B case.
 
-Shared lists and docs: `docs/SETTINGS.md` (10 rows - nine new switches plus the reworded `SAGUARO_SM61_DEFAULTS`
+Shared lists and docs: `docs/SETTINGS.md` (11 rows - nine new switches plus the reworded `SAGUARO_SM61_DEFAULTS`
 and `--prefill-pipe` rows), `docs/TUNING.md`, `docs/USING.md`, `serve/env_switches.py` (+9 names),
 `tools/test_repeatable_switches.py` (+9), `CHANGELOG.md`.
 
