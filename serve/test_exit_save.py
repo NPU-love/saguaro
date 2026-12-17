@@ -480,7 +480,7 @@ class UnloadStuck(TM.Served):
         with mock.patch.object(self.svc, "unload", side_effect=self.stuck):
             s, b = self.req("POST", "/api/chat", {"messages": [], "keep_alive": 0})
         self.assertEqual(s, 503)
-        self.assertIn("still releasing GPU/RAM", b["error"])
+        self.assertIn("still releasing GPU/RAM", b["error"]["message"])   # (the one envelope of serve/errors.py)
 
 
 if __name__ == "__main__":

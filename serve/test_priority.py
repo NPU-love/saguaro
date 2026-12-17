@@ -2231,8 +2231,8 @@ class RequestFields(Env):
             s, b = self.post("/api/generate", {"prompt": "hi", "stream": False,
                                                "priority": "urgent"})
             self.assertEqual(s, 400)                        # a bad value is a 400 here too, naming the three ...
-            self.assertIn('priority: "high", "normal" or "low"', json.loads(b)["error"])   # (ollama's own shape:
-        finally:                                            #  the error is the message, not an object)
+            self.assertIn('priority: "high", "normal" or "low"', json.loads(b)["error"]["message"])   # (the one
+        finally:                                            #  envelope of serve/errors.py, on every path)
             self.svc.model_management = was
 
     def test_a_bad_value_is_a_400_that_names_the_field(self):

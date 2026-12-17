@@ -170,7 +170,7 @@ class DeepJsonBodyGetsFourHundred(unittest.TestCase):
         self.assertIn("nested too deeply", json.loads(b)["error"]["message"])
         s, b = self.send("DELETE", "/api/delete", self.DEEP)
         self.assertEqual(s, 400)
-        self.assertIn("nested too deeply", json.loads(b)["error"])
+        self.assertIn("nested too deeply", json.loads(b)["error"]["message"])
 
 
 class MediaDownloadSizeLimit(unittest.TestCase):
