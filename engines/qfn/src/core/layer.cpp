@@ -1016,7 +1016,6 @@ uint64_t host_prefix_reregister_locked(HostPool& p, int64_t pages, bool& ok, boo
     // A trim re-cycles through the code below (the registration must shrink with the prefix), and a
     // GetDevicePointer refusal falls through to the cycle - the arena's registration did not answer.
     if (pages > old_backed && arena_backed_all(p, pages)) {
-        g_kv_host_bytes -= had;
         std::vector<uint8_t*> nd(p.per.size(), nullptr);
         uint64_t got = 0;
         bool whole = true;
@@ -1037,21 +1036,22 @@ uint64_t host_prefix_reregister_locked(HostPool& p, int64_t pages, bool& ok, boo
             }
         }
         if (whole) {
-    p.d = nd;
-    p.backed = pages;
-    g_kv_host_bytes += got;
-    host_apply(p, p.d.data());
-    done(true);
-    ok = true;
-    host_arena_sync(p);   // (p3-host-arena: the cycle's re-registration is the range's new prefix)
-    if (announce)
-        std::fprintf(stderr, "saguaro: KV streaming: the host copy backs %lld cells now (%.2f GiB pinned for "
-                             "K/V in all, %lld ms)\n", (long long) (pages * p.page_size),
-                     (double) g_kv_host_bytes.load() / 1073741824.0,
-                     (long long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
-                         .count());
-    return got;
-}
+            p.d = nd;
+            p.backed = pages;
+            g_kv_host_bytes -= had;   // (re-review N-f: inside the guard - a !whole fall-through leaves the cycle's single subtraction below to do the work)
+            g_kv_host_bytes += got;
+            host_apply(p, p.d.data());
+            done(true);
+            ok = true;
+            host_arena_sync(p);   // (p3-host-arena: the cycle's re-registration is the range's new prefix)
+            if (announce)
+                std::fprintf(stderr, "saguaro: KV streaming: the host copy backs %lld cells now (%.2f GiB pinned for "
+                                 "K/V in all, %lld ms)\n", (long long) (pages * p.page_size),
+                             (double) g_kv_host_bytes.load() / 1073741824.0,
+                             (long long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+                                 .count());
+            return got;
+        }
         // (the fall-through below re-does the whole attempt the ordinary way)
     }
     // The cycle below (un)registers: the arena must not vouch for a range it is about to change -
