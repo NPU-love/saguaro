@@ -296,8 +296,11 @@ target_link_libraries(maya_mem_planner INTERFACE maya_warnings)
 # runtime/artifact/tests/ pins QfnSource's bytes against the engine's current reader.  GgufSource's adapter
 # is the only piece that sees the engine's headers (strata/artifact/gguf_reader.hpp), and it sees them
 # behind a pimpl in its .cpp, so the PUBLIC include path stays free of engines/qfn.
-add_library(saguaro_artifact STATIC runtime/artifact/src/source.cpp)
+add_library(saguaro_artifact STATIC runtime/artifact/src/source.cpp runtime/artifact/src/gguf_source.cpp)
 target_include_directories(saguaro_artifact PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime/artifact/include)
+# GgufSource wraps the engine's GGUF reader (strata/artifact/gguf_reader.hpp) behind a pimpl, so only this
+# library's own translation units see engines/qfn - the PUBLIC include path stays free of it.
+target_include_directories(saguaro_artifact PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engines/qfn/include)
 target_link_libraries(saguaro_artifact PUBLIC maya_warnings)
 
 if(MAYA_BUILD_TESTS)
@@ -337,6 +340,16 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_reconcile_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_reconcile_test PRIVATE maya_warnings)
   add_test(NAME mem_reconcile_test COMMAND mem_reconcile_test)
+  # p8-artifact-source: the artifact::Source interface + GgufSource (the engine's multi-shard GGUF reader
+  # wrapped, not rewritten) + the open() sniff + files_identity, on tiny synthetic GGUF fixtures
+  # (runtime/artifact/tests/source_test.cpp; no GPU, no CUDA, no engine, no model files)
+  add_executable(artifact_source_test runtime/artifact/tests/source_test.cpp)
+  target_include_directories(artifact_source_test PRIVATE runtime/artifact/include)
+  target_link_libraries(artifact_source_test PRIVATE saguaro_artifact maya_warnings)
+  add_test(NAME artifact_source_test COMMAND artifact_source_test)
+  # the fixtures go under $TMPDIR (the suite runs with TMPDIR=scratch); run from the source root so that
+  # resolves to <root>/scratch whatever the build dir is (the glm_layer_parity / mem_planner_test precedent)
+  set_tests_properties(artifact_source_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)

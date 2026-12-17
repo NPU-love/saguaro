@@ -10,8 +10,11 @@
 // FNV fold in the tree.
 #include "saguaro/artifact/source.hpp"
 
+#include "saguaro/artifact/gguf_source.hpp"
+
 #include <algorithm>
 #include <fstream>
+#include <system_error>
 #include <vector>
 
 namespace saguaro::artifact {
@@ -75,6 +78,36 @@ bool files_identity(const std::vector<std::string>& paths, uint64_t& out, std::s
     }
     out = h == 0 ? 1 : h;
     return true;
+}
+
+std::unique_ptr<Source> open(const std::filesystem::path& path, std::string& err) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        // The QFN pack folder (a directory whose index.txt the engine's loader reads) is QfnSource's, and it
+        // lands in the next step of this plan; until then a directory is not an artifact this library reads.
+        err = "artifact: " + path.string() + " is a directory; the QFN pack folder adapter (QfnSource) is the next step";
+        return nullptr;
+    }
+    if (ec) {
+        err = "artifact: cannot stat " + path.string();
+        return nullptr;
+    }
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        err = "artifact: cannot open " + path.string();
+        return nullptr;
+    }
+    uint32_t magic = 0;
+    f.read(reinterpret_cast<char*>(&magic), 4);
+    if (f.gcount() != 4) {
+        err = "artifact: " + path.string() + " is too short to be a GGUF";
+        return nullptr;
+    }
+    if (magic != 0x46554747u) {
+        err = "artifact: " + path.string() + " is not a GGUF (bad magic)";
+        return nullptr;
+    }
+    return GgufSource::create(path, err);
 }
 
 }  // namespace saguaro::artifact

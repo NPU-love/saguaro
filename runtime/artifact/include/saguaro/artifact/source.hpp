@@ -97,6 +97,9 @@ public:
 
     /// The last failure's message (every false return above sets it).
     virtual const std::string& error() const = 0;
+
+protected:
+    Source() = default;   // abstract interface: instantiated only through an adapter
 };
 
 /// Open the artifact at `path`: a GGUF file (a split model's ANY shard - the siblings are opened with it,
