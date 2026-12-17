@@ -1,182 +1,190 @@
 VERDICT: FIX-FIRST
 
-# REVIEW-RESULT - p3-host-arena (1.4 P3 item 7): the HostArena per NUMA node
+# REVIEW-RESULT - p3-host-arena (1.4 P3 item 7): the HostArena per NUMA node (re-review after the fixes)
 
-Read-only review of `git diff bcd95ddcbc54fccfb97f88c226f8a827bbb9d2b7..HEAD` (4 commits: `70d6a74f31`
-step 1, `953b1177c9` step 3, `a5c7e03ad2` step 2 foundation, `4bd80c73ce` the report) against
-PLAN-p3-host-arena.md and REPORT-p3-host-arena.md. Base verified: `bcd95ddcbc` is the int-p3a tip.
+Read-only review of `git diff bcd95ddcbc54fccfb97f88c226f8a827bbb9d2b7..HEAD` (8 commits: the four
+originals `70d6a74f31`/`953b1177c9`/`a5c7e03ad2`/`4bd80c73ce`, the prior review `4a296ca028`, and the
+three fix commits `680d37727e`/`bb7619e647`/`2f22110687` + the fix report `7fd89442b1`) against
+PLAN-p3-host-arena.md, REPORT-p3-host-arena.md and FIX-REPORT.md. Base verified: `bcd95ddcbc` is the
+int-p3a tip. This re-reviews the state AFTER the prior FIX-FIRST (plan item 2 missing) was answered.
 
-The verdict is FIX-FIRST on one binding ground: **plan item 2 - the growth-path rewiring - is missing
-(deferred by the coder)**. The brief (Ken 12-15) is explicit: a required item missing or "deferred" by
-the coder is FIX-FIRST, whatever the reason given. The reasons are real and well-evidenced (REPORT
-§"Step 2's owed work": the pool's grow-in-place model vs the arena's bump model, and no engine build /
-no GPU here to verify either path), but the brief leaves no room to pass them as a merge verdict.
-Everything the branch DID ship is clean: the diff is 100 % additive (858 insertions, 0 deletions over
-8 files), so every feature-OFF path is byte-identical; the shipped library and its test are correct as
-far as CPU verification goes (all re-run in this review, including under ASAN+UBSAN); no test weakened;
-no generated file touched; locks/threads/stdout clean; no outside-repo paths, no secrets. The findings
-below are what the follow-up that completes item 2 must carry.
+## Verdict, in one paragraph
+
+The prior review's single blocking ground - **plan item 2 (the growth-path rewiring) missing /
+deferred** - is **resolved**: item 2 is now implemented in the adopt model across `680d37727e` (the
+arena's adopted-range API), `bb7619e647` (layer.cpp's growth path takes its pages from the arena) and
+`2f22110687` (the `ensure_ahead` call at `slot_admit_fit`'s tail, generate.cpp:18556-18562, the
+~G:18556 the plan names). Every plan item is present; no test was weakened; the feature-OFF paths are
+behaviour-identical; `serve/qfn_engine.py` is untouched; locks/threads/stdout are clean; no
+outside-repo paths, no secrets. **The verdict is nevertheless FIX-FIRST on one new correctness bug
+(B1 below)**: `host_prefix_reregister_locked`'s ordinary-success exit does not re-sync the arena's
+bookkeeping, which - once *any* routine prefix-mode trim or overshoot grow happens - silently and
+permanently defeats this feature's entire purpose (PERF-9 / ARCH 2.4: "cudaHostRegister never runs on
+the step path") for that pool, and contradicts both the function's own stated invariant and the
+FIX-REPORT's explicit claim that "the bookkeeping never lies". It is a one-line fix. This is a
+correctness FIX-FIRST, not a missing-plan-item one: the plan conformance table below is all-done.
+
+## What changed since the prior review (the fixes, verified)
+
+- `680d37727e` - the arena's adopted-range API (`adopt_range`, `ensure_ahead`'s two range shapes,
+  `is_backed`, `note_registered`/`forget_registration`, `adopted_registered`, `RangeEnsure`) + the
+  prior nits N1 (node<0 served), N2 (pageable recorded under `host_pageable`), N3 (one bounce ring
+  per node), N5 (dedicated mode enforced by the arena). Test 35 -> 82 checks.
+- `bb7619e647` - layer.cpp: `host_pool_make` adopts the pool's array runs; the prefix fast path takes
+  an arena-backed growth without (un)registering; the cycle forgets/re-syncs the arena around the
+  pool's own (un)register; the pieces loop skips an arena-held piece; the accessor's `ops.unreg` now
+  routes (prior N4, for the arena). Gated on `SAGUARO_KV_HOST_ARENA` (opt-in).
+- `2f22110687` - session.hpp/cpp + generate.cpp: `session_host_arena_ensure` / `qsa_host_arena_ensure`
+  run at `slot_admit_fit`'s tail for the admitted slot on every card, `cells = upto + eslot_step`.
+- `7fd89442b1` - FIX-REPORT.md + the `SAGUARO_KV_HOST_ARENA` row in docs/design/kv-vram-elastic.md.
 
 ## Findings
 
-### Blocking (FIX-FIRST triggers)
+### Blocking (the FIX-FIRST ground)
 
-- **B1 - plan item 2 is missing (deferred).** PLAN item 2: "layer.cpp's host growth takes pages from
-  the arena instead of registering; the registration moves to the arena's `ensure_ahead()` which the
-  caller runs off the step (... until then call it where the slot is backed a step ahead,
-  slot_admit_fit's tail ~G:18556)". Neither half is in the branch:
-  - The per-grow registrations are untouched: `routed_cudaHostRegister` still runs at
-    engines/qfn/src/core/layer.cpp:1005 (grow's prefix re-register), :1081 (walk-down re-register) and
-    :1324 (the piece-mode growth loop) - the sites the plan names (~:1003/~:1079/~:1293, drifted) -
-    still on the step path. The diff to layer.cpp is +30/-0: only the include (:4) and the unused
-    `host_arena()` accessor (:1183-1201; declared layer.hpp:479).
-  - No `ensure_ahead` call site: `grep` finds zero `ensure_ahead`/`host_arena` references in
-    engines/qfn/src/program/generate.cpp, and `host_arena()` has no caller anywhere in the tree
-    (verified by grep over engines/). So the accessor is dead code today - which is also why the
-    feature-OFF behaviour is unchanged, but it means PERF-9's "no registration on the step path" is
-    not met end-to-end (the report discloses exactly this, §"Rules checked" PERF-9 row).
-  The coder's two reasons (design conflict grow-in-place vs bump-arena; verification impossible
-  CPU-only) are recorded in REPORT §"Step 2's owed work" with a concrete path forward. They do not
-  change the verdict per the brief; they go to the manager with the follow-up job.
+- **B1 - the ordinary-success exit of `host_prefix_reregister_locked` never re-syncs the arena, so one
+  routine trim permanently defeats the feature for that pool.** engines/qfn/src/core/layer.cpp.
+  - The function's contract is that the cycle's entry forgets the arena's vouch
+    (`forget_registration`, layer.cpp:1059-1061) and "whatever stands is re-synced by
+    `host_arena_sync` at every exit" (layer.cpp:1057-1058). Two of the three re-registering exits
+    honour that: the arena-backed fast path (`host_arena_sync`, layer.cpp:1046) and the walk-down
+    retry's success (`host_arena_sync`, layer.cpp:1217). **The ordinary-success exit - the common
+    case, where the pool's own re-registration of the new prefix simply succeeds - does not**
+    (layer.cpp:1232-1244: `p.d = nd; p.backed = pages; ... return got;`, no `host_arena_sync`). The
+    arena's `registered` for the run is therefore left at 0 while the pool has in fact registered
+    `[base, base + kv_host_prefix_bytes(pages,...))`.
+  - It is reached on every routine path: a prefix-mode **trim** (`qsa_host_trim` ->
+    `host_prefix_reregister_locked(p, keep, ...)` with `keep < p.backed`, layer.cpp:1636 - trims run on
+    every park/reset/idle), and any **grow the arena cannot fully back** (overshoot, or the first grow
+    before any ensure: `arena_backed_all` false -> the cycle -> ordinary success, layer.cpp:1476/1487).
+  - Consequence, traced end to end: with `registered` stale at 0, the next off-step ensure reads
+    `adopted_registered == 0` (layer.cpp:1329), so `cycle_due` stays false and it takes the ungated
+    fresh-registration branch (`ensure_ahead` grain==0, `registered == 0`, host_arena.hpp:311-314) ->
+    `ops_.reg` = `routed_cudaHostRegister` = a thin `::cudaHostRegister` wrapper (mem_route.hpp:314-315)
+    over `[base, base+target)` which **overlaps the pool's standing registration and is refused**;
+    `registered` stays 0. The next grow's `arena_backed_all`/`is_backed` (host_arena.hpp:337-348)
+    answers false, so the grow takes the cycle and registers **on the step** - and leaves `registered`
+    at 0 again. There is no recovery in steady state (the gated cycle path needs `was > 0`; the
+    walk-down sync needs a refused registration first). Net: **after any trim, every subsequent growth
+    of that pool runs `cudaHostRegister` on the decode step** - exactly what plan item 2, PERF-9
+    (SPEC-saguaro.md:221, "growth is backed ahead of need, off the step") and ARCH 2.4 exist to
+    eliminate. Pieces mode is unaffected by contrast because its grow re-notes the prefix
+    (`note_registered`, layer.cpp:1583-1585) and self-heals; prefix mode lacks that line.
+  - The FIX-REPORT states the opposite as a done fact: "every cycle entry forgets the arena's vouch
+    and every exit re-syncs it (`host_arena_sync` -> `note_registered`), so the bookkeeping never
+    lies" (FIX-REPORT.md, B1 section). That claim is false for this exit, and the report's disclosed
+    limits (overshoot "falls back ... for the overshoot"; pieces-mode best-effort) do not cover the
+    prefix-mode trim case.
+  - Not a safety bug: `is_backed` is conservative (false when `registered == 0`), so the growth path
+    never skips a registration it should - the fallback is today's correct behaviour, and no DMA to
+    unregistered memory can occur. The damage is that the feature's off-step optimisation does not
+    stick, plus a report claim that is not true.
+  - **Fix (one line):** add `host_arena_sync(p);` before the `return got;` at layer.cpp:1244, exactly
+    as the walk-down exit does at layer.cpp:1217 (`host_arena_sync` notes
+    `p.backed > 0 ? kv_host_prefix_bytes(p.backed,...) : 0` per array, max-semantics, so it records the
+    prefix the pool just registered). With it, the next ensure sees `was > 0`, takes the gated cycle,
+    and re-covers correctly.
 
-### Non-blocking (for the follow-up that completes item 2)
+### Non-blocking (nits and disclosed items - none blocks the merge on its own)
 
-- **N1 - `alloc()` never serves a `node < 0` request.** runtime/mem/include/saguaro/mem/host_arena.hpp:156
-  (`if (c.node != node) continue;`) matches chunks by exact node, and every chunk is created with a
-  concrete node (:297-318), while `HostArenaOps::alloc`'s contract says "node < 0: the allocator's
-  choice" (:80-82). A sub-allocation asked for node -1 always returns nullptr. No caller yet; the
-  integration must normalise the node before calling `HostArena::alloc` (or the contract reworded).
-- **N2 - pageable (bounced) sub-allocations are recorded under `Where::host_pinned`.** The `note()`
-  helper always uses `Where::host_pinned` (host_arena.hpp:286-292), including for chunks whose
-  registration was refused past the TTM cap and stayed pageable (:310-315). CTX-3a separates "pageable
-  and DMA-pinned memory ... separate capacities"; the ledger rows conflate them. No engine caller
-  yet, so no live mis-count; the integration (and the /metrics rows) should record the two kinds
-  apart - or document why the chunk's registered status does not split the row.
-- **N3 - one arena-wide bounce ring, on whichever node bounced first.**
-  `ensure_bounce_ring_locked` returns early once `bounce_ring_ != nullptr` (host_arena.hpp:341-348),
-  so if both NUMA nodes pass the TTM cap, the ring sits on the first node and the other node's
-  staging crosses nodes. Per-node rings are the obvious fix when the engine wiring lands.
-- **N4 - `ops.unreg` calls the raw `cudaHostUnregister`, not the route's.** layer.cpp:1196 vs
-  `ops.reg` through `routed_cudaHostRegister` (:1193-1195). `routed_cudaHostUnregister` exists
-  (engines/qfn/include/strata/core/mem_route.hpp:327) and untracks the route's Record; the raw call
-  leaves the Record stale. This follows layer.cpp's own existing pattern (raw `cudaHostUnregister` at
-  :757, :899, :965, :1037, :1049 - no untrack anywhere in the file), so it is not a NEW deviation,
-  but the report's phrase "the one place qfn calls the raw name" glosses over it; the follow-up should
-  use the routed unregister (or fix the file's pattern wholesale) so the route's bookkeeping stays
-  balanced.
-- **N5 - `HostArenaConfig::mode` is inert inside the arena.** Nothing reads `cfg_.mode`
-  (host_arena.hpp:65); `ensure_ahead` and `ensure_all` are plain caller choices, so "dedicated" is
-  only as strong as the caller never calling `ensure_ahead` again. The test's dedicated case passes
-  by calling `ensure_all` manually (host_arena_test.cpp:196-201). Fine for now ("a flag;
-  p3-memory-modes sets it"), but p3-memory-modes should own the enforcement - or the arena should
-  refuse `ensure_ahead` in dedicated mode.
-- **N6 - the plan's "through the Ledger backend" / "`Ledger::retag`" wording is delivered as an
-  interpretation.** The arena makes no Ledger-backend allocation: chunks come through the injected
-  ops (engine side: `numa_map` + `mem_route`, layer.cpp:1186-1195), bytes are recorded with the
-  observe-only `note_alloc`/`note_free` pair, and `retag` is the arena's own note-pair
-  (host_arena.hpp:184-204), not `Ledger::retag` (which retags committed chunks by ChunkId - the
-  arena's chunks are not committed chunks). The reason is sound and disclosed in-file
-  (host_arena.hpp:186-189: the P2 Ledger is observe-only, runtime/mem/include/saguaro/mem/types.hpp:6
-  "nothing in the engines calls the Ledger yet"; the backend wiring arrives with p3-memory-modes) and
-  in the report's MEM-1 row. Whether the plan's literal wording is satisfied is the manager's call;
-  the related risk is the report's own open question 4 (the arena's `Owner::kv` notes vs the route's
-  `track_alloc` could double-count the same bytes once both fire on the same chunk - live only after
-  integration).
-
-## What was verified clean
-
-- **Feature OFF = byte-identical.** The whole diff is additive: 858 insertions, 0 deletions
-  (`git diff --numstat`). The only touch inside existing code is one counter line in the fake's
-  `host_register` (src/gpu/fake/gpu_fake.cpp:406) plus the `register_count()` getter (:468-471);
-  `configure()` resets it with the whole State (gpu_fake.cpp:182-188, `s = State{}`), and no existing
-  behaviour reads the counter. `host_arena()` has no caller (grep over engines/), layer.cpp's diff is
-  +30/-0 and generate.cpp is untouched, so no engine path changes.
-- **The tests really exercise the change.** host_arena_test.cpp pins all four of plan item 3's
-  behaviours on gpu::fake: per-node placement read back through `host_node_of` (:99-122); the TTM
-  bound - `registered_bytes` and the fake's `pinned_bytes()` never pass the cap (:124-150); bounce
-  past it - refused chunk joins pageable, 4 MiB ring in place, logged exactly once (:146-157);
-  no register call inside `alloc` - the fake's `register_count()` (which counts refused calls too,
-  gpu_fake.cpp:406) moves across `ensure_ahead` (+1) and never across 48 allocs (:160-182). Plus
-  dedicated `ensure_all` (:184-202) and the Ledger `Owner::kv`/conv rows + `release` + `retag`
-  (:204-235). The fake's counter itself is exercised by the test. The engine-side accessor has no
-  test (impossible CPU-only; syntax-check only) - disclosed, and part of B1's follow-up.
-- **No test weakened.** No existing test file is in the diff (the only test changes are the new
-  host_arena_test.cpp and the additive fake counter); kv_host_growth_test and kv_host_growth.hpp are
-  untouched by the branch, matching the report's "the growth arithmetic it covers is unchanged".
-- **Locks / threads / stdout.** HostArena has one non-reentrant `mu_`; every public method takes it
-  once and never nests - `note()` calls into the Ledger's own mutex (ledger.hpp:182-205), and the
-  Ledger never calls back (observe-only). The fake's `register_count()` takes only the fake's mutex,
-  from the test with nothing held. The one-shot bounce log is a single `fprintf(stderr, ...)` line
-  (host_arena.hpp:359) - no stdout interleave risk; the test captures it through `ops.log_once`.
-  The accessor's process-wide arena is a function-local static (thread-safe init, layer.cpp:1184),
-  leaked on purpose - the documented `ledger()` pattern.
-- **Generated files.** serve/qfn_engine.py: 0 lines in the diff. The brief's generator route
-  (engines/qfn/serve/server.py + tools/saguaro/extract_qfn_engine.py) does not exist in this tree
-  (verified absent - `3b064de7d9` made serve/qfn_engine.py the source, per the int-p3a review), so
-  there is nothing to regenerate and no hand-edit risk.
-- **No paths outside the repo, no secrets.** The diff scanned: no `/data`, `/tmp`, `/opt`, `/home`
-  paths, no key/secret/token/password strings. Commit messages carry no attribution lines
-  (trailers scanned). Commits are named-path per step; the report was force-added past the shared
-  info/exclude, the house pattern.
-- **CMake seat.** CMakeLists.txt:2309-2318, inside `MAYA_BUILD_TESTS`, beside the other gpu::fake
-  tests, linking `maya_gpu_fake maya_warnings` - the same pattern as `gpu_fake_test` (:2284); the
-  fake library carries `Threads::Threads` itself (:2281). Builds and passes via ctest here.
-
-## Test re-runs (this review, CPU only)
-
-- `host_arena_test`: rebuilt from the current tree (touched the four changed sources + CMakeLists,
-  `cmake --build scratch/build --target host_arena_test`) - **35 checks OK**; `ctest -R host_arena_test`
-  **1/1**; rebuilt under `-fsanitize=address,undefined` into scratch/ and run with
-  `ASAN_OPTIONS=detect_leaks=0` - **35 checks OK**, no sanitizer report. (The report's leak note is
-  accurate: gpu::fake intentionally leaks its State.)
-- `kv_host_growth_test`: fresh `g++ -std=c++17 -I engines/qfn/include` build into scratch/ -
-  **25 checks OK**, matching the report.
-- `pin_budget_test`: the report's claim verified - it cannot build CPU-only: it links `strata_core` +
-  `${_strata_gpu_runtime_target}` (engines/qfn/CMakeLists.txt:1995-1997), and `strata_core` exists
-  only under `if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)` (:719-721); its own comment says "skips
-  without a GPU". Correctly left to the manager.
-- `engines/qfn/src/core/layer.cpp`: `g++ -std=c++17 -fsyntax-only` over the CUDA headers
-  (/usr/local/cuda/include) - **rc 0**, confirming the accessor compiles (compile only; no GPU
-  code built or run).
-- Not run, per the plan's "Run ONLY" and this review's same constraint: nothing else. (The fake's
-  change is additive and reset by `configure()`, so the other fake-based tests' behaviour cannot
-  move; they were not re-run.)
-
-## GPU work owed to the manager (none run here - no GPU, no engine, no nvidia-smi)
-
-Carried from REPORT-p3-host-arena.md and verified against the tree:
-
-1. **Complete plan item 2** (B1): pick the integration model (the report's open question 1: adopt /
-   pre-register the pool's VA vs VMM stable-VA-plus-growable-backing), wire `host_pool_make` + the
-   growth path (layer.cpp:1005/:1081/:1324) to the arena, add the `ensure_ahead` call at
-   slot_admit_fit's tail (generate.cpp ~G:18556), and address N1-N6 above (node normalisation,
-   pageable-vs-pinned ledger rows, per-node bounce ring, routed unregister, dedicated-mode
-   enforcement, ledger double-counting).
-2. **CB1 G3 on mangonel (2+2 sockets) + mortar (TTM)** - the report's rows; they assume item 2 is
-   complete (today the G3 arms would show the old on-step behaviour).
-3. **`pin_budget_test`** under the engine's ctest (needs a GPU; unbuildable CPU-only, verified).
-4. **The ROCm `hipHostMalloc`-within-TTM path on mortar** - the accessor's `ops.reg` routes through
-   `mem_route::routed_cudaHostRegister`; on ROCm the plan wants `hipHostMalloc` within the TTM limit
-   with the bounce ring past it.
+- **N-a (cosmetic).** layer.cpp:1039-1056 - the body of the fast path's `if (whole) {` block is
+  under-indented (4 columns, flush-left) inside an 8-column block. Syntactically fine (braces scope
+  it), but it reads as if it were outside the `if`. Re-indent to match. (N-a and N-f are the same
+  sloppy edit; fix them together.)
+- **N-f (latent accounting error, same block as N-a).** layer.cpp:1019 - the fast path's
+  `g_kv_host_bytes -= had;` sits **outside** the `if (whole)` guard (it runs as soon as
+  `pages > old_backed && arena_backed_all` passes, before the `cudaHostGetDevicePointer` loop decides
+  `whole`). If `whole` ends up false (a `GetDevicePointer` refusal), control falls through to the
+  cycle, which subtracts the same `had` **again** (layer.cpp:1062) - so `g_kv_host_bytes` is
+  under-counted by `had`, which feeds the `host_cap()` check (layer.cpp:1461/1528) and the pinned-GiB
+  reports; an under-count can let a run over-pin past `SAGUARO_KV_HOST_MIB`. The path is one the
+  FIX-REPORT calls unreachable ("the cycle's alias refresh assumes `cudaHostGetDevicePointer` succeeds
+  on registered memory ... theoretically unreachable", limit 4), and reaching it also needs the arena's
+  `registered` to be too high (B1 makes it too *low*, so B1 cannot trigger it) - so it is latent, not
+  live. But it is a real wrong-accounting branch in the new code: move the `-had` inside `if (whole)`
+  (beside the `+= got` at layer.cpp:1042) so the fall-through leaves the single subtraction at
+  layer.cpp:1062 to do the work.
+- **N-b (dead store).** layer.cpp:891 - `pool->node = bind_node;` writes a new `HostPool::node` field
+  that is never read anywhere (grep: the only `.node`/`->node` hit on the pool is this write; the
+  adoption at layer.cpp:900-901 uses the local `bind_node`). Harmless; either use it or drop it.
+- **N-c (feature-OFF call site).** generate.cpp:18561-18562 calls `session_host_arena_ensure`
+  unconditionally; when `SAGUARO_KV_HOST_ARENA` is unset the work is short-circuited inside
+  `qsa_host_arena_ensure` (layer.cpp:1319-1320), so the OFF path is behaviour-identical (a no-op loop
+  per admit, no I/O, no state). For strict byte-identity the call site could be gated, but
+  `host_arena_on()` is file-static in layer.cpp and not exported - acceptable as is; noted only.
+- **N-d (disclosed, prior N4).** The pool's own growth/trim sites still call the raw
+  `cudaHostUnregister` (e.g. layer.cpp:1065, :1547, :1595), which does not `untrack` the route's
+  Record, so the route's ledger over-counts pinned host bytes across a trim - the pre-existing pattern
+  the prior review flagged and FIX-REPORT discloses ("not a new deviation"). The arena's own
+  `ops.unreg` is now routed (layer.cpp:1299, prior N4 fixed for the arena) and the arena's ensure cycle
+  unregisters through it (balanced). One new wrinkle worth a line in the report: with the flag ON, the
+  arena registers an adopted run through the route (`track_alloc`, mem_route.hpp:316-322) and the
+  pool's prefix cycle then unregisters that same tracked memory with the raw call - so the route's
+  Record goes stale for arena-registered bytes too. Same disclosed pattern, but the new feature rides
+  it; the manager's ledger check on-card should confirm.
+- **N-e (disclosed, prior N6 / open question 4).** The plan's "through the Ledger backend" /
+  "`Ledger::retag`" wording is delivered as injected ops + observe-only `note_alloc`/`note_free` pairs
+  (the P2 Ledger is observe-only; its backend wiring arrives with p3-memory-modes). The new adopted-path
+  avoids the double-count the report's open question 4 raised: an adopted range's registration is
+  recorded once, by the route's `routed_cudaHostRegister`, and the arena makes no second note
+  (host_arena.hpp:236-238). The chunk-side question (the arena's `Owner::kv` notes vs the route's
+  record for the arena's own chunks) is moot until the bump-model chunks are wired into the engine and
+  stays the manager's call.
 
 ## Plan conformance
 
-PLAN-p3-host-arena.md carries its requirements as items 1-3 plus the run constraint and the report
-requirement. No PLAN-UPDATE or RCA file exists in this tree (verified: `ls` + `git ls-files`), and the
-plan's two references (the P2 ledger-lib and route-allocs REPORTs) name no binding items beyond the
-plan itself.
+Every numbered item PLAN-p3-host-arena.md requires, plus its "Run ONLY" and report constraints. The
+plan names no PLAN-UPDATE / RCA as binding (it cites other reports for context only).
 
-| # | Plan requirement | Status |
+| # | PLAN requirement | status |
 |---|------------------|--------|
-| 1 | HostArena: 1 GiB chunks per NUMA node, allocated on that node, registered for DMA ahead of need (shared: lazily, one chunk past the pre-grow watermark; dedicated: all at load, a flag); growth = sub-allocation + retag to `kv` + conv id; ROCm: within the TTM limit, past it pageable + pinned bounce ring, logged once | done (`70d6a74f31`, runtime/mem/include/saguaro/mem/host_arena.hpp - all shapes present and tested; two wording interpretations disclosed and listed as N6: "through the Ledger backend" delivered as injected ops + observe-only ledger notes, and `retag` as the arena's note-pair because the P2 Ledger is observe-only) |
-| 2 | layer.cpp's host growth takes pages from the arena instead of registering; the registration moves to `ensure_ahead()` run off the step, call site at slot_admit_fit's tail (generate.cpp ~G:18556) | **missing** - deferred by the coder (REPORT §"Step 2's owed work"; B1). Only the caller-less `host_arena()` accessor shipped (`a5c7e03ad2`, layer.cpp:1183-1201); the per-grow `routed_cudaHostRegister` at layer.cpp:1005/:1081/:1324 is unchanged, and generate.cpp has no `ensure_ahead` call |
-| 3 | CPU tests on gpu::fake (NUMA nodes + TTM cap): per-node placement, TTM bound, bounce past it, no register call inside `alloc` (counting the fake's register calls) | done (`953b1177c9`, runtime/mem/tests/host_arena_test.cpp - 35 checks, all four pinned, verified re-run here incl. ASAN+UBSAN; the fake's `register_count()` added, gpu_fake.cpp:406/:468) |
-| 4 | Run ONLY: the new tests + kv_host_growth_test + pin_budget tests | done with the verified exception - the coder ran host_arena_test + kv_host_growth_test (both re-verified here: 35 OK / 25 OK); pin_budget_test cannot build CPU-only (CMake gating verified, engines/qfn/CMakeLists.txt:719-721/:1995-1997) and is left to the manager; nothing else was run |
-| 5 | REPORT-p3-host-arena.md with "Rules checked" + CB1 G3 rows for the manager (mangonel 2+2 sockets, mortar TTM) | done (`4bd80c73ce` - both sections present, the owed-work evidence and the four open questions included) |
-| 6 | CPU only: no GPU, no engine, no nvidia-smi | done (verified - the report ran nothing on a GPU; this review re-ran CPU-only: no CUDA/HIP test binary, no engine build, no nvidia-smi) |
+| 1 | `runtime/mem/include/saguaro/mem/host_arena.hpp`: 1 GiB chunks per NUMA node, allocated on that node, registered for DMA ahead of need; shared mode lazy (one chunk past the pre-grow watermark), dedicated mode all at load (a flag; p3-memory-modes sets it); growth = sub-allocation + `Ledger::retag` to `kv` + conv id; ROCm `hipHostMalloc` within the TTM limit, pageable + pinned bounce ring past it, logged once | done (`70d6a74f31`, `680d37727e`). Library delivered: per-node chunks, both modes (N5 enforced), sub-allocation + arena `retag`, TTM bound + per-node bounce ring (N3) + `host_pageable` split (N2), logged once. Disclosed interpretations: "through the Ledger backend"/`Ledger::retag` shipped as injected ops + observe-only notes (N6, manager's call); the ROCm `hipHostMalloc`-within-TTM path is engine/ops wiring left to the manager (no ROCm here) |
+| 2 | layer.cpp's host growth takes pages from the arena instead of registering; the registration moves to `ensure_ahead()` run off the step (until p3-mem-thread-pregrow, at slot_admit_fit's tail ~G:18556) | done (`680d37727e`, `bb7619e647`, `2f22110687`) - this was the prior review's FIX-FIRST ground and is now implemented in the adopt model: `host_pool_make` adopts the runs, the growth path skips the registration the arena holds (`is_backed`), and `qsa_host_arena_ensure` runs at generate.cpp:18556-18562 inside `slot_admit_fit`. **Carries defect B1 above**, which once any prefix-mode trim occurs defeats the off-step goal for that pool; the plan's own "until then" (solo session keeps on-step growth until p3-mem-thread-pregrow) is disclosed and acceptable |
+| 3 | CPU tests on gpu::fake (NUMA nodes + TTM cap): per-node placement, TTM bound, bounce past it, no register call inside `alloc` (count the fake's register calls) | done (`953b1177c9`, `680d37727e`). `runtime/mem/tests/host_arena_test.cpp`, 82 checks: per-node placement, TTM bound, bounce + logged once, `register_count()` unchanged across `alloc()`, plus the adopted-range API and N1/N2/N3/N5. Re-run in this review (see Verification) |
+| - | "Run ONLY: the new tests + kv_host_growth_test, pin_budget tests" | done. This review ran `host_arena_test` (82 OK) and `kv_host_growth_test` (25 OK) one at a time; `pin_budget_test` cannot build CPU-only (links `strata_core` + the GPU runtime target, engines/qfn/CMakeLists.txt:1995-1997; its own source skips without a GPU, pin_budget_test.cpp:2,28) - a GPU test, left to the manager, as the plan's GPU-only constraint implies |
+| - | REPORT-p3-host-arena.md with "Rules checked" + CB1 G3 rows for the manager (mangonel 2+2 sockets, mortar TTM) | done (`4bd80c73ce`; FIX-REPORT.md in `7fd89442b1`). Both carry "Rules checked" and the mangonel/mortar CB1 G3 rows; the FIX-REPORT adds the flag A/B + the cycle-refresh risk for the manager |
 
-Rules checked: CTX-3a, MEM-1, PERF-9 (the plan's own SPEC rules, ref/SPEC-saguaro.md - plans/arch-next/
-does not exist in this worktree); MEM-11 (cited by the code's dedicated-mode comments, present at
-ref/SPEC-saguaro.md:59); ARCH 5.6 + ARCH 2.4 (ref/ARCH-saguaro.md, as cited). Note on CTX-3a: N2
-(pageable recorded as host_pinned) and N3 (one ring for both nodes) are the review's CTX-3a findings;
-PERF-9's "no registration on the step path" is not met end-to-end until item 2 lands (B1, disclosed).
+## Rules checked
+
+Rules checked: CTX-3a (SPEC-saguaro.md:38 - per-NUMA-node capacity, pageable vs DMA-pinned separate, ROCm TTM `pages_limit`), MEM-1 (:49 - one ledger, owner tag + conv id, no raw allocation outside the backend), MEM-11 (:59 - dedicated mode, retag never unpin), PERF-9 (:221 - growth backed ahead of need, off the step; no ledger lock or device sync in steady state), VER-6 (:293 - this review's conformance pieces); ARCH 2.4 (ref/ARCH-saguaro.md:214 - hot-path budget) and ARCH 5.6 (:620 - K/V tiers and the host arena).
+
+## Verification (this review, CPU only - no GPU, no engine, no nvidia-smi)
+
+- `host_arena_test`: **82 checks OK**, rebuilt via the CMake seat in `scratch/build` (binary newer than
+  both `host_arena_test.cpp` and `host_arena.hpp`), and rebuilt + re-run under
+  `-fsanitize=address,undefined` (`ASAN_OPTIONS=detect_leaks=0`; gpu::fake intentionally leaks its
+  `State`): 82 OK, no sanitizer report.
+- `kv_host_growth_test`: **25 checks OK**, fresh `g++ -std=c++17 -Wall -Wextra` build (clean), run.
+- `pin_budget_test`: **not built** - it links `strata_core` + `${_strata_gpu_runtime_target}`
+  (engines/qfn/CMakeLists.txt:1996), both GPU-gated, and its source prints SKIP without a GPU
+  (pin_budget_test.cpp:2,28). Left to the manager's card run, consistent with the plan.
+- Engine files (`layer.cpp`, `session.cpp`, `generate.cpp`): **not built here** (no
+  `third_party/llama.cpp`/ggml, no GPU toolkit). The coder and the prior review syntax-checked them
+  (`g++ -fsyntax-only`, rc 0); B1 is a logic finding from reading, not a compile issue. The engine
+  build + on-card run is the manager's.
+- `serve/qfn_engine.py`: **0-line diff** (the generated-file rule holds; the generator route is absent
+  from this tree by design).
+- Scans: the code diff has no outside-repo paths and no secrets (the only "secret/path" grep hits are
+  prose in the prior REVIEW-RESULT.md); no test weakened (`host_arena_test.cpp` is +406/-0 new,
+  `kv_host_growth_test.cpp` is untouched, `gpu_fake` is +additive `register_count`); commits carry no
+  attribution lines.
+- `tools/review_lint.py`: OK (run on this file).
+
+## GPU / engine work left to the manager (none run here)
+
+1. **Fix B1** (the one-line `host_arena_sync` at layer.cpp:1244) before the on-card run - otherwise the
+   A/B below will show registrations still on the step for any pool that has trimmed.
+2. **The engine build + CB1 G3 with `SAGUARO_KV_HOST_ARENA=1` vs off** on mangonel (2+2 sockets:
+   per-node placement, G3 arms no-regress) and mortar (TTM: the pinned bound, the bounce ring, G3 arms
+   no-regress). With the flag on, watch: (a) no `cudaHostRegister` on the decode step (the fast path
+   taken; the route's register calls move to the admit), (b) the ensure's gated cycle-refresh path on a
+   prefix-mode card - the riskiest new code (alias moves, epoch bump only on a move, the lost-and-
+   restore fallback), (c) the pieces-mode `is_backed` skip + the forget fallbacks, (d)
+   `saguaro_grow_stall_total` and the announce-line timings, (e) the route's ledger not over-counting
+   across a trim (N-d).
+3. **`pin_budget_test`** under the engine's ctest (needs a GPU; unbuildable CPU-only, verified).
+4. **The ROCm `hipHostMalloc`-within-TTM path on mortar** - the accessor's `ops.reg` routes through
+   `mem_route`; on ROCm the plan wants `hipHostMalloc` within the TTM limit with the bounce ring past
+   it (carried from REPORT-p3-host-arena.md, unchanged).
+5. **If the manager redirects open question 1 to VMM** (stable VA + growable backing): the adopt wiring
+   is the fallback-compatible subset; the pool's VA source is the piece that would change.
