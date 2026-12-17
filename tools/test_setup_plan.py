@@ -4,7 +4,9 @@
 The engine here is a fake --plan (P3-BREAKDOWN's "test with a fake --plan"): a script that reads the config the
 setup wrote and answers the verdict a box with a fixed room for K/V would give - valid at or under it, invalid
 past it with CTX-3's three suggestions (the largest G at this context, the largest context at this G, the nearest
-pair), and no suggestions at all in "none" mode (the model cannot run here at any size).
+pair), all-zero suggestions in "none" mode (the planner says the model cannot run here at any size - the one
+refusal), and an invalid verdict with no suggestions key at all in "bare" mode (the planner offered no fix: not
+a refusal, keep or go back).
 
 Covered: a valid config is left alone; an invalid one at --yes takes the nearest valid pair; an invalid one the
 user keeps is written exactly as it was and carries no force_config (Ken 12-16: over-allocation is never refused,
@@ -55,6 +57,10 @@ if ctx * par <= room:
 elif os.environ.get("FAKE_PLAN_MODE") == "none":
     print(json.dumps({"valid": False, "need": 40, "have": 8, "shortfall": 32, "largest": "K/V at full context",
                       "suggestions": {"max_g": 0, "max_context": 0, "pair_g": 0, "pair_context": 0}}))
+elif os.environ.get("FAKE_PLAN_MODE") == "bare":
+    # an invalid verdict that carries no suggestions at all (another planner's field names, or none): the planner
+    # offered no fix - it has NOT said that no size fits
+    print(json.dumps({"valid": False, "need": 40, "have": 8, "shortfall": 32, "largest": "K/V at full context"}))
 else:
     print(json.dumps({"valid": False, "need": 40, "have": 8, "shortfall": 32, "largest": "K/V at full context",
                       "suggestions": {"max_g": max(1, room // (ctx * par)), "max_context": room // par,
@@ -234,6 +240,38 @@ class Check(unittest.TestCase):
         self.assertIn("cannot run on this machine at any context", said)
         self.assertIn("need 40, have 8, short 32", said)
 
+    def test_an_invalid_verdict_with_no_suggestions_is_not_a_refusal(self):
+        """An invalid verdict carrying no "suggestions" says the planner offered no fix, not that no size fits
+        (another planner's field names, or none): support-everyone-viable forbids refusing the box on that - at
+        --yes the config is kept, never fail()'d (the explicit zeros of "none" mode are the refusal)."""
+        exe, cfg = self.engine(), written(self.t, ctx=1048576)
+        before = cfg.read_text()
+        os.environ["FAKE_PLAN_MODE"] = "bare"
+        try:
+            got, out, rewrites, asks = self.run_check(exe, cfg, a=args(yes=True))
+        finally:
+            os.environ.pop("FAKE_PLAN_MODE", None)
+        self.assertEqual(got, cfg)
+        self.assertEqual(cfg.read_text(), before)
+        self.assertEqual(rewrites, [])
+        self.assertEqual(asks, [])                                # (--yes: nobody is asked)
+        self.assertIn("offers no sizes of its own", out)
+        self.assertIn("kept as it is", out)
+
+    def test_the_no_suggestions_offer_is_keep_or_go_back(self):
+        exe, cfg = self.engine(), written(self.t, ctx=1048576)
+        os.environ["FAKE_PLAN_MODE"] = "bare"
+        try:
+            got, out, rewrites, asks = self.run_check(exe, cfg, answers=["1"])
+        finally:
+            os.environ.pop("FAKE_PLAN_MODE", None)
+        self.assertEqual(got, cfg)
+        self.assertEqual(rewrites, [])
+        self.assertIn(f"  (1) {maya.SETUP_PLAN_CHOICES[1]}", out)  # (keep, renumbered: no pair to write)
+        self.assertIn(f"  (2) {maya.SETUP_PLAN_CHOICES[2]}", out)
+        self.assertNotIn("  (3) ", out)
+        self.assertIn("kept as it is", out)
+
     def test_the_room_a_config_asks_for_is_read_back(self):
         self.assertEqual(maya.config_context_parallel(self.t / "none.json"), (None, 1))
         self.assertEqual(maya.config_context_parallel(written(self.t, ctx=32768, par=3)), (32768, 3))
@@ -260,9 +298,13 @@ class Check(unittest.TestCase):
         self.assertEqual(maya.plan_nearest_pair({"suggestions": {"max_g": 0, "max_context": 32768,
                                                                  "pair_g": 0, "pair_context": 0}}, 65536, 2),
                          (2, 32768))                              # (nor one: the largest context at this G)
-        self.assertIsNone(maya.plan_nearest_pair({"suggestions": {"max_g": 0, "max_context": 0,
+        self.assertFalse(maya.plan_nearest_pair({"suggestions": {"max_g": 0, "max_context": 0,
                                                                   "pair_g": 0, "pair_context": 0}}, 65536, 1))
+        # (explicit zeros: the planner says no size fits - PLAT-5's one refusal)
         self.assertIsNone(maya.plan_nearest_pair({"valid": False}, 65536, 1))
+        self.assertIsNone(maya.plan_nearest_pair({"valid": False, "suggestions": {}}, 65536, 1))
+        self.assertIsNone(maya.plan_nearest_pair({"valid": False, "suggestions": None}, 65536, 1))
+        # (no suggestions at all: the planner offered no fix - not a refusal, keep / go back)
 
 
 class SetupRunsIt(SetupFlow):

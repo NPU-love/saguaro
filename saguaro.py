@@ -4726,12 +4726,16 @@ def _plan_pos(s: dict, key: str):
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
-def plan_nearest_pair(verdict: dict, ctx, par) -> tuple | None:
+def plan_nearest_pair(verdict: dict, ctx, par):
     """The planner's nearest valid (answers at once, context) for this config: the pair closest to the request when
-    it offers one, else the largest G at this context, else the largest context at this G.  None when the planner
-    offers no size at all - the model cannot run here at any (PLAT-5's one refusal)."""
+    it offers one, else the largest G at this context, else the largest context at this G.  None when the verdict
+    carries no suggestions of its own - the planner offered no fix, which is NOT a verdict that no size fits
+    (support-everyone-viable: a machine that might run the model at some size is never refused on that); False
+    when it carries suggestions and every one of them is zero or unusable - the planner says no size fits at any
+    (PLAT-5's one refusal)."""
     s = verdict.get("suggestions")
-    s = s if isinstance(s, dict) else {}
+    if not isinstance(s, dict) or not any(k in s for k in ("max_g", "max_context", "pair_g", "pair_context")):
+        return None
     g, c = _plan_pos(s, "pair_g"), _plan_pos(s, "pair_context")
     if g and c:
         return g, c
@@ -4739,7 +4743,7 @@ def plan_nearest_pair(verdict: dict, ctx, par) -> tuple | None:
         return _plan_pos(s, "max_g"), ctx
     if _plan_pos(s, "max_context") and par:
         return par, _plan_pos(s, "max_context")
-    return None
+    return False
 
 
 def config_context_parallel(cfg_path: Path) -> tuple:
@@ -4797,8 +4801,10 @@ def setup_plan_check(a, cfg_path: Path, exe: Path, shown: str, reask, rewrite) -
     offered - (1) write it, (2) keep this config (Ken 12-16: over-allocation is never refused, so "keep" writes
     nothing and no force_config), (3) go back and choose again.  Unattended (--yes, no terminal, systemd) takes
     (1).  A config that already carries "settings": {"force_config": true} is left alone: its shortfall is known
-    and accepted.  The one refusal is the planner offering NO size at all - the model cannot run here at any -
-    which is PLAT-5's "refuse only what physically cannot run".
+    and accepted.  The one refusal is the planner offering NO size at all - suggestions it carries, every one of
+    them zero - the model cannot run here at any, which is PLAT-5's "refuse only what physically cannot run".
+    An invalid verdict with no suggestions at all is NOT that refusal (support-everyone-viable: the planner
+    offered no fix, it has not said no size fits): the offer is then keep or go back, never fail().
 
     `reask(ctx, par)` asks the two questions again and returns the new (context, answers at once), or None to keep
     what is there; `rewrite(par, ctx)` writes the config with that pair and returns its path.  Returns the
@@ -4823,24 +4829,31 @@ def setup_plan_check(a, cfg_path: Path, exe: Path, shown: str, reask, rewrite) -
             f"({plan_shortfall_text(verdict)}).")
         for line in plan_suggestion_lines(verdict):
             say(line)
-        if pair is None:
+        if pair is False:
             fail(f"{shown}: the planner says this model cannot run on this machine at any context or any number "
                  f"of answers at once ({plan_shortfall_text(verdict)})",
                  "a PC with more RAM / VRAM, a smaller quant, or another model")
+        if pair is None:
+            say(f"{cfg_path.name}: the planner offers no sizes of its own - it has not said that no size fits, so "
+                "nothing is refused here: the config can be kept or the answers chosen again")
         if unattended_start(a):
+            if pair is None:
+                setup_plan_keep_said(cfg_path)
+                return cfg_path
             new = rewrite(pair[0], pair[1])
             ok(f"{cfg_path.name}: the planner's nearest valid pair written - {pair[0]} answers at once x "
                f"{context_label(pair[1])} of context (unattended: the suggestion is taken)")
             return new
-        for i, choice in enumerate(SETUP_PLAN_CHOICES, 1):
+        offer = SETUP_PLAN_CHOICES if pair is not None else SETUP_PLAN_CHOICES[1:]
+        for i, choice in enumerate(offer, 1):
             say(f"  ({i}) {choice}")
-        answer = ask("  What should the setup do about it?", ["1", "2", "3"], "1", False)
-        if answer == "1":
+        answer = ask("  What should the setup do about it?", [str(i) for i in range(1, len(offer) + 1)], "1", False)
+        if pair is not None and answer == "1":
             new = rewrite(pair[0], pair[1])
             ok(f"{cfg_path.name}: {pair[0]} answers at once x {context_label(pair[1])} written - the planner's "
                f"nearest valid pair for this machine")
             return new
-        if answer == "2":
+        if answer == ("2" if pair is not None else "1"):
             setup_plan_keep_said(cfg_path)
             return cfg_path
         again = reask(ctx, par)
