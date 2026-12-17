@@ -214,6 +214,15 @@ int64_t session_host_backed_cells(const SessionState& s) {
     return n;
 }
 
+void session_host_arena_ensure(const SessionState& s, int64_t cells) {
+    // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): the same states session_host_fit grows, walked the same
+    // way - the arena's off-step registration for every host copy the session owns (each state checks its own
+    // elastic flag and the feature gate; a pinned-whole state is a no-op).
+    for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j)
+        qsa_host_arena_ensure(s.qsa_states[s.qsa_ord0 + j], cells);
+    if (s.host_follow != nullptr) qsa_host_arena_ensure(*s.host_follow, cells);
+}
+
 int64_t session_backed_cells(const SessionState& s) {
     // P124e (round 8, manager card): every array a prompt read indexes by cell, in ONE number: the pinned host
     // copy and the device follow state (session_host_backed_cells) AND the RoPE rows the read rotates positions

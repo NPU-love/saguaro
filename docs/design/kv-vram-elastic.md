@@ -82,6 +82,11 @@ of them:
   the context-scaled DEVICE arrays (page table, pooled keys) with it - gated on
   `g_kv_resident > 0 && host_elastic_on() && vmm_available()` (`layer.cpp:1988`). The window is the
   one part of a streamed state's VRAM that does NOT follow: it is the part this design makes follow.
+  `SAGUARO_KV_HOST_ARENA` (opt-in, p3-host-arena item 2) moves that pinning off the decode step: the
+  process HostArena (`runtime/mem/include/saguaro/mem/host_arena.hpp`) adopts the pools' array runs
+  and registers them ahead of need (the ensure at `slot_admit_fit`'s tail; the mem thread once
+  p3-mem-thread-pregrow lands), and the growth path skips the registration when the arena already
+  holds the pages - `cudaHostRegister` never runs on the step path (PERF-9).
 
 ## 3. The design
 

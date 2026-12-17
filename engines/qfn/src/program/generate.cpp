@@ -18897,6 +18897,13 @@ vs.d_skip_usage = gs.d_skip_usage;
             for (int j = 0; j < (int) bs.size(); ++j)
                 if (j != b && bs[(size_t) j].active)
                     (void) slot_fit(j, bs[(size_t) j].p + 2 + eslot_step, false, all_quiet, give_floor);
+            // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): the arena's registration runs off the step HERE -
+            // the slot is backed a step ahead now (the loop above), so the arena pre-registers what the next
+            // growth step needs and the decode path's qsa_host_grow finds the pages already pinned
+            // (cudaHostRegister never on the step path, PERF-9).  p3-mem-thread-pregrow moves this to the mem
+            // thread; the solo session's copies keep today's on-step growth until then (the plan's "until then").
+            for (size_t k = 0; k < bslot_ss.size(); ++k)
+                strata::core::session_host_arena_ensure(*bslot_ss[k][(size_t) b], upto + eslot_step);
             for (size_t k = 0; k < bslot_ss.size(); ++k) elastic_idle(k, true, b);
             std::fprintf(stderr, "saguaro batch: elastic slot %d holds %lld cells: %s\n", b, (long long) upto,
                          slot_mem_note(b).c_str());

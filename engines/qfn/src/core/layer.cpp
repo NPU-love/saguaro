@@ -1,6 +1,7 @@
 
 // src/core/layer.cpp - the GDN layer, composed.  See the header for the operation order and its traps.
 #include "strata/core/mem_route.hpp"
+#include "saguaro/mem/host_arena.hpp"   // p3-host-arena: the elastic host K/V's pre-registered chunks (host_arena())
 #include "strata/kernels/verify_kernels.hpp"
 #include "strata/core/capture_lock.hpp"
 #include "strata/core/route_window.hpp"
@@ -816,6 +817,38 @@ uint64_t host_cap() {
     }();
     return cap;
 }
+// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the elastic host copies take their pages from the
+// process HostArena - the pool's array runs are adopted at make, the arena puts their DMA registration
+// AHEAD of need (the ensure at slot_admit_fit's tail, off the step), and the growth path skips the
+// registration when the arena already holds it, so cudaHostRegister never runs on the step path (PERF-9,
+// ARCH 2.4).  Off (default): today's per-grow registration, byte for byte - the manager's CB1 G3 rows
+// A/B the flag; p3-mem-thread-pregrow moves the ensure to the mem thread.
+bool host_arena_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("SAGUARO_KV_HOST_ARENA");
+        return v != nullptr && v[0] == '1';
+    }();
+    return on;
+}
+// p3-host-arena item 2: does the arena already hold the registration for EVERY array's prefix at `pages`
+// pages?  True means the growth path takes the pages without registering (the off-step ensure put them
+// ahead - PERF-9).  Prefix mode only: pieces mode registers piece by piece and checks is_backed per piece.
+bool arena_backed_all(const HostPool& p, int64_t pages) {
+    if (!host_arena_on()) return false;
+    for (size_t i = 0; i < p.per.size(); ++i)
+        if (!host_arena().is_backed(p.base + p.off[i], kv_host_prefix_bytes(pages, p.per[i], 4096)))
+            return false;
+    return true;
+}
+// p3-host-arena item 2: the pool's re-register cycle's outcome back into the arena's bookkeeping - the
+// range's registered prefix is what the cycle left standing (p.backed's prefix; note_registered is max,
+// and the cycle's entry already forgot what it was about to unregister, so a failed cycle leaves 0).
+void host_arena_sync(const HostPool& p) {
+    if (!host_arena_on()) return;
+    for (size_t i = 0; i < p.per.size(); ++i)
+        host_arena().note_registered(p.base + p.off[i],
+                                     p.backed > 0 ? kv_host_prefix_bytes(p.backed, p.per[i], 4096) : 0);
+}
 // The step, and the arithmetic of pieces/prefixes for `pages` pages, live in kv_host_growth.hpp (P124e: unit-tested).
 int64_t host_step_pages(int64_t page_size) {
     static const int64_t cells = [] {
@@ -851,8 +884,19 @@ int32_t host_pool_make(const std::vector<uint64_t>& per, int64_t pages, int64_t 
     void* m = strata::platform::reserve_range(pool->total + kHostPiece);
     if (m == nullptr) return -1;
     pool->base = (uint8_t*) (((uintptr_t) m + kHostPiece - 1) / kHostPiece * kHostPiece);
-    if (const int node = strata::core::numa_place_current_node(); node >= 0)   // SAGUARO_NUMA_PLACE: the stage's node
-        (void) strata::platform::numa_bind(pool->base, (size_t) pool->total, node, strata::platform::numa_place_mode() == 2);
+    const int bind_node = strata::core::numa_place_current_node();   // SAGUARO_NUMA_PLACE: the stage's node
+    if (bind_node >= 0)
+        (void) strata::platform::numa_bind(pool->base, (size_t) pool->total, bind_node, strata::platform::numa_place_mode() == 2);
+    // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): the pool's array runs are ADOPTED by the process
+    // HostArena - the arena puts their DMA registration ahead of need (the ensure at slot_admit_fit's
+    // tail, off the step), so the growth path's is_backed check finds the pages already pinned and
+    // cudaHostRegister never runs on the step (PERF-9).  The pool keeps its own VA (grow-in-place,
+    // stable pointers): the arena adopts the REGISTRATION, not the memory (host_arena.hpp's adopted
+    // ranges).  Off (default): no adoption, today's per-grow registration, byte for byte.
+    if (host_arena_on())
+        for (size_t i = 0; i < per.size(); ++i)
+            host_arena().adopt_range(bind_node, pool->base + pool->off[i],
+                                     ((uint64_t) pages * per[i] + kHostPiece - 1) / kHostPiece * kHostPiece);
     (void) cudaGetDevice(&pool->dev);
     if (!pool->prefix)
         for (size_t i = 0; i < per.size(); ++i) arr[i] = pool->base + pool->off[i];
@@ -891,6 +935,12 @@ void host_ring_record(const HostPool& p, int32_t op, uint64_t base, uint64_t siz
                                     p.gate.epoch.load(std::memory_order_relaxed), base, size, dptr, what);
 }
 void host_unpin_locked(HostPool& p, int64_t pages) {
+    // p3-host-arena item 2: the trim's unpins may kill pieces the arena holds - the arena must not vouch
+    // for what may not stand (SAGUARO_KV_HOST_ARENA; conservative: the growth falls back to its own
+    // registration until the next off-step ensure re-covers the run).
+    if (host_arena_on())
+        for (size_t i = 0; i < p.per.size(); ++i)
+            host_arena().forget_registration(p.base + p.off[i]);
     for (size_t i = 0; i < p.per.size(); ++i) {
         const int64_t keep = std::max<int64_t>(1, host_pieces(p, i, pages));
         for (; p.pinned[i] > keep; --p.pinned[i]) {
@@ -958,6 +1008,55 @@ uint64_t host_prefix_reregister_locked(HostPool& p, int64_t pages, bool& ok, boo
         (void) whole_now;
     };
     const uint64_t had = host_prefix_bytes(p, old_backed);
+    // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): a GROWTH the arena already holds - the pages are
+    // taken without (un)registering: the standing registration covers the target and its aliases stand
+    // (the off-step ensure put them ahead), so cudaHostRegister never runs on the step path (PERF-9).
+    // A trim re-cycles through the code below (the registration must shrink with the prefix), and a
+    // GetDevicePointer refusal falls through to the cycle - the arena's registration did not answer.
+    if (pages > old_backed && arena_backed_all(p, pages)) {
+        std::vector<uint8_t*> nd(p.per.size(), nullptr);
+        uint64_t got = 0;
+        bool whole = true;
+        for (size_t i = 0; i < p.per.size(); ++i) {
+            uint8_t* at = p.base + p.off[i];
+            const uint64_t bytes = kv_host_prefix_bytes(pages, p.per[i], 4096);
+            void* d = nullptr;
+            const cudaError_t e2 = cudaHostGetDevicePointer(&d, at, 0);
+            if (e2 == cudaSuccess && d != nullptr) {
+                nd[i] = (uint8_t*) d;
+                got += bytes;
+            } else {
+                whole = false;
+                if (err != nullptr && *err == cudaSuccess)
+                    *err = e2 != cudaSuccess ? e2 : cudaErrorUnknown;
+                (void) cudaGetLastError();
+                break;
+            }
+        }
+        if (whole) {
+            p.d = nd;
+            p.backed = pages;
+            g_kv_host_bytes -= had;   // (re-review N-f: inside the guard - a !whole fall-through leaves the cycle's single subtraction below to do the work)
+            g_kv_host_bytes += got;
+            host_apply(p, p.d.data());
+            done(true);
+            ok = true;
+            host_arena_sync(p);   // (p3-host-arena: the cycle's re-registration is the range's new prefix)
+            if (announce)
+                std::fprintf(stderr, "saguaro: KV streaming: the host copy backs %lld cells now (%.2f GiB pinned for "
+                                 "K/V in all, %lld ms)\n", (long long) (pages * p.page_size),
+                             (double) g_kv_host_bytes.load() / 1073741824.0,
+                             (long long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+                                 .count());
+            return got;
+        }
+        // (the fall-through below re-does the whole attempt the ordinary way)
+    }
+    // The cycle below (un)registers: the arena must not vouch for a range it is about to change -
+    // whatever stands is re-synced by host_arena_sync at every exit (SAGUARO_KV_HOST_ARENA).
+    if (host_arena_on())
+        for (size_t i = 0; i < p.per.size(); ++i)
+            host_arena().forget_registration(p.base + p.off[i]);
     g_kv_host_bytes -= had;
     for (size_t i = 0; i < p.d.size(); ++i) {
         if (p.d[i] == nullptr) continue;
@@ -1113,6 +1212,7 @@ uint64_t host_prefix_reregister_locked(HostPool& p, int64_t pages, bool& ok, boo
                 host_apply(p, p.d.data());
                 done(false);
                 ok = false;
+                host_arena_sync(p);   // (p3-host-arena: the walk-down's re-registration is the range's new prefix)
                 return rb;
             }
             for (size_t i = 0; i < rd.size(); ++i) {
@@ -1133,6 +1233,7 @@ uint64_t host_prefix_reregister_locked(HostPool& p, int64_t pages, bool& ok, boo
     host_apply(p, p.d.data());
     done(true);
     ok = true;
+    host_arena_sync(p);   // (p3-host-arena: the cycle's re-registration is the range's new prefix)
     if (announce)
         std::fprintf(stderr, "saguaro: KV streaming: the host copy backs %lld cells now (%.2f GiB pinned for K/V in "
                              "all, %lld ms)\n", (long long) (pages * p.page_size),
@@ -1169,6 +1270,143 @@ void host_make_room(uint64_t bytes) {
                  (double) *av / 1073741824.0, (double) got / 1073741824.0, (double) ask / 1073741824.0);
 }
 }  // namespace
+// ---- p3-host-arena (1.4 P3 item 7; ref/ARCH-saguaro.md 5.6 + 2.4, ref/SPEC-saguaro.md CTX-3a, MEM-1, PERF-9) ----
+// The process-wide HostArena: the pre-registered 1 GiB chunks per NUMA node the elastic host K/V's pages come
+// from.  The registration (the DMA pin) happens in ensure_ahead()/ensure_all() - which the caller runs off the
+// decode step - never in the growth path, so cudaHostRegister never runs on the step path (ARCH 2.4: "Host K/V
+// growth takes pages from a pre-registered HostArena").  The ops are wired to the platform: a chunk is an
+// anonymous mapping bound to its NUMA node (numa_place's binding), registered AND unregistered for DMA through
+// the route (routed_cudaHostRegister / routed_cudaHostUnregister - the route's Record stays balanced, review N4;
+// MEM-1) and recorded in the process Ledger under Owner::kv on its node.  Shared mode by default (lazy, one
+// chunk past the pre-grow watermark); p3-memory-modes sets dedicated mode + the ROCm TTM limit (CTX-3a), where
+// a chunk past the TTM pinned cap stays pageable and is staged through the bounce ring (ARCH 5.6), logged once.
+// Item 2's adopted ranges (SAGUARO_KV_HOST_ARENA) ride the same ops: the engine's pool-owned array runs are
+// adopted (host_arena().adopt_range) and their registration moved off the step (qsa_host_arena_ensure below).
+saguaro::mem::HostArena& host_arena() {
+    static saguaro::mem::HostArena* arena = [] {
+        saguaro::mem::HostArenaOps ops;
+        ops.alloc = [](size_t bytes, int node) -> void* {
+            int n = node;
+            if (n < 0) n = strata::core::numa_place_current_node();   // SAGUARO_NUMA_PLACE: the current card's node
+            if (n < 0) n = 0;
+            return strata::platform::numa_map((uint64_t) bytes, n, strata::platform::numa_place_mode() == 2);
+        };
+        ops.free = [](void* p, size_t) { (void) strata::platform::numa_unmap(p); };
+        ops.reg = [](void* p, size_t bytes, int) {
+            return strata::mem_route::routed_cudaHostRegister(p, bytes, cudaHostRegisterPortable | cudaHostRegisterMapped) == cudaSuccess;
+        };
+        ops.unreg = [](void* p) { return strata::mem_route::routed_cudaHostUnregister(p) == cudaSuccess; };   // (review N4: the ROUTED unregister - the route's Record stays balanced against ops.reg)
+        saguaro::mem::HostArenaConfig cfg;   // shared mode, 1 GiB chunks; p3-memory-modes sets dedicated + the TTM limit
+        return new saguaro::mem::HostArena(&strata::mem_route::ledger(), std::move(ops), cfg);
+    }();
+    return *arena;
+}
+// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): the arena's registration for one state's elastic host
+// copy, OFF the step.  Keep the arena's adopted ranges registered up to the bytes the copy's next
+// growth step will need (the plan's watermark - the same arithmetic qsa_host_grow will run), so the
+// growth path's is_backed check finds the pages already pinned and cudaHostRegister never runs on
+// the step (PERF-9, ARCH 2.4).  generate.cpp's slot_admit_fit tail runs it where the slots are backed
+// a step ahead (p3-mem-thread-pregrow moves it to the mem thread).
+//
+// Prefix mode: the arena's ensure CYCLES a standing registration to the superset (a registration may
+// not overlap another), which can MOVE the device aliases the kernels hold - so a cycle runs under
+// the pool's gate with the device quiet (the pool's grow's own rule), the aliases are refreshed and
+// the epoch bumps only when one moved; a cycle that lost the standing prefix AND its restore falls
+// back to the pool's own re-register (the disaster path - the same refusal its grow would have hit).
+// Pieces mode: piece by piece, no standing registration touched, no alias moves - no gate, no sync.
+void qsa_host_arena_ensure(const QsaState& st, int64_t cells) {
+    if (st.host_elastic < 0) return;
+    if (!host_arena_on()) return;
+    std::lock_guard<std::mutex> lk(g_host_mu);
+    HostPool& p = *g_host_pools[(size_t) st.host_elastic];
+    const int64_t pages = kv_host_pages_for(cells, p.page_size);
+    if (p.prefix) {
+        const int64_t target = kv_host_grow_pages(p.backed, std::min(pages, p.pages), p.pages, p.unit);
+        if (target <= p.backed) return;   // already backed a step past the watermark
+        bool cycle_due = false;
+        for (size_t i = 0; i < p.per.size(); ++i) {
+            const size_t was = host_arena().adopted_registered(p.base + p.off[i]);
+            if (was > 0 && was < kv_host_prefix_bytes(target, p.per[i], 4096)) cycle_due = true;
+        }
+        if (!cycle_due) {
+            // nothing stands to disturb: the fresh registrations need no gate and no device sync
+            for (size_t i = 0; i < p.per.size(); ++i) {
+                uint8_t* at = p.base + p.off[i];
+                const uint64_t bytes = kv_host_prefix_bytes(target, p.per[i], 4096);
+                if (host_arena().ensure_ahead(at, bytes) != saguaro::mem::HostArena::RangeEnsure::registered)
+                    continue;
+                void* d = nullptr;
+                if (cudaHostGetDevicePointer(&d, at, 0) == cudaSuccess) {
+                    va_log_ptr("pin", p.dev, (uint64_t) (uintptr_t) at, bytes, (uint64_t) (uintptr_t) d,
+                               "kv host prefix (arena)");   // (SAGUARO_DEBUG_VA: the off-step registration)
+                    host_ring_record(p, strata::core::host_ring::kPin, (uint64_t) (uintptr_t) at, bytes,
+                                     (uint64_t) (uintptr_t) d, "kv host prefix (arena)");   // (P125z2 ring)
+                }
+            }
+            return;
+        }
+        // A standing prefix must cycle to the superset: the pool's grow's protocol - gate exclusive,
+        // device quiet, aliases refreshed, epoch bumped only on a move.
+        strata::core::host_gate_lock(p.gate);
+        {
+            const strata::core::OnDevice on(p.dev);
+            (void) cudaDeviceSynchronize();
+            (void) cudaGetLastError();
+        }
+        bool moved = false;
+        bool lost = false;
+        std::vector<uint8_t*> nd(p.per.size(), nullptr);
+        for (size_t i = 0; i < p.per.size(); ++i) {
+            uint8_t* at = p.base + p.off[i];
+            const uint64_t bytes = kv_host_prefix_bytes(target, p.per[i], 4096);
+            const size_t was = host_arena().adopted_registered(at);
+            const saguaro::mem::HostArena::RangeEnsure r = host_arena().ensure_ahead(at, bytes);
+            if (r == saguaro::mem::HostArena::RangeEnsure::lost) lost = true;
+            if (r != saguaro::mem::HostArena::RangeEnsure::registered &&
+                r != saguaro::mem::HostArena::RangeEnsure::restored)
+                continue;   // already / refused: this array's registration stands as it was
+            void* d = nullptr;
+            if (cudaHostGetDevicePointer(&d, at, 0) == cudaSuccess && d != nullptr) {
+                nd[i] = (uint8_t*) d;
+                if (p.d[i] != nullptr && p.d[i] != nd[i]) moved = true;
+                if (was > 0 && p.d[i] != nullptr)   // (the cycle killed the old alias: the ring says so)
+                    host_ring_record(p, strata::core::host_ring::kUnpin, (uint64_t) (uintptr_t) at, was,
+                                     (uint64_t) (uintptr_t) p.d[i], "kv host prefix (arena cycle)");
+                va_log_ptr("pin", p.dev, (uint64_t) (uintptr_t) at, bytes, (uint64_t) (uintptr_t) d,
+                           "kv host prefix (arena)");
+                host_ring_record(p, strata::core::host_ring::kPin, (uint64_t) (uintptr_t) at, bytes,
+                                 (uint64_t) (uintptr_t) d, "kv host prefix (arena)");
+            }
+        }
+        if (lost) {
+            // The cycle lost the standing prefix and the restore was refused.  With a backed extent the
+            // pool's pointers are dead aliases - the pool's own machinery re-registers the backed
+            // extent (the walk-down or the backed-0 answer follows, as a refused grow's would).  With
+            // none (the ensure ran before the first grow), nothing stands and nothing was ever baked.
+            if (p.backed > 0) {
+                bool ok2 = false;
+                (void) host_prefix_reregister_locked(p, p.backed, ok2, false);
+            }
+            strata::core::host_backed_publish(p.gate, p.backed * p.page_size);
+            strata::core::host_gate_unlock(p.gate, /*bump=*/p.backed > 0);
+            return;
+        }
+        if (moved) {
+            for (size_t i = 0; i < p.per.size(); ++i)
+                if (nd[i] != nullptr) p.d[i] = nd[i];
+            host_apply(p, p.d.data());
+        }
+        strata::core::host_gate_unlock(p.gate, /*bump=*/moved);
+        return;
+    }
+    // pieces mode: the coverage grows piece by piece (disjoint registrations; no standing alias
+    // moves), so no gate and no sync - the arena's pieces join the pool's own from the front.
+    for (size_t i = 0; i < p.per.size(); ++i) {
+        const int64_t want = host_pieces(p, i, pages);
+        if (want <= p.pinned[i]) continue;
+        (void) host_arena().ensure_ahead(p.base + p.off[i], (uint64_t) want * kHostPiece, kHostPiece);
+    }
+}
 // P125z2 Part 2: the launch sites' cheap backed check.  TRUE: a host write up to (exclusive) `end_cell` lands
 // inside what every array's registration covers now (or the copy is pinned whole: always covered).  FALSE: the
 // rows would leave the registration into the still-mmap'd but UNREGISTERED tail - the P125z candidate 2 fault
@@ -1288,8 +1526,13 @@ bool qsa_host_grow(const QsaState& st, int64_t cells) {
                 void* d = nullptr;
                 const bool capped = host_cap() > 0 && g_kv_host_bytes.load() + kHostPiece > host_cap();
                 cudaError_t e;
+                bool arena_hold = false;   // (p3-host-arena: the arena already holds this piece's registration)
                 if (capped || !strata::platform::commit_range(a, kHostPiece)) {
                     e = cudaErrorMemoryAllocation;
+                } else if (host_arena_on() && host_arena().is_backed(a, kHostPiece)) {
+                    e = cudaSuccess;   // (p3-host-arena item 2: the growth takes the pages WITHOUT
+                                       //  registering - the off-step ensure put them ahead (PERF-9))
+                    arena_hold = true;
                 } else {
                     e = strata::mem_route::routed_cudaHostRegister(a, (size_t) kHostPiece, cudaHostRegisterPortable | cudaHostRegisterMapped);
 #if defined(_WIN32)
@@ -1301,6 +1544,8 @@ bool qsa_host_grow(const QsaState& st, int64_t cells) {
                     why = e != cudaSuccess ? e : (e2 != cudaSuccess ? e2 : cudaErrorUnknown);   // (d != a: no alias)
                     if (e == cudaSuccess) {
                         (void) cudaHostUnregister(a);   // (the device address is not the host's)
+                        if (arena_hold)   // (the bail's unregister killed the arena's registration covering
+                            host_arena().forget_registration(p.base + p.off[i]);   //  the piece: the arena must not vouch)
                         va_log("unpin", p.dev, (uint64_t) (uintptr_t) a, kHostPiece, "kv host piece (no alias)");   // (SAGUARO_DEBUG_VA)
                         host_ring_record(p, strata::core::host_ring::kUnpin, (uint64_t) (uintptr_t) a, kHostPiece,
                                          0, "kv host piece (no alias)");   // (P125z2 ring)
@@ -1334,6 +1579,9 @@ bool qsa_host_grow(const QsaState& st, int64_t cells) {
                 host_ring_record(p, strata::core::host_ring::kRearm, 0, 0, 0, "backed widened after a bound-fail");
                 strata::core::host_gate_unlock(p.gate, /*bump=*/true);
             }
+            if (host_arena_on())   // (p3-host-arena item 2: the pieces this grow registered - the arena's
+                for (size_t i = 0; i < p.per.size(); ++i)   //  prefix follows (max: the pool's pieces and the
+                    host_arena().note_registered(p.base + p.off[i], (uint64_t) p.pinned[i] * kHostPiece);   //  arena's are contiguous from the run's base)
             g_host_failed = false;
             return true;
         }
@@ -1348,6 +1596,9 @@ bool qsa_host_grow(const QsaState& st, int64_t cells) {
                 strata::platform::discard_range(q, kHostPiece);
                 g_kv_host_bytes -= kHostPiece;
             }
+        if (host_arena_on())   // (p3-host-arena: the give-back's unpins may have killed arena-held pieces -
+            for (size_t j = 0; j < p.per.size(); ++j)   //  the arena must not vouch for what may not stand)
+                host_arena().forget_registration(p.base + p.off[j]);
         (void) cudaGetLastError();
         if (round == 0 && unlocked([&] { return host_relief(need); }) > 0) continue;   // the expert tier gave way: try the whole step once more
         const bool capped = host_cap() > 0 && g_kv_host_bytes.load() + kHostPiece > host_cap();

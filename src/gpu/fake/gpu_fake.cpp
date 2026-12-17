@@ -63,6 +63,7 @@ struct State {
     uint64_t next_handle = 1;
     int fail_next = 0;                                // the next N allocation attempts refuse
     size_t fail_min = 0;                              // every allocation of at least this refuses (0: off)
+    uint64_t register_calls = 0;                      // host_register calls made (p3-host-arena's "no register on the step path")
 };
 
 std::mutex& mtx() {
@@ -402,6 +403,7 @@ Error host_register(void* p, size_t bytes, int node) {
         return kErrorInvalidValue;
     }
     State& s = st();
+    ++s.register_calls;   // counted before the cap checks: a refused registration is still a call (p3-host-arena)
     if (!alloc_allowed(bytes)) return t_last;
     node = node < 0 ? node_of(s.current) : node;
     if (node < 0 || node >= (int) node_count()) {
@@ -461,6 +463,11 @@ int numa_node_count() {
 size_t pinned_bytes() {
     std::lock_guard<std::mutex> g(mtx());
     return pinned_now();
+}
+
+uint64_t register_count() {
+    std::lock_guard<std::mutex> g(mtx());
+    return st().register_calls;
 }
 
 Error stream_create(Stream* s, unsigned) {

@@ -103,6 +103,10 @@ int host_node_of(const void* p);                        // the node a host alloc
 size_t node_free_bytes(int node);                       // free host RAM on a node (an asymmetric host: one can be full)
 int numa_node_count();
 size_t pinned_bytes();                                  // pinned now (against the cap)
+/// How many host_register calls this process has made (p3-host-arena: the arena's growth must not register on
+/// the decode path, so a test counts these across an alloc() and proves the count did not move). configure()
+/// resets it with the rest of the state.
+uint64_t register_count();
 
 // ---- streams and events (immediate: every wait is already done)
 struct StreamImpl;
