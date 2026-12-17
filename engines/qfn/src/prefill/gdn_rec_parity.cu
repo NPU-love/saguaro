@@ -19,6 +19,14 @@
 //                             SM, as on cards with more or fewer SMs (scale), and both with the engine's grids on
 //                             32 to all of this card's SMs, the others held by a sleeping kernel (fewer_sms)
 #include "strata/core/mem_route.hpp"
+// At global scope, before this file's anonymous namespace, on purpose: the gdn_chunk_sm75.cuh include
+// below sits INSIDE that anonymous namespace, and a header pulled in from there declares its namespaces
+// there too - the `namespace strata::prefill` of gdn_chunk_sm75.hpp would land in the anonymous
+// namespace, and the swallowed `strata` then shadows the global one for every strata::mem_route::
+// reference after it (cudafe: "name followed by '::' must be a class or namespace name"). kernels.cu
+// does the same for its own nested .cuh include (its line 7); the .cuh's own include of the header is
+// then a pragma-once no-op.
+#include "strata/prefill/gdn_chunk_sm75.hpp"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
