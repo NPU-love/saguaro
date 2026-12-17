@@ -16897,7 +16897,11 @@ vs.d_skip_usage = gs.d_skip_usage;
         // decision (strata/core/host_pressure.hpp) and publishes the stage for the serve loop's park_tick to
         // act on.  Never touches the device: the samples are /proc reads and the engine's own MemAvailable
         // reader.  One line per stage change (the INFO line feeds /metrics' engine facts, as park_pinned_mib's).
-        if (rp_on && o.serve) {
+        // p3-memory-modes (step 3; MEM-11, ARCH 5.7): dedicated mode does not start the pressure thread -
+        // the stage's responses (the cache's hold, the parks' drop, the PLE's shrink, the RAM tier's relief)
+        // are the foreign-pressure response this base carries, and p3-foreign-pressure's replacement
+        // (Broker::external_pressure) is "shared mode only".  A forced load runs shared: the thread starts.
+        if (rp_on && o.serve && !dedicated_run) {
             strata::platform::protocol_printf("INFO ram_pressure_stage=0\n");
             strata::program::VramLive::beat([&rp_stage, &rp_prev_stage, &rp_pswpin_prev, &rp_calm, &rp_what] {
                 namespace hp = strata::core::host_pressure;
@@ -18550,9 +18554,14 @@ vs.d_skip_usage = gs.d_skip_usage;
         // below, on the same quiet settles as vram_floor; while a card sits under its trigger with its cache at
         // its floor (gw_press), SAGUARO_ELASTIC_IDLE's bar drops to SAGUARO_VRAM_GIVEWAY_PARK_S seconds - the
         // conversations' slot VRAM is the last thing to give, and it gives through the same budget -> driver path.
-        const bool gw_on = [] {
+        // p3-memory-modes (step 3; MEM-11, ARCH 5.7's table): dedicated mode's foreign give-back is
+        // OFF - the qe4 give-way (this base's foreign-pressure response: free VRAM under the trigger
+        // means another process has the card) is the shared mode's, and p3-foreign-pressure's
+        // Broker::external_pressure is documented "shared mode only" (broker.hpp).  A forced load
+        // runs shared (dedicated_run stays false), so the give-way stands there.
+        const bool gw_on = [&] {
             const char* v = std::getenv("SAGUARO_VRAM_GIVEWAY");
-            return v != nullptr && v[0] != '\0' && v[0] != '0';
+            return !dedicated_run && v != nullptr && v[0] != '\0' && v[0] != '0';
         }();
         strata::core::vram_giveway::Limits gw_lim;
         if (gw_on) {
@@ -24473,7 +24482,7 @@ vs.d_skip_usage = gs.d_skip_usage;
         // expert tier's relief (4) runs under the give-way's own quiet-engine guards - a relief device-syncs and
         // its grace window covers the CPU lanes - so it waits for a quiet moment instead of stalling a decode.
         auto ram_pressure_tick = [&]() {
-            if (!rp_on) return;
+            if (!rp_on || dedicated_run) return;   // (p3-memory-modes step 3: dedicated mode does not start the pressure thread - the stage never leaves 0, and the tick stays out; a forced load runs shared)
             const int stage = rp_stage.load(std::memory_order_acquire);
             const bool hold = stage >= 1;
             if (hold != conversations.hold_growth()) {

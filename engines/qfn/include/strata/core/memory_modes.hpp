@@ -202,4 +202,23 @@ inline std::string dedicated_load_line(const DedicatedLoadPlan& p, uint64_t lock
     return s;
 }
 
+// ---- the own give-way (step 3; MEM-11, ARCH 5.7's table) ---------------------------------------------------
+
+// The dedicated give-way's one rule (ARCH 5.7: "internal give-way - same, by retagging locked
+// chunks; nothing unpinned").  Foreign give-back (MEM-9) is OFF in dedicated - the pressure thread
+// is not started (generate.cpp gates the qe4 give-way and the host-pressure stage on the mode;
+// p3-foreign-pressure's Broker::external_pressure is "shared mode only") - and the give-way
+// between OUR OWN owners moves LOCKED chunks by retag: the Ledger moves a committed chunk's owner
+// and conversation without unpinning it (Ledger::retag), and dedicated mode never unpins.  The
+// unused guarantee is backed but LENT to evictables by retag (ARCH 5.7: "experts use it until K/V
+// needs it") - experts' locked chunks retag to kv when K/V needs the room, and back when it does
+// not.  This is the entry point the engine's own give-way calls in dedicated mode; the HostArena's
+// sub-allocation retag (host_arena.hpp's retag) rides the same rule for the arena's chunks.
+// Returns Ledger::retag's answer: false when the chunk is unknown or the tag's dev/node contradict
+// the chunk's (a retag never moves memory between devices or nodes).
+inline bool retag_give(saguaro::mem::Ledger& ledger, saguaro::mem::ChunkId chunk,
+                       const saguaro::mem::Tag& to) {
+    return ledger.retag(chunk, to);
+}
+
 }  // namespace strata::core
