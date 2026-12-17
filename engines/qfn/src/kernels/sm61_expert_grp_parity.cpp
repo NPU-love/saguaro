@@ -391,10 +391,14 @@ int main(int argc, char** argv) {
             else cmp_bits(tag, c.gu, c.dt, c.H, c.FF, recs[ci], got);
         }
         // the unaligned-base fallback (this arm only): zero blobs, the first group's base +1 - the kernel's
-        // byte-at-a-time copy - against the same run aligned: the same bits, and nothing but zeros written
+        // byte-at-a-time copy - against the same run aligned: the same bits, and nothing but zeros written.
+        // Q4_K, not Q5_K / Q6_K: with SAGUARO_P40_EXPERT on (its default) a P40 routes the Q5_K / Q6_K gate/up
+        // calls to the p40 kernels, which have no unaligned-base fallback and fault on the misaligned uint4
+        // loads, so the fallback is only reachable through a type p40_expert_launch declines - the check then
+        // holds on every card and under either switch setting, as it did before PR #25.
         {
             std::mt19937 rng(7777);
-            Setup S(13, 13, 2048, 512, 6, 4, 9, rng, s, true);
+            Setup S(12, 12, 2048, 512, 6, 4, 9, rng, s, true);
             S.plan_sizes({1, 2, 3}, 0, rng);
             const Rec aligned = S.result(0, 0x00, s);
             unsigned long long p0 = 0;
@@ -411,7 +415,7 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < aligned.hq.size(); ++i) diffs += aligned.hq[i] != unaligned.hq[i];
             const bool ok = diffs == 0 && nonzero == 0;
             std::printf("%-6s %-6s %-6s %5lld x %4lld base+1 vs aligned: %zu words differ, %zu nonzero written  %s\n",
-                        "fb-1B", name_of(13), name_of(13), (long long) 2048, (long long) 512, diffs, nonzero, ok ? "ok" : "FAIL");
+                        "fb-1B", name_of(12), name_of(12), (long long) 2048, (long long) 512, diffs, nonzero, ok ? "ok" : "FAIL");
             if (!ok) ++g_fail;
         }
     }
