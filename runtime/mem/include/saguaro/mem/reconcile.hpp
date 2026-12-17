@@ -243,6 +243,9 @@ private:
                     reconcile_detail::mib_str(r.host_ledger) + " MiB platform=" +
                     reconcile_detail::mib_str(r.host_platform) + " MiB bound=" +
                     reconcile_detail::mib_str(host_bound_) + " MiB)";
+            if (use.host_pinned > 0) {
+                line += " pinned=" + reconcile_detail::mib_str(use.host_pinned) + " MiB";
+            }
         }
         if (r.footprint_over_bound) {
             line += " footprint gap=" + reconcile_detail::gap_str(r.footprint_gap) + " MiB (ledger=" +

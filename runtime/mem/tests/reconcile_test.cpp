@@ -219,6 +219,7 @@ int main() {
         use.source = "proc-status";
         use.host_valid = true;
         use.host_rss = 150 * MiB;
+        use.host_pinned = 96 * MiB;
         ReconcileResult r = rec.reconcile(use);
         check(r.host_checked && r.host_gap == 0 && r.ok, "the host figure matches the host kinds");
 
@@ -230,6 +231,7 @@ int main() {
         r = rec.reconcile(use);
         check(!r.ok && r.host_over_bound, "1 byte over the host bound is over");
         check(has(r.log_line, "host gap="), "the log line carries the host part");
+        check(has(r.log_line, "pinned=96.00 MiB"), "the log line carries the pinned figure");
         use.host_valid = false;
     }
 
