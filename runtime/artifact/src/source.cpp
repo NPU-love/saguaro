@@ -11,6 +11,7 @@
 #include "saguaro/artifact/source.hpp"
 
 #include "saguaro/artifact/gguf_source.hpp"
+#include "saguaro/artifact/qfn_source.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -83,10 +84,14 @@ bool files_identity(const std::vector<std::string>& paths, uint64_t& out, std::s
 std::unique_ptr<Source> open(const std::filesystem::path& path, std::string& err) {
     std::error_code ec;
     if (std::filesystem::is_directory(path, ec)) {
-        // The QFN pack folder (a directory whose index.txt the engine's loader reads) is QfnSource's, and it
-        // lands in the next step of this plan; until then a directory is not an artifact this library reads.
-        err = "artifact: " + path.string() + " is a directory; the QFN pack folder adapter (QfnSource) is the next step";
-        return nullptr;
+        // A QFN pack folder is a directory whose index.txt the engine's loader reads; anything else that is
+        // a directory (an SGPK / .strata container, a DSE1 / HYE1 folder) is not an artifact this library
+        // reads yet - those adapters are P8 item 3's follow-ups.
+        if (!std::filesystem::exists(path / "index.txt", ec)) {
+            err = "artifact: " + path.string() + " is a directory with no index.txt, not a QFN pack folder";
+            return nullptr;
+        }
+        return QfnSource::create(path, err);
     }
     if (ec) {
         err = "artifact: cannot stat " + path.string();

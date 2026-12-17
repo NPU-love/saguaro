@@ -296,7 +296,8 @@ target_link_libraries(maya_mem_planner INTERFACE maya_warnings)
 # runtime/artifact/tests/ pins QfnSource's bytes against the engine's current reader.  GgufSource's adapter
 # is the only piece that sees the engine's headers (strata/artifact/gguf_reader.hpp), and it sees them
 # behind a pimpl in its .cpp, so the PUBLIC include path stays free of engines/qfn.
-add_library(saguaro_artifact STATIC runtime/artifact/src/source.cpp runtime/artifact/src/gguf_source.cpp)
+add_library(saguaro_artifact STATIC runtime/artifact/src/source.cpp runtime/artifact/src/gguf_source.cpp
+                                                       runtime/artifact/src/qfn_source.cpp)
 target_include_directories(saguaro_artifact PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime/artifact/include)
 # GgufSource wraps the engine's GGUF reader (strata/artifact/gguf_reader.hpp) behind a pimpl, so only this
 # library's own translation units see engines/qfn - the PUBLIC include path stays free of it.

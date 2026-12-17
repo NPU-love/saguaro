@@ -295,10 +295,10 @@ void test_open_sniff(const fs::path& dir) {
     check(open(dir / "missing.gguf", err) == nullptr, "open() refuses a missing path");
     check(!err.empty(), "the missing-path refusal has a message");
 
-    // a directory is not (yet) an artifact - QfnSource lands in the next step
+    // a directory is a QFN pack folder only with an index.txt; this one has none, so it is not an artifact
     err.clear();
-    check(open(dir, err) == nullptr, "open() refuses a directory for now");
-    check(!err.empty(), "the directory refusal has a message");
+    check(open(dir, err) == nullptr, "open() refuses a directory with no index.txt");
+    check(err.find("not a QFN pack folder") != std::string::npos, "the directory refusal says why");
 }
 
 // ---- files_identity
