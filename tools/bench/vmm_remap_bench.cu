@@ -26,8 +26,12 @@
 //   item 6   (--step-kernels K) the per-kernel estimate from 5: K x the pointer-table kernel's median at
 //            --step-rows rows.  The real T4 decode-step A/B is the engine's (P3 item 6); this is section 20's
 //            "per-kernel numbers from 5 times the attention kernels per step" fallback.
-//   --selftest  the engine's load-time 10-iteration self-test (ARCH 5.5): map, graph replay checksum, unmap,
-//            ten times; exit 0 passes, 1 fails.  This is the code P3 lifts into the engine's binding probe.
+//   --selftest  the engine's load-time 10-iteration self-test (ARCH 5.5), adopted onto the shared core (P2.5):
+//            step 1 IS binding_selftest_map_checksum_unmap() (runtime/mem/include/saguaro/mem/
+//            binding_selftest_core.hpp) - the same map/checksum/unmap code the engine's load probe runs,
+//            device pin and pin fail-fast inherited; step 2 is the bench's richer on-card step kept AROUND
+//            the core - a captured graph replayed across a remap with the kernel-side checksum over the
+//            --selftest-n window.  exit 0 passes, 1 fails.
 //
 // Pass bar (section 20), per backend:
 //   (a) bind 280 granules <= 5 ms p99, unbind <= 5 ms p99;
@@ -39,10 +43,15 @@
 //
 // Build and run per host (exact commands): tools/bench/README.md.  Output: the table below, the verdict, and
 // the raw CSV (--csv PATH, default vmm_remap_bench.csv) for REPORT-vmm-remap.md.
+// The --selftest adoption compiles the engine's shared core (binding_selftest_core.hpp) into the tool, so the
+// builds add the two include roots and the core's implementation (engines/qfn/src/core/vmm.cpp - the same
+// VMM layer the engine's load probe drives):
 //
-//   nvcc  -O3 -std=c++20 -arch=sm_75 -pthread -o vmm_remap_bench tools/bench/vmm_remap_bench.cu   (mangonel)
-//   hipcc -O3 -std=c++20 --offload-arch=gfx1201 -DMAYA_USE_HIP=1 -Iinclude/maya -pthread \
-//         -o vmm_remap_bench tools/bench/vmm_remap_bench.cu                                        (mortar)
+//   nvcc  -O3 -std=c++20 -arch=sm_75 -pthread -Iengines/qfn/include -Iruntime/mem/include \
+//         -o vmm_remap_bench tools/bench/vmm_remap_bench.cu engines/qfn/src/core/vmm.cpp   (mangonel)
+//   hipcc -O3 -std=c++20 --offload-arch=gfx1201 -DMAYA_USE_HIP=1 -DSAGUARO_USE_HIP=1 -Iinclude/maya \
+//         -Iinclude/maya/hip_compat -Iengines/qfn/include -Iruntime/mem/include -pthread \
+//         -o vmm_remap_bench tools/bench/vmm_remap_bench.cu engines/qfn/src/core/vmm.cpp    (mortar)
 
 #if defined(MAYA_USE_HIP)
 #include "hip_compat/cuda_runtime.h"   // -Iinclude/maya: the AMD build's shim (maps every cuda* name used here)
@@ -50,6 +59,11 @@
 #include <cuda.h>
 #include <cuda_runtime.h>
 #endif
+
+// P2.5 adoption (PLAN-p25-merge): the shared remap-probe core - the engine's load-time self-test loop, the
+// device pin and the pin fail-fast (binding_selftest_core.hpp's header names this file as the adopter).
+// Needs -Iruntime/mem/include -Iengines/qfn/include on the build (the README's commands carry them).
+#include "saguaro/mem/binding_selftest_core.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -1141,9 +1155,36 @@ struct Bench {
 
 // ---------------------------------------------------------------- the load-time self-test (ARCH 5.5)
 
+// step 2's map+access over one handle set (the selftest's own helper - the bench items keep their inline
+// bind/unbind): false with the reason in `why` on the first refusal
+static bool st_bind(std::vector<uint64_t>& hs, int dev, uint64_t win, size_t gran, size_t bytes, std::string& why) {
+    for (size_t i = 0; i < hs.size(); ++i) {
+        const int rc = vmm_map(win, i * gran, gran, hs[i]);
+        if (rc != 0) {
+            why = std::string("map refused: ") + vmm_err(rc);
+            return false;
+        }
+    }
+    const int rc = vmm_access(dev, win, bytes);
+    if (rc != 0) {
+        why = std::string("access refused: ") + vmm_err(rc);
+        return false;
+    }
+    return true;
+}
+
+static void st_unbind(uint64_t win, size_t gran, size_t n) {
+    for (size_t i = 0; i < n; ++i) vmm_unmap(win, i * gran, gran);
+}
+
+// P2.5 adoption (PLAN-p25-merge; binding_selftest_core.hpp's header names this file as the adopter): the
+// map/checksum/unmap core is the engine's - step 1 calls binding_selftest_map_checksum_unmap() and inherits
+// its device pin + pin fail-fast; the bench's richer on-card steps (captured-graph replay, kernel-side
+// checksum, the configurable --selftest-n window) are kept as extra step 2 AROUND the core, not a second
+// copy of it: the loop lives once, in the shared header.
 static int selftest(const Options& opt) {
     const int dev = opt.device;
-    CK(cudaSetDevice(dev));
+    CK(cudaSetDevice(dev));   // the bench's own pin for step 2's kernels; the core pins independently (and fails fast)
     cudaDeviceProp prop{};
     CK(cudaGetDeviceProperties(&prop, dev));
     const VmmQuery q = vmm_query(dev);
@@ -1154,29 +1195,51 @@ static int selftest(const Options& opt) {
         std::printf("self-test FAIL: %s\n", q.why.c_str());
         return 1;
     }
+
+    // step 1 - the shared core (ARCH 5.5 condition 3; ARCH 20's "same code"): the engine's load-time
+    // 10-iteration map/write/read-back/checksum/unmap loop over the engine's VmmRange, with its device pin
+    // and its fail-fast (a pin that cannot be taken fails the probe before any cycle runs).
+    int done = 0;
+    std::string why;
+    const bool core_ok = saguaro::mem::binding_selftest_map_checksum_unmap(dev, SELFTEST_ITERS, &done, why);
+    if (core_ok)
+        std::printf("self-test step 1 (shared core): OK (%d/%d iterations)\n", done, SELFTEST_ITERS);
+    else
+        std::printf("self-test step 1 (shared core): FAIL after %d/%d - %s\n", done, SELFTEST_ITERS, why.c_str());
+
+    // step 2 - the bench's richer on-card step, kept AROUND the core (ARCH 20 item 3's shape at the
+    // self-test's size): the captured graph (partial + ordered reduce - the kernel-side checksum; fill_k
+    // runs outside the graph, as in the bench items) is replayed across a remap of the configurable
+    // --selftest-n granule window: both chunk sets are filled once while mapped (the content stays in the
+    // held handles - a later remap reads it back untouched), then replay 1 maps set A and replays, and
+    // replay 2 maps the fresh set B under the same VA and replays the SAME graph exec - the checksum must
+    // match bitwise.  The core cannot do this off-card (graph capture records nothing there - the core
+    // header says so); this is extra coverage, not a second copy of the core's loop.
     const size_t n = (size_t) opt.selftest_n;
     const size_t bytes = n * q.gran;
+    const size_t n32 = bytes / 4;
+    const uint64_t expected = expected_checksum(n32, 0x5EEDu);
     uint64_t win = 0;
     if (vmm_reserve(&win, bytes) != 0) {
-        std::printf("self-test FAIL: reserve refused\n");
+        std::printf("self-test step 2 FAIL: reserve refused\n");
         return 1;
     }
-    std::vector<uint64_t> handles(n, 0);
-    for (size_t i = 0; i < n; ++i) {
-        const int rc = vmm_create(dev, q.gran, &handles[i]);
-        if (rc != 0) {   // (N2: the handles made so far and the reservation go back - P3's lift into the
-                         // engine's binding probe must not leak on a failed probe)
-            std::printf("self-test FAIL: create refused: %s\n", vmm_err(rc));
-            for (size_t j = 0; j < i; ++j) vmm_release(handles[j]);
+    std::vector<uint64_t> ha(n, 0), hb(n, 0);
+    bool ok = true;
+    std::string why2;
+    for (size_t i = 0; i < n && ok; ++i) {
+        const int rc = vmm_create(dev, q.gran, &ha[i]);
+        if (rc != 0) {   // (N2: the handles made so far and the reservation go back before the exit)
+            std::printf("self-test step 2 FAIL: create refused: %s\n", vmm_err(rc));
+            for (size_t j = 0; j < i; ++j) vmm_release(ha[j]);
             vmm_addr_free(win, bytes);
             return 1;
         }
     }
-    // the graph: the same checksum kernels the bench captures (partial + ordered reduce)
+    // the graph: the same capture the bench's items make (partial + ordered reduce; fill_k runs outside the
+    // graph, as in the items - the graph itself never changes, it is only ever replayed)
     cudaStream_t s = nullptr;
     CK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
-    const size_t n32 = bytes / 4;
-    const uint64_t expected = expected_checksum(n32, 0x5EEDu);
     uint64_t* partials = nullptr;
     uint64_t* sum = nullptr;
     uint64_t* sum_host = nullptr;
@@ -1192,50 +1255,83 @@ static int selftest(const Options& opt) {
     CK(cudaGraphInstantiate(&exec, g, 0));
     cudaGraphDestroy(g);
 
-    int pass = 0;
-    for (int it = 1; it <= SELFTEST_ITERS; ++it) {
-        bool ok = true;
-        for (size_t i = 0; i < n && ok; ++i) {
-            const int rc = vmm_map(win, i * q.gran, q.gran, handles[i]);
-            if (rc != 0) {
-                std::printf("self-test it=%d FAIL: map refused: %s\n", it, vmm_err(rc));
-                ok = false;
-            }
-        }
-        if (ok) {
-            const int rc = vmm_access(dev, win, bytes);
-            if (rc != 0) {
-                std::printf("self-test it=%d FAIL: access refused: %s\n", it, vmm_err(rc));
-                ok = false;
-            }
-        }
-        if (ok) {
-            fill_k<<<256, 256, 0, s>>>((uint32_t*) win, n32, 0x5EEDu);
-            CK(cudaGraphLaunch(exec, s));
-            CK(cudaStreamSynchronize(s));
-            CK(cudaMemcpy(sum_host, sum, 8, cudaMemcpyDeviceToHost));
-            if (*sum_host != expected) {
-                std::printf("self-test it=%d FAIL: checksum %llu != %llu\n", it, (unsigned long long) *sum_host,
-                            (unsigned long long) expected);
-                ok = false;
-            }
-        }
-        for (size_t i = 0; i < n; ++i) vmm_unmap(win, i * q.gran, q.gran);
-        if (ok) {
-            ++pass;
-            std::printf("self-test it=%d/%d OK (map, replay checksum, unmap)\n", it, SELFTEST_ITERS);
+    // both sets hold the content (each mapped once, filled, unmapped - the handles keep it), then nothing
+    // is mapped: the replays below map one set, replay the SAME exec, and flip
+    if (ok && !st_bind(ha, dev, win, q.gran, bytes, why2)) {
+        std::printf("self-test step 2 FAIL: set A %s\n", why2.c_str());
+        ok = false;
+    }
+    if (ok) {
+        fill_k<<<256, 256, 0, s>>>((uint32_t*) win, n32, 0x5EEDu);
+        CK(cudaStreamSynchronize(s));
+    }
+    st_unbind(win, q.gran, n);
+    for (size_t i = 0; i < n && ok; ++i) {
+        const int rc = vmm_create(dev, q.gran, &hb[i]);
+        if (rc != 0) {
+            std::printf("self-test step 2 FAIL: create refused (set B): %s\n", vmm_err(rc));
+            ok = false;
         }
     }
-    for (uint64_t h : handles) vmm_release(h);
+    if (ok && !st_bind(hb, dev, win, q.gran, bytes, why2)) {
+        std::printf("self-test step 2 FAIL: set B %s\n", why2.c_str());
+        ok = false;
+    }
+    if (ok) {
+        fill_k<<<256, 256, 0, s>>>((uint32_t*) win, n32, 0x5EEDu);
+        CK(cudaStreamSynchronize(s));
+    }
+    st_unbind(win, q.gran, n);
+    // replay 1 over set A: the graph checksums the content the handles hold (kernel-side)
+    if (ok && !st_bind(ha, dev, win, q.gran, bytes, why2)) {
+        std::printf("self-test step 2 FAIL: replay 1 %s\n", why2.c_str());
+        ok = false;
+    }
+    if (ok) {
+        CK(cudaGraphLaunch(exec, s));
+        CK(cudaStreamSynchronize(s));
+        CK(cudaMemcpy(sum_host, sum, 8, cudaMemcpyDeviceToHost));
+        if (*sum_host != expected) {
+            std::printf("self-test step 2 FAIL: replay 1 checksum %llu != %llu\n", (unsigned long long) *sum_host,
+                        (unsigned long long) expected);
+            ok = false;
+        }
+    }
+    st_unbind(win, q.gran, n);
+    // the remap: replay 2 over set B - the SAME graph exec, no graph update, no rewrite: the window's VA
+    // never moved and the fresh backing's content survived its own unmap, so the checksum must match bitwise
+    if (ok && !st_bind(hb, dev, win, q.gran, bytes, why2)) {
+        std::printf("self-test step 2 FAIL: replay 2 (the remap) %s\n", why2.c_str());
+        ok = false;
+    }
+    if (ok) {
+        CK(cudaGraphLaunch(exec, s));
+        CK(cudaStreamSynchronize(s));
+        CK(cudaMemcpy(sum_host, sum, 8, cudaMemcpyDeviceToHost));
+        if (*sum_host != expected) {
+            std::printf("self-test step 2 FAIL: replay 2 (after the remap) checksum %llu != %llu\n",
+                        (unsigned long long) *sum_host, (unsigned long long) expected);
+            ok = false;
+        } else {
+            std::printf("self-test step 2 (graph replay across the remap, %zu granules): OK (kernel-side "
+                        "checksum bitwise)\n",
+                        n);
+        }
+    }
+    st_unbind(win, q.gran, n);
+    for (uint64_t h : ha) vmm_release(h);
+    for (uint64_t h : hb) vmm_release(h);
     vmm_addr_free(win, bytes);
     cudaGraphExecDestroy(exec);
     cudaStreamDestroy(s);
     cudaFree(partials);
     cudaFree(sum);
     cudaFreeHost(sum_host);
-    std::printf("self-test %s: %d/%d iterations\n", pass == SELFTEST_ITERS ? "PASS" : "FAIL", pass,
-                SELFTEST_ITERS);
-    return pass == SELFTEST_ITERS ? 0 : 1;
+
+    const bool pass = core_ok && ok;
+    std::printf("self-test %s: step 1 (shared core) %s (%d/%d), step 2 (graph replay across the remap) %s\n",
+                pass ? "PASS" : "FAIL", core_ok ? "OK" : "FAIL", done, SELFTEST_ITERS, ok ? "OK" : "FAIL");
+    return pass ? 0 : 1;
 }
 
 // ---------------------------------------------------------------- the bench driver

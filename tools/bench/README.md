@@ -9,18 +9,22 @@ carries the exact build and run command per host for each tool.
 `vmm_remap_bench.cu` answers ref/ARCH-saguaro.md section 20 (risk R3): is remapping a conversation's
 physical chunks into a row's fixed VA window (5.5) cheap and safe enough on each backend and OS?  It
 prints the items 1-5a figures, the pass/fail verdict per backend (REMAP or POINTER-TABLE, with the
-reasons), and writes the raw CSV that `REPORT-vmm-remap.md` (P2.5's exit) is built from.  The same
-source holds the engine's 10-iteration load-time self-test (`--selftest`, ARCH 5.5) that P3's binding
-probe reuses.  CUDA and HIP from one source (include/maya/hip_compat).  About 40 minutes of card time
-per host; one host per window, in parallel where the hosts allow.
+reasons), and writes the raw CSV that `REPORT-vmm-remap.md` (P2.5's exit) is built from.  The `--selftest`
+(ARCH 5.5) is the engine's load-time self-test, adopted onto the shared core (P2.5, PLAN-p25-merge): its
+step 1 IS `binding_selftest_map_checksum_unmap()` (runtime/mem/include/saguaro/mem/binding_selftest_core.hpp -
+the same code the engine's load probe runs, device pin and fail-fast inherited), step 2 keeps the bench's
+richer on-card step around it (captured-graph replay across a remap, kernel-side checksum, the
+`--selftest-n` window).  The builds therefore compile the engine's VMM layer
+(engines/qfn/src/core/vmm.cpp) into the tool.  CUDA and HIP from one source (include/maya/hip_compat).
+About 40 minutes of card time per host; one host per window, in parallel where the hosts allow.
 
 ### Build (per host, from a checkout of the branch; `mkdir -p scratch` first - the outputs land there)
 
 | host | command |
 | --- | --- |
-| mangonel (T4, sm_75, CUDA 13.x) | `nvcc -O3 -std=c++20 -arch=sm_75 -pthread -o scratch/vmm_remap_bench_t4 tools/bench/vmm_remap_bench.cu` |
-| mangonel (the sm_61 binary, CUDA 12.x toolkit) | `<cuda-12.x>/bin/nvcc -O3 -std=c++20 -arch=sm_61 -pthread -o scratch/vmm_remap_bench_p40 tools/bench/vmm_remap_bench.cu` - CUDA 13 dropped Pascal, so the sm_61 build needs mangonel's 12.x toolkit (or Paul's own, copied over) |
-| mortar (RX 9070 XT, gfx1201, ROCm) | `hipcc -O3 -std=c++20 --offload-arch=gfx1201 -DMAYA_USE_HIP=1 -Iinclude/maya -pthread -o scratch/vmm_remap_bench_mortar tools/bench/vmm_remap_bench.cu` - needs a ROCm that ships hipMemCreate / hipMemMap (the engines' own configure check asks the same) |
+| mangonel (T4, sm_75, CUDA 13.x) | `nvcc -O3 -std=c++20 -arch=sm_75 -pthread -Iengines/qfn/include -Iruntime/mem/include -o scratch/vmm_remap_bench_t4 tools/bench/vmm_remap_bench.cu engines/qfn/src/core/vmm.cpp` |
+| mangonel (the sm_61 binary, CUDA 12.x toolkit) | `<cuda-12.x>/bin/nvcc -O3 -std=c++20 -arch=sm_61 -pthread -Iengines/qfn/include -Iruntime/mem/include -o scratch/vmm_remap_bench_p40 tools/bench/vmm_remap_bench.cu engines/qfn/src/core/vmm.cpp` - CUDA 13 dropped Pascal, so the sm_61 build needs mangonel's 12.x toolkit (or Paul's own, copied over) |
+| mortar (RX 9070 XT, gfx1201, ROCm) | `hipcc -O3 -std=c++20 --offload-arch=gfx1201 -DMAYA_USE_HIP=1 -DSAGUARO_USE_HIP=1 -Iinclude/maya -Iinclude/maya/hip_compat -Iengines/qfn/include -Iruntime/mem/include -pthread -o scratch/vmm_remap_bench_mortar tools/bench/vmm_remap_bench.cu engines/qfn/src/core/vmm.cpp` - needs a ROCm that ships hipMemCreate / hipMemMap (the engines' own configure check asks the same); `-DSAGUARO_USE_HIP=1` selects vmm.cpp's HIP branch, `-Iinclude/maya/hip_compat` lands its and the shared core's `<cuda_runtime.h>` includes on the compat layer |
 | Windows | later: one CUDA run when a card is available (the 12-09 tester's machine or the CI Windows runner with a GPU); until then Windows uses pointer tables by rule (PERF-7, Q11) |
 
 Build for the card the binary runs on only - the tool queries VMM support at run time and prints the
@@ -62,8 +66,11 @@ On a T4, add section 20's item 6 (the per-kernel estimate from the pointer-table
 and `--step-rows R` the rows a step binds (4 by default).  The real T4 decode-step A/B with the
 pointer-table variant is the engine's job (P3 item 6); the tool's figure is the cross-check.
 
-The load-time self-test (the code P3 lifts into the engine): `./vmm_remap_bench --selftest` - exit 0
-passes, 1 fails; `--selftest-n N` sets the granules per iteration (default 64).
+The load-time self-test, adopted onto the engine's shared core (P2.5): `./vmm_remap_bench --selftest` -
+step 1 runs the engine's `binding_selftest_map_checksum_unmap()` (the 10-iteration
+map/checksum/unmap core, device pin + fail-fast inherited), step 2 the bench's richer on-card step
+(captured-graph replay across a remap, kernel-side checksum); exit 0 passes, 1 fails; `--selftest-n N`
+sets step 2's window in granules (default 64).
 
 ### Reading the output
 

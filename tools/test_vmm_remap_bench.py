@@ -10,8 +10,10 @@ toolkit, no GPU, nothing run.  The tool (tools/bench/vmm_remap_bench.cu) is buil
     pointer-table row counts, 200 reps after 20 warm-ups, 1000 flips, the 5 ms / 1.02x / 1 ms / 1.05x /
     63 us / 10-iteration constants;
   * the items exist and hang together: every kernel the source launches has a __global__ definition, the
-    verdict is REMAP or POINTER-TABLE with reasons, the CSV writer is there, the self-test is the
-    10-iteration load-time shape (ARCH 5.5);
+    verdict is REMAP or POINTER-TABLE with reasons, the CSV writer is there, and the self-test is the
+    adopted shape (PLAN-p25-merge): step 1 IS the engine's shared core
+    (binding_selftest_map_checksum_unmap, included from binding_selftest_core.hpp), step 2 keeps the
+    bench's richer on-card steps around it (captured-graph replay, kernel-side checksum, --selftest-n);
   * the README carries the exact per-host commands (mangonel sm_75 + the sm_61 build, Paul GPU 1,
     mortar gfx1201 through the compat header, Windows later) and its flags match the source's.
 
@@ -127,11 +129,19 @@ class Structure(unittest.TestCase):
         self.assertIn('"POINTER-TABLE"', s)
         self.assertIn("reasons:", s)
 
-    def test_the_self_test_is_the_ten_iteration_shape(self):
+    def test_the_self_test_adopted_the_shared_core(self):
+        # (PLAN-p25-merge: the bench's selftest() calls the engine's shared core for the map/checksum/
+        # unmap loop - inheriting its device pin + fail-fast - and keeps the richer on-card steps around
+        # it; the old hand-rolled 10-iteration copy of the loop is gone)
         s = source()
-        self.assertIn("it <= SELFTEST_ITERS", s)
-        for step in ("vmm_map", "cudaGraphLaunch", "vmm_unmap"):
+        self.assertIn('#include "saguaro/mem/binding_selftest_core.hpp"', s)
+        self.assertIn("saguaro::mem::binding_selftest_map_checksum_unmap(", s)
+        self.assertRegex(s, r"SELFTEST_ITERS")
+        # the richer on-card steps are still there, as step 2 around the core
+        for step in ("vmm_map", "cudaGraphLaunch", "vmm_unmap", "--selftest-n"):
             self.assertIn(step, s)
+        # and the old fused loop (its per-iteration print) is gone - the core is the only loop
+        self.assertNotIn("self-test it=%d/%d OK", s)
 
     def test_the_cuda_branch_resolves_the_driver_calls_by_name(self):
         # (no libcuda link: the engines' pattern - src/ling/ling_vmm.hpp)
@@ -178,6 +188,16 @@ class Readme(unittest.TestCase):
         self.assertIn("-Iinclude/maya", self.readme)
         self.assertIn("--device 0 --csv scratch/vmm_remap_mortar.csv", self.readme)
 
+    def test_the_builds_carry_the_shared_core(self):
+        # (the adoption compiles the engine's VMM layer + the core's includes into the tool: the two
+        # include roots and vmm.cpp on every build command; -DSAGUARO_USE_HIP=1 + the hip_compat include
+        # root select vmm.cpp's HIP branch and land its <cuda_runtime.h> on the compat layer)
+        self.assertIn("engines/qfn/src/core/vmm.cpp", self.readme)
+        self.assertIn("-Iengines/qfn/include", self.readme)
+        self.assertIn("-Iruntime/mem/include", self.readme)
+        self.assertIn("-DSAGUARO_USE_HIP=1", self.readme)
+        self.assertIn("-Iinclude/maya/hip_compat", self.readme)
+
     def test_windows_is_later_by_rule(self):
         self.assertIn("pointer tables by rule", self.readme)
         self.assertIn("PERF-7", self.readme)
@@ -193,6 +213,7 @@ class Readme(unittest.TestCase):
         self.assertIn("--offload-arch=gfx1201", s)
         self.assertIn("-DMAYA_USE_HIP=1", s)
         self.assertIn("-Iinclude/maya", s)
+        self.assertIn("engines/qfn/src/core/vmm.cpp", s)   # the adoption's build carries the engine's VMM layer
 
 
 if __name__ == "__main__":
