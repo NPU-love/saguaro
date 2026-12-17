@@ -201,6 +201,35 @@ class TestMainCLI(unittest.TestCase):
         self.assertEqual(data[0]["anchor"], "slot_admit_fit")
         self.assertTrue(data[0]["found"])
 
+    def test_check_json_ok_on_real_file(self):
+        # N2: --check applies with --json too - on the real file every anchor resolves, rc 0
+        if not GR.DEFAULT_FILE.exists():
+            raise unittest.SkipTest("generate.cpp not present")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = GR.main(["--check", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(all(r["found"] for r in json.loads(buf.getvalue())))
+
+    def test_check_json_missing_anchor_exits_1(self):
+        # N2: the missing count and the exit 1 must not live only in the non-JSON branch - a CI
+        # combining --check --json used to pass on missing anchors. The fixture lives under
+        # scratch/ (gitignored) and is removed after the run.
+        fx_dir = ROOT / "scratch"
+        fx_dir.mkdir(exist_ok=True)
+        fx = fx_dir / "gen_region_map_missing_fixture.cpp"
+        fx.write_text("int nothing_matches_this_anchor = 0;\n", encoding="utf-8")
+        try:
+            buf, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+                rc = GR.main(["--file", str(fx), "--check", "--json"])
+            self.assertEqual(rc, 1, "--check --json must exit 1 when anchors are missing")
+            data = json.loads(buf.getvalue())          # the JSON is still printed
+            self.assertTrue(all(not r["found"] for r in data))
+            self.assertIn("missing", err.getvalue())
+        finally:
+            fx.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

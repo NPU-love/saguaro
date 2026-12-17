@@ -148,8 +148,8 @@ CPU only, one module at a time, the plan's named module only:
 
 | What | Command | Result |
 |---|---|---|
-| the region-map tool's unit test | `/opt/llm/saguaro/.venv/bin/python -m unittest tools.test_gen_region_map -v` | **Ran 24 tests, OK** (find_definitions per kind; block_end nested/one-line/string-brace/comment-brace/struct/func/no-block; resolve lambda/lit/forward-decl/real-struct/func; manifest R01-R84 unique + known kinds; real-file smoke main/pump/slot_admit_fit/GpuStage/BSlot; CLI --check rc 0 + --region R57 --json) |
-| the tool re-checks the whole map | `python tools/gen_region_map.py --check` | **rc 0, 0 MISSING** - all 84 anchors resolve in generate.cpp |
+| the region-map tool's unit test | `/opt/llm/saguaro/.venv/bin/python -m unittest tools.test_gen_region_map -v` | **Ran 26 tests, OK** (find_definitions per kind; block_end nested/one-line/string-brace/comment-brace/struct/func/no-block; resolve lambda/lit/forward-decl/real-struct/func; manifest R01-R91 unique + known kinds; real-file smoke main/pump/slot_admit_fit/GpuStage/BSlot; CLI --check rc 0 + --check --json rc 0 (real file) / rc 1 (missing anchor, the N2 fix) + --region R57 --json). Re-run after the F1/N2 fixes: 24 -> 26 tests |
+| the tool re-checks the whole map | `python tools/gen_region_map.py --check` | **rc 0, 0 MISSING** - all 91 anchors resolve in generate.cpp |
 
 Anchor spot-checks (16, all at their cited lines): `main` 3289, `slot_fit` 17740, `slot_admit_fit` 18451,
 `slot_grow_or_end` 18582, `copy_to_slot` 18619, `regroup` 19482, `pump` 19558, `persist_slot` 19947,

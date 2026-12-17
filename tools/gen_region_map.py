@@ -22,7 +22,8 @@ Usage:
   python tools/gen_region_map.py --region R57        # one region (by id)
   python tools/gen_region_map.py --anchor slot_admit_fit
   python tools/gen_region_map.py --file PATH         # a different source file
-  python tools/gen_region_map.py --check             # exit 1 if any anchor is missing (CI re-check)
+  python tools/gen_region_map.py --check             # exit 1 if any anchor is missing (CI re-check; the
+                                                     #   missing count and exit 1 apply with --json too)
   python tools/gen_region_map.py --json              # machine-readable
 
 The manifest (MANIFEST below) is this tool's copy of the map's region anchors; it mirrors
@@ -285,21 +286,20 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     results = run(path, args.region, args.anchor)
 
+    missing = sum(1 for r in results if not r["found"])
     if args.json:
         print(json.dumps(results, indent=2))
     else:
-        missing = 0
         for r in results:
             if r["found"]:
                 spans = ", ".join(f"{d['start']}-{d['end']}" for d in r["defs"])
                 lines_s = ", ".join(str(d["line"]) for d in r["defs"])
                 print(f"{r['region']:>4}  {r['anchor']:<24} [{r['kind']:<6}]  def@{lines_s:<12} range {spans}")
             else:
-                missing += 1
                 print(f"{r['region']:>4}  {r['anchor']:<24} [{r['kind']:<6}]  MISSING")
-        if args.check and missing:
-            print(f"gen_region_map: {missing} anchor(s) missing", file=sys.stderr)
-            return 1
+    if args.check and missing:
+        print(f"gen_region_map: {missing} anchor(s) missing", file=sys.stderr)
+        return 1
     return 0
 
 
