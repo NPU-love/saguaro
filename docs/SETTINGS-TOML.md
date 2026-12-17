@@ -38,8 +38,8 @@ It prints every problem with the key's path and exits 0 when the config is clean
 
 - `max_context`: the context length in tokens. A request that fits is answered. Default 32768; the setup picks a per
   family value when you leave it out.
-- `parallel`: how many requests are answered at once, 1 to 32. The family caps it: 8 for the Flash models, 32 for
-  Qwen3.8-Flash-Next.
+- `parallel`: how many requests are answered at once, 1 to 32. The family caps it: GLM-5.3-Flash, DeepSeek-V4.1-Flash
+  and MiniMax-M3.1-Flash at most 8; Qwen3.8-Flash-Next up to 32.
 - `gpus`: the GPUs the model runs on, as nvidia-smi numbers them. Several split the layers across them. Default `[0]`.
 - `host`: where the server listens. `127.0.0.1` is this PC only; `0.0.0.0` also your network, so set `api_key` too.
 - `port`: the dashboard's and the API's port. Default 8080.
