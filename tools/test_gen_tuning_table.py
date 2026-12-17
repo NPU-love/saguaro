@@ -13,8 +13,12 @@
   * the per-arch rows: CFG-5's 25 capability classes, the documented cut (sm_61's FP16) and the three
     named adjusters (ARCH 4.1);
   * the generator's own contract: --check passes, render() is the committed header, the header carries
-    the GENERATED banner - and nothing in the tree reads the header yet, the plan's "No behaviour
-    change: the engines don't read it yet" (P3 wires it).
+    the GENERATED banner - and nothing outside the generator, this test and P3's three runtime libraries
+    reads the header.  P2's plan said "No behaviour change: the engines don't read it yet" and scheduled
+    this change (REPORT-p2-tuning-gen; P3-BREAKDOWN Q19): the first job that includes the header is
+    p3-claims-lib, so runtime/{mem,conv,sched} - P3's libraries, the broker over kGiveWayOrder, displace
+    over kResumeGraceS/kDefaultRank, claims over kAnswerReserve - are allowed, and the scan now covers
+    runtime/ too.  No other check is weakened.
 
 CPU only, no engine, no GPU: python -m unittest tools.test_gen_tuning_table -v
 """
@@ -211,14 +215,25 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("#include <cstdint>", text)
 
     def test_nothing_reads_the_header_yet(self):
-        # The plan's "No behaviour change: the engines don't read it yet": P3 wires the table (claims with
-        # answer_reserve, the broker over the give-way order, evictables idle by recent_s).  Until then
-        # the only files carrying the header's name are the generator, this test and the header itself.
+        # P2's plan: "No behaviour change: the engines don't read it yet" - and REPORT-p2-tuning-gen
+        # scheduled this pin's update for the first job that includes the header (P3-BREAKDOWN Q19).
+        # P3 wires the table on purpose (ref/PLAN-migration.md P3 items 1-3), so P3's three runtime
+        # libraries are allowed: runtime/conv (claims over kAnswerReserve - this branch's
+        # claims.hpp), runtime/mem (the broker over kGiveWayOrder) and runtime/sched (displace over
+        # kResumeGraceS/kDefaultRank), per P3-BREAKDOWN Q3's ledger-lib pattern.  The scan covers
+        # runtime/ now; everything outside those, the generator, this test and the header itself is
+        # still pinned - no other check is weakened.
         needle = b"tuning_table_generated"
         allowed = {GT.OUT.resolve(), (ROOT / "tools" / "gen_tuning_table.py").resolve(),
                    Path(__file__).resolve()}
+        p3_runtime_libs = ("runtime/mem", "runtime/conv", "runtime/sched")
+
+        def is_p3_runtime_lib(p: Path) -> bool:
+            rel = p.relative_to(ROOT).as_posix()
+            return any(rel == lib or rel.startswith(lib + "/") for lib in p3_runtime_libs)
+
         hits = set()
-        for tree in ("src", "engines", "serve", "tools", "include"):
+        for tree in ("src", "engines", "serve", "tools", "include", "runtime"):
             for p in (ROOT / tree).rglob("*"):
                 if not p.is_file() or p.suffix not in {".c", ".cc", ".cpp", ".cu", ".cuh", ".h", ".hpp",
                                                        ".py", ".inc", ".mm", ".m"}:
@@ -230,9 +245,11 @@ class GeneratorTests(unittest.TestCase):
                         hits.add(p.resolve())
                 except OSError:
                     continue
-        self.assertEqual(hits - allowed, set(),
-                         "a file outside the generator and this test names the table - the plan's "
-                         "'No behaviour change' is broken until P3 wires it on purpose")
+        offenders = {p for p in hits - allowed if not is_p3_runtime_lib(p)}
+        self.assertEqual(offenders, set(),
+                         "a file outside the generator, this test and P3's runtime/{mem,conv,sched} "
+                         "names the table - P2's 'No behaviour change' is broken until P3 wires it "
+                         "on purpose (Q19)")
 
 
 if __name__ == "__main__":
