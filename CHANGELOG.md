@@ -19,6 +19,16 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
+### Saguaro 1.4.0-beta.2 (prerelease)
+
+- **Fixed: the gate's long-context step could not find the run config when it was named as a path** - the
+  1.4.0-beta.1 gate on two hosts: `release_gate.py <host> <ref> --config /opt/llm/saguaro-beta/<model>.json`
+  failed long-ctx with "no production engine config in /opt/llm/saguaro-beta" although the config was there. The
+  step asks the install for its per-engine plan (`tools/config_names.py --engine-plan --config <path>`) and that
+  plan compared the given path to the bare file names of the install's own list, so a path never matched. The plan
+  now reads a path as the file it is - however the caller spelled the install's folder - still answers a bare name
+  or a stem, takes a config of another folder as no match, and says on stderr why a named config was not found.
+
 ### Saguaro 1.4.0-beta.1 (prerelease)
 
 The first 1.4 prerelease: the foundation of the 1.4 rework, with no intended change in how a model answers. It is a
