@@ -166,6 +166,12 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   the share of the experts in VRAM; a row saved under another state is not used (`no saved value for this setup,
   measuring`). The row stores, and the start and plan lines print, when the value was measured, by which build and
   from how many reads; a saved value more than 2x off the run's first fit is replaced at once and the log says so.
+  That first fit needs chunk sizes 1.25x apart, which a workload of same-size prompts never produces while the saved
+  value plans them, so while the value is unchecked (or a fresh run has no fit yet) about one read in five - a prompt
+  planned in 4 or more chunks only - plans at a chunk size 1.25x or more away from the plan's, downward where it can
+  (smaller chunks give the exploring read more of them, enough of the ring's sizes for the fit's spread gate), so the
+  fit forms within a few reads and the value is checked even on such a workload; the exploring stops as soon as the
+  value is checked, and a per-request `strata_tune.prefill_pipe` value is never explored.
   Rows from 1.3.10 and before still load, as unknown age, under the same 2x rule. `strata_tune.prefill_pipe` (a
   request's own pipe value, for A/B tests) is now documented in SETTINGS.md and USING.md.
 
