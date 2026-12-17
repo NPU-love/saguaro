@@ -20,7 +20,7 @@ Five commits (one per step, plus one fixup), all on branch `saguaro/q1-p2-route-
 
 **Step 3 (99c2709aaf) - every allocation in engines/qfn goes through the route.**
 
-- The rewriter (scratch/p2-route-allocs/rewrite.py - a code-mask scanner: comments, strings and char literals skipped) qualified 2173 call sites in 163 files to `strata::mem_route::routed_*` and added the mem_route.hpp include to every rewritten file (verified: none missing). The 137 raw `cudaFree / cudaFreeHost / cudaHostUnregister` tokens inside the 12 files that include guarded_waits.hpp are left alone by design - the guard macros route them through raw_wait (see step 2) - and generate.cpp's six pre-guard frees at the top of the file (before the guard include) are routed by hand. The two `__wrap_cudaFree` / `__wrap_cudaFreeHost` definitions in tests/core/split_lend_complement_test.cpp are linker-wrap shims, not call sites, and keep intercepting the raw symbol whoever calls it.
+- The rewriter (scratch/p2-route-allocs/rewrite.py - a code-mask scanner: comments, strings and char literals skipped) qualified 2173 call sites in 163 files to `strata::mem_route::routed_*` and added the mem_route.hpp include to every rewritten file (verified: none missing). The 141 raw `cudaFree / cudaFreeHost / cudaHostUnregister` call tokens inside the 12 files that include guarded_waits.hpp are left alone by design - the guard macros route them through raw_wait (see step 2) - and generate.cpp's six pre-guard frees at the top of the file (before the guard include) are routed by hand. Counting convention (review F5): 141 is the masked token count of code in the 12 guarded files; the step 3 commit's "147" additionally counted the six guard-macro definition tokens in guarded_waits.hpp itself (three `#undef` + three `#define` - the macros, not call sites), and this report's original "137" was simply wrong; the design point is unchanged either way - the guard macros route every one of them. The two `__wrap_cudaFree` / `__wrap_cudaFreeHost` definitions in tests/core/split_lend_complement_test.cpp are linker-wrap shims, not call sites, and keep intercepting the raw symbol whoever calls it.
 - `engines/qfn/src/core/vmm.cpp` - the driver-API VMM path cannot be text-rewritten (cuMemCreate / hipMemCreate are behind resolved function pointers), so it records by hand: `vmm_chunk_new` calls `track_alloc` with the allocation handle as the tracked pointer (a driver handle is never a process pointer) and `vmm_chunk_free` calls `track_free` once the raw release succeeded, on both the CUDA and the HIP v6 branch, skipping the exit-watch path exactly as the raw call does. The ambient Scope (kv / experts) tags the owner.
 - 24 owner scopes (innermost wins) tag the big owners by hand - the full table in section 4. Everything else records as `Owner::other`, which is the honest state until P3's claims (MEM-6) refine it.
 
@@ -63,13 +63,13 @@ The rewriter and the verification stub live in scratch/p2-route-allocs/ (rewrite
 | `python tools/test_raw_alloc_lint.py` (step 4) | 8 checks OK |
 | `.github/workflows/tests.yml` parses as YAML | clean |
 
-No engine was built (no nvcc/hipcc here); no GPU binary was built or run; no engine; no nvidia-smi.
+No engine was built at delivery time, and the original line here ("no nvcc/hipcc here") was inaccurate - what hid finding F1 (review REVIEW-RESULT.md): nvcc 13.1 is present at /usr/local/cuda/bin/nvcc (just not on PATH), and the review's compile-only sweep with it built ~150 of the 163 rewritten files clean - the one failure was F1, the strata_mmq_w4a4 include-dir break, fixed after the review. hipcc is still absent. No GPU binary was run; no engine; no nvidia-smi.
 
 ## 4. Routed counts per owner
 
 Attribution is runtime (the ambient Scope at the allocation), so the static counts are: where the bytes come from, and who tags them.
 
-**Call sites (step 3):** 2182 explicit `strata::mem_route::routed_*` calls in 163 files - CUDA family 2068 (cudaMalloc 937, cudaFree 1002, cudaHostAlloc 54, cudaFreeHost 51, cudaMallocHost 7, cudaHostRegister 13, cudaHostUnregister 4), HIP spellings 114 (hipMalloc 46, hipFree 42, hipHostMalloc 13, hipHostFree 13) - plus 137 macro-routed raw frees in the 12 guarded files and 4 manual VMM track calls in vmm.cpp (2 track_alloc + 2 track_free).
+**Call sites (step 3):** 2182 explicit `strata::mem_route::routed_*` call tokens tree-wide in 164 files - CUDA family 2068 (cudaMalloc 937, cudaFree 1002, cudaHostAlloc 54, cudaFreeHost 51, cudaMallocHost 7, cudaHostRegister 13, cudaHostUnregister 4), HIP spellings 114 (hipMalloc 46, hipFree 42, hipHostMalloc 13, hipHostFree 13) - split as 2173 rewriter-qualified + 6 hand-routed in generate.cpp (both inside the 163 files the rewriter touched) + 3 in guarded_waits.hpp (the raw_wait helpers; the include-side file, the 164th). The mem_route.hpp wrapper definitions themselves (11) are not call sites and are not counted. Plus the 141 macro-routed raw frees in the 12 guarded files (convention above) and 4 manual VMM track calls in vmm.cpp (2 track_alloc + 2 track_free).
 
 **Owner scopes (24 sites in 13 files; innermost wins; everything else records as `Owner::other`):**
 
@@ -98,7 +98,7 @@ The VMM chunks (kv and experts) take their owner from the ambient Scope at `vmm_
 
 ## 6. What stays with the manager (GPU tasks)
 
-1. The CUDA build of engines/qfn (full) and its CPU test suite - the 163 rewritten files have never been through a real compiler here.
+1. The CUDA build of engines/qfn (full) and its CPU test suite - the rewritten files went through a real nvcc 13.1 in the review's compile-only sweep (all clean except F1, since fixed), but a full rebuild after the review fixes, the TAB configuration (prefill_mmq_tab_test) and running the test binaries stay with the manager.
 2. The HIP build and the mangonel HIP syntax check (`tools/hip_syntax_check.py`) - the routed_hip* wrappers and the vmm.cpp HIP branch are compile-checked only against the stub.
 3. The Mac Metal build - the SAGUARO_GPU_METAL shape compiles over the stub, not over real Metal.
 4. An on-card run printing the Ledger's table(): the per-owner / per-conversation backed-bytes rows (MEM-2) - the runtime half of section 4's table.
