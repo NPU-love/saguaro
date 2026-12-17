@@ -78,15 +78,22 @@ It prints every problem with the key's path and exits 0 when the config is clean
 ## The over-allocation WARNING
 
 Over-allocating means asking for more memory than the box has: a long context, many parallel conversations, a big model
-on a small card. You get a WARNING. You never get a silent refusal.
+on a small card. The promise is a WARNING, never a silent refusal. Two guards work in the current build: the self-check
+above, and the start's `RAM is tight` line below. The rest of this section is the schema's contract (rules CTX-3, CTX-7,
+CTX-1, CTX-2, ERR-8, ERR-12); its runtime lands with the migration. The release gate prints a skip line naming the two
+missing pieces until then.
 
-- At setup and at load the planner checks that the guarantee physically exists in the machine's VRAM and RAM. A config
-  that fails stops the load with the numbers: need vs have per device and host, the largest term. It also gives a
-  suggested valid config: a lower context, fewer guaranteed conversations, or both.
-- `force_config: true` is the way past. It is config file only. The load runs shared and is labelled FORCED in the load
-  line and in `/metrics`, with the guaranteed vs configured context and the shortfall. Within `max_context` nothing is
-  refused: a shortfall uses the pause and wait path and may stall.
+- The CTX-3 planner checks, at setup and at load, that the guarantee physically exists in the machine's VRAM and RAM.
+  A config that fails stops the load with the numbers: need vs have per device and host, the largest term. It also
+  gives a suggested valid config: a lower context, fewer guaranteed conversations, or both. The planner is not in the
+  current build yet; the stop is owed when it lands.
+- `force_config: true` is the contract's way past. It is config file only. The load runs shared and is labelled FORCED
+  in the load line and in `/metrics`, with the guaranteed vs configured context and the shortfall. Within `max_context`
+  nothing is refused: a shortfall uses the pause and wait path and may stall. No runtime code acts on the key yet; the
+  release gate already refuses a `force_config` config.
 - While running, memory pressure never refuses a request. The model gives memory back in a fixed order, and a request
-  waits with heartbeats. The one size refusal is ContextTooLong, when a prompt plus one token is past `max_context`.
+  waits with heartbeats. The one size refusal is ContextTooLong, when a prompt plus one token is past `max_context`,
+  and that one exists today. The never-refuse rule (ERR-8) is the contract: the current engine still answers a VRAM or
+  RAM exhaustion with a 503 "try it again", and removing that path is an owed migration item.
 - A start can also say `RAM is tight` when the experts leave little RAM for the rest of the PC. It suggests closing
-  programs or a smaller quant. It is a warning, not a refusal.
+  programs or a smaller quant. It is a warning, not a refusal, and it works today.
