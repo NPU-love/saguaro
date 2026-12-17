@@ -1,44 +1,44 @@
-# REVIEW-RESULT.md - p3-binding-probe review (pass 9)
+# REVIEW-RESULT.md - p3-binding-probe review (pass 10)
 
 VERDICT: FIX-FIRST
 
-Review of `git diff edc1808e662446bf343af2cc2e0230237ed56eed..HEAD` (HEAD `35a6e858fb`; 13 files, +1178/-2) against
+Review of `git diff edc1808e662446bf343af2cc2e0230237ed56eed..HEAD` (HEAD `55b7a3cd2a`; 13 files, +1197/-2) against
 `PLAN-p3-binding-probe.md`, `REPORT-p3-binding-probe.md`, the fix rounds' `FIX-REPORT.md` and the manager's
 `PLAN-UPDATE-manager-remap-verdicts.md` (12-17, which re-scopes item 1(b) and says "Reviewers: grade 1(b) against
-THIS text" - honored below). Since the pass-8 review (`290f34a630`) the only commit is the pass-8 fix round's
-`FIX-REPORT.md` (`35a6e858fb`) - no code changed - so this pass re-verified every load-bearing claim first-hand
-against the tree and the git history (not from prior rounds' memory) and re-ran the plan's test list CPU-only, one
-test at a time.
+THIS text" - honored below). Since the pass-9 review (`b4a843215c`) the only commit is the pass-9 fix round's
+`FIX-REPORT.md` (`55b7a3cd2a`) - **no code changed** (`git diff --stat b4a843215c..HEAD` = FIX-REPORT.md only) - so
+this pass re-verified every load-bearing claim first-hand against the tree and the git history (not from prior
+rounds' memory) and re-ran the plan's test list CPU-only, one test at a time.
 
-The verdict is the brief's binding conformance rule on a single remaining item: **PLAN item 2(b)** - "move the shared
-code into a header both use rather than copy it" - is half-done: the shared core
+The verdict is the brief's binding conformance rule on the same single remaining item as passes 7-9: **PLAN item
+2(b)** - "move the shared code into a header both use rather than copy it" - is half-done: the shared core
 `runtime/mem/include/saguaro/mem/binding_selftest_core.hpp` exists and is used by the engine's self-test and its CPU
 test, but the bench that must adopt it (`tools/bench/vmm_remap_bench.cu`) **is not in this worktree**. A required
 item the coder left deferred is FIX-FIRST per the brief, whatever the reason. The resolution is a manager act,
-spelled out in F1.
+spelled out in F1. Nothing in the tree since the last review changes that.
 
 ## Findings by severity
 
 ### F1 (HIGH, required PLAN item not done - the sole blocker): 2(b) "a header both use" - the bench never adopts the shared core
 
-- The plan (PLAN-p3-binding-probe.md:12-13): "the 10-iteration map / graph replay checksum / unmap test, sharing the
-  bench's core (move the shared code into a header both use rather than copy it)". The header exists
+- The plan (`PLAN-p3-binding-probe.md:12-13`): "the 10-iteration map / graph replay checksum / unmap test, sharing
+  the bench's core (move the shared code into a header both use rather than copy it)". The header exists
   (`binding_selftest_core.hpp:1-17` names the bench as the intended second consumer) but only one consumer uses it
   (`runtime/mem/src/binding_selftest.cpp:13`); the bench does not.
-- Re-verified first-hand this round: `git ls-tree HEAD tools/bench` is empty (no `tools/bench` in HEAD's tree); the
-  bench lives only on the unmerged sibling `saguaro/q1-p25-remap-bench` (`tools/bench` there = `README.md` +
-  `vmm_remap_bench.cu`, commits `1fb54f73e8..a1934675b9`, none in this branch's history); the sibling's bench has
-  zero `binding_selftest` references (`git grep -l` over that branch's `tools/` = 0 - adoption has not happened
-  there either); and `REPORT-vmm-remap.md` - the report the verdict rows would be filled from - exists nowhere in
-  the repo's history (`git log --all -- '*REPORT-vmm-remap*'` = 0 commits). `ref/P3-BREAKDOWN.md:26` (Q1) lists
-  p3-binding-probe as waiting on that report and `:71` names this job's deliverable with Deps = P2.5 - the plan was
-  dispatched on a base where 2(b)'s second half could not be satisfied, and it needs GPU card runs this CPU-only job
-  may not do. The sibling bench's `selftest()` is a richer on-card variant (captured-graph replay, kernel-side
-  checksum, configurable n, the bench's own driver-API wrappers) per the pass-4/7 first-hand reads, so adoption is
-  an integration judgment at P2.5's merge, not a drop-in; the manager's PLAN-UPDATE re-scoped 1(b) only, not 2(b).
+- Re-verified first-hand this round: `git ls-tree HEAD tools/` lists no `bench` entry; the bench lives only on the
+  unmerged sibling `saguaro/q1-p25-remap-bench` (`git ls-tree saguaro/q1-p25-remap-bench tools/bench/` = `README.md`
+  + `vmm_remap_bench.cu`); the sibling's tools have zero `binding_selftest` references (`git grep -c binding_selftest
+  saguaro/q1-p25-remap-bench -- tools` = no match - adoption has not happened there either); and `REPORT-vmm-remap.md`
+  - the report the verdict rows would be filled from - exists nowhere in the repo's history (`git log --all --
+  '*REPORT-vmm-remap*'` = 0 commits). `ref/P3-BREAKDOWN.md` Q1 (re-read this round) lists p3-binding-probe as
+  waiting on REPORT-vmm-remap.md with Deps = **P2.5** - the plan was dispatched on a base where 2(b)'s second half
+  could not be satisfied, and closing it needs the sibling merge or a re-scope, both manager acts. The sibling
+  bench's `selftest()` is a richer on-card variant (captured-graph replay, kernel-side checksum, configurable n, the
+  bench's own driver-API wrappers) per the pass-4/7/9 first-hand reads, so adoption is an integration judgment at
+  P2.5's merge, not a drop-in; the manager's PLAN-UPDATE re-scoped 1(b) only, not 2(b).
 - **Resolution (manager act, one of):** (a) merge P2.5 and have the bench adopt
   `binding_selftest_map_checksum_unmap()` (`binding_selftest_core.hpp:110`), deciding the fate of its richer on-card
-  steps - the bench then inherits the device pin (`:116-137`) and the pin fail-fast (`:122-136`) for free; or (b)
+  steps - the bench then inherits the device pin (`:116-137`) and the pin fail-fast (`:123-137`) for free; or (b)
   re-scope 2(b) with a PLAN-UPDATE as was done for 1(b). Until then, no coder round inside this worktree can close
   it; queueing another coder/reviewer round here would not change the tree.
 
@@ -77,25 +77,28 @@ Re-verified against the tree this round (not from memory):
   **stderr** line (`generate.cpp:8642-8644`), so the stdout protocol is untouched. `binding_probe`'s fact-gathering
   is read-only (`vmm_available` queries one device attribute under `std::call_once` and caches it - pre-existing
   `vmm.cpp`, unchanged by this diff).
-- No locks added, no nested acquire of a non-reentrant lock, no threads, no stdout interleaving: the diff's added
-  lines contain no mutex/lock/thread/atomic/call_once/getenv code (grep over the diff: the only hit is the fake
-  test's `Threads::Threads` link, the house pattern for the fake tests, and the test spawns no thread). No new
+- No locks added, no nested acquire of a non-reentrant lock, no threads, no stdout interleaving: grep over the diff's
+  added code lines for mutex/lock_guard/thread/atomic/call_once/getenv = no hits (the only `Threads::Threads` is the
+  fake test's link, the house pattern for the fake tests, and the test spawns no thread); every added print in the
+  engine path is `fprintf(stderr, ...)`; the two `printf`s are in the test binaries, not the engine. No new
   `SAGUARO_*` env (the `SAGUARO_*` names in the diff are build macros and CMake variables, not env reads).
 
 ### Generated file / repo hygiene
 
 - `serve/qfn_engine.py`, `serve/server.py`, `tools/saguaro/extract_qfn_engine.py`: 0-line diffs (`git diff --stat
-  -- serve/ tools/saguaro/` empty) - the generated-file rule does not apply to this change.
-- No test changed from passing to failing; nothing weakened by the coder. Every test file in the diff is new
-  (`git diff --name-status`: all `A` except the CMake/generate.cpp `M`s). The one test-content change of note -
-  `binding_test.cpp`'s specific-verdict pins replaced by structure checks - is manager-mandated
-  (PLAN-UPDATE: "checks the table's STRUCTURE ... not specific verdicts"), and the conservative property is still
-  pinned, generalized (every Unknown row is checked to land on the documented fallback), so with all five rows
-  Unknown the "no backend remaps" property holds under test.
-- No paths outside the repo in code (grep over the diff's added lines: no `/tmp`, `/opt`, `/data`, `/home`, no
-  secrets/keys/tokens), no secrets, no new `SAGUARO_*` env.
-- Commits: one per plan step + one per fix + the reports, named paths, no attribution trailers (`git log --grep`
-  for Co-Authored-By / Claude-Session / Assisted-by over the range = 0).
+  edc1808e66..HEAD -- serve/ tools/saguaro/` empty) - the generated-file rule does not apply to this change.
+- No test changed from passing to failing; nothing weakened by the coder. Every test file in the diff is new. The
+  one test-content change of note - `binding_test.cpp`'s specific-verdict pins replaced by structure checks - is
+  manager-mandated (PLAN-UPDATE: "checks the table's STRUCTURE ... not specific verdicts"), and the conservative
+  property is still pinned, generalized (every Unknown row is checked to land on the documented fallback), so with
+  all five rows Unknown the "no backend remaps" property holds under test.
+- No paths outside the repo in code, no secrets: grep over the diff's added lines for `/tmp/`, `/opt/`, `/data/`,
+  `/home/`, password/secret/token/api_key = 4 hits, all in REPORT/FIX-REPORT prose describing the review's own
+  containment rules - zero in code. No new `SAGUARO_*` env.
+- Commits: 25 in range, one per plan step + one per fix round + the reports, named paths, no attribution trailers
+  (`git log --format=%B edc1808e66..HEAD | grep -icE 'Co-Authored-By|Claude-Session|Assisted-by'` = 0). The four
+  plan-step commits cited below (`2eba1e8b7a`, `d594673dd0`, `f8407d94f3`, `dd423717c1`) re-verified as ancestors of
+  HEAD this round.
 
 ## Plan conformance
 
@@ -110,8 +113,9 @@ instruction.
 | 1-fallback | otherwise `pointer_table` where the backend has that path, else `copy` (Q11: Metal, Windows) | done - `2eba1e8b7a` (`binding.hpp:124-127`, `:147-164`; pinned `binding_test.cpp:65-70`, `:121-139`) |
 | 2 | 10-iteration map/checksum/unmap self-test in `binding_selftest.cpp`, sharing the bench's core - "a header both use rather than copy it" | half done - self-test + shared core done (`f8407d94f3`, `binding_selftest_core.hpp`); the bench adopting the header is **missing** - the bench is not in this worktree (F1; resolution is the manager's) |
 | 3 | call once per device at QFN load, one line `binding CUDA<n>: ... (why)`; nothing consumes the result yet | done - `dd423717c1` (`generate.cpp:8637-8646`, stderr; `engines/qfn/CMakeLists.txt:1000-1001`) |
-| 3-tests | `choose()` truth table on CPU; the self-test runs on gpu::fake | done - `mem_binding_test` (79 checks OK), `gpu_fake_binding_selftest_test` (10/10 + unpinnable-device fail-fast + probe -> pointer_table, verdict Unknown), both re-run green this round |
+| 3-tests | `choose()` truth table on CPU; the self-test runs on gpu::fake | done - `mem_binding_test` (79 checks OK), `gpu_fake_binding_selftest_test` (10/10 + unpinnable-device fail-fast + probe -> pointer_table, verdict Unknown), both re-run green this round (direct + ctest 2/2) |
 | run list | Run ONLY the new tests + `tools/check_hip_compat.py` | done - re-run this round, one at a time, all CPU: both tests PASS (direct + ctest), `check_hip_compat.py` PASS (rc 0; the `<string>:1 SyntaxWarning` is pre-existing - the tool is untouched by this diff) |
+| report | `REPORT-p3-binding-probe.md` with "Rules checked" (PERF-7, D-025) + the GPU smoke left to the manager (CB1) | done - `REPORT-p3-binding-probe.md` ("Rules checked" section at :101, "GPU work left to the manager (CB1)" at :125) |
 
 The single missing half of item 2 is what makes this FIX-FIRST per the brief's binding rule (a required item left
 deferred is never MERGE / MERGE-WITH-NITS). It is closable only by a manager act (F1).
@@ -134,14 +138,16 @@ deferred is never MERGE / MERGE-WITH-NITS). It is closable only by a manager act
 
 ## Observations
 
-- O1 (process): this is the ninth review pass; the loop has converged on the one blocker above, which no coder
-  round inside this worktree can close (the plan was dispatched on a base whose binding dependency - P2.5's outputs
-  - did not exist; `ref/P3-BREAKDOWN.md:26` said so before dispatch). The coder's and fix rounds' answers are
-  complete and correct, and the tree is in its best achievable state here. Recommendation stands: take the manager
-  act (merge P2.5 + bench adoption, or re-scope 2(b)) rather than queue another round.
-- O2: when the manager fills the table after CB0, the fake test's pin at `binding_selftest_fake_test.cpp:83-96`
-  must be updated in the same commit (per F1's resolution item 4).
+- O1 (process): this is the tenth review pass. The loop has converged on the one blocker above, which no coder round
+  inside this worktree can close (the plan was dispatched on a base whose binding dependency - P2.5's outputs - did
+  not exist; `ref/P3-BREAKDOWN.md` Q1 said so before dispatch). The coder's and fix rounds' answers are complete and
+  correct, and the tree is in its best achievable state here: since the pass-9 review the only commit is a
+  FIX-REPORT.md, exactly as O1 predicted. Recommendation, unchanged and now firmer: take the manager act (merge P2.5
+  + bench adoption, or re-scope 2(b) with a PLAN-UPDATE) rather than queue another round - a eleventh review of an
+  unchanged tree can only reproduce this verdict.
+- O2: when the manager fills the table after CB0, the fake test's pin at `binding_selftest_fake_test.cpp:83-96` must
+  be updated in the same commit (per F1's resolution item 4).
 
-Rules checked: PERF-7 (ref/SPEC-saguaro.md:219; D-025/ARCH 5.5/20/Q11 are DECISIONS/ARCH entries, not SPEC ids; the
-brief's plans/arch-next path is absent from this tree, ref/SPEC-saguaro.md + tools/review_lint.py present - this
-review passes the lint).
+Rules checked: PERF-7 (ref/SPEC-saguaro.md:219 - re-read this round; D-025/ARCH 5.5/20/Q11 are DECISIONS/ARCH
+entries, not SPEC ids; the brief's plans/arch-next path is absent from this tree, ref/SPEC-saguaro.md +
+tools/review_lint.py present - this review passes the lint).
