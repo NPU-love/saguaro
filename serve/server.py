@@ -7272,6 +7272,10 @@ class Service:
                     self._vision_up()                    # (an elastic encoder: the cache frees room, then it starts)
                     with self._vision_active():
                         enc = []
+                        # the overrun line names the pictures THIS turn encoded: a turn without one (video-only)
+                        # does not carry the previous turn's picture size (review nit 4)
+                        if hasattr(self.vision, "last_picture_wh"):
+                            self.vision.last_picture_wh = None
                         combined = self.vision.dir / f"req-{uuid.uuid4().hex[:12]}.sve"
                         try:
                             with open(combined, "wb") as target:

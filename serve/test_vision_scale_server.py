@@ -491,5 +491,34 @@ class ServiceOverrun(unittest.TestCase):
         self.assertIn("saguaro_vision_suspect_bug_total 1", prom)
 
 
+class VideoTurnPictureWh(unittest.TestCase):
+    """N4: the overrun line names the pictures THIS turn encoded - a video-only turn does not carry the previous
+    turn's picture size."""
+
+    def test_a_video_only_turn_resets_the_picture_size(self):
+        class Tokenizer(ByteTokenizer):
+            SPECIALS = ByteTokenizer.SPECIALS + ["<|video_pad|>"]
+
+        class Vision:
+            def __init__(self, directory):
+                self.dir = directory
+                self.last_picture_wh = (111, 222)             # (the previous turn's picture)
+
+            def encode_video(self, source):
+                path = self.dir / "vid.sve"
+                path.write_bytes(b"v")
+                return path, [2]
+
+        tok = Tokenizer()
+        msgs = [{"role": "user", "content": [{"type": "text", "text": "watch"},
+                                             {"type": "video", "source": "data:video/mp4;base64,dmlkZW8="}]}]
+        with tempfile.TemporaryDirectory() as d:
+            v = Vision(Path(d))
+            svc = Service(MockEngine(tok, "ok", max_context=8192), tok,
+                          FT(ROOT / "serve/chat_template.jinja"), vision=v)
+            svc.prepare(msgs, None, {}, 10)
+            self.assertIsNone(v.last_picture_wh)              # (the overrun line names (0, 0): no picture this turn)
+
+
 if __name__ == "__main__":
     unittest.main()
