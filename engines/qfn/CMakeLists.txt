@@ -2067,6 +2067,12 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(idle_reclaim_test src/program/idle_reclaim_test.cpp)
   target_include_directories(idle_reclaim_test PRIVATE include)
   add_test(NAME idle_reclaim_test COMMAND idle_reclaim_test)
+  # 1.3.11 (grow-or-wait-1311): the grow-short decision - a RAM/VRAM short is a wait, `length` keeps its end,
+  # and the one case a wait can never answer (RAM give-way exhausted, nothing else holding memory, nothing
+  # produced) ends with the clear error before any output (header-only, CPU)
+  add_executable(grow_wait_test src/program/grow_wait_test.cpp)
+  target_include_directories(grow_wait_test PRIVATE include)
+  add_test(NAME grow_wait_test COMMAND grow_wait_test)
   # PLAN-no-hard-stalls step 2: the batch stall detector's policy - the bar's parsing and the one-line-per-stall
   # decision (header-only, CPU)
   add_executable(stall_watch_test src/program/stall_watch_test.cpp)
