@@ -44,15 +44,18 @@ SEED_KEYS = {"force_config", "memory_mode", "ram_cap_mib", "vram_cap_mib",
 # The complete file (1.4 P6 item 1): every user-facing knob the server and the setup take today - the
 # CLI flags of serve/server.py and saguaro.py, the config JSON keys - has its key (the plan's list; the
 # exclusions - actions, test/internal flags, the build toolchain, the install inputs, the env mechanism,
-# the install descriptors - are reasoned in config/settings.toml's header and REPORT-p6-settings-complete).
+# the install descriptors, the QFN engine's own keys, the Turbo toggle's record, the MCP server
+# descriptors' fields - are reasoned in config/settings.toml's header and REPORT-p6-settings-complete;
+# the gaps the CFG-7 completeness scan found - mcp, mtp, user_args, vram_elastic - and the exclusions
+# they reasoned are in PLAN-p6-cfg7-completeness's REPORT and tools/test_cfg7_completeness.py).
 COMPLETE_KEYS = {"aliases", "allow", "api_key", "backend", "cors_origins", "drafter", "drafting",
                  "exit_on_fail", "fit_max_tokens", "force_config", "full_context_conversations", "gpus",
                  "host", "idle_unload_s", "ignore_machine_profile", "layer_split", "live_prices",
-                 "load_by_name", "loop_guard", "max_context", "mcp_servers", "memory_mode",
-                 "mmap_experts", "model_management", "open_browser", "parallel", "pin_model", "port",
+                 "load_by_name", "loop_guard", "max_context", "mcp", "mcp_servers", "memory_mode",
+                 "mmap_experts", "model_management", "mtp", "open_browser", "parallel", "pin_model", "port",
                  "priority", "priority_idle_s", "ram_budget_gib", "ram_cap_mib", "reasoning_effort",
                  "sampling", "session_saves", "slot_save_path", "thinking_budget", "tokenizer", "turbo",
-                 "turn_log", "vision", "vram_cap_mib", "vram_reserve_mib"}
+                 "turn_log", "user_args", "vision", "vram_cap_mib", "vram_elastic", "vram_reserve_mib"}
 
 EXPECTED_DEFAULTS = {
     "aliases": [],
@@ -75,10 +78,12 @@ EXPECTED_DEFAULTS = {
     "load_by_name": False,
     "loop_guard": True,
     "max_context": 32768,
+    "mcp": {},
     "mcp_servers": {},
     "memory_mode": "shared",
     "mmap_experts": "auto",
     "model_management": True,
+    "mtp": True,
     "open_browser": True,
     "parallel": 1,
     "pin_model": False,
@@ -95,8 +100,10 @@ EXPECTED_DEFAULTS = {
     "tokenizer": "",
     "turbo": {"available": False, "level": {"drop": 0, "skip": "off"}},
     "turn_log": False,
+    "user_args": [],
     "vision": {},
     "vram_cap_mib": [],
+    "vram_elastic": False,
     "vram_reserve_mib": "auto",
 }
 
