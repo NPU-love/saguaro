@@ -9778,14 +9778,13 @@ def make_handler(svc: Service):
             self.end_headers()
             self.answer_started = True
 
-        def _refuse_model(self, path, name, code, message, plain=False, llamacpp=False):
+        def _refuse_model(self, path, name, code, message):
             """F11: one log line per refusal - the path it came by, the name the request gave, the code and the
             reason, and who asked (as a switch's line does) - then the refusal itself: the one envelope of
             serve/errors.py on every path (PLAN-p5-errors-envelope: the Ollama /api's plain-string error and
             the llama.cpp endpoint's message-only error are gone - a client reads error.message on all of
             them, as the envelope carries it).  404 -> ERR-5, 409 -> ERR-6.  False: the answer is sent and the
-            request goes no further - it is never answered by the loaded model.  (`plain` still picks the log
-            line's path name; `llamacpp` is kept for the callers and no longer shapes the answer.)"""
+            request goes no further - it is never answered by the loaded model."""
             print(f'[saguaro] model refusal: {path}: "{name}" -> {code} ({self._who()}): {message}', flush=True)
             self._err(errors.CONFLICT if code == 409 else errors.NOT_FOUND, message)
             return False
@@ -9844,7 +9843,7 @@ def make_handler(svc: Service):
                 return self._refuse_model(
                     path, name, 404,
                     f"model '{name}' not found: no installed model has that name - this server runs {svc.model} "
-                    f"(loaded)", plain, llamacpp=True)
+                    f"(loaded)")
             # another installed model: the switch, or the 409 that says why this server cannot - every one naming
             # the loaded model (F11), and every refusal one log line
             loaded = run["file"] if run else svc.model
@@ -9853,19 +9852,19 @@ def make_handler(svc: Service):
                                           f"{hit['file']} is installed, but this server is pinned to {loaded}: a "
                                           "request cannot switch the model (the Models page's Switch still works; "
                                           'remove "pin_model": true, or pass no --pin-model, to let requests '
-                                          "switch)", plain)
+                                          "switch)")
             if svc.supervisor:
                 return self._refuse_model(path, name, 409,
                                           f"this server runs under {svc.supervisor}, which owns the model "
                                           f"switches: {hit['file']} is installed, but this server stays on "
                                           f"{svc.model} (loaded) - ask {svc.supervisor} for {hit['file']}, or "
-                                          "send a request for the loaded model", plain)
+                                          "send a request for the loaded model")
             if not plain and not getattr(svc, "load_by_name", False):
                 return self._refuse_model(path, name, 409,
                                           f"{hit['file']} is installed, but this server does not switch models by "
                                           f"request (load-by-name is off): it runs {svc.model} (loaded) and "
                                           'answers requests for it alone - turn "load_by_name": true on to switch '
-                                          "by name", plain)
+                                          "by name")
             if not self._mapi_gate(manage=True):
                 return False
             if not getattr(svc, "model_restart", None):
@@ -9873,11 +9872,11 @@ def make_handler(svc: Service):
                     return self._refuse_model(path, name, 409,
                                               f"{hit['file']} is installed, but this server was not started by "
                                               "saguaro.sh or START-SAGUARO.bat, so it cannot switch models itself "
-                                              f"(it runs {svc.model}): start it with that model", plain)
+                                              f"(it runs {svc.model}): start it with that model")
                 try:
                     svc.switch_model(hit["file"])
                 except ValueError as e:
-                    return self._refuse_model(path, name, 409, str(e), plain)
+                    return self._refuse_model(path, name, 409, str(e))
                 self._switch_log("Models page" if load else ("Ollama /api" if plain else "OpenAI load-by-name"),
                                  name, hit["file"])
             loading = model_api.public_name(Path(hit["file"])) + ":latest"
