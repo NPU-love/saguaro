@@ -8,8 +8,9 @@ One class owns everything that flows between the server and one engine process:
     mismatch refusing the load with ONE line carrying BOTH values (ERR-12);
   * sending requests - under the one write lock, so several request threads do not interleave;
   * the engine->server frame stream - one reader thread: TOKEN frames (token / batch_token) on the
-    hot path, the error frames (err / fatal), the paused / resumed lifecycle (today's stand-in:
-    bidle, a parked slot holds nothing) and every other event;
+    hot path, the error frames (err / fatal), the paused / resumed lifecycle (paused / resumed /
+    bwait - P5 item 10, the interim line protocol's BPAUSE/BRESUME/BWAIT as wire-3 frames) and every
+    other event;
   * cancel - STOP / BSTOP (text) or the stop / bstop frames (wire 3);
   * keep-alive - the engine's last-heard clock (quiet_s) and the request loop's 10 s heartbeat
     (heartbeat_due, ARCH 1.2: the heartbeat carries the wait reason);
@@ -233,9 +234,10 @@ class EngineClient:
             queue when the frame carries a slot (`batch_token`'s flags);
           * the error frames - `err` ends the request (it rides the control queue, as an ERR line
             does in text mode), `fatal` ends the engine (the stream ends, as a fatal line does);
-          * the paused / resumed lifecycle - today's stand-in is `bidle` (a parked slot holds
-            nothing); ARCH's paused{cause, bytes} / resumed{ms} ride this same dispatch by name when
-            the schema gains them;
+          * the paused / resumed lifecycle - `paused` / `resumed` / `bwait` (kinds 71-73, P5 item 10:
+            the interim line protocol's BPAUSE/BRESUME/BWAIT, ARCH 1.2) ride this same dispatch by
+            name, like every other event; the server treats them as heartbeats with their reason
+            (SCHED-11) and the slot stays reserved until its `bdone`;
           * every other event (`done`, `bdone`, `pp`, `rhb`, ...) - `on_message(name, fields)`
             (True: the engine keeps it), else the control queue.
         A bad frame fails loudly (WireError): the stream ends as a dead one and the pipe pair is
