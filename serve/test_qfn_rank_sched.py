@@ -309,6 +309,54 @@ class Rank0IdleTest(unittest.TestCase):
         self.assertEqual(order, ["five", "zero"])
         cancel0.set()
 
+    def test_a_rank_ge_1_starting_during_the_acquire_window_holds_the_rank_0_back(self):
+        # (SCHED-8's recheck after the acquire, the review's B1 narrow race: a rank >= 1 request that starts
+        #  between the rank-0 gate and the acquire takes the lines - the rank-0 one gives them back and waits
+        #  for idle time again, never refused.  The first admission AND a re-admission (#656's give-way
+        #  re-queues here) are both covered: the recheck is not conditioned on `new`.)
+        for new in (True, False):
+            with self.subTest(new=new):
+                e = engine_without_process(1)
+                real = e.ctl
+                raced = []
+
+                class Racing:
+                    def acquire(self, timeout=None):
+                        if not raced:                       # a rank >= 1 grabs its slot while this one
+                            raced.append(True)              # waits in acquire(): the gate-to-acquire window
+                            e.slot_busy[0] = True
+                        return real.acquire(timeout=timeout)
+
+                    def release(self):
+                        real.release()
+
+                e.ctl = Racing()
+                cancel = threading.Event()
+                got = []
+
+                def go():
+                    gen = e._take_control(cancel, 10, new=new, rank=0)
+                    try:
+                        while True:
+                            next(gen)
+                    except StopIteration as s:
+                        if s.value:
+                            got.append(True)
+
+                t = threading.Thread(target=go)
+                t.start()
+                wait_for(lambda: e.wait_lens, "the rank-0 waiter to queue")
+                with mock.patch.object(ranks, "idle_grace_s", return_value=0.0):
+                    time.sleep(1.2)                         # it passed the gate; the race made a slot busy
+                    self.assertEqual(got, [])               # in the acquire's window: held after the acquire
+                    self.assertTrue(e.wait_lens)            # still waiting - never refused
+                    e.slot_busy[0] = False
+                    e._last_rank_end = time.monotonic()     # the box is idle again past the grace
+                    t.join(10)
+                self.assertFalse(t.is_alive())
+                self.assertEqual(got, [True])               # admitted on idle - never refused
+                cancel.set()
+
 
 class FeatureNeutralTest(unittest.TestCase):
     """PLAN-p5-ranks: "Feature-neutral when every request is rank 5 (today's behaviour byte-identical: test)"."""

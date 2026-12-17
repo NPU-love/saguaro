@@ -2360,6 +2360,21 @@ class StrataEngine:
                             with self.slot_cv:
                                 self.slot_cv.notify_all()
                             continue
+                    if rank == ranks.RANK_MIN:
+                        # SCHED-8's recheck after the acquire (the ordering recheck's rank-0 counterpart): a
+                        # rank >= 1 request that started while this one waited in acquire() holds the lines -
+                        # give them back and wait for idle time again.  The first admission AND a re-admission
+                        # (#656's give-way re-queues here): the gate-to-acquire window is closed for either, so
+                        # a rank >= 1 starting in it never finds a rank-0 one on the lines.
+                        with self.slot_cv:
+                            may = ranks.rank0_may_run(
+                                [(e[4] if len(e) > 4 else None) for e in self.wait_lens if e is not entry],
+                                any(self.slot_busy), time.monotonic() - self._last_rank_end)
+                        if not may:
+                            self.ctl.release()
+                            with self.slot_cv:
+                                self.slot_cv.notify_all()
+                            continue
                     if self.alive():
                         if deadline is not None and time.monotonic() >= deadline:
                             self.ctl.release()
