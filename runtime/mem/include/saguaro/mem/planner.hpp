@@ -672,7 +672,7 @@ inline std::string to_string(const PlanResult& r) {
       << (r.suggestions.pair_g ? num(r.suggestions.pair_g) + " x " + num(r.suggestions.pair_context)
                                : std::string("none"));
     }
-    if (r.forced) s << "  " << forced_line(r) << "\n";   // p3-force (CTX-7): the table says FORCED too
+    if (r.forced) s << "\n  " << forced_line(r);   // p3-force (CTX-7): the table says FORCED too (the final "\n" below closes it)
     s << "\n";
     return s.str();
 }
