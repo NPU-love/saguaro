@@ -1,11 +1,12 @@
 """tools/test_settings_schema.py - config/settings.toml and its validator (PLAN-p2a items 1-2; SPEC CFG-1;
-PLAN-p6-settings-complete: the complete file's entry additions).
+PLAN-p6-settings-complete: the complete file).
 
-  * the schema: every key P3-P5 needs is seeded (force_config, memory_mode, ram_cap_mib, vram_cap_mib,
-    full_context_conversations, turbo, ignore_machine_profile), each with its type, default, range, the
-    rule id it serves and a one-line doc; the defaults keep 1.3.10 behaviour (no force, shared, no caps,
-    every conversation guaranteed, Turbo off, profiles honoured); the env marker is false for every key -
-    a new setting goes to the schema, never to env (item 3's ban; CTX-7 for force_config);
+  * the schema: COMPLETE (1.4 P6 item 1) - every user-facing knob the server and the setup take today
+    has its key (COMPLETE_KEYS, the plan's enumeration), the p2a seeds among them; each with its type,
+    default, range, the rule id it serves and a one-line doc, and the old flag / config key it replaces
+    (`replaces`); the defaults keep 1.3.10 behaviour (no force, shared, no caps, every conversation
+    guaranteed, Turbo off, profiles honoured); the env marker is false for every key - a new setting goes
+    to the schema, never to env (item 3's ban; CTX-7 for force_config);
   * the validator: unknown keys (at any depth), type errors, range errors and value errors, each
     reported with the key's path and the rule id; no key silently dropped - validate() reports every key
     it cannot accept and resolve() refuses; validate_config reads a model config's "settings" block;
@@ -37,17 +38,67 @@ from serve import turbo_live  # noqa: E402  the schema's turbo range pins today'
 
 RULE_ID = re.compile(r"^[A-Z]+-[0-9A-Za-z]+$")
 
-EXPECTED_DEFAULTS = {
-    "force_config": False,
-    "full_context_conversations": "parallel",
-    "ignore_machine_profile": False,
-    "memory_mode": "shared",
-    "ram_cap_mib": 0,
-    "turbo": {"available": False, "level": {"drop": 0, "skip": "off"}},
-    "vram_cap_mib": [],
-}
+# The p2a seeds (the keys P3-P5 needed) - still all here, still at their 1.3.10-behaviour defaults.
 SEED_KEYS = {"force_config", "memory_mode", "ram_cap_mib", "vram_cap_mib",
              "full_context_conversations", "turbo", "ignore_machine_profile"}
+# The complete file (1.4 P6 item 1): every user-facing knob the server and the setup take today - the
+# CLI flags of serve/server.py and saguaro.py, the config JSON keys - has its key (the plan's list; the
+# exclusions - actions, test/internal flags, the build toolchain, the install inputs, the env mechanism,
+# the install descriptors - are reasoned in config/settings.toml's header and REPORT-p6-settings-complete).
+COMPLETE_KEYS = {"aliases", "allow", "api_key", "backend", "cors_origins", "drafter", "drafting",
+                 "exit_on_fail", "fit_max_tokens", "force_config", "full_context_conversations", "gpus",
+                 "host", "idle_unload_s", "ignore_machine_profile", "layer_split", "live_prices",
+                 "load_by_name", "loop_guard", "max_context", "mcp_servers", "memory_mode",
+                 "mmap_experts", "model_management", "open_browser", "parallel", "pin_model", "port",
+                 "priority", "priority_idle_s", "ram_budget_gib", "ram_cap_mib", "reasoning_effort",
+                 "sampling", "session_saves", "slot_save_path", "thinking_budget", "tokenizer", "turbo",
+                 "turn_log", "vision", "vram_cap_mib", "vram_reserve_mib"}
+
+EXPECTED_DEFAULTS = {
+    "aliases": [],
+    "allow": [],
+    "api_key": "",
+    "backend": "cuda",
+    "cors_origins": [],
+    "drafter": "mtp",
+    "drafting": "auto",
+    "exit_on_fail": False,
+    "fit_max_tokens": False,
+    "force_config": False,
+    "full_context_conversations": "parallel",
+    "gpus": [0],
+    "host": "127.0.0.1",
+    "idle_unload_s": 0,
+    "ignore_machine_profile": False,
+    "layer_split": "auto",
+    "live_prices": False,
+    "load_by_name": False,
+    "loop_guard": True,
+    "max_context": 32768,
+    "mcp_servers": {},
+    "memory_mode": "shared",
+    "mmap_experts": "auto",
+    "model_management": True,
+    "open_browser": True,
+    "parallel": 1,
+    "pin_model": False,
+    "port": 8080,
+    "priority": "normal",
+    "priority_idle_s": 5,
+    "ram_budget_gib": "auto",
+    "ram_cap_mib": 0,
+    "reasoning_effort": "auto",
+    "sampling": {},
+    "session_saves": "on",
+    "slot_save_path": "",
+    "thinking_budget": "model",
+    "tokenizer": "",
+    "turbo": {"available": False, "level": {"drop": 0, "skip": "off"}},
+    "turn_log": False,
+    "vision": {},
+    "vram_cap_mib": [],
+    "vram_reserve_mib": "auto",
+}
 
 
 def _scratch_root():
@@ -73,7 +124,13 @@ class SchemaFile(unittest.TestCase):
         self.assertTrue(SS.SCHEMA_PATH.is_file())
 
     def test_every_seed_key_is_there(self):
-        self.assertEqual(set(self.schema), SEED_KEYS)
+        # (the p2a seeds, kept: the keys P3-P5 need are all still seeded)
+        self.assertTrue(SEED_KEYS <= set(self.schema), f"missing seeds: {SEED_KEYS - set(self.schema)}")
+
+    def test_the_file_is_complete(self):
+        # (1.4 P6 item 1: every user-facing knob the server and the setup take today has its key - the
+        # plan's enumeration; a knob without a key, or a key dropped, fails here)
+        self.assertEqual(set(self.schema), COMPLETE_KEYS)
 
     def test_turbo_is_the_models_table(self):
         turbo = self.schema["turbo"]
@@ -83,13 +140,24 @@ class SchemaFile(unittest.TestCase):
 
     def test_every_entry_carries_its_fields(self):
         for path, entry in _walk(self.schema):
-            self.assertIn(entry["type"], SS.TYPES, path)
+            t = entry["type"]
+            if isinstance(t, list):
+                self.assertTrue(t, path)
+                for member in t:
+                    self.assertIn(member, SS.SCALARS, path)
+            else:
+                self.assertIn(t, SS.TYPES, path)
             self.assertTrue(entry["rule"].strip(), path)
             self.assertTrue(entry["doc"].strip(), path)
             self.assertNotIn("\n", entry["doc"], path)
             self.assertIsInstance(entry["env"], bool, path)
-            if entry["type"] != "table":
+            if "." not in path and t != "table":
+                # (a top-level leaf always resolves: the p2a pin.  A table's field may stay absent -
+                # sampling's fields, vision's files: an absent field stays absent, step 1's addition)
                 self.assertIn("default", entry, path)
+            for old in entry.get("replaces") or []:
+                self.assertIsInstance(old, str, path)
+                self.assertTrue(old.strip(), path)
 
     def test_the_rule_ids_are_spec_rules(self):
         for path, entry in _walk(self.schema):
