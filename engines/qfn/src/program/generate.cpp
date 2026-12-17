@@ -18124,6 +18124,21 @@ vs.d_skip_usage = gs.d_skip_usage;
             for (const GrowWait& w : grow_waits) if (w.waiting) return true;
             return false;
         };
+        // 1.3.11 step 3: room another conversation could still give back - its end frees the pinned RAM / the
+        // budget a waiting slot waits for.  ram_reclaim's donor search excludes what it cannot park (active,
+        // reading, partial, queued, paused, the admission's slot), and those - and any slot still holding
+        // backed cells - are the room a wait can still be answered by.
+        auto room_others_hold = [&](int b) {
+            for (size_t j = 0; j < bs.size(); ++j) {
+                if ((int) j == b) continue;
+                const BSlot& sj = bs[j];
+                if (sj.active || sj.reading || sj.partial) return true;
+                if ((int) j == admit_slot || (slot_waits && slot_waits((int) j))) return true;
+                for (const auto& v : bslot_ss)
+                    if (v[j]->slot_cells > 1 || strata::core::session_host_backed_cells(*v[j]) > ehost_step) return true;
+            }
+            return false;
+        };
         // Every ending of a slot: its state, and the line its request is waiting for.  A slot still reading its prompt
         // (the lane) is waited for on the control lines (DONE + BADM) or at its admission (BRA), never at a BDONE.
         // `keep`: the slot holds exactly sl.ids (no window of it is in flight) and stays a cache
@@ -18178,8 +18193,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             GrowWait& w = grow_waits[(size_t) b];
             if (w.waiting && Clock::now() < w.next) return 2;   // (the wait's own pace: its give-way ran at the last due)
             int r = slot_fit(b, need, false, quiet);
+            strata::program::grow_wait::Reclaim reclaim = strata::program::grow_wait::Reclaim::NotRun;
             while (r == 1 && strata::core::qsa_host_pin_failed() && ram_reclaim) {   // RAM: idle conversations give theirs
                 const int q = ram_reclaim(b, false);
+                reclaim = q == 0 ? strata::program::grow_wait::Reclaim::Gave
+                        : q == 1 ? strata::program::grow_wait::Reclaim::Exhausted
+                                 : strata::program::grow_wait::Reclaim::Busy;
                 if (q == 2) { ram_short = true; return 2; }   // (no group starts until the pipeline drains)
                 if (q == 1) break;
                 r = slot_fit(b, need, false, quiet);
@@ -18197,18 +18216,24 @@ vs.d_skip_usage = gs.d_skip_usage;
             const bool vram = !ram && strata::core::qsa_dev_pin_failed();
             // 1.3.11 (grow-or-wait-1311; ref/P3-BREAKDOWN.md Q13): a conversation within --max-context is never
             // ended for memory - a ram/vram short is a WAIT (the slot stays, the give-way runs, the window
-            // retries).  `length` (the slot budget has no room) keeps its end.  slot_end's ram/vram callers left
-            // after this: end_slots_vram (a window that found no VRAM on its stage - the window itself, not the
-            // K/V grow), slot_yarn's SAGUARO_TEST_YARN_REFUSE and its failed move to YaRN (a fault, not a memory
-            // short), and the impossible-RAM case (1.3.11 step 3: the give-way exhausted, nothing else holding
-            // or running memory, nothing produced yet - the clear error before any output).
+            // retries).  `length` (the slot budget has no room) keeps its end.  The one end a wait can never
+            // answer (step 3): the RAM give-way exhausted, no other conversation holding or running memory, and
+            // nothing of this request streamed yet - the clear error before any output (mid-answer the wait goes
+            // on, logged; the driver-side bound is wait-forever-refusal's, the same release).  slot_end's
+            // ram/vram callers left after this: end_slots_vram (a window that found no VRAM on its stage - the
+            // window itself, not the K/V grow), and slot_yarn's SAGUARO_TEST_YARN_REFUSE and its failed move to
+            // YaRN (faults, not memory shorts).
             const strata::program::grow_wait::Verdict verdict = strata::program::grow_wait::decide(
-                strata::program::grow_wait::Fit::NoRoom, ram, vram);
-            if (verdict == strata::program::grow_wait::Verdict::EndLength) {
+                strata::program::grow_wait::Fit::NoRoom, ram, vram, reclaim, room_others_hold(b), sl.produced);
+            if (verdict == strata::program::grow_wait::Verdict::EndLength ||
+                verdict == strata::program::grow_wait::Verdict::EndMemory) {
+                const bool impossible = verdict == strata::program::grow_wait::Verdict::EndMemory;
                 std::fprintf(stderr, "saguaro batch: elastic slot %d ends at %lld tokens: %s\n", b, (long long) sl.p,
-                             "the slot budget has no room to grow (SAGUARO_ELASTIC_SLOTS_MIB)");
+                             impossible
+                                 ? "no RAM is left to pin its context, and no idle conversation is left to give it (SAGUARO_KV_HOST_ELASTIC)"
+                                 : "the slot budget has no room to grow (SAGUARO_ELASTIC_SLOTS_MIB)");
                 w.waiting = false;
-                slot_end(b, "length", true);
+                slot_end(b, impossible ? "ram" : "length", true);
                 return 1;
             }
             // Wait: the slot stays, the give-way runs on the cards that may give now (the settle path admissions
