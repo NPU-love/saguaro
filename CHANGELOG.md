@@ -180,6 +180,26 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   `tools/test_setup_qwen4`); the kept-reserve notice and its silence (`tools/test_setup_ds4`,
   `tools/test_setup_mm3`, `tools/test_maya_prefill`, `tools/test_setup_hy4`, `tools/test_setup_ling`).
 
+- **The Monitor's context bar shows the part of the configured context the host cannot back (red, at its right
+  edge).** A streamed conversation's K/V lives in pinned host RAM that grows with the conversation, so a box whose
+  RAM cannot hold the configured context's whole-context copies would refuse a request mid-answer - the load says
+  so in the log and nothing on the page showed it. The bar now carries a red segment whose width is the part of
+  the configured full-context K/V the host cannot back right now - the engine's pinned K/V for every session at
+  `--max-context` (its HMEM line's whole figure) less the K/V host copies it already holds (the same line's pinned
+  figure), against the RAM it may give - MemAvailable under the cgroup limits less the 4 GiB headroom, plus the
+  part of the expert RAM tier that can give way to a growing conversation (its KMEM line's per-card givable) -
+  clamped to 0, so the count follows the box: a third program freeing RAM shrinks or clears the tail on the next
+  refresh, and our own conversation growing moves the in-use right without growing the red - anchored at the
+  bar's RIGHT edge and growing leftwards, not appended after
+  the in-use segments: in-use grows from the left, the red fills the unusable tail from the right, and where the
+  two meet the in-use is drawn on top, so a conversation that reaches into the red is still shown as in use (that
+  is the risky state). Recomputed on every `/metrics` refresh, not only at the load; `/metrics` carries it as
+  `context.unbacked` and `/metrics/prometheus` as `saguaro_context_unbacked_bytes` (with
+  `saguaro_context_unbacked_need_bytes` and `saguaro_context_unbacked_room_bytes`). No new text row and no legend
+  cell - the colour and a hover title ("not backed by free RAM: a conversation that grows into this may swap") -
+  and hidden (width 0) when everything fits, on Metal and on CUDA/HIP alike; an engine that reports no
+  whole-context figure (no elastic slots, and every engine but QFN) shows no tail.
+
 ### Saguaro 1.3.9 (2026-12-14)
 
 **Fixes**
