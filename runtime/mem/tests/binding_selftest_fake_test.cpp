@@ -5,7 +5,9 @@
 // a card runs on CPU against the fake's capacity-accounted VMM - no GPU, no CUDA toolkit. The fake answers
 // CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED with 1, so vmm_available() is true and the probe's VMM
 // condition holds; the verdict table is unmeasured (P2.5 pending), so binding_probe() lands on pointer_table without
-// running the self-test - both pinned below.
+// running the self-test - both pinned below. The pin's failure path is pinned too (REVIEW-RESULT nit 3): the fake
+// has one device and its set_device refuses device 1, so the self-test on device 1 must fail fast, naming the
+// pin, and run no cycle.
 #include "saguaro/mem/binding_selftest.hpp"
 
 #include "gpu_fake.hpp"
@@ -43,6 +45,30 @@ int main() {
         ++fails;
     }
 
+    // ---- the pin's failure path (REVIEW-RESULT nit 3): the fake has one device, so device 1 cannot be pinned -
+    // the self-test fails fast with a reason naming the pin and the device, runs no cycle, and leaves the fake's
+    // current device untouched (the guard that replaced: proceeding unpinned could copy against the wrong current
+    // device, which on a real card's peer access could even "pass" the checksum).
+    const saguaro::mem::BindingSelftestResult st3 = saguaro::mem::binding_selftest_run(1);
+    if (st3.ok) {
+        std::fprintf(stderr, "FAIL %s: the self-test on a device that cannot be pinned should fail\n", fake_name);
+        ++fails;
+    }
+    if (st3.iterations != 0) {
+        std::fprintf(stderr, "FAIL %s: a failed pin must run no cycle, ran %d\n", fake_name, st3.iterations);
+        ++fails;
+    }
+    if (st3.why.find("pin") == std::string::npos || st3.why.find("device 1") == std::string::npos) {
+        std::fprintf(stderr, "FAIL %s: the failed pin's reason should name the pin and the device: %s\n", fake_name,
+                     st3.why.c_str());
+        ++fails;
+    }
+    int cur_after = -1;
+    if (maya::gpu::fake::get_device(&cur_after) != maya::gpu::fake::kSuccess || cur_after != 0) {
+        std::fprintf(stderr, "FAIL %s: the failed pin left the fake's current device at %d\n", fake_name, cur_after);
+        ++fails;
+    }
+
     // ---- the probe on the fake: VMM is supported, but the verdict is unmeasured (P2.5 pending), so the binding is
     // pointer_table (cuda/linux has the path) and the self-test was not run (selftest_ok stays true).
     const saguaro::mem::BindingProbe probe = saguaro::mem::binding_probe(0);
@@ -76,6 +102,8 @@ int main() {
         std::fprintf(stderr, "%s: FAILED (%d)\n", fake_name, fails);
         return 1;
     }
-    std::printf("%s: ok (self-test 10/10 on gpu::fake; probe -> pointer_table, verdict unmeasured)\n", fake_name);
+    std::printf("%s: ok (self-test 10/10 on gpu::fake; unpinnable device fails fast; probe -> pointer_table, "
+                "verdict unmeasured)\n",
+                fake_name);
     return 0;
 }

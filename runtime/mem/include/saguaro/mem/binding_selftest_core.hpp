@@ -101,6 +101,11 @@ inline bool selftest_cycle(strata::core::VmmRange& r, uint64_t gran, int64_t chu
 // the current device is set to `dev` for the duration and the previous one restored on every exit path. dev < 0
 // means "the current device" and changes nothing. Dormant today (the verdict table is all-unmeasured, so the
 // self-test never runs); this makes it right when P2.5's verdicts land.
+//
+// A pin that cannot be taken fails the probe fast (REVIEW-RESULT nit 3): proceeding unpinned is not just a worse
+// error - on a real multi-GPU card a peer-access copy could then succeed against the wrong current device and
+// "pass" the checksum, so the cycles must only run with the pin held or with dev < 0. Failing here is the
+// conservative direction either way (the probe answers pointer_table/copy, never remap, on a failed self-test).
 inline bool binding_selftest_map_checksum_unmap(int dev, int iterations, int* done, std::string& why) {
     if (done != nullptr) *done = 0;
     if (iterations <= 0) {
@@ -116,7 +121,15 @@ inline bool binding_selftest_map_checksum_unmap(int dev, int iterations, int* do
     } dg;
     if (dev >= 0) {
         int cur = -1;
-        if (cudaGetDevice(&cur) == cudaSuccess && cur != dev && cudaSetDevice(dev) == cudaSuccess) {
+        if (cudaGetDevice(&cur) != cudaSuccess) {
+            why = "could not read the current device, so the self-test cannot be pinned";
+            return false;
+        }
+        if (cur != dev && cudaSetDevice(dev) != cudaSuccess) {
+            why = "could not pin the self-test to device " + std::to_string(dev);
+            return false;
+        }
+        if (cur != dev) {
             dg.prev = cur;
             dg.held = true;
         }
