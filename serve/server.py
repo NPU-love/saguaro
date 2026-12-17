@@ -840,25 +840,28 @@ def queue_ping_seconds() -> float:
 
 
 def wait_event_seconds() -> float:
-    """SAGUARO_WAIT_EVENT_S (15): R122 - a stream whose request was queued at least once, or paused for a higher
-    priority (Ken's trigger: wait_events' `waited` gate), keeps its ": keep-alive" comments, and once this long goes
-    by without a real event one empty event goes out too (an empty chat.completion.chunk, an Anthropic ping, a
-    response.in_progress): clients that count only events stay. Never text in the answer; a request that never
-    waited sends nothing extra, however long it takes."""
+    """SAGUARO_WAIT_EVENT_S (10): R122's beat, at SCHED-11a's 10 s (ref/SPEC-saguaro.md, DECIDED Ken 12-15): a
+    stream whose request was queued at least once, or paused for a higher priority (Ken's trigger: wait_events'
+    `waited` gate), keeps its ": keep-alive" comments, and once this long goes by without a real event one empty
+    event goes out too (an empty chat.completion.chunk, an Anthropic ping, a response.in_progress): clients that
+    count only events stay.  A non-streaming request's space beat (SCHED-11a: one space byte every 10 s while it
+    waits) is this same beat.  Never text in the answer; a request that never waited sends nothing extra, however
+    long it takes."""
     try:
-        return max(0.01, float(os.environ.get("SAGUARO_WAIT_EVENT_S", "") or 15))
+        return max(0.01, float(os.environ.get("SAGUARO_WAIT_EVENT_S", "") or 10))
     except ValueError:
-        return 15.0
+        return 10.0
 
 
 def wait_space_seconds() -> float:
-    """SAGUARO_WAIT_SPACE_S (20): R122 - a non-streaming request that has waited this long (or was paused once by a
-    higher priority) gets its 200 and headers early, and a space every SAGUARO_WAIT_EVENT_S until the JSON: spaces
-    before a JSON body are valid, and an error after the headers cannot change the status any more (the log says so)."""
+    """SAGUARO_WAIT_SPACE_S (10): SCHED-11a (ref/SPEC-saguaro.md, DECIDED Ken 12-15) - a non-streaming request that
+    has waited this long (or was paused once by a higher priority) gets its 200 and headers early, and a space every
+    SAGUARO_WAIT_EVENT_S until the JSON: spaces before a JSON body are valid, and an error after the headers cannot
+    change the status any more - it rides in the body as the ERR envelope (serve/errors.py; the log says so once)."""
     try:
-        return max(0.01, float(os.environ.get("SAGUARO_WAIT_SPACE_S", "") or 20))
+        return max(0.01, float(os.environ.get("SAGUARO_WAIT_SPACE_S", "") or 10))
     except ValueError:
-        return 20.0
+        return 10.0
 
 
 def wait_events(items, empty, waited=None):
