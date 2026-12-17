@@ -5,6 +5,9 @@ Run: branch `saguaro/q1-int-1311a`, base `d252157ace` (Saguaro 1.3.10, `release/
 (serve + tools) and the QFN CPU build, plus two `int-1311a integration fix:` commits for breakage the merges
 surfaced. Final state: serve green, tools green modulo the six pre-existing issues, one `### Saguaro 1.3.11
 (unreleased)` CHANGELOG section with seven deduplicated bullets, VERSION held at `1.3.10`, `ref/` absent.
+(See the **Addendum** at the foot of this file for the post-review fix pass: the 1.3.11 section now carries eight
+bullets after the merged `q1-mac-slotgive-review` branch's bullet was added, and the tools suite at HEAD reports a
+seventh issue - the tracked task file - to be dropped at merge.)
 
 No GPU was touched: no CUDA/HIP binary built or run, no engine started, no `nvidia-smi`. Everything ran under
 `/opt/llm/saguaro/.venv/bin/python` (the only absolute path used) or `g++` 14.2 for the pure C++ header tests;
@@ -220,3 +223,29 @@ beyond the one inline note on the source-pin fix, matching that file's existing 
 - VERSION `1.3.10`; `ref/` absent; no `REPORT-*`/`REVIEW-RESULT`/`FIX-REPORT`/`PLAN-*` tracked except this one
   (force-added past the shared `info/exclude`).
 - Final pass: serve **2060 OK (skipped=24)**; tools **2966, failures=4 errors=2** = the six pre-existing.
+
+## Addendum (int-1311a fix pass, post-review)
+
+- **Finding 2 (stale final-pass claim).** The "Final pass" line above ran at `8ad0519fe3`, i.e. **before** this
+  report's own commit `742c3ec1aa`. At HEAD the tools suite reports **seven** issues, not six: the seventh is
+  `test_repo_tidy.RepoTidy.test_no_task_files_tracked`, which fails because `REPORT-int-1311a.md` is tracked
+  (force-added past `info/exclude`, the house way) - the test's own message says "drop them at the merge". The six
+  pre-existing are unchanged. **Action owed at merge into release/1.3.x:** drop the tracked task file
+  (`REPORT-int-1311a.md`, and any sibling `REVIEW-RESULT.md`/`FIX-REPORT.md`) or the tools suite goes red there.
+- **Finding 1 (FIX-FIRST, fixed).** The `### Saguaro 1.3.11 (unreleased)` section had no bullet for the merged
+  plan-listed `q1-mac-slotgive-review` branch. Added one bullet, assembled from that branch's own two commit messages
+  (`71a5ac6e76`, `114e782fc6`) and merge 9's message (`4f84ea4a1e`); the section now carries eight distinct bullets.
+  See the `int-1311a integration fix:` commit that adds it.
+- **Finding 3 (cited, not a code change).** Disclosed decision 4's stated reason ("the plan says assemble, never
+  author") does not appear in PLAN-int-1311a.md's text; noted here so the manager can see the reason offered for the
+  (now-fixed) finding 1 was not drawn from the plan. The related 226k-core gap is left for the manager to rule on, as
+  the review recommends (226k is not a plan-listed branch; its bullet describes unmerged grow-branch content).
+- **Nit 4 (fixed).** Trailing newlines added to `engines/qfn/include/strata/program/grow_wait.hpp` and
+  `models/__init__.py`; `grow_wait_test` rebuilt (g++ -std=c++20 -Wall -Wextra, rc=0) and passed, `models` imports
+  clean.
+- **Nits 5, 6 (engine C++, pacing-only) not changed here.** `slot_yarn`'s wait branch returning before
+  `device_fatal_if_sticky` and `GrowWait::next/said` not resetting across slot reuse are pacing/diagnosis behaviours
+  in `generate.cpp`; changing them is a behavioural edit to engine C++ that this CPU-only pass cannot exercise (no
+  GPU, no CUDA/HIP/Metal compile), so they are left for the manager's card tests rather than risk an unverified
+  engine change. Nit 7 (the pre-existing flaky `test_vision_elastic`) passed in the review's full-suite run and no
+  merge touched it; nothing to do.
