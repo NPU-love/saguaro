@@ -1858,7 +1858,8 @@ def check_hip_pc(a, installed=False, text_only=True, family: str = "glm", gguf: 
                  f"install AMD's ROCm SDK into Saguaro's .venv: {cmdline(rocm_pip(g['arch'] for g in chosen))} - or set "
                  "ROCM_PATH to the root of a ROCm 7 for Windows")
         hipcc = next((p for p in (bindir / "hipcc.exe", root / "bin" / "hipcc.exe") if p.exists()), None)
-        if hipcc is not None and tool_version(str(hipcc)) < (7, 0):
+        hv = tool_version(str(hipcc)) if hipcc is not None else None
+        if hv is not None and hv < (7, 0):
             fail("Saguaro's HIP port requires ROCm 7 or newer")
     else:
         root = Path(os.environ.get("ROCM_PATH") or "/opt/rocm")
@@ -1876,7 +1877,8 @@ def check_hip_pc(a, installed=False, text_only=True, family: str = "glm", gguf: 
                 or not any(list((root / d).glob("libhipblas.so*"))
                            for d in ("lib", "lib64", *(q.relative_to(root) for q in (root / "lib").glob("*-linux-gnu"))))):
             fail("ROCm's HIP compiler and hipBLAS are required", "install ROCm 7, or set ROCM_PATH to its root")
-        if tool_version(str(root / "bin/hipcc")) < (7, 0):
+        hv = tool_version(str(root / "bin/hipcc"))
+        if hv < (7, 0):
             if os.environ.get("SAGUARO_HIP_ALLOW_ROCM6") != "1":
                 fail("Saguaro's HIP port requires ROCm 7 or newer",
                      "or set SAGUARO_HIP_ALLOW_ROCM6=1 to try a ROCm 6.x (untested, e.g. a distribution's packages)")
@@ -1891,7 +1893,8 @@ def check_hip_pc(a, installed=False, text_only=True, family: str = "glm", gguf: 
     split = f"{len(chosen)} GPUs (layer split)" if len(chosen) > 1 else "one GPU"
     ok(f"using {' + '.join(gpu_label(g) for g in chosen)}; HIP, {split}" +
        (", text only" if text_only else ""))
-    ok(f"ROCm: {root}; CPU: {cpu} ({'AVX-512' if avx512 else 'AVX2' if avx2 else 'no AVX2'})")
+    ok(f"ROCm: {root}" + (f", hipcc {hv[0]}.{hv[1]}" if hv else "") +
+       f"; CPU: {cpu} ({'AVX-512' if avx512 else 'AVX2' if avx2 else 'no AVX2'})")
     ok(f"RAM: {total:.0f} GB, {avail:.0f} GB available now")
     if any(hip_unified_memory(g) for g in chosen) and WIN:
         # Windows gives the APU's GPU a fixed carve-out, which it does not count as RAM: the engine sizes the pool
@@ -2194,9 +2197,11 @@ def find_nvcc(archs, given=None) -> tuple:
 
 
 def nvcc_candidates() -> list:
-    """Every place a CUDA toolkit's nvcc may be (some do not exist): PATH, CUDA_PATH, the default install folders."""
+    """Every place a CUDA toolkit's nvcc may be (some do not exist): PATH, CUDA_PATH, CUDA_HOME (the two env names
+    toolkits and installers set, either may point at a root without the other), the default install folders."""
     exe = "nvcc.exe" if WIN else "nvcc"
-    cands = [shutil.which("nvcc"), os.environ.get("CUDA_PATH") and str(Path(os.environ["CUDA_PATH"]) / "bin" / exe)]
+    cands = [shutil.which("nvcc"), os.environ.get("CUDA_PATH") and str(Path(os.environ["CUDA_PATH"]) / "bin" / exe),
+             os.environ.get("CUDA_HOME") and str(Path(os.environ["CUDA_HOME"]) / "bin" / exe)]
     if WIN:
         base = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA GPU Computing Toolkit" / "CUDA"
         return cands + [str(p / "bin" / exe) for p in sorted(base.glob("v*"))]
@@ -2225,6 +2230,20 @@ def toolkit_hint(archs) -> str:
         return "NVIDIA's cuda-toolkit-12-8 (or newer) package: https://developer.nvidia.com/cuda-downloads"
     return ("Ubuntu 24.04: sudo apt-get install -y nvidia-cuda-toolkit (CUDA 12.0), or NVIDIA's packages: "
             "https://developer.nvidia.com/cuda-downloads")
+
+
+def mixed_toolchain_note(archs) -> str | None:
+    """The line for a card set that mixes the two CUDA toolchain classes (D-014: two toolchains, the oldest card
+    decides): cards older than the CUDA 13 cut (sm below 75 - Pascal and Volta) beside newer ones.  The box needs
+    both toolchains - the 12.x one for the older cards (CUDA 13 cannot build for them) and the current one for the
+    newer - so the setup says so and names what it does with them: the newest CUDA 12.x found builds both classes
+    (nvcc_range's window for the set); with only a 13.x installed, the check's own problems line stops before any
+    build.  None when the set is one class."""
+    if not archs or min(archs) >= 75 or max(archs) < 75:
+        return None
+    return (f"mixed card set: the older cards (sm_{min(archs)}) need a CUDA 12.x toolkit - CUDA 13 dropped Pascal "
+            f"and Volta - and the newer ones (sm_{max(archs)}) run on the current one; the build uses the newest "
+            f"CUDA 12.x installed, which compiles both classes (the oldest card decides, D-014)")
 
 
 def cuda_arch_refusal(archs, nv_version) -> str | None:
@@ -2631,6 +2650,11 @@ def check_pc(a, family: str = "glm", gguf: bool = False, ds4_quant: str = "exl3"
                                                 "used, or pass one with --nvcc)"))
     else:
         ok(f"CUDA toolkit {nv[0]}.{nv[1]}: {nvcc}")
+    # (P11 item 3 / D-014: a box whose cards span both toolchain classes needs both - said here, before any build,
+    #  with what the setup does about it; the problems lines above already stop a box that cannot build at all)
+    mixed = mixed_toolchain_note(archs)
+    if mixed:
+        warn(mixed)
 
     drv = min(S.driver_major(g) for g in chosen)
     need_drv = 580 if nv and nv >= (13, 0) else 525
