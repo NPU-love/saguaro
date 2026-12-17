@@ -141,6 +141,12 @@ uint64_t session_host_backed(const SessionState& s);
 /// slot whose VRAM ring is carved whole still follow its conversation's memory (session_slot_fit's host half).
 bool session_host_elastic(const SessionState& s);
 int64_t session_host_backed_cells(const SessionState& s);
+/// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the session's host copies' arena registration, OFF
+/// the step - every state's adopted ranges are kept registered up to the bytes the next growth step needs
+/// (qsa_host_arena_ensure per state), so the decode path's qsa_host_grow finds the pages already pinned
+/// (cudaHostRegister never on the step path).  generate.cpp's slot_admit_fit tail runs it where the slots
+/// are backed a step ahead (p3-mem-thread-pregrow moves it to the mem thread).
+void session_host_arena_ensure(const SessionState& s, int64_t cells);
 /// P124e (round 8, manager card): the cells EVERYTHING a prompt read indexes by cell is backed for at once -
 /// the host copies and device follow state (above) AND the RoPE rows it rotates positions through (the tables
 /// are registered for the whole context, only their backed prefix is mapped).  Capped by the context; the
