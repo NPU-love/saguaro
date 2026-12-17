@@ -32,6 +32,16 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   `SAGUARO_GEMM_AUTOTUNE`'s prompt buckets are the per-size place. Flash-Next's 2560-column thresholds are
   unchanged; `SAGUARO_DENSE_F32=0` or `SAGUARO_SM61_DEFAULTS=0` still turns the route off; `gemm_f32_parity`'s
   Qwen4 shape set carries the new first T per shape.
+- **Tesla P40 (sm_61): the defaults table no longer turns on the dense Q8_0 one-row GEMV rule
+  (`SAGUARO_SM75_Q8ROWS1`, issue #16).** The rule - sm_86's one row per block for the dense Q8_0 GEMVs at
+  `n_out >= 2048` - went into the sm_61 table in 1.3.10 marked not yet measured on a P40. The reporter's A/B on
+  2 x P40 (Qwen4 Q8_0, one switch off at a time, identical text, writing tok/s) has it off at +1.8 % code,
+  +3.3 % file edit, +1.1 % prose, +1.4 % JSON, reads within about ±1 % - so the row leaves the table and the
+  rule is opt-in on a P40 again: `SAGUARO_SM61_Q8ROWS1=1`, or an explicit `SAGUARO_SM75_Q8ROWS1=1`
+  (`dev_class()` still reads it on sm_6x). The same A/B has `SAGUARO_KQ_SPLIT` and `SAGUARO_EXPERT_V2K`
+  neutral on writing, so both stay in the table. The sm_75 table is unchanged - a T4 keeps the row as part of
+  `SAGUARO_SM75_STACK`. Tests: `nv_defaults_test` and `arch_kernel_map_test` pin the five-row sm_61 table and
+  the row's absence from it.
 - **Fixed: the setup could not be re-run on a single-card HIP install.** `keep_config_gpus` - the rule that keeps,
   at a `--yes` setup again, the cards the install's config ran on - read `--gpu 0` as not given (`not
   getattr(a, "gpu", None)`: 0 is falsy), and a single-card config's `"gpu": [0]` became `a.gpus = "0"`; the HIP
