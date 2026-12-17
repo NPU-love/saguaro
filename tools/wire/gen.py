@@ -821,8 +821,8 @@ def decode_frame(data):
     out = {}
     for f in m.fields:
         if f.type == "tokens":
-            if f.name in header:
-                bin_len = header[f.name]
+            if "bin" in header:
+                bin_len = header["bin"]
                 if not isinstance(bin_len, int) or isinstance(bin_len, bool) or bin_len != len(payload):
                     raise WireError(f"{m.name}.bin: {bin_len!r} does not match the {len(payload)}-byte payload")
             out[f.name] = _tokens_from_payload(m, payload)
