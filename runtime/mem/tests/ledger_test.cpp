@@ -110,10 +110,31 @@ int main() {
         std::string n = owner_name(Owner::kv);
         check(n == "kv", "owner_name");
         check(std::string(backend_error_name(BackendError::out_of_memory)) == "out_of_memory", "backend_error_name");
+        // the P3 owners (P3-BREAKDOWN Q17): MEM-7 rank 4's PLE rows, DRAFT-3's drafter state
+        check(owner_valid(Owner::ple) && owner_valid(Owner::drafter), "the P3 owners are valid");
+        check(std::string(owner_name(Owner::ple)) == "ple", "owner_name(ple)");
+        check(std::string(owner_name(Owner::drafter)) == "drafter", "owner_name(drafter)");
     }
 
     FakeBackend fake;
     Ledger led(fake);
+
+    {   // the P3 owners charge and uncharge through the fixed per-owner arrays like any other (Q17)
+        Reservation r;
+        check(led.reserve(Where::device, 0, 4096, tag(Owner::ple), &r), "reserve ple");
+        void* p = nullptr;
+        check(led.commit(r, 0, 1024, &p), "commit ple");
+        check(led.bytes(Owner::ple, 0) == 1024, "ple holds its bytes");
+        led.unback(r, 0, 1024);
+        check(led.bytes(Owner::ple, 0) == 0, "ple gave them back");
+        Reservation r2;
+        check(led.reserve(Where::device, 0, 2048, tag(Owner::drafter), &r2), "reserve drafter");
+        check(led.commit(r2, 0, 512, &p), "commit drafter");
+        check(led.bytes(Owner::drafter, 0) == 512, "drafter holds its bytes");
+        led.release(r);
+        led.release(r2);
+        check(fake.live_count() == 0, "both P3 owners gave their bytes back");
+    }
 
     {   // reserve / commit / release accounting on one device (MEM-2: reserved, backed, per owner)
         led.register_capacity(Where::device, 0, kNoNode, 16ull << 30);

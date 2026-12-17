@@ -36,7 +36,7 @@ inline bool owner_valid(Owner owner) {
 inline const char* owner_name(Owner owner) {
     static constexpr const char* kNames[] = {
         "weights", "kv", "experts", "vision", "scratch", "blas_ws", "graph_pool",
-        "comm", "driver", "pinned_staging", "other",
+        "comm", "driver", "pinned_staging", "ple", "drafter", "other",
     };
     static_assert(sizeof(kNames) / sizeof(kNames[0]) == static_cast<size_t>(Owner::kOwnerCount));
     return owner_valid(owner) ? kNames[static_cast<size_t>(owner)] : "??";

@@ -37,6 +37,8 @@ enum class Owner : uint16_t {
     comm,            // NCCL / RCCL buffers
     driver,          // driver deltas around context creation (MEM-3 named overheads)
     pinned_staging,  // pinned staging + host shadows (MEM-4's must(h, node))
+    ple,             // PLE rows (MEM-7 rank 4; P3-BREAKDOWN Q17)
+    drafter,         // drafter state as a claimed part (DRAFT-3; P3-BREAKDOWN Q17)
     other,
     kOwnerCount
 };
