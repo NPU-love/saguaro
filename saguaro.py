@@ -3280,17 +3280,21 @@ def ninja_defs(bdir: Path) -> list:
     included; the Visual Studio and the Makefiles generators are not the setup's at all.  -DCMAKE_MAKE_PROGRAM
     names this repo's ninja (the .venv's - pip put it there in step 3 - else the PATH's), with forward slashes as
     the Windows sites have always passed them.  A build folder configured with another generator cannot take this
-    line (CMake refuses a second generator in one folder): the folder is named and the run stops - it holds the
-    engine the server starts, so it is never deleted here.  No ninja anywhere: stops with the setup's way to get
-    one, as the Intel and the Windows HIP builds have always done."""
+    line (CMake refuses a second generator in one folder): the two paths that rebuild such a folder - --update and
+    --setup - migrate it first (migrate_build_folder moves it aside and configures it fresh with Ninja), so this
+    refusal is reached only where NO rebuild of that folder is planned, and it says that and the fix.  No ninja
+    anywhere: stops with the setup's way to get one, as the Intel and the Windows HIP builds have always done."""
     ninja = venv_tool("ninja") or shutil.which("ninja")
     if ninja is None:
         fail("Ninja is needed to compile the engine", f"run {ME} --setup again (pip puts it into .venv)")
     gen = cached_generator(bdir)
     if gen is not None and gen != "Ninja":
+        # (BLD-1 / update-ninja-migrate: this path does not rebuild the folder - --update and --setup migrate a
+        #  folder configured with another generator before it gets here - so the refusal names why and the fix)
         fail(f"{bdir} was configured with the {gen} generator",
-             f"every setup build is made with Ninja now (BLD-1): delete {bdir} and run {ME} --setup again - the "
-             "engine compiles from scratch")
+             f"every setup build is made with Ninja now (BLD-1), and this path does not rebuild the folder to move "
+             f"it aside: run {ME} --update (or {ME} --setup) and it migrates {bdir} - configured fresh with Ninja, "
+             f"its engines rebuilt - or delete {bdir} and run --setup, and the engine compiles from scratch")
     return ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}"]
 
 
@@ -3945,15 +3949,20 @@ def build_step(a, pc, llama: Path, target: str = "maya") -> dict:
     src = S.source_hash(S.ENGINE_SOURCES)              # src/, include/, third_party/ggml, CMakeLists.txt
     meta = read_json(STAMP)
     exe = exe_for_target(target)
-    if pc.get("backend") == "metal":
+    # (BLD-1 / update-ninja-migrate: --setup's rebuild of a folder configured with another generator migrates it -
+    #  moved aside, configured fresh with Ninja, every target that lived in it rebuilt - before it compiles into it)
+    bcfg = {"backend": pc.get("backend"), "gpu": pc.get("gpus")}
+    backend = pc.get("backend")
+    if backend == "metal":
         mt = "maya-metal" if target == "maya" else target
         if (exe.exists() and not a.rebuild and meta.get("backend") == "metal" and meta.get("src") == src
                 and mt in (meta.get("targets") or ["maya-metal"])):
             ok(f"Metal engine already compiled: {exe}")
             return meta
-        return (compile_engine_metal(llama, src) if target == "maya"
-                else compile_engine_metal(llama, src, target=target))
-    if pc.get("backend") == "intel":   # (the v1.1.90 Intel preview: oneAPI's DPC++ in build-sycl)
+        return compile_with_migration(bcfg, meta, backend, src, llama, target,
+                                      lambda: (compile_engine_metal(llama, src) if target == "maya"
+                                               else compile_engine_metal(llama, src, target=target)))
+    if backend == "intel":   # (the v1.1.90 Intel preview: oneAPI's DPC++ in build-sycl)
         if (exe.exists() and not a.rebuild and meta.get("backend") == "intel" and meta.get("src") == src
                 and target in (meta.get("targets") or [])):
             # (built without oneMKL and it is installed now: once more, to use it)
@@ -3962,14 +3971,16 @@ def build_step(a, pc, llama: Path, target: str = "maya") -> dict:
                 ok(f"Intel engine already compiled: {exe}")
                 return meta
             say("  oneMKL is installed now: the engine is compiled once more to use it")
-        return compile_engine_intel(pc, llama, src, target=target)
-    if pc.get("backend") == "hip":
+        return compile_with_migration(bcfg, meta, backend, src, llama, target,
+                                      lambda: compile_engine_intel(pc, llama, src, target=target))
+    if backend == "hip":
         if (exe.exists() and not a.rebuild and meta.get("backend") == "hip" and meta.get("src") == src
                 and meta.get("archs") == pc["archs"] and meta.get("rocm") == pc["rocm"]
                 and target in (meta.get("targets") or ["maya"])):
             ok(f"HIP engine already compiled: {exe}")
             return meta
-        return compile_engine_hip(pc, llama, src, target=target)
+        return compile_with_migration(bcfg, meta, backend, src, llama, target,
+                                      lambda: compile_engine_hip(pc, llama, src, target=target))
     if (exe.exists() and not a.rebuild and meta.get("src") == src and set(pc["archs"]) <= set(meta.get("archs", []))
             and target in (meta.get("targets") or ["maya"])
             and (not a.nvcc or a.nvcc == meta.get("nvcc"))
@@ -3978,8 +3989,11 @@ def build_step(a, pc, llama: Path, target: str = "maya") -> dict:
         return meta
     nvcc, hc = toolchain_for(pc["archs"], a.nvcc, a.host_compiler)
     pc["nvcc"] = nvcc or pc["nvcc"]
-    return compile_engine(pc["archs"], [g["index"] for g in pc["gpus"]], pc["nvcc"], hc, llama, src, target=target,
-                          isa_floor=getattr(a, "isa_floor", None) or None)   # (#1 item 9: --isa-floor, if given)
+    return compile_with_migration(bcfg, meta, backend, src, llama, target,
+                                  lambda: compile_engine(pc["archs"], [g["index"] for g in pc["gpus"]], pc["nvcc"],
+                                                         hc, llama, src, target=target,
+                                                         isa_floor=getattr(a, "isa_floor", None) or None))
+                                       # (#1 item 9: --isa-floor, if given)
 
 
 def version_engine_targets() -> dict:
@@ -4148,6 +4162,110 @@ def engine_object_stamp_verdict(cfg: dict) -> tuple:
     return ("unproven", f"{mpath} stamps no object - the build's freshness records are missing")
 
 
+def build_folder_generator(bdir: Path) -> str | None:
+    """The generator the build folder's cache names, when it was configured with one that is not the setup's (BLD-1:
+    a 1.3.x install's build-hip/ can hold Unix Makefiles or Visual Studio); None: no cache, or the cache IS Ninja -
+    the folder can take the configure line as it is."""
+    if not bdir.is_dir():
+        return None
+    gen = cached_generator(bdir)
+    return gen if gen is not None and gen != "Ninja" else None
+
+
+def lived_build_targets(cfg: dict, meta: dict, backend: str, target: str) -> list:
+    """The targets that lived in the build folder: the stamp's record of them, the engine binaries actually in the
+    folder (a target the stamp does not name still lived in it and must be rebuilt before the folder goes), and the
+    one being rebuilt.  Read before the folder is moved aside - exe_for_target's paths name the folder as it is."""
+    names = set(meta.get("targets") or [])
+    names.add(target)
+    for name in ("maya", "maya-ds4", "maya-mm3", HY4_TARGET, IK2_TARGET, LING_TARGET, QFN_TARGET):
+        try:
+            if exe_for_target(name).exists():
+                names.add(name)
+        except KeyError:
+            pass
+    if backend == "metal" and "maya" in names:
+        names.add("maya-metal")               # (the Metal stamp names GLM's target so - one engine, one build)
+        names.discard("maya")
+    return sorted(names)
+
+
+def rebuild_engine_target(cfg: dict, meta: dict, backend: str, src: str, llama: Path, target: str,
+                          qfn_aside: bool = False, fresh: bool = False) -> None:
+    """Compile `target` on the config's backend into the build folder, which the caller has made clean: `qfn_aside` -
+    engines/qfn's own build folder was moved aside (the folder move IS the clean build), `fresh` - the whole folder
+    was moved aside and is being configured fresh with Ninja (the generator migration: nothing stale to drop).
+    Otherwise --clean-first drops the target's own objects before compiling (PLAN-build-stamp-1310 item 2)."""
+    if backend == "metal":
+        if not (llama / "ggml" / "CMakeLists.txt").exists():
+            fail(f"{target}'s Metal engine cannot be rebuilt from a clean build dir: llama.cpp's source "
+                 f"({llama}) it is compiled with is gone",
+                 f"{ME} --setup --rebuild fetches it and compiles the engine again")
+        compile_engine_metal(llama, src, soft=True, target=target, clean=not qfn_aside and not fresh)
+    elif backend == "intel":
+        one = S.find_oneapi()
+        if one is None or not (llama / "ggml" / "CMakeLists.txt").exists():
+            fail(f"{target}'s Intel engine cannot be rebuilt from a clean build dir: oneAPI's compiler or "
+                 f"llama.cpp's source ({llama}) it is compiled with is gone",
+                 f"{ME} --setup --rebuild finds the compiler and compiles the engine again")
+        sel = meta.get("gpu_ids") or (cfg.get("gpu") if isinstance(cfg.get("gpu"), list) else [0])
+        gpu_ids = [g["index"] if isinstance(g, dict) else g for g in sel]
+        compile_engine_intel({"oneapi": one, "gpus": [{"index": i} for i in gpu_ids]}, llama, src,
+                             soft=True, target=target, clean=not qfn_aside and not fresh)
+    elif backend == "hip":
+        root = Path(meta.get("rocm") or "/opt/rocm")
+        sel = cfg.get("gpu", [0])
+        gpu_ids = [g["index"] if isinstance(g, dict) else g for g in (sel if isinstance(sel, list) else [sel])]
+        pc = {"rocm": str(root), "archs": meta.get("archs") or [], "gpus": [{"index": i} for i in gpu_ids]}
+        if WIN and meta.get("lib_dirs"):
+            pc["rocm_bin"] = meta["lib_dirs"][0]
+        compile_engine_hip(pc, llama, src, soft=True, target=target, clean=target != QFN_TARGET and not fresh)
+    else:
+        nvcc = meta.get("nvcc")
+        if not nvcc or not Path(nvcc).exists():
+            fail(f"{target}'s CUDA compiler ({nvcc}) is gone: the engine cannot be rebuilt from a clean build "
+                 f"dir", f"{ME} --setup --rebuild finds the compiler and compiles the engine again")
+        gpu_ids = meta.get("gpu_ids") or (cfg.get("gpu") if isinstance(cfg.get("gpu"), list) else [0])
+        compile_engine(meta.get("archs") or [], gpu_ids, nvcc, meta.get("host_compiler"), llama, src,
+                       soft=True, target=target, clean=target != QFN_TARGET and not fresh)
+
+
+def migrate_build_folder(cfg: dict, meta: dict, backend: str, src: str, llama: Path, target: str) -> None:
+    """BLD-1's migration (update-ninja-migrate): the build folder was configured with another generator (a 1.3.x
+    install's build-hip/ holds Unix Makefiles or Visual Studio) and CMake refuses a second generator in one folder,
+    so the folder is moved aside whole (like build/qfn -> qfn.stamp-prev), configured fresh with Ninja, every target
+    that lived in it rebuilt, and the folder from before deleted only after all its targets built - on a failure it
+    is put back, and the update's rollback restores the engine and the stamp with it.  A running server's engine
+    binary keeps running: the folder moves, its engine is never overwritten in place."""
+    gen = build_folder_generator(BUILD)
+    targets = lived_build_targets(cfg, meta, backend, target)
+    say(f"  {BUILD.name} was configured with the {gen} generator - moving it aside, configuring it fresh with "
+        f"Ninja and rebuilding its {len(targets)} target(s) ({', '.join(targets)}) ...")
+    aside = BUILD.with_name(BUILD.name + ".stamp-prev")
+    shutil.rmtree(aside, ignore_errors=True)
+    shutil.move(str(BUILD), str(aside))
+    try:
+        for t in targets:
+            rebuild_engine_target(cfg, meta, backend, src, llama, t, fresh=True)
+    except BaseException:
+        shutil.rmtree(BUILD, ignore_errors=True)           # (the fresh folder whose build did not work)
+        if not BUILD.exists():
+            shutil.move(str(aside), str(BUILD))            # (the folder from before goes back)
+        raise
+    shutil.rmtree(aside, ignore_errors=True)               # (every target built: the folder from before is deleted)
+
+
+def compile_with_migration(cfg: dict, meta: dict, backend: str, src: str, llama: Path, target: str,
+                           compile_fn) -> dict | None:
+    """--setup's build of `target` (build_step): when the build folder was configured with another generator (BLD-1)
+    it is migrated first - moved aside, configured fresh with Ninja, every target that lived in it rebuilt, `target`
+    among them - else `compile_fn()` compiles `target` as it always has."""
+    if build_folder_generator(BUILD) is not None:
+        migrate_build_folder(cfg, meta, backend, src, llama, target)
+        return read_json(STAMP)
+    return compile_fn()
+
+
 def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None, why: str | None = None) -> None:
     """--update's clean rebuild (PLAN-build-stamp-1310 item 2, UPDATE 1's "always ... never incrementally" on
     EVERY backend; PLAN-p1-bld5-freshness step 2 sends a stale-object engine here too, with `why` naming it): the
@@ -4157,6 +4275,9 @@ def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None, why: str |
     update's rollback restores the engine and the stamp with it).  The top project's engines share their backend's
     build folder (build/, build-metal/, build-sycl/), which cannot be moved aside per engine without taking the
     others with it: they rebuild with --clean-first, which drops the target's own objects before compiling.
+    A folder configured with another generator (BLD-1: a 1.3.x install's build-hip/ can hold Unix Makefiles or
+    Visual Studio) is migrated first - moved aside whole, configured fresh with Ninja, every target that lived in
+    it rebuilt, the folder from before deleted only after all of them built (put back when one did not).
     Prints which engine and which stamps moved (or `why`, when the rebuild is for an object, not a stamp).
     Returns None - or the source refresh's "nothing to compare" answer when the install holds no build info at all
     (the fallback below): --update then says the engine is not checked, as it always has."""
@@ -4165,6 +4286,15 @@ def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None, why: str |
         # (nothing names the compiler, the archs or llama.cpp: a clean rebuild cannot run - the source refresh's
         #  "no build stamp, nothing to compare" answer stands, as it always has: the "engine not checked" path)
         return refresh_engine(cfg)
+    backend = cfg.get("backend", "cuda")
+    src = S.source_hash(S.ENGINE_SOURCES)
+    llama = Path(meta.get("llama") or ROOT / "third_party" / "llama.cpp")
+    # (BLD-1 / update-ninja-migrate: the folder was configured with another generator - CMake refuses a second
+    #  generator in one folder, and the stock update must handle it: the whole folder moves aside, is configured
+    #  fresh with Ninja and every target that lived in it rebuilt before the folder from before goes)
+    if build_folder_generator(BUILD) is not None:
+        migrate_build_folder(cfg, meta, backend, src, llama, target)
+        return None
     old = BS.read_stamp(BUILD / f"{target}.stamp")
     old_s = (old or {}).get("stamp") or "missing"
     if why:
@@ -4172,9 +4302,6 @@ def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None, why: str |
     else:
         say(f"  {target}: build stamp {old_s} != {expected or '(none - the engine has no record of this tree)'} - "
             f"rebuilding it from a clean build dir ...")
-    backend = cfg.get("backend", "cuda")
-    src = S.source_hash(S.ENGINE_SOURCES)
-    llama = Path(meta.get("llama") or ROOT / "third_party" / "llama.cpp")
     aside = None
     if target == QFN_TARGET and (BUILD / "qfn").is_dir():
         # (engines/qfn's own build folder: moved aside whole, so the fresh configure starts with nothing stale)
@@ -4182,40 +4309,9 @@ def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None, why: str |
         shutil.rmtree(aside, ignore_errors=True)
         shutil.move(str(BUILD / "qfn"), str(aside))
     try:
-        if backend == "metal":
-            if not (llama / "ggml" / "CMakeLists.txt").exists():
-                fail(f"{target}'s Metal engine cannot be rebuilt from a clean build dir: llama.cpp's source "
-                     f"({llama}) it is compiled with is gone",
-                     f"{ME} --setup --rebuild fetches it and compiles the engine again")
-            # (saguaro-qfn's own build/qfn was moved aside above - the folder move IS the clean build; maya-metal
-            #  shares the Metal build folder and rebuilds with --clean-first)
-            compile_engine_metal(llama, src, soft=True, target=target, clean=aside is None)
-        elif backend == "intel":
-            one = S.find_oneapi()
-            if one is None or not (llama / "ggml" / "CMakeLists.txt").exists():
-                fail(f"{target}'s Intel engine cannot be rebuilt from a clean build dir: oneAPI's compiler or "
-                     f"llama.cpp's source ({llama}) it is compiled with is gone",
-                     f"{ME} --setup --rebuild finds the compiler and compiles the engine again")
-            sel = meta.get("gpu_ids") or (cfg.get("gpu") if isinstance(cfg.get("gpu"), list) else [0])
-            gpu_ids = [g["index"] if isinstance(g, dict) else g for g in sel]
-            compile_engine_intel({"oneapi": one, "gpus": [{"index": i} for i in gpu_ids]}, llama, src,
-                                 soft=True, target=target, clean=aside is None)
-        elif backend == "hip":
-            root = Path(meta.get("rocm") or "/opt/rocm")
-            sel = cfg.get("gpu", [0])
-            gpu_ids = [g["index"] if isinstance(g, dict) else g for g in (sel if isinstance(sel, list) else [sel])]
-            pc = {"rocm": str(root), "archs": meta.get("archs") or [], "gpus": [{"index": i} for i in gpu_ids]}
-            if WIN and meta.get("lib_dirs"):
-                pc["rocm_bin"] = meta["lib_dirs"][0]
-            compile_engine_hip(pc, llama, src, soft=True, target=target, clean=target != QFN_TARGET)
-        else:
-            nvcc = meta.get("nvcc")
-            if not nvcc or not Path(nvcc).exists():
-                fail(f"{target}'s CUDA compiler ({nvcc}) is gone: the engine cannot be rebuilt from a clean build "
-                     f"dir", f"{ME} --setup --rebuild finds the compiler and compiles the engine again")
-            gpu_ids = meta.get("gpu_ids") or (cfg.get("gpu") if isinstance(cfg.get("gpu"), list) else [0])
-            compile_engine(meta.get("archs") or [], gpu_ids, nvcc, meta.get("host_compiler"), llama, src,
-                           soft=True, target=target, clean=target != QFN_TARGET)
+        # (saguaro-qfn's own build/qfn was moved aside above when it is the target - the folder move IS the clean
+        #  build; the other engines rebuild with --clean-first, which drops their own objects before compiling)
+        rebuild_engine_target(cfg, meta, backend, src, llama, target, qfn_aside=aside is not None)
     except BaseException:
         if aside is not None and not (BUILD / "qfn").exists():
             shutil.move(str(aside), str(BUILD / "qfn"))     # (the build failed: the folder from before goes back)
