@@ -3214,7 +3214,7 @@ class ModelManagement(unittest.TestCase):
         self.assertIn("Saguaro starts again with it", out["message"])
         code, out = self.call("POST", "/api/generate", {"model": "other", "prompt": "hi"})
         self.assertEqual(code, 503)                                        # (the chat's retryable 503 stays)
-        self.assertIn("starts again with it", out["error"])
+        self.assertIn("starts again with it", out["error"]["message"])     # (the one envelope of serve/errors.py)
 
     def test_loading_the_running_model_by_its_config_name_answers(self):
         # (it dropped the connection without a reply: the swap's "it is the one running" was no answer)

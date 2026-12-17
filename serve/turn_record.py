@@ -13,6 +13,8 @@ import threading
 import time
 from pathlib import Path
 
+from serve import errors
+
 SCHEMA = 1
 RING = 1000                                     # the records GET /metrics/turns keeps, oldest dropped first
 
@@ -139,9 +141,10 @@ def answer(log: TurnLog, query: dict) -> tuple[int, dict]:
         since = float(query["since"][0]) if query.get("since") and query["since"][0] != "" else None
         limit = int(query["limit"][0]) if query.get("limit") and query["limit"][0] != "" else 100
     except (ValueError, TypeError):
-        return 400, {"error": "since must be a number (unix seconds) and limit an integer"}
+        return 400, errors.envelope(errors.INVALID_REQUEST,
+                                    "since must be a number (unix seconds) and limit an integer")
     if limit < 0:
-        return 400, {"error": "limit must be 0 or more"}
+        return 400, errors.envelope(errors.INVALID_REQUEST, "limit must be 0 or more")
     limit = min(limit, RING)
     rows = log.query(since, limit)
     return 200, {"schema": SCHEMA, "now": round(time.time(), 3), "kept": RING, "count": len(rows),

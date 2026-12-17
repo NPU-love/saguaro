@@ -83,7 +83,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import ds4_vision, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, savings, turbo_live, turn_record  # noqa: E402
+from serve import ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, savings, turbo_live, turn_record  # noqa: E402
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -840,25 +840,28 @@ def queue_ping_seconds() -> float:
 
 
 def wait_event_seconds() -> float:
-    """SAGUARO_WAIT_EVENT_S (15): R122 - a stream whose request was queued at least once, or paused for a higher
-    priority (Ken's trigger: wait_events' `waited` gate), keeps its ": keep-alive" comments, and once this long goes
-    by without a real event one empty event goes out too (an empty chat.completion.chunk, an Anthropic ping, a
-    response.in_progress): clients that count only events stay. Never text in the answer; a request that never
-    waited sends nothing extra, however long it takes."""
+    """SAGUARO_WAIT_EVENT_S (10): R122's beat, at SCHED-11a's 10 s (ref/SPEC-saguaro.md, DECIDED Ken 12-15): a
+    stream whose request was queued at least once, or paused for a higher priority (Ken's trigger: wait_events'
+    `waited` gate), keeps its ": keep-alive" comments, and once this long goes by without a real event one empty
+    event goes out too (an empty chat.completion.chunk, an Anthropic ping, a response.in_progress): clients that
+    count only events stay.  A non-streaming request's space beat (SCHED-11a: one space byte every 10 s while it
+    waits) is this same beat.  Never text in the answer; a request that never waited sends nothing extra, however
+    long it takes."""
     try:
-        return max(0.01, float(os.environ.get("SAGUARO_WAIT_EVENT_S", "") or 15))
+        return max(0.01, float(os.environ.get("SAGUARO_WAIT_EVENT_S", "") or 10))
     except ValueError:
-        return 15.0
+        return 10.0
 
 
 def wait_space_seconds() -> float:
-    """SAGUARO_WAIT_SPACE_S (20): R122 - a non-streaming request that has waited this long (or was paused once by a
-    higher priority) gets its 200 and headers early, and a space every SAGUARO_WAIT_EVENT_S until the JSON: spaces
-    before a JSON body are valid, and an error after the headers cannot change the status any more (the log says so)."""
+    """SAGUARO_WAIT_SPACE_S (10): SCHED-11a (ref/SPEC-saguaro.md, DECIDED Ken 12-15) - a non-streaming request that
+    has waited this long (or was paused once by a higher priority) gets its 200 and headers early, and a space every
+    SAGUARO_WAIT_EVENT_S until the JSON: spaces before a JSON body are valid, and an error after the headers cannot
+    change the status any more - it rides in the body as the ERR envelope (serve/errors.py; the log says so once)."""
     try:
-        return max(0.01, float(os.environ.get("SAGUARO_WAIT_SPACE_S", "") or 20))
+        return max(0.01, float(os.environ.get("SAGUARO_WAIT_SPACE_S", "") or 10))
     except ValueError:
-        return 20.0
+        return 10.0
 
 
 def wait_events(items, empty, waited=None):
@@ -960,12 +963,39 @@ class ContextOverflow(ValueError):
     code = "context_length_exceeded"
 
 
-def error_body(e: Exception, kind: str = "invalid_request_error") -> dict:
-    """An error response's body: OpenAI's shape, with the exception's `code` when it has one (ContextOverflow)."""
-    err = {"type": kind, "message": str(e)}
-    if getattr(e, "code", None):
-        err["code"] = e.code
-    return {"error": err}
+# Error bodies are built in one place now: serve/errors.py (the closed set of kinds, the one envelope with the
+# stable saguaro_code, the HTTP status per kind) - the old error_body() is errors.from_exception().  tools/lint/
+# err_lint.py fails on an error body built outside serve/errors.py.
+
+_MEMORY_REFUSAL = None
+
+
+def _memory_refusal(e: BaseException) -> bool:
+    """D-038 / MEM-9 (Ken 12-15/16): is this the engine's memory refusal - no VRAM / no RAM left for this request?
+    The driver's classes (serve/qfn_engine.py - generated, so imported lazily and cached: EngineOutOfRam is an
+    EngineOutOfVram).  A memory refusal is never the request's: the engine goes on and the client may try again,
+    so the answer is the ERR-7 503, never a 4xx (tools/lint/err_lint.py pins this: the classes stay off the
+    client-error side of serve/)."""
+    global _MEMORY_REFUSAL
+    if _MEMORY_REFUSAL is None:
+        from serve import qfn_engine as QE
+        _MEMORY_REFUSAL = QE.EngineOutOfVram
+    return isinstance(e, _MEMORY_REFUSAL)
+
+
+def _job_error_kind(status: int):
+    """The closed set's kind for a JobError / StoreBusy answered at this HTTP status (the branch review's F2):
+    409 is an admin action against a busy state (ERR-6); 400 / 410 / 413 are the request's own - a parameter out
+    of range, an expired event cursor, an oversized body or event - so ERR-2 with the site's own status (errors.py
+    bends statuses for exactly these, as it does for the 413 body limit and the 415 content type); every other
+    status (429 queue / reader capacity, 503 the manager is stopping, a StoreBusy with no status) is the server
+    not answerable right now - the retryable ERR-7, whose Retry-After says when.  A permanent 4xx never rides a
+    kind that tells the client to retry in 5 s."""
+    if status == 409:
+        return errors.CONFLICT
+    if status in (400, 410, 413):
+        return errors.INVALID_REQUEST
+    return errors.MODEL_LOADING
 
 
 def slot_filename_problem(name) -> str | None:
@@ -4214,6 +4244,11 @@ class Service:
                        # P124v: the engine-total figures are kept SEPARATE and labelled as such (the summed rate
                        #  of several chats at once is not one answer's or one read's speed - mangonel's peaks were)
                        "peak_decode_engine": None, "peak_prefill_engine": None}
+        # P5 item 8 (SCHED-7 / OBS-3): the per-rank expert ledger - VRAM expert hits, misses and bytes moved per rank,
+        # monotonic for the server's life.  Until P5 item 4 gives requests a rank, every request counts under rank 5
+        # (the ceiling's default); /metrics carries the table ("expert_ranks") and the sum across the ranks
+        # ("expert_totals"), and /metrics/prometheus the per-rank counter series.
+        self.expert_counters = expert_counters.ExpertCounters()
         # every prompt read as its own INTERVAL [stat, t_start, t_end, tokens, steps] (the drivers' read hooks fill
         # it): the window's count = in-progress reads' steps inside it + finished reads' tokens spread over their
         # overlap with it - a top-up lands ACROSS the read it belongs to, not in the window it happens to end in.
@@ -6663,6 +6698,11 @@ class Service:
         return {"engine": engine, "live": live, "tiers": tiers, "gpu_map": self._gpu_map(cards),
                 "mem": mem_ledger.section(getattr(self.engine, "info", None)),   # (P2 item 5: the ledger per owner;
                 #  None until the engine reports - every build before the ledger's says nothing)
+                # P5 item 8 (SCHED-7 / OBS-3): the per-rank expert ledger - hits / misses / bytes per rank (monotonic),
+                # and the sum across the ranks (the per-rank table adds up to it).  Every request counts under rank 5
+                # until P5 item 4 gives requests theirs.
+                "expert_ranks": self.expert_counters.snapshot(),
+                "expert_totals": self.expert_counters.totals(),
                 "context": self._engine_context(convs),   # (the engine's Context panel: PLAN-context-panel)
                 "requests": hist[::-1][:None if all_requests else 12],
                 "requests_kept": len(hist), "totals": totals, "loop_guard": guard, "hardware": hw,
@@ -6800,6 +6840,19 @@ class Service:
             out += ("# HELP saguaro_mem_bytes Bytes the engine's memory ledger holds for an owner on a device "
                     "(the load line's table, in bytes)\n# TYPE saguaro_mem_bytes gauge\n")
             out += "".join(f"{sample} {value}\n" for sample, value in mem_rows)
+        # P5 item 8 (SCHED-7 / OBS-3): the per-rank expert counters - hits, misses and bytes moved per rank, monotonic.
+        # One HELP/TYPE block per figure, then one sample per rank that has a count (saguaro_expert_*_total{rank}).
+        # Absent until a request has been counted (rank 5 until P5 item 4 gives requests theirs).
+        expert_rows = self.expert_counters.ledger_rows()
+        if expert_rows:
+            for figure, idx, help_text in (("hits", 1, "VRAM expert cache hits per rank since server start"),
+                                           ("misses", 2, "Expert asks the VRAM cache did not have, per rank, since "
+                                                         "server start"),
+                                           ("bytes", 3, "Expert bytes moved per rank since server start")):
+                out += (f"# HELP saguaro_expert_{figure}_total {help_text}\n"
+                        f"# TYPE saguaro_expert_{figure}_total counter\n")
+                out += "".join(f'saguaro_expert_{figure}_total{{rank="{row[0]}"}} {row[idx]}\n'
+                               for row in expert_rows)
         return out
 
     def v1_status(self) -> dict:
@@ -8641,6 +8694,10 @@ class Service:
                     book = (len(ids), last.get("reused") or 0, n)
                     t["prompt_ms"] += last.get("prompt_ms") or 0.0
                     t["decode_ms"] += last.get("decode_ms") or 0.0
+                    # P5 item 8 (SCHED-7): this request's expert hits / misses / bytes into the per-rank ledger.  No
+                    # request carries a rank until P5 item 4, so stat.rank is absent and it counts under rank 5 (the
+                    # default); once item 4 gives requests theirs, the same line counts each under its own rank.
+                    self.expert_counters.record_request(last, rank=getattr(stat, "rank", None))
                     fresh = getattr(self.engine, "last", None)
                     if fresh is not None and fresh is not before:      # the engine's clock for THIS request
                         timings = request_timings(len(ids), n, last)
@@ -9054,9 +9111,9 @@ class StreamJob:
                 if c is not None:                      # heartbeats: each reader writes its own
                     self._add(c)
         except EngineDied as e:
-            self._add({"error": {"type": "server_error", "message": f"{e}; the next request restarts it"}})
+            self._add(errors.envelope(errors.ENGINE_FAULT, f"{e}; the next request restarts it"))
         except Exception as e:  # noqa: BLE001 - the engine's ERR after the stream started, or anything else
-            self._add({"error": {"type": "server_error", "message": str(e)}})
+            self._add(errors.envelope(errors.ENGINE_FAULT, str(e)))
         finally:
             with self.cv:
                 self.done, self.ended = True, time.time()
@@ -9423,13 +9480,25 @@ def make_handler(svc: Service):
                                    "(SAGUARO_MAX_BODY_MIB raises the limit)")
             return self.rfile.read(length)
 
-        def _json(self, code, obj):
+        def _json(self, code, obj, retry_after=None):
             body = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
+            if retry_after:
+                self.send_header("Retry-After", str(retry_after))
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _err(self, kind, message, status=None, retry_after=None, **extra):
+            """The one way this handler answers an error (PLAN-p5-errors-envelope): serve/errors.py's envelope for
+            the closed set's kind, the kind's HTTP status - or the site's own where the kind's would not do (the
+            413 body limit, the 415 content type, the 501 disabled feature, the engine's SERR categories) - and the
+            kind's Retry-After when it carries one (ERR-7)."""
+            k = errors.kind_of(kind)
+            self._json(status if status is not None else errors.status_of(k),
+                       errors.envelope(k, message, **extra),
+                       retry_after=retry_after if retry_after is not None else errors.retry_after_of(k))
 
         def _who(self) -> str:
             """F6: the client behind this request, for the switch and unload log lines - its address, and its
@@ -9533,8 +9602,9 @@ def make_handler(svc: Service):
             except OSError:
                 cancel.set()                               # the client went away: stop the answer
                 return
-            out = ({"error": {"type": "server_error", "message": str(box["error"])}} if "error" in box
-                   else box["body"])
+            out = (errors.from_exception(box["error"], default=errors.ENGINE_FAULT) if "error" in box
+                   else box["body"])          # SCHED-11a: the status went with the headers; the error rides
+                                              # in the body as the ERR envelope (serve/errors.py)
             data = json.dumps(out, ensure_ascii=False).encode()
             self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n0\r\n\r\n")
             self.wfile.flush()
@@ -9542,8 +9612,8 @@ def make_handler(svc: Service):
         def _llamacpp_model(self, op: str):
             """llama.cpp's /models/load and /models/unload: Open WebUI's Models page (load / switch)."""
             if not getattr(svc, "model_management", False):
-                self._json(404, {"error": {"message": "model management is off (remove \"model_management\": false, or "
-                                                      "SAGUARO_MODEL_MANAGEMENT=1, turns it on)"}})
+                self._err(errors.NOT_FOUND, "model management is off (remove \"model_management\": false, or "
+                                            "SAGUARO_MODEL_MANAGEMENT=1, turns it on)")
                 return
             try:
                 body = json.loads(self._body().decode() or "{}")
@@ -9563,19 +9633,19 @@ def make_handler(svc: Service):
                 if not self._model_gate({"model": name}, "/models/load", plain=True, load=True):
                     return                            # (the answer went out: the swap, or a 409 saying why not)
             else:
-                self._json(404, {"error": {"message": "model not found"}})
+                self._err(errors.NOT_FOUND, "model not found")
                 return
             if op == "unload":
                 from serve import qfn_engine as QE          # (lazy, as everywhere else in this file)
                 try:
                     state = svc.unload()
                 except QE.EngineStuck as e:                 # the engine is still releasing GPU/RAM - on Windows a
-                    self._json(503, {"error": {"message": str(e)}})   #  child stuck in ExitProcess holds the card:
+                    self._err(errors.MODEL_LOADING, str(e))   #  child stuck in ExitProcess holds the card:
                     return                                  #  a 503 that says so, never a dropped connection
                 if state == "busy":
-                    self._json(409, {"error": {"message": "a request is running or waiting; unload when idle"}})
+                    self._err(errors.CONFLICT, "a request is running or waiting; unload when idle")
                 elif state == "unsupported":
-                    self._json(400, {"error": {"message": "this engine cannot unload"}})
+                    self._err(errors.INVALID_REQUEST, "this engine cannot unload")
                 else:
                     if state == "unloaded":
                         self._unload_log("Models page", name)
@@ -9585,12 +9655,12 @@ def make_handler(svc: Service):
                 self._json(200, {"model": name, "status": {"value": "loaded"}})
                 return
             if not svc.fifo.acquire(blocking=True):
-                self._json(503, {"error": {"message": "the engine has no free place to start"}})
+                self._err(errors.MODEL_LOADING, "the engine has no free place to start")
                 return
             try:
                 svc.ensure_engine()
             except Exception as e:  # noqa: BLE001 - the reason goes back to the caller
-                self._json(503, {"error": {"message": f"the engine did not start: {e}"}})
+                self._err(errors.MODEL_LOADING, f"the engine did not start: {e}")
                 return
             finally:
                 svc.fifo.release()
@@ -9601,13 +9671,13 @@ def make_handler(svc: Service):
             """Model management on, the API key given when one is set; `manage` (pull, delete, swap): without a key only
             from this PC - nobody else on the network may download or delete models."""
             if not getattr(svc, "model_management", False):
-                self._json(404, {"error": "model management is off (remove \"model_management\": false, or "
-                                          "SAGUARO_MODEL_MANAGEMENT=1, turns it on)"})
+                self._err(errors.NOT_FOUND, "model management is off (remove \"model_management\": false, or "
+                                            "SAGUARO_MODEL_MANAGEMENT=1, turns it on)")
                 return False
             if manage and not svc.api_key:
                 ip = self.client_address[0] if self.client_address else ""
                 if ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
-                    self._json(403, {"error": "set an API key to download, delete or switch models over the network"})
+                    self._err(errors.PERMISSION, "set an API key to download, delete or switch models over the network")
                     return False
             return True
 
@@ -9658,7 +9728,7 @@ def make_handler(svc: Service):
                     name = req.get("model") or req.get("name")
                     p = model_api.find_config(svc.models_root(), name)
                     if p is None:
-                        self._json(404, {"error": f"model '{name}' not found"})
+                        self._err(errors.NOT_FOUND, f"model '{name}' not found")
                         return
                     d = models.describe(p, svc.config_path)
                     plan = models.delete_plan(svc.models_root(), p) if req.get("verbose") else None
@@ -9677,25 +9747,25 @@ def make_handler(svc: Service):
             except RecursionError:                 # (R7: deeply nested JSON, as in do_POST; this path also runs
                 if self.answer_started:            #  under do_DELETE, outside that handler's try)
                     raise
-                self._json(400, {"error": "the request body is nested too deeply to read"})
+                self._err(errors.INVALID_REQUEST, "the request body is nested too deeply to read")
             except ValueError as e:
                 if self.answer_started:
                     raise
-                self._json(400, {"error": str(e)})
+                self._err(errors.INVALID_REQUEST, str(e))
             except QE.EngineStuck as e:                 # the engine is still releasing GPU/RAM - on Windows a
                 if self.answer_started:                 #  child stuck in ExitProcess holds the card: a 503 that
                     raise                              #  says so, never a dropped connection (as /models/unload's
-                self._json(503, {"error": str(e)})      #  own handler answers the unload behind keep_alive 0)
+                self._err(errors.MODEL_LOADING, str(e))      #  own handler answers the unload behind keep_alive 0)
 
         def _mapi_delete(self, req: dict):
             name = req.get("model") or req.get("name")
             try:
                 out = svc.delete_installed(name)
             except KeyError:
-                self._json(404, {"error": f"model '{name}' not found"})
+                self._err(errors.NOT_FOUND, f"model '{name}' not found")
                 return
             except (ValueError, OSError) as e:
-                self._json(409, {"error": str(e)})
+                self._err(errors.CONFLICT, str(e))
                 return
             self._json(200, {"status": "success", "freed": out["freed"]})
 
@@ -9706,7 +9776,7 @@ def make_handler(svc: Service):
                 pull = slot.current if slot.busy() and str(name or "").removesuffix(":latest").lower() == slot.current.id \
                     else slot.start(name, models.read(Path(svc.config_path)) if svc.config_path else None)
             except ValueError as e:
-                self._json(409 if slot.busy() else 400, {"error": str(e)})
+                self._err(errors.CONFLICT if slot.busy() else errors.INVALID_REQUEST, str(e))
                 return
             if req.get("detach"):                            # (the Models page: starts it, then polls /api/pull/status)
                 self._json(202, {"pull": pull.snapshot()})
@@ -9715,7 +9785,10 @@ def make_handler(svc: Service):
                 last = None
                 for last in model_pull.ndjson_events(pull, 1.0):
                     pass
-                self._json(200 if last and "error" not in last else 500, last or {"status": "success"})
+                if last and "error" in last:
+                    self._err(errors.ENGINE_FAULT, last["error"])   # (the pull failed: the ERR-9 envelope, 500)
+                else:
+                    self._json(200, last or {"status": "success"})
                 return
             self._ndjson_start()
             try:
@@ -9732,17 +9805,15 @@ def make_handler(svc: Service):
             self.end_headers()
             self.answer_started = True
 
-        def _refuse_model(self, path, name, code, message, plain=False, llamacpp=False):
+        def _refuse_model(self, path, name, code, message):
             """F11: one log line per refusal - the path it came by, the name the request gave, the code and the
-            reason, and who asked (as a switch's line does) - then the refusal itself, in the API's own error
-            shape (the Ollama /api's plain {"error": ...}, the chat routes' {"error": {type, message}}, and -
-            /models/load's unknown name - the llama.cpp endpoint's {"error": {"message": ...}}, the shape this
-            endpoint's own 404s have always been, so a client reading error.message does not break).  False:
-            the answer is sent and the request goes no further - it is never answered by the loaded model."""
+            reason, and who asked (as a switch's line does) - then the refusal itself: the one envelope of
+            serve/errors.py on every path (PLAN-p5-errors-envelope: the Ollama /api's plain-string error and
+            the llama.cpp endpoint's message-only error are gone - a client reads error.message on all of
+            them, as the envelope carries it).  404 -> ERR-5, 409 -> ERR-6.  False: the answer is sent and the
+            request goes no further - it is never answered by the loaded model."""
             print(f'[saguaro] model refusal: {path}: "{name}" -> {code} ({self._who()}): {message}', flush=True)
-            self._json(code, {"error": {"message": message}} if llamacpp
-                       else {"error": message} if plain
-                       else {"error": {"type": "invalid_request_error", "message": message}})
+            self._err(errors.CONFLICT if code == 409 else errors.NOT_FOUND, message)
             return False
 
         def _model_names_check(self, name):
@@ -9799,7 +9870,7 @@ def make_handler(svc: Service):
                 return self._refuse_model(
                     path, name, 404,
                     f"model '{name}' not found: no installed model has that name - this server runs {svc.model} "
-                    f"(loaded)", plain, llamacpp=True)
+                    f"(loaded)")
             # another installed model: the switch, or the 409 that says why this server cannot - every one naming
             # the loaded model (F11), and every refusal one log line
             loaded = run["file"] if run else svc.model
@@ -9808,19 +9879,19 @@ def make_handler(svc: Service):
                                           f"{hit['file']} is installed, but this server is pinned to {loaded}: a "
                                           "request cannot switch the model (the Models page's Switch still works; "
                                           'remove "pin_model": true, or pass no --pin-model, to let requests '
-                                          "switch)", plain)
+                                          "switch)")
             if svc.supervisor:
                 return self._refuse_model(path, name, 409,
                                           f"this server runs under {svc.supervisor}, which owns the model "
                                           f"switches: {hit['file']} is installed, but this server stays on "
                                           f"{svc.model} (loaded) - ask {svc.supervisor} for {hit['file']}, or "
-                                          "send a request for the loaded model", plain)
+                                          "send a request for the loaded model")
             if not plain and not getattr(svc, "load_by_name", False):
                 return self._refuse_model(path, name, 409,
                                           f"{hit['file']} is installed, but this server does not switch models by "
                                           f"request (load-by-name is off): it runs {svc.model} (loaded) and "
                                           'answers requests for it alone - turn "load_by_name": true on to switch '
-                                          "by name", plain)
+                                          "by name")
             if not self._mapi_gate(manage=True):
                 return False
             if not getattr(svc, "model_restart", None):
@@ -9828,11 +9899,11 @@ def make_handler(svc: Service):
                     return self._refuse_model(path, name, 409,
                                               f"{hit['file']} is installed, but this server was not started by "
                                               "saguaro.sh or START-SAGUARO.bat, so it cannot switch models itself "
-                                              f"(it runs {svc.model}): start it with that model", plain)
+                                              f"(it runs {svc.model}): start it with that model")
                 try:
                     svc.switch_model(hit["file"])
                 except ValueError as e:
-                    return self._refuse_model(path, name, 409, str(e), plain)
+                    return self._refuse_model(path, name, 409, str(e))
                 self._switch_log("Models page" if load else ("Ollama /api" if plain else "OpenAI load-by-name"),
                                  name, hit["file"])
             loading = model_api.public_name(Path(hit["file"])) + ":latest"
@@ -9848,22 +9919,10 @@ def make_handler(svc: Service):
                 self.end_headers()
                 self.wfile.write(body)
                 return False
-            if plain:
-                body = json.dumps({"error": f"loading model {shown}: Saguaro starts again with it (a big model "
-                                            "takes minutes); retry this request, GET /api/ps shows when it is "
-                                            "loaded",
-                                   "loading": loading}).encode()
-            else:
-                body = json.dumps({"error": {"type": "overloaded_error", "message":
-                                             f"loading model {shown}: Saguaro starts "
-                                             "again with it (a big model takes minutes); retry this request, GET "
-                                             "/v1/models shows when it is loaded"}}).encode()
-            self.send_response(503)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Retry-After", "30")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._err(errors.MODEL_LOADING,
+                      f"loading model {shown}: Saguaro starts again with it (a big model takes minutes); "
+                      f"retry this request, GET {'/api/ps' if plain else '/v1/models'} shows when it is loaded",
+                      retry_after=30, loading=loading)
             return False
 
         def _mapi_chat(self, kind: str, req: dict):
@@ -9881,7 +9940,7 @@ def make_handler(svc: Service):
                 if ka == 0:
                     state = svc.unload()
                     if state == "busy":
-                        self._json(409, {"error": "a request is running or waiting; unload when idle"})
+                        self._err(errors.CONFLICT, "a request is running or waiting; unload when idle")
                         return
                     if state == "unloaded":
                         self._unload_log("Ollama /api", name)
@@ -9892,7 +9951,7 @@ def make_handler(svc: Service):
                     try:
                         svc.ensure_engine()
                     except Exception as e:  # noqa: BLE001 - the reason goes back to the caller
-                        self._json(503, {"error": f"the engine did not start: {e}"})
+                        self._err(errors.MODEL_LOADING, f"the engine did not start: {e}")
                         return
                     finally:
                         svc.fifo.release()
@@ -9960,9 +10019,9 @@ def make_handler(svc: Service):
                 chunks.close()
             except EngineDied as e:
                 if self.answer_started:
-                    line({"error": f"{e}; the next request restarts it"})
+                    line(errors.envelope(errors.ENGINE_FAULT, f"{e}; the next request restarts it"))
                 else:
-                    self._json(503, {"error": f"{e}; the next request restarts it"})
+                    self._err(errors.MODEL_LOADING, f"{e}; the next request restarts it")
             finally:
                 if ka == 0:                                      # keep_alive 0: out of memory as soon as it is idle
                     threading.Thread(target=svc.unload, daemon=True).start()
@@ -9970,8 +10029,8 @@ def make_handler(svc: Service):
         def _models_sse(self):
             """llama.cpp's /models/sse: the Models page's live state, a snapshot every few seconds."""
             if not getattr(svc, "model_management", False):
-                self._json(404, {"error": {"message": "model management is off (remove \"model_management\": false, or "
-                                                      "SAGUARO_MODEL_MANAGEMENT=1, turns it on)"}})
+                self._err(errors.NOT_FOUND, "model management is off (remove \"model_management\": false, or "
+                                            "SAGUARO_MODEL_MANAGEMENT=1, turns it on)")
                 return
             if not self._authorized():
                 return
@@ -10033,7 +10092,7 @@ def make_handler(svc: Service):
                     if hmac.compare_digest(given.encode(), e["key"].encode()):
                         self._auth_key = e              #  priority and a name: _priority_header stamps them in)
                         return True
-            self._json(401, {"error": {"type": "authentication_error", "message": "missing or wrong API key"}})
+            self._err(errors.AUTHENTICATION, "missing or wrong API key")
             return False
 
         def _response_owner(self):
@@ -10088,7 +10147,7 @@ def make_handler(svc: Service):
             parts = self.path.split("?")[0].rstrip("/").removeprefix("/v1/responses/").split("/")
             query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
             if len(parts) > 2 or (len(parts) == 2 and (parts[1] != "input_items" or delete)):
-                return self._json(404, {"error": {"message": "not found"}})
+                return self._err(errors.NOT_FOUND, "not found")
             try:
                 owner = self._response_owner()
                 if delete:
@@ -10116,16 +10175,17 @@ def make_handler(svc: Service):
                 result = input_page(stored["input"], query) if len(parts) == 2 else stored["response"]
                 self._json(200, result)
             except KeyError:
-                self._json(404, {"error": {"type": "invalid_request_error", "message": "stored response not found"}})
+                self._err(errors.NOT_FOUND, "stored response not found")
             except (JobError, StoreBusy) as exc:
-                self._json(getattr(exc, "status", 503), {"error": {"type": "server_error", "message": str(exc)}})
+                st = getattr(exc, "status", 503)
+                self._err(_job_error_kind(st), str(exc), st)
             except ValueError as exc:
-                self._json(400, {"error": {"type": "invalid_request_error", "message": str(exc)}})
+                self._err(errors.INVALID_REQUEST, str(exc))
 
         def _response_cancel(self, path):
             parts = path.removeprefix("/v1/responses/").split("/")
             if len(parts) != 2 or parts[1] != "cancel" or "?" in self.path:
-                return self._json(404, {"error": {"message": "not found"}})
+                return self._err(errors.NOT_FOUND, "not found")
             owner = self._response_owner()
             try:
                 out = svc.response_jobs.cancel(owner, parts[0])
@@ -10133,7 +10193,7 @@ def make_handler(svc: Service):
                 try:
                     out = self._response_lookup(owner, parts[0])["response"]
                 except KeyError:
-                    return self._json(404, {"error": {"message": "background response not found"}})
+                    return self._err(errors.NOT_FOUND, "background response not found")
                 if not out.get("background"):
                     raise ValueError("only background responses can be cancelled")
             self._json(200, out)
@@ -10147,7 +10207,7 @@ def make_handler(svc: Service):
                 if self._authorized():
                     self._mapi_post("/api/delete")
             elif self._authorized():
-                self._json(404, {"error": {"message": "not found"}})
+                self._err(errors.NOT_FOUND, "not found")
 
         def do_GET(self):
             path = self.path.split("?")[0].rstrip("/")
@@ -10166,7 +10226,7 @@ def make_handler(svc: Service):
                 name = path[len("/fonts/"):]
                 f = ROOT / "serve" / "web" / "fonts" / name
                 if "/" in name or "\\" in name or not name.endswith(".woff2") or not f.is_file():
-                    self._json(404, {"error": {"message": "not found"}})
+                    self._err(errors.NOT_FOUND, "not found")
                     return
                 body = f.read_bytes()
                 self.send_response(200)
@@ -10194,7 +10254,7 @@ def make_handler(svc: Service):
                 f = ROOT / "serve" / "web" / name
                 ext = os.path.splitext(name)[1]
                 if "/" in name or "\\" in name or ext not in types or not f.is_file():
-                    self._json(404, {"error": {"message": "not found"}})
+                    self._err(errors.NOT_FOUND, "not found")
                     return
                 body = f.read_bytes()
                 self.send_response(200)
@@ -10383,7 +10443,7 @@ def make_handler(svc: Service):
                 if self._authorized():
                     self._job_get()
             else:
-                self._json(404, {"error": {"message": "not found"}})
+                self._err(errors.NOT_FOUND, "not found")
 
         def _foreign_page(self) -> bool:
             """A browser page on another site (its Origin neither this server nor in cors_origins): it can post a
@@ -10392,33 +10452,29 @@ def make_handler(svc: Service):
             origin = self.headers.get("Origin")
             if not origin or origin.split("://", 1)[-1] == self.headers.get("Host", "") or self._cors_allow():
                 return False
-            self._json(403, {"error": {"type": "permission_error", "message": "requests from other web pages are "
-                                       "refused (the config's cors_origins lists the pages allowed)"}})
+            self._err(errors.PERMISSION, "requests from other web pages are refused (the config's cors_origins "
+                                         "lists the pages allowed)")
             return True
 
-        def _fail(self, code, kind, message):
-            """An error as JSON, while nothing was sent; once an answer has begun (a stream), only the log has it."""
+        def _fail(self, kind, message, status=None):
+            """An error as JSON, while nothing was sent; once an answer has begun (a stream), only the log has it.
+            The body is serve/errors.py's envelope for the kind (PLAN-p5-errors-envelope)."""
             if self.answer_started:
                 print(f"[saguaro] request failed mid-answer: {message}", file=sys.stderr, flush=True)
                 self.close_connection = True
                 return
-            self._json(code, {"error": {"type": kind, "message": message}})
+            self._err(kind, message, status)
 
         def _shutdown_503(self, message):
             """The server is stopping (PLAN-shutdown-inflight): a request its stop cut - or one still waiting - gets
             a 503 that says so, with a Retry-After the client may honour against the next start.  Never a 400:
-            nothing was wrong with the request.  Once an answer has begun (a stream), only the log has it, as _fail."""
+            nothing was wrong with the request.  Once an answer has begun (a stream), only the log has it, as _fail.
+            The body is the ERR-7 envelope (serve/errors.py)."""
             if self.answer_started:
                 print(f"[saguaro] request ended by the stop: {message}", file=sys.stderr, flush=True)
                 self.close_connection = True
                 return
-            body = json.dumps({"error": {"type": "server_error", "message": message}}).encode()
-            self.send_response(503)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Retry-After", "5")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._err(errors.MODEL_LOADING, message, retry_after=5)
 
         def do_POST(self):
             if not self._authorized() or self._foreign_page():
@@ -10454,11 +10510,11 @@ def make_handler(svc: Service):
                                                "/api/models/switch", "/api/models/delete", "/api/models/leftovers",
                                                "/api/context", "/api/turbo", "/api/pull", "/api/delete"):
                     self._body()
-                    self._json(409, {"error": {"type": "invalid_request_error", "message":
-                                 f"this server runs under {svc.supervisor}, which starts, stops and switches the "
-                                 f"models and owns their configs: {path} would restart this server, move it or "
-                                 f"rewrite a config it owns, so it is refused here - make that change in "
-                                 f"{svc.supervisor}, not through this server"}})
+                    self._err(errors.CONFLICT,
+                              f"this server runs under {svc.supervisor}, which starts, stops and switches the "
+                              f"models and owns their configs: {path} would restart this server, move it or "
+                              f"rewrite a config it owns, so it is refused here - make that change in "
+                              f"{svc.supervisor}, not through this server")
                     return
                 if path == "/api/context":
                     self._context()
@@ -10478,11 +10534,10 @@ def make_handler(svc: Service):
                         out = svc.set_conv_priority(cid, req.get("priority") if isinstance(req, dict) else None,
                                                     ceiling=ceiling, key_label=label)
                     except (TypeError, ValueError) as e:
-                        self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                        self._err(errors.INVALID_REQUEST, str(e))
                         return
                     if out is None:
-                        self._json(404, {"error": {"type": "invalid_request_error",
-                                                   "message": f"no conversation {cid} in the cache"}})
+                        self._err(errors.NOT_FOUND, f"no conversation {cid} in the cache")
                         return
                     self._json(200, out)
                     return
@@ -10500,7 +10555,7 @@ def make_handler(svc: Service):
                         req = json.loads(body or b"{}")
                         out = svc.set_think_budget(req.get("budget") if isinstance(req, dict) else None)
                     except (TypeError, ValueError, OSError) as e:
-                        self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                        self._err(errors.INVALID_REQUEST, str(e))
                         return
                     self._json(200, out)
                     return
@@ -10522,7 +10577,7 @@ def make_handler(svc: Service):
                     if not self._own_page("the savings can be reset"):
                         return
                     if svc.savings is None:
-                        self._json(400, {"error": {"type": "invalid_request_error", "message": "nothing is counted here"}})
+                        self._err(errors.INVALID_REQUEST, "nothing is counted here")
                         return
                     svc.savings.reset()
                     self._json(200, svc.savings.report())
@@ -10541,7 +10596,7 @@ def make_handler(svc: Service):
                             raise ValueError("the request body must be a JSON object")
                         svc.savings.set_price(req.get("model"), req.get("price"))
                     except (TypeError, ValueError) as e:
-                        self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                        self._err(errors.INVALID_REQUEST, str(e))
                         return
                     self._json(200, svc.savings.report())
                     return
@@ -10561,7 +10616,7 @@ def make_handler(svc: Service):
                             raise ValueError('the request body must be {"live": true} or {"live": false}')
                         svc.savings.set_live(req["live"])
                     except (TypeError, ValueError) as e:
-                        self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                        self._err(errors.INVALID_REQUEST, str(e))
                         return
                     self._json(200, svc.savings.report())
                     return
@@ -10581,13 +10636,7 @@ def make_handler(svc: Service):
                     # a context change is reloading the model, or Saguaro is updating: say so, and when to try again
                     why = ("Saguaro is updating and starts again in a few minutes" if svc.updater.busy() else
                            "the model is reloading with a new context size; try again in a minute")
-                    body = json.dumps({"error": {"type": "overloaded_error", "message": why}}).encode()
-                    self.send_response(503)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Retry-After", "30")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
+                    self._err(errors.MODEL_LOADING, why, retry_after=30)
                     return
                 if path in ("/v1/chat/completions", "/v1/responses", "/v1/messages") and not self._model_gate(req, path):
                     return                                 # (F11: the answer went out - a switch started, or the
@@ -10602,19 +10651,25 @@ def make_handler(svc: Service):
                 elif path == "/v1/messages":
                     self._anthropic(req)
                 else:
-                    self._json(404, {"error": {"message": "not found"}})
+                    self._err(errors.NOT_FOUND, "not found")
             except BadBody as e:
-                self._fail(e.status, "invalid_request_error", str(e))
+                self._fail(errors.INVALID_REQUEST, str(e), e.status)
             except RecursionError:
                 # (R7: a body - or a tool-call argument string - nested past Python's recursion depth makes
                 #  json.loads raise this: a 400 like any other malformed body, not a traceback in the log
                 #  and a connection dropped without an answer)
-                self._fail(400, "invalid_request_error", "the request body is nested too deeply to read")
+                self._fail(errors.INVALID_REQUEST, "the request body is nested too deeply to read")
             except (JobError, StoreBusy) as e:
-                self._fail(getattr(e, "status", 503), "server_error", str(e))
+                st = getattr(e, "status", 503)
+                self._fail(_job_error_kind(st), str(e), st)
             except ValueError as e:                          # (a ContextOverflow with its code: #432)
                 if self.answer_started:
-                    self._fail(400, "invalid_request_error", str(e))
+                    self._fail(errors.INVALID_REQUEST, str(e))
+                elif _memory_refusal(e):
+                    # (D-038 / MEM-9, Ken 12-15/16: the engine's memory refusal - no VRAM / no RAM left - is never
+                    #  the request's: the engine goes on and the client may try again, so it is the retryable ERR-7
+                    #  503, never a 400.  tools/lint/err_lint.py keeps the kinds off the client-error side.)
+                    self._fail(errors.MODEL_LOADING, str(e))
                 elif svc.stopping and not isinstance(e, ContextOverflow):
                     # (PLAN-shutdown-inflight: the server's stop ended this request - its engine pipe closed under
                     #  it, or the engine's last word came with the STOP/QUIT: a 503 the client may retry, and the
@@ -10622,7 +10677,7 @@ def make_handler(svc: Service):
                     print(f"[saguaro] a request ended by the stop ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
                     self._shutdown_503(svc.stop_why or "the server is shutting down")
                 else:
-                    self._json(400, error_body(e))
+                    self._json(400, errors.from_exception(e))
             except EngineDied as e:
                 if svc.stopping:
                     # (the server's own stop cut it - EngineStopped - or its engine pipe closed under it: a 503 that
@@ -10630,11 +10685,11 @@ def make_handler(svc: Service):
                     #  for here there is no next request)
                     self._shutdown_503(str(e))
                 else:
-                    self._fail(503, "server_error", f"{e}; the next request restarts it")
+                    self._fail(errors.MODEL_LOADING, f"{e}; the next request restarts it")
             except (KeyError, TypeError, AttributeError, IndexError) as e:
                 # a field of the wrong shape (Strata: a 400 with the traceback in the log, not a dropped connection)
                 traceback.print_exc()
-                self._fail(400, "invalid_request_error", f"malformed request ({type(e).__name__}: {e})")
+                self._fail(errors.INVALID_REQUEST, f"malformed request ({type(e).__name__}: {e})")
 
         def _slot_file(self, slot_id: str):
             """POST /slots/<0|auto>?action=save|restore {"filename": NAME} - llama-server's disk-session API (the
@@ -10648,55 +10703,56 @@ def make_handler(svc: Service):
             feature is off by default."""
             from serve import qfn_engine as QE
 
-            def error(code, kind, message):
-                self._json(code, {"error": {"type": kind, "message": message}})
+            def error(kind, message, status=None):
+                self._err(kind, message, status)
 
             action = (parse_qs(urlsplit(self.path).query).get("action") or [""])[0]
             try:
                 req = json.loads(self._body() or b"{}")
             except ValueError:
-                error(400, "invalid_request_error", "the request body must be a JSON object")
+                error(errors.INVALID_REQUEST, "the request body must be a JSON object")
                 return
             if not isinstance(req, dict):
-                error(400, "invalid_request_error", "the request body must be a JSON object")
+                error(errors.INVALID_REQUEST, "the request body must be a JSON object")
                 return
             if not svc.slot_save_path:
-                error(501, "invalid_request_error",
-                      "slot save/restore is disabled (start the server with --slot-save-path DIR)")
+                error(errors.INVALID_REQUEST,
+                      "slot save/restore is disabled (start the server with --slot-save-path DIR)", 501)
                 return
             if not hasattr(svc.engine, "session_file"):
-                error(501, "invalid_request_error",
-                      "slot save/restore is not available with this engine (only the QFN engine writes session files)")
+                error(errors.INVALID_REQUEST,
+                      "slot save/restore is not available with this engine (only the QFN engine writes session files)",
+                      501)
                 return
             if int(getattr(svc.engine, "batch", 0) or 0):
-                error(501, "invalid_request_error",
-                      'slot save/restore is not available with parallel requests ("parallel" / --batch)')
+                error(errors.INVALID_REQUEST,
+                      'slot save/restore is not available with parallel requests ("parallel" / --batch)', 501)
                 return
             if slot_id not in ("0", "auto"):
-                error(400, "invalid_request_error", "this server has one slot: 0")
+                error(errors.INVALID_REQUEST, "this server has one slot: 0")
                 return
             if action not in ("save", "restore"):
-                error(400, "invalid_request_error", "action must be save or restore")
+                error(errors.INVALID_REQUEST, "action must be save or restore")
                 return
             why = slot_filename_problem(req.get("filename"))
             if why:
-                error(400, "invalid_request_error", why)
+                error(errors.INVALID_REQUEST, why)
                 return
             filename = req["filename"]
             path = os.path.join(svc.slot_save_path, filename)
             if action == "restore" and not os.path.isfile(path):
-                error(404, "invalid_request_error", f"no session file {filename}")
+                error(errors.NOT_FOUND, f"no session file {filename}")
                 return
             if not svc.fifo.acquire(timeout=SLOT_FILE_WAIT_S):
-                error(503, "server_error", "a request is still running; try again when it has finished")
+                error(errors.MODEL_LOADING, "a request is still running; try again when it has finished")
                 return
             try:
                 if hasattr(svc.engine, "alive") and not svc.engine.alive():
                     # ended between requests (an idle unload, /models/unload - Service.unload closes the engine
                     # holding this FIFO, so never mid-exchange): the driver's write would meet proc = None, so
                     # answer the dead engine's 503 instead - the next request starts the engine again
-                    out = (503, {"error": {"type": "server_error",
-                                           "message": "the engine is not running; the next request restarts it"}})
+                    out = (503, errors.envelope(errors.MODEL_LOADING,
+                                                "the engine is not running; the next request restarts it"))
                 else:
                     r = svc.engine.session_file(action, path)
                     out = ((200, {"id_slot": 0, "filename": filename, "n_saved": r["tokens"], "n_written": r["bytes"],
@@ -10704,14 +10760,17 @@ def make_handler(svc: Service):
                            (200, {"id_slot": 0, "filename": filename, "n_restored": r["tokens"], "n_read": r["bytes"],
                                   "timings": {"restore_ms": r["ms"]}}))
             except QE.SessionRefused as e:                 # the engine refused or failed the file and is still in step
-                body = error_body(e, "invalid_request_error" if e.status < 500 else "server_error")
-                if e.published:
-                    body["error"]["published"] = True
+                #  the engine's SERR category to the closed set: invalid -> ERR-2, storage -> ERR-11 (507),
+                #  io -> ERR-11 (500); memory (503) travels as ERR-7 - the set's only retryable non-deadline
+                #  503 (REPORT-p5-errors-envelope.md's open question: the SPEC has no kind of its own for it)
+                k = {"invalid": errors.INVALID_REQUEST, "storage": errors.STORAGE_FULL,
+                     "memory": errors.MODEL_LOADING, "io": errors.STORAGE_ERROR}[e.kind]
+                body = errors.envelope(k, e, published=True) if e.published else errors.envelope(k, e)
                 out = (e.status, body)
             except (QE.EngineDied, EngineDied) as e:
-                out = (503, {"error": {"type": "server_error", "message": f"{e}; the next request restarts it"}})
+                out = (503, errors.envelope(errors.MODEL_LOADING, f"{e}; the next request restarts it"))
             except ValueError as e:
-                out = (400, error_body(e))
+                out = (400, errors.from_exception(e))
             finally:
                 svc.fifo.release()
             self._json(out[0], out[1])
@@ -10726,9 +10785,8 @@ def make_handler(svc: Service):
             idle policy and its session folder on its cap; there is no wire command from here to force either).
             A body, if the client sends one, is read and set aside: the call takes no fields."""
             if os.environ.get("SAGUARO_CACHE_CLEAR_API") != "1":
-                self._json(501, {"error": {"type": "invalid_request_error",
-                                           "message": "the cache clear API is disabled "
-                                                      "(set SAGUARO_CACHE_CLEAR_API=1 to enable it)"}})
+                self._err(errors.INVALID_REQUEST,
+                          "the cache clear API is disabled (set SAGUARO_CACHE_CLEAR_API=1 to enable it)", 501)
                 return
             self._body()
             self._json(200, svc.clear_conversation_cache())
@@ -10736,10 +10794,10 @@ def make_handler(svc: Service):
         def _props(self):
             model = parse_qs(urlsplit(self.path).query).get("model", [svc.model])[0]
             if model_api.name_key(model) not in {model_api.name_key(n) for n in svc.model_names()}:
-                self._json(404, {"error": {"message": "model not found"}})   # (F11: the loaded model's own names)
+                self._err(errors.NOT_FOUND, "model not found")   # (F11: the loaded model's own names)
                 return
             if hasattr(svc.engine, "alive") and not svc.engine.alive() and not svc.unloaded:
-                self._json(503, {"error": {"message": "the engine is not running"}})
+                self._err(errors.MODEL_LOADING, "the engine is not running")
                 return
             defaults = {**svc.sampling_defaults, **svc.shared}
             names = {"repetition_penalty": "repeat_penalty", "penalty_last_n": "repeat_last_n"}
@@ -10763,11 +10821,11 @@ def make_handler(svc: Service):
             server grants only to the config's cors_origins and only on /v1/*) and no foreign Origin: a web page
             elsewhere must not change settings or run tools."""
             if not self.headers.get("Content-Type", "").startswith("application/json"):
-                self._json(415, {"error": {"message": "send application/json"}})
+                self._err(errors.INVALID_REQUEST, "send application/json", 415)
                 return False
             origin = self.headers.get("Origin")
             if origin and origin.split("://", 1)[-1] != self.headers.get("Host", ""):
-                self._json(403, {"error": {"message": f"{what} only from Saguaro's own page"}})
+                self._err(errors.PERMISSION, f"{what} only from Saguaro's own page")
                 return False
             return True
 
@@ -10816,7 +10874,7 @@ def make_handler(svc: Service):
                 n = int(req.get("max_context")) if isinstance(req, dict) else 0
                 reload = svc.set_context(n)
             except (TypeError, ValueError) as e:
-                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                self._err(errors.INVALID_REQUEST, str(e))
                 return
             self._json(202, {"reload": reload})
 
@@ -10830,7 +10888,7 @@ def make_handler(svc: Service):
                 n = int(req.get("port")) if isinstance(req, dict) else 0
                 out = svc.set_port(n)
             except (TypeError, ValueError, OSError) as e:
-                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                self._err(errors.INVALID_REQUEST, str(e))
                 return
             self._json(202, out)
 
@@ -10852,7 +10910,7 @@ def make_handler(svc: Service):
                 if "priority_idle_s" in req:
                     out.update(svc.set_priority_idle(req.get("priority_idle_s")))
             except (TypeError, ValueError, OSError) as e:
-                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                self._err(errors.INVALID_REQUEST, str(e))
                 return
             self._json(200, out)
 
@@ -10876,7 +10934,7 @@ def make_handler(svc: Service):
                 else:
                     out = svc.model_settings(req.get("file"), req.get("settings") or {}, bool(req.get("dry_run")))
             except (TypeError, ValueError, OSError) as e:
-                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                self._err(errors.INVALID_REQUEST, str(e))
                 return
             self._json(200 if what in ("delete", "leftovers") and not out.get("deleting")
                        or (what == "settings" and req.get("dry_run")) else 202, out)
@@ -10892,7 +10950,7 @@ def make_handler(svc: Service):
                     raise ValueError('send {"on": true} or {"on": false}')
                 out = svc.set_turbo(req["on"])
             except (TypeError, ValueError, OSError) as e:
-                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                self._err(errors.INVALID_REQUEST, str(e))
                 return
             self._json(202 if out.get("restarting_now") else 200, out)
 
@@ -10910,7 +10968,7 @@ def make_handler(svc: Service):
                     raise ValueError('send {"turbo": {"drop": N, "skip": "off"|"ssd"|"ram"}} or {"turbo": null}')
                 out = svc.set_turbo_default(req.get("turbo"))
             except (TypeError, ValueError, OSError) as e:
-                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                self._err(errors.INVALID_REQUEST, str(e))
                 return
             print("[saguaro] live Turbo for this model: "
                   + (f"drop {out['drop']}, skip {out['skip']}" if out else "off")
@@ -10925,7 +10983,7 @@ def make_handler(svc: Service):
             try:
                 state = svc.updater.start(svc)
             except ValueError as e:
-                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                self._err(errors.INVALID_REQUEST, str(e))
                 return
             self._json(202, {"update": state})
 
@@ -10938,7 +10996,7 @@ def make_handler(svc: Service):
                 req = json.loads(body or b"{}")
                 shared = svc.set_shared(req.get("defaults") if isinstance(req, dict) else None)
             except ValueError as e:
-                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                self._err(errors.INVALID_REQUEST, str(e))
                 return
             print("[saguaro] other apps now use the Chat settings: " + ", ".join(f"{k}={v}" for k, v in shared.items())
                   if shared else "[saguaro] other apps use their own settings again", flush=True)
@@ -10974,8 +11032,7 @@ def make_handler(svc: Service):
                         raise ValueError("input must be a string or array of input items")
                     req = {**req, "input": stored["input"] + stored["response"]["output"] + added}
             except KeyError:
-                return self._json(404, {"error": {"type": "invalid_request_error",
-                                                 "message": "previous_response_id: stored response not found"}})
+                return self._err(errors.NOT_FOUND, "previous_response_id: stored response not found")
             sampling = normalize_request(req)
             validation = sampling.pop("_response_validation")
             history = input_items(req["input"]) if req.get("store") else None
@@ -11018,7 +11075,7 @@ def make_handler(svc: Service):
             except OSError:
                 cancel.set()
                 if not self.answer_started:
-                    self._json(500, {"error": {"type": "server_error", "message": "could not prepare the response"}})
+                    self._err(errors.ENGINE_FAULT, "could not prepare the response")
             finally:
                 events.close()
 
@@ -11124,10 +11181,10 @@ def make_handler(svc: Service):
             except EngineDied as e:                          # mid-stream: say so, then end the stream properly
                 # (PLAN-shutdown-inflight: the server's stop cut it - no "the next request restarts it" for that)
                 why = str(e) if svc.stopping else f"{e}; the next request restarts it"
-                err = {"error": {"type": "server_error", "message": why}}
+                err = errors.envelope(errors.ENGINE_FAULT, why)
                 self.wfile.write(b"data: " + json.dumps(err).encode() + b"\n\ndata: [DONE]\n\n")
             except ValueError as e:                          # the engine's ERR after the stream started: the
-                err = {"error": {"type": "server_error", "message": str(e)}}   # headers are sent, so no 400 now
+                err = errors.envelope(errors.ENGINE_FAULT, str(e))   # headers are sent, so no 400 now
                 self.wfile.write(b"data: " + json.dumps(err).encode() + b"\n\ndata: [DONE]\n\n")
 
         def _stream_job(self, job: StreamJob, n: int):
@@ -11155,7 +11212,7 @@ def make_handler(svc: Service):
             q = parse_qs(urlsplit(self.path).query)
             job = JOBS.get(q.get("id", [""])[0])
             if job is None:
-                self._json(404, {"error": {"message": "no such answer (finished more than 15 minutes ago?)"}})
+                self._err(errors.NOT_FOUND, "no such answer (finished more than 15 minutes ago?)")
                 return
             try:
                 start = max(0, int(q.get("from", ["0"])[0]))
@@ -11676,9 +11733,10 @@ def start_again(state: LoadState) -> dict:
 
 def make_loading_handler(state: LoadState):
     """The service that answers on the port from the first second of every start (issue #20 phase 1): the page
-    (index, web/*, fonts) and /health while the engine loads, and everything the engine would answer says
-    503 {"error": "the model is loading"} with Retry-After: 5 - requests may not wait unbounded.  The API key, when
-    configured, is checked on everything the real handler checks it on; /health and the page's files stay open."""
+    (index, web/*, fonts) and /health while the engine loads, and everything the engine would answer says the
+    ERR-7 envelope of serve/errors.py ("the model is loading") with Retry-After: 5 - requests may not wait
+    unbounded.  The API key, when configured, is checked on everything the real handler checks it on; /health and
+    the page's files stay open."""
 
     class LoadingHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"                       # as the real handler: an answer ends the connection
@@ -11697,6 +11755,14 @@ def make_loading_handler(state: LoadState):
             self.end_headers()
             self.wfile.write(body)
 
+        def _err(self, kind, message, status=None, retry_after=None, **extra):
+            """The one way this handler answers an error, as the real handler's: serve/errors.py's envelope for
+            the closed set's kind, the kind's status, the kind's Retry-After (PLAN-p5-errors-envelope)."""
+            k = errors.kind_of(kind)
+            self._json(status if status is not None else errors.status_of(k),
+                       errors.envelope(k, message, **extra),
+                       retry_after=retry_after if retry_after is not None else errors.retry_after_of(k))
+
         def _authorized(self) -> bool:                      # (the real handler's check, against the config's key)
             if not state.api_key:
                 return True
@@ -11705,18 +11771,17 @@ def make_loading_handler(state: LoadState):
             if given and any(hmac.compare_digest(given.encode(), e["key"].encode())
                              for e in key_entries(state.api_key)):
                 return True
-            self._json(401, {"error": {"type": "authentication_error", "message": "missing or wrong API key"}})
+            self._err(errors.AUTHENTICATION, "missing or wrong API key")
             return False
 
         def _loading(self):
-            self._json(503, {"error": "the model is loading"}, retry_after=5)
+            self._err(errors.MODEL_LOADING, "the model is loading")
 
         def _foreign_page(self) -> bool:                    # (the real handler's CSRF check, without cors_origins:
             origin = self.headers.get("Origin")             #  there is no config to read them from yet)
             if not origin or origin.split("://", 1)[-1] == self.headers.get("Host", ""):
                 return False
-            self._json(403, {"error": {"type": "permission_error",
-                                       "message": "requests from other web pages are refused"}})
+            self._err(errors.PERMISSION, "requests from other web pages are refused")
             return True
 
         def _static(self, path) -> bool:
@@ -11739,14 +11804,14 @@ def make_loading_handler(state: LoadState):
                 ext = os.path.splitext(name)[1]
                 f = ROOT / "serve" / "web" / name
                 if "/" in name or "\\" in name or ext not in types or not f.is_file():
-                    self._json(404, {"error": {"message": "not found"}})
+                    self._err(errors.NOT_FOUND, "not found")
                     return True
                 body, ctype = f.read_bytes(), types[ext]
             elif path.startswith("/fonts/"):
                 name = path[len("/fonts/"):]
                 f = ROOT / "serve" / "web" / "fonts" / name
                 if "/" in name or "\\" in name or not name.endswith(".woff2") or not f.is_file():
-                    self._json(404, {"error": {"message": "not found"}})
+                    self._err(errors.NOT_FOUND, "not found")
                     return True
                 body, ctype = f.read_bytes(), "font/woff2"
             else:
@@ -11788,20 +11853,19 @@ def make_loading_handler(state: LoadState):
                     try:
                         lg = start_last_good(state)
                     except ValueError as e:
-                        self._json(409, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                        self._err(errors.CONFLICT, str(e))
                         return
                     self._json(200, {"starting": lg["config"]})
                 return
             if path == "/api/load-again":                   # (the crash page's "load again": start this config over)
                 if self._authorized() and not self._foreign_page():
                     if state.status != "failed":
-                        self._json(409, {"error": {"type": "invalid_request_error",
-                                                   "message": "nothing failed to load again"}})
+                        self._err(errors.CONFLICT, "nothing failed to load again")
                         return
                     try:
                         out = start_again(state)
                     except ValueError as e:
-                        self._json(409, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                        self._err(errors.CONFLICT, str(e))
                         return
                     self._json(200, {"starting": out["config"]})
                 return
@@ -11809,10 +11873,9 @@ def make_loading_handler(state: LoadState):
                 # (P125m: the chat API keeps answering through a switch, and names the model it is waiting for -
                 #  the same words the running server uses when a request names another installed model)
                 if self._authorized():
-                    self._json(503, {"error": {"type": "model_not_loaded",
-                                               "message": f"loading model {state.model}: Saguaro switched to it and "
-                                                          "answers once the load is done (GET /v1/models shows when)"},
-                                     "loading": state.model}, retry_after=5)
+                    self._err(errors.MODEL_LOADING,
+                              f"loading model {state.model}: Saguaro switched to it and answers once the load is "
+                              f"done (GET /v1/models shows when)", loading=state.model)
                 return
             if self._authorized():
                 self._loading()
