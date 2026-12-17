@@ -208,6 +208,7 @@ from serve.response_store import StoreBusy  # noqa: E402
 from serve.update import RESTART_EXIT, Updater, engine_stale_note  # noqa: E402
 import config_names  # noqa: E402  (tools/) the config name family: saguaro-<model>.json, the old maya- one found too
 import maya_quants  # noqa: E402  (tools/) the quants' names users see (the model first: "GLM-5.3 · Maya-S")
+import settings_schema  # noqa: E402  (tools/) the user-settings schema and the old-form mapping (1.4 P6)
 from saguaro_version import installed_version  # noqa: E402  the one place the VERSION line is read
 
 SAGUARO_VERSION = installed_version(ROOT)     # Saguaro's release: /health, the dashboard's About and the report print
@@ -12729,6 +12730,12 @@ def main() -> int:
         _srv_log = str(cfg.get("log") or "")
     if _srv_log.strip().lower() not in ("", "0", "off", "no", "false", "none"):
         tee_server_log(_srv_log)
+    # (1.4 P6: an old flag / config key still works - the one start line, in the log too, names the
+    #  settings key that replaces it.  flags=False when saguaro.py spawned this server with
+    #  --parent-pipe: the parent passes --port/--host/--api-key/--gpu, the user typed none of them;
+    #  the config's own keys get their line here whatever the start)
+    if note := settings_schema.deprecation_note(sys.argv, cfg, flags="--parent-pipe" not in sys.argv):
+        print(note, flush=True)
     if a.gpu is not None:
         cfg["gpu"] = int(a.gpu) if a.gpu.strip().isdigit() else a.gpu
     a.host = a.host or cfg.get("host") or "127.0.0.1"   # issue #26: the run scripts pass no --host, the config can

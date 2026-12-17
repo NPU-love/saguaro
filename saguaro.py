@@ -97,6 +97,7 @@ from setup import ask, fail, ok, run, say, step, warn  # noqa: E402
 from saguaro_version import RELEASE_TAG, installed_version, saguaro_version  # noqa: E402  the version text: the banner's and the
 #  dashboard's About, one function (saguaro_version); the VERSION line --bench's header and /health print (installed_version)
 import config_names as CN  # noqa: E402  the run configs' name family (saguaro-<model>.json; maya-<model>.json found too)
+import settings_schema  # noqa: E402  the user-settings schema and the old-form mapping (1.4 P6): the one line for old flags
 import data_folders as DF  # noqa: E402  the data folder beside the project: saguaro-data, else Saguaro-data, else
 #  Maya-data, else saguaro-data (the one rule; default_models_dir / models_folder, the Models page, qwen4_dayone)
 import maya_import as MI  # noqa: E402  --import-model: model files downloaded some other way, found by size + sha256
@@ -15556,6 +15557,10 @@ def main() -> int:
         say("Starting through ./saguaro.sh, which runs Saguaro with its own Python environment (.venv) ...")
         sys.stdout.flush()
         os.execve("/bin/sh", ["/bin/sh", str(HERE / "saguaro.sh"), *sys.argv[1:]], dict(os.environ, SAGUARO_SH="1"))
+    # (1.4 P6: an old flag still works - the one line names the settings key that replaces it
+    #  (config/settings.toml, docs/SETTINGS.md); the config's own keys get their line from the server)
+    if note := settings_schema.deprecation_note(sys.argv, None):
+        say(note)
     if len(a.config_paths) > 1 and not a.update:
         warn(f"--config repeats only with --update (the configs a supervisor names); this run uses the first: "
              f"{a.config_paths[0]}")                        # (L6: without --update the old single --config took the
