@@ -106,7 +106,8 @@ def normalize_request(req):
     allowed = {"model", "input", "instructions", "tools", "tool_choice", "parallel_tool_calls", "reasoning",
                "max_output_tokens", "temperature", "top_p", "stream", "store", "metadata", "previous_response_id",
                "background", "text", "truncation", "include", "service_tier", "prompt_cache_key", "client_metadata",
-               "top_logprobs", "turbo", "priority"}   # "priority": the queue level (R122; "service_tier" is not it)
+               "top_logprobs", "turbo", "priority",   # "priority": the queue level (R122; "service_tier" is not it)
+               "rank"}   # "rank": the request's rank 0-9 (P5 item 4, SCHED-4; checked + capped by check_request)
     for key in req:
         if key not in allowed:
             raise ValueError(f"unsupported Responses parameter: {key}")
@@ -268,7 +269,8 @@ def normalize_request(req):
         messages = with_system_note(messages, instruction)
     normalized = {k: req[k] for k in ("temperature", "top_p", "reasoning", "stream", "parallel_tool_calls",
                                       "turbo",     # live Turbo (PLAN-turbo-live): checked with the rest (check_request)
-                                      "priority")   # the queue level (R122): checked by check_request
+                                      "priority",   # the queue level (R122): checked by check_request
+                                      "rank")       # the request's rank (P5 item 4): checked + capped by check_request
                   if k in req}
     normalized.update(messages=messages, tools=tools, tool_choice=choice, _response_validation=validation)
     if "max_output_tokens" in req:

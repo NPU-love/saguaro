@@ -480,6 +480,9 @@ std::vector<uint8_t> encode_gen_impl(const Gen& m) {
     Json o = jmk_obj();
     std::vector<uint8_t> payload;
         o.obj.push_back(std::pair<std::string, Json>{"max_new", jmk_i((int64_t) m.max_new)});
+    if (m.rank) {
+        o.obj.push_back(std::pair<std::string, Json>{"rank", jmk_i((int64_t) *m.rank)});
+    }
     if (m.sampling) {
         {
         Json ko = jmk_obj();
@@ -506,6 +509,13 @@ Gen decode_gen_impl(const std::vector<uint8_t>& frame) {
         m.max_new = jnum(v, "max_new");
     }
     {
+        const Json* p = jget(o, "rank");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.rank = jnum(v, "rank");
+        }
+    }
+    {
         const Json* p = jget(o, "sampling");
         if (p != nullptr) {
             const Json& v = *p;
@@ -530,6 +540,9 @@ std::vector<uint8_t> encode_geni_impl(const Geni& m) {
     Json o = jmk_obj();
     std::vector<uint8_t> payload;
         o.obj.push_back(std::pair<std::string, Json>{"max_new", jmk_i((int64_t) m.max_new)});
+    if (m.rank) {
+        o.obj.push_back(std::pair<std::string, Json>{"rank", jmk_i((int64_t) *m.rank)});
+    }
         o.obj.push_back(std::pair<std::string, Json>{"file", jmk_s(m.file)});
     if (m.sampling) {
         {
@@ -555,6 +568,13 @@ Geni decode_geni_impl(const std::vector<uint8_t>& frame) {
         if (p == nullptr) throw wire_error("geni: missing field 'max_new'");
         const Json& v = *p;
         m.max_new = jnum(v, "max_new");
+    }
+    {
+        const Json* p = jget(o, "rank");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.rank = jnum(v, "rank");
+        }
     }
     {
         const Json* p = jget(o, "file");
@@ -588,6 +608,9 @@ std::vector<uint8_t> encode_bgen_impl(const Bgen& m) {
     std::vector<uint8_t> payload;
         o.obj.push_back(std::pair<std::string, Json>{"slot", jmk_i((int64_t) m.slot)});
         o.obj.push_back(std::pair<std::string, Json>{"max_new", jmk_i((int64_t) m.max_new)});
+    if (m.rank) {
+        o.obj.push_back(std::pair<std::string, Json>{"rank", jmk_i((int64_t) *m.rank)});
+    }
     if (m.sampling) {
         {
         Json ko = jmk_obj();
@@ -620,6 +643,13 @@ Bgen decode_bgen_impl(const std::vector<uint8_t>& frame) {
         m.max_new = jnum(v, "max_new");
     }
     {
+        const Json* p = jget(o, "rank");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.rank = jnum(v, "rank");
+        }
+    }
+    {
         const Json* p = jget(o, "sampling");
         if (p != nullptr) {
             const Json& v = *p;
@@ -645,6 +675,9 @@ std::vector<uint8_t> encode_bgeni_impl(const Bgeni& m) {
     std::vector<uint8_t> payload;
         o.obj.push_back(std::pair<std::string, Json>{"slot", jmk_i((int64_t) m.slot)});
         o.obj.push_back(std::pair<std::string, Json>{"max_new", jmk_i((int64_t) m.max_new)});
+    if (m.rank) {
+        o.obj.push_back(std::pair<std::string, Json>{"rank", jmk_i((int64_t) *m.rank)});
+    }
         o.obj.push_back(std::pair<std::string, Json>{"file", jmk_s(m.file)});
     if (m.sampling) {
         {
@@ -676,6 +709,13 @@ Bgeni decode_bgeni_impl(const std::vector<uint8_t>& frame) {
         if (p == nullptr) throw wire_error("bgeni: missing field 'max_new'");
         const Json& v = *p;
         m.max_new = jnum(v, "max_new");
+    }
+    {
+        const Json* p = jget(o, "rank");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.rank = jnum(v, "rank");
+        }
     }
     {
         const Json* p = jget(o, "file");

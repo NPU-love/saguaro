@@ -146,11 +146,16 @@ name = "gen"
 kind = 20
 direction = "server->engine"
 line = "GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)"
-note = "A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default)."
+note = "A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5."
 
 [[message.field]]
 name = "max_new"
 type = "i64"
+
+[[message.field]]
+name = "rank"
+type = "i32"
+optional = true
 
 [[message.field]]
 name = "sampling"
@@ -166,11 +171,16 @@ name = "geni"
 kind = 21
 direction = "server->engine"
 line = "GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')"
-note = "A picture request: the embeddings' file path plus the prompt tokens."
+note = "A picture request: the embeddings' file path plus the prompt tokens.  rank rides the k=v table as `rank=N`; absent = the default 5."
 
 [[message.field]]
 name = "max_new"
 type = "i64"
+
+[[message.field]]
+name = "rank"
+type = "i32"
+optional = true
 
 [[message.field]]
 name = "file"
@@ -190,7 +200,7 @@ name = "bgen"
 kind = 22
 direction = "server->engine"
 line = "BGEN <slot> <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2505/2518; generate.cpp:24796)"
-note = "A request admitted into batch slot <slot>: its prompt is read and decoded in that slot."
+note = "A request admitted into batch slot <slot>: its prompt is read and decoded in that slot.  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5."
 
 [[message.field]]
 name = "slot"
@@ -199,6 +209,11 @@ type = "i32"
 [[message.field]]
 name = "max_new"
 type = "i64"
+
+[[message.field]]
+name = "rank"
+type = "i32"
+optional = true
 
 [[message.field]]
 name = "sampling"
@@ -214,7 +229,7 @@ name = "bgeni"
 kind = 23
 direction = "server->engine"
 line = "BGENI <slot> <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2505)"
-note = "A picture request admitted into batch slot <slot>."
+note = "A picture request admitted into batch slot <slot>.  rank rides the k=v table as `rank=N`; absent = the default 5."
 
 [[message.field]]
 name = "slot"
@@ -223,6 +238,11 @@ type = "i32"
 [[message.field]]
 name = "max_new"
 type = "i64"
+
+[[message.field]]
+name = "rank"
+type = "i32"
+optional = true
 
 [[message.field]]
 name = "file"

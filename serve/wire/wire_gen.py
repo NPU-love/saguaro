@@ -21,7 +21,7 @@ import struct as _struct
 
 PROTO = 3
 SCHEMA_NAME = "saguaro-wire"
-SCHEMA_HASH = "sha256:2c352d6316485185cef1a5e32516a462c8f667919e990a1c8e3408123fe42731"
+SCHEMA_HASH = "sha256:8ffeb6f613563607ae502cd775b5c136a239626a524ffcc4672326022b7757e7"
 
 #: the largest frame the decoder accepts
 MAX_FRAME = 1 << 28
@@ -110,9 +110,10 @@ Message(
 Message(
     'gen', 20, 'server->engine', 'json',
     "GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)",
-    'A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).',
+    "A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5.",
     (
     Field('max_new', 'i64', False),
+    Field('rank', 'i32', True),
     Field('sampling', 'kv', True),
     Field('tokens', 'tokens', False),
     ),
@@ -120,9 +121,10 @@ Message(
 Message(
     'geni', 21, 'server->engine', 'json',
     "GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')",
-    "A picture request: the embeddings' file path plus the prompt tokens.",
+    "A picture request: the embeddings' file path plus the prompt tokens.  rank rides the k=v table as `rank=N`; absent = the default 5.",
     (
     Field('max_new', 'i64', False),
+    Field('rank', 'i32', True),
     Field('file', 'str', False),
     Field('sampling', 'kv', True),
     Field('tokens', 'tokens', False),
@@ -131,10 +133,11 @@ Message(
 Message(
     'bgen', 22, 'server->engine', 'json',
     'BGEN <slot> <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2505/2518; generate.cpp:24796)',
-    'A request admitted into batch slot <slot>: its prompt is read and decoded in that slot.',
+    "A request admitted into batch slot <slot>: its prompt is read and decoded in that slot.  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5.",
     (
     Field('slot', 'i32', False),
     Field('max_new', 'i64', False),
+    Field('rank', 'i32', True),
     Field('sampling', 'kv', True),
     Field('tokens', 'tokens', False),
     ),
@@ -142,10 +145,11 @@ Message(
 Message(
     'bgeni', 23, 'server->engine', 'json',
     'BGENI <slot> <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2505)',
-    'A picture request admitted into batch slot <slot>.',
+    'A picture request admitted into batch slot <slot>.  rank rides the k=v table as `rank=N`; absent = the default 5.',
     (
     Field('slot', 'i32', False),
     Field('max_new', 'i64', False),
+    Field('rank', 'i32', True),
     Field('file', 'str', False),
     Field('sampling', 'kv', True),
     Field('tokens', 'tokens', False),
