@@ -223,6 +223,45 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   value is checked, and a per-request `strata_tune.prefill_pipe` value is never explored.
   Rows from 1.3.10 and before still load, as unknown age, under the same 2x rule. `strata_tune.prefill_pipe` (a
   request's own pipe value, for A/B tests) is now documented in SETTINGS.md and USING.md.
+- **Tesla P40 (sm_60 / sm_61): packed Q8_0 reads for the hyper-connections and the merged qkv / gate views
+  (decode, PR #19 by StrikeDeader).** `SAGUARO_HC_P40` gives Qwen4-35B-A3B's hyper-connection projections a second
+  copy of their Q8_0 weights in the order the kernel's lanes read them - one load brings 16 bytes (`down`) or 8
+  (`up`) - and runs the reduction as one launch of its own; `SAGUARO_QKV_PACKED` packs the merged `attn_qkv` /
+  `attn_gate` views for the decode too, with a kernel that keeps the GGUF-layout kernel's order of additions, so
+  both are bitwise the kernels they replace (unlike `SAGUARO_Q8_SM60`'s own). Both default on when the packed
+  copies fit without shrinking the expert cache below every expert - about 9 MiB and 19 MiB of VRAM a layer - and
+  off, said in one load line, when they would not, since a card where every expert does not fit anyway must not
+  lose cache slots to them; `=1` forces. Measured on a Tesla P40 (Qwen4 UD-Q4_K_XL): +8 % solo, +12 % with four
+  chats at once. `SAGUARO_HC_P40=0` / `SAGUARO_QKV_PACKED=0` keep the GGUF-layout reads.
+- **Tesla P40 (sm_61): the grouped expert kernel's Q5_K / Q6_K gate / up and Q6_K down read the weights straight
+  into registers (PR #25 by StrikeDeader, `SAGUARO_P40_EXPERT`).** On top of #16's `SAGUARO_SM61_EXPERT_GRP`
+  grouped kernel, `expert_p40.cuh` drops the 16-rows-to-shared-memory staging: the next 16 bytes are in flight
+  while a lane computes on these, more warps fit an SM, and up to 4 tokens of an expert share one read of its
+  weights. Bitwise `sm61_grp_kernel` - the same piece decomposition, the same weight bytes (the Q6_K extraction
+  and the Q5_K in-register `k_scale_min` decode verified value-identical on CPU), the same dp4a chain order, the
+  same FP32 trees and accumulation order. On by default on sm_61 with `SAGUARO_SM61_EXPERT_GRP`;
+  `SAGUARO_P40_EXPERT=0` keeps the staging kernel. Measured on a Tesla P40: +1 to +6 % decode. The engine says
+  `saguaro p40-expert:` when the switch is read on.
+- **Tesla P40 (sm_60 / sm_61): faster block scores, block top-k and int8 chunk attention for a decode window
+  (PR #20 by StrikeDeader).** `SAGUARO_SCORES_P40` keeps one query head in registers and adds its partial sums in
+  the warp butterfly's order by itself (bitwise `block_scores_multi_kernel`); `SAGUARO_TOPK_P40` reads the scores
+  once instead of six times - a bound from 1,024 samples, the candidates above it kept in shared memory, the radix
+  threshold over those, the same ids ties included, and too many or too few candidates take the six reads in the
+  same launch; `SAGUARO_ATTN_P40` stages the cells' scales and rows once a block, keeps the query in registers and
+  loads eight cells' bytes at a time (bitwise `attn_chunk_kernel_pre75`; another head layout keeps that kernel).
+  All three default on for a Pascal card and each has its `=0` arm back to the kernel it replaces. Measured by the
+  contributor on 2 x P40 with every expert in VRAM: +3.5 % at 60K and +5 % at 140K context - our single-P40 box,
+  where part of the experts sit in RAM, cannot resolve that, so the numbers are the contributor's.
+- **Tesla P40 (sm_60 / sm_61): the MoE entry of a decode window in one launch (PR #21 by StrikeDeader,
+  `SAGUARO_ROUTER_P40`).** `router_p40.cuh` fuses the router projection, the experts' q8_1 image of its input, the
+  top-k and the all-resident plan into a single launch - the last block to finish its rows runs the top-k and the
+  plan - bitwise the four launches it replaces, for Qwen4-35B-A3B's shape (256 experts, 8 picks) up to 8 rows; a
+  router LoRA, a routing prior or another shape keeps the four. `SAGUARO_ROUTER_P40_DRY` (on with it) runs one
+  more block's tail early on scratch memory only to bring its code into the instruction cache, and
+  `SAGUARO_P40_SHGATE` (on with it) computes the shared expert's gate row in the launch and lets the combine apply
+  it; either `=0` keeps its own launch, the same output. Default on for a Pascal card. Measured by the contributor
+  on 2 x P40 with every expert in VRAM: +1.7 % - our single-P40 box cannot resolve that either, so the number is
+  the contributor's.
 
 ### Saguaro 1.3.10 (2026-12-16)
 
