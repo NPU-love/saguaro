@@ -1371,18 +1371,33 @@ class StrataEngine:
         self.pump = threading.Thread(target=self._pump, daemon=True)
         self.pump.start()
 
+    # Guards the EngineClient creation/swap window in _client() (review N2): two threads reaching it at once -
+    # the first call, or a restart's new process - must not each build a client, for that would be two write
+    # locks on one stdin where the base had one engine-wide lock.  Class-level, with _client()'s fast path
+    # skipping it: the window is narrow (only when there is no client for the current process) and the guard is
+    # held only for the cheap construction (EngineClient's own __init__ takes no other lock, so engines never
+    # queue behind each other and there is no lock-order cycle); test-built engines (object.__new__, no
+    # __init__) get it too, which a lock made in __init__ could not.
+    _client_lock = threading.Lock()
+
     def _client(self):
         """This engine's EngineClient (serve/engine_client.py - P5 item 3): the connection to the engine process -
         the handshake, sending, the line stream, cancel, keep-alive, reconnect.  __init__ makes it with the process;
         a test-built engine (object.__new__) gets one from the attributes it was handed, and a restart's new process
-        gets a new one."""
+        gets a new one.  One client per process: the creation/swap window is under _client_lock (N2), so two
+        threads cannot each hand themselves a different client - and a different write lock - for the same stdin."""
         proc = getattr(self, "proc", None)
         c = self.__dict__.get("client")
-        if c is None or c.proc is not proc:
-            c = EngineClient(proc=proc, mode="text", log=getattr(self, "log", None),
-                             fatal_exit_s=ENGINE_FATAL_EXIT_S)
-            self.client = c
-        return c
+        if c is not None and c.proc is proc:
+            return c                                          # the common path: this process already has its client
+        with self._client_lock:
+            proc = getattr(self, "proc", None)
+            c = self.__dict__.get("client")
+            if c is None or c.proc is not proc:
+                c = EngineClient(proc=proc, mode="text", log=getattr(self, "log", None),
+                                 fatal_exit_s=ENGINE_FATAL_EXIT_S)
+                self.client = c
+            return c
 
     def _info_fact(self, key, value):
         """One INFO fact before READY (the handshake's INFO lines): an int when it is one."""
