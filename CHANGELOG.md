@@ -21,6 +21,24 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 
 ### Saguaro 1.4.0-beta.2 (prerelease)
 
+The second 1.4 prerelease: 1.4's memory accounting foundation, with no intended change in how a model answers.
+A test release for the gates on every host, not a release candidate.
+
+- **Memory ledger:** every engine allocation is booked to an owner (weights, experts, K/V, scratch, reserves) in one
+  ledger, reconciled against what the driver reports; route allocations go through it, the Metrics page reads it.
+- **Planner:** at load the planner works out what the configured context and parallel count need on each card and
+  in host RAM, and reports it; it reports and warns only, it does not refuse a load.
+- **Settings and tuning files:** settings and per-card tuning come from generated TOML tables instead of hand-kept
+  code lists.
+- **The Mac in the gate set:** the release gate runs the QFN Metal engine on the Mac (UD-IQ3_XXS, 2 x 512K).
+- **One CMake build** for every engine.
+- **Fixed: `--update` now migrates a build folder configured with another generator to Ninja.** Every 1.3.x install
+  upgrading with a `build-hip/` (or `build/`, `build-metal/`, `build-sycl/`) configured with the Unix Makefiles or
+  Visual Studio generator stopped at "was configured with the Unix Makefiles generator - delete it and run --setup
+  again" (BLD-1: every setup build is Ninja now). The stock update moves such a folder aside whole, configures it
+  fresh with Ninja, rebuilds every target that lived in it, and deletes the folder from before only once all of them
+  built - putting it back if one did not, so the update's rollback keeps working and a running server's engine keeps
+  its file. `--setup` migrates it the same way; `ninja_defs` still refuses a folder it is not going to rebuild.
 - **Fixed: the gate's long-context step could not find the run config when it was named as a path** - the
   1.4.0-beta.1 gate on two hosts: `release_gate.py <host> <ref> --config /opt/llm/saguaro-beta/<model>.json`
   failed long-ctx with "no production engine config in /opt/llm/saguaro-beta" although the config was there. The
@@ -44,13 +62,6 @@ test release for the gates on every host, not a release candidate.
   back as a planned runtime backend).
 - **Tests:** a fake GPU for the server's behaviour tests, behaviour tests in place of source-text pins, and lints for
   layering and includes.
-- **Fixed: `--update` now migrates a build folder configured with another generator to Ninja.** Every 1.3.x install
-  upgrading with a `build-hip/` (or `build/`, `build-metal/`, `build-sycl/`) configured with the Unix Makefiles or
-  Visual Studio generator stopped at "was configured with the Unix Makefiles generator - delete it and run --setup
-  again" (BLD-1: every setup build is Ninja now). The stock update moves such a folder aside whole, configures it
-  fresh with Ninja, rebuilds every target that lived in it, and deletes the folder from before only once all of them
-  built - putting it back if one did not, so the update's rollback keeps working and a running server's engine keeps
-  its file. `--setup` migrates it the same way; `ninja_defs` still refuses a folder it is not going to rebuild.
 
 ### Saguaro 1.3.10 (2026-12-16)
 
