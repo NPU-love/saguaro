@@ -235,7 +235,7 @@ class Switching(Served):
             s, b, log = self.logged("POST", path, {**body, "model": self.other_public})
             with self.subTest(path=path):
                 self.assertEqual(s, 503)
-                self.assertIn("loading", b)
+                self.assertIn("loading", b["error"])   # (the one envelope: `loading` rides inside error now)
                 self.assertIn("starts again with it", b["error"]["message"])   # (the one envelope)
                 line = [l for l in log.splitlines() if "model switch:" in l]
                 self.assertEqual(len(line), 1, log)
