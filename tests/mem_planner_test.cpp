@@ -1,7 +1,8 @@
-// tests/mem_planner_test.cpp - the pure mem::Planner's tests (PLAN-migration P2 item 8; CTX-3, CTX-3a, MEM-4):
+// tests/mem_planner_test.cpp - the pure mem::Planner's tests (PLAN-migration P2 item 8; CTX-3, CTX-3a, MEM-4;
+// the fixtures carry the live configs as they are NOW, PLAN-p2-planner-report):
 // the arithmetic's unit checks and the plan's table test - the four production configs (mangonel 4xT4 16x1M,
-// mortar 9070 XT 2x1M, Paul P40 2x512K, the Mac) as fixtures in tests/fixtures/mem_planner/, their verdicts
-// and numbers pinned.  No GPU: the planner is pure arithmetic over machine facts, and every figure here is a
+// mortar 9070 XT 2x1M, Paul P40 2x512K, the Mac 2x512K) as fixtures in tests/fixtures/mem_planner/, their
+// verdicts and numbers pinned.  No GPU: the planner is pure arithmetic over machine facts, and every figure here is a
 // byte count.  The unit cases include ARCH 5.2's own three: the 8 x 1M config on a fake 8 GB GPU + 16 GB RAM
 // host rejected with its numbers, the asymmetric two-node host rejected for the full node, and the fake ROCm
 // host with TTM 49 GB rejecting 60 GB of pinned K/V.
@@ -354,11 +355,14 @@ int main() {
         CHECK(bad("device 1\nmax_context 4\nweights_must\n", "needs a value"));
     }
 
-    // ---- the table test: the four production configs as fixtures (the plan's "Table tests") ----
+    // ---- the table test: the four production configs as fixtures (PLAN-p2-planner-report) ----
     // Each fixture gets its own facts/demand/config: parse() fills the structs, and a reused one would
-    // accumulate the previous fixture's devices.
+    // accumulate the previous fixture's devices.  The fixtures carry the live configs' own figures
+    // (mangonel's: the manager's read-only copy beside them) and the reservation the engine makes at load:
+    // (G + 1) slots x context x 11616 B/token on the CUDA hosts, 3 x 524416 x 15636 on the Mac (its note).
     {
-        // mangonel: 4x T4 15 GiB, 251 GiB RAM, 2+2 sockets, 16 x 1M - VALID, every expert in VRAM
+        // mangonel: 4x T4 15 GiB, 251 GiB RAM, 2+2 sockets, 16 x 1M (the live config: parallel 16,
+        // --vram-reserve-mib 512, --mtp) - VALID, every expert in VRAM
         MachineFacts f;
         ModelDemand d;
         PlanConfig c;
@@ -369,31 +373,33 @@ int main() {
             const auto r = plan(f, d, c);
             CHECK(r.valid);
             CHECK(r.g == 16 && r.max_context == 1048576);
-            CHECK(r.kv_total == 177167400960ull);         // 16 x 1048576 x 10560 = 165.00 GiB
-            CHECK(r.kv_window == 5536481280ull);          // 16 x 32768 x 10560
+            CHECK(r.kv_slots == 17 && r.kv_cells == 1048576);   // (G + 1) slots, the context's own cells
+            CHECK(r.kv_total == 207064399872ull);        // 17 x 1048576 x 11616 = 192.84 GiB
+            CHECK(r.kv_window == 6470762496ull);         // 17 x 32768 x 11616
             CHECK(r.weights_must == 1407835755ull);
             CHECK(r.expert_bytes == 23311270389ull);
-            CHECK(r.host_capacity == 242558278042ull);    // 251 GiB - floor(10 %) = 225.90 GiB
+            CHECK(r.host_capacity == 242558278042ull);   // 251 GiB - floor(10 %) = 225.90 GiB
             CHECK(r.host_pinned_capacity == r.host_capacity);   // NVIDIA: no TTM
             CHECK(r.devices.size() == 4);
             for (const auto& dl : r.devices) {
                 CHECK(dl.ok);
-                CHECK(dl.capacity == 13868885606ull);     // 15 GiB - the 2.08 GiB named overheads
+                CHECK(dl.capacity == 14066017894ull);    // 15 GiB - the 1.90 GiB named overheads
             }
-            CHECK(r.devices[0].must == 351958939ull);     // the even split of the weights (the first three +1)
+            CHECK(r.devices[0].must == 351958939ull);    // the even split of the weights (the first three +1)
             CHECK(r.devices[3].must == 351958938ull);
             CHECK(r.nodes.size() == 2);
             for (const auto& nl : r.nodes) {
                 CHECK(nl.ok);
-                CHECK(nl.capacity == 121279139021ull);    // the node's half of the host capacity
-                CHECK(nl.guarantee == 88583700480ull);    // the two cards on it: half the pinned K/V each pair
+                CHECK(nl.capacity == 121279139021ull);   // the node's half of the host capacity
+                CHECK(nl.guarantee == 103532199936ull);  // the two cards on it: half the pinned K/V each pair
             }
-            CHECK(r.expert_vram == 23311270389ull);       // every expert in VRAM - the fit table's 4x T4 "VRAM"
+            CHECK(r.expert_vram == 23311270389ull);      // every expert in VRAM - the fit table's 4x T4 "VRAM"
             CHECK(r.expert_ram == 0 && r.expert_ssd == 0);
             CHECK(r.shortfall == 0);
         }
 
-        // mortar: RX 9070 XT 16 GiB, 96 GiB RAM, TTM 49 GB, 2 x 1M - VALID, experts VRAM + RAM tier
+        // mortar: RX 9070 XT 16 GiB, 96 GiB RAM, TTM 49 GB, 2 x 1M (--vram-reserve-mib 512 since 12-16) -
+        // VALID, experts VRAM + RAM tier
         {
             MachineFacts f2;
             ModelDemand d2;
@@ -404,21 +410,22 @@ int main() {
             const auto rm = plan(f2, d2, c2);
             CHECK(rm.valid);
             CHECK(rm.g == 2 && rm.max_context == 1048576);
-            CHECK(rm.kv_total == 22145925120ull);         // 2 x 1048576 x 10560 = 20.62 GiB
-            CHECK(rm.host_capacity == 92771293594ull);    // 96 GiB - max(4 GiB, 9.6 GiB) = 86.40 GiB
+            CHECK(rm.kv_slots == 3 && rm.kv_cells == 1048576);
+            CHECK(rm.kv_total == 36540776448ull);        // 3 x 1048576 x 11616 = 34.03 GiB
+            CHECK(rm.host_capacity == 92771293594ull);   // 96 GiB - max(4 GiB, 9.6 GiB) = 86.40 GiB
             CHECK(rm.host_pinned_capacity == 49000000000ull);   // the TTM line binds below the host
             CHECK(rm.devices.size() == 1 && rm.devices[0].ok);
-            CHECK(rm.devices[0].capacity == 14942627430ull);    // 16 GiB - the overheads
-            CHECK(rm.devices[0].need == 2099895915ull);         // the weights + the window
+            CHECK(rm.devices[0].capacity == 15139759718ull);    // 16 GiB - the overheads
+            CHECK(rm.devices[0].need == 2549735019ull);         // the weights + the window
             CHECK(rm.nodes.size() == 1 && rm.nodes[0].ok);
-            CHECK(rm.nodes[0].guarantee == 22145925120ull);
-            CHECK(rm.expert_vram == 12842731515ull);      // what the card leaves after the guarantee
-            CHECK(rm.expert_ram == 10468538874ull);       // the pinned tier up to the TTM-bound room
+            CHECK(rm.nodes[0].guarantee == 36540776448ull);
+            CHECK(rm.expert_vram == 12590024699ull);      // what the card leaves after the guarantee
+            CHECK(rm.expert_ram == 10721245690ull);       // the pinned tier up to the TTM-bound room
             CHECK(rm.expert_ssd == 0);
             CHECK(rm.expert_vram + rm.expert_ram + rm.expert_ssd == rm.expert_bytes);
         }
 
-        // Paul: Tesla P40 24 GiB, 32 GiB RAM, 2 x 512K - VALID
+        // Paul: Tesla P40 24 GiB, 31 GiB RAM, 2 x 512K - VALID; the plan's witness: the planner's 17.02 GiB
         {
             MachineFacts f3;
             ModelDemand d3;
@@ -429,19 +436,23 @@ int main() {
             const auto rp = plan(f3, d3, c3);
             CHECK(rp.valid);
             CHECK(rp.g == 2 && rp.max_context == 524288);
-            CHECK(rp.kv_total == 11072962560ull);         // 2 x 524288 x 10560 = 10.31 GiB
-            CHECK(rp.host_capacity == 30064771072ull);    // 32 GiB - the 4 GiB floor = 28.00 GiB
+            CHECK(rp.kv_slots == 3 && rp.kv_cells == 524288);
+            CHECK(rp.kv_total == 18270388224ull);         // 3 x 524288 x 11616 - the plan's 17.02 GiB
+            CHECK(planner_detail::gib(rp.kv_total) == "17.02 GiB");
+            CHECK(rp.host_capacity == 28991029248ull);    // 31 GiB - the 4 GiB floor = 27.00 GiB
             CHECK(rp.host_pinned_capacity == rp.host_capacity);
             CHECK(rp.devices.size() == 1 && rp.devices[0].ok);
             CHECK(rp.devices[0].capacity == 23532562022ull);    // 24 GiB - the overheads
             CHECK(rp.nodes.size() == 1 && rp.nodes[0].ok);
-            CHECK(rp.expert_vram == 21432666107ull);
-            CHECK(rp.expert_ram == 1878604282ull);
+            CHECK(rp.expert_vram == 20982827003ull);
+            CHECK(rp.expert_ram == 2328443386ull);
             CHECK(rp.expert_ssd == 0);
             CHECK(rp.expert_vram + rp.expert_ram + rp.expert_ssd == rp.expert_bytes);
         }
 
-        // the Mac: M2 Max 32 GB unified, 25.00 GiB working set, 2 x 1M - INVALID (the CTX-8/D-033 case)
+        // the Mac: M2 Max 32 GB unified, 25.00 GiB working set, 2 x 512K - OVER-ALLOCATED: the engine's own
+        // load line (3 slots x 524416 cells = 24.6 GB) exceeds the footprint cap, so the verdict is invalid -
+        // flagged, not refused (ref/DECISIONS-ken-p3.md's CHANGE: the weights + minimum working set fit)
         {
             MachineFacts f4;
             ModelDemand d4;
@@ -452,26 +463,27 @@ int main() {
             const auto ra = plan(f4, d4, c4);
             CHECK(!ra.valid);
             CHECK(ra.unified);
-            CHECK(ra.g == 2 && ra.max_context == 1048576);
-            CHECK(ra.kv_total == 28521267200ull);         // 2 x 1048576 x 13600 = 26.56 GiB - past the pool alone
-            CHECK(ra.unified_capacity == 26843545600ull); // min(32 - 7, 25.0) GiB
+            CHECK(ra.g == 2 && ra.max_context == 524288);
+            CHECK(ra.kv_slots == 3 && ra.kv_cells == 524416);   // the note's shape: (G + 1) x MAXC_
+            CHECK(ra.kv_total == 24599305728ull);        // 3 x 524416 x 15636 = 22.91 GiB = 24.60 GB - the note
+            CHECK(ra.unified_capacity == 26843545600ull); // min(32 - 7, 25.0) GiB = the note's 26.8 GB cap
             CHECK(ra.devices.size() == 1);
-            CHECK(ra.devices[0].must == 4629061227ull);   // the weights + the 3.00 GiB --reserve-gib
-            CHECK(ra.devices[0].need == 33150328427ull);
-            CHECK(ra.shortfall == 6306782827ull);
+            CHECK(ra.devices[0].must == 4629061227ull);  // the weights + the 3.00 GiB --reserve-gib
+            CHECK(ra.devices[0].need == 29228366955ull);
+            CHECK(ra.shortfall == 2384821355ull);        // 2.22 GiB over
             CHECK(ra.largest_term == "unified K/V");
             CHECK(ra.expert_vram == 0 && ra.expert_ram == 0);
-            CHECK(ra.expert_ssd == 23311270389ull);       // every expert streams from the SSD
-            // the suggestions, and they are maximal: 816708 fits 2 conversations, 816709 does not
+            CHECK(ra.expert_ssd == 23311270389ull);      // every expert streams from the SSD
+            // the suggestions, and they are maximal: 473447 fits 2 conversations, 473448 does not
             CHECK(ra.suggestions.max_g == 1);
-            CHECK(ra.suggestions.max_context == 816708);
-            CHECK(ra.suggestions.pair_g == 2 && ra.suggestions.pair_context == 816708);
+            CHECK(ra.suggestions.max_context == 473447);
+            CHECK(ra.suggestions.pair_g == 2 && ra.suggestions.pair_context == 473447);
             PlanConfig c5 = c4;
-            c5.max_context = 816708;
+            c5.max_context = 473447;
             CHECK(plan(f4, d4, c5).valid);
-            c5.max_context = 816709;
+            c5.max_context = 473448;
             CHECK(!plan(f4, d4, c5).valid);
-            c5.max_context = 1048576;
+            c5.max_context = 524288;
             c5.full_context_conversations = 1;
             CHECK(plan(f4, d4, c5).valid);
         }
