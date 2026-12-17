@@ -25,6 +25,7 @@ died on its missing "exe")."""
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -58,6 +59,33 @@ def matches(stem, want) -> bool:
     if not w:
         return False
     return w in (s, bare(s)) or bool(bare(w)) and bare(w) == bare(s)
+
+
+def _has_folder(want) -> bool:
+    """A request or a page's `only` / `want` was given as a path (a folder in it: a separator of this platform,
+    Windows' alt separator or '/') rather than a bare name or stem."""
+    w = str(want or "")
+    return any(sep and sep in w for sep in (os.sep, getattr(os, "altsep", None), "/"))
+
+
+def _same_file(a, b) -> bool:
+    """Two config names are the same file: both resolved (an absolute path, a relative one and the install's own
+    "." agree, and an install reached through a symlink matches through it)."""
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return str(a) == str(b)
+
+
+def _only_path(root, only):
+    """`only` as the path it names (None when it is a bare name or a stem): a relative path is read against
+    root, the folder being listed, so the install's own "./<config>.json", its absolute path and the list's bare
+    name are one file however the caller spelled it."""
+    w = str(only or "").strip()
+    if not w or not _has_folder(w):
+        return None
+    p = Path(w)
+    return (p if p.is_absolute() else Path(root) / p).resolve()
 
 
 def _is_config_content(p: Path) -> bool:
@@ -142,18 +170,33 @@ def engine_of(cfg) -> str | None:
         return None
 
 
+def _only_names(root, p: Path, want) -> bool:
+    """`only` (engine_plan's narrowing) names this config?  A path is the file itself - compared resolved, so the
+    gate's `--config /opt/llm/saguaro-beta/<stem>.json` finds the config list_configs(".") lists by its bare name
+    (1.4.0-beta.2: on that path the long-ctx step's plan came back empty and the step said the install had no
+    production engine config) - and a path under another folder than the list's is no match whatever its name
+    (only_note says why).  A bare name is the file's name, its stem or its display name, as before."""
+    w = str(want or "").strip()
+    if not w:
+        return False
+    named = _only_path(root, want)
+    if named is not None:
+        return _same_file(named, p)
+    return p.name == w or p.stem == w or bare(p.stem) == w
+
+
 def engine_plan(root, only=None) -> list:
     """[(family, path)] - the install's production engine configs (PRODUCTION_ENGINES), the most recently used
     per family, in the production order (qfn, deepseek, glm): the GM step's per-engine list (the plan
     p0-gm-per-engine item 1 - the long-ctx step runs once per production engine on the host, each named in the
     result).  `only` names one config (a path or a stem): the plan is that config alone, with its family - a
-    non-production family included (the caller named it) - and [] when it is not there.  An unreadable folder
-    or no config: []."""
+    non-production family included (the caller named it) - and [] when it is not there.  A path is compared as
+    the file it is (_only_names), so the install's own folder - however the caller spelled it - is what counts;
+    a path under another folder is no match and only_note says so.  An unreadable folder or no config: []."""
     found = list_configs(root)
     if only is not None:
-        want = str(only)
         for p in found:
-            if str(p) == want or p.name == want or p.stem == want or bare(p.stem) == want:
+            if _only_names(root, p, only):
                 fam = engine_of(_read(p)) or "?"
                 return [(fam, p)]
         return []
@@ -169,6 +212,25 @@ def engine_plan(root, only=None) -> list:
         if fam not in best or mtime > best[fam][0]:
             best[fam] = (mtime, p)
     return [(fam, best[fam][1]) for fam in PRODUCTION_ENGINES if fam in best]
+
+
+def only_note(root, only) -> str:
+    """Why engine_plan's `only` matched no config of root, as one line the caller can say ('' when `only` is
+    empty): the file it names is not a config of that folder.  A path under another folder is named as such -
+    the folder it is under beside the one the plan listed - so an operator who pointed --config at a copy
+    somewhere else sees where the plan looked instead of "no production engine config"."""
+    w = str(only or "").strip()
+    if not w:
+        return ""
+    named = _only_path(root, only)
+    if named is not None:
+        here = Path(root).resolve()
+        if named.parent != here:
+            return (f"the config {w} is under {named.parent}, not {here}: the plan lists the configs of that "
+                    f"folder alone")
+        return (f"{w} is not a config of {here} (no file of that name there, or one carrying neither the engine "
+                f"nor its arguments)")
+    return f"no config of {root} is named {w} (a file name, its stem or its display name)"
 
 
 def _read(p: Path):
@@ -193,7 +255,12 @@ if __name__ == "__main__":   # (the GM step's script asks the install for its pe
                     help="with --engine-plan: one config (a path or a stem) - the plan is that config alone")
     a = ap.parse_args()
     if a.engine_plan:
-        for fam, p in engine_plan(a.root, only=a.config):
+        plan = engine_plan(a.root, only=a.config)
+        for fam, p in plan:
             print(f"{fam}\t{p}")
+        if a.config and not plan:                      # (the gate's long-ctx step reads the plan and fails on an
+            note = only_note(a.root, a.config)         #  empty one; the reason goes to its log beside the empty plan)
+            if note:
+                print("NOTE engine-plan: " + note, file=sys.stderr)
         sys.exit(0)
     ap.error("nothing to do: pass --engine-plan")
