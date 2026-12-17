@@ -88,6 +88,10 @@ struct ModelDemand {
     uint64_t expert_bytes = 0;          // the routed experts: a cache - VRAM, then pinned RAM, then SSD
     uint64_t kv_bytes_per_token = 0;    // int8 K/V on CUDA/HIP; q8_0 + the indexer's key on Metal (METAL.md)
     uint64_t kv_resident_cells = 0;     // the newest cells of each layer kept in VRAM per conversation (KV_RESIDENT)
+    uint64_t kv_slot_slack = 0;         // the engine's session slots BESIDE the guaranteed conversations (QFN: 1,
+                                        // the main one - generate.cpp carves o.batch more sessions like the solo)
+    uint64_t kv_cell_slack = 0;         // the engine's per-slot cell rounding past the context (the Metal window's
+                                        // MAXC_ = (ctx+64)/4*4+64: 128 cells at 512K and at 1M); 0: the context itself
     uint64_t overhead_device_bytes = 0; // named overheads per card (constants: activations + reserve today)
     uint64_t overhead_host_bytes = 0;   // named overheads on the host (the server and its buffers)
     uint64_t vision_loan_bytes = 0;     // D-031: the tower's peak loan, counted inside the guarantee (0 until MEM-13)
@@ -133,8 +137,10 @@ struct PlanResult {
     uint64_t parallel = 0;
     uint64_t max_context = 0;
     // the pools:
-    uint64_t kv_total = 0;                   // G x context x bytes/token - the K/V at full context x conversations
-    uint64_t kv_window = 0;                  // its VRAM-resident window (G x min(context, resident cells))
+    uint64_t kv_slots = 0;                   // the session slots the engine's load reserves K/V for (G + kv_slot_slack)
+    uint64_t kv_cells = 0;                   // the per-slot cell count (max_context + kv_cell_slack)
+    uint64_t kv_total = 0;                   // slots x cells x bytes/token - the K/V the engine reserves at load
+    uint64_t kv_window = 0;                  // its VRAM-resident window (slots x min(cells, resident cells))
     uint64_t kv_pinned = 0;                  // the whole K/V against the pinned host capacity (= kv_total)
     uint64_t weights_must = 0;               // the weights that must stay, as charged
     uint64_t expert_bytes = 0;               // the routed experts' total
@@ -219,11 +225,17 @@ inline PlanResult core(const MachineFacts& facts, const ModelDemand& demand, con
     r.expert_bytes = demand.expert_bytes;
     r.vision_loan = demand.vision_loan_bytes;
 
-    // ---- the K/V pool (CTX-3: G x guaranteed context; --kv int8: the whole K/V pinned, the window on the cards)
-    r.kv_total = r.g * config.max_context * demand.kv_bytes_per_token;
+    // ---- the K/V pool (CTX-3: G x guaranteed context; --kv int8: the whole K/V pinned, the window on the
+    // cards).  What the engine reserves at LOAD is the whole-context K/V for every session slot it carves -
+    // the main one beside the batch slots (kv_slot_slack) - and a slot's copy can round the context up to the
+    // engine's cell count (kv_cell_slack, the Metal window's MAXC_).  Counting that reservation is what makes
+    // the verdict match the engine's own load line; the plain G x context count is the slack-0 default.
+    r.kv_slots = r.g + demand.kv_slot_slack;
+    r.kv_cells = config.max_context + demand.kv_cell_slack;
+    r.kv_total = r.kv_slots * r.kv_cells * demand.kv_bytes_per_token;
     const uint64_t window_cells =
-        demand.kv_resident_cells < config.max_context ? demand.kv_resident_cells : config.max_context;
-    r.kv_window = r.g * window_cells * demand.kv_bytes_per_token;
+        demand.kv_resident_cells < r.kv_cells ? demand.kv_resident_cells : r.kv_cells;
+    r.kv_window = r.kv_slots * window_cells * demand.kv_bytes_per_token;
     r.kv_pinned = r.kv_total;
 
     const size_t n_devices = facts.devices.size();
@@ -498,6 +510,10 @@ inline bool parse(std::istream& in, MachineFacts& facts, ModelDemand& demand, Pl
             if (!need(fields, "kv_bytes_per_token", demand.kv_bytes_per_token)) return false;
         } else if (key == "kv_resident_cells") {
             if (!need(fields, "kv_resident_cells", demand.kv_resident_cells)) return false;
+        } else if (key == "kv_slot_slack") {
+            if (!need(fields, "kv_slot_slack", demand.kv_slot_slack)) return false;
+        } else if (key == "kv_cell_slack") {
+            if (!need(fields, "kv_cell_slack", demand.kv_cell_slack)) return false;
         } else if (key == "overhead_device") {
             if (!need(fields, "overhead_device", demand.overhead_device_bytes)) return false;
         } else if (key == "overhead_host") {
@@ -554,8 +570,9 @@ inline std::string to_string(const PlanResult& r) {
     s << "saguaro mem plan (the pure planner; nothing is refused - this is the report)\n";
     s << "  guarantee            " << num(r.g) << " conversations x " << num(r.max_context) << " context"
       << (r.parallel != r.g ? "  (parallel " + num(r.parallel) + ")" : "") << "\n";
-    s << "  K/V pool             " << gib(r.kv_total) << " at full context x conversations"
-      << "  (pinned host: " << gib(r.kv_pinned) << ", VRAM window " << gib(r.kv_window) << ")\n";
+    s << "  K/V pool             " << gib(r.kv_total) << " reserved at load"
+      << "  (" << num(r.kv_slots) << " slots x " << num(r.kv_cells) << " cells"
+      << "; pinned host: " << gib(r.kv_pinned) << ", VRAM window " << gib(r.kv_window) << ")\n";
     s << "  weights must-stay    " << gib(r.weights_must) << "\n";
     s << "  experts              " << gib(r.expert_bytes) << "  ->  VRAM " << gib(r.expert_vram) << " / pinned RAM "
       << gib(r.expert_ram) << " / SSD " << gib(r.expert_ssd) << "\n";
@@ -596,7 +613,8 @@ inline std::string to_json(const PlanResult& r) {
     J s;
     s << "{\"valid\":" << (r.valid ? "true" : "false")
       << ",\"guarantee\":{\"conversations\":" << r.g << ",\"context\":" << r.max_context << "}"
-      << ",\"pools\":{\"kv_total_bytes\":" << r.kv_total << ",\"kv_window_bytes\":" << r.kv_window
+      << ",\"pools\":{\"kv_slots\":" << r.kv_slots << ",\"kv_cells\":" << r.kv_cells
+      << ",\"kv_total_bytes\":" << r.kv_total << ",\"kv_window_bytes\":" << r.kv_window
       << ",\"kv_pinned_bytes\":" << r.kv_pinned << ",\"weights_must_bytes\":" << r.weights_must
       << ",\"expert_bytes\":" << r.expert_bytes << ",\"overheads_bytes\":" << r.overheads
       << ",\"vision_loan_bytes\":" << r.vision_loan << "}"

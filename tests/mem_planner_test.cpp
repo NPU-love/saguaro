@@ -267,6 +267,38 @@ int main() {
         CHECK(r2.kv_window == 32768ull * 10560ull);
     }
 
+    // ---- the K/V reservation the engine makes at load (PLAN-p2-planner-report's fix) -------------------
+    // The engine carves one session slot per batch conversation beside the main one and rounds each slot's
+    // context up to its cell count; the pool counts that reservation, so the verdict matches the engine's
+    // load line.  The slack-0 default is the plain G x context count every check above uses.
+    {
+        const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
+        auto d = demand(0, 0, 10560);
+        d.kv_slot_slack = 1;   // the main session beside the --batch slots (generate.cpp)
+        d.kv_cell_slack = 128;  // the Metal window's MAXC_ = (ctx+64)/4*4+64: +128 cells at 512K
+        const auto r = plan(f, d, config(524288, 2, 2));
+        CHECK(r.kv_slots == 3 && r.kv_cells == 524416);
+        CHECK(r.kv_total == 16613498880ull);   // 3 x 524416 x 10560
+        CHECK(r.kv_window == 1038090240ull);   // 3 x 32768 x 10560
+        // Paul's shape, the plan's witness: the planner's 17.02 GiB = 3 x 524288 x 11616, the engine's
+        // reservation (G + 1) slots x context x (10 QSA layers + the MTP drafter) x 1056 bytes
+        auto d2 = demand(0, 0, 11616);
+        d2.kv_slot_slack = 1;
+        const auto r2 = plan(f, d2, config(524288, 2, 2));
+        CHECK(r2.kv_total == 18270388224ull);   // 3 x 524288 x 11616
+        CHECK(planner_detail::gib(r2.kv_total) == "17.02 GiB");
+        // the resident window is capped at the slot's cell count, which the slack can round past the context
+        auto d3 = demand(0, 0, 10560, 524400);
+        d3.kv_slot_slack = 1;
+        d3.kv_cell_slack = 128;
+        const auto r3 = plan(f, d3, config(524288, 2, 2));
+        CHECK(r3.kv_window == 3ull * 524400ull * 10560ull);
+        // slack 0: the plain count, unchanged (the guarantee CTX-3 names)
+        const auto r4 = plan(f, demand(0, 0, 10560), config(524288, 2, 2));
+        CHECK(r4.kv_slots == 2 && r4.kv_cells == 524288);
+        CHECK(r4.kv_total == 2ull * 524288ull * 10560ull);
+    }
+
     // ---- D-019: the cgroup limit is the room when it is the smaller -------------------------
     {
         const auto f = discrete({8 * GiB}, {0}, 64 * GiB, {}, 0, 8 * GiB);
@@ -290,6 +322,8 @@ int main() {
             "experts 5368709120\n"
             "kv_bytes_per_token 10560\n"
             "kv_resident_cells 32768\n"
+            "kv_slot_slack 1\n"
+            "kv_cell_slack 128\n"
             "overhead_device 0\n");
         MachineFacts f;
         ModelDemand d;
@@ -302,6 +336,7 @@ int main() {
         CHECK(c.max_context == 32768 && c.parallel == 2 && c.full_context_conversations == 1);
         CHECK(d.weights_must_bytes == 1 * GiB && d.expert_bytes == 5 * GiB);
         CHECK(d.kv_bytes_per_token == 10560 && d.kv_resident_cells == 32768);
+        CHECK(d.kv_slot_slack == 1 && d.kv_cell_slack == 128);
         auto bad = [&](const std::string& text, const char* want) {
             std::istringstream s(text);
             MachineFacts bf;
