@@ -3639,17 +3639,19 @@ def vision_read_cache(cache_file: Path) -> dict:
     return cache if isinstance(cache, dict) else {}
 
 
-def vision_raise_peak(cache_file: Path, peak_key: str, used_mib: int) -> bool:
+def vision_raise_peak(cache_file: Path, peak_key: str, used_mib: int) -> int | None:
     """Raise the stored peak of one vision-memory.json entry to `used_mib` (MEM-13: an overrun means the measurement
     was wrong, so the next load plans the measured one).  Only ever up - a smaller measurement never lowers it.
-    True when the file now holds the new peak."""
+    -> the peak the entry holds after the call, in MiB: `used_mib` when this call raised it, the stored one when the
+    file was already at or above (so a caller's in-memory peak moves up to the stored one and never drifts below it),
+    None when there is nothing to raise (no key, no measured use) or the file could not be written."""
     if not peak_key or used_mib <= 0:
-        return False
+        return None
     cache = vision_read_cache(cache_file)
     new_bytes = int(used_mib) << 20
     m = cache.get(peak_key)
     if isinstance(m, dict) and isinstance(m.get("bytes"), int) and m["bytes"] >= new_bytes:
-        return True                                     # already at or above: nothing to raise
+        return m["bytes"] >> 20                          # already at or above: nothing to raise, the stored peak stands
     if not isinstance(m, dict):
         # an entry created by a raise (the measurement was lost): total is the raised peak itself - the card held at
         # least that much - so the entry passes vision_footprint's validity check (bytes>0 AND total>0) and the next
@@ -3659,9 +3661,9 @@ def vision_raise_peak(cache_file: Path, peak_key: str, used_mib: int) -> bool:
     m["bytes"] = new_bytes
     try:
         cache_file.write_text(json.dumps(cache, indent=1), encoding="utf-8")
-        return True
+        return int(used_mib)
     except OSError:
-        return False
+        return None
 
 
 def vision_overrun(used_mib: int, loan_mib: int | None, picture_wh, *, proc: str = "",
@@ -3679,7 +3681,9 @@ def vision_overrun(used_mib: int, loan_mib: int | None, picture_wh, *, proc: str
     `vision.suspect_bug{proc, loan, used, picture_wh}` and the stored peak is NOT raised (the excess is still
     absorbed - the memory is physically in use).  The encode is NEVER stopped for any of this.
 
-    -> {"overrun", "excess_mib", "suspect", "peak_raised", "new_peak_mib", "vover_mib"} saying what happened."""
+    -> {"overrun", "excess_mib", "suspect", "peak_raised", "new_peak_mib", "vover_mib"} saying what happened
+    (new_peak_mib is the peak the entry holds after the call: the measured one when this call raised it, the stored
+    one when the file was already at or above - so a caller's in-memory peak never drifts below the stored one)."""
     used_mib = int(used_mib or 0)
     loan_mib = int(loan_mib or 0)
     wh = tuple(picture_wh) if picture_wh else (0, 0)
@@ -3699,8 +3703,9 @@ def vision_overrun(used_mib: int, loan_mib: int | None, picture_wh, *, proc: str
             f"the stored peak is not raised")
     else:
         if cache_file is not None and peak_key:
-            out["peak_raised"] = vision_raise_peak(cache_file, peak_key, used_mib)
-            out["new_peak_mib"] = used_mib if out["peak_raised"] else None
+            peak = vision_raise_peak(cache_file, peak_key, used_mib)
+            out["peak_raised"] = peak is not None
+            out["new_peak_mib"] = peak
     if send_vover is not None and out["excess_mib"] > 0:
         out["vover_mib"] = out["excess_mib"]
         try:

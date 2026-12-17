@@ -241,6 +241,13 @@ class LoanPlan(unittest.TestCase):
         self.assertIsInstance(entry["total"], int)
         self.assertGreater(entry["total"], 0)
 
+    def test_a_raise_that_found_the_peak_already_higher_reports_the_stored_one(self):
+        """N2: the file already at or above is not a raise to the smaller use - the entry's stored peak is what the
+        caller's in-memory peak moves to, so it never drifts below the stored one."""
+        self.cache.write_text(json.dumps({self.key: {"bytes": 3000 << 20, "total": 16 << 30}}))
+        self.assertEqual(vision_raise_peak(self.cache, self.key, 2500), 3000)
+        self.assertEqual(json.loads(self.cache.read_text())[self.key]["bytes"], 3000 << 20)   # untouched
+
     def test_the_loan_is_read_at_the_cap_the_measurement_chosen(self):
         """M1: on the on-demand path the measurement is stored under the cap it CHOSE and vision_plan re-stamps the
         config's max_tokens to it; the loan must be read from that normalized config - the raw config's 4096 default
@@ -457,6 +464,22 @@ class ServiceOverrun(unittest.TestCase):
         self.assertEqual(svc.vision_overrun_counts["total"], 0)
         self.assertEqual(engine.vover_calls, [])
         self.assertEqual(json.loads(cache.read_text())[key]["bytes"], 1000 << 20)
+
+    def test_the_in_memory_peak_moves_to_the_stored_one_and_never_drifts_below_it(self):
+        """N2: the stored peak was raised by another writer while this server's loan was planned from the old one;
+        the overrun's raise finds the file already above the measured use, and the in-memory peak moves up to the
+        stored peak - it does not drift below it to the smaller use."""
+        svc, log, engine, cache, key = self.make(loan_mib=1000, peak_mib=1000)
+        self.picture(svc)
+        cache.write_text(json.dumps({key: {"bytes": 3000 << 20, "total": 16 << 30}}))   # another writer raised it
+        out = svc._vision_overrun(used_mib=1800, picture_wh=(10, 10))
+        self.assertTrue(out["overrun"])
+        self.assertFalse(out["suspect"])
+        self.assertTrue(out["peak_raised"])
+        self.assertEqual(out["new_peak_mib"], 3000)                        # the stored peak, not the 1800 use
+        self.assertEqual(svc.vision_peak_mib, 3000)                        # ... and the in-memory peak follows it
+        self.assertEqual(json.loads(cache.read_text())[key]["bytes"], 3000 << 20)       # untouched
+        self.assertEqual(engine.vover_calls, [800])                        # the excess over the loan, absorbed
 
     def test_the_prometheus_counter_follows_the_overruns(self):
         svc, log, engine, cache, key = self.make(loan_mib=1000, peak_mib=1000)
