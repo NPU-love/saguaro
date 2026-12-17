@@ -308,6 +308,18 @@ class SetupRunsIt(SetupFlow):
         self.assertEqual(a[a.index("--yarn-orig-ctx") + 1], str(maya.QF.YARN_ORIG_CTX))
         self.assertIn("the planner's nearest valid pair written", out)
 
+    def test_the_rewrite_follows_the_pairs_answers_at_once(self):
+        """The pair's G reaches the config: a box asked for --parallel 4 and a 1M context is answered with the
+        planner's 1 x 262144 pair, and --yes writes THAT - the config's "parallel" follows the pair, not the
+        step-2 answer (write_config_qfn derives the answers at once from a.parallel, so the rewrite sets it)."""
+        with tempfile.TemporaryDirectory() as t:
+            cfg, out = self.flow_plan(Path(t), 1048576, yes=True, parallel=4)
+        a = cfg["args"]
+        self.assertEqual(a[a.index("--max-context") + 1], str(ROOM))
+        self.assertNotIn("parallel", cfg)                    # (the pair said 1: write_config_qfn writes
+                                                             #  "parallel" only above 1)
+        self.assertIn(f"1 answers at once x {maya.context_label(ROOM)}", out)
+
 
 if __name__ == "__main__":
     unittest.main()

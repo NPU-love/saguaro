@@ -12469,11 +12469,17 @@ def set_up_qfn(a, prev: dict) -> Path | None:
                                  intro=QFN_CONTEXT_INTRO)
         new_par = int(ask("Answers at once (1-8)? ", [str(i) for i in range(1, 9)], str(max(1, int(was_par or 1))),
                           a.yes))
+        a.parallel = new_par
         return new_ctx, new_par
 
-    cfg_path = setup_plan_check(a, cfg_path, qfn_exe(), QFN_SHOWN, qfn_reask,
-                                lambda par, ctx: write_config_qfn(a, pc, meta, quant, files, pack, mtp, ctx,
-                                                                  models, d, prev, vision))
+    def qfn_rewrite(par, ctx):
+        """(1)'s and (3)'s rewrite: the setup's own writer again, with the pair the answer named - the answers at
+        once through a.parallel (write_config_qfn derives them from it, as step 2's choice does), the context
+        through its argument."""
+        a.parallel = par
+        return write_config_qfn(a, pc, meta, quant, files, pack, mtp, ctx, models, d, prev, vision)
+
+    cfg_path = setup_plan_check(a, cfg_path, qfn_exe(), QFN_SHOWN, qfn_reask, qfn_rewrite)
     if mtp is not None and ("mtp_calibration" not in (read_json(cfg_path).get("installer") or {}) or a.calibrate):
         how = drafting_choice(a, "the Lamina MTP draft layer" if quant != Q.CYBER_FROST_QUANT
                               else "the MTP drafter from the file's NextN block", "10-40")
