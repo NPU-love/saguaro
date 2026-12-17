@@ -4664,7 +4664,9 @@ class Service:
         exe, _args, cwd, _log, env = spawn[0], spawn[1], spawn[2], None, spawn[4] if len(spawn) > 4 else None
         kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
         try:
-            r = subprocess.run([str(exe), "--plan", "--json"], cwd=cwd or None, env=env,
+            # stdin is not the server's: the plan is a one-shot question, and a program that reads its stdin (the
+            # test fakes that answer every flag by serving) would sit on it until the timeout
+            r = subprocess.run([str(exe), "--plan", "--json"], cwd=cwd or None, env=env, stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, timeout=PLAN_NEED_QUERY_S, **kw)
         except (OSError, ValueError, subprocess.SubprocessError):
             return None                      # (no plan mode, or it could not run: today's start)
