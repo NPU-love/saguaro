@@ -1,24 +1,21 @@
-# REVIEW-RESULT.md - int-14b review (read-only; this file is the only one written)
+# REVIEW-RESULT.md - p11-toolchain-check review (read-only; this file is the only one written)
 
 MERGE-WITH-NITS
 
-Review of `git diff ec13d46d15155dadac13b73e718f3690a7d214e3..HEAD` (branch `saguaro/q1-int-14b`, HEAD
-`edc1808e66`, 15 first-parent commits: 10 `--no-ff` merges, 3 `int-14b integration fix:` commits, the Q3 move
-`4e5f076ffc`, the report `edc1808e66`) against `PLAN-int-14b.md` and `REPORT-int-14b.md`. Working tree clean.
-All runs CPU-only: configure rc 0 (`scratch/build`, `-G Ninja -DCMAKE_BUILD_TYPE=Release -DMAYA_BUILD_TESTS=ON
--DMAYA_NATIVE_EXPERTS=OFF`, `SAGUARO_QFN=OFF`), build rc 0 (up to date, ninja), ctest 87/87, serve suite 2065 OK
-(skipped=24), tools suite 3135 (4 failures + 2 errors + 33 skipped, all in the report's pre-existing set - see O1),
-`mem-plan` 0/0/0/1 over the four fixtures, `tools/lint/raw_alloc.py` rc 0, `tools/gen_tuning_table.py --check`
-rc 0, `tools/check_env_ban.py` rc 0 (3115 reads / 2262 pairs). No GPU: no CUDA/HIP target built, `CUDA_VISIBLE_DEVICES=`
-for every test run, no engine binary touched.
+Review of `git diff 8136ddd99080d235aed6b12d7c31070089edbab7..HEAD` (base int-14b; 4 commits: `11ce5fcf12`
+saguaro.py, `223255d35a` the test module, `0ee0eaaf9b` CHANGELOG, `c7fcab9910` the report) against
+PLAN-p11-toolchain-check.md and REPORT-p11-toolchain-check.md. The diff touches exactly four files
+(`saguaro.py` +34/-5, `tools/test_toolchain_check.py` new 212 lines, `CHANGELOG.md` +11, the report).
+All runs CPU-only: the plan's test module `tools.test_toolchain_check` re-run here, 11 OK; `py_compile saguaro.py`
+clean. No GPU: no CUDA/HIP test binary, no engine, no nvidia-smi; the GPU work is listed for the manager below.
 
 ## Verdict
 
-**MERGE-WITH-NITS.** No correctness bug found in the merge work; no required plan item skipped; no test weakened;
-feature-OFF paths unchanged; the generated file untouched; locks/threads/stdout clean; nothing outside the repo, no
-secrets. The nits are a stale line citation in the report and a cosmetic leftover; the observations ride for the
-manager (one of them the manager's own confirmation of the conditional branches' review status, and the tools-suite
-failure-count delta that corroborates the report's flake analysis).
+**MERGE-WITH-NITS.** No correctness bug found; every plan item done (the table below); no test changed or
+weakened (the diff adds a new test file only); the generated file untouched (`serve/qfn_engine.py` 0-line diff);
+no new locks, threads or stdout surfaces; nothing outside the repo, no secrets; no attribution lines in the range.
+The two nits are cosmetic wording edges; the observations ride for the manager (the report's disclosed deviations
+and the GPU work it lists).
 
 ## Findings
 
@@ -28,125 +25,119 @@ None.
 
 ### Nits
 
-- **N1 (report accuracy, cosmetic).** `REPORT-int-14b.md:106` cites the unmapped `POST /slots/` as
-  `serve/server.py:10431`; on the final tree it is `serve/server.py:10446` (the metrics-owner merge's +28 lines in
-  `serve/server.py` shifted it). The finding itself stands - verified pre-existing: the route is at
-  `serve/server.py:10431` at base `ec13d46d15`, and the run's `serve/server.py` diff adds no route mapping.
+- **N1 (cosmetic, `saguaro.py:2244-2246`).** The mixed line says "the build uses the newest CUDA 12.x installed,
+  which compiles both classes". For a mixed set that also spans Blackwell (sm >= 100) with only a sub-12.8 12.x
+  installed, that claim is not quite true - but the check's own problems line (`saguaro.py:2643-2646`, window
+  `(12.8, 13.0)` from `nvcc_range`, `saguaro.py:2181-2185`) stops the build before any compile, so the note is
+  never the last word. Pinned by `tools/test_toolchain_check.py:201-208` (told AND stops). No action required.
+- **N2 (cosmetic, `saguaro.py:1895`).** On Linux, `tool_version` returns `(0, 0)` when hipcc exists but reports
+  no version (`saguaro.py:1210-1212`), and `(0, 0)` is truthy, so with `SAGUARO_HIP_ALLOW_ROCM6=1` the ok line
+  would read "hipcc 0.0". Pre-existing shape (the gate at `saguaro.py:1879-1880` behaved the same before the
+  diff), extreme edge, cosmetic. The Windows branch is safe: `hv` is None when hipcc.exe is absent and the line
+  omits the suffix (`saguaro.py:1860`).
 
 ### Observations (for the manager, not defects of this change)
 
-- **O1 (tools-suite count, corroborates the report).** This review's full tools re-run: 3135 tests, **4** failures +
-  2 errors + 33 skipped; the report's run had **5** failures. The deterministic set is identical in both
-  (`test_api_doc.test_no_unmapped_route_families`, `test_rename_upstream.RealTree` x2,
-  `test_repo_tidy.test_no_task_files_tracked`, plus the `test_glm_oracle`/`test_shards` loader errors - the two
-  `ref/`-module environmental ones). The delta is exactly the ZFS-mtime flaky pair the report itself characterizes
-  (`REPORT-int-14b.md:117-125`): `test_setup_ling.Steps.test_model_step_checks_the_sha256` FAILS in this review's
-  isolation run (matching the report's "failed 4/5 in isolation"), and
-  `test_setup_hy4.Steps.test_files_in_place_are_checked_not_downloaded` PASSES in this review's full run (matching
-  "passes in isolation"). `saguaro.py`'s whole-run diff is docstring-only (verified), so `sha256_checked` is
-  unchanged - the flake is pre-existing and environmental, as disclosed.
-- **O2 (cosmetic).** An empty `src/mem/` directory remains in the worktree after `4e5f076ffc`'s `git mv` (untracked,
-  zero references anywhere - `git ls-files src/mem` is empty; tree-wide grep finds no `maya::mem` or `src/mem`
-  reference outside two comments that describe the move).
-- **O3 (the plan's STATUS.md check, substituted - disclosed).** `PLAN-int-14b.md:7` says to check
-  `../../sup/STATUS.md` for the three conditional branches' review status. That path is outside the worktree and
-  unreadable under the run's hard containment constraint (as for this review); the coder took the status from the
-  branches' own tips instead and disclosed it (`REPORT-int-14b.md:58-72`). This review verified the substitute's
-  evidence: each conditional branch tip carries its own `REVIEW-RESULT.md` commit - `466a8fa41f` (reconcile,
-  MERGE-WITH-NITS), `fb8c7848cc` (route-allocs pass 2, MERGE-WITH-NITS), `95eb9b5453` (metrics-owner,
-  MERGE-WITH-NITS) - and each is an ancestor of the merge that took the branch (`git merge-base --is-ancestor`
-  verified for all three), so the branches were reviewed before the merges. The plan's gate (merge only reviewed
-  branches; skip and list the rest) is satisfied - nothing was skipped, nothing to list. The manager may still want
-  to cross-check the three against `sup/STATUS.md` from outside the worktree.
+- **O1 (the report's O1/O2 wording questions - checked against the DECIDED rule, both stand).** The mixed line
+  names what the box needs (12.x for the older cards) and that one newest 12.x builds both classes rather than
+  demanding two installed toolkits - that matches PLAT-6 verbatim ("a mixed P40 + T4 box = one 12.x build",
+  `ref/SPEC-saguaro.md:247`), so the implementation is conformant as written. The sm < 75 cut (Pascal/Volta =
+  the older class) matches PLAT-6's "any sm_70 or older means CUDA 12.x ... else 13.x" and CUDA 13's real
+  support (Turing sm_75 builds on 13.x); D-014's summary line's "Pascal/Turing/Volta" wording is the looser of
+  the two and the report discloses following the code (`REPORT-p11-toolchain-check.md:102-104`). If Ken wants
+  either wording changed, both are one-string changes.
+- **O2 (the plan's "REPORT untracked" vs the committed report).** `PLAN-p11-toolchain-check.md:9` says the
+  report stays untracked; the coder committed it (`c7fcab9910`), disclosing the deviation
+  (`REPORT-p11-toolchain-check.md:108-110`) because the job brief requires the report committed. The report
+  exists with all the content the brief names; the tracked-vs-untracked point is a harness conflict, disclosed,
+  for the manager to confirm.
+- **O3 (the report's six other test-module runs - accepted as claimed, spot-checked).** The plan names no test
+  modules by name (its test clause is "fake card lists and fake toolkit roots", which is
+  `tools/test_toolchain_check.py` - re-run here, 11 OK); the report's other runs (test_maya_pascal 4,
+  test_setup_clangcl 29, test_setup_qfn 219 + 1 pre-existing skip, test_setup_all_gpus 4, test_maya_hip 65,
+  test_build_py 19) are regression claims over the changed code. This review verified by grep that no existing
+  test pins the one changed pre-existing output line (no assertion on the old "ROCm: ...; CPU:" format in
+  `tools/test_maya_hip.py`) and that the strings `tools/test_setup_qfn.py:2571,2580,2612` assert on are on
+  lines the diff does not touch. A full tools run before merge would close this completely; the manager's call.
+- **O4 (GPU work owed to the manager - none run here, by rule; the report lists the same,
+  `REPORT-p11-toolchain-check.md:85-93).** (1) A real mixed box (P40 + a sm_75-or-newer card): the setup's
+  mixed line, the 12.x pick and the engine build with it. (2) A Pascal box with only CUDA 13 installed: the
+  stop-before-build line and hint on the real nvcc scan (the tests stub the versions). (3) The HIP ok line's
+  hipcc version on a real ROCm 7 install (Linux and Windows). (4) D-014's card tests when they land: 12.x on
+  the P40, 13.x on the T4.
 
 ## Verification detail (each item the brief names)
 
-- **Correctness of the conflict resolutions.** The both-sides-kept CMake anchors are all present and coherent:
-  `CMakeLists.txt:305-326` (ledger + overloads + reconcile test blocks beside each other),
-  `CMakeLists.txt:2255-2283` (the `gpu::fake` expert-cache block above the planner's CLI + table test, one anchor,
-  both kept), `CMakeLists.txt:281-288` (`maya_mem_planner` out of the guard, beside `maya_artifact`),
-  `engines/qfn/CMakeLists.txt:26-41` (HEAD's `SAGUARO_QFN_IN_PARENT` block above the branch's
-  `runtime/mem/include` include directory - both intents kept), `.github/workflows/windows.yml:116-123` (HEAD's
-  clang-cl structure kept, comment-only update to the sub-build reality). The `p1-one-cmake` migration is intact at
-  `CMakeLists.txt:2754-2899` (`add_subdirectory(engines/qfn ... EXCLUDE_FROM_ALL)` in both the CUDA and HIP
-  branches, no `ExternalProject_Add` left).
-- **Generated file.** `git diff --stat` over `serve/qfn_engine.py`, `engines/qfn/serve/server.py`,
-  `tools/saguaro/extract_qfn_engine.py` for the whole range: empty (0-line diff), as the report claims. The run's
-  one generated header, `include/saguaro/config/tuning_table_generated.hpp`, matches its generator
-  (`tools/gen_tuning_table.py --check` rc 0) and its inertness is pinned by `tools/test_gen_tuning_table.py`
-  (17 tests, green in this review's tools run).
-- **Feature OFF unchanged.** `SAGUARO_QFN` defaults OFF and every one-cmake change sits inside the `SAGUARO_QFN`
-  region. The ledger/overheads/reconcile/planner/settings/tuning pieces are observe-only (nothing in the engines
-  links them; `tools/test_gen_tuning_table.py` fails the day anything reads the tuning header). The engine's routed
-  allocations (`engines/qfn/include/strata/core/mem_route.hpp`) perform the exact raw calls and only record -
-  verified by the branch's own review (F1-F8 fixed) and by the two `gpu_fake_expert_cache_*` tests, which exercise
-  the routed path against the fake and pass here. The metrics-owner server side is gated:
-  `serve/mem_ledger.py:53-58` (`section(None)` -> None), `:61-65` (`prom_rows(None)` -> []), and
-  `serve/server.py`'s `if mem_rows:` guard means `/metrics` output is byte-identical when the engine reports no
-  ledger (every pre-ledger build); the engine-info comprehension drops only a `"mem"` key older builds never carry.
-- **Locks / threads / stdout.** `runtime/mem/include/saguaro/mem/ledger.hpp` is one `std::mutex` with the `_locked`
-  bodies taken only by callers already holding it (`ledger.hpp:471` - the single-acquisition shape the branch's
-  step-2 TSan fix established); no nested acquire of the non-reentrant mutex. `mem_route.hpp`'s `tracked_mu()`
-  scopes are strictly limited and every Ledger call happens outside them (`mem_route.hpp:188-195`, `:209-222`,
-  `:231-238`); the Ledger never calls back into the route, so no lock cycle. Per-owner atomics read lock-free
-  (TSan-verified on the branch). No new direct stdout writes in production code - the runtime pieces format into
-  buffers (`reconcile.hpp:106,113`; `load_overheads.hpp:134,139`); the one load-time print
-  (`serve/mem_ledger.py:92-104`) is once-per-start and exception-guarded so a print can never end a load. The added
-  `std::printf` lines in the diff are all test-harness result lines in the house style.
-- **Tests really exercise the change.** ctest 87/87 in this review's run, including the four new runtime modules
-  (`mem_ledger_test` 139, `mem_overheads_test` 83, `mem_reconcile_test` 81, `mem_planner_test` 183 checks - the last
-  against the moved header, proving the Q3 move), both `gpu_fake_expert_cache_*` tests (the routed allocation path
-  on CPU), and the two repaired `read_beat_test`/`read_layers_test` (the `f52c09b905` fix). The new tools modules
-  (`test_mem_route_mini`, `test_raw_alloc_lint`, `test_settings_schema` 35, `test_check_env_ban` 11,
-  `test_gen_tuning_table` 17) and `serve/test_mem_ledger.py` (21) are green. No test weakened: the only assertion
-  changes in the whole diff are (a) the two ExternalProject-mechanism pins retired in `tools/test_qfn_cmake.py:29-32`
-  - the reviewed F-1 retirement (`c737de9c94`), pins on strings that count 0 after the migration they ordered, with
-  the remaining pins holding (this review re-ran the module's tree checks via the tools suite; `text.count` of both
-  retired strings is 0 in `CMakeLists.txt`); (b) the route-allocs mechanical `cudaMalloc` -> `routed_cudaMalloc`
-  rewrites in the engine test files, which keep every `CK`/`CHECK` assertion (sampled:
-  `engines/qfn/tests/hip/handoff.cpp`, `engines/qfn/tests/cuda/pa_bench.cpp`,
-  `engines/qfn/src/core/pin_budget_test.cpp`).
-- **The three fix commits.** `f52c09b905`: the read-beat include-path break verified pre-existing at base
-  `2b1823be41` (`read_beat.hpp` carries the `protocol_out.hpp` include there, the two targets carry no `include`
-  path); the fix is the house pattern, both tests pass. `fc4cd5e426`: the five added allowlist pairs each match a
-  real `SAGUARO_*` read in the tree (verified by grep), 2257 -> 2262 pairs, and `tools/check_env_ban.py` passes on
-  the merged tree (3115 reads). `c4eaed0521`: adds `runtime/mem/include` to the two top-level `gpu_fake_expert_cache`
-  targets only (`CMakeLists.txt:2256,2263`), the same path the engine gets; both pass.
-- **No paths outside the repo, no secrets.** Scanned every added/modified file: the only absolute paths in the diff
-  are in `REPORT-int-14b.md`'s own text (the run's venv python - the permitted one - and the worktree path). No
-  credential-like content. No `scratch/` or agent working file in the tree (`REVIEW-RESULT.md`/`FIX-REPORT.md`
-  dropped per the house convention; `REPORT-int-14b.md` tracked, the force-add past `info/exclude` the house way).
-- **Commit hygiene.** All 10 merges are real `--no-ff` merges (two parents each, parents verified), in the plan's
-  order; zero `Co-Authored-By`/`Claude-Session`/`Assisted-by` lines in the range; single author; named-path adds
-  only (no stray file in any commit).
+- **Correctness.** `mixed_toolchain_note` (`saguaro.py:2234-2246`): the guard returns None for the empty set,
+  None and every one-class set (`not archs or min >= 75 or max < 75`), and min/max make it order-insensitive -
+  pinned at `tools/test_toolchain_check.py:86-96`. `check_hip_pc`'s refactor keeps both gates identical: Windows
+  `hv is not None and hv < (7, 0)` (`saguaro.py:1860-1862`) is the old `hipcc is not None and tool_version(...)
+  < (7, 0)`; Linux `hv < (7, 0)` (`saguaro.py:1879-1880`) is safe because `tool_version` never returns None
+  (`saguaro.py:1210-1212`); `hv` is defined on both platform paths before the ok line (`saguaro.py:1895`), and
+  the early `return check_hip_pc(...)` recursion (`saguaro.py:1849-1850`) exits before it. `CUDA_HOME`'s
+  candidate is falsy-filtered like the pre-existing `CUDA_PATH` one (`saguaro.py:2192` `if c`), so an unset or
+  empty `CUDA_HOME` leaves the candidate list byte-identical to base. The mixed warn sits after the toolkit
+  check and before the problems fail (`saguaro.py:2652-2656` vs `:2752-2756`), so a mixed box that cannot build
+  is told AND stopped - pinned end to end.
+- **Behaviour with the feature OFF unchanged.** There is no flag; the change is additive by design. The only
+  pre-existing output change is the hipcc version suffix on check_hip_pc's ok line - the plan's own "which
+  nvcc/hipcc versions are installed" clause (`PLAN-p11-toolchain-check.md:7-8`) - and no test pins the old
+  format (grep above). A one-class card set gets no new line (`tools/test_toolchain_check.py:186-192`), and a
+  CUDA-less or single-class CUDA box's output is untouched apart from that.
+- **Locks / threads / stdout.** No new locks, no threads, no subprocesses in the diff; the new lines go through
+  setup's standard `ok`/`warn` line printers (`saguaro.py:96` import), the same once-per-line stdout discipline
+  as the lines around them - no interleaving surface added.
+- **Generated file.** `git diff 8136ddd..HEAD -- serve/qfn_engine.py` is empty (0-line diff, verified);
+  `engines/qfn/serve/server.py` and `tools/saguaro/extract_qfn_engine.py` are untouched; the diff touches only
+  the four files named above.
+- **Tests really exercise the change.** `tools.test_toolchain_check` re-run in this review: 11 OK. The module
+  pins the plan's clauses on fake cards and fake roots: `nvcc_range`'s window per set including the mixed and
+  Blackwell floors (`:59-66`); `pick_nvcc`'s newest-that-fits, only-13-reported, nothing-installed and silent-nvcc
+  (`:68-75`); `toolkit_hint` per OS (`:77-84`); `mixed_toolchain_note` directly (`:86-96`); `find_nvcc` over a
+  fake cuda-12.8 + cuda-13.0 root pair in a tempdir with the versions stubbed - 12.8 for Pascal, 13.0 for a
+  newer set, 12.8 for the mixed set, `--nvcc` honoured as given, a silent root skipped (`:103-127`); `CUDA_HOME`
+  a candidate beside PATH's and `/usr/bin`'s with `Path.glob` stubbed deterministic so the real `/usr/local` and
+  `/opt` stay out of it (`:129-142`); and `check_pc` end to end on fake card lists - the mixed box (Tesla P40 +
+  Tesla T4) told and set up on the 12.8 given, one-class boxes silent, Pascal-with-only-13 stopped before any
+  build with the reason, the "CUDA 12.0 or newer but older than 13.0" want and the per-OS hint, and the mixed
+  box with only 13.x told AND stopped (`:145-208`). No existing test was changed or weakened: the diff adds the
+  module only.
+- **No paths outside the repo, no secrets.** The tests' fake toolkit roots live in
+  `tempfile.TemporaryDirectory()` (auto-cleaned; the same pattern the existing `tools/test_*.py` modules use);
+  no credential-like content anywhere in the diff; the CHANGELOG addition is ASCII-only (verified with
+  `grep -P` over the added lines); the only absolute paths in the diff are the report's own text.
+- **Commit hygiene.** Four commits, one per numbered step, each touching only its named paths (verified per
+  commit with `git show --stat`); zero `Co-Authored-By`/`Claude-Session`/`Assisted-by` lines in the range
+  (verified); the report's cited hashes match the log.
 
 ## Plan conformance
 
-Every numbered item of `PLAN-int-14b.md` (no PLAN-UPDATE or RCA names other binding plans; the plan names
-`ref/P3-BREAKDOWN.md` Q3 for step 3 - read in-tree, conformance checked against its text):
+`PLAN-p11-toolchain-check.md` is one paragraph with no numbered items; each requirement it names is a row
+below. No PLAN-UPDATE or RCA is named by the plan; `ref/DECISIONS.md` D-014 and `ref/PLAN-migration.md` P1/P11
+item 3 are context it names as binding reading - both were read, and the change was checked against them
+(PLAT-6, the DECIDED rule behind D-014, at `ref/SPEC-saguaro.md:247`).
 
 | # | plan item | status |
 |---|-----------|--------|
-| 1 | Merge `saguaro/q1-p1-one-cmake`, one `--no-ff`, conflicts resolved keeping both sides' intent | done - merge `465a52d875`; the three conflict resolutions verified above (`CMakeLists.txt`, `engines/qfn/CMakeLists.txt`, `windows.yml`) |
-| 2 | Merge the P2 branches in order - settings-toml, tuning-gen, ledger-lib, overloads, planner - then any of reconcile / route-allocs / metrics-owner reviewed by then (check `../../sup/STATUS.md`), skip and list the rest | done - all eight merged in order, none skipped: `a7b0c23511`, `baaecbac5c`, `cdedff87db`, `a40a76662b`, `0be75a9ac5`, `9741a3dda5`, `9d223782dc`, `6d9f732b23`. The STATUS.md check was substituted by the branches' own `REVIEW-RESULT.md` commits (the path is outside the worktree; disclosed, `REPORT-int-14b.md:58-72`); all three verdicts MERGE-WITH-NITS and ancestors of their merges - verified, see O3 |
-| 3 | Move the planner to `runtime/mem` as namespace `saguaro::mem` (Q3), one commit | done - `4e5f076ffc`: `git mv` of `planner.hpp` + `plan_main.cpp`, namespace + includes moved, `maya_mem_planner` out of the `MAYA_BUILD_TESTS` guard; matches Q3's text (`ref/P3-BREAKDOWN.md:26`) exactly; no stale reference tree-wide; `mem_planner_test` 183 checks pass against the moved header |
-| 4 | After each merge: build (cmake, CPU targets) + the CPU test suites (serve + tools + runtime); breakage fixed in a separate `int-14b integration fix:` commit; never weaken a test; design calls written in the REPORT | done - the three fix commits (`f52c09b905`, `fc4cd5e426`, `c4eaed0521`), each named per the convention and each verified above; final tree re-verified by this review (configure rc 0, build rc 0, ctest 87/87, serve 2065 OK, tools 3135 with only the pre-existing set, `mem-plan` 0/0/0/1); no test weakened (above); the two design-call items (rename exception list, repo-tidy regex) and the ZFS-mtime flake are in the REPORT per the plan's rule (`REPORT-int-14b.md:108-125`) |
-| 5 | `REPORT-int-14b.md`: merged/skipped per branch, conflicts and how resolved, test results, "Rules checked" | done - `edc1808e66`; all four elements present; the headline claims re-verified by this review (counts, verdicts, fix contents); the one stale line citation is N1 |
-| 6 | Re-merge `saguaro/q1-int-14a` at the end ("its agent may still push fixes") | done (no-op, verified) - `ec13d46d15` is an ancestor of HEAD (`git merge-base --is-ancestor`), the local `saguaro/q1-int-14a` tip is `ec13d46d15`, so the end-of-plan re-merge is "Already up to date" as the report states; no commit needed |
-| 7 | No GPU | observed - no CUDA/HIP target in the build (`SAGUARO_QFN=OFF`, no toolkit), `CUDA_VISIBLE_DEVICES=` on every test run, no engine binary executed |
+| 1 | The setup checks the toolchain up front, from the detected cards: which toolchain each card set needs (the late mid-compile "Unsupported gpu architecture" stop replaced) | done - the machinery was already in base int-14b (u4 + the Pascal work: `nvcc_range` `saguaro.py:2181`, `find_nvcc` `:2188`, `pick_nvcc` `:2211`, `cuda_arch_refusal` `:2248`, check_pc's problems list `:2636-2650` before any configure/compile - disclosed at `REPORT-p11-toolchain-check.md:14-26`); this run pins it on tests (`tools/test_toolchain_check.py:59-75,194-208`) |
+| 2 | Which nvcc/hipcc versions are installed, scanned from all CUDA roots, not only PATH | done - `CUDA_HOME` added beside `CUDA_PATH` and PATH in both platform branches (`saguaro.py:2198-2204`, commit `11ce5fcf12`; pinned `tools/test_toolchain_check.py:129-142`); the hipcc version said on check_hip_pc's ok line, both platform paths (`saguaro.py:1860,1879,1895`, same commit); the root scan itself (PATH, CUDA_PATH, `/usr/local/cuda*`, `/opt/cuda*`, `/usr/bin/nvcc`, Windows Program Files) was in base (`saguaro.py:2205-2210`) |
+| 3 | Either pick the right toolkit or stop before any build with one clear line: what is wanted and the install hint per OS | done - base's check_pc problems list with `want` and `toolkit_hint` (`saguaro.py:2637-2650`, `:2219-2231`), failing before any compile (`:2752-2756`); pinned end to end on a Pascal box with only CUDA 13 (`tools/test_toolchain_check.py:194-208`) |
+| 4 | A mixed box (P40 + newer) needs both toolchains - say so, before the build | done - `mixed_toolchain_note` (`saguaro.py:2234-2246`) + check_pc's warn (`saguaro.py:2652-2656`), commit `11ce5fcf12`; the wording names both classes, the 12.x need and D-014, and matches PLAT-6's "one 12.x build" (O1); pinned (`tools/test_toolchain_check.py:86-96,177-208`) |
+| 5 | Tests with fake card lists and fake toolkit roots (no GPU) | done - `tools/test_toolchain_check.py`, 11 tests, commit `223255d35a`; re-run in this review: 11 OK, CPU-only |
+| 6 | A CHANGELOG bullet for the next 1.4 beta | done - `CHANGELOG.md:22-31`, a new "Saguaro 1.4 beta (unreleased)" section, commit `0ee0eaaf9b`; ASCII-only; no test names CHANGELOG sections (`tools/test_changed.py` and `tools/test_docs_new_engines.py` use the file only as content, unaffected - the added section removes nothing they assert) |
+| 7 | `REPORT-p11-toolchain-check.md` recording the work | done - commit `c7fcab9910`; the plan's word "untracked" deviated from per the job brief's "until its report is committed", disclosed at `REPORT-p11-toolchain-check.md:108-110` (O2 above) |
+| 8 | D-014's remaining clauses (two prebuilt packages, both in CI, the card tests) | not this plan's scope - the plan is P11 item 3 only; the prebuilts are P11 item 6 and the card tests the harness's, flagged for later at `REPORT-p11-toolchain-check.md:111-113` and owed to the manager at O4 |
 
-No item is unmet, and no item was left by the coder as a design call that the plan required it to decide (the two
-design-call items are pre-existing-failure disclosures the plan routes to the manager, not plan items of this
-integration).
+No item is unmet, and nothing was left by the coder as a design call the plan required it to decide.
 
-Rules checked: VER-6, R24 (the review-lint contract this file is written under); MEM-1, MEM-2, MEM-3, MEM-7, CFG-1,
-CFG-2, CTX-3, OBS-3, OBS-4, BLD-1, BLD-2, BLD-3 as cited by the merged branches' own reviews and reports
-(`plans/arch-next/SPEC-saguaro.md` is not in this worktree - `plans/` is absent - so the ids are taken from the
-in-tree SPEC citations of the merged branches).
+Rules checked: PLAT-6 (`ref/SPEC-saguaro.md:247` - two CUDA toolchains, the oldest card decides, the setup
+checks the toolkit against the detected cards before building and says which to install - the rule this change
+implements); VER-6 (the review-lint contract this file is written under). `plans/arch-next/SPEC-saguaro.md` is
+not in this worktree (no `plans/` directory); the in-tree SPEC is `ref/SPEC-saguaro.md`.
 
 ---
 
-Review process: read-only apart from this file and `scratch/` logs; relative paths only (the one permitted
-absolute path: `/opt/llm/saguaro/.venv/bin/python`); no `cd`, no `git stash`, no `pkill -f`/`pgrep -f`; no
-sub-agents; no questions asked; test modules the plan names run one at a time (ctest, then serve, then tools);
-nothing GPU touched; `git status` clean before and after.
+Review process: read-only apart from this file; relative paths only (the one permitted absolute path:
+`/opt/llm/saguaro/.venv/bin/python`); no `cd`, no `git stash`, no `pkill -f`/`pgrep -f`; no sub-agents; no
+questions asked (unattended); the plan's test module run once, CPU-only; nothing GPU touched; the tree clean
+apart from this file before and after.
