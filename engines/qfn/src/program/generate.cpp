@@ -19007,6 +19007,16 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             if (r == 2) return 2;
             strata::core::device_fatal_if_sticky("elastic slot grow");   // P125z: not a refusal if the context is dead
+            // p3-foreign-pressure (the plan's item 3; MEM-9 / D-038): a claim whose allocation fails because a
+            // foreign process took the memory is paused/waits, NEVER refused - the game wins, the answer waits.
+            // While the pressure stands (a card's table exhausted: fp_active; the host's give order running:
+            // fp_host_active) the slot's growth WAITS through the same return-2 path the busy-card take uses (the
+            // caller holds the slot back and retries it later) and the answer is never ended `ram`/`vram`/`length`
+            // for it.  The wait's heartbeat (BWAIT game / memory) and its cause/bytes/seconds are foreign_pressure_
+            // step's, once a second - not this path's, which the caller retries every window.  When the memory is
+            // back the pressure clears and the grow retries (the regrow is K/V first, then experts, D-008).
+            if (fp_active.load(std::memory_order_relaxed) || fp_host_active.load(std::memory_order_relaxed))
+                return 2;
             const bool ram = strata::core::qsa_host_pin_failed();
             // P124e (round 6, manager card): a device-state (VRAM) refusal ends the slot as `vram`, not as RAM or length
             const bool vram = !ram && strata::core::qsa_dev_pin_failed();
