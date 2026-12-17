@@ -13,7 +13,8 @@ that the real generate.cpp still resolves the map's key anchors:
   * resolve() reports a "lit" match's LINE only (a literal also matches use sites; brace-matching
     from a use site is meaningless) and a struct FORWARD DECLARATION (`struct X;`) as line-only
     while the real definition (`struct X {`) keeps its brace extent;
-  * the manifest covers the map's regions R01..R84 with unique ids;
+  * the manifest covers the map's regions R01..R91 with unique ids (R85-R91 are the coverage-gap
+    regions the review's F1 fix added);
   * the real generate.cpp resolves the map's key anchors (main, pump, slot_admit_fit, GpuStage,
     BSlot) - the re-check the tool exists for.
 
@@ -135,11 +136,11 @@ class TestResolve(unittest.TestCase):
 
 
 class TestManifest(unittest.TestCase):
-    def test_covers_regions_r01_to_r84(self):
+    def test_covers_regions_r01_to_r91(self):
         ids = [r for r, _, _ in GR.MANIFEST]
         self.assertEqual(len(ids), len(set(ids)), "manifest region ids must be unique")
-        expected = {f"R{i:02d}" for i in range(1, 85)}
-        self.assertEqual(set(ids), expected, "manifest must cover R01..R84")
+        expected = {f"R{i:02d}" for i in range(1, 92)}
+        self.assertEqual(set(ids), expected, "manifest must cover R01..R91")
 
     def test_kinds_are_known(self):
         for _, _, kind in GR.MANIFEST:

@@ -127,6 +127,14 @@ MANIFEST: list[tuple[str, str, str]] = [
     ("R82", "kv_arrays", "lam"),
     ("R83", "to_write", "lam"),
     ("R84", "draft_next", "lam"),             # the teardown (30294-31410)
+    # R85-R91: the coverage-gap regions the review's F1 fix added; the map's section 5 places them in range order
+    ("R85", "Options", "struct"),             # the Options struct (684-1114, config/ + app/)
+    ("R86", "THE STAGES' WEIGHTS, NOW THAT THE SPLIT IS KNOWN", "lit"),   # post-split stage setup (6701-6824)
+    ("R87", "CUDA0's session, and the stages' sessions", "lit"),          # the sessions' sizing (6825-7013)
+    ("R88", "prefill_head_alias_bound", "lit"),  # logits + head alias + contexts (7801-7844)
+    ("R89", "node_of", "lam"),                # the CPU expert pool + arena + tier (7845-8525)
+    ("R90", "HostReliefScope", "struct"),     # host relief + slot storage + VRAM report (8526-8647)
+    ("R91", "SAGUARO_LOOKAHEAD_K", "lit"),    # router copy + lookahead + hit path (9701-9844)
 ]
 
 

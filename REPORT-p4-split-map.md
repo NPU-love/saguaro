@@ -10,8 +10,10 @@ Three deliverables, two commits, plus this report:
 
 1. **`docs/dev/P4-SPLIT-MAP.md`** (deliverable 1 + deliverable 3). Every region of
    `engines/qfn/src/program/generate.cpp` assigned to ONE target ARCH unit, with the state it reads/writes, its
-   cross-unit callers/callees, and the P3 job editing the same region now. 84 regions (R01-R84) spanning
-   1-31410 with no gap. Section 4 is the explicit state-struct list (deliverable 3), shared mutable state first.
+   cross-unit callers/callees, and the P3 job editing the same region now. 91 regions (R01-R91) spanning
+   1-31410 with no gap - R85-R91 and the extended ranges close the review's F1 gaps (17 gaps / 3,406 lines,
+   re-verified 0 gaps by parsing the 91 rows; see FIX-REPORT.md). Section 4 is the explicit state-struct list
+   (deliverable 3), shared mutable state first.
    Section 6 is the move order (one reviewable unit per commit; P3-collision moves last). Section 7 previews the
    riskiest 5 regions (full reasoning in section 4 below).
 2. **`tools/gen_region_map.py`** (deliverable 2). Prints the CURRENT line ranges of the map's anchors as
@@ -28,7 +30,7 @@ No engine code moved. `serve/qfn_engine.py` untouched (the generator rule is moo
 
 | File | Status | What |
 |---|---|---|
-| `docs/dev/P4-SPLIT-MAP.md` | committed (`3272bf43a9`) | the region map (84 regions), the state-struct list, the move order, the riskiest-5 preview |
+| `docs/dev/P4-SPLIT-MAP.md` | committed (`3272bf43a9`, F1 fix extends it) | the region map (91 regions), the state-struct list, the move order, the riskiest-5 preview |
 | `tools/gen_region_map.py` | committed (`b4d37245c0`) | the anchor re-finder / range printer |
 | `tools/test_gen_region_map.py` | committed (`b4d37245c0`) | its unit test (24 tests) |
 | `ref/P3-JOBS.md` | **untracked** (house way; `ref/` gitignored) | the reconstructed P3 job scope + collision ranges |
@@ -174,14 +176,15 @@ executor, not this prep job.
    `p3-vision-scale-server`) + their commit messages. **The manager should confirm the job names and the collision
    ranges against the real plans** - especially `p3-grow-path`'s exact range (the plan gives ~G:17739-18625; the map
    uses it) and whether `p3-foreign-pressure` / `p3-vision-loan-engine` touch any region the map assigns elsewhere.
-2. **The map groups 396 named lambdas into 84 regions.** A few small helpers share a region with a note; a move may
-   split a region if its unit assignment forces it. The map is a planning tool, not a cage.
+ 2. **The map groups 396 named lambdas into 91 regions** (R85-R91 added by the review's F1 fix). A few small helpers
+    share a region with a note; a move may split a region if its unit assignment forces it. The map is a planning
+    tool, not a cage.
 3. **`Options o` is read by nearly every region.** M1 (`config/`) must land first and cleanly, or every later move
    re-plumbs the options read. The ~320 `getenv` reads move to `config/` in P4 without classifying the names - the
    classification is P6's job (D-005, `names.csv`).
 4. **ARCH's line cites are an older base** (31,038 lines; `main()` 3282). The map re-anchors at this base (31,411;
    `main()` 3289); `tools/gen_region_map.py` re-finds the anchors as the file moves, but the manifest in the tool is
-   a copy of the map's anchors - if the map's anchors change, change the manifest with them (the test pins R01-R84).
+    a copy of the map's anchors - if the map's anchors change, change the manifest with them (the test pins R01-R91).
 5. **The solo path's fate.** The map sequences it last (M20) pending `p3-delete-solo`. If the deletion does not land
    (or lands partially), the solo path's regions (R32, R77-R80) need a real move, not a deletion - the map's M20 note
    should be revisited then.

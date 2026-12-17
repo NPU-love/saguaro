@@ -131,6 +131,8 @@ These lambdas are the model plug-in's seams today; P4 moves them toward `model/`
 ## 5. The region map
 
 Ranges at this base. "P3" = the job editing the same region now (`ref/P3-JOBS.md`). Units per section 2.
+Region ids R85-R91 were added by the review's F1 fix to close the coverage gaps; they sit in their range's
+section table, out of id order, and the tool's MANIFEST and its test's pin carry them too.
 
 ### 5.0 File header
 
@@ -143,18 +145,19 @@ Ranges at this base. "P3" = the job editing the same region now (`ref/P3-JOBS.md
 | ID | Range | Anchor | Unit | State | Callers/callees | P3 |
 |---|---|---|---|---|---|---|
 | R02 | 241-254 | `under_wddm` (245) | gpu/ | static `dxg` | load path (WDDM pin cap) | - |
-| R03 | 255-266 | `vram_free_note` (255) | mem/ | `cudaMemGetInfo` | alloc-failure messages | - |
-| R04 | 268-282 | `df2_vram_note` (272) | spec/ | `geo::kQwen4` | DFlash2 drafter setup error | - |
+| R03 | 255-267 | `vram_free_note` (255) | mem/ | `cudaMemGetInfo` | alloc-failure messages | - |
+| R04 | 268-283 | `df2_vram_note` (272) | spec/ | `geo::kQwen4` | DFlash2 drafter setup error | - |
 | R05 | 284-460 | `host_vram_main_env`, `elastic_slots_mode/give/idle`, `elastic_slots_env`, `elastic_idle_seconds/fast`, `mtp_reserve_plan_env`, `pipe_byield_nodrain_env`, `admit_merge_first_env`, `ckpt_pool_env`, `ckpt_threads_env`, `slot_grid_buckets_env`, `session_max_ckpt_count`, `slot_ckpt_move_env`, `slot_copy_batchsync_env` | config/ | read-once `static` env caches | elastic slots (sched/mem), MTP reserve (spec), checkpoint pool (conv) | grow-path (elastic slots), line-protocol (byield) |
 | R06 | 458-525 | `pin_blobs_on`, `adapt_copy_h2d`, `pin_blobs`, `unpin_blobs` | mem/ | pinned blob vectors | load path, adaptive tier | - |
 | R07 | 526-572 | `metal_vram_parts` (526), `pipe_dbg_env` (613 is below - Metal only here) | gpu/ (Metal) | window_vram_parts | Metal load | - |
 | R08 | 573-683 | `BatchStallWatch` (573), `BatchStallPhase` (603), `SwapHome` (630) | obs/ + exec/ | stall scopes; SwapHome's `cache` ptr | the serve loop's stall watchdog; stage swaps | - |
-| R09 | 1125-1165 | `apply_repeatable` (1125) | config/ | `Options o` | bl33 --repeatable; gates many env reads | - |
+| R85 | 684-1114 | `Options` (684) | config/ + app/ | `Options o`: all ~200 fields - the file's central shared state (4.1's first row), read by nearly every region | every unit reads `o.*` after the split; `apply_repeatable` (R09) maps Options to the pure decision's view; `app/`'s CLI parse fills it | - |
+| R09 | 1115-1165 | `apply_repeatable` (1125), with its doc-comment block (1116-1124) | config/ | `Options o` | bl33 --repeatable; gates many env reads | - |
 | R10 | 1166-1506 | `usage` (1166) | app/ | - | `--help` | - |
 | R11 | 1507-1526 | `chain_tail` (1507), `extra_sources_reset/append` (1516/1519) | spec/ | suffix drafter; extra sources | draft chain | - |
 | R12 | 1527-1616 | `Turbo` (1527), `turbo_key/turbo_repick_on/turbo_drop_of/turbo_skip_of` (1532-1616) | turbo/ | `Turbo`, g_turbo_* | slot_turbo, the router bar | - |
 | R13 | 1617-1636 | `parse_i64_list` (1617) | config/ | - | flag parsing | - |
-| R14 | 1639-1806 | `Drive` (1639), `SplitDrive` (1706) | exec/ | jobs, host_res, pool, stage | CPU-lane drive | - |
+| R14 | 1637-1806 | the `StageServe` fwd decl (1637) + the Drive comment (1638), `Drive` (1639), `SplitDrive` (1706) | exec/ | jobs, host_res, pool, stage | CPU-lane drive | - |
 | R15 | 1651-1798 | `drive_pool`, `drive_pool_multi`, `drive_fold`, `drive_sync`, `drive_pool_stage`, `drive_pool_split` (1651-1798) | exec/ | Drive, expert jobs | the CPU-lane pool serve | - |
 | R16 | 1807-1953 | `StageServe` (1808), `StagePools` (1906) | exec/ | pool, vers, drives, cores, thread | the stage serve threads | - |
 | R17 | 1954-1986 | `GpuStage` (1954) | model/+experts/+exec (split) | see 4.1 | the per-GPU stages | - |
@@ -168,7 +171,7 @@ Ranges at this base. "P3" = the job editing the same region now (`ref/P3-JOBS.md
 | R25 | 2774-3078 | `pcie_auto_split_ok` (2774), `pcie_fast_link_enabled` (2787), `g_last_h2d_gbps` (2856), `probe_pcie_h2d_gbps` (2857), `pcie_frac_for_gbps` (2921), `measure_pool_affinity` (2940) | platform/ + exec/ | PCIe probes, pool affinity | the split search, the pool layout | - |
 | R26 | 3079-3288 | `ple_direct_rows_per_s` (3079), `prime_hw_queues` (3113), `batch_graph_layouts` (3169), `wide_window_cap` (3186), `vram_short` (3192), `device_poisoned` (3208), `arena_malloc_wait` (3223), `saguaro_ring_trace` (3267), `saguaro_fatal_trace` (3273), `g_warm_thr` (3023) | gpu/ + platform/ + obs/ | device state, traces, warm thread | load, the fatal paths, telemetry | unloaded-wait (device_poisoned) |
 
-### 5.B main() startup + flags + load (3289-7000)
+### 5.B main() startup + flags + load (3289-8647)
 
 | ID | Range | Anchor | Unit | State | Callers/callees | P3 |
 |---|---|---|---|---|---|---|
@@ -176,16 +179,22 @@ Ranges at this base. "P3" = the job editing the same region now (`ref/P3-JOBS.md
 | R28 | 3850-5600 | flag resolution: layer split (4045), primary device (4034), prefill (3933), `pcie_balance` (4757), `add_foreign` (5009), `card0` (5235), `why_text` (5263), `take` (5636) | config/ + exec/ | `Options o`, device lists | the split search, the caches | - |
 | R29 | 5600-6072 | `load_stage_weights` (5796), `gdn_snapshot_bytes` (6073), stage carving begins | model/ | `GpuStage wt/dense/head`, `ss` | bind, the split search | - |
 | R30 | 6073-6700 | the split search: `carve_bytes` (6091), `stage_room` (6117), `stage_left` (6135), `cost` (6226), `predict` (6237), `stage_max` (6289), `chunk_bytes` (6308), `can_start` (6342), `slots_est_of` (6344), `fit_one` (6350), `all_fit` (6355), `room_mib` (6373), `parts_of` (6403), `consider` (6420), `proportional` (6441), `search` (6452), `range_hold` (6487), `fmt` (6562), `split_diagnosis` (6616), `stage_of` (6696) | exec/ | `GpuStage` rooms, `Options o` | the layer-split plan (ParallelPlan) | - |
+| R86 | 6701-6824 | post-split stage setup: the profile ranking (6701-6718), `--layer-split auto`'s stage-weight trim (6719-6745), the NUMA placement - `SAGUARO_NUMA_PLACE`/`NUMA_CARD`/`PARK_NUMA` (6746-6824) | exec/ + platform/ (+ experts/ profile, model/ weights) | `profile`/`profile_all`, the stages' weights, this thread's NUMA mask | the split search's output made real; the arena's first touch; every later thread inherits the mask | - |
+| R87 | 6825-7013 | the sessions' sizing: CUDA0's + each stage's session carved to its layer range (6825-6989), the qsa elastic reset + the batch/MTP env resolution (6991-7013) | model/ + sched/ + config/ | `stages`' sessions (`session_init`/`session_bytes`), `Options o`'s batch knobs, the env reads | the ReadPipeline's sessions; feeds `batch_groups_for` (R31) | - |
 | R31 | 7014-7200 | `batch_groups_for` (7014), `slots_in_windows` (7064), `slot_drop` (7172), `bslot_ss` (7077) | sched/ + conv/ | batch groups, `bslot_ss` | admission, the slot sessions | - |
-| R32 | 7392-7800 | `fast_lane_max` (7392), `mtp_pass_idle` (7482), `solo_host_fit` (7642), `back_whole` (7722), `solo_host_fit_r` (7751), `solo_backed_cells` (7759), `solo_host_trim` (7768), `solo_vram_fit` (7737 field / 17795 lambda) | conv/ + spec/ + mem/ | the solo session, MTP | the solo path, the VRAM fit | **delete-solo** (solo_vram_fit), grow-path |
+| R32 | 7201-7800 | the slot-budget / give-order / solo-mode / MTP / fast-lane resolution (7201-7391), `fast_lane_max` (7392), `mtp_pass_idle` (7482), `solo_host_fit` (7642), `back_whole` (7722), `solo_host_fit_r` (7751), `solo_backed_cells` (7759), `solo_host_trim` (7768), `solo_vram_fit` (7737 field / 17795 lambda) | conv/ + spec/ + mem/ + sched/ | the slot budget, `give_order`, the solo session, MTP | the solo path, the VRAM fit, the give-way's knobs | **delete-solo** (solo_vram_fit), grow-path |
+| R88 | 7801-7844 | the logits buffer's allocation + the prefill-head alias binding + the additional contexts (7833-7843) | sample/ + model/ + gpu/ | `d_logits`, `prefill_head_alias_bound`, `native_head`, the remote contexts | the head + sampling; the drafter's window; the remote caches | - |
+| R89 | 7845-8525 | the CPU expert pool + the resident arena + the pleauto tier decision (`pleauto::decide`/`rebuild`) + the pinning (`SAGUARO_PIN_BY_NEED`) + the parallel load (`node_of`) | experts/ + platform/ | the arena, the tier's RAM/direct split, the pinned share, each card's NUMA node | the expert loads; the tier's decision; the pool's serve | - |
+| R90 | 8526-8647 | `HostReliefScope` (8526) + R4's slot storage (8557) + `back_whole` (8590) + the VRAM report (8636-8647) | mem/ + conv/ + obs/ | the host relief, the slot storage, the sessions' elastic state, the device notes | the cache's sizing; the state copy; the VRAM line | - |
 
 ### 5.C Expert cache + head + K/V + prompt path (8600-13300)
 
 | ID | Range | Anchor | Unit | State | Callers/callees | P3 |
 |---|---|---|---|---|---|---|
 | R33 | 8648-9700 | `xcache` (8648), `shrink_to` (9084), `cache_bytes` (9114), `read_batch` (9238), `fill_sized` (9367), `fill_stage` (9454), `helper_holds` (9668) | experts/ | `xcache`, the VRAM fill, the helper caches | the VRAM fill, the lend | - |
-| R34 | 9865-10400 | `graphs_stale` (9865), `run_head` (9917), `put_input` (9943), `res_put` (10316), `token_graphs_stale` (10408), `host_res` (10312) | sample/ + model/ + experts/ | `d_logits`, the head, graphs, residency | the head + sampling, the decode | - |
-| R35 | 10518-10857 | `slots_from_bytes` (10518), `bytes_from_slots` (10531), `lend_slots` (10537), `request_chunk` (10542), `equal_chunk` (10565), `planned_chunk` (10574), `biggest_chunk` (10648), `plan_lend` (10657), `old_rule` (10660), `room_of` (10699), `scan` (10705), `host_plan_chunk` (10749), `add` (10786) | mem/ + sched/ | chunk/lend planning | the prompt lend, the chunk plan | - |
+| R91 | 9701-9844 | the router copy + the lookahead drafter's setup (`SAGUARO_LOOKAHEAD_K`, 9705-9712) + the expert-cache hit path (R4.2c, 9722) + the routing trace / per-stage timing (9771-9794) + the GDN internals note | spec/ + experts/ + model/ | `lookahead`, the routers, the hit path, the trace/timing files | the drafter; the cache's hits; the stats lines | - |
+| R34 | 9845-10515 | the graphs' section comment + the capture re-capture (9845-9864), `graphs_stale` (9865), `run_head` (9917), `put_input` (9943), `res_put` (10316), `host_res` (10312), `token_graphs_stale` (10408), the per-token term accumulators (10423), the pinned share (10506-10515) | sample/ + model/ + experts/ + obs/ | `d_logits`, the head, graphs, residency, the --stats accumulators | the head + sampling, the decode, the stats lines | - |
+| R35 | 10516-10857 | the bytes->slots comment (10516-10517), `slots_from_bytes` (10518), `bytes_from_slots` (10531), `lend_slots` (10537), `request_chunk` (10542), `equal_chunk` (10565), `planned_chunk` (10574), `biggest_chunk` (10648), `plan_lend` (10657), `old_rule` (10660), `room_of` (10699), `scan` (10705), `host_plan_chunk` (10749), `add` (10786) | mem/ + sched/ | chunk/lend planning | the prompt lend, the chunk plan | - |
 | R36 | 10858-11096 | `kvg_start` (10858), `kvg_ensure` (10876), `heat` (10898), `freeable` (10904), `kvg_trim` (11003) | mem/ + conv/ | the elastic K/V, the cache heat | the K/V grow, the slot fit | **grow-path** (kvg_ensure) |
 | R37 | 11097-11921 | `adapt_async_off` (11097), `decide_split_ring` (11123), `share_default_ok` (11417), `cache_slots_for` (11592), `part_slots` (11596), `part_bytes` (11600), `fits_one` (11625), `fits` (11631), `ring_room` (11652), `old_pick` (11672), `scan` (11682), `probe` (11691) | experts/ | the split ring, the cache slots | the adaptive tier, the ring pick | - |
 | R38 | 11922-12196 | `prompt_pool_of` (11922), `init_prompt_paths` (11923), `own_fits` (11963) | sched/ | the prompt pools | the ReadPipeline | - |
@@ -196,11 +205,11 @@ Ranges at this base. "P3" = the job editing the same region now (`ref/P3-JOBS.md
 
 | ID | Range | Anchor | Unit | State | Callers/callees | P3 |
 |---|---|---|---|---|---|---|
-| R41 | 13108-13315 | `session_identity` (13108), `ckpt_use` (13227), `park_ss` (13265), `park_draft` (13271), `disk_checks_of` (13285), `state_of` (13297) | conv/ + spec/ | session identity, checkpoints, park state | the slot's conversation, the drafter | grow-path |
-| R42 | 13316-13800 | `admit` (13316), `spill_from` (13334), `state_keep` (13479), `state_key/run_print/print/note/check` (13489-13581), `turn_capture` (13581), `keep_of` (13657), `spill_current` (13717), `park_body` (13727), `spill` (13731), `draft_of` (13787) | conv/ + sched/ + spec/ | the conversation state, spill/park, the draft | admission, park, the drafter | grow-path (admit) |
+| R41 | 13101-13315 | the `sdir` / `model_fp` / `config_fp` declarations (13101-13107), `session_identity` (13108), `ckpt_use` (13227), `park_ss` (13265), `park_draft` (13271), `disk_checks_of` (13285), `state_of` (13297) | conv/ + spec/ | session identity, checkpoints, park state | the slot's conversation, the drafter | grow-path |
+| R42 | 13316-14101 | `admit` (13316), `spill_from` (13334), `state_keep` (13479), `state_key/run_print/print/note/check` (13489-13581), `turn_capture` (13581), `keep_of` (13657), `spill_current` (13717), `park_body` (13727), `spill` (13731), `draft_of` (13787), the retained-K/V reuse + the park's capture adoption + the RAM-gate admission pass (13801-14101): `admit` (13908), `refuse_ram` (13916), `say_evicted` (13928), `admit_room` (13933) | conv/ + sched/ + spec/ | the conversation state, spill/park, the draft | admission, park, the drafter | grow-path (admit) |
 | R43 | 14102-14260 | `live_from_checks` (14102), `park_current` (14126), `pp_host_point` (14160), `pp_stage_ms` (14168), `pp_running_ms` (14169), `pp_run_begin/end` (14176/14180), `rhb_print` (14216), `rhb_solo` (14228), `rhb_solo_piece` (14239) | conv/ + serve/ + obs/ | park state, read-beat lines | the read-beat protocol, the server | line-protocol (RHB) |
-| R44 | 14259-14400 | `nonfinite_hit` (14259), `imgs_below` (14271), `gpu_sync_ok` (14297), `main_writers` (14306), `checkpoint_at` (14313) | conv/ + gpu/ | non-finite logits, writers, checkpoints | the state drop, the save | - |
-| R45 | 14537-15092 | `prompt_draft_kv` (14537), `env_i` (14686), `pcie_auto_step` (14786), `num_of` (14799), `res_upload` (14904), `lazy_land` (14926), `apply_pending` (14959), `res_sync` (15022) | spec/ + mem/ + experts/ | the draft K/V, the residency upload | the drafter, the residency | - |
+| R44 | 14259-14531 | `nonfinite_hit` (14259), `imgs_below` (14271), `gpu_sync_ok` (14297), `main_writers` (14306), `checkpoint_at` (14313) with its save/evict body (14401-14531) | conv/ + gpu/ | non-finite logits, writers, checkpoints | the state drop, the save | - |
+| R45 | 14532-15092 | the `SAGUARO_SPLIT_MTP_BATCH` preamble (14532-14536), `prompt_draft_kv` (14537), `env_i` (14686), `pcie_auto_step` (14786), `num_of` (14799), `res_upload` (14904), `lazy_land` (14926), `apply_pending` (14959), `res_sync` (15022) | spec/ + mem/ + experts/ | the draft K/V, the residency upload | the drafter, the residency | - |
 | R46 | 15093-15683 | `adapt` (15093), `home_of` (15130), `a_env/due/mark/pick/back/from/in_one/choose/copy_in/post_batch/stage_in/in/ready/gap/picked` (15330-15521), `adapt_tick` (15521), `adapt_quiesce` (15656), `save_profile` (15667) | experts/ | the adaptive tier state machine (heat, pending, astate, aswaps) | the expert swap rounds | - |
 
 ### 5.E Serve scope: line protocol + slot state + give-way (15684-19480)
@@ -214,9 +223,9 @@ Ranges at this base. "P3" = the job editing the same region now (`ref/P3-JOBS.md
 | R51 | 16611-16670 | `BSlot` (16611), `bs` (16666), `slot_skip_live` (16670) | conv/ + sched/ (split) | see 4.1 | the slot runtime | grow-path |
 | R52 | 16709-16974 | `bdone_stats` (16709), `bdone_say` (16734), `batch_stat_line` (16763), `report_batch_window` (16844), `plan_slot` (16864), `plan_round` (16905), `learn_round` (16922), `try_next_line` (16926) | obs/ + sched/ + serve/ | batch telemetry, the slot plan, the line reader | the stat lines, the serve loop | - |
 | R53 | 16975-17340 | `direct_slot_copy` (16975), `sync_all` (16978), `failed` (16988), `eslot_dev` (17028), `slot_mem_note` (17030), `kmem_note` (17301), `budget_keep` (17336) | mem/ + obs/ + conv/ | the slot memory notes, the budget | the memory lines | - |
-| R54 | 17342-17600 | `give_top` (17342), `give_upload` (17347), `give_body` (17364), `freeable` (17377), `heat` (17386), `give` (17479), `fresh_room` (17486), `rest_candidate` (17506), `rest_one` (17517), `slot_wake` (17531), `give_parallel` (17553), `take_back` (17593) | mem/ (Broker/give-way) | `give_floor` 17084, the cache, the heat | the give-way table | **grow-path, foreign-pressure** |
-| R55 | 17669-17940 | `xcache_verify` (17669), `slot_fit` (17740), `fits` (17752), `slots_low_water` (17885), `free_to_driver` (17904) | experts/ + sched/ | the cache verify, the slot fit | the slot admission fit | **grow-path** (17739-18625) |
-| R56 | 18021-18450 | `vlen_consume` (18021), `floor_of` (18054), `vram_floor` (18064), `giveway_step` (18096), `vlen_tick` (18182), `kv_window_step` (18267), `slot_follow_cells` (18320), `slot_residency_restart` (18328), `elastic_idle` (18346), `give_tail` (18439) | mem/ + conv/ | the give-way step, the K/V window, elastic idle | the grow path, the elastic slots | **grow-path, vision-loan, line-protocol** |
+| R54 | 17341-17663 | the loan-reach comment (17341), `give_top` (17342), `give_upload` (17347), `give_body` (17364), `freeable` (17377), `heat` (17386), `give` (17479), `fresh_room` (17486), `rest_candidate` (17506), `rest_one` (17517), `slot_wake` (17531), `give_parallel` (17553), `take_back` (17593) with its give-guard loans/regions + slot-budget take-back body (17601-17663) | mem/ (Broker/give-way) | `give_floor` 17084, the cache, the heat | the give-way table | **grow-path, foreign-pressure** |
+| R55 | 17664-17940 | the `SAGUARO_XCACHE_VERIFY` preamble (17664-17668), `xcache_verify` (17669), `slot_fit` (17740), `fits` (17752), `slots_low_water` (17885), `free_to_driver` (17904) | experts/ + sched/ | the cache verify, the slot fit | the slot admission fit | **grow-path** (17739-18625) |
+| R56 | 17941-18450 | the `env_mib` helper + the VRAM-floor constants + the give-way/vlen setup comment (17941-18020), `vlen_consume` (18021), `floor_of` (18054), `vram_floor` (18064), `giveway_step` (18096), `vlen_tick` (18182), `kv_window_step` (18267), `slot_follow_cells` (18320), `slot_residency_restart` (18328), `elastic_idle` (18346), `give_tail` (18439) | mem/ + conv/ | the give-way step, the K/V window, elastic idle | the grow path, the elastic slots | **grow-path, vision-loan, line-protocol** |
 | R57 | 18451-18620 | `slot_admit_fit` (18451), `slot_end` (18547), `slot_grow_or_end` (18582) | sched/ | the admission fit, the grow-or-end | admission, the grow path | **grow-path** (ARCH seam) |
 | R58 | 18619-18771 | `copy_to_slot` (18619), `copy_from_slot` (18672), `copy_slot_into` (18729) | conv/ | the state copy | the slot state copy | **grow-path** (ARCH seam) |
 | R59 | 18772-18872 | `yarn_fit` (18772), `yarn_move` (18789), `scale` (18804), `slot_yarn` (18835) | conv/ + model/ | the YaRN K/V rows | the K/V yarn | grow-path (slot_yarn) |
@@ -243,7 +252,7 @@ Ranges at this base. "P3" = the job editing the same region now (`ref/P3-JOBS.md
 | R70 | 21669-22158 | `adm_prepare` (21669), `refuse` (21678), `no_room` (21684), `pre` (21700), `note` (21710), `adm_source` (21719), `mrope_back_to_identity` (21915), `adm_read` (21933) | sched/ + model/ + serve/ | the admission prepare/read, the refusal | admission, the read | **delete-solo** (refusal texts) |
 | R71 | 22159-22511 | `sync_stages` (22159), `read` (22170), `run` (22214), `deeper` (22347) | sched/ | the stage sync, the read/run | the ReadPipeline | - |
 | R72 | 22512-22757 | `br_env_ms` (22512), `fl_take` (22526), `pre` (22542), `adm_multi_run` (22654) | serve/ + sched/ | the read-beat, the multi-admission | the serve loop | line-protocol |
-| R73 | 22906-23601 | `take` (22906), `make_piece` (22995), `queue_pieces` (23108), `finish` (23163), `at` (23283), `cy_done` (23331), `ms` (22758) | sched/ + serve/ | the piece queue | the admission run | - |
+| R73 | 22758-23601 | `ms` (22758), the read-beat gate + `GateOff` (22807) + the loan sizing + the piece cap (22758-22905), `take` (22906), `make_piece` (22995), `queue_pieces` (23108), `finish` (23163), `at` (23283), `cy_done` (23331) | sched/ + serve/ | the piece queue, the read-beat gate, the loan | the admission run | - |
 | R74 | 23602-23860 | `adm_run` (23602), `take` (23720) | sched/ | the admission run | the serve loop | grow-path |
 | R75 | 23861-24592 | `ram_pressure_tick` (23861), `park_tick` (23951), `turn_tick` (24199), `kv_fingerprint` (24232), `kv_print_take/check` (24263/24273), `kv_verify_tick` (24287), `eidle_tick` (24304) | mem/ + conv/ + sched/ | the pressure/park/turn/K/V ticks | the serve loop's ticks | **foreign-pressure** (ram_pressure_tick), grow-path (eidle) |
 
@@ -257,7 +266,7 @@ Ranges at this base. "P3" = the job editing the same region now (`ref/P3-JOBS.md
 
 | ID | Range | Anchor | Unit | State | Callers/callees | P3 |
 |---|---|---|---|---|---|---|
-| R77 | 25386-25820 | `put` (25386), `upload_mrope` (25450), `starts_with` (25566), `yarn_skip` (25661), `tokens_match` (25743), `consider` (25750), `consider_deep` (25816) | conv/ + model/ | the solo state, mrope, the token match | the solo path | **delete-solo** |
+| R77 | 25386-26408 | `put` (25386), `upload_mrope` (25450), `starts_with` (25566), `yarn_skip` (25661), `tokens_match` (25743), `consider` (25750), `consider_deep` (25816), the conversation fetch / restore block (25821-26408): the incoming `SavedConversation`, the rewind-park, the slot-ckpt move, the restore sync, the checks eviction | conv/ + model/ | the solo state, mrope, the token match, the incoming conversation | the solo path | **delete-solo** |
 | R78 | 26409-26974 | `off_path` (26409), `windows_ok` (26647), `read_windows_pl` (26684), `fail` (26710), `think_before` (26778), `read_windows` (26785), `slot_pregrow_start` (26907), `read_part` (26930) | sched/ (ReadPipeline/pregrow) | the windows, the pregrow | the solo read | **grow-path** (slot_pregrow_start) |
 | R79 | 26975-27727 | `run` (26975), `run1` (27064), `give_way` (27080), `env_on` (27137), `piece_now` (27475), `piped_decode` (27481) | sched/ + mem/ | the solo run, the give-way | the solo decode | **delete-solo**, grow-path |
 | R80 | 27728-27921 | `pin_checkpoint` (27728), `solo_yarn_rows` (27754), `yarn_cross` (27765), `ctx` (27817), `merge_from` (27856), `prefill_multi_test` (27876) | conv/ + model/ | the checkpoint pin, the yarn rows | the solo path | **delete-solo** |
@@ -276,9 +285,12 @@ Ranges at this base. "P3" = the job editing the same region now (`ref/P3-JOBS.md
 |---|---|---|---|---|---|---|
 | R84 | 30294-31410 | `read_ids` (30294), `apply_pending` (30456), `adapt` (30489), `draft_next` (30753), `pf` (30790/30812), the teardown (session_graphs_free 31399, the cudaFrees 31401-31408, `return 0` 31409) | app/ + experts/ + spec/ + gpu/ | the pending swaps, the drafter, the device buffers | shutdown | - |
 
-**Coverage check:** R01-R84 span 1-31410 with no gap; the anonymous namespace (241-3288) is R02-R26, main()'s
-startup/load R27-R40, the conversation state R41-R46, the serve scope R47-R60, the decode/pump R61-R66, the admission
-protocol R67-R75, the serve loop R76, the solo path R77-R80, the snapshot R81-R83, the teardown R84.
+**Coverage check:** R01-R91 span 1-31410 with no gap - re-verified by parsing the 91 rows against 1-31410
+(`scratch/p4/gaps.py`; the review's F1 found 17 gaps / 3,406 lines: R85-R91 were added and R03/R04/R09/R14/R32/R34/
+R41/R42/R44/R45/R54/R55/R56/R73/R77 extended or re-cut to close them). The anonymous namespace (241-3288) is R02-R26
++ R85, main()'s startup/load R27-R40 + R86-R90, the conversation state R41-R46, the serve scope R47-R60, the
+decode/pump R61-R66, the admission protocol R67-R75, the serve loop R76, the solo path R77-R80, the snapshot R81-R83,
+the teardown R84.
 
 ## 6. The move order
 
@@ -300,9 +312,9 @@ residue last (it is what is left when every lambda has a home).
 
 | Move | Unit | Regions | Why first |
 |---|---|---|---|
-| M1 | `config/` | R05, R09, R13 + the `Options` parse half of R10/R28 | the typed-settings seed; every later move reads `config::Settings`, not `Options o` raw. No P3 collision. |
-| M2 | `platform/` | R18, R19, R25 (probes), R26 (warm thread half) | pure host/IO/PCIe probes; leaves; no P3 collision (the pressure part of R18/R20 waits for M12). |
-| M3 | `obs/` | R08 (stall scopes), R21 (stall_report), R52 (telemetry half) | the telemetry/stat lines; leaves. |
+| M1 | `config/` | R05, R09, R13, R85 (the `Options` struct - the move that must own it, 4.1) + the `Options` parse half of R10/R28 | the typed-settings seed; every later move reads `config::Settings`, not `Options o` raw. No P3 collision. |
+| M2 | `platform/` | R18, R19, R25 (probes), R26 (warm thread half), R86 (NUMA-placement half) | pure host/IO/PCIe probes; leaves; no P3 collision (the pressure part of R18/R20 waits for M12). |
+| M3 | `obs/` | R08 (stall scopes), R21 (stall_report), R34 (per-token accumulators half), R52 (telemetry half), R90 (VRAM-report half) | the telemetry/stat lines; leaves. |
 | M4 | `turbo/` | R12, R11 (chain_tail/extra_sources are spec - see M8), the g_turbo_* globals | the turbo registry; a leaf; the g_turbo_skip_live fold stays with experts/ until M12. |
 | M5 | `gpu/` | R02, R07, R26 (device_poisoned/arena_malloc_wait/ring+fatal traces) | the device backend glue; no P3 collision (device_poisoned's unloaded-wait wiring is P3-unloaded-wait, server-side). |
 
@@ -312,18 +324,18 @@ residue last (it is what is left when every lambda has a home).
 |---|---|---|---|---|
 | M6 | `serve/` (protocol) | R47, R52 (try_next_line), R67 (line parse), R72 (read-beat), R76 (the loop shell) | M1, M3 | the command queue + the line protocol (StdinShared, getline_fd, next_line, try_next_line, adm_parse/adm_decide, the VLEND/VRECLAIM reader). The VLEND/VRECLAIM *memory* half waits for M12 (vision-loan). |
 | M7 | `conv/` (state) | R22, R41, R42 (state/spill/park), R43, R44, R58 (copy_to/from_slot), R59, R64 (persist/takeover), R77 (state half), R80, R81, R82, R83 | M6 | the conversation record + checkpoints + park/restore + state copy. **R58/R59 and the R42 admit are P3-grow-path - those specific moves wait for Wave 4.** The non-colliding conv moves (checkpoints, snapshot, persist) go now. |
-| M8 | `spec/` | R04, R11, R40 (MTP), R45 (draft_kv), R60 (verdicts half), R69 (draft half), R84 (draft_next) | M7 | the drafters + controller. The draft K/V (R45) and the draft-of (R69) touch the slot state - coordinate with M7's BSlot split. |
-| M9 | `sample/` | R34 (head/run_head/put_input), R48 (sample), R60 (stage_verifier/fl_verdict/pm_verdict) | M7 | the head + the logits window + the sampler + verify. `d_logits` becomes the runtime-owned `LogitsWindow` (ARCH 3.1). |
+| M8 | `spec/` | R04, R11, R40 (MTP), R45 (draft_kv), R60 (verdicts half), R69 (draft half), R84 (draft_next), R91 (lookahead half) | M7 | the drafters + controller. The draft K/V (R45) and the draft-of (R69) touch the slot state - coordinate with M7's BSlot split. |
+| M9 | `sample/` | R34 (head/run_head/put_input), R48 (sample), R60 (stage_verifier/fl_verdict/pm_verdict), R88 (logits-buffer half) | M7 | the head + the logits window + the sampler + verify. `d_logits` becomes the runtime-owned `LogitsWindow` (ARCH 3.1). |
 | M10 | `sched/` (core) | R31, R38, R61 (regroup), R62 (pump), R63 (decode_turn), R71, R73, R74 | M6, M7, M8, M9 | the step loop + admission + ReadPipeline. **The admit/grow/copy calls inside these (slot_admit_fit, slot_grow_or_end, copy_to_slot) are P3-grow-path - the call sites move now, the grow logic waits for Wave 4.** |
 
 ### Wave 3 - support units (glue over the existing libraries; each one commit, G0)
 
 | Move | Unit | Regions | Notes |
 |---|---|---|---|
-| M11 | `model/` | R24, R29, R39 (weight half), R68 (stage_prefill), R70 (adm_read half) | weight bind, geometry, the prefill seam. |
-| M12 | `exec/` | R14, R15, R16, R23, R30 (the split search), R39 (p2p half), R65 | the ParallelPlan + the CPU lane + the stage threads. The split search (R30) is pure planning - G0. |
-| M13 | `experts/` | R33, R37, R46, R65 (refill half), the adaptive-residency state bundle (4.1) | the expert cache + residency + the adaptive tier. |
-| M14 | `mem/` (non-P3) | R03, R06, R20, R35 (chunk plan), R53 (memory notes), R66 (lend) | the loans + the chunk plan + the VRAM notes. **The give-way (R54), the kvg backing (R36), the vision loan (R49) wait for Wave 4.** |
+| M11 | `model/` | R24, R29, R39 (weight half), R68 (stage_prefill), R70 (adm_read half), R87 (session-sizing half), R88 (head-alias half) | weight bind, geometry, the prefill seam. |
+| M12 | `exec/` | R14, R15, R16, R23, R30 (the split search), R39 (p2p half), R65, R86 (stage-weight-trim half) | the ParallelPlan + the CPU lane + the stage threads. The split search (R30) is pure planning - G0. |
+| M13 | `experts/` | R33, R37, R46, R65 (refill half), R89 (the pool/arena/tier), R91 (hit-path half), the adaptive-residency state bundle (4.1) | the expert cache + residency + the adaptive tier. |
+| M14 | `mem/` (non-P3) | R03, R06, R20, R35 (chunk plan), R53 (memory notes), R66 (lend), R90 (host relief + slot storage) | the loans + the chunk plan + the VRAM notes. **The give-way (R54), the kvg backing (R36), the vision loan (R49) wait for Wave 4.** |
 
 ### Wave 4 - AFTER the named P3 jobs land (ref/P3-JOBS.md)
 
@@ -372,8 +384,9 @@ G0 per move where flags are unchanged, G1 + G3 per 3-4 moves where they are not.
   REPORTs/commits. The manager should confirm the job names and the collision ranges against the real plans.
 - **ARCH's line cites are an older base** (31,038 lines; `main()` 3282). Every cite here is re-anchored at this base
   (31,411 lines; `main()` 3289); `tools/gen_region_map.py` re-finds the anchors as the file moves.
-- **The 396 named lambdas are grouped into 84 regions.** A few small helpers share a region with a note; a move may
-  split a region if its unit assignment forces it (the map is a planning tool, not a cage).
+- **The 396 named lambdas are grouped into 91 regions** (R85-R91 added by the review's F1 fix to close the coverage
+  gaps). A few small helpers share a region with a note; a move may split a region if its unit assignment forces it
+  (the map is a planning tool, not a cage).
 - **`Options o` is read by nearly every region.** M1 (config/) must land first and cleanly, or every later move
   re-plumbs the options read. The ~320 `getenv` reads are P6's classification job; P4 moves the reads to `config/`
   without classifying the names.
