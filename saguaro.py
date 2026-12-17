@@ -3035,6 +3035,16 @@ def setup_family(cfg: dict) -> str:
     return "ernie" if Q.ernie_key(cfg) else "qwen4" if Q.qwen4_key(cfg) else config_family(cfg)
 
 
+def setup_prev_for(a, family: str, prev: dict) -> dict:
+    """The config of the setup before for `family`: `prev` when it is that family's, else the most recent config of
+    that family on this backend, else {} - the family's steps and the OS preparation's mode reading (os_prep_mode
+    takes the RAM budget from there) read the family being set up's answers, not whichever config was most recent."""
+    if setup_family(prev) == family:
+        return prev
+    return next((c for c in map(read_json, configs()) if setup_family(c) == family and
+                 c.get("backend", "cuda") == a.backend), {})
+
+
 # the models whose engine answers several requests at once (--parallel): GLM-5.3-Flash's, DeepSeek-V4.1-Flash's
 # (maya-ds4 --parallel: a conversation's state each, their tokens decoded together), MiniMax-M3.1-Flash's (maya-mm3
 # --parallel: a KV cache each in VRAM - no KV streaming, no DSpark), Ling-3.2-air's (maya-ling --parallel, L9: a
@@ -8410,9 +8420,7 @@ def _set_up(a, prev: dict) -> Path | None:
     if intel and (family != "ik2" or ik2_small(a)):   # (the v1.1.90 Intel preview: Inkling 2 Mini only)
         fail(INTEL_MODELS_ONLY, "other models: an NVIDIA or AMD GPU (--backend cuda / --backend hip)")
     check_parallel(a, family)
-    if setup_family(prev) != family:
-        prev = next((c for c in map(read_json, configs()) if setup_family(c) == family and
-                     c.get("backend", "cuda") == a.backend), {})
+    prev = setup_prev_for(a, family, prev)
     os_prep_check(a, prev)                        # (D-020: the OS prepares for dedicated mode before anything is
                                                   #  built - the memlock / lock-pages / wired-limit room, or stop)
     if family == "deepseek":
@@ -15775,8 +15783,9 @@ def main() -> int:
             say(f"{ERNIE} {ERNIE_QUANTS[quant]} - about {ERNIE_MEMORY_GB[quant]:.0f} GB of VRAM + RAM hold it "
                 f"(this PC: {have:.0f} GB); a {rec} token context (its largest is 128K for now), the experts that do "
                 "not fit in VRAM read from RAM and the SSD (more RAM is faster)")
-        os_prep_check(a, prev, stop=False)        # (D-020: the OS preparation verdicts --check reports too - the
-                                                  #  fix is said, the run goes on, nothing is changed)
+        os_prep_check(a, setup_prev_for(a, fam, prev), stop=False)   # (D-020: the OS preparation verdicts --check
+                                                  #  reports too - the fix is said, the run goes on, nothing is
+                                                  #  changed; the mode reads the checked family's own config)
         if fam == "glm" and a.backend != "metal":
             for line in glm_fit_lines(pc["gpus"]):
                 say(line)
