@@ -39,6 +39,12 @@ endif()
 # Ledger, it does not allocate through it (P3's DeviceArena does); the Metal build already compiles the
 # backend for its own target (metal/CMakeLists.txt).
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/mem/include)
+# p3-memory-modes (1.4 P3 item 8; MEM-11, ARCH 5.7): the platform lock library's headers
+# (runtime/platform/include/saguaro/platform/lock.hpp) - the engine's dedicated load locks the
+# guarantee through it (generate.cpp's dedicated step). Directory scope on purpose, like the mem
+# includes above; the source itself is compiled into the targets that need it (the `strata` target
+# below, the Metal build's host sources - one source per tree's link, the backend_cuda.cpp shape).
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/platform/include)
 
 # windows.h defines min/max macros that break std::min/std::max wherever it is included before <algorithm>;
 # some headers set NOMINMAX themselves, but the include order cannot be relied on - set it for every target.
@@ -1296,7 +1302,8 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   target_include_directories(dflash2_attn_bench PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(dflash2_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
 
-  add_executable(strata src/program/generate.cpp src/program/evict_experts.cpp src/program/evict_conversations.cpp)
+  add_executable(strata src/program/generate.cpp src/program/evict_experts.cpp src/program/evict_conversations.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/platform/src/lock.cpp)   # p3-memory-modes (MEM-11): the platform lock library's one source, compiled into the engine (the backend_cuda.cpp shape - one source per tree's link)
   set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # the program's name (the target keeps its old one)
   strata_utf8_manifest(strata)
   target_include_directories(strata PRIVATE ${_strata_gpu_include_directories})

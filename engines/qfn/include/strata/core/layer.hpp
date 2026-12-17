@@ -481,6 +481,15 @@ bool qsa_slots_grow_fresh(const QsaState& st, int64_t cells);
 /// ahead of need (ensure_ahead's range shapes, run off the step by qsa_host_arena_ensure below), and the
 /// growth path skips the registration when is_backed says the arena already holds it.
 saguaro::mem::HostArena& host_arena();
+/// p3-memory-modes (1.4 P3 item 8; MEM-11, ARCH 5.6): put the process-wide HostArena in dedicated
+/// mode - every chunk registers at load (the dedicated block's ensure_all) and nothing is ever
+/// registered again (ensure_ahead refuses), the elastic pools' adoption registers whole ranges;
+/// dedicated mode rides the arena (host_arena_on's dedicated arm).  Called at load, BEFORE the
+/// arena's first use (generate.cpp's settings read); false when the arena already exists (the mode
+/// is fixed at first use - the caller keeps shared mode's lazy registration and says so).
+/// ttm_limit_bytes: the ROCm TTM pages_limit (CTX-3a) - past the cap a chunk stays pageable and
+/// stages through the bounce ring, logged once (ARCH 5.6).
+bool host_arena_set_dedicated(uint64_t ttm_limit_bytes);
 /// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the arena's registration for one state's elastic
 /// host copy, OFF the step - keep the arena's adopted ranges registered up to the bytes the copy's next
 /// growth step needs (the plan's watermark), so qsa_host_grow's is_backed check finds the pages already

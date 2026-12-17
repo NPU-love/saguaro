@@ -66,6 +66,9 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/core/kv_ctx_guarantee.hpp"  // paul-kv-180k (CTX-3): the configured context's K/V guaranteed at load
 #include "strata/core/settings_file.hpp"   // P3 (p3-engine-settings; CFG-1, CTX-7): --settings-file's reader
 #include "strata/core/load_plan.hpp"       // p3-plan-at-load (CTX-3, CTX-3a, MEM-4, ERR-12): the plan at load's verdict, lines and constants
+#include "strata/core/memory_modes.hpp"    // p3-memory-modes (1.4 P3 item 8; MEM-11, CTX-7, D-008, D-020): the memory modes' glue - the mode, the dedicated load's byte plan, the pin's stop/forced verdict, the lines
+#include "saguaro/mem/host_arena.hpp"      // p3-memory-modes (MEM-11 / ARCH 5.6): the dedicated step's all-at-load ensure_all (the arena itself is layer.cpp's host_arena())
+#include "saguaro/platform/lock.hpp"       // p3-memory-modes (MEM-11, ARCH 5.7 "Host locking per OS"): the platform lock library - the mlock arena, the pin check's figures, the ERR-12 fix line
 #include "strata/core/numa_place.hpp"      // p3-plan-at-load (CTX-3a): the card's NUMA node (device_numa_node)
 #if defined(SAGUARO_GPU_METAL)
 #include <sys/sysctl.h>                    // p3-plan-at-load (CTX-3a): iogpu.wired_limit_mb, the raised wired limit
@@ -3389,6 +3392,22 @@ std::vector<saguaro::mem::DeviceFact> probe_card_facts(const std::vector<int>& d
 /// checks the total on one node) and the ROCm TTM pages_limit (CTX-3a: DMA-pinned host memory is at most
 /// it; /sys/module/ttm's parameter, else amdgpu's; pages x the page size, 0 = unknown - the term does not
 /// bind).  Linux reads the node and TTM figures; elsewhere they stay 0/empty (the planner's defaults).
+#if defined(__linux__)
+/// The ROCm TTM pages_limit (CTX-3a: DMA-pinned host memory is at most it; /sys/module/ttm's
+/// parameter, else amdgpu's; pages x the page size, 0 = unknown - the term does not bind).  The
+/// plan's facts and p3-memory-modes' dedicated arena (host_arena_set_dedicated, called at the
+/// settings read - before the plan's facts exist) read the same figure through this one probe.
+uint64_t probe_ttm_pinned_limit() {
+    for (const char* path : {"/sys/module/ttm/parameters/pages_limit", "/sys/module/amdgpu/parameters/pages_limit"}) {
+        const uint64_t pages = strata::core::parse_ttm_pages_limit(read_small_file(path));
+        if (pages == 0) continue;
+        const long page = sysconf(_SC_PAGE_SIZE);
+        return pages * (uint64_t) (page > 0 ? page : 4096);
+    }
+    return 0;
+}
+#endif
+
 void probe_host_facts(saguaro::mem::MachineFacts& facts) {
     facts.ram_bytes = strata::platform::total_physical_memory();
     strata::core::detail::HostMemory hm;
@@ -3404,13 +3423,42 @@ void probe_host_facts(saguaro::mem::MachineFacts& facts) {
             facts.node_bytes.push_back(b);
         }
     }
-    for (const char* path : {"/sys/module/ttm/parameters/pages_limit", "/sys/module/amdgpu/parameters/pages_limit"}) {
-        const uint64_t pages = strata::core::parse_ttm_pages_limit(read_small_file(path));
-        if (pages == 0) continue;
-        const long page = sysconf(_SC_PAGE_SIZE);
-        facts.ttm_pinned_limit_bytes = pages * (uint64_t) (page > 0 ? page : 4096);
-        break;
-    }
+    facts.ttm_pinned_limit_bytes = probe_ttm_pinned_limit();
+#endif
+}
+
+// p3-memory-modes (step 2; MEM-11, ARCH 5.7 "Host locking per OS"): the lock arena's ops - the
+// guarantee's host share + the expert RAM tier, locked and DMA-registered at load.  Linux CUDA:
+// the platform's 2 MiB-aligned arena, mlock'd (the VmLck arm counts it) and registered through the
+// route (routed_cudaHostRegister records what it registers - the Ledger's recording path, MEM-1;
+// the VmPin arm counts it).  ROCm (ARCH 5.6 + CTX-3a): the memory arrives pinned - the route's
+// cudaMallocHost IS hipHostMalloc, within the TTM limit (the driver refuses past it); no mlock and
+// no registration (hipHostRegister does not pin), and VmPin is the only figure that counts (D-039:
+// pin_check's rocm arm).  Metal: no mlock path (ARCH 17.1) - false; the wired-limit check is the
+// whole of dedicated there and the load line says the Metal heaps lock at P10.
+bool engine_lock_ops(saguaro::platform::LockOps& ops) {
+#if defined(SAGUARO_GPU_METAL)
+    (void) ops;
+    return false;
+#elif (defined(SAGUARO_USE_HIP) || defined(SAGUARO_HIP_GFX906) || defined(__HIPCC__))
+    ops.alloc = [](size_t bytes) -> void* {
+        void* p = nullptr;
+        return strata::mem_route::routed_cudaMallocHost(&p, bytes) == cudaSuccess ? p : nullptr;
+    };
+    ops.free = [](void* p, size_t) { (void) strata::mem_route::routed_cudaFreeHost(p); };
+    ops.lock = [](void*, size_t) { return true; };   // the memory arrives pinned (hipHostMalloc)
+    ops.unlock = [](void*, size_t) { return true; };
+    ops.reg = [](void*, size_t) { return true; };    // hipHostRegister does not pin - there is nothing to register
+    ops.unreg = [](void*) { return true; };
+    return true;
+#else
+    if (!saguaro::platform::platform_lock_ops(ops)) return false;
+    ops.reg = [](void* p, size_t bytes) {
+        return strata::mem_route::routed_cudaHostRegister(
+                   p, bytes, cudaHostRegisterPortable | cudaHostRegisterMapped) == cudaSuccess;
+    };
+    ops.unreg = [](void* p) { return strata::mem_route::routed_cudaHostUnregister(p) == cudaSuccess; };
+    return true;
 #endif
 }
 
@@ -4040,12 +4088,29 @@ int main(int argc, char** argv) {
     // the server having validated it before it spawned the engine (serve/server.py's qfn_settings_args).  An
     // unknown or invalid key stops the engine here too, so a standalone run refuses what the server refuses.
     // The values are read and held; p3-plan-at-load consumes them (G and the caps price the plan at load and
-    // in --plan; force_config and the memory modes stay the P3 jobs after this one).
+    // in --plan) and p3-memory-modes consumes memory_mode + force_config (the dedicated load below and the
+    // plan block's dedicated step; CTX-7: the config file's block is the only source - never env, never argv).
     if (!o.settings_file.empty()) {
         std::string settings_error;
         if (!strata::core::load_settings_file(o.settings_file, o.settings, settings_error)) {
             std::fprintf(stderr, "saguaro generate: %s\n", settings_error.c_str());
             return 2;
+        }
+    }
+    // p3-memory-modes (step 2; MEM-11, ARCH 5.6): dedicated mode puts the process-wide HostArena in
+    // dedicated mode BEFORE its first use - every chunk registers at load (the plan block's dedicated
+    // step's ensure_all) and nothing is ever registered again (ensure_ahead refuses), the elastic pools'
+    // adoption registers whole ranges - and dedicated mode rides the arena (host_arena_on's dedicated
+    // arm).  The TTM limit (CTX-3a) is probed here: the arena is made at the first pool's make, before
+    // the plan's facts exist.
+    if (o.settings.memory_mode == "dedicated") {
+        uint64_t ttm = 0;
+#if defined(__linux__)
+        ttm = probe_ttm_pinned_limit();
+#endif
+        if (!strata::core::host_arena_set_dedicated(ttm)) {
+            std::fprintf(stderr, "saguaro generate: WARNING: memory_mode dedicated reached the HostArena after "
+                                 "its first use - the arena keeps shared mode's lazy registration\n");
         }
     }
     // p3-plan-at-load (step 3; CTX-8, D-033): `--plan --settings-file <config> [--json]` - the planner on the
@@ -8159,6 +8224,15 @@ int main(int argc, char** argv) {
                                  "context wins over the caches)\n",
                          (long long) o.max_context, gd.why.c_str());
     }
+    // p3-memory-modes (steps 2-3; MEM-11, ARCH 5.7): the mode the load runs, and the guarantee's
+    // locked / backed bytes - the dedicated step inside the plan block below sets them.  Held for
+    // the process's lifetime (the guarantee outlives every block - the process Ledger's rule): the
+    // device share's reserve and the lock arena are leaked on purpose, like the Ledger.  The serve
+    // loop's foreign-pressure responses read dedicated_run (step 3: the qe4 give-way and the
+    // host-pressure stage are MEM-9's shared-mode responses - off in dedicated).
+    bool dedicated_run = false;
+    std::vector<void*> dedicated_device_reserve;
+    saguaro::platform::LockArena* dedicated_lock_arena = nullptr;
     // p3-plan-at-load (step 2; MEM-4, OBS-4, ERR-12; Ken 12-16, ref/DECISIONS-ken-p3.md): the P2 planner over
     // the machine's real facts and the LOADED pack's real sizes (Q16: the arenas' and the native dense
     // projections' device bytes - the same figures the VRAM lines count; the native head loads after this
@@ -8197,6 +8271,145 @@ int main(int argc, char** argv) {
             if (o.serve)
                 strata::platform::protocol_printf("INFO over_allocated=1 plan_shortfall_bytes=%llu\n",
                                                   (unsigned long long) r.shortfall);
+        }
+        // p3-memory-modes (step 2; MEM-11, ARCH 5.7's table; D-008, D-020; CTX-7's force_config):
+        // dedicated mode - at load the engine backs and locks the guarantee.  The guarantee's host
+        // share plus the expert RAM tier are locked and DMA-registered (the lock arena; the
+        // HostArena went all-at-load at the settings read - ARCH 5.6); the guarantee's device share
+        // is physically allocated into the Ledger's pool (the route's cudaMalloc under the kv scope
+        // records it - P2's route records, P3's DeviceArena allocates THROUGH the Ledger).  Then the
+        // CHECK (MEM-11): VmLck AND VmPin >= plan (ROCm: VmPin - a lock counts only when VmPin shows
+        // it, D-039), VRAM backed == plan.  A failed pin stops the load with the numbers and the fix
+        // (ERR-12; D-020: no silent fallback from a promise the box did not keep); force_config
+        // (CTX-7) is the only way past: it continues SHARED, labelled FORCED (a forced load always
+        // runs shared, ARCH 5.2a).  Shared stays the default - Paul, mortar and mangonel are shared
+        // machines and run shared mode (MEM-11).
+        if (o.settings.memory_mode == "dedicated") {
+            const strata::core::DedicatedLoadPlan dlp = strata::core::dedicated_load_plan(r);
+            // 1. the guarantee's host share + the expert RAM tier: locked + DMA-registered at load.
+            //    (Metal: no mlock path - ARCH 17.1; the wired-limit check below is the whole of it.)
+#if !defined(SAGUARO_GPU_METAL)
+            saguaro::platform::LockOps lops;
+            if (engine_lock_ops(lops)) {
+                dedicated_lock_arena = new saguaro::platform::LockArena(lops);   // (held for the process's lifetime, above)
+                strata::mem_route::Scope kv_scope(strata::mem_route::Owner::kv);
+                (void) dedicated_lock_arena->lock(dlp.host_lock_bytes);
+                // The figures decide, not this call's answer: a refusal shows up as VmLck / VmPin
+                // short in the check below (D-020: the numbers, never a silent give).
+            }
+            // The HostArena's all-at-load (ARCH 5.6): the plan's per-node pinned K/V share
+            // pre-registered at load - nothing is registered after (ensure_ahead refuses, N5).
+            // Dedicated mode forced the arena on at the settings read, so it stands here.
+            for (size_t n = 0; n < r.nodes.size(); ++n)
+                strata::core::host_arena().ensure_all((int) n, r.nodes[n].guarantee);
+#endif
+            // 2. the guarantee's device share: physically allocated into the Ledger's pool - the
+            //    route's cudaMalloc under the kv scope records it (the pool's backed bytes).  The
+            //    reserve is held for the process's lifetime (above); a card that refuses shows up as
+            //    the VRAM-backed arm's shortfall below.
+            uint64_t vram_backed = 0;
+            for (size_t i = 0; i < dlp.device_share.size(); ++i) {
+                const uint64_t want = dlp.device_share[i];
+                if (want == 0) continue;
+#if defined(SAGUARO_GPU_METAL)
+                const int dev = 0;   // (the one unified pool, counted once - CTX-3a)
+#else
+                const int dev = i < plan_devs.size() ? plan_devs[i] : primary_device;
+#endif
+                void* p = nullptr;
+                (void) cudaSetDevice(dev);
+                strata::mem_route::Scope kv_scope(strata::mem_route::Owner::kv, dev);
+                if (strata::mem_route::routed_cudaMalloc(&p, want) == cudaSuccess) {
+                    vram_backed += want;
+                    dedicated_device_reserve.push_back(p);
+                } else {
+                    (void) cudaGetLastError();
+                }
+            }
+            // 3. the CHECK (MEM-11): the process's own figures against the plan, and the VRAM the
+            //    pool holds against it.  Linux CUDA: VmLck AND VmPin; ROCm: VmPin (D-039); macOS:
+            //    the wired limit (setup offered the raise; the check confirms it took effect).
+            bool pin_ok = true;
+            std::string pin_line;
+            uint64_t pin_short = 0;
+            std::string pin_where = "host";
+#if defined(SAGUARO_GPU_METAL)
+            {
+                saguaro::platform::PinFigures fig;
+                fig.known = facts.metal.has_value();
+                if (fig.known) fig.wired_limit_bytes = facts.metal->wired_limit_bytes;
+                const saguaro::platform::PinVerdict pv = saguaro::platform::pin_check(
+                    dlp.host_lock_bytes, fig, false, saguaro::platform::LockOs::macos_wired);
+                pin_ok = pv.ok;
+                if (!pv.ok) {
+                    pin_line = saguaro::platform::pin_failure_line(pv, ~(uint64_t) 0);
+                    pin_short = pv.want > pv.have ? pv.want - pv.have : 0;
+                }
+            }
+#else
+            {
+                const saguaro::platform::PinFigures fig = saguaro::platform::read_pin_figures();
+#if defined(SAGUARO_USE_HIP) || defined(SAGUARO_HIP_GFX906) || defined(__HIPCC__)
+                constexpr bool kRocm = true;   // (MEM-11 / D-039: a lock counts only when VmPin shows it)
+#else
+                constexpr bool kRocm = false;
+#endif
+                const saguaro::platform::PinVerdict pv = saguaro::platform::pin_check(
+                    dlp.host_lock_bytes, fig, kRocm, saguaro::platform::detect_lock_os());
+                pin_ok = pv.ok;
+                if (!pv.ok) {
+                    pin_line = saguaro::platform::pin_failure_line(
+                        pv, saguaro::platform::read_lock_limits().memlock_bytes);
+                    pin_short = pv.want > pv.have ? pv.want - pv.have : 0;
+                }
+            }
+#endif
+            if (pin_ok && !strata::core::vram_backed_matches(vram_backed, dlp)) {
+                pin_ok = false;
+                pin_line = "the device share did not allocate whole: VRAM backed " +
+                           saguaro::mem::planner_detail::gib(vram_backed) + " of " +
+                           saguaro::mem::planner_detail::gib(dlp.device_total);
+                pin_short = dlp.device_total - vram_backed;
+                pin_where = "device";
+            }
+            // 4. the verdict (D-020, CTX-7): stop with the ERR-12 line, or continue shared FORCED.
+            const strata::core::ModeVerdict mv = strata::core::dedicated_verdict(
+                pin_ok, pin_short, pin_where, o.settings.force_config);
+            if (mv.stop) {
+                const std::string line = "config_invalid: " + pin_line;
+                std::fprintf(stderr, "saguaro generate: ERROR: %s\n", line.c_str());
+                strata::platform::protocol_printf("ERR %s\n", line.c_str());
+                return 1;
+            }
+            if (mv.forced) {
+                // force_config got past the failed pin (CTX-7's only way past): the load continues
+                // SHARED, labelled FORCED.  The bytes locked and backed so far stand (nothing is
+                // silently given back); the guarantee is bookkeeping-only from here (CTX-5), and the
+                // foreign-pressure responses stay on (shared mode's, MEM-9).
+                const strata::core::ForceState fs =
+                    strata::core::force_state_of(r, mv.short_by, mv.short_where);
+                std::fprintf(stderr, "saguaro generate: %s\n",
+                             strata::core::forced_line(fs, pin_line).c_str());
+                if (o.serve)
+                    strata::platform::protocol_printf(
+                        "INFO memory_mode=shared forced=1 short_by=%llu short_where=%s\n",
+                        (unsigned long long) mv.short_by, mv.short_where.c_str());
+            } else {
+                dedicated_run = true;
+                const uint64_t locked =
+                    dedicated_lock_arena != nullptr ? dedicated_lock_arena->locked_bytes() : 0;
+#if defined(SAGUARO_GPU_METAL)
+                const std::string note = saguaro::platform::kMetalHeapLoadNote;
+#else
+                const std::string note;
+#endif
+                std::fprintf(stderr, "saguaro generate: %s\n",
+                             strata::core::dedicated_load_line(dlp, locked, vram_backed, note).c_str());
+                if (o.serve)
+                    strata::platform::protocol_printf(
+                        "INFO memory_mode=dedicated forced=0 locked_bytes=%llu vram_backed_bytes=%llu\n",
+                        (unsigned long long) locked, (unsigned long long) vram_backed);
+            }
         }
     }
     // SAGUARO_KV_VRAM_ELASTIC needs the elastic slots' budget to grow from; when the batch ended up without them (off,

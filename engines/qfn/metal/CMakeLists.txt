@@ -149,7 +149,12 @@ target_compile_definitions(strata_metal_kernels PRIVATE
 target_compile_options(strata_metal_kernels PRIVATE -Wno-c++11-narrowing)
 target_link_libraries(strata_metal_kernels PUBLIC strata_metal_host mtl_rt)
 
-add_executable(strata ${S}/program/generate.cpp ${S}/program/evict_conversations.cpp)
+add_executable(strata ${S}/program/generate.cpp ${S}/program/evict_conversations.cpp
+  # p3-memory-modes (MEM-11, ARCH 5.7): the platform lock library's one source, compiled into the
+  # engine (the CUDA / HIP tree seats it in the strata target the same way).  On macOS its mlock path
+  # is empty (ARCH 17.1: the wired-limit check is the whole of dedicated there) and the load line says
+  # the Metal heaps lock at P10.
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/platform/src/lock.cpp)
 # P3 (p3-engine-settings): --settings-file's reader (strata/core/settings_file.hpp) takes the top tree's
 # JSON reader (src/strata_fmt/sf_json.h) the way the engine takes Saguaro's shared hip_compat layer: the
 # include path crosses the trees ("strata_fmt/sf_json.h")
@@ -161,6 +166,9 @@ target_include_directories(strata PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/engine
 # p3-evict-conversations: the conversations' evictables read the compiled give-way table from the top
 # tree's include/ (the same crossing the CUDA / HIP build makes)
 target_include_directories(strata PRIVATE "${SAGUARO_ROOT}/../../include")
+# p3-memory-modes (MEM-11): the platform lock library's headers (saguaro/platform/lock.hpp) - the
+# engine's dedicated load's wired-limit check and figures read it
+target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/platform/include")
 target_link_libraries(strata PRIVATE strata_metal_kernels strata_metal_host strata_metal_kernels)
 set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # Saguaro: the program's name, as the CUDA / HIP
                                                                 # build's (the target keeps Strata's)
