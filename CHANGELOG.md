@@ -156,6 +156,19 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   CPU tests: `tools/qfn_fit.py`'s `peer_pair` / `peer_holds` / `split_args_out` and the three setup-test modules'
   `PeerTier` classes.
 
+- **Fixed: a stale saved `--prefill-pipe auto` value could keep a layer split's prompt reads slow after a start
+  (issue #27).** The value saved in `prefill-pipe.txt` was keyed by the pack, the split and its cards only, so a b/a
+  measured under another state (another `parallel`, resident budget, build, or with part of the experts out of
+  VRAM) was taken for this one and printed as "measured"; and while it was in force it planned every read of a
+  prompt size in the same chunks, which the fit cannot learn from, so it was replaced only once varied reads came
+  in. A 2 x T4 box read a 12K prompt in 1024-token chunks under a saved 92 until such reads re-fitted it to about
+  830-1030. The row's key now also covers `parallel`, the resident budget, the experts' size, the engine build and
+  the share of the experts in VRAM; a row saved under another state is not used (`no saved value for this setup,
+  measuring`). The row stores, and the start and plan lines print, when the value was measured, by which build and
+  from how many reads; a saved value more than 2x off the run's first fit is replaced at once and the log says so.
+  Rows from 1.3.10 and before still load, as unknown age, under the same 2x rule. `strata_tune.prefill_pipe` (a
+  request's own pipe value, for A/B tests) is now documented in SETTINGS.md and USING.md.
+
 ### Saguaro 1.3.10 (2026-12-16)
 
 - **Fixed: a long conversation within `--max-context` could be refused for lack of VRAM** ("the GPU had no free
