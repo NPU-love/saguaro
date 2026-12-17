@@ -3618,6 +3618,18 @@ def vision_loan_args(vcfg: dict | None, cache_file: Path, gpu: int) -> list[str]
     return ["--vision-loan-mib", str(mib)] if mib is not None else []
 
 
+def scale_elastic_vision(vision, vcfg: dict) -> None:
+    """P3 item 10 (MEM-13): bound the QFN elastic reader's pictures at the tower's maximum input.  serve/qfn_engine.py
+    is that reader's source and the server does not hand-edit it, so its scaling rides here: the budget - the config's
+    explicit "max_pixels" when it names one, else the reader's own image-token limit on the tower's 28x28 grid - becomes
+    the reader's `max_pixels`, and Service.prepare scales every picture to it before the reader's encode sees it (the
+    one helper, vision_scale.scale_to_tower).  The reader then never runs above the input its stored peak was measured
+    at, and `last_picture_wh` (what the overrun line names) starts unset."""
+    vision.max_pixels = vision_scale.tower_max_pixels(max_tokens=getattr(vision, "max_tokens", None),
+                                                      explicit=vcfg.get("max_pixels"))
+    vision.last_picture_wh = None
+
+
 def vision_read_cache(cache_file: Path) -> dict:
     """vision-memory.json as a dict ({} when it is missing, unreadable or damaged: a measurement is taken again)."""
     try:
@@ -4880,6 +4892,20 @@ class Service:
             return "down"
         finally:
             self.fifo.release()
+
+    def _vision_encode_image(self, src):
+        """One picture's encode (P3 item 10, MEM-13): every picture reaches its encoder inside the tower's maximum
+        input.  serve/server.py's Vision scales inside its own encode (scale_to_tower, before the cache key); the QFN
+        elastic reader scales nothing itself - serve/qfn_engine.py is its source and the server does not hand-edit it -
+        so its pictures are scaled here through the same one helper and handed over as bytes (its encode takes bytes),
+        with last_picture_wh set so the overrun line names the picture's real size.  Every other family resizes inside
+        its own encode (ds4 / hy4 / mm3's geometry) and carries no budget of its own: it gets the source untouched."""
+        v = self.vision
+        if isinstance(v, Vision) or getattr(v, "max_pixels", None) is None:
+            return v.encode(src)
+        data, w, h = vision_scale.scale_to_tower(v.normalize(v.load(src)), v.max_pixels)
+        v.last_picture_wh = (w, h) if w else None
+        return v.encode(data)
 
     def _vision_vover(self, line: str):
         """One interim `VOVER <mib>` line to the engine (P3 item 10, Q12): the encoder overran its loan by mib, and
@@ -7243,7 +7269,8 @@ class Service:
                                 for kind, src in media:
                                     if cancel is not None and cancel.is_set():
                                         raise ValueError("image preparation was cancelled")
-                                    item = self.vision.encode(src) if kind == "image" else self.vision.encode_video(src)
+                                    item = (self._vision_encode_image(src) if kind == "image"
+                                            else self.vision.encode_video(src))
                                     enc.append((kind, item))
                                     # Own the bytes before the next encode can evict this cache entry. active()
                                     # holds the encoder lock, so another preparation cannot evict it mid-copy.
@@ -12439,6 +12466,10 @@ def start_qfn(cfg: dict, tok, vmem_file: Path | None = None):
         if vcfg.get("elastic") is True:
             # the elastic encoder (QFN's own reader class): it stays down until Service._vision_up starts it
             vision = QE.Vision(dict(vcfg), log=vlog, env=QE.vision_env(cfg, env))
+            # P3 item 10 (MEM-13): the tower's maximum input rides on the reader as its picture bound - the reader
+            # scales nothing itself and serve/qfn_engine.py is its source (not hand-edited), so Service.prepare
+            # scales every picture to it before the reader's encode sees it
+            scale_elastic_vision(vision, vcfg)
         else:
             vgpu = vcfg.get("gpu")
             print("loading the vision encoder ..." + (f" (GPU {vgpu}, resident)"

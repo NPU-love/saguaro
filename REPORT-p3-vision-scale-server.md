@@ -22,11 +22,16 @@ loan from a measured peak, and absorbs an overrun without ever stopping the enco
      28x28 patch grid (Qwen4/QFN defaults `patch=14`, `merge=2`).
    - `scaled_size(...)` is the pure size arithmetic.
 
-   Wired into the **Qwen4/QFN tower first** - the elastic VLEND encoder, `serve/server.py`
-   `Vision`: `Vision.max_pixels` comes from the config and `Vision.encode` scales every
-   picture to it before the encoder sees it, so the encoder never runs above the input
-   its stored peak was measured at and the worst-case loan is known at load.  The scaled
-   size is recorded (`Vision.last_picture_wh`) for the overrun's `picture_wh`.
+   Wired into the **Qwen4/QFN tower first** - both of its encoders.  The resident and
+   on-demand encoder (`serve/server.py` `Vision`): `Vision.max_pixels` comes from the
+   config and `Vision.encode` scales every picture to it before the encoder sees it.
+   The elastic VLEND reader (`serve/qfn_engine.py` `Vision`, built by `start_qfn`):
+   that file is the reader's source and the server does not hand-edit it, so
+   `start_qfn` stamps the tower maximum onto the reader (`scale_elastic_vision`, its
+   `max_pixels`) and `Service.prepare` scales every picture to it before the reader's
+   encode sees it.  Either way the encoder never runs above the input its stored peak
+   was measured at and the worst-case loan is known at load.  The scaled size is
+   recorded (`last_picture_wh`) for the overrun's `picture_wh`.
 
 2. **The planned loan** (goal 2).  `serve/server.py`:
    - `vision_cache_key` / `vision_max_cap` name the vision-memory.json entry the
@@ -145,13 +150,14 @@ Not runnable here (no GPU, no engine process); listed for the manager:
 ## Rules checked
 
 - **MEM-13** (vision sizing and overrun): pictures are scaled to the tower's maximum
-  input before encoding (`vision_scale` + `Vision.encode`); the planned loan is the
-  measured peak at that maximum input from configs/vision-memory.json (`vision_loan_mib`),
-  known at load and counted by the planner; an overrun is logged + counted
-  (`saguaro_vision_overrun_total`), absorbed through the give-way table (`VOVER`), the
-  vision process is never stopped mid-encode, the stored peak is raised to the measured
-  one, and an encode above ~2x the peak is flagged `vision.suspect_bug{...}` without
-  raising it.  Met.
+  input before encoding (`vision_scale` + `Vision.encode`; for the QFN elastic reader,
+  `scale_elastic_vision` + `Service.prepare`, which scales through the same helper); the
+  planned loan is the measured peak at that maximum input from
+  configs/vision-memory.json (`vision_loan_mib`), known at load and counted by the
+  planner; an overrun is logged + counted (`saguaro_vision_overrun_total`), absorbed
+  through the give-way table (`VOVER`), the vision process is never stopped mid-encode,
+  the stored peak is raised to the measured one, and an encode above ~2x the peak is
+  flagged `vision.suspect_bug{...}` without raising it.  Met.
 - **MEM-12** (loans): the vision loan is the ledger loan this item plans and absorbs;
   reclaim stays the encode's end (the elastic idle stop's VRECLAIM, untouched).  Met
   (the server half of the vision loan).

@@ -18,8 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve import vision_scale as VS                          # noqa: E402
 from serve.server import (ByteTokenizer, MockEngine, Service, Vision,  # noqa: E402
-                          vision_cache_key, vision_loan_args, vision_loan_mib, vision_max_cap,
-                          vision_overrun, vision_raise_peak)
+                          scale_elastic_vision, vision_cache_key, vision_loan_args, vision_loan_mib,
+                          vision_max_cap, vision_overrun, vision_raise_peak)
 from serve.frontend import ChatTemplate as FT                 # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,6 +116,83 @@ class VisionScalesToTower(unittest.TestCase):
         self.assertLessEqual(w * h, 256 * 28 * 28)             # the encoder got a picture inside the budget
         self.assertLess(w * h, 2000 * 2000)                    # ... scaled, not the original
         self.assertEqual(v.last_picture_wh, (w, h))            # ... and the overrun's picture_wh is what it saw
+
+
+class ElasticReaderScales(unittest.TestCase):
+    """The QFN elastic reader (serve/qfn_engine.py's Vision - its source, not hand-edited): the tower's maximum input
+    rides on it at the start (start_qfn's scale_elastic_vision) and Service.prepare scales every picture to it before
+    the reader's encode sees it - the one helper - so the reader never runs above the input its stored peak was
+    measured at, and last_picture_wh names the picture it got (the overrun's picture_wh)."""
+
+    class Engine(MockEngine):
+        """A QFN engine that lends (vision_lend=1), as the elastic setup runs on."""
+
+        def __init__(self, tok):
+            super().__init__(tok, "ok", max_context=CTX)
+            self.info = {"vision_lend": 1}
+
+        def vision_lend(self, mib, timeout=45.0):
+            return {"free_mib": 1700, "cache_mib": 11008}
+
+    def _elastic(self, d):
+        from serve import qfn_engine as QE
+        mm = Path(d) / "mmproj.gguf"
+        mm.write_bytes(b"x" * 10)
+        return QE.Vision({"exe": "vision-qfn", "mmproj": str(mm), "model": str(mm), "gpu": True,
+                          "max_tokens": 256, "elastic": True}, lazy=True)
+
+    def test_the_tower_maximum_rides_on_the_reader_at_the_start(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        v = self._elastic(d.name)
+        scale_elastic_vision(v, {})                           # the reader's own token limit on the 28x28 grid
+        self.assertEqual(v.max_pixels, 256 * 28 * 28)
+        self.assertIsNone(v.last_picture_wh)
+        scale_elastic_vision(v, {"max_pixels": 777})          # the config's explicit budget wins, as everywhere
+        self.assertEqual(v.max_pixels, 777)
+        v.shutdown()
+
+    def test_prepare_scales_the_picture_before_the_elastic_reader_sees_it(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        v = self._elastic(d.name)
+        scale_elastic_vision(v, {})                           # the budget start_qfn gives it: 256*784 = 200704 px
+        captured = {}
+
+        class CapStdin:
+            def write(self, s):
+                if s.startswith("ENC "):
+                    captured["img"], captured["out"] = s.split()[1], s.split()[2]
+
+            def flush(self):
+                pass
+
+        class CapStdout:
+            def readline(self):
+                # the reader's own flow: the picture file is on disk while the ENC line is answered, and the
+                # embeddings file exists by the time the turn copies it
+                captured["bytes"] = (v.dir / captured["img"]).read_bytes()
+                (v.dir / captured["out"]).write_bytes(b"rows")
+                return "OK 5\n"
+
+        v.proc = type("P", (), {"pid": 1, "stdin": CapStdin(), "stdout": CapStdout(),
+                                "poll": lambda self: None, "wait": lambda self, timeout=None: None,
+                                "kill": lambda self: None})()
+        v.stopped = False                                     # (alive(): the fake process runs, so _vision_up is a no-op)
+        tok = ByteTokenizer()
+        svc = Service(self.Engine(tok), tok, FT(ROOT / "serve/chat_template.jinja"), vision=v)
+        self.addCleanup(lambda: getattr(svc.embeddings, "path", None) and svc.embeddings.path.unlink(missing_ok=True))
+        self.addCleanup(v.shutdown)
+        src = Path(d.name) / "big.png"
+        src.write_bytes(png(2000, 2000))                      # 4 Mpx, far over the 200704 px budget
+        msgs = [{"role": "user", "content": [{"type": "text", "text": "what is this?"},
+                                             {"type": "image", "source": str(src)}]}]
+        svc.prepare(msgs, None, {})                           # the encoder is up and the encode ran
+        from PIL import Image
+        w, h = Image.open(io.BytesIO(captured["bytes"])).size
+        self.assertLessEqual(w * h, 256 * 28 * 28)            # the reader got a picture inside the budget
+        self.assertLess(w * h, 2000 * 2000)                   # ... scaled, not the original
+        self.assertEqual(v.last_picture_wh, (w, h))           # ... and the overrun's picture_wh is what it saw
 
 
 class LoanPlan(unittest.TestCase):
