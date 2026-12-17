@@ -351,6 +351,21 @@ if(MAYA_BUILD_TESTS)
   # the fixtures go under $TMPDIR (the suite runs with TMPDIR=scratch); run from the source root so that
   # resolves to <root>/scratch whatever the build dir is (the glm_layer_parity / mem_planner_test precedent)
   set_tests_properties(artifact_source_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  # p8-artifact-source step 4: QfnSource's parity proof - the engine's OWN reader (engines/qfn's weights.cpp,
+  # compiled unmodified against the gpu::fake shim - the gpu_fake_expert_cache pattern: src/gpu/fake/compat
+  # first on the include path) and QfnSource over the SAME tiny fixture pack, proving they list the same
+  # tensors and read the same bytes.  No GPU, no CUDA toolkit, no engine binary, no model files.
+  add_executable(artifact_qfn_source_test
+    runtime/artifact/tests/qfn_source_test.cpp
+    engines/qfn/src/core/weights.cpp
+    engines/qfn/src/platform/memory.cpp)
+  target_include_directories(artifact_qfn_source_test PRIVATE
+    src/gpu/fake/compat src/gpu/fake engines/qfn/include runtime/mem/include)
+  target_link_libraries(artifact_qfn_source_test PRIVATE
+    saguaro_artifact maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME artifact_qfn_source_test COMMAND artifact_qfn_source_test)
+  set_tests_properties(artifact_qfn_source_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                         TIMEOUT 120)
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)
