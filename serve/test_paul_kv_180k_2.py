@@ -413,7 +413,7 @@ class EngineSourcePins(unittest.TestCase):
                         .split("struct RamReclaimScope")[0]
         i_save = body.find('persist_slot(j, false, {}, false, "it gives its VRAM to another conversation", true)')
         i_trim = body.find("(void) strata::core::session_slot_fit(u, 1, true);")
-        i_zero = body.find("strata::core::session_zero(u, g, nullptr, nullptr);")
+        i_zero = body.find("strata::core::session_zero(u, g, nullptr, nullptr);", i_trim)   # (the CUDA branch's: mac-slotgive's Metal #if branch parks with window_kv_give and zeroes with its own session_zero earlier in the body, so this pin - the CUDA give-way's order - finds its zero past the trim)
         i_bidle = body.find('std::printf("BIDLE %d\\n", j);')
         i_refill = body.find("elastic_idle(q, false, -1);")   # (q1-rc3-fixes: settle only, no take-back)
         self.assertGreater(i_save, 0)
