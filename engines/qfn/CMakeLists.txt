@@ -340,6 +340,12 @@ if(SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(vmm_grow_ownership_test src/core/vmm_grow_ownership_test.cpp)
   target_include_directories(vmm_grow_ownership_test PRIVATE include)
   add_test(NAME vmm_grow_ownership_test COMMAND vmm_grow_ownership_test)
+  # PLAN-p3-conv-owned-kv: the conversation-owned K/V registry - bytes charged once to the conversation's
+  # Ledger row (MEM-6), one slot at a time (SCHED-3), unbind frees nothing (LIFE-I2), a captured-pointer
+  # checksum survives a remap.  Fake window + fake backend, no GPU, no CUDA (the vmm_grow_test pattern)
+  add_executable(conv_chunks_test src/program/conv_chunks_test.cpp src/program/conv_chunks.cpp)
+  target_include_directories(conv_chunks_test PRIVATE include)
+  add_test(NAME conv_chunks_test COMMAND conv_chunks_test)
   # P124e (round 10): the give-way crossing guard SAGUARO_DEBUG_SLOT_GUARD (header-only, CPU)
   add_executable(slot_give_guard_test src/core/slot_give_guard_test.cpp)
   target_include_directories(slot_give_guard_test PRIVATE include)
