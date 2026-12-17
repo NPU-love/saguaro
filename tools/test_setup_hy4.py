@@ -378,6 +378,7 @@ class Steps(unittest.TestCase):
         self.assertEqual(files, {"trunk": d / TRUNK, "ngram": d / NGRAM, "mmproj": d / MMPROJ})
         self.assertTrue((d / maya.VERIFIED).exists())
         (d / TRUNK).write_bytes(b"x" * 64)                              # (the right size, damaged)
+        os.utime(d / TRUNK, ns=(0, 0))                                  # (NOTE 3 item 5 / REPORT-int-14b item 6: as in test_setup_ling - a same-tick rewrite on ZFS would let sha256_checked's (size, mtime_ns) book skip the re-check; set explicitly so it never does)
         with patch.object(maya, "fail", side_effect=SystemExit) as f:
             self.assertRaises(SystemExit, maya.hy4_model_step, args(), d, "maya-s", self.root / "models")
         self.assertIn("sha256 does not match", f.call_args[0][0])
