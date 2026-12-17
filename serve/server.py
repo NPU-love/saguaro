@@ -983,6 +983,21 @@ def _memory_refusal(e: BaseException) -> bool:
     return isinstance(e, _MEMORY_REFUSAL)
 
 
+def _job_error_kind(status: int):
+    """The closed set's kind for a JobError / StoreBusy answered at this HTTP status (the branch review's F2):
+    409 is an admin action against a busy state (ERR-6); 400 / 410 / 413 are the request's own - a parameter out
+    of range, an expired event cursor, an oversized body or event - so ERR-2 with the site's own status (errors.py
+    bends statuses for exactly these, as it does for the 413 body limit and the 415 content type); every other
+    status (429 queue / reader capacity, 503 the manager is stopping, a StoreBusy with no status) is the server
+    not answerable right now - the retryable ERR-7, whose Retry-After says when.  A permanent 4xx never rides a
+    kind that tells the client to retry in 5 s."""
+    if status == 409:
+        return errors.CONFLICT
+    if status in (400, 410, 413):
+        return errors.INVALID_REQUEST
+    return errors.MODEL_LOADING
+
+
 def slot_filename_problem(name) -> str | None:
     """POST /slots save|restore's "filename" (llama-server's): a plain file name inside the save folder - the server
     joins it to --slot-save-path itself, so a path, a ".." or a control character is refused here, not sent to the
@@ -10137,7 +10152,7 @@ def make_handler(svc: Service):
                 self._err(errors.NOT_FOUND, "stored response not found")
             except (JobError, StoreBusy) as exc:
                 st = getattr(exc, "status", 503)
-                self._err(errors.CONFLICT if st == 409 else errors.MODEL_LOADING, str(exc), st)
+                self._err(_job_error_kind(st), str(exc), st)
             except ValueError as exc:
                 self._err(errors.INVALID_REQUEST, str(exc))
 
@@ -10620,7 +10635,7 @@ def make_handler(svc: Service):
                 self._fail(errors.INVALID_REQUEST, "the request body is nested too deeply to read")
             except (JobError, StoreBusy) as e:
                 st = getattr(e, "status", 503)
-                self._fail(errors.CONFLICT if st == 409 else errors.MODEL_LOADING, str(e), st)
+                self._fail(_job_error_kind(st), str(e), st)
             except ValueError as e:                          # (a ContextOverflow with its code: #432)
                 if self.answer_started:
                     self._fail(errors.INVALID_REQUEST, str(e))
