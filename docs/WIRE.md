@@ -571,11 +571,16 @@ A session error: its kind, whether the request saw it, and the words.
 ## Codecs
 
 - C++: `runtime/wire/wire_gen.hpp` / `wire_gen.cpp` (namespace `saguaro::wire`): one
-  struct per message, `encode_<name>` / `decode_<name>`, `split_frame`, `wire_error`.
+  struct per message, `encode_<name>` / `decode_<name>`, `split_frame`, `wire_error`;
+  the two-stage startup handshake (D-006) is `runtime/wire/handshake.hpp` / `.cpp`:
+  `engine_hello` / `hello_ack` / `check_engine_hello` / `check_hello_ack`,
+  `handshake_error`.
 - Python: `serve/wire/wire_gen.py` (`serve.wire`): `encode(name, obj)`,
-  `decode_frame(data) -> (name, dict)`, `WireError`, `PROTO`, `SCHEMA_HASH`.
+  `decode_frame(data) -> (name, dict)`, `WireError`, `PROTO`, `SCHEMA_HASH`;
+  the handshake is `serve/wire/handshake.py` with the same four entries, `HandshakeError`.
 - Tests: `serve/test_wire_codec.py` (Python round-trips),
   `tools/test_wire_cpp_codec.py` (compiles and runs `runtime/wire/tests/wire_gen_test.cpp`
-  with the host compiler - CPU only).
+  with the host compiler - CPU only); the handshake's pipe-pair tests are
+  `serve/test_wire_handshake.py` and `tools/test_wire_cpp_handshake.py`.
 - Fuzz: `python3 tools/wire/fuzz_decode.py --seed 1 --iterations 20000` (CPU; the decoder
   must fail loudly or succeed - never anything else).
