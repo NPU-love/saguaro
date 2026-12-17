@@ -287,6 +287,17 @@ add_library(maya_mem_planner INTERFACE)
 target_include_directories(maya_mem_planner INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/mem/include)
 target_link_libraries(maya_mem_planner INTERFACE maya_warnings)
 
+# ---- maya_sample -----------------------------------------------------------
+# The one sampler (PLAN-migration P8 item 1, A9 2.6; ref/ARCH-saguaro.md 3.1 and 8): header-only under
+# runtime/sample/include/saguaro/sample/, namespace saguaro::sample - the chain (types, rng, mask, chain,
+# accept) and the Sampler dispatch (host reference now, engine backend table for the device path).  Params
+# is field-for-field QFN's SamplerParams, which P7 aliases onto this.  Defined OUT of the MAYA_BUILD_TESTS
+# guard like maya_mem_planner: the engines link it without tests.  recorded_logits.inc pins the reference
+# math's picks bit-for-bit against the tree's own host twins.
+add_library(maya_sample INTERFACE)
+target_include_directories(maya_sample INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/sample/include)
+target_link_libraries(maya_sample INTERFACE maya_warnings)
+
 if(MAYA_BUILD_TESTS)
   add_executable(exl3_hip_scalar_policy_test tests/exl3_hip_scalar_policy_test.cpp)
   add_test(NAME exl3_hip_scalar_policy_test COMMAND exl3_hip_scalar_policy_test)
@@ -324,6 +335,21 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_reconcile_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_reconcile_test PRIVATE maya_warnings)
   add_test(NAME mem_reconcile_test COMMAND mem_reconcile_test)
+  # p8-one-sampler: the one sampler's chain and its recorded-logits bit-identity proof (PLAN-migration P8
+  # item 1, A9 2.6): sample_chain_test.cpp replays recorded_logits.inc - the reference math's picks, recorded
+  # from the tree's own host twins (sampler_parity.cpp's mirrors) - plus the chain order's observability, the
+  # penalty shape, the mask hook, the greedy floor's edges and the Sampler's host dispatch (no GPU, no CUDA)
+  add_executable(sample_chain_test runtime/sample/tests/sample_chain_test.cpp)
+  target_link_libraries(sample_chain_test PRIVATE maya_sample)
+  add_test(NAME sample_chain_test COMMAND sample_chain_test)
+  # p8-one-sampler: the speculative-acceptance step - saguaro::sample against the engine's own twin
+  # (engines/qfn/include/strata/core/spec_prob.hpp) bit for bit over a 20000-case battery, the point-mass /
+  # prefix / method rules, and the distribution-invariance chi-square at temperatures {0, 0.6, 1.0, 1.5}
+  # against two adversarial drafters (no GPU, no CUDA)
+  add_executable(sample_accept_test runtime/sample/tests/sample_accept_test.cpp)
+  target_include_directories(sample_accept_test PRIVATE engines/qfn/include)
+  target_link_libraries(sample_accept_test PRIVATE maya_sample)
+  add_test(NAME sample_accept_test COMMAND sample_accept_test)
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)
