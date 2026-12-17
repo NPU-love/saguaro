@@ -355,6 +355,9 @@ class Reader:
         self.elastic_idle_s = elastic_idle_s
         self.running = False
         self.kept = 0
+        # the encoder's process (N7): the in-prepare overrun trigger reads its device bytes off the Monitor's card
+        # snapshot - a Service without telemetry still reads nothing, so the other tests' trigger stays a no-op
+        self.proc = type("Proc", (), {"pid": 4242})()
 
     def alive(self):
         return self.running
@@ -495,6 +498,23 @@ class ServiceOverrun(unittest.TestCase):
         prom = svc.prometheus()
         self.assertIn("saguaro_vision_overrun_total 2", prom)
         self.assertIn("saguaro_vision_suspect_bug_total 1", prom)
+
+    def test_the_in_prepare_trigger_fires_on_the_encoders_measured_use(self):
+        """N7: the trigger prepare runs after the pictures encode - not only _vision_overrun driven by hand - fires
+        on the encoder's measured use: the reader's process is on the Monitor's card snapshot."""
+        svc, log, engine, cache, key = self.make(loan_mib=1000, peak_mib=1000)
+
+        class Tel:
+            def snapshot(self):
+                return {"now": {"vram": [{"procs": {4242: 1400 << 20}}]}}
+
+        svc.telemetry = Tel()
+        self.picture(svc)                                      # the encode ran; the trigger read the encoder's use
+        self.assertIn(("encode",), log)
+        self.assertEqual(engine.vover_calls, [400])            # VOVER 400: the excess over the 1000 MiB loan
+        self.assertEqual(svc.vision_overrun_counts["total"], 1)
+        self.assertEqual(json.loads(cache.read_text())[key]["bytes"], 1400 << 20)   # the peak was raised
+        self.assertTrue(svc.vision.running)                    # the encode was NOT stopped
 
 
 class VideoTurnPictureWh(unittest.TestCase):
