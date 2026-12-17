@@ -4454,6 +4454,78 @@ def stage_update_prev(src: Path, stage: Path) -> Path:
     return dst
 
 
+# CTX-8 / D-033 (P3 item 12): --update checks every installed config against the NEW release's planner BEFORE the
+# update commits to it (ARCH 5.2b): each config's just-built engine answers `--plan --settings-file <config> --json`
+# - the format p3-plan-at-load's --plan adds.  Valid: the update goes on as before.  Invalid: the update stops on
+# this config - at a terminal it offers the three choices below, unattended (--yes, supervised, no tty) it stops
+# without asking and notes the block for /health - and the files from before (the failed build's UPDATE_PREV_DIR
+# copies, the checkout) go back, so the old release keeps running (D-033: never silently shrink, never silently
+# force, never leave the service down).
+UPDATE_BLOCKED_CHOICES = (
+    "write the suggested valid context to the config (the config from before is kept beside it)",
+    "keep the config and set \"settings\": {\"force_config\": true} (it loads forced: the shortfall is real)",
+    "cancel and stay on the current release (the checkout, the engines and the stamps from before go back)",
+)
+
+
+def plan_shortfall_text(verdict: dict) -> str:
+    """The invalid verdict's numbers in one line (the CTX-8 offer's and the update_blocked note's): what the
+    planner needs, what this machine has, the shortfall and the largest term it names."""
+    parts = []
+    for key, word in (("need", "need"), ("have", "have"), ("shortfall", "short")):
+        value = verdict.get(key)
+        if value is not None:
+            parts.append(f"{word} {value}")
+    if verdict.get("largest"):
+        parts.append(f"largest term: {verdict['largest']}")
+    return ", ".join(parts) or "the planner's verdict is invalid"
+
+
+def _plan_json(text: str) -> dict | None:
+    """The plan verdict from the engine's --plan answer: the whole stdout when that is the JSON itself, else the
+    first JSON object with a "valid" key in it (an engine may say other things beside the verdict).  None when
+    the answer holds no verdict."""
+    try:
+        whole = json.loads(text)
+        if isinstance(whole, dict) and "valid" in whole:
+            return whole
+    except ValueError:
+        pass
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"\{", text):
+        try:
+            value, _end = decoder.raw_decode(text[m.start():])
+        except ValueError:
+            continue
+        if isinstance(value, dict) and "valid" in value:
+            return value
+    return None
+
+
+def plan_verdict(exe: Path, cfg_path: Path, timeout: int = 120) -> tuple[dict | None, str]:
+    """The CTX-8 check's engine half (ARCH 5.2b): the NEW engine's planner answers for this config - `exe --plan
+    --settings-file <config> --json`, the format p3-plan-at-load's --plan adds: one JSON verdict on stdout,
+    {"valid": true}, or {"valid": false} with the numbers - "need" and "have", "shortfall", "largest" (the
+    largest term) and "suggestions" (the fixes it offers; {"max_context": N} is the update's choice 1).  Returns
+    (the verdict, why): None when the engine cannot answer, why saying why - an engine from before the planner
+    exits "unknown argument" (rc 2, the strata-device main's rule: an unknown argument ends the run before any
+    device work) and the update goes on as it did before the check.  Nothing here loads weights: the planner is
+    pure arithmetic over the config and the machine's facts (the strata-plan precedent), and an engine that does
+    not answer in time is killed, not left running."""
+    cmd = [str(exe), "--plan", "--settings-file", str(cfg_path), "--json"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, f"the engine did not answer in {timeout} s"
+    except OSError as e:
+        return None, f"the engine could not be run ({e.strerror or e})"
+    verdict = _plan_json(r.stdout or "")
+    if verdict is None:
+        last = (r.stderr or r.stdout or "").strip().splitlines()
+        return None, f"no plan verdict in its answer (exit {r.returncode}" + (f": {last[-1][:120]}" if last else "") + ")"
+    return verdict, ""
+
+
 def graft_qwen4_models(paths: list) -> None:
     """--update's model step (Qwen4-35B-A3B's updated MTP block, tools/qwen4_graft.py - a port of Unsloth's
     MTP/graft_mtp.py from unsloth/Qwen4-35B-A3B-GGUF, Apache-2.0, credited in NOTICE.md): every Qwen4 config's
@@ -4700,6 +4772,15 @@ def do_update(a) -> int:
         if vaside is not None and not vexe.exists():
             os.replace(vaside, vexe)
             vaside = None
+        # (CTX-8 / D-033, step 1: the NEW release's planner answers for this config BEFORE the update commits to
+        #  it - the engine just built, --plan on the config.  An engine that cannot answer is not a refusal: the
+        #  update goes on as before.  The branches on the verdict - the terminal's three choices, the unattended
+        #  stop with the files from before back in place - land with step 2.)
+        verdict, why = plan_verdict(exe, p)
+        if verdict is None:
+            say(f"  {p.name}: the engine cannot answer the plan check ({why}) - the update goes on as before")
+        elif not verdict.get("valid"):
+            say(f"  {p.name}: the new release's planner says this config does not fit ({plan_shortfall_text(verdict)})")
         shutil.rmtree(stage, ignore_errors=True)          # (the copies from before: done with them)
         clear_aside(aside, p.name)
         clear_aside(vaside, p.name)
