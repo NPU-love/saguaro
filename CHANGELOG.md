@@ -235,6 +235,23 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   release). The decision is the new pure header `strata/program/grow_wait.hpp`, with the CPU tests
   `grow_wait_test` and `tools/test_grow_or_wait.py`.
 
+- **Metal: the load-time context check runs on the Mac too.** 1.3.10's guarantee - the load proves the box can
+  hold the configured `--max-context`'s K/V for every session, and says so (or warns it cannot, never refusing in
+  1.3.x) - keys on the KV-streaming pinned HOST copies, a CUDA/HIP mechanism: a Mac's K/V is unified memory in
+  the decode window that grows with the conversations, so the check had nothing to judge there and the Mac's load
+  printed no line (only the window's own "the K/V at the configured context: N slots x M cells = X GB"). The
+  window now carries the check on its own figures: need = the K/V at the full context for every session (the
+  window's load line's figure), room = what macOS can give now less the memory guard's floor (its keep and the
+  n-gram reserve - the K/V's own give-way rule); the same warning/guaranteed lines as the CUDA/HIP builds, the
+  consequence clause the Mac's truth (a conversation past the room runs on memory macOS compresses and swaps
+  for - slower, never refused). The engine also exposes the figures the way the CUDA/HIP builds do - the HMEM/KMEM
+  gauge lines the server reads (HMEM's whole is the need, its pinned the K/V held now; KMEM carries the room) -
+  giving the Monitor's context bar its numbers on the Mac (the bar's own RAM reading is still Linux-only; showing
+  the red tail on a Mac is the context bar's follow-up).
+  `ctx_check_test` (CPU only, the `arena_budget_test` pattern, run by the macos.yml qfn-metal job) carries the
+  arithmetic on the 32 GB Mac's own numbers: 2 x 1M is 30.4 GB of K/V against the ~10 GB of room a 17.8 GB
+  available reading leaves - the warning, with the 355319-cell context the room holds.
+
 ### Saguaro 1.3.9 (2026-12-14)
 
 **Fixes**
