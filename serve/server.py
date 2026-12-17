@@ -83,7 +83,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import ds4_vision, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, savings, turbo_live, turn_record  # noqa: E402
+from serve import ds4_vision, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, savings, turbo_live, turn_record, vision_scale  # noqa: E402
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 import settings_schema  # noqa: E402  tools/settings_schema.py: the settings schema and its validator (P2a; CFG-1)
 
@@ -3198,6 +3198,13 @@ class Vision:
         self.owed = False                 # the engine's memory is not back yet (a reclaim that kept failing)
         self.lock = threading.RLock()
         self.cache: dict[str, tuple[Path, int]] = {}
+        # P3 item 10 (MEM-13): the tower's maximum input, as a pixel budget.  Every picture is scaled down to it
+        # before the encode (scale_to_tower), so the encoder's worst-case loan is the stored peak at THIS input -
+        # known at load, not per picture.  The config's "max_pixels" wins, else its "max_tokens" on the tower's
+        # patch grid; None when it names neither (the tower sizes the picture itself, nothing for the server to bound).
+        self.max_pixels = vision_scale.tower_max_pixels(max_tokens=cfg.get("max_tokens"),
+                                                        explicit=cfg.get("max_pixels"))
+        self.last_picture_wh = None                # the (w, h) the last encode scaled to (the overrun's picture_wh)
         if start:
             self._start()
 
@@ -3336,6 +3343,11 @@ class Vision:
     def encode(self, source: str) -> tuple[Path, int]:
         """-> (embeddings file, number of image tokens)."""
         data = self.normalize(self.load(source))
+        # P3 item 10 (MEM-13): scale the picture down to the tower's maximum input before the encode, so the
+        # encoder never sees more than the input its stored peak was measured at (the loan the load plans).  A
+        # picture already inside the budget passes through untouched (the cache key is then exactly what it was).
+        data, _w, _h = vision_scale.scale_to_tower(data, self.max_pixels)
+        self.last_picture_wh = (_w, _h) if _w else None   # (the overrun's picture_wh: what the encoder was given)
         key = hashlib.sha256(data).hexdigest()[:32]
         with self.lock:
             if key in self.cache:
@@ -3540,8 +3552,7 @@ def vision_footprint(vcfg: dict, env: dict, cache_file: Path, gpu: int) -> tuple
     st = Path(vcfg["mmproj"]).stat()
     caps = [int(vcfg["max_tokens"])] if vcfg.get("max_tokens") else [4096, 2048, 1024]
     for i, cap in enumerate(caps):
-        key = f"{Path(vcfg['mmproj']).resolve()}|{st.st_size}|{int(st.st_mtime)}|gpu{gpu}|cap{cap}|" \
-              f"fa{0 if vcfg.get('no_flash_attn') else 1}"
+        key = vision_cache_key(vcfg, gpu, cap, st)
         m = cache.get(key)
         if not isinstance(m, dict) or not all(isinstance(m.get(k), int) and m[k] > 0 for k in ("bytes", "total")):
             m = None
@@ -3569,6 +3580,148 @@ def vision_footprint(vcfg: dict, env: dict, cache_file: Path, gpu: int) -> tuple
         if len(caps) == 1 or m["bytes"] <= 0.15 * m["total"] or i == len(caps) - 1:
             return cap, int(m["bytes"])
     return None
+
+
+def vision_cache_key(vcfg: dict, gpu: int, cap: int, st=None) -> str:
+    """The vision-memory.json key a measurement is stored under: the mmproj file (path, size, mtime), the card it was
+    measured on, the image-token cap, and whether flash attention was off.  One builder so the load's loan reader and
+    the overrun's peak raiser name the very same entry the measurement wrote."""
+    if st is None:
+        st = Path(vcfg["mmproj"]).stat()
+    return (f"{Path(vcfg['mmproj']).resolve()}|{st.st_size}|{int(st.st_mtime)}|gpu{gpu}|cap{cap}|"
+            f"fa{0 if vcfg.get('no_flash_attn') else 1}")
+
+
+def vision_max_cap(vcfg: dict) -> int:
+    """The tower's maximum input, as the image-token cap its peak is planned at: the config's "max_tokens" when it
+    names one, else the largest cap the encoder is measured at (4096)."""
+    return int(vcfg["max_tokens"]) if vcfg.get("max_tokens") else 4096
+
+
+def vision_loan_mib(vcfg: dict | None, cache_file: Path, gpu: int) -> int | None:
+    """The planned vision loan in MiB: the peak MEASURED and STORED in vision-memory.json at the tower's maximum
+    input (MEM-13, D-031) - the worst case the load plans and the planner counts.  None when there is no vision
+    config or no stored measurement at that input (nothing to plan yet; the first encode measures it)."""
+    if not vcfg or not vcfg.get("mmproj"):
+        return None
+    try:
+        cache = json.loads(cache_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(cache, dict):
+        return None
+    try:
+        m = cache.get(vision_cache_key(vcfg, gpu, vision_max_cap(vcfg)))
+    except OSError:
+        return None
+    if isinstance(m, dict) and isinstance(m.get("bytes"), int) and m["bytes"] > 0:
+        return m["bytes"] >> 20
+    return None
+
+
+def vision_loan_args(vcfg: dict | None, cache_file: Path, gpu: int) -> list[str]:
+    """The engine's argv piece that exposes the planned loan at load (P3 item 10, coordinated with p3-plan-at-load):
+    `--vision-loan-mib <n>`, the stored peak at the tower's maximum input - the one number the planner counts
+    (CTX-3).  Empty when there is no measured loan to expose."""
+    mib = vision_loan_mib(vcfg, cache_file, gpu)
+    return ["--vision-loan-mib", str(mib)] if mib is not None else []
+
+
+def scale_elastic_vision(vision, vcfg: dict) -> None:
+    """P3 item 10 (MEM-13): bound the QFN elastic reader's pictures at the tower's maximum input.  serve/qfn_engine.py
+    is that reader's source and the server does not hand-edit it, so its scaling rides here: the budget - the config's
+    explicit "max_pixels" when it names one, else the reader's own image-token limit on the tower's 28x28 grid - becomes
+    the reader's `max_pixels`, and Service.prepare scales every picture to it before the reader's encode sees it (the
+    one helper, vision_scale.scale_to_tower).  The reader then never runs above the input its stored peak was measured
+    at, and `last_picture_wh` (what the overrun line names) starts unset."""
+    vision.max_pixels = vision_scale.tower_max_pixels(max_tokens=getattr(vision, "max_tokens", None),
+                                                      explicit=vcfg.get("max_pixels"))
+    vision.last_picture_wh = None
+
+
+def vision_read_cache(cache_file: Path) -> dict:
+    """vision-memory.json as a dict ({} when it is missing, unreadable or damaged: a measurement is taken again)."""
+    try:
+        cache = json.loads(cache_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return cache if isinstance(cache, dict) else {}
+
+
+def vision_raise_peak(cache_file: Path, peak_key: str, used_mib: int) -> int | None:
+    """Raise the stored peak of one vision-memory.json entry to `used_mib` (MEM-13: an overrun means the measurement
+    was wrong, so the next load plans the measured one).  Only ever up - a smaller measurement never lowers it.
+    -> the peak the entry holds after the call, in MiB: `used_mib` when this call raised it, the stored one when the
+    file was already at or above (so a caller's in-memory peak moves up to the stored one and never drifts below it),
+    None when there is nothing to raise (no key, no measured use) or the file could not be written."""
+    if not peak_key or used_mib <= 0:
+        return None
+    cache = vision_read_cache(cache_file)
+    new_bytes = int(used_mib) << 20
+    m = cache.get(peak_key)
+    if isinstance(m, dict) and isinstance(m.get("bytes"), int) and m["bytes"] >= new_bytes:
+        return m["bytes"] >> 20                          # already at or above: nothing to raise, the stored peak stands
+    if not isinstance(m, dict):
+        # an entry created by a raise (the measurement was lost): total is the raised peak itself - the card held at
+        # least that much - so the entry passes vision_footprint's validity check (bytes>0 AND total>0) and the next
+        # load plans the raised peak instead of measuring again and overwriting it (MEM-13: the next load plans it)
+        m = {"bytes": new_bytes, "total": new_bytes}
+        cache[peak_key] = m
+    m["bytes"] = new_bytes
+    try:
+        cache_file.write_text(json.dumps(cache, indent=1), encoding="utf-8")
+        return int(used_mib)
+    except OSError:
+        return None
+
+
+def vision_overrun(used_mib: int, loan_mib: int | None, picture_wh, *, proc: str = "",
+                   cache_file: Path | None = None, peak_key: str | None = None,
+                   send_vover=None, log=None) -> dict:
+    """One encode whose measured use passed the planned vision loan (MEM-13, D-026, D-031; ARCH 5.8).
+
+    The loan is the stored peak at the tower's maximum input, so an overrun means that measurement was wrong (a
+    driver or tower change).  The server owns the vision process and its telemetry, so it:
+      - logs the overrun and lets the caller count it (saguaro_vision_overrun_total),
+      - absorbs the excess through the engine - send_vover gets `VOVER <excess MiB>`, which the engine's give-way
+        table takes in order (p3-vision-loan-engine) - and
+      - raises the stored peak in vision-memory.json to the measured one, so the next load plans it.
+    An encode wanting more than ~2x the stored peak is a probable vision bug, not a measurement: it is flagged
+    `vision.suspect_bug{proc, loan, used, picture_wh}` and the stored peak is NOT raised (the excess is still
+    absorbed - the memory is physically in use).  The encode is NEVER stopped for any of this.
+
+    -> {"overrun", "excess_mib", "suspect", "peak_raised", "new_peak_mib", "vover_mib"} saying what happened
+    (new_peak_mib is the peak the entry holds after the call: the measured one when this call raised it, the stored
+    one when the file was already at or above - so a caller's in-memory peak never drifts below the stored one)."""
+    used_mib = int(used_mib or 0)
+    loan_mib = int(loan_mib or 0)
+    wh = tuple(picture_wh) if picture_wh else (0, 0)
+    out = {"overrun": False, "excess_mib": 0, "suspect": False, "peak_raised": False,
+           "new_peak_mib": None, "vover_mib": None}
+    if loan_mib <= 0 or used_mib <= loan_mib:
+        return out                                     # no loan planned, or the encode fit inside it
+    out["overrun"] = True
+    out["excess_mib"] = used_mib - loan_mib
+    out["suspect"] = used_mib > 2 * loan_mib
+    say = log or (lambda msg: print(msg, flush=True))
+    say(f"[saguaro] vision.loan_overrun{{proc={proc}, loan={loan_mib}, used={used_mib}, "
+        f"picture_wh={wh[0]}x{wh[1]}}}: the encoder used {used_mib - loan_mib} MiB past its {loan_mib} MiB loan")
+    if out["suspect"]:
+        say(f"[saguaro] vision.suspect_bug{{proc={proc}, loan={loan_mib}, used={used_mib}, "
+            f"picture_wh={wh[0]}x{wh[1]}}}: more than 2x the stored peak - a probable vision bug, not a measurement; "
+            f"the stored peak is not raised")
+    else:
+        if cache_file is not None and peak_key:
+            peak = vision_raise_peak(cache_file, peak_key, used_mib)
+            out["peak_raised"] = peak is not None
+            out["new_peak_mib"] = peak
+    if send_vover is not None and out["excess_mib"] > 0:
+        out["vover_mib"] = out["excess_mib"]
+        try:
+            send_vover(f"VOVER {out['excess_mib']}")
+        except Exception as e:                         # noqa: BLE001 - an absorbed overrun never breaks the encode
+            say(f"[saguaro] vision: the VOVER line did not reach the engine ({e}); the encode carries on")
+    return out
 
 
 trained_context = models.trained_context            # (the context a model was trained for: serve/models.py)
@@ -4240,6 +4393,15 @@ class Service:
         self.loop_guard = True
         self.loop_guard_counts = {"detected": 0, "penalised": 0, "thinking_closed": 0, "stopped": 0, "tool_repeats": 0,
                                   "tool_blocked": 0, "collapsed": 0, "kept_going": 0}
+        # P3 item 10 (MEM-13): the vision loan and its overruns.  The planned loan is the stored peak at the tower's
+        # maximum input (vision-memory.json); an encode whose measured use passes it is logged, counted, absorbed
+        # (VOVER to the engine) and raises the stored peak - unless it wants more than ~2x the peak, which is flagged
+        # as a probable vision bug and does NOT raise it.  The encode is never stopped for any of it.
+        self.vision_loan_mib = None                  # the planned loan at load (None: no measured peak yet)
+        self.vision_overrun_counts = {"total": 0, "suspect": 0}   # overruns seen, and the >2x suspected-bug ones
+        self.vision_cache_file = None                # the vision-memory.json the peak is stored in (None: not kept)
+        self.vision_peak_key = None                  # the cache entry the peak is raised in (None: not known yet)
+        self.vision_peak_mib = None                  # the stored peak the loan was planned from (for the >2x flag)
         # ADDENDUM 6: what the expert RAM tier has given back since this start, from the engine's log lines
         self._gaveback = ExpertRamGaveback()
         self.last_timings = None                         # the last finished request's, llama.cpp's names (/v1/status)
@@ -4747,6 +4909,74 @@ class Service:
             return "down"
         finally:
             self.fifo.release()
+
+    def _vision_encode_image(self, src):
+        """One picture's encode (P3 item 10, MEM-13): every picture reaches its encoder inside the tower's maximum
+        input.  serve/server.py's Vision scales inside its own encode (scale_to_tower, before the cache key); the QFN
+        elastic reader scales nothing itself - serve/qfn_engine.py is its source and the server does not hand-edit it -
+        so its pictures are scaled here through the same one helper and handed over as bytes (its encode takes bytes),
+        with last_picture_wh set so the overrun line names the picture's real size.  Every other family resizes inside
+        its own encode (ds4 / hy4 / mm3's geometry) and carries no budget of its own: it gets the source untouched."""
+        v = self.vision
+        if isinstance(v, Vision) or getattr(v, "max_pixels", None) is None:
+            return v.encode(src)
+        data, w, h = vision_scale.scale_to_tower(v.normalize(v.load(src)), v.max_pixels)
+        v.last_picture_wh = (w, h) if w else None
+        return v.encode(data)
+
+    def _vision_vover(self, line: str):
+        """One interim `VOVER <mib>` line to the engine (P3 item 10, Q12): the encoder overran its loan by mib, and
+        the engine absorbs the excess through the give-way table in order (p3-vision-loan-engine).  Fire-and-forget -
+        it is an interim line, not a command with an answer, and it never waits on or stops the encode."""
+        eng = self.engine
+        mib = int(line.split()[1]) if len(line.split()) > 1 else 0
+        if hasattr(eng, "vision_overrun"):
+            eng.vision_overrun(mib)
+        elif hasattr(eng, "_send"):
+            eng._send(line)
+
+    def _vision_used_mib(self) -> int | None:
+        """The vision encoder process's measured use in MiB, for the overrun check (the server owns its telemetry):
+        the device memory NVML lists for the encoder's pid - the same figure the loan is planned against, read from
+        the Monitor's own card snapshot.  None when the encoder is gone or the card's processes cannot be listed (no
+        GPU, or a driver that will not say): the overrun check then does nothing rather than guess."""
+        v = self.vision
+        proc = getattr(v, "proc", None) if v is not None else None
+        if proc is None:
+            return None
+        try:
+            tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else None
+        except Exception:                             # noqa: BLE001 - a telemetry read never breaks the encode
+            tel = None
+        for card in ((tel or {}).get("now") or {}).get("vram") or []:
+            used = (card.get("procs") or {}).get(proc.pid)
+            if isinstance(used, int) and not isinstance(used, bool) and used > 0:
+                return used >> 20
+        return None
+
+    def _vision_overrun(self, used_mib: int | None = None, picture_wh=None) -> dict | None:
+        """The overrun check for one encode (MEM-13, D-026, D-031): when the encoder's measured use passed the
+        planned loan, log + count it, absorb the excess (VOVER), and raise the stored peak - unless it wanted more
+        than ~2x the peak, which is flagged as a probable vision bug and does NOT raise it.  The encode is never
+        stopped.  used_mib defaults to the encoder's measured use; picture_wh is the picture's (width, height).
+        -> the vision_overrun result dict, or None when there was nothing to measure."""
+        if used_mib is None:
+            used_mib = self._vision_used_mib()
+        if used_mib is None:
+            return None
+        loan = self.vision_loan_mib if self.vision_loan_mib is not None else self.vision_peak_mib
+        v = self.vision
+        proc = str(getattr(getattr(v, "proc", None), "pid", "") or "") if v is not None else ""
+        out = vision_overrun(used_mib, loan, picture_wh, proc=proc, cache_file=self.vision_cache_file,
+                             peak_key=self.vision_peak_key, send_vover=self._vision_vover)
+        if out["overrun"]:
+            with self.status_lock:                      # (the very lock prometheus() copies the counters under: the
+                self.vision_overrun_counts["total"] += 1   #  increments and the copy are one atomic pair, no torn read)
+                if out["suspect"]:
+                    self.vision_overrun_counts["suspect"] += 1
+            if out["peak_raised"] and out["new_peak_mib"]:
+                self.vision_peak_mib = out["new_peak_mib"]
+        return out
 
     def start_vision_idle(self):
         """The idle-stop thread for an elastic encoder (does nothing for every other vision setup)."""
@@ -6793,6 +7023,16 @@ class Service:
                          "Host-RAM pressure response stage: 0 calm, 1 conversation cache holds its growth, "
                          "2 its oldest on-disk park dropped, 3 PLE row cache shrunk, 4 lent RAM-tier slots returned",
                          rp_stage))
+        # P3 item 10 (MEM-13): vision encodes whose measured use passed the planned loan (and the >2x suspected-bug
+        # ones among them).  Each is absorbed (VOVER) and, unless suspected, raises the stored peak; the encode runs on.
+        with self.status_lock:
+            voc = dict(self.vision_overrun_counts)
+        rows.append(("saguaro_vision_overrun_total", "counter",
+                     "Picture encodes whose measured use passed the planned vision loan (absorbed via VOVER)",
+                     voc.get("total", 0)))
+        rows.append(("saguaro_vision_suspect_bug_total", "counter",
+                     "Vision overruns above ~2x the stored peak - a probable vision bug, peak not raised",
+                     voc.get("suspect", 0)))
         for category, values in (("cache", self.responses.stats()), ("jobs", self.response_jobs.stats())):
             gauges = {"entries", "blocks", "bytes", "inflight_bytes", "peak_inflight_bytes", "max_entries",
                       "max_bytes", "ttl_s", "records", "running", "queued", "event_bytes", "readers"}
@@ -7074,13 +7314,18 @@ class Service:
                     self._vision_up()                    # (an elastic encoder: the cache frees room, then it starts)
                     with self._vision_active():
                         enc = []
+                        # the overrun line names the pictures THIS turn encoded: a turn without one (video-only)
+                        # does not carry the previous turn's picture size (review nit 4)
+                        if hasattr(self.vision, "last_picture_wh"):
+                            self.vision.last_picture_wh = None
                         combined = self.vision.dir / f"req-{uuid.uuid4().hex[:12]}.sve"
                         try:
                             with open(combined, "wb") as target:
                                 for kind, src in media:
                                     if cancel is not None and cancel.is_set():
                                         raise ValueError("image preparation was cancelled")
-                                    item = self.vision.encode(src) if kind == "image" else self.vision.encode_video(src)
+                                    item = (self._vision_encode_image(src) if kind == "image"
+                                            else self.vision.encode_video(src))
                                     enc.append((kind, item))
                                     # Own the bytes before the next encode can evict this cache entry. active()
                                     # holds the encoder lock, so another preparation cannot evict it mid-copy.
@@ -7094,6 +7339,15 @@ class Service:
                             raise
                         finally:
                             self.last_image_at = time.time()  # (a turn that failed still restarts the idle clock)
+                        # P3 item 10 (MEM-13): the encoder's measured use against the planned loan.  An overrun is
+                        # logged, counted, absorbed (VOVER) and raises the stored peak - unless it wanted more than
+                        # ~2x the peak, which is flagged and not raised.  The pictures are already encoded and the
+                        # encoder is never stopped for it; no loan planned or no reading, nothing happens.
+                        if self.vision_loan_mib is not None:
+                            try:
+                                self._vision_overrun(picture_wh=getattr(self.vision, "last_picture_wh", None))
+                            except Exception:         # noqa: BLE001 - the overrun check never breaks the turn
+                                pass
                 if cancel is not None and cancel.is_set():
                     combined.unlink(missing_ok=True)
                     raise ValueError("image preparation was cancelled")
@@ -12288,13 +12542,14 @@ def qfn_settings_args(cfg: dict, config_path) -> list[str]:
     return ["--settings-file", os.path.abspath(str(config_path))]
 
 
-def start_qfn(cfg: dict, tok, config_path):
+def start_qfn(cfg: dict, tok, config_path, vmem_file: Path | None = None):
     """Qwen3.8-Flash-Next's engine (engines/qfn) under this server: QFN's own driver (serve/qfn_engine.py - its arguments,
     environment and batch protocol: the server-side slot admission, BGEN / BDONE, wrap spill, session files) behind this
     server's engine interface, and its picture encoder (vision-qfn: the same ENC protocol as vision-glm) resident, or
     elastic - not started until a picture arrives (the vision section's "elastic": true).  config_path is the model
     config's path: its "settings" block is validated before anything spawns (CFG-1, ERR-12), and its absolute path is
-    what the engine gets (--settings-file; CTX-7: the path, never the values)."""
+    what the engine gets (--settings-file; CTX-7: the path, never the values).  vmem_file is the
+    vision-memory.json beside the run config (P3 item 10: the planned loan rides to the engine as --vision-loan-mib)."""
     from serve import qfn_engine as QE
     if not cfg:
         raise SystemExit("the batch driver needs a config (its exe names the *qfn engine)")
@@ -12311,6 +12566,10 @@ def start_qfn(cfg: dict, tok, config_path):
         if vcfg.get("elastic") is True:
             # the elastic encoder (QFN's own reader class): it stays down until Service._vision_up starts it
             vision = QE.Vision(dict(vcfg), log=vlog, env=QE.vision_env(cfg, env))
+            # P3 item 10 (MEM-13): the tower's maximum input rides on the reader as its picture bound - the reader
+            # scales nothing itself and serve/qfn_engine.py is its source (not hand-edited), so Service.prepare
+            # scales every picture to it before the reader's encode sees it
+            scale_elastic_vision(vision, vcfg)
         else:
             vgpu = vcfg.get("gpu")
             print("loading the vision encoder ..." + (f" (GPU {vgpu}, resident)"
@@ -12321,8 +12580,11 @@ def start_qfn(cfg: dict, tok, config_path):
     QE.apply_ready_timeout(cfg)
     silence = QE.engine_silence_s(cfg)
     effort_end = QE.effort_end_args(cfg, exe, tok) or []
+    # P3 item 10 (MEM-13, D-031): the planned loan - the peak stored at the tower's maximum input - rides to the
+    # engine at load as --vision-loan-mib (the number the planner counts, p3-plan-at-load)
+    loan_args = vision_loan_args(vcfg, vmem_file, (gpu_list(cfg) or [0])[0]) if vmem_file is not None else []
     t0 = time.time()
-    engine = _qfn_engine_class()(exe, QE.engine_args(cfg) + effort_end + settings_argv, cwd=cfg.get("cwd"), log=cfg.get("log"), env=env)
+    engine = _qfn_engine_class()(exe, QE.engine_args(cfg) + effort_end + settings_argv + loan_args, cwd=cfg.get("cwd"), log=cfg.get("log"), env=env)
     engine.silence_s = silence
     engine.load_s = round(time.time() - t0, 1)
     warn_tight_ram(engine.info.get("arena_mib"))
@@ -12484,6 +12746,14 @@ def _qfn_engine_class():
             """`VRECLAIM`: the encoder is gone - drop the extra floor and let CUDA0's expert cache grow back over the
             free VRAM (refilled from the profile as the batch loop does).  -> {cache_mib}; ValueError, EngineDied."""
             return self._vlen_command("VRECLAIM", "VRECLAIMED", timeout)
+
+        def vision_overrun(self, mib: int):
+            """`VOVER <mib>` (P3 item 10, Q12): the picture encoder overran its loan by mib MiB - an interim line the
+            engine absorbs through the give-way table in order (p3-vision-loan-engine).  Fire-and-forget: it has no
+            answer line, it never waits, and it never stops or interrupts the encode that overran."""
+            if not self.alive():
+                return
+            self._send(f"VOVER {int(mib)}")
 
         def _vlen_command(self, cmd: str, want: str, timeout: float) -> dict:
             if not self.alive():
@@ -12840,6 +13110,7 @@ def main() -> int:
                     from None                               #  the load with a bare "No module named ..."
             tok = ST.Tokenizer.from_dir(tpath)              # with the pack's own pre-tokenizer (GLM: glm4, #27)
         hub = hub_from_config(cfg, a.mcp_config)            # before the minutes of loading: a bad entry stops here
+        vcfg = None                                         # (the normalized vision config the line branch's vision_plan produces; None for batch/mock)
         if kind == "line":
             vision = None
             env = child_env(cfg)
@@ -12858,7 +13129,18 @@ def main() -> int:
             vlog = (open(cfg["log"], "a", encoding="utf-8") if cfg.get("log") else None) if vcfg_in else None
             # pictures: the encoder's environment, whether it runs on demand, and the engine's environment (one function,
             # also the bench's: tools/maya_bench.py start_command)
-            vcfg, venv, on_demand, fp, engine_env = vision_plan(cfg, env, Path(a.config).resolve().with_name("vision-memory.json"))
+            vmem_file = Path(a.config).resolve().with_name("vision-memory.json")
+            vcfg, venv, on_demand, fp, engine_env = vision_plan(cfg, env, vmem_file)
+            # P3 item 10 (MEM-13, D-031): the planned loan - the peak stored at the tower's maximum input - rides to
+            # the engine at load as --vision-loan-mib, the one number the planner counts (CTX-3, p3-plan-at-load).
+            # Read from the NORMALIZED config (vision_plan's): on the on-demand path the measurement is stored under
+            # the cap it chose and the config's max_tokens is re-stamped to it - the raw config's 4096 default would
+            # name a key never written on a card whose chosen cap is below 4096, and the loan would be missed
+            loan_gpu = (gpu_list(cfg) or [0])[0]
+            loan_args = vision_loan_args(vcfg, vmem_file, loan_gpu)
+            if loan_args:
+                print(f"[saguaro] images: the planned vision loan is {loan_args[1]} MiB (the stored peak at the tower's "
+                      "maximum input); the engine is told --vision-loan-mib", flush=True)
             vgpu_in = vcfg_in.get("gpu") if vcfg_in else None
             gpu_in = vgpu_in is True or (isinstance(vgpu_in, int) and not isinstance(vgpu_in, bool))
             if on_demand:
@@ -12875,7 +13157,7 @@ def main() -> int:
             if len(gpu_list(cfg)) > 1 and models.family(cfg) not in ("ik2", "ling"):
                 print(f"[saguaro] layer split across GPUs {gpu_list(cfg)} ({cfg.get('layer_split') or 'auto'})", flush=True)
             t0 = time.time()
-            engine = StrataEngine(cfg["exe"], engine_args(cfg), cwd=cfg.get("cwd"), log=cfg.get("log"), env=engine_env)
+            engine = StrataEngine(cfg["exe"], engine_args(cfg) + loan_args, cwd=cfg.get("cwd"), log=cfg.get("log"), env=engine_env)
             engine.load_s = round(time.time() - t0, 1)      # (the dashboard's estimate of a reload: this start's time)
             warn_tight_ram(engine.info.get("arena_mib"))
             if vision is None and not vcfg and engine.info.get("vision") == "ds4":
@@ -12935,7 +13217,8 @@ def main() -> int:
                           "runs on the CPU", flush=True)
                     vision = Vision(dict(vcfg, gpu=False), log=vlog, env=venv)
         elif kind == "batch":
-            engine, vision, sampling_defaults = start_qfn(cfg, tok, a.config)
+            engine, vision, sampling_defaults = start_qfn(cfg, tok, a.config,
+                                                          Path(a.config).resolve().with_name("vision-memory.json"))
         else:
             engine, vision, sampling_defaults = MockEngine(tok, a.script or [
                 "Thinking about it.</think>\n\nHello from the mock engine."],
@@ -12973,6 +13256,19 @@ def main() -> int:
                   model_name=cfg.get("model_name", "qwen3.8-flash-next"), vision=vision,
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or cfg.get("fit_max_tokens") is True)
+    # P3 item 10 (MEM-13): the vision loan the load planned - the stored peak at the tower's maximum input - and the
+    # vision-memory.json entry an overrun raises, so _vision_overrun can count, absorb (VOVER) and re-plan it.  The
+    # loan and the peak key are read from the NORMALIZED config (the line branch's vision_plan output: on the
+    # on-demand path its max_tokens is the cap the measurement chose and stored the peak under - the raw config's
+    # 4096 default would name a key never written); the batch (QFN) path plans no cap, so there vcfg stays None and
+    # the raw config is the one.
+    vcfg_run = vcfg or cfg.get("vision") or None
+    if vcfg_run and vcfg_run.get("mmproj"):
+        svc.vision_cache_file = Path(a.config).resolve().with_name("vision-memory.json")
+        svc.vision_loan_mib = vision_loan_mib(vcfg_run, svc.vision_cache_file, (gpu_list(cfg) or [0])[0])
+        if svc.vision_loan_mib is not None:
+            svc.vision_peak_mib = svc.vision_loan_mib
+            svc.vision_peak_key = vision_cache_key(vcfg_run, (gpu_list(cfg) or [0])[0], vision_max_cap(vcfg_run))
     if getattr(engine, "multi", 0) > 1:                 # n conversations at once: n places in the FIFO
         svc.fifo.set_capacity(engine.multi)
         print(f"[saguaro] {engine.multi} conversations at once (--parallel)", flush=True)
