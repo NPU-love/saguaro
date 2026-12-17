@@ -84,6 +84,12 @@ struct Slot {
 /// and which slot each is bound into.  A conversation's bytes are charged to it exactly once (MEM-6); binding
 /// maps, unbinding unmaps, neither copies and neither re-charges.  Binding happens at admission and resume
 /// only (ARCH 5.5, SCHED-3).
+///
+/// THREADING (REVIEW N3): the registry holds NO lock of its own - it is pure bookkeeping over four std::maps
+/// and the Ledger, whose mutex is taken inside note_alloc/note_free and never nests (the registry calls them
+/// holding nothing).  Today it has no caller, so no race exists; when the bind sites open (the plan's
+/// amendment, 2-wiring), the admission/resume call sites must serialize against each other OR this class
+/// grows a lock - the wiring plan must say which (carried in the amendment's entry conditions).
 class ConvChunks {
 public:
     /// `granularity` is the device's VMM chunk size in bytes (the Ledger charges each handle one chunk).
@@ -132,6 +138,10 @@ public:
     /// (MEM-6).  False when the slot is not registered, the conversation holds no chunks on the slot's card,
     /// its chunks do not fit the window, or ANOTHER slot already holds the conversation (a conversation owns
     /// one row at a time, SCHED-3).  Binding a conversation a slot already holds is a no-op true.
+    /// Note (REVIEW N2): the real VmmRange::map_range skips already-mapped slots, so on a partially-mapped
+    /// window a bind's take() would hand the conversation's handles to the UNMAPPED slots only and the
+    /// part-order layout can shift - the wiring must bind into windows it owns (carried in the plan's
+    /// amendment as a 2-wiring entry condition).
     bool bind(int slot, ConvId conv);
 
     /// Unbind slot: unmap its window's chunks (handing them back - the conversation keeps them and its bytes;
