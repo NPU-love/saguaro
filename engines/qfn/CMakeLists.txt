@@ -40,6 +40,13 @@ endif()
 # backend for its own target (metal/CMakeLists.txt).
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/mem/include)
 
+# The per-arch default rows (PLAN-p6-arch-rows, P6 item 6): the compiled table
+# include/saguaro/config/arch_rows_generated.hpp (generated from runtime/tuning/*.toml by
+# tools/gen_tuning_table.py) that nv_defaults.cpp / arch_defaults.cpp read instead of their hand-written
+# switches.  Directory scope on purpose, as the Ledger's above: the engine, its tests and the benches all
+# compile the lookups.
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../include)
+
 # windows.h defines min/max macros that break std::min/std::max wherever it is included before <algorithm>;
 # some headers set NOMINMAX themselves, but the include order cannot be relied on - set it for every target.
 if(WIN32)

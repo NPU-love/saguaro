@@ -130,7 +130,9 @@ set_source_files_properties(${S}/core/device.cu ${S}/core/pinned.cu PROPERTIES L
 file(GLOB SAGUARO_METAL_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/*.cpp)
 
 add_library(strata_metal_host STATIC ${SAGUARO_METAL_HOST_SOURCES})
-target_include_directories(strata_metal_host PUBLIC ${SAGUARO_ROOT}/include ${S}/core ${SAGUARO_ROOT}/third_party/ggml
+# ${SAGUARO_ROOT}/../include: the repo root's include/, for the generated per-arch rows header
+# (saguaro/config/arch_rows_generated.hpp) that core/arch_defaults.cpp reads (PLAN-p6-arch-rows, P6 item 6)
+target_include_directories(strata_metal_host PUBLIC ${SAGUARO_ROOT}/include ${SAGUARO_ROOT}/../../include ${S}/core ${SAGUARO_ROOT}/third_party/ggml
                            ${SAGUARO_GGML_DIR}/ggml/include ${SAGUARO_GGML_DIR}/ggml/src ${SAGUARO_GGML_DIR}/ggml/src/ggml-cpu)
 target_compile_definitions(strata_metal_host PUBLIC SAGUARO_NATIVE_EXPERTS=1 STRATA_VERSION="0.1.48-metal")
 target_compile_options(strata_metal_host PRIVATE -Wno-unused-parameter -Wno-deprecated-declarations)
