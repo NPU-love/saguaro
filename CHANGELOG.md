@@ -223,6 +223,18 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   ever. One refusal is still waited out and answered on the retry (item C's course is unchanged), a running
   request ending still resets the count, and the wait's log line now says how far the bound is.
 
+- **Fixed: a running answer is never ended for memory.** 1.3.10 ended a decoding batch slot whose context K/V
+  could not grow (`ram` / `vram`), and the server turned that into a 503 after the answer had already streamed.
+  A conversation within `--max-context` is now never refused for memory: the slot stays, the engine makes room
+  (the card's expert cache gives way, idle conversations park, the settle give-way runs) and the window retries -
+  the answer waits, its heartbeats go on, and the engine's log names the wait. `length` (truly at `--max-context`
+  / the slot budget) keeps its end, and a YaRN row's VRAM short waits instead of ending the slot. The one case a
+  wait can never answer - the RAM give-way exhausted, no other conversation holding or running memory, and
+  nothing of the request streamed yet - ends with the clear error before any output; mid-answer the wait goes on,
+  logged (the driver-side bound for a wait that can never be answered is wait-forever-refusal's, the same
+  release). The decision is the new pure header `strata/program/grow_wait.hpp`, with the CPU tests
+  `grow_wait_test` and `tools/test_grow_or_wait.py`.
+
 ### Saguaro 1.3.9 (2026-12-14)
 
 **Fixes**
