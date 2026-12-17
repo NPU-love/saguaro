@@ -56,7 +56,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 31 | test_ds4_ram_avail.py::test_arc_and_cgroup_limits | ds4_model.cu | hybrid - already behaviour |
 | 32 | test_ds4_tp_uneven.py::test_splitb_and_split128 | ds4_model.cu | hybrid - already behaviour |
 | 33 | test_ds4_tp_uneven.py::test_the_settings_are_documented_and_read_by_their_one_name | ds4_model.cu getenv + docs/SETTINGS.md | remains for -b (the rename-completeness lint family: gen_env_switch_table --check covers the names) |
-| 34 | test_ds4_w4a8_switch.py::test_no_config_pins_the_switch_on | configs scan + saguaro.py launcher text | remains (the scan half is a repo audit; the launcher pin goes with it) |
+| 34 | test_ds4_w4a8_switch.py::test_no_config_pins_the_switch_on | configs scan + saguaro.py launcher text | CONVERTED (pass-21 fix, REVIEW F1': runs the real start path - maya.read_json + the two renames server_command runs (saguaro.py:6855-6856) + SV.child_env (serve/server.py:12726's builder) over every repo config, the switch scrubbed from the shell env; the bare and MAYA_ spellings the text scan could not see are negative controls in the test, so it is not vacuous) |
 | 35 | test_engine_env_names.py::EngineSources::test_no_bare_reads | every engine source | lint by design (the bare-name scan); remains until the P1 lints land |
 | 36 | test_engine_env_names.py::EngineSources::test_helper_has_no_fallback | saguaro_env.hpp text | CONVERTED (host-compiles a TU against the real header and runs it: the SAGUARO_ prefix read, no bare fallback) |
 | 37 | test_setup_clangcl.py::CheckFlowFamilyResolution::test_qwen4_is_in_the_family_dict | saguaro.py source (getsource) | CONVERTED (runs the real --check flow with the PC check faked; asserts the family it resolves) |
@@ -71,7 +71,7 @@ regexes over it, instead of running the code.  Counted as source-text tests; "hy
 | 46 | test_bench.py::PlainBenchKeptConversations::test_the_plain_bench_wires_it_and_removes_the_folder | saguaro.py bench source (getsource) | CONVERTED (pass-17 fix, same: runs the real bench() plain - the throwaway folder is wired, carried by the session's command and removed with the run) |
 | 47 | test_maya_bench_compare.py::test_compare_gives_every_session_a_fresh_folder | saguaro.py bench_compare source (getsource) | CONVERTED: deleted - the behaviour test exists and runs (tools/test_bench.py CompareFreshSessions drives the real bench_compare: every session its own fresh empty folder, the folders gone with the run) |
 | 48 | qwen4/test_qwen4_tools.py::EngineRule::test_the_rule_is_the_engines | generate.cpp rule line | remains for -b (the mirror it protects is behaviour-tested beside it) |
-| 49 | qwen4/test_restore_check.py::RestoreCheckPins::test_port_pins | restore_check.py's own source | lint by design (a rename-residue scan of the tool); remains |
+| 49 | qwen4/test_restore_check.py::RestoreCheckPins::test_port_pins | restore_check.py's own source | CONVERTED (pass-21 fix, REVIEW F1': runs the real tool over the fake engine - the ram item's launch record in its own sessions-ram/ folder carries the new names (--layer-split auto, SAGUARO_NO_LARGEPAGES=1) and none of the old, the real parser refuses --split-gpus/--mtp, the deleted saves_check item runs nothing, --save-timeout rides along and the real --help carries the new flag and none of the old spellings; the sess_event=/ctx_source= and tokenizer.ggml.tokens presence checks have behavioural twins beside it - test_engine_line_regexes, test_chat_ids_from_the_model) |
 | 50 | test_page_check.py::ViewMarker::test_pages_match_the_app | serve/web/*.js + app.js route() text | CONVERTED (fix pass, REVIEW F1: each PAGES entry's view component renders under Node with the real preact and the check's own view_drawn says the page drew its view, and the real app.js route() is driven over the PAGES addresses, asserting the view/dialog state each lands; the chromium RealPage test still covers it end to end where a browser exists) |
 | 51 | test_crash_trace_page_parity.py::SharedHeader::test_the_header_is_the_qfn_handler_and_installs_the_five_signals | fatal_trace.hpp text | remains for -b (its sibling test_the_header_prints_a_stack_and_dies_by_the_signal IS the behaviour test - host-compiled and run) |
 | 52 | test_crash_trace_page_parity.py::LineEngines (2 tests) + CrashPageRouting (4 tests) | engine mains / drivers / page text | remains for -b |
@@ -89,7 +89,10 @@ lists) are set aside, 53 pure source-text methods remain - the inventory against
 estimate (converted rows count: they were source-text pins when listed); the excess over the estimate is
 the engine-side family, row 52's six included.  The fix passes have since converted or deleted 17 of
 the 53 (section 2 - rows 45-47 in the pass-17 fix), leaving 36: the engine-side family (remains for -b,
-P1 item 8), row 27's tool-test and the asset checks (rows 4, 5, 56).
+P1 item 8), row 27's tool-test and the asset checks (rows 4, 5, 56).  The pass-21 fix converted two of
+the five lints by design (rows 34 and 49 - section 2): the lint set stands at three (rows 3, 35, 53),
+none replaceable by a CPU-only run (section 2's why-not); the 53-method pure bucket is unchanged, the
+lints having been set aside from it at the count above.
 
 Not counted (checked and cleared): tests that read DATA files (configs, packs, fixtures, generated scripts,
 CHANGELOG/VERSION, docs/*.md) or that run code and assert on its output (test_release_gate's generated-script
@@ -100,7 +103,8 @@ files); tests that run the fake engines (fake_multi_engine.py and friends) are b
 
 Ten source-text tests were converted or deleted (each deletion only after its behaviour test was shown to
 exist, per plan item 3), and one behaviour test was added; the fix pass below (REVIEW-RESULT) converts
-four more, and the pass-17 fix the three bench-orchestrator pins (rows 45-47).  Commits, in order:
+four more, the pass-17 fix the three bench-orchestrator pins (rows 45-47), and the pass-21 fix the two lints
+a run can replace (rows 34, 49).  Commits, in order:
 
 1. `ea9287a376` - step 1: this list.
 2. `03042be156` - serve/test_read_heartbeat.py: the two Python/JS source pins in EngineSideContract are gone.
@@ -223,7 +227,42 @@ Pass-17 fix (REVIEW-RESULT F1', rows 45-47; commit e883d34cbc):
   this test in place (plan item 3); that module was NOT run - it is not among section 3's eleven named
   modules - the deletion is a pure removal of one self-contained test method and its now-unused
   "import saguaro as maya", verified by ast.parse and grep (no other use of maya in the file).
-  Tests: tools.test_bench 81 OK (was 80: two pins converted in place, one test added).
+   Tests: tools.test_bench 81 OK (was 80: two pins converted in place, one test added).
+
+Pass-21 fix (REVIEW-RESULT pass-19 F1', rows 34 and 49 - the two lints a run CAN replace; commits 9cf78a407e
+and 99af28cdf8):
+
+- Row 34 - tools/test_ds4_w4a8_switch.py: test_no_config_pins_the_switch_on no longer text-scans configs/*.json
+  + root *.json + saguaro.py for the switch name.  It runs the real start path over every config in the repo:
+  maya.read_json, the two renames server_command runs (migrate_env_names, then migrate_engine_env_names,
+  saguaro.py:6855-6856), and SV.child_env - the engine environment serve/server.py:12726 starts the
+  line-protocol engines (DeepSeek's among them) with - with SAGUARO_DS4_MXFP4_WMMA_FP8 scrubbed from the
+  shell's env (mock.patch.dict): no config may put the switch in the engine's environment.  Strictly stronger
+  than the scan: a config carrying the OLD spelling (DS4_MXFP4_WMMA_FP8 or MAYA_DS4_MXFP4_WMMA_FP8) is
+  rewritten to SAGUARO_DS4_MXFP4_WMMA_FP8 on its way to the engine - the text scan never saw those - and the
+  test carries both synthetic pins as negative controls, so it is not vacuous.  The launcher half needs no
+  text pin: on this path the launcher adds no env of its own (the renames are saguaro.py's, the merge is
+  serve's).  QE.child_env deliberately not run: ordered_gpus may probe the cards for a multi-GPU layer split;
+  SV.child_env is the pure-config builder on the DeepSeek engine's own start path.
+- Row 49 - tools/qwen4/test_restore_check.py: RestoreCheckPins.test_port_pins (the rename-residue scan of
+  restore_check.py's own source) is deleted with RestoreCheckFlow.test_the_tool_runs_on_the_new_names_and_
+  refuses_the_old in place (plan item 3).  It runs the REAL tool over the fake engine, which records every
+  launch's argv and env: --items ram --save-timeout 30 runs green, the ram item's engine lands in its own
+  sessions-ram/ folder (--session-dir .../sessions-ram), the launch record carries the new names
+  (--layer-split auto in argv, SAGUARO_NO_LARGEPAGES=1 in env) and none of the old (no --split-gpus / --mtp
+  in argv, no SAGUARO_Q36* in env); the real parser refuses --split-gpus and --mtp (SystemExit 2); the
+  deleted saves_check item runs nothing (--items saves_check: no verdict, ret 1); --save-timeout rides along
+  and the real --help carries the new flag and none of the old flags / the deleted item's wording / the old
+  descriptions.  The pin's sess_event= / ctx_source= and tokenizer.ggml.tokens presence checks have
+  behavioural twins beside it (test_engine_line_regexes runs the real regexes over the engine's exact lines,
+  test_chat_ids_from_the_model runs the real rc.Chat over a real GGUF) and the run's "PASS ram" needs the
+  ctx_source= attribution; what only the scan caught - an old spelling in source text no code path reads -
+  is the rename lint machinery's (P1 items 9/11) home, noted in the test.
+  Both modules are NOT among section 3's eleven named modules, so neither was run (the pass-17 precedent:
+  tools.test_maya_bench_compare); each conversion's logic was run on this box first from scratch/
+  (verify_row34.py: all five repo configs clean, both negative controls caught; verify_row49.py: the real
+  tool ran green over the fake engine, all four parts asserted - CPU only, nvidia-smi never ran) and the
+  edits re-verified by ast.parse.
 
 What did NOT convert, and why (all listed "remains for -b" above):
 
@@ -237,9 +276,24 @@ What did NOT convert, and why (all listed "remains for -b" above):
   the bench-pipeline harness runs the real bench() / bench_compare() over fakes with every card-, build- and
   subprocess-touching path mocked or barred.  The pieces they pin were already behaviour-tested beside them
   (bench_start_command itself, throwaway_conversations, the one-command-per-side pair).
-- The lints by design (rows 3, 34, 35, 49, 53): repo-wide source scans whose job IS reading source text
-  (remote-URL scan, bare-env-name scan, switch-classification audit, rename-residue scan).  P1 items 9 and 11
-  land the lint machinery; these belong there, not as behaviour tests.
+- The lints by design that remain (rows 3, 35, 53 - rows 34 and 49 CONVERTED in the pass-21 fix above):
+  repo-wide source scans whose subject IS source text and whose code path cannot run on this box:
+  - row 3, test_dashboard.py::Offline::test_nothing_loaded_from_the_network: the subject is serve/web's
+    html/css/svg/webmanifest references - the only thing that RUNS them is a browser.  This box has no
+    playwright and its chromium sandbox is environment-dependent (the existing RealStaticPage test skips
+    when the browser cannot reach a local server), so a browser-based replacement would not run here today;
+    the JS runtime half IS Node-runnable, but the static half has no runner, and plan item 3 forbids
+    deleting the scan until a behaviour test covering the whole guarantee exists.  Replacing a deterministic
+    scan with a skip-prone browser test would also trade coverage for coverage.
+  - row 35, test_engine_env_names.py::EngineSources::test_no_bare_reads and row 53,
+    test_repeatable_switches.py::test_every_switch_read_is_classified: the subjects are the C/C++/CUDA
+    engine sources (src/ + include/ + tests/ for row 35; engines/qfn/src - 268 .cpp, 95 .cu, 13 .hpp, 9 .cuh
+    and the rest includes, re-counted this pass - no Python in it - for row 53).  A behaviour test would
+    need the engine to RUN: GPU work, P1 item 8's gpu::fake / models/fake / saguaro-fake, barred on this
+    box.  No host-compile extraction harness reaches them: row 35's guarantee is a universal negative over
+    every file (extracting and running one function proves nothing about the others' getenv calls), and
+    row 53's audit enumerates getenv literals across the whole tree.  P1 items 9 and 11 land the lint
+    machinery; these belong there until item 8's fake engine runs.
 - The hybrids (rows 29..32) and the host-compiled crash-trace test (row 51's sibling): already behaviour tests
   - they extract C++ text, host-compile it with the host C++ compiler and RUN it.  Left as they are.
 
@@ -267,6 +321,15 @@ CUDA/HIP binary, no engine, no nvidia-smi was run; the Node 20 page tests are CP
 | tools.card_tests.test_page_load | 35 tests OK (fix pass: incl. the Node render panels test; 1 pre-existing sandboxed-browser skip) |
 | tools.test_update_cli | 53 tests OK (fix pass: incl. the started-server stale-warning test) |
 
+The pass-21 fix's two conversions live in modules that are NOT among the eleven above
+(tools/test_ds4_w4a8_switch.py, tools/qwen4/test_restore_check.py), so neither module was run (the rule:
+only the named modules are run, one at a time; the pass-17 precedent: tools.test_maya_bench_compare was not
+run either) - each conversion's logic was run on this box first from scratch/verify_row34.py (the real start
+path - read_json + the two renames + SV.child_env - over every repo config, both negative controls caught)
+and scratch/verify_row49.py (the real restore_check tool over the fake engine, all four parts asserted;
+nvidia-smi never ran - run_tool patches rc.subprocess.run to fail), both CPU only; the edits were re-verified
+by ast.parse (the untouched methods stand, the converted ones parse clean).
+
 Scratch work (the --check flow experiments, the --help flag-set comparison) lived under scratch/ and is
 gitignored; nothing outside the worktree was read, listed or written.
 
@@ -279,13 +342,16 @@ gitignored; nothing outside the worktree was read, listed or written.
   fakes; keep @rule tags): done for every serve/ and tools/ test that can run today without an engine -
   section 2, including the three bench-orchestrator pins (rows 45-47, converted in the pass-17 fix over the
   bench-pipeline harness: the real bench() / bench_compare() run end to end with every card-, build- and
-  subprocess-touching path mocked or barred).  The @rule tag mechanism does not exist in this tree yet (P0
+  subprocess-touching path mocked or barred) and the two lints a run can replace (rows 34, 49, converted in
+  the pass-21 fix: the real start path over every repo config; the real restore_check tool over the fake
+  engine).  The @rule tag mechanism does not exist in this tree yet (P0
   item 1 not landed), so there were no tags to keep; docstrings and conversion notes carry the history
   instead.
 - Plan item 3 (delete a source-text test only when its behaviour test exists): honoured - the deletions
-  (test_read_heartbeat's driver and server pins; row 47's pin in test_maya_bench_compare.py) each name the
-  behaviour test that covers them, in the same file or the one added here; every other source-text test is
-  untouched.
+  (test_read_heartbeat's driver and server pins; row 47's pin in test_maya_bench_compare.py; row 49's
+  test_port_pins - its converted test stands in the same module's RestoreCheckFlow) each name the behaviour
+  test that covers them, in the same file or the one added here; row 34's pin was converted in place (its
+  method name stands); every other source-text test is untouched.
 - Plan item 4 (this REPORT): sections 1-6.
 - No test was weakened (migration risk R10): every conversion runs strictly more code than the pin it replaces
   (the real driver / request path / parser / header / start command, over fakes where a card or an engine
@@ -308,10 +374,11 @@ runnable CPU-only today and were not touched.
    style - works for pure logic like the wire classifiers and the exit-save helper) or deletion once P1 item 8's
    saguaro-fake can run the engine's protocol lines end to end.  The READY-word and RHB/YIELDED pins are the
    ones saguaro-fake would cover first (their driver-side fakes already exist).
-2. The five lints by design (rows 3, 34, 35, 49, 53 - test_nothing_loaded_from_the_network,
-   test_no_config_pins_the_switch_on, test_no_bare_reads, test_every_switch_read_is_classified,
-   test_port_pins) should move under the P1 item 9/11 lint machinery rather than become behaviour
-   tests; whoever lands those lints should claim them.
+2. The three lints by design that remain (rows 3, 35, 53 - test_nothing_loaded_from_the_network,
+   test_no_bare_reads, test_every_switch_read_is_classified; rows 34 and 49 were CONVERTED in the pass-21
+   fix, section 2) should move under the P1 item 9/11 lint machinery rather than become behaviour tests -
+   rows 35/53 need P1 item 8's fake engine before any run-based check could replace them, and row 3's static
+   half needs a browser this box does not reliably have; whoever lands those lints should claim them.
 3. The three bench-orchestrator pins (rows 45..47): DONE in the pass-17 fix - the bench-pipeline harness
    exists (tools/test_bench.py: the real bench() / bench_compare() over fakes, every card-, build- and
    subprocess-touching path mocked or barred, the mock list ast-checked against the code).  If the harness
