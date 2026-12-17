@@ -378,11 +378,35 @@ class FeatureNeutralTest(unittest.TestCase):
         self.assertIn("rank=8", StrataEngine.sampling_keys({"_rank": 8}))
         self.assertIn("rank=2", StrataEngine.sampling_keys({"_rank": 2, "temperature": 0.5}))
 
-    def test_a_rank_5_request_never_reaches_the_idle_gate(self):
-        # (the rank-0 gate in _take_control reads the REQUEST's rank: only rank 0 reaches it - a rank-5 or
-        #  rankless request is never held by any of the idle rule)
-        for rank in (None, 5):
-            self.assertNotEqual(rank, ranks.RANK_MIN)
+    def test_a_rank_5_request_is_never_held_by_the_idle_gate(self):
+        # (the idle rule reads the REQUEST's rank: with a slot busy and no grace elapsed since the last rank
+        #  >= 1 ended, a rank-5 or rankless request still goes on - the gate that holds a rank-0 one (above)
+        #  never fires for it.  The review's N5: this test used to assert `rank != ranks.RANK_MIN` for
+        #  (None, 5) without exercising any gate; this one runs the real _take_control.)
+        e = engine_without_process(1)
+        e.slot_busy[0] = True
+        e._last_rank_end = time.monotonic()      # no grace has passed since a rank >= 1 ended
+        cancel = threading.Event()
+        got = []
+
+        def go(rank):
+            gen = e._take_control(cancel, 10, new=True, rank=rank)
+            try:
+                while True:
+                    next(gen)
+            except StopIteration as s:
+                if s.value:
+                    got.append(rank)
+
+        for i, rank in enumerate((None, 5), 1):
+            with mock.patch.object(ranks, "idle_grace_s", return_value=30.0):
+                t = threading.Thread(target=go, args=(rank,))
+                t.start()
+                wait_for(lambda: len(got) == i, f"the rank-{rank} request to go on")
+                e.ctl.release()                  # (it holds the lines now: give them back for the next one)
+                t.join(10)
+        self.assertEqual(got, [None, 5])         # neither held: a busy slot and no grace hold rank 0 alone
+        cancel.set()
 
     def test_the_ordering_gate_stays_off_with_all_default_waiters(self):
         e = engine_without_process(4)
