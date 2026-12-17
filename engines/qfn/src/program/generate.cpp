@@ -18219,7 +18219,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (r == 2) return 2;
             strata::core::device_fatal_if_sticky("elastic slot grow");   // P125z: not a refusal if the context is dead
             const bool ram = strata::core::qsa_host_pin_failed();
-            // P124e (round 6, manager card): a device-state (VRAM) refusal is not "no RAM", and not the --batch budget's message either on a follow rig without one.
+            // P124e (round 6, manager card): a device-state (VRAM) refusal is `vram`, not "no RAM" - and since
+            // 1.3.11 neither ends the slot: both are the wait below.
             const bool vram = !ram && strata::core::qsa_dev_pin_failed();
             // 1.3.11 (grow-or-wait-1311; ref/P3-BREAKDOWN.md Q13): a conversation within --max-context is never
             // ended for memory - a ram/vram short is a WAIT (the slot stays, the give-way runs, the window
