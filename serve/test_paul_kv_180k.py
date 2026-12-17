@@ -338,7 +338,9 @@ class PlanAtLoadPins(unittest.TestCase):
 
     def test_the_physical_gate_stops_only_the_model_that_cannot_run_before_the_weights(self):
         """pin (PLAT-5, ERR-12): the plan's physical gate sits between the manifest's pool_bytes and the arena's
-        malloc - the weights that must stay past a card's capacity after the overheads and the caps (kPhysically
+        malloc - the weights that must stay (the arena's compacted bytes PLUS the natively served matrices'
+        device bytes the load uploads after the gate: on a native pack the skip set empties the arena of them,
+        so the demand carries both) past a card's capacity after the overheads and the caps (kPhysically
         Infeasible) stop the load with the one config_invalid line (stderr AND the protocol), exit 1, before the
         weights load.  An over-allocated context is never refused here (Ken 12-16: the gate checks the one
         verdict, and the guarantee point below never returns)."""
@@ -349,8 +351,13 @@ class PlanAtLoadPins(unittest.TestCase):
         before_arena = self.src.split("routed_cudaMalloc(&arena, pool_bytes)")[0]
         self.assertIn(gate, after_pool)        # the gate reads the manifest's demand...
         self.assertIn(gate, before_arena)      # ... and stops before the first allocation the load makes
+        gate_zone = after_pool.split("routed_cudaMalloc(&arena, pool_bytes)")[0]
         block = after_pool.split(gate)[1].split("void* arena = nullptr;")[0]
-        self.assertIn("plan_demand(g, o, pool_bytes,", after_pool)        # (the manifest's weights, Q16)
+        # the demand's figure (the review's F1, pinned): the natively served matrices' bytes ride the demand
+        # beside the arena's - the served set over the load's own shards and PLE key, GGUF headers only
+        self.assertIn("NativeDense::served_weight_bytes(o.native_dense_gguf, o.native_ple_key, native_must, err)",
+                      gate_zone)
+        self.assertIn("plan_demand(g, o, pool_bytes + native_must,", gate_zone)
         self.assertIn("const std::string line = strata::core::config_invalid_line(r);", block)
         self.assertIn('protocol_printf("ERR %s\\n", line.c_str());', block)
         self.assertIn("return 1;", block)

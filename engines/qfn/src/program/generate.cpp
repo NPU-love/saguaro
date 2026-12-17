@@ -5441,12 +5441,14 @@ int main(int argc, char** argv) {
     // p3-plan-at-load (step 2; ERR-12, PLAT-5; Ken 12-16, ref/DECISIONS-ken-p3.md): the physical gate - the
     // plan over the machine's real facts and the manifest's demand, BEFORE the weights load.  The only refusal
     // at load: the model that physically cannot run - the weights that must stay (the arena's compacted bytes,
-    // the first allocation the load makes) past a card's capacity after the named overheads and the user's caps
-    // (MEM-10) - with the one ERR-12 config_invalid line carrying the numbers (need/have per device, node and
-    // kind, the largest term, the suggestions).  An over-allocated context is NEVER refused here or anywhere:
-    // its verdict is the load line's warning + the over_allocated flag at the guarantee point below (setup
-    // offers a fitting value and accepts the user's).  force_config (CTX-7) stays a p3-force hook: nothing here
-    // needs one (the planner has no `forced` field yet, ARCH 5.2a).
+    // the first allocation the load makes, PLUS the natively served matrices' device bytes NativeDense::load
+    // uploads to the card after this gate - on a native pack the skip set empties the arena of them, so the
+    // arena's bytes alone would under-price the must-stay set) past a card's capacity after the named
+    // overheads and the user's caps (MEM-10) - with the one ERR-12 config_invalid line carrying the numbers
+    // (need/have per device, node and kind, the largest term, the suggestions).  An over-allocated context is
+    // NEVER refused here or anywhere: its verdict is the load line's warning + the over_allocated flag at the
+    // guarantee point below (setup offers a fitting value and accepts the user's).  force_config (CTX-7) stays
+    // a p3-force hook: nothing here needs one (the planner has no `forced` field yet, ARCH 5.2a).
     {
         saguaro::mem::MachineFacts facts;
 #if defined(SAGUARO_GPU_METAL)
@@ -5459,8 +5461,20 @@ int main(int argc, char** argv) {
         facts.devices = probe_card_facts(plan_devs);
 #endif
         probe_host_facts(facts);
+        // The natively served matrices' device bytes the load uploads after this gate (NativeDense::load
+        // below, with the load's own shards and PLE key): the same walk and filters, read from the GGUF
+        // headers only - no table, no device, no weights loaded.  They are must-stay VRAM beside the arena's
+        // (the skip set took them out of it), so the demand carries them (the report's own guarantee point
+        // counts them: wt.report().arena_bytes + native_dense.allocated_bytes() below).
+        uint64_t native_must = 0;
+        if (!o.native_dense_gguf.empty()) {
+            if (!strata::core::NativeDense::served_weight_bytes(o.native_dense_gguf, o.native_ple_key, native_must, err)) {
+                std::fprintf(stderr, "saguaro generate: %s\n", err.c_str());
+                return 1;
+            }
+        }
         const saguaro::mem::PlanResult r = saguaro::mem::plan(
-            facts, plan_demand(g, o, pool_bytes, strata::kernels::cpu::expert_layout().total), plan_config_of(o));
+            facts, plan_demand(g, o, pool_bytes + native_must, strata::kernels::cpu::expert_layout().total), plan_config_of(o));
         if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kPhysicallyInfeasible) {
             const std::string line = strata::core::config_invalid_line(r);
             std::fprintf(stderr, "saguaro generate: ERROR: %s\n", line.c_str());
