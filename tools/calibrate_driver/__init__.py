@@ -15,6 +15,16 @@ code; profile.py carries the machine-profile layer (schema, guardrails, validity
 checker the load's resolver will reuse).  CPU only here: the probes read procfs/sysfs and the tree's own
 files; a calibration run itself is card work (the manager's).
 """
-from . import profile  # noqa: F401  (the machine-profile layer; families join as they land)
+import sys
+from pathlib import Path
+
+# (the old tools' own bootstrap: the repo root and tools/ importable, however this package is reached -
+# through a shim, the CLI, or a test)
+ROOT = Path(__file__).resolve().parents[2]
+for _p in (str(ROOT), str(ROOT / "tools")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from . import profile  # noqa: E402,F401  (the machine-profile layer; families join as they land)
 
 __all__ = ["profile"]
