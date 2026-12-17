@@ -69,6 +69,15 @@ class GrowOrEndWaits(unittest.TestCase):
         self.assertIn("room_others_hold(b), sl.produced", self.grow)
         self.assertIn("no RAM is left to pin its context, and no idle conversation is left to give it", self.grow)
 
+    def test_a_stopped_wait_ends_at_once(self):
+        # Ken's rule: running answers finish on stop.  A waiting slot has no window coming to process its stop,
+        # so the wait ends it as a window's verdict would - "cancel", and a lane slot keeps nothing of a
+        # cancelled read (the fl_verdict precedent) - in both wait paths
+        self.assertIn("if (w.waiting && sl.stop) {", self.grow)
+        self.assertIn('slot_end(b, "cancel", !sl.lane);', self.grow)
+        self.assertIn("if (sl.stop) {", self.yarn)
+        self.assertIn('slot_end(b, "cancel", !sl.lane);', self.yarn)
+
     def test_yarn_memory_short_waits(self):
         # slot_yarn's "no VRAM for its YaRN RoPE rows": the same wait (the plan's second cited end, 1.3.10's
         # "vram" at :18878), while its faults keep the end: the test hook and a failed move (a fault is not a

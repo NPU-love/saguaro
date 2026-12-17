@@ -18191,6 +18191,13 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             if (backed) { grow_waits[(size_t) b].waiting = false; return 0; }
             GrowWait& w = grow_waits[(size_t) b];
+            // A stopped wait ends at once (Ken's rule: running answers finish on stop): no window of this slot is
+            // coming to process the stop, so the wait ends it as a window's verdict would - "cancel", and a lane
+            // slot keeps nothing of a cancelled read (the fl_verdict precedent above)
+            if (w.waiting && sl.stop) {
+                slot_end(b, "cancel", !sl.lane);
+                return 1;
+            }
             if (w.waiting && Clock::now() < w.next) return 2;   // (the wait's own pace: its give-way ran at the last due)
             int r = slot_fit(b, need, false, quiet);
             strata::program::grow_wait::Reclaim reclaim = strata::program::grow_wait::Reclaim::NotRun;
@@ -18508,6 +18515,11 @@ vs.d_skip_usage = gs.d_skip_usage;
             // end below: a fault is not a wait.
             if (why == "no VRAM for its YaRN RoPE rows") {
                 GrowWait& w = grow_waits[(size_t) b];
+                // A stopped wait ends at once (as slot_grow_or_end's: running answers finish on stop)
+                if (sl.stop) {
+                    slot_end(b, "cancel", !sl.lane);
+                    return 1;
+                }
                 const auto now = Clock::now();
                 if (w.waiting && now < w.next) return 2;
                 if (!w.waiting) {
