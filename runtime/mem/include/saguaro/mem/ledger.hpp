@@ -2,13 +2,17 @@
 // SPEC MEM-1, MEM-2, MEM-3, MEM-11).
 //
 // The one shared structure: per-owner byte counters are atomics, read lock-free by `stat` (bytes()/peak()
-// take no lock); the mutex is taken only for reserve/commit/unback/release/retag and the table() snapshot,
-// which in the runtime run on the `mem` thread or at a quiet point, never on the steady decode path
-// (ARCH 2.1). Per device and per host the Ledger knows capacity, named fixed overheads, reserved and
-// backed bytes, per owner and per conversation, current and peak (MEM-2).
+// take no lock); the mutex is taken for reserve/commit/unback/release/retag, the table() snapshot and the
+// observe-only note_alloc/note_free - the first group runs on the `mem` thread or at a quiet point, never
+// on the steady decode path (ARCH 2.1), while the notes run on whatever engine thread allocates (the
+// routed wrappers of p2-route-allocs call them from every allocation site). Per device and per host the
+// Ledger knows capacity, named fixed overheads, reserved and backed bytes, per owner and per conversation,
+// current and peak (MEM-2).
 //
-// P2 is observe-only: the library exists, the engines do not call it yet (PLAN-migration P2 item 4). The
-// backend is injected, so the CPU unit test runs the whole ledger against a fake backend (no GPU).
+// P2 is observe-only: the engine records through the route (engines/qfn's include/strata/core/mem_route.hpp,
+// the raw calls and the tags live there) but does not allocate THROUGH the Ledger yet - no admission reads
+// it (PLAN-migration P2 item 4). The backend is injected, so the CPU unit test runs the whole ledger
+// against a fake backend (no GPU).
 #pragma once
 
 #include "saguaro/mem/backend.hpp"
