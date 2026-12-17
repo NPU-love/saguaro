@@ -1,20 +1,21 @@
-# FIX-REPORT - p1-behaviour-tests-a (pass 18, over the REVIEW-RESULT.md at HEAD - fdf844b992, the
-# pass-16 review; the tree under review was b51c5d376c, the pass-17 fix report)
+# FIX-REPORT - p1-behaviour-tests-a (pass 19, over the REVIEW-RESULT.md at HEAD - 4701a04a11, the
+# pass-17 review; the tree under review was f6b550a456, the pass-18 fix report)
 
-The review carries one finding, F1' (major, the FIX-FIRST driver, NARROWED): the five lints-by-design
-(rows 3, 34, 35, 49, 53) deferred without the required Ken-signed PLAN-UPDATE. The review's own verdict
-states that rows 45-47 - the finding's other half - are FIXED and verified sound, that "no code defect
-stands between this job and MERGE", and that the single thing owed is "one manager act: a Ken-signed
-PLAN-UPDATE (or DECISIONS.md entry) accepting the five lints-by-design's deferral onto the P1 items 9/11
-lint machinery". This pass re-verified every ground fact of that position from the tree (below), found no
-coder-actionable change to make, made none (the product tree stays byte-identical to the one the review
-re-ran), and maps the finding to why not. N2/N3/N7 are each carried by the review as "waived - no action
-owed" and are not among "the nits that are cheap"; N7 is an observation about product code the harness
-inherits, not something this job introduced. Previous FIX-REPORTs are in git history at b51c5d376c
-(pass 17), d4a11be3a9 (pass 16), 1f7afca752 (pass 14), 26ded2b9ae (pass 13), bd0f28b47d (pass 12),
-6dec536421 (pass 11), 640bc762cb (pass 10), 74542c4866 (pass 9), a27fe00361 (pass 8), 4b5a2f1765 (pass 7),
-df01018dca (pass 6), ccdc34d6e9 (pass 4), 42ce6e6973 (pass 3), a83f195477 (pass 2) and f350a8ba9a (pass 1)
-- this file replaces the pass-17 content, which lives at b51c5d376c.
+The review carries exactly one finding requiring action, F1' (major, the FIX-FIRST driver, NARROWED): the
+five lints-by-design (REPORT rows 3, 34, 35, 49, 53) deferred without the required Ken-signed PLAN-UPDATE.
+The review's own verdict states that rows 45-47 are FIXED and verified sound, that "no code defect stands
+between this job and MERGE once the lints' deferral is signed or converted", and that the single thing owed
+is "one manager act: a Ken-signed PLAN-UPDATE (or DECISIONS.md entry) accepting the five lints-by-design's
+deferral onto the P1 items 9/11 lint machinery". This pass re-verified every ground fact of that position
+from the tree (below), found no coder-actionable change to make, made none (the product tree stays
+byte-identical to the one the pass-17 review re-ran all 11 named modules against), and maps the finding to
+why not. N2/N3 are carried by the review as "waived - no action owed" and N7 as an observation with "no
+action owed"; none is among "the nits that are cheap", so none was changed. Previous FIX-REPORTs are in
+git history at f6b550a456 (pass 18), b51c5d376c (pass 17), d4a11be3a9 (pass 16), 1f7afca752 (pass 14),
+26ded2b9ae (pass 13), bd0f28b47d (pass 12), 6dec536421 (pass 11), 640bc762cb (pass 10), 74542c4866 (pass
+9), a27fe00361 (pass 8), 4b5a2f1765 (pass 7), df01018dca (pass 6), ccdc34d6e9 (pass 4), 42ce6e6973 (pass
+3), a83f195477 (pass 2) and f350a8ba9a (pass 1) - this file replaces the pass-18 content, which lives at
+f6b550a456.
 
 ## F1' (major, the FIX-FIRST driver) - the five lints-by-design deferred without the required PLAN-UPDATE
 
@@ -24,35 +25,36 @@ df01018dca (pass 6), ccdc34d6e9 (pass 4), 42ce6e6973 (pass 3), a83f195477 (pass 
 The review narrows F1' to exactly one resolution and names it: "What would make this MERGE (one manager
 act): a Ken-signed PLAN-UPDATE (or DECISIONS.md entry) accepting the five lints-by-design's deferral onto
 the P1 items 9/11 lint machinery". It then rules out the two things a coder could write instead: "neither a
-fabricated entry nor an unsigned proposal is the fix; the coder's pass-17 FIX-REPORT correctly declines to
-write one". VER-5 at ref/SPEC-saguaro.md:292 - "The manager records, Ken alone signs; agents and the
-designer may propose" - and DECISIONS.md's own header ("not entries until signed") say the same. So:
+fabricated entry nor an unsigned proposal is the fix" and "the coder's pass-18 FIX-REPORT correctly declines
+to write one and offers a verbatim proposal sentence for Ken's signature, explicitly proposal-only per
+VER-5". VER-5 at ref/SPEC-saguaro.md:292 - "The manager records, Ken alone signs; agents and the designer
+may propose" - and DECISIONS.md's own header ("not entries until signed") say the same. So:
 
 - No code change was made, and none is owed: the review's verdict is explicit that "no code defect stands
   between this job and MERGE once the lints' deferral is signed or converted". The five tests were re-read
   this pass and are what the review says they are - repo-wide source scans whose subject IS source text:
-  - row 3, serve/test_dashboard.py:922 Offline.test_nothing_loaded_from_the_network - a regex scan over
-    every serve/web/*.{js,css,html,svg,webmanifest} for remote-load patterns (re-read: pure text scan,
-    REPORT line 21 "lint by design; remains (a lint, not convertible)");
+  - row 3, serve/test_dashboard.py:922 test_nothing_loaded_from_the_network - a regex scan over every
+    serve/web/*.{js,css,html,svg,webmanifest} for remote-load patterns (re-read at the cited line; REPORT
+    line 21 "lint by design; remains (a lint, not convertible)");
   - row 34, tools/test_ds4_w4a8_switch.py:455 test_no_config_pins_the_switch_on - a scan of every
     configs/*.json plus the saguaro.py launcher text for the switch name (re-read; REPORT line 59);
   - row 35, tools/test_engine_env_names.py:34 EngineSources.test_no_bare_reads - a line scan of every
     engine source for bare DS4_*/HY4_* env reads (re-read; REPORT line 60 "remains until the P1 lints
     land");
-  - row 49, tools/qwen4/test_restore_check.py:404 RestoreCheckPins.test_port_pins - an assertNotIn/
-    assertIn rename-residue scan of restore_check.py's own source (re-read; REPORT line 74);
+  - row 49, tools/qwen4/test_restore_check.py:404 test_port_pins - an assertNotIn/assertIn
+    rename-residue scan of restore_check.py's own source (re-read; REPORT line 74);
   - row 53, tools/test_repeatable_switches.py:783 test_every_switch_read_is_classified - an audit that
     every SAGUARO_* switch engines/qfn/src reads is classified in the file's own REVIEW/NEUTRAL lists
     (re-read; REPORT line 78).
   There is no code path an audit like "no engine source reads a bare env name" can run instead of
   scanning; a coder-side "conversion" would be fake work, which the review itself classifies as such and
-  which no prior pass has attempted (five passes verified that refusal accurate).
+  which no prior pass has attempted (the review's six passes verified that refusal accurate).
 - No PLAN-UPDATE.md, DECISIONS.md entry or RCA was written, per the review's explicit ruling above.
   Re-verified from the tree this pass: git ls-files carries zero matches for PLAN-UPDATE or RCA;
   ref/DECISIONS.md's latest entry is D-039 (the unrelated round-4 sign-off, re-read); no
   QUESTIONS-for-ken*.md exists in ref/ (listed). An unsigned proposal would not change the verdict -
   only a Ken-signed record does - and writing one would contradict the position the review has verified
-  accurate across passes 15-17.
+  accurate across passes 15-18.
 - The deferral itself remains as recorded in REPORT section 1 (the five rows above) and section 2: the
   lint machinery is P1 items 9 ("The layering lint, warn-only", ref/PLAN-migration.md:134) and 11 ("The
   no-include-source lint with its expiring test allowlist", ref/PLAN-migration.md:138), both re-read;
@@ -71,8 +73,8 @@ half is converted, an accepted hybrid, an asset check, or listed for -b under P1
 ## N2 (nit, carried waived - no action owed)
 
 Untouched, per the review's own waiver ("Standard repo-wide practice; the pass-15 review waived it") and
-its own prior pricing of the change (re-running 128 tests for a consistency note - the opposite of cheap,
-so it is not among "the nits that are cheap"). The three bare TemporaryDirectory() uses stand
+the prior passes' pricing of the change (re-running 128 tests for a consistency note - the opposite of
+cheap, so it is not among "the nits that are cheap"). The three bare TemporaryDirectory() uses stand
 (serve/test_read_rate.py, serve/test_dashboard.py's Node harness, tools/test_update_cli.py's server test),
 as do the pass-17 harnesses' own temp dirs in tools/test_bench.py, which the review waives with N2 too.
 
@@ -83,7 +85,7 @@ build/MAYA-BUILD.json as a stale-stamp fixture, saved and restored in a finally 
 re-verified build/ is absent after its own run. This pass confirms build/ is still absent (ls build ->
 no such directory). No action.
 
-## N7 (new nit, observation - no action owed)
+## N7 (nit, observation - no action owed)
 
 Untouched, per the review's own "no action owed": the real bench() does sys.path.insert(0, str(ROOT))
 (saguaro.py:7691) and never removes it, leaving dead temp-directory paths in the test process's sys.path
@@ -94,26 +96,27 @@ saguaro.py's bench() - product code this job's diff deliberately never touches, 
 
 ## What this pass did
 
-Read-only verification of the review's ground facts at fdf844b992 (all inside the worktree, relative
+Read-only verification of the review's ground facts at 4701a04a11 (all inside the worktree, relative
 paths only), then this report:
 
-- Tree state: git status clean at start; HEAD fdf844b992 (the review's own commit); b51c5d376c (the tree
-  under review) confirmed an ancestor (git merge-base --is-ancestor); git diff fdf844b992..HEAD empty -
-  the product tree is byte-identical to the one the review re-ran all 11 named modules against, so no
-  test run is owed beyond the review's own (17/103/35/8/29/3/81/6/13/35/53 OK, one at a time, CPU only).
+- Tree state: git status clean at start; HEAD 4701a04a11 (the review's own commit); fdf844b992 (the
+  pass-16 review) confirmed an ancestor (git merge-base --is-ancestor); git diff fdf844b992..HEAD touches
+  only FIX-REPORT.md and REVIEW-RESULT.md - docs only, the product tree byte-identical to the one the
+  pass-17 review re-ran all 11 named modules against, so no test run is owed beyond the review's own
+  (17/103/35/8/29/3/81/6/13/35/53 OK, one at a time, CPU only).
 - The five lints stand at the cited locations and are the source scans the review describes (all five
-  re-read this pass - the scan loops and assertions above); REPORT section 1's rows 3/34/35/49/53 carry
-  the matching dispositions (lines 21/59/60/74/78 re-read).
+  re-read this pass at the cited lines; REPORT section 1's rows 3/34/35/49/53 at lines 21/59/60/74/78
+  re-read with the matching dispositions).
 - No PLAN-UPDATE or RCA anywhere in the tree (git ls-files, zero matches); ref/DECISIONS.md re-read
   (latest D-039, the unrelated round-4 sign-off; no entry for this job); ref/ listed (no
   QUESTIONS-for-ken*.md); VER-5 at ref/SPEC-saguaro.md:292 and PLAN-migration items 7/9/11 at :132/:134/
   :138 re-read.
-- build/ absent (N3); scratch/ present and gitignored.
+- build/ absent (N3); scratch/ gitignored (.gitignore:22).
 
 ## Test runs
 
 None owed: this pass changes docs only (this file), and the product tree is byte-identical to the one the
-pass-16 review re-ran - all 11 named modules, one at a time, CPU only, with the venv python:
+pass-17 review re-ran - all 11 named modules, one at a time, CPU only, with the venv python:
 serve.test_read_heartbeat 17 OK, serve.test_dashboard 103 OK, serve.test_read_rate 35 OK,
 tools.test_engine_env_names 8 OK, tools.test_setup_clangcl 29 OK, tools.test_tuning_doc 3 OK,
 tools.test_bench 81 OK, tools.test_direct_read 6 OK, tools.test_page_check 13 OK,
