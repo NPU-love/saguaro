@@ -136,12 +136,14 @@ class Pinned(Served):
 
     def test_pin_refuses_ollama_api(self):
         s, b = self.req("POST", "/api/chat", {"model": self.other_public, "messages": GOOD})
-        self.assertEqual((s, self.cfg.name in b["error"], self.other.name in b["error"]), (409, True, True))
+        self.assertEqual((s, self.cfg.name in b["error"]["message"], self.other.name in b["error"]["message"]),
+                         (409, True, True))
         self.assertFalse(getattr(self.svc, "model_restart", None))
 
     def test_pin_refuses_models_load(self):
         s, b = self.req("POST", "/models/load", {"model": self.other_public})
-        self.assertEqual((s, self.cfg.name in b["error"], self.other.name in b["error"]), (409, True, True))
+        self.assertEqual((s, self.cfg.name in b["error"]["message"], self.other.name in b["error"]["message"]),
+                         (409, True, True))
         self.assertFalse(getattr(self.svc, "model_restart", None))
 
     def test_pin_allows_the_models_pages_own_switch(self):

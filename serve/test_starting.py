@@ -1,6 +1,6 @@
 """serve/test_starting.py - the page on the port before the model (issue #20 phase 1): the starting service - the
-page's files, /health {"status": "loading"}, the 503 {"error": "the model is loading"} + Retry-After: 5 on every
-engine path, the API key still where it was -; the hand-over of the same socket to the real service with no gap;
+page's files, /health {"status": "loading"}, the 503 ERR-7 envelope ("the model is loading", serve/errors.py) +
+Retry-After: 5 on every engine path, the API key still where it was -; the hand-over of the same socket to the real service with no gap;
 a load that fails (the standing failed page, the exit under a supervisor or --exit-on-fail, and the page's
 "start with the last config that worked"); the start order against a slow engine through the real main(); and the
 page's own starting screen (Node, as test_dashboard's page-logic tests).  The slow and the dead engine are the
@@ -32,6 +32,9 @@ from serve.server import ByteTokenizer, LoadState, MockEngine, Service, serve_lo
 from serve.test_dashboard import PAGE_STUBS, ROOT  # noqa: E402  (the Node stubs for the page's modules)
 
 NOTE = ROOT / models_mod.LAST_GOOD      # what loaded last; a real start records it in the repo's state folder
+# the loading gate's answer since PLAN-p5-errors-envelope: the one envelope of serve/errors.py, ERR-7
+LOADING = {"error": {"message": "the model is loading", "type": "server_error",
+                     "code": "model_loading", "saguaro_code": "ERR-7"}}
 SWITCH = ROOT / models_mod.SWITCH_FILE  # and the failed page's button leaves this note for saguaro.py
 
 
@@ -109,7 +112,7 @@ class Loading(unittest.TestCase):
             t0 = time.time()
             s, h, b = req(self.base, method, path, {} if method == "POST" else None)
             self.assertEqual((method, s, h.get("Retry-After"), json.loads(b)),
-                             (method, 503, "5", {"error": "the model is loading"}))
+                             (method, 503, "5", LOADING))
             self.assertLess(time.time() - t0, 2, f"{method} {path} waited unbounded")   # (requests may not queue up)
 
     def test_the_api_key_still_guards_what_it_guarded(self):
@@ -123,7 +126,7 @@ class Loading(unittest.TestCase):
             self.assertEqual(req(base, "GET", "/metrics")[0], 401)
             self.assertEqual(req(base, "GET", "/metrics", headers={"Authorization": "***"})[0], 401)
             s, _, b = req(base, "GET", "/metrics", headers={"x-api-key": "sag-key"})
-            self.assertEqual((s, json.loads(b)), (503, {"error": "the model is loading"}))
+            self.assertEqual((s, json.loads(b)), (503, LOADING))
             self.assertEqual(req(base, "POST", "/api/last-good/start", {})[0], 401)   # (the button is an api call too)
         finally:
             httpd.shutdown()
@@ -414,7 +417,7 @@ class RealStart(unittest.TestCase):
         self.assertEqual(h["line"], "w20: the engine is thinking about its experts")
         self.assertEqual(req(base, "GET", "/")[0], 200)        # (the page on the port, from the first second)
         s, hd, b = req(base, "POST", "/v1/chat/completions", {"model": "W20 Fake 9B", "messages": []})
-        self.assertEqual((s, hd.get("Retry-After"), json.loads(b)), (503, "5", {"error": "the model is loading"}))
+        self.assertEqual((s, hd.get("Retry-After"), json.loads(b)), (503, "5", LOADING))
         self.wait_health(port, lambda c, b: c == 200)          # (the hand-over: the real service, same port)
         s, _, b = req(base, "POST", "/v1/chat/completions",
                       {"model": "W20 Fake 9B", "messages": [{"role": "user", "content": "hi"}]})

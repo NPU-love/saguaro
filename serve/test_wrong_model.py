@@ -161,7 +161,7 @@ class Gate(Served):
             with self.subTest(path=path):
                 self.assertEqual(s, 409)                            # (not started by saguaro.sh: cannot switch)
                 for want in (self.other_public, self.svc.model):
-                    self.assertIn(want, b["error"])
+                    self.assertIn(want, b["error"]["message"])      # (the one envelope of serve/errors.py)
                 self.refusal_lines(log)
 
     def test_a_bad_model_field_is_not_a_refusal(self):
@@ -223,7 +223,7 @@ class Switching(Served):
         for path, body in CHATS:
             s, b, log = self.logged("POST", path, {**body, "model": self.other_public})
             with self.subTest(path=path):
-                self.assertEqual((s, b["error"]["type"]), (503, "overloaded_error"))
+                self.assertEqual((s, b["error"]["type"]), (503, "server_error"))   # (ERR-7, serve/errors.py)
                 self.assertIn("starts again with it", b["error"]["message"])
                 line = [l for l in log.splitlines() if "model switch:" in l]
                 self.assertEqual(len(line), 1, log)
@@ -236,7 +236,7 @@ class Switching(Served):
             with self.subTest(path=path):
                 self.assertEqual(s, 503)
                 self.assertIn("loading", b)
-                self.assertIn("starts again with it", b["error"])
+                self.assertIn("starts again with it", b["error"]["message"])   # (the one envelope)
                 line = [l for l in log.splitlines() if "model switch:" in l]
                 self.assertEqual(len(line), 1, log)
                 self.assertIn("Ollama /api", line[0])
