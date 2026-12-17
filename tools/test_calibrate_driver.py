@@ -1,22 +1,37 @@
 """tools/test_calibrate_driver.py - the one calibrate driver (P6 item 4) without a GPU, no engine, no card:
-the machine tuning profile layer (CFG-6, ARCH 4.2; D-024, S-16) on recorded results, and - as each family
-lands in the driver - the same outputs the old tools made on the same recorded inputs.
+the machine tuning profile layer (CFG-6, ARCH 4.2; D-024, S-16) on recorded results, the driver's own CLI
+(families, check, the old entry points' guards), and - the same outputs the old tools made: every family's
+measurement through the driver's dispatch (run_family) agreeing with the old entry point's on the same
+recorded inputs (the family tests' own stand-ins and patched seams), and the machine profile each run writes.
 
     python -m unittest tools.test_calibrate_driver -v
 """
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))
 from calibrate_driver import profile as PF  # noqa: E402
+import calibrate_driver as CDV  # noqa: E402  (the driver itself: run_family, main)
+import calibrate_draft as CD  # noqa: E402  (the harness: the ds4/qfn/draft patches land here, as they did)
+import calibrate_ds4 as CDS  # noqa: E402
+import calibrate_ds4_tp as C4  # noqa: E402
+import calibrate_glm as GLM  # noqa: E402
+import calibrate_mm3_prefill as CPF  # noqa: E402
+import calibrate_driver.strata as DM_STRATA  # noqa: E402
+import qfn_calibrate as CQ  # noqa: E402
 
 DATE = "2026-12-17"
 STAMP = "test-stamp-0123"
@@ -33,6 +48,91 @@ def made(**kw):
     m = {"tool": "saguaro calibrate test", "date": DATE, "build_stamp": STAMP, "tuning_abi": "abi1"}
     m.update(kw)
     return m
+
+
+# (the recorded inputs the family tests' own stand-ins run on: same fakes, same configs, same patches)
+KEY = "nv:10de:1eb8:sm_75"
+NINE = [24.0] + [16.0] * 8               # (test_calibrate_ds4_tp's VRAM list: a 24 GB GPU and eight 16 GB ones)
+SERVER = SimpleNamespace(engine_args=lambda c: list(c["args"]), child_env=lambda c: {})
+DRAFT_BASE = {"args": ["--glm-pack", "pack", "--max-context", "32768"], "env": {"SAGUARO_GLM_USAGE": "0"},
+              "sampling": {"temperature": 1.0, "top_p": 0.95}}
+TIME_KEYS = {"seconds", "seconds_all", "load_s"}   # (the wall-clock fields: two runs of one measurement differ in these alone)
+
+
+def quiet(*a):
+    pass
+
+
+def strip_times(x):
+    """A result without the wall-clock fields."""
+    if isinstance(x, dict):
+        return {k: strip_times(v) for k, v in x.items() if k not in TIME_KEYS}
+    if isinstance(x, list):
+        return [strip_times(v) for v in x]
+    return x
+
+
+class GlmFake:
+    """test_calibrate_glm's stand-in, same shape: decode tok/s = speed(share, threads); the engine started with
+    its own share and threads, in a pool that caps a request's cpu_threads."""
+
+    def __init__(self, speed, threads=40, own_share=0.0, pool=None):
+        self.speed = speed
+        self.own = (own_share, threads)
+        self.pool = threads if pool is None else pool
+        self.info = {"cpu_threads": threads, "pcie_share": f"{own_share:.2f}"}
+        if self.pool:
+            self.info["cpu_threads_max"] = self.pool
+        self.last = {}
+        self.requests = []
+        self.prompts = []
+        self.closed = False
+
+    def generate(self, ids, max_new, sampling, cancel):
+        self.prompts.append(tuple(ids))
+        tune = sampling.get("strata_tune") or {}
+        share = tune.get("pcie_frac", self.own[0])
+        threads = tune.get("cpu_threads", self.own[1])
+        self.requests.append((share, threads))
+        ran = min(threads, max(self.pool, self.own[1]))
+        self.last = {"decode_ms": max_new / self.speed(share, ran) * 1000.0}
+        for i in range(max_new):
+            yield i
+
+
+class DraftFake:
+    """test_calibrate_draft's stand-in: writes every answer at `tok_s` tokens/s."""
+
+    def __init__(self, tok_s):
+        self.tok_s = tok_s
+        self.last = {}
+        self.requests = []
+
+    def generate(self, ids, max_new, sampling, cancel):
+        self.requests.append((tuple(ids), max_new, dict(sampling)))
+        self.last = {"decode_ms": max_new / self.tok_s * 1000.0, "drafts_accepted": 0, "drafts_offered": 0}
+        for i in range(max_new):
+            yield i
+
+
+def strip_profile_arg(args):
+    """An engine-start args tuple without the expert profile's copy path (each run copies into its own
+    temp dir, so the two runs' paths differ and nothing else does)."""
+    out, skip = [], False
+    for x in args:
+        if skip:
+            skip = False
+            continue
+        out.append(x)
+        if x == "--expert-profile":
+            skip = True
+    return tuple(out)
+
+
+def strip_tmp_env(env):
+    """An engine-start env with the temp dir's paths out (each run makes its own slot dir)."""
+    return {k: ("<tmp>" if isinstance(v, str) and v.startswith(tempfile.gettempdir()) else v)
+            for k, v in env.items()}
 
 
 class Numbers(unittest.TestCase):
@@ -451,6 +551,288 @@ class Probes(unittest.TestCase):
 
     def test_build_stamp_of_no_engine_is_none(self):
         self.assertEqual(PF.build_stamp_of(None), "none")
+
+
+class Dispatch(unittest.TestCase):
+    """run_family - the CLI's own path: the family's result passes through unchanged, and the family's machine
+    profile is written beside it.  The strata family's run() needs a real tokenizer, so here its run is a
+    recorder; the SameOutput tests take the other families end to end on the recorded inputs."""
+
+    def test_the_strata_result_passes_through_and_its_row_is_written(self):
+        result = dict(RowsStrata.RESULT)
+        seen = {}
+
+        def fake_run(cfg, say=print, start_engine=None):
+            seen["cfg"] = cfg
+            return result
+
+        with tempfile.TemporaryDirectory() as d:
+            notes = []
+            with patch.object(DM_STRATA, "run", fake_run):
+                res = CDV.run_family("strata", {"model_name": "strata-q2_0"}, say=quiet,
+                                     profile_dir=d, device=KEY, device_name="Test", driver_major=MAJOR,
+                                     date=DATE, note=notes.append)
+            self.assertIs(res, result)
+            self.assertEqual(seen["cfg"], {"model_name": "strata-q2_0"})
+            data = tomllib.loads(PF.profile_path(Path(d), KEY).read_text(encoding="utf-8"))
+            self.assertEqual(data["schema"], 1)
+            self.assertEqual(data["device"]["key"], KEY)
+            self.assertEqual(data["device"]["driver_major"], MAJOR)
+            self.assertEqual(data["made_by"]["tuning_abi"], PF.current_tuning_abi())
+            self.assertEqual(data["made_by"]["build_stamp"], "none")        # (no engine in the config)
+            self.assertEqual(data["row"][0]["family"], "qfn")
+            self.assertEqual(data["row"][0]["quant"], "strata-q2_0")
+            self.assertEqual(data["row"][0]["values"], {"pcie_frac": 0.2, "spec_min_p": 0.7})
+            self.assertTrue(any("profile:" in x for x in notes), notes)
+
+    def test_no_profile_measures_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(DM_STRATA, "run",
+                              lambda cfg, say=print, start_engine=None: {"settings": {}, "report": {}}):
+                CDV.run_family("strata", {"model_name": "m"}, say=quiet, no_profile=True,
+                               profile_dir=d, device=KEY, driver_major=MAJOR, note=quiet)
+            self.assertEqual(list(Path(d).glob("*.toml")), [])
+
+    def test_an_unknown_family_is_an_error(self):
+        with self.assertRaises(SystemExit):
+            CDV.run_family("nope", {})
+
+
+class SameOutput(unittest.TestCase):
+    """The same outputs the old tools made: every family's measurement through the driver's dispatch
+    (run_family) agrees with the old entry point's on the same recorded inputs - the family tests' own
+    stand-ins, configs and patched seams - and writes the machine profile its guardrails admit (nothing for
+    the drafter A/B families, which say so in one line)."""
+
+    def test_glm(self):
+        speed = lambda s, t: 15.0 + (5.0 if abs(s - 0.25) < 1e-9 else 0.0) + (3.0 if t == 20 else 0.0)
+        cfg = {"args": ["--glm-pack", "pack"], "env": {}, "model_name": "glm-5.3-flash"}
+        start = lambda c: GlmFake(speed)
+        with tempfile.TemporaryDirectory() as d:
+            notes = []
+            orig = GLM.prompt_ids
+            GLM.prompt_ids = lambda c: [[1, 2, 3]] * 3
+            try:
+                old = GLM.run(cfg, say=quiet, start_engine=start)
+                new = CDV.run_family("glm", cfg, say=quiet, start_engine=start, via=GLM,
+                                     profile_dir=d, device=KEY, device_name="Test", driver_major=MAJOR,
+                                     date=DATE, note=notes.append)
+                data = tomllib.loads(PF.profile_path(Path(d), KEY).read_text(encoding="utf-8"))
+            finally:
+                GLM.prompt_ids = orig
+        self.assertEqual(strip_times(new), strip_times(old))
+        self.assertEqual(len(data["row"]), 1)
+        self.assertEqual(data["row"][0]["family"], "glm")
+        self.assertEqual(data["row"][0]["values"], {"pcie_frac": 0.25, "cpu_threads": 20})
+        self.assertTrue(any("profile:" in x for x in notes), notes)
+
+    def test_draft(self):
+        cfg = CD.with_dflash(DRAFT_BASE, "drafter.gguf")
+
+        def start(c):
+            side = "dflash2" if "--dflash" in [str(x) for x in (c.get("args") or [])] else "other"
+            return DraftFake(30.0 if side == "dflash2" else 20.0)
+
+        def fake_requests(c):
+            return [7, 7, 7], [[i, i] for i in range(len(CD.QUESTIONS))], 8000
+
+        with tempfile.TemporaryDirectory() as d:
+            notes = []
+            with patch.object(CD, "requests", fake_requests):
+                old = CD.run(CD.without_dflash(DRAFT_BASE), cfg, say=quiet, start_engine=start)
+                new = CDV.run_family("draft", cfg, say=quiet, start_engine=start, via=CD,
+                                     profile_dir=d, device=KEY, device_name="Test", driver_major=MAJOR,
+                                     date=DATE, note=notes.append)
+        self.assertEqual(strip_times(new), strip_times(old))
+        self.assertEqual(new["keep"], "dflash2")
+        self.assertAlmostEqual(new["gain"], 0.5)
+        self.assertEqual(list(Path(d).glob("*.toml")), [])          # (a drafter choice: no profile row)
+        self.assertTrue(any("no profile row" in x for x in notes), notes)
+
+    def test_ds4_tp_reaches_the_patched_seam_the_same_way(self):
+        # (the recorded-input pattern test_calibrate_ds4_tp's own run test uses: the first engine start stops
+        # the sweep - both paths must reach it through the same patched prompt_ids and the same env)
+        seen = []
+
+        def start(c):
+            seen.append(dict(c.get("env") or {}))
+            raise RuntimeError("stop here")
+
+        cfg = {"args": ["--pack", "/m", "--tp", "2"], "env": {"X": "1"}}
+        with tempfile.TemporaryDirectory() as d:
+            notes = []
+            orig = C4.prompt_ids
+            C4.prompt_ids = lambda cfg: ([[1]] * 12, [0] * 16)
+            try:
+                with self.assertRaises(RuntimeError):
+                    C4.run(cfg, NINE, say=quiet, start_engine=start)
+                old_seen = [strip_tmp_env(e) for e in seen]
+                seen.clear()
+                with self.assertRaises(RuntimeError):
+                    CDV.run_family("ds4-tp", cfg, say=quiet, start_engine=start, vram=NINE, via=C4,
+                                   profile_dir=d, device=KEY, driver_major=MAJOR, note=notes.append)
+            finally:
+                C4.prompt_ids = orig
+        self.assertTrue(old_seen)
+        self.assertEqual([strip_tmp_env(e) for e in seen], old_seen)
+        self.assertEqual(seen[0]["SAGUARO_DS4_SLOT_KEEP"], "0")
+        self.assertEqual(seen[0]["X"], "1")
+
+    def test_ds4(self):
+        cfg = {"args": ["--pack", "/m", "--max-context", "32768"], "env": {}}
+        started = []
+
+        def measure(c, label, warm, questions, n_doc, start_engine, say=print, tag=""):
+            started.append(tuple(c["args"]))
+            a = [str(x) for x in c["args"]]
+            rate = 10.0 if a[a.index("--dspark") + 1] == "none" else 13.0
+            return {"tok_s": rate, "tokens": 2000, "answers": 4, "seconds": 160.0, "load_s": 60,
+                    "drafts_accepted": 30, "drafts_offered": 40}
+
+        with tempfile.TemporaryDirectory() as d:
+            notes = []
+            with patch.object(CD, "requests", lambda c: ([1], [[2]], 10)), patch.object(CD, "measure", measure):
+                old = CDS.run(cfg, say=quiet, start_engine=lambda c: None)
+                new = CDV.run_family("ds4", cfg, say=quiet, start_engine=lambda c: None,
+                                     profile_dir=d, device=KEY, device_name="Test", driver_major=MAJOR,
+                                     date=DATE, note=notes.append)
+        self.assertEqual(strip_times(new), strip_times(old))
+        self.assertEqual(new["keep"], "dspark")
+        self.assertAlmostEqual(new["gain"], 0.3)
+        self.assertEqual(len(started), 4)
+        self.assertEqual([strip_profile_arg(a) for a in started[:2]],
+                         [strip_profile_arg(a) for a in started[2:]])   # (the same two sides, in the same order)
+        self.assertEqual(list(Path(d).glob("*.toml")), [])
+        self.assertTrue(any("no profile row" in x for x in notes), notes)
+
+    def test_qfn(self):
+        cfg = {"args": ["--mtp", "/m/Lamina"]}
+        started = []
+
+        def measure(c, label, warm, questions, n_doc, start_engine, say=print, tag=""):
+            started.append(tuple(c["args"]))
+            rate = 10.0 if "--mtp-max-t" in [str(x) for x in c["args"]] else 13.0
+            return {"tok_s": rate, "tokens": 2000, "answers": 4, "seconds": 160.0, "load_s": 60,
+                    "drafts_accepted": 30, "drafts_offered": 40}
+
+        with tempfile.TemporaryDirectory() as d:
+            notes = []
+            with patch.object(CD, "requests", lambda c: ([1], [[2]], 10)), patch.object(CD, "measure", measure):
+                old = CQ.run(cfg, say=quiet, start_engine=lambda c: None)
+                new = CDV.run_family("qfn", cfg, say=quiet, start_engine=lambda c: None,
+                                     profile_dir=d, device=KEY, device_name="Test", driver_major=MAJOR,
+                                     date=DATE, note=notes.append)
+        self.assertEqual(strip_times(new), strip_times(old))
+        self.assertEqual(new["keep"], "on")
+        self.assertAlmostEqual(new["gain"], 0.3)
+        self.assertEqual(len(started), 4)
+        self.assertEqual(started[:2], started[2:])
+        self.assertIn("--mtp-max-t", started[0])                    # (the no-drafting side first)
+        self.assertNotIn("--mtp-max-t", started[1])
+        self.assertEqual(list(Path(d).glob("*.toml")), [])
+        self.assertTrue(any("no profile row" in x for x in notes), notes)
+
+    def test_mm3_prefill(self):
+        cfg = {"exe": "/x/maya-mm3", "args": ["--pack", "/m/pack", "--max-context", "32768", "--chunk", "2048",
+                                              "--dspark", "on", "--no-prefill-tune"],
+               "cwd": "/x", "tokenizer": "/m/pack/tokenizer", "gpu": [0], "model_name": "minimax-m3.1-flash",
+               "installer": {"family": "minimax", "quant": "MiniMax-M3.1-Flash-Maya-XS"}}
+
+        def runner(cmd, env, cwd, timeout, say):
+            Path(cmd[cmd.index("--calibrate-prefill") + 1]).write_text(json.dumps(
+                {"chunk": 4096, "gemm": "hipblaslt", "tok_s": 300.0, "default_tok_s": 120.0, "tokens": 4096,
+                 "trials": []}), encoding="utf-8")
+            return 0, ["calibration: chunk 4096 ..."]
+
+        with tempfile.TemporaryDirectory() as d:
+            notes = []
+            with patch.object(CPF, "server", return_value=SERVER), patch.object(CPF, "prompt_ids",
+                                                                                return_value=[1, 2, 3]):
+                old = CPF.run(cfg, say=quiet, runner=runner)
+                new = CDV.run_family("mm3-prefill", cfg, say=quiet, runner=runner, via=CPF,
+                                     profile_dir=d, device=KEY, device_name="Test", driver_major=MAJOR,
+                                     date=DATE, note=notes.append)
+                data = tomllib.loads(PF.profile_path(Path(d), KEY).read_text(encoding="utf-8"))
+        self.assertEqual(strip_times(new), strip_times(old))
+        self.assertEqual(data["row"][0]["family"], "mm3")
+        self.assertEqual(data["row"][0]["quant"], "MiniMax-M3.1-Flash-Maya-XS")
+        self.assertEqual(data["row"][0]["values"], {"chunk": 4096})
+        self.assertTrue(any("prefill_gemm" in x and "round differently" in x for x in notes), notes)
+
+
+class Cli(unittest.TestCase):
+    """The driver's own entry points: families, check, the old entry points' guards, and the scripts as a
+    user runs them.  (A calibration run itself needs a card - the manager's - so main()'s measure path is
+    covered through run_family's injections above.)"""
+
+    def test_families_lists_the_seven(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = CDV.main(["families"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(CDV.FAMILIES), 7)
+        for fam in CDV.FAMILIES:
+            self.assertIn(f"{fam}:", out.getvalue())
+
+    def test_check_accepts_a_current_profile_and_ignores_a_stale_one(self):
+        rows = [{"family": "qfn", "quant": "q", "values": {"pcie_frac": 0.2}, "evidence": {"date": DATE}}]
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(PF, "current_tuning_abi", lambda: "abi1"), \
+                    patch.object(PF, "driver_major", lambda *a, **k: MAJOR):
+                good = PF.write_profile(Path(d), device("nv:aaaa:1111:sm_75"), made(), rows)
+                stale = PF.write_profile(Path(d), device("nv:bbbb:2222:sm_75"), made(tuning_abi="abi0"), rows)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(CDV.main(["check", str(good)]), 0)
+                self.assertIn("usable", out.getvalue())
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(CDV.main(["check", str(stale)]), 1)
+                self.assertIn("abi0", out.getvalue())
+                self.assertIn("re-calibrated", out.getvalue())
+
+    def test_check_says_why_a_file_is_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d) / "bad.toml"
+            bad.write_text("this is not = = toml", encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(CDV.main(["check", str(bad)]), 1)
+            self.assertIn("not readable TOML", out.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(CDV.main(["check", str(Path(d) / "none.toml")]), 1)
+            self.assertIn("not readable TOML", out.getvalue())
+            self.assertEqual(CDV.main(["check"]), 2)
+
+    def test_the_old_entry_points_guards_hold(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.json"
+            p.write_text(json.dumps({"args": ["--glm-pack", "p", "--max-context", "32768"]}), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                CDV.main(["draft", str(p)])                         # (no --dflash in its args)
+            p.write_text(json.dumps({"args": ["--pack", str(Path(d) / "nope")]}), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                CDV.main(["ds4", str(p)])                           # (no pack: no DSpark drafter)
+            p.write_text(json.dumps({"args": ["--glm-pack", "p"]}), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                CDV.main(["qfn", str(p)])                           # (no --mtp: no Lamina drafter)
+            with self.assertRaises(SystemExit) as cm:
+                CDV.main(["nope", str(p)])
+            self.assertEqual(cm.exception.code, 2)                  # (argparse: not a family)
+
+    def test_the_old_entry_points_and_the_driver_run_as_scripts(self):
+        shims = {"calibrate.py": "strata", "calibrate_glm.py": "glm", "calibrate_ds4_tp.py": "ds4-tp",
+                 "calibrate_draft.py": "draft", "calibrate_ds4.py": "ds4",
+                 "calibrate_mm3_prefill.py": "mm3-prefill", "qfn_calibrate.py": "qfn"}
+        for name, fam in shims.items():
+            p = subprocess.run([sys.executable, str(ROOT / "tools" / name)], capture_output=True, text=True,
+                               timeout=300, cwd=str(ROOT))
+            self.assertEqual(p.returncode, 0, f"{name}: {p.stderr}")
+            self.assertIn(f"tools/calibrate_driver.py {fam}", p.stdout, name)
+        p = subprocess.run([sys.executable, str(ROOT / "tools" / "calibrate_driver.py"), "families"],
+                           capture_output=True, text=True, timeout=300, cwd=str(ROOT))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("strata:", p.stdout)
 
 
 if __name__ == "__main__":
