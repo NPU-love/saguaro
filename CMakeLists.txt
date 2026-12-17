@@ -416,6 +416,18 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_ledger_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_ledger_test PRIVATE maya_warnings Threads::Threads)
   add_test(NAME mem_ledger_test COMMAND mem_ledger_test)
+  # p3-broker-lib: the give-way library (MEM-5, MEM-7, MEM-9, MEM-12; D-002, D-008, D-031): the Evictable
+  # interface and the Broker over the compiled give-way table (config::kGiveWayOrder, read never retyped),
+  # the order's pin (MEM-7: "The order is pinned by a test") and the broker's CPU test
+  # (runtime/mem/tests/{giveway_order,broker}_test.cpp; no GPU, no CUDA)
+  add_executable(giveway_order_test runtime/mem/tests/giveway_order_test.cpp)
+  target_include_directories(giveway_order_test PRIVATE runtime/mem/include ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(giveway_order_test PRIVATE maya_warnings)
+  add_test(NAME giveway_order_test COMMAND giveway_order_test)
+  add_executable(broker_test runtime/mem/tests/broker_test.cpp)
+  target_include_directories(broker_test PRIVATE runtime/mem/include ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(broker_test PRIVATE maya_warnings)
+  add_test(NAME broker_test COMMAND broker_test)
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)
