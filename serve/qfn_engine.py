@@ -2757,8 +2757,10 @@ class StrataEngine:
                         if cancel.is_set() and not stop_sent:
                             self._send(f"BSTOP {slot}")
                             stop_sent = True
-                        yield None
-                        continue
+                        yield None                        # a heartbeat every 10 s: a paused or quiet slot never
+                        continue                          #  times out by itself (SCHED-11: no server default
+                                                          #  deadline - the client's deadline ended a wait before
+                                                          #  its BGEN went out, and is cleared then)
                     if line is None:
                         phase = "none"
                         raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")
@@ -3213,6 +3215,7 @@ class StrataEngine:
         beat = heard
         stall_s = ENGINE_STALL_S or 0.0
         stall_state: dict = {}
+        paused = False                     # P3 (ARCH 1.2): the engine paused this request's conversation (BPAUSE)
         try:
             while True:
                 wait = 10.0
@@ -3227,8 +3230,8 @@ class StrataEngine:
                 except queue.Empty:
                     if cancel.is_set():
                         return
-                    if stall_s > 0:
-                        try:
+                    if stall_s > 0 and not paused:   # the frozen-engine check (#1317) waits for the BRESUME: a
+                        try:                         #  paused request never times out by itself (SCHED-11 - no
                             self._stall_check(heard, stall_state, stall_s)
                         except EngineSilent:
                             done = True                   # as above: nothing is listening
@@ -3275,7 +3278,13 @@ class StrataEngine:
                         return                            #  STOP from being missed for a whole second
                     yield None
                 elif line.startswith(PAUSE_LINES):        # P3's interim pause/wait lines (ARCH 1.2): a heartbeat
-                    yield None                             #  carrying the reason (the pump recorded it)
+                    if line.startswith("BPAUSE "):        #  carrying the reason.  A paused request never times
+                        paused = True                     #  out by itself (SCHED-11: no server default deadline)
+                        allow = 0.0                       #  - the silence allowance (#481) waits for the BRESUME
+                    elif line.startswith("BRESUME "):     #  (a BWAIT line only proves the engine is alive and
+                        paused = False                    #   waiting: the allowance stands); BRESUME restores it
+                        allow = silence
+                    yield None
                 elif line.startswith("RDONE "):           # the read ended: this request's exact new tokens, its own
                     self._rdone(line)                     #  read time (PLAN-qfn-per-request-read-stats)
                 elif line.startswith("DONE"):
