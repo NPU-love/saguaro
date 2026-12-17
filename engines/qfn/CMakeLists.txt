@@ -40,6 +40,13 @@ endif()
 # backend for its own target (metal/CMakeLists.txt).
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/mem/include)
 
+# p8-one-sampler (PLAN-migration P8 item 1, A9 2.6): the one sampler's headers (runtime/sample,
+# saguaro::sample) for strata/kernels/sampler.hpp, which now aliases saguaro::sample's SamplerParams /
+# kSampleTempFloor / sampler_greedy_request / penalty_rows onto them, and for sampler_parity.cpp's delegated
+# host twins.  Directory scope on purpose, as above: the engine's kernels, its tests and the parity programs
+# all compile against the alias.  Header-only - nothing here links or compiles a runtime/sample source.
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/sample/include)
+
 # windows.h defines min/max macros that break std::min/std::max wherever it is included before <algorithm>;
 # some headers set NOMINMAX themselves, but the include order cannot be relied on - set it for every target.
 if(WIN32)

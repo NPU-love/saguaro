@@ -14,16 +14,25 @@
 // side's picks to recorded_logits.inc, which sample_chain_test.cpp replays against the library forever after.
 // A difference of one bit stops the recording here.
 //
-// Regenerating (the extraction is line-ranged; the anchors are re-checked before the run):
+// Regenerating - read this first: the pin below was recorded BEFORE the p8-one-sampler port.  The port made
+// sampler_parity.cpp's host twins DELEGATE to saguaro::sample (host_philox_uniform / host_gumbel_exp now call
+// rng.hpp), so re-extracting them from the working tree would compare the library against itself and prove
+// nothing.  The independent pre-port twins live in git; the extraction is line-ranged against that revision, and
+// the anchors are re-checked before the run:
 //
 //   mkdir -p scratch
-//   sed -n '135,171p;290,377p' engines/qfn/src/kernels/sampler_parity.cpp > scratch/old_mirror.inc
+//   git show 8136ddd990:engines/qfn/src/kernels/sampler_parity.cpp > scratch/sampler_parity_preport.cpp
+//   sed -n '135,171p;290,377p' scratch/sampler_parity_preport.cpp > scratch/old_mirror.inc
 //   grep -q host_philox_uniform scratch/old_mirror.inc
 //   grep -q mirror_pick scratch/old_mirror.inc
 //   grep -q 'int sampled_k' scratch/old_mirror.inc
 //   g++ -std=c++20 -O1 -Iscratch -Iengines/qfn/include -Iruntime/sample/include -Iruntime/sample/tests
 //       runtime/sample/tests/record_logits_gen.cpp -o scratch/record_logits_gen
 //   ./scratch/record_logits_gen runtime/sample/tests/recorded_logits.inc
+//
+// (8136ddd990 is the plan's base, int-14b review - the last revision where the twins were the tree's own
+// independent copies.  A regeneration today re-pins the library's CURRENT values; the bit-identity claim
+// against the reference engine's math is the committed recorded_logits.inc, recorded with 0 mismatches.)
 //
 // The bias fixtures follow sampler_parity.cpp's own bias method (its "request bias" fixture): the bias is
 // added to the input logits on the old side (which then sees no bias pointer) and handed to the new side as

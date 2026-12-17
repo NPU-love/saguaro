@@ -20,6 +20,17 @@
 
 #include <cstdint>
 
+// The device-compilable marker: the runtime's headers are includable from the engines' CUDA/HIP translation
+// units - QFN's strata/kernels/sampler.hpp aliases this type and its kernels call greedy_request from device
+// code - and empty everywhere else.  Only the pure functions device code actually needs are marked; chain.hpp's
+// std::vector-using helpers stay host-only BY DESIGN (the device path is the engine's own kernel launch,
+// registered through Sampler::Backend).
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#define SAGUARO_SAMPLE_HD __host__ __device__
+#else
+#define SAGUARO_SAMPLE_HD
+#endif
+
 namespace saguaro::sample {
 
 // ---- Strata #9485: NaN and tiny temperatures are greedy - the one normalization every site reads ----
@@ -52,7 +63,7 @@ struct Params {
 };
 
 // The greedy test: `p.greedy`, or a temperature at or below the floor (NaN included - it fails `>`).
-inline bool greedy_request(const Params& p) { return p.greedy || !(p.temperature > kSampleTempFloor); }
+SAGUARO_SAMPLE_HD inline bool greedy_request(const Params& p) { return p.greedy || !(p.temperature > kSampleTempFloor); }
 
 // Where a buffer lives (ref/ARCH-saguaro.md 3.1's `Where`).  The sampler's dispatch reads it: a host-resident
 // window (the CPU-lane head) always runs the host reference; a device or unified window runs the engine's
