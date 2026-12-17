@@ -501,10 +501,13 @@ int main() {
         check(!led.note_alloc(Where::device, 99, kNoNode, 1024, tw), "a slot outside the space is refused");
         check(led.bytes(Owner::blas_ws, 5) == 0, "the refusals counted nothing");
 
-        // a note_free without its note_alloc cannot drive the view's backed bytes below zero
+        // a note_free without its note_alloc cannot drive the view's backed bytes - or the owner row -
+        // below zero (review F3: uncharge clamps every row it touches, not just backed)
         uint64_t before = led.backed(Where::device, 5);
+        uint64_t owner_before = led.bytes(Owner::blas_ws, 5);
         led.note_free(Where::device, 5, kNoNode, 1ull << 20, tw);
         check(led.backed(Where::device, 5) == before, "an unpaired note_free is clamped, not underflowed");
+        check(led.bytes(Owner::blas_ws, 5) == owner_before, "the owner row is clamped too");
 
         // the host kinds take their slot from the node (the route passes node 0 for a pinned buffer)
         Tag tp2;

@@ -186,8 +186,10 @@ public:
     }
 
     // The matching un-record: the routed free of a pointer the route tracked. The route only calls this
-    // after the raw free succeeded and only for pointers it recorded, so the pair stays balanced; the
-    // backed clamp keeps the table honest should a note_free ever arrive without its note_alloc.
+    // for pointers it recorded (and, since review F2, un-records before the raw free, so the pair stays
+    // balanced even against a concurrent re-allocation of the address); should a note_free ever arrive
+    // without its note_alloc anyway, the clamps - the owner row in uncharge and the view's backed bytes
+    // here - keep the table honest instead of wrapping.
     void note_free(Where where, int dev, int node, size_t bytes, const Tag& tag) {
         if (bytes == 0 || !owner_valid(tag.owner)) return;
         int slot = slot_of(where, dev, node);
@@ -404,8 +406,14 @@ private:
         }
     }
 
+    // uncharge clamps EVERY row it touches - the owner row here and the conversation row below (note_free
+    // clamps the view's backed bytes alongside) - so an unpaired un-record can never wrap a counter
+    // (review F3): the table degrades to "this owner holds nothing more", never to 2^64 - 1. Writers all
+    // hold mu_, so the load/store pair is as safe as the fetch_sub it replaces.
     void uncharge(int slot, const Tag& tag, size_t bytes) {
-        cur_[static_cast<size_t>(tag.owner)][slot].fetch_sub(bytes, std::memory_order_relaxed);
+        auto& c = cur_[static_cast<size_t>(tag.owner)][slot];
+        uint64_t now = c.load(std::memory_order_relaxed);
+        c.store(now >= bytes ? now - bytes : 0, std::memory_order_relaxed);
         if (tag.conv != kNoConv) {
             auto it = conv_.find(ConvKey{tag.owner, tag.conv, slot});
             if (it != conv_.end()) {
