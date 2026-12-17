@@ -36,6 +36,14 @@ public:
     /// only, so it allocates nothing and needs no device (#1238).  `table` must hold every tensor the shards carry.
     static bool weight_bytes_for(const std::vector<std::string>& shards, WeightTable& table, bool include_ple_key,
                                  int64_t lb, int64_t le, uint64_t& out, std::string& err);
+    /// p3-plan-at-load (Q16): the device bytes `load` would allocate for EVERY matrix it serves natively - the same
+    /// walk and filters as `weight_bytes_for` (eligible name, supported type, 2-D, each rounded to the granule), but
+    /// reading the GGUF headers only: no canonical table, no device, no weights loaded.  The plan at load prices the
+    /// must-stay weights with it before the weights move (the pack's real dense size, not qwen4_fit's estimate).
+    /// An estimate of the served set: a matrix `load` would refuse (an incompatible one) is counted here too - the
+    /// load refuses it either way, with its own error.
+    static bool served_weight_bytes(const std::vector<std::string>& shards, bool include_ple_key,
+                                    uint64_t& out, std::string& err);
     /// #326: a native pack whose `blk.1.ple_key.weight` row is unquantized (iq_pack --compat-bf16 of a GGUF key
     /// the native kernel also reads, e.g. OrcaRouter's IQ3_XXS) serves the PLE from that row, so it is taken out
     /// of `skip` and `load` does not upload the GGUF key over it.  A quantized row leaves `skip` unchanged.

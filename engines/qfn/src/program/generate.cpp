@@ -65,6 +65,12 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/core/kv_elastic_vram.hpp"   // PLAN-kv-elastic-vram: the resident K/V as the elastic pool's lowest-priority borrower
 #include "strata/core/kv_ctx_guarantee.hpp"  // paul-kv-180k (CTX-3): the configured context's K/V guaranteed at load
 #include "strata/core/settings_file.hpp"   // P3 (p3-engine-settings; CFG-1, CTX-7): --settings-file's reader
+#include "strata/core/load_plan.hpp"       // p3-plan-at-load (CTX-3, CTX-3a, MEM-4, ERR-12): the plan at load's verdict, lines and constants
+#include "strata/core/numa_place.hpp"      // p3-plan-at-load (CTX-3a): the card's NUMA node (device_numa_node)
+#if defined(SAGUARO_GPU_METAL)
+#include <sys/sysctl.h>                    // p3-plan-at-load (CTX-3a): iogpu.wired_limit_mb, the raised wired limit
+#include "arena_budget.h"   // p3-plan-at-load (CTX-3a): the engine's own macOS keep-free (arena_keep), the Metal pool's OS allowance
+#endif
 #include "strata/core/coupled_draft.hpp"
 #include "strata/core/expert_source.hpp"
 #include "strata/core/foresight_swap.hpp"
@@ -1047,9 +1053,19 @@ struct Options {
     /// --settings-file PATH (P3, p3-engine-settings): the model config's path - the engine reads only its
     /// "settings" block (strata/core/settings_file.hpp).  The server validates the block before it spawns
     /// the engine and passes the PATH, never the values (CTX-7); an unknown or invalid key stops the engine
-    /// here too (CFG-1, ERR-12).  Nothing consumes the values yet - the P3 jobs after this one do.
+    /// here too (CFG-1, ERR-12).  p3-plan-at-load consumes the block (G and the caps price the plan at load
+    /// and in --plan); force_config and the memory modes stay the P3 jobs after this one.
     std::string settings_file;
     strata::core::Settings settings;   ///< what --settings-file read; the struct's defaults when the flag is absent
+    /// --plan (p3-plan-at-load; CTX-8, D-033): print the memory plan and exit - no weights, no GPU kernels
+    /// (the device facts are driver queries).  --settings-file names the config whose args and settings
+    /// block the plan reads; --json prints saguaro::mem::to_json's form (p3-update-check, p3-setup-validity).
+    bool plan_only = false;
+    bool plan_json = false;   ///< --plan --json: the machine-readable form
+    /// --vision-loan-mib N (P3 item 10, MEM-13, D-031): the vision tower's planned peak loan, the stored
+    /// measurement at the tower's maximum input - the one number the planner counts inside the guarantee
+    /// (the server rides it from configs/vision-memory.json; 0 = none measured, the term does not bind)
+    int64_t vision_loan_mib = 0;
     /// --serve SAVE: disk space a session file must leave free where it is written (MiB; 0 = no check)
     int64_t session_min_free_mib = 4096;
     bool session_save_reclaim = false;
@@ -1309,6 +1325,17 @@ void usage() {
                  "  --settings-file PATH  the model config's path: the engine reads only its \"settings\" block\n"
                  "                       (strata/core/settings_file.hpp). The server validates the block and passes the\n"
                  "                       path, never the values (CTX-7); an unknown or invalid key stops the engine\n"
+                 "  --plan              print the memory plan and exit (p3-plan-at-load; CTX-8, D-033): the machine's\n"
+                 "                       real facts against the config's demand - no weights, no GPU kernels (the device\n"
+                 "                       facts are driver queries). Needs --settings-file (the config's args name the\n"
+                 "                       model and the context, its settings block the planner's knobs); --json prints\n"
+                 "                       the machine-readable form p3-update-check and p3-setup-validity read.\n"
+                 "                       Exit 0 valid, 1 invalid, 2 usage or read error - the printed verdict, never a\n"
+                 "                       refusal. At load the same plan warns and flags an over-allocated context and\n"
+                 "                       stops only the model that physically cannot run (Ken 12-16)\n"
+                 "  --vision-loan-mib N  the vision tower's planned peak loan (MEM-13, D-031): the stored measurement\n"
+                 "                       at the tower's maximum input, which the plan counts inside the guarantee\n"
+                 "                       (the server rides it from configs/vision-memory.json; 0 = none measured)\n"
                  "  --conversation-cache-min-tokens N  --serve: park only conversations of at least N tokens, so\n"
                  "                       short side requests do not take the slots a long one needs (default 0 = park any)\n"
                  "  --conversation-cache-park-gain N  --serve: park only after the conversation advanced N tokens past\n"
@@ -3295,6 +3322,154 @@ static void saguaro_fatal_trace(int sig) {
     std::raise(sig);
 }
 #endif
+
+// ---- p3-plan-at-load (step 1; CTX-3, CTX-3a, MEM-4): the machine's facts and the pack's demand ---------
+// The probes fill saguaro::mem::MachineFacts (the P2 planner's pure input, runtime/mem) and the demand the
+// loaded pack gives (Q16: the real tensor sizes, not qwen4_fit's estimate); the verdict, the lines and the
+// constants are strata/core/load_plan.hpp's (the pure half, CPU-tested).  Nothing here decides: the caller
+// reads the verdict and acts on Ken 12-16's rule (ref/DECISIONS-ken-p3.md: an over-allocated context is
+// NEVER refused - the load warns with the numbers and flags it; only the model that physically cannot run
+// stops, with the one ERR-12 config_invalid line, before the weights load).
+
+namespace {
+
+#if defined(__linux__)
+/// A small sysfs/procfs file's content ("" when it cannot be read).
+std::string read_small_file(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return {};
+    std::string text;
+    char buf[512];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+    std::fclose(f);
+    return text;
+}
+#endif
+
+#if !defined(SAGUARO_GPU_METAL)
+/// The per-card facts: each card's TOTAL VRAM (cudaMemGetInfo's total - the driver's own figure, the plan's
+/// "per card total VRAM") and its NUMA node (numa_place.hpp's device_numa_node, -1 unknown; the card's
+/// pinned K/V share is checked on that node, CTX-3a).  The current device is restored: the probe reads the
+/// cards, it does not move the load.  A card the driver cannot read is skipped - the plan runs on what it
+/// can read; no cards at all is the planner's invalid-by-absence, which the glue never refuses on
+/// (load_plan.hpp's load_verdict: the warn-and-go side).
+std::vector<saguaro::mem::DeviceFact> probe_card_facts(const std::vector<int>& devices) {
+    std::vector<saguaro::mem::DeviceFact> out;
+    int cur = 0;
+    if (cudaGetDevice(&cur) != cudaSuccess) { (void) cudaGetLastError(); cur = 0; }
+    for (int d : devices) {
+        size_t free_b = 0, total_b = 0;
+        if (cudaSetDevice(d) != cudaSuccess || cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) {
+            (void) cudaGetLastError();
+            continue;
+        }
+        saguaro::mem::DeviceFact df;
+        df.vram_bytes = total_b;
+        df.node = strata::core::device_numa_node(d);
+        out.push_back(df);
+    }
+    (void) cudaSetDevice(cur);
+    (void) cudaGetLastError();
+    return out;
+}
+#endif
+
+/// The host facts: MemTotal (the platform reader - /proc/meminfo's MemTotal's sense), the cgroup limit
+/// (expert_source.hpp's reader: the tightest limit of the group and its ancestors; ~0 = none), the per-node
+/// MemTotal shares (the node meminfo files; empty = one node, or the tree unreadable - the planner then
+/// checks the total on one node) and the ROCm TTM pages_limit (CTX-3a: DMA-pinned host memory is at most
+/// it; /sys/module/ttm's parameter, else amdgpu's; pages x the page size, 0 = unknown - the term does not
+/// bind).  Linux reads the node and TTM figures; elsewhere they stay 0/empty (the planner's defaults).
+void probe_host_facts(saguaro::mem::MachineFacts& facts) {
+    facts.ram_bytes = strata::platform::total_physical_memory();
+    strata::core::detail::HostMemory hm;
+    if (strata::core::detail::host_available_memory(hm) && hm.cgroup_limit != ~uint64_t{0})
+        facts.cgroup_limit_bytes = hm.cgroup_limit;
+#if defined(__linux__)
+    const int nn = strata::platform::numa_node_count();
+    if (nn > 1) {
+        for (int n = 0; n < nn; ++n) {
+            const uint64_t b = strata::core::parse_meminfo_total(
+                read_small_file("/sys/devices/system/node/node" + std::to_string(n) + "/meminfo"));
+            if (b == 0) { facts.node_bytes.clear(); break; }   // the tree unreadable: one node of ram_bytes
+            facts.node_bytes.push_back(b);
+        }
+    }
+    for (const char* path : {"/sys/module/ttm/parameters/pages_limit", "/sys/module/amdgpu/parameters/pages_limit"}) {
+        const uint64_t pages = strata::core::parse_ttm_pages_limit(read_small_file(path));
+        if (pages == 0) continue;
+        const long page = sysconf(_SC_PAGE_SIZE);
+        facts.ttm_pinned_limit_bytes = pages * (uint64_t) (page > 0 ? page : 4096);
+        break;
+    }
+#endif
+}
+
+#if defined(SAGUARO_GPU_METAL)
+/// The Metal facts (CTX-3a's three figures, read at load): the pool (hw.memsize - the RAM IS the pool,
+/// counted once), the OS allowance (the engine's own macOS keep-free, arena_budget.h's arena_keep - the one
+/// place that formula lives, so the plan cannot drift from what the engine keeps beside macOS), the
+/// recommended working set (the Metal runtime's mem_get_info total IS recommendedMaxWorkingSetSize) and
+/// the raised iogpu.wired_limit_mb (0 = not raised, the term does not bind).
+bool probe_metal_facts(saguaro::mem::MachineFacts& facts) {
+    strata::platform::MacHostMemory hm;
+    if (!strata::platform::mac_host_memory(hm)) return false;
+    size_t free_b = 0, total_b = 0;
+    if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    strata::metal_engine::ArenaMem am;
+    am.phys = (double) hm.total;
+    const char* keep = std::getenv("SAGUARO_METAL_KEEP_FREE_GB");
+    am.keep_gb = keep != nullptr && keep[0] != '\0' ? std::atof(keep) : -1.0;
+    int wired_mib = 0;
+    size_t len = sizeof wired_mib;
+    if (sysctlbyname("iogpu.wired_limit_mb", &wired_mib, &len, nullptr, 0) != 0 || wired_mib <= 0) wired_mib = 0;
+    saguaro::mem::MetalFacts m;
+    m.pool_bytes = hm.total;
+    m.os_allowance_bytes = (uint64_t) strata::metal_engine::arena_keep(am);
+    m.recommended_max_working_set_bytes = total_b;
+    m.wired_limit_bytes = strata::core::parse_wired_limit_mib(std::to_string(wired_mib));
+    facts.metal = m;
+    return true;
+}
+#endif
+
+/// The planner's config from the engine's options and the settings block (p3-engine-settings): the context,
+/// the rows, G (full_context_conversations - the sentinel the settings reader resolved against the config's
+/// "parallel") and the user's caps (MEM-10: per-card vram_cap_mib, ram_cap_mib; a negative reads as none,
+/// the schema's floor is 0).
+saguaro::mem::PlanConfig plan_config_of(const Options& o) {
+    saguaro::mem::PlanConfig c;
+    c.max_context = (uint64_t) std::max<int64_t>(o.max_context, 0);
+    c.parallel = (uint64_t) std::max(o.batch, 0);
+    c.full_context_conversations = (uint64_t) std::max<int64_t>(o.settings.full_context_conversations, 0);
+    for (int64_t mib : o.settings.vram_cap_mib)
+        c.vram_cap_mib.push_back(mib > 0 ? (uint64_t) mib : 0);
+    c.ram_cap_mib = o.settings.ram_cap_mib > 0 ? (uint64_t) o.settings.ram_cap_mib : 0;
+    return c;
+}
+
+/// The model's demand for the planner: the must-stay weights and the expert total the caller passes (the
+/// manifest's before the weights move, the loaded tensors' after - Q16), the K/V's real figures (the
+/// engine's own per-token bytes over the QSA layers, the resident window), the named overheads (the
+/// constants until P2 item 4 wires load_overheads.hpp's meter), and the vision loan (--vision-loan-mib,
+/// D-031: counted inside the guarantee; 0 = none measured, the term does not bind).
+saguaro::mem::ModelDemand plan_demand(const strata::core::ModelGeometry& g, const Options& o,
+                                      uint64_t weights_must, uint64_t expert_bytes) {
+    saguaro::mem::ModelDemand d;
+    d.weights_must_bytes = weights_must;
+    d.expert_bytes = expert_bytes;
+    d.kv_bytes_per_token =
+        strata::core::qsa_kv_bytes_per_cell(g) * (uint64_t) std::max<int64_t>(0, g.n_qsa_layers());
+    d.kv_resident_cells = (uint64_t) std::max<int64_t>(o.kv_resident, 0);
+    d.overhead_device_bytes =
+        strata::core::named_overhead_device_bytes((uint64_t) std::max<int64_t>(o.vram_reserve_mib, 0));
+    d.vision_loan_bytes = (uint64_t) std::max<int64_t>(o.vision_loan_mib, 0) * saguaro::mem::kMiB;
+    return d;
+}
+
+}  // namespace
+
 #include <strata/core/guarded_waits.hpp>   // last: from here on a whole-device wait is checked
 int main(int argc, char** argv) {
     // **UNBUFFERED, BECAUSE THE INTERESTING OUTPUT IS THE OUTPUT BEFORE A CRASH.**  `stdout` redirected to a
@@ -3648,6 +3823,18 @@ int main(int argc, char** argv) {
         else if (a == "--pcie-mode") o.pcie_mode = next("--pcie-mode");
         else if (a == "--serve") o.serve = true;
         else if (a == "--settings-file") o.settings_file = next("--settings-file");
+        else if (a == "--plan") o.plan_only = true;   // p3-plan-at-load (CTX-8): print the plan, no weights
+        else if (a == "--json") o.plan_json = true;   // p3-plan-at-load: --plan's machine-readable form
+        else if (a == "--vision-loan-mib") {   // p3-plan-at-load (MEM-13, D-031): the planned vision loan
+            const std::string value = next("--vision-loan-mib");
+            int64_t number = 0;
+            const auto result = std::from_chars(value.data(), value.data() + value.size(), number);
+            if (result.ec != std::errc{} || result.ptr != value.data() + value.size() || number < 0) {
+                std::fprintf(stderr, "--vision-loan-mib needs a nonnegative integer\n");
+                return 2;
+            }
+            o.vision_loan_mib = number;
+        }
         else if (a == "--repeatable") o.repeatable = true;
         else if (a == "--vision") o.vision = true;
         else if (a == "--session-save-reclaim") o.session_save_reclaim = true;
@@ -3844,13 +4031,162 @@ int main(int argc, char** argv) {
     // P3 (p3-engine-settings; CFG-1, ERR-12): --settings-file's read - the model config's "settings" block,
     // the server having validated it before it spawned the engine (serve/server.py's qfn_settings_args).  An
     // unknown or invalid key stops the engine here too, so a standalone run refuses what the server refuses.
-    // The values are read and held; nothing consumes them yet (the P3 jobs after this one do).
+    // The values are read and held; p3-plan-at-load consumes them (G and the caps price the plan at load and
+    // in --plan; force_config and the memory modes stay the P3 jobs after this one).
     if (!o.settings_file.empty()) {
         std::string settings_error;
         if (!strata::core::load_settings_file(o.settings_file, o.settings, settings_error)) {
             std::fprintf(stderr, "saguaro generate: %s\n", settings_error.c_str());
             return 2;
         }
+    }
+    // p3-plan-at-load (step 3; CTX-8, D-033): `--plan --settings-file <config> [--json]` - the planner on the
+    // machine's real facts and the config's demand, without weights and without GPU kernels (the device facts
+    // are driver queries, not launches; engines/qfn/src/plan/plan_main.cpp's precedent: "that computation on its
+    // own, which is what makes it testable without a GPU").  The JSON is saguaro::mem::to_json's form - what
+    // p3-update-check and p3-setup-validity read (REPORT-p3-plan-at-load.md documents the shape).  Exit 0 valid
+    // / 1 invalid / 2 usage or read error: the printed verdict, never a refusal (the load's rule is Ken 12-16's:
+    // an over-allocated context warns and flags, only the physically impossible stops; --plan reports).
+    if (o.plan_only) {
+        if (o.settings_file.empty()) {
+            std::fprintf(stderr, "saguaro generate: --plan needs --settings-file <config>: the config's args name "
+                                 "the model and the context, its settings block the planner's knobs\n");
+            return 2;
+        }
+        // The config's own args (the server passes them to the engine at load; --plan is invoked with only
+        // --settings-file, so the model and the context are read from here).  An explicit argv flag wins.
+        std::string cfg_text;
+        {
+            std::ifstream in(o.settings_file, std::ios::binary);
+            if (!in) {
+                std::fprintf(stderr, "saguaro generate: cannot open the settings file %s\n", o.settings_file.c_str());
+                return 2;
+            }
+            cfg_text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        }
+        strata_fmt::JVal root;
+        try {
+            root = strata_fmt::json_parse(cfg_text);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "saguaro generate: %s: not valid JSON: %s\n", o.settings_file.c_str(), e.what());
+            return 2;
+        }
+        int64_t cfg_ctx = 0, cfg_batch = 0;
+        std::string cfg_native, cfg_pack;
+        if (const strata_fmt::JVal* args = root.get("args"); args != nullptr && args->t == strata_fmt::JVal::ARR) {
+            for (size_t i = 0; i + 1 < args->a.size(); ++i) {
+                const std::string k = args->a[i].t == strata_fmt::JVal::STR ? args->a[i].s : std::string();
+                const std::string v = args->a[i + 1].t == strata_fmt::JVal::STR ? args->a[i + 1].s : std::string();
+                if (k == "--max-context") cfg_ctx = std::atoll(v.c_str());
+                else if (k == "--batch" || k == "--slots") cfg_batch = std::atoll(v.c_str());
+                else if (k == "--native") cfg_native = v;
+                else if (k == "--pack") cfg_pack = v;
+            }
+        }
+        if (o.max_context == 4096 && cfg_ctx > 0) o.max_context = cfg_ctx;   // (4096: the struct's default)
+        if (o.batch == 0 && cfg_batch > 0) o.batch = (int) cfg_batch;
+        if (o.native_preset.empty() && !cfg_native.empty()) {
+            o.native_preset = cfg_native;
+        }
+        if (o.pack == "pack/full" && !cfg_pack.empty()) o.pack = cfg_pack;
+        if (!o.native_preset.empty() && o.native_shards.empty()) {
+            // the load resolves the shards at its native block (below); --plan returns before it, so here
+            try {
+                o.native_shards = strata::gguf_split_paths(o.native_preset);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "saguaro generate: --plan: %s\n", e.what());
+                return 2;
+            }
+        }
+        if (o.max_context <= 0) {
+            std::fprintf(stderr, "saguaro generate: --plan: the config names no --max-context\n");
+            return 2;
+        }
+        // The geometry: the model file's (the load reads it the same way); a canonical pack's is the compiled
+        // one.  The compiled-geometry mismatch check is the load's (a build error); --plan reports, it refuses.
+        strata::core::ModelGeometry g;
+        int64_t K = g.n_expert_used;
+        if (!o.native_preset.empty()) {
+            try {
+                strata::GgufFile model_gguf(o.native_shards.front());
+                std::string gerr;
+                if (!strata::core::geometry_from_gguf(model_gguf, g, K, gerr)) {
+                    std::fprintf(stderr, "saguaro generate: --plan: %s\n", gerr.c_str());
+                    return 2;
+                }
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "saguaro generate: --plan: reading the model's geometry from %s: %s\n",
+                             o.native_preset.c_str(), e.what());
+                return 2;
+            }
+        }
+        // The device facts (the plan's "per card total VRAM", CTX-3a's nodes and the Metal figures).
+        saguaro::mem::MachineFacts facts;
+#if defined(SAGUARO_GPU_METAL)
+        if (!probe_metal_facts(facts)) {
+            std::fprintf(stderr, "saguaro generate: --plan: the Metal device facts cannot be read\n");
+            return 2;
+        }
+#else
+        int n_dev = 0;
+        if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev < 1) {
+            (void) cudaGetLastError();
+            std::fprintf(stderr, "saguaro generate: --plan: no GPU is visible - the plan needs the device facts "
+                                 "(the cards' totals and their NUMA nodes)\n");
+            return 2;
+        }
+        std::vector<int> plan_devs;
+        for (int d = 0; d < n_dev; ++d) plan_devs.push_back(d);
+        facts.devices = probe_card_facts(plan_devs);
+        if (facts.devices.empty()) {
+            std::fprintf(stderr, "saguaro generate: --plan: no GPU's VRAM can be read - the plan needs the device facts\n");
+            return 2;
+        }
+#endif
+        probe_host_facts(facts);
+        // The pack manifest's demand (Q16: the real tensor sizes, not qwen4_fit's estimate): the arena's
+        // compacted bytes for the tensors it will hold (the skip set the load builds: the natively served
+        // matrices, the native head, the native embed), the natively served matrices' engine-form bytes
+        // beside them, the routed experts from the layout (the pack's real expert bytes).
+        std::set<std::string> skip;
+        uint64_t native_must = 0;
+        if (!o.native_preset.empty()) {
+            std::string derr;
+            if (!strata::core::NativeDense::served_names(o.native_shards, true, skip, derr)) {
+                std::fprintf(stderr, "saguaro generate: --plan: %s\n", derr.c_str());
+                return 2;
+            }
+            skip.insert("output.weight");      // the native head (the load skips it too)
+            skip.insert("token_embd.weight");  // the native embed (mapped host, never VRAM)
+            if (!strata::core::NativeDense::served_weight_bytes(o.native_shards, true, native_must, derr)) {
+                std::fprintf(stderr, "saguaro generate: --plan: %s\n", derr.c_str());
+                return 2;
+            }
+        }
+        uint64_t pool = 0;
+        {
+            std::string perr;
+            if (!strata::core::WeightTable::pool_bytes(o.pack, pool, perr, skip.empty() ? nullptr : &skip)) {
+                std::fprintf(stderr, "saguaro generate: --plan: %s\n", perr.c_str());
+                return 2;
+            }
+        }
+        uint64_t experts = 0;
+        {
+            std::string eerr;
+            if (!strata::kernels::cpu::expert_layout_load(o.pack, g.n_layers, g.n_expert, eerr)) {
+                std::fprintf(stderr, "saguaro generate: --plan: %s\n", eerr.c_str());
+                return 2;
+            }
+            experts = strata::kernels::cpu::expert_layout().total;
+        }
+        const saguaro::mem::PlanResult r =
+            saguaro::mem::plan(facts, plan_demand(g, o, pool + native_must, experts), plan_config_of(o));
+        if (o.plan_json)
+            std::fputs((saguaro::mem::to_json(r) + "\n").c_str(), stdout);
+        else
+            std::fputs(saguaro::mem::to_string(r).c_str(), stdout);
+        return r.valid ? 0 : 1;
     }
     // PLAN-p1-stdout-swap: serve's first act - the protocol fd is the real stdout's dup, and fd 1 goes to stderr,
     // so a stray printf from here on (or from linked code) cannot corrupt a line the server reads.  (--version and
@@ -5101,6 +5437,36 @@ int main(int argc, char** argv) {
     if (!strata::core::WeightTable::pool_bytes(o.pack, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
         std::fprintf(stderr, "saguaro generate: %s\n", err.c_str());
         return 1;
+    }
+    // p3-plan-at-load (step 2; ERR-12, PLAT-5; Ken 12-16, ref/DECISIONS-ken-p3.md): the physical gate - the
+    // plan over the machine's real facts and the manifest's demand, BEFORE the weights load.  The only refusal
+    // at load: the model that physically cannot run - the weights that must stay (the arena's compacted bytes,
+    // the first allocation the load makes) past a card's capacity after the named overheads and the user's caps
+    // (MEM-10) - with the one ERR-12 config_invalid line carrying the numbers (need/have per device, node and
+    // kind, the largest term, the suggestions).  An over-allocated context is NEVER refused here or anywhere:
+    // its verdict is the load line's warning + the over_allocated flag at the guarantee point below (setup
+    // offers a fitting value and accepts the user's).  force_config (CTX-7) stays a p3-force hook: nothing here
+    // needs one (the planner has no `forced` field yet, ARCH 5.2a).
+    {
+        saguaro::mem::MachineFacts facts;
+#if defined(SAGUARO_GPU_METAL)
+        (void) probe_metal_facts(facts);   // one pool, counted once (CTX-3a); a failed read plans against nothing
+#else
+        std::vector<int> plan_devs;
+        plan_devs.push_back(primary_device);
+        for (int d : split_devs)
+            if (std::find(plan_devs.begin(), plan_devs.end(), d) == plan_devs.end()) plan_devs.push_back(d);
+        facts.devices = probe_card_facts(plan_devs);
+#endif
+        probe_host_facts(facts);
+        const saguaro::mem::PlanResult r = saguaro::mem::plan(
+            facts, plan_demand(g, o, pool_bytes, strata::kernels::cpu::expert_layout().total), plan_config_of(o));
+        if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kPhysicallyInfeasible) {
+            const std::string line = strata::core::config_invalid_line(r);
+            std::fprintf(stderr, "saguaro generate: ERROR: %s\n", line.c_str());
+            strata::platform::protocol_printf("ERR %s\n", line.c_str());
+            return 1;
+        }
     }
     void* arena = nullptr;
     cudaError_t ce;
@@ -7737,6 +8103,46 @@ int main(int argc, char** argv) {
                                  "every conversation within it is answered, never refused for memory (RULE: the "
                                  "context wins over the caches)\n",
                          (long long) o.max_context, gd.why.c_str());
+    }
+    // p3-plan-at-load (step 2; MEM-4, OBS-4, ERR-12; Ken 12-16, ref/DECISIONS-ken-p3.md): the P2 planner over
+    // the machine's real facts and the LOADED pack's real sizes (Q16: the arenas' and the native dense
+    // projections' device bytes - the same figures the VRAM lines count; the native head loads after this
+    // point and the manifest's estimate never counted it, so neither does the plan).  Valid: the plan table
+    // and the guaranteed line (OBS-4).  Over-allocated: the load WARNS with the numbers and FLAGS it - the
+    // INFO line's over_allocated is what the server carries to /metrics and /health, and the Monitor page's
+    // red unbacked segment and top notice are 1.3.11's - and goes on: an over-allocated context is NEVER
+    // refused (the manager's rule: people may make their own poor choices, but they are flagged).  The
+    // physical refusal happened at the arena's gate above, before the weights; a cap that fell under the
+    // loaded weights cannot stop here (the weights are in), so this point only warns and flags.
+    {
+        saguaro::mem::MachineFacts facts;
+#if defined(SAGUARO_GPU_METAL)
+        (void) probe_metal_facts(facts);   // one pool, counted once (CTX-3a)
+#else
+        std::vector<int> plan_devs;
+        plan_devs.push_back(primary_device);
+        for (const auto& stp : stages)
+            if (std::find(plan_devs.begin(), plan_devs.end(), stp->dev) == plan_devs.end())
+                plan_devs.push_back(stp->dev);
+        facts.devices = probe_card_facts(plan_devs);
+#endif
+        probe_host_facts(facts);
+        uint64_t must = wt.report().arena_bytes + native_dense.allocated_bytes();
+        for (const auto& stp : stages)
+            must += stp->wt.report().arena_bytes + stp->dense.allocated_bytes();
+        const saguaro::mem::PlanResult r = saguaro::mem::plan(
+            facts, plan_demand(g, o, must, strata::kernels::cpu::expert_layout().total), plan_config_of(o));
+        if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kValid) {
+            std::fprintf(stderr, "saguaro generate: %s", saguaro::mem::to_string(r).c_str());
+            std::fprintf(stderr, "saguaro generate: the configured --max-context %lld is guaranteed at load: %s\n",
+                         (long long) o.max_context, strata::core::guaranteed_line(r).c_str());
+            if (o.serve) strata::platform::protocol_printf("INFO over_allocated=0\n");
+        } else {
+            std::fprintf(stderr, "saguaro generate: WARNING: %s\n", strata::core::over_allocated_line(r).c_str());
+            if (o.serve)
+                strata::platform::protocol_printf("INFO over_allocated=1 plan_shortfall_bytes=%llu\n",
+                                                  (unsigned long long) r.shortfall);
+        }
     }
     // SAGUARO_KV_VRAM_ELASTIC needs the elastic slots' budget to grow from; when the batch ended up without them (off,
     // or no slot fitted), the solo session's VRAM pools are backed whole now, as when they were carved

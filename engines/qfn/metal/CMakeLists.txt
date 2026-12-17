@@ -151,6 +151,10 @@ add_executable(strata ${S}/program/generate.cpp)
 # JSON reader (src/strata_fmt/sf_json.h) the way the engine takes Saguaro's shared hip_compat layer: the
 # include path crosses the trees ("strata_fmt/sf_json.h")
 target_include_directories(strata PRIVATE "${SAGUARO_ROOT}/../../src")
+# P3 (p3-plan-at-load; CTX-3a): the plan at load's Metal facts read the engine's own macOS keep-free
+# (arena_budget.h's arena_keep - the one place that formula lives), so the plan's OS allowance cannot
+# drift from what the engine actually keeps beside macOS
+target_include_directories(strata PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
 target_link_libraries(strata PRIVATE strata_metal_kernels strata_metal_host strata_metal_kernels)
 set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # Saguaro: the program's name, as the CUDA / HIP
                                                                 # build's (the target keeps Strata's)
