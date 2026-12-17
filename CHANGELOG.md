@@ -32,6 +32,20 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   `SAGUARO_GEMM_AUTOTUNE`'s prompt buckets are the per-size place. Flash-Next's 2560-column thresholds are
   unchanged; `SAGUARO_DENSE_F32=0` or `SAGUARO_SM61_DEFAULTS=0` still turns the route off; `gemm_f32_parity`'s
   Qwen4 shape set carries the new first T per shape.
+- **Two mismatched NVIDIA cards run the engine's `--peer-device` expert-cache tier instead of the layer split
+  (setup, Qwen4 + Qwen3.8-Flash-Next).** The setup's two writers check a two-card CUDA box for mismatched cards -
+  the smaller card's VRAM under 60 % of the larger's (`tools/qfn_fit.py`'s `peer_pair`) - and when the larger card
+  holds everything but the experts (its dense weights, the head, the draft layer, the resident K/V, the reserves)
+  plus a real expert share (`peer_holds`: a GiB to spare), they write `--peer-device 1` beside `--expert-profile`
+  instead of a `--layer-split`: the larger card runs every layer and the experts that fit on it, the smaller an
+  expert-cache tier - the engine's own peer path, no P2P needed (its host route). Measured on a Tesla P40 24 GB +
+  GTX 1080 8 GB box (Qwen4 UD-Q4_K_XL, one chat, the same prompts and bench as the layer-split run): prompt reads
+  6K/24K/45K 768/752/719 -> 1071/1084/1019 tok/s (+39-44 %), decode at 3K/45K context 66.5/53.8 -> 64.6/59.8
+  tok/s; all 10240 experts on the two cards (P40 9152 + 1080 1088, 2.1 GiB). Equal or near-equal cards (2x P40,
+  2x/4x T4), three or more cards, an AMD or Metal box, a dense model, a missing expert profile, a larger card under
+  the floor, and the config's new `"no_peer": true` all keep today's layer split byte for byte; the rule and its
+  CPU tests: `tools/qfn_fit.py`'s `peer_pair` / `peer_holds` / `split_args_out` and the three setup-test modules'
+  `PeerTier` classes.
 
 ### Saguaro 1.3.9 (2026-12-14)
 
