@@ -4,8 +4,9 @@ VERDICT: FIX-FIRST
 
 Review of `git diff 8136ddd99080d235aed6b12d7c31070089edbab7..HEAD` (branch `saguaro/q1-p4-split-map`, 3 commits:
 `3272bf43a9` the map, `b4d37245c0` the tool + its test, `a7d79f0dce` the report) against `PLAN-p4-split-map.md`
-and `REPORT-p4-split-map.md`. Working tree clean; the only file written is this one (it overwrote a stale,
-untracked int-14b-era review leftover, excluded at shared `info/exclude` line 42 like every `REVIEW-RESULT.md`).
+and `REPORT-p4-split-map.md`. Working tree clean; the only file written is this one (it replaces the stale
+int-14b-era review it overwrote - that one was tracked at base `8136ddd990`, blob `bf7c384255`, committed by the
+house way per its own commit message; `REVIEW-RESULT.md` is named at shared `info/exclude` line 42).
 All runs CPU-only: the plan's one named test module (`tools.test_gen_region_map`, run once - **Ran 24 tests, OK**)
 plus read-only greps and git reads. No GPU: nothing built, no engine, no test binary, no `nvidia-smi` - the change
 is analysis + a Python tool, so no GPU work is owed to the manager (O2).
