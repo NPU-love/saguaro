@@ -121,12 +121,16 @@ def read_headers(data: bytes) -> list[Header]:
 def sve1_headers(data: bytes) -> list[tuple[int, int, int, int]]:
     """An SVE1 embeddings file's record headers -> [(n_tokens, nx, ny, n_embd), ...] (the tower's answer)."""
     out, off = [], 0
+    if not data:
+        raise ValueError("not an SVE1 embeddings file (empty)")
     while len(data) - off >= 20:
         magic, n, nx, ny, n_embd = struct.unpack_from("<5i", data, off)
         if magic != SVE1_MAGIC or n <= 0 or n_embd <= 0:
             raise ValueError("not an SVE1 embeddings file")
+        if len(data) - off - 20 < n * n_embd * 4:
+            raise ValueError("not an SVE1 embeddings file (short record)")
         out.append((n, nx, ny, n_embd))
         off += 20 + n * n_embd * 4
     if off != len(data):
-        raise ValueError("not an SVE1 embeddings file (short record)")
+        raise ValueError("not an SVE1 embeddings file (trailing bytes)")
     return out
