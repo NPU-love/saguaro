@@ -453,6 +453,103 @@ int main() {
         CHECK(j.find("\"max_context\":152520") != std::string::npos);
         CHECK(j.find("\"largest_term\":\"node 0\"") != std::string::npos);
         CHECK(to_string(r).find("VERDICT: invalid") != std::string::npos);
+        // p3-force (CTX-7): force_config off - the forced fields stay at their defaults (the warn-and-go path)
+        CHECK(j.find("\"forced\":false") != std::string::npos);
+        CHECK(j.find("\"short_by\":[]") != std::string::npos);
+        CHECK(r.forced == false && r.short_by.empty());
+        CHECK(r.guaranteed.g == 0 && r.guaranteed.context == 0);
+        CHECK(r.configured.g == 8 && r.configured.context == 1048576);
+    }
+
+    // ---- p3-force (CTX-7, ARCH 5.2a): forced = force_config && !valid, with the guarantee and the shortfall
+    {
+        // The forced Mac 2 x 1M (the plan's pin): the machine guarantees 2 x 816708 (the suggestions' pair -
+        // 816709 does not fit), the config asked 2 x 1048576, and the shortfall is the one line that fails.
+        {
+            MachineFacts f;
+            ModelDemand d;
+            PlanConfig c;
+            std::string err;
+            CHECK(load_fixture("mac", f, d, c, err));
+            CHECK(err.empty());
+            CHECK(!c.force_config);                       // the fixture file does not set it
+            c.force_config = true;
+            const auto r = plan(f, d, c);
+            CHECK(!r.valid);
+            CHECK(r.forced);
+            CHECK(r.configured.g == 2 && r.configured.context == 1048576);
+            CHECK(r.guaranteed.g == 2 && r.guaranteed.context == 816708);
+            CHECK(r.short_by.size() == 1);
+            CHECK(r.short_by[0].where == "unified pool");
+            CHECK(r.short_by[0].bytes == 6306782827ull);   // the same figure the unforced shortfall carries
+            const std::string line =
+                "FORCED: guaranteed 2 x 816708, configured 2 x 1048576, short 5.87 GiB unified pool";
+            CHECK(forced_line(r) == line);
+            CHECK(to_string(r).find(line) != std::string::npos);   // the table carries the line too
+            const std::string j = to_json(r);
+            CHECK(j.find("\"forced\":true") != std::string::npos);
+            CHECK(j.find("\"configured\":{\"g\":2,\"context\":1048576}") != std::string::npos);
+            CHECK(j.find("\"guaranteed\":{\"g\":2,\"context\":816708}") != std::string::npos);
+            CHECK(j.find("\"short_by\":[{\"where\":\"unified pool\",\"bytes\":6306782827}]") != std::string::npos);
+        }
+        // The discrete forced case (ARCH 5.2's rejection config, forced): the card fits its weights + window,
+        // the node and the pinned total carry the shortfall - one short_by entry per failing line.
+        {
+            const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
+            const auto d = demand(1 * GiB, 0, 10560);
+            PlanConfig c = config(1048576, 8, 8);
+            c.force_config = true;
+            const auto r = plan(f, d, c);
+            CHECK(r.forced);
+            CHECK(r.short_by.size() == 2);
+            CHECK(r.short_by[0].where == "node 0");
+            CHECK(r.short_by[0].bytes == 75698798592ull);
+            CHECK(r.short_by[1].where == "host");
+            CHECK(r.short_by[1].bytes == 75698798592ull);
+            CHECK(r.guaranteed.g == 8 && r.guaranteed.context == 152520);   // the pair: 8 x 152520 fits, 8 x 152521 does not
+            CHECK(plan(f, d, [&] { PlanConfig c2 = c; c2.max_context = 152520; return c2; }()).valid);
+            CHECK(!plan(f, d, [&] { PlanConfig c2 = c; c2.max_context = 152521; return c2; }()).valid);
+        }
+        // A valid config with force_config on: nothing to force - the fields stay at their defaults.
+        {
+            const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
+            const auto d = demand(1 * GiB, 0, 10560);
+            PlanConfig c = config(32768, 1, 1);
+            c.force_config = true;
+            const auto r = plan(f, d, c);
+            CHECK(r.valid);
+            CHECK(!r.forced);
+            CHECK(r.short_by.empty());
+            CHECK(r.guaranteed.g == 0 && r.guaranteed.context == 0);
+            CHECK(r.configured.g == 1 && r.configured.context == 32768);
+            CHECK(to_string(r).find("FORCED") == std::string::npos);
+        }
+        // The fixture parser's force_config key (0/1; absent = the schema's default false).
+        {
+            auto parse_fc = [](const std::string& text, bool& ok_out, bool& fc, std::string& err) {
+                std::istringstream s(text);
+                MachineFacts f;
+                ModelDemand d;
+                PlanConfig c;
+                ok_out = parse(s, f, d, c, err);
+                fc = c.force_config;
+            };
+            bool ok = true, fc = true;
+            std::string err;
+            parse_fc("device 8589934592\nram 17179869184\nmax_context 32768\nforce_config 1\n", ok, fc, err);
+            CHECK(ok && fc && err.empty());
+            parse_fc("device 8589934592\nram 17179869184\nmax_context 32768\nforce_config 0\n", ok, fc, err);
+            CHECK(ok && !fc);
+            parse_fc("device 8589934592\nram 17179869184\nmax_context 32768\n", ok, fc, err);
+            CHECK(ok && !fc);                              // absent: the schema's default
+            parse_fc("device 8589934592\nram 17179869184\nmax_context 32768\nforce_config\n", ok, fc, err);
+            CHECK(!ok && err.find("needs a value") != std::string::npos);
+        }
+        // CTX-7 / D-020: a forced load always runs shared - the dedicated promise is what force walks past.
+        CHECK(runs_shared(true, "dedicated"));
+        CHECK(runs_shared(true, "shared"));
+        CHECK(!runs_shared(false, "dedicated"));
+        CHECK(runs_shared(false, "shared"));
     }
 
     if (fails) {

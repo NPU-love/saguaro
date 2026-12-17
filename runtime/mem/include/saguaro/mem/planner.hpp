@@ -31,6 +31,17 @@
 // suggestions - the largest G at this context, the largest context at this G, and the pair closest to the
 // request (the product bounded by the request's).  P3 turns these into the CTX-8 offer text; this item only
 // computes and prints them.
+//
+// p3-force (CTX-7, ARCH 5.2a, D-019/D-020): `force_config` (the config file's key, never env, never the
+// command line) makes an invalid plan LOAD: the result carries `forced`, the `guaranteed` G x context the
+// machine CAN guarantee (the suggestions' pair - the largest product under the request's), the `configured`
+// G x context the config asked for, and `short_by` - the shortfall per device, per node and per kind.  A
+// forced load always runs shared (runs_shared: a dedicated promise locks bytes a forced config cannot lock);
+// the load line, /metrics (saguaro_forced, saguaro_forced_shortfall_bytes{where}) and /health say FORCED
+// (the caller's job - the engine's INFO line and the server).  Request time is unchanged: nothing within
+// max_context is refused, the shortfall uses the pause/wait path.  A pin failure (MEM-11) also forces -
+// that half arrives with p3-memory-modes (the pin check is not this tree's yet); today forced is the
+// !valid half of ARCH 5.2a's formula.
 #pragma once
 
 #include <algorithm>
@@ -100,6 +111,8 @@ struct PlanConfig {
     uint64_t full_context_conversations = 0;      // G; 0 = parallel (SPEC's Guarantee)
     std::vector<uint64_t> vram_cap_mib;           // per card, in order; missing entries are no cap (MEM-10)
     uint64_t ram_cap_mib = 0;                     // the user's host cap (MEM-10)
+    bool force_config = false;                    // CTX-7: accept the invalid plan, labelled FORCED; the
+                                                  // config file's key only - never env, never the command line
 };
 
 // ---- the output ------------------------------------------------------------------------
@@ -124,6 +137,21 @@ struct Suggestions {
     uint64_t max_context = 0;       // the largest context at this G
     uint64_t pair_g = 0;            // the pair closest to the request: the product <= the request's, the largest
     uint64_t pair_context = 0;
+};
+
+/// p3-force (CTX-7, ARCH 5.2a): a G x context pair - the configured request, or what the machine can
+/// guarantee under it.
+struct Guarantee {
+    uint64_t g = 0;
+    uint64_t context = 0;
+};
+
+/// p3-force (CTX-7, ARCH 5.2a): one line's shortfall in a forced plan - `where` is the line's name in the
+/// plan's own vocabulary ("device 0", "node 1", "host" for the pinned total, "unified pool" on Apple), and
+/// the server turns it into the /metrics label of saguaro_forced_shortfall_bytes{where}.
+struct ShortBy {
+    std::string where;
+    uint64_t bytes = 0;
 };
 
 /// The plan: the verdict, the numbers per pool, and - when invalid - the shortfall and the suggestions.
@@ -156,6 +184,12 @@ struct PlanResult {
     uint64_t shortfall = 0;                  // the largest single deficit, bytes
     std::string largest_term;                // which line holds it ("device 2", "node 1", "pinned total", ...)
     Suggestions suggestions;
+    // p3-force (CTX-7, ARCH 5.2a): force_config accepted a plan the machine does not hold.  All four stay
+    // at their defaults on every plan that is not forced (a valid config, or force_config off).
+    bool forced = false;                     // force_config && (!valid || pin failed) - today the !valid half
+    Guarantee configured;                    // the G x context the config asked for
+    Guarantee guaranteed;                    // the largest G x context the machine CAN guarantee (the pair)
+    std::vector<ShortBy> short_by;           // the shortfall per device / node / kind, in the plan's order
 };
 
 namespace planner_detail {
@@ -215,6 +249,8 @@ inline PlanResult core(const MachineFacts& facts, const ModelDemand& demand, con
     r.g = config.full_context_conversations ? config.full_context_conversations : (config.parallel ? config.parallel : 1);
     r.parallel = config.parallel;
     r.max_context = config.max_context;
+    r.configured.g = r.g;                      // p3-force (CTX-7): what the config asked for, forced or not
+    r.configured.context = r.max_context;
     r.weights_must = demand.weights_must_bytes;
     r.expert_bytes = demand.expert_bytes;
     r.vision_loan = demand.vision_loan_bytes;
@@ -425,6 +461,28 @@ inline PlanResult plan(const MachineFacts& facts, const ModelDemand& demand, con
             }
         }
     }
+    // p3-force (CTX-7, ARCH 5.2a): forced = settings.force_config && (!valid || pin failed).  The pin-failure
+    // half arrives with p3-memory-modes (the pin check is not this tree's yet); today it is the !valid half.
+    // A forced plan LOADS: `guaranteed` is the suggestions' pair - the largest G x context the machine CAN
+    // guarantee under the request's product - and `short_by` carries the shortfall per device, per node and
+    // per kind, in the plan's own vocabulary (the load line, /metrics' saguaro_forced_shortfall_bytes{where}
+    // and /health say them - the caller's job).  Everything stays at its defaults when the plan is not forced.
+    if (config.force_config && !r.valid) {
+        r.forced = true;
+        r.guaranteed.g = r.suggestions.pair_g;
+        r.guaranteed.context = r.suggestions.pair_context;
+        if (r.unified) {
+            for (const DeviceLine& dl : r.devices)
+                if (!dl.ok) r.short_by.push_back(ShortBy{"unified pool", dl.need - dl.have});
+        } else {
+            for (const DeviceLine& dl : r.devices)
+                if (!dl.ok) r.short_by.push_back(ShortBy{"device " + std::to_string(dl.id), dl.need - dl.have});
+            for (const NodeLine& nl : r.nodes)
+                if (!nl.ok) r.short_by.push_back(ShortBy{"node " + std::to_string(nl.id), nl.need - nl.have});
+            if (r.pinned_need > r.host_pinned_capacity)
+                r.short_by.push_back(ShortBy{"host", r.pinned_need - r.host_pinned_capacity});
+        }
+    }
     return r;
 }
 
@@ -490,6 +548,10 @@ inline bool parse(std::istream& in, MachineFacts& facts, ModelDemand& demand, Pl
             config.vram_cap_mib.push_back(v);
         } else if (key == "ram_cap_mib") {
             if (!need(fields, "ram_cap_mib", config.ram_cap_mib)) return false;
+        } else if (key == "force_config") {
+            uint64_t v = 0;
+            if (!need(fields, "force_config", v)) return false;
+            config.force_config = v != 0;   // CTX-7: 0 the schema's default, anything else the user's force
         } else if (key == "weights_must") {
             if (!need(fields, "weights_must", demand.weights_must_bytes)) return false;
         } else if (key == "experts") {
@@ -545,6 +607,30 @@ inline std::string num(uint64_t v) { return std::to_string(v); }
 
 }  // namespace planner_detail
 
+/// p3-force (CTX-7, D-020): a forced load ALWAYS runs shared - a dedicated promise locks bytes that a forced
+/// config cannot lock (MEM-11's pin is exactly what force walks past).  The rule in one function so the load
+/// (and its test) states it once: shared unless the machine mode says otherwise AND nothing is forced.
+inline bool runs_shared(bool forced, const std::string& memory_mode) {
+    return forced || memory_mode != "dedicated";
+}
+
+/// The one FORCED load line (CTX-7, OBS-4, ARCH 5.2a): what the machine guarantees, what the config asked
+/// for, and the shortfall per line - `FORCED: guaranteed 2 x 262144, configured 4 x 1048576, short 41.2 GiB
+/// host / 3.1 GiB device 1`.  /metrics (saguaro_forced, saguaro_forced_shortfall_bytes{where}) and /health
+/// carry the same facts from the engine's INFO line; the web UI shows nothing extra (OBS-1).
+inline std::string forced_line(const PlanResult& r) {
+    using planner_detail::gib;
+    using planner_detail::num;
+    std::string s = "FORCED: guaranteed " + num(r.guaranteed.g) + " x " + num(r.guaranteed.context) +
+                    ", configured " + num(r.configured.g) + " x " + num(r.configured.context);
+    if (!r.short_by.empty()) {
+        s += ", short";
+        for (size_t i = 0; i < r.short_by.size(); ++i)
+            s += (i ? " / " : " ") + gib(r.short_by[i].bytes) + " " + r.short_by[i].where;
+    }
+    return s;
+}
+
 /// The table `--plan` prints: the verdict first, then the pools, then the line per card and per node with
 /// need vs have, then - when invalid - the shortfall, the largest term and the suggestions (CTX-3).
 inline std::string to_string(const PlanResult& r) {
@@ -582,10 +668,11 @@ inline std::string to_string(const PlanResult& r) {
           << (r.suggestions.max_g ? num(r.suggestions.max_g) : std::string("none"));
         s << "\n    largest context at this G:   "
           << (r.suggestions.max_context ? num(r.suggestions.max_context) : std::string("none"));
-        s << "\n    nearest pair (product <= " << num(r.g * r.max_context) << "):  "
-          << (r.suggestions.pair_g ? num(r.suggestions.pair_g) + " x " + num(r.suggestions.pair_context)
-                                   : std::string("none"));
+    s << "\n    nearest pair (product <= " << num(r.g * r.max_context) << "):  "
+      << (r.suggestions.pair_g ? num(r.suggestions.pair_g) + " x " + num(r.suggestions.pair_context)
+                               : std::string("none"));
     }
+    if (r.forced) s << "  " << forced_line(r) << "\n";   // p3-force (CTX-7): the table says FORCED too
     s << "\n";
     return s.str();
 }
@@ -595,6 +682,7 @@ inline std::string to_json(const PlanResult& r) {
     using J = std::ostringstream;
     J s;
     s << "{\"valid\":" << (r.valid ? "true" : "false")
+      << ",\"forced\":" << (r.forced ? "true" : "false")   // p3-force (CTX-7): force_config's verdict rides the JSON
       << ",\"guarantee\":{\"conversations\":" << r.g << ",\"context\":" << r.max_context << "}"
       << ",\"pools\":{\"kv_total_bytes\":" << r.kv_total << ",\"kv_window_bytes\":" << r.kv_window
       << ",\"kv_pinned_bytes\":" << r.kv_pinned << ",\"weights_must_bytes\":" << r.weights_must
@@ -620,7 +708,17 @@ inline std::string to_json(const PlanResult& r) {
     s << "],\"pinned\":{\"need_bytes\":" << r.pinned_need << ",\"have_bytes\":" << r.host_pinned_capacity << "}"
       << ",\"shortfall_bytes\":" << r.shortfall << ",\"largest_term\":\"" << r.largest_term << "\""
       << ",\"suggestions\":{\"max_g\":" << r.suggestions.max_g << ",\"max_context\":" << r.suggestions.max_context
-      << ",\"pair_g\":" << r.suggestions.pair_g << ",\"pair_context\":" << r.suggestions.pair_context << "}}";
+      << ",\"pair_g\":" << r.suggestions.pair_g << ",\"pair_context\":" << r.suggestions.pair_context << "}"
+      // p3-force (CTX-7, ARCH 5.2a): the forced result - what the config asked, what the machine can
+      // guarantee under it, and the shortfall per line (the load line and --update read these).
+      << ",\"configured\":{\"g\":" << r.configured.g << ",\"context\":" << r.configured.context << "}"
+      << ",\"guaranteed\":{\"g\":" << r.guaranteed.g << ",\"context\":" << r.guaranteed.context << "}"
+      << ",\"short_by\":[";
+    for (size_t i = 0; i < r.short_by.size(); ++i) {
+        const ShortBy& sb = r.short_by[i];
+        s << (i ? "," : "") << "{\"where\":\"" << sb.where << "\",\"bytes\":" << sb.bytes << "}";
+    }
+    s << "]}";
     return s.str();
 }
 
