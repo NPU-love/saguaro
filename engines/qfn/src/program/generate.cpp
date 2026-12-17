@@ -173,6 +173,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/spec/spec_start.hpp"
 #include "strata/program/batch_groups.hpp"
 #include "strata/program/window_plan.hpp"
+#include "strata/program/vlen_loan.hpp"
 #include "strata/program/vlen_pause.hpp"
 #include "strata/program/vlen_preempt.hpp"
 #include "strata/program/fast_lane.hpp"
@@ -17895,6 +17896,25 @@ vs.d_skip_usage = gs.d_skip_usage;
                 std::move(pl), &v.lo, &v.top, v.gpath);
             return *gvev[k];
         };
+        // p3-vision-loan-engine step 1 (MEM-12, D-031): the vision loan as a Broker loan.  The Broker
+        // (p3-broker-lib) is the one give-way mechanism; here it carries the ledger loan the VLEND /
+        // VRECLAIM wire words drive: at a VLEND the engine lends CUDA0's bytes from rank 7 (the expert
+        // VRAM cache - its Evictable registered at the first lend, below) to the vision process, and at
+        // the encode's end (the VRECLAIM) the loan reclaims: the bytes are back with the expert cache
+        // and there is no loan between encodes (D-031).  While the loan is out it is not reclaimable:
+        // a K/V growth that needs those bytes gets wait_vision and waits for the encode (MEM-5's one
+        // named exception - the wait in slot_admit_fit below, BWAIT <slot> vision, counted
+        // saguaro_wait_vision_total).  The free-bytes source is the card's own free VRAM; the Ledger
+        // beside the Broker is not wired here (p3-grow-path's).  One thread calls it - the serve thread
+        // (the stdin reader only sets atomics; ARCH 2.1, 5.3's rule).
+        saguaro::mem::Broker vbroker([](saguaro::mem::Where where, int dev) -> uint64_t {
+            if (where != saguaro::mem::Where::device || dev < 0) return 0;
+            const strata::core::OnDevice on(dev);
+            size_t fb = 0, tb = 0;
+            if (cudaMemGetInfo(&fb, &tb) != cudaSuccess) { (void) cudaGetLastError(); return 0; }
+            return fb;
+        });
+        strata::program::vlen_loan::VisionLoan vloan(vbroker);
         // card k's cache gives its budget at least `need` chunks (fewer when it is at its floor); the card is quiet.
         // PLAN-slot-takeover-stall (a): the body is split from the apply so several cards' bodies can run at once
         // (give_parallel, one thread per card, after ONE apply_pending on the serve thread): `deferred` collects the
@@ -18417,11 +18437,22 @@ vs.d_skip_usage = gs.d_skip_usage;
                 vlen_pending = true;
                 vlen_reclaim_pending = false;
                 vlen_deadline = Clock::now() + std::chrono::seconds(30);
+                // p3-vision-loan-engine step 1: inside the wire word, the loan goes out through the
+                // Broker - the bytes come from rank 7 (the expert VRAM cache, its Evictable registered
+                // at the first lend); in flight the loan is not reclaimable (MEM-5's exception, D-031).
+                // The step below (the floor raise / the give) is as it was: the loan records what it does.
+                if (vbroker.evictable_count() == 0) vbroker.add(&evictable(0));
+                vloan.begin(eslot_dev(0),
+                            (size_t) std::max<int64_t>(vlen_extra_b.load(std::memory_order_relaxed), 0));
             } else {
                 vlen_extra_b.store(0, std::memory_order_relaxed);
                 vlen_pending = false;
                 vlen_reclaim_pending = true;
                 vlen_rdeadline = Clock::now() + std::chrono::seconds(120);
+                // p3-vision-loan-engine step 1: the encode's end - the loan's quiet point (ARCH 2.3):
+                // it reclaims here (MEM-12) and its bytes are back with the expert cache (the take-back
+                // below grows the cache back, as ever).  No loan between encodes (D-031).
+                vloan.end();
             }
             vlen_pause_armed = true;   // (if this tick cannot answer it, the next CUDA0 window boundary pauses for it)
             vlen_refused_logged = 0; vlen_refuse_said.clear(); vlen_pre_said = false;
@@ -18826,6 +18857,18 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             return s;
         };
+        // the fewest cells slot b's sessions back across the cards (a card whose session backs none
+        // counts as none).  p3-vision-loan-engine: the vision-loan wait prices the slot's K/V
+        // shortfall with it (the growth's ask against the Broker).
+        auto slot_backed_cells = [&](int b) -> int64_t {
+            int64_t n = std::numeric_limits<int64_t>::max();
+            for (size_t k = 0; k < bslot_ss.size(); ++k) {
+                if (b >= (int) bslot_ss[k].size()) continue;
+                const int64_t c = bslot_ss[k][(size_t) b]->slot_cells;
+                if (c >= 0) n = std::min(n, c);
+            }
+            return n == std::numeric_limits<int64_t>::max() ? 0 : n;
+        };
         auto slot_admit_fit = [&](int b, int64_t upto, std::string& e, int keep = -1) -> bool {
             BatchStallPhase _stp(stall_watch, "admission's slot fit");   // PLAN-no-hard-stalls: phase marker
             if (!efit_on) return true;   // (P124e: elastic VRAM ring OR elastic host copies - the slots' memory follows
@@ -18884,6 +18927,48 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const int q = ram_reclaim(b, true);
                 if (q != 0) break;
                 ok = slot_fit(b, upto + 1, true, all_quiet, 0) == 0;
+            }
+            // p3-vision-loan-engine step 1 (MEM-5's one named exception, D-031): the card's table gave
+            // all it can, but the vision loan in flight holds CUDA0's bytes until the encode ends.  The
+            // slot's K/V growth WAITS for that encode instead of failing - seconds, heartbeats (BWAIT
+            // <slot> vision), counted (saguaro_wait_vision_total, an INFO counter; no Monitor change) -
+            // and the fit retries once the loan reclaims.  The wait is bounded: an encode that outlasts
+            // it refuses the admission as today.  Consuming the VRECLAIM here reclaims the loan (the
+            // Broker's bookkeeping only - the cache's take-back steps in the settles as ever).
+            if (!ok && vloan.out()) {
+                const int64_t backed = slot_backed_cells(b);
+                const int64_t short_cells = std::max<int64_t>(upto + 1 - backed, 1);
+                const size_t short_b = (size_t) (short_cells * strata::core::qsa_kv_bytes_per_cell(g) *
+                                                 (uint64_t) std::max<int64_t>(0, g.n_qsa_layers()));
+                const Clock::time_point wdeadline = Clock::now() + std::chrono::seconds(120);
+                Clock::time_point wbeat{};
+                bool beat_said = false, counted = false, retry = false;
+                while (vloan.out()) {
+                    const saguaro::mem::GrowResult gr =
+                        vloan.grow(saguaro::mem::kNoConv, saguaro::mem::Where::device, eslot_dev(0), short_b);
+                    // wait_vision: the loan holds what is missing - the growth waits (MEM-5's exception).
+                    // granted: room is - the retry below.  needs_pause: the loan does not hold the
+                    // shortfall - the scheduler's ranks 8/9 (p3-displace-policy), refused as today.
+                    if (gr.outcome != saguaro::mem::GrowOutcome::wait_vision) { retry = true; break; }
+                    if (!counted) {
+                        counted = true;
+                        vloan.note_wait_vision();
+                        strata::platform::protocol_printf("INFO saguaro_wait_vision_total=%llu\n",
+                                    (unsigned long long) vloan.wait_vision_total());
+                    }
+                    const Clock::time_point now = Clock::now();
+                    if (!beat_said || now - wbeat >= std::chrono::seconds(1)) {
+                        beat_said = true;
+                        wbeat = now;
+                        strata::platform::protocol_printf("BWAIT %d vision\n", b);
+                    }
+                    if (Clock::now() > wdeadline) break;   // (the encode outlasted the wait: refuse as today)
+                    vlen_consume();   // (the encode may have ended meanwhile: its VRECLAIM reclaims the loan here)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+                // (retry when room showed up or the loan reclaimed - the encode's end -; the cache's
+                // take-back steps in the settles, so the retry reads the budget as it is)
+                if (retry || !vloan.out()) ok = slot_fit(b, upto + 1, true, all_quiet, 0) == 0;
             }
             // a trimmed slot's K/V map may name page slots given back: it starts over before anything reads it (the copy
             // after this, or a pad row when the admission fails)
