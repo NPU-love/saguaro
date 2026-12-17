@@ -764,8 +764,8 @@ type = "ints"
 name = "stat"
 kind = 59
 direction = "engine->server"
-line = "STAT tok_s=... ms_tok=... [v]ram_fetch=... disk=... promo=... vram_used=... ... active=<n>  (generate.cpp:16816; qfn_engine.py _parse_stat)"
-note = "The batch windows' Monitor sample (tiers: vram_hit, the drafts).  Today's line spells the third key vram_fetch or ram_fetch with the tier; the wire form names it ram_fetch."
+line = "STAT tok_s=... ms_tok=... [vram_hit=...] [v]ram_fetch=... disk=... promo=... vram_used=... ... active=<n>  (generate.cpp:16816; qfn_engine.py _parse_stat)"
+note = "The batch windows' Monitor sample (tiers: vram_hit, the drafts).  Today's line spells the third key vram_fetch or ram_fetch with the tier; the wire form names it ram_fetch.  vram_hit is the share of routed experts found in VRAM (0..1; the dashboard's tier series and a PROM_STAT gauge read it), emitted only when the tier sample has a hit rate - optional."
 
 [[message.field]]
 name = "tok_s"
@@ -774,6 +774,11 @@ type = "f64"
 [[message.field]]
 name = "ms_tok"
 type = "f64"
+
+[[message.field]]
+name = "vram_hit"
+type = "f64"
+optional = true
 
 [[message.field]]
 name = "ram_fetch"

@@ -24,7 +24,7 @@ namespace saguaro::wire {
 /// The schema's protocol version and content hash (sha256 of wire/schema.toml): both sides check them
 /// at the handshake; a mismatch stops the load with both values (ERR-12).
 inline constexpr int proto = 3;
-inline constexpr const char* schema_hash = "sha256:69ff985bf56d3c5316cb80a9ad552e3c4c46aca584b7b30d5cb16297cc2c6eaf";
+inline constexpr const char* schema_hash = "sha256:332e0865ef9260aaee732d840f985f1ffe10e6e870ae7cdfc078947b8b5c21fc";
 inline constexpr const char* schema_name = "saguaro-wire";
 
 /// The largest frame the decoders accept (a length over it, or a frame shorter than its length, fails).
@@ -401,11 +401,12 @@ struct Pstat {
     static constexpr const char* msg_name = "pstat";
 };
 
-/// The batch windows' Monitor sample (tiers: vram_hit, the drafts).  Today's line spells the third key vram_fetch or ram_fetch with the tier; the wire form names it ram_fetch.
-/// Today's line:  STAT tok_s=... ms_tok=... [v]ram_fetch=... disk=... promo=... vram_used=... ... active=<n>  (generate.cpp:16816; qfn_engine.py _parse_stat)
+/// The batch windows' Monitor sample (tiers: vram_hit, the drafts).  Today's line spells the third key vram_fetch or ram_fetch with the tier; the wire form names it ram_fetch.  vram_hit is the share of routed experts found in VRAM (0..1; the dashboard's tier series and a PROM_STAT gauge read it), emitted only when the tier sample has a hit rate - optional.
+/// Today's line:  STAT tok_s=... ms_tok=... [vram_hit=...] [v]ram_fetch=... disk=... promo=... vram_used=... ... active=<n>  (generate.cpp:16816; qfn_engine.py _parse_stat)
 struct Stat {
     double tok_s;
     double ms_tok;
+    std::optional<double> vram_hit;
     double ram_fetch;
     double disk;
     double promo;

@@ -1709,6 +1709,9 @@ std::vector<uint8_t> encode_stat_impl(const Stat& m) {
     std::vector<uint8_t> payload;
         o.obj.push_back(std::pair<std::string, Json>{"tok_s", jmk_d(m.tok_s)});
         o.obj.push_back(std::pair<std::string, Json>{"ms_tok", jmk_d(m.ms_tok)});
+    if (m.vram_hit) {
+        o.obj.push_back(std::pair<std::string, Json>{"vram_hit", jmk_d(*m.vram_hit)});
+    }
         o.obj.push_back(std::pair<std::string, Json>{"ram_fetch", jmk_d(m.ram_fetch)});
         o.obj.push_back(std::pair<std::string, Json>{"disk", jmk_d(m.disk)});
         o.obj.push_back(std::pair<std::string, Json>{"promo", jmk_d(m.promo)});
@@ -1740,6 +1743,13 @@ Stat decode_stat_impl(const std::vector<uint8_t>& frame) {
         if (p == nullptr) throw wire_error("stat: missing field 'ms_tok'");
         const Json& v = *p;
         m.ms_tok = jreal(v, "ms_tok");
+    }
+    {
+        const Json* p = jget(o, "vram_hit");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.vram_hit = jreal(v, "vram_hit");
+        }
     }
     {
         const Json* p = jget(o, "ram_fetch");

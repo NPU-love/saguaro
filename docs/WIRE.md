@@ -1,7 +1,7 @@
 # WIRE - the engine<->server message schema
 
 GENERATED - do not edit by hand:  python3 tools/wire/gen.py   (--check verifies it against wire/schema.toml) (from `wire/schema.toml`, saguaro-wire proto 3,
-`sha256:69ff985bf56d3c5316cb80a9ad552e3c4c46aca584b7b30d5cb16297cc2c6eaf` - the handshake compares proto and hash on both sides; a mismatch stops
+`sha256:332e0865ef9260aaee732d840f985f1ffe10e6e870ae7cdfc078947b8b5c21fc` - the handshake compares proto and hash on both sides; a mismatch stops
 the load with both values (ERR-12)).
 
 One engine process per loaded model, driven by the server over a private pipe pair, framed
@@ -61,7 +61,7 @@ resynchronisation - the protocol fd pair is rebuilt (ARCH 1, "Protocol fd").
 | 56 | `fatal` | engine->server | json | `FATAL <msg>  (generate.cpp:25190)` |
 | 57 | `bstat` | engine->server | json | `BSTAT <windows> <rows> <active> <elapsed_ms>  (generate.cpp:16848; qfn_engine.py:797)` |
 | 58 | `pstat` | engine->server | json | `PSTAT <stages> <elapsed_us> <us>...  (generate.cpp:19839; qfn_engine.py:811)` |
-| 59 | `stat` | engine->server | json | `STAT tok_s=... ms_tok=... [v]ram_fetch=... disk=... promo=... vram_used=... ... active=<n>  (generate.cpp:16816; qfn_engine.py _parse_stat)` |
+| 59 | `stat` | engine->server | json | `STAT tok_s=... ms_tok=... [vram_hit=...] [v]ram_fetch=... disk=... promo=... vram_used=... ... active=<n>  (generate.cpp:16816; qfn_engine.py _parse_stat)` |
 | 60 | `hmem` | engine->server | json | `HMEM <pinned> <whole> <slots> <bytes>...  (qfn_engine.py:1450)` |
 | 61 | `kmem` | engine->server | json | `KMEM <cards> (<device> <total> <free> [<givable>])...  (qfn_engine.py:1459)` |
 | 62 | `bidle` | engine->server | json | `BIDLE <slot>  (generate.cpp; qfn_engine.py:1441)` |
@@ -415,12 +415,13 @@ Host scheduling spans: how many stages, the window's clock, each stage's in-flig
 
 ### `stat` (kind 59)
 
-The batch windows' Monitor sample (tiers: vram_hit, the drafts).  Today's line spells the third key vram_fetch or ram_fetch with the tier; the wire form names it ram_fetch.
+The batch windows' Monitor sample (tiers: vram_hit, the drafts).  Today's line spells the third key vram_fetch or ram_fetch with the tier; the wire form names it ram_fetch.  vram_hit is the share of routed experts found in VRAM (0..1; the dashboard's tier series and a PROM_STAT gauge read it), emitted only when the tier sample has a hit rate - optional.
 
 | field | type | |
 |---|---|---|
 | `tok_s` | f64 |  |
 | `ms_tok` | f64 |  |
+| `vram_hit` | f64 | optional |
 | `ram_fetch` | f64 |  |
 | `disk` | f64 |  |
 | `promo` | f64 |  |

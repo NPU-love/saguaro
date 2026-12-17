@@ -21,7 +21,7 @@ import struct as _struct
 
 PROTO = 3
 SCHEMA_NAME = "saguaro-wire"
-SCHEMA_HASH = "sha256:69ff985bf56d3c5316cb80a9ad552e3c4c46aca584b7b30d5cb16297cc2c6eaf"
+SCHEMA_HASH = "sha256:332e0865ef9260aaee732d840f985f1ffe10e6e870ae7cdfc078947b8b5c21fc"
 
 #: the largest frame the decoder accepts
 MAX_FRAME = 1 << 28
@@ -406,11 +406,12 @@ Message(
 ),
 Message(
     'stat', 59, 'engine->server', 'json',
-    'STAT tok_s=... ms_tok=... [v]ram_fetch=... disk=... promo=... vram_used=... ... active=<n>  (generate.cpp:16816; qfn_engine.py _parse_stat)',
-    "The batch windows' Monitor sample (tiers: vram_hit, the drafts).  Today's line spells the third key vram_fetch or ram_fetch with the tier; the wire form names it ram_fetch.",
+    'STAT tok_s=... ms_tok=... [vram_hit=...] [v]ram_fetch=... disk=... promo=... vram_used=... ... active=<n>  (generate.cpp:16816; qfn_engine.py _parse_stat)',
+    "The batch windows' Monitor sample (tiers: vram_hit, the drafts).  Today's line spells the third key vram_fetch or ram_fetch with the tier; the wire form names it ram_fetch.  vram_hit is the share of routed experts found in VRAM (0..1; the dashboard's tier series and a PROM_STAT gauge read it), emitted only when the tier sample has a hit rate - optional.",
     (
     Field('tok_s', 'f64', False),
     Field('ms_tok', 'f64', False),
+    Field('vram_hit', 'f64', True),
     Field('ram_fetch', 'f64', False),
     Field('disk', 'f64', False),
     Field('promo', 'f64', False),
