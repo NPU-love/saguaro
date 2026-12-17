@@ -1401,15 +1401,23 @@ int main(int argc, char** argv) {
 
     // item 6's estimate (section 20's fallback: per-kernel numbers from 5 x the attention kernels per step)
     if (opt.step_kernels > 0 && ptr.ok) {
-        int at = 0;
+        int at = -1;
         for (size_t i = 0; i < ptr.rows.size(); ++i)
             if (ptr.rows[i] == opt.step_rows) at = (int) i;
-        const double est_us = ptr.ptr_ms[at] * 1000.0 * opt.step_kernels;
-        bench.add("6", "rows=" + std::to_string(ptr.rows[at]), "step_estimate_us", est_us,
-                  std::to_string(opt.step_kernels) + " kernels x the pointer-table median");
-        std::printf("\nitem 6: %d attention-like kernels per step at %d rows -> ~%.1f us per decode step "
-                    "(the real T4 decode-step A/B is the engine's, P3 item 6)\n",
-                    opt.step_kernels, ptr.rows[at], est_us);
+        if (at < 0) {   // (N1: --step-rows outside --rows is a caller error, not a silent rows[0] fallback)
+            std::fprintf(stderr, "--step-rows %d is not among the measured rows; item 6 skipped "
+                                 "(pass --step-rows with one of them)\n",
+                         opt.step_rows);
+            bench.add("6", "rows=" + std::to_string(opt.step_rows), "skipped", 0,
+                      "row not among --rows");
+        } else {
+            const double est_us = ptr.ptr_ms[at] * 1000.0 * opt.step_kernels;
+            bench.add("6", "rows=" + std::to_string(ptr.rows[at]), "step_estimate_us", est_us,
+                      std::to_string(opt.step_kernels) + " kernels x the pointer-table median");
+            std::printf("\nitem 6: %d attention-like kernels per step at %d rows -> ~%.1f us per decode step "
+                        "(the real T4 decode-step A/B is the engine's, P3 item 6)\n",
+                        opt.step_kernels, ptr.rows[at], est_us);
+        }
     }
 
     // the fallback bar: <= 0.5 % of a T4 decode step at 1 and 4 rows (~63 us) - over it goes to Ken (D-025)
