@@ -21,7 +21,7 @@ import struct as _struct
 
 PROTO = 3
 SCHEMA_NAME = "saguaro-wire"
-SCHEMA_HASH = "sha256:2c352d6316485185cef1a5e32516a462c8f667919e990a1c8e3408123fe42731"
+SCHEMA_HASH = "sha256:455bf8ff8dfc0c21b9164d16df7ce7c061e1ac50368480848e5f8cac1b43a13b"
 
 #: the largest frame the decoder accepts
 MAX_FRAME = 1 << 28
@@ -552,6 +552,34 @@ Message(
     Field('kind', 'str', False),
     Field('published', 'bool', False),
     Field('msg', 'str', False),
+    ),
+),
+Message(
+    'paused', 71, 'engine->server', 'json',
+    "BPAUSE <slot> <cause> <bytes>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)",
+    "The engine paused slot <slot>'s conversation: its row and VRAM are released (<bytes>), and the slot id stays reserved for that conversation.  cause: memory | game | vision | card_in_use | deadlock_break.  ARCH's paused{cause, bytes}.",
+    (
+    Field('slot', 'i32', False),
+    Field('cause', 'str', False),
+    Field('bytes', 'i64', False),
+    ),
+),
+Message(
+    'resumed', 72, 'engine->server', 'json',
+    "BRESUME <slot> <paused_ms>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)",
+    "Slot <slot>'s conversation resumed: it was paused <paused_ms> ms.  ARCH's resumed{ms}.",
+    (
+    Field('slot', 'i32', False),
+    Field('paused_ms', 'i64', False),
+    ),
+),
+Message(
+    'bwait', 73, 'engine->server', 'json',
+    "BWAIT <slot> <reason>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)",
+    "An admission or growth on slot <slot> is waiting (memory, game, vision encode, card in use).  reason: memory | game | vision | card_in_use | deadlock_break.  ARCH's queued{pos, reason}, slot-shaped.",
+    (
+    Field('slot', 'i32', False),
+    Field('reason', 'str', False),
     ),
 )
 ]

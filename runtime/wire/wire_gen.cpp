@@ -2307,6 +2307,97 @@ Serr decode_serr_impl(const std::vector<uint8_t>& frame) {
     }
     return m;
 }
+// ---- paused (kind 71, engine->server) ----
+std::vector<uint8_t> encode_paused_impl(const Paused& m) {
+    Json o = jmk_obj();
+    std::vector<uint8_t> payload;
+        o.obj.push_back(std::pair<std::string, Json>{"slot", jmk_i((int64_t) m.slot)});
+        o.obj.push_back(std::pair<std::string, Json>{"cause", jmk_s(m.cause)});
+        o.obj.push_back(std::pair<std::string, Json>{"bytes", jmk_i((int64_t) m.bytes)});
+    return finish_frame(Paused::msg_kind, dump(o), payload);
+}
+Paused decode_paused_impl(const std::vector<uint8_t>& frame) {
+    RawHeader h = split_frame(frame);
+    if (h.kind != Paused::msg_kind) throw wire_error("decode_paused: kind " + std::to_string(h.kind) + " is not paused's");
+    Paused m;
+    Json o = JsonParse(h.json).parse();
+    if (o.t != Json::T::Obj) throw wire_error("decode_paused: the header is not an object");
+    {
+        const Json* p = jget(o, "slot");
+        if (p == nullptr) throw wire_error("paused: missing field 'slot'");
+        const Json& v = *p;
+        m.slot = jnum(v, "slot");
+    }
+    {
+        const Json* p = jget(o, "cause");
+        if (p == nullptr) throw wire_error("paused: missing field 'cause'");
+        const Json& v = *p;
+        m.cause = jstr(v, "cause");
+    }
+    {
+        const Json* p = jget(o, "bytes");
+        if (p == nullptr) throw wire_error("paused: missing field 'bytes'");
+        const Json& v = *p;
+        m.bytes = jnum(v, "bytes");
+    }
+    return m;
+}
+// ---- resumed (kind 72, engine->server) ----
+std::vector<uint8_t> encode_resumed_impl(const Resumed& m) {
+    Json o = jmk_obj();
+    std::vector<uint8_t> payload;
+        o.obj.push_back(std::pair<std::string, Json>{"slot", jmk_i((int64_t) m.slot)});
+        o.obj.push_back(std::pair<std::string, Json>{"paused_ms", jmk_i((int64_t) m.paused_ms)});
+    return finish_frame(Resumed::msg_kind, dump(o), payload);
+}
+Resumed decode_resumed_impl(const std::vector<uint8_t>& frame) {
+    RawHeader h = split_frame(frame);
+    if (h.kind != Resumed::msg_kind) throw wire_error("decode_resumed: kind " + std::to_string(h.kind) + " is not resumed's");
+    Resumed m;
+    Json o = JsonParse(h.json).parse();
+    if (o.t != Json::T::Obj) throw wire_error("decode_resumed: the header is not an object");
+    {
+        const Json* p = jget(o, "slot");
+        if (p == nullptr) throw wire_error("resumed: missing field 'slot'");
+        const Json& v = *p;
+        m.slot = jnum(v, "slot");
+    }
+    {
+        const Json* p = jget(o, "paused_ms");
+        if (p == nullptr) throw wire_error("resumed: missing field 'paused_ms'");
+        const Json& v = *p;
+        m.paused_ms = jnum(v, "paused_ms");
+    }
+    return m;
+}
+// ---- bwait (kind 73, engine->server) ----
+std::vector<uint8_t> encode_bwait_impl(const Bwait& m) {
+    Json o = jmk_obj();
+    std::vector<uint8_t> payload;
+        o.obj.push_back(std::pair<std::string, Json>{"slot", jmk_i((int64_t) m.slot)});
+        o.obj.push_back(std::pair<std::string, Json>{"reason", jmk_s(m.reason)});
+    return finish_frame(Bwait::msg_kind, dump(o), payload);
+}
+Bwait decode_bwait_impl(const std::vector<uint8_t>& frame) {
+    RawHeader h = split_frame(frame);
+    if (h.kind != Bwait::msg_kind) throw wire_error("decode_bwait: kind " + std::to_string(h.kind) + " is not bwait's");
+    Bwait m;
+    Json o = JsonParse(h.json).parse();
+    if (o.t != Json::T::Obj) throw wire_error("decode_bwait: the header is not an object");
+    {
+        const Json* p = jget(o, "slot");
+        if (p == nullptr) throw wire_error("bwait: missing field 'slot'");
+        const Json& v = *p;
+        m.slot = jnum(v, "slot");
+    }
+    {
+        const Json* p = jget(o, "reason");
+        if (p == nullptr) throw wire_error("bwait: missing field 'reason'");
+        const Json& v = *p;
+        m.reason = jstr(v, "reason");
+    }
+    return m;
+}
 
 }   // namespace
 
@@ -2443,4 +2534,10 @@ std::vector<uint8_t> encode_restored(const Restored& m) { return encode_restored
 Restored decode_restored(const std::vector<uint8_t>& frame) { return decode_restored_impl(frame); }
 std::vector<uint8_t> encode_serr(const Serr& m) { return encode_serr_impl(m); }
 Serr decode_serr(const std::vector<uint8_t>& frame) { return decode_serr_impl(frame); }
+std::vector<uint8_t> encode_paused(const Paused& m) { return encode_paused_impl(m); }
+Paused decode_paused(const std::vector<uint8_t>& frame) { return decode_paused_impl(frame); }
+std::vector<uint8_t> encode_resumed(const Resumed& m) { return encode_resumed_impl(m); }
+Resumed decode_resumed(const std::vector<uint8_t>& frame) { return decode_resumed_impl(frame); }
+std::vector<uint8_t> encode_bwait(const Bwait& m) { return encode_bwait_impl(m); }
+Bwait decode_bwait(const std::vector<uint8_t>& frame) { return decode_bwait_impl(frame); }
 }   // namespace saguaro::wire
