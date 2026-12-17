@@ -147,6 +147,20 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   restart (the idea of Basalt #2576, no code copied, credited in NOTICE.md). Default off; not yet witnessed on a
   real engine.
 
+### Saguaro 1.3.11 (unreleased)
+
+- **Tesla P40 (sm_61): the dense FP32 route's minimum T per Qwen4 shape follows the P40 speed measurements
+  (issue #16).** The route - the dense projections' FP16 GEMMs as `cublasSgemm` on exact FP32 copies of the FP16
+  operands, `SAGUARO_DENSE_F32` - took Qwen4's qkv/query 8192x2048 from T 256, the gate 4096x2048 from 512 and the
+  out 2048x4096 from 4096: Flash-Next's thresholds, which had not been measured on a P40. 2 x P40 (cuBLAS 12.8,
+  the cards power-capped): the FP32 route loses below those sizes - the gate -16 % at 512, the out -12 % at 768 -
+  and at 8192 wins on all three (+6 % to +13 %), while the two routes stay bitwise equal above T 128 / 256 / 512.
+  The minimum T is now qkv 640, gate 768, out 8192: the losses avoided, the bitwise side kept. The winner flips
+  between neighbouring sizes (cuBLAS choosing another kernel per size), so one minimum T cannot follow it -
+  `SAGUARO_GEMM_AUTOTUNE`'s prompt buckets are the per-size place. Flash-Next's 2560-column thresholds are
+  unchanged; `SAGUARO_DENSE_F32=0` or `SAGUARO_SM61_DEFAULTS=0` still turns the route off; `gemm_f32_parity`'s
+  Qwen4 shape set carries the new first T per shape.
+
 ### Saguaro 1.3.9 (2026-12-14)
 
 **Fixes**
