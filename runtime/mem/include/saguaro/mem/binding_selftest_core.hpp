@@ -95,11 +95,31 @@ inline bool selftest_cycle(strata::core::VmmRange& r, uint64_t gran, int64_t chu
 // The shared core: `iterations` map/checksum/unmap cycles on device `dev`. True when every iteration's checksum
 // matched; false + `why` on the first failure. `done` (optional) receives how many cycles completed (the load logs
 // it); the bench (P2.5) wraps this same loop in ARCH 20's timing harness.
+//
+// Device pin (REVIEW-RESULT finding 4): the cycle's cudaMemcpy/cudaDeviceSynchronize run against the *current*
+// device while the window is reserved on `dev`, and the load probes every visible device in turn - so with dev >= 0
+// the current device is set to `dev` for the duration and the previous one restored on every exit path. dev < 0
+// means "the current device" and changes nothing. Dormant today (the verdict table is all-unmeasured, so the
+// self-test never runs); this makes it right when P2.5's verdicts land.
 inline bool binding_selftest_map_checksum_unmap(int dev, int iterations, int* done, std::string& why) {
     if (done != nullptr) *done = 0;
     if (iterations <= 0) {
         why = "the self-test was asked for no iterations";
         return false;
+    }
+    struct DeviceGuard {
+        int prev = -1;
+        bool held = false;
+        ~DeviceGuard() {
+            if (held) (void) cudaSetDevice(prev);
+        }
+    } dg;
+    if (dev >= 0) {
+        int cur = -1;
+        if (cudaGetDevice(&cur) == cudaSuccess && cur != dev && cudaSetDevice(dev) == cudaSuccess) {
+            dg.prev = cur;
+            dg.held = true;
+        }
     }
     if (!strata::core::vmm_available(dev)) {
         why = std::string("VMM is not available on this device: ") + strata::core::vmm_reason(dev);
