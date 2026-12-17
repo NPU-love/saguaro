@@ -353,6 +353,16 @@ EXC_TEXT = [
     # the way every entry above does it.  Kept, reported by --check
     ("engines/qfn/tests/prefill/tuning_header_arch_family_test.cpp",
      re.compile(r"(?:MA" + r"YA|ST" + r"RATA)_HIPBLASLT_TUNING_V[0-9]+")),
+    # int-p6a: p6-calibrate-driver's test patches the profile module's STRATA_FLAGS constant - the map of
+    # the old strata tools' tuning flags (--pcie-frac and friends) the calibration's rows are keyed on -
+    # and its quoted attribute name reads as a dict key to the settings decision pass (string_is_name):
+    # the name became a renameable setting, failed rename_env --check, and its pin
+    # (test_env_check_does_not_see_the_test_module_fixture) went red for the same reason.  Not a setting:
+    # no code reads it from the environment, and the bare identifier stays a word everywhere (the
+    # constant's own definition in calibrate_driver/profile.py included - a rename of the constant is the
+    # rename layer's call, not this pass's).  The exception list, not a reword - the way every entry above
+    # does it.  Kept, reported by --check
+    ("tools/test_calibrate_driver.py", re.compile(r"ST" + r"RATA_FLAGS")),
 ]
 
 
