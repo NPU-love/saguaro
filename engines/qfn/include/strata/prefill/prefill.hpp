@@ -190,9 +190,12 @@ public:
     /// rule), a number > 1 the rig's b/a in tokens (setup's --calibrate measures it). Default: SAGUARO_PREFILL_PIPE, else 0.
     static void set_pipe(double value);
     /// `--prefill-pipe auto[:SEED]` (pipe_auto.hpp): b/a measured from this run's own prompt reads on a layer split;
-    /// SEED (default 1) plans until then, or the value saved for `key` (the layout) in `path` (beside the expert
-    /// profile; empty: nothing saved or loaded).  Supersedes set_pipe.
-    static void set_pipe_auto(double seed, const std::string& path, const std::string& key);
+    /// SEED (default 1) plans until then, or the value load_pipe_auto finds saved.  Supersedes set_pipe.
+    static void set_pipe_auto(double seed);
+    /// Under auto: the saved value for this `layout` (pack, split, cards) and `state` (what else moves b/a) in `path`
+    /// (beside the expert profile; empty: nothing saved or loaded), and where this run's fits are saved.
+    static void load_pipe_auto(const std::string& path, const std::string& layout, const std::string& state,
+                               const std::string& build);
     /// "auto" / "auto:SEED" -> true and the seed (1 when none); anything else false.
     static bool pipe_auto_parse(const char* value, double& seed);
     /// auto is in force (the flag, or SAGUARO_PREFILL_PIPE=auto without a numeric flag).

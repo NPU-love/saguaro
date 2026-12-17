@@ -36,7 +36,8 @@ measured** (card, count, CPU); a number measured on one machine is a starting po
   sized by this PC's b/a in tokens (a chunk's fixed cost - the expert gather or stream - over a token's). Since 1.3.2
   the setup writes `--prefill-pipe auto`: each stage times the chunks it reads anyway, the engine fits b and a, logs
   `prefill-pipe auto: b/a N tokens from M reads` once and saves it beside the expert profile (`prefill-pipe.txt`) for
-  the next start. Our 4x Tesla T4 box seeds it with its measured 1536 (UD-Q4_K_XL) / 6144 (Q8_0) (`auto:1536`); a
+  the next start of the same setup (since 1.3.11 the row also names parallel, resident budget, quant, build and VRAM
+  residency, with its date and read count; a saved value more than 2x off the run's first fit is replaced at once). Our 4x Tesla T4 box seeds it with its measured 1536 (UD-Q4_K_XL) / 6144 (Q8_0) (`auto:1536`); a
   2x P40 box settles near 500 (issue #4). A number (`--prefill-pipe 500`) still fixes it.
 - **Balance the split by FREE VRAM per card, not by layer count.** The engine's `auto` split already prices each
   card's room for experts after its layers' weights and state; a hand-written split should leave the cards' free

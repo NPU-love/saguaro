@@ -21,6 +21,7 @@
 #include "strata/program/br_gate.hpp"
 #include <atomic>
 #include <bit>
+#include <ctime>
 #if defined(__cpp_lib_atomic_wait)
 #define STRATA_ATOMIC_WAIT 1   // #1488: std::atomic::wait / notify_all are a GCC 11 library feature; GCC 10 spins instead
 #endif
@@ -2749,7 +2750,9 @@ struct PipeAuto {
     std::mutex mu;
     bool on = false;
     double seed = 1.0;
-    std::string path, key;              // the saved value's file and this run's layout key
+    std::string path, key, state;       // the saved value's file, this run's layout and its state (pipe_auto::Row)
+    std::string build;
+    std::string saved_text;             // the saved row in force, for the plan line (empty: none, or replaced)
     pipe_auto::Estimator est;
     std::atomic<bool> settled{false};
     std::atomic<double> r0{0.0}, eps{0.0};
@@ -2786,27 +2789,31 @@ double pipe_value() {
     }();
     return env;
 }
-// the saved values: one line per layout key, "<key>\t<r0>\t<eps>\t<chunks>\t<reads>"
-void pipe_auto_save(const PipeAuto& pa) {
-    if (pa.path.empty()) return;
-    std::vector<std::string> keep;
-    if (std::FILE* f = std::fopen(pa.path.c_str(), "r")) {
+// the saved values: one line per setup (pipe_auto::Row)
+std::vector<std::string> pipe_auto_lines(const std::string& path) {
+    std::vector<std::string> out;
+    if (std::FILE* f = std::fopen(path.c_str(), "r")) {
         char line[4096];
-        while (std::fgets(line, sizeof line, f) != nullptr) {
-            std::string l(line);
-            if (l.compare(0, pa.key.size() + 1, pa.key + "\t") != 0 && !l.empty() && l[0] != '#') keep.push_back(l);
-        }
+        while (std::fgets(line, sizeof line, f) != nullptr) out.emplace_back(line);
         std::fclose(f);
     }
-    char mine[256];
-    std::snprintf(mine, sizeof mine, "\t%.1f\t%.6g\t%lld\t%lld\n", pa.est.r0(), pa.est.eps(),
-                  (long long) pa.est.observations(), (long long) pa.est.reads());
+    return out;
+}
+void pipe_auto_save(const PipeAuto& pa) {
+    if (pa.path.empty() || pa.state.empty()) return;
+    char date[16] = "unknown";
+    const std::time_t now = std::time(nullptr);
+    if (const std::tm* tm = std::localtime(&now)) std::strftime(date, sizeof date, "%Y-%m-%d", tm);
     const std::string tmp = pa.path + ".tmp";
+    std::vector<std::string> lines = pipe_auto_lines(pa.path);
     std::FILE* f = std::fopen(tmp.c_str(), "w");
     if (f == nullptr) return;
-    std::fputs("# --prefill-pipe auto: a layer split's measured b/a per layout (layout\tb/a\tdepth term\tchunks\treads)\n", f);
-    for (const std::string& l : keep) std::fputs(l.c_str(), f);
-    std::fputs((pa.key + mine).c_str(), f);
+    std::fputs("# --prefill-pipe auto: a layer split's measured b/a per setup "
+               "(layout | state\tb/a\tdepth term\tchunks\treads\tdate\tbuild)\n", f);
+    for (const std::string& l : lines)
+        if (pipe_auto::keep_line(l, pa.key, pa.state)) std::fputs(l.c_str(), f);
+    std::fputs(pipe_auto::format_row(pa.key, pa.state, pa.est.r0(), pa.est.eps(), (long long) pa.est.observations(),
+                                     (long long) pa.est.reads(), date, pa.build).c_str(), f);
     const bool ok = std::fclose(f) == 0;
     if (ok) std::rename(tmp.c_str(), pa.path.c_str());
     else std::remove(tmp.c_str());
@@ -2820,6 +2827,7 @@ void pipe_auto_record(const void* stage, int64_t tokens, int64_t pos0, double ms
     const pipe_auto::Estimator::Event ev =
         pa.est.add(it->second, (double) tokens, ((double) pos0 + 0.5 * (double) tokens) / 1024.0, ms);
     if (!ev.settled && !ev.moved) return;
+    pa.saved_text.clear();
     pa.r0.store(pa.est.r0(), std::memory_order_relaxed);
     pa.eps.store(pa.est.eps(), std::memory_order_relaxed);
     pa.settled.store(true, std::memory_order_release);
@@ -2829,7 +2837,10 @@ void pipe_auto_record(const void* stage, int64_t tokens, int64_t pos0, double ms
                          "a stage-chunk %.0f ms + %.3f ms a token, the stages summed; %.3g more a token per 1K of depth "
                          "relative)%s\n",
                  pa.est.r0(), (long long) pa.est.reads(), (long long) pa.est.observations(), b, a, pa.est.eps(),
-                 ev.moved ? " - moved: the PC's speed drifted" : "");
+                 ev.replaced ? (" - replaced the saved b/a " + std::to_string((long long) std::llround(ev.saved)) +
+                                " at once: more than 2x off this run's first fit").c_str()
+                 : ev.moved  ? " - moved: the PC's speed drifted"
+                             : "");
     pipe_auto_save(pa);
 }
 void pipe_auto_read_done() {
@@ -2838,37 +2849,41 @@ void pipe_auto_read_done() {
     pa.est.read_done();
 }
 }  // namespace
-void Prefill::set_pipe_auto(double seed, const std::string& path, const std::string& key) {
+void Prefill::set_pipe_auto(double seed) {
     PipeAuto& pa = pipe_auto_state();
     std::lock_guard<std::mutex> lk(pa.mu);
     pa.on = true;
     pa.seed = seed;
+}
+void Prefill::load_pipe_auto(const std::string& path, const std::string& layout, const std::string& state,
+                             const std::string& build) {
+    PipeAuto& pa = pipe_auto_state();
+    std::lock_guard<std::mutex> lk(pa.mu);
     pa.path = path;
-    pa.key = key;
-    if (path.empty()) return;
-    if (std::FILE* f = std::fopen(path.c_str(), "r")) {
-        char line[4096];
-        while (std::fgets(line, sizeof line, f) != nullptr) {
-            const std::string l(line);
-            if (l.compare(0, key.size() + 1, key + "\t") != 0) continue;
-            double r0 = 0, eps = 0;
-            if (std::sscanf(l.c_str() + key.size() + 1, "%lf\t%lf", &r0, &eps) == 2 && r0 > 1.0) {
-                pa.est.load(r0, eps);
-                pa.r0.store(pa.est.r0());
-                pa.eps.store(pa.est.eps());
-                pa.settled.store(true, std::memory_order_release);
-                std::fprintf(stderr, "saguaro prefill: prefill-pipe auto: b/a %.0f tokens, saved by an earlier run "
-                                     "(%s); refined as prompts are read\n", pa.est.r0(), path.c_str());
-            }
-        }
-        std::fclose(f);
+    pa.key = layout;
+    pa.state = state;
+    pa.build = build;
+    if (!pa.on || path.empty()) return;
+    int other = 0;
+    const pipe_auto::Row row = pipe_auto::find_row(pipe_auto_lines(path), layout, state, &other);
+    if (row.ok && !pa.est.settled()) {
+        pa.est.load(row.r0, row.eps);
+        pa.r0.store(pa.est.r0());
+        pa.eps.store(pa.est.eps());
+        pa.settled.store(true, std::memory_order_release);
+        pa.saved_text = pipe_auto::describe(row);
+        std::fprintf(stderr, "saguaro prefill: prefill-pipe auto: %s, saved for this setup (%s); replaced at once if "
+                             "this run's first fit is more than 2x off it, else refined as prompts are read\n",
+                     pa.saved_text.c_str(), path.c_str());
+        return;
     }
-    if (!pa.settled.load()) {
-        std::fprintf(stderr, "saguaro prefill: prefill-pipe auto: measuring this PC's b/a from the prompts it reads "
-                             "(until then %s)\n",
-                     seed > 1.0 ? ("b/a " + std::to_string((long long) std::llround(seed))).c_str()
-                                : seed > 0.0 ? "today's chunk count, evened out" : "the buffers' chunks");
-    }
+    if (pa.settled.load()) return;
+    const double seed = pa.seed;
+    std::fprintf(stderr, "saguaro prefill: prefill-pipe auto: no saved value for this setup%s, measuring this PC's b/a "
+                         "from the prompts it reads (until then %s)\n",
+                 other > 0 ? (" (" + std::to_string(other) + " saved under another state, not used)").c_str() : "",
+                 seed > 1.0 ? ("b/a " + std::to_string((long long) std::llround(seed))).c_str()
+                            : seed > 0.0 ? "today's chunk count, evened out" : "the buffers' chunks");
 }
 bool Prefill::pipe_auto_parse(const char* value, double& seed) { return parse_pipe_auto(value, seed); }
 bool Prefill::pipe_auto() { return pipe_auto_on(); }
@@ -2929,9 +2944,17 @@ void Prefill::log_plan(int64_t n, int64_t chunk, int stages) {
     const double pipe = pipe_value();
     const bool aut = g_pipe_req < 0.0 && pipe_auto_on();
     const bool measured = aut && pipe_auto_state().settled.load(std::memory_order_acquire);
+    std::string saved;
+    if (measured) {
+        PipeAuto& pa = pipe_auto_state();
+        std::lock_guard<std::mutex> lk(pa.mu);
+        if (pa.est.from_saved()) saved = pa.saved_text;
+    }
     std::fprintf(stderr, "saguaro prefill: %lld tokens in %lld-token chunks over %d stages (--prefill-pipe %s%s)\n",
                  (long long) n, (long long) chunk, stages, aut ? "auto, " : "",
-                 pipe > 1.0 ? (std::to_string((long long) ratio_tokens(pipe)) + (measured ? ": b/a measured" : ": b/a")).c_str()
+                 pipe > 1.0 ? (!saved.empty() ? saved + ", saved: not yet checked by this run"
+                                              : std::to_string((long long) ratio_tokens(pipe)) +
+                                                    (measured ? ": b/a measured" : ": b/a")).c_str()
                             : "1: today's chunk count, evened out");
 }
 int64_t Prefill::chain_experts_streamed() const {

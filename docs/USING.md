@@ -106,7 +106,9 @@ high, xhigh or max`, DeepSeek also takes its 1-100 budget as a number -, the sam
 with `top_logprobs` 0-20 (an engine that reports them: the ones `/health`'s capabilities count), `ignore_eos`
 (runs to `max_tokens`, [SETTINGS.md](SETTINGS.md#writing-to-max_tokens-ignore_eos)), `priority` (and the
 `X-Saguaro-Priority` header, which a body field beats), `loop_guard` and the lossy `turbo` extra-body field
-([SETTINGS.md](SETTINGS.md)). A non-streaming answer that has to wait for the model is padded with spaces
+([SETTINGS.md](SETTINGS.md)), and `strata_tune`: engine settings for this request only, for A/B tests without a
+restart - on a layer split's QFN / Qwen4 engine `{"prefill_pipe": R}` plans this prompt's chunks by R
+([SETTINGS.md](SETTINGS.md), `--prefill-pipe`). A non-streaming answer that has to wait for the model is padded with spaces
 before its JSON, so patient clients keep the connection.
 
 ```bash

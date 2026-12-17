@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace pa = strata::prefill::pipe_auto;
@@ -232,6 +233,87 @@ int main() {
         feed(est, g, 80, 0.30, 4242, [&](int64_t n, int64_t) { return even_chunks(n, g.cap); });
         std::snprintf(what, sizeof what, "30 %% of chunks slowed: b/a %.0f within 20 %% of 500", est.r0());
         expect(est.settled() && std::fabs(est.r0() / 500 - 1) < 0.2, what);
+    }
+
+    // issue #27: a saved value is checked against this run's first fit; more than 2x off it goes at once
+    {
+        const Rig& g = rigs[0];   // true b/a 500
+        pa::Estimator est;
+        est.load(92, 0);
+        expect(est.from_saved(), "a loaded value is unchecked until the first fit");
+        bool replaced = false;
+        double saved = 0;
+        int reads = 0;
+        for (; reads < 30 && !replaced; ++reads) {
+            std::mt19937 rng(77 + reads);
+            for (int64_t c : even_chunks(600 + (int64_t) (rng() % 23400), g.cap))
+                for (int s = 0; s < g.stages; ++s) {
+                    if (c < 512) continue;
+                    const pa::Estimator::Event ev = est.add(s, (double) c, 1.0, g.b + g.a * c + g.e * c);
+                    if (ev.replaced) { replaced = true; saved = ev.saved; }
+                }
+            est.read_done();
+        }
+        std::snprintf(what, sizeof what, "saved 92, truth 500: replaced at once by the first fit (after %d reads, now %.0f)",
+                      reads, est.r0());
+        expect(replaced && std::fabs(saved - 92) < 1e-9 && std::fabs(est.r0() / 500 - 1) < 0.15 && !est.from_saved(), what);
+    }
+    {   // within 2x: kept, then walked by the EWMA as before (no jump)
+        const Rig& g = rigs[0];
+        pa::Estimator est;
+        est.load(700, 0);
+        bool replaced = false;
+        for (int reads = 0; reads < 30 && est.from_saved(); ++reads)
+            feed(est, g, 1, 0.0, 300 + reads, [&](int64_t n, int64_t) { return even_chunks(n, g.cap); });
+        // (feed hides the events: a replace would have set r0 to the fit, a value 700 is more than 15 % off)
+        replaced = std::fabs(est.r0() - 700) > 1e-9 && std::fabs(est.r0() / 500 - 1) < 0.05;
+        std::snprintf(what, sizeof what, "saved 700, truth 500: not replaced at once (checked: %d, in force %.0f)",
+                      (int) !est.from_saved(), est.r0());
+        expect(!est.from_saved() && !replaced && est.r0() > 500, what);
+    }
+    {   // the saved value is not used until the fit exists: no fit (one chunk size) keeps it, unchecked
+        pa::Estimator est;
+        est.load(92, 0);
+        for (int i = 0; i < 40; ++i) est.add(i % 2, 1024.0, 1.0, 150 + 0.3 * 1024);
+        expect(est.from_saved() && std::fabs(est.r0() - 92) < 1e-9, "one chunk size: the saved value stays, unchecked");
+    }
+
+    // prefill-pipe.txt rows: the key covers the state; an old-format row loads as unknown age
+    {
+        const std::string layout = "/m/pack-ud-q4_k_xl split 22 on 0,1";
+        const std::string st = "parallel 2, resident budget 8.00 GiB, expert blob 1234 B, build abc, experts in VRAM all";
+        const std::string st2 = "parallel 1, resident budget 8.00 GiB, expert blob 1234 B, build abc, experts in VRAM all";
+        const std::string mine = pa::format_row(layout, st, 830.6, 0.0037, 392, 59, "2026-12-10", "abc");
+        const std::string other = pa::format_row(layout, st2, 92.1, 0, 51, 6, "2026-12-01", "abc");
+        const std::string old = layout + "\t92.1\t0\t51\t14\n";
+        const std::string elsewhere = "/m/pack-ud-q4_k_xl split 10 on 0,1,2,3\t1500\t0\t80\t9\n";
+        pa::Row r = pa::parse_row(mine);
+        expect(r.ok && !r.old_format && r.key == pa::row_key(layout, st) && std::fabs(r.r0 - 830.6) < 1e-9 &&
+                   r.reads == 59 && r.chunks == 392 && r.date == "2026-12-10" && r.build == "abc",
+               "a new row round-trips");
+        r = pa::parse_row(old);
+        expect(r.ok && r.old_format && r.key == layout && std::fabs(r.r0 - 92.1) < 1e-9 && r.reads == 14,
+               "an old-format row parses");
+        expect(!pa::parse_row("# comment\n").ok && !pa::parse_row("x\ty\n").ok && !pa::parse_row(layout + "\t0.5\t0\t1\t1\n").ok,
+               "comments, short rows and b/a <= 1 are not rows");
+        int n_other = -1;
+        r = pa::find_row({other, old, mine, elsewhere}, layout, st, &n_other);
+        expect(r.ok && !r.old_format && std::fabs(r.r0 - 830.6) < 1e-9 && n_other == 1, "this setup's own row wins");
+        r = pa::find_row({other, elsewhere}, layout, st, &n_other);
+        expect(!r.ok && n_other == 1, "a row saved under another state is not used");
+        r = pa::find_row({elsewhere}, layout, st, &n_other);
+        expect(!r.ok && n_other == 0, "another layout's row is not used");
+        r = pa::find_row({other, old}, layout, st);
+        expect(r.ok && r.old_format && std::fabs(r.r0 - 92.1) < 1e-9, "no own row: the old-format row of the layout loads");
+        expect(pa::describe(pa::parse_row(old)) == "b/a 92 from an old-format row (unknown age, build and setup)",
+               "an old row is described as unknown age");
+        expect(pa::describe(pa::parse_row(pa::format_row(layout, st, 92.1, 0, 51, 6, "2026-12-10", "1.3.7"))) ==
+                   "b/a 92 measured 2026-12-10 by build 1.3.7 from 6 reads",
+               "a new row says when, by which build, from how many reads");
+        // saving this setup's row drops its old row and the old-format row of the layout, keeps the rest
+        expect(!pa::keep_line(mine, layout, st) && !pa::keep_line(old, layout, st) && pa::keep_line(other, layout, st) &&
+                   pa::keep_line(elsewhere, layout, st) && !pa::keep_line("# header\n", layout, st),
+               "a save replaces its own and the layout's old-format row only");
     }
 
     if (g_fail) { std::fprintf(stderr, "pipe_auto_test: %d failure(s)\n", g_fail); return 1; }
