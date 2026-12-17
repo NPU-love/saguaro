@@ -815,6 +815,13 @@ QFN_CONTEXTS = [32768, 65536, 131072, 262144, 524288, 1048576]   # (C18: past 25
                                                                  #  and 1M; --context takes any 64K step up to
                                                                  #  QF.CONTEXT_MAX, qfn_fit.YARN_ORIG_CTX)
 QFN_DEFAULT_CONTEXT = 65536                        # (measured: 64K, prompts up to 60K tokens)
+# the context question's own words, one place: step 2 asks it and the planner's "go back" (P3 item 1) asks the
+# same question again, so both show the same menu and the same explanation
+QFN_CONTEXT_INTRO = ["Context length = how much text the model sees at once (the chat, files, tool output). "
+                     "A longer one takes", "VRAM from the expert cache, so answers get a little slower. "
+                     "Past 256K the elastic YaRN extends the model's", "trained 256K to 1M (the cost in "
+                     "pinned RAM is said after the answers-at-once question; --context N",
+                     "allows any whole 64K step up to 1M):"]
 QFN_RAM_SPARE_GB = 20                              # (RAM left beside the RAM tier: the OS, the server, the page cache)
 QFN_DEFAULT_QUANT = "ud-q4_k_xl"
 # P124o: the order the setup recommends QFN's quants by - the largest that RUNS on the PC (qfn_quant_fit, its own fit
@@ -4665,6 +4672,196 @@ def offer_invalid_plan(cfg_path: Path, verdict: dict) -> str:
            f"forced (the shortfall is real); the config from before is kept beside it")
         return "force"
     return "cancel"
+
+
+# CTX-3's setup half (P3 item 1, PLAT-5, support-everyone-viable): once the setup has chosen --max-context and the
+# answers at once and written the config (step 9), the engine it just built answers for that config - `exe --plan
+# --settings-file <config> --json`, the format p3-plan-at-load's --plan adds and p3-update-check's CTX-8 check
+# reads (plan_verdict above).  Valid - or no planner to ask - the setup goes on as it did.  Invalid: the numbers
+# and the planner's own suggestions are shown and the nearest valid pair is offered.
+#
+# WHERE (P3 item 2): the fit tools (qfn_fit.plan, qwen4_fit) choose the context and the answers at once in step 2,
+# where no engine is built yet (step 4) and no config exists yet - so the check runs after the build step and the
+# config write, the first point in the setup where both the engine and the config it reads are there.  An engine
+# that is not built yet at that point is a spoken skip, never a refusal: the check belongs after the build.
+#
+# Ken 12-16 (ref/DECISIONS-ken-p3.md, the CHANGE over CTX-3 / CTX-7): an over-allocated context is NEVER refused,
+# here or at load - the config loads, the load line warns with the numbers, /metrics and /health carry it and the
+# Monitor page shows the red unbacked segment and the top notice.  Setup therefore offers a fitting value and
+# ACCEPTS the user's: "keep" leaves the config exactly as it is and writes no force_config - the force flag belongs
+# to a physical-fit refusal, the only refusal left (Ken 12-16 drops it from over-allocation; p3-force decides
+# whether a physical-fit refusal ever needs an override).  The one refusal that stays is the model that cannot run
+# here at ANY size - the planner offers no size at all - which is PLAT-5's "refuse only what physically cannot
+# run" and the standing support-everyone-viable rule (a box that can run the model at some size is never refused).
+SETUP_PLAN_CHOICES = (
+    "write the planner's nearest valid pair (answers at once x context) to the config",
+    "keep this config as it is - it loads: the load line warns with the numbers, and /metrics, /health and the "
+    "Monitor page flag the part this machine cannot back",
+    "go back and choose another context or another number of answers at once",
+)
+
+
+def plan_suggestion_lines(verdict: dict) -> list:
+    """The planner's suggestions (CTX-3: lower G, lower context, or both) as the lines the setup shows beside the
+    numbers: the largest G at this context, the largest context at this G, and the pair closest to the request.
+    Empty when the verdict carries no suggestions of its own."""
+    s = verdict.get("suggestions")
+    if not isinstance(s, dict):
+        return []
+    lines = []
+    for key, word in (("max_g", "largest G at this context"), ("max_context", "largest context at this G")):
+        value = s.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            lines.append(f"    {word}: {value}")
+    g, c = s.get("pair_g"), s.get("pair_context")
+    if all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in (g, c)):
+        lines.append(f"    nearest pair: {g} x {c}")
+    return lines
+
+
+def _plan_pos(s: dict, key: str):
+    """A suggestion's positive integer value, or None (absent, zero or not a number): a 0 is the planner saying
+    "none", never a size."""
+    value = s.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def plan_nearest_pair(verdict: dict, ctx, par):
+    """The planner's nearest valid (answers at once, context) for this config: the pair closest to the request when
+    it offers one, else the largest G at this context, else the largest context at this G.  None when the verdict
+    carries no suggestions of its own - the planner offered no fix, which is NOT a verdict that no size fits
+    (support-everyone-viable: a machine that might run the model at some size is never refused on that); False
+    when it carries suggestions and every one of them is zero or unusable - the planner says no size fits at any
+    (PLAT-5's one refusal)."""
+    s = verdict.get("suggestions")
+    if not isinstance(s, dict) or not any(k in s for k in ("max_g", "max_context", "pair_g", "pair_context")):
+        return None
+    g, c = _plan_pos(s, "pair_g"), _plan_pos(s, "pair_context")
+    if g and c:
+        return g, c
+    if _plan_pos(s, "max_g") and ctx:
+        return _plan_pos(s, "max_g"), ctx
+    if _plan_pos(s, "max_context") and par:
+        return par, _plan_pos(s, "max_context")
+    return False
+
+
+def config_context_parallel(cfg_path: Path) -> tuple:
+    """(the context, the answers at once) a written config asks for: --max-context from its args, "parallel" (1
+    when the config carries none - the server's own default)."""
+    cfg = read_json(cfg_path)
+    args = cfg.get("args") or []
+    ctx = None
+    if "--max-context" in args[:-1]:
+        try:
+            ctx = int(args[args.index("--max-context") + 1])
+        except ValueError:
+            ctx = None
+    par = cfg.get("parallel")
+    par = par if isinstance(par, int) and not isinstance(par, bool) and par > 0 else 1
+    return ctx, par
+
+
+def config_is_forced(cfg_path: Path) -> bool:
+    """Whether a written config already carries "settings": {"force_config": true} (CTX-7): an explicit "I know
+    what I'm doing" on the file, so the planner's shortfall is known and accepted and the setup has nothing to
+    offer about it."""
+    settings = read_json(cfg_path).get("settings")
+    return isinstance(settings, dict) and settings.get("force_config") is True
+
+
+def setup_plan_keep_said(cfg_path: Path) -> None:
+    """The line for a config kept as it is (Ken 12-16: over-allocation is never refused): what happens to it."""
+    ok(f"{cfg_path.name}: kept as it is - it loads.  The load line warns with the numbers, /metrics and /health "
+       f"carry the over-allocated part and the Monitor page shows it (the unbacked segment of the context bar and "
+       f"the notice at the top)")
+
+
+def setup_plan_engine_ready(exe: Path, cfg_path: Path) -> bool:
+    """Whether the engine at `exe` is there to answer the plan check for `cfg_path` (P3 item 2).  The fit tools
+    choose the context and the answers at once in step 2 of the setup, where no engine is built yet (step 4) and no
+    config exists - so the check runs after the build step and the config write, the first point in the setup where
+    both are there, and an engine that is not built at that point is a spoken skip that says where the planner
+    runs, never a refusal: the build's own failure has already stopped the setup."""
+    if exe.exists():
+        return True
+    say(f"{cfg_path.name}: the planner has not answered - the engine is not built yet ({exe}).  The check belongs "
+        f"after the build (setup step 9): {ME} --setup --rebuild compiles it and the setup checks the config it "
+        f"writes")
+    return False
+
+
+def setup_plan_check(a, cfg_path: Path, exe: Path, shown: str, reask, rewrite) -> Path:
+    """CTX-3's setup half (P3 item 1): the engine the setup just built answers `--plan --settings-file <config>
+    --json` for the config it has just written (plan_verdict - the p3-plan-at-load format, the same one
+    --update's CTX-8 check reads).  Valid, or no planner to ask - an engine from before --plan, one that cannot be
+    run, one not built yet at this point of the setup - the setup goes on as it did.
+
+    Invalid: the need against the have and the planner's suggestions are shown, and the nearest valid pair is
+    offered - (1) write it, (2) keep this config (Ken 12-16: over-allocation is never refused, so "keep" writes
+    nothing and no force_config), (3) go back and choose again.  Unattended (--yes, no terminal, systemd) takes
+    (1).  A config that already carries "settings": {"force_config": true} is left alone: its shortfall is known
+    and accepted.  The one refusal is the planner offering NO size at all - suggestions it carries, every one of
+    them zero - the model cannot run here at any, which is PLAT-5's "refuse only what physically cannot run".
+    An invalid verdict with no suggestions at all is NOT that refusal (support-everyone-viable: the planner
+    offered no fix, it has not said no size fits): the offer is then keep or go back, never fail().
+
+    `reask(ctx, par)` asks the two questions again and returns the new (context, answers at once), or None to keep
+    what is there; `rewrite(par, ctx)` writes the config with that pair and returns its path.  Returns the
+    config's path after the answer - the caller's, when nothing was rewritten."""
+    if not setup_plan_engine_ready(exe, cfg_path):
+        return cfg_path
+    while True:
+        verdict, why = plan_verdict(exe, cfg_path)
+        if verdict is None:
+            say(f"{cfg_path.name}: the engine cannot answer the plan check ({why}) - the setup goes on as before")
+            return cfg_path
+        if verdict.get("valid"):
+            ok(f"{cfg_path.name}: the planner says this config fits this machine")
+            return cfg_path
+        if config_is_forced(cfg_path):
+            ok(f"{cfg_path.name}: the config is forced (\"settings\": {{\"force_config\": true}}) - the planner's "
+               f"shortfall ({plan_shortfall_text(verdict)}) is known and accepted")
+            return cfg_path
+        ctx, par = config_context_parallel(cfg_path)
+        pair = plan_nearest_pair(verdict, ctx, par)
+        say(f"{cfg_path.name}: the planner says this config asks for more than this machine can back "
+            f"({plan_shortfall_text(verdict)}).")
+        for line in plan_suggestion_lines(verdict):
+            say(line)
+        if pair is False:
+            fail(f"{shown}: the planner says this model cannot run on this machine at any context or any number "
+                 f"of answers at once ({plan_shortfall_text(verdict)})",
+                 "a PC with more RAM / VRAM, a smaller quant, or another model")
+        if pair is None:
+            say(f"{cfg_path.name}: the planner offers no sizes of its own - it has not said that no size fits, so "
+                "nothing is refused here: the config can be kept or the answers chosen again")
+        if unattended_start(a):
+            if pair is None:
+                setup_plan_keep_said(cfg_path)
+                return cfg_path
+            new = rewrite(pair[0], pair[1])
+            ok(f"{cfg_path.name}: the planner's nearest valid pair written - {pair[0]} answers at once x "
+               f"{context_label(pair[1])} of context (unattended: the suggestion is taken)")
+            return new
+        offer = SETUP_PLAN_CHOICES if pair is not None else SETUP_PLAN_CHOICES[1:]
+        for i, choice in enumerate(offer, 1):
+            say(f"  ({i}) {choice}")
+        answer = ask("  What should the setup do about it?", [str(i) for i in range(1, len(offer) + 1)], "1", False)
+        if pair is not None and answer == "1":
+            new = rewrite(pair[0], pair[1])
+            ok(f"{cfg_path.name}: {pair[0]} answers at once x {context_label(pair[1])} written - the planner's "
+               f"nearest valid pair for this machine")
+            return new
+        if answer == ("2" if pair is not None else "1"):
+            setup_plan_keep_said(cfg_path)
+            return cfg_path
+        again = reask(ctx, par)
+        if not again or tuple(again) == (ctx, par):
+            setup_plan_keep_said(cfg_path)
+            return cfg_path
+        cfg_path = rewrite(again[1], again[0])          # (reask answers (context, answers at once), rewrite takes
+                                                        #  the pair the other way round: par first)
 
 
 def graft_qwen4_models(paths: list) -> None:
@@ -12217,11 +12414,7 @@ def set_up_qfn(a, prev: dict) -> Path | None:
                  "to set it up as it is")
     ctx = choose_context(a, prev_ctx, QFN_CONTEXTS, QFN_DEFAULT_CONTEXT if hip else lay["context"],
                          extra={c: "past 256K (YaRN)" for c in QFN_CONTEXTS if c > QF.YARN_ORIG_CTX},
-                         intro=["Context length = how much text the model sees at once (the chat, files, tool output). "
-                                "A longer one takes", "VRAM from the expert cache, so answers get a little slower. "
-                                "Past 256K the elastic YaRN extends the model's", "trained 256K to 1M (the cost in "
-                                "pinned RAM is said after the answers-at-once question; --context N",
-                                "allows any whole 64K step up to 1M):"])
+                         intro=QFN_CONTEXT_INTRO)
     # C18: past the trained 262144 the extension is YaRN (--rope-scaling yarn / --yarn-orig-ctx / --rope-scale,
     # the elastic SAGUARO_YARN_ELASTIC=1 already in the env): 64K steps up to 1M, and --rope-scale follows the
     # chosen max (max / 262144).  The engine parses --rope-scale as a double (engines/qfn generate.cpp: atof into
@@ -12276,6 +12469,36 @@ def set_up_qfn(a, prev: dict) -> Path | None:
         step(8, "the MTP draft layer")                 # 8
         mtp = qfn_mtp_step(a, models)
     cfg_path = write_config_qfn(a, pc, meta, quant, files, pack, mtp, ctx, models, d, prev, vision)   # 9
+    # CTX-3's setup half (P3 item 1): the engine just built answers --plan for the config just written.  The fit
+    # tools chose the context and the answers at once in step 2 - before the build (step 4) and before any config
+    # existed - so this, after the build and the config write, is the first point the planner can answer (item 2).
+    # An engine with no --plan yet (p3-plan-at-load has not landed) is a spoken skip and the setup goes on.
+    def qfn_reask(was_ctx, was_par):
+        """(3) go back: the two questions again - the context menu exactly as step 2 offered it, the answers at
+        once defaulted to what the config says now (Ken 12-16: nothing here is refused, so going back is a choice,
+        never a gate).  The two step-2 lines that go with the answers repeat (review nit N3): the one-AMD-card
+        warning above 1 and the cost line for the context x answers."""
+        new_ctx = choose_context(a, prev_ctx, QFN_CONTEXTS, QFN_DEFAULT_CONTEXT if hip else lay["context"],
+                                 extra={c: "past 256K (YaRN)" for c in QFN_CONTEXTS if c > QF.YARN_ORIG_CTX},
+                                 intro=QFN_CONTEXT_INTRO)
+        new_par = int(ask("Answers at once (1-8)? ", [str(i) for i in range(1, 9)], str(max(1, int(was_par or 1))),
+                          a.yes))
+        a.parallel = new_par
+        if hip and new_par > 1:
+            warn(f"answers at once {new_par} on the one AMD card: parallel decoding lost speed on the one it was "
+                 "measured on (the RX 9070 XT) - 1 is the measured choice; 2 is what lends the picture encoder "
+                 "its batch slots, which is where a higher answer here pays for itself")
+        qfn_context_cost(new_par, new_ctx, lay)
+        return new_ctx, new_par
+
+    def qfn_rewrite(par, ctx):
+        """(1)'s and (3)'s rewrite: the setup's own writer again, with the pair the answer named - the answers at
+        once through a.parallel (write_config_qfn derives them from it, as step 2's choice does), the context
+        through its argument."""
+        a.parallel = par
+        return write_config_qfn(a, pc, meta, quant, files, pack, mtp, ctx, models, d, prev, vision)
+
+    cfg_path = setup_plan_check(a, cfg_path, qfn_exe(), QFN_SHOWN, qfn_reask, qfn_rewrite)
     if mtp is not None and ("mtp_calibration" not in (read_json(cfg_path).get("installer") or {}) or a.calibrate):
         how = drafting_choice(a, "the Lamina MTP draft layer" if quant != Q.CYBER_FROST_QUANT
                               else "the MTP drafter from the file's NextN block", "10-40")
