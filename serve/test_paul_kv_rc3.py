@@ -218,7 +218,10 @@ class EngineSourcePins(unittest.TestCase):
         cls.body = cls.src.split("vram_reclaim = [&](size_t k, int keep) -> int {")[1].split("struct RamReclaimScope")[0]
 
     def test_vram_reclaim_picks_through_vram_park_pick(self):
-        self.assertIn("const int j = strata::program::vram_park_pick(pc, keep, admit_slot, admit_give);", self.body)
+        # p3-evict-conversations: the pick's face moved to idle_vram_pick (the conversations' evictables'
+        # ConvCand, cc) - vram_park_pick's rules over them, the same pick as before (evict_conversations_test
+        # pins the parity); the admission's own slot is still a candidate (admit_give).
+        self.assertIn("const int j = strata::program::idle_vram_pick(cc, keep, admit_slot, admit_give);", self.body)
         self.assertNotIn("b == admit_slot", self.body)       # (rc3's exclusion is gone from the selection)
         self.assertIn("if ((ag == AdmitGive::First || ag == AdmitGive::Only) && ok(admit)) return admit;", self.hpp)
         self.assertIn("if (j < 0 && ag == AdmitGive::Last && ok(admit)) return admit;", self.hpp)

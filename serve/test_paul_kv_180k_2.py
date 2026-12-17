@@ -430,10 +430,12 @@ class EngineSourcePins(unittest.TestCase):
         body = self.src.split("vram_reclaim = [&](size_t k, int keep) -> int {")[1] \
                         .split("struct RamReclaimScope")[0]
         # (q1-rc3-fixes: the choice moved to vram_park_pick.hpp - the admission's own slot is a candidate too,
-        #  serve/test_paul_kv_rc3.py)
-        self.assertIn("pc[(size_t) b].busy = sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||", body)
-        self.assertIn("pc[(size_t) b].holds = bslot_ss[k][(size_t) b]->slot_cells > 1;", body)
-        self.assertIn("const int j = strata::program::vram_park_pick(pc, keep, admit_slot, admit_give);", body)
+        #  serve/test_paul_kv_rc3.py.  p3-evict-conversations: the candidates are the conversations'
+        #  evictables' face (ConvCand, cc) and the pick is idle_vram_pick's - vram_park_pick's rules over
+        #  them, the same pick as before; the busy set only grew - paused, reading and stopping slots too)
+        self.assertIn("cc[(size_t) b].busy = sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||", body)
+        self.assertIn("cc[(size_t) b].holds = bslot_ss[k][(size_t) b]->slot_cells > 1;", body)
+        self.assertIn("const int j = strata::program::idle_vram_pick(cc, keep, admit_slot, admit_give);", body)
         self.assertIn("if (conc_serving || in_prompt_read || adm_active ||", body)
         self.assertIn("share_live || cy_held_n > 0 || pipe_inflight()) return 2;", body)
         # the declaration beside ram_reclaim's, with the same 0/1/2 contract

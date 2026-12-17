@@ -247,13 +247,17 @@ class Handover(unittest.TestCase):
 
 
 class EngineSpeaksTheGiveway(unittest.TestCase):
-    """The engine half, pinned at its source (engines/qfn/src/program/generate.cpp): the K/V growth paths give
-    the expert cache down to its working minimum before any refusal, the refusal says what the give-way had done,
-    and the start states the card's guaranteed context."""
+    """The engine half, pinned at its source (engines/qfn/src/program/generate.cpp, and - for the expert
+    give-way's loop - engines/qfn/src/program/evict_experts.cpp, where p3-evict-experts moved it into the
+    Evictable): the K/V growth paths give the expert cache down to its working minimum before any refusal,
+    the refusal says what the give-way had done, and the start states the card's guaranteed context."""
 
     @classmethod
     def setUpClass(cls):
         cls.src = (ROOT / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
+        # p3-evict-experts: the expert give-way's loop moved out of main() into ExpertVramEvictable::give
+        # (the band's lo/top moved in place - the builder passes &v.lo/&v.top), so the loop's pin follows it.
+        cls.exp = (ROOT / "engines/qfn/src/program/evict_experts.cpp").read_text(encoding="utf-8")
 
     def test_the_admission_and_a_decoding_slots_grow_give_to_the_working_minimum(self):
         """pin: "no refusal path while any cache can still give way" - the admission's fits and a decoding
@@ -263,7 +267,7 @@ class EngineSpeaksTheGiveway(unittest.TestCase):
         self.assertIn("slot_fit(b, need, false, quiet, 0)", self.src)          # slot_grow_or_end (x2)
         self.assertIn("int64_t floor) -> int64_t", self.src)                   # give_body takes the floor
         self.assertIn("int64_t floor) -> int {", self.src)                     # slot_fit takes the floor
-        self.assertIn("while (freeable() < need && v.lo > floor)", self.src)   # the give loop honours it
+        self.assertIn("while (freeable() < need && *lo_ > floor)", self.exp)   # the give loop honours it (p3-evict-experts: moved into the Evictable)
         self.assertIn("const int64_t give_floor = 128;", self.src)             # the routine floor is unchanged
         self.assertIn("give(k, n - spare, give_floor)", self.src)              # free_to_driver: routine
         # a refusal while the cache can still give is gone: the fit's give now reaches floor 0 from admission
