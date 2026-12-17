@@ -2312,6 +2312,14 @@ if(MAYA_BUILD_TESTS)
   add_executable(exec_choose_test runtime/exec/tests/choose_test.cpp)
   target_link_libraries(exec_choose_test PRIVATE maya_exec_choose)
   add_test(NAME exec_choose_test COMMAND exec_choose_test)
+  # p9-exec-comm: the exec::Comm implementations (PLAN-migration P9 item 2; PLAT-3): the plan's five
+  # topologies as fake facts over a fake device layer - the per-pair pick and its agreement with choose()'s
+  # answers, the bounce path's chunking (bounce_plan's arithmetic, the ring's slot rotation, the copy
+  # sequence), the peer copy's gate and its fallback, the NCCL/RCCL verbs over a fake backend, the factory's
+  # refusals (runtime/exec/tests/comm_test.cpp; no GPU, no CUDA, no NCCL)
+  add_executable(exec_comm_test runtime/exec/tests/comm_test.cpp)
+  target_link_libraries(exec_comm_test PRIVATE maya_exec_comm)
+  add_test(NAME exec_comm_test COMMAND exec_comm_test)
 endif()
 
 set(_maya_cpu_sources src/kernels/cpu/pool.cpp src/kernels/cpu/expert_layout.cpp
