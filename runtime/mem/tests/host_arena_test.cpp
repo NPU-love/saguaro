@@ -16,6 +16,17 @@
 //     bounce ring is put in place and the trade is logged ONCE - and growth still sub-allocates;
 //   * no register call inside alloc(): the fake's register count does not move across alloc() -
 //     cudaHostRegister never runs on the step path (PERF-9, ARCH 2.4).
+//
+// And, for the item-2 follow-up this file grew with (REVIEW-RESULT.md's findings):
+//   * the adopted-range API (B1's mechanism): adopt_range records without registering,
+//     ensure_ahead's range shapes put the registration ahead (one run, or piece by piece),
+//     is_backed answers what the growth path checks, note_registered/forget_registration keep
+//     the bookkeeping honest against the pool's own on-step cycle;
+//   * N1: alloc() serves node < 0 (the ops contract's "the allocator's choice");
+//   * N2: a bounced (pageable) sub-allocation is recorded under Where::host_pageable, not
+//     conflated with the pinned capacity;
+//   * N3: one bounce ring PER node that bounced (a two-node box past the cap holds two rings);
+//   * N5: dedicated mode refuses ensure_ahead - the mode is enforced by the arena.
 #include "saguaro/mem/host_arena.hpp"
 
 #include "gpu_fake.hpp"
@@ -232,6 +243,162 @@ int main() {
         void* b = arena.alloc(MIB, 0, 1);
         check(arena.retag(b, 2), "retag moves the sub-allocation");
         check(arena.conv_bytes(1) == 0 && arena.conv_bytes(2) == MIB, "retag moved the bytes to the new conversation");
+    }
+
+    // ---- the adopted ranges (item 2's adopt model): the engine's pool-owned VA whose DMA
+    //      registration the arena owns.  adopt_range records without registering; ensure_ahead's
+    //      range shapes put the registration AHEAD of need (off the step); is_backed is what the
+    //      growth path checks; note_registered/forget_registration keep the table honest against
+    //      the pool's own on-step cycle.
+    {
+        maya::gpu::fake::configure(fake_cfg(1, 0));
+        RejectBackend backend;
+        Ledger ledger(backend);
+        Recorder rec;
+        HostArenaConfig cfg;
+        cfg.chunk_bytes = CHUNK;
+        HostArena arena(&ledger, rec.ops, cfg);
+
+        const size_t RUN = 32 * MIB;
+        std::vector<uint8_t> run(CHUNK, 0);   // the pool's "array run": caller-owned, never freed by the arena
+        void* base = run.data();
+
+        check(!arena.is_backed(base, MIB), "an unadopted range is not backed");
+        arena.adopt_range(0, base, RUN);
+        check(!arena.is_backed(base, MIB), "adoption records the range WITHOUT registering it");
+        check(arena.adopted_registered(base) == 0, "nothing stands yet");
+
+        const uint64_t before = maya::gpu::fake::register_count();
+        check(arena.ensure_ahead(base, 16 * MIB) == HostArena::RangeEnsure::registered,
+              "ensure_ahead's range shape registers the run (the off-step registration)");
+        check(maya::gpu::fake::register_count() == before + 1, "exactly one registration");
+        check(arena.is_backed(base, 16 * MIB), "the covered prefix is backed");
+        check(!arena.is_backed(base, 17 * MIB), "past the covered prefix is not backed");
+        check(arena.ensure_ahead(base, 16 * MIB) == HostArena::RangeEnsure::already,
+              "asking again: already ahead, nothing done");
+        check(arena.ensure_ahead(base, RUN + MIB) == HostArena::RangeEnsure::refused,
+              "past the adopted extent: refused");
+
+        // growing the standing prefix: the cycle (the old registration goes, the superset comes)
+        const uint64_t before2 = maya::gpu::fake::register_count();
+        check(arena.ensure_ahead(base, RUN) == HostArena::RangeEnsure::registered,
+              "the range shape cycles a standing prefix to a superset");
+        check(maya::gpu::fake::register_count() == before2 + 1, "the cycle registered the superset once");
+        check(arena.is_backed(base, RUN), "the superset is backed");
+
+        // the pool's own on-step registration: note_registered follows (max), forget withdraws
+        arena.note_registered(base, 8 * MIB);
+        check(arena.adopted_registered(base) == RUN, "note_registered never lowers the prefix");
+        arena.note_registered(base, RUN);
+        check(arena.adopted_registered(base) == RUN, "note_registered raises it to the extent");
+        arena.forget_registration(base);
+        check(!arena.is_backed(base, MIB), "forget_registration withdraws the vouch (conservative)");
+        check(arena.adopted_registered(base) == 0, "and zeroes the recorded prefix");
+
+        // the grain shape (pieces mode): piece by piece, no standing registration touched
+        std::vector<uint8_t> run2(CHUNK, 0);
+        arena.adopt_range(0, run2.data(), RUN);
+        const uint64_t before3 = maya::gpu::fake::register_count();
+        check(arena.ensure_ahead(run2.data(), 4 * MIB, 1 * MIB) == HostArena::RangeEnsure::registered,
+              "the grain shape registers the uncovered pieces");
+        check(maya::gpu::fake::register_count() == before3 + 4, "one registration per piece");
+        check(arena.is_backed(run2.data(), 4 * MIB), "the grain-covered prefix is backed");
+        check(!arena.is_backed(run2.data(), 5 * MIB), "past it is not");
+        // a standing prefix grows piece by piece too (the pieces past it are new registrations)
+        const uint64_t before4 = maya::gpu::fake::register_count();
+        check(arena.ensure_ahead(run2.data(), 8 * MIB, 1 * MIB) == HostArena::RangeEnsure::registered,
+              "the grain shape grows a standing prefix piece by piece");
+        check(maya::gpu::fake::register_count() == before4 + 4, "four new pieces, no cycle");
+        check(arena.is_backed(run2.data(), 8 * MIB), "the grown prefix is backed");
+
+        // a refusal past the adopted extent is a no-op, and an unadopted pointer is refused
+        check(arena.ensure_ahead(run2.data(), RUN + 1, 0) == HostArena::RangeEnsure::refused,
+              "an ensure past the extent changes nothing");
+        int not_adopted = 0;
+        check(arena.ensure_ahead(&not_adopted, MIB) == HostArena::RangeEnsure::refused,
+              "an unadopted pointer is refused");
+    }
+
+    // ---- N1: alloc() serves node < 0 - the ops contract's "the allocator's choice"
+    {
+        maya::gpu::fake::configure(fake_cfg(2, 0));
+        RejectBackend backend;
+        Ledger ledger(backend);
+        Recorder rec;
+        HostArenaConfig cfg;
+        cfg.chunk_bytes = CHUNK;
+        HostArena arena(&ledger, rec.ops, cfg);
+        check(arena.ensure_ahead(0, 0) == 1 && arena.ensure_ahead(1, 0) == 1, "both nodes have chunks");
+        void* p = arena.alloc(4096, -1, 77);
+        check(p != nullptr, "N1: node < 0 is served (the allocator's choice, review N1)");
+        check(arena.conv_bytes(77) == 4096, "and charged to the conversation");
+        arena.release(p);
+        check(arena.conv_bytes(77) == 0, "release gives it back");
+    }
+
+    // ---- N2 + N3: past the cap on BOTH nodes, each node keeps its own ring, and a bounced
+    //      (pageable) sub-allocation is recorded under Where::host_pageable - the two CTX-3a
+    //      capacities stay apart in the ledger.
+    {
+        // cap 100 MiB, chunks 64 MiB: node 0's first chunk pins; every later chunk (node 1's first,
+        // then node 0's second) is refused -> both nodes bounce -> each gets its own 4 MiB ring
+        maya::gpu::fake::configure(fake_cfg(2, 100 * MIB));
+        RejectBackend backend;
+        Ledger ledger(backend);
+        Recorder rec;
+        HostArenaConfig cfg;
+        cfg.chunk_bytes = CHUNK;
+        cfg.bounce_ring_bytes = 4 * MIB;
+        HostArena arena(&ledger, rec.ops, cfg);
+
+        check(arena.ensure_ahead(0, 0) == 1, "node 0's first chunk pins (64 of 100 MiB)");
+        check(arena.ensure_ahead(1, 0) == 1, "node 1's refused chunk still joins the arena (pageable)");
+        check(arena.bouncing(), "past the cap the arena bounces");
+        check(arena.ensure_ahead(0, CHUNK) == 1, "node 0's second chunk is refused too (pageable)");
+        check(arena.registered_bytes(0) == CHUNK && arena.registered_bytes(1) == 0,
+              "the bound holds: only node 0's first chunk is pinned");
+        check(arena.bounce_ring_bytes() == 2 * 4 * MIB,
+              "N3: one bounce ring PER node that bounced (review N3)");
+        check(maya::gpu::fake::pinned_bytes() <= 100 * MIB, "the fake's pinned total never passes the cap");
+        check(rec.logs.size() == 1, "the bounce trade is still logged once");
+
+        // N2: node 1's chunk stayed pageable - its sub-allocation is recorded as host_pageable
+        const uint64_t page0 = ledger.bytes(Owner::kv, Where::host_pageable, 1);
+        const uint64_t pin0 = ledger.bytes(Owner::kv, Where::host_pinned, 1);
+        void* p = arena.alloc(CHUNK / 4, 1, 3);
+        check(p != nullptr, "growth sub-allocates from the bounced node");
+        check(ledger.bytes(Owner::kv, Where::host_pageable, 1) == page0 + CHUNK / 4,
+              "N2: the bounced sub-allocation is recorded under host_pageable (review N2)");
+        check(ledger.bytes(Owner::kv, Where::host_pinned, 1) == pin0,
+              "and NOT under host_pinned - the two capacities stay apart (CTX-3a)");
+        arena.release(p);
+        check(ledger.bytes(Owner::kv, Where::host_pageable, 1) == page0, "release un-records it");
+    }
+
+    // ---- N5: dedicated mode is enforced by the arena - ensure_ahead refuses (chunk shape), and
+    //      adoption IS the load-time registration (nothing is ever registered afterwards).
+    {
+        maya::gpu::fake::configure(fake_cfg(1, 0));
+        RejectBackend backend;
+        Ledger ledger(backend);
+        Recorder rec;
+        HostArenaConfig cfg;
+        cfg.chunk_bytes = CHUNK;
+        cfg.mode = HostArenaMode::dedicated;
+        HostArena arena(&ledger, rec.ops, cfg);
+
+        const uint64_t before = maya::gpu::fake::register_count();
+        check(arena.ensure_ahead(0, 0) == 0, "N5: dedicated mode refuses the chunk-shape ensure_ahead");
+        check(maya::gpu::fake::register_count() == before, "and registers nothing");
+        check(arena.ensure_all(0, 2 * CHUNK) == 2, "ensure_all still registers at load (MEM-11)");
+
+        std::vector<uint8_t> run(CHUNK, 0);
+        arena.adopt_range(0, run.data(), 16 * MIB);
+        check(maya::gpu::fake::register_count() == before + 3,
+              "dedicated adoption registers the whole range right here (the load-time moment)");
+        check(arena.is_backed(run.data(), 16 * MIB), "the adopted range is backed from load");
+        check(arena.ensure_ahead(run.data(), 8 * MIB) == HostArena::RangeEnsure::already,
+              "dedicated: a covered range answers already (nothing is registered afterwards)");
     }
 
     std::printf("host_arena_test: %d checks OK\n", checks);
