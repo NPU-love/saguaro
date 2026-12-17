@@ -1,0 +1,351 @@
+"""tools/test_tuning_tomls.py - the tuning/*.toml pins (PLAN-p6-tuning-tomls; ref/PLAN-migration.md
+P6 item 2; ARCH 4, 4.1; SPEC CFG-5; DECISIONS D-005, D-001, D-027).
+
+  * the schema check (tools/tuning_schema.py) is clean for all seven families of the plan's list,
+    and tuning/ carries exactly those seven files;
+  * the class tree: identical in all seven files (emitted from one data set), the CFG-5 25 classes
+    in the spec's order, the documented cut (nv.c61's fp16, CFG-5's own example) and the three
+    ARCH 4.1 adjusters - each equal to the compiled generator's data (tools/gen_tuning_table.py);
+    and the capability declarations pinned one by one against the sources they cite (dp4a.hpp's
+    6.1 note, gfx_arch.hpp's WMMA lists, ARCH 4.1's "sm_100 does not get wgmma_sm90a" and "RDNA4
+    does not get wmma_gfx11", ds4's "the indexer's int8 TC needs sm_75+", the tree's Metal and CPU
+    kernels);
+  * the policy values equal today's compiled defaults: answer_reserve_cells 32768 per family
+    (D-001) and recent_s 120.0 (D-027), in every family file AND in the committed compiled header
+    (the generator's data and the header's kAnswerReserve / kRecentS);
+  * the rows equal today's compiled defaults - the test RE-PARSES the cited C++ (engines/qfn/src/
+    core/nv_defaults.cpp, arch_defaults.cpp; src/ds4/ds4_arch_defaults.cpp), takes each table's
+    {"SAGUARO_*", "value"} pairs and its off switch, and compares them with the family file's
+    [[row]] values and off_switch; each row's cited source lines must cover the pairs they cite
+    (the igpu row's two ranges included); ds4's three cited tables must be empty, as the TOML
+    says; glm/ik2/hy4/ling/mm3 carry no rows and the tree carries no arch-default source for
+    them (their kernel choice is compile-time - nothing to move yet);
+  * the plan's "No behaviour change": nothing under src/, engines/, serve/ or include/ names a
+    tuning/<family>.toml - the engines don't read the files yet (P3's resolver and P6's items 3/6
+    consume them).
+
+CPU only, no engine, no GPU: python -m unittest tools.test_tuning_tomls -v
+"""
+from __future__ import annotations
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
+import gen_tuning_table as GT  # noqa: E402
+import tuning_schema as TS  # noqa: E402
+from test_gen_tuning_table import CFG5_CLASSES, header_pairs, header_scalars  # noqa: E402
+
+# PLAN-p6-tuning-tomls.md's family list - the files that must exist.
+PLAN_FAMILIES = ("qfn", "ds4", "glm", "ik2", "hy4", "ling", "mm3")
+
+# The families with no arch-default table today (kernel choice is compile-time): no rows, and no
+# source for one to have come from.
+NO_TABLE_FAMILIES = ("glm", "ik2", "hy4", "ling", "mm3")
+
+PAIR = re.compile(r'\{\s*"(SAGUARO_[A-Z0-9_]+)"\s*,\s*"(-?\d+)"\s*\}')
+
+
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def slice_between(text: str, start: str, end: str, what: str) -> str:
+    i = text.find(start)
+    assert i >= 0, f"the source carries no {what} (marker {start!r}) - it changed shape; re-derive the rows"
+    j = text.find(end, i + len(start))
+    assert j > i, f"the {what} slice has no end (marker {end!r})"
+    return text[i:j]
+
+
+def pairs_in(text: str) -> dict:
+    """The {"SAGUARO_*", "value"} pairs, name -> int (the C++ carries them as strings)."""
+    return {m.group(1): int(m.group(2)) for m in PAIR.finditer(text)}
+
+
+def line_of(text: str, pos: int) -> int:
+    return text.count("\n", 0, pos) + 1
+
+
+def cited_ranges(source: str) -> tuple:
+    """("path", [(lo, hi), ...]) from a row's "path:a-b[,c-d]" citation."""
+    path, ranges = source.rsplit(":", 1)
+    out = []
+    for part in ranges.split(","):
+        lo, _, hi = part.partition("-")
+        out.append((int(lo), int(hi or lo)))
+    return path, out
+
+
+# ---- qfn's cited tables: arch -> (file, start marker, end marker, what) ----
+
+QFN_SLICES = {
+    "sm_86": ("engines/qfn/src/core/nv_defaults.cpp",
+              "if (mj == 8 && mn == 6)", "} else if (mj == 7 && mn == 5)", "the sm_86 table"),
+    "sm_75": ("engines/qfn/src/core/nv_defaults.cpp",
+              "mj == 7 && mn == 5", "mj == 6 && mn == 0", "the sm_75 table"),
+    "sm_60": ("engines/qfn/src/core/nv_defaults.cpp",
+              "mj == 6 && mn == 0", "mj == 6 && mn == 1", "the sm_60 table"),
+    "sm_61": ("engines/qfn/src/core/nv_defaults.cpp",
+              "mj == 6 && mn == 1", "apply_nv_defaults", "the sm_61 table"),
+    "gfx1200/gfx1201": ("engines/qfn/src/core/arch_defaults.cpp",
+                        "gfx_arch_is_gfx12(gcn_arch)) {", "gfx_arch_is_gfx1151", "the gfx12 table"),
+    "gfx1151": ("engines/qfn/src/core/arch_defaults.cpp",
+                "gfx_arch_is_gfx1151(gcn_arch)) return t;", "igpu_prompt_defaults_arch",
+                "the gfx1151 table"),
+    "gfx1103": ("engines/qfn/src/core/arch_defaults.cpp",
+                "igpu_default_env(const char* gcn_arch, bool integrated)", "static void set_default",
+                "the integrated prompt set"),
+}
+
+# The row's off switch is not always read in the slice that holds the values: the integrated
+# prompt set's switch is read by igpu_prompt_set_enabled (arch_defaults.cpp:84-91, the row's
+# first cited range), the values by igpu_default_env (:105-124, the second).
+QFN_OFF_SLICES = {
+    "gfx1103": ("engines/qfn/src/core/arch_defaults.cpp",
+                "bool igpu_prompt_set_enabled", "bool igpu_uma_arena_default",
+                "the prompt-set enable rule"),
+}
+
+DS4_SLICES = {
+    "sm_61": ("src/ds4/ds4_arch_defaults.cpp",
+              "if (major == 6 && minor == 1)", "major == 7 && minor == 5", "the ds4 sm_61 branch"),
+    "sm_75": ("src/ds4/ds4_arch_defaults.cpp",
+              "major == 7 && minor == 5", "ds4_default_env(const char* gcn_arch)",
+              "the ds4 sm_75 branch"),
+    "gfx1200/gfx1201": ("src/ds4/ds4_arch_defaults.cpp",
+                        "ds4_default_env(const char* gcn_arch)", "apply_ds4_defaults(int",
+                        "the ds4 gfx12 branch"),
+}
+
+
+class SchemaTests(unittest.TestCase):
+    def test_check_all_clean(self):
+        for family, problems in TS.check_all().items():
+            self.assertEqual(problems, [], f"tuning/{family}.toml: {problems}")
+
+    def test_cli_exit_zero(self):
+        self.assertEqual(TS.main([]), 0)
+
+    def test_tuning_dir_holds_exactly_the_seven(self):
+        found = sorted(p.name for p in (ROOT / "tuning").glob("*.toml"))
+        self.assertEqual(found, sorted(f"{f}.toml" for f in PLAN_FAMILIES))
+
+    def test_families_are_a_subset_of_the_compiled_table_s(self):
+        # ARCH 17's compiled table carries eight families (ERNIE its own); the plan's item names
+        # seven.  The seven must be among the compiled table's (the report flags the eighth).
+        self.assertTrue(set(PLAN_FAMILIES) <= set(GT.FAMILIES))
+
+
+class ClassTreeTests(unittest.TestCase):
+    def setUp(self):
+        self.trees = {f: TS.load(f)["class"] for f in PLAN_FAMILIES}
+
+    def test_tree_identical_in_all_seven_files(self):
+        base = self.trees["qfn"]
+        for family, tree in self.trees.items():
+            self.assertEqual(tree, base, f"tuning/{family}.toml's class tree drifted from qfn's")
+
+    def test_classes_are_the_cfg5_set_in_order(self):
+        ids = [c["id"] for c in self.trees["qfn"]]
+        self.assertEqual(ids, list(CFG5_CLASSES))
+        self.assertEqual(ids, [cls for cls, _ in GT.ARCH_CLASSES])
+
+    def test_cuts_and_adjusters_match_the_generator(self):
+        tree = {c["id"]: c for c in self.trees["qfn"]}
+        cuts = tuple((c["id"], f) for c in self.trees["qfn"] for f in c["tuning_cut"])
+        self.assertEqual(cuts, GT.ARCH_CUTS)          # (nv.c61, fp16) - CFG-5's example
+        adjusters = tuple((c["id"], a) for c in self.trees["qfn"] for a in c["adjusters"])
+        self.assertEqual(adjusters, GT.ARCH_ADJUSTERS)  # ARCH 4.1's three
+
+    def test_sm61_cuts_fp16_from_its_parent(self):
+        c61 = next(c for c in self.trees["qfn"] if c["id"] == "nv.c61")
+        self.assertEqual(c61["tuning_parent"], "nv.c60")
+        self.assertEqual(c61["tuning_cut"], ["fp16"])   # CFG-5: sm_61 runs FP16 at 1/64 rate
+
+    def test_arch_specific_only_on_the_a_classes(self):
+        spec = sorted(c["id"] for c in self.trees["qfn"] if c["arch_specific"])
+        self.assertEqual(spec, ["nv.c100a", "nv.c90a"])  # CFG-5's `a` classes
+
+    def _caps(self, cls_id):
+        return next(c for c in self.trees["qfn"] if c["id"] == cls_id)["capabilities"]
+
+    def test_dp4a_from_sm61(self):
+        # dp4a.hpp:7 - "__dp4a, a byte-wise dot product, available from 6.1"; sm_60 takes the
+        # vmad fallback (dp4a.hpp:11-27), so nv.c60 declares it false and nv.c61 true.
+        self.assertFalse(self._caps("nv.c60")["dp4a"])
+        self.assertTrue(self._caps("nv.c61")["dp4a"])
+
+    def test_int8_tc_needs_sm75(self):
+        # ds4_arch_defaults.cpp:38-40 - "the indexer's int8 TC needs sm_75+ / gfx11+"
+        self.assertFalse(self._caps("nv.c70")["mma_i8"])
+        self.assertTrue(self._caps("nv.c75")["mma_i8"])
+
+    def test_sm100_gets_no_wgmma(self):
+        # ARCH 4.1:417 - "sm_100 does not get wgmma_sm90a" (declared false, never inherited)
+        self.assertTrue(self._caps("nv.c90a")["wgmma_sm90a"])
+        self.assertFalse(self._caps("nv.c100a")["wgmma_sm90a"])
+        self.assertTrue(self._caps("nv.c100a")["tcgen05_sm100a"])
+
+    def test_wmma_lists(self):
+        # gfx_arch.hpp:23-26 - the gfx11 WMMA targets (gfx1100..1103, 1150, 1151); :28-31 - the
+        # gfx12 targets (gfx1200/1201).  ARCH 4.1:418 - "RDNA4 does not get wmma_gfx11".
+        for cls in ("amd.rdna3", "amd.rdna35"):
+            self.assertTrue(self._caps(cls)["wmma_gfx11"], cls)
+        self.assertTrue(self._caps("amd.rdna4")["wmma_gfx12"])
+        self.assertFalse(self._caps("amd.rdna4")["wmma_gfx11"])
+        self.assertFalse(self._caps("amd.rdna2")["wmma_gfx11"])
+        self.assertFalse(self._caps("amd.gcn5")["wmma_gfx11"])
+
+    def test_mfma_on_cdna_only(self):
+        self.assertTrue(self._caps("amd.cdna")["mfma"])
+        for cls in ("amd.gcn5", "amd.rdna2", "amd.rdna3", "amd.rdna35", "amd.rdna4"):
+            self.assertFalse(self._caps(cls)["mfma"], cls)
+
+    def test_apple_simdgroup(self):
+        # The tree's Metal kernels use the simdgroup matrix ops unconditionally
+        # (engines/qfn/metal/kernels/mma.metal); the Mac serves QFN's Metal build (ARCH 17.1).
+        for cls in ("apple7", "apple8", "apple9"):
+            self.assertTrue(self._caps(cls)["simdgroup_mm"], cls)
+
+    def test_cpu_classes(self):
+        # VNNI's vpdpbusd is the byte-dot-product role dp4a plays (src/kernels/cpu/expert.cpp:474);
+        # ARM's dot product is the byte-dot instruction; i8mm's SMMLA the int8 matrix multiply.
+        for cls in ("x86.avx1", "x86.avx2", "x86.avx512"):
+            self.assertFalse(self._caps(cls)["dp4a"], cls)
+        self.assertTrue(self._caps("x86.avx512vnni")["dp4a"])
+        self.assertTrue(self._caps("arm.dotprod")["dp4a"])
+        self.assertTrue(self._caps("arm.i8mm")["mma_i8"])
+        self.assertFalse(self._caps("arm.neon")["dp4a"])
+
+    def test_every_class_declares_all_twelve(self):
+        for cls in self.trees["qfn"]:
+            self.assertEqual(sorted(cls["capabilities"]), sorted(TS.CAPS), cls["id"])
+
+
+class PolicyTests(unittest.TestCase):
+    def test_answer_reserve_and_recent_s_equal_the_compiled_defaults(self):
+        text = GT.OUT.read_text(encoding="utf-8")
+        header_reserve = dict(header_pairs(text, "kAnswerReserve"))
+        for family in PLAN_FAMILIES:
+            policy = TS.load(family)["policy"]
+            self.assertEqual(policy["answer_reserve_cells"], GT.ANSWER_RESERVE_CELLS, family)
+            self.assertEqual(policy["answer_reserve_cells"], 32768, family)   # D-001
+            self.assertEqual(header_reserve[family], 32768, family)
+            self.assertEqual(policy["recent_s"], GT.RECENT_S, family)
+            self.assertEqual(policy["recent_s"], 120.0, family)               # D-027
+        self.assertEqual(header_scalars(text).get("kRecentS"), 120.0)
+
+
+class QfnRowTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = {r["arch"]: r for r in TS.load("qfn")["row"]}
+
+    def test_seven_rows(self):
+        self.assertEqual(sorted(self.rows), sorted(QFN_SLICES))
+
+    def test_values_equal_the_cited_cpp(self):
+        for arch, (rel, start, end, what) in QFN_SLICES.items():
+            row = self.rows[arch]
+            text = read(rel)
+            sl = slice_between(text, start, end, what)
+            self.assertEqual(row["values"], pairs_in(sl),
+                             f"tuning/qfn.toml's {arch} row does not equal {what} ({rel})")
+            if arch in QFN_OFF_SLICES:
+                off_rel, off_start, off_end, off_what = QFN_OFF_SLICES[arch]
+                off_sl = slice_between(read(off_rel), off_start, off_end, off_what)
+            else:
+                off_sl, off_what = sl, what
+            self.assertIn(row["off_switch"], off_sl,
+                          f"{arch}: the row's off switch {row['off_switch']} is not in {off_what}")
+
+    def test_cited_source_lines_cover_the_pairs(self):
+        for arch, (rel, start, end, what) in QFN_SLICES.items():
+            row = self.rows[arch]
+            path, ranges = cited_ranges(row["source"])
+            self.assertEqual(path, rel, f"{arch}: the citation names {path}, the values live in {rel}")
+            text = read(rel)
+            # the row's pairs: find them inside the slice, locate each in the whole file
+            sl = slice_between(text, start, end, what)
+            base = text.find(sl)
+            self.assertGreaterEqual(base, 0)
+            for m in PAIR.finditer(sl):
+                ln = line_of(text, base + m.start())
+                self.assertTrue(any(lo <= ln <= hi for lo, hi in ranges),
+                                f"{arch}: the pair {m.group(1)} at {rel}:{ln} is outside the row's "
+                                f"citation {row['source']}")
+
+    def test_igpu_row_off_switch_lives_in_the_enable_rule(self):
+        row = self.rows["gfx1103"]
+        text = read("engines/qfn/src/core/arch_defaults.cpp")
+        sl = slice_between(text, "bool igpu_prompt_set_enabled", "bool igpu_uma_arena_default",
+                           "the prompt-set enable rule")
+        self.assertIn(row["off_switch"], sl)
+        self.assertEqual(row["when"], "integrated, not windows")
+
+
+class Ds4RowTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = {r["arch"]: r for r in TS.load("ds4")["row"]}
+
+    def test_three_rows(self):
+        self.assertEqual(sorted(self.rows), sorted(DS4_SLICES))
+
+    def test_cited_tables_are_empty_and_the_off_switches_are_cited(self):
+        for arch, (rel, start, end, what) in DS4_SLICES.items():
+            row = self.rows[arch]
+            text = read(rel)
+            sl = slice_between(text, start, end, what)
+            self.assertEqual(pairs_in(sl), {}, f"{arch}: {what} is not empty - re-derive the row")
+            self.assertEqual(row["values"], {})
+            self.assertIn(row["off_switch"], sl,
+                          f"{arch}: the off switch {row['off_switch']} is not in {what}")
+            path, ranges = cited_ranges(row["source"])
+            self.assertEqual(path, rel)
+            self.assertTrue(any(lo <= line_of(text, text.find(sl)) <= hi for lo, hi in ranges),
+                            f"{arch}: the citation {row['source']} does not cover {what}")
+
+
+class NoTableFamilyTests(unittest.TestCase):
+    def test_no_rows(self):
+        for family in NO_TABLE_FAMILIES:
+            self.assertEqual(TS.load(family).get("row", []), [], family)
+
+    def test_no_arch_default_source_exists_for_them(self):
+        # Nothing to move: no <family>-specific defaults source in src/ or engines/ (the kernel
+        # choice is compile-time).  qfn and ds4's sources are named by their own rows.
+        for family in NO_TABLE_FAMILIES:
+            hits = [p for p in (ROOT / "src").rglob(f"*{family}*default*")]
+            hits += [p for p in (ROOT / "engines").rglob(f"*{family}*default*")]
+            self.assertEqual(hits, [], f"an arch-default source for {family} appeared - move its values")
+
+
+class NoBehaviourChangeTests(unittest.TestCase):
+    def test_nothing_under_src_engines_serve_include_names_the_files(self):
+        needles = [f"tuning/{f}.toml".encode() for f in PLAN_FAMILIES]
+        hits = set()
+        for tree in ("src", "engines", "serve", "include"):
+            for p in (ROOT / tree).rglob("*"):
+                if not p.is_file() or p.suffix not in {".c", ".cc", ".cpp", ".cu", ".cuh", ".h",
+                                                       ".hpp", ".py", ".inc", ".mm", ".m",
+                                                       ".toml", ".json", ".md"}:
+                    continue
+                if "third_party" in p.parts:
+                    continue
+                try:
+                    blob = p.read_bytes()
+                except OSError:
+                    continue
+                if any(n in blob for n in needles):
+                    hits.add(str(p.relative_to(ROOT)))
+        self.assertEqual(hits, set(),
+                         "a file outside tuning/ and tools/ names a tuning family file - the plan's "
+                         "'No behaviour change' is broken until P3/P6 wire them on purpose")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2, argv=[sys.argv[0]] + sys.argv[1:])
