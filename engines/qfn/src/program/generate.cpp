@@ -65,6 +65,8 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/core/kv_elastic_vram.hpp"   // PLAN-kv-elastic-vram: the resident K/V as the elastic pool's lowest-priority borrower
 #include "strata/core/kv_ctx_guarantee.hpp"  // paul-kv-180k (CTX-3): the configured context's K/V guaranteed at load
 #include "strata/core/settings_file.hpp"   // P3 (p3-engine-settings; CFG-1, CTX-7): --settings-file's reader
+#include "overrides.hpp"   // PLAN-p3-conv-owned-kv item 2: SAGUARO_OVERRIDE's gates (CFG-2/CFG-3) - the one sanctioned read of the name
+#include "slot_binding.hpp"   // PLAN-p3-conv-owned-kv item 2: the K/V binding's verdict (PERF-7) + the binding=copy|remap override
 #include "strata/core/coupled_draft.hpp"
 #include "strata/core/expert_source.hpp"
 #include "strata/core/foresight_swap.hpp"
@@ -3852,6 +3854,20 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    // PLAN-p3-conv-owned-kv item 2 (CFG-2/CFG-3, PERF-7, ARCH 5.5): SAGUARO_OVERRIDE - registered, expiring
+    // test overrides, printed at start, refused in production configs.  A --settings-file load IS the
+    // production one (the server validates the model config's settings block before it spawns the engine,
+    // CFG-1), so a standalone run is the test context the override exists for.  The K/V binding's arm for
+    // this load is named beside them: remap where the probe's verdict says so (a conversation's own chunks
+    // bound into the row's fixed window at admission and resume, never inside a step), the device copy
+    // elsewhere - and `binding=copy|remap` moves it for CB1's A/B in one load.
+    strata::program::slot_binding::register_binding();
+    const strata::program::overrides::Parsed start_overrides =
+        strata::program::overrides::load_from_env(STRATA_VERSION, !o.settings_file.empty());
+    for (const std::string& line : strata::program::overrides::registry().start_lines(start_overrides))
+        std::fprintf(stderr, "saguaro generate: %s\n", line.c_str());
+    for (const std::string& line : strata::program::slot_binding::start_lines(start_overrides))
+        std::fprintf(stderr, "saguaro generate: %s\n", line.c_str());
     // PLAN-p1-stdout-swap: serve's first act - the protocol fd is the real stdout's dup, and fd 1 goes to stderr,
     // so a stray printf from here on (or from linked code) cannot corrupt a line the server reads.  (--version and
     // --families above return before this: they print to fd 1 as they always did - the writer's pre-init fallback.)

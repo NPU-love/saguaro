@@ -346,6 +346,17 @@ if(SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(conv_chunks_test src/program/conv_chunks_test.cpp src/program/conv_chunks.cpp)
   target_include_directories(conv_chunks_test PRIVATE include)
   add_test(NAME conv_chunks_test COMMAND conv_chunks_test)
+  # PLAN-p3-conv-owned-kv item 2: SAGUARO_OVERRIDE's gates (CFG-3: registered names only, each with an
+  # expiry, printed at start, none in production configs) and the K/V binding's verdict (PERF-7: remap only
+  # where the probe's verdict says so; the binding=copy|remap override moves it for CB1's A/B, CFG-4) and
+  # the VmmWindow adapter's forwarding.  Pure host logic, no GPU, no CUDA (the conv_chunks_test pattern)
+  add_executable(overrides_test src/program/overrides_test.cpp src/program/overrides.cpp)
+  target_include_directories(overrides_test PRIVATE include)
+  add_test(NAME overrides_test COMMAND overrides_test)
+  add_executable(slot_binding_test src/program/slot_binding_test.cpp src/program/slot_binding.cpp
+                 src/program/overrides.cpp)
+  target_include_directories(slot_binding_test PRIVATE include)
+  add_test(NAME slot_binding_test COMMAND slot_binding_test)
   # P124e (round 10): the give-way crossing guard SAGUARO_DEBUG_SLOT_GUARD (header-only, CPU)
   add_executable(slot_give_guard_test src/core/slot_give_guard_test.cpp)
   target_include_directories(slot_give_guard_test PRIVATE include)
@@ -1011,7 +1022,9 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
     src/core/conversation_snapshot.cpp src/core/conversation_state.cpp src/core/conversation_memory.cpp src/core/peer_experts.cpp
     src/core/arch_defaults.cpp src/core/nv_defaults.cpp src/core/vmm.cpp src/core/devnotes.cpp src/core/conversation_file.cpp src/core/session_dir.cpp
     src/core/session_log.cpp
-    src/program/conv_chunks.cpp)   # PLAN-p3-conv-owned-kv: the conversation's own K/V chunks (Ledger-charged, CUDA-free; the engine's slot binding uses it)
+    src/program/conv_chunks.cpp   # PLAN-p3-conv-owned-kv: the conversation's own K/V chunks (Ledger-charged, CUDA-free; the engine's slot binding uses it)
+    src/program/overrides.cpp     # PLAN-p3-conv-owned-kv item 2: SAGUARO_OVERRIDE's gates (CFG-2/CFG-3), CUDA-free
+    src/program/slot_binding.cpp) # PLAN-p3-conv-owned-kv item 2: the K/V binding's verdict (PERF-7) + the binding override, CUDA-free
   target_include_directories(strata_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(strata_engine PUBLIC strata_core strata_kernels strata_kernels_cpu ${_strata_gpu_runtime_target})
   if(SAGUARO_BUILD_TESTS AND SAGUARO_ENABLE_CUDA AND NOT SAGUARO_HIP_GFX906)
