@@ -180,6 +180,7 @@ engines/qfn/src/core/expert_source.cpp	SAGUARO_VERIFY_ARENA
 engines/qfn/src/core/expert_source.cpp	SAGUARO_VERIFY_COMPLEMENT
 engines/qfn/src/core/expert_source.cpp	SAGUARO_VERIFY_DEVICE_PLAN
 engines/qfn/src/core/layer.cpp	SAGUARO_HOST_GROW_RESERVE_MIB
+engines/qfn/src/core/layer.cpp	SAGUARO_KV_HOST_ARENA
 engines/qfn/src/core/layer.cpp	SAGUARO_KV_HOST_ELASTIC
 engines/qfn/src/core/layer.cpp	SAGUARO_KV_HOST_MIB
 engines/qfn/src/core/layer.cpp	SAGUARO_KV_HOST_REGISTER
@@ -724,6 +725,7 @@ engines/qfn/src/program/generate.cpp	SAGUARO_LOOKAHEAD_K
 engines/qfn/src/program/generate.cpp	SAGUARO_LOOKAHEAD_STATS
 engines/qfn/src/program/generate.cpp	SAGUARO_LOOKUP_CHAIN_FIXED
 engines/qfn/src/program/generate.cpp	SAGUARO_MEMORY_LIMIT_MIB
+engines/qfn/src/program/generate.cpp	SAGUARO_METAL_KEEP_FREE_GB
 engines/qfn/src/program/generate.cpp	SAGUARO_MTP_DRAFT_PASSES
 engines/qfn/src/program/generate.cpp	SAGUARO_MTP_FULL_HEAD
 engines/qfn/src/program/generate.cpp	SAGUARO_MTP_STAGE0
@@ -885,6 +887,7 @@ engines/qfn/src/program/generate.cpp	SAGUARO_WMMA_GEMM
 engines/qfn/src/program/generate.cpp	SAGUARO_XCACHE_VERIFY
 engines/qfn/src/program/generate.cpp	SAGUARO_YARN_ELASTIC
 engines/qfn/src/program/generate.cpp	SAGUARO_YARN_ELASTIC_THR
+engines/qfn/src/program/overrides.cpp	SAGUARO_OVERRIDE
 engines/qfn/strata_control/presets.py	SAGUARO_PRESET_DIR
 engines/qfn/strata_control/profiles.py	SAGUARO_PROFILE_DIR
 engines/qfn/tests/core/expert_layout_test.cpp	SAGUARO_FILE_RELEASE
