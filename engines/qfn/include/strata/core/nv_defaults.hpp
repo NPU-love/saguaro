@@ -16,8 +16,10 @@
 //       (members dropped with NAME=0).
 //   SAGUARO_SM61_DEFAULTS=0  turns the sm_61 table off (Pascal GP102: Tesla P40, GTX 10).  The table holds the switches
 //       measured on a P40 - SAGUARO_PATTN_SM60 and SAGUARO_DENSE_F32 - plus the staged / decode-once expert family
-//       (SAGUARO_KQ_SPLIT, SAGUARO_EXPERT_V2K, SAGUARO_SM75_Q8ROWS1); the P40 sweep (tools/card_tests/p40_sweep.sh)
-//       measures the further candidates into it and the start-up line names what was set.
+//       (SAGUARO_KQ_SPLIT, SAGUARO_EXPERT_V2K; the sm_75 table's third expert row SAGUARO_SM75_Q8ROWS1 left this
+//       table in 1.3.11 - the P40 Q8_0 A/B has it off at +1.1 to +3.3 % writing - and is opt-in on sm_6x again);
+//       the P40 sweep (tools/card_tests/p40_sweep.sh) measures the further candidates into it and the start-up line
+//       names what was set.
 //
 // A switch the user set (to anything, including 0) is never overridden.  Applied once at start, before any engine code reads its
 // switches; the table is used only when every visible CUDA device has the same compute capability.
