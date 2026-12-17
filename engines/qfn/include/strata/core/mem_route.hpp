@@ -108,7 +108,7 @@ inline Table table() { return ledger().table(); }
 // is recorded as Owner::other. The stack is thread-local: a conversation's own thread tags its own bytes.
 class Scope {
 public:
-    Scope(Owner owner, int dev = kNoDevice, ConvId conv = kNoConv) : tag_(owner, conv, dev) {
+    Scope(Owner owner, int dev = kNoDevice, ConvId conv = kNoConv) : tag_{owner, conv, dev} {   // braces: Tag is an aggregate, and C++17 (a few qfn test targets) has no parenthesized aggregate init
         stack().push_back(this);
     }
     ~Scope() { stack().pop_back(); }
