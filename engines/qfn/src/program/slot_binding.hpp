@@ -49,8 +49,9 @@ void register_binding();
 Mode choice(const overrides::Parsed& p, Backend b = host_backend(), Os o = host_os());
 
 /// The load lines (ARCH 5.5's "the load line names the choice", at backend granularity until the remap arm
-/// lands its per-device VMM check): one line naming the choice, the row it stands on, and the override when
-/// it moved the choice.
+/// lands its per-device VMM check): one line naming the choice, the row it stands on, the override when it
+/// moved the choice, and - while the remap arm's bind sites are unwired (the plan's amendment, 2-wiring) -
+/// that the device copy still moves every byte, so a remap verdict promises nothing the build does not keep.
 std::vector<std::string> start_lines(const overrides::Parsed& p, Backend b = host_backend(), Os o = host_os());
 
 }  // namespace strata::program::slot_binding

@@ -125,13 +125,20 @@ int main() {
         check(contains(lines[0], "K/V binding: remap") && contains(lines[0], "CUDA"),
               "the line names the choice and the backend");
         check(contains(lines[0], "PERF-7"), "the line carries the row's reason");
+        check(contains(lines[0], "the remap arm's bind sites are not wired yet"),
+              "the remap line says the bind sites are pending (the arm is closed: REVIEW N1)");
         lines = start_lines(none, Backend::kMetal, Os::kLinux);
         check(contains(lines[0], "K/V binding: copy") && contains(lines[0], "Metal"), "the Metal line names copy");
+        check(!contains(lines[0], "not wired yet"), "a copy line needs no pending note");
         const overrides::Parsed copy = overrides::registry().check("binding=copy", "0.1.49.2", false);
         lines = start_lines(copy, Backend::kCuda, Os::kLinux);
         check(lines.size() == 1 && contains(lines[0], "K/V binding: copy"), "the override's line names the moved choice");
         check(contains(lines[0], "SAGUARO_OVERRIDE binding=copy"), "the line names the override");
         check(contains(lines[0], "the verdict for CUDA on Linux is remap"), "and the verdict it moved from");
+        const overrides::Parsed remap = overrides::registry().check("binding=remap", "0.1.49.2", false);
+        lines = start_lines(remap, Backend::kMetal, Os::kLinux);
+        check(contains(lines[0], "K/V binding: remap") && contains(lines[0], "not wired yet"),
+              "an override that moves the choice to remap carries the pending note too");
         check(start_lines(none).size() == 1, "the default-argument call (this build's backend/OS) gives one line");
     }
 

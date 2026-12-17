@@ -3860,7 +3860,8 @@ int main(int argc, char** argv) {
     // CFG-1), so a standalone run is the test context the override exists for.  The K/V binding's arm for
     // this load is named beside them: remap where the probe's verdict says so (a conversation's own chunks
     // bound into the row's fixed window at admission and resume, never inside a step), the device copy
-    // elsewhere - and `binding=copy|remap` moves it for CB1's A/B in one load.
+    // elsewhere - and `binding=copy|remap` moves it for CB1's A/B in one load.  The bind sites are not wired
+    // yet (the plan's amendment, 2-wiring): the line says so, and the device copy moves every byte.
     strata::program::slot_binding::register_binding();
     const strata::program::overrides::Parsed start_overrides =
         strata::program::overrides::load_from_env(STRATA_VERSION, !o.settings_file.empty());

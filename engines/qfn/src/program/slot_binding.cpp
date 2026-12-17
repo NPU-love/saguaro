@@ -110,6 +110,10 @@ std::vector<std::string> start_lines(const overrides::Parsed& p, Backend b, Os o
         if (o != Os::kOther || b != Backend::kMetal) line += std::string(" on ") + os_name(o);
         line += std::string(": ") + verdict_why(b, o);
     }
+    // REVIEW N1: while the remap arm's bind sites are unwired (PLAN-p3-conv-owned-kv's amendment, 2-wiring),
+    // a remap choice is a verdict, not a mover - say so, so the line promises nothing the build does not keep.
+    if (m == Mode::kRemap)
+        line += "; the remap arm's bind sites are not wired yet (2-wiring): the device copy moves every byte";
     return {line};
 }
 
