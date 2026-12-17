@@ -101,7 +101,8 @@ def rank0_may_run(waiting_ranks, busy: bool, idle_for_s: float, grace_s: float |
     the environment's grace (a test's fake clock); None reads SAGUARO_PRIORITY_IDLE_S."""
     if busy:
         return False
-    if any(r is not None and r > RANK_MIN for r in waiting_ranks):
+    # a waiter with no rank counts at the default 5 (rank >= 1): it holds the rank-0 one, as any rank >= 1 does
+    if any((RANK_DEFAULT if r is None else r) > RANK_MIN for r in waiting_ranks):
         return False
     grace = idle_grace_s() if grace_s is None else grace_s
     return idle_for_s >= grace
