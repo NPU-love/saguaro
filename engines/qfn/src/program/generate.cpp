@@ -8200,14 +8200,15 @@ int main(int argc, char** argv) {
                          (long long) o.max_context, strata::core::guaranteed_line(r).c_str());
             if (o.serve) strata::platform::protocol_printf("INFO over_allocated=0\n");
         } else if (r.forced) {
-            // p3-force (CTX-7, OBS-3, OBS-4): the FORCED load - one FORCED line (the guarantee, the configured
-            // context, the shortfall per line) and the INFO facts the server turns into /metrics' saguaro_forced
-            // and saguaro_forced_shortfall_bytes{where} and /health's forced.  The load GOES ON: request time is
+            // p3-force (CTX-7, OBS-3, OBS-4): the FORCED load - the plan table, whose foot carries the ONE
+            // FORCED line (the guarantee, the configured context, the shortfall per line: to_string appends
+            // forced_line when r.forced - M1/REVIEW-RESULT: the standalone print here said the line twice)
+            // and the INFO facts the server turns into /metrics' saguaro_forced and
+            // saguaro_forced_shortfall_bytes{where} and /health's forced.  The load GOES ON: request time is
             // unchanged, nothing within max_context is refused, and a conversation whose growth outruns the
             // guarantee uses the pause/wait path (it may stall).  The load runs shared whatever the config said
             // (D-020: a forced config cannot lock the bytes a dedicated promise locks - runs_shared's rule).
             std::fprintf(stderr, "saguaro generate: %s", saguaro::mem::to_string(r).c_str());
-            std::fprintf(stderr, "saguaro generate: %s\n", saguaro::mem::forced_line(r).c_str());
             if (o.settings.memory_mode == "dedicated")   // the downgrade runs_shared states (D-020)
                 std::fprintf(stderr, "saguaro generate: note: the forced load runs shared - memory_mode dedicated "
                                      "is downgraded for this load (D-020: a forced config cannot lock the bytes a "
