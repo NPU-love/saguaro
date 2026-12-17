@@ -45,6 +45,7 @@ if str(ROOT) not in sys.path:
 
 from serve import wire  # noqa: E402
 from serve.wire import handshake  # noqa: E402
+from tools.wire import record_replay  # noqa: E402
 
 VALUE = {"i32": 5, "i64": -7, "u16": 65535, "u32": 4294967295, "f64": 1.5, "bool": True,
          "str": "fuzz \u00e9 \"\\", "tokens": [1, -2, 3], "ints": [4, 5],
@@ -141,6 +142,13 @@ def main(argv=None) -> int:
     # must be exercised beside its refusal path, not just frames a mutation has mangled.
     corpus.append(("hello", handshake.engine_hello("qfn", "1.4.2-rc1", "fuzz", {"images": True})))
     corpus.append(("hello_ack", handshake.hello_ack({"max_context": 32768})))
+    # The recorded real exchange (PLAN-p5-fuzz-replay item 2's fixture, wire/fixtures/
+    # replay-exchange.frames): the handshake's two stages, a TOKEN frame and an error frame - the
+    # corpus is seeded from the real frames the replay tests pin, not only from schema samples a
+    # mutation has to mangle.  exchange_frames() is the fixture's own source (the sync test in
+    # serve/test_wire_replay.py holds the two together), so the corpus never drifts from it.
+    for (name, frame) in record_replay.exchange_frames():
+        corpus.append((name, frame))
     decoded = 0
     it = 0
     while a.iterations is None or it < a.iterations:

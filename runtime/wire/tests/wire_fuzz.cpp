@@ -132,6 +132,7 @@ std::vector<uint8_t> mutate(Rng& rng, const std::vector<uint8_t>& in) {
 }
 
 Value vi(int64_t v) { Value x; x.t = Value::T::Int; x.i = v; return x; }
+Value vd(double v) { Value x; x.t = Value::T::Real; x.d = v; return x; }
 Value vs(const std::string& v) { Value x; x.t = Value::T::Str; x.s = v; return x; }
 Value vb(bool v) { Value x; x.t = Value::T::Bool; x.b = v; return x; }
 
@@ -152,16 +153,19 @@ int main(int argc, char** argv) {
     const long long iters = argc > 2 ? std::strtoll(argv[2], nullptr, 10) : 20000;
     Rng rng(seed);
 
-    // The corpus: real frames - the handshake library's two stages (the real proto + schema hash),
-    // TOKEN frames (solo + batch), an error frame - so the accept path is exercised beside the
-    // refusal path, not just frames a mutation has mangled.
+    // The corpus: real frames - the recorded exchange tools/wire/record_replay.py pins (the
+    // handshake library's two stages with the real proto + schema hash, a TOKEN frame, an error
+    // frame) plus a batch TOKEN - so the accept path is exercised beside the refusal path, not just
+    // frames a mutation has mangled.
     std::vector<std::vector<uint8_t>> corpus;
-    corpus.push_back(engine_hello("qfn", "1.4.2", "fuzz",
-                                  {{"images", vb(true)}, {"drafters", vi(2)}}));
-    corpus.push_back(hello_ack({{"max_context", vi(32768)}, {"memory_mode", vs("shared")}}));
+    corpus.push_back(engine_hello("qfn", "1.4.2-rc1", "stamp-42",
+                                  {{"images", vb(true)}, {"layer_pause", vb(true)},
+                                   {"kv_host_tier", vb(false)}, {"drafters", vi(2)}}));
+    corpus.push_back(hello_ack({{"max_context", vi(32768)}, {"memory_mode", vs("shared")},
+                                {"turbo", vb(false)}, {"sample_temp", vd(0.7)}}));
     Token t;
     t.req = 305419896u;
-    t.tokens = {1, -2, 3};
+    t.tokens = {10653, 450, 923};
     t.flags = 0;
     corpus.push_back(encode_token(t));
     BatchToken b;
