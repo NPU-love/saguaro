@@ -584,6 +584,7 @@ struct Bench {
         CK(cudaStreamCreateWithFlags(&busy, cudaStreamNonBlocking));
         uint32_t* done = nullptr;
         CK(cudaMalloc((void**) &done, 4));
+        CK(cudaMemset(done, 0, 4));   // (so a busy kernel that never ran reads as "not done", not as luck)
         // the spin target in busy_tick()'s units: CUDA core-clock ticks from the device's clock rate, HIP
         // wall-clock ticks (10 ns each - the busy window is nanoseconds on AMD, not core clocks)
         unsigned long long ticks = 0;
@@ -650,6 +651,14 @@ struct Bench {
             release_handles(handles);
         }
         CK(cudaStreamSynchronize(busy));
+        uint32_t done_host = 0;   // (N3: the DONE word is now read - a kernel that never ran shows here)
+        CK(cudaMemcpy(&done_host, done, 4, cudaMemcpyDeviceToHost));
+        if (done_host != 0xC0FFEEu) {
+            std::fprintf(stderr, "item 2: the busy kernel's DONE word is %u, not 0xC0FFEE - the busy window "
+                                 "may be empty; item 2's figures are not contention figures\n",
+                         done_host);
+            add("2", "busy_kernel", "done", 0, "DONE word missing - the busy kernel may not have run");
+        }
         std::vector<double> busy_ms;
         for (int i = 0; i < NB; ++i) {
             float ms = 0;
@@ -1155,8 +1164,11 @@ static int selftest(const Options& opt) {
     std::vector<uint64_t> handles(n, 0);
     for (size_t i = 0; i < n; ++i) {
         const int rc = vmm_create(dev, q.gran, &handles[i]);
-        if (rc != 0) {
+        if (rc != 0) {   // (N2: the handles made so far and the reservation go back - P3's lift into the
+                         // engine's binding probe must not leak on a failed probe)
             std::printf("self-test FAIL: create refused: %s\n", vmm_err(rc));
+            for (size_t j = 0; j < i; ++j) vmm_release(handles[j]);
+            vmm_addr_free(win, bytes);
             return 1;
         }
     }
