@@ -83,7 +83,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import ds4_vision, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mm3_vision, model_api, model_pull, models, savings, turbo_live, turn_record  # noqa: E402
+from serve import ds4_vision, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, savings, turbo_live, turn_record  # noqa: E402
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -6635,7 +6635,10 @@ class Service:
         engine = {"model": self.model, "model_label": self.model_label, "max_context": self.engine.max_context,
                   "model_name_pretty": self.model_name_pretty, "model_quant": self.model_quant,
                   "images": self.vision is not None,
-                  **dict(getattr(self.engine, "info", {}) or {}), "saguaro_version": SAGUARO_VERSION,
+                  # (the engine's INFO facts - minus the ledger's raw report line (P2 item 5): it rides the
+                  #  structured "mem" section below, never twice)
+                  **{k: v for k, v in (getattr(self.engine, "info", {}) or {}).items() if k != "mem"},
+                  "saguaro_version": SAGUARO_VERSION,
                   "trained_context": self.trained_context,
                   **({"dspark": self.dspark} if self.dspark is not None else {})}
         # the drafters on (empty: drafting is off): the Monitor's Speculation says "off", or the draft acceptance
@@ -6658,6 +6661,8 @@ class Service:
         hw = dict(tel["now"])
         cards = hw.pop("vram", None)                      # (each card's processes: for the GPU map only)
         return {"engine": engine, "live": live, "tiers": tiers, "gpu_map": self._gpu_map(cards),
+                "mem": mem_ledger.section(getattr(self.engine, "info", None)),   # (P2 item 5: the ledger per owner;
+                #  None until the engine reports - every build before the ledger's says nothing)
                 "context": self._engine_context(convs),   # (the engine's Context panel: PLAN-context-panel)
                 "requests": hist[::-1][:None if all_requests else 12],
                 "requests_kept": len(hist), "totals": totals, "loop_guard": guard, "hardware": hw,
@@ -6784,8 +6789,18 @@ class Service:
                       "max_bytes", "ttl_s", "records", "running", "queued", "event_bytes", "readers"}
             rows += [(f"maya:responses_{category}_{key}", "gauge" if key in gauges else "counter",
                       f"Responses {category} {key}", value) for key, value in values.items()]
-        return "".join(f"# HELP {name} {help_}\n# TYPE {name} {kind}\n{name} {value}\n"
-                       for name, kind, help_, value in rows)
+        # P2 item 5 (OBS-3): the engine's ledger per owner per device - saguaro_mem_bytes (ARCH 13's
+        # saguaro_mem_bytes{dev,node,owner}; the plan's name for now, the node label with the host reports).  One
+        # HELP/TYPE block for the name, then one sample per owner per device; absent when the engine reports
+        # nothing (every build before the ledger's).
+        mem_rows = mem_ledger.prom_rows(mem_ledger.section(getattr(self.engine, "info", None)))
+        out = "".join(f"# HELP {name} {help_}\n# TYPE {name} {kind}\n{name} {value}\n"
+                      for name, kind, help_, value in rows)
+        if mem_rows:
+            out += ("# HELP saguaro_mem_bytes Bytes the engine's memory ledger holds for an owner on a device "
+                    "(the load line's table, in bytes)\n# TYPE saguaro_mem_bytes gauge\n")
+            out += "".join(f"{sample} {value}\n" for sample, value in mem_rows)
+        return out
 
     def v1_status(self) -> dict:
         """GET /v1/status: what this server is and does, for a client that would rather ask than guess (a front-end
@@ -12332,6 +12347,11 @@ def _qfn_engine_class():
             self.vram = []                               # the engine's start-up "VRAM dev=..." lines (gpu_map.parse)
             self.vlen_lines: queue.Queue = queue.Queue()  # the VLEND / VRECLAIM answers (see _pump), kept from lines
             super().__init__(*a, **kw)
+            # P2 item 5: the engine's ledger report rides the INFO lines the driver already parses (its ready loop
+            # and pump, serve/qfn_engine.py - no driver change); this is the one load print (OBS-4), once per
+            # start: __init__ is what every load path ends in (the first start, a restart after death, a context
+            # reload), and an engine that says nothing prints nothing
+            mem_ledger.say_load_table(self)
 
         def _as_death(self, e):
             """A death the QFN driver raised as its own class (serve/qfn_engine.py) as this server's EngineDied:
