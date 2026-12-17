@@ -324,6 +324,13 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_reconcile_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_reconcile_test PRIVATE maya_warnings)
   add_test(NAME mem_reconcile_test COMMAND mem_reconcile_test)
+  # p3-binding-probe: the K/V binding probe's selection logic (PLAN-p3-binding-probe step 1; ARCH 5.5, PERF-7,
+  # D-025, Q11): choose()'s truth table + the compiled per-backend/OS verdict table on CPU - pure, no GPU, no CUDA
+  # (runtime/mem/tests/binding_test.cpp includes only saguaro/mem/binding.hpp)
+  add_executable(mem_binding_test runtime/mem/tests/binding_test.cpp)
+  target_include_directories(mem_binding_test PRIVATE runtime/mem/include)
+  target_link_libraries(mem_binding_test PRIVATE maya_warnings)
+  add_test(NAME mem_binding_test COMMAND mem_binding_test)
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)
