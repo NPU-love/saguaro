@@ -4,10 +4,10 @@
 // (src/gpu/fake/compat first on the include path), so the very 10-iteration map/checksum/unmap loop the load runs on
 // a card runs on CPU against the fake's capacity-accounted VMM - no GPU, no CUDA toolkit. The fake answers
 // CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED with 1, so vmm_available() is true and the probe's VMM
-// condition holds; the verdict table is unmeasured (P2.5 pending), so binding_probe() lands on pointer_table without
-// running the self-test - both pinned below. The pin's failure path is pinned too (REVIEW-RESULT nit 3): the fake
-// has one device and its set_device refuses device 1, so the self-test on device 1 must fail fast, naming the
-// pin, and run no cycle.
+// condition holds; the verdict table ships Unknown (the manager fills it from REPORT-vmm-remap.md after CB0), so
+// binding_probe() lands on pointer_table without running the self-test - both pinned below. The pin's failure path
+// is pinned too (REVIEW-RESULT nit 3): the fake has one device and its set_device refuses device 1, so the
+// self-test on device 1 must fail fast, naming the pin, and run no cycle.
 #include "saguaro/mem/binding_selftest.hpp"
 
 #include "gpu_fake.hpp"
@@ -69,7 +69,7 @@ int main() {
         ++fails;
     }
 
-    // ---- the probe on the fake: VMM is supported, but the verdict is unmeasured (P2.5 pending), so the binding is
+    // ---- the probe on the fake: VMM is supported, but the verdict is Unknown (P2.5 pending), so the binding is
     // pointer_table (cuda/linux has the path) and the self-test was not run (selftest_ok stays true).
     const saguaro::mem::BindingProbe probe = saguaro::mem::binding_probe(0);
     if (!probe.facts.vmm_supported) {
@@ -80,17 +80,18 @@ int main() {
         std::fprintf(stderr, "FAIL %s: the fake build should read as cuda/linux\n", fake_name);
         ++fails;
     }
-    if (probe.verdict != saguaro::mem::RemapVerdict::unmeasured) {
-        std::fprintf(stderr, "FAIL %s: the verdict table should be unmeasured until P2.5 lands\n", fake_name);
+    if (probe.verdict != saguaro::mem::RemapVerdict::unknown) {
+        std::fprintf(stderr, "FAIL %s: the verdict table should ship Unknown until the manager fills it after CB0\n",
+                     fake_name);
         ++fails;
     }
     if (probe.binding != saguaro::mem::Binding::pointer_table) {
-        std::fprintf(stderr, "FAIL %s: the probe should pick pointer_table (VMM but verdict unmeasured), got %s\n",
+        std::fprintf(stderr, "FAIL %s: the probe should pick pointer_table (VMM but verdict Unknown), got %s\n",
                      fake_name, saguaro::mem::binding_name(probe.binding));
         ++fails;
     }
     if (!probe.selftest_ok) {
-        std::fprintf(stderr, "FAIL %s: the self-test is not needed while the verdict is unmeasured\n", fake_name);
+        std::fprintf(stderr, "FAIL %s: the self-test is not needed while the verdict is Unknown\n", fake_name);
         ++fails;
     }
     if (probe.why == nullptr || probe.why[0] == '\0') {
@@ -103,7 +104,7 @@ int main() {
         return 1;
     }
     std::printf("%s: ok (self-test 10/10 on gpu::fake; unpinnable device fails fast; probe -> pointer_table, "
-                "verdict unmeasured)\n",
+                "verdict Unknown)\n",
                 fake_name);
     return 0;
 }

@@ -77,12 +77,14 @@ inline constexpr BindingBackend binding_backend() {
 }
 
 // P2.5's measured remap verdict per backend/OS (ARCH 20's REPORT-vmm-remap.md: "the verdict per backend and OS").
-// `unmeasured` is the conservative default - choose() never returns remap on an unmeasured backend, so nothing
-// remaps until P2.5 measures it. PLAN-p3-binding-probe step 1 says to "copy the verdicts from REPORT-vmm-remap.md
-// into one table, with its date"; that report does not exist on this base (P2.5 has not started - ref/P3-BREAKDOWN.md
-// Q1), so every row below is `unmeasured` and the table is the single place P2.5's verdicts + dates go when it lands.
+// Per the manager's plan update (12-17, PLAN-UPDATE-manager-remap-verdicts.md): REPORT-vmm-remap.md is the product
+// of P2.5's CB0 card runs, which the manager runs later - no coder round can produce it - so the table ships with
+// every backend/OS row = Unknown (`unknown`), date "not measured", and the probe treats Unknown as the conservative
+// path: the documented fallback (pointer_table where the backend has that path, else copy), never remap-by-
+// assumption. The manager fills the verdict + date rows from REPORT-vmm-remap.md after CB0; this table is the
+// single place they go.
 enum class RemapVerdict : uint8_t {
-    unmeasured,   // P2.5 has not measured this backend/OS (the default; never remap)
+    unknown,      // Unknown: P2.5 has not measured this backend/OS (the shipped default; never remap on it)
     ok,           // remap meets ARCH 20's pass bar on this backend/OS
     fail,         // remap fails the bar -> pointer table (D-025's fallback)
 };
@@ -91,29 +93,29 @@ struct VerdictRow {
     BindingBackend backend;
     BindingOs os;
     RemapVerdict verdict;
-    const char* date;    // REPORT-vmm-remap.md's date, once it exists
+    const char* date;    // "not measured" until the manager fills REPORT-vmm-remap.md's date after CB0
     const char* source;
 };
 
-// The compiled verdict table (one row per backend/OS). P2.5 fills the verdicts + dates; until then every row is
-// `unmeasured`. A (backend, os) with no row reads `unmeasured` too.
+// The compiled verdict table (one row per backend/OS). Every row ships Unknown ("not measured") until the manager
+// fills the rows from REPORT-vmm-remap.md after CB0. A (backend, os) with no row reads Unknown too.
 inline constexpr VerdictRow kRemapVerdictTable[] = {
-    {BindingBackend::cuda, BindingOs::linux, RemapVerdict::unmeasured, "pending",
-     "P2.5 REPORT-vmm-remap.md (absent on this base; ref/P3-BREAKDOWN.md Q1)"},
-    {BindingBackend::hip, BindingOs::linux, RemapVerdict::unmeasured, "pending",
-     "P2.5 REPORT-vmm-remap.md (absent on this base; ref/P3-BREAKDOWN.md Q1)"},
-    {BindingBackend::cuda, BindingOs::windows, RemapVerdict::unmeasured, "pending",
-     "P2.5 REPORT-vmm-remap.md (absent on this base; PERF-7: pointer tables until measured)"},
-    {BindingBackend::hip, BindingOs::windows, RemapVerdict::unmeasured, "pending",
-     "P2.5 REPORT-vmm-remap.md (absent on this base; PERF-7: pointer tables until measured)"},
-    {BindingBackend::metal, BindingOs::macos, RemapVerdict::unmeasured, "n/a",
+    {BindingBackend::cuda, BindingOs::linux, RemapVerdict::unknown, "not measured",
+     "P2.5 REPORT-vmm-remap.md via the manager's CB0 card runs (ref/P3-BREAKDOWN.md Q1)"},
+    {BindingBackend::hip, BindingOs::linux, RemapVerdict::unknown, "not measured",
+     "P2.5 REPORT-vmm-remap.md via the manager's CB0 card runs (ref/P3-BREAKDOWN.md Q1)"},
+    {BindingBackend::cuda, BindingOs::windows, RemapVerdict::unknown, "not measured",
+     "P2.5 REPORT-vmm-remap.md via the manager's CB0 card runs (PERF-7: pointer tables until measured)"},
+    {BindingBackend::hip, BindingOs::windows, RemapVerdict::unknown, "not measured",
+     "P2.5 REPORT-vmm-remap.md via the manager's CB0 card runs (PERF-7: pointer tables until measured)"},
+    {BindingBackend::metal, BindingOs::macos, RemapVerdict::unknown, "not measured",
      "no VMM on Metal (ARCH 17.1); Q11 keeps the copy-into-slot"},
 };
 
 inline RemapVerdict remap_verdict_for(BindingBackend backend, BindingOs os) {
     for (const VerdictRow& r : kRemapVerdictTable)
         if (r.backend == backend && r.os == os) return r.verdict;
-    return RemapVerdict::unmeasured;
+    return RemapVerdict::unknown;
 }
 
 // Does this backend have a pointer-table path (ARCH 5.5's device table + p3-pointer-table's kernels)? Q11 (Ken
@@ -145,7 +147,7 @@ inline Binding choose(DeviceFacts facts, RemapVerdict verdict, bool selftest_ok,
     if (verdict != RemapVerdict::ok) {
         if (pt) {
             set(verdict == RemapVerdict::fail ? "P2.5 verdict: remap fails the bar; pointer table (D-025)"
-                                              : "P2.5 verdict unmeasured; pointer table until measured");
+                                              : "P2.5 verdict unknown; pointer table until measured");
             return Binding::pointer_table;
         }
         set("no pointer-table path on this backend; copy-into-slot (Q11)");

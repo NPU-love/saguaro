@@ -35,8 +35,9 @@ BindingProbe binding_probe(int dev) {
     p.facts.dev = dev;
     p.verdict = remap_verdict_for(p.facts.backend, p.facts.os);
     // ARCH 5.5 runs the self-test only where remap is possible - VMM supported and the verdict says remap. Where it
-    // is not (today: every backend, the verdict table being unmeasured until P2.5 lands) the self-test is not needed
-    // and choose() never reaches its condition, so selftest_ok stays true.
+    // is not (today: every backend, the verdict table shipping Unknown until the manager fills it from
+    // REPORT-vmm-remap.md after CB0) the self-test is not needed and choose() never reaches its condition, so
+    // selftest_ok stays true.
     p.selftest_ok = true;
     if (p.facts.vmm_supported && p.verdict == RemapVerdict::ok) {
         const BindingSelftestResult st = binding_selftest_run(dev);

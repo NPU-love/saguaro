@@ -34,7 +34,7 @@ struct BindingProbe {
     Binding binding = Binding::copy;
     const char* why = "";
     DeviceFacts facts;
-    RemapVerdict verdict = RemapVerdict::unmeasured;
+    RemapVerdict verdict = RemapVerdict::unknown;
     bool selftest_ok = true;
 };
 

@@ -99,8 +99,9 @@ inline bool selftest_cycle(strata::core::VmmRange& r, uint64_t gran, int64_t chu
 // Device pin (REVIEW-RESULT finding 4): the cycle's cudaMemcpy/cudaDeviceSynchronize run against the *current*
 // device while the window is reserved on `dev`, and the load probes every visible device in turn - so with dev >= 0
 // the current device is set to `dev` for the duration and the previous one restored on every exit path. dev < 0
-// means "the current device" and changes nothing. Dormant today (the verdict table is all-unmeasured, so the
-// self-test never runs); this makes it right when P2.5's verdicts land.
+// means "the current device" and changes nothing. Dormant today (the verdict table ships Unknown everywhere, so
+// the self-test never runs); this makes it right when the manager fills the verdicts from REPORT-vmm-remap.md
+// after CB0.
 //
 // A pin that cannot be taken fails the probe fast (REVIEW-RESULT nit 3): proceeding unpinned is not just a worse
 // error - on a real multi-GPU card a peer-access copy could then succeed against the wrong current device and
