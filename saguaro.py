@@ -123,6 +123,9 @@ import build_stamp as BS  # noqa: E402  the engine build stamp (PLAN-build-stamp
 #  engine target is built from, compiled into it, written to build/<target>.stamp, and --update's clean-rebuild rule
 import stamp as ST  # noqa: E402  per-object freshness (PLAN-p1-bld5-freshness, SPEC BLD-5): the TU hashes, the
 #  link manifest beside an engine and verify - --update's object-by-object check on a stamp-current engine
+import os_prep as OP  # noqa: E402  OS preparation for dedicated mode (D-020, P11 item 5): the memlock limit and
+#  its limits.conf / unit-drop-in fixes (Linux), the lock-pages right and the VS clang component (D-021, Windows),
+#  the wired-memory limit (Mac) - pure verdicts, tools/test_os_prep.py's fake-OS tests
 
 WIN = S.WIN
 ME = "START-SAGUARO.bat" if WIN else "./saguaro.sh"      # how this is started, for the messages
@@ -3055,6 +3058,16 @@ def setup_family(cfg: dict) -> str:
     its model is QFN's quant now, migrate_cyber_frost rewrites the config); ERNIE's config reads "ernie" (its server
     family stays "deepseek" - one engine, its card and files are not DeepSeek's)."""
     return "ernie" if Q.ernie_key(cfg) else "qwen4" if Q.qwen4_key(cfg) else config_family(cfg)
+
+
+def setup_prev_for(a, family: str, prev: dict) -> dict:
+    """The config of the setup before for `family`: `prev` when it is that family's, else the most recent config of
+    that family on this backend, else {} - the family's steps and the OS preparation's mode reading (os_prep_mode
+    takes the RAM budget from there) read the family being set up's answers, not whichever config was most recent."""
+    if setup_family(prev) == family:
+        return prev
+    return next((c for c in map(read_json, configs()) if setup_family(c) == family and
+                 c.get("backend", "cuda") == a.backend), {})
 
 
 # the models whose engine answers several requests at once (--parallel): GLM-5.3-Flash's, DeepSeek-V4.1-Flash's
@@ -8432,9 +8445,9 @@ def _set_up(a, prev: dict) -> Path | None:
     if intel and (family != "ik2" or ik2_small(a)):   # (the v1.1.90 Intel preview: Inkling 2 Mini only)
         fail(INTEL_MODELS_ONLY, "other models: an NVIDIA or AMD GPU (--backend cuda / --backend hip)")
     check_parallel(a, family)
-    if setup_family(prev) != family:
-        prev = next((c for c in map(read_json, configs()) if setup_family(c) == family and
-                     c.get("backend", "cuda") == a.backend), {})
+    prev = setup_prev_for(a, family, prev)
+    os_prep_check(a, prev)                        # (D-020: the OS prepares for dedicated mode before anything is
+                                                  #  built - the memlock / lock-pages / wired-limit room, or stop)
     if family == "deepseek":
         return set_up_ds4(a, prev)
     if family == "ernie":                              # (ERNIE-5.5-Flash on the same saguaro-ds4: its own steps)
@@ -11570,6 +11583,45 @@ def memlock_tier_warn(planned_gib) -> None:
          "(fewer experts close, slow answers). Raise it: systemd - LimitMEMLOCK=infinity in the unit's [Service] "
          "section, then systemctl daemon-reload and restart the service; a login shell - a "
          '"<user> - memlock unlimited" line in /etc/security/limits.conf, then log out and in')
+
+
+OS_PREP_NEED_GIB = OP.MIN_PIN_GIB   # (D-020: the OS preparation checks judge the OS's room to pin against the
+                                    #  smallest tier every plan must clear - qfn_fit's 8 GiB floor; the plan's own
+                                    #  tier stays memlock_tier_warn's, which knows its size)
+
+
+def os_prep_mode(a, prev: dict) -> str:
+    """Dedicated or shared for the OS preparation checks (D-020), by the RAM budget's rule (tools/ram_budget.py):
+    a config or the command line that picked a RAM budget is the shared mode; nothing picked - a big-RAM box,
+    never asked - runs dedicated, all of it pinned."""
+    if getattr(a, "ram_budget_gib", None) is not None:
+        return "shared"
+    if (prev.get("installer") or {}).get("ram_budget_gib") is not None:
+        return "shared"
+    return "dedicated"
+
+
+def os_prep_check(a, prev: dict, stop: bool = True) -> None:
+    """The OS preparation checks (tools/os_prep.py, D-020 + D-021) for this install: the OS's state read, judged
+    against the smallest pinned tier every plan must clear (OS_PREP_NEED_GIB) in the install's mode
+    (os_prep_mode), and said with the exact fix - the limits.conf line or the unit drop-in, the lock-pages right,
+    the VS clang component, the wired-memory limit.  A dedicated install with too little room to pin stops here
+    when `stop` (the start would not keep the pin - D-020: no silent fallback from a promise the box did not
+    keep); --check (stop=False) reports the same verdicts and goes on."""
+    mode = os_prep_mode(a, prev)
+    status, lines = OP.os_prep_status(mode, need_gib=OS_PREP_NEED_GIB)
+    if not lines:
+        return
+    if status == "refuse":
+        if not stop:
+            status = "warn"                       # (--check: the report says it; the run does not stop)
+        else:
+            for line in lines[:-1]:
+                say(f"  [X]  {line}")
+            fail(lines[-1])
+            return
+    for line in lines:
+        (warn if status == "warn" else ok)(line)
 
 
 def qfn_cpu_info() -> dict:
@@ -15760,6 +15812,9 @@ def main() -> int:
             say(f"{ERNIE} {ERNIE_QUANTS[quant]} - about {ERNIE_MEMORY_GB[quant]:.0f} GB of VRAM + RAM hold it "
                 f"(this PC: {have:.0f} GB); a {rec} token context (its largest is 128K for now), the experts that do "
                 "not fit in VRAM read from RAM and the SSD (more RAM is faster)")
+        os_prep_check(a, setup_prev_for(a, fam, prev), stop=False)   # (D-020: the OS preparation verdicts --check
+                                                  #  reports too - the fix is said, the run goes on, nothing is
+                                                  #  changed; the mode reads the checked family's own config)
         if fam == "glm" and a.backend != "metal":
             for line in glm_fit_lines(pc["gpus"]):
                 say(line)

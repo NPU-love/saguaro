@@ -118,13 +118,18 @@ class ParallelOptionTests(unittest.TestCase):
             self.assertEqual(args.count("--parallel"), 1)
             self.assertEqual(args[args.index("--parallel") + 1], str(parallel))
 
+    # (the OS preparation gate (D-020) is scenery here, not the subject: on a box whose hard memlock is under
+    #  8 GiB it would refuse these dedicated-shape namespaces before the parallel gate is reached)
     def test_setup_takes_parallel_for_deepseek(self):
-        with patch.object(maya, "choose_family", return_value="deepseek"),                 patch.object(maya, "set_up_ds4", return_value=None) as setup:
+        with patch.object(maya, "choose_family", return_value="deepseek"), \
+                patch.object(maya, "os_prep_check"), \
+                patch.object(maya, "set_up_ds4", return_value=None) as setup:
             maya.set_up(self.args, {"installer": {"family": "deepseek"}})
         setup.assert_called_once()
 
     def test_setup_takes_parallel_for_minimax(self):
         with patch.object(maya, "choose_family", return_value="minimax"), \
+                patch.object(maya, "os_prep_check"), \
                 patch.object(maya, "set_up_mm3", return_value=None) as setup:
             maya.set_up(self.args, {"installer": {"family": "minimax"}})
         setup.assert_called_once()
@@ -132,6 +137,7 @@ class ParallelOptionTests(unittest.TestCase):
     def test_setup_rejects_parallel_before_a_setup_of_a_family_without_it(self):
         with patch.object(maya, "PARALLEL_FAMILIES", ("glm", "deepseek")), \
                 patch.object(maya, "choose_family", return_value="minimax"), \
+                patch.object(maya, "os_prep_check"), \
                 patch.object(maya, "set_up_mm3", return_value=None) as setup, self.assertRaises(SystemExit):
             maya.set_up(self.args, {"installer": {"family": "minimax"}})
         setup.assert_not_called()
