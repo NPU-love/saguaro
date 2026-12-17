@@ -1172,11 +1172,12 @@ class StrataEngine:
             raise
         # the connection is EngineClient's from here on (serve/engine_client.py, P5 item 3): the handshake read
         # has a timeout (#1317) - the lines come from a thread, up to READY, so the rest of the stream stays for
-        # _pump (one reader at a time); the engine's INFO facts and session notes ride as its callbacks
+        # _pump (one reader at a time); the engine's INFO facts and session notes ride as its callbacks, and the
+        # pre-READY lines a subclass diverts (the shared server's start-up VRAM capture) as _ready_line's
         self.client = EngineClient(proc=self.proc, mode="text", log=self.log, fatal_exit_s=ENGINE_FATAL_EXIT_S)
         status, ready_ctx, ready_words = self.client.wait_ready(
             timeout=None if ENGINE_READY_S is None else ENGINE_READY_S,
-            on_info=self._info_fact, on_note=self._session_note)
+            on_info=self._info_fact, on_note=self._session_note, on_line=self._ready_line)
         loading.set()
         timed_out = status == "timeout"
         if status == "ready":
@@ -1363,7 +1364,12 @@ class StrataEngine:
         self._ctl_erred = False                         # #1059: the control lines ended on an ERR
         self._yielded = None                            # (slot, tokens read): the last request on them gave way
         self.estats = EngineStats()                     # /metrics' engine-wide figures, counted by the pump
-        self.pump = self._client().open(self.lines, self.slot_q, **self._pump_hooks())
+        # the reader starts through self._pump - the dynamically-dispatched seam, as before the move (P5 item 3):
+        # the shared server's QfnEngine overrides _pump to wrap this line queue before the reader starts (its
+        # _VlenLines diverts the lend answers and the VRAM follow - serve/server.py), so the client's loop must not
+        # run on the raw queue from here.  self.pump is the reader thread: close() joins it before the pipes go.
+        self.pump = threading.Thread(target=self._pump, daemon=True)
+        self.pump.start()
 
     def _client(self):
         """This engine's EngineClient (serve/engine_client.py - P5 item 3): the connection to the engine process -
@@ -1382,10 +1388,19 @@ class StrataEngine:
         """One INFO fact before READY (the handshake's INFO lines): an int when it is one."""
         self.info[key] = int(value) if value.lstrip("-").isdigit() else value
 
+    def _ready_line(self, line):
+        """One line the handshake reads up to READY (EngineClient.wait_ready's per-line hook): the base keeps
+        none of them - the INFO facts ride on_info, the session notes never reach here, and the rest is the
+        engine's own talk until READY.  The shared server's QfnEngine overrides it to divert the engine's
+        start-up `VRAM dev=` lines to its Monitor's map (serve/server.py - the base's _ready_pump seam, on the
+        handshake)."""
+
     def _pump(self):
         """The engine's stdout on a thread, so a request can wait with a timeout (heartbeats, cancel checks).  The
         reader loop itself is EngineClient's (serve/engine_client.py, P5 item 3 - moved); this is the engine's half
-        of it: the per-line dispatch, the fatal line's marks and the stream's end."""
+        of it: the per-line dispatch, the fatal line's marks and the stream's end.  __init__ starts it as the reader
+        thread through this method - the seam the shared server overrides to wrap the line queue first (its
+        _VlenLines: serve/server.py's QfnEngine._pump)."""
         self._client().read_lines(self.lines, self.slot_q, **self._pump_hooks())
 
     def _pump_hooks(self):

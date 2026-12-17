@@ -12506,23 +12506,19 @@ def _qfn_engine_class():
                     self.info["vlen"] = out
                     return out
 
-        def _ready_pump(self, proc, out, note=None):
-            """The driver's start-up reader wrapped: the engine's VRAM lines become self.vram (the base class reads up
-            to READY and ignores what it is not); every line still passes through, and so does a VRAM answer after."""
-            self.vram = []
-            seen: queue.Queue = queue.Queue()
-            threading.Thread(target=QE.StrataEngine._ready_pump, args=(proc, seen, note), daemon=True).start()
-            while True:
-                line = seen.get()
-                if line is not None and line.startswith("VRAM "):
-                    part = gpu_map.parse(line)
-                    if part:
-                        part["act_own"] = 1              # (act: everything else on the card - gpu_map.view uses NVML)
-                        part["at"] = time.monotonic()    # (the Monitor says how fresh each card's split is)
-                        self.vram.append(part)
-                out.put(line)
-                if line is None or line.startswith("READY"):
-                    return
+        def _ready_line(self, line):
+            """The handshake's start-up lines (EngineClient.wait_ready's per-line hook - serve/engine_client.py,
+            the base's _ready_pump seam moved): the engine's `VRAM dev=...` lines become self.vram, the Monitor's
+            GPU map's start-up figures (gpu_map.parse, as the base's _ready_pump took them); every other line is
+            none of this engine's - the handshake itself reads up to READY and keeps the INFO facts."""
+            if not line.startswith("VRAM "):
+                return
+            part = gpu_map.parse(line)
+            if not part:
+                return
+            part["act_own"] = 1              # (act: everything else on the card - gpu_map.view uses NVML)
+            part["at"] = time.monotonic()    # (the Monitor says how fresh each card's split is)
+            self.vram.append(part)
 
         def _take_control(self, *a, **kw):
             got = yield from super()._take_control(*a, **kw)

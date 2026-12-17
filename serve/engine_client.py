@@ -94,11 +94,15 @@ class EngineClient:
 
     # ---- the handshake --------------------------------------------------------------------------------
 
-    def wait_ready(self, timeout=None, on_info=None, on_note=None):
+    def wait_ready(self, timeout=None, on_info=None, on_note=None, on_line=None):
         """The text mode's handshake: the engine's first lines up to READY, on a reader of their own
         (one reader at a time: after READY the steady reader takes the stream).  `on_info(key, value)`
         sees every INFO fact before READY; `on_note(line)` a line the engine's session notes own
-        (shown and kept, never an answer - QE's _session_note).  Returns ("ready", max_context, words)
+        (shown and kept, never an answer - QE's _session_note); `on_line(line)` every line the
+        handshake forwards (after the session-note filter, before the INFO facts and READY itself):
+        the caller's own pre-READY lines - the shared server's QfnEngine diverts the engine's
+        start-up `VRAM dev=` lines to its Monitor's map through it (serve/server.py; the base's
+        _ready_pump seam, on the handshake).  Returns ("ready", max_context, words)
         when READY came (the words are its capability words), ("timeout", 0, ()) when it did not
         within `timeout`, ("eof", 0, ()) when the engine's output closed first.  The ready reader
         stays reachable (`ready_reader`) for the caller's failure path (a start that ends it, then
@@ -118,6 +122,8 @@ class EngineClient:
                 continue
             if line is None:
                 return "eof", 0, ()
+            if on_line is not None:
+                on_line(line)
             if line.startswith("INFO "):
                 if on_info is not None:
                     for kv in line.split()[1:]:
