@@ -7,7 +7,9 @@
 // allocation names (the lint tools/lint/raw_alloc.py fails on a raw allocation anywhere else): each
 // wrapper performs the exact raw call - flags, device and error codes untouched, P2 is observe-only, the
 // admission does not change - and then records the result in the process Ledger under the ambient owner
-// Scope (Owner::other when none is set). The raw calls live here and in runtime/mem/src/backend_cuda.cpp
+// Scope (Owner::other when none is set). The frees are the one inverted shape: they un-record BEFORE the
+// raw call and re-record if it fails (untrack / retrack below, review F2), so a just-freed address can
+// never be handed to another thread's allocation under this thread's stale record. The raw calls live here and in runtime/mem/src/backend_cuda.cpp
 // (the Ledger's backend, not yet in the engine build: P2 records, P3's DeviceArena will make the Ledger
 // allocate through it - then these bodies lose their raw calls and keep the tags).
 //
@@ -173,7 +175,10 @@ inline std::unordered_map<void*, Record>& tracked() {
 }
 
 // Record an allocation the caller already made: the pointer goes into the route's map (so its free finds
-// it) and the bytes into the Ledger (so the owner row, the conversation row and the view grow).
+// it) and the bytes into the Ledger (so the owner row, the conversation row and the view grow). The map
+// entry is keyed by the pointer alone, so this assignment would silently overwrite a live record if one
+// were still there - the routed frees never leave one (they untrack before the raw call, below), so the
+// overwrite only ever replaces a record the route itself is about to fail to remove.
 inline void track_alloc(void* p, Where where, int dev, int node, size_t bytes, const Tag& tag) {
     if (p == nullptr || bytes == 0) return;
     {
@@ -183,22 +188,54 @@ inline void track_alloc(void* p, Where where, int dev, int node, size_t bytes, c
     (void) ledger().note_alloc(where, dev, node, bytes, tag);
 }
 
-// The matching un-record, after the raw free succeeded. A pointer the route never saw (another library's
-// allocation, or one made before the route) is simply not in the map: nothing to un-record.
-inline void track_free(void* p) {
-    if (p == nullptr) return;
-    Record r;
+// The un-record half of the pair: erase the pointer's record (handing it back through `out`) and charge
+// the Ledger's un-record with the removed record's own where/dev/node/bytes/tag. Returns false when the
+// route never saw the pointer (another library's allocation, or one made before the route): a pure
+// pass-through, nothing to un-record.
+//
+// The routed free wrappers call this BEFORE the raw free, not after (review F2): between a successful
+// ::cudaFree and a track_free that follows it, another thread's ::cudaMalloc can be handed the same
+// address, and track_alloc's overwrite would silently replace the record - the late track_free would
+// then erase the NEW allocation's record and charge its bytes against the OLD tag, leaving the Ledger a
+// permanent phantom on the old row and the new allocation untracked. Untracking first closes that
+// window: while the record is findable the address cannot be handed out again, and the un-record below
+// carries the removed record, not whatever the map holds at some later instant.
+inline bool untrack(void* p, Record* out) {
+    if (p == nullptr || out == nullptr) return false;
     bool found = false;
     {
         std::lock_guard lock(tracked_mu());
         auto it = tracked().find(p);
         if (it != tracked().end()) {
-            r = it->second;
+            *out = it->second;
             tracked().erase(it);
             found = true;
         }
     }
-    if (found) (void) ledger().note_free(r.where, r.dev, r.node, r.bytes, r.tag);
+    if (found) (void) ledger().note_free(out->where, out->dev, out->node, out->bytes, out->tag);
+    return true;
+}
+
+// Re-record what untrack removed when the raw free then FAILED: the bytes are still live, so the map
+// entry goes back and the Ledger charges them again with the same record - a failed free of a tracked
+// pointer is a caller bug (a double free or a foreign pointer), but the observe-only table must not lose
+// count of memory that still exists. No concurrent thread can hold the address in between (the raw free
+// failed, so the allocation stands), so the re-insert cannot collide.
+inline void retrack(void* p, const Record& r) {
+    if (p == nullptr || r.bytes == 0) return;
+    {
+        std::lock_guard lock(tracked_mu());
+        tracked()[p] = r;
+    }
+    (void) ledger().note_alloc(r.where, r.dev, r.node, r.bytes, r.tag);
+}
+
+// The matching un-record for callers that make the raw free themselves (vmm.cpp's driver-API handles):
+// call it AFTER the raw release succeeded, exactly as the raw call's own error code decides. The routed
+// free wrappers do not use this - they untrack before the raw call and retrack on failure (F2 above).
+inline void track_free(void* p) {
+    Record r;
+    (void) untrack(p, &r);
 }
 
 // The manual half of the route, for the driver-API allocations the text scan cannot see (vmm.cpp calls
@@ -212,7 +249,7 @@ inline void note_free(Where where, int dev, size_t bytes, const Tag& tag) {
     (void) ledger().note_free(where, dev, kNoNode, bytes, tag);
 }
 
-// ---- the routed wrappers: the exact raw call, then the record -------------------------------------------
+// ---- the routed wrappers: the exact raw call, then the record (the frees: the un-record first, F2) -------
 
 template <class T>
 inline cudaError_t routed_cudaMalloc(T** p, size_t bytes) {
@@ -225,8 +262,10 @@ inline cudaError_t routed_cudaMalloc(T** p, size_t bytes) {
 }
 
 inline cudaError_t routed_cudaFree(void* p) {
+    Record r;
+    const bool had = untrack(p, &r);   // before the raw call (F2): the address cannot be re-taken under this record
     cudaError_t e = ::cudaFree(p);
-    if (e == cudaSuccess) track_free(p);
+    if (had && e != cudaSuccess) retrack(p, r);
     return e;
 }
 
@@ -245,8 +284,10 @@ inline cudaError_t routed_cudaHostAlloc(T** p, size_t bytes, unsigned flags) {
 }
 
 inline cudaError_t routed_cudaFreeHost(void* p) {
+    Record r;
+    const bool had = untrack(p, &r);
     cudaError_t e = ::cudaFreeHost(p);
-    if (e == cudaSuccess) track_free(p);
+    if (had && e != cudaSuccess) retrack(p, r);
     return e;
 }
 
@@ -278,8 +319,10 @@ inline cudaError_t routed_cudaHostRegister(void* p, size_t bytes, unsigned flags
 }
 
 inline cudaError_t routed_cudaHostUnregister(void* p) {
+    Record r;
+    const bool had = untrack(p, &r);
     cudaError_t e = ::cudaHostUnregister(p);
-    if (e == cudaSuccess) track_free(p);
+    if (had && e != cudaSuccess) retrack(p, r);
     return e;
 }
 
@@ -298,8 +341,10 @@ inline cudaError_t routed_hipMalloc(T** p, size_t bytes) {
 }
 
 inline cudaError_t routed_hipFree(void* p) {
+    Record r;
+    const bool had = untrack(p, &r);
     cudaError_t e = ::hipFree(p);
-    if (e == cudaSuccess) track_free(p);
+    if (had && e != cudaSuccess) retrack(p, r);
     return e;
 }
 
@@ -318,8 +363,10 @@ inline cudaError_t routed_hipHostMalloc(T** p, size_t bytes, unsigned flags) {
 }
 
 inline cudaError_t routed_hipHostFree(void* p) {
+    Record r;
+    const bool had = untrack(p, &r);
     cudaError_t e = ::hipHostFree(p);
-    if (e == cudaSuccess) track_free(p);
+    if (had && e != cudaSuccess) retrack(p, r);
     return e;
 }
 
