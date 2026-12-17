@@ -2,9 +2,11 @@
 #if defined(SAGUARO_GPU_METAL)
 #include <sys/mman.h>
 #include <string>
+#include "../../metal/src/engine/ctx_check.h"   // metal-ctx-check-1311: the load-time context check's pure arithmetic
 namespace strata::metal_engine {
 bool window_vram_parts(uint64_t& weights, uint64_t& kv, uint64_t& pool, uint64_t& prompt);
 bool window_kv_room(int64_t want, int64_t* room, std::string& why);
+bool window_ctx_figures(CtxFigures& f);   // metal-ctx-check-1311: the window's unified-memory figures
 }
 #endif
 #include "strata/core/capture_lock.hpp"
@@ -12490,6 +12492,40 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
             }
         }
+#if defined(SAGUARO_GPU_METAL)
+        // metal-ctx-check-1311 (PLAN-metal-ctx-check-1311, SPEC CTX-3): the configured context is guaranteed at
+        // load on Metal too - the same line as the CUDA/HIP builds' guarantee, on unified memory's numbers.  The
+        // Metal engine pins no host K/V copies (the KV-streaming host tier is the CUDA/HIP builds'; the window's
+        // K/V is unified memory that grows with the conversations - window.cpp's kv_resize), so a check that
+        // keys on the pinned copies' reserve has nothing to judge here (1.3.10's Mac load printed no such line).
+        // What the box must hold is the K/V at the configured context for every session the server can hold -
+        // the window's own load line's figure (ctx_check.h) - against the room the memory guard reports: what
+        // macOS can give now less its floor (arena_budget.h's rule, kv_room's own).  A warning, never a refusal
+        // in 1.3.x (the 1.3.10-rc5 rule): the load goes on, and a K/V that grows past the room runs on memory
+        // macOS compresses and swaps for - slower, never refused (window.cpp's kv_room; the K/V never refuses a
+        // request within --max-context).  The figures: window_ctx_figures (false: the window is not up - no
+        // line, as the CUDA/HIP builds' guarantee prints nothing without its facts).
+        {
+            strata::metal_engine::CtxFigures cf;
+            cf.max_context = (uint64_t) std::max<int64_t>(o.max_context, 0);
+            if (strata::metal_engine::window_ctx_figures(cf)) {
+                const strata::metal_engine::CtxCheckVerdict gd = strata::metal_engine::metal_ctx_check(cf);
+                if (gd.checked && !gd.fits)
+                    std::fprintf(stderr,
+                                 "saguaro generate: WARNING: the configured --max-context %lld is not guaranteed at load: %s - "
+                                 "the box may not hold every conversation at the full context at once: it holds %lld or less "
+                                 "for all of them together; the load goes on (a conversation that grows past the room then runs "
+                                 "on memory macOS compresses and swaps for - slower, never refused); lower --max-context or the "
+                                 "conversations at once --batch/--parallel allows to make it guaranteed\n",
+                                 (long long) o.max_context, gd.why.c_str(), (long long) gd.ctx_fits);
+                if (gd.checked && gd.fits)
+                    std::fprintf(stderr, "saguaro generate: the configured --max-context %lld is guaranteed at load: %s - "
+                                         "every conversation within it is answered, never refused for memory (RULE: the "
+                                         "context wins over the caches)\n",
+                                 (long long) o.max_context, gd.why.c_str());
+            }
+        }
+#endif
         for (int st = 0; st < n_stages && n_stages > 1; ++st) {
             split_drive.plan[st] = stage_ver(st).plan_sink();
             if (st > 0) {
