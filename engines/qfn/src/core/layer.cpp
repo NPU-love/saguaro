@@ -1,6 +1,7 @@
 
 // src/core/layer.cpp - the GDN layer, composed.  See the header for the operation order and its traps.
 #include "strata/core/mem_route.hpp"
+#include "saguaro/mem/host_arena.hpp"   // p3-host-arena: the elastic host K/V's pre-registered chunks (host_arena())
 #include "strata/kernels/verify_kernels.hpp"
 #include "strata/core/capture_lock.hpp"
 #include "strata/core/route_window.hpp"
@@ -1169,6 +1170,35 @@ void host_make_room(uint64_t bytes) {
                  (double) *av / 1073741824.0, (double) got / 1073741824.0, (double) ask / 1073741824.0);
 }
 }  // namespace
+// ---- p3-host-arena (1.4 P3 item 7; ref/ARCH-saguaro.md 5.6 + 2.4, ref/SPEC-saguaro.md CTX-3a, MEM-1, PERF-9) ----
+// The process-wide HostArena: the pre-registered 1 GiB chunks per NUMA node the elastic host K/V's pages come
+// from.  The registration (the DMA pin) happens in ensure_ahead()/ensure_all() - which the caller runs off the
+// decode step - never in the growth path, so cudaHostRegister never runs on the step path (ARCH 2.4: "Host K/V
+// growth takes pages from a pre-registered HostArena").  The ops are wired to the platform: a chunk is an
+// anonymous mapping bound to its NUMA node (numa_place's binding), registered for DMA through the route
+// (routed_cudaHostRegister - the one place qfn calls the raw name, MEM-1) and recorded in the process Ledger
+// under Owner::kv on its node.  Shared mode by default (lazy, one chunk past the pre-grow watermark);
+// p3-memory-modes sets dedicated mode + the ROCm TTM limit (CTX-3a), where a chunk past the TTM pinned cap
+// stays pageable and is staged through the bounce ring (ARCH 5.6), logged once.
+saguaro::mem::HostArena& host_arena() {
+    static saguaro::mem::HostArena* arena = [] {
+        saguaro::mem::HostArenaOps ops;
+        ops.alloc = [](size_t bytes, int node) -> void* {
+            int n = node;
+            if (n < 0) n = strata::core::numa_place_current_node();   // SAGUARO_NUMA_PLACE: the current card's node
+            if (n < 0) n = 0;
+            return strata::platform::numa_map((uint64_t) bytes, n, strata::platform::numa_place_mode() == 2);
+        };
+        ops.free = [](void* p, size_t) { (void) strata::platform::numa_unmap(p); };
+        ops.reg = [](void* p, size_t bytes, int) {
+            return strata::mem_route::routed_cudaHostRegister(p, bytes, cudaHostRegisterPortable | cudaHostRegisterMapped) == cudaSuccess;
+        };
+        ops.unreg = [](void* p) { return cudaHostUnregister(p) == cudaSuccess; };
+        saguaro::mem::HostArenaConfig cfg;   // shared mode, 1 GiB chunks; p3-memory-modes sets dedicated + the TTM limit
+        return new saguaro::mem::HostArena(&strata::mem_route::ledger(), std::move(ops), cfg);
+    }();
+    return *arena;
+}
 // P125z2 Part 2: the launch sites' cheap backed check.  TRUE: a host write up to (exclusive) `end_cell` lands
 // inside what every array's registration covers now (or the copy is pinned whole: always covered).  FALSE: the
 // rows would leave the registration into the still-mmap'd but UNREGISTERED tail - the P125z candidate 2 fault

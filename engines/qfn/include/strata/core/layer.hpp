@@ -53,6 +53,8 @@
 #include <cstdint>
 #include <string>
 
+namespace saguaro::mem { class HostArena; }   // p3-host-arena: the process-wide HostArena (host_arena() below)
+
 namespace strata::core {
 
 /// Select pinned CUDA BF16/F32 projections for SSM gates, routing and the sparse indexer.
@@ -465,6 +467,16 @@ uint64_t qsa_scores_reserved_bytes(int32_t i);
 uint64_t qsa_scores_backed_bytes(int32_t i);
 /// A slot pool backed for `cells` from new chunks of its device (not a budget): a solo session's first cells.
 bool qsa_slots_grow_fresh(const QsaState& st, int64_t cells);
+/// p3-host-arena (1.4 P3 item 7; ref/ARCH-saguaro.md 5.6 + 2.4, ref/SPEC-saguaro.md CTX-3a, MEM-1, PERF-9):
+/// the process-wide HostArena - the elastic host K/V's pre-registered 1 GiB chunks per NUMA node.  Host K/V
+/// growth takes pages from here (a sub-allocation plus a ledger retag to kv + the conversation id), so
+/// cudaHostRegister never runs on the decode step; the registration happens in host_arena().ensure_ahead(),
+/// which the caller runs off the step (p3-mem-thread-pregrow moves it to the mem thread; until then
+/// generate.cpp's slot_admit_fit tail runs it where the slots are backed a step ahead).  Shared mode by
+/// default (lazy, one chunk past the pre-grow watermark); p3-memory-modes sets dedicated mode + the ROCm TTM
+/// limit.  Wired to the platform: a chunk is an anonymous mapping on its NUMA node (numa_place's binding),
+/// registered for DMA through the route (MEM-1) and recorded in the process Ledger under Owner::kv.
+saguaro::mem::HostArena& host_arena();
 /// The last qsa_host_grow found no RAM to pin (what a "no room" after a failed slot growth means: RAM, not VRAM).
 bool qsa_host_pin_failed();
 /// P124e round 2: the elastic host copies register ONE prefix per array, so an elastic state's `host` pointers are
