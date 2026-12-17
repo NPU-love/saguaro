@@ -1,4 +1,5 @@
-"""tools/test_settings_schema.py - config/settings.toml and its validator (PLAN-p2a items 1-2; SPEC CFG-1).
+"""tools/test_settings_schema.py - config/settings.toml and its validator (PLAN-p2a items 1-2; SPEC CFG-1;
+PLAN-p6-settings-complete: the complete file's entry additions).
 
   * the schema: every key P3-P5 needs is seeded (force_config, memory_mode, ram_cap_mib, vram_cap_mib,
     full_context_conversations, turbo, ignore_machine_profile), each with its type, default, range, the
@@ -8,6 +9,10 @@
   * the validator: unknown keys (at any depth), type errors, range errors and value errors, each
     reported with the key's path and the rule id; no key silently dropped - validate() reports every key
     it cannot accept and resolve() refuses; validate_config reads a model config's "settings" block;
+  * the complete file's additions (1.4 P6): `replaces` (the old flag / config key a key replaces), `free`
+    tables (the user's own subtables - mcp_servers), union types (a value of any one scalar type), a
+    table's field without a default (an absent field stays absent); a top-level leaf still always carries
+    its default;
   * the CLI: a config with a bad settings block exits 1 naming the key and the rule, a good one 0.
 
 CPU only, no engine, no GPU: python -m unittest tools.test_settings_schema -v
@@ -143,6 +148,91 @@ class SchemaSelfCheck(unittest.TestCase):
         self.assertIn("min", self._refused(
             'schema = 1\n[settings.x]\ntype = "int"\nrule = "CTX-1"\ndoc = "d"\ndefault = 0\n'
             "min = 5\nmax = 1\n", "inverted"))
+
+
+class CompleteFileFields(unittest.TestCase):
+    """The entry additions 1.4 P6's complete file needs (PLAN-p6-settings-complete): `replaces`, `free`
+    tables, union types, a table field's optional default - each accepted when well formed, refused when
+    not.  Built on scratch schema files, not the real one."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="settings-schema-p6-", dir=_scratch_root()))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _refused(self, body):
+        p = self.dir / "schema.toml"
+        p.write_text("schema = 1\n" + body, encoding="utf-8")
+        with self.assertRaises(ValueError) as cm:
+            SS.load_schema(p)
+        return str(cm.exception)
+
+    def _load(self, body):
+        p = self.dir / "schema.toml"
+        p.write_text("schema = 1\n" + body, encoding="utf-8")
+        return SS.load_schema(p)
+
+    def test_replaces_is_a_list_of_old_forms(self):
+        schema = self._load('[settings.x]\ntype = "int"\nrule = "CTX-3"\ndoc = "d"\ndefault = 0\n'
+                            'replaces = ["--x", "x"]\n')
+        self.assertEqual(schema["x"]["replaces"], ["--x", "x"])
+        for bad in ('replaces = "--x"\n', "replaces = []\n", 'replaces = ["", "x"]\n', "replaces = [1]\n"):
+            self.assertIn("replaces", self._refused(
+                '[settings.x]\ntype = "int"\nrule = "CTX-3"\ndoc = "d"\ndefault = 0\n' + bad), bad)
+
+    def test_a_free_table_takes_the_users_own_subtables(self):
+        schema = self._load('[settings.mcp]\ntype = "table"\nrule = "CFG-1"\ndoc = "d"\nfree = true\n')
+        self.assertTrue(schema["mcp"]["free"])
+        self.assertEqual(schema["mcp"]["fields"], {})
+        # (any server name, Claude Desktop's shape: accepted as it is, never unknown; resolve keeps it)
+        self.assertEqual(SS.validate({"mcp": {"anything": {"command": "x"}, "url": "y"}}, schema), [])
+        self.assertEqual(SS.resolve({"mcp": {"a": {"command": "x"}}}, schema)["mcp"], {"a": {"command": "x"}})
+        self.assertEqual(SS.resolve({}, schema)["mcp"], {})
+        self.assertEqual(SS.validate({"mcp": "no"}, schema)[0].kind, "type")
+
+    def test_free_belongs_to_a_table_and_takes_no_entries(self):
+        self.assertIn("free", self._refused(
+            '[settings.x]\ntype = "int"\nrule = "CTX-3"\ndoc = "d"\ndefault = 0\nfree = true\n'))
+        self.assertIn("free", self._refused(
+            '[settings.t]\ntype = "table"\nrule = "CTX-1"\ndoc = "d"\nfree = true\n'
+            '[settings.t.x]\ntype = "bool"\nrule = "CTX-1"\ndoc = "d"\ndefault = false\n'))
+        self.assertIn("free", self._refused(
+            '[settings.t]\ntype = "table"\nrule = "CTX-1"\ndoc = "d"\nfree = "yes"\n'))
+
+    def test_a_union_type_takes_any_of_its_scalars(self):
+        schema = self._load('[settings.x]\ntype = ["int", "string"]\nrule = "CFG-1"\ndoc = "d"\n'
+                            'default = "auto"\nmin = 1\nmax = 100\n')
+        self.assertEqual(SS.validate({"x": 50}, schema), [])
+        self.assertEqual(SS.validate({"x": "high"}, schema), [])
+        self.assertEqual(SS.validate({"x": 1}, schema), [])
+        self.assertEqual(SS.validate({"x": 100}, schema), [])
+        problems = SS.validate({"x": 200}, schema)
+        self.assertEqual([(p.key, p.kind) for p in problems], [("x", "type")])
+        self.assertIn("int in [1, 100]", str(problems[0]))
+        self.assertEqual(SS.validate({"x": True}, schema)[0].kind, "type")   # (a bool is no int here)
+        self.assertEqual(SS.validate({"x": 1.5}, schema)[0].kind, "type")    # (nor a float)
+        self.assertEqual(SS.resolve({"x": "high"}, schema)["x"], "high")
+
+    def test_a_malformed_union_is_refused(self):
+        head = '[settings.x]\nrule = "CTX-1"\ndoc = "d"\n'
+        for bad in ('type = ["table"]\n', "type = []\n", 'type = ["int", "int"]\n', 'type = ["nope"]\n',
+                    'type = ["bool", "string"]\nmin = 1\ndefault = "x"\n',      # min belongs to a numeric member
+                    'type = ["int", "float"]\nchoices = ["a"]\ndefault = 1\n'):  # choices belong to a string
+            self.assertTrue(self._refused(head + bad), bad)
+
+    def test_a_tables_field_may_stay_absent(self):
+        # (sampling's fields, vision's files: an absent field stays absent - the caller's own default)
+        schema = self._load('[settings.t]\ntype = "table"\nrule = "CTX-1"\ndoc = "d"\n'
+                            '[settings.t.x]\ntype = "float"\nrule = "CTX-1"\ndoc = "d"\nmin = 0\n')
+        self.assertNotIn("default", schema["t"]["fields"]["x"])
+        self.assertEqual(SS.validate({"t": {}}, schema), [])
+        self.assertEqual(SS.validate({"t": {"x": -1}}, schema)[0].kind, "range")
+        self.assertEqual(SS.resolve({"t": {"x": 1.5}}, schema)["t"], {"x": 1.5})
+        self.assertEqual(SS.resolve({}, schema)["t"], {})
+
+    def test_a_top_level_leaf_still_carries_its_default(self):
+        # (the p2a pin, kept: an absent user setting resolves to a value)
+        self.assertIn("default", self._refused(
+            '[settings.x]\ntype = "int"\nrule = "CTX-1"\ndoc = "d"\n'))
 
 
 class Validate(unittest.TestCase):
