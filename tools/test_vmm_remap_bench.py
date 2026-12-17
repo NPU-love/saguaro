@@ -4,7 +4,8 @@ toolkit, no GPU, nothing run.  The tool (tools/bench/vmm_remap_bench.cu) is buil
 
   * the HIP build's name contract - every cuda* name the file compiles under MAYA_USE_HIP has a mapping in
     include/maya/hip_compat (check_hip_compat.py's own scans, pointed at the file: its folder is outside the
-    repo-wide scan's src/include/tests), no void* arithmetic (G12), no inline PTX, no CUDA-only header;
+    repo-wide scan's src/include/tests), no void* arithmetic (G12), no inline PTX, no CUDA-only header, no
+    clock64() outside a CUDA branch (ROCm has none - the spin is wall_clock64()*10 under MAYA_USE_HIP);
   * the bars are section 20's, untuned, and the defaults are the plan's: the five granule counts, the four
     pointer-table row counts, 200 reps after 20 warm-ups, 1000 flips, the 5 ms / 1.02x / 1 ms / 1.05x /
     63 us / 10-iteration constants;
@@ -67,6 +68,13 @@ class HipCompat(unittest.TestCase):
     def test_no_cuda_only_header_on_a_hip_line(self):
         bad = [(no, m.group(1)) for no, line in C.hip_lines(stripped()) if (m := C.HEADER.search(line))]
         self.assertEqual(bad, [])
+
+    def test_no_clock64_outside_a_cuda_branch(self):
+        # (M1: ROCm's HIP has no clock64(); the busy kernel's spin is wall_clock64()*10 - the constant 100 MHz
+        # wall clock - under MAYA_USE_HIP, clock64() only in the CUDA branch.  \b keeps wall_clock64 out.)
+        bad = [(no, line.strip()) for no, line in C.hip_lines(stripped()) if re.search(r"\bclock64\b", line)]
+        self.assertEqual(bad, [], "\n".join(f"{no}: {line}" for no, line in bad))
+        self.assertIn("wall_clock64", source(), "the HIP spin tick is missing - the AMD build has no timer")
 
 
 class BarsAndDefaults(unittest.TestCase):

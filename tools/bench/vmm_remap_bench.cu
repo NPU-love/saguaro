@@ -344,10 +344,22 @@ __global__ void fill_k(uint32_t* win, size_t n32, uint32_t seed) {
         win[i] = cell_hash((uint32_t) i, seed);
 }
 
-// the ~50 ms busy kernel: spins its blocks' clocks, then marks a DONE word in its own (different) allocation
-__global__ void busy_k(uint32_t* done, unsigned long long cycles) {
-    unsigned long long t0 = clock64();
-    while (clock64() - t0 < cycles) {
+// the busy kernel's spin tick.  CUDA: the core clock (clock64), the rate cudaDevAttrClockRate reports.  HIP:
+// ROCm has no clock64(); wall_clock64() is the constant 100 MHz wall clock (10 ns a tick, the engines' shape:
+// ik2's globaltimer, core's glm_link_wake), so the host converts the busy window's nanoseconds to ticks instead
+// of to core-clock cycles - a gfx1201 core-clock figure there would stretch the ~50 ms window 20-30x.
+__device__ __forceinline__ unsigned long long busy_tick() {
+#if defined(MAYA_USE_HIP)
+    return (unsigned long long) wall_clock64() * 10ull;   // (ns; 10 ns a tick)
+#else
+    return clock64();   // (core-clock ticks)
+#endif
+}
+
+// the ~50 ms busy kernel: spins its blocks' counters, then marks a DONE word in its own (different) allocation
+__global__ void busy_k(uint32_t* done, unsigned long long ticks) {
+    unsigned long long t0 = busy_tick();
+    while (busy_tick() - t0 < ticks) {
     }
     if (blockIdx.x == 0 && threadIdx.x == 0) *done = 0xC0FFEEu;
 }
@@ -572,11 +584,17 @@ struct Bench {
         CK(cudaStreamCreateWithFlags(&busy, cudaStreamNonBlocking));
         uint32_t* done = nullptr;
         CK(cudaMalloc((void**) &done, 4));
+        // the spin target in busy_tick()'s units: CUDA core-clock ticks from the device's clock rate, HIP
+        // wall-clock ticks (10 ns each - the busy window is nanoseconds on AMD, not core clocks)
+        unsigned long long ticks = 0;
+#if defined(MAYA_USE_HIP)
+        ticks = (unsigned long long) (opt.item2_busy_ms * 1.0e5);   // (ms * 1e6 ns/s / 10 ns per tick)
+#else
         int clk_khz = 0;
         cudaDeviceGetAttribute(&clk_khz, cudaDevAttrClockRate, dev);
         if (clk_khz <= 0) clk_khz = 1590000;   // (the measured T4 pair's locked clock, as a fallback)
-        const unsigned long long cycles =
-            (unsigned long long) (opt.item2_busy_ms * 1e-3 * (double) clk_khz * 1000.0);
+        ticks = (unsigned long long) (opt.item2_busy_ms * 1e-3 * (double) clk_khz * 1000.0);
+#endif
 
         // solo: five busy kernels, nothing else running
         std::vector<double> solo;
@@ -585,7 +603,7 @@ struct Bench {
             CK(cudaEventCreateWithFlags(&e0, cudaEventDisableTiming));
             CK(cudaEventCreateWithFlags(&e1, cudaEventDisableTiming));
             CK(cudaEventRecord(e0, busy));
-            busy_k<<<8, 256, 0, busy>>>(done, cycles);
+            busy_k<<<8, 256, 0, busy>>>(done, ticks);
             CK(cudaEventRecord(e1, busy));
             CK(cudaEventSynchronize(e1));
             float ms = 0;
@@ -605,7 +623,7 @@ struct Bench {
         }
         for (int i = 0; i < NB; ++i) {
             CK(cudaEventRecord(ev0[i], busy));
-            busy_k<<<8, 256, 0, busy>>>(done, cycles);
+            busy_k<<<8, 256, 0, busy>>>(done, ticks);
             CK(cudaEventRecord(ev1[i], busy));
         }
         std::string why;
