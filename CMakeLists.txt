@@ -441,10 +441,12 @@ if(MAYA_BUILD_TESTS)
   # (include/maya/program/read_beat.hpp): the line's format, the ~four-a-second rate limit per rid, the done=
   # belt - host only, no GPU, no CUDA
   add_executable(read_beat_test tests/read_beat_test.cpp)
+  target_include_directories(read_beat_test PRIVATE include)   # (read_beat.hpp's maya/platform/protocol_out.hpp - p1-stdout-swap's include; the test's own ../include/... path does not put `include` on the search path)
   target_link_libraries(read_beat_test PRIVATE maya_warnings)
   add_test(NAME read_beat_test COMMAND read_beat_test)
   # int-134: the read beat WITHIN a chunk - the engines' layer passes tick, the read's scope beats (no GPU)
   add_executable(read_layers_test tests/read_layers_test.cpp)
+  target_include_directories(read_layers_test PRIVATE include)   # (read_layers.hpp -> read_beat.hpp -> maya/platform/protocol_out.hpp, as read_beat_test's)
   target_link_libraries(read_layers_test PRIVATE maya_warnings Threads::Threads)
   add_test(NAME read_layers_test COMMAND read_layers_test)
   # GLM's verify-window commit rule (include/maya/core/glm_verify_commit.hpp; no GPU - tests.yml builds it too)
