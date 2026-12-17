@@ -1,92 +1,114 @@
-# REVIEW-RESULT - p40-dense-f32-thresholds
+# REVIEW-RESULT-grow-or-wait-1311 - 1.3.11 hotfix: a running answer must never be ended for memory
 
-VERDICT: MERGE-WITH-NITS
+**Verdict: MERGE-WITH-NITS.** No correctness bug found; every plan item is done (conformance table below); four
+nits (a missing trailing newline, a sticky-error-check asymmetry in slot_yarn's wait, a stale retry timestamp
+across slot reuse, the report's line-cite drift) and four infos, all listed with file:line. The report's 7-item
+GPU list for the manager stands complete.
 
-Scope note: the brief's range `16a8a61f50..HEAD` is empty - that hash IS HEAD (the REPORT commit). I reviewed
-the task's full diff `6741fa171e..HEAD` (the three commits of this run: d24486e27d step 1, ad8b6a8513 step 2,
-16a8a61f50 step 3/report; 7 files, +283/-13) against PLAN-p40-dense-f32-thresholds.md and
-REPORT-p40-dense-f32-thresholds.md, and against ref/issue-16-thresholds.md (the tester's measurements the plan
-names). Read-only: this file is the only thing written; nothing edited, nothing else committed.
+Reviewed `git diff 84a81a62e8..HEAD` (7 commits: 4123239f68 steps 1+2, 7fcf930dba step 3, 81818c2481 step 4,
+325c688f05 CHANGELOG, 62fe4e4c75 the stopped-wait follow-up, d980c1964c the comment correction, b50c1f3bbb the
+REPORT) read-only against PLAN-grow-or-wait-1311.md and REPORT-grow-or-wait-1311.md. 8 files, +616/-14.
 
-## Plan conformance
+## What the change does (verified against the source)
 
-| item | what the PLAN requires | state |
-|---|---|---|
-| 1 | sm_61 DENSE_F32 minimum T per shape set to gate 768, qkv 640, out 8192 (from 256/512/4096); change only the Pascal defaults; env overrides keep working | done (d24486e27d) - engines/qfn/src/prefill/gemm.cu:1094-1096 carry 640 / 768 / 8192, matching the plan and the reporter's suggestion (ref/issue-16-thresholds.md:30); only the kQwen4 branch moved, Flash-Next's gemm.cu:1099-1101 untouched; the env overrides are untouched (gemm.cu:1071-1081 `SAGUARO_DENSE_F32` + `dense_f32_on`'s cc 6.x gate, gemm.hpp:147 `gemm_set_dense_f32`, nv_defaults.cpp:85's sm_61 row) and the new test asserts they stay wired; the route reads the table live at its two use sites (gemm.cu:1558, gemm.cu:2018), both under the pre-sm_75 build / cc 6.x gates, so no stale copy exists |
-| 2 | CPU/source test for the table asserting the new values; one docs line; a CHANGELOG bullet under the unreleased 1.3.11 heading, no names | done (ad8b6a8513) - tools/test_dense_f32_thresholds.py (new, 7 tests; I ran it: OK, and the negative control below); docs/SETTINGS.md:2497's one line carries the new values; CHANGELOG.md:22-35's bullet under "### Saguaro 1.3.11 (unreleased)", no names. The heading did not exist in this tree, so the run created it and moved VERSION 1.3.9 -> 1.3.11-dev - a decision beyond the plan's letter, disclosed (REPORT open question 1); I verified the pin it serves (serve/test_update.py:112-119, regex re-run by hand: heading 1.3.11 == VERSION 1.3.11-dev) and the cited precedents (86ed5f00b7, c75989d8b0 exist and did what the report says). The bullet itself is under the unreleased 1.3.11 heading as the plan asks, so the item is satisfied, with the VERSION move flagged to the release owner (the sibling 1.3.10 branches make a merge collision likely - the report says so) |
-| 3 | No GPU runs here; Paul's P40 checks it at the batch with the PR #19/#20 card tests | done (16a8a61f50) - no GPU run in the diff or the report; the two .cu changes were compile-checked only (scratch/p40-thresholds/*.o; nvcc is not on this review shell's PATH so I could not re-run the syntax check - the real CUDA 12.x sm_61 build is the manager's GPU-list item 3 anyway); REPORT-p40-dense-f32-thresholds.md:98-115 hands the manager a 4-item GPU list (gemm_f32_parity on the P40, the engine read A/B at the batch, the real pre-sm_75 build, the optional P100 smoke) |
-
-No required item is absent or postponed by the coder; the autotune 4096/8192-bucket follow-up is the reporter's
-suggestion (ref/issue-16-thresholds.md:30), not a plan item, and the report carries it as open question 2.
+The 1.3.10 behaviour the plan cites was confirmed at the base: `slot_end(b, ram ? "ram" : vram ? "vram" : "length",
+true)` in slot_grow_or_end and `slot_end(b, "vram", true)` in slot_yarn (base generate.cpp:18184/18430; the plan's
+1.3.10-release-tree cites :18624/:18878 re-checked against the v1.3.10 tag - same two sites, and the report's
+base-mismatch disclosure is accurate: this branch is 1.3.9 + the p40 work, every site re-found by symbol). The
+diff replaces both grow-path ends with a wait decided by the new pure header `strata/program/grow_wait.hpp`:
+`decide()` (grow_wait.hpp:43-52) - Ready runs, Busy waits, a VRAM short always waits, a RAM short waits while the
+give-way ran/is running or others hold room, and ends `length` (budget) or `ram` (the one impossible case:
+give-way exhausted + nothing else holding + produced == 0, the clear error before any output). Wiring:
+slot_grow_or_end (generate.cpp:18182-18270) and slot_yarn's YaRN-row branch (generate.cpp:18517-18545) keep the
+slot (return 2 = the caller at generate.cpp:19394-19398 holds it out of the window), run the settle give-way
+`elastic_idle(k, true, b)` on quiet cards at the wait's pace (the admission's own call shape, generate.cpp:18104),
+beat `progress_beat()` per retry (issue #29's watchdog, 60 s default, progress.hpp:5), name the wait in one stderr
+line per episode refreshed every 30 s, and end a stopped wait at once as the window's verdict would
+(`slot_end(b, "cancel", !sl.lane)` - the fl_verdict keep-precedent, generate.cpp:18806/18948). The serve loop
+polls at 5 ms while a wait is active and nothing is in flight (generate.cpp:24269-24270).
 
 ## Findings
 
-No correctness bug found.
+### Nits (no action owed before merge; the release owner may fold them in)
 
-- The three new values match the plan and the measurement they cite: at 640 the qkv route is +2 %, at 768 the
-  gate +2 %, at 8192 all three win (+6 % to +13 %), and every loss below is avoided (ref/issue-16-thresholds.md's
-  table: gate -16 % at 512, out -12 % at 768); all three sit above the measured bitwise-divergence region
-  (T 128 / 256 / 512), so the bitwise side is kept (gemm.cu:1089-1093's comment and the CHANGELOG bullet
-  reproduce the reporter's numbers correctly - I checked each against ref/issue-16-thresholds.md).
-- Feature OFF is unchanged: the route's gate (gemm.cu:1558-1559) needs `dense_f32_on() || at_f32`; with
-  `SAGUARO_DENSE_F32` unset/0 and no autotune table the condition fails whatever min_t says and the FP16 call
-  runs as before. Off pre-sm_75 builds never read the table at all (gemm.cu:1546's compile guard, gemm.cu:2017's).
-  A stale autotune table cannot resurrect the route below a new min_t either: gemm.cu:1558-1559 re-reads the live
-  table, so an old "fp32" winner at T 512 now fails `T >= min_t` (640/768) and the FP16 call runs - the intended
-  direction. Decode (`beta != 0`) never took the route (gemm.cu:1558) and is untouched.
-- Locks / threads / stdout: the diff adds no lock, thread or output; the route's one stderr line (gemm.cu:1565-1570)
-  and the parity test's `setvbuf` (gemm_f32_parity.cu:48) are as before. Nothing to interleave.
-- Generated file: serve/qfn_engine.py is untouched and carries no copy of the table (no `dense_f32`/`DENSE_F32`
-  match in it), so nothing needed regeneration; the table lives only in gemm.cu and its two consumers read it live.
-- Tests really exercise the change: tools/test_dense_f32_thresholds.py parses the table out of gemm.cu's source and
-  evaluates it, pins the kQwen4 values to exactly 640/768/8192 and nothing else (:55-58), refuses every other shape
-  (:60-63), keeps Flash-Next's branch on issue #14's values (:65-73), and pins gemm_f32_parity's eight first-Ts to
-  the table (:92-96). I re-ran the negative control the report claims (REPORT:54-55): the test's own parser on the
-  pre-change table (`git show 6741fa171e:engines/qfn/src/prefill/gemm.cu`) answers 256/512/4096 and fails every new
-  assertion (scratch/review/negative_control.py, output kept). The parity test's new sweep starts are not a weakened
-  assertion: below a shape's min_t the route's own gate (gemm.cu:1558) makes both arms the same FP16 call whatever
-  the hook says, so those sizes would pass vacuously; "qwen4 out" covering the single T 8192 is forced by the table
-  (min_t == TMAX), as the report discloses (REPORT:38-40).
-- gemm_f32_parity.cu's header and shape comments are spent accurately (gemm_f32_parity.cu:5-7, :70-73); the ik2
-  engine's separate "from 512" route (docs/INKLING2-MINI.md:138, src/ik2/ik2_pascal.cu) is a different engine and
-  correctly untouched; no other doc or test carries the Qwen4 thresholds (DIVERGENCE.md:599-605 and FEATURES.md:399
-  name the route without values; no test pins the old 256/512/4096 for these shapes).
-- No paths outside the repo (the new test reads ROOT-relative paths only), no secrets, no attribution lines in the
-  three commits, each commit carries only its step's files, working tree clean, scratch/ gitignored.
+- **N1** `engines/qfn/include/strata/program/grow_wait.hpp:54` - the file ends without a trailing newline
+  (last line `}  // namespace strata::program::grow_wait`). Cosmetic.
+- **N2** `engines/qfn/src/program/generate.cpp:18517-18545` - slot_yarn's YaRN-row wait branch returns before
+  `device_fatal_if_sticky("a slot's move to YaRN")` (:18547), while slot_grow_or_end checks the sticky error
+  (:18220) BEFORE its wait. A dead GPU context with a YaRN-row VRAM short now waits instead of aborting at once;
+  the abort lands at the next request's serve-loop guard (:24205) or the watchdog (60 s, issue #29) instead.
+  Safety nets exist (verified: the serve-loop sticky guard and the watchdog both cover the shape), so this is a
+  nit, not a bug - but hoisting the sticky check above the wait branch would make the two paths symmetric.
+- **N3** `engines/qfn/src/program/generate.cpp:18122,18165,18216` - `GrowWait::next` (and `said`) are not reset
+  when a wait ends: `slot_end` clears only `waiting` (:18165) and a successful refit only `waiting` (:18216). A
+  slot reused within 500 ms of its previous wait's last retry carries a stale future `next`, so the new wait's
+  first give-way run + progress beat is delayed up to `kRetryMs`. Pacing-only (the fit itself still runs - the
+  throttle at :18201 is gated on `w.waiting`, which is false for a new episode); no correctness effect.
+- **N4** REPORT-grow-or-wait-1311.md:52-59 - the step-2 enumeration's line cites are the step commits' (disclosed
+  as such), but at HEAD every cited caller sits one line lower (d980c1964c grew the P124e comment by a line):
+  end_slots_vram's end is generate.cpp:19190 (not :19189), slot_yarn's faults' end :18548 (not :18547),
+  nonfinite :18796/:18934, cancel :18806, fin :18858/:18951, the second stopped-wait end :18521 (not :18520).
+  Also "the final tree's numbers follow the tables below" (:53) has no table after it - the enumeration is prose.
 
-Nits (none blocking):
+### Infos (disclosed by the report; the manager/release owner should see them)
 
-- N-1 (REPORT:33 and the step-1 commit message): the autotune sweep's use of the table is cited as gemm.cu:2015;
-  the line is gemm.cu:2018 (2015 is the bf16 branch). Wording only.
-- N-2 (gemm.cu:1082-1086): the function-level comment above `dense_f32_min_t` still says "the measured shapes only"
-  and lists only the Flash-Next shapes; the Qwen4 shapes are now measured too (the why sits in the branch comment at
-  gemm.cu:1089-1093). Cosmetic.
-- N-3 (gemm_f32_parity.cu:121-122): the `--bench` T set {560, 2048, 4096, 7040, 7041} was not revisited with the
-  new first-Ts - "qwen4 out" (t_min 8192) now prints no bench line at all (every entry is skipped at :122), and 560
-  falls below qkv's 640. The bitwise sweep still covers T 8192 for out (:94-95), so this costs timing visibility
-  only; if the manager wants the out route timed at 8192, add 8192 to that set.
-- N-4 (REPORT:54-55): "the pre-change table ... out of HEAD~1's gemm.cu" - from the report commit, HEAD~1 is
-  ad8b6a8513, which already carries the new table; the pre-change table is at the base 6741fa171e. The claim itself
-  reproduces against that base (verified above); wording only.
+- **I1** `room_others_hold` (generate.cpp:18131-18141) is conservative by design (report open question 4): any
+  active/reading/partial/admitted/slot_waits slot or any slot holding backed cells keeps a RAM short in Wait, so
+  `EndMemory` effectively fires only when the waiting slot is the sole memory holder. The wait-over-refusal
+  direction is Ken's rule; the manager's GPU item 4 exercises exactly the reachable single-conversation shape.
+- **I2** A VRAM short never ends, even before output (`if (vram) return Verdict::Wait`, grow_wait.hpp:47) - the
+  coder's stated ground: free VRAM can come back from outside the engine, so a VRAM short is never provably
+  impossible. The plan's step 3 asks for "a clear error BEFORE any output where possible"; the RAM case
+  implements it (produced == 0, generate.cpp:18234-18245) and the VRAM reading is a disclosed interpretation
+  (report open questions 1-2). Flagged for the manager to confirm, not a conformance miss.
+- **I3** A mid-answer wait (produced > 0) has no driver-side bound on this base: this branch's `_leave_slot`
+  carries no `NO_ROOM_WAIT_S` (verified - v1.3.10's does, serve/qfn_engine.py:2797 there), and the sibling
+  wait-forever-refusal work (d07d9fa2c3 + 18572c3e34, in this repo's history, release/1.3.x-based per its merge
+  654ed1549e) owns it. Report open question 1 discloses this and leaves the 1.3.11 merge sequencing to the
+  release owner. Verified accurate.
+- **I4** generate.cpp cannot compile on this host (no CUDA/HIP; the report discloses it and leaves the build as
+  GPU item 1). Structural sanity re-verified here: brace/paren deltas of generate.cpp identical at the base and
+  at HEAD (+1 / -44 both - the edits are balanced); the header compiles `-std=c++20 -Wall -Wextra -Werror
+  -fsyntax-only` clean; grow_wait_test builds warning-free under cmake/Ninja. Scope/visibility of every new name
+  checked by hand (GrowWait/grow_waits declared before both lambdas, :18118-18122; room_others_hold's captures
+  all declared before :18131; `slot_waits` null-checked; `bs` fixed-size, never resized, so grow_waits cannot go
+  stale; single pump thread - all pump() call sites are the serve thread, so grow_waits needs no synchronisation,
+  same as `bs`).
 
-## Tests run (this review, CPU only, one module at a time)
+## Plan conformance
 
-| what | command | result |
-|---|---|---|
-| the plan's named test | `/opt/llm/saguaro/.venv/bin/python -m unittest tools.test_dense_f32_thresholds -v` | 7 tests, OK |
-| the report's negative control | scratch/review/negative_control.py (the test's own parser on 6741fa171e's gemm.cu) | fails every new assertion, as claimed |
-| the VERSION/CHANGELOG pin | the regex of serve/test_update.py:117-119, re-run by hand | heading 1.3.11 == VERSION 1.3.11-dev, ok |
+| PLAN item | Status |
+|---|---|
+| 1. Within --max-context, "ram"/"vram" ends become a wait: slot stays, give-way runs (admission's path), window retries; heartbeats/progress continue; a log line names the wait | **done** - 4123239f68 (the wait, generate.cpp:18247-18269; slot_yarn :18517-18545; the give-way `elastic_idle(k, true, b)` at the wait's pace; the wait line + 30 s refresh; `progress_beat()` per retry; the driver's 10 s None heartbeats unchanged - serve/qfn_engine.py:2039-2041, file untouched), plus 62fe4e4c75 (a stopped wait ends at once - Ken's rule, both paths) |
+| 2. "length" keeps its end; name every caller of slot_end with ram/vram (file:line) | **done** - 4123239f68 (EndLength keeps 1.3.10's message and end, generate.cpp:18236-18245); the enumeration is in the REPORT (:52-59) - re-verified at HEAD: the ram/vram `slot_end` callers left are slot_yarn's faults (:18548), end_slots_vram (:19190, the documented exception - a window that found no VRAM on its stage, keep=false, untouched), plus the new pre-output "ram" end (:18244) and the two "cancel" ends (:18198, :18521); the rest are nonfinite/cancel/fin, not ram/vram. (Report line cites are the step commits'; at HEAD they sit +1 - N4 below) |
+| 3. Only if NOTHING can ever free the room: a clear error BEFORE any output where possible, never mid-answer silently - coordinate with wait-forever-refusal (same release) | **done (disclosed)** - 7fcf930dba (EndMemory: give-way exhausted + others_hold false + produced == 0, generate.cpp:18234-18245, 1.3.10's own message; mid-answer the wait goes on, logged); coordination disclosed - report open question 1 names the sibling commits, the base mismatch (verified: no NO_ROOM_WAIT_S on this branch's `_leave_slot`) and leaves the merge order to the release owner; see I2/I3 |
+| 4. Tests: CPU/fake-engine tests for the wait path; the existing refusal tests updated | **done (disclosed)** - 81818c2481 + 62fe4e4c75: `grow_wait_test` (the decision, real CPU execution, ctest #87) + `tools/test_grow_or_wait.py` (the wiring pinned from the source - the test_dense_f32_thresholds pattern; no fake-engine stand-in exists on this base, disclosed) + serve/test_qfn_vram_finish.py's docstring records the change. No assertion touched (docstring-only diff - VER-3 holds); nothing moved answered->refused; the new tests are additive and stronger |
+| CHANGELOG bullet (1.3.11) | **done** - 325c688f05: under the existing `### Saguaro 1.3.11 (unreleased)` heading (CHANGELOG.md:22), after the p40 bullet, no names; VERSION 1.3.11-dev untouched (the heading/VERSION pin undisturbed - verified statically; test_update.py not run, not plan-named) |
+| REPORT-grow-or-wait-1311.md, "Rules checked" | **done** - b50c1f3bbb; the REPORT carries both (its Rules checked section at :171-194) |
+| No GPU | **done** - the run touched no GPU (no CUDA/HIP build, no engine, no nvidia-smi); this review likewise ran CPU-only |
 
-No other test module was run (the plan names no other); no GPU, engine or `nvidia-smi` touched; the nvcc syntax
-checks were not re-run (no nvcc on this shell's PATH) - the real sm_61 build stays the manager's.
+No required item is missing or deferred; no test weakened; no PLAN-UPDATE or RCA names anything binding beyond
+the plan. The commits are per-step, named-path only (git show --stat verified for all 7), no attribution lines.
 
-## GPU tests left to the manager
+## Tests run here (CPU only, one at a time; counts match the REPORT's table exactly)
 
-The report's list (REPORT:98-115) stands as written and complete - gemm_f32_parity on the P40 (exit 0; the box's
-cuBLAS is the authority), the engine read A/B at the batch with the PR #19/#20 card tests, the real CUDA 12.x sm_61
-build of both changed files, the optional P100 smoke. This review adds nothing to it.
+| Test | Result |
+|---|---|
+| `/opt/llm/saguaro/.venv/bin/python -m unittest tools.test_grow_or_wait` | 9 OK |
+| `... -m unittest serve.test_qfn_vram_finish` | 6 OK |
+| `... -m unittest serve.test_vram_refusal` | 4 OK |
+| `... -m unittest serve.test_batch_admit_fallback` (TMPDIR=scratch) | 12 OK |
+| cmake configure (scratch/review/build-gw, Ninja, SAGUARO_BUILD_TESTS=ON) + build grow_wait_test + `ctest -R ^grow_wait_test$` | Test #87 Passed (1/1), warning-free |
+| `g++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only` over grow_wait.hpp (+ parse TU) | clean |
+| brace/paren balance of generate.cpp vs the base | equal deltas (+1 / -44 both - I4) |
+| negative control for the source-pin: the pre-change source run against the test's key expressions | the base FAILS `assertNotIn('slot_end(b, ram ? "ram"'`, `assertIn(decide(` and the wait-line pin - the test really exercises the change |
 
-Rules checked: none touched - plans/arch-next/SPEC-saguaro.md is not in this tree and the diff (a default-table
-constant, its CPU/source test, docs, CHANGELOG, VERSION) names no SPEC rule; this review carries the lint's two
-format pieces itself (the conformance table above and this line, per tools/review_lint.py on
-saguaro/q1-p0-review-lint, VER-6 / VER-6a / VER-6b).
+No GPU work added to the manager's list (the REPORT's 7 items stand; N2 would fold into item 6/the YaRN card
+steps if the release owner wants the sticky-check symmetry first).
+
+Rules checked: CTX-1 / Ken's binding rule (a conversation within --max-context is never refused for memory - the grow-short waits, the give-way runs, only `length`, the two slot_yarn faults and the provably-impossible pre-output RAM end remain; the running answer finishes on stop - the stopped wait ends at once, generate.cpp:18197-18200/18520-18523), VER-3 (no test weakened - the refusal test's diff is docstring-only), OBS-1 (no Monitor/web change - the new facts go to the engine's stderr only), the env-ban convention (no new SAGUARO_* env read; kRetryMs is a header constant), stdout lint (every new line is fprintf(stderr); no stdout protocol line changed). SPEC file absent from this worktree (plans/arch-next/SPEC-saguaro.md and ref/SPEC-saguaro.md both missing - the ids above are the plan/REPORT's own references).
+
+No out-of-repo paths, no secrets in the diff. No GPU touched (no CUDA/HIP build or test binary, no engine, no
+nvidia-smi). No sub-agents; no questions asked; relative paths only; no cd, no git stash, no git add -A; the temp
+files (the base copy, the cmake build, the logs, the parse TU) are under scratch/review/; REVIEW-RESULT.md the
+only file written outside scratch/ and the only thing committed.
