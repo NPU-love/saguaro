@@ -19,6 +19,12 @@
 // strata::gpu::malloc_device on Metal. On Metal every buffer is one unified pool (CTX-3), so device and
 // host kinds are recorded as Where::unified there (SAGUARO_GPU_METAL, defined by the metal build).
 //
+// Known gap, deliberate for P2 (review F6): the host family is recorded with kNoNode, so the Ledger's
+// per-node host accounting sees every pinned allocation on node 0 even though numa_host_alloc knows the
+// real node at the call site. The ambient Tag carries no node (Scope builds {owner, conv, dev}; Tag.node
+// stays kNoNode), so the route has no node to pass. Fine for the observe-only table; P3's claims work
+// adds the node source to the tag and the host rows become per-node with it.
+//
 // Include this BEFORE strata/core/guarded_waits.hpp: that header redefines cudaFree and friends as
 // guard macros, and the wrappers' bodies capture the raw calls while this header is preprocessed.
 // guarded_waits.hpp routes its own checked calls through here, so the guards stay and the Ledger still
