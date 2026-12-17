@@ -4832,6 +4832,8 @@ def setup_plan_check(a, cfg_path: Path, exe: Path, shown: str, reask, rewrite) -
             ok(f"{cfg_path.name}: the planner's nearest valid pair written - {pair[0]} answers at once x "
                f"{context_label(pair[1])} of context (unattended: the suggestion is taken)")
             return new
+        for i, choice in enumerate(SETUP_PLAN_CHOICES, 1):
+            say(f"  ({i}) {choice}")
         answer = ask("  What should the setup do about it?", ["1", "2", "3"], "1", False)
         if answer == "1":
             new = rewrite(pair[0], pair[1])

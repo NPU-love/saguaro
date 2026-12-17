@@ -158,6 +158,8 @@ class Check(unittest.TestCase):
         self.assertEqual(cfg.read_text(), before)
         self.assertEqual(rewrites, [])
         self.assertEqual(len(asks), 1)
+        for i, choice in enumerate(maya.SETUP_PLAN_CHOICES, 1):   # (the three choices, shown before the question)
+            self.assertIn(f"  ({i}) {choice}", out)
         self.assertNotIn("force_config", cfg.read_text())
         self.assertIn("kept as it is", out)
         self.assertIn("The load line warns with the numbers", out)
