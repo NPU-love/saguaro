@@ -106,6 +106,9 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             // the old kernel is not the bar for a rounding-order change - the comparison is against the BF16
             // model.  =0 drops it (a switch you set is kept, whatever it is).
             {"SAGUARO_SM61_EXPERT_GRP", "1"},
+            // issue #16 (1.3.11): 2 x P40 UD-Q6_K, TSUM on vs off: writing +0.4 to +1.8 %, 4 chats +4.5 %, reads flat; a
+            // summation-order change (bench text identical, 6 of 620 answers differ, same score).
+            {"SAGUARO_TSUM", "1"},
         };
     }
     return t;

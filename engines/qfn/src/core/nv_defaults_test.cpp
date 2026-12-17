@@ -51,7 +51,7 @@ int main() {
     check(!strata::core::nv_default_env(6, 0).empty(), "sm_60 table unchanged");
     {
         const auto t61 = strata::core::nv_default_env(6, 1);
-        check(t61.size() == 5 && has(t61, "SAGUARO_PATTN_SM60", "1") && has(t61, "SAGUARO_DENSE_F32", "1"),
+        check(t61.size() == 6 && has(t61, "SAGUARO_PATTN_SM60", "1") && has(t61, "SAGUARO_DENSE_F32", "1"),
               "sm_61 table: the Pascal prompt attention and the dense FP32 GEMMs");
         check(has(t61, "SAGUARO_KQ_SPLIT", "1") && has(t61, "SAGUARO_EXPERT_V2K", "1"),
               "sm_61 table: the staged / decode-once expert family (KQ_SPLIT, EXPERT_V2K)");
@@ -59,13 +59,14 @@ int main() {
               "sm_61 table: SM75_Q8ROWS1 is not a default (1.3.11: P40 Q8_0 A/B - the rule off gains +1.1 to +3.3 % writing)");
         check(has(t61, "SAGUARO_SM61_EXPERT_GRP", "1"),
               "sm_61 table: issue #16's grouped dp4a expert kernel (SM61_EXPERT_GRP)");
+        check(has(t61, "SAGUARO_TSUM", "1"), "sm_61 table: the transposed warp sums (TSUM, issue #16's 1.3.11 A/B)");
     }
     check(has(strata::core::nv_default_env(6, 0), "SAGUARO_PATTN_SM60", "1"), "sm_60 table: the Pascal prompt attention");
     setenv("SAGUARO_SM61_DEFAULTS", "0", 1);
     check(strata::core::nv_default_env(6, 1).empty(), "sm_61 table empty with SAGUARO_SM61_DEFAULTS=0");
     check(!strata::core::nv_default_env(6, 0).empty(), "SAGUARO_SM61_DEFAULTS=0 leaves the sm_60 table alone");
     setenv("SAGUARO_SM61_DEFAULTS", "1", 1);
-    check(strata::core::nv_default_env(6, 1).size() == 5, "sm_61 table back with SAGUARO_SM61_DEFAULTS=1");
+    check(strata::core::nv_default_env(6, 1).size() == 6, "sm_61 table back with SAGUARO_SM61_DEFAULTS=1");
     const auto t60 = strata::core::nv_default_env(6, 0);
     check(has(t60, "SAGUARO_ADAPT_NOWAIT", "1") && has(t60, "SAGUARO_GR_UP75", "1"),
           "sm_60 keeps its own stack while sm_61 has its Pascal rows and the expert family");
