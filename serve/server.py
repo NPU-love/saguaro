@@ -13005,6 +13005,7 @@ def main() -> int:
                     from None                               #  the load with a bare "No module named ..."
             tok = ST.Tokenizer.from_dir(tpath)              # with the pack's own pre-tokenizer (GLM: glm4, #27)
         hub = hub_from_config(cfg, a.mcp_config)            # before the minutes of loading: a bad entry stops here
+        vcfg = None                                         # (the normalized vision config the line branch's vision_plan produces; None for batch/mock)
         if kind == "line":
             vision = None
             env = child_env(cfg)
@@ -13026,9 +13027,12 @@ def main() -> int:
             vmem_file = Path(a.config).resolve().with_name("vision-memory.json")
             vcfg, venv, on_demand, fp, engine_env = vision_plan(cfg, env, vmem_file)
             # P3 item 10 (MEM-13, D-031): the planned loan - the peak stored at the tower's maximum input - rides to
-            # the engine at load as --vision-loan-mib, the one number the planner counts (CTX-3, p3-plan-at-load)
+            # the engine at load as --vision-loan-mib, the one number the planner counts (CTX-3, p3-plan-at-load).
+            # Read from the NORMALIZED config (vision_plan's): on the on-demand path the measurement is stored under
+            # the cap it chose and the config's max_tokens is re-stamped to it - the raw config's 4096 default would
+            # name a key never written on a card whose chosen cap is below 4096, and the loan would be missed
             loan_gpu = (gpu_list(cfg) or [0])[0]
-            loan_args = vision_loan_args(vcfg_in, vmem_file, loan_gpu)
+            loan_args = vision_loan_args(vcfg, vmem_file, loan_gpu)
             if loan_args:
                 print(f"[saguaro] images: the planned vision loan is {loan_args[1]} MiB (the stored peak at the tower's "
                       "maximum input); the engine is told --vision-loan-mib", flush=True)
@@ -13147,8 +13151,12 @@ def main() -> int:
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or cfg.get("fit_max_tokens") is True)
     # P3 item 10 (MEM-13): the vision loan the load planned - the stored peak at the tower's maximum input - and the
-    # vision-memory.json entry an overrun raises, so _vision_overrun can count, absorb (VOVER) and re-plan it
-    vcfg_run = cfg.get("vision") or None
+    # vision-memory.json entry an overrun raises, so _vision_overrun can count, absorb (VOVER) and re-plan it.  The
+    # loan and the peak key are read from the NORMALIZED config (the line branch's vision_plan output: on the
+    # on-demand path its max_tokens is the cap the measurement chose and stored the peak under - the raw config's
+    # 4096 default would name a key never written); the batch (QFN) path plans no cap, so there vcfg stays None and
+    # the raw config is the one.
+    vcfg_run = vcfg or cfg.get("vision") or None
     if vcfg_run and vcfg_run.get("mmproj"):
         svc.vision_cache_file = Path(a.config).resolve().with_name("vision-memory.json")
         svc.vision_loan_mib = vision_loan_mib(vcfg_run, svc.vision_cache_file, (gpu_list(cfg) or [0])[0])

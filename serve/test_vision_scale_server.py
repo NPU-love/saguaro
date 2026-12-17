@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve import vision_scale as VS                          # noqa: E402
@@ -234,6 +235,24 @@ class LoanPlan(unittest.TestCase):
     def test_raise_peak_creates_the_entry_when_there_is_none(self):
         self.assertTrue(vision_raise_peak(self.cache, self.key, 1200))
         self.assertEqual(json.loads(self.cache.read_text())[self.key]["bytes"], 1200 << 20)
+
+    def test_the_loan_is_read_at_the_cap_the_measurement_chosen(self):
+        """M1: on the on-demand path the measurement is stored under the cap it CHOSE and vision_plan re-stamps the
+        config's max_tokens to it; the loan must be read from that normalized config - the raw config's 4096 default
+        names a key never written on a card whose chosen cap is below 4096, and the loan would be missed."""
+        import serve.server as SV
+        raw = {"exe": "vision-glm", "mmproj": str(self.mm), "gpu": True}   # no max_tokens: the raw cap defaults to 4096
+        cfg = {"exe": "saguaro-glm", "gpu": [0], "args": [], "vision": raw}
+        with mock.patch.object(SV, "vision_footprint", return_value=(2048, 1800 << 20)):
+            vcfg, venv, on_demand, fp, engine_env = SV.vision_plan(cfg, {}, self.cache)
+        self.assertTrue(on_demand)
+        self.assertEqual(vcfg["max_tokens"], 2048)                     # re-stamped to the cap the measurement chose
+        key = vision_cache_key(vcfg, self.gpu, 2048)
+        self.cache.write_text(json.dumps({key: {"bytes": 1800 << 20, "total": 8 << 30}}))
+        self.assertIsNone(vision_loan_mib(raw, self.cache, self.gpu))  # the raw config: a key never written (M1's bug)
+        self.assertEqual(vision_loan_mib(vcfg, self.cache, self.gpu), 1800)   # the normalized config: the stored peak
+        self.assertEqual(vision_loan_args(vcfg, self.cache, self.gpu), ["--vision-loan-mib", "1800"])
+        self.assertEqual(vision_cache_key(vcfg, self.gpu, vision_max_cap(vcfg)), key)   # the svc's peak key: the same entry
 
 
 class OverrunLogic(unittest.TestCase):
