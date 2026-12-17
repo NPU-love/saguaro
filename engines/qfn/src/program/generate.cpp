@@ -4074,9 +4074,15 @@ int main(int argc, char** argv) {
         int64_t cfg_ctx = 0, cfg_batch = 0;
         std::string cfg_native, cfg_pack;
         if (const strata_fmt::JVal* args = root.get("args"); args != nullptr && args->t == strata_fmt::JVal::ARR) {
-            for (size_t i = 0; i + 1 < args->a.size(); ++i) {
+            // A value is never a key, and a value that starts with "--" is not taken as a pair's value either:
+            // a value that happens to equal a flag name is not misread as one (the review's F3).
+            for (size_t i = 0; i < args->a.size(); ++i) {
                 const std::string k = args->a[i].t == strata_fmt::JVal::STR ? args->a[i].s : std::string();
-                const std::string v = args->a[i + 1].t == strata_fmt::JVal::STR ? args->a[i + 1].s : std::string();
+                if (k.rfind("--", 0) != 0) continue;
+                const std::string v = (i + 1 < args->a.size() && args->a[i + 1].t == strata_fmt::JVal::STR &&
+                                              args->a[i + 1].s.rfind("--", 0) != 0)
+                                          ? args->a[i + 1].s
+                                          : std::string();
                 if (k == "--max-context") cfg_ctx = std::atoll(v.c_str());
                 else if (k == "--batch" || k == "--slots") cfg_batch = std::atoll(v.c_str());
                 else if (k == "--native") cfg_native = v;
@@ -4145,20 +4151,32 @@ int main(int argc, char** argv) {
 #endif
         probe_host_facts(facts);
         // The pack manifest's demand (Q16: the real tensor sizes, not qwen4_fit's estimate): the arena's
-        // compacted bytes for the tensors it will hold (the skip set the load builds: the natively served
-        // matrices, the native head, the native embed), the natively served matrices' engine-form bytes
-        // beside them, the routed experts from the layout (the pack's real expert bytes).
+        // compacted bytes for the tensors it will hold (the skip set the load builds - unless
+        // --keep-canonical keeps both forms: the natively served matrices, the native head, the native embed,
+        // the unquantized PLE key taken back out of the skip), the natively served matrices' engine-form
+        // bytes beside them (the load uploads them either way), the routed experts from the layout (the
+        // pack's real expert bytes).  The served set's PLE key follows the load's --native resolution
+        // (native_ple_key on, --no-ple off); the load's skip handling beyond this (the SAGUARO_HC_Q8
+        // requantization) is env- and split-dependent and stays the load's.
         std::set<std::string> skip;
         uint64_t native_must = 0;
         if (!o.native_preset.empty()) {
             std::string derr;
-            if (!strata::core::NativeDense::served_names(o.native_shards, true, skip, derr)) {
-                std::fprintf(stderr, "saguaro generate: --plan: %s\n", derr.c_str());
-                return 2;
+            const bool ple_key = !o.no_ple;   // the load's --native block: native_ple_key on, --no-ple off
+            if (!o.keep_canonical) {
+                if (!strata::core::NativeDense::served_names(o.native_shards, ple_key, skip, derr)) {
+                    std::fprintf(stderr, "saguaro generate: --plan: %s\n", derr.c_str());
+                    return 2;
+                }
+                skip.insert("output.weight");      // the native head (the load skips it too)
+                skip.insert("token_embd.weight");  // the native embed (mapped host, never VRAM)
+                // #326: a native pack's unquantized PLE key stays in the arena (the load takes it out of skip)
+                if (!strata::core::NativeDense::keep_unquantized_ple_key(o.pack, skip, derr)) {
+                    std::fprintf(stderr, "saguaro generate: --plan: %s\n", derr.c_str());
+                    return 2;
+                }
             }
-            skip.insert("output.weight");      // the native head (the load skips it too)
-            skip.insert("token_embd.weight");  // the native embed (mapped host, never VRAM)
-            if (!strata::core::NativeDense::served_weight_bytes(o.native_shards, true, native_must, derr)) {
+            if (!strata::core::NativeDense::served_weight_bytes(o.native_shards, ple_key, native_must, derr)) {
                 std::fprintf(stderr, "saguaro generate: --plan: %s\n", derr.c_str());
                 return 2;
             }

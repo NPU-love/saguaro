@@ -387,7 +387,10 @@ class PlanAtLoadPins(unittest.TestCase):
         the plan, the device facts are driver queries, no weights and no GPU kernels; it returns before the
         protocol's init and the weights: exit 0 valid / 1 invalid / 2 usage or read error, the printed verdict
         (saguaro::mem::to_string, or to_json - what p3-update-check and p3-setup-validity read), never a
-        refusal.  --vision-loan-mib (MEM-13, D-031) is the server's loan_args flag the engine now reads."""
+        refusal.  --vision-loan-mib (MEM-13, D-031) is the server's loan_args flag the engine now reads.
+        The manifest's skip set mirrors the load's (the review's F3: --keep-canonical keeps both forms, the
+        served PLE key follows the --native resolution rather than a hard-coded true, the unquantized PLE
+        key stays in the arena), and a config arg's value is never misread as a flag."""
         self.assertIn('else if (a == "--plan") o.plan_only = true;', self.src)
         self.assertIn('else if (a == "--json") o.plan_json = true;', self.src)
         self.assertIn('else if (a == "--vision-loan-mib") {', self.src)
@@ -396,7 +399,11 @@ class PlanAtLoadPins(unittest.TestCase):
         plan = self.src.split("if (o.plan_only) {")[1].split("strata::platform::protocol_init();")[0]
         self.assertIn("--plan needs --settings-file", plan)
         self.assertIn("--plan: the config names no --max-context", plan)
-        self.assertIn("NativeDense::served_weight_bytes(o.native_shards, true, native_must, derr)", plan)
+        self.assertIn("NativeDense::served_weight_bytes(o.native_shards, ple_key, native_must, derr)", plan)
+        self.assertIn("const bool ple_key = !o.no_ple;", plan)
+        self.assertIn("if (!o.keep_canonical) {", plan)
+        self.assertIn("NativeDense::keep_unquantized_ple_key(o.pack, skip, derr)", plan)
+        self.assertIn('if (k.rfind("--", 0) != 0) continue;', plan)
         self.assertIn("plan_demand(g, o, pool + native_must, experts)", plan)
         self.assertIn("saguaro::mem::to_json(r)", plan)
         self.assertIn("return r.valid ? 0 : 1;", plan)
