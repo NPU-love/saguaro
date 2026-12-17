@@ -159,8 +159,14 @@ against the fake), which is p3-setup-validity's own territory and unchanged here
   sources (engines/qfn/src, src/ik2, runtime/mem), docs (MODELS.md, LING.md, INKLING2.md, FEATURES.md,
   SETTINGS.md, DIVERGENCE.md), CHANGELOG/ROADMAPs, serve/web/models.js, tools/qwen4/models.json's `"_"`
   field, tools/saguaro/rename_rules.py (a historical rename fixture), saguaro.sh and the card tests still
-  name the old `tools/*_fit.py` paths. Left as they are (history and provenance, not code); a docs sweep is
-  a follow-up if wanted.
+  name the old `tools/*_fit.py` paths, and so do a few test modules' docstrings/comments that this branch
+  did not otherwise touch (test_setup_qfn's "test_qfn_fit's matrix" notes, test_setup_all_gpus,
+  test_docs_new_engines, test_ik2_kv_start, test_models_doc, test_setup_hy4/ik2/ling/qwen4,
+  serve/test_paul_kv_giveway - left alone to keep the golden test files' diffs to their re-bound imports).
+  The non-test Python files this branch touched had their references swept (saguaro.py, maya_quants.py,
+  check_pre75.py, test_setup_memlock.py, serve/models.py, serve/test_models.py,
+  serve/test_batch_admit_fallback.py, serve/model_pull.py's fit_notes docstring). Left as they are
+  (history and provenance, not code); a docs sweep is a follow-up if wanted.
 - **Q5 - `family_target("ernie")`.** Was the `.get`'s `"maya"` default (a dead path: `config_family` never
   returns "ernie"; ERNIE's configs read "deepseek"); the descriptor now says its true target, "maya-ds4".
   No caller takes it differently today; noted for the record.
