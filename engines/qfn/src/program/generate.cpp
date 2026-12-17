@@ -5986,16 +5986,23 @@ int main(int argc, char** argv) {
             : 0;
     if (split_ring_mib > 0) strata::prefill::Prefill::set_ring_override(96);
     if (o.prefill_pipe >= 0.0) strata::prefill::Prefill::set_pipe(o.prefill_pipe);
+    // --prefill-pipe auto's saved value (prefill-pipe.txt beside the expert profile): one row per layout (the pack, the
+    // split, its cards) and state (what else moves b/a; the VRAM residency is added once the caches are filled)
+    std::string pipe_auto_path, pipe_auto_layout, pipe_auto_state;
     if (o.prefill_pipe_auto && multi_gpu) {
-        // saved beside the expert profile, one line per layout: the pack, the split and its cards set b and a
         const std::string& prof = !o.expert_profile_save.empty() ? o.expert_profile_save : o.expert_profile;
         const size_t slash = prof.find_last_of("/\\");
-        const std::string path = prof.empty() ? std::string() :
-                                 (slash == std::string::npos ? std::string() : prof.substr(0, slash + 1)) + "prefill-pipe.txt";
+        pipe_auto_path = prof.empty() ? std::string() :
+                         (slash == std::string::npos ? std::string() : prof.substr(0, slash + 1)) + "prefill-pipe.txt";
         std::string devs;
         for (const int d : split_devs) devs += "," + std::to_string(d);
-        strata::prefill::Prefill::set_pipe_auto(o.prefill_pipe_seed, path,
-                                                o.pack + " split " + o.layer_split + " on 0" + devs);
+        pipe_auto_layout = o.pack + " split " + o.layer_split + " on 0" + devs;
+        char st[160];
+        std::snprintf(st, sizeof st, "parallel %d, resident budget %.2f GiB, expert blob %llu B, build %s",
+                      std::max(1, o.batch), (double) o.resident_budget / 1073741824.0,
+                      (unsigned long long) strata::kernels::cpu::expert_layout().max_blob, SAGUARO_BUILD_STAMP);
+        pipe_auto_state = st;
+        strata::prefill::Prefill::set_pipe_auto(o.prefill_pipe_seed);
     }
     // SAGUARO_GEMM_AUTOTUNE: the table's home is the config's var dir - the one --session-dir's sessions are
     // under - not the expert profile's folder: a test config reusing a production expert profile used to write
@@ -11439,6 +11446,15 @@ int main(int argc, char** argv) {
                          ev, v.why.c_str());
         return false;
     };
+    if (!pipe_auto_state.empty()) {
+        int64_t held = xcache.slots();
+        for (auto& st : stages) held += st->cache.slots();
+        const int64_t all = (int64_t) g.n_layers * g.n_expert;
+        const std::string vram = held >= all ? "all" : std::to_string(all > 0 ? held * 10 / all * 10 : 0) + "-" +
+                                                           std::to_string(all > 0 ? held * 10 / all * 10 + 10 : 0) + " %";
+        strata::prefill::Prefill::load_pipe_auto(pipe_auto_path, pipe_auto_layout,
+                                                 pipe_auto_state + ", experts in VRAM " + vram, SAGUARO_BUILD_STAMP);
+    }
     if (o.serve) {
         if (o.spec < 2 || o.prefill_chunk <= 0 ||
             (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
