@@ -3,8 +3,10 @@
 // key stopping (CFG-1), a wrong type or range stopping with the key named, the "parallel" sentinel
 // resolving against the config's "parallel" (absent, false, a non-number or below 1: 1, the server's
 // --batch 1 default), the recognised-not-read pair (ignore_machine_profile CFG-6, turbo DET-6) neither
-// stopping a valid config nor accepting a wrong shape, and the refusals (a file that cannot be read, a
-// config that is not an object or JSON, a "settings" that is not a table).  Synthetic configs only -
+// stopping a valid config nor accepting a wrong shape, the refusals (a file that cannot be read, a
+// config that is not an object or JSON, a "settings" that is not a table), and p3-force's (CTX-7)
+// config-file-only rule: force_config comes from the file and nothing else - with the plausible env
+// spellings set, the env sets nothing.  Synthetic configs only -
 // no model, no GPU (the route_window_test pattern, header-only CPU).
 //
 //     ctest -R settings_file_test
@@ -13,6 +15,7 @@
 #include "strata/core/settings_file.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -157,6 +160,27 @@ int main() {
     refuses(R"({"settings": {"full_context_conversations": 1.5}})", "settings.full_context_conversations");
     refuses(R"({"settings": {"ignore_machine_profile": "true"}})", "settings.ignore_machine_profile");
     refuses(R"({"settings": {"turbo": 5}})", "settings.turbo");
+
+    // p3-force (CTX-7): force_config comes only from the config file - never env, never the command line.
+    // The reader's only input is the file's path: with the plausible env spellings set, a config without the
+    // key keeps the schema's default (false), a config that says false stays false, and a config that says
+    // true carries the FILE's value.  (The other two layers: the tree-wide ban on new SAGUARO_* env reads -
+    // config/env_reads_allow.txt, tools/check_env_ban.py - and the engine's argv parser, which has no force
+    // flag: generate.cpp reads the block from --settings-file's path and nowhere else; the server's
+    // path-only argv is pinned by serve/test_settings_load.py.)
+    {
+        for (const char* name : {"SAGUARO_FORCE_CONFIG", "SAGUARO_FORCE", "SAGUARO_SETTINGS_FORCE_CONFIG"})
+            ::setenv(name, "1", 1);
+        Settings s;
+        accepts(R"({"parallel": 2})", s = Settings{});
+        CHECK(!s.force_config);                       // env cannot set it: the default stands
+        accepts(R"({"settings": {"force_config": false}})", s = Settings{});
+        CHECK(!s.force_config);                       // the file's false stands
+        accepts(R"({"settings": {"force_config": true}})", s = Settings{});
+        CHECK(s.force_config);                        // the file's true - and the file alone
+        for (const char* name : {"SAGUARO_FORCE_CONFIG", "SAGUARO_FORCE", "SAGUARO_SETTINGS_FORCE_CONFIG"})
+            ::unsetenv(name);
+    }
 
     // the file itself: not a config object, not JSON, a "settings" that is not a table, no such file
     refuses("[1, 2]", "expected a config object");
