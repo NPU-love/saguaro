@@ -123,6 +123,9 @@ set(SAGUARO_METAL_HOST_SOURCES
   ${S}/spec/suffix_drafter.cpp ${S}/spec/controller.cpp ${S}/spec/draft_policy.cpp ${S}/spec/draft_source.cpp
   ${S}/kernels/cpu/pool.cpp ${S}/kernels/cpu/expert_layout.cpp ${S}/kernels/cpu/native_expert.cpp
   ${S}/kernels/cpu/hadamard.cpp ${S}/kernels/cpu/tq_cpu.cpp)   # Gyro: the Hadamard rotation, the scalar trellis rows
+list(APPEND SAGUARO_METAL_HOST_SOURCES   # PLAN-p3-conv-owned-kv (REVIEW-RESULT B2): generate.cpp's start block calls
+  ${S}/program/overrides.cpp ${S}/program/slot_binding.cpp)   # both unconditionally (the SAGUARO_OVERRIDE gates and
+  # the K/V binding verdict's table); the CUDA/HIP tree seats them in strata_engine, so Metal's link needs them too
 set_source_files_properties(${S}/core/device.cu ${S}/core/pinned.cu PROPERTIES LANGUAGE CXX)
 
 # The kernel library: Metal implementations (src/engine/*.cpp) and, for every entry point not ported yet, a stub
