@@ -24,7 +24,7 @@ namespace saguaro::wire {
 /// The schema's protocol version and content hash (sha256 of wire/schema.toml): both sides check them
 /// at the handshake; a mismatch stops the load with both values (ERR-12).
 inline constexpr int proto = 3;
-inline constexpr const char* schema_hash = "sha256:d28d047739d93166ba4e91b93749026b6510b395a7dd8e751b133636182a00fb";
+inline constexpr const char* schema_hash = "sha256:0970503b6dddc2a28b03fd2ebc378c54ba59e692786fc107514f345a47dfa5ae";
 inline constexpr const char* schema_name = "saguaro-wire";
 
 /// The largest frame the decoders accept (a length over it, or a frame shorter than its length, fails).
@@ -82,7 +82,7 @@ struct BatchToken {
 };
 
 /// A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).
-/// Today's line:  GEN <max_new> <id,id,...> [k=v ...]  (generate.cpp's GEN parse; qfn_engine.py:3095)
+/// Today's line:  GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)
 struct Gen {
     int64_t max_new;
     std::optional<Kv> sampling;
@@ -92,7 +92,7 @@ struct Gen {
 };
 
 /// A picture request: the embeddings' file path plus the prompt tokens.
-/// Today's line:  GENI <max_new> <file> <id,id,...> [k=v ...]  (qfn_engine.py:3095; generate.cpp's GENI parse)
+/// Today's line:  GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')
 struct Geni {
     int64_t max_new;
     std::string file;

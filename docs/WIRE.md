@@ -1,7 +1,7 @@
 # WIRE - the engine<->server message schema
 
 GENERATED - do not edit by hand:  python3 tools/wire/gen.py   (--check verifies it against wire/schema.toml) (from `wire/schema.toml`, saguaro-wire proto 3,
-`sha256:d28d047739d93166ba4e91b93749026b6510b395a7dd8e751b133636182a00fb` - the handshake compares proto and hash on both sides; a mismatch stops
+`sha256:0970503b6dddc2a28b03fd2ebc378c54ba59e692786fc107514f345a47dfa5ae` - the handshake compares proto and hash on both sides; a mismatch stops
 the load with both values (ERR-12)).
 
 One engine process per loaded model, driven by the server over a private pipe pair, framed
@@ -31,8 +31,8 @@ resynchronisation - the protocol fd pair is rebuilt (ARCH 1, "Protocol fd").
 |---:|---|---|---|---|
 | 1 | `token` | engine->server | token | `T <id>  (serve/qfn_engine.py _control's T branch; generate.cpp's BT/T writers)` |
 | 2 | `batch_token` | engine->server | token | `BT <slot> <id>  (SLOT_LINES; generate.cpp:19170/19263)` |
-| 20 | `gen` | server->engine | json | `GEN <max_new> <id,id,...> [k=v ...]  (generate.cpp's GEN parse; qfn_engine.py:3095)` |
-| 21 | `geni` | server->engine | json | `GENI <max_new> <file> <id,id,...> [k=v ...]  (qfn_engine.py:3095; generate.cpp's GENI parse)` |
+| 20 | `gen` | server->engine | json | `GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)` |
+| 21 | `geni` | server->engine | json | `GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')` |
 | 22 | `bgen` | server->engine | json | `BGEN <slot> <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2505/2518; generate.cpp:24796)` |
 | 23 | `bgeni` | server->engine | json | `BGENI <slot> <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2505)` |
 | 24 | `stop` | server->engine | json | `STOP  (qfn_engine.py _control; generate.cpp:15749)` |

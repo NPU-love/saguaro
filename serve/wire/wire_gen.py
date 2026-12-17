@@ -21,7 +21,7 @@ import struct as _struct
 
 PROTO = 3
 SCHEMA_NAME = "saguaro-wire"
-SCHEMA_HASH = "sha256:d28d047739d93166ba4e91b93749026b6510b395a7dd8e751b133636182a00fb"
+SCHEMA_HASH = "sha256:0970503b6dddc2a28b03fd2ebc378c54ba59e692786fc107514f345a47dfa5ae"
 
 #: the largest frame the decoder accepts
 MAX_FRAME = 1 << 28
@@ -86,7 +86,7 @@ Message(
 ),
 Message(
     'gen', 20, 'server->engine', 'json',
-    "GEN <max_new> <id,id,...> [k=v ...]  (generate.cpp's GEN parse; qfn_engine.py:3095)",
+    "GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)",
     'A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).',
     (
     Field('max_new', 'i64', False),
@@ -96,7 +96,7 @@ Message(
 ),
 Message(
     'geni', 21, 'server->engine', 'json',
-    "GENI <max_new> <file> <id,id,...> [k=v ...]  (qfn_engine.py:3095; generate.cpp's GENI parse)",
+    "GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')",
     "A picture request: the embeddings' file path plus the prompt tokens.",
     (
     Field('max_new', 'i64', False),
