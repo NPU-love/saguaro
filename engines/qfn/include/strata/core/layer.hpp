@@ -476,7 +476,18 @@ bool qsa_slots_grow_fresh(const QsaState& st, int64_t cells);
 /// default (lazy, one chunk past the pre-grow watermark); p3-memory-modes sets dedicated mode + the ROCm TTM
 /// limit.  Wired to the platform: a chunk is an anonymous mapping on its NUMA node (numa_place's binding),
 /// registered for DMA through the route (MEM-1) and recorded in the process Ledger under Owner::kv.
+/// Item 2 (SAGUARO_KV_HOST_ARENA, opt-in) rides the same arena in the ADOPT shape: the elastic pools keep
+/// their grow-in-place VA, the arena adopts their array runs (adopt_range) and puts their DMA registration
+/// ahead of need (ensure_ahead's range shapes, run off the step by qsa_host_arena_ensure below), and the
+/// growth path skips the registration when is_backed says the arena already holds it.
 saguaro::mem::HostArena& host_arena();
+/// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the arena's registration for one state's elastic
+/// host copy, OFF the step - keep the arena's adopted ranges registered up to the bytes the copy's next
+/// growth step needs (the plan's watermark), so qsa_host_grow's is_backed check finds the pages already
+/// pinned and cudaHostRegister never runs on the step (PERF-9).  generate.cpp's slot_admit_fit tail runs it
+/// where the slots are backed a step ahead (p3-mem-thread-pregrow moves it to the mem thread); the
+/// session-level wrapper is session_host_arena_ensure.
+void qsa_host_arena_ensure(const QsaState& st, int64_t cells);
 /// The last qsa_host_grow found no RAM to pin (what a "no room" after a failed slot growth means: RAM, not VRAM).
 bool qsa_host_pin_failed();
 /// P124e round 2: the elastic host copies register ONE prefix per array, so an elastic state's `host` pointers are
