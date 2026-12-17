@@ -2284,6 +2284,25 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(gpu_fake_test PRIVATE maya_gpu_fake maya_warnings)
   add_test(NAME gpu_fake_test COMMAND gpu_fake_test)
   set_tests_properties(gpu_fake_test PROPERTIES TIMEOUT 120)
+  # p3-step-overhead (1.4 P3 item 7; SPEC PERF-9, ref/ARCH-saguaro.md 2.2 + 2.4, ref/P3-BREAKDOWN.md):
+  # the hot-path budget's CI micro-benchmark - the P3 per-step library calls (the claim/growth
+  # comparison, the broker's anything-queued flag, the displacement check, the pre-grow watermark,
+  # the event enqueue) at 1/4/16 rows, 10,000 steps, on gpu::fake with zero-cost kernels; fails at 2x
+  # the ARCH 2.4 budget, the bar scaled by the test's own calibration loop so CI hosts compare fairly.
+  # RELEASE ONLY: a timing bar means nothing under a debug build's unoptimized library calls, so the
+  # seat exists only for CMAKE_BUILD_TYPE=Release (the cpu-ctest job configures exactly that).  The
+  # ledger-mutex hook (-DSAGUARO_MEM_LEDGER_TEST_HOOKS) is the item 2 assertion's counter; the test
+  # refuses to build without it.  No GPU, no CUDA toolkit (the gpu_fake_test pattern).
+  if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_executable(step_overhead tests/perf/step_overhead.cpp)
+    target_include_directories(step_overhead PRIVATE
+      src/gpu/fake runtime/mem/include runtime/conv/include runtime/sched/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_definitions(step_overhead PRIVATE SAGUARO_MEM_LEDGER_TEST_HOOKS=1)
+    target_link_libraries(step_overhead PRIVATE maya_gpu_fake maya_warnings)
+    add_test(NAME step_overhead COMMAND step_overhead)
+    set_tests_properties(step_overhead PROPERTIES TIMEOUT 300)
+  endif()
   # PLAN-p1-gpu-fake item 3: the two GPU-only expert-cache tests - #369's per-layer admission and #533's
   # segmented cache (the give-way's segments: a shrink gives the tail's VRAM back to the driver, a grow maps it
   # again at the same addresses) - run on gpu::fake.  The ORIGINAL test sources (engines/qfn/tests/core/),
