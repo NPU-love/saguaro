@@ -341,16 +341,18 @@ bool platform_lock_ops(LockOps& ops, saguaro::mem::Backend* backend) {
 bool rocm_lock_ops(LockOps& ops, saguaro::mem::Backend& backend, size_t ttm_limit_bytes) {
     // ARCH 5.6 + 5.7: the arena arrives pinned - the backend's pinned host alloc (hipHostMalloc)
     // within the TTM limit (CTX-3a).  No mlock, no registration (hipHostRegister does not pin);
-    // a lock is counted only when VmPin shows it (pin_check's rocm arm).
+    // a lock is counted only when VmPin shows it (pin_check's rocm arm).  An ask past the limit is
+    // REFUSED, never truncated (the ops' alloc contract is whole-or-nothing - the pin check then
+    // reports the shortfall; the driver's own TTM refusal is the second guard).
     ops.alloc = [&backend, ttm_limit_bytes](size_t bytes) -> void* {
-        size_t want = bytes;
-        if (ttm_limit_bytes != 0 && want > ttm_limit_bytes) want = ttm_limit_bytes;
+        if (bytes == 0) return nullptr;
+        if (ttm_limit_bytes != 0 && bytes > ttm_limit_bytes) return nullptr;
         void* p = nullptr;
-        if (want == 0 || backend.alloc_host(want, true, &p) != saguaro::mem::BackendError::ok) return nullptr;
+        if (backend.alloc_host(bytes, true, &p) != saguaro::mem::BackendError::ok) return nullptr;
         return p;
     };
     ops.free = [&backend](void* p, size_t) { (void) backend.free_host(p); };
-    ops.lock = [](void*, size_t) { return true; };   // the memory arrives pinned
+    ops.lock = [](void*, size_t) { return true; };   // the memory arrives pinned (hipHostMalloc)
     ops.unlock = [](void*, size_t) { return true; };
     ops.reg = [](void*, size_t) { return true; };
     ops.unreg = [](void*) { return true; };

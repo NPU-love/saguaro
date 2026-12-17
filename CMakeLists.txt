@@ -348,6 +348,16 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_ledger_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_ledger_test PRIVATE maya_warnings Threads::Threads)
   add_test(NAME mem_ledger_test COMMAND mem_ledger_test)
+  # p3-memory-modes (1.4 P3 item 8; MEM-11, ARCH 5.7 "Host locking per OS", D-020): the platform
+  # lock library's CPU test - lock success, the partial-lock stop's numbers and fix (the plan's fake
+  # seams: a fake /proc/self/status file and a fake rlimit reader), the ROCm VmPin rule (a lock
+  # counts only when VmPin shows it), the Windows / macOS arms' checks and lines, the status
+  # parser, the lock arena's refusal and release order, and the ROCm pinned-alloc shape (runtime/
+  # platform/tests/lock_test.cpp; no GPU, no CUDA, no root - the real-mlock arm skips itself when
+  # the box's RLIMIT_MEMLOCK is under 2 MiB)
+  add_executable(lock_test runtime/platform/tests/lock_test.cpp)
+  target_link_libraries(lock_test PRIVATE saguaro_platform_lock maya_warnings)
+  add_test(NAME lock_test COMMAND lock_test)
   # p2-overheads: the named overheads measured at load (MEM-3, D-007, PLAN-migration P2 item 2): the
   # OverheadMeter's begin/end free-memory-delta windows over the fake backend - the whole measurement path
   # on CPU (runtime/mem/tests/overheads_test.cpp; no GPU, no CUDA)
