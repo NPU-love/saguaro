@@ -7196,6 +7196,25 @@ class Service:
             out += ("# HELP saguaro_mem_bytes Bytes the engine's memory ledger holds for an owner on a device "
                     "(the load line's table, in bytes)\n# TYPE saguaro_mem_bytes gauge\n")
             out += "".join(f"{sample} {value}\n" for sample, value in mem_rows)
+        # p3-force (CTX-7, OBS-3): the engine's FORCED facts - force_config accepted a plan the machine does not
+        # hold (the load line says FORCED with the guarantee, the configured context and the shortfall; the load
+        # goes on shared).  saguaro_forced 1, and one sample per short line under
+        # saguaro_forced_shortfall_bytes{where} - the engine's INFO forced_short_<where>_bytes= facts, the where
+        # in the label.  Absent while the engine says nothing (every build before p3-force's, or a load that has
+        # not planned yet).  The web UI shows nothing extra (OBS-1): the facts ride the existing endpoints.
+        einfo = getattr(self.engine, "info", None) or {}
+        if einfo.get("forced"):
+            out += ("# HELP saguaro_forced 1 when the load runs a forced config (force_config: true accepted a "
+                    "plan the machine does not hold; the load goes on shared, labelled FORCED)\n"
+                    "# TYPE saguaro_forced gauge\nsaguaro_forced 1\n")
+            out += ("# HELP saguaro_forced_shortfall_bytes The forced plan's shortfall per line (device, node, "
+                    "host, unified pool), in bytes\n# TYPE saguaro_forced_shortfall_bytes gauge\n")
+            for k in sorted(einfo):
+                if k.startswith("forced_short_") and k.endswith("_bytes"):
+                    v = einfo[k]
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        where = k[len("forced_short_"):-len("_bytes")]
+                        out += f'saguaro_forced_shortfall_bytes{{where="{where}"}} {v}\n'
         # P3 interim line protocol (ARCH 1.2, PLAN-p3-line-protocol item 5): the engine's BPAUSE/BRESUME/BWAIT
         # lines - the seconds and the bytes paused per cause (MEM-9: a pause's cause, bytes and length go to the
         # logs and /metrics; OBS-1 keeps the Monitor page itself clean).  The QE's pause_view(): the seconds
@@ -10726,6 +10745,12 @@ def make_handler(svc: Service):
                 #  shortfall rides in /metrics, among the engine's facts).  Absent until the engine says it
                 #  (an older engine's, or a load that has not planned yet)
                 over_alloc = (getattr(svc.engine, "info", None) or {}).get("over_allocated")
+                # p3-force (CTX-7): the engine's FORCED flag - forced: true when the load ran a forced config
+                # (INFO forced= at load; the load line says FORCED with the guarantee, the configured context
+                # and the shortfall, and the load goes on shared).  Absent when the engine says nothing (an
+                # older engine's, or a load that has not planned yet) - tools/gate/run.py reads it to refuse a
+                # forced engine even if the config was edited after the load.
+                forced = (getattr(svc.engine, "info", None) or {}).get("forced")
                 self._json(200, {"status": "updating" if svc.updater.busy() else
                                             "reloading" if svc.reloading() else "ok",
                                   "max_context": svc.engine.max_context, "model": svc.model,
@@ -10737,6 +10762,7 @@ def make_handler(svc: Service):
                                   "version": SAGUARO_VERSION, "mcp_tools": bool(svc.mcp), "unloaded": svc.unloaded,
                                   "engine_stamp": eng_stamp,
                                   **({"over_allocated": over_alloc} if over_alloc is not None else {}),
+                                  **({"forced": True} if forced else {}),
                                   **({"thinking_levels": levels} if levels else {}),
                                   # the web chat sends past answers' thinking back (a Qwen3.x template keeps it)
                                   "history_thinking": bool(getattr(svc.template, "keeps_thinking", False)),

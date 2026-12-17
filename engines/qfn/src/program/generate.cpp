@@ -1062,7 +1062,7 @@ struct Options {
     /// "settings" block (strata/core/settings_file.hpp).  The server validates the block before it spawns
     /// the engine and passes the PATH, never the values (CTX-7); an unknown or invalid key stops the engine
     /// here too (CFG-1, ERR-12).  p3-plan-at-load consumes the block (G and the caps price the plan at load
-    /// and in --plan); force_config and the memory modes stay the P3 jobs after this one.
+    /// and in --plan); p3-force consumes force_config (the FORCED load); the memory modes stay a later P3 job.
     std::string settings_file;
     strata::core::Settings settings;   ///< what --settings-file read; the struct's defaults when the flag is absent
     /// --plan (p3-plan-at-load; CTX-8, D-033): print the memory plan and exit - no weights, no GPU kernels
@@ -3445,7 +3445,8 @@ bool probe_metal_facts(saguaro::mem::MachineFacts& facts) {
 /// The planner's config from the engine's options and the settings block (p3-engine-settings): the context,
 /// the rows, G (full_context_conversations - the sentinel the settings reader resolved against the config's
 /// "parallel") and the user's caps (MEM-10: per-card vram_cap_mib, ram_cap_mib; a negative reads as none,
-/// the schema's floor is 0).
+/// the schema's floor is 0).  p3-force (CTX-7): force_config rides too - the config file's key, read by
+/// settings_file.hpp and nowhere else (never env, never the command line).
 saguaro::mem::PlanConfig plan_config_of(const Options& o) {
     saguaro::mem::PlanConfig c;
     c.max_context = (uint64_t) std::max<int64_t>(o.max_context, 0);
@@ -3454,6 +3455,7 @@ saguaro::mem::PlanConfig plan_config_of(const Options& o) {
     for (int64_t mib : o.settings.vram_cap_mib)
         c.vram_cap_mib.push_back(mib > 0 ? (uint64_t) mib : 0);
     c.ram_cap_mib = o.settings.ram_cap_mib > 0 ? (uint64_t) o.settings.ram_cap_mib : 0;
+    c.force_config = o.settings.force_config;
     return c;
 }
 
@@ -4040,7 +4042,7 @@ int main(int argc, char** argv) {
     // the server having validated it before it spawned the engine (serve/server.py's qfn_settings_args).  An
     // unknown or invalid key stops the engine here too, so a standalone run refuses what the server refuses.
     // The values are read and held; p3-plan-at-load consumes them (G and the caps price the plan at load and
-    // in --plan; force_config and the memory modes stay the P3 jobs after this one).
+    // in --plan), p3-force consumes force_config (the FORCED load); the memory modes stay a later P3 job.
     if (!o.settings_file.empty()) {
         std::string settings_error;
         if (!strata::core::load_settings_file(o.settings_file, o.settings, settings_error)) {
@@ -5488,8 +5490,10 @@ int main(int argc, char** argv) {
     // overheads and the user's caps (MEM-10) - with the one ERR-12 config_invalid line carrying the numbers
     // (need/have per device, node and kind, the largest term, the suggestions).  An over-allocated context is
     // NEVER refused here or anywhere: its verdict is the load line's warning + the over_allocated flag at the
-    // guarantee point below (setup offers a fitting value and accepts the user's).  force_config (CTX-7) stays
-    // a p3-force hook: nothing here needs one (the planner has no `forced` field yet, ARCH 5.2a).
+    // guarantee point below (setup offers a fitting value and accepts the user's).  force_config (CTX-7,
+    // p3-force) does not open this gate: the model that physically cannot run is refused forced or not
+    // (PLAT-5 - force walks past the CONTEXT check, never past physics); the forced verdict is the guarantee
+    // point's FORCED line below.
     {
         saguaro::mem::MachineFacts facts;
 #if defined(SAGUARO_GPU_METAL)
@@ -8166,7 +8170,10 @@ int main(int argc, char** argv) {
     // and the guaranteed line (OBS-4).  Over-allocated: the load WARNS with the numbers and FLAGS it - the
     // INFO line's over_allocated is what the server carries to /metrics and /health, and the Monitor page's
     // red unbacked segment and top notice are 1.3.11's - and goes on: an over-allocated context is NEVER
-    // refused (the manager's rule: people may make their own poor choices, but they are flagged).  The
+    // refused (the manager's rule: people may make their own poor choices, but they are flagged).  Forced
+    // (p3-force, CTX-7): force_config accepted the invalid plan - the one FORCED line (OBS-4), the INFO
+    // facts the server turns into /metrics' saguaro_forced / saguaro_forced_shortfall_bytes{where} and
+    // /health's forced, the load runs shared (D-020), and it goes on the same warn-and-go path.  The
     // physical refusal happened at the arena's gate above, before the weights; a cap that fell under the
     // loaded weights cannot stop here (the weights are in), so this point only warns and flags.
     {
@@ -8192,6 +8199,33 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "saguaro generate: the configured --max-context %lld is guaranteed at load: %s\n",
                          (long long) o.max_context, strata::core::guaranteed_line(r).c_str());
             if (o.serve) strata::platform::protocol_printf("INFO over_allocated=0\n");
+        } else if (r.forced) {
+            // p3-force (CTX-7, OBS-3, OBS-4): the FORCED load - one FORCED line (the guarantee, the configured
+            // context, the shortfall per line) and the INFO facts the server turns into /metrics' saguaro_forced
+            // and saguaro_forced_shortfall_bytes{where} and /health's forced.  The load GOES ON: request time is
+            // unchanged, nothing within max_context is refused, and a conversation whose growth outruns the
+            // guarantee uses the pause/wait path (it may stall).  The load runs shared whatever the config said
+            // (D-020: a forced config cannot lock the bytes a dedicated promise locks - runs_shared's rule).
+            std::fprintf(stderr, "saguaro generate: %s", saguaro::mem::to_string(r).c_str());
+            std::fprintf(stderr, "saguaro generate: %s\n", saguaro::mem::forced_line(r).c_str());
+            if (o.settings.memory_mode == "dedicated")   // the downgrade runs_shared states (D-020)
+                std::fprintf(stderr, "saguaro generate: note: the forced load runs shared - memory_mode dedicated "
+                                     "is downgraded for this load (D-020: a forced config cannot lock the bytes a "
+                                     "dedicated promise locks)\n");
+            if (o.serve) {
+                std::string info = "INFO forced=1 over_allocated=1 plan_shortfall_bytes=" +
+                                   std::to_string((unsigned long long) r.shortfall) +
+                                   " forced_guaranteed_g=" + std::to_string((unsigned long long) r.guaranteed.g) +
+                                   " forced_guaranteed_context=" +
+                                   std::to_string((unsigned long long) r.guaranteed.context);
+                for (const saguaro::mem::ShortBy& sb : r.short_by) {
+                    std::string where = sb.where;
+                    for (char& ch : where)
+                        if (ch == ' ') ch = '_';   // the INFO token: "node 1" -> forced_short_node_1_bytes
+                    info += " forced_short_" + where + "_bytes=" + std::to_string((unsigned long long) sb.bytes);
+                }
+                strata::platform::protocol_printf("%s\n", info.c_str());
+            }
         } else {
             std::fprintf(stderr, "saguaro generate: WARNING: %s\n", strata::core::over_allocated_line(r).c_str());
             if (o.serve)

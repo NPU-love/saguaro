@@ -939,6 +939,71 @@ class PrometheusMetrics(unittest.TestCase):
             httpd.server_close()
 
 
+class ForcedFacts(unittest.TestCase):
+    """p3-force (CTX-7, OBS-3): the engine's FORCED INFO facts (INFO forced= at load) - /metrics exports
+    saguaro_forced 1 and one saguaro_forced_shortfall_bytes{where} sample per short line, /health says
+    forced: true.  The web UI shows nothing extra (OBS-1): no new page row, the facts ride the existing
+    endpoints.  Absent while the engine says nothing (an older engine's, or a load that has not planned
+    yet) - tools/gate/run.py reads /health's forced to refuse a forced engine."""
+
+    def _serve(self, info):
+        tok = ByteTokenizer()
+        eng = MockEngine(tok, "ok", max_context=CTX)
+        eng.info = info
+        svc = Service(eng, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        httpd = serve(svc, port=0)
+        return httpd, f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def test_metrics_and_health_carry_the_forced_facts(self):
+        httpd, base = self._serve({"forced": 1, "over_allocated": 1,
+                                   "forced_guaranteed_g": 2, "forced_guaranteed_context": 816708,
+                                   "forced_short_host_bytes": 6306782827,
+                                   "forced_short_device_0_bytes": 123})
+        try:
+            with urllib.request.urlopen(base + "/metrics/prometheus", timeout=30) as r:
+                text = r.read().decode()
+            self.assertIn("# TYPE saguaro_forced gauge", text)
+            self.assertIn("saguaro_forced 1\n", text)
+            self.assertIn("# TYPE saguaro_forced_shortfall_bytes gauge", text)
+            self.assertIn('saguaro_forced_shortfall_bytes{where="host"} 6306782827', text)
+            self.assertIn('saguaro_forced_shortfall_bytes{where="device_0"} 123', text)
+            with urllib.request.urlopen(base + "/health", timeout=30) as r:
+                health = json.loads(r.read())
+            self.assertTrue(health["forced"])
+            self.assertEqual(health["over_allocated"], 1)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_absent_while_the_engine_says_nothing(self):
+        httpd, base = self._serve({})
+        try:
+            with urllib.request.urlopen(base + "/metrics/prometheus", timeout=30) as r:
+                text = r.read().decode()
+            self.assertNotIn("saguaro_forced", text)
+            with urllib.request.urlopen(base + "/health", timeout=30) as r:
+                health = json.loads(r.read())
+            self.assertNotIn("forced", health)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_a_plain_load_says_over_allocated_not_forced(self):
+        # (the warn-and-go path of p3-plan-at-load stays its own flag: over-allocated is not forced)
+        httpd, base = self._serve({"over_allocated": 1})
+        try:
+            with urllib.request.urlopen(base + "/metrics/prometheus", timeout=30) as r:
+                text = r.read().decode()
+            self.assertNotIn("saguaro_forced", text)
+            with urllib.request.urlopen(base + "/health", timeout=30) as r:
+                health = json.loads(r.read())
+            self.assertNotIn("forced", health)
+            self.assertEqual(health["over_allocated"], 1)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
 class ExpertRamGiveback(unittest.TestCase):
     """ADDENDUM 6: the Monitor's Experts RAM cell reads the tier's current size against the full one its INFO
     line claimed, and "gave back N GiB" - summed from the engine log's "the expert RAM tier gave X GiB back"
