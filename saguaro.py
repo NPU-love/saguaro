@@ -12463,13 +12463,19 @@ def set_up_qfn(a, prev: dict) -> Path | None:
     def qfn_reask(was_ctx, was_par):
         """(3) go back: the two questions again - the context menu exactly as step 2 offered it, the answers at
         once defaulted to what the config says now (Ken 12-16: nothing here is refused, so going back is a choice,
-        never a gate)."""
+        never a gate).  The two step-2 lines that go with the answers repeat (review nit N3): the one-AMD-card
+        warning above 1 and the cost line for the context x answers."""
         new_ctx = choose_context(a, prev_ctx, QFN_CONTEXTS, QFN_DEFAULT_CONTEXT if hip else lay["context"],
                                  extra={c: "past 256K (YaRN)" for c in QFN_CONTEXTS if c > QF.YARN_ORIG_CTX},
                                  intro=QFN_CONTEXT_INTRO)
         new_par = int(ask("Answers at once (1-8)? ", [str(i) for i in range(1, 9)], str(max(1, int(was_par or 1))),
                           a.yes))
         a.parallel = new_par
+        if hip and new_par > 1:
+            warn(f"answers at once {new_par} on the one AMD card: parallel decoding lost speed on the one it was "
+                 "measured on (the RX 9070 XT) - 1 is the measured choice; 2 is what lends the picture encoder "
+                 "its batch slots, which is where a higher answer here pays for itself")
+        qfn_context_cost(new_par, new_ctx, lay)
         return new_ctx, new_par
 
     def qfn_rewrite(par, ctx):
