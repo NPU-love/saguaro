@@ -453,11 +453,40 @@ class SourceFacts(unittest.TestCase):
         self.assertTrue((ROOT / "tools/card_tests/ds4_w4a8_kl.py").is_file())
 
     def test_no_config_pins_the_switch_on(self):
-        hits = [str(p.relative_to(ROOT)) for pat in ("*.json", "configs/*.json") for p in ROOT.glob(pat)
-                if SWITCH in p.read_text(encoding="utf-8", errors="replace")]
-        self.assertEqual(hits, [], f"a config pins the switch: {hits}")
-        launcher = (ROOT / "saguaro.py").read_text(encoding="utf-8")
-        self.assertNotIn(SWITCH, launcher)
+        # (was a text scan of configs/*.json + root *.json + saguaro.py's launcher text for the switch name;
+        #  P1 item 7: it runs - the real start path over every config in the repo: maya.read_json, the two
+        #  renames server_command runs (migrate_env_names, then migrate_engine_env_names, saguaro.py:6855-6856)
+        #  and SV.child_env - the engine environment serve/server.py:12726 starts the line-protocol engines
+        #  (DeepSeek's among them) with - with the switch scrubbed from the shell's env, no config may put it
+        #  in the engine's environment.  The renames are what the text scan could not see: a config carrying
+        #  the OLD spelling - DS4_MXFP4_WMMA_FP8 or MAYA_DS4_MXFP4_WMMA_FP8 - lands as
+        #  SAGUARO_DS4_MXFP4_WMMA_FP8 on its way to the engine, and the two synthetic pins below show the run
+        #  catches both, so the check is not vacuous.  The launcher half needs no text pin: the launcher adds
+        #  no env of its own on this path - the renames above are saguaro.py's, the merge is serve's.)
+        import io
+        import sys
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        import saguaro as maya
+        from serve import server as SV
+
+        def engine_env_for(cfg: dict) -> dict:
+            maya.migrate_env_names(cfg)
+            maya.migrate_engine_env_names(cfg)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                return SV.child_env(cfg)
+
+        shell = {k: v for k, v in os.environ.items() if k != SWITCH}
+        with mock.patch.dict(os.environ, shell, clear=True):
+            configs = sorted((ROOT / "configs").glob("*.json")) + sorted(ROOT.glob("*.json"))
+            self.assertTrue(configs)
+            for p in configs:
+                with self.subTest(config=str(p.relative_to(ROOT))):
+                    self.assertNotIn(SWITCH, engine_env_for(maya.read_json(p)), f"{p} pins the switch on")
+            self.assertEqual(engine_env_for({"exe": "bin/x", "env": {"DS4_MXFP4_WMMA_FP8": "2"}}).get(SWITCH), "2")
+            self.assertEqual(engine_env_for({"exe": "bin/x", "env": {"MAYA_DS4_MXFP4_WMMA_FP8": "2"}}).get(SWITCH), "2")
 
 
 if __name__ == "__main__":
