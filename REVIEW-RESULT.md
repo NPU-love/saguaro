@@ -1,82 +1,73 @@
+# REVIEW-RESULT.md - p5-fuzz-replay review
+
 VERDICT: MERGE-WITH-NITS
 
-# REVIEW-RESULT.md - int-p5a P5 wave A integration (scripted merge)
+Read-only review of `git diff ad5fbaaaa55772cf9f0aacb836a268d70be7d6d6..HEAD` (HEAD 09aae7cdf8; 4 commits: a9d7dd41f7 step 1 the fuzz targets, 4ad9642d5b step 2 the replay tests, 7d04723255 step 3 the suite + CI list, 09aae7cdf8 the report; 15 files +1151/-9) against PLAN-p5-fuzz-replay.md and REPORT-p5-fuzz-replay.md. The plan names no PLAN-UPDATE / RCA as binding; ref/PLAN-migration.md P5 item 9 ("Fuzz target + replay tests (M)") is the only upstream requirement, and ref/ carries no WIRE-* rule ids (spec.lock grep: 0), as the report notes.
 
-Read-only review of `git diff 8136ddd99080d235aed6b12d7c31070089edbab7..HEAD` (the integration line's tip e052a33c9e) against PLAN-int-p5a.md and REPORT-int-p5a.md. The diff is 36 files, +9824/-368: the four P5 wave A branches merged into base int-14b. Verdict MERGE-WITH-NITS: the merge is structurally sound and correct, every plan item is done, no test weakened, no merge-introduced bug; the nits below are all pre-existing branch-level items the report discloses, plus one disclosed housekeeping deviation (the report committed against the plan's "untracked" note).
+## What the change is
 
-## What was reviewed
+Pure test/tooling/fixture/docs/CI: the two fuzz targets (runtime/wire/tests/wire_fuzz.cpp + runtime/wire/tests/wire_dispatch.hpp for C++, tools/wire/fuzz_decode.py's --seconds for Python), the replay fixture wire/fixtures/replay-exchange.frames (527 bytes, 4 frames, recorded once by tools/wire/record_replay.py) + its two test halves (serve/test_wire_replay.py, runtime/wire/tests/wire_replay_test.cpp), the bounded unit tests (serve/test_wire_fuzz.py, tools/test_wire_cpp_fuzz.py), the CI hookup (.github/workflows/tests.yml comments over the two existing discovery steps) and the regenerated docs (docs/WIRE.md via tools/wire/gen.py's bullets).
 
-The integration line merges four reviewed, passed branches into base int-14b (8136ddd990):
+## Checks (file:line)
 
-- p5-wire-schema (merge 84fde2d2c2, clean)
-- p5-handshake (merge e7d92a66d8, clean; built on the wire-schema tip)
-- p5-errors-envelope (merge 9014139b5f; REVIEW-RESULT.md modify/delete conflict)
-- p5-rank-counters (merge 217fc4191a; server.py import-line + REVIEW-RESULT.md modify/delete conflicts)
+* **Correctness.** No blocking finding. The C++ contract is sound: every input either decodes - then re-encodes to a frame that decodes (wire_fuzz.cpp:54-58) - or fails with wire_error; hello/hello_ack also go through the handshake check entries, return or handshake_error, nothing else (wire_fuzz.cpp:59-70); any other exception escaping is the bug (caught and reported at wire_fuzz.cpp:192-198, libFuzzer crash under the clang build). The splitmix64 driver is deterministic per seed; every rng.below() call site has a non-zero modulus; the mutations are length-bounded (wire_fuzz.cpp:98-132), so no hang. The Python --seconds bound is checked per iteration (tools/wire/fuzz_decode.py:154-156); --iterations keeps its 20000 default only when neither bound is given (fuzz_decode.py:137-138). record_replay.split_frames validates both the length prefix and the frame extent (tools/wire/record_replay.py:69-81); the fixture's 4 frames split exactly (verified by hand: 239/189/21/62-byte payloads, kinds 3/4/1/70, 527 total). The dispatchers (wire_dispatch.hpp:18-70, 74-126) cover all 46 messages and refuse an unknown kind loudly.
+* **Feature OFF unchanged.** Trivially so: 0-line diffs verified on serve/qfn_engine.py, serve/server.py, engines/, runtime/wire/wire_gen.{hpp,cpp}, runtime/wire/handshake.{hpp,cpp}, wire/schema.toml, serve/wire/ - no production path is touched at all; the generated codecs are untouched and gen.py --check is green at 46 messages, sha256:2c352d63... unchanged. No existing test file is modified (the diff adds files only), so no test was weakened and none changed from "answered" to "refused/fails".
+* **Generated file rule.** serve/qfn_engine.py untouched (0-line diff; the generator route is inapplicable in this tree, as every prior phase verified); the generated wire codecs were NOT changed except through their source + generator - and in fact not changed at all (tools/wire/gen.py's diff is docs-bullet text only, docs/WIRE.md regenerated through it, --check green).
+* **Locks / threads / stdout.** None introduced: no locks anywhere in the diff, everything single-threaded, no interleaving risk.
+* **Tests exercise the change.** Yes, the real thing: the fuzz unit tests drive the actual harness over the actual codecs (serve/test_wire_fuzz.py:31,36 -> tools/wire/fuzz_decode.py main); the replay tests decode the committed fixture bytes through serve.wire and the server's session logic serve/wire/handshake.py and pin byte-identical re-encode (serve/test_wire_replay.py:51-59) plus the state transitions and refusals (serve/test_wire_replay.py:85-107); the C++ halves compile the real runtime/wire sources with the host compiler -Werror and replay the SAME fixture bytes (tools/test_wire_cpp_replay.py:38-46). The corpus is seeded from the real frames on both sides (fuzz_decode.py:150-151 reads record_replay.exchange_frames(); wire_fuzz.cpp:160-180 carries the same values plus a batch TOKEN).
+* **Paths / secrets.** No path outside the repo in any new file (grep for /data, /tmp, /opt, http://, https:// in the 11 new/changed code files: none); the scratch writes are ROOT/scratch (tools/test_wire_cpp_fuzz.py:35-37, tools/test_wire_cpp_replay.py:34-36); no secrets.
+* **Fixture hygiene.** .gitattributes' `wire/fixtures/** -text` verified applied (git check-attr: text unset); the fixture is committed as binary (diff: Bin 0 -> 527 bytes); the sync test fails loudly with the re-record command if the schema moves (serve/test_wire_replay.py:43-47).
+* **CI.** The YAML parses; both discovery steps pick the new modules up by name only as comments - verified by running the exact invocations: `discover -s serve -p "test_wire_*.py" -t .` -> 30 tests OK, `discover -s tools -p "test_wire_cpp_*.py"` -> 4 OK. Only the bounded parts ride CI (60 s overridable via SAGUARO_WIRE_FUZZ_SECONDS, serve/test_wire_fuzz.py:35); the long runs stay tools. The Server-tests step's 25-minute timeout absorbs the added ~60 s (the log says ~14 min for 1360 tests).
 
-Each branch entered with its own REVIEW-RESULT.md verdict of MERGE-WITH-NITS (wire-schema via 39c27c37a5, handshake 89012a84fb, errors-envelope d57350a58f, rank-counters 2c374ff249), so all four entered "reviewed, passed" as the plan requires.
+## Findings by severity
 
-## Merge verification
+No blocking finding. The report's bar held on every run I made: no crash, no hang, every malformed input refused with the loud family (wire_error / WireError / handshake_error / HandshakeError).
 
-- Merge structure: four merge commits, each with two parents; all four branch tips are ancestors of the tip; the base 8136ddd990 is an ancestor. No history rewrite - every branch landed as a merge commit (the plan's "plain merge"). The P3 -> P5 rebase is a later step, correctly not done here.
-- Conflict 1 - serve/server.py:86 import line: HEAD's `errors` (errors-envelope) and the branch's `expert_counters` (rank-counters) both kept, alphabetical, one line. Verified: `ast.parse` OK, `expert_counters.` used at 5 sites (ctor :4251, /metrics :6704-6705, prometheus :6846, the finally's record_request :8700), `errors.` used 121 times.
-- Conflict 2 - REVIEW-RESULT.md modify/delete (errors-envelope and rank-counters merges): kept deleted per the house state (ed66777b53 removed the agent working files); the review records ride in the branch commit messages and git history. Consistent with the errors-envelope merge's identical prior resolution.
-- The four rank-counters server.py content hunks carried byte-identical to the branch's intent (7e22124256): the counters ctor (Service.__init__), /metrics expert_ranks/expert_totals, /metrics/prometheus saguaro_expert_* rows behind the `if expert_rows:` gate, the finally's record_request wiring. Verified hunk-by-hunk against the branch's 7e22124256.
-- No semantic cross-branch conflict: the errors-envelope branch's server.py hunks (lines 83, 840-1000, 9054-11676) touch none of the four rank-counters regions (4214, 6663, 6800, 8641), so the auto-merge is sound. The only overlap was the import line, resolved correctly.
-- No conflict markers anywhere in the tree (git grep for the conflict markers: no matches).
-- serve/qfn_engine.py: 0-line diff across the whole line. The generator route is inapplicable in this tree: tools/saguaro/extract_qfn_engine.py and engines/qfn/serve were deleted at ancestor 3b064de7d9, and serve/qfn_engine.py:3 declares itself the source ("This file is the source: edit it directly"). Nothing hand-edited.
-- Generated wire files pure: tools/wire/gen.py --check green at HEAD (46 messages, sha256:2c352d63...), so wire_gen.{py,hpp,cpp} and docs/WIRE.md are pure generator output from wire/schema.toml.
-- No secrets, no out-of-repo paths in the code (the only absolute paths in added code lines are the sanctioned /opt/llm/saguaro/.venv/bin/python interpreter, documented in report prose).
-- Locks/threads/stdout: serve/expert_counters.py has one threading.Lock() (expert_counters.py:63), a leaf lock - its methods (record :70, snapshot :91, totals :97) each acquire it once and never acquire another lock, so no nested acquire and no lock-order cycle; ledger_rows() calls snapshot() (one acquisition) then iterates the copy outside the lock; record_request() calls record() (one acquisition). The record call prints nothing. No new stdout on the request path.
+* **F1 (carried, non-blocking for this plan): cross-language byte identity does not hold for a JSON frame with k=v entries or a real.** I re-verified both causes at HEAD: the C++ Kv is a std::map, so kv entries emit sorted (runtime/wire/wire_gen.hpp:50), and reals emit with %.17g (runtime/wire/wire_gen.cpp:232), while the Python codec emits dict order and repr's floats - so the C++ re-encode of the fixture's hello/hello_ack differs in BYTES from the Python-recorded ones though the values are equal. The plan's byte-identical re-encode requirement is item 2's, and item 2's replay is "through the decoder/encoder and the server's session logic" - the Python side - which pins byte identity (serve/test_wire_replay.py:59); the C++ half is the Q6 "both sides" extension and pins what does hold across languages (binary frames byte-identical, JSON value-equal, C++ re-encode byte-stable) with the divergence documented in its header (runtime/wire/tests/wire_replay_test.cpp:16-23). The deferral is justified: aligning the canonical forms changes both codecs' generated output plus the tests pinning today's behaviour - the wire-schema review's N2 family, due before P5 item 3's wiring, and latent until then because nothing talks over the wire and the handshake libraries check values, not bytes. **The manager should hold the P5 item 3 wiring pass to F1**, as the wire-schema review asked.
+* **N1 (disclosed deviation, tracking status only):** the plan's item says "REPORT-p5-fuzz-replay.md untracked"; the coder committed it (09aae7cdf8). The report discloses this against the run instruction's commit-it and the house precedent - REPORT-int-p5a.md, REPORT-int-14b.md and REPORT-p5-rank-counters.md are all tracked in this tree. The report is present and complete; the deviation is the tracking status only.
+* **N2 (test-depth asymmetry):** wire_replay_test.cpp's "recorded fields survive" block pins the hello's family/version/stamp, the token's req/ids and the serr's words, but for hello_ack only proto + schema_hash (runtime/wire/tests/wire_replay_test.cpp:139-141) - the settings VALUES (max_context etc.) are pinned only on the Python side (serve/test_wire_replay.py:73). A C++ settings misparse could pass the C++ checks (a stable misparse still re-encodes byte-stably and eq_kv-equal). Minor; the Python side covers the values.
+* **N3 (portability nit):** the replay test splits the fixture's frames with a native-endian memcpy of the u32 length (runtime/wire/tests/wire_replay_test.cpp:86-87); the codec's own portable read_u32 lives in an anonymous namespace in wire_gen.cpp (wire_gen.cpp:15,33) and is not header-visible, so the test could not reuse it. Correct on every host this project builds on (all little-endian); a big-endian host would misread - not a CI target.
+* **N4 (corpus drift risk, cosmetic):** the C++ fuzz corpus hard-codes the recorded exchange's values (runtime/wire/tests/wire_fuzz.cpp:160-180) while the Python corpus reads record_replay.exchange_frames() directly (tools/wire/fuzz_decode.py:150-151, "the corpus never drifts from it"). A re-record with different values would silently drift the C++ corpus. Harmless for fuzzing (the proto/schema_hash the handshake accept path needs come from the codec's own constants, not the fixture's values), but the "same frames" claim is then only as strong as the hand-copy.
+* **N5 (tooling gap, disclosed as the report's O2):** the libFuzzer entry itself has never run - no clang on this box. The plan says "a libFuzzer entry (C++ side) and/or a Python ... harness", and the standalone build pins the same contract with the same LLVMFuzzerTestOneInput entry (wire_fuzz.cpp:74-76), so the plan is met; a clang machine should still run the -fsanitize=fuzzer build (the build line is in the file's header) for the real engine's coverage guidance.
 
-## Findings
-
-### Blocking
-
-None. No merge-introduced correctness bug, no weakened test, no required plan item skipped.
-
-### Non-blocking (all pre-existing branch-level items, disclosed in REPORT-int-p5a.md; the manager may act)
-
-- N1 (rank-counters, carried): /metrics reads the ledger in two acquisitions - snapshot() then totals() (serve/server.py:6704-6705) - so a record landing between them makes the exposed expert_ranks/expert_totals pair disagree transiently (self-heals next poll; per-rank rows are atomic).
-- N2 (rank-counters, carried): the wiring call site (serve/server.py:8700, the finally's record_request) is exercised by no test. The call cannot raise and the rank assumption is pinned (RequestStatHasNoRank), so a testability gap, not a correctness risk.
-- N3 (rank-counters, carried): the branch report claims a bool rank-fallback test the test file does not carry (serve/test_expert_counters.py has no bool case; the code handles bool, serve/expert_counters.py:45). A report/test inconsistency, disclosed.
-- N4 (errors-envelope, carried): the switch-503s' error.type moved overloaded_error/model_not_loaded -> server_error (pinned at serve/test_wrong_model.py:226); the fix report documents the loading move but not this type move. The assertion still pins the type field exactly (an update to the new closed-set value, not a removal), and the branch re-review graded it non-blocking.
-- errors-envelope N1-N5 (carried): envelope()'s extra could replace a kind's own fields (serve/errors.py:104, `err.update(extra)`, no caller today does); from_exception() would KeyError on a string .kind (latent, unreachable today); the seven updated modules were re-run by the fix round, not the re-review; docs/API.md (SCHED-11a's doc clause) does not exist.
-
-### Plan deviation (disclosed, not blocking)
-
-- The plan's last line says "REPORT-int-p5a.md untracked"; the coder committed it (e052a33c9e) per the run instruction, disclosing the deviation with the int-1311b precedent and the house practice of force-adding reports past the shared info/exclude. The report is present - the substantive requirement is met; the deviation is the tracking status only. Not a skipped or deferred required item.
+Observations (no action): the report's iteration counts are machine-pace-dependent (my 60 s bounded run: 1,796,831 iterations vs the report's 1,638,310 - same contract); the fuzz_decode.py bound message says "bounded run: N s" even when a --iterations cap stopped the run first (tools/wire/fuzz_decode.py:170) - cosmetic; O3-O6 of the report (idempotence depth, the handshake check's answer pin, fixture breadth, golden-vs-schema-edit tension) are open questions the manager can weigh at the wiring review.
 
 ## Plan conformance
 
-| # | Plan item (PLAN-int-p5a.md) | Status | Evidence |
-|---|---|---|---|
-| 1 | Base int-14b (8136ddd990) | done | the four merges are from this base; 8136ddd990 is an ancestor of the tip; 84fde2d2c2's first parent is 8136ddd990 |
-| 2 | Merge the four reviewed, passed branches | done | 84fde2d2c2 (wire-schema), e7d92a66d8 (handshake), 9014139b5f (errors-envelope), 217fc4191a (rank-counters); all four ancestors of the tip; each entered with a MERGE-WITH-NITS review verdict |
-| 3 | Keep a plain merge (no history rewrite; P3->P5 rebase later) | done | each branch landed as a merge commit; the branches' commits preserved; the P3->P5 rebase is a later step, correctly not done here |
-| 4 | Conflicts: keep both sides' intent | done | server.py:86 import keeps both errors + expert_counters; REVIEW-RESULT.md modify/delete kept deleted per house state, the review records ride in the branch commits |
-| 5 | A check failing on int-14b too: list, not fix | done (no application) | the report records none encountered; all checks pass on the merged tip |
-| 6 | REPORT-int-p5a.md untracked | done (deviation disclosed) | the report exists, committed e052a33c9e; the plan's note said untracked, the run instruction directed committing; disclosed with precedent |
+| # | PLAN-p5-fuzz-replay.md item | Status |
+|---|---|---|
+| 1 | Fuzz target for the generated decoder(s): libFuzzer entry (C++) and/or a Python atheris-free harness; corpus seeded from real frames (handshake, TOKEN, error); bar: no crash, no hang, every malformed frame refused with the closed error; a short bounded run (e.g. 60 s) as a unit test, the long run a tool | done (a9d7dd41f7) - both sides: wire_fuzz.cpp + wire_dispatch.hpp + tools/test_wire_cpp_fuzz.py; fuzz_decode.py --seconds + serve/test_wire_fuzz.py (60 s default, SAGUARO_WIRE_FUZZ_SECONDS-overridable); corpora seeded from the real frames on both sides; the bar re-verified here (all runs clean, see below); the long runs stay tools (argv SEED/ITERATIONS; --seconds BIG) |
+| 2 | Replay tests: record a short real exchange's frames once (fixtures in-tree, small), replay through the decoder/encoder and the server's session logic, assert byte-identical re-encode and the same state transitions | done (4ad9642d5b) - tools/wire/record_replay.py recorded wire/fixtures/replay-exchange.frames once (527 bytes, 4 frames, golden keyed to SCHEMA_HASH with a loud re-record path); serve/test_wire_replay.py pins byte-identical re-encode (line 59) and the session's state transitions + refusals through serve/wire/handshake.py (lines 85-107); the C++ half (wire_replay_test.cpp + tools/test_wire_cpp_replay.py) replays the same bytes ("both sides", Q6) - see F1 for what it can and cannot pin cross-language |
+| 3 | Wire both into the test suite (the bounded parts only) and the CI list | done (7d04723255) - both discovery steps pick the four modules up (verified by running the exact CI invocations: 30 OK serve-side, 4 OK tools-side); the workflow comments name them; only the bounded parts ride CI; docs/WIRE.md regenerated through gen.py, --check green |
+| 4 | REPORT-p5-fuzz-replay.md: what was found (any crash/refusal gap is a finding - fix it if small, else list) | done (09aae7cdf8) - no crash or refusal gap found; the one finding (F1) is measured, listed and held for the wiring pass; deviation: committed against the plan's "untracked" note, disclosed with the house precedent (N1) |
 
-## Tests run (CPU-only, one at a time)
+No required item missing; nothing "deferred" by the coder within a plan item (F1 is a finding outside the plan's required set, listed as the plan's report clause asks).
 
-The integration plan names no test modules (a scripted-merge plan), so I re-ran the merged branches' own verification modules plus the checks the report names, to independently verify the merged tree:
+## Tests re-run (CPU only, one module at a time)
 
-| Check | Result |
+The plan names no test modules; I ran the plan's four deliverable modules, the four wire regression modules the report names, the two --check gates and the long-run tool - all disclosed, per the int-p5a precedent. No GPU, no engine, no nvidia-smi, no card touched.
+
+| run | result |
 |---|---|
-| serve.test_expert_counters | 21 tests, OK |
-| serve.test_errors | 24 tests, OK |
-| tools/lint/err_lint.py | clean, rc 0 |
-| tools/wire/gen.py --check | green, 46 messages, sha256:2c352d63... |
-| serve/qfn_engine.py diff | 0 lines |
-| conflict-marker sweep | none |
+| serve.test_wire_fuzz (full default budget) | 2 OK - seed 42 x 2000 clean; the 60 s bounded run 1,796,831 iterations clean |
+| serve.test_wire_replay | 6 OK |
+| tools.test_wire_cpp_fuzz | 1 OK (host c++ -Werror, seed 1 x 20000) |
+| tools.test_wire_cpp_replay | 1 OK (host compiler -Werror) |
+| serve.test_wire_codec (regression) | 11 OK |
+| serve.test_wire_handshake (regression) | 11 OK |
+| tools.test_wire_cpp_codec (regression) | 1 OK |
+| tools.test_wire_cpp_handshake (regression) | 1 OK |
+| tools/wire/gen.py --check | green (46 messages, sha256:2c352d63... unchanged) |
+| tools/wire/record_replay.py --check | in sync (527 bytes, 4 frames) |
+| tools/wire/fuzz_decode.py --seed 1 --iterations 20000 (tool) | clean (2773 decoded - matches the report exactly) |
+| CI discovery: discover -s serve -p "test_wire_*.py" -t . | 30 tests OK |
+| CI discovery: discover -s tools -p "test_wire_cpp_*.py" | 4 tests OK |
+| .github/workflows/tests.yml YAML parse | OK |
 
-Interpreter: /opt/llm/saguaro/.venv/bin/python. No GPU code was built or run, no engine started, no nvidia-smi.
+## GPU work owed to the manager
 
-## GPU work owed to the manager (not run here, by rule)
+None from this plan: it is CPU-only by its own framing, and the report says the same - no GPU test was run here and none is required. The engine's CUDA+HIP builds and the card-side gates remain with P5 item 3, as in every prior wire phase. N5 (the clang libFuzzer run) is a tooling gap, not GPU.
 
-- The rank-counters branch review's optional card-side end-to-end: drive live requests against a loaded engine and read /metrics' expert_ranks / expert_totals and /metrics/prometheus' saguaro_expert_* rows (CPU-only plan; pure server-side Python - no card check required).
-- The handshake branch review's engine-side CUDA + HIP builds owed with P5 item 3 (unchanged by this integration).
+Rules checked: VER-6, R24 (tools/review_lint.py run on this file: OK); the brief's plans/arch-next/SPEC-saguaro.md path is absent from this worktree (ref/SPEC-saguaro.md is the spec; ref/ carries PLAN-migration.md and SPEC-saguaro.md only); no WIRE-* rule ids exist (spec.lock grep: 0), as the report notes - the spec basis is ref/SPEC-saguaro.md:302's Q6 required-tests line ("Wire replay both sides; decoder fuzz; schema-version check"), of which this plan delivers the first two (the schema-version check is the handshake's ERR-12 refusal, already pinned by serve/test_wire_handshake.py).
 
-Rules checked: VER-6, R24 (the review conformance contract tools/review_lint.py enforces); the merged content's SPEC rules - SCHED-7/OBS-3 (expert counters), ERR-*/D-038/SCHED-11a (errors envelope), D-006/ERR-12 (wire/handshake) - were verified as carried intact by the merge; the SPEC files (plans/arch-next/SPEC-saguaro.md, ref/SPEC-saguaro.md) are absent from this worktree, as every branch review recorded, so the rule ids are cited from spec.lock and the branch reviews, not re-derived from the spec text here.
-
-No GPU, no engine, no nvidia-smi; no sub-agents; no questions asked; relative paths only; no cd .., no git stash, no git add -A; REVIEW-RESULT.md the only file written and committed (named-path force-add past the shared info/exclude, the house way); no attribution lines.
+REVIEW-RESULT.md the only file written and committed (named-path commit, tracked in this tree); no code edited; no GPU, no engine, no nvidia-smi; no path outside the worktree; no sub-agents; no questions asked; relative paths only; no cd, no cd .., no git stash, no git add -A; no attribution lines.

@@ -1123,9 +1123,15 @@ def gen_docs(schema: Schema) -> str:
             "- Tests: `serve/test_wire_codec.py` (Python round-trips),",
             "  `tools/test_wire_cpp_codec.py` (compiles and runs `runtime/wire/tests/wire_gen_test.cpp`",
             "  with the host compiler - CPU only); the handshake's pipe-pair tests are",
-            "  `serve/test_wire_handshake.py` and `tools/test_wire_cpp_handshake.py`.",
-            "- Fuzz: `python3 tools/wire/fuzz_decode.py --seed 1 --iterations 20000` (CPU; the decoder",
-            "  must fail loudly or succeed - never anything else).",
+            "  `serve/test_wire_handshake.py` and `tools/test_wire_cpp_handshake.py`;",
+            "  the fuzz target's bounded runs are `serve/test_wire_fuzz.py` and",
+            "  `tools/test_wire_cpp_fuzz.py`, and the replay fixture's tests (PLAN-p5-fuzz-replay)",
+            "  are `serve/test_wire_replay.py` and `tools/test_wire_cpp_replay.py` - the fixture",
+            "  `wire/fixtures/replay-exchange.frames`, recorded by `tools/wire/record_replay.py`.",
+            "- Fuzz: `python3 tools/wire/fuzz_decode.py --seed 1 --iterations 20000`, or the bounded",
+            "  `--seconds 60` (CPU; the decoder must fail loudly or succeed - never anything else);",
+            "  the C++ target is `runtime/wire/tests/wire_fuzz.cpp` - a libFuzzer entry under clang,",
+            "  a standalone deterministic driver under any host compiler.",
             ""]
     return "\n".join(out).replace("__GENERATED_NOTE__", GENERATED_NOTE)
 
