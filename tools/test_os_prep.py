@@ -108,6 +108,71 @@ class LinuxMemlockVerdict(unittest.TestCase):
         self.assertEqual((r["status"], r["lines"]), ("ok", []))
 
 
+class WindowsLockPages(unittest.TestCase):
+    def v(self, granted=False, need=8.0, mode="shared"):
+        return OP.windows_lock_pages_verdict(granted, need, mode)
+
+    def test_nothing_to_pin_is_ok(self):
+        for need in (None, 0):
+            self.assertEqual(self.v(need=need), {"status": "ok", "lines": []})
+
+    def test_a_held_right_is_ok(self):
+        self.assertEqual(self.v(granted=True), {"status": "ok", "lines": []})
+
+    def test_an_unreadable_reading_says_nothing(self):
+        self.assertEqual(self.v(granted=None), {"status": "ok", "lines": []})
+
+    def test_shared_warns_with_the_right_assignment_fix(self):
+        r = self.v(granted=False, mode="shared")
+        self.assertEqual(r["status"], "warn")
+        line = r["lines"][0]
+        self.assertIn("SeLockMemoryPrivilege", line)             # (the privilege's name)
+        self.assertIn("Lock pages in memory", line)              # (the right's shown name)
+        self.assertIn("secpol.msc", line)                        # (the fix)
+        self.assertIn("User Rights Assignment", line)
+        self.assertIn("gpedit.msc", line)
+        self.assertIn("log off and on", line)
+
+    def test_dedicated_refuses(self):
+        self.assertEqual(self.v(granted=False, mode="dedicated")["status"], "refuse")
+
+    def test_an_unknown_mode_is_a_bug(self):
+        with self.assertRaises(ValueError):
+            self.v(mode="gaming")
+
+
+class WindowsVsClang(unittest.TestCase):
+    VS = r"C:\Program Files\Microsoft Visual Studio\VC\Tools\Llvm\x64\bin\clang-cl.exe"
+    LLVM = r"C:\Program Files\LLVM\bin\clang-cl.exe"
+
+    def test_vs_s_clang_component_is_ok_naming_it(self):
+        r = OP.windows_vs_clang_verdict(self.VS, None)
+        self.assertEqual(r["status"], "ok")
+        self.assertIn("clang-cl", r["lines"][0])
+        self.assertIn(self.VS, r["lines"][0])
+        self.assertIn("Visual Studio", r["lines"][0])
+
+    def test_vs_wins_over_a_standalone_llvm(self):
+        self.assertEqual(OP.windows_vs_clang_verdict(self.VS, self.LLVM)["lines"],
+                         OP.windows_vs_clang_verdict(self.VS, None)["lines"])
+
+    def test_standalone_llvm_notes_the_component_and_how_to_add_it(self):
+        r = OP.windows_vs_clang_verdict(None, self.LLVM)
+        self.assertEqual(r["status"], "ok")
+        line = r["lines"][0]
+        self.assertIn(self.LLVM, line)
+        self.assertIn("Individual components", line)             # (where the component is added)
+        self.assertIn("Clang compiler for Windows", line)
+
+    def test_neither_warns_with_how_to_add_either(self):
+        r = OP.windows_vs_clang_verdict(None, None)
+        self.assertEqual(r["status"], "warn")
+        line = r["lines"][0]
+        self.assertIn("Clang compiler for Windows", line)        # (VS's component)
+        self.assertIn("Individual components", line)
+        self.assertIn("LLVM", line)                              # (... or standalone LLVM)
+
+
 class UnitNameParser(unittest.TestCase):
     def test_v2_and_v1_lines(self):
         self.assertEqual(OP.systemd_unit_name("0::/system.slice/saguaro.service"), "saguaro.service")

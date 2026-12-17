@@ -28,6 +28,7 @@ a pick below the top is the shared mode; a big-RAM box, never asked, runs dedica
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -156,6 +157,127 @@ def _systemctl_limit_memlock(unit_name):
     return unit_memlock_kib(p.stdout) if p.returncode == 0 else None
 
 
+# ------------------------------------------------------------------------------------------------ Windows
+def windows_lock_pages_verdict(granted, need_gib, mode):
+    """The "Lock pages in memory" right (SeLockMemoryPrivilege) judged against what the plan pins (D-020).
+    `granted`: whether this process's token holds the right (True / False; None when it could not be read -
+    nothing is said then).  The right is all-or-nothing - without it the engine's pin fails however much RAM is
+    free - so `need_gib` only says whether anything is pinned at all (None or 0: nothing to pin, ok).  `mode`:
+    "dedicated" or "shared".  Not held: refuse under "dedicated" (the start would not keep the pin), warn under
+    "shared", with the fix - the right assigned to the account in secpol.msc / gpedit.msc's User Rights
+    Assignment, then log off and on."""
+    if mode not in ("dedicated", "shared"):
+        raise ValueError(f"os_prep: unknown mode {mode!r}")
+    if not need_gib or granted is not False:      # (None: unreadable - nothing is said, as everywhere)
+        return {"status": "ok", "lines": []}
+    return {"status": "refuse" if mode == "dedicated" else "warn",
+            "lines": ["the account does not hold the \"Lock pages in memory\" right (SeLockMemoryPrivilege): the "
+                      "engine cannot pin any of the RAM tier, however much is free. Fix: secpol.msc > Local "
+                      "Policies > User Rights Assignment > \"Lock pages in memory\" - add the account, then log "
+                      "off and on again (gpedit.msc > Computer Configuration > Windows Settings > Security "
+                      "Settings > Local Policies > User Rights Assignment on Pro and above)"]}
+
+
+def windows_lock_pages_state():
+    """Whether this process's token holds SeLockMemoryPrivilege: True / False, or None when it could not be read
+    (not Windows, no advapi32, an API failure).  A right assigned to the account is in the token's privilege
+    list; whether it is enabled there does not matter to the reading - a process can enable a held privilege
+    itself."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        advapi32 = ctypes.windll.advapi32
+        kernel32 = ctypes.windll.kernel32
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+            return None                       # (TOKEN_QUERY)
+        try:
+            size = wintypes.DWORD()
+            advapi32.GetTokenInformation(token, 3, None, 0, ctypes.byref(size))   # (TokenPrivileges; the size)
+            if not size.value:
+                return None
+            buf = ctypes.create_string_buffer(size.value)
+            if not advapi32.GetTokenInformation(token, 3, buf, size.value, ctypes.byref(size)):
+                return None
+            count = wintypes.DWORD.from_buffer_copy(buf, 0).value
+            name = ctypes.create_unicode_buffer(256)
+            got = wintypes.DWORD(256)
+            for i in range(count):
+                luid = ctypes.c_uint64.from_buffer_copy(buf, 4 + i * 12)         # (LUID + Attributes, 12 B each)
+                if advapi32.LookupPrivilegeNameW(None, ctypes.byref(luid), name, ctypes.byref(got)) \
+                        and name.value == "SeLockMemoryPrivilege":
+                    return True
+            return False
+        finally:
+            kernel32.CloseHandle(token)
+    except Exception:                        # (a probe that raises is a probe that read nothing)
+        return None
+
+
+VS_CLANG_COMPONENT = "Microsoft.VisualStudio.Component.VC.Llvm.Clang"   # the "Clang compiler for Windows"
+#  component's id, for vswhere's -requires
+
+
+def windows_vs_clang_verdict(vs_clang_cl, llvm_clang_cl):
+    """The clang-cl the engine's C++ is compiled by on Windows (D-021: clang-cl for ALL engine C++, MSVC only as
+    nvcc's host compiler), and whether it comes from Visual Studio's clang component.  `vs_clang_cl` /
+    `llvm_clang_cl`: the two clang-cl.exe found - Visual Studio's VC\\Tools\\Llvm\\x64\\bin (the 'Clang compiler
+    for Windows' component) or a standalone LLVM (Program Files\\LLVM\\bin, then PATH) - each None when not
+    found.  VS's: ok, naming it.  Only standalone LLVM: ok, noting VS's component is not installed and how to
+    add it.  Neither: warn - the engine's C++ cannot compile without one - with how to add either."""
+    if vs_clang_cl:
+        return {"status": "ok",
+                "lines": [f"the C++ compiler for the engine's sources: clang-cl ({vs_clang_cl}, Visual Studio's "
+                          f"clang component)"]}
+    if llvm_clang_cl:
+        return {"status": "ok",
+                "lines": [f"the C++ compiler for the engine's sources: clang-cl ({llvm_clang_cl}, standalone "
+                          f"LLVM); Visual Studio's clang component is not installed - optional: Visual Studio "
+                          f"Installer > Modify > this installation > Individual components > 'Clang compiler "
+                          f"for Windows'"]}
+    return {"status": "warn",
+            "lines": ["no clang-cl found - the engine's C++ needs it (MSVC's cl alone does not compile them). "
+                      "Add one: Visual Studio Installer > Modify > this installation > Individual components > "
+                      "tick 'Clang compiler for Windows', or install LLVM from "
+                      "https://www.llvm.org/download/"]}
+
+
+def windows_vs_clang_state() -> dict:
+    """Visual Studio's clang-cl (the 'Clang compiler for Windows' component, found through vswhere's -requires)
+    and standalone LLVM's clang-cl, each None when not found.  vswhere is the Visual Studio Installer's copy,
+    the standalone one on PATH when it is missing (setup.find_vcvars' rule)."""
+    llvm = _llvm_clang_cl()
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / \
+        "Microsoft Visual Studio/Installer/vswhere.exe"
+    if not vswhere.is_file():
+        found = shutil.which("vswhere.exe")
+        if not found:
+            return {"vs_clang_cl": None, "llvm_clang_cl": llvm}
+        vswhere = Path(found)
+    try:
+        p = subprocess.run([str(vswhere), "-latest", "-prerelease", "-products", "*", "-requires",
+                            VS_CLANG_COMPONENT, "-property", "installationPath"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"vs_clang_cl": None, "llvm_clang_cl": llvm}
+    if p.returncode != 0 or not p.stdout.strip():
+        return {"vs_clang_cl": None, "llvm_clang_cl": llvm}
+    cand = Path(p.stdout.strip()) / "VC" / "Tools" / "Llvm" / "x64" / "bin" / "clang-cl.exe"
+    return {"vs_clang_cl": str(cand) if cand.is_file() else None, "llvm_clang_cl": llvm}
+
+
+def _llvm_clang_cl():
+    """A standalone LLVM's clang-cl: its folder under the 64-bit Program Files first (saguaro.py's find_clang_cl's
+    rule: ProgramW6432, not ProgramFiles - under a 32-bit Python ProgramFiles names the x86 one), then PATH."""
+    pf = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles", r"C:\Program Files")
+    p = Path(pf) / "LLVM" / "bin" / "clang-cl.exe"
+    if p.is_file():
+        return str(p)
+    return shutil.which("clang-cl")
+
+
 # ------------------------------------------------------------------------------------------------ gather
 def merge_verdicts(verdicts: list) -> tuple:
     """(status, lines) over several verdicts: the lines in order, the status the worst of them ("refuse" beats
@@ -183,4 +305,7 @@ def os_prep_status(mode: str, need_gib=None) -> tuple:
         st = linux_memlock_state()
         verdicts.append(linux_memlock_verdict(st["hard_kib"], st["under_unit"], st["unit_limit_kib"],
                                               need_kib, mode, st["unit_name"]))
+    elif sys.platform == "win32":
+        verdicts.append(windows_lock_pages_verdict(windows_lock_pages_state(), need_gib, mode))
+        verdicts.append(windows_vs_clang_verdict(**windows_vs_clang_state()))
     return merge_verdicts(verdicts)
