@@ -63,6 +63,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/core/vram_giveway.hpp"   // qe4: the VRAM give-way when another process takes the card
 #include "strata/core/kv_elastic_vram.hpp"   // PLAN-kv-elastic-vram: the resident K/V as the elastic pool's lowest-priority borrower
 #include "strata/core/kv_ctx_guarantee.hpp"  // paul-kv-180k (CTX-3): the configured context's K/V guaranteed at load
+#include "strata/core/settings_file.hpp"   // P3 (p3-engine-settings; CFG-1, CTX-7): --settings-file's reader
 #include "strata/core/coupled_draft.hpp"
 #include "strata/core/expert_source.hpp"
 #include "strata/core/foresight_swap.hpp"
@@ -1042,6 +1043,12 @@ struct Options {
     /// --memory-limit-mib N / SAGUARO_MEMORY_LIMIT_MIB: the total RAM this engine's container or cgroup may use, for a
     /// container that cannot see its real limit (0 or unset = none; the flag wins over the variable)
     int64_t memory_limit_mib = -1;
+    /// --settings-file PATH (P3, p3-engine-settings): the model config's path - the engine reads only its
+    /// "settings" block (strata/core/settings_file.hpp).  The server validates the block before it spawns
+    /// the engine and passes the PATH, never the values (CTX-7); an unknown or invalid key stops the engine
+    /// here too (CFG-1, ERR-12).  Nothing consumes the values yet - the P3 jobs after this one do.
+    std::string settings_file;
+    strata::core::Settings settings;   ///< what --settings-file read; the struct's defaults when the flag is absent
     /// --serve SAVE: disk space a session file must leave free where it is written (MiB; 0 = no check)
     int64_t session_min_free_mib = 4096;
     bool session_save_reclaim = false;
@@ -1298,6 +1305,9 @@ void usage() {
                  "  --memory-limit-mib N  --serve: the total RAM (MiB) this engine's container or cgroup may use, when\n"
                  "                       the container cannot see its real limit (also SAGUARO_MEMORY_LIMIT_MIB; the flag\n"
                  "                       wins; 0 = none). Parking and session save/restore keep their floor under it\n"
+                 "  --settings-file PATH  the model config's path: the engine reads only its \"settings\" block\n"
+                 "                       (strata/core/settings_file.hpp). The server validates the block and passes the\n"
+                 "                       path, never the values (CTX-7); an unknown or invalid key stops the engine\n"
                  "  --conversation-cache-min-tokens N  --serve: park only conversations of at least N tokens, so\n"
                  "                       short side requests do not take the slots a long one needs (default 0 = park any)\n"
                  "  --conversation-cache-park-gain N  --serve: park only after the conversation advanced N tokens past\n"
@@ -3636,6 +3646,7 @@ int main(int argc, char** argv) {
         else if (a == "--split-skip-if-fits") o.split_skip_if_fits = true;
         else if (a == "--pcie-mode") o.pcie_mode = next("--pcie-mode");
         else if (a == "--serve") o.serve = true;
+        else if (a == "--settings-file") o.settings_file = next("--settings-file");
         else if (a == "--repeatable") o.repeatable = true;
         else if (a == "--vision") o.vision = true;
         else if (a == "--session-save-reclaim") o.session_save_reclaim = true;
@@ -3827,6 +3838,17 @@ int main(int argc, char** argv) {
             usage();
             return 2;
         }
+        }
+    }
+    // P3 (p3-engine-settings; CFG-1, ERR-12): --settings-file's read - the model config's "settings" block,
+    // the server having validated it before it spawned the engine (serve/server.py's qfn_settings_args).  An
+    // unknown or invalid key stops the engine here too, so a standalone run refuses what the server refuses.
+    // The values are read and held; nothing consumes them yet (the P3 jobs after this one do).
+    if (!o.settings_file.empty()) {
+        std::string settings_error;
+        if (!strata::core::load_settings_file(o.settings_file, o.settings, settings_error)) {
+            std::fprintf(stderr, "saguaro generate: %s\n", settings_error.c_str());
+            return 2;
         }
     }
     // PLAN-p1-stdout-swap: serve's first act - the protocol fd is the real stdout's dup, and fd 1 goes to stderr,

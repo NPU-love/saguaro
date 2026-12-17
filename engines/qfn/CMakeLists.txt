@@ -505,6 +505,13 @@ if(SAGUARO_BUILD_TESTS)
   add_executable(route_window_test tests/core/route_window_test.cpp)
   target_include_directories(route_window_test PRIVATE include)
   add_test(NAME route_window_test COMMAND route_window_test)
+  # the settings-file reader (P3, p3-engine-settings; CFG-1, CTX-7): the config's "settings" block - valid,
+  # unknown key, wrong type, the sentinel (header-only, CPU; a synthetic config, no model, no GPU).  The
+  # reader takes the top tree's JSON reader (src/strata_fmt/sf_json.h) the way the engine takes Saguaro's
+  # shared hip_compat layer: the include path crosses the trees ("strata_fmt/sf_json.h")
+  add_executable(settings_file_test tests/core/settings_file_test.cpp)
+  target_include_directories(settings_file_test PRIVATE include "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
+  add_test(NAME settings_file_test COMMAND settings_file_test)
   # BasinKV (ported from PolyStrata, src/basinkv/): the host-side config, window partitioning, footprint
   # estimate and WHT sign generation (CPU; the pool's GPU tests - basinkv_test below - are the card's)
   add_executable(basinkv_host_test src/basinkv/basinkv_host_test.cpp src/basinkv/basinkv.cpp)
@@ -1230,6 +1237,11 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # the program's name (the target keeps its old one)
   strata_utf8_manifest(strata)
   target_include_directories(strata PRIVATE ${_strata_gpu_include_directories})
+  # P3 (p3-engine-settings): --settings-file's reader (strata/core/settings_file.hpp) takes the top tree's
+  # JSON reader (src/strata_fmt/sf_json.h) the way the engine takes Saguaro's shared hip_compat layer from
+  # ../../include: the include path crosses the trees ("strata_fmt/sf_json.h"; the tree keeps engines/qfn
+  # inside the repo)
+  target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
   target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec ${_strata_gpu_runtime_target})
   if(WIN32 AND SAGUARO_ENABLE_HIP)
     # 0.2.1.2: the ROCm math libraries live in <package>\rocm\bin, which is on PATH only when the launcher starts the engine; load them on first
