@@ -1,160 +1,182 @@
-VERDICT: MERGE-WITH-NITS
+VERDICT: FIX-FIRST
 
-# REVIEW-RESULT - int-p3a (P3 integration a): the wave A branches onto int-14b
+# REVIEW-RESULT - p3-host-arena (1.4 P3 item 7): the HostArena per NUMA node
 
-Read-only review of `git diff 8136ddd99080d235aed6b12d7c31070089edbab7..HEAD` (10 first-parent commits:
-the 8 `--no-ff` merges in MERGE-STATUS.md's order, the integration fix `3f74dfa9fb`, the report
-`75783068f4`) against PLAN-int-p3a.md and REPORT-int-p3a.md. No blocking finding: every plan item is
-done, every conflict resolution verified present and coherent against a fresh auto-merge, the feature-OFF
-paths are gated and unchanged, locks clean, `serve/qfn_engine.py` byte-identical to the branch that
-sources it, no test weakened, no paths outside the repo, no secrets. Nits below, all disclosed or
-cosmetic. The final tree re-verified CPU-only in this review: ctest 91/91, serve 2128 OK (skipped=24),
-tools 3143 with only the pre-existing set, mem-plan 0/0/0/1, tuning `--check` / check_env_ban /
-raw_alloc rc 0, `tools.test_settings_doc` 5 OK, the standalone `settings_file_test` ok.
+Read-only review of `git diff bcd95ddcbc54fccfb97f88c226f8a827bbb9d2b7..HEAD` (4 commits: `70d6a74f31`
+step 1, `953b1177c9` step 3, `a5c7e03ad2` step 2 foundation, `4bd80c73ce` the report) against
+PLAN-p3-host-arena.md and REPORT-p3-host-arena.md. Base verified: `bcd95ddcbc` is the int-p3a tip.
+
+The verdict is FIX-FIRST on one binding ground: **plan item 2 - the growth-path rewiring - is missing
+(deferred by the coder)**. The brief (Ken 12-15) is explicit: a required item missing or "deferred" by
+the coder is FIX-FIRST, whatever the reason given. The reasons are real and well-evidenced (REPORT
+§"Step 2's owed work": the pool's grow-in-place model vs the arena's bump model, and no engine build /
+no GPU here to verify either path), but the brief leaves no room to pass them as a merge verdict.
+Everything the branch DID ship is clean: the diff is 100 % additive (858 insertions, 0 deletions over
+8 files), so every feature-OFF path is byte-identical; the shipped library and its test are correct as
+far as CPU verification goes (all re-run in this review, including under ASAN+UBSAN); no test weakened;
+no generated file touched; locks/threads/stdout clean; no outside-repo paths, no secrets. The findings
+below are what the follow-up that completes item 2 must carry.
 
 ## Findings
 
-### Blocking (FIX-FIRST triggers) - none
+### Blocking (FIX-FIRST triggers)
 
-- No required plan item is skipped or postponed (Plan conformance below, all done).
-- No test was changed from "answered" to "refused/fails" and no assertion weakened: the only test-file
-  change in the diff is the tuning-table inertness pin's give-way (tools/test_gen_tuning_table.py:217-251),
-  which P3-BREAKDOWN Q19 itself schedules ("the first job that includes it (p3-claims-lib) updates the
-  pin's allowlist to runtime/{mem,conv,sched} in a commit that says so") and which the branch committed
-  saying so (`8afa581778`, mutation-checked both ways): the scan widens to `runtime/`, the allow is
-  exactly `runtime/{mem,conv,sched}` as an exact-dir-or-below path check, the assertion stays
-  `assertEqual(offenders, set())` for everything else, and the module's other pins stand (17 OK in the
-  run). `runtime/mem/tests/ledger_test.cpp` is purely additive (no `-` lines; the new P3 owners' checks
-  at :113-138). The two agent files the base tracks (REVIEW-RESULT.md, REPORT-int-14b.md) are untouched
-  by the diff (0-line diff on REVIEW-RESULT.md).
-- Merge structure verified: the 8 merges are the 8 branches MERGE-STATUS.md lists as not merged, in its
-  order, one `--no-ff` each (parents and tips match REPORT-int-p3a.md's table: `d784daa349`<-`1fdd4d426c`,
-  `fc3250ad10`<-`f94b63ba99`, `3f2115dfae`<-`2992be74be`, `e4f4d4c3f8`<-`d7f7635910`, `62b27b2f55`<-`eac946972d`,
-  `9d4629a595`<-`ab62411924`, `1c3a552b72`<-`9babb46ebf`, `9a85b44845`<-`1600f3be45`); nothing skipped,
-  and MERGE-STATUS.md's one CONFLICT (claims-lib's CMakeLists.txt) is resolved (below).
-- Every merge tree compared against a fresh `git merge-tree --write-tree` of the same parents: the ONLY
-  differences are the files the report names as conflict-resolved plus the agent-file drops
-  (REPORT-p3-*.md, FIX-REPORT.md deleted; the four REVIEW-RESULT.md add/adds keep HEAD's side - the final
-  REVIEW-RESULT.md is byte-identical to the base's). The agent files of the merged branches never entered
-  the tree (they sit untracked on disk behind the shared info/exclude, as the report says); the tracked
-  agent files at HEAD are the base's two plus this run's own REPORT-int-p3a.md (`75783068f4`), the house
-  pattern.
-- The scripted merge's conflict, claims-lib's CMakeLists.txt anchor, resolved keeping BOTH sides: the
-  planner block then `saguaro_conv_claims` (CMakeLists.txt:281-301); the broker merge's second anchor
-  keeps mem_overheads/mem_reconcile then giveway_order/broker (CMakeLists.txt:326-358). Both verified
-  against the auto-merge diff.
-- serve/server.py's two conflicts verified hunk by hunk:
-  - /metrics prom_rows (serve/server.py:7188-7217): the shared `out = ...` join first, then the ledger
-    block gated on `if mem_rows:` (:7194-7198), then the pause block gated on `if pv:` / `if causes:`
-    (:7204-7216). An engine that reports nothing (no ledger, no pause_view) appends nothing to either -
-    the feature-OFF output is byte-identical to before.
-  - vision-scale-server's three: the import line carries both `mem_ledger` and `vision_scale`
-    (serve/server.py:86); `start_qfn`'s merged signature `(cfg, tok, config_path, vmem_file=None)` with
-    both docstring sentences and `settings_argv` still computed before the spawn
-    (serve/server.py:12753-12764); the engine argv keeps both `settings_argv` and `loan_args`
-    (serve/server.py:12795), `loan_args` empty when `vmem_file is None` (:12793). The one caller passes
-    both (serve/server.py:13430-13431). The merged function carries every line of the branch's own
-    version (compared against `9babb46ebf`'s blob) plus HEAD's.
-- Locks / threads / stdout: no nested acquire of the non-reentrant `status_lock` - `prometheus()` copies
-  the overrun counters under it (serve/server.py:7175-7176) and its only caller holds nothing
-  (serve/server.py:10682); `_vision_overrun`'s increments (serve/server.py:5120-5123) run from prepare's
-  encode region (serve/server.py:7495) with the lock free. The pause state's only writer is the pump
-  (`_pause_line`, serve/qfn_engine.py) and `pause_view()` copies with the retry pattern; /metrics builds
-  one string and writes it once. No new direct stdout writes outside the branch's own reviewed code.
-- `serve/qfn_engine.py`: byte-identical to the line-protocol tip `eac946972d` (0-line diff) - it changed
-  because that branch's own commits changed it, not by any hand edit in the merge. The brief's generator
-  route (engines/qfn/serve/server.py + tools/saguaro/extract_qfn_engine.py) does not exist in this tree:
-  `3b064de7d9` ("serve/qfn_engine.py is the source; delete Strata's dead server", an ancestor of the
-  base) removed both, so there was nothing to regenerate - the report discloses exactly this, and the
-  0-line diff against the branch confirms no hand edit.
-- Behaviour with the features OFF: the ledger and pause /metrics blocks append nothing without data
-  (above); `loan_args` is `[]` without `vmem_file`; the `--settings-file` flag is always present but the
-  engine's reader defaults the block (the engine-settings branch's reviewed design,
-  serve/server.py:12735-12750); the update-check's `plan_verdict` falls through to "the update goes on
-  as before" when the engine cannot answer (saguaro.py:4895-4897), which is the state of every engine
-  until p3-plan-at-load lands.
-- New files are byte-identical to their branch tips (claims.hpp, broker.hpp, displace.hpp,
-  vision_scale.py, the four new serve test modules, settings_file.hpp - each diffed against its
-  introducing commit: 0 lines). The enum insertion in runtime/mem/include/saguaro/mem/types.hpp:40-41
-  and the matching kNames in ledger.hpp:39 stay count-consistent (the static_assert at ledger.hpp:41
-  would fail the build otherwise; the build and mem_ledger_test pass).
-- No secrets and no outside-repo paths in the diff (scanned both). The integration fix `3f74dfa9fb` is
-  the docs/SETTINGS.md row only (docs/SETTINGS.md:290, modelled on the SAGUARO_UPDATE_REEXEC row), the
-  fix the failing test asks for - a row, not an exemption; `tools.test_settings_doc` 5 OK on re-run.
-- Test results re-verified in this review (CPU-only, `CUDA_VISIBLE_DEVICES=` empty, TMPDIR=$PWD/scratch,
-  the coder's configured build in scratch/build): ctest **91/91** (the four new tests are among them -
-  displace_test #4, giveway_order_test #9, broker_test #10, claims_test #63); serve **2128 OK
-  (skipped=24)** - the report's count (2065 + 13 settings_load + 9 line_pause + 31 vision_scale + 10
-  unloaded_wait); tools **3143** with 4 failures + 2 errors + 33 skipped; mem-plan **0/0/0/1** over the
-  four fixtures; tuning `--check` rc 0; check_env_ban rc 0 (3115 reads / 2262 pairs); raw_alloc rc 0;
-  `scratch/settings_file_test` prints ok, rc 0.
-- The tools set is the report's pre-existing set minus its documented flaky pair: the report's fifth
-  failure is the ZFS-mtime pair (test_setup_ling's `test_model_step_checks_the_sha256`, which the report
-  measured failing on the second full run and passing on the first); it passed in this run, hence 4
-  instead of 5. The 2 errors are the module-import pair (glm / load - `ref/` absent from this worktree,
-  environmental). The 4 failures: rename_upstream x2 (its 7 flagged files intersect
-  `git diff --name-only 8136ddd990..HEAD` in exactly 0 files - re-verified), repo_tidy's task-file list
-  (see N1), api_doc's `POST /slots/` (documented pre-existing). The `FAIL: the on arm's mean KL ...`
-  line in the log is the ds4_w4a8_kl script's own verdict output inside
-  tools/card_tests/test_ds4_w4a8_kl.py - a CPU-only test over fake logprobs ("no card and no GPU" per
-  its docstring), pinning the verdict paths; it is not a unittest failure and used no card.
+- **B1 - plan item 2 is missing (deferred).** PLAN item 2: "layer.cpp's host growth takes pages from
+  the arena instead of registering; the registration moves to the arena's `ensure_ahead()` which the
+  caller runs off the step (... until then call it where the slot is backed a step ahead,
+  slot_admit_fit's tail ~G:18556)". Neither half is in the branch:
+  - The per-grow registrations are untouched: `routed_cudaHostRegister` still runs at
+    engines/qfn/src/core/layer.cpp:1005 (grow's prefix re-register), :1081 (walk-down re-register) and
+    :1324 (the piece-mode growth loop) - the sites the plan names (~:1003/~:1079/~:1293, drifted) -
+    still on the step path. The diff to layer.cpp is +30/-0: only the include (:4) and the unused
+    `host_arena()` accessor (:1183-1201; declared layer.hpp:479).
+  - No `ensure_ahead` call site: `grep` finds zero `ensure_ahead`/`host_arena` references in
+    engines/qfn/src/program/generate.cpp, and `host_arena()` has no caller anywhere in the tree
+    (verified by grep over engines/). So the accessor is dead code today - which is also why the
+    feature-OFF behaviour is unchanged, but it means PERF-9's "no registration on the step path" is
+    not met end-to-end (the report discloses exactly this, §"Rules checked" PERF-9 row).
+  The coder's two reasons (design conflict grow-in-place vs bump-arena; verification impossible
+  CPU-only) are recorded in REPORT §"Step 2's owed work" with a concrete path forward. They do not
+  change the verdict per the brief; they go to the manager with the follow-up job.
 
-### Nits (non-blocking)
+### Non-blocking (for the follow-up that completes item 2)
 
-- **N1** - `test_repo_tidy` now lists FOUR task files, not the THREE the report records
-  (REPORT-int-p3a.md §"Pre-existing" item 4): `REPORT-int-14b.md`, `REVIEW-RESULT.md`,
-  `docs/REVIEW-LINT.md` plus `REPORT-int-p3a.md` - this run's own report, force-added past the exclude
-  after the coder's tools run, per the house pattern (every integration's report matches the regex; the
-  base's two are the report's open question 1). Pre-existing in kind, but the report's stated count is
-  stale on HEAD. Left to the manager with open question 1.
-- **N2** - CMakeLists.txt:613-616's claims_test comment is stale: "the P2 ledger library (runtime/mem)
-  is not on this base yet" - it is (the base's `4e5f076ffc` moved it to runtime/mem). Disclosed as the
-  report's open question 3; cosmetic, left as the branch wrote it.
-- **N3** - the generated tuning header's "nothing reads it yet" banner is stale for
-  runtime/{conv,mem,sched} (the report's open question 4); a generator one-liner, outside this plan's
-  scope.
-- **N4** - `start_qfn`'s merged parameter order `(cfg, tok, config_path, vmem_file=None)`
-  (serve/server.py:12753) is the coder's choice where two branches each added a parameter (the report's
-  open question 2). Both are used, the one caller passes both; correct, just noting the order is not
-  dictated by either branch.
+- **N1 - `alloc()` never serves a `node < 0` request.** runtime/mem/include/saguaro/mem/host_arena.hpp:156
+  (`if (c.node != node) continue;`) matches chunks by exact node, and every chunk is created with a
+  concrete node (:297-318), while `HostArenaOps::alloc`'s contract says "node < 0: the allocator's
+  choice" (:80-82). A sub-allocation asked for node -1 always returns nullptr. No caller yet; the
+  integration must normalise the node before calling `HostArena::alloc` (or the contract reworded).
+- **N2 - pageable (bounced) sub-allocations are recorded under `Where::host_pinned`.** The `note()`
+  helper always uses `Where::host_pinned` (host_arena.hpp:286-292), including for chunks whose
+  registration was refused past the TTM cap and stayed pageable (:310-315). CTX-3a separates "pageable
+  and DMA-pinned memory ... separate capacities"; the ledger rows conflate them. No engine caller
+  yet, so no live mis-count; the integration (and the /metrics rows) should record the two kinds
+  apart - or document why the chunk's registered status does not split the row.
+- **N3 - one arena-wide bounce ring, on whichever node bounced first.**
+  `ensure_bounce_ring_locked` returns early once `bounce_ring_ != nullptr` (host_arena.hpp:341-348),
+  so if both NUMA nodes pass the TTM cap, the ring sits on the first node and the other node's
+  staging crosses nodes. Per-node rings are the obvious fix when the engine wiring lands.
+- **N4 - `ops.unreg` calls the raw `cudaHostUnregister`, not the route's.** layer.cpp:1196 vs
+  `ops.reg` through `routed_cudaHostRegister` (:1193-1195). `routed_cudaHostUnregister` exists
+  (engines/qfn/include/strata/core/mem_route.hpp:327) and untracks the route's Record; the raw call
+  leaves the Record stale. This follows layer.cpp's own existing pattern (raw `cudaHostUnregister` at
+  :757, :899, :965, :1037, :1049 - no untrack anywhere in the file), so it is not a NEW deviation,
+  but the report's phrase "the one place qfn calls the raw name" glosses over it; the follow-up should
+  use the routed unregister (or fix the file's pattern wholesale) so the route's bookkeeping stays
+  balanced.
+- **N5 - `HostArenaConfig::mode` is inert inside the arena.** Nothing reads `cfg_.mode`
+  (host_arena.hpp:65); `ensure_ahead` and `ensure_all` are plain caller choices, so "dedicated" is
+  only as strong as the caller never calling `ensure_ahead` again. The test's dedicated case passes
+  by calling `ensure_all` manually (host_arena_test.cpp:196-201). Fine for now ("a flag;
+  p3-memory-modes sets it"), but p3-memory-modes should own the enforcement - or the arena should
+  refuse `ensure_ahead` in dedicated mode.
+- **N6 - the plan's "through the Ledger backend" / "`Ledger::retag`" wording is delivered as an
+  interpretation.** The arena makes no Ledger-backend allocation: chunks come through the injected
+  ops (engine side: `numa_map` + `mem_route`, layer.cpp:1186-1195), bytes are recorded with the
+  observe-only `note_alloc`/`note_free` pair, and `retag` is the arena's own note-pair
+  (host_arena.hpp:184-204), not `Ledger::retag` (which retags committed chunks by ChunkId - the
+  arena's chunks are not committed chunks). The reason is sound and disclosed in-file
+  (host_arena.hpp:186-189: the P2 Ledger is observe-only, runtime/mem/include/saguaro/mem/types.hpp:6
+  "nothing in the engines calls the Ledger yet"; the backend wiring arrives with p3-memory-modes) and
+  in the report's MEM-1 row. Whether the plan's literal wording is satisfied is the manager's call;
+  the related risk is the report's own open question 4 (the arena's `Owner::kv` notes vs the route's
+  `track_alloc` could double-count the same bytes once both fire on the same chunk - live only after
+  integration).
 
-## GPU work owed to the manager (none run in this review - no GPU, no engine, no nvidia-smi)
+## What was verified clean
 
-Carried from REPORT-int-p3a.md and verified against the tree:
+- **Feature OFF = byte-identical.** The whole diff is additive: 858 insertions, 0 deletions
+  (`git diff --numstat`). The only touch inside existing code is one counter line in the fake's
+  `host_register` (src/gpu/fake/gpu_fake.cpp:406) plus the `register_count()` getter (:468-471);
+  `configure()` resets it with the whole State (gpu_fake.cpp:182-188, `s = State{}`), and no existing
+  behaviour reads the counter. `host_arena()` has no caller (grep over engines/), layer.cpp's diff is
+  +30/-0 and generate.cpp is untouched, so no engine path changes.
+- **The tests really exercise the change.** host_arena_test.cpp pins all four of plan item 3's
+  behaviours on gpu::fake: per-node placement read back through `host_node_of` (:99-122); the TTM
+  bound - `registered_bytes` and the fake's `pinned_bytes()` never pass the cap (:124-150); bounce
+  past it - refused chunk joins pageable, 4 MiB ring in place, logged exactly once (:146-157);
+  no register call inside `alloc` - the fake's `register_count()` (which counts refused calls too,
+  gpu_fake.cpp:406) moves across `ensure_ahead` (+1) and never across 48 allocs (:160-182). Plus
+  dedicated `ensure_all` (:184-202) and the Ledger `Owner::kv`/conv rows + `release` + `retag`
+  (:204-235). The fake's counter itself is exercised by the test. The engine-side accessor has no
+  test (impossible CPU-only; syntax-check only) - disclosed, and part of B1's follow-up.
+- **No test weakened.** No existing test file is in the diff (the only test changes are the new
+  host_arena_test.cpp and the additive fake counter); kv_host_growth_test and kv_host_growth.hpp are
+  untouched by the branch, matching the report's "the growth arithmetic it covers is unchanged".
+- **Locks / threads / stdout.** HostArena has one non-reentrant `mu_`; every public method takes it
+  once and never nests - `note()` calls into the Ledger's own mutex (ledger.hpp:182-205), and the
+  Ledger never calls back (observe-only). The fake's `register_count()` takes only the fake's mutex,
+  from the test with nothing held. The one-shot bounce log is a single `fprintf(stderr, ...)` line
+  (host_arena.hpp:359) - no stdout interleave risk; the test captures it through `ops.log_once`.
+  The accessor's process-wide arena is a function-local static (thread-safe init, layer.cpp:1184),
+  leaked on purpose - the documented `ledger()` pattern.
+- **Generated files.** serve/qfn_engine.py: 0 lines in the diff. The brief's generator route
+  (engines/qfn/serve/server.py + tools/saguaro/extract_qfn_engine.py) does not exist in this tree
+  (verified absent - `3b064de7d9` made serve/qfn_engine.py the source, per the int-p3a review), so
+  there is nothing to regenerate and no hand-edit risk.
+- **No paths outside the repo, no secrets.** The diff scanned: no `/data`, `/tmp`, `/opt`, `/home`
+  paths, no key/secret/token/password strings. Commit messages carry no attribution lines
+  (trailers scanned). Commits are named-path per step; the report was force-added past the shared
+  info/exclude, the house pattern.
+- **CMake seat.** CMakeLists.txt:2309-2318, inside `MAYA_BUILD_TESTS`, beside the other gpu::fake
+  tests, linking `maya_gpu_fake maya_warnings` - the same pattern as `gpu_fake_test` (:2284); the
+  fake library carries `Threads::Threads` itself (:2281). Builds and passes via ctest here.
 
-1. The merged tree's **CUDA + HIP gfx906 and Mac Metal engine builds**: p3-engine-settings is the one
-   merged branch touching the engine's build - the crossing include path for `strata_fmt/sf_json.h` in
-   engines/qfn/CMakeLists.txt:1280 (CUDA/HIP) and engines/qfn/metal/CMakeLists.txt:153 (Metal), plus
-   `--settings-file` in engines/qfn/src/program/generate.cpp:3844-3854 and the new
-   engines/qfn/include/strata/core/settings_file.hpp. `generate.cpp` cannot be syntax-checked without
-   the toolkit (`mem_route.hpp` includes `<cuda_runtime.h>`).
-2. **`settings_file_test` under the engine's own ctest** (its CMake seat, engines/qfn/CMakeLists.txt:535-541,
-   needs the engine's `SAGUARO_BUILD_TESTS`, which only configures with a GPU toolkit). The standalone
-   CPU build passes here.
-3. **p3-unloaded-wait's card-side check** - needs a build whose engine answers `--plan --json`
-   (p3-plan-at-load's engine half); the fake answers it and the 10 tests pass against the fake.
-4. **p3-vision-scale-server on a real card** - the tower-scaling bound and the planned loan
-   (`--vision-loan-mib`); the CPU side (31 tests) passes.
+## Test re-runs (this review, CPU only)
+
+- `host_arena_test`: rebuilt from the current tree (touched the four changed sources + CMakeLists,
+  `cmake --build scratch/build --target host_arena_test`) - **35 checks OK**; `ctest -R host_arena_test`
+  **1/1**; rebuilt under `-fsanitize=address,undefined` into scratch/ and run with
+  `ASAN_OPTIONS=detect_leaks=0` - **35 checks OK**, no sanitizer report. (The report's leak note is
+  accurate: gpu::fake intentionally leaks its State.)
+- `kv_host_growth_test`: fresh `g++ -std=c++17 -I engines/qfn/include` build into scratch/ -
+  **25 checks OK**, matching the report.
+- `pin_budget_test`: the report's claim verified - it cannot build CPU-only: it links `strata_core` +
+  `${_strata_gpu_runtime_target}` (engines/qfn/CMakeLists.txt:1995-1997), and `strata_core` exists
+  only under `if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)` (:719-721); its own comment says "skips
+  without a GPU". Correctly left to the manager.
+- `engines/qfn/src/core/layer.cpp`: `g++ -std=c++17 -fsyntax-only` over the CUDA headers
+  (/usr/local/cuda/include) - **rc 0**, confirming the accessor compiles (compile only; no GPU
+  code built or run).
+- Not run, per the plan's "Run ONLY" and this review's same constraint: nothing else. (The fake's
+  change is additive and reset by `configure()`, so the other fake-based tests' behaviour cannot
+  move; they were not re-run.)
+
+## GPU work owed to the manager (none run here - no GPU, no engine, no nvidia-smi)
+
+Carried from REPORT-p3-host-arena.md and verified against the tree:
+
+1. **Complete plan item 2** (B1): pick the integration model (the report's open question 1: adopt /
+   pre-register the pool's VA vs VMM stable-VA-plus-growable-backing), wire `host_pool_make` + the
+   growth path (layer.cpp:1005/:1081/:1324) to the arena, add the `ensure_ahead` call at
+   slot_admit_fit's tail (generate.cpp ~G:18556), and address N1-N6 above (node normalisation,
+   pageable-vs-pinned ledger rows, per-node bounce ring, routed unregister, dedicated-mode
+   enforcement, ledger double-counting).
+2. **CB1 G3 on mangonel (2+2 sockets) + mortar (TTM)** - the report's rows; they assume item 2 is
+   complete (today the G3 arms would show the old on-step behaviour).
+3. **`pin_budget_test`** under the engine's ctest (needs a GPU; unbuildable CPU-only, verified).
+4. **The ROCm `hipHostMalloc`-within-TTM path on mortar** - the accessor's `ops.reg` routes through
+   `mem_route::routed_cudaHostRegister`; on ROCm the plan wants `hipHostMalloc` within the TTM limit
+   with the bounce ring past it.
 
 ## Plan conformance
 
-PLAN-int-p3a.md carries its requirements in prose (a scripted-merge plan; no PLAN-UPDATE or RCA names
-further binding items - none exists in the tree). Every requirement, with the commit that satisfies it:
+PLAN-p3-host-arena.md carries its requirements as items 1-3 plus the run constraint and the report
+requirement. No PLAN-UPDATE or RCA file exists in this tree (verified: `ls` + `git ls-files`), and the
+plan's two references (the P2 ledger-lib and route-allocs REPORTs) name no binding items beyond the
+plan itself.
 
 | # | Plan requirement | Status |
 |---|------------------|--------|
-| 1 | MERGE-STATUS.md exists: resolve the conflict and failing checks where the scripted merge stopped (its one CONFLICT: claims-lib's CMakeLists.txt), keeping BOTH sides' intent, never weakening a test | done (`d784daa349` - both anchors kept, CMakeLists.txt:281-301; verified against the auto-merge; no test weakened anywhere in the range) |
-| 2 | Merge the branches MERGE-STATUS.md lists as not merged, in order, one `--no-ff` each; agent files (REPORT/PLAN/REVIEW/FIX-REPORT, scratch/, ref/) never merged | done (8 merges `d784daa349`, `fc3250ad10`, `3f2115dfae`, `e4f4d4c3f8`, `62b27b2f55`, `9d4629a595`, `1c3a552b72`, `9a85b44845` in the list's order, each `--no-ff` with the branch tip as second parent; every branch's agent files kept out of the tree - verified per merge against the auto-merge) |
-| 3 | Run the CPU checks MERGE-STATUS.md lists, once at the end | done (MERGE-STATUS.md lists no checks; the report ran the standard CPU suite on the final tree `3f74dfa9fb` - this review re-ran ctest 91/91, serve 2128 OK (skipped=24), tools 3143 with only the pre-existing set, mem-plan 0/0/0/1, tuning `--check`, check_env_ban, raw_alloc, all rc 0, `tools.test_settings_doc` 5 OK, standalone settings_file_test ok) |
-| 4 | Write REPORT-int-p3a.md: merged per branch, conflicts and how resolved, test results, "Rules checked" | done (`75783068f4` - all four sections present; the GPU-owed list and the six open questions included) |
-| 5 | No GPU | done (the report ran CPU-only; this review re-ran CPU-only - no CUDA/HIP test binary, no engine build, no nvidia-smi) |
+| 1 | HostArena: 1 GiB chunks per NUMA node, allocated on that node, registered for DMA ahead of need (shared: lazily, one chunk past the pre-grow watermark; dedicated: all at load, a flag); growth = sub-allocation + retag to `kv` + conv id; ROCm: within the TTM limit, past it pageable + pinned bounce ring, logged once | done (`70d6a74f31`, runtime/mem/include/saguaro/mem/host_arena.hpp - all shapes present and tested; two wording interpretations disclosed and listed as N6: "through the Ledger backend" delivered as injected ops + observe-only ledger notes, and `retag` as the arena's note-pair because the P2 Ledger is observe-only) |
+| 2 | layer.cpp's host growth takes pages from the arena instead of registering; the registration moves to `ensure_ahead()` run off the step, call site at slot_admit_fit's tail (generate.cpp ~G:18556) | **missing** - deferred by the coder (REPORT §"Step 2's owed work"; B1). Only the caller-less `host_arena()` accessor shipped (`a5c7e03ad2`, layer.cpp:1183-1201); the per-grow `routed_cudaHostRegister` at layer.cpp:1005/:1081/:1324 is unchanged, and generate.cpp has no `ensure_ahead` call |
+| 3 | CPU tests on gpu::fake (NUMA nodes + TTM cap): per-node placement, TTM bound, bounce past it, no register call inside `alloc` (counting the fake's register calls) | done (`953b1177c9`, runtime/mem/tests/host_arena_test.cpp - 35 checks, all four pinned, verified re-run here incl. ASAN+UBSAN; the fake's `register_count()` added, gpu_fake.cpp:406/:468) |
+| 4 | Run ONLY: the new tests + kv_host_growth_test + pin_budget tests | done with the verified exception - the coder ran host_arena_test + kv_host_growth_test (both re-verified here: 35 OK / 25 OK); pin_budget_test cannot build CPU-only (CMake gating verified, engines/qfn/CMakeLists.txt:719-721/:1995-1997) and is left to the manager; nothing else was run |
+| 5 | REPORT-p3-host-arena.md with "Rules checked" + CB1 G3 rows for the manager (mangonel 2+2 sockets, mortar TTM) | done (`4bd80c73ce` - both sections present, the owed-work evidence and the four open questions included) |
+| 6 | CPU only: no GPU, no engine, no nvidia-smi | done (verified - the report ran nothing on a GPU; this review re-ran CPU-only: no CUDA/HIP test binary, no engine build, no nvidia-smi) |
 
-Rules checked: CFG-1, CTX-7, CTX-8, D-033, ERR-12 (engine-settings, update-check); MEM-6, CTX-1, CTX-2,
-SCHED-3, D-001 (claims-lib); MEM-5, MEM-7, MEM-9, MEM-12, D-002, D-008, D-031 (broker-lib); SCHED-9,
-SCHED-9a, D-030, D-032 (displace-policy); MEM-9, D-038, SCHED-11, ERR-10 (unloaded-wait); MEM-13,
-D-026, D-031 (vision-scale-server); ARCH 1.2, MEM-9, OBS-1 (line-protocol); OBS-3 (metrics-owner, at
-the base) - as cited by the merged branches' own commits; plans/arch-next/SPEC-saguaro.md is absent from
-this worktree (no plans/ directory), so no SPEC rule ids could be read here. Plus the review's own
-constraints: read-only (no code edited), no GPU/engine/nvidia-smi, worktree containment, relative paths
-only, scratch/ for every temp and log, the plan's test modules one at a time, no sub-agents, no
-questions asked, no cd .., no git stash, no pkill/pgrep -f, named-path commit of REVIEW-RESULT.md only.
+Rules checked: CTX-3a, MEM-1, PERF-9 (the plan's own SPEC rules, ref/SPEC-saguaro.md - plans/arch-next/
+does not exist in this worktree); MEM-11 (cited by the code's dedicated-mode comments, present at
+ref/SPEC-saguaro.md:59); ARCH 5.6 + ARCH 2.4 (ref/ARCH-saguaro.md, as cited). Note on CTX-3a: N2
+(pageable recorded as host_pinned) and N3 (one ring for both nodes) are the review's CTX-3a findings;
+PERF-9's "no registration on the step path" is not met end-to-end until item 2 lands (B1, disclosed).
