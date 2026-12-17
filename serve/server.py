@@ -964,6 +964,21 @@ class ContextOverflow(ValueError):
 # stable saguaro_code, the HTTP status per kind) - the old error_body() is errors.from_exception().  tools/lint/
 # err_lint.py fails on an error body built outside serve/errors.py.
 
+_MEMORY_REFUSAL = None
+
+
+def _memory_refusal(e: BaseException) -> bool:
+    """D-038 / MEM-9 (Ken 12-15/16): is this the engine's memory refusal - no VRAM / no RAM left for this request?
+    The driver's classes (serve/qfn_engine.py - generated, so imported lazily and cached: EngineOutOfRam is an
+    EngineOutOfVram).  A memory refusal is never the request's: the engine goes on and the client may try again,
+    so the answer is the ERR-7 503, never a 4xx (tools/lint/err_lint.py pins this: the classes stay off the
+    client-error side of serve/)."""
+    global _MEMORY_REFUSAL
+    if _MEMORY_REFUSAL is None:
+        from serve import qfn_engine as QE
+        _MEMORY_REFUSAL = QE.EngineOutOfVram
+    return isinstance(e, _MEMORY_REFUSAL)
+
 
 def slot_filename_problem(name) -> str | None:
     """POST /slots save|restore's "filename" (llama-server's): a plain file name inside the save folder - the server
@@ -10606,6 +10621,11 @@ def make_handler(svc: Service):
             except ValueError as e:                          # (a ContextOverflow with its code: #432)
                 if self.answer_started:
                     self._fail(errors.INVALID_REQUEST, str(e))
+                elif _memory_refusal(e):
+                    # (D-038 / MEM-9, Ken 12-15/16: the engine's memory refusal - no VRAM / no RAM left - is never
+                    #  the request's: the engine goes on and the client may try again, so it is the retryable ERR-7
+                    #  503, never a 400.  tools/lint/err_lint.py keeps the kinds off the client-error side.)
+                    self._fail(errors.MODEL_LOADING, str(e))
                 elif svc.stopping and not isinstance(e, ContextOverflow):
                     # (PLAN-shutdown-inflight: the server's stop ended this request - its engine pipe closed under
                     #  it, or the engine's last word came with the STOP/QUIT: a 503 the client may retry, and the
