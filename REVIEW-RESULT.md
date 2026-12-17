@@ -1,82 +1,140 @@
-VERDICT: MERGE-WITH-NITS
+VERDICT: FIX-FIRST
 
-# REVIEW-RESULT.md - int-p5a P5 wave A integration (scripted merge)
+# REVIEW-RESULT.md - p5-ranks local agent review (read-only; REVIEW-RESULT.md the only file written)
 
-Read-only review of `git diff 8136ddd99080d235aed6b12d7c31070089edbab7..HEAD` (the integration line's tip e052a33c9e) against PLAN-int-p5a.md and REPORT-int-p5a.md. The diff is 36 files, +9824/-368: the four P5 wave A branches merged into base int-14b. Verdict MERGE-WITH-NITS: the merge is structurally sound and correct, every plan item is done, no test weakened, no merge-introduced bug; the nits below are all pre-existing branch-level items the report discloses, plus one disclosed housekeeping deviation (the report committed against the plan's "untracked" note).
-
-## What was reviewed
-
-The integration line merges four reviewed, passed branches into base int-14b (8136ddd990):
-
-- p5-wire-schema (merge 84fde2d2c2, clean)
-- p5-handshake (merge e7d92a66d8, clean; built on the wire-schema tip)
-- p5-errors-envelope (merge 9014139b5f; REVIEW-RESULT.md modify/delete conflict)
-- p5-rank-counters (merge 217fc4191a; server.py import-line + REVIEW-RESULT.md modify/delete conflicts)
-
-Each branch entered with its own REVIEW-RESULT.md verdict of MERGE-WITH-NITS (wire-schema via 39c27c37a5, handshake 89012a84fb, errors-envelope d57350a58f, rank-counters 2c374ff249), so all four entered "reviewed, passed" as the plan requires.
-
-## Merge verification
-
-- Merge structure: four merge commits, each with two parents; all four branch tips are ancestors of the tip; the base 8136ddd990 is an ancestor. No history rewrite - every branch landed as a merge commit (the plan's "plain merge"). The P3 -> P5 rebase is a later step, correctly not done here.
-- Conflict 1 - serve/server.py:86 import line: HEAD's `errors` (errors-envelope) and the branch's `expert_counters` (rank-counters) both kept, alphabetical, one line. Verified: `ast.parse` OK, `expert_counters.` used at 5 sites (ctor :4251, /metrics :6704-6705, prometheus :6846, the finally's record_request :8700), `errors.` used 121 times.
-- Conflict 2 - REVIEW-RESULT.md modify/delete (errors-envelope and rank-counters merges): kept deleted per the house state (ed66777b53 removed the agent working files); the review records ride in the branch commit messages and git history. Consistent with the errors-envelope merge's identical prior resolution.
-- The four rank-counters server.py content hunks carried byte-identical to the branch's intent (7e22124256): the counters ctor (Service.__init__), /metrics expert_ranks/expert_totals, /metrics/prometheus saguaro_expert_* rows behind the `if expert_rows:` gate, the finally's record_request wiring. Verified hunk-by-hunk against the branch's 7e22124256.
-- No semantic cross-branch conflict: the errors-envelope branch's server.py hunks (lines 83, 840-1000, 9054-11676) touch none of the four rank-counters regions (4214, 6663, 6800, 8641), so the auto-merge is sound. The only overlap was the import line, resolved correctly.
-- No conflict markers anywhere in the tree (git grep for the conflict markers: no matches).
-- serve/qfn_engine.py: 0-line diff across the whole line. The generator route is inapplicable in this tree: tools/saguaro/extract_qfn_engine.py and engines/qfn/serve were deleted at ancestor 3b064de7d9, and serve/qfn_engine.py:3 declares itself the source ("This file is the source: edit it directly"). Nothing hand-edited.
-- Generated wire files pure: tools/wire/gen.py --check green at HEAD (46 messages, sha256:2c352d63...), so wire_gen.{py,hpp,cpp} and docs/WIRE.md are pure generator output from wire/schema.toml.
-- No secrets, no out-of-repo paths in the code (the only absolute paths in added code lines are the sanctioned /opt/llm/saguaro/.venv/bin/python interpreter, documented in report prose).
-- Locks/threads/stdout: serve/expert_counters.py has one threading.Lock() (expert_counters.py:63), a leaf lock - its methods (record :70, snapshot :91, totals :97) each acquire it once and never acquire another lock, so no nested acquire and no lock-order cycle; ledger_rows() calls snapshot() (one acquisition) then iterates the copy outside the lock; record_request() calls record() (one acquisition). The record call prints nothing. No new stdout on the request path.
+Reviewed `git diff ad5fbaaaa5..HEAD` (4 commits: 521613a73f server side, 1065448cbe engine side, 2c3b519fe9
+tests + one policy fix, 2bda07acdf the report) against PLAN-p5-ranks.md and REPORT-p5-ranks.md. 13 files,
++1141/-51. The work is high quality and the server side is mergeable as it stands, but PLAN-p5-ranks item 2
+requires "the decode slot share follow rank (SCHED rules)" and that part was deferred by the coder (its own
+REPORT-p5-ranks.md:137-142, deviation 2: the weights policy ships, nothing consumes it). Under the binding
+plan-conformance rule (a required item missing or deferred by the coder is FIX-FIRST, whatever the reason
+given), the verdict is FIX-FIRST with one blocking finding. Everything else checked out; the findings below
+are what a fix round should carry.
 
 ## Findings
 
 ### Blocking
 
-None. No merge-introduced correctness bug, no weakened test, no required plan item skipped.
+**B1 - PLAN item 2's decode slot share (SCHED-6) is deferred: the weights ship, no consumer exists.**
+PLAN-p5-ranks.md:8-10 requires the engine's "admission order and the decode slot share follow rank (SCHED
+rules)". Admission order is implemented (serve/qfn_engine.py:2343-2362, 2398-2415; serve/ranks.py:54-69), but
+the share is not: `ranks.share_weight` / `ranks.shares` (serve/ranks.py:72-84) are pure policy, pinned by
+serve/test_qfn_rank_sched.py:172-209, and a tree-wide grep finds no consumer outside the tests. The place
+SCHED-6/DRAFT-2 says the split lives - the draft-width controller, engines/qfn/include/strata/spec/controller.hpp
+- carries no rank at all (grep: no "rank" in the file), and the C++ engine ignores the `rank=N` key the driver
+now writes (serve/qfn_engine.py:2007-2010; engines/qfn/src/program/generate.cpp:25335 "unknown keys are
+skipped"). So no request's decode share follows its rank anywhere in the tree: a rank-9 and a rank-1 request
+decode at identical width. The coder disclosed this (REPORT-p5-ranks.md:137-142) as engine-internal, GPU-side
+and untestable under the plan's CPU-only clause; the rule does not bend for the reason given. The related
+SCHED-8 half - "paused at the next step when any rank >= 1 request arrives" (ref/SPEC-saguaro.md:129) - is
+likewise unwired (REPORT-p5-ranks.md:143-145, deviation 3): the admission gate (serve/qfn_engine.py:2345-2352,
+serve/ranks.py:97-108) covers "admitted only when idle", a rank-0 request already decoding is never cut. A
+narrow race follows from that: a RE-admitted (new=False) rank-0 request gets no post-acquire recheck
+(serve/qfn_engine.py:2355 is `new`-only), so a rank >= 1 starting in the gate-to-acquire window can find it
+on the lines; the deferred mid-decode pause is what would catch it. Fix direction: wire the share where the
+plan requires it (rank transport to the engine + the controller's rank share, buildable here; the card-side
+tests go to the manager), or the plan's item 2 must be re-scoped by Ken before merge - not by the coder.
 
-### Non-blocking (all pre-existing branch-level items, disclosed in REPORT-int-p5a.md; the manager may act)
+### Nits / observations (non-blocking)
 
-- N1 (rank-counters, carried): /metrics reads the ledger in two acquisitions - snapshot() then totals() (serve/server.py:6704-6705) - so a record landing between them makes the exposed expert_ranks/expert_totals pair disagree transiently (self-heals next poll; per-rank rows are atomic).
-- N2 (rank-counters, carried): the wiring call site (serve/server.py:8700, the finally's record_request) is exercised by no test. The call cannot raise and the rank assumption is pinned (RequestStatHasNoRank), so a testability gap, not a correctness risk.
-- N3 (rank-counters, carried): the branch report claims a bool rank-fallback test the test file does not carry (serve/test_expert_counters.py has no bool case; the code handles bool, serve/expert_counters.py:45). A report/test inconsistency, disclosed.
-- N4 (errors-envelope, carried): the switch-503s' error.type moved overloaded_error/model_not_loaded -> server_error (pinned at serve/test_wrong_model.py:226); the fix report documents the loading move but not this type move. The assertion still pins the type field exactly (an update to the new closed-set value, not a removal), and the branch re-review graded it non-blocking.
-- errors-envelope N1-N5 (carried): envelope()'s extra could replace a kind's own fields (serve/errors.py:104, `err.update(extra)`, no caller today does); from_exception() would KeyError on a string .kind (latent, unreachable today); the seven updated modules were re-run by the fix round, not the re-review; docs/API.md (SCHED-11a's doc clause) does not exist.
+- **N1** The schema's `rank` field (wire/schema.toml:155-158, 180-183, 213-216, 242-245) has no producer: the
+  runtime path carries rank only as the text-line k=v key (serve/qfn_engine.py:2007-2010); the binary codec's
+  Gen/Geni/Bgen/Bgeni `rank` is never set by any code in the tree (the driver writes text lines; serve.wire is
+  used by the handshake and the codec tests). Consistent with the schema's own note, but whoever lands the
+  engine RankPolicy will find the structured field always absent - wire it or drop it then.
+- **N2** With the feature OFF (SAGUARO_ADMIT_SHORT_FIRST unset -> 0, serve/qfn_engine.py:317-319),
+  `_rank_ordering()` is evaluated on every ~0.5 s loop iteration of every new waiter
+  (serve/qfn_engine.py:2343): one RLock acquire + wait_lens scan per iteration. Behaviour identical, cost
+  negligible; a cached flag per waiter would do it if it ever matters.
+- **N3** When rank ordering is active it fully supersedes SAGUARO_ADMIT_SHORT_FIRST
+  (serve/qfn_engine.py:2408-2410 returns before the short-first logic): the two orderings do not compose.
+  Documented in the docstring; only bites when an explicit non-5 rank is present. Fine as designed, noted.
+- **N4** Aging restarts on re-admission (REPORT-p5-ranks.md:146-148, deviation 4, disclosed): a give-way
+  request re-queues with a fresh entry (serve/qfn_engine.py:2317), so SCHED-10's "aging bounds the admission
+  wait" (ref/SPEC-saguaro.md:132) can be stretched by repeated #656 give-ways. Carried for the manager.
+- **N5** serve/test_qfn_rank_sched.py:333-337 (`test_a_rank_5_request_never_reaches_the_idle_gate`) is
+  tautological - it asserts `rank != ranks.RANK_MIN` for (None, 5) without exercising any gate. The gate
+  itself is covered for real by :248-310; this test adds nothing.
+- **N6** serve/ranks.py has no trailing newline at :108 (inherited from 521613a73f, kept through the fix
+  commit 2c3b519fe9). Trivial.
+- **N7** On a fresh server `_last_rank_end = 0.0` (serve/qfn_engine.py:1379-1382) makes `idle_for_s` the whole
+  monotonic clock, so a rank-0 request runs immediately on an idle box - disclosed as intended
+  (REPORT-p5-ranks.md:52-54). Noted because "idle since the last rank >= 1 ended" reads oddly against a
+  process that has never ended one.
 
-### Plan deviation (disclosed, not blocking)
+## Checks performed (the brief's list)
 
-- The plan's last line says "REPORT-int-p5a.md untracked"; the coder committed it (e052a33c9e) per the run instruction, disclosing the deviation with the int-1311b precedent and the house practice of force-adding reports past the shared info/exclude. The report is present - the substantive requirement is met; the deviation is the tracking status only. Not a skipped or deferred required item.
+- **Correctness**: no bug found beyond B1/N4. `parse_rank` refuses bool/fraction/float/out-of-range, never
+  truncates (serve/ranks.py:28-45, pinned serve/test_rank_server.py:26-59); the ceiling chain (key
+  `max_rank` > run config `rank_ceiling` > default 5) is right (serve/server.py:4444-4451); `_admit_next`'s
+  rank branch can never see an empty wait_lens (only caller is `_take_control`, whose entry is queued for the
+  whole wait, serve/qfn_engine.py:2320-2322, 2378-2384); the rank-0 gate's None-waiter hole was caught and
+  fixed by the coder's own tests (serve/ranks.py:104-106, commit 2c3b519fe9).
+- **Feature OFF byte-identical**: confirmed. Rank key sent only for a non-default int rank
+  (serve/qfn_engine.py:2007-2010; rank 5/None/bool send nothing, pinned serve/test_qfn_rank_sched.py:316-325);
+  ordering gate off with all-default waiters (serve/qfn_engine.py:2343 + ranks.py:65-69, pinned
+  test_qfn_rank_sched.py:81-86, 339-343); rank-0 gate never fires without a rank 0; `_admit_next` falls
+  through to the old short-first logic (serve/qfn_engine.py:2411-2415); `_last_rank_end` is bookkeeping nothing
+  reads on the OFF path; `req["_rank"]` (default 5) rides sampling but changes no line and no figure - the
+  expert counters count every rank-5 request under 5 exactly as before (serve/server.py:8144-8145,
+  serve/test_rank_serve.py:64-81). The one visible OFF-path change: a body `"rank"` that was a 400
+  ("unsupported Responses parameter") is now accepted (serve/responses.py:106-110) - that is the feature, not
+  a behaviour change with the feature unasked. `key_entries` gains `max_rank` (serve/server.py:9418-9438);
+  every consumer reads named fields (serve/server.py:10158-10162, 10917-10924), nothing iterates the entry.
+- **Locks / threads / stdout**: `slot_cv` is a Condition over an RLock (stdlib default, serve/qfn_engine.py:1367),
+  so `_rank_ordering`'s self-acquire (serve/qfn_engine.py:2390-2396) nests safely - the report's claim
+  verified. No new locks; no nested acquire of a non-reentrant lock. `_note_rank_cap` prints one flushed line
+  under its own once-per-key set (serve/server.py:4507-4520), mirroring the existing `_note_priority_cap`
+  (serve/server.py:4496-4505) - the unsynchronized set is the existing pattern (worst case a duplicated cap
+  line), not a new risk. The thread tests drive the real `_take_control` gates on threads
+  (serve/test_qfn_rank_sched.py:248-310).
+- **Generated file**: wire/schema.toml (source) + wire_gen.{py,hpp,cpp} + docs/WIRE.md changed together in
+  521613a73f, purely generator-shaped; the hash embedded in all three generated artifacts
+  (serve/wire/wire_gen.py:24, runtime/wire/wire_gen.hpp:27, docs/WIRE.md:4) equals the sha256 I computed of
+  the new wire/schema.toml (8ffeb6f6...); proto stays 3, the field is additive. `gen.py --check` not run (not
+  a plan-named test module); the hash + shape check is the read-only equivalent. serve/qfn_engine.py's
+  generator rule verified inapplicable in this tree: tools/saguaro/extract_qfn_engine.py and engines/qfn/serve
+  were deleted at ancestor 3b064de7d9 (verified: `git log --diff-filter=D`, path absent), and
+  serve/qfn_engine.py:3 declares "This file is the source: edit it directly" - as the four wave-A branches
+  recorded. Nothing generated was hand-edited.
+- **Tests exercise the change**: yes - server tests drive the real `Service.check_request` (25), engine tests
+  drive the real `_take_control`/`_admit_next` on threads + a fake clock (31), the serve test drives
+  check_request + Service.run + the expert ledger through a fake engine (1). Re-run here, CPU only, one at a
+  time: serve.test_rank_server 25 OK, serve.test_qfn_rank_sched 31 OK, serve.test_rank_serve 1 OK - matching
+  the report. No test weakened: all three modules are new, no existing test file touched (name-status
+  verified); the one ranks.py change is a strengthening (None waiters now hold the rank-0 one).
+- **Paths / secrets**: diff scanned - no path outside the repo, no secret, no attribution lines; commits are
+  per numbered step with named-path adds (521613a73f, 1065448cbe, 2c3b519fe9, 2bda07acdf).
+- **Report tracking**: the plan says "REPORT-p5-ranks.md untracked"; the coder committed it (the run
+  instruction wins; disclosed, REPORT-p5-ranks.md:152-153, the wave-A precedent). Present and accurate.
 
 ## Plan conformance
 
-| # | Plan item (PLAN-int-p5a.md) | Status | Evidence |
-|---|---|---|---|
-| 1 | Base int-14b (8136ddd990) | done | the four merges are from this base; 8136ddd990 is an ancestor of the tip; 84fde2d2c2's first parent is 8136ddd990 |
-| 2 | Merge the four reviewed, passed branches | done | 84fde2d2c2 (wire-schema), e7d92a66d8 (handshake), 9014139b5f (errors-envelope), 217fc4191a (rank-counters); all four ancestors of the tip; each entered with a MERGE-WITH-NITS review verdict |
-| 3 | Keep a plain merge (no history rewrite; P3->P5 rebase later) | done | each branch landed as a merge commit; the branches' commits preserved; the P3->P5 rebase is a later step, correctly not done here |
-| 4 | Conflicts: keep both sides' intent | done | server.py:86 import keeps both errors + expert_counters; REVIEW-RESULT.md modify/delete kept deleted per house state, the review records ride in the branch commits |
-| 5 | A check failing on int-14b too: list, not fix | done (no application) | the report records none encountered; all checks pass on the merged tip |
-| 6 | REPORT-int-p5a.md untracked | done (deviation disclosed) | the report exists, committed e052a33c9e; the plan's note said untracked, the run instruction directed committing; disclosed with precedent |
-
-## Tests run (CPU-only, one at a time)
-
-The integration plan names no test modules (a scripted-merge plan), so I re-ran the merged branches' own verification modules plus the checks the report names, to independently verify the merged tree:
-
-| Check | Result |
+| PLAN-p5-ranks item | Status |
 |---|---|
-| serve.test_expert_counters | 21 tests, OK |
-| serve.test_errors | 24 tests, OK |
-| tools/lint/err_lint.py | clean, rc 0 |
-| tools/wire/gen.py --check | green, 46 messages, sha256:2c352d63... |
-| serve/qfn_engine.py diff | 0 lines |
-| conflict-marker sweep | none |
+| 1. Server: principal ceiling (config, default 5); lowering-only X-Saguaro-Rank header / `rank` body field, never a raise above the ceiling; effective rank on the wire-3 request frame (schema field, generated codecs) | done (521613a73f): serve/server.py:1399-1409, 4212-4214, 4434-4451, 9418-9438, 10926-10937, 13116-13120; wire/schema.toml:155-245 + the regenerated codecs; serve/responses.py:106-110, 269-273 |
+| 2. Engine (QFN): admission order AND the decode slot share follow rank; lowest rank runs only in idle time; per-rank counters count it; feature-neutral when every request is rank 5 (test) | deferred (partial): admission order + rank-0 idle gate + counters + feature-neutrality done (1065448cbe); the decode slot share (SCHED-6) has no consumer anywhere (B1) and the SCHED-8 mid-decode pause is unwired (deviations 2-3) |
+| 3. Tests: server unit (ceiling, lowering, refusing raise), engine scheduler unit on a fake clock (order, share, idle-only rank 0, aging), one serve-level test through a fake engine; CPU only | done (2c3b519fe9): serve/test_rank_server.py (25), serve/test_qfn_rank_sched.py (31), serve/test_rank_serve.py (1); re-run here, all OK, CPU only |
 
-Interpreter: /opt/llm/saguaro/.venv/bin/python. No GPU code was built or run, no engine started, no nvidia-smi.
+No PLAN-UPDATE or RCA is named as binding; none found. The migration's P5 item 4 remainder (engine RankPolicy
+beyond admission, heartbeats with queue position, client deadline -> wait_expired, ref/PLAN-migration.md:229-232)
+is outside this plan's three items and was not required here; the exit items that ride item 4 (L1 rank tests,
+serve suite on saguaro-fake, G4 ranks) are listed by the coder as GPU/manager work.
 
-## GPU work owed to the manager (not run here, by rule)
+## GPU tests owed to the manager (none run here - no GPU, no engine, no nvidia-smi)
 
-- The rank-counters branch review's optional card-side end-to-end: drive live requests against a loaded engine and read /metrics' expert_ranks / expert_totals and /metrics/prometheus' saguaro_expert_* rows (CPU-only plan; pure server-side Python - no card check required).
-- The handshake branch review's engine-side CUDA + HIP builds owed with P5 item 3 (unchanged by this integration).
+As listed in REPORT-p5-ranks.md:115-127, confirmed not run in this review: (1) the live engine's skip of the
+`rank=N` k=v key on card (both GEN and BGEN paths, text and picture); (2) card-side rank behaviour under real
+load (admission order, the rank-0 idle rule, per-rank expert counters on /metrics); (3) the migration's P5
+exit items riding item 4 (L1 rank/displacement/grace/lowering tests incl. rank-8-vs-lifted-agents, serve suite
+on saguaro-fake, G4 ranks); (4) the handshake engine CUDA+HIP builds owed since P5 item 2. Whatever B1's fix
+round lands (engine-side share wiring) adds its own card-side tests to this list.
 
-Rules checked: VER-6, R24 (the review conformance contract tools/review_lint.py enforces); the merged content's SPEC rules - SCHED-7/OBS-3 (expert counters), ERR-*/D-038/SCHED-11a (errors envelope), D-006/ERR-12 (wire/handshake) - were verified as carried intact by the merge; the SPEC files (plans/arch-next/SPEC-saguaro.md, ref/SPEC-saguaro.md) are absent from this worktree, as every branch review recorded, so the rule ids are cited from spec.lock and the branch reviews, not re-derived from the spec text here.
+Rules checked: SCHED-4, SCHED-5, SCHED-6, SCHED-7, SCHED-8, SCHED-10, OBS-3 (ref/SPEC-saguaro.md:125-136,
+205; plans/arch-next/SPEC-saguaro.md is absent from this worktree, rule ids cited from ref/SPEC-saguaro.md);
+VER-6, R24 - the review contract tools/review_lint.py enforces (lint run on this file).
 
-No GPU, no engine, no nvidia-smi; no sub-agents; no questions asked; relative paths only; no cd .., no git stash, no git add -A; REVIEW-RESULT.md the only file written and committed (named-path force-add past the shared info/exclude, the house way); no attribution lines.
+Review run read-only per the brief: no code edited; REVIEW-RESULT.md the only file written (committed
+named-path, the house way); the plan's three test modules run one at a time, CPU only; no GPU, no engine, no
+nvidia-smi; no path outside the worktree; no sub-agents; no questions asked; relative paths only; no cd, no
+git stash, no git add -A; no attribution lines.
