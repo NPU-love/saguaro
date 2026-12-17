@@ -23,6 +23,10 @@ bool ConvChunks::own(ConvId conv, int dev, int part, std::vector<VmmChunk> handl
     auto it = parts.find(PartKey{dev, part});
     size_t old_n = 0;
     if (it != parts.end()) {
+        // REVIEW N4: a re-own that drops the old handles would lose them silently - the registry cannot free
+        // them (it only holds the handles), so a caller that takes no `out` cannot replace them: refuse
+        // BEFORE mutating anything, rather than overwrite the handles out of existence.
+        if (out_old == nullptr && !it->second.handles.empty()) return false;
         // the conversation grew into this part: give the old handles back and move the charge with them
         old_n = it->second.handles.size();
         if (out_old != nullptr) *out_old = std::move(it->second.handles);

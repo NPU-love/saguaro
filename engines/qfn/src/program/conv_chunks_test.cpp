@@ -8,7 +8,9 @@
 //      the SAME slot again is a no-op true;
 //   3. unbind frees nothing: the conversation keeps its handles and its charge, the window only unmapped;
 //   4. a captured-pointer checksum survives a remap: the window's base is fixed, the conversation's chunks
-//      keep their bytes across an unbind-rebind, so reading through the same base yields the same checksum.
+//      keep their bytes across an unbind-rebind, so reading through the same base yields the same checksum;
+//   5. a re-own that would drop the old handles is refused (REVIEW N4): the registry cannot free them, so
+//      own() refuses before mutating when the caller takes no `out`.
 //
 // Each block registers the slots it uses with its OWN window (the registry holds Window*, so a window must
 // outlive every bind/unbind that touches it); each block leaves its conversations unbound.
@@ -269,6 +271,24 @@ int main() {
         check(reg.bind(4, kConvB), "the second conversation binds its own chunks");
         check(win.mapped_count() == 2, "and maps only its own 2 chunks");
         reg.unbind(4);
+    }
+
+    // 5. A RE-OWN THAT WOULD DROP THE OLD HANDLES IS REFUSED (REVIEW N4): the registry cannot free them, so a
+    //    caller that takes no `out` cannot replace them - own() refuses before mutating, and the old handles,
+    //    their charge and the Ledger row stand.  With the old handles taken, the re-own goes through and the
+    //    charge moves with them (still counted once).
+    {
+        const std::vector<VmmChunk> bigger = make_handles(5, 0x3000);
+        check(!reg.own(kConvA, kDev, 0, bigger, nullptr), "re-owning without taking the old handles is refused");
+        const std::vector<VmmChunk>* still = reg.chunks(kConvA, kDev, 0);
+        check(still != nullptr && still->size() == 3 && (*still)[0] == a_handles[0],
+              "and the conversation keeps its old handles (nothing was dropped)");
+        check(conv_bytes(led, kConvA) == a_bytes, "and the charge stands");
+        std::vector<VmmChunk> old;
+        check(reg.own(kConvA, kDev, 0, bigger, &old), "with the old handles taken, the re-own goes through");
+        check(old.size() == 3 && old[0] == a_handles[0] && old[2] == a_handles[2],
+              "the old handles come back to the caller (it frees them)");
+        check(conv_bytes(led, kConvA) == 5 * G, "and the charge moves with the handles, counted once");
     }
 
     std::printf("conv_chunks_test: %d checks OK\n", checks);

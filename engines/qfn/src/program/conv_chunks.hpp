@@ -108,7 +108,9 @@ public:
     /// conversation's Ledger row exactly once (Owner::kv, MEM-6).  Re-registering (conv, dev, part) gives the
     /// old handles back through `out` (the caller frees them) and re-charges for the new ones - the
     /// conversation grew, so the charge moves with it, still counted once.
-    /// Returns false when `granularity` is 0 (nothing can be charged) or `handles` is empty.
+    /// Returns false when `granularity` is 0 (nothing can be charged), `handles` is empty, or the re-own
+    /// would have to DROP old handles the caller has not taken (`out_old == nullptr` with handles already
+    /// registered: the registry cannot free them, so it refuses before mutating anything - REVIEW N4).
     bool own(ConvId conv, int dev, int part, std::vector<VmmChunk> handles, std::vector<VmmChunk>* out_old = nullptr);
 
     /// Give conversation `conv`'s (dev, part) chunks back: unbinds a slot that holds the conversation first,
