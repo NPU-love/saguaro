@@ -101,8 +101,10 @@ __device__ __forceinline__ void p40_q6_take(const uint32_t* v, int al, uint32_t*
     uint32_t c[5];
 #pragma unroll
     for (int i = 0; i < 5; ++i) c[i] = w1 ? v[i + 1] : v[i];
+    // 64-bit shifts, not __funnelshift_r (a CUDA-only intrinsic): the HIP build compiles this source too
+    // (sm61_expert_grp.cuh's Q6_K / Q8_0 branches, s2_expert_grouped.cu's load_x_chunk); odd is 0 or 16, < 32.
 #pragma unroll
-    for (int i = 0; i < 4; ++i) o[i] = __funnelshift_r(c[i], c[i + 1], odd);
+    for (int i = 0; i < 4; ++i) o[i] = (uint32_t) ((((unsigned long long) c[i + 1] << 32) | c[i]) >> odd);
 }
 __device__ __forceinline__ void p40_q6_load(const uint8_t* b, int h, int c, int q, P40Q6& r) {
     p40_q6_raw(b + 64 * h + 32 * c + 16 * q, r.v[0]);
