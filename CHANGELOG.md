@@ -249,8 +249,25 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   giving the Monitor's context bar its numbers on the Mac (the bar's own RAM reading is still Linux-only; showing
   the red tail on a Mac is the context bar's follow-up).
   `ctx_check_test` (CPU only, the `arena_budget_test` pattern, run by the macos.yml qfn-metal job) carries the
-  arithmetic on the 32 GB Mac's own numbers: 2 x 1M is 30.4 GB of K/V against the ~10 GB of room a 17.8 GB
-  available reading leaves - the warning, with the 355319-cell context the room holds.
+   arithmetic on the 32 GB Mac's own numbers: 2 x 1M is 30.4 GB of K/V against the ~10 GB of room a 17.8 GB
+   available reading leaves - the warning, with the 355319-cell context the room holds.
+
+- **Metal: an idle conversation's K/V gives way when memory is short, and a parked slot gives back its last turn
+  save's whole capture too.** Through 1.3.10 a Mac's batch slot K/V only grew - window_kv_room's trim runs for slot 0
+  alone, and the CUDA give-way of an idle conversation (vram_reclaim) is unreachable on Metal (its callers are the
+  slot budget's failed fits, which Metal never reaches, and session_zero keeps the K/V's cells) - so at 133365 tokens
+  the engine held 28.7 GB of its 26.8 GB cap with an idle slot still holding an earlier 204K-token conversation's K/V
+  (4.0 GB). Now, past the footprint cap or under macOS's critical memory pressure, the idle slot used longest ago is
+  saved first (persist_slot, BIDLE printed, as on CUDA) and its K/V gives its cells back (to 32768, none kept); a slot
+  taking a shorter conversation trims its K/V to the conversation it takes. And the real growth on Metal is not the
+  core's session carves (anonymous mmap reserved, never touched after session_init) but each turn save's whole
+  capture, held strong for the park that follows the turn (Malloc Large: 0.29 GB at load, 11.8 GB over the long-ctx
+  step) - after the park, the parked slot's capture is given back too, nothing adopting it once the slot holds
+  nothing. Measured, M2 Max 32 GB (Qwen4-35B-A3B UD-Q4_K_XL streamed, --parallel 2, --max-context 262144):
+  long_ctx_check PASS 6/6 (grow-ctx 1714 s, rc4 1811 s), K/V 12.1 -> 5.1 GB at grow-ctx's start where 1.3.10 kept
+  the idle 204K slot, served-smoke and restart-saves PASS 6/6, lone chat's throughput unchanged (40.2 / 44.8 tok/s
+  against v1.3.10's 41.3 / 45.2). Metal only - the CUDA/HIP paths are unchanged; arena_budget_test carries the new
+  give-way and take-cap arithmetic on the M2 Max numbers.
 
 ### Saguaro 1.3.9 (2026-12-14)
 
