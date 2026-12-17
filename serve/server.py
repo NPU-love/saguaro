@@ -4961,9 +4961,10 @@ class Service:
         out = vision_overrun(used_mib, loan, picture_wh, proc=proc, cache_file=self.vision_cache_file,
                              peak_key=self.vision_peak_key, send_vover=self._vision_vover)
         if out["overrun"]:
-            self.vision_overrun_counts["total"] += 1
-            if out["suspect"]:
-                self.vision_overrun_counts["suspect"] += 1
+            with self.status_lock:                      # (the very lock prometheus() copies the counters under: the
+                self.vision_overrun_counts["total"] += 1   #  increments and the copy are one atomic pair, no torn read)
+                if out["suspect"]:
+                    self.vision_overrun_counts["suspect"] += 1
             if out["peak_raised"] and out["new_peak_mib"]:
                 self.vision_peak_mib = out["new_peak_mib"]
         return out
