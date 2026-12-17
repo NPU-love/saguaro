@@ -6798,17 +6798,35 @@ class Service:
                       "max_bytes", "ttl_s", "records", "running", "queued", "event_bytes", "readers"}
             rows += [(f"maya:responses_{category}_{key}", "gauge" if key in gauges else "counter",
                       f"Responses {category} {key}", value) for key, value in values.items()]
+        out = "".join(f"# HELP {name} {help_}\n# TYPE {name} {kind}\n{name} {value}\n"
+                      for name, kind, help_, value in rows)
         # P2 item 5 (OBS-3): the engine's ledger per owner per device - saguaro_mem_bytes (ARCH 13's
         # saguaro_mem_bytes{dev,node,owner}; the plan's name for now, the node label with the host reports).  One
         # HELP/TYPE block for the name, then one sample per owner per device; absent when the engine reports
         # nothing (every build before the ledger's).
         mem_rows = mem_ledger.prom_rows(mem_ledger.section(getattr(self.engine, "info", None)))
-        out = "".join(f"# HELP {name} {help_}\n# TYPE {name} {kind}\n{name} {value}\n"
-                      for name, kind, help_, value in rows)
         if mem_rows:
             out += ("# HELP saguaro_mem_bytes Bytes the engine's memory ledger holds for an owner on a device "
                     "(the load line's table, in bytes)\n# TYPE saguaro_mem_bytes gauge\n")
             out += "".join(f"{sample} {value}\n" for sample, value in mem_rows)
+        # P3 interim line protocol (ARCH 1.2, PLAN-p3-line-protocol item 5): the engine's BPAUSE/BRESUME/BWAIT
+        # lines - the seconds and the bytes paused per cause (MEM-9: a pause's cause, bytes and length go to the
+        # logs and /metrics; OBS-1 keeps the Monitor page itself clean).  The QE's pause_view(): the seconds
+        # paused so far per cause (the BRESUME lines' paused_ms) and the bytes paused right now per cause.  An
+        # engine that reports none (an older build) exports nothing.
+        pause_view = getattr(self.engine, "pause_view", None)
+        pv = pause_view() if callable(pause_view) else None
+        if pv:
+            causes = sorted(set(pv["seconds_total"]) | set(pv["bytes_by_cause"]))
+            if causes:
+                out += ("# HELP saguaro_pause_seconds_total Seconds conversations have spent paused, by cause\n"
+                        "# TYPE saguaro_pause_seconds_total counter\n")
+                out += "".join(f'saguaro_pause_seconds_total{{cause="{c}"}} {pv["seconds_total"].get(c, 0.0)}\n'
+                               for c in causes)
+                out += ("# HELP saguaro_paused_bytes Bytes paused right now, by cause\n"
+                        "# TYPE saguaro_paused_bytes gauge\n")
+                out += "".join(f'saguaro_paused_bytes{{cause="{c}"}} {pv["bytes_by_cause"].get(c, 0)}\n'
+                               for c in causes)
         return out
 
     def v1_status(self) -> dict:

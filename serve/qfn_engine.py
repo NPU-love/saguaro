@@ -706,8 +706,15 @@ def btrace(*a):
 
 EOS_IDS = {248044, 248046}   # <|endoftext|>, <|im_end|>: the engine's default --eos-ids
 # a batch slot's own lines, routed to its queue: its tokens and end, and (SAGUARO_SLOT_ADMIT) its admission's read
-# progress (BRP), its start or not (BRA <slot> <1|0>) and a refusal (BRE)
-SLOT_LINES = ("BT ", "BDONE ", "BRP ", "BRA ", "BRE ")
+# progress (BRP), its start or not (BRA <slot> <1|0>) and a refusal (BRE); plus the P3 interim pause/wait lines
+# (ARCH 1.2, PLAN-p3-line-protocol item 5): BPAUSE/BRESUME/BWAIT are slot lines too - the pump records and logs
+# them first (_pause_line), and the request whose slot they name reads them as heartbeats carrying the reason
+SLOT_LINES = ("BT ", "BDONE ", "BRP ", "BRA ", "BRE ", "BPAUSE ", "BRESUME ", "BWAIT ")
+# The P3 interim line protocol (ARCH 1.2): `BPAUSE <slot> <cause> <bytes>` (the engine paused that slot's
+# conversation), `BRESUME <slot> <paused_ms>` (it resumed), `BWAIT <slot> <reason>` (an admission or growth is
+# waiting).  Causes / reasons: memory, game, vision, card_in_use, deadlock_break.  A paused conversation keeps its
+# slot index (P3-BREAKDOWN Q8): BPAUSE does NOT free the server's slot record - only BDONE frees it, as today.
+PAUSE_LINES = ("BPAUSE ", "BRESUME ", "BWAIT ")
 # The engine's own words for a verifier that cannot go on (its GPU waits were released, or an earlier window never
 # finished, #267): the process may stay alive and even print DONE, but it must not take another request.
 FATAL_PREFIXES = ("ERR verify: timed out at layer ", "ERR verify batch: timed out at layer ",
@@ -1103,6 +1110,17 @@ class StrataEngine:
         # "slots": {slot: entry}}, an entry {stage, done, new, reused, rate, ms, pass, t}.  Consumers treat an
         # entry older than ~3 s as no heartbeat at all.
         self.read_live = {"solo": None, "slots": {}}
+        # P3 interim line protocol (ARCH 1.2): the engine's pause/wait state, from BPAUSE/BRESUME/BWAIT
+        # (_pause_line; the pump is its only writer, as with EngineStats).  pause_paused: slot -> {cause, bytes,
+        # since}, the slots paused now; pause_waiting: slot -> {reason, since}, the slots an admission or growth
+        # waits for; pause_seconds_total: cause -> seconds paused so far (BRESUME's paused_ms), /metrics'
+        # saguaro_pause_seconds_total{cause}; last_pause: the last of the three lines - the reason the 10 s HTTP
+        # heartbeats (_control, _take_control) carry (SCHED-11).  A restart re-runs __init__: the new process has
+        # paused nothing and the figures start again with it.
+        self.pause_paused: dict = {}
+        self.pause_waiting: dict = {}
+        self.pause_seconds_total: dict = {}
+        self.last_pause = None
         self.reused = 0                  # RESUME: prompt tokens not read again (a client takes them out of the work)
         self.silent_note = None
         self.last_err = None
@@ -1481,8 +1499,26 @@ class StrataEngine:
                         pass
             if line.startswith("BRA "):                # its slot's read ended (or was refused): the heartbeat is stale
                 try:
-                    getattr(self, "read_live", {}).get("slots", {}).pop(int(line.split()[1]), None)
+                    b = int(line.split()[1])
+                    getattr(self, "read_live", {}).get("slots", {}).pop(b, None)
+                    self.pause_waiting.pop(b, None)    # its admission's wait (if any) is over (BWAIT)
                 except (AttributeError, IndexError, ValueError):
+                    pass
+            if line.startswith(PAUSE_LINES):           # P3's interim pause/wait lines (ARCH 1.2): recorded and
+                self._pause_line(line)                 #  logged here (the pump is the only writer); the routing
+                                                       #  below delivers the line to the request, which yields
+                                                       #  None on it - a heartbeat carrying the reason
+            if line.startswith("BT "):                 # a token: the slot decodes again - whatever it waited
+                try:                                   #  for (BWAIT) is served; a pause stands until BRESUME
+                    self.pause_waiting.pop(int(line.split()[1]), None)
+                except (IndexError, ValueError):
+                    pass
+            if line.startswith(("BDONE ", "BRE ")):    # the slot's answer or admission ended: whatever it paused
+                try:                                   #  or waited for is over with it (a pause that ends here
+                    b = int(line.split()[1])           #  never resumed counts no seconds: only BRESUME's do)
+                    self.pause_paused.pop(b, None)
+                    self.pause_waiting.pop(b, None)
+                except (IndexError, ValueError):
                     pass
             if line.startswith(SLOT_LINES) and slot_q:   # --batch: a batch slot's own lines
                 try:
@@ -1879,6 +1915,71 @@ class StrataEngine:
         else:
             self.read_live["solo"] = entry            # one solo read at a time: a new request's replaces it
 
+    def _pause_line(self, line: str) -> None:
+        """`BPAUSE <slot> <cause> <bytes>` / `BRESUME <slot> <paused_ms>` / `BWAIT <slot> <reason>` (P3's interim
+        line protocol, ARCH 1.2): the engine paused a slot's conversation, resumed it, or an admission or growth is
+        waiting (causes / reasons: memory, game, vision, card_in_use, deadlock_break).  The pump calls this for
+        every one (its only writer, as with EngineStats): the state feeds /metrics (saguaro_pause_seconds_total{cause},
+        saguaro_paused_bytes{cause}) and `last_pause` - the reason the 10 s HTTP heartbeats carry.  The line itself
+        is then routed to the request (SLOT_LINES), whose readers yield None on it: a heartbeat carrying the reason.
+        A paused conversation keeps its slot (P3-BREAKDOWN Q8): nothing here frees the slot record - only BDONE
+        does, as today."""
+        f = line.split()
+        try:
+            slot = int(f[1])
+        except (IndexError, ValueError):
+            return
+        now = time.monotonic()
+        if line.startswith("BPAUSE "):                   # BPAUSE <slot> <cause> <bytes>
+            cause = f[2] if len(f) > 2 else "?"
+            try:
+                nbytes = int(f[3])
+            except (IndexError, ValueError):
+                nbytes = 0
+            self.pause_paused[slot] = {"cause": cause, "bytes": nbytes, "since": now}
+            self.last_pause = {"kind": "BPAUSE", "slot": slot, "cause": cause,
+                               "text": f"slot {slot} paused: {cause} ({nbytes:,} bytes)", "at": time.time()}
+            print(f"[saguaro] {self.last_pause['text']}", flush=True)
+        elif line.startswith("BRESUME "):                # BRESUME <slot> <paused_ms>
+            try:
+                ms = max(0, int(f[2]))
+            except (IndexError, ValueError):
+                ms = 0
+            rec = self.pause_paused.pop(slot, None)
+            self.pause_waiting.pop(slot, None)           # (it went on: whatever it waited for is served)
+            cause = rec["cause"] if rec else "?"
+            self.pause_seconds_total[cause] = self.pause_seconds_total.get(cause, 0.0) + ms / 1000.0
+            self.last_pause = {"kind": "BRESUME", "slot": slot, "cause": cause,
+                               "text": f"slot {slot} resumed after {ms} ms ({cause})", "at": time.time()}
+            print(f"[saguaro] {self.last_pause['text']}", flush=True)
+        else:                                            # BWAIT <slot> <reason>
+            reason = f[2] if len(f) > 2 else "?"
+            prev = self.pause_waiting.get(slot)
+            self.pause_waiting[slot] = {"reason": reason, "since": now}
+            if prev is None or prev["reason"] != reason:   # said when a wait starts or its reason changes
+                self.last_pause = {"kind": "BWAIT", "slot": slot, "cause": reason,
+                                   "text": f"slot {slot} waits: {reason}", "at": time.time()}
+                print(f"[saguaro] {self.last_pause['text']}", flush=True)
+
+    def pause_view(self) -> dict:
+        """P3's interim line protocol (ARCH 1.2): the pause facts for /metrics - the seconds paused so far per
+        cause (saguaro_pause_seconds_total{cause}), the bytes paused right now per cause
+        (saguaro_paused_bytes{cause}), the slots paused / waiting now, and the last of the three lines (what the
+        10 s HTTP heartbeats carry).  The pump is the only writer; this read is observability (OBS-1 keeps the
+        Monitor page itself clean)."""
+        for _ in range(3):                       # (the pump may change a dict mid-copy: EngineStats' pattern)
+            try:
+                bytes_by_cause: dict = {}
+                for rec in self.pause_paused.values():
+                    bytes_by_cause[rec["cause"]] = bytes_by_cause.get(rec["cause"], 0) + rec["bytes"]
+                return {"seconds_total": dict(self.pause_seconds_total), "bytes_by_cause": bytes_by_cause,
+                        "paused": {b: dict(r) for b, r in self.pause_paused.items()},
+                        "waiting": {b: dict(r) for b, r in self.pause_waiting.items()},
+                        "last": dict(self.last_pause) if self.last_pause else None}
+            except RuntimeError:
+                continue
+        return {"seconds_total": {}, "bytes_by_cause": {}, "paused": {}, "waiting": {}, "last": None}
+
     def vram(self, reserve_mib: int | None, timeout: float = 120.0) -> dict:
         """#533: `VRAM <reserve_mib>` between requests (the caller holds the service's FIFO): the engine shrinks its
         expert cache until that much VRAM is free, or grows it back when more is free; None: back to the reserve it
@@ -2038,7 +2139,8 @@ class StrataEngine:
                     on_quiet()
                 if time.monotonic() - beat >= 10.0:
                     beat = time.monotonic()
-                    yield None
+                    yield None                          # carries the engine's last pause/wait reason
+                                                         #  (self.last_pause, ARCH 1.2 / SCHED-11)
                 continue
             beat = time.monotonic()
             if line is None:
@@ -2077,6 +2179,8 @@ class StrataEngine:
                     pass
             elif line.startswith("RHB "):                # U5 read heartbeat: the pump kept read_live current; a
                 yield None                               #  per-second heartbeat for whoever watches the read
+            elif line.startswith(PAUSE_LINES):          # P3's interim pause/wait lines (ARCH 1.2): a heartbeat
+                yield None                               #  carrying the reason (the pump recorded it)
             elif line.startswith("RDONE "):               # the read on the control lines ended (per-request stats)
                 self._rdone(line)
             elif line.startswith("DONE"):
@@ -2348,9 +2452,9 @@ class StrataEngine:
                         self.slot_cv.wait(timeout=min(0.5, max(0, left)))
                 if cancel.is_set():
                     return False
-                if time.monotonic() - beat >= 10.0:     # a heartbeat every 10 s, as the engine's own wait
-                    beat = time.monotonic()
-                    yield None
+                if time.monotonic() - beat >= 10.0:     # a heartbeat every 10 s, as the engine's own wait; it
+                    beat = time.monotonic()             #  carries the engine's last pause/wait reason
+                    yield None                          #  (self.last_pause, ARCH 1.2 / SCHED-11)
         finally:
             with self.slot_cv:
                 if behind:
@@ -2658,8 +2762,10 @@ class StrataEngine:
                         if cancel.is_set() and not stop_sent:
                             self._send(f"BSTOP {slot}")
                             stop_sent = True
-                        yield None
-                        continue
+                        yield None                        # a heartbeat every 10 s: a paused or quiet slot never
+                        continue                          #  times out by itself (SCHED-11: no server default
+                                                          #  deadline - the client's deadline ended a wait before
+                                                          #  its BGEN went out, and is cleared then)
                     if line is None:
                         phase = "none"
                         raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")
@@ -2675,6 +2781,9 @@ class StrataEngine:
                                 stop_sent = True
                             continue
                         yield t
+                    elif line.startswith(PAUSE_LINES):  # P3's interim pause/wait lines (ARCH 1.2): a heartbeat
+                        yield None                       #  carrying the reason; the slot stays reserved until
+                                                         #  its BDONE (Q8: BPAUSE does not free the slot record)
                     elif line.startswith("BDONE "):
                         phase = "none"
                         f = line.split()
@@ -2940,6 +3049,8 @@ class StrataEngine:
                 except ValueError:
                     pass
                 yield None
+            elif line.startswith(PAUSE_LINES):          # P3's interim pause/wait lines (ARCH 1.2): a heartbeat
+                yield None                               #  carrying the reason (the pump recorded it)
             elif line.startswith("BRE "):
                 raise engine_refusal(" ".join(f[2:]) or "the engine refused the admission")
 
@@ -3109,6 +3220,7 @@ class StrataEngine:
         beat = heard
         stall_s = ENGINE_STALL_S or 0.0
         stall_state: dict = {}
+        paused = False                     # P3 (ARCH 1.2): the engine paused this request's conversation (BPAUSE)
         try:
             while True:
                 wait = 10.0
@@ -3123,8 +3235,8 @@ class StrataEngine:
                 except queue.Empty:
                     if cancel.is_set():
                         return
-                    if stall_s > 0:
-                        try:
+                    if stall_s > 0 and not paused:   # the frozen-engine check (#1317) waits for the BRESUME: a
+                        try:                         #  paused request never times out by itself (SCHED-11 - no
                             self._stall_check(heard, stall_state, stall_s)
                         except EngineSilent:
                             done = True                   # as above: nothing is listening
@@ -3169,6 +3281,14 @@ class StrataEngine:
                 elif line.startswith("RHB "):             # U5 read heartbeat (read_live): the read's per-second
                     if cancel.is_set():                   #  progress: a keep-alive, and it stops a waiting client's
                         return                            #  STOP from being missed for a whole second
+                    yield None
+                elif line.startswith(PAUSE_LINES):        # P3's interim pause/wait lines (ARCH 1.2): a heartbeat
+                    if line.startswith("BPAUSE "):        #  carrying the reason.  A paused request never times
+                        paused = True                     #  out by itself (SCHED-11: no server default deadline)
+                        allow = 0.0                       #  - the silence allowance (#481) waits for the BRESUME
+                    elif line.startswith("BRESUME "):     #  (a BWAIT line only proves the engine is alive and
+                        paused = False                    #   waiting: the allowance stands); BRESUME restores it
+                        allow = silence
                     yield None
                 elif line.startswith("RDONE "):           # the read ended: this request's exact new tokens, its own
                     self._rdone(line)                     #  read time (PLAN-qfn-per-request-read-stats)
