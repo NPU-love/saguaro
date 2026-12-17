@@ -1,152 +1,161 @@
-# REVIEW-RESULT.md - int-14b review (read-only; this file is the only one written)
+# REVIEW-RESULT.md - p6-calibrate-driver review (read-only; this file is the only one written)
 
-MERGE-WITH-NITS
+VERDICT: MERGE-WITH-NITS
 
-Review of `git diff ec13d46d15155dadac13b73e718f3690a7d214e3..HEAD` (branch `saguaro/q1-int-14b`, HEAD
-`edc1808e66`, 15 first-parent commits: 10 `--no-ff` merges, 3 `int-14b integration fix:` commits, the Q3 move
-`4e5f076ffc`, the report `edc1808e66`) against `PLAN-int-14b.md` and `REPORT-int-14b.md`. Working tree clean.
-All runs CPU-only: configure rc 0 (`scratch/build`, `-G Ninja -DCMAKE_BUILD_TYPE=Release -DMAYA_BUILD_TESTS=ON
--DMAYA_NATIVE_EXPERTS=OFF`, `SAGUARO_QFN=OFF`), build rc 0 (up to date, ninja), ctest 87/87, serve suite 2065 OK
-(skipped=24), tools suite 3135 (4 failures + 2 errors + 33 skipped, all in the report's pre-existing set - see O1),
-`mem-plan` 0/0/0/1 over the four fixtures, `tools/lint/raw_alloc.py` rc 0, `tools/gen_tuning_table.py --check`
-rc 0, `tools/check_env_ban.py` rc 0 (3115 reads / 2262 pairs). No GPU: no CUDA/HIP target built, `CUDA_VISIBLE_DEVICES=`
-for every test run, no engine binary touched.
+Review of `git diff 8136ddd99080d235aed6b12d7c31070089edbab7..HEAD` (branch `saguaro/q1-p6-calibrate-driver`,
+HEAD `1bc789b089`; 6 commits: steps 1-5 `c45deb4cd5`, `287236bda9`, `78bf3e32bc`, `fcc8d8f496`,
+`f380098172`, the report `1bc789b089`) against `PLAN-p6-calibrate-driver.md` and
+`REPORT-p6-calibrate-driver.md`. Working tree clean at review start. All runs CPU-only: no GPU, no engine
+run, no `nvidia-smi` load - the ten test modules the report names, run one at a time, all pass on HEAD
+(`tools.test_calibrate_driver` 57 OK, `test_calibrate` 14, `test_calibrate_glm` 30, `test_calibrate_draft`
+16, `test_ds4_drafter` 13, `test_qfn_calibrate` 25, `test_calibrate_ds4_tp` 26,
+`test_calibrate_ds4_cpu_threads` 7, `test_calibrate_ds4_effective_tp` 6, `test_calibrate_mm3_prefill` 13 -
+every count the report claims), and `saguaro.py`, `setup.py`, `tools/mm3/calibrate.py` import clean.
 
-## Verdict
+## What was checked, and how
 
-**MERGE-WITH-NITS.** No correctness bug found in the merge work; no required plan item skipped; no test weakened;
-feature-OFF paths unchanged; the generated file untouched; locks/threads/stdout clean; nothing outside the repo, no
-secrets. The nits are a stale line citation in the report and a cosmetic leftover; the observations ride for the
-manager (one of them the manager's own confirmation of the conditional branches' review status, and the tools-suite
-failure-count delta that corroborates the report's flake analysis).
+- **Measurement code kept whole.** Each old tool diffed against its family module
+  (`scratch/diff_*.txt` under scratch/): the only changes are the docstring, the sys.path bootstrap
+  (moved to the package `__init__`, tools/calibrate_driver/__init__.py:41-44) and the removed
+  `__main__` block - every sweep, keep rule, confirmation, harness, guard and output shape is the old
+  code, byte-for-byte. `ROOT` re-based `parents[1]` -> `parents[2]` resolves to the same repo root
+  (tools/calibrate_driver/glm.py:46, draft.py:44, ds4_tp.py:43).
+- **The shims re-export everything.** An AST comparison of every old module's top-level names against
+  each shim's re-exports: nothing missing for any of the seven (only `ROOT`, the bootstrap constant, is
+  not re-exported - no caller uses it; verified by grep). The `_via` seams keep the old patch surface
+  working: the shims wrap `run`/`measure` passing `_via=sys.modules[__name__]`
+  (tools/calibrate_ds4_tp.py:31-41, calibrate_glm.py:29-32, calibrate_draft.py:31-35,
+  calibrate_mm3_prefill.py:29-32), so the patches the old tests and `tools/mm3/calibrate.py:59-64` set
+  on the old modules (`prompt_ids`, `tp_candidates`, `usable_cpus`, `requests`, `measure`, `server`,
+  `CAL.Session`) resolve exactly as the old module-global calls did; ds4/qfn reach the harness through
+  the `calibrate_draft` shim and swap `MIN_TOKENS`/`DOC_TOKENS` on the harness's own module
+  (tools/calibrate_driver/ds4.py:110-122, qfn.py:131-142), which is where `measure` reads them at call
+  time (tools/calibrate_driver/draft.py:101,140-141). `test_calibrate_ds4_effective_tp.py:137-141`'s
+  `calibration.CAL.Session` patch lands on the shared `calibrate_glm` module object - verified by the
+  passing suite.
+- **Old entry points' guards kept.** The CLI's guards mirror the old `__main__`s: draft
+  `"--dflash" not in args[:-1]` (tools/calibrate_driver/__init__.py:174 - the old
+  `(cfg.get("args") or [])[:-1]` included, tools/calibrate_draft.py old :__main__), ds4
+  `has_drafter` (:176-179), qfn `mtp_dir is None` (:180-183), ds4-tp's `setup.gpus()` VRAM read
+  (:185-188) exactly as the old `__main__` did - and that call site was never executed in this review
+  (no test drives `main` with `ds4-tp`; no `nvidia-smi` ran).
+- **Feature OFF unchanged.** The diff touches only `tools/calibrate*.py`, `tools/qfn_calibrate.py`, the
+  new `tools/calibrate_driver/` package, the new test module and the report: `saguaro.py`, `setup.py`,
+  `serve/` and every other path are untouched, so every non-calibration path is byte-identical. The
+  in-process flows (setup's `calibrate_config` setup.py:1045-1070, saguaro.py's `CAL/CAL4/CD/CDS/CPF/CQ/
+  CALH` calls) go through the shims to the same measurement code and write no profile - the profile is
+  written only when the driver command runs (the report discloses this as a later-P-item follow-up, and
+  the plan places the shims' removal and the wiring there).
+- **Locks, threads, stdout.** No new locks are taken anywhere in the diff; the family modules'
+  threading is the old code unchanged (strata's worker pool, the confirmations' interleaving). The CLI
+  prints the measurement's `say` lines, then the profile's one-line notes, then the result JSON
+  (tools/calibrate_driver/__init__.py:189-191) - single-threaded at that point, no new interleaving
+  surface. The one concurrency surface the diff adds is the profile writer (M1 below).
+- **Generated file.** `include/saguaro/config/tuning_table_generated.hpp` and
+  `tools/gen_tuning_table.py` are not in the diff; `serve/qfn_engine.py` is not in the diff either (its
+  last change, `3c6b36891c`, predates the base). `current_tuning_abi` reads the header's `kTuningAbi`
+  and falls back to `"pending"` (tools/calibrate_driver/profile.py:253-262) - the header carries no
+  `kTuningAbi` today (grep-verified), so profiles record `"pending"` as the report and O3 say, and
+  `test_this_tree_mints_pending_until_the_registry_lands` pins the seam both ways.
+- **Tests really exercise the change.** The only test file changed is the new
+  `tools/test_calibrate_driver.py` (+839): no old test was edited, so no assertion was weakened. The 57
+  pin the profile layer on recorded results (rows per family in the old tools' own output shapes, the
+  guardrail rejections incl. the lossy key and MM3's GEMM backend, render/tomllib round trips, the
+  writer's merge/replace rules, the validity matrix, the probes on injected text and fake sysfs), the
+  per-family same-output equivalence through `run_family` on the recorded inputs the family tests' own
+  stand-ins run on (GLM, draft, ds4, qfn, mm3-prefill field-for-field, wall-clock fields stripped;
+  ds4-tp pinned at its seam - first start's env, slot-keep off, the config's own, through both paths,
+  tools/test_calibrate_driver.py:652-679), the CLI surface, and all seven shims plus the driver run as
+  scripts (:823-835).
+- **No paths outside the repo, no secrets.** The profile layer reads `/proc/cpuinfo`,
+  `/proc/driver/nvidia/version` and `/sys/class/drm` (read-only identity probes, never `nvidia-smi`,
+  disclosed) and the tree's own `VERSION`/header; it writes only under the profile dir (`var/tuning`,
+  git-ignored - .gitignore:83). The tests' `tempfile` temp dirs are the house pattern every family test
+  module uses. No secret-like string in the diff. The report's O1 (one stray `/tmp/old_strata.txt`
+  write early in the coder's run) is disclosed; it is not verifiable from inside this worktree and this
+  review did not look outside it.
+- **Report conformance.** The step -> commit map matches `git log` exactly; the old -> new map, the
+  guardrails-as-built and the card-run list are all present and match the code (each guardrail rule
+  cited in the report was located: `CALIBRATABLE` profile.py:62-67, the LOSSY set :70, the GEMM
+  rejection :167-168/:190-194, the drafter families' no-row :144-147, the evidence :125-133, the ABI
+  validity :424-473, the atomic writer :476-497, the device precedence :308-341).
 
-## Findings
+## Findings by severity
 
-### Blocking
+**M1 (minor, not blocking) - the profile writer has no cross-process lock.**
+`tools/calibrate_driver/profile.py:476-497` (`write_profile`) is a read-modify-write: two calibrations
+running at once on one machine read the same old file and the last `os.replace` wins, dropping the
+other's row. Each file is never half-written (temp + atomic replace, :495-497) and calibration is
+interactive single-card work, so this is new surface rather than a regression (the old tools wrote no
+profile at all) - but a lock file around the merge would close it. Worth a later-P-item fix, not a
+blocker here.
 
-None.
+**N1 (nit) - missing trailing newlines.** `tools/calibrate_driver/strata.py`, `glm.py`, `draft.py`,
+`ds4.py`, `qfn.py`, `profile.py`, `__init__.py` all end without a final newline (the diffs show
+`\ No newline at end of file`); `ds4_tp.py`, `mm3_prefill.py` and the shims are fine. Cosmetic.
 
-### Nits
+**N2 (nit) - config read encoding widened for ds4-tp.** The CLI reads every config `utf-8-sig`
+(tools/calibrate_driver/__init__.py:171); the old `tools/calibrate_ds4_tp.py` `__main__` used plain
+`utf-8` (the other six old tools used `utf-8-sig`). `utf-8-sig` is a superset for BOM-less input -
+behaviour identical - and strictly more forgiving for a BOM-prefixed ds4 config. Recorded for the map.
 
-- **N1 (report accuracy, cosmetic).** `REPORT-int-14b.md:106` cites the unmapped `POST /slots/` as
-  `serve/server.py:10431`; on the final tree it is `serve/server.py:10446` (the metrics-owner merge's +28 lines in
-  `serve/server.py` shifted it). The finding itself stands - verified pre-existing: the route is at
-  `serve/server.py:10431` at base `ec13d46d15`, and the run's `serve/server.py` diff adds no route mapping.
+**N3 (nit) - `build_stamp_of` re-inserts `ROOT/tools` into `sys.path` on every call**
+(tools/calibrate_driver/profile.py:363): the list grows with repeated calls. Harmless, untidy.
 
-### Observations (for the manager, not defects of this change)
+**N4 (observation, disclosed as the report's O2) - strata's end-to-end pin is at the seams.** The
+strata `run()` needs a real tokenizer, so its same-output proof is (a) `test_calibrate.py`'s 14 tests
+running the driver's strata module through the shim (the sweeps, keeps, pipe and worker logic on a
+stand-in engine), (b) the profile-layer tests on a recorded strata result
+(tools/test_calibrate_driver.py:164-212), and (c) the `run_family` dispatch recorder (:556-594) - not a
+full end-to-end equivalence like the other six families. The measurement code itself is byte-identical
+to the old tool (diff-verified), so the residual risk is the dispatch wiring only, which (c) pins.
 
-- **O1 (tools-suite count, corroborates the report).** This review's full tools re-run: 3135 tests, **4** failures +
-  2 errors + 33 skipped; the report's run had **5** failures. The deterministic set is identical in both
-  (`test_api_doc.test_no_unmapped_route_families`, `test_rename_upstream.RealTree` x2,
-  `test_repo_tidy.test_no_task_files_tracked`, plus the `test_glm_oracle`/`test_shards` loader errors - the two
-  `ref/`-module environmental ones). The delta is exactly the ZFS-mtime flaky pair the report itself characterizes
-  (`REPORT-int-14b.md:117-125`): `test_setup_ling.Steps.test_model_step_checks_the_sha256` FAILS in this review's
-  isolation run (matching the report's "failed 4/5 in isolation"), and
-  `test_setup_hy4.Steps.test_files_in_place_are_checked_not_downloaded` PASSES in this review's full run (matching
-  "passes in isolation"). `saguaro.py`'s whole-run diff is docstring-only (verified), so `sha256_checked` is
-  unchanged - the flake is pre-existing and environmental, as disclosed.
-- **O2 (cosmetic).** An empty `src/mem/` directory remains in the worktree after `4e5f076ffc`'s `git mv` (untracked,
-  zero references anywhere - `git ls-files src/mem` is empty; tree-wide grep finds no `maya::mem` or `src/mem`
-  reference outside two comments that describe the move).
-- **O3 (the plan's STATUS.md check, substituted - disclosed).** `PLAN-int-14b.md:7` says to check
-  `../../sup/STATUS.md` for the three conditional branches' review status. That path is outside the worktree and
-  unreadable under the run's hard containment constraint (as for this review); the coder took the status from the
-  branches' own tips instead and disclosed it (`REPORT-int-14b.md:58-72`). This review verified the substitute's
-  evidence: each conditional branch tip carries its own `REVIEW-RESULT.md` commit - `466a8fa41f` (reconcile,
-  MERGE-WITH-NITS), `fb8c7848cc` (route-allocs pass 2, MERGE-WITH-NITS), `95eb9b5453` (metrics-owner,
-  MERGE-WITH-NITS) - and each is an ancestor of the merge that took the branch (`git merge-base --is-ancestor`
-  verified for all three), so the branches were reviewed before the merges. The plan's gate (merge only reviewed
-  branches; skip and list the rest) is satisfied - nothing was skipped, nothing to list. The manager may still want
-  to cross-check the three against `sup/STATUS.md` from outside the worktree.
+**N5 (observation) - driver-major validity is asymmetric for a profile with no recorded driver.**
+`validate_profile` ignores a profile whose `driver_major` differs from this machine's with one line
+(tools/calibrate_driver/profile.py:455-457) - so a profile recorded on a driver-less host (no
+`driver_major` in the file) is ignored on a machine that has one, while on a driver-less host the
+profile's driver is "not compared" with a line (:449-454). Defensible under CFG-6 ("a profile whose ABI
+or driver major differs is ignored"); the report's card-run guidance already tells the manager to name
+the device on the calibrated machine. Not blocking.
 
-## Verification detail (each item the brief names)
-
-- **Correctness of the conflict resolutions.** The both-sides-kept CMake anchors are all present and coherent:
-  `CMakeLists.txt:305-326` (ledger + overloads + reconcile test blocks beside each other),
-  `CMakeLists.txt:2255-2283` (the `gpu::fake` expert-cache block above the planner's CLI + table test, one anchor,
-  both kept), `CMakeLists.txt:281-288` (`maya_mem_planner` out of the guard, beside `maya_artifact`),
-  `engines/qfn/CMakeLists.txt:26-41` (HEAD's `SAGUARO_QFN_IN_PARENT` block above the branch's
-  `runtime/mem/include` include directory - both intents kept), `.github/workflows/windows.yml:116-123` (HEAD's
-  clang-cl structure kept, comment-only update to the sub-build reality). The `p1-one-cmake` migration is intact at
-  `CMakeLists.txt:2754-2899` (`add_subdirectory(engines/qfn ... EXCLUDE_FROM_ALL)` in both the CUDA and HIP
-  branches, no `ExternalProject_Add` left).
-- **Generated file.** `git diff --stat` over `serve/qfn_engine.py`, `engines/qfn/serve/server.py`,
-  `tools/saguaro/extract_qfn_engine.py` for the whole range: empty (0-line diff), as the report claims. The run's
-  one generated header, `include/saguaro/config/tuning_table_generated.hpp`, matches its generator
-  (`tools/gen_tuning_table.py --check` rc 0) and its inertness is pinned by `tools/test_gen_tuning_table.py`
-  (17 tests, green in this review's tools run).
-- **Feature OFF unchanged.** `SAGUARO_QFN` defaults OFF and every one-cmake change sits inside the `SAGUARO_QFN`
-  region. The ledger/overheads/reconcile/planner/settings/tuning pieces are observe-only (nothing in the engines
-  links them; `tools/test_gen_tuning_table.py` fails the day anything reads the tuning header). The engine's routed
-  allocations (`engines/qfn/include/strata/core/mem_route.hpp`) perform the exact raw calls and only record -
-  verified by the branch's own review (F1-F8 fixed) and by the two `gpu_fake_expert_cache_*` tests, which exercise
-  the routed path against the fake and pass here. The metrics-owner server side is gated:
-  `serve/mem_ledger.py:53-58` (`section(None)` -> None), `:61-65` (`prom_rows(None)` -> []), and
-  `serve/server.py`'s `if mem_rows:` guard means `/metrics` output is byte-identical when the engine reports no
-  ledger (every pre-ledger build); the engine-info comprehension drops only a `"mem"` key older builds never carry.
-- **Locks / threads / stdout.** `runtime/mem/include/saguaro/mem/ledger.hpp` is one `std::mutex` with the `_locked`
-  bodies taken only by callers already holding it (`ledger.hpp:471` - the single-acquisition shape the branch's
-  step-2 TSan fix established); no nested acquire of the non-reentrant mutex. `mem_route.hpp`'s `tracked_mu()`
-  scopes are strictly limited and every Ledger call happens outside them (`mem_route.hpp:188-195`, `:209-222`,
-  `:231-238`); the Ledger never calls back into the route, so no lock cycle. Per-owner atomics read lock-free
-  (TSan-verified on the branch). No new direct stdout writes in production code - the runtime pieces format into
-  buffers (`reconcile.hpp:106,113`; `load_overheads.hpp:134,139`); the one load-time print
-  (`serve/mem_ledger.py:92-104`) is once-per-start and exception-guarded so a print can never end a load. The added
-  `std::printf` lines in the diff are all test-harness result lines in the house style.
-- **Tests really exercise the change.** ctest 87/87 in this review's run, including the four new runtime modules
-  (`mem_ledger_test` 139, `mem_overheads_test` 83, `mem_reconcile_test` 81, `mem_planner_test` 183 checks - the last
-  against the moved header, proving the Q3 move), both `gpu_fake_expert_cache_*` tests (the routed allocation path
-  on CPU), and the two repaired `read_beat_test`/`read_layers_test` (the `f52c09b905` fix). The new tools modules
-  (`test_mem_route_mini`, `test_raw_alloc_lint`, `test_settings_schema` 35, `test_check_env_ban` 11,
-  `test_gen_tuning_table` 17) and `serve/test_mem_ledger.py` (21) are green. No test weakened: the only assertion
-  changes in the whole diff are (a) the two ExternalProject-mechanism pins retired in `tools/test_qfn_cmake.py:29-32`
-  - the reviewed F-1 retirement (`c737de9c94`), pins on strings that count 0 after the migration they ordered, with
-  the remaining pins holding (this review re-ran the module's tree checks via the tools suite; `text.count` of both
-  retired strings is 0 in `CMakeLists.txt`); (b) the route-allocs mechanical `cudaMalloc` -> `routed_cudaMalloc`
-  rewrites in the engine test files, which keep every `CK`/`CHECK` assertion (sampled:
-  `engines/qfn/tests/hip/handoff.cpp`, `engines/qfn/tests/cuda/pa_bench.cpp`,
-  `engines/qfn/src/core/pin_budget_test.cpp`).
-- **The three fix commits.** `f52c09b905`: the read-beat include-path break verified pre-existing at base
-  `2b1823be41` (`read_beat.hpp` carries the `protocol_out.hpp` include there, the two targets carry no `include`
-  path); the fix is the house pattern, both tests pass. `fc4cd5e426`: the five added allowlist pairs each match a
-  real `SAGUARO_*` read in the tree (verified by grep), 2257 -> 2262 pairs, and `tools/check_env_ban.py` passes on
-  the merged tree (3115 reads). `c4eaed0521`: adds `runtime/mem/include` to the two top-level `gpu_fake_expert_cache`
-  targets only (`CMakeLists.txt:2256,2263`), the same path the engine gets; both pass.
-- **No paths outside the repo, no secrets.** Scanned every added/modified file: the only absolute paths in the diff
-  are in `REPORT-int-14b.md`'s own text (the run's venv python - the permitted one - and the worktree path). No
-  credential-like content. No `scratch/` or agent working file in the tree (`REVIEW-RESULT.md`/`FIX-REPORT.md`
-  dropped per the house convention; `REPORT-int-14b.md` tracked, the force-add past `info/exclude` the house way).
-- **Commit hygiene.** All 10 merges are real `--no-ff` merges (two parents each, parents verified), in the plan's
-  order; zero `Co-Authored-By`/`Claude-Session`/`Assisted-by` lines in the range; single author; named-path adds
-  only (no stray file in any commit).
+**GPU / card work left to the manager** (none run here, per the plan's CPU-only scope and this
+review's constraints): the report's card-run list stands as written - (1) the seven real calibrations
+on card machines (strata needs the pack's tokenizer + the engine; ds4-tp the `setup.gpus()`/`nvidia-smi`
+VRAM read, never exercised in this review; draft a `--dflash` config; ds4 a pack with the DSpark
+drafter; mm3-prefill an engine that takes `--calibrate-prefill`; qfn the `--mtp` Lamina folder);
+(2) device-key naming on the card machines; (3) the gpu::fake comparison of the driver CLI's outputs
+against the recorded ones (engine-build/run work); (4) re-calibration on each machine after the real
+tuning ABI lands (`gen_tuning_table.py` minting `kTuningAbi`); (5) `check` on a card machine.
 
 ## Plan conformance
 
-Every numbered item of `PLAN-int-14b.md` (no PLAN-UPDATE or RCA names other binding plans; the plan names
-`ref/P3-BREAKDOWN.md` Q3 for step 3 - read in-tree, conformance checked against its text):
+Every numbered requirement of `PLAN-p6-calibrate-driver.md` (which binds ref/PLAN-migration.md P6 item
+4's text "with the guardrails and tuning-ABI validity (D-024, S-16)" and the plan's own constraints):
 
 | # | plan item | status |
-|---|-----------|--------|
-| 1 | Merge `saguaro/q1-p1-one-cmake`, one `--no-ff`, conflicts resolved keeping both sides' intent | done - merge `465a52d875`; the three conflict resolutions verified above (`CMakeLists.txt`, `engines/qfn/CMakeLists.txt`, `windows.yml`) |
-| 2 | Merge the P2 branches in order - settings-toml, tuning-gen, ledger-lib, overloads, planner - then any of reconcile / route-allocs / metrics-owner reviewed by then (check `../../sup/STATUS.md`), skip and list the rest | done - all eight merged in order, none skipped: `a7b0c23511`, `baaecbac5c`, `cdedff87db`, `a40a76662b`, `0be75a9ac5`, `9741a3dda5`, `9d223782dc`, `6d9f732b23`. The STATUS.md check was substituted by the branches' own `REVIEW-RESULT.md` commits (the path is outside the worktree; disclosed, `REPORT-int-14b.md:58-72`); all three verdicts MERGE-WITH-NITS and ancestors of their merges - verified, see O3 |
-| 3 | Move the planner to `runtime/mem` as namespace `saguaro::mem` (Q3), one commit | done - `4e5f076ffc`: `git mv` of `planner.hpp` + `plan_main.cpp`, namespace + includes moved, `maya_mem_planner` out of the `MAYA_BUILD_TESTS` guard; matches Q3's text (`ref/P3-BREAKDOWN.md:26`) exactly; no stale reference tree-wide; `mem_planner_test` 183 checks pass against the moved header |
-| 4 | After each merge: build (cmake, CPU targets) + the CPU test suites (serve + tools + runtime); breakage fixed in a separate `int-14b integration fix:` commit; never weaken a test; design calls written in the REPORT | done - the three fix commits (`f52c09b905`, `fc4cd5e426`, `c4eaed0521`), each named per the convention and each verified above; final tree re-verified by this review (configure rc 0, build rc 0, ctest 87/87, serve 2065 OK, tools 3135 with only the pre-existing set, `mem-plan` 0/0/0/1); no test weakened (above); the two design-call items (rename exception list, repo-tidy regex) and the ZFS-mtime flake are in the REPORT per the plan's rule (`REPORT-int-14b.md:108-125`) |
-| 5 | `REPORT-int-14b.md`: merged/skipped per branch, conflicts and how resolved, test results, "Rules checked" | done - `edc1808e66`; all four elements present; the headline claims re-verified by this review (counts, verdicts, fix contents); the one stale line citation is N1 |
-| 6 | Re-merge `saguaro/q1-int-14a` at the end ("its agent may still push fixes") | done (no-op, verified) - `ec13d46d15` is an ancestor of HEAD (`git merge-base --is-ancestor`), the local `saguaro/q1-int-14a` tip is `ec13d46d15`, so the end-of-plan re-merge is "Already up to date" as the report states; no commit needed |
-| 7 | No GPU | observed - no CUDA/HIP target in the build (`SAGUARO_QFN=OFF`, no toolkit), `CUDA_VISIBLE_DEVICES=` on every test run, no engine binary executed |
+|---|---|---|
+| 1 | One driver replaces tools/calibrate*.py and qfn_calibrate.py, writing the machine profile file (P6.4, "with the guardrails and tuning-ABI validity (D-024, S-16)") | done - `c45deb4cd5` (profile layer: schema, guardrails, ABI validity, probes, atomic writer), `287236bda9`/`78bf3e32bc`/`fcc8d8f496` (the seven families), `f380098172` (the CLI + `run_family`); the guardrails as built verified above and pinned by the 57 tests |
+| 2 | Keep every measurement the old tools make, same outputs | done - family modules carry the old measurement code unchanged (diff-verified, scratch/diff_*.txt); the old tools' own ten test modules pass against the new code, unchanged (counts above); no test weakened |
+| 3 | A test compares the outputs on recorded inputs / gpu::fake | done on the CPU-provable side - `tools/test_calibrate_driver.py`'s SameOutput suite compares six families field-for-field on the recorded inputs the family tests' own stand-ins run on, strata at its seams (N4/O2); the gpu::fake axis is engine-binary work that the plan's own "CPU only (calibration runs are the manager's card work later)" scope places on the manager, and the report names it first in its card-run list (item 3 above) |
+| 4 | Old entry points become thin shims that print the new command (removal is a later P item) | done - all seven shims print the driver command as scripts (pinned by test_the_old_entry_points_and_the_driver_run_as_scripts) and re-export every old name (AST-verified), so saguaro.py, setup.py, tools/mm3/calibrate.py and the tests work on the same code; removal stays a later P item as the plan says |
+| 5 | REPORT covers the old -> new map, the guardrails as built, what needs a card run | done - `1bc789b089`; all three sections present and matching the code (verified above); the report's step -> commit map matches git log |
+| 6 | Base int-14b; CPU only; read P6.4's exact text, the SPEC rules it names, ref/DECISIONS.md r2-Q7 | done - base `8136ddd990` is the int-14b review tip; every run in this review CPU-only; the report quotes P6.4's text and builds D-024's guardrails and S-16's ABI validity as signed (D-039) |
 
-No item is unmet, and no item was left by the coder as a design call that the plan required it to decide (the two
-design-call items are pre-existing-failure disclosures the plan routes to the manager, not plan items of this
-integration).
+No required item is missing: nothing the plan names was skipped by the coder. The one axis the
+environment cannot prove here (gpu::fake, engine-binary work) is the plan's own card-side scope,
+disclosed by the coder in the report the plan requires it to carry - it is listed above as manager work,
+not as a gap in the item.
 
-Rules checked: VER-6, R24 (the review-lint contract this file is written under); MEM-1, MEM-2, MEM-3, MEM-7, CFG-1,
-CFG-2, CTX-3, OBS-3, OBS-4, BLD-1, BLD-2, BLD-3 as cited by the merged branches' own reviews and reports
-(`plans/arch-next/SPEC-saguaro.md` is not in this worktree - `plans/` is absent - so the ids are taken from the
-in-tree SPEC citations of the merged branches).
+## Rules checked
+
+Rules checked: CFG-6 (machine tuning profile: the file, its guardrails, its validity key), DET-6 (never
+lossy - the guardrail's rejection set), via decisions D-024 (r2-Q7) and S-16 (D-039) as the plan binds;
+ref/SPEC-saguaro.md is the spec in this worktree (plans/arch-next/SPEC-saguaro.md absent).
 
 ---
 
-Review process: read-only apart from this file and `scratch/` logs; relative paths only (the one permitted
-absolute path: `/opt/llm/saguaro/.venv/bin/python`); no `cd`, no `git stash`, no `pkill -f`/`pgrep -f`; no
-sub-agents; no questions asked; test modules the plan names run one at a time (ctest, then serve, then tools);
-nothing GPU touched; `git status` clean before and after.
+House notes for this review: REVIEW-RESULT.md is the only file written; no code edited, nothing else
+committed. Relative paths only; no `cd`, no `git stash`, no `pkill -f`/`pgrep -f`; no path outside the
+worktree read, listed or written (the report's O1 not looked for, only cited); scratch/ holds this
+review's diffs. No GPU, no engine, no `nvidia-smi`; the test modules the report names run one at a
+time; no sub-agents; no questions asked. `tools/review_lint.py` run on this file: rc 0.
