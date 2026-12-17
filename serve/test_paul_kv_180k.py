@@ -22,7 +22,14 @@ The properties below, CPU-only (a fake engine speaking the compiled engine's lin
   * the fake engine whose load says the context is guaranteed: it starts as today, the line in its log;
   * the engine source pins: the relief hook gives the context backing's shortfall to the working minimum (deep),
     the routine gives keep give_floor and the quiet gate, and the load runs the guarantee and returns 1 on a
-    config it cannot hold.
+    config it cannot hold;
+  * the p3-plan-at-load pins (1.4 P3 item 1; Ken 12-16, ref/DECISIONS-ken-p3.md - the manager's override of the
+    plan's text): the plan at load's glue (the verdict, the lines, the constants - one pure header with its CPU
+    test), the engine's two moments (the physical gate before the arena's malloc - the one ERR-12 stop, exit 1
+    before the weights; the guarantee point after the rc5 warning above, which STAYS a warning: an
+    over-allocated context warns with the numbers and FLAGS it - INFO over_allocated=, which /metrics and /health
+    carry - and is never refused), the --plan CLI (the verdict printed, no weights, no GPU kernels), and
+    /health's over_allocated flag.
 
     python -m unittest serve.test_paul_kv_180k -v
 """
@@ -292,6 +299,108 @@ class EngineSourcePins(unittest.TestCase):
         self.assertIn("kv_ctx_guarantee_test: %d checks OK", self.cpp_test)
         # the pair-gate scenario (the box that cannot hold its configured context) is pinned in the C++ test too
         self.assertIn("two holders at 1M do not fit the room", self.cpp_test)
+
+
+class PlanAtLoadPins(unittest.TestCase):
+    """p3-plan-at-load (1.4 P3 item 1), pinned at its sources.  The manager's rule (Ken 12-16,
+    ref/DECISIONS-ken-p3.md) overrides the plan's text: an over-allocated context is NEVER refused at load or
+    in setup - the rc5 warning above stays (its pin stays); the load's one refusal is the model that
+    physically cannot run (the weights that must stay past a card's capacity after the overheads and the caps),
+    with the one ERR-12 config_invalid line, before the weights load.  The over-allocated verdict warns with
+    the numbers and FLAGS it (INFO over_allocated=, the server carries it to /metrics and /health); the Monitor
+    page's red unbacked segment and top notice are 1.3.11's."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = (ROOT / "engines" / "qfn" / "src" / "program" / "generate.cpp").read_text(encoding="utf-8")
+        cls.glue = (ROOT / "engines" / "qfn" / "include" / "strata" / "core" / "load_plan.hpp").read_text(encoding="utf-8")
+        cls.glue_test = (ROOT / "engines" / "qfn" / "src" / "core" / "load_plan_test.cpp").read_text(encoding="utf-8")
+        cls.native_hdr = (ROOT / "engines" / "qfn" / "include" / "strata" / "core" / "native_dense.hpp").read_text(encoding="utf-8")
+        cls.cmake = (ROOT / "engines" / "qfn" / "CMakeLists.txt").read_text(encoding="utf-8")
+        cls.server = (ROOT / "serve" / "server.py").read_text(encoding="utf-8")
+
+    def test_the_glue_is_one_pure_header_with_its_cpu_test(self):
+        """pin: the verdict, the lines and the named-overhead constants are one pure header over the P2 planner
+        (saguaro::mem, runtime/mem) - no GPU, no allocation - with its CPU test registered beside the engine's
+        other pure tests (the CMake seat under SAGUARO_BUILD_TESTS)."""
+        self.assertIn("enum class LoadVerdict {", self.glue)
+        self.assertIn("kValid,", self.glue)
+        self.assertIn("kOverAllocated,", self.glue)
+        self.assertIn("kPhysicallyInfeasible,", self.glue)
+        self.assertIn("inline constexpr uint64_t kActivationOverheadBytes = 1503238554ull;", self.glue)
+        self.assertIn("inline uint64_t named_overhead_device_bytes(uint64_t vram_reserve_mib) {", self.glue)
+        self.assertIn("inline std::string config_invalid_line(const saguaro::mem::PlanResult& r) {", self.glue)
+        self.assertIn("inline std::string over_allocated_line(const saguaro::mem::PlanResult& r) {", self.glue)
+        self.assertIn("inline std::string guaranteed_line(const saguaro::mem::PlanResult& r) {", self.glue)
+        self.assertIn("add_executable(load_plan_test src/core/load_plan_test.cpp)", self.cmake)
+        self.assertIn("add_test(NAME load_plan_test COMMAND load_plan_test)", self.cmake)
+        self.assertIn("load_plan_test: %d checks OK", self.glue_test)
+
+    def test_the_physical_gate_stops_only_the_model_that_cannot_run_before_the_weights(self):
+        """pin (PLAT-5, ERR-12): the plan's physical gate sits between the manifest's pool_bytes and the arena's
+        malloc - the weights that must stay past a card's capacity after the overheads and the caps (kPhysically
+        Infeasible) stop the load with the one config_invalid line (stderr AND the protocol), exit 1, before the
+        weights load.  An over-allocated context is never refused here (Ken 12-16: the gate checks the one
+        verdict, and the guarantee point below never returns)."""
+        self.assertIn('#include "strata/core/load_plan.hpp"', self.src)
+        gate = "if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kPhysicallyInfeasible) {"
+        self.assertIn(gate, self.src)
+        after_pool = self.src.split("WeightTable::pool_bytes(o.pack, pool_bytes, err,")[1]
+        before_arena = self.src.split("routed_cudaMalloc(&arena, pool_bytes)")[0]
+        self.assertIn(gate, after_pool)        # the gate reads the manifest's demand...
+        self.assertIn(gate, before_arena)      # ... and stops before the first allocation the load makes
+        block = after_pool.split(gate)[1].split("void* arena = nullptr;")[0]
+        self.assertIn("plan_demand(g, o, pool_bytes,", after_pool)        # (the manifest's weights, Q16)
+        self.assertIn("const std::string line = strata::core::config_invalid_line(r);", block)
+        self.assertIn('protocol_printf("ERR %s\\n", line.c_str());', block)
+        self.assertIn("return 1;", block)
+        self.assertNotIn("LoadVerdict::kOverAllocated", block)            # (the gate refuses the one verdict)
+
+    def test_the_guarantee_point_warns_and_flags_an_over_allocated_context_and_never_refuses(self):
+        """pin (MEM-4, OBS-4; Ken 12-16): after the rc5 guarantee block (whose WARNING stays - the manager's
+        override), the plan runs over the LOADED pack's real sizes (Q16: the arenas' and the native dense
+        projections' device bytes, not the manifest's estimate): valid -> the plan table and the guaranteed
+        line, INFO over_allocated=0; over-allocated -> the WARNING with the numbers and INFO
+        over_allocated=1 plan_shortfall_bytes=N - the flag the server carries to /metrics and /health.  No
+        return in the block: the load goes on."""
+        after_gd = self.src.split("const strata::core::CtxVerdict gd = strata::core::guarantee_ctx_at_load(cf);")[1]
+        self.assertIn("plan_demand(g, o, must,", after_gd)
+        self.assertIn("if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kValid) {", after_gd)
+        self.assertIn("saguaro::mem::to_string(r)", after_gd)
+        self.assertIn("guaranteed_line(r)", after_gd)
+        self.assertIn('protocol_printf("INFO over_allocated=0\\n");', after_gd)
+        self.assertIn("over_allocated_line(r)", after_gd)
+        self.assertIn('protocol_printf("INFO over_allocated=1 plan_shortfall_bytes=%llu\\n",', after_gd)
+        block = after_gd.split("if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kValid) {")[1] \
+                        .split("// SAGUARO_KV_VRAM_ELASTIC needs")[0]
+        self.assertNotIn("return 1;", block)      # (Ken 12-16: over-allocated warns and flags; it never refuses)
+
+    def test_the_plan_cli_prints_and_exits_without_weights_or_kernels(self):
+        """pin (CTX-8, D-033): --plan --settings-file <config> [--json] - the config's args and settings price
+        the plan, the device facts are driver queries, no weights and no GPU kernels; it returns before the
+        protocol's init and the weights: exit 0 valid / 1 invalid / 2 usage or read error, the printed verdict
+        (saguaro::mem::to_string, or to_json - what p3-update-check and p3-setup-validity read), never a
+        refusal.  --vision-loan-mib (MEM-13, D-031) is the server's loan_args flag the engine now reads."""
+        self.assertIn('else if (a == "--plan") o.plan_only = true;', self.src)
+        self.assertIn('else if (a == "--json") o.plan_json = true;', self.src)
+        self.assertIn('else if (a == "--vision-loan-mib") {', self.src)
+        self.assertIn("static bool served_weight_bytes(const std::vector<std::string>& shards, bool include_ple_key,",
+                      self.native_hdr)
+        plan = self.src.split("if (o.plan_only) {")[1].split("strata::platform::protocol_init();")[0]
+        self.assertIn("--plan needs --settings-file", plan)
+        self.assertIn("--plan: the config names no --max-context", plan)
+        self.assertIn("NativeDense::served_weight_bytes(o.native_shards, true, native_must, derr)", plan)
+        self.assertIn("plan_demand(g, o, pool + native_must, experts)", plan)
+        self.assertIn("saguaro::mem::to_json(r)", plan)
+        self.assertIn("return r.valid ? 0 : 1;", plan)
+
+    def test_health_carries_the_over_allocated_flag(self):
+        """pin (Ken 12-16): /health carries the engine's INFO over_allocated flag - 0 the configured context is
+        guaranteed, 1 over-allocated (the load warned with the numbers and went on; the shortfall rides in
+        /metrics, among the engine's INFO facts).  Absent until the engine says it (an older engine's, or a
+        load that has not planned yet)."""
+        self.assertIn('over_alloc = (getattr(svc.engine, "info", None) or {}).get("over_allocated")', self.server)
+        self.assertIn('**({"over_allocated": over_alloc} if over_alloc is not None else {}),', self.server)
 
 
 if __name__ == "__main__":

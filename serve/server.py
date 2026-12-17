@@ -10720,6 +10720,12 @@ def make_handler(svc: Service):
                 #  read from build/<target>.stamp beside it; None when there is none to show)
                 eng_stamp = engine_build_stamp(exe=getattr(getattr(svc, "engine", None), "spawn", (None,))[0],
                                                config_path=svc.config_path)
+                # p3-plan-at-load (Ken 12-16, ref/DECISIONS-ken-p3.md): the engine's over_allocated flag - the
+                #  load-time plan's verdict on the configured context (INFO over_allocated= at load: 0 the
+                #  context is guaranteed, 1 over-allocated - the load warned with the numbers and went on; the
+                #  shortfall rides in /metrics, among the engine's facts).  Absent until the engine says it
+                #  (an older engine's, or a load that has not planned yet)
+                over_alloc = (getattr(svc.engine, "info", None) or {}).get("over_allocated")
                 self._json(200, {"status": "updating" if svc.updater.busy() else
                                             "reloading" if svc.reloading() else "ok",
                                   "max_context": svc.engine.max_context, "model": svc.model,
@@ -10730,6 +10736,7 @@ def make_handler(svc: Service):
                                   "images": svc.vision is not None, "api_key": bool(svc.api_key), "defaults": rec,
                                   "version": SAGUARO_VERSION, "mcp_tools": bool(svc.mcp), "unloaded": svc.unloaded,
                                   "engine_stamp": eng_stamp,
+                                  **({"over_allocated": over_alloc} if over_alloc is not None else {}),
                                   **({"thinking_levels": levels} if levels else {}),
                                   # the web chat sends past answers' thinking back (a Qwen3.x template keeps it)
                                   "history_thinking": bool(getattr(svc.template, "keeps_thinking", False)),
