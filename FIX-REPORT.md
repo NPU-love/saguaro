@@ -1,151 +1,151 @@
-# FIX-REPORT - p3-binding-probe review fixes (REVIEW-RESULT.md, verdict FIX-FIRST)
+# FIX-REPORT - p3-binding-probe, review pass 2 fixes (REVIEW-RESULT.md, verdict FIX-FIRST)
 
-Scope: every finding of REVIEW-RESULT.md (diff edc1808e66..de8b9a1c2f). Two fixes committed (one per finding),
-four findings answered with reasons. CPU only throughout: no GPU binary run, no engine, no nvidia-smi; every path
-inside the worktree (the one repo-history read outside this branch - the sibling `saguaro/q1-p25-remap-bench`
-branch - is git history, which the job rules place inside the worktree); temp files under scratch/; only the
-plan's test modules run, one at a time; named-path commits, no `git add -A`, no stash, no sub-agents, no
-attribution lines; serve/qfn_engine.py untouched (0-line diff - no source changed under it, so no extraction).
+Scope: every finding of REVIEW-RESULT.md (pass 2, diff edc1808e66..1181571a7d), each answered finding -> what
+changed or why not. This report supersedes the pass-1 fix run's FIX-REPORT (1181571a7d), whose answers to pass-1
+findings 1/4/5/6 the pass-2 review confirmed. **No code was changed this round, and that is the finding**: the
+review itself scopes both FIX-FIRST items to manager acts whose inputs do not exist anywhere in this worktree -
+every blocking claim was re-verified independently below (tree + git history, not the previous report's memory),
+the plan's test list was re-run one at a time (all PASS), and nothing else changed because the review found no new
+code defects ("both fixes landed are correct, and everything else below passed") and marks both nits "no action
+owed". CPU only throughout: no GPU binary run, no engine, no nvidia-smi; every path inside the worktree (the
+sibling-branch reads are git history, in-worktree); temp files + logs under scratch/; only the plan's test modules,
+one at a time; no sub-agents, no questions asked; serve/qfn_engine.py untouched (0-line diff - nothing changed
+under it, so no extraction applies).
 
-## Finding 1 (HIGH) - the Metal build fails to link: FIXED, efb7defe72
+## Finding 1 (HIGH, carried from pass 1) - PLAN item 1(b): the verdicts were never copied from REPORT-vmm-remap.md
 
-**What changed.** `engines/qfn/metal/CMakeLists.txt` adds `runtime/mem/src/binding_selftest.cpp` - the one
-translation unit that defines `saguaro::mem::binding_probe`, which the shared host source
-`engines/qfn/src/program/generate.cpp` (the Metal `strata` executable's only source) calls unconditionally - to
-the `strata_metal_host` archive.
+**No change - the data to copy does not exist anywhere in the repo, and producing it needs GPU runs this job may
+not do. The resolution is a manager act (the review: "no further coder round inside this worktree can close
+them"); every blocking claim re-verified independently this round:**
 
-**Why there and not in `strata_gpu_metal`** (where its sibling runtime/mem source `backend_cuda.cpp` lives):
-`binding_selftest.cpp` calls `src/core/vmm.cpp`'s symbols (`vmm_available`, the `VmmRange` methods,
-`vmm_chunk_free`, `vmm_last_error`), and `vmm.cpp` is compiled into `strata_metal_host`. In the same archive
-those resolve with no cross-archive link order to get wrong (`strata_gpu_metal.a` sits after
-`strata_metal_host.a` on the `strata` link line). On Metal the probe links against vmm.cpp's no-VMM stubs
-(`vmm_available -> false`, the "Metal ... no virtual memory" branch, engines/qfn/src/core/vmm.cpp:457-474), so
-it answers `copy` - the REPORT's claim about Metal's behaviour, now actually achievable as the review required.
+- `git log --all --oneline -- REPORT-vmm-remap.md` -> empty: the report is absent from this branch, from every
+  branch, and from the whole repo's history (including the sibling `saguaro/q1-p25-remap-bench`).
+- Glob over the working tree for `**/vmm_remap*` and `**/*vmm-remap*` -> no files.
+- The sibling branch's own report says so itself (`git show saguaro/q1-p25-remap-bench:REPORT-p25-remap-bench.md`,
+  :106-108): the runs produce the per-card figures "for **REPORT-vmm-remap.md** (P2.5's exit: one table per card
+  for items 1-5a, the verdict per backend and OS, the raw CSVs) - that report is the card runs' product, not this
+  worktree run's." The verdicts are the unmeasured output of card runs that have not happened (no GPU runs on that
+  branch either).
+- ref/P3-BREAKDOWN.md:26 (Q1): "p3-binding-probe, p3-conv-owned-kv and p3-pointer-table wait for
+  REPORT-vmm-remap.md"; :71 names this job's deliverable as the "compiled per-backend verdict table from
+  REPORT-vmm-remap.md".
 
-**Compile proof under Metal's headers** (the Mac build itself is the manager's - macOS-only, needs
-METAL_CPP_DIR + a llama.cpp checkout): the exact TU compiles clean under
-`g++ -std=c++20 -fsyntax-only -DSAGUARO_GPU_METAL=1` with `engines/qfn/metal/include/metal_compat` first on the
-include path (scratch/metal_syntax.log, rc 0). Every cudaX name the TU and its core use is in metal_compat's
-`cuda_runtime.h` (cudaMemcpy:122, cudaMemcpyHostToDevice:36, cudaMemcpyDeviceToHost:37, cudaDeviceSynchronize:71,
-cudaSuccess:29, cudaGetDevice:68, cudaSetDevice:69). `runtime/mem/include` and `SAGUARO_GPU_METAL=1` reach the
-target through `strata_gpu_metal`'s PUBLIC export (the backend_cuda.cpp line), so `binding_backend()` reads
-metal and the verdict table's metal/macos row (no VMM on Metal, ARCH 17.1) applies. The TU itself is compiled
-and run by `gpu_fake_binding_selftest_test` (re-run: PASS, below).
+**Why the table is not changed anyway.** `kRemapVerdictTable` (runtime/mem/include/saguaro/mem/binding.hpp:100-111)
+ships every row `RemapVerdict::unmeasured` with date "pending"/"n/a" - the conservative stopping point the review
+endorses: `choose()` never returns remap on an unmeasured backend (binding.hpp:145-153), pinned by
+runtime/mem/tests/binding_test.cpp:61-71 + :112-119. Filling the verdict + date rows with anything would be
+inventing measurements: `ok` would enable remap on hardware where nothing was measured - exactly the state the
+all-unmeasured table exists to prevent. The table's own comments (binding.hpp:79-83, :98-99) already name it the
+single place P2.5's verdicts + dates go, so the fill is a self-documenting one-row-per-backend edit.
 
-## Finding 2 (HIGH) - PLAN item 1(b): verdicts never copied from REPORT-vmm-remap.md: NOT FIXABLE HERE - upstream data does not exist
+**What the manager does (the review's resolution, unchanged):** run P2.5's card runs -> REPORT-vmm-remap.md ->
+fill the `verdict` + `date` rows (binding.hpp:100-111, one row per backend) and update `mem_binding_test`'s
+shipped-table expectations (binding_test.cpp:61-71, :112-119 - its checks loop over the table and pin today's
+all-unmeasured state) in the same commit - or re-scope the plan to move the fill into its own item. Until then the
+shipped state is correct: nothing remaps, the self-test stays dormant, every load line names the unmeasured
+verdict.
 
-**What I verified myself** (beyond the review's check): `REPORT-vmm-remap.md` is absent from the tree, from this
-branch's history, and from the whole repo's history - including the sibling branch `saguaro/q1-p25-remap-bench`
-(git history is in-worktree; I read it via `git log --all` / `git show`). That branch carries P2.5's *tool*
-(`tools/bench/vmm_remap_bench.cu`, 1fb54f73e8) and its report `REPORT-p25-remap-bench.md`, which states
-explicitly that REPORT-vmm-remap.md "is the card runs' product, not" the tool report - the verdicts are the
-**unmeasured** output of card runs that have not happened (no GPU on the P2.5 branch either: "No GPU runs
-here"). So there is no verdict + date anywhere to copy into `kRemapVerdictTable`
-(runtime/mem/include/saguaro/mem/binding.hpp:100-111).
+## Finding 2 (HIGH, carried from pass 1) - PLAN item 2(b): "a header both use" - the bench does not adopt the shared core
 
-**Why not changed anyway.** Filling the table with anything but `unmeasured` would be inventing measurements:
-`ok` would enable `remap` on hardware where nothing was measured - exactly the state the conservative
-all-`unmeasured` table exists to prevent (choose() never returns remap on an unmeasured backend). The review
-itself scopes the fix: "The fix is the manager's: run/supply P2.5, then fill the table's `verdict` + `date`
-rows ... or re-scope the plan." Both halves are outside this worktree: the card runs need GPUs (forbidden here)
-and the report must come from them.
+**No change - the bench is not in this worktree, so "both use" is unachievable here; merging P2.5's tool into this
+int-14b-based branch is the manager's integration call (the review: "Not closable by a coder round here").
+Re-verified independently this round:**
 
-**What the manager does when P2.5's card runs land.** Copy each backend/OS verdict + the report's date into the
-table's rows (binding.hpp:100-111 - one row per backend, a one-line-per-backend edit) and re-run
-`mem_binding_test` (its "shipped-table state: no backend remaps" checks pin today's state and will need the
-expected values updated with the real verdicts - that test change belongs to the same commit as the table fill).
-Until then the shipped state is correct: nothing remaps, the self-test stays dormant, every device prints its
-`pointer_table`/`copy` reason naming the unmeasured verdict.
+- `git ls-tree HEAD tools/bench` -> empty; `tools/bench/` does not exist in this tree (no such directory; the
+  `**/vmm_remap*` glob finds nothing). The bench (tools/bench/vmm_remap_bench.cu) exists only on the unmerged
+  sibling branch `saguaro/q1-p25-remap-bench` (`git ls-tree saguaro/q1-p25-remap-bench tools/bench` -> the tree;
+  commits 1fb54f73e8..a1934675b9 via `git log --all -- tools/bench/vmm_remap_bench.cu`).
+- ref/P3-BREAKDOWN.md:26 (Q1) says the two are meant to meet at P2.5's finish.
 
-## Finding 3 (MEDIUM) - PLAN item 2's "a header both use" half-done: NOT FIXABLE HERE - the bench is not in this worktree
+**What is done for it (unchanged from the pass-1 fix run, re-confirmed in the tree).** The shared core exists and
+is the single implementation the engine's self-test uses: binding_selftest_core.hpp:104
+`binding_selftest_map_checksum_unmap()`, whose header comment (:1-5) names the bench as the intended second
+consumer ("this header holds that code so the bench (P2.5) and the engine's self-test share it instead of copying
+it"). The adoption point is ready.
 
-**Why not changed.** "Move the shared code into a header both use rather than copy it" needs the bench
-(`tools/bench/vmm_remap_bench.cu`) to exist to adopt the header. It does not exist in this worktree's tree -
-only on the unmerged sibling branch `saguaro/q1-p25-remap-bench` (1fb54f73e8). Editing a file that is not in
-the tree is impossible, and merging P2.5's 1446-line tool + its test + report into this binding-probe branch
-would be an integration decision beyond a review-fix job (this branch's base is int-14b; P2.5 lands on its own
-schedule - ref/P3-BREAKDOWN.md Q1 lists p3-binding-probe as waiting on REPORT-vmm-remap.md, i.e. the two are
-meant to meet at the manager's merge).
+**What the manager does (the review's resolution):** at P2.5's merge, replace the bench's own self-test loop with a
+call to `binding_selftest_map_checksum_unmap()` - the bench then inherits the device pin (25f07639cf, which lives
+in the shared core) for free - or re-scope. No commit inside this worktree can complete either half.
 
-**What is done for it.** The shared core exists and is the single implementation the self-test uses
-(runtime/mem/include/saguaro/mem/binding_selftest_core.hpp - `binding_selftest_map_checksum_unmap()`), created
-for exactly this adoption rather than copied from the bench. When the bench lands, adoption is replacing the
-bench's own self-test loop with the header's call; finding 4's device pin now lives in the shared core, so the
-bench inherits the fix at adoption time for free. Disclosed in the job's REPORT (open question 1) and left to
-the manager there (CB1); the review agrees the choice "is sound and disclosed" - the item stays open until the
-merge, which no commit in this worktree can complete.
+## O3 (nit) - the device pin's failure path proceeds unpinned: no change
 
-## Finding 4 (NIT) - latent multi-device bug in the self-test: FIXED NOW, 25f07639cf (cheap, done ahead of "when the verdicts land")
+The review classifies it "no action owed" and spells out why: if `cudaGetDevice` or `cudaSetDevice(dev)` fails,
+`dg.held` stays false and the cycle loop still runs - `cudaMemcpy` then targets the wrong current device against a
+window reserved on `dev`, which fails the self-test (a conservative binding fallback), so the failure mode is
+safe. The suggested touch (fail fast with a "could not pin device N" reason) is "a future touch ... Dormant until
+the verdicts land; not worth a commit now." Decided not to commit it anyway, for three reasons:
 
-**What changed.** `binding_selftest_map_checksum_unmap()` (binding_selftest_core.hpp) now, for `dev >= 0`,
-saves the current device (`cudaGetDevice`), pins the current device to the window's (`cudaSetDevice(dev)`) for
-the duration of the reserve + cycle loop, and restores the previous device on every exit path via a local
-`DeviceGuard` destructor. `dev < 0` still means "the current device" and changes nothing. The review said "fix
-when the verdicts land ... no action needed today"; the fix is two calls plus a guard, correct today, and the
-self-test is dormant until then (all-`unmeasured` table), so landing it now changes no behaviour with the
-feature OFF and removes the trap before any card ever runs `remap`. All three compat layers provide the names
-(fake: src/gpu/fake/compat/cuda_runtime.h:71-72; HIP: include/maya/hip_compat/cuda_runtime.h:132/182 ->
-hipGetDevice/hipSetDevice; Metal: engines/qfn/metal/include/metal_compat/cuda_runtime.h:68-69), so every build
-compiles the header unchanged; `tools/check_hip_compat.py` passes.
+1. It changes a diagnostics-only path no CPU test can exercise: the fake's `cudaGetDevice`/`cudaSetDevice`
+   (src/gpu/fake/gpu_fake.cpp:201-216) fail only on invalid input, and the fake test runs the self-test on the
+   valid device 0 - a fail-fast branch would ship untested.
+2. It is dormant: `binding_probe` runs the self-test only where VMM + verdict ok
+   (runtime/mem/src/binding_selftest.cpp:41-44), and the table is all-unmeasured, so the pin never executes today.
+3. The first moment the path is observable is the manager's multi-device on-card smoke once the verdicts land (GPU
+   list item 3 below) - that is where the "could not pin device N" reason belongs, exercised on real hardware in
+   the same window as finding 1's fill. Committing unverifiable dormant-code changes now adds risk without
+   testable benefit.
 
-**Test note.** `gpu_fake_binding_selftest_test` (re-run: PASS) calls `binding_selftest_run(0)`, exercising the
-get-device/save path; the fake has one device, so the set/restore branch (cur != dev) is only reachable
-card-side - it is exercised by the manager's on-card load-line smoke (below), and until the verdicts land the
-whole self-test is dormant there too.
+## O4 (observation) - process note for the manager: acknowledged, no action
 
-## Finding 5 (NIT) - mid-cycle failure leaves chunks mapped until VmmRange's destructor: NO ACTION (confirmed harmless)
+The review's sequencing note (the plan was dispatched on a base where its own binding dependency - P2.5's
+REPORT-vmm-remap.md, ref/P3-BREAKDOWN.md:26 Q1 - could not be satisfied, so the job necessarily ships finding 1's
+open half) is a manager-facing process observation, not a code finding: nothing in the tree to change. Recorded
+here for the next plan of this shape: run P2.5 first, or split the verdict fill into its own item.
 
-Verified as the review says: the failure paths return from `binding_selftest_map_checksum_unmap()` with the
-local `VmmRange r` in scope, and `~VmmRange()` calls `release()` (engines/qfn/include/strata/core/vmm.hpp:52),
-which gives the mapped chunks back; on the no-VMM builds `release()` is a no-op stub. No leak, no behaviour to
-change; the review marks it "no action".
+## Pass-1 findings - confirmed fixed by the review, nothing further owed
 
-## Finding 6 (NIT) - tools/check_hip_compat.py scans only src/: NO ACTION (informational; expansion is not cheap or safe here)
+- Finding 1 (HIGH, the Metal link) - FIXED efb7defe72, re-verified by the review against the tree and by its own
+  independent compile proof (`g++ -fsyntax-only -DSAGUARO_GPU_METAL=1` over runtime/mem/src/binding_selftest.cpp
+  with metal_compat first, rc 0, scratch/review_metal_syntax.log). The Mac build/link stays the manager's.
+- Finding 4 (nit, the self-test's device) - FIXED 25f07639cf, re-verified; the set/restore branch (cur != dev) is
+  card-side and lands with the manager's on-card smoke once the verdicts do.
+- Findings 5/6 - the review confirmed both answers (`~VmmRange` releases on every exit path,
+  engines/qfn/include/strata/core/vmm.hpp:52; tools/check_hip_compat.py's src/-scoped scans are by design). No
+  action owed.
 
-The tool's scans (`ptx_in_hip`, `missing_headers`, tools/check_hip_compat.py:209-235) are deliberately scoped
-to the engines' tree - "the engines' sources" - with src/-specific exclusions (ik2, the fake layer) and a
-gfx1201/gfx1100 `#if` evaluation; widening them to runtime/mem + engines/qfn is not a one-line change and a
-widened scan would surface pre-existing engine-tree findings unrelated to this branch. The review verified the
-substance itself: every CUDA name the new code uses is mapped in all three compat layers (hip_compat, fake,
-metal_compat - the line numbers above), and `CUDA%d` matches the house device spelling. The tool passes
-re-run here (rc 0). Recorded as a known limitation for the manager; no code changed.
+## Tests re-run (the plan's list only, one at a time, all CPU)
 
-## Tests run (the plan's list only, one at a time, all CPU)
+- scratch/build up to date: `cmake --build scratch/build --target mem_binding_test gpu_fake_binding_selftest_test`
+  rc 0, "ninja: no work to do" - the binaries match the tree (nothing was edited this round; scratch/fix2_build.log).
+- `ctest --test-dir scratch/build -R ^mem_binding_test$`: PASS - test #8; direct run: 67 checks OK
+  (scratch/fix2_binding_test.log).
+- `ctest --test-dir scratch/build -R ^gpu_fake_binding_selftest_test$`: PASS - test #83, 1.03 s; direct run:
+  "self-test 10/10 on gpu::fake; probe -> pointer_table, verdict unmeasured" (scratch/fix2_selftest_test.log).
+- `/opt/llm/saguaro/.venv/bin/python tools/check_hip_compat.py`: rc 0 - "every CUDA name and header the HIP build
+  compiles has a mapping, no inline PTX, no void* arithmetic, and no CUDA-only declaration the HIP build uses"
+  (scratch/fix2_hip_compat.log; the `<string>:1` SyntaxWarning is pre-existing/environmental, as in every prior
+  round).
 
-- `ctest -R ^mem_binding_test$` (scratch/build): PASS (test #8, 67 checks).
-- `ctest -R ^gpu_fake_binding_selftest_test$` (scratch/build): PASS (test #83; 10/10 cycles twice, probe ->
-  pointer_table) - rebuilt first against the changed core header (rc 0).
-- `python3 tools/check_hip_compat.py`: PASS (rc 0; the SyntaxWarning is pre-existing - same line in the
-  branch's earlier scratch/hip_compat.log).
-- `g++ -std=c++20 -fsyntax-only -DSAGUARO_GPU_METAL=1` over runtime/mem/src/binding_selftest.cpp with
-  metal_compat first: rc 0 (scratch/metal_syntax.log) - finding 1's compile proof.
+No GPU, no engine, no nvidia-smi; no CUDA/HIP test binary run. No test weakened; no expectation changed.
 
 ## GPU work left to the manager (not run here, per the no-GPU rule)
 
-1. The engine's CUDA + HIP builds of `binding_selftest.cpp` + the load line (CB1) - unchanged from the job's
-   REPORT.
-2. The Mac/Metal build - finding 1 is fixed (efb7defe72); build and confirm the link, and that the load prints
-   `binding CUDA0: copy (...)` on Metal.
-3. The on-card load-line smoke - one `binding CUDA<n>: ...` line per device; today `pointer_table` on CUDA/HIP
+1. The engine's CUDA + HIP builds: `binding_selftest.cpp` compiles into `strata_engine`
+   (engines/qfn/CMakeLists.txt:1001) and `generate.cpp` carries the load line (:8637-8646, the stderr fprintf at
+   :8643) - neither is compiled on this CPU-only box; the fake-compat and Metal syntax checks are proxies, not
+   substitutes.
+2. The Mac/Metal build: finding 1's fix (efb7defe72) is in and compiles under metal_compat; build, confirm the
+   link, and that the load prints `binding CUDA0: copy (...)` on Metal.
+3. The on-card load-line smoke: one `binding CUDA<n>: ...` line per device; today `pointer_table` on CUDA/HIP
    Linux, `copy` on Metal/Windows, every reason naming the unmeasured verdict; the self-test must NOT run while
-   the table is unmeasured. With the verdicts landed, this is also where finding 4's device pin first runs on
-   more than one device.
-4. P2.5's remap measurement (card runs of tools/bench/vmm_remap_bench.cu -> REPORT-vmm-remap.md): fill
-   `kRemapVerdictTable`'s verdict + date rows (finding 2's fix, with mem_binding_test's shipped-table checks
-   updated in the same commit), have the bench adopt `binding_selftest_core.hpp` (finding 3's fix), and merge
-   P2.5 with this branch.
+   the table is unmeasured. With the verdicts landed, this is also where the device pin first runs across more
+   than one device (and where O3's failure path would show, if it ever fires).
+4. P2.5's remap measurement (the card runs of tools/bench/vmm_remap_bench.cu -> REPORT-vmm-remap.md): fill
+   `kRemapVerdictTable`'s verdict + date rows (finding 1's resolution, with binding_test.cpp's shipped-table
+   checks updated in the same commit), have the bench adopt binding_selftest_core.hpp (finding 2's resolution),
+   and merge P2.5 with this branch. Until then no device remaps - the conservative shipped state.
 
 ## Commits this run
 
-- efb7defe72 - review fix 1 (finding 1, HIGH): the Metal tree links binding_probe (engines/qfn/metal/CMakeLists.txt).
-- 25f07639cf - review fix 2 (finding 4, nit): the self-test pins the current device to the window's
-  (runtime/mem/include/saguaro/mem/binding_selftest_core.hpp).
-- (this report) - FIX-REPORT.md, force-added past the shared info/exclude that names it (line 43), the house
-  way for REPORT-*.md / FIX-REPORT.md.
+- No code commits: the review found no new code defects; both FIX-FIRST items are manager acts whose inputs do not
+  exist in this worktree (verified above); both nits are marked "no action owed" / "not worth a commit now" by the
+  review itself. The only commit is this report.
+- (this report) - FIX-REPORT.md, force-added past the shared info/exclude that names it, the house way for
+  REPORT-*.md / FIX-REPORT.md.
 
-Rules checked: PERF-7 (the probe + load line are unchanged in behaviour by these fixes; the <= 0.5 %
-pointer-table A/B remains P2.5/p3-pointer-table's), D-025, ARCH 5.5/20, Q11/DECISIONS-ken-p3 (cited by the
-changed code's contracts); no GPU, no engine, no nvidia-smi; worktree containment; relative paths only;
-scratch/ for temp files; one named-path commit per fix, no `git add -A`, no stash; only the plan's test modules,
-one at a time; no test weakened, no expectation changed; serve/qfn_engine.py 0-line diff; no sub-agents; no
-questions asked.
+Rules checked: PERF-7 (ref/SPEC-saguaro.md:219 - untouched this round; the probe + load line keep their
+pass-2-reviewed behaviour, and the <= 0.5 % pointer-table A/B remains P2.5/p3-pointer-table's measurement),
+D-025, ARCH 5.5/20, Q11/DECISIONS-ken-p3 (cited by the unchanged code's contracts). Conventions: no GPU, no
+engine, no nvidia-smi; worktree containment (every path read/written inside; sibling-branch reads are in-repo git
+history); relative paths only; no cd / cd ..; temp files + logs under scratch/; only the plan's test modules, one
+at a time; named-path commit, no `git add -A`, no stash; no attribution lines.
