@@ -16997,7 +16997,49 @@ vs.d_skip_usage = gs.d_skip_usage;
         // HMEM <pinned> <whole> <slots> then <bytes> per slot: the RAM pinned for the KV-streaming host copies, what it would
         // be pinned whole, and each slot's part on every stage (SAGUARO_KV_HOST_ELASTIC)
         std::vector<uint64_t> kmem_last, hmem_last;
+#if defined(SAGUARO_GPU_METAL)
+        // metal-ctx-check-1311 (PLAN-metal-ctx-check-1311 step 3): on Metal the context-memory gauges are the
+        // window's own unified-memory figures, in the same stdout lines the server already reads from the
+        // CUDA/HIP builds (serve/qfn_engine.py's HMEM/KMEM parse -> its engine info): HMEM's whole is the K/V
+        // at the configured context for every session - the figure the load-time check above judges, the
+        // server's context bar's need - and HMEM's pinned is the K/V the window's buffers hold now; KMEM
+        // carries the room: what macOS can give now (free) and what is giveable past the memory guard's floor
+        // (givable, arena_budget.h's keep).  (KMEM's budget is 0: Metal has no slot budget - the window's K/V
+        // grows into what macOS gives, kv_room's rule.)  Re-emitted when the figures change, at the same
+        // cadence as kmem_note (the load, and after each request: the window's K/V grows with the
+        // conversations), so the server's live reads find them move.
+        std::vector<uint64_t> metal_hmem_last, metal_kmem_last;
+        auto metal_kv_note = [&]() {
+            strata::metal_engine::CtxFigures fig;
+            if (!strata::metal_engine::window_ctx_figures(fig)) return;
+            const uint64_t whole = fig.cells * fig.slots * fig.per_cell;
+            std::vector<uint64_t> h = {fig.held, whole};
+            for (const uint64_t n : fig.per_slot) h.push_back(n);
+            if (whole > 0 && h != metal_hmem_last) {
+                metal_hmem_last = h;
+                std::string ln = "HMEM " + std::to_string(h[0]) + " " + std::to_string(h[1]) + " " +
+                                 std::to_string(fig.slots);
+                for (size_t i = 2; i < h.size(); ++i) ln += " " + std::to_string(h[i]);
+                ln += "\n";
+                std::fwrite(ln.data(), 1, ln.size(), stdout);   // one write: other threads print lines too
+                std::fflush(stdout);
+            }
+            if (!fig.known) return;   // (no reading: no room to claim)
+            const std::vector<uint64_t> v = {(uint64_t) fig.available, (uint64_t) strata::metal_engine::ctx_room(fig)};
+            if (v == metal_kmem_last) return;
+            metal_kmem_last = v;
+            // (KMEM <cards> then <device> <budget> <free> <givable>: one unified "card" - device 0, no slot
+            // budget, free is what macOS can give now, givable is the room past the guard's floor)
+            std::string ln = "KMEM 1 0 0 " + std::to_string(v[0]) + " " + std::to_string(v[1]) + "\n";
+            std::fwrite(ln.data(), 1, ln.size(), stdout);
+            std::fflush(stdout);
+        };
+#endif
         auto kmem_note = [&]() {
+#if defined(SAGUARO_GPU_METAL)
+            metal_kv_note();   // (Metal: the window's K/V gauges - the same lines, its own unified-memory figures)
+            return;
+#endif
             if (!eslots_on) return;
             std::vector<uint64_t> v;
             for (size_t k = 0; k < bslot_ss.size(); ++k) {
