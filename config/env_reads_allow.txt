@@ -790,7 +790,6 @@ engines/qfn/src/program/generate.cpp	SAGUARO_RAM_ADAPT_CACHED_W
 engines/qfn/src/program/generate.cpp	SAGUARO_RAM_ADAPT_PER_LAYER
 engines/qfn/src/program/generate.cpp	SAGUARO_RAM_ADAPT_PROMPT_W
 engines/qfn/src/program/generate.cpp	SAGUARO_RAM_ADAPT_SKIP_TOP
-engines/qfn/src/program/generate.cpp	SAGUARO_RAM_PRESSURE
 engines/qfn/src/program/generate.cpp	SAGUARO_READ_YIELD
 engines/qfn/src/program/generate.cpp	SAGUARO_READ_YIELD_AHEAD
 engines/qfn/src/program/generate.cpp	SAGUARO_READ_YIELD_CHUNK
@@ -878,7 +877,6 @@ engines/qfn/src/program/generate.cpp	SAGUARO_TURN_SAVE_QUIET
 engines/qfn/src/program/generate.cpp	SAGUARO_TURN_SAVE_VERIFY
 engines/qfn/src/program/generate.cpp	SAGUARO_UNBUFFERED_LOAD
 engines/qfn/src/program/generate.cpp	SAGUARO_VERIFY_COMPLEMENT
-engines/qfn/src/program/generate.cpp	SAGUARO_VRAM_GIVEWAY
 engines/qfn/src/program/generate.cpp	SAGUARO_VRAM_GIVEWAY_PARK_S
 engines/qfn/src/program/generate.cpp	SAGUARO_VRAM_RESERVE_FLOOR
 engines/qfn/src/program/generate.cpp	SAGUARO_WATCHDOG_IO_S

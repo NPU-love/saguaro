@@ -5,6 +5,12 @@
 // 3 shrinks the PLE row cache, 4 returns the expert RAM tier's lent slots.  SAGUARO_RAM_PRESSURE=0 turns the
 // whole thing off (the default is on).
 //
+// p3-foreign-pressure (PLAN-migration P3 item 11): the ENGINE no longer runs this stage machine - the staged
+// response is replaced by the one foreign-pressure path (MEM-9: runtime/mem's pressure.hpp senses, the Broker's
+// table gives, the serve loop acts; the host give order is the plan's item A).  This header stays as the pure
+// library its test pins (src/core/host_pressure_test.cpp): the stage decision and the readers are unchanged, and
+// the new path's host floor reuses its bars (kPsiBar / kAvailableFloorBytes, restated in pressure.hpp).
+//
 // THE SIGNALS, restated from QEngine's host_pressure.h (scratch/qengine/src/host_pressure.h:1-25 in the k5
 // survey's citation; MIT on both sides - no QEngine code copied, the readers here are this tree's own):
 //   * /proc/pressure/memory's "some avg10" - the kernel's own memory-stall measure, read by the same parser

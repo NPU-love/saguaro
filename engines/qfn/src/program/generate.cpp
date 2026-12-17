@@ -55,7 +55,6 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/core/park_policy.hpp"
 #include "strata/core/park_numa.hpp"   // X3: SAGUARO_PARK_NUMA - parked 16 MiB segments land on the parking thread's node
 #include "strata/core/ram_giveback_policy.hpp"   // P125y: expert RAM tier first, conversations second, grow back calm
-#include "strata/core/host_pressure.hpp"   // PLAN-bl31: the staged host-RAM pressure response's sensing + decision
 #include "strata/core/ple_auto.hpp"   // PLAN-ple-disk-stalls item 1: --ple-io auto's decision (the pure rule)
 #include "strata/core/park_release.hpp"
 #include "../core/conversation_copy.hpp"   // (PLAN-p125k: the narrowed park/restore wait, `narrow_sync`)
@@ -89,6 +88,8 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/core/read_backing.hpp"
 #include "strata/core/slot_give_guard.hpp"
 #include "evict_experts.hpp"   // p3-evict-experts (MEM-7 rank 7/5): the expert give-way as saguaro::mem::Evictables - give_body / take_back's mechanism, moved out of main()
+#include "saguaro/mem/broker.hpp"    // p3-foreign-pressure (MEM-9): the serve loop's Broker - external_pressure / regrow over the compiled table
+#include "saguaro/mem/pressure.hpp"  // p3-foreign-pressure: the `pressure` thread (ARCH 2.1) - foreign-use samples, posts PressureRequests
 #include "strata/core/layer.hpp"
 #include "strata/core/layout.hpp"
 #include "strata/core/session.hpp"
@@ -13524,29 +13525,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                              park_lim.idle_s > 0 ? (", or after " + std::to_string((long long) park_lim.idle_s) + " s idle").c_str() : "",
                              (long long) o.conversation_cache_min_free_mib);
         }
-        // PLAN-bl31 (QEngine survey idea 2, part 2): the staged host-RAM pressure response.  SAGUARO_RAM_PRESSURE=0
-        // turns it off (the default is on): a 1 Hz host-only monitor thread (started after READY, on
-        // VramLive::beat's pattern, stopped with it before the teardown) samples /proc/pressure/memory,
-        // MemAvailable and pswpin (strata/core/host_pressure.hpp) and publishes the stage; the serve loop's
-        // park_tick acts on it - 1 holds the conversation cache's growth, 2 drops its oldest on-disk park,
-        // 3 shrinks the PLE row cache, 4 returns the lent RAM-tier slots.  The setting is a docs/SETTINGS.md row.
-        const bool rp_on = [] {
-            const char* v = std::getenv("SAGUARO_RAM_PRESSURE");
-            return v == nullptr || std::atoi(v) != 0;
-        }();
-        std::atomic<int> rp_stage{0};   // the monitor thread's stage; the serve loop reads it (park_tick)
-        // The monitor thread's own state.  It lives here (the serve scope, past VramLive::stop()'s wait at the
-        // teardown) because the beat it runs on is detached: the block after READY only starts it.
-        int rp_prev_stage = 0;
-        std::optional<uint64_t> rp_pswpin_prev;
-        Clock::time_point rp_calm = Clock::now();
-        const char* const rp_what[] = {
-            "calm",
-            "the conversation cache holds its growth (no new park, no retained K/V)",
-            "the conversation cache's oldest on-disk park leaves RAM (its session file holds it)",
-            "the PLE row cache shrinks (its bytes go back to the OS)",
-            "the expert RAM tier returns its lent slots (the prompt path reads those experts from the pack again)",
-        };
+        // p3-foreign-pressure: PLAN-bl31's staged host-RAM pressure response (the rp_stage machine and its
+        // SAGUARO_RAM_PRESSURE switch) is REPLACED by the one foreign-pressure path (MEM-9): the `pressure`
+        // thread (saguaro/mem/pressure.hpp, started with the serve loop below) samples the host and the cards
+        // and posts; the serve loop gives through the Broker's table and, when it is exhausted, the host give
+        // order of the plan's item A (expert RAM tier -> park idle conversations -> new K/V host copies
+        // unpinned) - foreign_host_tick below.  strata/core/host_pressure.hpp stays as the pure library its
+        // test pins; the engine no longer reads it.
         if (o.serve) {
             // park_swap_mib= joins the INFO line (P124x) WHEN THE RULE IS ON: with SAGUARO_PARK_SWAP_MIB=0 the
             // line is exactly what it was before P124x (re-review L3 - an off switch should say nothing new);
@@ -16679,65 +16664,6 @@ vs.d_skip_usage = gs.d_skip_usage;
         strata::core::pin_reserve_release_hard();   // the load is over: nothing else needs the headroom
         strata::core::set_window_server();   // (this thread answers the windows from here on)
         strata::platform::protocol_printf("READY %lld stop\n", (long long) o.max_context);   // "stop": this engine honours STOP
-        // PLAN-bl31: the host-RAM pressure monitor - a 1 Hz host-only beat (VramLive::beat's thread pattern,
-        // stopped by its stop() before the teardown): samples the host's memory state, runs the pure stage
-        // decision (strata/core/host_pressure.hpp) and publishes the stage for the serve loop's park_tick to
-        // act on.  Never touches the device: the samples are /proc reads and the engine's own MemAvailable
-        // reader.  One line per stage change (the INFO line feeds /metrics' engine facts, as park_pinned_mib's).
-        if (rp_on && o.serve) {
-            strata::platform::protocol_printf("INFO ram_pressure_stage=0\n");
-            strata::program::VramLive::beat([&rp_stage, &rp_prev_stage, &rp_pswpin_prev, &rp_calm, &rp_what] {
-                namespace hp = strata::core::host_pressure;
-                const auto now = Clock::now();
-                hp::PressureSample s;
-                {
-                    std::ifstream psi("/proc/pressure/memory");
-                    if (psi) s.psi_some10 = strata::core::park::psi_some10(psi);
-                }
-                strata::core::detail::HostMemory hm;
-                // (Windows has no PSI or pswpin: the RAM free and the commit left - RAM + page file, what refuses a
-                //  pin there - decide; elsewhere hm.commit is ~0 and this is MemAvailable as before)
-                if (strata::core::detail::host_available_memory(hm)) s.available = std::min(hm.available, hm.commit);
-                s.pswpin = hp::read_pswpin();
-                s.pswpin_prev = rp_pswpin_prev;
-                rp_pswpin_prev = s.pswpin;
-                const double calm_s = std::chrono::duration<double>(now - rp_calm).count();
-                const int next = hp::pressure_stage(s, rp_prev_stage, calm_s);
-                if (hp::pressure_now(s)) rp_calm = now;   // (the calm clock restarts: 30 s means 30 s WITHOUT pressure)
-                if (next == rp_prev_stage) return;
-                std::string sig;
-                if (s.psi_some10 && *s.psi_some10 > hp::kPsiBar) {
-                    char b[64];
-                    std::snprintf(b, sizeof b, "memory stalls some avg10 %.1f", *s.psi_some10);
-                    sig += b;
-                }
-                if (s.available && *s.available < hp::kAvailableFloorBytes) {
-                    char b[64];
-                    std::snprintf(b, sizeof b, "%s%.1f GiB available", sig.empty() ? "" : ", ",
-                                  (double) *s.available / 1073741824.0);
-                    sig += b;
-                }
-                // (the same bar pressure_now uses: a lone swapped-in page is not the signal - the 12-07 incident)
-                if (s.pswpin && s.pswpin_prev && *s.pswpin > *s.pswpin_prev &&
-                    *s.pswpin - *s.pswpin_prev >= hp::kSwapinBarPages) {
-                    char b[64];
-                    std::snprintf(b, sizeof b, "%sswap-in +%llu pages", sig.empty() ? "" : ", ",
-                                  (unsigned long long) (*s.pswpin - *s.pswpin_prev));
-                    sig += b;
-                }
-                if (next > rp_prev_stage)
-                    std::fprintf(stderr, "saguaro serve: RAM pressure stage %d entered (%s): %s\n", next,
-                                 sig.empty() ? "a signal the last sample did not show" : sig.c_str(), rp_what[next]);
-                else
-                    std::fprintf(stderr, "saguaro serve: RAM pressure stage %d after %.0f s calm: %s\n", next, calm_s,
-                                 rp_what[next]);
-                std::fflush(stderr);
-                rp_prev_stage = next;
-                rp_calm = now;
-                rp_stage.store(next, std::memory_order_release);
-                strata::platform::protocol_printf("INFO ram_pressure_stage=%d\n", next);
-            });
-        }
         // PLAN-vram-live: the Monitor's "what fills the GPUs" follows the cards.  The elastic parts move VRAM after
         // the start (the caches give the slot budget whole chunks and take them back, VLEND, the KV grown or trimmed,
         // the streamed host copies): a card whose bookkeeping bytes moved re-prints its `VRAM dev=...` line - the
@@ -18324,29 +18250,26 @@ vs.d_skip_usage = gs.d_skip_usage;
         const int64_t vram_floor_mib = env_mib("SAGUARO_VRAM_FLOOR_MIB", o.batch > 0 ? 160 : 0);
         const int64_t floor_graph_mib = env_mib("SAGUARO_BATCH_GRAPH_MIB", 16);
         const int64_t floor_max_mib = env_mib("SAGUARO_VRAM_FLOOR_MAX_MIB", 1024);
-        // ---- PLAN-qe4-vram-giveway (idea 5 of the k5 survey): THE VRAM GIVE-WAY.  Mortar is a gaming PC and the
-        // owner's rule is that the engine gives way to other apps: free VRAM under SAGUARO_VRAM_GIVEWAY_MIB (the
-        // trigger; the #2065 paging line by default - vram::safe_floor_mib()) means another process has the card,
-        // and the expert cache gives the driver chunks in steps of at most SAGUARO_VRAM_GIVEWAY_STEP_MIB a round
-        // (QEngine bounds its per-step host time the same way) until the card is at the top of the band
-        // (trigger + SAGUARO_VRAM_GIVEWAY_BAND_MIB) or the cache is at its floor; free VRAM back ABOVE the band
-        // top means the card is free again and the cache maps its chunks back, refilled hottest-first.  The band
-        // is the hysteresis (vram_giveway.hpp): the resting place between trigger and band top moves nothing, so
-        // a give-way and a growth back cannot chase each other across one line.  SAGUARO_VRAM_GIVEWAY=1 (default
-        // off until the manager's card A/B says otherwise - docs/SETTINGS.md).  The round runs in giveway_step
-        // below, on the same quiet settles as vram_floor; while a card sits under its trigger with its cache at
-        // its floor (gw_press), SAGUARO_ELASTIC_IDLE's bar drops to SAGUARO_VRAM_GIVEWAY_PARK_S seconds - the
-        // conversations' slot VRAM is the last thing to give, and it gives through the same budget -> driver path.
-        const bool gw_on = [] {
-            const char* v = std::getenv("SAGUARO_VRAM_GIVEWAY");
-            return v != nullptr && v[0] != '\0' && v[0] != '0';
-        }();
+        // ---- p3-foreign-pressure (MEM-9, D-008, D-038): THE ONE PATH for give-back to other programs. ----
+        // It replaces PLAN-qe4-vram-giveway's gate + giveway_step (the SAGUARO_VRAM_GIVEWAY experiment) and
+        // PLAN-bl31's host-RAM stage machine (the SAGUARO_RAM_PRESSURE switch) - one path, as the spec's one
+        // mechanism (MEM-9: "Give-back to another process uses the MEM-7 table"): the `pressure` thread
+        // (saguaro/mem/pressure.hpp) samples foreign use - card use minus our own on each card, PSI /
+        // MemAvailable on the host - and posts; the serve loop gives through the Broker's table at the same
+        // quiet settles (foreign_pressure_step below); when the table is exhausted on a gaming host the
+        // running conversations pause - BWAIT game heartbeats until p3-pause-engine's BPAUSE call lands -
+        // and decode pauses entirely if needed (fp_active: a growing slot's failed allocation WAITS, the plan's
+        // item 3, never ends the answer); memory back -> Broker::regrow(): K/V first, then experts (D-008).
+        // Shared mode only (MEM-11 / ARCH 5.7): dedicated never starts the thread.  The 600 s idle unload
+        // (MEM-10) is the server's and stays whatever this path does.
+        const bool fp_shared = o.settings.memory_mode != "dedicated";
+        // The knobs keep their qe4 names (docs/SETTINGS.md): the card's free RESERVE (the #2065 paging line by
+        // default - vram::safe_floor_mib()), the band the resident K/V window hysteresis keeps, and the bounded
+        // round (QEngine's per-step bound: the most the table gives per post).
         strata::core::vram_giveway::Limits gw_lim;
-        if (gw_on) {
-            gw_lim.below_bytes = (uint64_t) env_mib("SAGUARO_VRAM_GIVEWAY_MIB", strata::core::vram::safe_floor_mib()) << 20;
-            gw_lim.band_bytes = (uint64_t) env_mib("SAGUARO_VRAM_GIVEWAY_BAND_MIB", 512) << 20;
-            gw_lim.step_bytes = (uint64_t) env_mib("SAGUARO_VRAM_GIVEWAY_STEP_MIB", 256) << 20;
-        }
+        gw_lim.below_bytes = (uint64_t) env_mib("SAGUARO_VRAM_GIVEWAY_MIB", strata::core::vram::safe_floor_mib()) << 20;
+        gw_lim.band_bytes = (uint64_t) env_mib("SAGUARO_VRAM_GIVEWAY_BAND_MIB", 512) << 20;
+        gw_lim.step_bytes = (uint64_t) env_mib("SAGUARO_VRAM_GIVEWAY_STEP_MIB", 256) << 20;
         // SAGUARO_KV_RESIDENT_ELASTIC: the window's fresh-VRAM cap keeps this ONE band above the paging floor
         // (design 4: the window, the cache and the slots hysteresis on one band and cannot chase each other).
         strata::core::qsa_set_kv_window_band(gw_lim.band_bytes);
@@ -18355,22 +18278,135 @@ vs.d_skip_usage = gs.d_skip_usage;
             const double s = v != nullptr ? std::atof(v) : 0.0;
             return s > 0.0 ? s : 0.0;
         }();
-        std::vector<Clock::time_point> gw_seen(gv.size());
-        std::vector<uint64_t> gw_free_last(gv.size(), UINT64_MAX);   // (unknown until the first round: never "under")
-        std::vector<uint64_t> gw_claimed(gv.size(), 0), gw_free_before(gv.size(), 0);
-        std::vector<int> gw_fake(gv.size(), 0);
-        bool gw_press = false;   // (eidle_tick reads it: a card under its trigger with its cache at its floor)
-        if (gw_on) {
-            if (!give_on)
-                std::fprintf(stderr, "saguaro batch: SAGUARO_VRAM_GIVEWAY is off: %s\n",
-                             give_off_why.empty() ? "no expert cache that gives" : give_off_why.c_str());
-            else
-                std::fprintf(stderr, "saguaro batch: SAGUARO_VRAM_GIVEWAY: free VRAM under %lld MiB (the #2065 paging "
-                                     "line by default) means another process has the card: the expert cache gives the driver "
-                                     "at most %lld MiB a round toward %lld MiB free, maps them back above it, and idle slots "
-                                     "park sooner while a cache is at its floor (%.0f s)\n",
-                             (long long) (gw_lim.below_bytes >> 20), (long long) (gw_lim.step_bytes >> 20),
-                             (long long) (strata::core::vram_giveway::band_top(gw_lim) >> 20), gw_park_s);
+        bool gw_press = false;   // (eidle_tick reads it: the table gave all it can - kept slots park sooner,
+                                 // their slot VRAM going to the budget where the next round gives it too)
+        // The Broker group: ONE per card (ExpertVramEvictable answers on the Where, not the dev, so each card's
+        // evictable stands in its own broker and a card's ask never reaches another card's cache), the free-bytes
+        // source the card's real free figure (the Broker's regrow room), and the card's expert cache (MEM-7 rank
+        // 7) registered - the compiled table's other ranks have no holder in this engine yet (the conversations'
+        // ranks 1/3/6 land with p3-grow-path; the PLE rows and the weight page cache are Evictables the load
+        // region can add without a change here).  Built eagerly while the give path is on: the evictable's
+        // wiring is this card's LIVE state (the gauges read the band's cells live, as always).
+        std::vector<std::unique_ptr<saguaro::mem::Broker>> pbrokers(gv_parts);
+        for (size_t k = 0; k < pbrokers.size(); ++k) {
+            pbrokers[k] = std::make_unique<saguaro::mem::Broker>([k, &eslot_dev](saguaro::mem::Where w, int) -> uint64_t {
+                if (w != saguaro::mem::Where::device) return 0;
+                size_t fb = 0, tb = 0;
+                const strata::core::OnDevice on(eslot_dev(k));
+                if (cudaMemGetInfo(&fb, &tb) != cudaSuccess) { (void) cudaGetLastError(); return 0; }
+                return fb;
+            });
+            if (give_on && k < gv.size()) pbrokers[k]->add(&evictable(k));
+        }
+        // The host broker: the expert RAM tier (MEM-7 rank 5, expert_ram_tier) over the source's own relief -
+        // the plan's item A step 1 ("the expert RAM tier gives way (re-read from disk later)"): relieve through
+        // the give-way order's knobs (the floor is the setup's: the experts ranked resident are never given, the
+        // GPU-registered prefix comes back best-effort), restore through the rate-limited take-back.  The arena
+        // source has no tier to give (park_tick's own rule), so its live figure is 0 there.
+        std::unique_ptr<strata::program::ExpertRamEvictable> ram_ev;
+        std::unique_ptr<saguaro::mem::Broker> hbroker;
+        {
+            strata::program::RamPlumbing rpl;
+            rpl.live_bytes = [&src, &srcp] {
+                if (srcp != &src) return (uint64_t) 0;
+                int64_t cnt = 0;
+                uint64_t live = 0;
+                src.resident_expert_stats(cnt, live);
+                return live;
+            };
+            rpl.target_bytes = [&src, &srcp] { return srcp == &src ? src.tier_target_bytes() : (uint64_t) 0; };
+            rpl.relieve = [&src](uint64_t bytes) {
+                int64_t kn = 0;
+                return src.relieve_ram_floor(bytes, src.resident_base_bytes(), &kn, false);
+            };
+            rpl.restore = [&src](uint64_t bytes) {
+                int64_t kn = 0;
+                return src.restore_resident(bytes, &kn);
+            };
+            ram_ev = std::make_unique<strata::program::ExpertRamEvictable>(0, gb_lim.floor_bytes, std::move(rpl));
+            hbroker = std::make_unique<saguaro::mem::Broker>(
+                [](saguaro::mem::Where w, int) -> uint64_t {
+                    if (w != saguaro::mem::Where::host_pinned && w != saguaro::mem::Where::host_pageable) return 0;
+                    strata::core::detail::HostMemory hm;
+                    return strata::core::detail::host_available_memory(hm) ? hm.available : 0;
+                });
+            hbroker->add(ram_ev.get());
+        }
+        // The request queue: the pressure thread posts, the serve loop drains (the settle for the cards,
+        // foreign_host_tick for the host) - the mutex+deque shape the stdin reader uses (ARCH 2.1: the pressure
+        // thread posts to sched; it never touches the Broker, which is the serve thread's, and never the device
+        // itself - the samplers below are queries: cudaMemGetInfo, the Ledger's views, /proc reads).
+        std::mutex fp_mu;
+        std::deque<saguaro::mem::PressureRequest> fp_q;
+        std::atomic<bool> fp_active{false};        // a card's table is exhausted: decode waits (slot_grow_or_end), never ends
+        std::atomic<bool> fp_host_active{false};   // the host give order is running (item A)
+        std::atomic<uint64_t> fp_paused_bytes{0};  // bytes wanted and not given (the pause's size, for /metrics)
+        std::atomic<uint64_t> fp_host_want{0};     // the host's standing want (the pause's size, for /metrics)
+        Clock::time_point fp_pause_since{};        // the device pause's start (the resume line's seconds)
+        Clock::time_point fp_host_since{};         // the host pause's start
+        saguaro::mem::PressureMonitor::Config fpc;
+        fpc.shared_mode = fp_shared;
+        fpc.devices = (int) gv_parts;
+        fpc.device_reserve = gw_lim.below_bytes;
+        fpc.step_bytes = gw_lim.step_bytes;
+        fpc.host_floor = saguaro::mem::kHostFloorBytes;
+        fpc.host_step_bytes = gb_lim.step_bytes > 0 ? gb_lim.step_bytes : (256ull << 20);
+        saguaro::mem::PressureMonitor::Samplers fps;
+        // The card figures: the whole card's use (the driver's total - free) minus our own (the Ledger's device
+        // view - every routed allocation recorded, mem_route.hpp; P2 item 3's exact per-process sources - NVML
+        // on Linux NVIDIA, DRM fdinfo on Linux AMD - land with the gate wiring and fill the same figure).
+        fps.device = [&](int k) -> saguaro::mem::DeviceUseFigures {
+            saguaro::mem::DeviceUseFigures f;
+            f.dev = k;
+            const int dev = k < (int) gv.size() ? eslot_dev((size_t) k) : k;
+            size_t fb = 0, tb = 0;
+            const strata::core::OnDevice on(dev);
+            if (cudaMemGetInfo(&fb, &tb) != cudaSuccess) { (void) cudaGetLastError(); return f; }   // unknown: invalid
+            f.card_used = tb - fb;
+            for (const auto& v : strata::mem_route::ledger().table().views)
+                if (v.where == saguaro::mem::Where::device && v.dev == dev) { f.own_used = v.backed; break; }
+            f.valid = true;
+            return f;
+        };
+        fps.card_total = [&](int k) -> uint64_t {
+            const int dev = k < (int) gv.size() ? eslot_dev((size_t) k) : k;
+            size_t fb = 0, tb = 0;
+            const strata::core::OnDevice on(dev);
+            if (cudaMemGetInfo(&fb, &tb) != cudaSuccess) { (void) cudaGetLastError(); return 0; }
+            return tb;
+        };
+        // The host figures: MemAvailable under the cgroup limits (Windows: the commit left - the rp beat's rule,
+        // restated), PSI's "some avg10" when the kernel has it, and our own PINNED host bytes - they cannot
+        // swap, so the floor check counts them (the plan's item A).
+        fps.host = [&]() -> saguaro::mem::HostUseFigures {
+            saguaro::mem::HostUseFigures f;
+            strata::core::detail::HostMemory hm;
+            if (strata::core::detail::host_available_memory(hm)) f.available = std::min(hm.available, hm.commit);
+            {
+                std::ifstream psi("/proc/pressure/memory");
+                if (psi) f.psi_some10 = strata::core::park::psi_some10(psi);
+            }
+            for (const auto& v : strata::mem_route::ledger().table().views)
+                if (v.where == saguaro::mem::Where::host_pinned) { f.own_pinned = v.backed; break; }
+            return f;
+        };
+        saguaro::mem::PressureMonitor fmonitor(fpc, fps, [&](const saguaro::mem::PressureRequest& r) {
+            std::lock_guard<std::mutex> lk(fp_mu);
+            fp_q.push_back(r);
+        });
+        if (o.serve) {
+            if (fp_shared) {
+                fmonitor.start();
+                strata::platform::protocol_printf("INFO foreign_pressure=0 fp_host=0\n");
+                std::fprintf(stderr, "saguaro serve: foreign pressure (MEM-9): shared mode - the `pressure` thread watches "
+                                     "each card (use minus ours) and the host (PSI / MemAvailable, our pinned bytes counted); "
+                                     "a foreign process taking memory gives back through the table (the expert caches, rank 7, "
+                                     "first), the game wins when it is exhausted (BWAIT game; decode waits, never ends), and "
+                                     "the regrow is K/V first, then experts (D-008)\n");
+            } else {
+                // MEM-11 / ARCH 5.7: dedicated never starts the `pressure` thread - foreign give-back is off.
+                std::fprintf(stderr, "saguaro serve: foreign give-back off: dedicated mode (MEM-11)\n");
+            }
         }
         // VLEND (PLAN-qfn-vision-lend): what CUDA0 keeps free for the picture encoder on top of its normal floor;
         // VRECLAIM drops it again.  The once-a-second floor check gives it back / the cache takes it back.
@@ -18463,94 +18499,65 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             floor_said[k] = 1;
         };
-        // PLAN-qe4-vram-giveway: one round of the give-way on card k, on the same quiet settles as vram_floor
-        // (about once a second, never while a read or a loan holds the card - elastic_idle's may_give gate).
-        // Under the trigger: free_to_driver's order (the budget's spare above the decoding slots' need first, then
-        // the cache from below its prompt loan - give()'s own floor and loan guard), at most the step a round.
-        // Above the band top: the driver's free pool makes the chunks whole again (qsa_slot_budget_add - it succeeds
-        // only while the card really is free) and take_back maps the cache's holes back, refilled hottest-first.
-        // The answered check (vram_giveway.hpp, giveback's rule on the card) stops a give-way whose bytes another
-        // hand takes straight back: two rounds unclaimed and the card is not asked again until the pressure clears.
-        auto giveway_step = [&](size_t k) {
-            if (!gw_on || k >= gv.size()) return;
-            const auto now = Clock::now();
-            if (now - gw_seen[k] < std::chrono::seconds(1)) return;
-            gw_seen[k] = now;
-            const int dev = eslot_dev(k);
-            const strata::core::OnDevice on(dev);
-            size_t fb = 0, tb = 0;
-            if (cudaMemGetInfo(&fb, &tb) != cudaSuccess) { (void) cudaGetLastError(); return; }
-            const uint64_t G = strata::core::vmm_granularity(dev);
-            if (G == 0) return;
-            gw_free_last[k] = fb;
-            Give& v = gv[k];
-            if (gw_claimed[k] > 0) {
-                if (strata::core::vram_giveway::give_was_answered(gw_claimed[k], gw_free_before[k], fb))
-                    gw_fake[k] = 0;
-                else if (++gw_fake[k] == 2)
-                    std::fprintf(stderr, "saguaro serve: WARNING: the VRAM give-way handed CUDA%d %lld MiB back and the "
-                                         "free VRAM did not come up (%.0f MiB now): another process takes what the card gives - "
-                                         "CUDA%d's cache is not asked again while this lasts\n",
-                                 dev, (long long) (gw_claimed[k] >> 20), (double) (fb >> 20), dev);
-                gw_claimed[k] = 0;
-            }
-            namespace vg = strata::core::vram_giveway;
-            if (fb >= gw_lim.below_bytes) {
-                gw_fake[k] = 0;   // (out of the trigger: the next storm may be answered differently)
-                // the growth back: only above the band top (the hysteresis), only the excess, only the holes
-                const int64_t c0 = (int64_t) (v.cache->slot_offset(v.lo) / G), c1 = (int64_t) (v.cache->slot_offset(v.top) / G);
-                int64_t holes = 0;
-                for (int64_t c = c0; c < c1; ++c) holes += v.cache->vmm_range()->mapped(c) ? 0 : 1;
-                const uint64_t ask = vg::grow_ask(fb, gw_lim, (uint64_t) holes * G);
-                if (ask > 0) {
-                    const int64_t want = (int64_t) ((ask + (int64_t) G - 1) / (int64_t) G);
-                    int64_t fr = 0, made = 0;
-                    strata::core::qsa_slot_budget_chunks(dev, &fr, &made);
-                    if (fr < want) {
-                        const uint64_t add_made = strata::core::qsa_slot_budget_add(dev, (uint64_t) (want - fr) * G);
-                        if (add_made == 0 && fr == 0) return;   // (the driver has nothing free: the card is not free yet)
-                        strata::core::qsa_slot_budget_chunks(dev, &fr, &made);
-                    }
-                    const int64_t mc0 = v.cache->vmm_range()->mapped_count();
-                    const bool ok = take_back(k, want);
-                    const int64_t mapped_mib = ok ? ((v.cache->vmm_range()->mapped_count() - mc0) * (int64_t) G) >> 20 : 0;
-                    if (mapped_mib > 0)
-                        std::fprintf(stderr, "saguaro batch: VRAM giveway: CUDA%d: %zu MiB of VRAM free, over its %lld MiB "
-                                             "line + %lld MiB band: the expert cache maps %lld MiB back and refills "
-                                             "(SAGUARO_VRAM_GIVEWAY)\n",
-                                     dev, fb >> 20, (long long) (gw_lim.below_bytes >> 20),
-                                     (long long) (gw_lim.band_bytes >> 20), (long long) mapped_mib);
-                }
-            } else if (gw_fake[k] < 2) {
-                // the give-way: the ask capped by what the card can give this round (the budget's spare, then the
-                // cache above its floor - free_to_driver's own order and caps)
-                int64_t fr = 0, made = 0;
-                strata::core::qsa_slot_budget_chunks(dev, &fr, &made);
-                const int64_t spare = std::max<int64_t>(fr - slots_low_water(k), 0);
-                const int64_t giv = v.lo > give_floor ? v.cache->bytes_of(v.lo) - v.cache->bytes_of(give_floor) : 0;
-                const uint64_t ask = vg::shrink_ask(fb, gw_lim, (uint64_t) (spare + giv / (int64_t) G) * G);
-                if (ask > 0) {
-                    const int64_t got = free_to_driver(k, (ask + (int64_t) G - 1) / (int64_t) G, true);
-                    if (got > 0) {
-                        gw_claimed[k] = (uint64_t) got * G;
-                        gw_free_before[k] = fb;
-                        std::fprintf(stderr, "saguaro batch: VRAM giveway: CUDA%d: %zu MiB of VRAM free, under its %lld MiB "
-                                             "line (another process has the card): %lld MiB of expert cache / slot budget given "
-                                             "back to the driver (SAGUARO_VRAM_GIVEWAY, %lld MiB a round at most); the cache "
-                                             "maps %lld of %lld MiB, %lld of %lld slots\n",
-                                     dev, fb >> 20, (long long) (gw_lim.below_bytes >> 20),
-                                     (long long) (got * (int64_t) G >> 20), (long long) (gw_lim.step_bytes >> 20),
-                                     (long long) (v.cache->vmm_range()->mapped_count() * (int64_t) G >> 20),
-                                     (long long) (v.cache->full_bytes() >> 20),
-                                     (long long) (v.lo + (v.cache->slots() - v.top)), (long long) v.cache->slots());
+        // p3-foreign-pressure (MEM-9): one drain of the pressure thread's asks on card k, on the same quiet
+        // settles giveway_step ran on (about once a second, never while a read or a loan holds the card - the
+        // settle's own may_give gate).  A device ask: the Broker's table gives through the compiled ranks (the
+        // card's expert cache, rank 7 - the one mechanism, never retyped); exhausted, the card's pressure stands
+        // and the game wins (D-008): gw_press drops the elastic-idle bar (kept slots park and their slot VRAM
+        // gives too, through the same budget -> driver path), the running conversations' heartbeats carry the
+        // wait (BWAIT game - SCHED-11; BPAUSE cause game arrives with p3-pause-engine's call), and fp_active
+        // makes a growing slot's failed allocation WAIT (slot_grow_or_end), never end the answer (the plan's
+        // item 3; MEM-9 / D-038).  A clear (want == 0): the card is ours again - Broker::regrow(): K/V first,
+        // then experts (D-008) - and the pause's seconds are said (MEM-9: cause, bytes and length in the logs).
+        auto foreign_pressure_step = [&](size_t k) {
+            if (k >= pbrokers.size()) return;
+            std::vector<saguaro::mem::PressureRequest> reqs;
+            {
+                std::lock_guard<std::mutex> lk(fp_mu);
+                for (size_t i = 0; i < fp_q.size();) {
+                    if (!fp_q[i].host && fp_q[i].dev == (int) k) {
+                        reqs.push_back(fp_q[i]);
+                        fp_q.erase(fp_q.begin() + (long) i);
+                    } else {
+                        ++i;
                     }
                 }
             }
-            // the park lever's pressure (eidle_tick reads it): a card under its trigger whose cache has given all
-            // it can - the conversations' slot VRAM is what is left to give
-            gw_press = false;
-            for (size_t q = 0; q < gv.size(); ++q)
-                if (gw_free_last[q] < gw_lim.below_bytes && gv[q].lo <= give_floor) gw_press = true;
+            if (reqs.empty()) return;
+            const strata::core::OnDevice on(eslot_dev(k));
+            size_t short_by = 0;
+            bool cleared = false;
+            for (const auto& r : reqs) {
+                if (r.want == 0) {
+                    cleared = true;
+                    continue;
+                }
+                const size_t given = pbrokers[k]->external_pressure(saguaro::mem::Where::device, eslot_dev(k), r.want);
+                if (given < r.want) short_by += r.want - given;
+            }
+            if (cleared) {
+                pbrokers[k]->regrow();   // (K/V first, then experts - D-008; the card's cache maps its holes back)
+                if (fp_active.exchange(false)) {
+                    const double paused_s = std::chrono::duration<double>(Clock::now() - fp_pause_since).count();
+                    std::fprintf(stderr, "saguaro serve: sched.resume{cause=game,paused_ms=%.0f,note=the card is ours "
+                                         "again: the regrow is K/V first, then experts}\n",
+                                 paused_s * 1000.0);
+                    strata::platform::protocol_printf("INFO foreign_pressure=0 fp_paused_bytes=%llu\n",
+                                                      (unsigned long long) fp_paused_bytes.exchange(0));
+                }
+            }
+            if (short_by == 0) return;
+            // the table gave all it can on this card: the game wins (MEM-9)
+            gw_press = true;
+            if (!fp_active.exchange(true)) fp_pause_since = Clock::now();
+            fp_paused_bytes.fetch_add(short_by);
+            for (size_t b = 0; b < bs.size(); ++b)
+                if (bs[b].active)
+                    strata::platform::protocol_printf("BWAIT %zu %s\n", b, saguaro::mem::kWaitReasonGame);
+            std::fprintf(stderr, "saguaro serve: sched.pause{by=foreign,cause=game,dev=%d,short=%zu,note=the table gave "
+                                 "all it can: the conversations wait (BWAIT game) and decode waits too (fp_active)}\n",
+                         eslot_dev(k), short_by);
+            std::fflush(stderr);
         };
         // VLEND / VRECLAIM pending work (PLAN-qfn-vision-lend review 1): the commands only set this state and go back
         // to the command loop; every settle of card 0 (and the idle tick) runs one step toward it on a quiet CUDA0,
@@ -18753,7 +18760,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             const int64_t low = slots_low_water(k);
             if (!may_give) return;
             vram_floor(k);   // (first: the budget it leaves is what is settled below)
-            giveway_step(k);   // (qe4: the card is being taken - the cache gives the driver in steps, maps back when free)
+            foreign_pressure_step(k);   // (p3-foreign-pressure: the pressure thread's asks on this card - the table gives, exhausted means the game wins)
             if (k == 0) vlen_tick();   // (VLEND / VRECLAIM step toward their target on this quiet settle)
             strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, &made);
             if (fr < low) fr += fresh_room(k, low - fr + 16);
@@ -24251,103 +24258,97 @@ vs.d_skip_usage = gs.d_skip_usage;
         // W2 (PLAN-w2-ram-alert): the last pair the engine told the server about its own RAM share (see the INFO
         // park_pinned_mib line in the tick): only a changed pair reaches the pipe. UINT64_MAX: nothing said yet.
         uint64_t park_pin_said = UINT64_MAX, park_cred_said = UINT64_MAX;
-        // PLAN-bl31: the highest stage whose one-shot action has run since the stage last went below it (a stage
-        // that backed off fires its action again on re-entry); stage 1's hold is level, not one-shot.
-        int rp_applied = 0;
-        // PLAN-bl31 (QEngine survey idea 2, part 2): act on the monitor thread's published stage - cheapest
-        // first, each stage one line.  Stage 1 is level (the hold stands while the stage is 1 or above, and the
-        // cache's own put()/retain() refuse with it); 2, 3 and 4 are one-shot per entry into the stage.  The
-        // expert tier's relief (4) runs under the give-way's own quiet-engine guards - a relief device-syncs and
-        // its grace window covers the CPU lanes - so it waits for a quiet moment instead of stalling a decode.
-        auto ram_pressure_tick = [&]() {
-            if (!rp_on) return;
-            const int stage = rp_stage.load(std::memory_order_acquire);
-            const bool hold = stage >= 1;
-            if (hold != conversations.hold_growth()) {
-                conversations.set_hold_growth(hold);
-                if (hold)
-                    std::fprintf(stderr, "saguaro serve: RAM pressure stage 1: the conversation cache holds its growth "
-                                         "(no new park, no retained K/V) while the host is short of RAM\n");
-            }
-            while (rp_applied < stage) {
-                const int s = rp_applied + 1;
-                rp_applied = s;
-                if (s == 2) {
-                    // 2: the oldest on-disk park leaves RAM - its session file holds it, the next turn restores
-                    // it from disk.  Without a folder nothing is on disk: the stage is refused (the line says so).
-                    if (sdir == nullptr) {
-                        std::fprintf(stderr, "saguaro serve: RAM pressure stage 2 refused: no --session-dir, the parked "
-                                             "conversations are not on disk to drop\n");
+        // p3-foreign-pressure item A (MEM-9): the host-RAM give order - one drain of the pressure thread's
+        // host asks (park_tick runs it about once a second, with or without the conversation cache).  When
+        // MemAvailable (Linux) / the memory guard's available (Mac) drops below the floor, give back in this
+        // order, never refusing and never ending a running answer:
+        //   (1) the expert RAM tier gives way - the table's rank 5 through the Broker (its bytes are re-read
+        //       from disk later: the prompt path reads them from the pack, decode stays alive; the experts the
+        //       setup ranked resident are never given - relieve_ram_floor's floor is the copy's base bytes),
+        //   (2) idle conversations park to disk - the session dir holds them, their RAM goes back,
+        //   (3) a growing conversation's NEW K/V host copy goes to ordinary swappable memory instead of
+        //       pinned - the arena's next chunk stays pageable and stages through the bounce ring (slower,
+        //       alive; qsa_set_host_unpin).
+        // Take back when the pressure ends (the monitor's clear, after its calm stands): the tier's offer grows
+        // it back (rate-limited), new K/V host copies pin again, the parked conversations restore through the
+        // session path on their next turn.  Every step logs one line (mem.host_give) and the pause's cause,
+        // bytes and seconds ride the sched.resume line + the INFO keys /metrics folds (MEM-9).
+        auto foreign_host_tick = [&]() {
+            if (!hbroker) return;
+            std::vector<saguaro::mem::PressureRequest> reqs;
+            {
+                std::lock_guard<std::mutex> lk(fp_mu);
+                for (size_t i = 0; i < fp_q.size();) {
+                    if (fp_q[i].host) {
+                        reqs.push_back(fp_q[i]);
+                        fp_q.erase(fp_q.begin() + (long) i);
                     } else {
-                        const auto entries = strata::core::park::entries_of(conversations, sdir.get(), park_clock());
-                        bool dropped = false;
-                        for (const auto& e : entries) {   // least recently active first
-                            if (!e.on_disk || e.keep || e.paused) continue;
-                            if (conversations.drop(e.serial)) {
-                                std::fprintf(stderr, "saguaro serve: RAM pressure stage 2: dropped the oldest parked "
-                                                     "conversation (%llu tokens, %.0f MiB) - its session file holds it, "
-                                                     "the next turn restores it from disk\n",
-                                             (unsigned long long) e.tokens, (double) e.bytes / 1048576.0);
-                                dropped = true;
-                                break;
-                            }
-                        }
-                        if (!dropped)
-                            std::fprintf(stderr, "saguaro serve: RAM pressure stage 2: no parked conversation is on disk "
-                                                 "yet (a write in flight?): nothing dropped\n");
-                    }
-                } else if (s == 3) {
-                    // 3: the PLE row cache shrinks - its bytes go back to the OS; reads refill it up to the new
-                    // bound (a cache, not the table: the rows it no longer holds are read again).
-                    const uint64_t cap = ple_table.row_cache_rows();
-                    constexpr uint64_t kPLEFloorRows = 65536;   // ~5.6 MiB of IQ4_NL rows: the cache keeps serving, small
-                    if (cap > kPLEFloorRows) {
-                        const uint64_t next = std::max<uint64_t>(kPLEFloorRows, cap / 2);
-                        if (ple_table.shrink_row_cache(next))
-                            std::fprintf(stderr, "saguaro serve: RAM pressure stage 3: the PLE row cache shrinks "
-                                                 "%llu -> %llu rows (about %.0f MiB back to the OS)\n",
-                                         (unsigned long long) cap, (unsigned long long) next,
-                                         (double) (cap - next) * ple_table.row_bytes() / 1048576.0);
-                    } else {
-                        std::fprintf(stderr, "saguaro serve: RAM pressure stage 3: the PLE row cache has nothing to "
-                                             "shrink (--ple-io mmap/ram, no table, or already at the floor)\n");
-                    }
-                } else if (s == 4) {
-                    // 4: return the lent RAM-tier slots - the copy gives back the lend region's experts (the last
-                    // cache slots', kept in RAM at pin time), so the prompt path reads them from the pack again
-                    // (#1389's measured cost: long prompts slower; decode stays alive).  Never the experts the
-                    // setup ranked resident: the floor is the copy's base bytes, and the GPU-registered prefix is
-                    // never unpinned here.  The calm's take-back (P125y 3) re-reads the hottest of them back.
-                    const bool tier_movable = srcp != &arena_src && src.complement_ready();
-                    if (tier_movable && !conc_serving && !in_prompt_read && !share_live && cy_held_n == 0 &&
-                        !adm_active && !pipe_inflight()) {
-                        int64_t cnt = 0;
-                        uint64_t live = 0;
-                        src.resident_expert_stats(cnt, live);
-                        const uint64_t base = src.resident_base_bytes();
-                        const uint64_t lend = live > base ? live - base : 0;
-                        int64_t kn = 0;
-                        const uint64_t got = lend > 0 ? src.relieve_ram_floor(lend, base, &kn, false) : 0;
-                        if (got > 0)
-                            std::fprintf(stderr, "saguaro serve: RAM pressure stage 4: the expert RAM tier returns its "
-                                                 "lent slots: %.2f GiB (%lld experts) given back, the prompt path reads "
-                                                 "them from the pack again until the pressure clears (%.2f GiB of its "
-                                                 "%.2f GiB left)\n",
-                                         (double) got / 1073741824.0, (long long) kn,
-                                         (double) (live > got ? live - got : 0) / 1073741824.0,
-                                         (double) src.tier_target_bytes() / 1073741824.0);
-                        else
-                            std::fprintf(stderr, "saguaro serve: RAM pressure stage 4: the expert RAM tier has no lent "
-                                                 "slots above its resident floor to return (%.2f GiB held, %.2f GiB "
-                                                 "base)\n",
-                                         (double) live / 1073741824.0, (double) base / 1073741824.0);
-                    } else {
-                        rp_applied = s - 1;   // (the engine is not quiet: the next tick retries this stage)
-                        break;
+                        ++i;
                     }
                 }
             }
-            if (stage < rp_applied) rp_applied = stage;   // (a backed-off stage fires its action again on re-entry)
+            for (const auto& r : reqs) {
+                if (r.want == 0) {
+                    // the pressure ended: the take-back (the plan's "Take back when the pressure ends")
+                    hbroker->regrow();                       // (1) reversed: the tier grows back, rate-limited
+                    strata::core::qsa_set_host_unpin(false); // (3) reversed: new K/V host copies pin again
+                    if (fp_host_active.exchange(false)) {
+                        const double paused_s =
+                            std::chrono::duration<double>(Clock::now() - fp_host_since).count();
+                        std::fprintf(stderr, "saguaro serve: sched.resume{cause=memory,paused_ms=%.0f,note=the host "
+                                             "RAM is back: the tier grows rate-limited, new K/V host copies pin again}\n",
+                                     paused_s * 1000.0);
+                        strata::platform::protocol_printf("INFO fp_host=0 fp_host_want_bytes=%llu\n",
+                                                          (unsigned long long) fp_host_want.exchange(0));
+                    }
+                    continue;
+                }
+                if (!fp_host_active.exchange(true)) {
+                    fp_host_since = Clock::now();
+                    strata::platform::protocol_printf("INFO fp_host=1\n");
+                }
+                fp_host_want.store(r.want);
+                size_t want = r.want;
+                // (1) the expert RAM tier gives way - the table's rank 5 through the Broker
+                const size_t gave1 = hbroker->external_pressure(saguaro::mem::Where::host_pinned,
+                                                                saguaro::mem::kNoDevice, want);
+                if (gave1 > 0) {
+                    std::fprintf(stderr, "saguaro serve: mem.host_give{step=expert_ram_tier,bytes=%zu,note=the tier's "
+                                         "coldest experts go back; the prompt path reads them from the pack until the "
+                                         "pressure clears}\n",
+                                 gave1);
+                    want -= gave1;
+                }
+                if (want == 0) continue;
+                // (2) idle conversations park to disk (the session dir holds them); at most two a tick - the
+                // captures device-sync, and the monitor re-asks every second while the pressure stands
+                if (sdir != nullptr || conversations.enabled()) {
+                    size_t parked = 0;
+                    for (size_t b = 0; b < bs.size() && parked < 2; ++b) {
+                        const BSlot& sl = bs[b];
+                        const bool kept = !sl.active && !sl.reading && !sl.partial && sl.cached &&
+                                          (int) b != admit_slot && !adm_queued[b] && !adm_paused[b] &&
+                                          adm_reading != (int) b && adm_stop_of[b] == nullptr;
+                        if (!kept) continue;
+                        if (persist_slot((int) b, false, {}, false, "host RAM pressure gives way (MEM-9)",
+                                         /*ram=*/true, /*light=*/false, /*turn=*/false, /*eidle=*/true, nullptr))
+                            ++parked;
+                    }
+                    if (parked > 0) {
+                        std::fprintf(stderr, "saguaro serve: mem.host_give{step=park_idle_conversations,convs=%zu,note="
+                                             "the idle conversations park to disk; their session files hold them}\n",
+                                     parked);
+                        want = 0;   // (the parks are async: the next sample measures what they gave)
+                    }
+                }
+                if (want == 0) continue;
+                // (3) a growing conversation's NEW K/V host copy: ordinary swappable memory, not pinned
+                if (!strata::core::qsa_host_unpin()) {
+                    strata::core::qsa_set_host_unpin(true);
+                    std::fprintf(stderr, "saguaro serve: mem.host_give{step=kv_host_unpinned,note=new K/V host copies "
+                                         "stay swappable (pageable, bounce-staged) while the host is short}\n");
+                }
+            }
         };
         auto park_tick = [&]() {
             BatchStallPhase _stp(stall_watch, "park tick");   // PLAN-no-hard-stalls: phase marker
@@ -24378,7 +24379,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 ckpt_usage = CkptUsage{};
                 ckpt_usage.hour_at = at;
             }
-            ram_pressure_tick();   // PLAN-bl31: the stage machine runs with or without the conversation cache
+            foreign_host_tick();   // p3-foreign-pressure item A: the host-RAM give order runs with or without the conversation cache
             if (!conversations.enabled()) return;
             namespace pk = strata::core::park;
             namespace gb = strata::core::giveback;
@@ -30190,6 +30191,9 @@ vs.d_skip_usage = gs.d_skip_usage;
         if (slot_takeover_on && !takeover_tick(true)) return 1;
         // 1.2.4-pre: the VramLive beat reads the caches / arena / slot pools the teardown below frees - stop it first.
         strata::program::VramLive::stop();
+        // p3-foreign-pressure: the `pressure` thread samples the cards and the Ledger the teardown frees - stop
+        // it with the beat (its destructor would stop it too; this says it where the other threads stop).
+        fmonitor.stop();
         if (sdir && !exit_save_on) {   // save-tuning (SAGUARO_EXIT_SAVE=0): no exit save - the engine ends
             // without writing the current conversation; what is on disk is what the last turn left.  The stdin
             // reader still lets go of the folder (teardown safety, as below), and the folder's destructor still

@@ -481,6 +481,12 @@ bool qsa_slots_grow_fresh(const QsaState& st, int64_t cells);
 /// ahead of need (ensure_ahead's range shapes, run off the step by qsa_host_arena_ensure below), and the
 /// growth path skips the registration when is_backed says the arena already holds it.
 saguaro::mem::HostArena& host_arena();
+/// p3-foreign-pressure item A step 3 (MEM-9): the host-RAM pressure give order's third step - under host RAM
+/// pressure a growing conversation's NEW K/V host copy goes to ordinary swappable memory instead of pinned (the
+/// arena's next chunk stays pageable and stages through the bounce ring; slower, alive).  The serve loop's
+/// foreign_host_tick drives it from the pressure thread's host ask; the pressure's end pins again.
+void qsa_set_host_unpin(bool on);
+bool qsa_host_unpin();
 /// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the arena's registration for one state's elastic
 /// host copy, OFF the step - keep the arena's adopted ranges registered up to the bytes the copy's next
 /// growth step needs (the plan's watermark), so qsa_host_grow's is_backed check finds the pages already
