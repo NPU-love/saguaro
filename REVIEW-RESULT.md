@@ -1,16 +1,16 @@
-# REVIEW-RESULT.md - p3-binding-probe review (pass 10)
+# REVIEW-RESULT.md - p3-binding-probe review (pass 11)
 
 VERDICT: FIX-FIRST
 
-Review of `git diff edc1808e662446bf343af2cc2e0230237ed56eed..HEAD` (HEAD `55b7a3cd2a`; 13 files, +1197/-2) against
+Review of `git diff edc1808e662446bf343af2cc2e0230237ed56eed..HEAD` (HEAD `697eacd2c4`; 13 files, +1165/-2) against
 `PLAN-p3-binding-probe.md`, `REPORT-p3-binding-probe.md`, the fix rounds' `FIX-REPORT.md` and the manager's
 `PLAN-UPDATE-manager-remap-verdicts.md` (12-17, which re-scopes item 1(b) and says "Reviewers: grade 1(b) against
-THIS text" - honored below). Since the pass-9 review (`b4a843215c`) the only commit is the pass-9 fix round's
-`FIX-REPORT.md` (`55b7a3cd2a`) - **no code changed** (`git diff --stat b4a843215c..HEAD` = FIX-REPORT.md only) - so
+THIS text" - honored below). Since the pass-10 review (`6f4a6e65dd`) the only commit is the pass-10 fix round's
+`FIX-REPORT.md` (`697eacd2c4`) - **no code changed** (`git diff --stat 6f4a6e65dd..HEAD` = FIX-REPORT.md only) - so
 this pass re-verified every load-bearing claim first-hand against the tree and the git history (not from prior
 rounds' memory) and re-ran the plan's test list CPU-only, one test at a time.
 
-The verdict is the brief's binding conformance rule on the same single remaining item as passes 7-9: **PLAN item
+The verdict is the brief's binding conformance rule on the same single remaining item as passes 7-10: **PLAN item
 2(b)** - "move the shared code into a header both use rather than copy it" - is half-done: the shared core
 `runtime/mem/include/saguaro/mem/binding_selftest_core.hpp` exists and is used by the engine's self-test and its CPU
 test, but the bench that must adopt it (`tools/bench/vmm_remap_bench.cu`) **is not in this worktree**. A required
@@ -25,12 +25,13 @@ spelled out in F1. Nothing in the tree since the last review changes that.
   the bench's core (move the shared code into a header both use rather than copy it)". The header exists
   (`binding_selftest_core.hpp:1-17` names the bench as the intended second consumer) but only one consumer uses it
   (`runtime/mem/src/binding_selftest.cpp:13`); the bench does not.
-- Re-verified first-hand this round: `git ls-tree HEAD tools/` lists no `bench` entry; the bench lives only on the
-  unmerged sibling `saguaro/q1-p25-remap-bench` (`git ls-tree saguaro/q1-p25-remap-bench tools/bench/` = `README.md`
-  + `vmm_remap_bench.cu`); the sibling's tools have zero `binding_selftest` references (`git grep -c binding_selftest
-  saguaro/q1-p25-remap-bench -- tools` = no match - adoption has not happened there either); and `REPORT-vmm-remap.md`
-  - the report the verdict rows would be filled from - exists nowhere in the repo's history (`git log --all --
-  '*REPORT-vmm-remap*'` = 0 commits). `ref/P3-BREAKDOWN.md` Q1 (re-read this round) lists p3-binding-probe as
+- Re-verified first-hand this round: `git ls-tree HEAD tools/bench` is empty; the bench lives only on the unmerged
+  sibling `saguaro/q1-p25-remap-bench` (`git ls-tree saguaro/q1-p25-remap-bench tools/bench/` = `README.md` +
+  `vmm_remap_bench.cu`); the sibling's tools have zero `binding_selftest` references (`git grep -c binding_selftest
+  saguaro/q1-p25-remap-bench -- tools` rc 1 = no match - adoption has not happened there either); `git merge-base
+  HEAD saguaro/q1-p25-remap-bench` = `d252157ace`, so "merge P2.5" is a real diverged-branch merge, not a file copy;
+  and `REPORT-vmm-remap.md` - the report the verdict rows would be filled from - exists nowhere in the repo's
+  history (`git log --all -- '*REPORT-vmm-remap*'` = 0 commits). `ref/P3-BREAKDOWN.md` Q1 lists p3-binding-probe as
   waiting on REPORT-vmm-remap.md with Deps = **P2.5** - the plan was dispatched on a base where 2(b)'s second half
   could not be satisfied, and closing it needs the sibling merge or a re-scope, both manager acts. The sibling
   bench's `selftest()` is a richer on-card variant (captured-graph replay, kernel-side checksum, configurable n, the
@@ -65,7 +66,7 @@ Re-verified against the tree this round (not from memory):
 - Probe dormancy: the self-test runs only where `vmm_supported && verdict == ok`
   (`runtime/mem/src/binding_selftest.cpp:41-45`), so while the table is all-Unknown the load does no VMM probing.
 - Metal link fix stands: `binding_selftest.cpp` joins `strata_metal_host` beside `vmm.cpp`
-  (`engines/qfn/metal/CMakeLists.txt:141-142`), resolving within one archive; the probe answers `copy` on Metal via
+  (`engines/qfn/metal/CMakeLists.txt:139-142`), resolving within one archive; the probe answers `copy` on Metal via
   `vmm.cpp`'s no-VMM stubs.
 - CUDA/HIP engine wiring: `binding_selftest.cpp` joins `strata_engine` under its `SAGUARO_ENABLE_CUDA OR
   SAGUARO_ENABLE_HIP` guard beside `vmm.cpp` (`engines/qfn/CMakeLists.txt:1000-1001`).
@@ -74,14 +75,14 @@ Re-verified against the tree this round (not from memory):
 
 - Nothing consumes the chosen binding yet (`generate.cpp:8637-8646` prints the line and discards the result); the
   all-Unknown table never remaps; the self-test is dormant. The only load-path change is the required per-device
-  **stderr** line (`generate.cpp:8642-8644`), so the stdout protocol is untouched. `binding_probe`'s fact-gathering
+  **stderr** line (`generate.cpp:8642-8645`), so the stdout protocol is untouched. `binding_probe`'s fact-gathering
   is read-only (`vmm_available` queries one device attribute under `std::call_once` and caches it - pre-existing
   `vmm.cpp`, unchanged by this diff).
 - No locks added, no nested acquire of a non-reentrant lock, no threads, no stdout interleaving: grep over the diff's
-  added code lines for mutex/lock_guard/thread/atomic/call_once/getenv = no hits (the only `Threads::Threads` is the
-  fake test's link, the house pattern for the fake tests, and the test spawns no thread); every added print in the
-  engine path is `fprintf(stderr, ...)`; the two `printf`s are in the test binaries, not the engine. No new
-  `SAGUARO_*` env (the `SAGUARO_*` names in the diff are build macros and CMake variables, not env reads).
+  added code lines (runtime/ + engines/ + CMakeLists.txt) for mutex/lock_guard/thread/atomic/call_once/getenv/stdout
+  = 0 hits; every added print in the engine path is `fprintf(stderr, ...)`; the `printf`s are in the test binaries,
+  not the engine. No new `SAGUARO_*` env (the `SAGUARO_*` names in the diff are build macros and CMake variables,
+  not env reads).
 
 ### Generated file / repo hygiene
 
@@ -92,10 +93,10 @@ Re-verified against the tree this round (not from memory):
   manager-mandated (PLAN-UPDATE: "checks the table's STRUCTURE ... not specific verdicts"), and the conservative
   property is still pinned, generalized (every Unknown row is checked to land on the documented fallback), so with
   all five rows Unknown the "no backend remaps" property holds under test.
-- No paths outside the repo in code, no secrets: grep over the diff's added lines for `/tmp/`, `/opt/`, `/data/`,
-  `/home/`, password/secret/token/api_key = 4 hits, all in REPORT/FIX-REPORT prose describing the review's own
-  containment rules - zero in code. No new `SAGUARO_*` env.
-- Commits: 25 in range, one per plan step + one per fix round + the reports, named paths, no attribution trailers
+- No paths outside the repo in code, no secrets: grep over the diff's added code lines for `/tmp/`, `/opt/`,
+  `/data/`, `/home/`, password/secret/api_key = 0 hits (the earlier passes' hits were in REPORT/FIX-REPORT prose,
+  not code). No new `SAGUARO_*` env.
+- Commits: 27 in range, one per plan step + one per fix round + the reports, named paths, no attribution trailers
   (`git log --format=%B edc1808e66..HEAD | grep -icE 'Co-Authored-By|Claude-Session|Assisted-by'` = 0). The four
   plan-step commits cited below (`2eba1e8b7a`, `d594673dd0`, `f8407d94f3`, `dd423717c1`) re-verified as ancestors of
   HEAD this round.
@@ -113,8 +114,8 @@ instruction.
 | 1-fallback | otherwise `pointer_table` where the backend has that path, else `copy` (Q11: Metal, Windows) | done - `2eba1e8b7a` (`binding.hpp:124-127`, `:147-164`; pinned `binding_test.cpp:65-70`, `:121-139`) |
 | 2 | 10-iteration map/checksum/unmap self-test in `binding_selftest.cpp`, sharing the bench's core - "a header both use rather than copy it" | half done - self-test + shared core done (`f8407d94f3`, `binding_selftest_core.hpp`); the bench adopting the header is **missing** - the bench is not in this worktree (F1; resolution is the manager's) |
 | 3 | call once per device at QFN load, one line `binding CUDA<n>: ... (why)`; nothing consumes the result yet | done - `dd423717c1` (`generate.cpp:8637-8646`, stderr; `engines/qfn/CMakeLists.txt:1000-1001`) |
-| 3-tests | `choose()` truth table on CPU; the self-test runs on gpu::fake | done - `mem_binding_test` (79 checks OK), `gpu_fake_binding_selftest_test` (10/10 + unpinnable-device fail-fast + probe -> pointer_table, verdict Unknown), both re-run green this round (direct + ctest 2/2) |
-| run list | Run ONLY the new tests + `tools/check_hip_compat.py` | done - re-run this round, one at a time, all CPU: both tests PASS (direct + ctest), `check_hip_compat.py` PASS (rc 0; the `<string>:1 SyntaxWarning` is pre-existing - the tool is untouched by this diff) |
+| 3-tests | `choose()` truth table on CPU; the self-test runs on gpu::fake | done - `mem_binding_test` (79 checks OK), `gpu_fake_binding_selftest_test` (10/10 + unpinnable-device fail-fast + probe -> pointer_table, verdict Unknown), both re-run green this round |
+| run list | Run ONLY the new tests + `tools/check_hip_compat.py` | done - re-run this round, one at a time, all CPU: both tests PASS, `check_hip_compat.py` PASS (rc 0; the `<string>:1 SyntaxWarning` is pre-existing - the tool is untouched by this diff) |
 | report | `REPORT-p3-binding-probe.md` with "Rules checked" (PERF-7, D-025) + the GPU smoke left to the manager (CB1) | done - `REPORT-p3-binding-probe.md` ("Rules checked" section at :101, "GPU work left to the manager (CB1)" at :125) |
 
 The single missing half of item 2 is what makes this FIX-FIRST per the brief's binding rule (a required item left
@@ -126,7 +127,7 @@ deferred is never MERGE / MERGE-WITH-NITS). It is closable only by a manager act
    not compiled on this CPU-only box (the fake-compat compile - the `gpu_fake_binding_selftest_test` build, which
    compiles `binding_selftest.cpp` + `vmm.cpp` against the CUDA-shaped fake API - is a proxy, not a substitute).
 2. The Mac/Metal build+link: `strata_metal_host` now carries `binding_selftest.cpp`
-   (`engines/qfn/metal/CMakeLists.txt:141-142`).
+   (`engines/qfn/metal/CMakeLists.txt:139-142`).
 3. The on-card load-line smoke: `binding CUDA<n>: ...` once per device with the expected binding (today
    `pointer_table` on CUDA/HIP Linux, `copy` on Metal/Windows, every reason naming the Unknown verdict) and the
    self-test NOT running while the table is Unknown; plus the multi-device pin/fail-fast once verdicts land.
@@ -138,13 +139,13 @@ deferred is never MERGE / MERGE-WITH-NITS). It is closable only by a manager act
 
 ## Observations
 
-- O1 (process): this is the tenth review pass. The loop has converged on the one blocker above, which no coder round
-  inside this worktree can close (the plan was dispatched on a base whose binding dependency - P2.5's outputs - did
-  not exist; `ref/P3-BREAKDOWN.md` Q1 said so before dispatch). The coder's and fix rounds' answers are complete and
-  correct, and the tree is in its best achievable state here: since the pass-9 review the only commit is a
-  FIX-REPORT.md, exactly as O1 predicted. Recommendation, unchanged and now firmer: take the manager act (merge P2.5
-  + bench adoption, or re-scope 2(b) with a PLAN-UPDATE) rather than queue another round - a eleventh review of an
-  unchanged tree can only reproduce this verdict.
+- O1 (process): this is the eleventh review pass. The loop has converged on the one blocker above, which no coder
+  round inside this worktree can close (the plan was dispatched on a base whose binding dependency - P2.5's outputs
+  - did not exist; `ref/P3-BREAKDOWN.md` Q1 said so before dispatch). The coder's and fix rounds' answers are
+  complete and correct, and the tree is in its best achievable state here: since the pass-10 review the only commit
+  is a FIX-REPORT.md, exactly as O1 predicted. Recommendation, unchanged and firmer than ever: take the manager act
+  (merge P2.5 + bench adoption, or re-scope 2(b) with a PLAN-UPDATE) rather than queue another round - a twelfth
+  review of an unchanged tree can only reproduce this verdict.
 - O2: when the manager fills the table after CB0, the fake test's pin at `binding_selftest_fake_test.cpp:83-96` must
   be updated in the same commit (per F1's resolution item 4).
 
