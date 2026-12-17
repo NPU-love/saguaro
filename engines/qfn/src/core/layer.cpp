@@ -1235,6 +1235,7 @@ uint64_t host_prefix_reregister_locked(HostPool& p, int64_t pages, bool& ok, boo
     host_apply(p, p.d.data());
     done(true);
     ok = true;
+    host_arena_sync(p);   // (p3-host-arena: the cycle's re-registration is the range's new prefix)
     if (announce)
         std::fprintf(stderr, "saguaro: KV streaming: the host copy backs %lld cells now (%.2f GiB pinned for K/V in "
                              "all, %lld ms)\n", (long long) (pages * p.page_size),
