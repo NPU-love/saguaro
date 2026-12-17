@@ -1,73 +1,110 @@
-# REVIEW-RESULT.md - re-review of `git diff edc1808e662446bf343af2cc2e0230237ed56eed..HEAD` (11 commits: 426b0bd341 the schema + generator + generated codecs, 7d4e4436ad the tests + fuzz, 67a85fbf19 the generator's "bin" fix, 402b4c431f the report, 707b2a5b25 the first review, ee6ae56e20/d007da8713/775f627417/38a16d7649/dec03c91d7 the fix pass on it, 961cdf448a FIX-REPORT.md) against PLAN-p5-wire-schema.md / REPORT-p5-wire-schema.md / FIX-REPORT.md
+# REVIEW-RESULT - git diff 39c27c37a5..HEAD (5 commits) vs PLAN-p5-handshake.md / REPORT-p5-handshake.md
 
-Verdict: MERGE-WITH-NITS - the plan is fully delivered and the fix pass on the first review's FIX-FIRST (F1/F2) plus nits N1/N3/N4 is verified correct; every plan item below is done with a commit, none is deferred by the coder, and the fix pass changed nothing that regressed: --check is green at HEAD (44 messages, sha256:0970503b...), serve.test_wire_codec is 11 OK, tools.test_wire_cpp_codec is 1 OK on the host compiler, the fuzz is clean at seeds 1 and 42 x 20000 (2687/2732 decoded - FIX-REPORT's numbers exactly), and all five runs reproduce here. The three open nits (N2's codec failure-contract divergence, N5's mid-history blemish, N6's C++ coverage breadth) are reviewer-side items, not plan items: N2 was raised by the first review with an explicit "align them or document the divergence then", and FIX-REPORT.md:62-71 documents it - the plan itself never required cross-codec agreement, so its carry-over does not block the merge; the manager should keep N2 on the P5 items 2-3 list. Everything else checks out: F1 (`stat.vram_hit`, wire/schema.toml:794) and F2 (`done.paused_layer/paused_chunk/paused_at`, wire/schema.toml:502-512) are in the schema and both regenerated codecs, in true line order, with the evidence citations re-verified against generate.cpp:16816-16819 and :28904-28906/:29133-29141, qfn_engine.py:1729-1735 and server.py:6655/:6692/:7810-7815; N1's `cn()` bound (tools/wire/gen.py:990), N3's `bin`-collision validator (tools/wire/gen.py:126-128, pinned by serve/test_wire_codec.py:191-196) and N4's corrected gen/geni line notes (wire/schema.toml:88/:108, checked against server.py:2590-2594, qfn_engine.py:3095, generate.cpp:25246/:25293) all landed as described; feature-OFF is byte-identical (14 added files, 0 modified, 0 removed; serve/qfn_engine.py, serve/server.py and engines/ have 0-line diffs; nothing imports serve.wire outside the tests, the fuzz and the generator); no test weakened (the only test change ADDS a case); no locks, no threads, no stdout writes to any runtime path added; no secrets, no outside-repo paths; the generated files carry no hand-edited side (--check proves byte-equality with the generator's output at HEAD, and serve/qfn_engine.py - never hand-editable - is untouched).
+Verdict: MERGE-WITH-NITS
 
-Rules checked: VER-6 (this review's own duty: the conformance table below and this line; SPEC VER-6 is ref/SPEC-saguaro.md:293), VER-3 (no existing test touched or weakened - the whole diff is added files, 0 removed lines, nothing changed from "answered" to "refused/fails"), BLD-1 (touched in anticipation only: the codecs are generated and --check-gated, but no build consumes them yet - build-time generation and the CMake wiring belong to P5's switchover items, per the report's own scoping), D-006 (ref/DECISIONS.md:20 - one schema, generated C++ and Python codecs, raw int32 tokens, framing transport-independent; the startup handshake is correctly left to P5 item 2). The brief's plans/arch-next/SPEC-saguaro.md path does not exist in this worktree; the spec is ref/SPEC-saguaro.md. The plan's "ref/SPEC-saguaro.md (WIRE-* rules)" names rule ids that do not exist there (grep finds no WIRE- rule in ref/SPEC-saguaro.md or any ref/*.md); the rules above are the ones actually touched. tools/review_lint.py is present in this tree and was run on this file (result at the end).
+Every PLAN-required item is done with a commit, none deferred; no test weakened (serve/test_wire_codec.py
+and tools/test_wire_cpp_codec.py are untouched - the 46-message round trip picks hello/hello_ack up
+automatically). Three nits below, all disclosed or cosmetic; none blocks the merge.
 
-## Plan conformance
+## What was verified
 
-PLAN-p5-wire-schema.md is a single paragraph (no numbered items) and names no PLAN-UPDATE or RCA as binding; its required deliverables, each checked against the tree and by a run:
-
-| # | Plan item | Status |
-|---|---|---|
-| 1 | wire/schema.toml as the one source of every engine<->server message the interim line protocol carries today, listed from the current code (qfn_engine.py's line parser + the engine's protocol_out writers) | done (426b0bd341 the 44-message schema; ee6ae56e20 adds stat.vram_hit, d007da8713 adds done's paused_*, dec03c91d7 corrects the gen/geni notes - the first review's F1/F2/N4, re-verified here against the writers/parsers; 44 = 2 TOKEN frames + 11 commands + 31 events, kinds unique, all cited writers and parsers resolve) |
-| 2 | a generator (tools/wire/gen.py) emitting the C++ header (runtime/wire/) and the Python module (serve/wire/) | done (426b0bd341: runtime/wire/wire_gen.{hpp,cpp} + serve/wire/{__init__,wire_gen}.py + docs/WIRE.md; 67a85fbf19 the "bin" fix, 775f627417 the cn() bound, 38a16d7649 the bin-collision rule) |
-| 3 | binary TOKEN frames | done (426b0bd341; kinds 1-2, fixed binary header {u32 req, u16 n, u16 flags} + n x i32, batch_token's slot in flags; layout pinned byte-for-byte in both test halves) |
-| 4 | a --check mode for CI (generated files up to date) | done (426b0bd341; re-run here: rc 0, 44 messages, sha256:0970503b... - FIX-REPORT's hash; also run as a test in serve.test_wire_codec) |
-| 5 | round-trip tests in both languages | done (7d4e4436ad; serve.test_wire_codec 11 OK and tools.test_wire_cpp_codec 1 OK, both re-run here; the C++ half is representative, not all 44 - N6) |
-| 6 | a decoder fuzz entry point (tools/wire/fuzz_decode.py, CPU) | done (7d4e4436ad; re-run here: seeds 1 and 42 x 20000 clean, 2687 / 2732 decoded - FIX-REPORT's numbers exactly) |
-| 7 | "Nothing switches to it yet" | done (verified: all 14 files added, 0 modified, 0 removed; serve/qfn_engine.py, serve/server.py and engines/ 0-line diffs; no CMake/engine change; nothing imports serve.wire outside the tests, the fuzz and the generator - grep) |
-| 8 | REPORT-p5-wire-schema.md | done (402b4c431f) |
-| 9 | "Rules checked" in the report | done (REPORT-p5-wire-schema.md:100-112 - the process rules; the SPEC rule ids are this review's duty, VER-6a) |
-| 10 | No GPU | done (the job is CPU-side code; the C++ test builds with the host compiler only; nothing engine/GPU was built or run by the coder, the fix pass, or this review) |
-
-No plan-required item is deferred by the coder. The fix pass's N2 deferral (FIX-REPORT.md:62-71) is a carry-over of a first-review nit, not of a plan item - see the nits below; the plan's own words ("round-trip tests in both languages, a decoder fuzz entry point") are met without it.
-
-## The fix pass, verified finding by finding
-
-- **F1 - FIXED, verified.** wire/schema.toml:794 types `vram_hit` as an optional f64 in line order between `ms_tok` and `ram_fetch`; the STAT writer emits `vram_hit=%.4f ` there whenever `vhit >= 0` (engines/qfn/src/program/generate.cpp:16814-16819); both codecs carry it (serve/wire/wire_gen.py:417; runtime/wire/wire_gen.hpp:412, .cpp:1742-1743 encode / :1778-1781 decode); the consumers the note names read it (serve/server.py:6655 tier series, :6692 PROM_STAT gauge). The round-trip tests pick it up automatically (samples build from MESSAGES, serve/test_wire_codec.py:38-52).
-- **F2 - FIXED, verified.** wire/schema.toml:502-512 types `paused_layer`/`paused_chunk`/`paused_at` as optional i64s after `experts_streamed` - the true line order, since the DONE format appends `lp_note` as the last `%s` (generate.cpp:29133-29141; lp_note built at :28904-28906); _parse_done parses exactly those three keys (serve/qfn_engine.py:1729-1735); the cancel response names the pause position from them (serve/server.py:7810-7815). Both codecs carry the three (serve/wire/wire_gen.py:285-287; runtime/wire/wire_gen.hpp:280-282, .cpp:1088-1095 / :1216-1233).
-- **N1 - FIXED, verified.** tools/wire/gen.py:990 now emits the tokens-decode loop bound as `m.{cn(n)}.size()`, matching the resize (:989) and the store (:993); the generated codecs are unchanged today (the only tokens fields are named `tokens`, not a C++ keyword) and --check stayed green.
-- **N3 - FIXED, verified.** tools/wire/gen.py:126-128 rejects a field named `bin` on a tokens-carrying message; pinned by serve/test_wire_codec.py:191-196 (a SchemaError case added inside test_schema_rules_are_enforced - the test gained a case, none weakened; the module's 11 tests pass with it).
-- **N4 - FIXED, verified.** wire/schema.toml:88/:108 now read `GEN <max_new> [k=v ...] <id,id,...>` / `GENI <max_new> [k=v ...] <file> <id,id,...>` with the keys between max_new and the ids/file, citing server.py:2590-2594, qfn_engine.py:3095 and generate.cpp:25246/:25293 - all four resolve and say what the notes claim (the server builds the head with the keys and appends the ids; the engine's GENI parse takes the file as the first token without an `=`).
-- **N2, N5, N6 - not fixed by the coder, each disclosed in FIX-REPORT.md with a reason; re-assessed here and kept as nits** (below). The forward discipline N5 asked for holds: every regeneration commit (ee6ae56e20, d007da8713, dec03c91d7) carries schema + both codecs + docs/WIRE.md in one commit, and 38a16d7649's validator change needs no regeneration (the emitted output is unchanged - verified: --check green before and after).
+- **Correctness.** The two schema messages (wire/schema.toml:87-140: `hello` kind 3 engine->server with
+  proto/schema_hash/family/version/build_stamp/caps; `hello_ack` kind 4 server->engine with
+  proto/schema_hash/settings) match the plan's two stages and ARCH-saguaro.md section 1's "Handshake"
+  ("the first frames are `hello` both ways"; a proto/schema_hash mismatch stops the load with both
+  values, ERR-12). Kinds 3-4 are new - no collision with the 1-2 token / 20-30 command / 40+ event bands
+  (all 46 kinds listed, none reused). The Python library (serve/wire/handshake.py) and the C++ library
+  (runtime/wire/handshake.hpp:39-53, handshake.cpp) mirror each other entry for entry; the mismatch
+  refusals carry both values on one line in both languages (handshake.py:65-70/:78-83,
+  handshake.cpp:35-42/:53-60), and the side labels are right in both directions (the checker names the
+  peer's value as "engine" when it is the server checking, and vice versa). `_decode_wanting`
+  (handshake.py:87-97) converts every decode failure and every foreign kind into HandshakeError - one
+  line, no other exception type - and `frame[4]` is only read after a successful decode, so it cannot
+  index out of range. The C++ `expect_refusal` (runtime/wire/tests/wire_handshake_test.cpp:129-146)
+  catches handshake_error before wire_error and fails on a bare wire_error or an acceptance - the right
+  order for the subclass.
+- **Feature OFF byte-identical.** 0-line diff on serve/qfn_engine.py, serve/server.py and engines/
+  (verified by `git diff --stat` over the range); the only touched live-adjacent files are the generated
+  wire artifacts and docs. Nothing outside the tests, the fuzzer and the generator imports serve.wire or
+  links runtime/wire (grep over serve/, runtime/, tools/, engines/); no CMake target references the new
+  libraries, so no build path changes. The new code has no locks, no threads and no stdout writes
+  (grep clean); the C++ test binary's printf is a standalone test process, not engine code - no
+  interleaving surface.
+- **Generated files only via source + generator.** wire/schema.toml is the only hand-edited source;
+  runtime/wire/wire_gen.{hpp,cpp}, serve/wire/wire_gen.py, serve/wire/__init__.py and docs/WIRE.md are
+  regenerated (new hash sha256:2c352d63... in both codecs, wire_gen.hpp:27, wire_gen.py:24) and
+  `python3 tools/wire/gen.py --check` is green at HEAD (46 messages) - the check compares every emitted
+  file byte for byte (gen.py:1145-1170). The two handshake libraries are hand-written by design (logic
+  over the generated codec, not codec) and carry house doc headers naming the plan and D-006.
+  tools/wire/gen.py's diff is doc-text only (no new emit rules).
+- **Tests exercise the change.** Python: serve/test_wire_handshake.py drives both stages over a real
+  os.pipe() pair byte for byte (11 tests: exchange, empty caps/settings, the ack's JSON header from
+  offset 5 - the pre-commit NUL-prefix bug the report describes is indeed fixed at :123 - both sides'
+  proto and schema_hash refusals one-line-with-both-values, non-crossing, foreign gen/token frames,
+  truncated/broken frames). C++: runtime/wire/tests/wire_handshake_test.cpp does the same over pipe(2)
+  (_pipe on Windows), built with the host compiler only
+  (-std=c++17 -Wall -Wextra -Werror, tools/test_wire_cpp_handshake.py:39-42; its temp dir is under
+  ROOT/scratch - inside the repo). The fuzz entry point (tools/wire/fuzz_decode.py:104-115, :126-129)
+  now drives every decoded hello/hello_ack through the library's check entries and carries the
+  library's own frames in the corpus, so the accept path is exercised beside the refusal path.
+- **No outside-repo paths, no secrets.** Grep over all new/changed files: no absolute /data, /tmp or
+  /opt paths, no credentials.
+- **All seven test runs reproduce the report exactly, CPU only, one at a time:** gen.py --check rc 0
+  (46 messages, sha256:2c352d63...); serve.test_wire_codec 11 OK; tools.test_wire_cpp_codec 1 OK;
+  serve.test_wire_handshake 11 OK; tools.test_wire_cpp_handshake 1 OK (host c++ -Werror); fuzz seed 1 x
+  20000 clean at 2715 decoded; fuzz seed 42 x 20000 clean at 2739 decoded. No GPU, no engine build, no
+  nvidia-smi anywhere in the runs.
 
 ## Findings by severity
 
-### Blocking
+### Nits (non-blocking)
 
-None.
+- **N1 - "first frame" wording in the stage-2 refusals.** serve/wire/handshake.py:93 and :95 say "the
+  first frame is ... not decodable / is 'X' ..." even when called as check_hello_ack, where the frame is
+  the SECOND frame of the exchange; runtime/wire/handshake.cpp:33 and :51 say "the first frame is not a
+  hello_ack" the same way. Cosmetic - the line stays one line and the contract holds - but at the P5
+  item 3 wiring the stage-2 message should say "second frame" (or the helper take a stage name).
+- **N2 - the fuzz handshake extension checks the exception type, not the answer.** tools/wire/
+  fuzz_decode.py:104-115 asserts the check entry "returns or raises WireError", but a checker that
+  returned a wrong dict would still pass; the docstring's "never a wrong answer" is only as strong as
+  the library's pass-through (handshake.py returns the decoded object unchanged, so the risk is nil
+  today). Worth pinning the returned fields against the frame when the wiring review touches this.
+- **N3 - the refusal-line flavour divergence between the languages** (Python names the arriving message
+  kind; C++ wraps the generated decoder's line because it has no kind->name registry) - disclosed in the
+  report's Open questions as extending item 1's N2. Agree with deferring the alignment to the wiring
+  review, where the registry question resolves anyway.
 
-### Nits (carried over from the first review, disclosed in FIX-REPORT.md; none blocks the merge, all belong on the P5 items 2-3 list or in the record)
+## Plan conformance
 
-**N2 - the two codecs still disagree on the failure contract (Python strict, C++ lenient); latent, disclosed, to align before P5 wires both ends.** Re-verified still present at HEAD, exactly as first described: frame cap - Python's encode raises over MAX_FRAME (serve/wire/wire_gen.py:624-625; the generator enforces it on decode too, :642) while C++'s finish_frame (runtime/wire/wire_gen.cpp, emitted from tools/wire/gen.py:503-514) has no kMaxFrame check - only split_frame enforces it, on decode (runtime/wire/wire_gen.cpp:2218); integer ranges - Python's decode raises "out of range" (serve/wire/wire_gen.py:540-544) while C++'s decode assigns jnum's int64_t straight into the narrower field (e.g. Bgen.slot, runtime/wire/wire_gen.cpp:515); partial token payloads - Python raises "not whole i32 tokens" (serve/wire/wire_gen.py:631) while C++ silently truncates (`h.payload.size() / 4`, runtime/wire/wire_gen.cpp:420/:477/:534/:598); lone surrogates in a str field - Python's encode raises UnicodeEncodeError, not WireError (first review verified; relevant because geni.file/bgeni.file are filesystem paths), C++ passes the bytes through. FIX-REPORT.md:62-71 records what each side should grow when items 2-3 wire both ends; nothing talks over the wire yet, so nothing can trip any of it today. The plan does not require cross-codec agreement, so the deferral does not gate this merge - but the manager should hold the fix pass to it at the P5 wiring review.
+The plan (PLAN-p5-handshake.md) names no PLAN-UPDATE or RCA; its binding references are ref/DECISIONS.md
+D-006, ref/ARCH-saguaro.md section 1 ("Handshake", Wire 3), ref/PLAN-migration.md P5 item 2 and
+docs/design/arch14/D-handshake.md (built on, not a step list). Every requirement, with its commit:
 
-**N5 - the "bin" fix's mid-history blemish stands (history hygiene, not a tree defect).** 7d4e4436ad hand-fixed the generated serve/wire/wire_gen.py (the diff shows the 4-line change) while tools/wire/gen.py still carried the bug, so --check would have been red at that commit despite the message's "--check green"; 67a85fbf19 then fixed the generator. The end state is consistent - re-verified: gen.py --check rc 0 at HEAD, and every commit since carries its generator and regenerated codecs together. Repairing the two middle commits would mean rewriting published history; FIX-REPORT.md:73-78's reason to leave it is sound.
+| # | requirement (plan's words) | status |
+|---|---|---|
+| 1 | two-stage handshake on the new wire schema: stage 1 the engine announces its schema version + capabilities; stage 2 the server sends the settings it resolved | done (1939239b7d - wire/schema.toml:87-140, hello kind 3 / hello_ack kind 4; D-006's addition, the only messages no line protocol carries) |
+| 2 | either side refuses a version mismatch with one clear line | done (d3b26536bb - serve/wire/handshake.py:59-84; 46f0518f93 - runtime/wire/handshake.cpp:28-62; one line carrying both values, ERR-12; HandshakeError/handshake_error are WireError/wire_error subclasses, pinned by the tests in both languages) |
+| 3 | a library in both languages (runtime/wire, serve/wire) | done (d3b26536bb - serve/wire/handshake.py; 46f0518f93 - runtime/wire/handshake.hpp/.cpp, entry for entry) |
+| 4 | tests on a pipe pair | done (d3b26536bb - serve/test_wire_handshake.py over os.pipe(), 11 OK; 46f0518f93 - runtime/wire/tests/wire_handshake_test.cpp over pipe(2)/_pipe, run by tools/test_wire_cpp_handshake.py with the host compiler, 1 OK) |
+| 5 | the fuzz entry point extended | done (a40768b964 - tools/wire/fuzz_decode.py drives the check entries and carries the library's frames; seeds 1/42 x 20000 clean, 2715/2739 decoded, reproduced here) |
+| 6 | not wired into the live engine yet (P5) | done and verified (0-line diff on serve/server.py, serve/qfn_engine.py, engines/; no importer outside tests/fuzz/generator; the --handshake argv flag and CMake target are item 3's EngineClient wiring, as the report states) |
+| 7 | REPORT-p5-handshake.md with "Rules checked" | done (a431df9876, committed; the report's Rules checked section and test table both reproduce exactly) |
+| 8 | CPU only, no GPU | done (every run in this review and the report's is CPU: host compiler only, no engine, no card) |
+| 9 | regenerated codecs stay pure (schema's own rule: no hand-edited side) | done (1939239b7d + 46f0518f93 - all downstream files emitted by tools/wire/gen.py; --check green at HEAD, 46 messages, sha256:2c352d63...) |
 
-**N6 - the C++ round-trip is representative, not all 44.** runtime/wire/tests/wire_gen_test.cpp covers ~20 structs (every shape and type, and the widened Done compiles in the test - the module passes at -Werror) while serve/test_wire_codec.py round-trips all 44 with optionals in and out. The plan's "round-trip tests in both languages" is met; extending the C++ half to all 44 is new coverage for P5's wiring items, not a fix of anything wrong.
+D-006's own test list ("replay both sides, decoder fuzz, schema-version check"): the schema-version check
+is this job (item 2 above) and the decoder fuzz is extended here; the recorded-session replay is
+PLAN-migration.md P5 item 9's, not this plan's. The report's disclosed non-items (no --handshake argv
+flag, no CMake target for runtime/wire, spec.lock untouched - the wire/handshake rules are not tracked
+there, and WIRE-* rule ids do not exist in ref/) match the plan's own scope line and item 1's precedent;
+BLD-1's build-time generation comes with the wiring, as the report says.
 
-## What was verified (against the tree and by a run, not from the reports' memory)
+Rules checked: ERR-12 (the mismatch refusal - implemented and pinned in both languages), VER-3 (no spec
+lock change, no test outcome weakened: the two regression modules are byte-untouched and the round-trip
+coverage grew), VER-6 (this review); D-006 as the decision. The brief's plans/arch-next/SPEC-saguaro.md
+path is absent (ref/SPEC-saguaro.md is the spec, as in the previous review) and the plan's WIRE-* rule
+ids do not exist in ref/ (0 matches). tools/review_lint.py run on this file: OK.
 
-- Message-set completeness, re-checked independently: every protocol_printf prefix in engines/qfn resolves - only generate.cpp writes the protocol (273 protocol_printf call sites; protocol_out is the fd transport, generate.cpp:31). The 44 schema messages = 2 TOKEN frames (kinds 1-2; the T/BT writers at generate.cpp:19165/:19170/:19263/:28730) + 11 server->engine commands (the writers at server.py:2590-2594 GEN/GENI, :12409/:12414 VLEND/VRECLAIM, :2018/:3039 QUIT) + 31 engine->server events; the `VRAM dev=`/`VRAM reserve_mib=` lines are the schema's vram_report (kind 63, kv map - wire/schema.toml:900-907, writers generate.cpp:16067/:16390/:16603), HMEM/KMEM are generate.cpp:17320/:17327, and the `strata`/`pre graphs`/`GPU floor`/`routed experts`/`prompt` lines are bench/CLI diagnostics, not line-protocol messages. The server side's parser dispatch (qfn_engine.py's _pump/_control/_ready_pump startswith branches, SLOT_LINES at :710) covers the same set; kinds are unique (validator-enforced, tools/wire/gen.py:103-106) and 44 messages parse clean.
-- Framing matches ARCH "Wire 3" (ref/ARCH-saguaro.md:79-88): u32 length | u8 kind | header | optional payload, little-endian, length counting the bytes after the length field (both codecs); the TOKEN kinds' fixed binary header with len == 9 + 4n enforced on decode in both (split_frame, runtime/wire/wire_gen.cpp:2215-2239; serve/wire/wire_gen.py:650-657); NUL-terminated JSON headers with "bin" as the payload count, and neither encoder can put a raw NUL in the header (Python's json escapes control chars; C++'s dump escapes everything < 0x20, runtime/wire/wire_gen.cpp:235-256); loud failure, no resynchronisation. The schema's sha256 (0970503b...) and proto 3 are embedded in both codecs for the item 2 handshake (ERR-12).
-- Feature OFF, byte-identical: `git diff --name-status` over the range is 14 A (added) files, 0 modified, 0 removed; serve/qfn_engine.py, serve/server.py and engines/ have 0-line diffs; nothing outside the tests, the fuzz and the generator imports serve.wire (the serve/test_new_engines_ui.py hits are the unrelated src/*/..._serve_wire.hpp headers); no CMakeLists or engine source touched; every existing code path is untouched.
-- Generated-file discipline: serve/qfn_engine.py untouched (the standing rule - never hand-edited; the generator never emits it); all generated files carry the GENERATED header and --check is green at HEAD (re-run, rc 0), so every generated file is byte-identical to what tools/wire/gen.py gives from wire/schema.toml - no hand-edited side.
-- Tests really exercise the change: serve/test_wire_codec.py builds samples from MESSAGES (all 44, optionals in and out, byte-identical re-encode) so the new vram_hit/paused_* fields round-trip automatically; the C++ test builds the widened codec at -Wall -Wextra -Werror and passes; the fuzzer mutates a corpus of every message's frames and pins decode-either-returns-or-raises-WireError plus re-encode idempotence; the first review's F1/F2 would have been caught by neither test (they test the codec, not the schema's completeness) - which is why the writers/parsers cross-check above is the load-bearing one.
-- No secrets, no paths outside the repo: scanned the full diff - the only /data, /tmp, /opt, /home strings are the review/report prose quoting paths, never code; the fuzz writes its reproducers under scratch/ only on failure (tools/wire/fuzz_decode.py:113-114, gitignored at .gitignore:22); the C++ test driver builds inside a TemporaryDirectory under scratch/ (tools/test_wire_cpp_codec.py:30-33).
-- Locks / threads / stdout interleaving: the diff adds no lock, no thread, and no stdout write to any runtime path - it is a schema, a generator, two codecs, tests, a fuzz and docs; gen.py prints only when run as a tool, the test driver captures subprocess output, the fuzz is single-threaded and prints once at the end. The engine's protocol stdout is untouched.
-- No test weakened: 0 removed lines in the whole diff; no existing test file touched; nothing changed from "answered" to "refused/fails"; the one test change (38a16d7649) ADDS a SchemaError case.
-- Commits: 11 in the range, named paths only; no Co-Authored-By / Claude-Session / Assisted-by lines in any commit body (checked); the report and review files were force-added past the shared info/exclude (the house way; the files are tracked per git ls-files).
-
-## What I ran (CPU only, one at a time; nothing GPU, no engine, no nvidia-smi)
-
-- `python3 tools/wire/gen.py --check` - rc 0, "44 messages, sha256:0970503b6dddc2a28b03fd2ebc378c54ba59e692786fc107514f345a47dfa5ae" (FIX-REPORT's hash, reproduced).
-- `python3 -m unittest serve.test_wire_codec -v` - 11 tests OK (the fix pass's 11, reproduced; the new-field round-trips and the bin case included).
-- `python3 -m unittest tools.test_wire_cpp_codec -v` - 1 test OK: host `c++ -std=c++17 -Wall -Wextra -Werror` builds runtime/wire/tests/wire_gen_test.cpp against the regenerated codec and it passes (the widened Done included).
-- `python3 tools/wire/fuzz_decode.py --seed 1 --iterations 20000` - clean, 2687 inputs decoded (FIX-REPORT's number, exactly).
-- `python3 tools/wire/fuzz_decode.py --seed 42 --iterations 20000` - clean, 2732 inputs decoded (FIX-REPORT's number, exactly).
-- Probes: the writer/parser cross-checks above; the N2 divergences re-verified at HEAD (the line numbers in the nit); the 7d4e4436ad/67a85fbf19 hand-fix/generator split confirmed in the history; the scratch/ ignore check. Output under scratch/ (gitignored).
-- `python3 tools/review_lint.py REVIEW-RESULT.md` - OK (exit 0; run on this file after writing it, the lint is CPU-only and reads this one file).
-
-## GPU work owed to the manager
-
-None from this job and none from this review: the wire is CPU-side code (a schema, a generator, two codecs, tests, a fuzz, docs) and nothing here compiles or runs engine code - the plan says "No GPU" and both reports keep it. When P5's later items (2-3: the handshake, EngineClient) wire the codecs into the engine and the server, the engine-side CUDA + HIP builds of whatever they touch belong to the manager, as usual. N2's alignment work (whatever it changes in the C++ codec and the tests) will likewise bring engine-side builds with it at that point.
+GPU work owed to the manager: none from this job - CPU-side code only, every check above ran on the
+CPU. When P5 item 3 wires the codecs in, the engine-side builds (CUDA + HIP) of whatever they touch are
+the manager's, as usual.
