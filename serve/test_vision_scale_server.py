@@ -71,6 +71,12 @@ class ScalingBound(unittest.TestCase):
         w, h = VS.scaled_size(4000, 3000, 1000 * 1000)
         self.assertLessEqual(w * h, 1000 * 1000)
 
+    def test_a_grid_larger_than_the_budget_keeps_the_budget(self):
+        """N5: an absurdly small budget where one grid cell alone is over it - no snapped size fits, so the bound
+        wins over the snap (the walk used to end at grid x grid, past the budget)."""
+        w, h = VS.scaled_size(1000, 1000, 100, grid=28)      # 28*28 = 784 > 100: no snapped size fits
+        self.assertLessEqual(w * h, 100)
+
 
 class VisionScalesToTower(unittest.TestCase):
     """The Qwen4/QFN tower's encoder (serve/server.py Vision) scales every picture to the tower maximum before the

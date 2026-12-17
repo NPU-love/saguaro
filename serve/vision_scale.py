@@ -57,6 +57,10 @@ def scaled_size(width: int, height: int, max_pixels: int, grid: int | None = Non
                 w = max(grid, w - grid)
             else:
                 h = max(grid, h - grid)
+        if w * h > max_pixels:
+            # the grid cell alone is over the budget (an absurdly small one): no snapped size fits - keep the
+            # budget exact and give up the grid snap (the bound is the point, the snap is a convenience)
+            w, h = width * beta, height * beta
     return int(w), int(h)
 
 
