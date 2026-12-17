@@ -26,11 +26,15 @@
 // to re-anchor it with a measurement on the card host.
 //
 // Build (the CMake seat is the Release-only step_overhead target):
-//   c++ -std=c++20 -O2 -DNDEBUG -Wall -Wextra -Werror -pthread
+//   c++ -std=c++20 -O2 -DNDEBUG -Wall -Wextra -Werror -pthread -DSAGUARO_MEM_LEDGER_TEST_HOOKS=1
 //       -Iinclude -Isrc/gpu/fake -Iruntime/mem/include -Iruntime/conv/include -Iruntime/sched/include
 //       tests/perf/step_overhead.cpp src/gpu/fake/gpu_fake.cpp -o step_overhead
 //
 // No GPU, no CUDA toolkit, no engine (the gpu_fake_test pattern).
+
+#ifndef SAGUARO_MEM_LEDGER_TEST_HOOKS
+#error "step_overhead must be built with -DSAGUARO_MEM_LEDGER_TEST_HOOKS=1 - the ledger mutex hook is the item 2 assertion"
+#endif
 
 #include "gpu_fake.hpp"
 
@@ -105,6 +109,65 @@ static double calibrate_us() {
     return to_us(t1 - t0);
 }
 
+// ---- the fake backend counter (step 2: no allocation in steady state) ------------------------------
+
+// The Ledger's backend for this run: every allocation call is counted, so the run can prove the
+// steady-state step path allocates nothing (PERF-9: "no ledger lock and no device sync in steady
+// state"; the ledger's mutex has its own hook, SAGUARO_MEM_LEDGER_TEST_HOOKS, in ledger.hpp).
+class CountingBackend : public sm::Backend {
+public:
+    sm::BackendError alloc_device(int dev, size_t bytes, void** ptr) override {
+        (void)dev;
+        ++allocs_;
+        *ptr = alloc_raw(bytes);
+        return *ptr != nullptr ? sm::BackendError::ok : sm::BackendError::out_of_memory;
+    }
+    sm::BackendError free_device(void* ptr) override {
+        std::free(ptr);
+        return sm::BackendError::ok;
+    }
+    sm::BackendError alloc_host(size_t bytes, bool pinned, void** ptr) override {
+        (void)pinned;
+        ++allocs_;
+        *ptr = alloc_raw(bytes);
+        return *ptr != nullptr ? sm::BackendError::ok : sm::BackendError::out_of_memory;
+    }
+    sm::BackendError free_host(void* ptr) override {
+        std::free(ptr);
+        return sm::BackendError::ok;
+    }
+    sm::BackendError register_host(void* ptr, size_t bytes) override {
+        (void)ptr;
+        (void)bytes;
+        ++regs_;
+        return sm::BackendError::ok;
+    }
+    sm::BackendError unregister_host(void* ptr) override {
+        (void)ptr;
+        return sm::BackendError::ok;
+    }
+    sm::BackendError mem_get_info(int dev, size_t* free_bytes, size_t* total_bytes) override {
+        (void)dev;
+        *free_bytes = kCapacityBytes;
+        *total_bytes = kCapacityBytes;
+        return sm::BackendError::ok;
+    }
+    const char* name() const override { return "counting_fake"; }
+
+    uint64_t allocs() const { return allocs_; }
+    uint64_t regs() const { return regs_; }
+    void reset() {
+        allocs_ = 0;
+        regs_ = 0;
+    }
+
+private:
+    static constexpr uint64_t kCapacityBytes = 8ull << 30;
+    static void* alloc_raw(size_t bytes) { return std::malloc(bytes == 0 ? 1 : bytes); }
+    uint64_t allocs_ = 0;
+    uint64_t regs_ = 0;
+};
+
 // ---- one row count's run ------------------------------------------------------------------------------
 
 struct RunOut {
@@ -149,11 +212,14 @@ static RunOut run_rows(int rows) {
     // (ARCH 2.1: `stat` reads the atomics; the mutex is for the writers, never the step path).  The
     // step path never calls grow() - the claim book answers kInside - so the lambda below is wiring
     // only; the ledger's own guarantees are asserted in step 2's checks.
-    // The broker's free-bytes source: the ledger's lock-free view in the runtime (p3-grow-path
-    // wires it); here a constant - the step path never calls grow() (the claim book answers
-    // kInside), so the source is wiring only.
+    CountingBackend backend;
+    sm::Ledger ledger(backend);
     constexpr uint64_t kCapacity = 8ull << 30;
-    sm::Broker broker([](sm::Where, int) -> uint64_t { return kCapacity; });
+    ledger.register_capacity(sm::Where::device, 0, sm::kNoNode, kCapacity);
+    sm::Broker broker([&ledger](sm::Where w, int d) -> uint64_t {
+        const uint64_t backed = ledger.backed(w, d);
+        return backed < kCapacity ? kCapacity - backed : 0;
+    });
 
     // The broker's "anything queued" flag, proven once at setup: a loan in the books is queued work
     // (its reclaim waits for the lender's quiet point); once the quiet point has passed and the loan
@@ -176,6 +242,27 @@ static RunOut run_rows(int rows) {
             out.ok = false;
         }
     }
+
+    // The counters work before they prove anything: one setup-time allocation through the ledger
+    // moves both the backend's allocation count and the ledger mutex hook's lock count; the block
+    // goes back, both counters reset - from here on the run is the steady state's own proof.
+    {
+        sm::Tag tag;
+        tag.owner = sm::Owner::kv;
+        tag.conv = 1;
+        sm::Block blk;
+        if (!ledger.alloc(sm::Where::device, 0, 4096, tag, &blk)) {
+            std::fprintf(stderr, "FAIL: the setup allocation through the ledger\n");
+            out.ok = false;
+        }
+        if (backend.allocs() == 0 || sm::LedgerMutex::locks() == 0) {
+            std::fprintf(stderr, "FAIL: the steady-state counters do not count\n");
+            out.ok = false;
+        }
+        ledger.free_block(blk);
+    }
+    backend.reset();
+    sm::LedgerMutex::reset_lock_count();
 
     // The claims: every row is an admitted conversation at its prompt position.
     sc::ClaimBook book(kPoolCells, kBytesPerCell, "qfn");
@@ -251,6 +338,21 @@ static RunOut run_rows(int rows) {
     for (int i = 0; i < kSteps; ++i) step_once(true);
 
     out.median_us = median_of(g_times);
+
+    // Item 2's assertions (PERF-9: "no ledger lock and no device sync in steady state"): across the
+    // warmup AND the measured loop the step path took no ledger mutex (the hook's count is still
+    // zero) and allocated nothing (the backend's counters are still zero).
+    if (sm::LedgerMutex::locks() != 0) {
+        std::fprintf(stderr, "FAIL: the steady-state step path took the ledger mutex (%llu times)\n",
+                     static_cast<unsigned long long>(sm::LedgerMutex::locks()));
+        out.ok = false;
+    }
+    if (backend.allocs() != 0 || backend.regs() != 0) {
+        std::fprintf(stderr, "FAIL: the steady-state step path allocated (%llu allocs, %llu regs)\n",
+                     static_cast<unsigned long long>(backend.allocs()),
+                     static_cast<unsigned long long>(backend.regs()));
+        out.ok = false;
+    }
 
     for (gf::Event e : events) gf::event_destroy(e);
     gf::stream_destroy(stream);
