@@ -125,6 +125,7 @@ public:
         note_slot(loan.where, loan.dev);
         LoanId id = next_loan_++;
         loans_.emplace(id, LoanState{std::move(loan), true, false});
+        ++queued_;
         return id;
     }
 
@@ -154,6 +155,7 @@ public:
             }
         }
         st.reclaimed = true;
+        if (queued_ > 0) --queued_;
         return true;
     }
 
@@ -161,6 +163,13 @@ public:
         auto it = loans_.find(id);
         return it != loans_.end() && it->second.in_flight && !it->second.reclaimed;
     }
+
+    // The step loop's one flag check (ARCH 2.2: "quiet-point work -> only if a queued
+    // release/reclaim/remap exists (2.3); flag check otherwise"; ARCH 2.3: "an idle boundary costs
+    // one flag check").  Queued work is a loan that has not been reclaimed yet; the counter is
+    // maintained by lend() and reclaim(), so the check is one integer compare - no lock, no scan, no
+    // allocation (PERF-9's steady-state path, measured by tests/perf/step_overhead.cpp).
+    bool has_queued() const { return queued_ > 0; }
 
     // ---- foreign pressure and regrow (MEM-9, D-008) ----------------------------------------------------
 
@@ -274,6 +283,7 @@ private:
     std::vector<std::pair<Where, int>> slots_;
     std::map<LoanId, LoanState> loans_;
     LoanId next_loan_ = 1;
+    size_t queued_ = 0;  // loans not reclaimed yet - has_queued()'s one integer
     std::function<void(std::string_view)> log_sink_;
 };
 
