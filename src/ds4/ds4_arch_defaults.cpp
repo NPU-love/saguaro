@@ -3,6 +3,8 @@
 // gcnArchName matching from arch_defaults.cpp and strata/kernels/gfx_arch.hpp's gfx_arch_is.
 #include "ds4_arch_defaults.hpp"
 
+#include "saguaro/config/arch_rows_generated.hpp"
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,48 +34,49 @@ void set_default(const std::pair<std::string, std::string>& kv) {
 
 std::vector<std::pair<std::string, std::string>> ds4_default_env(int major, int minor) {
     std::vector<std::pair<std::string, std::string>> t;
+    // The row, from the compiled table (include/saguaro/config/arch_rows_generated.hpp, generated from
+    // runtime/tuning/ds4.toml - PLAN-p6-arch-rows, P6 item 6: this file's hand-written tables became
+    // rows, value for value; tools/tuning/arch_rows_equiv.py proves it): the exact compute capability,
+    // raw as the driver reports it (no emulation here, as today).  The tables ship EMPTY (the candidates
+    // and their classes - the audit this table exists for - are ds4_arch_defaults.hpp's and the TOML's
+    // comments); the row's existence is the point: load has one key to measure into per arch.
+    char target[16];
+    std::snprintf(target, sizeof(target), "sm_%d%d", major, minor);
+    const saguaro::config::ArchDefaultRow* row = nullptr;
+    for (const auto& r : saguaro::config::kDs4CudaRows) {
+        if (std::strcmp(r.target, target) == 0) { row = &r; break; }
+    }
+    if (row == nullptr) return t;
+    // The off switch, read by its literal name here - arch_defaults.cpp's shape and not nv_defaults.cpp's
+    // off() helper: the scan in tools/gen_env_switch_table.py sees a literal getenv only, and the name
+    // must reach serve/env_switches.py or the server's start warning calls a config carrying it an old
+    // name the engine ignores.  =0 turns the row off; while the row is empty the switch changes nothing
+    // either way (what the test pins is that it parses and one arch's never touches another's row).
     if (major == 6 && minor == 1) {
-        // Tesla P40 / P4 (Pascal GP102).  Empty today, and the reason is the audit this table exists for
-        // (DESIGN-per-arch-kernels.md's per-arch rules, as ref/REPORT-ds4-qfn-ideas.md's Brief 2 reads it):
-        // no tensor-core switch exists on sm_61 - the indexer's int8 TC needs sm_75+ / gfx11+ and the
-        // sparse attention's v7 needs 7.x, its mma 8.0+ (a Pascal card takes the FP32 / DP4A kernels, the
-        // sm_61 tier note in CMakeLists.txt) - so the only candidates are the launch-fusion family
-        // (SAGUARO_DS4_ROUTE_FUSE and neighbours: byte-identical by their load-time check, speed unmeasured
-        // per arch, and ROUTE_FUSE refuses a wave64 build).  A member joins when it is measured exact AND
-        // faster on a P40 (the manager's combined card load, open question 3 of the study); drop one with
-        // NAME=0.  (The off switch is read by its literal name here, arch_defaults.cpp:23-24's shape and not
-        // nv_defaults.cpp's off() helper: the scan in tools/gen_env_switch_table.py sees a literal getenv
-        // only, and the name must reach serve/env_switches.py or the server's start warning calls a config
-        // carrying it an old name the engine ignores.)
         const char* off61 = std::getenv("SAGUARO_DS4_SM61_DEFAULTS");
         if (off61 != nullptr && off61[0] == '0') return t;
     } else if (major == 7 && minor == 5) {
-        // Tesla T4 (Turing) - the EP box's card.  Empty today; the candidates and their classes, for the
-        // card load to settle: SAGUARO_DS4_INDEX_TC_SM75 (the indexer's int8 TC, docs/DIVERGENCE.md #7:
-        // answer-changing in the last bits, KL 0.0151 accepted against the par5 calibrator's 0.0258 - not
-        // byte-identical), SAGUARO_DS4_ATTN_V7_T4 (v7's attention in the T4's 64 KB, docs/DIVERGENCE.md #9:
-        // v7's tensor-core sums against the packed kernel's FP32 per row - a rounding class), the
-        // launch-fusion family (as the sm_61 row: load-check exact, speed unmeasured per arch).  The EP
-        // box's tuned set is the manager's card measurement; sm_70 (V100) is no arch we own a box of and
-        // stays out of the table.  (The off switch is read by its literal name, as the sm_61 row's note says.)
         const char* off75 = std::getenv("SAGUARO_DS4_SM75_DEFAULTS");
         if (off75 != nullptr && off75[0] == '0') return t;
     }
+    for (std::size_t i = 0; i < row->count; ++i)
+        t.emplace_back(row->values[i].key, row->values[i].value);
     return t;
 }
 
 std::vector<std::pair<std::string, std::string>> ds4_default_env(const char* gcn_arch) {
     std::vector<std::pair<std::string, std::string>> t;
-    if (!gcn_is(gcn_arch, "gfx1200") && !gcn_is(gcn_arch, "gfx1201")) return t;
-    // RDNA4 (the RX 9070 / 9070 XT are gfx1201, the 9060 (XT) gfx1200).  Empty today: what differs on
-    // gfx12 is SAGUARO_DS4_INDEX_TC_GFX12=1 (the indexer's int8 TC's own _gfx12 WMMA path, opt-in today,
-    // src/ds4/ds4_kernels.cu:4813-4817 - the indexer's sums differ from the CUDA cores' in the last bits,
-    // the same class as the sm_75 row's candidate, not byte-identical) and the launch-fusion family (as the
-    // sm_61 row).  SAGUARO_DS4_ATTN_WMMA and the indexer's TC need no row here: they are already on by
-    // default on gfx11 / gfx12 in ds4_kernels.cu.  A member joins when it is measured exact AND faster on a
-    // 9070 XT; drop one with NAME=0.  (The off switch is read by its literal name, as the sm_61 row's note says.)
+    // The row, from the compiled table (the hip rows of runtime/tuning/ds4.toml): the exact gcnArchName
+    // (gcn_is's semantics above), empty today like the CUDA rows.
+    const saguaro::config::ArchDefaultRow* row = nullptr;
+    for (const auto& r : saguaro::config::kDs4HipRows) {
+        if (gcn_is(gcn_arch, r.target)) { row = &r; break; }
+    }
+    if (row == nullptr) return t;
     const char* off12 = std::getenv("SAGUARO_DS4_GFX12_DEFAULTS");
     if (off12 != nullptr && off12[0] == '0') return t;
+    for (std::size_t i = 0; i < row->count; ++i)
+        t.emplace_back(row->values[i].key, row->values[i].value);
     return t;
 }
 
