@@ -83,7 +83,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import admin, ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
+from serve import admin, auth, ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -4494,15 +4494,7 @@ class Service:
                 print("[saguaro] logprobs asked, but this engine does not report them: answered without", flush=True)
 
     def _note_priority_cap(self, label, asked, cap, what="priority"):
-        """A request held to its key's ceiling (1.2.5): one line per key for the whole run, naming the key and the
-        level it was kept to - never the key itself (`label` is the key's name, or a short hash when it has none).
-        `what` (W3): "priority" for a request's own level, "conversation priority" for the Monitor's control on a
-        conversation - the same rule and the same once-per-key line, said about the right thing."""
-        if label is None or label in self._cap_said:
-            return
-        self._cap_said.add(label)
-        print(f"[saguaro] key '{label}': {what} {PRIORITY_NAMES[asked]} asked, {PRIORITY_NAMES[cap]} allowed",
-              flush=True)
+        return auth.note_priority_cap(self, label, asked, cap, what)   # (serve/auth.py: the one line per key)
 
     def _note_rank_cap(self, label, asked, ceiling):
         """A request held to its principal's rank ceiling (P5 item 4, SCHED-4 / D-035): one line for the whole run
@@ -9475,7 +9467,7 @@ def make_handler(svc: Service):
                 return False
             if manage and not svc.api_key:
                 ip = self.client_address[0] if self.client_address else ""
-                if ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                if not auth.manage_local_only(ip):
                     self._err(errors.PERMISSION, "set an API key to download, delete or switch models over the network")
                     return False
             return True
@@ -9885,22 +9877,17 @@ def make_handler(svc: Service):
             self._auth_key = None                       # (1.2.5: the entry that let this request in, for check_request)
             if not svc.api_key:
                 return True
-            auth = self.headers.get("Authorization", "")
-            given = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
-            if given:
-                for e in key_entries(svc.api_key):      # (constant-time compare, as ever; the entry may carry a
-                    if hmac.compare_digest(given.encode(), e["key"].encode()):
-                        self._auth_key = e              #  priority and a name: _priority_header stamps them in)
-                        return True
+            # (the check itself: serve/auth.py - constant-time compare, as ever; the entry that let
+            #  the request in may carry a priority and a name: _priority_header stamps them in)
+            e = auth.check_key(self.headers, key_entries(svc.api_key))
+            if e is not None:
+                self._auth_key = e
+                return True
             self._err(errors.AUTHENTICATION, "missing or wrong API key")
             return False
 
         def _response_owner(self):
-            if not svc.api_key:
-                return "public"
-            auth = self.headers.get("Authorization", "")
-            given = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
-            return hashlib.sha256(given.encode()).hexdigest()
+            return auth.response_owner(self.headers, bool(svc.api_key))   # (serve/auth.py: the per-owner store key)
 
         def _response_lookup(self, owner, response_id):
             try:
