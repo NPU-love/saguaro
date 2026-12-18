@@ -311,6 +311,45 @@ add_library(maya_exec_comm INTERFACE)
 target_include_directories(maya_exec_comm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/exec/include)
 target_link_libraries(maya_exec_comm INTERFACE maya_exec_choose)
 
+# ---- comm_bench ----------------------------------------------------------------
+# The bench that decides where each engine switches to exec::Comm (PLAN-p9-comm-bench; PLAN-migration P9 item
+# 3's "each engine switched only where its G3 is at least today's"): for each card pair the box has, the
+# engines' real message sizes (tools/bench/comm_bench/sizes.hpp - every figure cited to the engine code it is
+# read from) timed through each exec::Comm implementation AND through the engine's current path where it can
+# be called standalone, median of 200 with warm-up 20, table + JSON.  The toolkit layers sit behind the
+# bench's own flags so a CPU-only configure still builds the --fake flow (the CPU tests' shape); the card
+# runs are the manager's (exact commands in REPORT-p9-comm-bench.md).  Built unconditionally - it is a tool,
+# and the fake run is its own test's flow.
+option(MAYA_COMM_BENCH_CUDA "Build comm_bench against the CUDA device layer (SAGUARO_EXEC_CUDA)" OFF)
+option(MAYA_COMM_BENCH_HIP "Build comm_bench against the HIP device layer (SAGUARO_EXEC_HIP)" OFF)
+option(MAYA_COMM_BENCH_NCCL "Build comm_bench's collectives against NCCL/RCCL (SAGUARO_EXEC_NCCL)" OFF)
+if(MAYA_COMM_BENCH_CUDA AND MAYA_COMM_BENCH_HIP)
+  message(FATAL_ERROR "MAYA_COMM_BENCH_CUDA and MAYA_COMM_BENCH_HIP are separate backends; enable only one")
+endif()
+find_package(Threads REQUIRED)
+add_executable(comm_bench tools/bench/comm_bench/comm_bench.cpp src/ds4/ds4_host_ar.cpp)
+target_link_libraries(comm_bench PRIVATE maya_exec_comm maya_warnings Threads::Threads)
+if(MAYA_COMM_BENCH_CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  target_compile_definitions(comm_bench PRIVATE SAGUARO_EXEC_CUDA=1)
+  target_link_libraries(comm_bench PRIVATE CUDA::cudart)
+endif()
+if(MAYA_COMM_BENCH_HIP)
+  find_package(hip CONFIG REQUIRED)
+  target_compile_definitions(comm_bench PRIVATE SAGUARO_EXEC_HIP=1 MAYA_USE_HIP=1)
+  target_link_libraries(comm_bench PRIVATE hip::host)
+endif()
+if(MAYA_COMM_BENCH_NCCL)
+  find_path(NCCL_INCLUDE_DIR nccl.h)
+  find_library(NCCL_LIBRARY nccl)
+  if(NOT NCCL_INCLUDE_DIR OR NOT NCCL_LIBRARY)
+    message(FATAL_ERROR "MAYA_COMM_BENCH_NCCL needs NCCL/RCCL (nccl.h + libnccl)")
+  endif()
+  target_compile_definitions(comm_bench PRIVATE SAGUARO_EXEC_NCCL=1)
+  target_include_directories(comm_bench PRIVATE ${NCCL_INCLUDE_DIR})
+  target_link_libraries(comm_bench PRIVATE ${NCCL_LIBRARY})
+endif()
+
 if(MAYA_BUILD_TESTS)
   add_executable(exl3_hip_scalar_policy_test tests/exl3_hip_scalar_policy_test.cpp)
   add_test(NAME exl3_hip_scalar_policy_test COMMAND exl3_hip_scalar_policy_test)
@@ -2341,6 +2380,17 @@ if(MAYA_BUILD_TESTS)
   add_executable(exec_comm_test runtime/exec/tests/comm_test.cpp)
   target_link_libraries(exec_comm_test PRIVATE maya_exec_comm)
   add_test(NAME exec_comm_test COMMAND exec_comm_test)
+  # p9-comm-bench: the bench's --fake flow (PLAN-p9-comm-bench; PLAT-3 - multi-GPU designs are N-way and
+  # topology-aware): the size table's figures against the engine code they cite, the fake box's pair rule
+  # (pairs of cards are the P2P pairs), the row set per pair (impls x ops x sizes), the two verification
+  # rows landing, the JSON's keys and the CPU build's refusal - all on the CPU fake device
+  # (tools/bench/comm_bench/fake_test.cpp; no GPU, no CUDA, no NCCL)
+  add_executable(comm_bench_fake_test tools/bench/comm_bench/fake_test.cpp src/ds4/ds4_host_ar.cpp)
+  target_link_libraries(comm_bench_fake_test PRIVATE maya_exec_comm maya_warnings)
+  add_test(NAME comm_bench_fake_test COMMAND comm_bench_fake_test)
+  # the bench binary's own --fake run as a ctest entry (the manager's card runs are the same binary without
+  # --fake; exact commands in REPORT-p9-comm-bench.md)
+  add_test(NAME comm_bench_fake COMMAND comm_bench --fake --iters 5 --warmup 2)
 endif()
 
 set(_maya_cpu_sources src/kernels/cpu/pool.cpp src/kernels/cpu/expert_layout.cpp
