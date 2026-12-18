@@ -117,7 +117,16 @@ public:
         if (g.outcome == saguaro::conv::GrowOutcome::kInside) return GrowDecision::kBacked;
         if (g.outcome == saguaro::conv::GrowOutcome::kAtMaxContext) return GrowDecision::kAtMaxContext;
         // kNeedsRoom: the claim wants `need_bytes` more backed; the broker frees them on (where, dev).
-        return map_broker(broker_.grow(conv, where, dev, static_cast<size_t>(g.need_bytes)));
+        const saguaro::mem::GrowResult r = broker_.grow(conv, where, dev, static_cast<size_t>(g.need_bytes));
+        if (r.outcome == saguaro::mem::GrowOutcome::granted) {
+            // M1: the broker backed the bytes - BOOK the growth (ClaimBook::book_grant) so the claim,
+            // charged_cells and free_cells stay true and kAtMaxContext stays reachable.  Without it the
+            // grown claim was never booked: a conversation that hit kNeedsRoom never grew and its
+            // bookkeeping went stale forever (the broker's free-bytes guard masked it at runtime).
+            claims_.book_grant(conv);
+            return GrowDecision::kBacked;
+        }
+        return map_broker(r);
     }
 
     // The claim book and the broker, for the engine's logging (the claim per admission, PLAN step 4)

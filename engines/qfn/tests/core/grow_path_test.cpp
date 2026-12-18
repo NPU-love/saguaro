@@ -239,6 +239,37 @@ static void test_claim_growth_beyond() {
     check(!give_order().empty(), "claim growth: the give ran through the table");
 }
 
+// ---- M1: after the broker grants a kNeedsRoom growth the claim is BOOKED (claim_of / charged_cells
+//      stay true and kAtMaxContext becomes reachable) - the book-after-grant the finisher needs -------
+static void test_claim_growth_books_after_grant() {
+    give_order_reset();
+    // A small pool: the claim cannot grow by answer_reserve into it, so the step beyond the claim is
+    // kNeedsRoom and the broker is asked.  When the broker grants, the claim MUST be booked (M1): before
+    // the fix the grown claim was never booked, so claim_of()/charged_cells() went stale forever and
+    // kAtMaxContext stayed unreachable for a conversation that hit kNeedsRoom.  (The pool is a test
+    // figure; the Broker's grant is what backs the bytes, so book_grant does not re-check it.)
+    auto claims = make_claims(/*pool=*/200, /*per_cell=*/1);
+    auto broker = make_broker(0);
+    FakeEvictable e1(Owner::kv, 1, 9.0);
+    e1.set_releasable(100000);   // the table can serve the ask
+    broker.add(&e1);
+
+    GrowPath glue(claims, broker);
+    claims.admit(1, 100, 10, 1000);   // claim = 110; charged = 110 of the 200-cell pool
+    check(claims.claim_of(1) == 110, "book after grant: the claim starts at 110");
+    // pos 110 is at the claim's edge: the claim wants 890 more (capped at max_context 1000), which the
+    // 200-cell pool cannot book -> kNeedsRoom -> the broker walks and grants.
+    const GrowDecision d = glue.grow(1, /*pos=*/110, Where::device, 0);
+    check(d == GrowDecision::kBacked, "book after grant: the broker serves it -> kBacked");
+    // M1: the grown claim is now booked - claim_of and charged_cells reflect the growth (they stayed
+    // stale forever before the fix), so other conversations' admission maths read a true free pool.
+    check(claims.claim_of(1) == 1000, "book after grant: the claim grew to max_context (stale before the fix)");
+    check(claims.charged_cells() == 1000, "book after grant: charged_cells reflects the booked growth");
+    // M1: kAtMaxContext is now reachable - the claim is at max_context, so the next step ends `length`.
+    const GrowDecision d2 = glue.grow(1, /*pos=*/1000, Where::device, 0);
+    check(d2 == GrowDecision::kAtMaxContext, "book after grant: kAtMaxContext reachable once the claim is booked");
+}
+
 // ---- claim growth: at max_context the answer ends `length` - the ONLY end (CTX-2) -------------------
 static void test_claim_growth_at_max() {
     give_order_reset();
@@ -308,6 +339,7 @@ int main() {
     test_wait_vision();
     test_claim_growth_inside();
     test_claim_growth_beyond();
+    test_claim_growth_books_after_grant();
     test_claim_growth_at_max();
     test_hook_evictable();
     test_decision_set();
