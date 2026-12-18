@@ -15,10 +15,10 @@
 // pressure_regrow_fits (arena_budget.h:166-190), which become the Mac sampler's config"), restated
 // here in plain integers/bytes so it is Linux-testable:
 //   give    a warn gives 1.5 GB, a critical half of the pool in use, at most every 2 s at one
-//           level - and a warn that lasts gives again only when macOS's available share ROSE since
-//           the last give (macOS's level lags its own count by seconds - the M2 Max 32 GB: warn
-//           entered at 18%, the give-back took it to 23-24% at once, the warn stayed 2 s more and
-//           the old rule gave a second 1.5 GB for nothing; window.cpp:3344-3351's measurement).
+//           level - and a warn that lasts gives again only when the last give-back did NOT raise
+//           the share (macOS's level lags its own count by seconds - the M2 Max 32 GB: warn entered
+//           at 18%, the give-back took it to 23-24% at once, the warn stayed 2 s more and the old
+//           rule gave a second 1.5 GB for nothing; window.cpp:3344-3351's measurement).
 //   regrow  normal for 10 s with bytes given: what keeps macOS's available share a 1.5 GB step
 //           above the share where it last said warn (the 1.3.4 hysteresis - a timer-only grow-back
 //           produced warn storms on the M2 Max, window.cpp:3347-3351's measurement, which stays in
@@ -93,9 +93,9 @@ struct MacPressureStep {
 // last give; floor_pct: the share when macOS last said warn, < 0: not yet). The table (the measured
 // rules, arena_budget.h:153-178's pressure_step restated):
 //   give  a warn gives cfg.warn_give, a critical half of pool_used, at most every cfg.same_level_ms
-//         at one level - and a warn that lasts gives again only when pct rose above pct_gave
-//         (macOS's level lags its own count by seconds: the M2 Max 32 GB's warn stayed 2 s after a
-//         give had already taken the share to 23-24%, and the old rule gave a second 1.5 GB for
+//         at one level - and a warn that lasts gives again only when the last give-back did NOT
+//         raise the share (macOS's level lags its own count by seconds: the M2 Max 32 GB's give-back
+//         took the share to 23-24% at once, the warn stayed 2 s more, and a second give was for
 //         nothing - window.cpp:3344-3351);
 //   grow  normal (was back to 0) for over cfg.hold_ms with bytes given and a warn floor recorded:
 //         what keeps the share a cfg.warn_give step above the floor - nothing while the load that
