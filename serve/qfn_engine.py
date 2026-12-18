@@ -2160,6 +2160,10 @@ class StrataEngine:
             live = getattr(self, "_adm_live", None)
             if live is not None:
                 live["slot"] = sl
+                live["mode"], live["tier"] = mode, tier   # the placement's mode and tier on this request's own
+                #  record: the turn record's (serve/server.py's _admission_wait override's on_turn) reads them
+                #  from here - the shared _bplace can be reset and answered over by a concurrent request once
+                #  generate_batched has released the ctl lock (REVIEW-RESULT F2)
                 self.slot_live[sl] = live
             conv = getattr(self, "_adm_conv", None)
             if conv is not None:

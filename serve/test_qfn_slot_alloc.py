@@ -80,6 +80,10 @@ class BplaceBooking(unittest.TestCase):
         self.assertIn(2, e.slot_claims)
         self.assertIs(e.slot_live[2], live)                   # /metrics: the request in that slot
         self.assertEqual(live["slot"], 2)
+        self.assertEqual((live["mode"], live["tier"]), ("continue", "slot"))
+        #  (REVIEW-RESULT F2: the placement's mode and tier ride this request's own live record - the turn
+        #   record's - because the shared _bplace is read after the ctl lock is released and a concurrent
+        #   request can reset and answer over it)
         self.assertEqual(e.slot_conv[2], 7)                   # PLAN-context-panel-held: the slot holds this conversation
         self.assertEqual(e.slot_held[2], [])                  # the admission overwrites what the slot held
         self.assertEqual(result, ("queued", True))            # BQ 2 1: read beside the slots, on its own lines
@@ -151,6 +155,7 @@ class TheDrainBooksWhatControlReads(unittest.TestCase):
         self.assertTrue(line and line.startswith("BADM "), line)
         self.assertEqual(e._bplace, {"slot": 2, "mode": "continue", "tier": "slot", "conv": 7})
         self.assertEqual(live["slot"], 2)                      # the finally's recovery finds the row here
+        self.assertEqual((live["mode"], live["tier"]), ("continue", "slot"))   # ...and the turn record's mode/tier
         self.assertTrue(e.slot_busy[2])                        # ...and the claim it must give back
         self.assertIn(2, e.slot_claims)
         self.assertIs(e.slot_live[2], live)

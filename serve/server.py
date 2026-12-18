@@ -12614,9 +12614,12 @@ def _qfn_engine_class():
                 start()                                  # (its BGEN is out: the engine's read starts now, not the slot wait)
             fact = getattr(self._tls, "on_turn", None)
             if fact is not None:
-                bp = getattr(self, "_bplace", None) or {}   # the engine's placement answer for this BGEN (D-003):
-                fact(slot=slot, mode=bp.get("mode"),        # the turn record's slot, mode and tier
-                     tier=bp.get("tier"))
+                fact(slot=slot, mode=live.get("mode"),      # the turn record's slot, mode and tier: the engine's
+                     tier=live.get("tier"))                 #  placement answer for this BGEN (D-003), stamped on
+                                                            #  this request's own live record by the BPLACE booking
+                                                            #  (qfn_engine's _book_bplace_line) - the shared _bplace
+                                                            #  is read after the ctl lock is released and a
+                                                            #  concurrent request can reset and answer over it
             cb = getattr(self._tls, "on_read", None)
             if cb is None:
                 return (yield from super()._admission_wait(slot, cancel, live))
