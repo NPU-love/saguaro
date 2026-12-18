@@ -105,7 +105,7 @@ def zstd_raw_decode(buf: bytes) -> bytes:
     flag, single = (fhd >> 6) & 3, (fhd >> 5) & 1
     pos = 5
     pos += 0 if flag == 0 else {1: 2, 2: 4, 3: 8}[flag]
-    pos += 1 if single else 0        # (single-segment frames carry no window descriptor)
+    pos += 1 if single else 0        # a single-segment frame swaps the window descriptor for a 1-byte content size
     if not single:
         pos += 1
     out = bytearray()
