@@ -191,8 +191,11 @@ shrank: LIFE-I5 / LIFE-I6 / SCHED-3 now land on conv_identity_test).
    assigned `None` once and never set, so their guards never fire; `keep_slot_for_next` /
    `drop_kept_slots` / `slot_kept` / `_next_pass.on` / `take_spill` have no callers anywhere in serve/
    or models/ (`pick_slot` - the only reader of `slot_kept` - is gone with this plan, so `slot_kept`
-   is never set and never read for a decision).  All pre-existing; removing them is a larger change
-   than this plan scopes.  Disclosed, not removed.
+   is never set and never read for a decision); `_park_slot` / `SLOT_PARK_S` (the #1994 refusal park)
+   joined that list with this plan (REVIEW-RESULT F6): the engine places now, so the ERR BGEN: path
+   waits for a slot at the loop head instead of parking the refused row, and nothing calls the park.
+   All pre-existing code; removing them is a larger change than this plan scopes.  Disclosed, not
+   removed.
 4. **A BPLACE claim cannot leak on the refusal path in practice.**  If `_control` raised an ERR after
    BPLACE had claimed the slot, the #1994 retry path would not give the claim back (the local `slot`
    is assigned only after `_control` returns).  The engine never does both - it places or it refuses,
