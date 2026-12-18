@@ -90,6 +90,9 @@ __device__ __forceinline__ int history_count(const int* __restrict__ h, int n, i
     return c;
 }
 
+// (int-14f: the calls below are written (apply_penalties)(...) - SamplerParams is saguaro::sample::Params since
+//  p8-one-sampler, so ADL would also find saguaro::sample::apply_penalties (runtime/sample chain.hpp) and the call
+//  is ambiguous; the parentheses keep this kernel's own device function, byte-for-byte the code before.)
 __device__ __forceinline__ float apply_penalties(float logit, int count, const SamplerParams& p) {
     if (count <= 0) return logit;
     if (logit <= 0.0f) logit *= p.penalty_repeat;
@@ -159,7 +162,7 @@ __global__ void sampler_greedy_kernel(const float* __restrict__ logits, int n_vo
     float bv = __int_as_float(0xff800000);   // -inf
     int best = n_vocab;
     for (int v = threadIdx.x; v < n_vocab; v += blockDim.x) {
-        const float s = apply_penalties(p.logit_bias ? l[v] + p.logit_bias[v] : l[v], hit_count(v), p);
+        const float s = (apply_penalties)(p.logit_bias ? l[v] + p.logit_bias[v] : l[v], hit_count(v), p);
         if (s > bv) { bv = s; best = v; }
     }
     for (int off = 16; off > 0; off >>= 1) {
@@ -356,7 +359,7 @@ __global__ void sampler_kernel(const float* __restrict__ logits, int n_vocab, in
             bool taken = false;
             for (int j = 0; j < i; ++j) if (sel_ids[j] == v) { taken = true; break; }
             if (taken) continue;
-            const float s = apply_penalties(p.logit_bias ? l[v] + p.logit_bias[v] : l[v], hit_count(v), p);
+            const float s = (apply_penalties)(p.logit_bias ? l[v] + p.logit_bias[v] : l[v], hit_count(v), p);
             if (s > bv) { bv = s; best = v; }
         }
         for (int off = 16; off > 0; off >>= 1) {
@@ -602,7 +605,7 @@ sampler_one_block_kernel(const float* __restrict__ logits, int n_vocab, const in
         float bv = __int_as_float(0xff800000);   // -inf
         int best = n_vocab;
         for (int v = threadIdx.x; v < n_vocab; v += blockDim.x) {
-            const float s = apply_penalties(p.logit_bias ? l[v] + p.logit_bias[v] : l[v], hit_count(v), p);
+            const float s = (apply_penalties)(p.logit_bias ? l[v] + p.logit_bias[v] : l[v], hit_count(v), p);
             if ((s < prev_v || (s == prev_v && v > prev_i)) && s > bv) { bv = s; best = v; }
         }
         for (int off = 16; off > 0; off >>= 1) {
@@ -738,7 +741,7 @@ sampler_split_part_kernel(const float* __restrict__ logits, int n_vocab, const i
         for (int j = 0; j < kSplitPerLane; ++j) {
             const int v = lo + 32 * j + lane, b = v - blo;
             if (v < n_vocab && (bits[b >> 5] & (1u << (b & 31))))
-                s[j] = apply_penalties(s[j], history_count(hrow, hlen, v), p);
+                s[j] = (apply_penalties)(s[j], history_count(hrow, hlen, v), p);
         }
     }
 
@@ -838,7 +841,7 @@ __global__ void coupled_penalize_kernel(float* __restrict__ logits, int nv, cons
         if (s < 0 || s >= nv) continue;
         const unsigned bit = 1u << (s & 31);
         if (atomicOr(&seen[s >> 5], bit) & bit) continue;
-        logits[s] = apply_penalties(logits[s], history_count(hrow, h, v), p);
+        logits[s] = (apply_penalties)(logits[s], history_count(hrow, h, v), p);
     }
 }
 
