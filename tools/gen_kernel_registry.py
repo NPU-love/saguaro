@@ -209,9 +209,12 @@ def classify_metal(chip: str) -> str:
 
 
 def fallback_line(op: str, class_id: str) -> str:
-    """The one log line a fallback names (PLAN item 3): single line, no abort."""
+    """The one log line a fallback names (PLAN item 3): single line, no abort.  A null or empty
+    op reads "unknown" the way a null or empty class does (the C++ side guards both - the
+    line never concatenates a null)."""
     cls = class_id if class_id else "unknown"
-    return (f"saguaro: {op}: class '{cls}' declares none of the capabilities the registered "
+    o = op if op else "unknown"
+    return (f"saguaro: {o}: class '{cls}' declares none of the capabilities the registered "
             f"variants need - the portable kernel runs (one line; nothing is aborted)")
 
 
@@ -515,10 +518,12 @@ def render(classes: list) -> str:
     a("}")
     a("")
     a("// The one log line a fallback names (PLAN item 3): single line, no abort.  log_fallback_once")
-    a("// below prints it, once per (op, class) pair; the engine's wiring is card work.")
+    a("// below prints it, once per (op, class) pair; the engine's wiring is card work.  A null or")
+    a("// empty op or class reads \"unknown\": the line never concatenates a null.")
     a("inline std::string fallback_line(const char* op, const char* class_id) {")
     a("  const char* cls = (class_id == nullptr || class_id[0] == '\\0') ? \"unknown\" : class_id;")
-    a("  return std::string(\"saguaro: \") + op + \": class '\" + cls")
+    a("  const char* o = (op == nullptr || op[0] == '\\0') ? \"unknown\" : op;")
+    a("  return std::string(\"saguaro: \") + o + \": class '\" + cls")
     a("       + \"' declares none of the capabilities the registered variants need - the portable \"")
     a("       + \"kernel runs (one line; nothing is aborted)\";")
     a("}")

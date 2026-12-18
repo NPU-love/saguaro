@@ -533,10 +533,12 @@ inline const KernelVariant* pick(const char* op, const char* quant, const char* 
 }
 
 // The one log line a fallback names (PLAN item 3): single line, no abort.  log_fallback_once
-// below prints it, once per (op, class) pair; the engine's wiring is card work.
+// below prints it, once per (op, class) pair; the engine's wiring is card work.  A null or
+// empty op or class reads "unknown": the line never concatenates a null.
 inline std::string fallback_line(const char* op, const char* class_id) {
   const char* cls = (class_id == nullptr || class_id[0] == '\0') ? "unknown" : class_id;
-  return std::string("saguaro: ") + op + ": class '" + cls
+  const char* o = (op == nullptr || op[0] == '\0') ? "unknown" : op;
+  return std::string("saguaro: ") + o + ": class '" + cls
        + "' declares none of the capabilities the registered variants need - the portable "
        + "kernel runs (one line; nothing is aborted)";
 }
