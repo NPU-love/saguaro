@@ -299,6 +299,18 @@ add_library(maya_exec_choose INTERFACE)
 target_include_directories(maya_exec_choose INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/exec/include)
 target_link_libraries(maya_exec_choose INTERFACE maya_warnings)
 
+# ---- maya_exec_comm ---------------------------------------------------------
+# The exec::Comm implementations (PLAN-migration P9 item 2; ARCH 6): one interface, the implementations
+# chosen per link - NCCL/RCCL for the collectives (SAGUARO_EXEC_NCCL), cudaMemcpyPeerAsync /
+# hipMemcpyPeerAsync where the pair has P2P (SAGUARO_EXEC_CUDA / SAGUARO_EXEC_HIP), the pinned host bounce
+# across sockets or without it, and NullComm for the one-card case.  Header-only; the toolkit layers are
+# behind their build flags, so a CPU-only build compiles the interface, the per-pair pick and the bounce
+# path's chunking with no toolkit at all (the tests do exactly that).  No engine links it yet: P9 item 3
+# switches them one at a time, each only where its G3 is at least today's speed.
+add_library(maya_exec_comm INTERFACE)
+target_include_directories(maya_exec_comm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/exec/include)
+target_link_libraries(maya_exec_comm INTERFACE maya_exec_choose)
+
 if(MAYA_BUILD_TESTS)
   add_executable(exl3_hip_scalar_policy_test tests/exl3_hip_scalar_policy_test.cpp)
   add_test(NAME exl3_hip_scalar_policy_test COMMAND exl3_hip_scalar_policy_test)
@@ -2321,6 +2333,14 @@ if(MAYA_BUILD_TESTS)
   add_executable(exec_choose_test runtime/exec/tests/choose_test.cpp)
   target_link_libraries(exec_choose_test PRIVATE maya_exec_choose)
   add_test(NAME exec_choose_test COMMAND exec_choose_test)
+  # p9-exec-comm: the exec::Comm implementations (PLAN-migration P9 item 2; PLAT-3): the plan's five
+  # topologies as fake facts over a fake device layer - the per-pair pick and its agreement with choose()'s
+  # answers, the bounce path's chunking (bounce_plan's arithmetic, the ring's slot rotation, the copy
+  # sequence), the peer copy's gate and its fallback, the NCCL/RCCL verbs over a fake backend, the factory's
+  # refusals (runtime/exec/tests/comm_test.cpp; no GPU, no CUDA, no NCCL)
+  add_executable(exec_comm_test runtime/exec/tests/comm_test.cpp)
+  target_link_libraries(exec_comm_test PRIVATE maya_exec_comm)
+  add_test(NAME exec_comm_test COMMAND exec_comm_test)
 endif()
 
 set(_maya_cpu_sources src/kernels/cpu/pool.cpp src/kernels/cpu/expert_layout.cpp
