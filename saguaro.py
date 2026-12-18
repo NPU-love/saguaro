@@ -5899,7 +5899,7 @@ GLM_PACK_INDEX = "# strata pack index v3 "
 
 def pack_foreign(pack: Path) -> str | None:
     """Why the GLM pack in `pack` is not one this setup may take and write into, or None (none there, or this
-    setup's format).  A pack with no record of its model files (PACK_SOURCES) was built by an older Maya / Strata
+    setup's format).  A pack with no record of its model files (PACK_SOURCES) was built by an older Strata / Maya
     install, one of another index version or a newer format by something else: it is left as it is."""
     if not (pack / "index.txt").is_file():
         return None
