@@ -1,82 +1,154 @@
-VERDICT: MERGE-WITH-NITS
+# REVIEW-RESULT.md - p5-legacy-driver (P5 item 7: LegacyDriver)
 
-# REVIEW-RESULT.md - int-p5a P5 wave A integration (scripted merge)
+MERGE-WITH-NITS
 
-Read-only review of `git diff 8136ddd99080d235aed6b12d7c31070089edbab7..HEAD` (the integration line's tip e052a33c9e) against PLAN-int-p5a.md and REPORT-int-p5a.md. The diff is 36 files, +9824/-368: the four P5 wave A branches merged into base int-14b. Verdict MERGE-WITH-NITS: the merge is structurally sound and correct, every plan item is done, no test weakened, no merge-introduced bug; the nits below are all pre-existing branch-level items the report discloses, plus one disclosed housekeeping deviation (the report committed against the plan's "untracked" note).
+Read-only review of `git diff ad5fbaaaa55772cf9f0aacb836a268d70be7d6d6..HEAD` (4 commits: the driver
+dafb140079, the fake legacy engine edea51ebe0, the tests + the fixes they turned up 419ca90a0e, the report
+8c3a6e0f65; 4 files +1536/-0: serve/legacy_driver.py new 707, serve/fake_legacy_engine.py new 138,
+serve/test_legacy_driver.py new 496, REPORT-p5-legacy-driver.md new 195) against PLAN-p5-legacy-driver.md
+and REPORT-p5-legacy-driver.md. No blocking finding.
 
-## What was reviewed
+## Checks (each with file:line)
 
-The integration line merges four reviewed, passed branches into base int-14b (8136ddd990):
+- **Feature-OFF byte-identical**: the diff adds files and modifies nothing; no module imports
+  serve.legacy_driver outside its own test (grep over serve/ and tools/ finds none), so nothing on any
+  running path changes. serve/server.py, serve/qfn_engine.py (0-line diff), engines/, wire/schema.toml
+  all untouched - the diff stat is the proof.
+- **The generated-file rule**: serve/qfn_engine.py carries a 0-line diff, so the source + generator route
+  is not engaged; the report's note that the generator is inapplicable in this tree (extract_qfn_engine.py
+  and engines/qfn/serve deleted at ancestor 3b064de7d9, the file declares itself the source at its head)
+  matches the int-p5a review's verification.
+- **Correctness - the mapping**: map_line (serve/legacy_driver.py:82-166) reads every line wire/schema.toml
+  names; I re-verified each event name against serve/wire's BY_NAME (all of token / done / err / pp /
+  resume / rhb / stat / info / bidle present; paused / resumed absent from the schema, as the test
+  test_legacy_driver.py:138-143 pins). The DONE field order matches the schema's line note
+  (wire/schema.toml:484: produced prompt prompt_ms decode_ms finish draft_acc draft_off resume hits
+  lookups - legacy_driver.py:100-116). The rid strip in multi mode (legacy_driver.py:92-95) matches
+  StrataEngine._route's tagged-line shape (serve/server.py:2125-2133), including the drop rule for a
+  gone request (legacy_driver.py:353-361 vs server.py:2125-2133: T/LP/PP/DONE dropped, ERR falls through
+  to the control queue - the same outcome here).
+- **Correctness - the request spelling**: gen_line's GENI/GEN form (legacy_driver.py:427-435) matches
+  StrataEngine's (server.py:2620, server.py:2879); the greedy `temperature=0`-and-drop-the-sampled-keys
+  rule (legacy_driver.py:444-463) matches StrataEngine.sampling_keys' greedy path (server.py:2490-2496;
+  penalties and the rest of the table are the caller's until the seam - disclosed, N3).
+- **Correctness - the one error envelope**: EngineErr.kind = errors.ENGINE_FAULT, LegacyDied.kind =
+  ENGINE_FAULT after output / MODEL_LOADING before (legacy_driver.py:63-79); errors.py:63,66 give
+  MODEL_LOADING = ERR-7 / 503 retryable and ENGINE_FAULT = ERR-9 / 500, matching the SPEC's closed table
+  (ref/SPEC-saguaro.md:178,180); errors.from_exception is the one conversion and the tests pin both codes
+  and both statuses (test_legacy_driver.py:300-304, :339-340, :356). No error body is built outside
+  serve/errors.py.
+- **Correctness - the handler's path**: generate() (legacy_driver.py:516-593) is the Engine protocol
+  server.py:348-351's Service.run consumes (ids, max_new, sampling, cancel, embeddings; token ids out,
+  None heartbeats, the end as an error), a superset signature; the early-stop drain (legacy_driver.py:
+  621-650) mirrors StrataEngine.generate's finally (server.py:2740-2793) minus the PAUSE-keep branch -
+  which the plan's "paused/resumed absent" requires; the ERR tail (_done_after_err,
+  legacy_driver.py:595-619, ERR_DONE_S at :195) mirrors server.py:2807-2830 including the put-back of the
+  None end.
+- **Locks**: four leaf locks - wlock (send only, legacy_driver.py:421), _arrived_lock (:479-481),
+  _routes_lock (:355-356, :369-370, :483-484, :489-491, :531-532, :590-591), _rank_lock (:498-502). No
+  nesting anywhere: request() takes _arrived_lock, releases, then _routes_lock, then send's wlock in
+  sequence; the EOF publication snapshots the routes under one acquisition (legacy_driver.py:369-372). No
+  lock-order cycle exists (one lock held at a time on every path).
+- **Threads / stdout interleaving**: one steady reader (open/read_lines, daemon) plus the handshake reader
+  (wait_ready, daemon, ended by the caller's failure path - documented at :207, :236-237); EOF goes to the
+  control queue and every route (:363-374). Every print carries flush=True (legacy_driver.py:256, :343,
+  :347, :501), and the no-rank-support line is said under _rank_lock once per connection (:495-502) - the
+  test test_legacy_driver.py:386-396 pins both the once and the arrival-order wording.
+- **Tests that really exercise the change**: the plan's four scenarios run against a real fake engine
+  subprocess over real pipe pairs (spawn, test_legacy_driver.py:37-42): Request (:181-229), Cancel
+  (:261-286, a real-time drain with the scripted 0.05 s token delay), EngineError (:291-312) and
+  EngineErrorMidAnswer (:315-325), EngineCrashEarly (:330-341) and EngineCrashMidAnswer (:344-363) - plus
+  the handshake, the multi rid routing over two threads, ranks, keep-alive, the backoff ladder and the
+  handler's side. The scripted ids (fake_legacy_engine.py:104) are deterministic, so the tests tell the
+  requests' answers apart. I re-ran the module: **34 tests, OK** (20 s, CPU only), matching the report.
+- **No test weakened**: the diff adds one new test file and touches no existing test; no assertion was
+  changed from answering to refusing anywhere in the range.
+- **No paths outside the repo, no secrets**: the tests derive ROOT from __file__ (test_legacy_driver.py:
+  26-34); the fake engine lives in serve/; the driver imports only serve.errors and serve.gpu_map. No
+  credentials or out-of-repo paths in any of the four files. The coder's scratch artefacts sit untracked
+  under scratch/ (disclosed, REPORT:185-187).
 
-- p5-wire-schema (merge 84fde2d2c2, clean)
-- p5-handshake (merge e7d92a66d8, clean; built on the wire-schema tip)
-- p5-errors-envelope (merge 9014139b5f; REVIEW-RESULT.md modify/delete conflict)
-- p5-rank-counters (merge 217fc4191a; server.py import-line + REVIEW-RESULT.md modify/delete conflicts)
+## Findings by severity
 
-Each branch entered with its own REVIEW-RESULT.md verdict of MERGE-WITH-NITS (wire-schema via 39c27c37a5, handshake 89012a84fb, errors-envelope d57350a58f, rank-counters 2c374ff249), so all four entered "reviewed, passed" as the plan requires.
+**Blocking**: none.
 
-## Merge verification
+**Nits (non-blocking)**:
 
-- Merge structure: four merge commits, each with two parents; all four branch tips are ancestors of the tip; the base 8136ddd990 is an ancestor. No history rewrite - every branch landed as a merge commit (the plan's "plain merge"). The P3 -> P5 rebase is a later step, correctly not done here.
-- Conflict 1 - serve/server.py:86 import line: HEAD's `errors` (errors-envelope) and the branch's `expert_counters` (rank-counters) both kept, alphabetical, one line. Verified: `ast.parse` OK, `expert_counters.` used at 5 sites (ctor :4251, /metrics :6704-6705, prometheus :6846, the finally's record_request :8700), `errors.` used 121 times.
-- Conflict 2 - REVIEW-RESULT.md modify/delete (errors-envelope and rank-counters merges): kept deleted per the house state (ed66777b53 removed the agent working files); the review records ride in the branch commit messages and git history. Consistent with the errors-envelope merge's identical prior resolution.
-- The four rank-counters server.py content hunks carried byte-identical to the branch's intent (7e22124256): the counters ctor (Service.__init__), /metrics expert_ranks/expert_totals, /metrics/prometheus saguaro_expert_* rows behind the `if expert_rows:` gate, the finally's record_request wiring. Verified hunk-by-hunk against the branch's 7e22124256.
-- No semantic cross-branch conflict: the errors-envelope branch's server.py hunks (lines 83, 840-1000, 9054-11676) touch none of the four rank-counters regions (4214, 6663, 6800, 8641), so the auto-merge is sound. The only overlap was the import line, resolved correctly.
-- No conflict markers anywhere in the tree (git grep for the conflict markers: no matches).
-- serve/qfn_engine.py: 0-line diff across the whole line. The generator route is inapplicable in this tree: tools/saguaro/extract_qfn_engine.py and engines/qfn/serve were deleted at ancestor 3b064de7d9, and serve/qfn_engine.py:3 declares itself the source ("This file is the source: edit it directly"). Nothing hand-edited.
-- Generated wire files pure: tools/wire/gen.py --check green at HEAD (46 messages, sha256:2c352d63...), so wire_gen.{py,hpp,cpp} and docs/WIRE.md are pure generator output from wire/schema.toml.
-- No secrets, no out-of-repo paths in the code (the only absolute paths in added code lines are the sanctioned /opt/llm/saguaro/.venv/bin/python interpreter, documented in report prose).
-- Locks/threads/stdout: serve/expert_counters.py has one threading.Lock() (expert_counters.py:63), a leaf lock - its methods (record :70, snapshot :91, totals :97) each acquire it once and never acquire another lock, so no nested acquire and no lock-order cycle; ledger_rows() calls snapshot() (one acquisition) then iterates the copy outside the lock; record_request() calls record() (one acquisition). The record call prints nothing. No new stdout on the request path.
+- N1 (disclosed, REPORT:181-184): the report is committed (8c3a6e0f65) against the plan's "untracked"
+  note - the tracking status only; the house precedent is uniform (REPORT-int-p5a.md,
+  REPORT-p5-rank-counters.md, REPORT-p5-engine-client.md are tracked, pasted the shared exclude the same
+  way). The plan's required artefact is present.
+- N2 (disclosed, REPORT:162-165, 155-161): the driver is not wired into serve/server.py - the engines keep
+  running on StrataEngine until the driver seam after EngineClient's merge, which the plan's own framing
+  ("keep running", "EngineClient in review") anticipates. Consequence: the "identical request path" test
+  (handler_run, test_legacy_driver.py:458-468) is a local re-implementation of Service.run's shape, not
+  the real Service.run, and the identity against EngineClient is pinned only at the shared surface + the
+  shared wire-3 event names until both drivers land. The manager should hold the seam step to reconciling
+  EngineGone (defined in both drivers, legacy_driver.py:57-60) and the two generate() presentations.
+- N3 (disclosed, REPORT:166-170): sampling_keys is the core subset (legacy_driver.py:437-469); the full
+  table - penalties, think, strata_tune, Turbo, logit_bias, restore, gt, cvec (server.py:2448-2513) -
+  stays the caller's until the seam. A production wiring today would drop those keys; disclosed.
+- N4 (wording, not behaviour): the docstring at legacy_driver.py:440-442 says `temperature=0` "is not
+  forwarded as a sampler key", but the code does forward `temperature=0` (legacy_driver.py:447-448) - as
+  StrataEngine's greedy path does (server.py:2490-2496); what the greedy path drops is the other
+  sampled-path keys. The behaviour matches StrataEngine; the sentence reads backwards.
 
-## Findings
+**Observations**:
 
-### Blocking
-
-None. No merge-introduced correctness bug, no weakened test, no required plan item skipped.
-
-### Non-blocking (all pre-existing branch-level items, disclosed in REPORT-int-p5a.md; the manager may act)
-
-- N1 (rank-counters, carried): /metrics reads the ledger in two acquisitions - snapshot() then totals() (serve/server.py:6704-6705) - so a record landing between them makes the exposed expert_ranks/expert_totals pair disagree transiently (self-heals next poll; per-rank rows are atomic).
-- N2 (rank-counters, carried): the wiring call site (serve/server.py:8700, the finally's record_request) is exercised by no test. The call cannot raise and the rank assumption is pinned (RequestStatHasNoRank), so a testability gap, not a correctness risk.
-- N3 (rank-counters, carried): the branch report claims a bool rank-fallback test the test file does not carry (serve/test_expert_counters.py has no bool case; the code handles bool, serve/expert_counters.py:45). A report/test inconsistency, disclosed.
-- N4 (errors-envelope, carried): the switch-503s' error.type moved overloaded_error/model_not_loaded -> server_error (pinned at serve/test_wrong_model.py:226); the fix report documents the loading move but not this type move. The assertion still pins the type field exactly (an update to the new closed-set value, not a removal), and the branch re-review graded it non-blocking.
-- errors-envelope N1-N5 (carried): envelope()'s extra could replace a kind's own fields (serve/errors.py:104, `err.update(extra)`, no caller today does); from_exception() would KeyError on a string .kind (latent, unreachable today); the seven updated modules were re-run by the fix round, not the re-review; docs/API.md (SCHED-11a's doc clause) does not exist.
-
-### Plan deviation (disclosed, not blocking)
-
-- The plan's last line says "REPORT-int-p5a.md untracked"; the coder committed it (e052a33c9e) per the run instruction, disclosing the deviation with the int-1311b precedent and the house practice of force-adding reports past the shared info/exclude. The report is present - the substantive requirement is met; the deviation is the tracking status only. Not a skipped or deferred required item.
+- O1: read_lines' stdout loop (legacy_driver.py:330) does not catch OSError/ValueError from a pipe closed
+  under it (a restart's close taking the process): the reader thread would die without publishing EOF,
+  and a waiting generate() would keep yielding heartbeats until an external watchdog ends it. This is a
+  faithful mirror of EngineClient.read_lines' shape (scratch/engine_client_ref.py:201-227, the in-review
+  branch), so it is inherited, not introduced here - but the seam should give both readers the guard the
+  handshake reader already has (legacy_driver.py:283-284).
+- O2: the per-connection request state (self.last / self.progress / self.stat, legacy_driver.py:217-220)
+  is last-writer-wins under concurrent multi requests (two generate() calls share the driver); it mirrors
+  StrataEngine's engine.last semantics and the MultiRequest test pins only the tokens, so this is the
+  existing semantics carried over, not a regression - worth a look when the seam lands.
+- O3: rid= is appended to the request line whenever the caller passes a rid, even on a solo engine
+  (legacy_driver.py:467-468, gated on self.multi only for the route at :482-484); a solo engine would
+  read an unknown key. Caller-error territory; noted.
 
 ## Plan conformance
 
-| # | Plan item (PLAN-int-p5a.md) | Status | Evidence |
-|---|---|---|---|
-| 1 | Base int-14b (8136ddd990) | done | the four merges are from this base; 8136ddd990 is an ancestor of the tip; 84fde2d2c2's first parent is 8136ddd990 |
-| 2 | Merge the four reviewed, passed branches | done | 84fde2d2c2 (wire-schema), e7d92a66d8 (handshake), 9014139b5f (errors-envelope), 217fc4191a (rank-counters); all four ancestors of the tip; each entered with a MERGE-WITH-NITS review verdict |
-| 3 | Keep a plain merge (no history rewrite; P3->P5 rebase later) | done | each branch landed as a merge commit; the branches' commits preserved; the P3->P5 rebase is a later step, correctly not done here |
-| 4 | Conflicts: keep both sides' intent | done | server.py:86 import keeps both errors + expert_counters; REVIEW-RESULT.md modify/delete kept deleted per house state, the review records ride in the branch commits |
-| 5 | A check failing on int-14b too: list, not fix | done (no application) | the report records none encountered; all checks pass on the merged tip |
-| 6 | REPORT-int-p5a.md untracked | done (deviation disclosed) | the report exists, committed e052a33c9e; the plan's note said untracked, the run instruction directed committing; disclosed with precedent |
+The plan (PLAN-p5-legacy-driver.md) names no PLAN-UPDATE or RCA as binding; its references are
+ref/PLAN-migration.md P5 items 3 and 7 (item 7 "LegacyDriver for unported engines (M)" is this branch's;
+item 3 EngineClient is the in-review branch, read for the interface only) and ref/ARCH-saguaro.md.
 
-## Tests run (CPU-only, one at a time)
+| # | PLAN item | Status |
+|---|---|---|
+| 1 | Base: int-p5a (ad5fbaaaa5 - wire 3 schema, handshake, errors envelope, rank counters) | done (the branch's parent is ad5fbaaaa5; dafb140079's parent) |
+| 2 | Read ref/PLAN-migration.md P5 items 3 and 7, ref/ARCH-saguaro.md (LegacyDriver / EngineClient / driver) | done (the report maps item 7's words to the code; the commits cite ARCH 0 / 1.1; both refs present in the tree) |
+| 3 | CPU only | done (the tests spawn a pure-Python fake engine; I re-ran them CPU-only) |
+| 4 | Read the in-review branch saguaro/q1-p5-engine-client for the interface, do not depend on unmerged details | done (the branch exists; the surface is mirrored name-for-name; nothing is imported - this tree has no serve/engine_client.py and nothing imports it) |
+| 5 | LegacyDriver: the same server-side interface over today's maya-style engines, their stdin/stdout protocol unchanged | done (dafb140079; the driver owns the pipes' traffic, the protocol untouched) |
+| 6 | Requests in, tokens/usage/errors out mapped onto wire-3 frames | done (map_line, legacy_driver.py:82-166; every event a wire.BY_NAME message, the token/done/err fields the schema names - pinned by the MapLine and frame tests) |
+| 7 | And the one error envelope | done (EngineErr ERR-9; LegacyDied ERR-9 after output / ERR-7 before; through errors.from_exception - the tests pin codes and statuses) |
+| 8 | Ranks degrade to arrival order (log once that the engine has no rank support) | done (serves_ranks = False, legacy_driver.py:196; the arrival counter :478-481; the once-per-connection line :495-502 - both tested, test_legacy_driver.py:368-396) |
+| 9 | paused / resumed absent | done (no legacy line maps to them; the schema names none; the BPAUSE/BRESUME and no-event-rides-a-request tests pin it, test_legacy_driver.py:138-143, :213-221) |
+| 10 | Tests: a fake legacy engine process (scripted lines) driving the driver through a request, a cancel, an engine error, an engine crash | done (419ca90a0e; serve/fake_legacy_engine.py + the four scenario classes over real pipes; 34 tests OK, re-run here) |
+| 11 | The server's request path is identical for both drivers from the handler's side | done at the surface the plan conditions on (generate() is the Engine protocol server.py:348-351's shape; the HandlerPath tests pin the consumption and the envelope; the identity against EngineClient rides the shared surface + event names until its merge - the plan's own "in review, do not depend" condition, disclosed as the report's open question 1; see N2) |
+| 12 | No engine source changes | done (the diff touches no engine file, no schema, no server - three new serve/ files + the report) |
+| 13 | REPORT-p5-legacy-driver.md | done (present, 8c3a6e0f65; committed rather than left untracked per the plan's note - disclosed, the tracking status only, the house precedent; see N1) |
 
-The integration plan names no test modules (a scripted-merge plan), so I re-ran the merged branches' own verification modules plus the checks the report names, to independently verify the merged tree:
+Every plan item has its commit; the two disclosed deviations (the report's tracking status, N1; the wiring
+left to the seam, N2) are interpretations of the plan's own framing, not plan items left undone, and both
+are carried as nits above. No test changed from answering to refusing; no assertion weakened.
 
-| Check | Result |
-|---|---|
-| serve.test_expert_counters | 21 tests, OK |
-| serve.test_errors | 24 tests, OK |
-| tools/lint/err_lint.py | clean, rc 0 |
-| tools/wire/gen.py --check | green, 46 messages, sha256:2c352d63... |
-| serve/qfn_engine.py diff | 0 lines |
-| conflict-marker sweep | none |
+## Tests run (CPU only, one module at a time)
 
-Interpreter: /opt/llm/saguaro/.venv/bin/python. No GPU code was built or run, no engine started, no nvidia-smi.
+- `serve.test_legacy_driver` - 34 tests, OK (re-run here, 20 s; matches the report's twice-OK claim).
+- No GPU code built or run, no engine, no nvidia-smi. **GPU tests owed to the manager: none** - the plan
+  is CPU-only and nothing in the diff is card-dependent. The report's optional card-side check (LegacyDriver
+  over a real saguaro-glm --serve beside StrataEngine, REPORT:130-133) is listed for the manager's
+  convenience, not required by the plan.
 
-## GPU work owed to the manager (not run here, by rule)
+Rules checked: VER-6, R24 (the review_lint contract, ref/SPEC-saguaro.md:293 and ref/PLAN-migration.md:378);
+ERR-7, ERR-9 (ref/SPEC-saguaro.md:178,180 - the driver's kinds and statuses against the closed table);
+SCHED-4 (ref/SPEC-saguaro.md:125 - ranks degrade to arrival order; item 4's rank machinery is not in this
+tree). The brief's plans/arch-next/SPEC-saguaro.md path is absent from this worktree; ref/SPEC-saguaro.md
+is the spec here (the prior reviews' note). tools/review_lint.py run on this file: OK.
 
-- The rank-counters branch review's optional card-side end-to-end: drive live requests against a loaded engine and read /metrics' expert_ranks / expert_totals and /metrics/prometheus' saguaro_expert_* rows (CPU-only plan; pure server-side Python - no card check required).
-- The handshake branch review's engine-side CUDA + HIP builds owed with P5 item 3 (unchanged by this integration).
-
-Rules checked: VER-6, R24 (the review conformance contract tools/review_lint.py enforces); the merged content's SPEC rules - SCHED-7/OBS-3 (expert counters), ERR-*/D-038/SCHED-11a (errors envelope), D-006/ERR-12 (wire/handshake) - were verified as carried intact by the merge; the SPEC files (plans/arch-next/SPEC-saguaro.md, ref/SPEC-saguaro.md) are absent from this worktree, as every branch review recorded, so the rule ids are cited from spec.lock and the branch reviews, not re-derived from the spec text here.
-
-No GPU, no engine, no nvidia-smi; no sub-agents; no questions asked; relative paths only; no cd .., no git stash, no git add -A; REVIEW-RESULT.md the only file written and committed (named-path force-add past the shared info/exclude, the house way); no attribution lines.
+REVIEW-RESULT.md the only file written and committed (tracked, named-path add); no code edited; no GPU, no
+engine, no nvidia-smi; no path outside the worktree; no sub-agents; no questions asked; relative paths
+only; no cd .., no git stash, no git add -A; no attribution lines.
