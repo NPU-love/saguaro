@@ -2668,6 +2668,14 @@ class StrataEngine:
                         raise EngineDied("the engine answered a BGEN without a BPLACE: it places no request "
                                          "(PLAN-p5-conv-identity needs the engine's BGEN intake)")
                     slot = self._bplace["slot"]
+                    if not 0 <= slot < len(self.slot_busy):
+                        # the booking side ignores a row outside the batch (_book_bplace_line books only
+                        #  0 <= sl < len(slot_busy)); the use side taking the row as given would IndexError the
+                        #  request thread instead of a clean EngineDied - the two guards agree (REVIEW-RESULT
+                        #  F4).  The engine cannot emit one (it places only its own rows); the finally's drain
+                        #  still reads this admission's control lines to its BADM, leaving the channel clean
+                        raise EngineDied(f"the engine placed this request on slot {slot}, which this engine "
+                                         f"does not have (it has {len(self.slot_busy)})")
                     if self._ctl_result and self._ctl_result[0] == "queued":
                         # SAGUARO_SLOT_ADMIT: the engine reads this prompt into the slot beside the decoding slots and
                         # answers on the slot's lines; the control lines are the next request's meanwhile
