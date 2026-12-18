@@ -47,6 +47,14 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/mem/include)
 # compile the lookups.
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../include)
 
+# The fat-binary target list (PLAN-p6-kernel-registry, P6 item 2): the build's CUDA/HIP target list
+# comes from the registry's capability classes (sm_60..current, gfx11/12), so an untested card in a
+# supported class gets the class's kernels - generated from the class tree by
+# tools/gen_kernel_registry.py, pinned by tools/test_kernel_registry.py.  The variables land here
+# for a fat-binary build to name; the default arch list stays the user's (switching it is a build
+# change for every host - the list and the seam are the step's deliverable).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/kernel_targets_generated.cmake)
+
 # windows.h defines min/max macros that break std::min/std::max wherever it is included before <algorithm>;
 # some headers set NOMINMAX themselves, but the include order cannot be relied on - set it for every target.
 if(WIN32)

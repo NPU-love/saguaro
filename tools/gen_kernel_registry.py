@@ -43,6 +43,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import tuning_schema as TS  # noqa: E402
 
 OUT = ROOT / "include" / "saguaro" / "config" / "kernel_registry_generated.hpp"
+OUT_CMAKE = ROOT / "cmake" / "kernel_targets_generated.cmake"
 
 # The 12 CFG-5 capabilities, in tools/tuning_schema.py's order - the vocabulary a variant's `needs`
 # draws from and a class declares from.
@@ -168,7 +169,12 @@ def _classes() -> list:
 def classify_cc(major: int, minor: int) -> str:
     """The compute capability's class, "" when unknown (exact targets; the `a` variants are
     compile targets, so sm_90 does not name nv.c90a)."""
-    target = f"sm_{major}{minor}"
+    return classify_cc_target(f"sm_{major}{minor}")
+
+
+def classify_cc_target(target: str) -> str:
+    """An exact cc target string ("sm_61", "sm_100a") -> the class that names it, "" when none
+    does (the build-target lists classify back through this)."""
     for cls in _classes():
         if target in cc_targets(cls["match"]):
             return cls["id"]
@@ -207,6 +213,48 @@ def fallback_line(op: str, class_id: str) -> str:
     cls = class_id if class_id else "unknown"
     return (f"saguaro: {op}: class '{cls}' declares none of the capabilities the registered "
             f"variants need - the portable kernel runs (one line; nothing is aborted)")
+
+
+# ---- the fat-binary target list (PLAN item 2) ----
+#
+# "Fat-binary targets: the build's CUDA/HIP target list comes from the registry's capability
+# classes (sm_60..current, gfx11/12), so an untested card in a supported class gets the class's
+# kernels" (D-005: "untested cards must work").  Per class, the targets the fat binary compiles
+# the class's kernels for: every NVIDIA class contributes its compute capabilities (sm_60 .. the
+# current one); AMD contributes the gfx11/12 parts the matrix-core kernels are compiled for today
+# (gfx_arch.hpp's WMMA lists - the same parts the runtime gates match).  Outside the list: gfx906's
+# wave64 compat build, CDNA, RDNA2 and the CPU/Metal backends (their builds name their own
+# targets).  A target in the list classifies back to a class (the test pins the round trip): an
+# untested card in a supported class is a target of its class, and pick never consults a list of
+# tested cards - the class's kernels are in the binary because the class's targets are.
+
+BUILD_TARGETS = {
+    "amd.rdna3": ("gfx1100", "gfx1101", "gfx1102", "gfx1103"),   # gfx_arch.hpp's gfx11 WMMA list
+    "amd.rdna35": ("gfx1150", "gfx1151"),                          #   (the Strix Halo parts)
+    "amd.rdna4": ("gfx1200", "gfx1201"),                           # gfx_arch.hpp's gfx12 WMMA list
+}
+
+
+def build_targets(cls: dict) -> tuple:
+    """(backend, targets) for a class, or () - the targets the class's kernels are built for."""
+    cid = cls["id"]
+    if cid in BUILD_TARGETS:
+        return ("hip", BUILD_TARGETS[cid])
+    if cid.startswith("nv."):
+        cc = cc_targets(cls["match"])
+        return ("cuda", cc) if cc else ()
+    return ()
+
+
+def fat_targets(backend: str) -> tuple:
+    """The build's fat-binary target list for a backend - the union over the classes, in the
+    class tree's order."""
+    out = []
+    for cls in _classes():
+        bt = build_targets(cls)
+        if bt and bt[0] == backend:
+            out.extend(bt[1])
+    return tuple(out)
 
 
 def cap_bits(needs) -> int:
@@ -329,6 +377,53 @@ def render(classes: list) -> str:
         a(f"     {_cstr(v['note'])}}},   // {kind}")
     a("};")
     a("")
+    a("// ---- the fat-binary target list (PLAN item 2: \"the build's CUDA/HIP target list comes")
+    a("// from the registry's capability classes (sm_60..current, gfx11/12), so an untested card in")
+    a("// a supported class gets the class's kernels\"; D-005: \"untested cards must work\") ----")
+    a("//")
+    a("// Per class, the targets the fat binary compiles the class's kernels for: every NVIDIA")
+    a("// class's compute capabilities (sm_60 .. the current one); AMD's gfx11/12 parts (the WMMA")
+    a("// kernels' compile targets today, gfx_arch.hpp's lists).  Outside the list: gfx906's wave64")
+    a("// compat build, CDNA, RDNA2 and the CPU/Metal backends.  Every target in the list")
+    a("// classifies back to a class (the tests pin the round trip) - an untested card in a")
+    a("// supported class is a target of its class, and pick never consults a list of tested cards.")
+    a("")
+    a("struct KernelBuildTargets {")
+    a("  const char* cls;          // the class the targets are its kernels'")
+    a("  const char* backend;      // cuda | hip")
+    a("  const char* const* targets;")
+    a("  std::size_t n;")
+    a("};")
+    a("")
+    for cls in classes:
+        bt = build_targets(cls)
+        if not bt:
+            continue
+        backend, targets = bt
+        arr = f"kClsBuild_{cls['id'].replace('.', '_')}"
+        a(f"constexpr const char* {arr}[] = {{{', '.join(_cstr(t) for t in targets)}}};")
+        a(f"constexpr KernelBuildTargets kBuild_{cls['id'].replace('.', '_')} = "
+          + f"{{{_cstr(cls['id'])}, {_cstr(backend)}, {arr}, {len(targets)}}};")
+    a("")
+    a("constexpr KernelBuildTargets kKernelBuildTargets[] = {")
+    for cls in classes:
+        if build_targets(cls):
+            a(f"    kBuild_{cls['id'].replace('.', '_')},")
+    a("};")
+    a("")
+    cuda = fat_targets("cuda")
+    hip = fat_targets("hip")
+    a(f"constexpr const char* kKernelBuildTargetsCuda[] = {{{', '.join(_cstr(t) for t in cuda)}}};")
+    a(f"constexpr const char* kKernelBuildTargetsHip[] = {{{', '.join(_cstr(t) for t in hip)}}};")
+    a("")
+    a("// Whether a target is in the build's fat-binary list (the class's kernels are compiled for")
+    a("// it; an untested card of a supported class finds them here).")
+    a("inline bool in_build_target(const char* const* targets, std::size_t n, const char* target) {")
+    a("  for (std::size_t i = 0; i < n; ++i)")
+    a("    if (std::strcmp(targets[i], target) == 0) return true;")
+    a("  return false;")
+    a("}")
+    a("")
     a("// ---- classify: the card's capability class, \"\" when unknown ----")
     a("")
     a("inline const KernelClass* class_of(const char* id) {")
@@ -346,15 +441,22 @@ def render(classes: list) -> str:
     a("  return colon == nullptr ? std::string(gcn) : std::string(gcn, static_cast<std::size_t>(colon - gcn));")
     a("}")
     a("")
-    a("// An exact cc target (\"sm_61\"; the `a` variants are separate compile targets, so sm_90 does")
-    a("// not match sm_90a - an `a` class's card is named by its build, not by its cc).")
-    a("inline const char* classify_cc(int major, int minor) {")
-    a("  char target[16];")
-    a("  std::snprintf(target, sizeof(target), \"sm_%d%d\", major, minor);")
+    a("// An exact cc target string (\"sm_61\", \"sm_100a\") -> the class that names it, \"\" when")
+    a("// none does (the build-target lists classify back through this).")
+    a("inline const char* classify_cc_target(const char* target) {")
+    a("  if (target == nullptr) return \"\";")
     a("  for (const auto& c : kKernelClasses)")
     a("    for (std::size_t i = 0; i < c.ncc; ++i)")
     a("      if (std::strcmp(c.cc[i], target) == 0) return c.id;")
     a("  return \"\";")
+    a("}")
+    a("")
+    a("// An exact cc (\"sm_61\"; the `a` variants are separate compile targets, so sm_90 does not")
+    a("// match sm_90a - an `a` class's card is named by its build, not by its cc).")
+    a("inline const char* classify_cc(int major, int minor) {")
+    a("  char target[16];")
+    a("  std::snprintf(target, sizeof(target), \"sm_%d%d\", major, minor);")
+    a("  return classify_cc_target(target);")
     a("}")
     a("")
     a("// A gcnArchName: exact targets, then the one-digit families (\"gfx103x\" names the gfx103N")
@@ -423,10 +525,34 @@ def render(classes: list) -> str:
     return "\n".join(out) + "\n"
 
 
+def render_cmake() -> str:
+    """cmake/kernel_targets_generated.cmake: the build's fat-binary target list as CMake variables
+    (the seam a fat-binary build names; the default arch list stays the user's)."""
+    cuda = fat_targets("cuda")
+    hip = fat_targets("hip")
+    out = []
+    a = out.append
+    a("# cmake/kernel_targets_generated.cmake - the build's fat-binary target list (1.4 P6 item 3;")
+    a("# ARCH 4.1; SPEC CFG-5; D-005: \"untested cards must work\").")
+    a("#")
+    a("# GENERATED - do not edit by hand:  python3 tools/gen_kernel_registry.py   (writes this file;")
+    a("# --check verifies it).  The list comes from the registry's capability classes: every")
+    a("# NVIDIA class's compute capabilities (sm_60..current) and the gfx11/12 parts the")
+    a("# matrix-core kernels are compiled for today (gfx_arch.hpp's WMMA lists), so an untested")
+    a("# card in a supported class gets the class's kernels.  The variables are available to a")
+    a("# fat-binary build to name; the default arch list stays the user's (switching it is a build")
+    a("# change for every host - the report lists it as the build's follow-up).  Outside the list:")
+    a("# gfx906's wave64 compat build, CDNA, RDNA2 and the CPU/Metal backends.")
+    a("#")
+    a(f"set(SAGUARO_KERNEL_FAT_TARGETS_CUDA \"{';'.join(cuda)}\")")
+    a(f"set(SAGUARO_KERNEL_FAT_TARGETS_HIP \"{';'.join(hip)}\")")
+    return "\n".join(out) + "\n"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true",
-                    help="exit 1 while the header is not what this file gives")
+                    help="exit 1 while either generated file is not what this file gives")
     a = ap.parse_args(argv)
     try:
         data = TS.load("qfn")
@@ -434,17 +560,24 @@ def main(argv=None) -> int:
         print(f"gen_kernel_registry: {exc}", file=sys.stderr)
         return 2
     text = render(data["class"])
+    text_cmake = render_cmake()
     if a.check:
-        now = OUT.read_text(encoding="utf-8") if OUT.is_file() else None
-        if now != text:
-            print("kernel_registry_generated.hpp is not what the generator gives - run: "
-                  "python3 tools/gen_kernel_registry.py", file=sys.stderr)
-            return 1
-        return 0
+        rc = 0
+        for out, want in ((OUT, text), (OUT_CMAKE, text_cmake)):
+            now = out.read_text(encoding="utf-8") if out.is_file() else None
+            if now != want:
+                print(f"{out.relative_to(ROOT)} is not what the generator gives - run: "
+                      "python3 tools/gen_kernel_registry.py", file=sys.stderr)
+                rc = 1
+        return rc
     OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT_CMAKE.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(text, encoding="utf-8")
+    OUT_CMAKE.write_text(text_cmake, encoding="utf-8")
     print(f"{OUT.relative_to(ROOT)}: {len(data['class'])} classes, {len(KERNEL_VARIANTS)} variants "
           f"({len(OPS)} ops) written")
+    print(f"{OUT_CMAKE.relative_to(ROOT)}: {len(fat_targets('cuda'))} CUDA + "
+          f"{len(fat_targets('hip'))} HIP fat-binary targets written")
     return 0
 
 

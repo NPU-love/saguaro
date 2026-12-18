@@ -22,6 +22,12 @@ the compiled pick against the engine's lookups):
     compiled one) answers today's selection - and for the defaults half, every row of
     runtime/tuning/qfn.toml records the class the registry classifies its target to, and the
     classes with no row today (rdna2, the apple ones) get none from the registry either;
+  * the fat-binary target list (PLAN item 2: "the build's CUDA/HIP target list comes from the
+    registry's capability classes (sm_60..current, gfx11/12), so an untested card in a supported
+    class gets the class's kernels"): the header's and cmake/kernel_targets_generated.cmake's
+    lists equal the classes' targets, the HIP list equals gfx_arch.hpp's WMMA lists, every target
+    classifies back to its class, and an untested card of a supported class (sm_87, gfx1102) is a
+    target of its class;
   * the unknown-card fallback: an unclassified card and a class declaring none of an op's needs
     both get the op's portable variant with one single-line log line - never an abort.
 
@@ -103,7 +109,7 @@ def py_pick(op: str, quant: str, class_id: str, variants: list, caps_of: dict):
 
 
 class HeaderCheckTests(unittest.TestCase):
-    def test_committed_header_is_what_the_generator_gives(self):
+    def test_committed_files_are_what_the_generator_gives(self):
         self.assertEqual(GR.main(["--check"]), 0)
 
     def test_class_table_equals_the_tree_bit_for_bit(self):
@@ -234,6 +240,70 @@ class PickTableTests(unittest.TestCase):
                 classified.add(cls)
         for cid in ("amd.rdna2", "apple7", "apple8", "apple9"):
             self.assertNotIn(cid, classified, f"today no row fires on {cid} - the registry adds none")
+
+
+class TargetListTests(unittest.TestCase):
+    """PLAN item 2: the build's CUDA/HIP target list comes from the registry's capability classes."""
+
+    def setUp(self):
+        self.text = read(HEADER)
+        self.tree = tree_classes()
+
+    def _union(self, name: str) -> list:
+        m = re.search(rf"constexpr const char\* {name}\[\] = {{([^}}]*)}};", self.text)
+        self.assertIsNotNone(m, f"the header carries no {name}")
+        return re.findall(r'"([^"]+)"', m.group(1))
+
+    def test_cuda_list_is_sm60_through_current(self):
+        self.assertEqual(GR.fat_targets("cuda"),
+                         ("sm_60", "sm_61", "sm_62", "sm_70", "sm_72", "sm_75", "sm_80", "sm_86",
+                          "sm_87", "sm_89", "sm_90a", "sm_100a", "sm_103a", "sm_120", "sm_121"))
+        self.assertEqual(self._union("kKernelBuildTargetsCuda"), list(GR.fat_targets("cuda")))
+
+    def test_hip_list_is_the_gfx11_12_parts_of_gfx_arch_hpp(self):
+        # The WMMA kernels' compile targets today (gfx_arch.hpp's lists) - the same parts the
+        # runtime gates match, so the list and the gates cannot drift.
+        src = read(ROOT / "engines" / "qfn" / "include" / "strata" / "kernels" / "gfx_arch.hpp")
+        gfx11 = re.search(r"gfx_arch_is_gfx11_wmma.*?\n(.*?)\n}", src, re.S).group(1)
+        gfx12 = re.search(r"gfx_arch_is_gfx12_wmma.*?return (.*?);", src, re.S).group(1)
+        names11 = re.findall(r'"(gfx\d+)"', gfx11)
+        names12 = re.findall(r'"(gfx\d+)"', gfx12)
+        self.assertEqual(list(GR.fat_targets("hip")), names11 + names12)
+        self.assertEqual(self._union("kKernelBuildTargetsHip"), list(GR.fat_targets("hip")))
+
+    def test_every_target_classifies_back_to_its_class(self):
+        for cls_id, cls in self.tree.items():
+            bt = GR.build_targets(cls)
+            if not bt:
+                continue
+            backend, targets = bt
+            for t in targets:
+                got = GR.classify_cc_target(t) if backend == "cuda" else GR.classify_gfx(t)
+                self.assertEqual(got, cls_id, f"the build target {t} does not classify to {cls_id}")
+
+    def test_classes_outside_the_build_contribute_nothing(self):
+        for cls_id, cls in self.tree.items():
+            if cls_id.startswith(("nv.", "amd.rdna3", "amd.rdna35", "amd.rdna4")):
+                continue
+            self.assertEqual(GR.build_targets(cls), (),
+                             f"{cls_id} is outside the fat-binary list (gfx906's compat, CDNA, "
+                             f"RDNA2, CPU/Metal name their own targets)")
+
+    def test_an_untested_card_in_a_supported_class_gets_the_classs_kernels(self):
+        # sm_87 (Ampere, never measured here) and gfx1102 (RDNA3, untested): targets of their
+        # classes, in the build's list, and pick answers their classes (the compiled pin is the
+        # engine's kernel_registry_test).
+        self.assertEqual(GR.classify_cc(8, 7), "nv.c80")
+        self.assertIn("sm_87", GR.fat_targets("cuda"))
+        self.assertEqual(GR.classify_gfx("gfx1102"), "amd.rdna3")
+        self.assertIn("gfx1102", GR.fat_targets("hip"))
+
+    def test_the_cmake_file_carries_the_same_lists(self):
+        cmake = read(ROOT / "cmake" / "kernel_targets_generated.cmake")
+        cuda = re.search(r'set\(SAGUARO_KERNEL_FAT_TARGETS_CUDA "([^"]+)"\)', cmake).group(1)
+        hip = re.search(r'set\(SAGUARO_KERNEL_FAT_TARGETS_HIP "([^"]+)"\)', cmake).group(1)
+        self.assertEqual(cuda.split(";"), list(GR.fat_targets("cuda")))
+        self.assertEqual(hip.split(";"), list(GR.fat_targets("hip")))
 
 
 class FallbackTests(unittest.TestCase):

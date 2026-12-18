@@ -148,6 +148,54 @@ void scenario_classes() {
     }
 }
 
+// PLAN item 2: "the build's CUDA/HIP target list comes from the registry's capability classes
+// (sm_60..current, gfx11/12), so an untested card in a supported class gets the class's kernels."
+// The list is the classes' targets; every target classifies back to the class it was declared for,
+// and an untested card of a supported class (sm_87, gfx1102) finds its class - and its class's
+// kernels - in the list.
+void scenario_build_targets() {
+    std::printf("kernel_registry[build_targets]: the fat-binary list comes from the classes\n");
+
+    const std::size_t ncuda = sizeof(kr::kKernelBuildTargetsCuda) / sizeof(char*);
+    const std::size_t nhip = sizeof(kr::kKernelBuildTargetsHip) / sizeof(char*);
+    check(ncuda == 15, "the CUDA list is sm_60..current: 15 targets");
+    check(nhip == 8, "the HIP list is the gfx11/12 parts: 8 targets");
+
+    // Every target of every class's build list classifies back to that class (the round trip:
+    // no target in the build is orphaned, and a class's kernels are compiled for its own targets).
+    for (const auto& bt : kr::kKernelBuildTargets) {
+        for (std::size_t i = 0; i < bt.n; ++i) {
+            const char* cls = std::strcmp(bt.backend, "cuda") == 0 ? kr::classify_cc_target(bt.targets[i])
+                                                                   : kr::classify_gfx(bt.targets[i]);
+            check(std::strcmp(cls, bt.cls) == 0,
+                  ("the build target " + std::string(bt.targets[i]) + " classifies to " + bt.cls).c_str());
+        }
+    }
+    // The union lists hold exactly the classes' targets.
+    for (std::size_t i = 0; i < ncuda; ++i)
+        check(kr::in_build_target(kr::kKernelBuildTargetsCuda, ncuda, kr::kKernelBuildTargetsCuda[i]),
+              "the CUDA union holds its own targets");
+    check(kr::in_build_target(kr::kKernelBuildTargetsCuda, ncuda, "sm_87") &&
+          !kr::in_build_target(kr::kKernelBuildTargetsCuda, ncuda, "sm_50") &&
+          !kr::in_build_target(kr::kKernelBuildTargetsCuda, ncuda, "gfx1201"),
+          "the CUDA list names the NVIDIA targets and nothing else");
+    check(kr::in_build_target(kr::kKernelBuildTargetsHip, nhip, "gfx1102") &&
+          kr::in_build_target(kr::kKernelBuildTargetsHip, nhip, "gfx1201") &&
+          !kr::in_build_target(kr::kKernelBuildTargetsHip, nhip, "gfx906") &&
+          !kr::in_build_target(kr::kKernelBuildTargetsHip, nhip, "gfx1036"),
+          "the HIP list names the gfx11/12 parts and nothing else (not gfx906's compat, not RDNA2)");
+
+    // An untested card in a supported class gets the class's kernels: sm_87 (Ampere, never
+    // measured here) is nv.c80 and in the list; gfx1102 (RDNA3, untested) is amd.rdna3 and in the
+    // list - and pick answers their classes, as it does for every class.
+    check(std::strcmp(kr::classify_cc(8, 7), "nv.c80") == 0, "sm_87 classifies to nv.c80");
+    check(!is_portable(pick("decode_mmvq_il", "nv.c80")), "the untested sm_87 gets the class's IL kernels");
+    check(std::strcmp(kr::classify_gfx("gfx1102"), "amd.rdna3") == 0, "gfx1102 classifies to amd.rdna3");
+    const kr::KernelVariant* w = pick("prompt_wmma", "amd.rdna3");
+    check(!is_portable(w) && (w->needs & kr::kCapWmmaGfx11) != 0,
+          "the untested gfx1102 gets the class's WMMA kernels");
+}
+
 // PLAN item 3: "Unknown capability = the portable kernel + one log line, never an abort."  Every
 // op answers a pick on every class and on no class at all: the portable variant, one line.
 void scenario_fallback() {
@@ -187,6 +235,7 @@ void scenario_fallback() {
 int main() {
     scenario_pick_table();
     scenario_classes();
+    scenario_build_targets();
     scenario_fallback();
     std::printf("kernel_registry_test: %s\n", fails ? "FAIL" : "OK");
     return fails ? 1 : 0;

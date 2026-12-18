@@ -373,6 +373,75 @@ constexpr KernelVariant kKernelVariants[] = {
      "the scalar decode path - a Metal part that declares no simdgroup matrix"},   // portable
 };
 
+// ---- the fat-binary target list (PLAN item 2: "the build's CUDA/HIP target list comes
+// from the registry's capability classes (sm_60..current, gfx11/12), so an untested card in
+// a supported class gets the class's kernels"; D-005: "untested cards must work") ----
+//
+// Per class, the targets the fat binary compiles the class's kernels for: every NVIDIA
+// class's compute capabilities (sm_60 .. the current one); AMD's gfx11/12 parts (the WMMA
+// kernels' compile targets today, gfx_arch.hpp's lists).  Outside the list: gfx906's wave64
+// compat build, CDNA, RDNA2 and the CPU/Metal backends.  Every target in the list
+// classifies back to a class (the tests pin the round trip) - an untested card in a
+// supported class is a target of its class, and pick never consults a list of tested cards.
+
+struct KernelBuildTargets {
+  const char* cls;          // the class the targets are its kernels'
+  const char* backend;      // cuda | hip
+  const char* const* targets;
+  std::size_t n;
+};
+
+constexpr const char* kClsBuild_nv_c60[] = {"sm_60"};
+constexpr KernelBuildTargets kBuild_nv_c60 = {"nv.c60", "cuda", kClsBuild_nv_c60, 1};
+constexpr const char* kClsBuild_nv_c61[] = {"sm_61", "sm_62"};
+constexpr KernelBuildTargets kBuild_nv_c61 = {"nv.c61", "cuda", kClsBuild_nv_c61, 2};
+constexpr const char* kClsBuild_nv_c70[] = {"sm_70", "sm_72"};
+constexpr KernelBuildTargets kBuild_nv_c70 = {"nv.c70", "cuda", kClsBuild_nv_c70, 2};
+constexpr const char* kClsBuild_nv_c75[] = {"sm_75"};
+constexpr KernelBuildTargets kBuild_nv_c75 = {"nv.c75", "cuda", kClsBuild_nv_c75, 1};
+constexpr const char* kClsBuild_nv_c80[] = {"sm_80", "sm_86", "sm_87"};
+constexpr KernelBuildTargets kBuild_nv_c80 = {"nv.c80", "cuda", kClsBuild_nv_c80, 3};
+constexpr const char* kClsBuild_nv_c89[] = {"sm_89"};
+constexpr KernelBuildTargets kBuild_nv_c89 = {"nv.c89", "cuda", kClsBuild_nv_c89, 1};
+constexpr const char* kClsBuild_nv_c90a[] = {"sm_90a"};
+constexpr KernelBuildTargets kBuild_nv_c90a = {"nv.c90a", "cuda", kClsBuild_nv_c90a, 1};
+constexpr const char* kClsBuild_nv_c100a[] = {"sm_100a", "sm_103a"};
+constexpr KernelBuildTargets kBuild_nv_c100a = {"nv.c100a", "cuda", kClsBuild_nv_c100a, 2};
+constexpr const char* kClsBuild_nv_c120[] = {"sm_120", "sm_121"};
+constexpr KernelBuildTargets kBuild_nv_c120 = {"nv.c120", "cuda", kClsBuild_nv_c120, 2};
+constexpr const char* kClsBuild_amd_rdna3[] = {"gfx1100", "gfx1101", "gfx1102", "gfx1103"};
+constexpr KernelBuildTargets kBuild_amd_rdna3 = {"amd.rdna3", "hip", kClsBuild_amd_rdna3, 4};
+constexpr const char* kClsBuild_amd_rdna35[] = {"gfx1150", "gfx1151"};
+constexpr KernelBuildTargets kBuild_amd_rdna35 = {"amd.rdna35", "hip", kClsBuild_amd_rdna35, 2};
+constexpr const char* kClsBuild_amd_rdna4[] = {"gfx1200", "gfx1201"};
+constexpr KernelBuildTargets kBuild_amd_rdna4 = {"amd.rdna4", "hip", kClsBuild_amd_rdna4, 2};
+
+constexpr KernelBuildTargets kKernelBuildTargets[] = {
+    kBuild_nv_c60,
+    kBuild_nv_c61,
+    kBuild_nv_c70,
+    kBuild_nv_c75,
+    kBuild_nv_c80,
+    kBuild_nv_c89,
+    kBuild_nv_c90a,
+    kBuild_nv_c100a,
+    kBuild_nv_c120,
+    kBuild_amd_rdna3,
+    kBuild_amd_rdna35,
+    kBuild_amd_rdna4,
+};
+
+constexpr const char* kKernelBuildTargetsCuda[] = {"sm_60", "sm_61", "sm_62", "sm_70", "sm_72", "sm_75", "sm_80", "sm_86", "sm_87", "sm_89", "sm_90a", "sm_100a", "sm_103a", "sm_120", "sm_121"};
+constexpr const char* kKernelBuildTargetsHip[] = {"gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1200", "gfx1201"};
+
+// Whether a target is in the build's fat-binary list (the class's kernels are compiled for
+// it; an untested card of a supported class finds them here).
+inline bool in_build_target(const char* const* targets, std::size_t n, const char* target) {
+  for (std::size_t i = 0; i < n; ++i)
+    if (std::strcmp(targets[i], target) == 0) return true;
+  return false;
+}
+
 // ---- classify: the card's capability class, "" when unknown ----
 
 inline const KernelClass* class_of(const char* id) {
@@ -390,15 +459,22 @@ inline std::string gcn_base(const char* gcn) {
   return colon == nullptr ? std::string(gcn) : std::string(gcn, static_cast<std::size_t>(colon - gcn));
 }
 
-// An exact cc target ("sm_61"; the `a` variants are separate compile targets, so sm_90 does
-// not match sm_90a - an `a` class's card is named by its build, not by its cc).
-inline const char* classify_cc(int major, int minor) {
-  char target[16];
-  std::snprintf(target, sizeof(target), "sm_%d%d", major, minor);
+// An exact cc target string ("sm_61", "sm_100a") -> the class that names it, "" when
+// none does (the build-target lists classify back through this).
+inline const char* classify_cc_target(const char* target) {
+  if (target == nullptr) return "";
   for (const auto& c : kKernelClasses)
     for (std::size_t i = 0; i < c.ncc; ++i)
       if (std::strcmp(c.cc[i], target) == 0) return c.id;
   return "";
+}
+
+// An exact cc ("sm_61"; the `a` variants are separate compile targets, so sm_90 does not
+// match sm_90a - an `a` class's card is named by its build, not by its cc).
+inline const char* classify_cc(int major, int minor) {
+  char target[16];
+  std::snprintf(target, sizeof(target), "sm_%d%d", major, minor);
+  return classify_cc_target(target);
 }
 
 // A gcnArchName: exact targets, then the one-digit families ("gfx103x" names the gfx103N
