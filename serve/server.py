@@ -197,8 +197,8 @@ from serve.frontend import (CALL_END, CALL_START, THINK_END, MINIMAX_NS, ChatTem
                             EFFORT_WORDS, QWEN_EFFORT, anthropic_to_messages, check_messages,
                             deepseek_effort_kwargs, deepseek_images,
                             effort_kwargs,
-                            effort_level, effort_name, literal_tags, mark_literals, media_of, openai_to_messages,
-                            unmark_literals, INK_CALL, INK_END, INK_EOS, INK_MODEL, INK_OTHER_TEXT, INK_TEXT)
+                            effort_level, effort_name, literal_tags, media_of, openai_to_messages,
+                            INK_CALL, INK_END, INK_EOS, INK_MODEL, INK_OTHER_TEXT, INK_TEXT)
 from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
 from serve.responses import (ResponseStore, input_items, input_page, normalize_request,  # noqa: E402
                              new_response, response_collect, response_events)
