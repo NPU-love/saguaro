@@ -4,30 +4,30 @@
 //
 // llama.cpp's default chain (issue #53): ONE penalties stage, first, and temperature AFTER the truncation filters;
 // top_p cuts before min_p.  `src/kernels/cuda/sampler.cu` has the details and `sampler_parity` pins them.
+//
+// p8-one-sampler (PLAN-migration P8 item 1, A9 2.6): the chain's host-side types and helpers now live in ONE
+// place, runtime/sample (saguaro::sample), and this header ALIASES them - SamplerParams IS
+// saguaro::sample::Params (field-for-field, same order, same defaults and types), and kSampleTempFloor /
+// sampler_greedy_request / penalty_rows delegate to the runtime's copies.  The device kernels keep their exact
+// struct (the alias is the same type, not a copy of it: the int-word memcpy at sampler.cu:811 and the
+// `SamplerParams{}` aggregate initialisations are unchanged), and every call site keeps its exact spelling.
+// The math is pinned bit-for-bit by runtime/sample/tests/sample_chain_test.cpp over recorded logits (recorded
+// from this tree's own host twins), and sampler_parity pins the device against the host.  QFN is the reference
+// engine: greedy and seeded output is bit-identical to before.
 #pragma once
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
+#include "saguaro/sample/chain.hpp"
+
 namespace strata::kernels {
 
-struct SamplerParams {
-    int top_k = 20;              // sampled path: 1..64 as given; 0 (off) or more than 64 keep the widest list, 64
-    float top_p = 0.95f;         // 1.0 disables the filter
-    float min_p = 0.0f;          // 0 disables; keeps tokens with p >= min_p * p_max (a prefix of the top_k list)
-    float temperature = 1.0f;    // <= 0, NaN or subnormal means greedy - see kSampleTempFloor below
-    int min_keep = 1;            // top_p keeps at least this many
-    int penalty_last_n = 0;      // 0 disables; the window over `history` to count occurrences in
-    float penalty_repeat = 1.0f;
-    float penalty_freq = 0.0f;
-    float penalty_present = 0.0f;
-    uint64_t seed = 0;           // drives Philox, which is counter-based on (seed, token index)
-    uint64_t counter = 0;        // absolute draw index of row 0; advance across decode calls
-    bool greedy = false;
-    const float* logit_bias = nullptr; // optional device array [n_vocab], added BEFORE penalties/filters; -inf bans
-    bool gumbel = false;         // SAGUARO_SPEC_GUMBEL=1: Gumbel-max pick keyed by (seed, counter, token id) - see sampler.cu
-};
+// The request's sampling parameters: the runtime's one definition (saguaro/sample/types.hpp), aliased.  Do NOT
+// add, remove, reorder or retype a field there without retuning this engine's bit-identity story - the
+// recorded-logits test fails on a difference of one bit.
+using SamplerParams = saguaro::sample::Params;
 
 // ---- Strata #9485: NaN and tiny temperatures are greedy - the one normalization every site reads ----
 //
@@ -36,8 +36,9 @@ struct SamplerParams {
 // to reach the sampling branch with inv_t = 0, a uniform draw over top-k where greedy was intended.  Every
 // temperature decision in the engine - the kernels' routing, the serve path's per-request flag, the verifier's
 // sampled decision, the drafter's coupled gate, the parity mirrors - reads this one floor and this one test, so
-// no site can drift from the others.  Above the floor the sampler is byte for byte what it was.
-inline constexpr float kSampleTempFloor = 1.17549435e-38f;   // FLT_MIN, the smallest normal float
+// no site can drift from the others.  Above the floor the sampler is byte for byte what it was.  The floor and
+// the test are the runtime's now (saguaro/sample/types.hpp); the value is unchanged.
+inline constexpr float kSampleTempFloor = saguaro::sample::kSampleTempFloor;   // FLT_MIN, the smallest normal float
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
 #define STRATA_SAMPLER_HD __host__ __device__
@@ -46,8 +47,10 @@ inline constexpr float kSampleTempFloor = 1.17549435e-38f;   // FLT_MIN, the sma
 #endif
 
 // The greedy test: `p.greedy`, or a temperature at or below the floor (NaN included - it fails `>`).
+// Delegates to the runtime's one test (marked device-compilable, so the kernels' device call sites are
+// unchanged); the body is the same expression it has always been.
 STRATA_SAMPLER_HD inline bool sampler_greedy_request(const SamplerParams& p) {
-    return p.greedy || !(p.temperature > kSampleTempFloor);
+    return saguaro::sample::greedy_request(p);
 }
 
 // logits (n_tokens, n_vocab) -> one sampled token id per row in `out`.
@@ -110,17 +113,8 @@ bool sample_tokens_spec(const float* logits, int n_tokens, int n_vocab, const in
 // `tail` is what the state consumed before the window, `window[0]` the fed-back token and `window[1..]` the
 // drafts: row t is exactly the history plain decode counts when it picks the token after `window[t]`, so drafting
 // cannot change which tokens are penalised.  Row 0 alone is the single row the engine staged before 0.1.19.
-inline void penalty_rows(const int32_t* tail, int64_t n_tail, const int32_t* window, int T, int h, int32_t* out) {
-    for (int t = 0; t < T; ++t) {
-        int32_t* row = out + (size_t) t * (size_t) h;
-        const int64_t avail = n_tail + t + 1;                      // tail + window[0..t]
-        const int take = (int) std::min<int64_t>(h, avail);
-        std::fill(row, row + (h - take), -1);
-        for (int j = 0; j < take; ++j) {
-            const int64_t i = avail - take + j;                     // index into (tail, window)
-            row[h - take + j] = i < n_tail ? tail[i] : window[i - n_tail];
-        }
-    }
-}
+// p8-one-sampler: the runtime's copy (saguaro/sample/chain.hpp) - moved here unchanged when the chain moved,
+// aliased back so every call site keeps its exact spelling.
+using saguaro::sample::penalty_rows;
 
 }  // namespace strata::kernels

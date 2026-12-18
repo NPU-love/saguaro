@@ -11,6 +11,8 @@
 #include "strata/core/mem_route.hpp"
 #include "strata/kernels/sampler.hpp"
 
+#include "saguaro/sample/rng.hpp"   // p8-one-sampler: host_philox_uniform / host_gumbel_exp delegate here
+
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -132,42 +134,21 @@ int run(const char* name, const std::vector<float>& logits, int n_tokens, const 
     return bad;
 }
 
-// The Philox draw, host side - a transcription of the kernel's `philox_uniform` so the SAMPLED pick (not
-// just the greedy argmax) can be pinned against a reference.  `__umulhi(a, b)` is the high half of a 32x32
-// multiply, spelled `(uint32_t)(((uint64_t) a * b) >> 32)` here.
-struct PhiloxRound {
-    uint32_t& c0; uint32_t& c1; uint32_t& c2; uint32_t& c3;
-    void step(uint32_t k0, uint32_t k1) const {
-        const uint32_t hi0 = (uint32_t) (((uint64_t) 0x9E3779B9u * c0) >> 32);
-        const uint32_t hi1 = (uint32_t) (((uint64_t) 0xBB67AE85u * c2) >> 32);
-        const uint32_t lo0 = 0x9E3779B9u * c0;
-        const uint32_t lo1 = 0xBB67AE85u * c2;
-        const uint32_t n0 = hi1 ^ c1 ^ k0;
-        const uint32_t n1 = lo1;
-        const uint32_t n2 = hi0 ^ c3 ^ k1;
-        const uint32_t n3 = lo0;
-        c0 = n0; c1 = n1; c2 = n2; c3 = n3;
-    }
-};
-
+// The Philox draw, host side - p8-one-sampler (PLAN-migration P8 item 1): DELEGATED to the runtime's one
+// transcription (saguaro::sample::philox_uniform, runtime/sample/include/saguaro/sample/rng.hpp), so this
+// parity test now pins the DEVICE kernel against the library every engine will sample through, not against a
+// second copy of it.  `__umulhi(a, b)` is the high half of a 32x32 multiply, spelled
+// `(uint32_t)(((uint64_t) a * b) >> 32)` in both.  recorded_logits_gen.cpp recorded the picks of the twin this
+// replaces over 205 fixtures with 0 mismatches before the delegation (runtime/sample/tests/).
 float host_philox_uniform(uint64_t seed, uint64_t counter) {
-    uint32_t c0 = (uint32_t) counter, c1 = (uint32_t) (counter >> 32);
-    uint32_t c2 = (uint32_t) seed, c3 = (uint32_t) (seed >> 32);
-    PhiloxRound r{c0, c1, c2, c3};
-    for (int i = 0; i < 10; ++i) r.step((uint32_t) i, 0u);
-    return (float) (c0 >> 8) * (1.0f / 16777216.0f);
+    return saguaro::sample::philox_uniform(seed, counter);
 }
 
 // The Gumbel-max noise, host side - a transcription of the kernel's `gumbel_exp` (SAGUARO_SPEC_GUMBEL): Exp(1) from
 // a splitmix64 hash of (seed, counter, token id).  The pick is argmax_i p_i / E_i, an exact sample of p.
+// Delegated to the runtime's transcription (saguaro::sample::gumbel_exp), as above.
 double host_gumbel_exp(uint64_t seed, uint64_t counter, uint32_t token) {
-    uint64_t z = seed ^ (counter * 0x9E3779B97F4A7C15ull) ^ ((uint64_t) token * 0xD1B54A32D192ED03ull);
-    z += 0x9E3779B97F4A7C15ull;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    z ^= z >> 31;
-    const double u = ((double) (z >> 11) + 0.5) * (1.0 / 9007199254740992.0);
-    return -std::log(u);
+    return saguaro::sample::gumbel_exp(seed, counter, token);
 }
 
 // The full SAMPLED chain, host side - the kernel's `sampler_kernel` in serial form, in llama.cpp's order:
