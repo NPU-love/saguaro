@@ -30,8 +30,9 @@ inline constexpr size_t kDs4DimDefault = 7168;
 inline constexpr size_t kDs4Win = 16;        // kWin: src/ds4/ds4_kernels.cuh:22 "tokens a window takes at most"
 inline constexpr size_t kDs4ArBytesPerElem = 2;   // the TP all-reduce's FP16 partials: src/ds4/ds4_host_ar.cpp
                                                   // ("the members' FP16 partials"), src/ds4/ds4_kernels.cuh:634
-inline constexpr size_t kQfnChunk = 2048;    // the layer split's chunk: engines/qfn/src/prefill/prefill.cpp:4175
-                                             // ("a split keeps ... 2048-token chunks, priced into the split search")
+inline constexpr size_t kQfnChunk = 2048;    // the layer split's chunk: engines/qfn/src/program/generate.cpp:4161
+                                             // ("a split keeps ... 2048-token chunks, priced into the split search");
+                                             // the 2048 default chunk: generate.cpp:4175 (own_chunk = ... ? 2048 : ...)
 inline constexpr size_t kQfnN = 2048;        // kN, the Qwen4 shape: compiled_geo.hpp's select() (kN = 2048)
 inline constexpr size_t kQfnHc = 4;          // kHC: engines/qfn/include/strata/core/compiled_geo.hpp:35
 inline constexpr size_t kQfnRowFloats = kQfnN * kQfnHc;   // D = kN * kHC: prefill.cpp:161
@@ -43,7 +44,8 @@ inline std::vector<SizeEntry> default_sizes(size_t ds4_dim = kDs4DimDefault) {
         {"qfn-handoff", kQfnChunk * kQfnRowBytes,
          "engines/qfn/src/prefill/prefill.cpp:1709 (the hand-off buffer is chunk * D * 4); D = kN * kHC "
          "(prefill.cpp:161), kHC = 4 (engines/qfn/include/strata/core/compiled_geo.hpp:35), kN = 2048 (the "
-         "Qwen4 shape, compiled_geo.hpp's select); chunk = 2048 tokens (prefill.cpp:4175)",
+         "Qwen4 shape, compiled_geo.hpp's select); chunk = 2048 tokens (program/generate.cpp:4161, the 2048 "
+         "default chunk at generate.cpp:4175)",
          "the layer split's hand-off chunk (F32 rows of D floats).  SAGUARO_HANDOFF_PIPE (prefill.cpp:427) "
          "moves one in P row pieces (P = 2..16, opt-in): a piece is bytes / P"},
         {"ds4-ep-x", kDs4Win * ds4_dim * 4,
