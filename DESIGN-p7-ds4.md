@@ -12,11 +12,12 @@ scratch/ds4_switches_all.txt).
 State of the runtime in this tree (matters for every unit below):
 - landed: `runtime/mem` (ledger, planner library, binding + self-test, reconcile, load overheads - P2/P2a),
   `runtime/wire` (schema-generated codec, handshake - P5), serve/engine_client.py + serve/legacy_driver.py (P5),
-  ranks in serve (P5), tuning/*.toml with the DS4 class tree and policy rows (P6 item 2's source; nothing reads it
-  yet - tuning/ds4.toml:11-13), config/settings.toml (P2a).
+  ranks in serve (P5), tuning/*.toml with the DS4 class tree and policy rows (P6 item 2's deliverable, landed by the
+  P6a wave's p6-tuning-tomls; nothing reads it yet - tuning/ds4.toml:10-12), config/settings.toml (P2a).
 - NOT landed: claims + Broker + give-way table (P3), conversation-owned K/V + binding (P3 item 6), pre-grow +
   HostArena (P3 item 7), modes/loans (P3 items 8-10), QFN `main()` split into sched//conv//spec//sample/ units
-  (P4), the tuning resolver reading the family tables (P6), Turbo registry (P6 item 8), one sampler (P8),
+  (P4), the kernel registry resolving the family tables (P6 item 3) + names.csv (item 5 - deliberately not merged,
+  "its deletions wait for Ken") + the arch tables' rows (item 6), Turbo registry (P6 item 8), one sampler (P8),
   artifact::Source (P8), exec::choose/Comm (P9). spec.lock still carries `pending: P3/P5/P6` for the rules those
   items implement; CTX-4 (1M per engine) and DET-1 (exact math) are `pending: P7` (spec.lock:16,74) - this port
   owes them.
@@ -311,7 +312,7 @@ calibration knobs join P6 item 4's calibrate driver, the docs lines are rewritte
 | R5 | conv::Store for saves (piece 16): U4 deletes the slot machinery only when the Store exists | absent (P4's conv/ unit; QFN's SessionDir is the shape source) | P4 item 1 (ARCH 10); if P4 slips, U4 keeps the slot machinery behind a Store interface (open question Q3) |
 | R6 | ReadPipeline for the reader (piece 10): U4's gate deletion needs the runtime's reader thread + quiet points | absent (ARCH 2.1's reader[r]; P3/P4) | P3/P4 (the ReadPipeline lands with the QFN port's units); U4's entry condition |
 | R7 | exec::Plan/Comm for EP pairs, TP, peer AR (pieces 13-14): DS4's pairs 0<->1/2<->3 and the AR_* shapes are today's device logic; P9 is OFF the critical path ("filling P7's gaps", PLAN-migration.md:344-345) | absent | the units keep the shapes as ModelSpec/Topology facts until P9's per-engine G3 ("switched only where its G3 is at least today's", ARCH 6:719-720); the env deletions for EP/TP happen in U2/U3 with the facts, not the chooser |
-| R8 | The tuning resolver reading tuning/ds4.toml (section 3's rows): the file exists but "Nothing reads these files yet" (tuning/ds4.toml:11-13) | the generator landed (P2a item 7); the resolver is P6 | P6 items 1-2; until then the compiled defaults carry the values - the env deletions land per unit as each mechanism moves |
+| R8 | The tuning rows (section 3's verdicts) need a reader: the file exists but "Nothing reads these files yet - the engines don't" (tuning/ds4.toml:10-12); the file's own header names P3's resolver and P6's kernel registry (items 3, 6) as the consumers | the generator landed (P2a item 7, 70faf13921); the seven files + loader + pins landed by the P6a wave (p6-tuning-tomls, merged 72643e3f93); the kernel registry (P6 item 3), the arch rows (item 6) and names.csv (item 5) are NOT landed | P3 items 1/3 (claims read answer_reserve from the tuning table; Evictables' ranks) + P6 items 3/5/6; until then the compiled defaults carry the values - the env deletions land per unit as each mechanism moves |
 | R9 | The Turbo registry (piece 20): turbo_drop/turbo_skip move under `turbo::enabled` (DET-6 lint) | P6 item 8 (on the critical path before P7) | P6; U4 carries the move |
 | R10 | One sampler (ARCH 8): DS4's fused sample/verify (pipe_sample, verify_multi) must not regress when P8's one sampler lands | absent (P8 item 1) | P8's G3 per engine; DS4's kernels stay model-side (ARCH 8:779 "QFN kernels ... as-is" - the sampler replaces >= 8 samplers, DS4's included, only at G3 parity) |
 | R11 | artifact::Source (piece: pack loading, ds4_packinfo.cpp DSE1): load time only, not decode speed | absent (P8 item 3) | P8 (Ds4Source adapter; no forced repack, S-21) |
