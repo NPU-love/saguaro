@@ -53,7 +53,7 @@
 #include <cstdint>
 #include <string>
 
-namespace saguaro::mem { class HostArena; }   // p3-host-arena: the process-wide HostArena (host_arena() below)
+namespace saguaro::mem { class HostArena; class PregrowWiring; }   // p3-host-arena: the process-wide HostArena (host_arena() below); p3-mem-thread-pregrow: the engine's PregrowWiring (pregrow_wiring() below)
 
 namespace strata::core {
 
@@ -467,12 +467,19 @@ uint64_t qsa_scores_reserved_bytes(int32_t i);
 uint64_t qsa_scores_backed_bytes(int32_t i);
 /// A slot pool backed for `cells` from new chunks of its device (not a budget): a solo session's first cells.
 bool qsa_slots_grow_fresh(const QsaState& st, int64_t cells);
+/// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the arena feature's switch - true when
+/// SAGUARO_KV_HOST_ARENA=1.  The elastic host copies take their pages from the process HostArena below
+/// only when this is on; off (the default) is today's per-grow registration, byte for byte.  Exported
+/// for generate.cpp's serve setup, which gates its pregrow wiring (pregrow_wiring() below) on the same
+/// switch - the mem thread exists only with the feature on (p3-pregrow-wiring).
+bool host_arena_on();
 /// p3-host-arena (1.4 P3 item 7; ref/ARCH-saguaro.md 5.6 + 2.4, ref/SPEC-saguaro.md CTX-3a, MEM-1, PERF-9):
 /// the process-wide HostArena - the elastic host K/V's pre-registered 1 GiB chunks per NUMA node.  Host K/V
 /// growth takes pages from here (a sub-allocation plus a ledger retag to kv + the conversation id), so
 /// cudaHostRegister never runs on the decode step; the registration happens in host_arena().ensure_ahead(),
-/// which the caller runs off the step (p3-mem-thread-pregrow moves it to the mem thread; until then
-/// generate.cpp's slot_admit_fit tail runs it where the slots are backed a step ahead).  Shared mode by
+/// which the caller runs off the step: p3-mem-thread-pregrow's landing posts the pieces-mode ensures
+/// onto the mem worker (pregrow_wiring() below), and p3-pregrow-wiring brackets the boundary with the
+/// step's clock and drains the worker where generate.cpp's slot_admit_fit tail runs it.  Shared mode by
 /// default (lazy, one chunk past the pre-grow watermark); p3-memory-modes sets dedicated mode + the ROCm TTM
 /// limit.  Wired to the platform: a chunk is an anonymous mapping on its NUMA node (numa_place's binding),
 /// registered for DMA through the route (MEM-1) and recorded in the process Ledger under Owner::kv.
@@ -496,11 +503,32 @@ bool host_arena_set_dedicated(uint64_t ttm_limit_bytes);
 /// foreign_host_tick drives it from the pressure thread's host ask; the pressure's end pins again.
 void qsa_set_host_unpin(bool on);
 bool qsa_host_unpin();
+/// p3-mem-thread-pregrow (1.4 P3 item 7; ref/ARCH-saguaro.md 2.1's `mem` row + 2.3 + 5.6, ref/SPEC-saguaro.md
+/// PERF-9): the engine's ONE PregrowWiring - the `mem` worker thread's handler over host_arena()
+/// (runtime/mem's mem_worker.hpp + pregrow_wiring.hpp: one thread, a bounded job queue, completions posted
+/// back; a Job carries no stream, so the worker structurally cannot touch one).  qsa_host_arena_ensure's
+/// pieces tail posts the SAFE-shape (grain > 0) arena-ensure jobs through it - the worker runs
+/// HostArena::ensure_ahead off the step, under the arena's own mutex, while the step sub-allocates; a
+/// refused post (queue full, worker stopped) falls back to the inline ensure, today's behaviour exactly.
+/// The PREFIX shape (grain == 0) never posts: a cycle can MOVE the device aliases the kernels hold and
+/// needs the pool's gate with the device quiet, so it stays on the caller's thread (ARCH 2.3; the wiring's
+/// handler refuses a grain-0 range job as well, so a mis-posted PREFIX job can never race the kernels'
+/// aliases).  The VMM hook is the engine's qsa_pregrow_vmm (layer.cpp): it refuses back/unback/remap until
+/// the engine has a worker-safe VMM map act - the elastic pool's grow/shrink walk g_pools unlocked and end
+/// in a device sync, so they may never run on the worker - and the jobs are then refused, not lost (the
+/// step's growth waits at the next compare, counted) - the wiring is arena-only until then, as
+/// pregrow_wiring.hpp's own contract says.  Built on first use - p3-pregrow-wiring moves the first use to
+/// generate.cpp's serve setup (the thread exists for the whole serve, and the step's gate attaches to it
+/// there) - and joined at exit (~PregrowWiring drains, then joins) - the host_arena() pattern; the serve
+/// loop is the only poster and the only drainer.
+saguaro::mem::PregrowWiring& pregrow_wiring();
 /// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the arena's registration for one state's elastic
 /// host copy, OFF the step - keep the arena's adopted ranges registered up to the bytes the copy's next
 /// growth step needs (the plan's watermark), so qsa_host_grow's is_backed check finds the pages already
 /// pinned and cudaHostRegister never runs on the step (PERF-9).  generate.cpp's slot_admit_fit tail runs it
-/// where the slots are backed a step ahead (p3-mem-thread-pregrow moves it to the mem thread); the
+/// where the slots are backed a step ahead - p3-mem-thread-pregrow's landing posts the pieces-mode ensure
+/// onto the mem worker from here (a refused post falls back to the inline ensure), and p3-pregrow-wiring
+/// brackets the boundary with the step's clock and drains the worker there; the
 /// session-level wrapper is session_host_arena_ensure.
 void qsa_host_arena_ensure(const QsaState& st, int64_t cells);
 /// The last qsa_host_grow found no RAM to pin (what a "no room" after a failed slot growth means: RAM, not VRAM).
