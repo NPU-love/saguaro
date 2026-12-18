@@ -1,237 +1,241 @@
-# FIX-REPORT - response to REVIEW-RESULT.md on branch `saguaro/q1-p3-grow-path`
+# FIX-REPORT - response to REVIEW-RESULT.md on branch `saguaro/q1-p3-mem-thread-pregrow`
 
 This is the record the run brief asked for: every finding in REVIEW-RESULT.md, and for each one **what I changed or
-why not**.  The review's verdict is FIX-FIRST, driven by the single blocking conformance finding (F1 - the plan's
-steps 2-4 were not done).  This run fixed everything that is safe and CPU-verifiable here (M1, N1, N2, N3 - four
-commits, each named-path) and documents, with reasons, the two findings that are **not** landed blind (F1's engine
-rewiring and M2).  No GPU was touched; the GPU work is listed for the manager at the end.
+why not**.  The review's verdict is FIX-FIRST, driven by the single blocking conformance item (plan item 3's
+deferral - the engine rewiring); the review itself frames that item's resolution as the **manager's** call
+("the manager - not this review - decides the rescope"), and the identical class of rewiring at the identical call
+sites was already deferred at this base by the manager's own FIX-REPORT (`5520717704`, F1) - which this review cites
+as "honest and code-supported".  This run fixed everything that is safe and CPU-verifiable here (**M1, N1, N2** -
+three commits, each named-path), records **N3** (the review demands no action) and the **item-3 why-not** with the
+evidence re-verified at this HEAD, and lists the GPU work for the manager at the end.  No GPU was touched.
 
-Commits, in order (each `git add` named the files, never `git add -A`; no attribution lines):
+Commits, in order (each `git add` named the file, never `git add -A`; no attribution lines):
 
 | commit | finding | what it does |
 |---|---|---|
-| `de94731668` | **M1** | the book-after-grant API: a `kNeedsRoom` growth the broker serves is now booked in the ClaimBook |
-| `0f8b6d75a0` | **N1** | `slot_grow_or_end`'s `q == 2` early return says `BWAIT memory` too |
-| `d35c01770d` | **N2** | the glue test actually pins the cost tie-break inside a rank (by the bytes each holder gave) |
-| `fe2ed44f8b` | **N3** | the report's house-mechanics claim corrected (it is a tracked file, not a gitignored one) |
-| (this file) | F1, M2 | the why-not record for the two findings not landed blind, + the GPU work owed |
+| `872323269c` | **M1** | StepHostClock's INFO facts pinned against serve/server.py's parser shape - 13 checks in the plan-named `mem_worker_test` |
+| `89500e8897` | **N1** | `GrowPath::growth()`/`pregrow()` pinned - 12 checks in `grow_path_test` (built, not run, per the Run-ONLY list) |
+| `1ee4fc014f` | **N2** | the report's stale-comment paths and two line counts made exact |
+| (this file) | item 3 (the FIX-FIRST driver), N3, step_overhead | the why-not record, + the GPU work owed |
 
 ---
 
-## F1 (BLOCKING - the FIX-FIRST driver): the plan's steps 2-4 (the `generate.cpp` rewiring) are NOT landed here
+## The FIX-FIRST driver - plan item 3 (the engine rewiring): NOT landed blind - the manager's finish-vs-rescope call, with the why-not re-verified at this HEAD
 
-**The finding.** REVIEW-RESULT F1: plan steps 2, 3 and 4 - admission (`slot_admit_fit` via `ClaimBook::admit` ->
-`Broker::grow`, the drop loop and the expert-first `slot_fit(..., 0)` give replaced by the broker's order), growth
-(`ClaimBook::grow` at the step boundaries, `slot_fit` keeps only the backing call), and the claim-per-admission log
-line - are required items the original coder deferred (REPORT section 1's table, section 5), and a required item
-missing or deferred is FIX-FIRST whatever the reason (VER-6).  The review is explicit that the deferral reasons are
-"honest and code-supported," that REPORT section 7 is "a concrete, sound plan for the finisher," and that **"the call
-is the manager's: finish the wiring here, or re-scope the plan explicitly."**
+**The finding.** REVIEW-RESULT: plan item 3 ("HostArena's `ensure_ahead()` and the VMM maps of growth move onto this
+thread") was explicitly deferred by the coder - REPORT's own words "step 3 is half-landed", "the rewiring is owed" -
+and a required item deferred is FIX-FIRST whatever the reason (VER-6).  Delivered: the job kinds, the two safe-shape
+builders (`mem_worker.hpp:136-158`), the ARCH 2.3 quiet-point doc block, and the test proving `ensure_ahead` runs on
+the worker's thread in both shapes.  Not delivered: the call sites - `engines/qfn/src/program/generate.cpp:18931-
+18932` (`session_host_arena_ensure` in `slot_admit_fit`'s tail, re-read at this HEAD: the loop at :18931, the inline
+call at :18932) and `engines/qfn/src/core/layer.cpp:1317` (`qsa_host_arena_ensure`, the PREFIX shape that must not
+move, definition re-read at :1317) - and no engine handler posts/maps the growth's VMM maps on the worker.
 
-**What I changed: nothing in the rewiring - and why not.**  I did **not** land steps 2-4.  This is the "why not," and
-it is a deliberate engineering call, not an omission:
+**What I changed: nothing in the rewiring - and why not.**  This is the same call the base's FIX-REPORT (`F1`)
+faced at the same two call sites, and the review reserves it explicitly: "the manager - not this review - decides
+the rescope: either item 3's requirement is the delivered mechanism (then re-scope the plan text) or the wiring
+lands with the engine build."  Both branches are the manager's; the fixer lands neither the blind wiring nor a
+unilateral plan re-scope.  The evidence behind the why-not, re-verified at this HEAD:
 
-1. **The rewiring cannot be compiled in this environment.**  There is no CUDA/HIP/Metal toolkit here (no `nvcc`, no
-   `hipcc`), and `generate.cpp` is the engine's main - REPORT section 4 records that "this repo has no CPU build of
-   `generate.cpp` (it is the engine's main, built only with a real toolkit; the gpu::fake stub is incomplete for it by
-   design)," and the CPU CMake configure (`-DMAYA_ENABLE_CUDA=OFF -DMAYA_ENABLE_HIP=OFF -DMAYA_ENABLE_METAL=OFF`)
-   does not build it (it is absent from the configure's `compile_commands.json`).  The most that is possible here is
-   the stub-based `-fsyntax-only` check, which is incomplete for this file by design.  Landing a rewiring of the
-   production admission/growth paths that cannot even be compiled - let alone run - is not a change I can stand
-   behind unattended.
+1. **The rewiring cannot be compiled here.**  No `nvcc`, no `hipcc`, no `clang++` on this machine (re-checked:
+   `which` finds only `g++`, `cmake`, `ninja`).  The engine's binary target `maya` (`add_executable(maya
+   src/program/generate.cpp)`, CMakeLists.txt:1045) sits inside `if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)`
+   (CMakeLists.txt:739), so the CPU-only configure does not build it - re-verified: the existing
+   `scratch/build` (MAYA_ENABLE_CUDA=OFF, MAYA_ENABLE_HIP=OFF, MAYA_ENABLE_METAL=OFF) has **0** `generate.cpp`
+   entries in its `compile_commands.json`.  And the gpu::fake stub is incomplete for `generate.cpp` **by design**
+   (the base FIX-REPORT F1 counted 81 stub-gap errors under `-fsyntax-only` - the most a CPU tree can do is parse
+   around them).  Landing production rewiring that cannot even be compiled, let alone run, is not a change I can
+   stand behind unattended (the base F1's reasoning, which this review cites approvingly).
 
-2. **It rewrites tested, critical paths and changes their order, with no CPU-only way to check.**  Step 2 replaces
-   `slot_admit_fit`'s drop loop and the expert-first `slot_fit(..., 0)` give with the broker's order (D-002; Q7:
-   "this changes today's order").  Those are exactly what make Paul's 164K/180K reads land (`test_paul_kv_giveway`,
-   `test_paul_kv_rc3`, `test_paul_kv_180k_2`, and the on-card CB2 G3 arms).  Both the coder (REPORT section 5.4) and
-   the reviewer record that a wiring which frees less than they did regresses those reads to the `BRA 0` fallback or
-   a wait, and that CB2's G3 resume / lone-chat arms measure it - on cards.  I am forbidden from GPU work and have no
-   toolkit, so I cannot verify the rewiring compiles, let alone that it does not regress the reads.
+2. **The rewiring is more than two lines.**  It needs a `MemWorker` instance in the engine with a handler wired to
+   the HostArena and the growth's VMM maps, completions drained by the serve loop at the step boundary, and the
+   refuse-path (queue full / stopped -> the step waits, counted).  None of that exists: `grow_path.hpp` itself is
+   still unwired into `generate.cpp` - the inherited p3-grow-path state its review accepted (REPORT open question 3,
+   re-cited by this review as "item 3's wiring class, not a new deferral").  A blind landing would be unverifiable
+   on every axis at once.
 
-3. **The reviewer and the coder both say landing it blind is the worse outcome for an unattended run.**  REPORT
-   section 5: "Landing (1)-(4) blind would risk a severe regression the manager would have to debug on-card - a worse
-   outcome for an unattended run than a verified foundation plus this plan."  The review agrees (the deferral reasons
-   are "honest and code-supported"; "the call is the manager's").  The run brief's own constraint - "build GPU code,
-   run CPU-only tests, and leave GPU tests to the manager" - assumes the code at least compiles; here it cannot be
-   compiled, so the rewiring is not landable in this environment at all.
+3. **The precedent is accepted.**  The base FIX-REPORT (`5520717704`, F1) declined the same class of rewiring at the
+   same call sites for the same reasons, and this review cites that record as the honest pattern - "the manager's
+   own FIX-REPORT 5520717704 F1" - rather than as a deficiency.  Repeating the pattern here, with the evidence
+   re-verified, is the consistent action.
 
-4. **The task's FIX-REPORT format provides for exactly this.**  The brief names the deliverable "FIX-REPORT.md
-   (finding -> what you changed **or why not**)."  F1 is the finding whose honest answer is "why not," for the reasons
-   above.
+**What I did instead - the safe, CPU-verifiable half of the finisher's work.**  The review's GPU-work item 5 asks
+for "M1/N1's pins (StepHostClock fact format, `GrowPath::growth` glue coverage) with the finisher's wiring": both
+pins are now **landed** (`872323269c`, `89500e8897`), so the finisher inherits a verified contract - the fact string
+is pinned against the server parser's exact shape, and the glue's delegation is pinned.  The rewiring itself is
+engine code only a real toolkit can compile; the concrete plan for it:
 
-**What I did instead - the safe, CPU-verifiable half of the finisher's work.**  Of the rewiring's pieces, the one that
-is pure, CPU-testable and prescribed by the review is **M1** (the glue's bookkeeping gap - see below), and I fixed it
-(`de94731668`).  That is the foundation the finisher wires in; it is now correct, so the finisher does not inherit the
-stale-claim defect silently.  The rest of the rewiring (instantiating the book/broker in `main()`, registering the
-evictables, the conversation `HookEvictable`s' per-bucket recency-split release, the `slot_admit_fit` / growth
-rewiring, the claim-per-admission line) is engine code that only a real toolkit can compile and only CB2's card batch
-can verify; REPORT section 7 is the concrete, sound plan for it, and I add nothing to contradict it.
+1. Instantiate ONE `MemWorker` in the engine (main()/session state) with a handler dispatching on `JobKind`:
+   `arena_ensure` chunk -> `HostArena::ensure_ahead(node, bytes)`; `arena_ensure` range ->
+   `HostArena::ensure_ahead(ptr, bytes, grain)` (PIECES only - the builders already refuse `grain == 0`);
+   `back` -> the growth's VMM map (ARCH 2.3: mapping new memory needs no quiet point); completions drained by the
+   serve loop at the step boundary (`drain()`), refusals counted as stalls.
+2. `generate.cpp:18931-18932` (`slot_admit_fit`'s tail): post the arena-ensure jobs (the `arena_ensure_chunk_job`
+   shape - safe: no standing-registration cycle) instead of the inline `session_host_arena_ensure`, keeping the
+   wait path for when the worker refuses.
+3. `layer.cpp:1317` (`qsa_host_arena_ensure`, PREFIX shape): **must not move** - `mem_worker.hpp:124-130`'s rule
+   (PREFIX cycles a standing registration to a superset, which can MOVE the device aliases the kernels hold; it
+   needs the device quiet and the pool's gate).  It stays on the caller's thread under the pool gate, exactly as
+   the review's GPU-work item 1 states.
+4. Attach the gate where the worker is built: `GrowPath::pregrow().set_worker(&worker)` - the step's growth check
+   then posts back jobs through it (ARCH 2.2); `StepHostClock`'s `begin/end` bracket the step's host work.
+5. The emission point: print `"INFO " + StepHostClock::info_facts(&gate)` on the engine's INFO line at the step
+   boundary - the fact shape is now pinned (`872323269c`), so every token survives serve/server.py's parser and
+   reaches `/metrics` (serve/server.py:1886-1891, :7026) with no server change.
+6. Build with a real toolkit (CUDA/HIP/Metal), then the GPU list below.
 
-**The path forward (the manager's call, as the review frames it).**  Either (a) finish steps 2-4 on this branch where
-a toolkit is available, following REPORT section 7 (with M1 now landed), then run CB2; or (b) re-scope the plan
-explicitly.  CB2 - the plan's exit - cannot run until the wiring lands, exactly as the review and REPORT section 8
-state.
+**The stale comments stay as-is** (`layer.cpp:825`, `:1309`, `generate.cpp:18929`,
+`engines/qfn/include/strata/core/layer.hpp:474`, `:488`, `engines/qfn/include/strata/core/session.hpp:148`): the
+report's own rationale stands (editing them without moving the calls would make them wrong in the other direction),
+and the review verified they match ARCH 2.3's text.
 
----
-
-## M1 (MEDIUM, latent in the unwired glue): FIXED - the book-after-grant API
-
-**The finding.** `GrowPath::grow`'s `kNeedsRoom` path asked the broker and returned `kBacked`, but the grown claim was
-never booked in the `ClaimBook`: `ClaimBook::grow` does not book on `kNeedsRoom` (pinned by `claims_test` "a
-needs_room step does not move the claim") and `ClaimBook` had no book-after-grant API.  For a wired conversation that
-hits `kNeedsRoom`: `charged_cells()`/`free_cells()` stay stale forever, the claim never grows, and the glue's
-`kAtMaxContext` becomes unreachable for it - masked at runtime by the engine's own `length` verdict and the broker's
-free-bytes guard, but the bookkeeping is wrong and other conversations' admission maths read an inflated free pool.
-The review named the fix: "a book-after-grant API on ClaimBook, or the engine re-admitting with updated figures, or
-pool accounting moved wholly to the broker," and flagged it "so the finisher does not inherit it silently."
-
-**What I changed (`de94731668`).**  The review's first option, the least invasive:
-
-* `runtime/conv/include/saguaro/conv/claims.hpp` - `ClaimBook` gains **`book_grant(conv)`**: it grows the claim by
-  `answer_reserve` capped at `max_context` - exactly the step `grow()` would have booked had the pool shown room -
-  charging `charged_cells_` and returning the new claim; idempotent at `max_context`; throws on an unadmitted
-  conversation, like `grow()`.  It does **not** re-check `pool_cells`: the pool capacity was the Broker's call and the
-  Broker granted, so the bytes are backed.  (`pool_cells` itself is the live figure the plan leaves open - REPORT
-  section 9's open question 2 - and a wrong one is that problem, not this.)  `grow()` itself is **untouched** - it
-  still answers `kNeedsRoom` without moving the claim - so `claims_test`'s "a needs_room step does not move the
-  claim" pin stands; `book_grant` is purely additive.
-* `engines/qfn/src/program/grow_path.hpp` - `GrowPath::grow`'s `kNeedsRoom` path now books on a **granted** outcome
-  (`claims_.book_grant(conv)`) and only then returns `kBacked`; a `wait_vision`/`needs_pause` books nothing (the claim
-  stays put until the bytes are really there).  The `admit` path is unchanged - `ClaimBook::admit` already books the
-  initial claim unconditionally, so only `grow()` had the gap.
-* `engines/qfn/tests/core/grow_path_test.cpp` - new `test_claim_growth_books_after_grant`: a small pool forces
-  `kNeedsRoom`, the broker grants, and the test pins the three things that were broken - `claim_of` growing to
-  `max_context`, `charged_cells` reflecting the booked growth, and `kAtMaxContext` reachable on the next step.  (The
-  review noted the glue test "does not pin post-grant claim state"; it now does.)  The existing
-  `test_claim_growth_beyond` now exercises the book path too and its assertions still hold.
-
-**Verified.** `grow_path_test` rebuilt fresh `g++ -std=c++20 -Wall -Wextra -Werror` (rc 0, zero warnings) and run rc 0
-- **37 checks passed** (31 at the review, +5 this test's, +1 N2's below).  `claims_test` (the header I touched)
-  rebuilt and run rc 0 - **3,965,462 property checks OK**, no regression.
+**The path forward (the manager's call, as the review frames it).**  Either (a) finish the rewiring on this branch
+where a toolkit is available, following the plan above (both pins now landed), then run CB2; or (b) re-scope the
+plan text explicitly (item 3's requirement is the delivered mechanism, the wiring lands with the engine build).
 
 ---
 
-## M2 (LOW, scope observation): NOT fixed - the manager's scope decision, as the review states
+## M1 (MEDIUM, coverage gap on a named plan item): FIXED - `872323269c`
 
-**The finding.** Two paths still end a RUNNING answer `vram` for memory - the YaRN-move failure
-(`generate.cpp:19287`, `slot_end(b, "vram", true)` under `SAGUARO_YARN_ELASTIC`) and `end_slots_vram` when a window
-finds no VRAM on its stage (`generate.cpp:19952-19963`, `slot_end(b, "vram", false)`).  Plan step 1 and Q13 scope the
-fix to `slot_grow_or_end`, so this is **not a conformance miss** - but the plan's title "memory never ends an answer"
-is not yet true engine-wide, and the Q13 503-after-output class can still occur through these two.  The review: "The
-manager should decide whether a later P3 job covers them."
+**The finding.** `StepHostClock` - the whole `saguaro_step_host_seconds` export half of plan item 2 - was
+exercised by **no test**, and its `info_facts` string is the contract with `serve/server.py`'s INFO parser
+(:1886-1891: a `kv` without `=` - or with an empty key - is silently skipped; the value is stored `int(v)` when
+all digits, else the string) and the `/metrics` spread at :7026: a malformed fact would drop from `/metrics` with
+no error anywhere (OBS-3).  The review asked the finisher to pin the fact keys/values against the parser's shape
+before the emission point is wired.
 
-**What I changed: nothing - and why not.**  The review explicitly frames M2 as a **manager scope decision** ("a later
-P3 job"), not a nit to fix here.  Fixing it means rewiring two more engine paths (`slot_end(b, "vram", ...)` under
-`SAGUARO_YARN_ELASTIC`, and the multi-slot `end_slots_vram`) - the same class of production-engine change as F1, which
-cannot be compiled or tested in this environment (no toolkit, no CPU build), and the two paths have semantics
-distinct from `slot_grow_or_end` (a YaRN-move failure and a multi-slot end) that a blind change could get wrong.  It
-is outside the plan's step-1/Q13 scope, so landing it would also be scope creep beyond the binding plan.  Recorded for
-the manager; not landed.
+**What I changed.** `runtime/mem/tests/mem_worker_test.cpp` (the plan-named module) gains 13 checks:
 
----
+- `parse_info_facts` mirrors the server's parser token-for-token (split on whitespace, partition on the FIRST `=`,
+  the `if not eq or not k: continue` skip rule, the `int(v) if v.lstrip("-").isdigit()` value rule) and counts the
+  tokens it would drop; every fact string the clock emits must have `dropped == 0` - the OBS-3 silence pinned away.
+- The keys: `step_host_decode_s` and `step_host_prefill_s` and nothing else with no gate handed in; `grow_stall_total`
+  as the third fact when a gate is - carrying the gate's counter **all digits** (the parser's `int(v)` path - how
+  `/metrics` gets a number, not a string, for it).
+- The values: whole tokens parse as doubles and round-trip to the clock's own seconds (within the `%.9f` rounding,
+  1e-9 tolerance), with real spun duration (two decode + one prefill bracketed steps, seconds and mean > 0); an
+  `end()` without a `begin()` counts nothing.
 
-## N1 (nit, step 1): FIXED - the `q == 2` early return says BWAIT
-
-**The finding.** The `ram_reclaim` `q == 2` early return (`generate.cpp`, `if (q == 2) { ram_short = true; return 2; }`)
-waits without saying BWAIT - a slot held for the pipeline to drain emits no protocol line, so the server's 10 s
-heartbeat carries it no reason.  A pre-existing wait path; the plan's emission is on the shortfall path.
-
-**What I changed (`0f8b6d75a0`).**  The `q == 2` arm of `slot_grow_or_end` now emits `BWAIT <slot> memory` through the
-protocol writer, gated by `sl.bwait_mem` and cleared on grow / `slot_end` exactly as step 1's shortfall wait (the
-`return 2` path below it) is - so both holds of the function say the same line, once per wait, and the heartbeat
-carries the reason for both.  The slot still returns 2 (held, retried at the next settle); only the line it says
-changes.  The one source pin over the function - `serve/test_paul_kv_giveway`'s `slot_fit(b, need, false, quiet, 0)`
-in `slot_grow_or_end` - anchors the two `slot_fit` calls this edit does not touch (both intact), so it still resolves.
-
-**Verified.** `g++ -std=c++20 -fsyntax-only` over the gpu::fake stub (the prior run's setup) parses the whole of
-`generate.cpp` with **81 errors - every one a missing-CUDA-symbol stub gap** (`cudaDeviceProp`, `cudaGraphExec_t`,
-`cudaPeekAtLastError`, ...) or the `STRATA_VERSION` macro, the same 81 the review counted, and a line-number scan
-confirms **none** inside the edited region (18996-19035; the nearest hits, 16778 and 19348, are both stub gaps).  No
-new error.  `test_paul_kv_giveway` is not a plan-named module, so it is not run here (left to the manager's on-card
-batch).
+**Verified (CPU only).**  Rebuilt under `maya_warnings` clean; `ctest --test-dir scratch/build -R "^mem_worker_test$"`
+**1/1 passed**; direct run **"63 checks passed"** (50 at the review + 13).  **Mutation check** - the pin bites:
+mutating the fact key format (`step_host_%s_sec`) makes the test FAIL at the key pin (rc 1); the reverted header
+passes again (the mutation was reverted before committing; `git status` clean afterwards).
 
 ---
 
-## N2 (nit, test/report attribution): FIXED - the glue test now actually pins the cost tie-break
+## N1 (LOW, no pin over the new glue surface): FIXED - `89500e8897`
 
-**The finding.** REPORT section 4 lists "cost breaks ties inside a rank only" among the glue test's pins, but the
-glue test's cost-tiebreak checks (the give-order log records ranks only; the `releases()` counts) could not tell
-cheap-before-dear apart - both orderings passed.  The property is pinned one level down at the broker
-(`broker_test`), so there was no coverage gap - only the glue test's comment and the report's attribution overstated
-what its checks pinned.
+**The finding.** `GrowPath::growth()`/`pregrow()` (`grow_path.hpp:155-165`) had no test: `grow_path_test.cpp`
+unchanged, the plan's Run-ONLY list naming neither it nor any glue extension - the delegation is one line and
+`PregrowGate` is tested directly, but the glue's own surface was pinned by nothing.
 
-**What I changed (`d35c01770d`).**  Rather than walk the attribution back, this makes it true: `FakeEvictable` now
-counts the bytes it actually gave (`released_bytes`, additive - no existing check changes), and
-`test_cost_tiebreak_inside_rank` pins the order by those bytes.  150 are asked and each rank-3 holder has 100, so
-cheap-first (cost 1.0 before dear 9.0, MEM-7's tie-break inside the rank) means the cheap one gives all 100 and the
-dear one 50 of its 100; dear-first would reverse the two.  The new check pins
-`cheap.released_bytes() == 100 && dear.released_bytes() == 50` - the ordering the old checks could not see - and the
-test's comment is rewritten to say exactly what it pins.  The glue test's attribution is now true of its checks.
+**What I changed.** `engines/qfn/tests/core/grow_path_test.cpp` gains `test_step_growth_gate` (12 checks),
+**thread-free** - no `MemWorker` is constructed, so the seat's link line and CMakeLists are untouched:
 
-**Verified.** `grow_path_test` rebuilt fresh (rc 0, zero warnings) and run rc 0 - **37 checks passed** (+1 the new
-byte pin); the order log's rank sequence and the wait-not-end / claim-growth checks unchanged.
+- With no worker attached (the default until the engine attaches one) `growth()` is the pure compare: a backed row
+  returns `kBacked` with nothing posted or counted; a row past the backing returns `kStall` and the gate counts it
+  **exactly once** (the figure exported as `saguaro_grow_stall_total`, PERF-9); the counter does not move again for
+  a backed row.  The verdict moves with `pos`/`window`/`backed_hi` - **the delegation pin**: `growth()` forwards
+  the caller's figures to `PregrowGate::check`.
+- `pregrow()` is the engine's one wiring point: the same gate object through the const and non-const accessors;
+  `set_worker(nullptr)` round-trips (compare-only shape); the watermark and back ask start at `kPreGrowCells` (the
+  plan's 4096) and the back ask is settable through the accessor.
+- The check never asks the broker (the give-order log stays empty - the claim-side and backing-side growth are
+  independent).
+
+The post path through an attached worker is `PregrowGate`'s own behaviour, pinned in `mem_worker_test` (run, 63
+checks) - the glue adds no logic there.
+
+**Verified.**  `grow_path_test` **rebuilt** under `maya_warnings` clean (rc 0, zero warnings) - and **not run**: the
+plan's Run-ONLY list (item 4: the mem worker's CPU tests + `step_overhead`) names neither `grow_path_test` nor any
+glue extension; the step-2 commit (`eef15d03ba`) and the review itself held the module to the same built-not-run
+standard.  First run is owed to the manager's batch (below).
 
 ---
 
-## N3 (nit, report mechanics): FIXED - the report's house-mechanics claim corrected
+## N2 (LOW, report accuracy): FIXED - `1ee4fc014f`
 
-**The finding.** REPORT sections 1 and 11 said "REPORT-*.md is on the repo's info/exclude" and "committed with `-f`",
-but `.git/info/exclude` is empty, `.gitignore` carries no REPORT/REVIEW pattern, and `REPORT-p3-grow-path.md` was
-added by `8279981fd8` as a normal tracked file (`git check-ignore` rc 1).  A harmless mis-statement about house
-mechanics.
+**The finding.**  The report's stale-comment list gave `include/strata/core/layer.hpp:474`, `:488` and
+`include/strata/core/session.hpp:148`; the real paths are `engines/qfn/include/strata/core/...` (line numbers
+correct at those paths).  The touched-files table's line counts were off by one (`mem_worker.hpp` 460 not 459;
+`mem_worker_test.cpp` 285 not 284).
 
-**What I changed (`fe2ed44f8b`).**  Corrected in place, both places (the header and section 11's run-brief line): the
-report is a **normal tracked file**, not gitignored in this worktree (`git check-ignore` reports it unignored), added
-by name in `8279981fd8`, with a short parenthetical noting the N3 correction.  Verified the facts: this is a **linked
-worktree** (`.git` is a 62-byte pointer file; there is no worktree-local `info/exclude`), and the effective exclude -
-the common gitdir's - lists `FIX-REPORT.md` (so `FIX-REPORT.md` is ignored and rides `-f`) but **no** `REPORT-*.md`.
-No content of the report's findings, steps or conclusions is touched - only the two mechanics sentences.  (This
-`FIX-REPORT.md` is on that common exclude, so it is committed with `-f` - the house way for an ignored report file.)
+**What I changed.**  Corrected in place: the three paths in open question 2 (line numbers re-verified at the real
+paths - `layer.hpp:474`/`:488` and `session.hpp:148` carry the "p3-mem-thread-pregrow moves it to the mem thread"
+comments at exactly those lines), the table's two counts, and the step-4 section's "284 lines" (now 285).  The
+counts describe each step's delivery **as reviewed**; the cause of the off-by-one is that both files carry no
+trailing newline, so `wc -l` reads one low.  `mem_worker_test.cpp` has since grown with M1's pin (419 lines, 63
+checks - recorded here, not chased in the report).  No content of the report's findings, steps or conclusions is
+touched.  No tests run (a report-only change).
+
+---
+
+## N3 (LOW, observation, no action demanded): NOT actioned - as the review states
+
+**The finding.**  `PregrowGate`'s counters (`seq_`, `grow_stall_total_`, `posts_`) and `StepHostClock`'s state are
+plain non-atomic fields - safe under the documented design (the serve loop is the only caller, one step of a class
+in flight at a time), and `MemWorker` itself is properly locked; the single-threaded use is a convention, not a
+structure.  The review: "The header's 'the serve loop is the only poster' note covers it in prose; **fine as
+designed**", and "no action demanded".
+
+**What I changed: nothing.**  The review demands no action, and the code is right as designed: making the gate's
+counters atomic would put an atomic RMW on the per-row hot path PERF-9 budgets (the gate's whole cost is two
+compares plus, rarely, one non-blocking `post()`), to guard a race the design excludes - the serve loop is the only
+caller by ARCH 2.1's threading rule, stated in prose at `mem_worker.hpp:164-169`.  A future multi-threaded caller
+of `GrowPath::growth()` would need the same single-writer discipline the rest of the runtime's step state uses.
+
+---
+
+## `step_overhead` (the plan's Run-ONLY second entry): not runnable on this branch - the manager's fold
+
+`tests/perf/` does not exist here (the review verified; re-confirmed: no `tests/perf/` in the tree).  It lives on
+branch `saguaro/q1-p3-step-overhead` (`0ea3c250f8`), folded by int-p3c.  Plan/tree mismatch for the manager, not a
+coder omission (REPORT open question 1, cited by the review).  Not run here; the PERF-9 <= 0.2 us/row budget check
+is owed after the fold (GPU-work item 4).
 
 ---
 
 ## Verification summary (CPU only, one at a time)
 
-* **`grow_path_test`** - the plan's step-5 module - rebuilt fresh `g++ -std=c++20 -Wall -Wextra -Werror` (rc 0, zero
-  warnings) and run rc 0: **37 checks passed** (31 at the review; +5 M1's book-after-grant test, +1 N2's byte pin).
-  The `mem.give{...}` lines still show one per give and the table's rank order intact.
-* **`claims_test`** - run as a CPU-only regression on the claim-book header (`claims.hpp`) M1 touched; a direct
-  dependency of the change, not a broad suite.  Rebuilt and run rc 0: **3,965,462 property checks OK** - `book_grant`
-  is additive and regressed nothing.
-* **`generate.cpp` syntax check** - a compile check, not a test module: `-fsyntax-only` over the gpu::fake stub, 81
-  errors all pre-existing CUDA-stub gaps, none in the N1-edited region (above).
-* **No `engine_lines` host test was run** - the review verified none anchors the changed region, so there was nothing
-  to run (REPORT section 6, confirmed).  No test module beyond the above was run.
-* **No GPU**: no CUDA/HIP test binary, no engine started, no `nvidia-smi`.  `serve/qfn_engine.py` and `serve/server.py`
-  untouched.  No `SAGUARO_*` env read added.  No Monitor/web change (OBS-1).
+* **`mem_worker_test`** - the plan-named module (item 4) - rebuilt under `maya_warnings` clean;
+  `ctest -R "^mem_worker_test$"` **1/1 passed**; direct run **"63 checks passed"**; mutation check (mutated key ->
+  FAIL rc 1, reverted -> pass).  The only test module run.
+* **`grow_path_test`** - rebuilt clean (rc 0, zero warnings), **not run** per the plan's Run-ONLY list (N1 above).
+* **No other test module run.**  No GPU: no CUDA/HIP test binary, no engine started, no `nvidia-smi`.
+* `serve/qfn_engine.py` and `serve/server.py` **untouched** (0-line diff; the server's parser was only READ, to
+  mirror it in M1's pin).  No hand-edit of any generated file.  No `SAGUARO_*` env read added.  No Monitor/web
+  change (OBS-1).
+* Stayed inside the worktree: relative paths only; `scratch/build` (gitignored) reused for the builds and the
+  mutation check; no `cd`/`cd ..`; no `git stash`; no sub-agents; no questions asked (the item-3/N3 decisions are
+  decided and recorded above).  Named-path adds only, never `git add -A`; no Co-Authored-By / Claude-Session /
+  Assisted-by lines.  This FIX-REPORT replaces the p3-grow-path record of the same name, which lives in git history
+  at `5520717704` (the same pattern this review's own record followed at `aedddf33d0`).
 
 ## GPU work left for the manager (never run here - the cards serve other work)
 
-Carried from REPORT section 8, plus the rewiring F1 leaves open:
+Carried from the review's list, updated for this run:
 
-* **The engine build** with step 1 + N1 (and, when the rewiring lands, steps 2-4's): the CUDA + HIP gfx906 + Mac Metal
-  builds of `generate.cpp` are only compiled with a real toolkit (none here; the gpu::fake stub is incomplete for it by
-  design).  Step 1's and N1's changes are CPU-syntax-clean, but only the toolkit build proves they link.
-* **The rewiring (F1, steps 2-4)** itself: needs a real toolkit to compile and CB2's card batch to verify; REPORT
-  section 7 is the concrete plan, with M1 now landed as its foundation.
-* **CB2 card batch** (the plan's exit for this job), once the wiring lands: **GM on every host** (mangonel, mortar,
-  Paul, the Mac - the `BWAIT`/heartbeat path end to end); **G1** (a normal load + short conversation, the happy path
-  unchanged); **G3** - **resume**, **lone chat after a neighbour**, **decode during a 65K read** - plus Q7's order
-  change (`saguaro_return_after_give_total`, a resume TTFT regression beyond noise go to Ken with the numbers).  All
-  blocked on the wiring landing.
-* **The live Q13 bug's proof**: a conversation that grows into a full card WAITS (`BWAIT memory`) and is answered when
-  memory frees - never ended `ram`/`vram`/`length` with tokens already out.
-* **`pin_budget_test`** and the engine's own ctest seats that need a GPU toolkit (unchanged from the base).
-* **`serve/test_paul_kv_giveway`** (and the other `test_paul_kv_*` source-pin modules) on the manager's tree after the
-  rewiring - their pins guard the regions F1's rewiring would touch.
+1. **The engine's CUDA/HIP/Metal builds WITH item 3's rewiring landed** (`generate.cpp:18931-18932` moved to posted
+   `arena_ensure` jobs; `layer.cpp:1317`'s PREFIX shape kept on the caller's thread under the pool gate; an engine
+   handler that maps the growth's VMM memory on the worker - the concrete plan above) - the mechanism here is
+   unwired until then.
+2. **A real-backend run of the worker**: a real VMM `back` map off the step, a real `cudaHostRegister`
+   (`HostArena::ensure_ahead`) off the step, and the PREFIX-cycle shape staying on its thread.
+3. **CB2 G3** (`tools/maya_bench.py` + `needle_bench.py`, real engine on real hosts): `grow_stall == 0` and
+   `saguaro_step_host_seconds` per step class - the report correctly does not claim these.
+4. **`tests/perf/step_overhead`** (the plan's Run-ONLY list's second entry): needs `saguaro/q1-p3-step-overhead`
+   (`0ea3c250f8`) folded in first (int-p3c), then the PERF-9 <= 0.2 us/row budget and the 2x-budget CI failure line
+   can be checked against this branch.
+5. **The review's item-5 pins**: M1's fact-format pin and N1's glue coverage are **landed by this run**
+   (`872323269c`, `89500e8897`); what remains is the first run of `grow_path_test` (never run on this branch, per
+   the Run-ONLY list) and re-running both pins with the finisher's wiring.
 
 ## Run-brief conformance
 
-CPU only - no GPU, no CUDA/HIP test binary, no engine started, no `nvidia-smi`; the GPU work is listed above.  Stayed
-inside the worktree (relative paths only; `scratch/fix-p3-grow-path/` for the build and logs, which is gitignored).
-Ran the plan's test module (`grow_path_test`) and the claim-book regression (`claims_test`, the header M1 touched),
-one at a time; the `generate.cpp` syntax check is a compile check, not a test module.  Did not edit
-`serve/qfn_engine.py` (untouched) and did not hand-edit any generated file.  No sub-agents.  No questions asked (the
-F1/M2 why-nots are decided and recorded here).  No `cd`/`cd ..`, no `git stash`.  Committed after each fix, named
-paths only (never `git add -A`); no Co-Authored-By / Claude-Session / Assisted-by lines.  This `FIX-REPORT.md` is on
-the repo's common `info/exclude`, so it is committed with `-f` (named path, never `git add -A`).
+CPU only - no GPU, no CUDA/HIP test binary, no engine started, no `nvidia-smi`; the GPU work is listed above.
+Stayed inside the worktree (relative paths only; `scratch/build` for the builds, which is gitignored).  Ran the
+plan's test module (`mem_worker_test`) one at a time - the only module run; `grow_path_test` was built, not run,
+per the Run-ONLY list.  Did not edit `serve/qfn_engine.py` (untouched) and did not hand-edit any generated file.
+No sub-agents.  No questions asked (the item-3/N3 decisions are decided and recorded here).  No `cd`/`cd ..`, no
+`git stash`.  Committed after each fix, named paths only (never `git add -A`); no Co-Authored-By / Claude-Session /
+Assisted-by lines.
