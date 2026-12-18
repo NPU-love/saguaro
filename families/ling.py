@@ -1,31 +1,56 @@
-"""tools/ling_fit.py - Unified memory & fit planner for Ling-3.2-air (bailingmoe3, 128B MoE) on maya-ling.
+"""families/ling.py - Ling-3.2-air (the "ling" family): its descriptor.
 
-Single source of truth used by:
-  - setup (saguaro.py: set_up_ling)
-  - Models page / server (serve/models.py)
-  - tests verifying setup claims match maya-ling's runtime start-plan at every offered context.
-
-Exact Ling-3.2-air (42 trunk layers = 35 KDA + 7 MLA, 40 MoE layers x 512 experts top-8, optional MTP blk.42):
-  - Non-expert trunk weights (Q8_0 dense + emb + lm_head): 3.73 GiB
-  - KDA constant recurrent state (35 layers, context-independent): 74.92 MiB (0.073 GiB)
-  - MLA KV cache across the 7 trunk MLA layers (kv_lora=512, n_rot=64):
-      f16 (default): 7 * (512*2 + 64*2) = 8,064 B/tok (0.246 GiB @ 32K, 0.984 GiB @ 128K, 1.969 GiB @ 262K,
-                     7.875 GiB @ 1M - written full)
-      q8  (opt-in):  7 * (512 + 32 + 128) = 4,704 B/tok (0.144 GiB @ 32K, 0.574 GiB @ 128K, 1.148 GiB @ 262K)
-    The K/V is elastic by default where the card has VMM (SAGUARO_LING_ELASTIC_KV, src/ling/ling_model.cu
-    :1219-1250): the whole --ctx is reserved as address space and the start backs KV_START positions, deeper rows
-    mapping as a conversation writes them with the expert pool giving way granule by granule (pool_give_gpu).
-    CUDA has had it always; since 1.2.9 (L11) the HIP engine grows on ROCm's own virtual memory too where its
-    build has hipMemCreate / hipMemMap (src/ling/ling_vmm.hpp), in the shapes this card took for the other
-    engines, so an AMD card's start pays the span as an NVIDIA one's does.
-    The plan therefore charges the load with the start span, not the ceiling (plan's elastic=True); where the K/V
-    is static - SAGUARO_LING_ELASTIC_KV=0, an APU, or a HIP build whose ROCm has no hipMemCreate / hipMemMap -
-    the whole --ctx stands in VRAM from the start and the plan counts it (elastic=False).
-  - MTP drafter (blk.42, optional): 0.055 GiB dense + 1 MLA layer KV (1,152 B/tok f16; 672 B/tok q8),
-    loaded AFTER trunk expert-pool planning from headroom so loading the drafter NEVER changes the trunk plan.
-  - Vision tower (mmproj-BF16): 0.00 GiB permanent VRAM (~1.21 GiB lent transiently while encoding a picture).
+inclusionAI's 128B MoE (42 trunk layers = 35 KDA + 7 MLA, 40 MoE layers x 512 experts top-8, optional MTP
+blk.42) on its own engine (saguaro-ling; program and CMake target share the Saguaro name), a GGUF of the user's
+own or Project Maya's sizes once tools/ling/download.json lists their files.  Its engine answers several
+conversations at once as many as the card's memory backs (no fixed count of its own).  No --plan: a P7 job.
 """
 from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+FAMILY = "ling"
+NAME = "Ling-3.2-air"                      # the --model id (the installer record's model; maya_quants.MODEL)
+SHOWN = "Ling-3.2-air"                     # the model question's row (maya_quants.SHOWN["ling"])
+IDS = ("Ling-3.2-air",)
+
+ENGINE = {"target": "saguaro-ling", "exe": "saguaro-ling", "planner": False}
+
+QUANTS = {"manifest": "tools/ling/download.json",
+          "catalog": None,
+          "shown": None,                   # (maya_quants.QUANTS' ling rows: "maya-s" -> Ling-3.2-air-Maya-S ...)
+          "keys": ("maya-s", "maya-m", "maya-l"),
+          "default": "local"}              # a GGUF of the user's own (--model-dir): no table entry
+
+VISION = None
+
+DRAFTER = {"mtp": "the optional MTP blk.42 (the catalog's models name their own)"}
+
+CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]   # the trained reach is 262,144 (CTX_TRAINED);
+                                                                           #  524288 and 1048576 ride the engine's
+                                                                           #  elastic YaRN past it - extrapolation,
+                                                                           #  said the way ERNIE's menu says it
+                                                                           #  (saguaro.py set_up_ling, docs/LING.md)
+DEFAULT_CONTEXT = None                     # (the fit planner's recommendation, until the engine plans)
+
+PARALLEL = {"supported": True, "max": None,
+            "why": None}                   # (no fixed count of its own: the card's memory backs as many as it can)
+
+BACKENDS = ("cuda", "hip")
+MIN_CC = 61          # 1.2.8 (l5): Pascal on again - saguaro-ling builds for sm_61 now: L3's kernels gate
+                     # wmma / mma per device (ds4_iq.cu tc_ok, ling_kernels.cu mla_dec_wmma_tile_ok) and the Hy4 wmma
+                     # kernels it links trap in a pre-Volta device pass (src/hy4/hy4_kernels.cu, its TP wait spins
+                     # without __nanosleep) - sm_61 takes the FP32 / DP4A kernels and the portable decode attention;
+                     # 6.0 (no DP4A) stays refused. tools/check_pre75.py reads the sources as the build gate
+
+
+# ------------------------------------------------------------------------------------------------ the fit rules
+# (moved here from tools/ling_fit.py verbatim - PLAN-p11-family-descriptors item 2: the fit models dissolve
+#  into the descriptors; the setup and the Models page read them from here.  The engine's own `--plan --json`
+#  is this family's planner once it has one - P7; until then max_parallel below is the fit, and the setup's
+#  fit check (saguaro.py setup_plan_check) asks a planner where there is one.)
 
 import json
 import math
@@ -34,11 +59,6 @@ from pathlib import Path
 GIB = 1 << 30
 MIB = 1 << 20
 
-CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]   # the trained reach is 262,144 (CTX_TRAINED);
-                                                                           #  524288 and 1048576 ride the engine's
-                                                                           #  elastic YaRN past it - extrapolation,
-                                                                           #  said the way ERNIE's menu says it
-                                                                           #  (saguaro.py set_up_ling, docs/LING.md)
 CTX_TRAINED = 262144       # the model's trained context (its GGUF's bailingmoe.context_length; the engine reads it
                            #  as ctx_train, src/ling/ling_model.cu:202, default 262,144)
 KV_START = 4096            # the positions a start backs when the K/V is elastic (src/ling/ling_model.cu:1352
@@ -78,13 +98,6 @@ CUDA_CTX_GIB = 0.40
 HEADROOM_GIB = 1.25  # matches Model::Model headroom (absorbs optional MTP dense+KV so trunk plan is MTP-invariant)
 RAM_SPARE_GIB = 8.0
 MIN_VRAM_GIB = 7.5   # 8 GB class card minimum (zero-expert VRAM pool works)
-MIN_CC = 61          # 1.2.8 (l5): Pascal on again - saguaro-ling builds for sm_61 now: L3's kernels gate
-                     # wmma / mma per device (ds4_iq.cu tc_ok, ling_kernels.cu mla_dec_wmma_tile_ok) and the Hy4 wmma
-                     # kernels it links trap in a pre-Volta device pass (src/hy4/hy4_kernels.cu, its TP wait spins
-                     # without __nanosleep) - sm_61 takes the FP32 / DP4A kernels and the portable decode attention;
-                     # 6.0 (no DP4A) stays refused. tools/check_pre75.py reads the sources as the build gate
-# AMD (HIP, Linux): wave32 RDNA 3 / 3.5 / 4 (gfx11 / gfx12), the HIP build's own family - run on a Gorgon Halo's
-# Radeon 8065S (gfx1151); one GPU for now (the layer split across AMD cards is not run yet)
 AMD_ARCHS = ("gfx11", "gfx12")
 
 # Neutral fallback sizing when no local GGUF file size is supplied (maintainers add official quants in download.json).
@@ -93,7 +106,7 @@ DEFAULT_QUANT = "local"
 
 
 def download_manifest() -> dict:
-    p = Path(__file__).resolve().parent / "ling" / "download.json"
+    p = Path(__file__).resolve().parents[1] / "tools" / "ling" / "download.json"
     if p.exists():
         return json.loads(p.read_text(encoding="utf-8"))
     return {"name": "Ling-3.2-air", "default_kv": DEFAULT_KV, "quants": {}}

@@ -1,26 +1,64 @@
-"""tools/qfn_fit.py - Qwen3.8-Flash-Next on saguaro-qfn: what fits on a PC's cards and the layout for them, for
-the setup (saguaro.py) and its --check alike.  Nothing here touches a GPU: the caller passes the facts
-(cards {"name", "vram_gb", "arch"}, the PC's RAM, the quant), so it is unit-testable.
+"""families/qfn.py - Qwen3.8-Flash-Next (the "qfn" family): its descriptor.
 
-saguaro-qfn reads unsloth's GGUFs in place (its pack indexes them): a card holds the most-routed experts of the
-layers it serves in its VRAM, the next ones in a pinned RAM tier (--resident-budget-gib: the RAM less RAM_SPARE_GB),
-and reads the rest from the SSD as tokens route them.  With --kv int8 a context token costs 12,672 bytes of K/V
-(measured: the 12 QSA layers x 1,056 B - 1,024 int8 codes and their 32 B of fp16 scales); with --kv-resident only
-the newest N cells of each layer stay in VRAM and the whole K/V sits in pinned RAM, so a long context costs the
-cards a fixed slice and a bigger context is nearly free (engines/qfn/src/program/generate.cpp).
-
-One GPU is the layout measured on AMD (an RX 9070 XT with 96 GB of RAM: 27-41 tok/s answers) and what the setup
-writes for one NVIDIA card.  Several cards take the 48 layers in turn (the config's "layer_split": the FIRST LAYER
-of each later card) the way the live 4x Tesla T4 configs do - UD-Q4_K_XL "11,24,36", Q8_0 "10,22,35", each stage
-loading only its own layers' dense weights (--trim-stage-weights) and its prompt chunks sized for the pipeline
-(--prefill-pipe, the rate its --calibrate measured).  The files' sizes come from tools/qfn/download.json."""
+unsloth's GGUFs on its own engine, saguaro-qfn (engines/qfn, the build's <build>/qfn/saguaro-qfn; the files are
+pinned and sha256-checked in tools/qfn/download.json), on NVIDIA (one card, or up to four equal ones splitting
+the layers) and AMD (one RDNA GPU), and on the Mac (engines/qfn/metal).  The engine answers `--plan --json`
+(p3-plan-at-load): the setup's fit check (saguaro.py setup_plan_check) and --update's CTX-8 check read it.
+The drafter is the Lamina MTP layer; CYBER-FROST-3.8-PS carries its own (the NextN block inside its file,
+tools/mtp_from_gguf.py).
+"""
 from __future__ import annotations
 
 import json
 import os
 
+FAMILY = "qfn"
+NAME = "Qwen3.8-Flash-Next"                # the --model id (the installer record's model; maya_quants.QFN_SHOWN)
+SHOWN = "Qwen3.8-Flash-Next (saguaro-qfn)"  # the model question's row (saguaro.py QFN_SHOWN)
+IDS = ("Qwen3.8-Flash-Next",)
+
+ENGINE = {"target": "saguaro-qfn", "exe": "saguaro-qfn", "planner": True}
+
+QUANTS = {"manifest": "tools/qfn/download.json",
+          "catalog": None,
+          "shown": None,                   # (maya_quants.QFN_QUANTS is the shared name table)
+          "default": "ud-q4_k_xl",
+          "recommend": ("ud-q4_k_xl", "gsq-iq3_s", "gsq-coder-iq1_m")}   # P124o: the largest that RUNS first
+
+VISION = {"config": {"max_tokens": 1024, "elastic": True, "elastic_mib": 1536, "elastic_idle_s": 30,
+                     "elastic_keep_s": 600},
+          "exe": "vision-qfn",             # (vision-qfn-hip on AMD; saguaro.py qfn_vision_exe)
+          "note": "the base model's mmproj, every quant (CYBER-FROST too); the config's vision entry as the live "
+                  "T4 machine runs it"}
+
+DRAFTER = {"mtp": "the MTP draft layer (the Lamina block); CYBER-FROST's own quant: the NextN block inside its "
+                  "file (tools/mtp_from_gguf.py, tools/mtp_rt.py)"}
+
+CONTEXTS = [32768, 65536, 131072, 262144, 524288, 1048576]   # past 256K the elastic YaRN offers 512K and 1M
+DEFAULT_CONTEXT = 65536                               # one card (measured there: prompts up to 60K tokens)
+
+PARALLEL = {"supported": True, "max": 32,
+            "why": "Qwen3.8-Flash-Next's batch window holds 8 rows; a layer split runs more in pipelined groups "
+                   "and the engine says how many it uses"}
+
+BACKENDS = ("cuda", "hip", "metal")
+MIN_CC = 60                                           # NVIDIA, v1.2.1-B: Pascal and newer (a Tesla P40 ran QFN by
+#                                                     #  hand: sm_61, 24 GB, 32 GB RAM, UD-Q4 ~4-5 tok/s) - engines/qfn
+#                                                     #  builds the sm_6x / sm_70 archs its arch list names, which
+#                                                     #  needs a CUDA 12.x toolkit: CUDA 13 dropped Pascal
+#                                                     #  (saguaro.py's nvcc_range).  6.0 (Tesla P100) since
+#                                                     #  p100-sm60: dp4a via the bit-exact VMAD form, the sm_60
+#                                                     #  FP16 kernels on by default - not yet run on a real P100
+
+
+# ------------------------------------------------------------------------------------------------ the fit rules
+# (moved here from tools/qfn_fit.py verbatim - PLAN-p11-family-descriptors item 2: the fit models dissolve
+#  into the descriptors; the setup reads them from here, and the engine's own `--plan --json` (p3-plan-at-load,
+#  ENGINE["planner"] above) is the fit the setup's check - saguaro.py setup_plan_check - and --update's CTX-8
+#  check ask: plan() below prices the layouts the menu offers, the verdict comes from the engine.)
+
 GIB = 1 << 30
-MANIFEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qfn", "download.json")
+MANIFEST = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "qfn", "download.json")
 KV_BYTES = 12672                                      # K/V bytes a context token, --kv int8 (measured: the engine's
 #                                                     #  own INFO kv_bytes_token= line - qsa_kv_bytes_per_cell x its
 #                                                     #  12 QSA layers, engines/qfn/src/program/generate.cpp:12401)
@@ -33,13 +71,6 @@ MIN_RAM_GB = 88.0                                     # ... and RAM: the layout 
 #                                                     #  v1.2.1-D: it is also the expert-size line of the waiver in
 #                                                     #  comfortable(): a quant with fewer experts than this is not
 #                                                     #  called slow by thin RAM alone)
-MIN_CC = 60                                           # NVIDIA, v1.2.1-B: Pascal and newer (a Tesla P40 ran QFN by
-#                                                     #  hand: sm_61, 24 GB, 32 GB RAM, UD-Q4 ~4-5 tok/s) - engines/qfn
-#                                                     #  builds the sm_6x / sm_70 archs its arch list names, which
-#                                                     #  needs a CUDA 12.x toolkit: CUDA 13 dropped Pascal
-#                                                     #  (saguaro.py's nvcc_range).  6.0 (Tesla P100) since
-#                                                     #  p100-sm60: dp4a via the bit-exact VMAD form, the sm_60
-#                                                     #  FP16 kernels on by default - not yet run on a real P100
 UNTESTED_CC = (60,)                                   # compute capabilities the engine builds for that no card of
 #                                                     #  ours has run yet: the setup warns loudly (docs/P100-TESTING.md)
 # v1.2.1-B: the TRUE minimum, measured on one card (the 9070 XT box's Monitor, UD-Q4_K_XL): dense weights 3.9 GB (a
@@ -79,7 +110,6 @@ PLE_ROW_CACHE_GIB = (1 << 20) * 90 / (1 << 30)         # the engine's default --
 KV_RESIDENT_MIN = 4096                                 # the smallest resident K/V window a layout is laid out with
 SCALED_CONTEXT = 32768                                 # the context a scaled-down layout gets (QFN_CONTEXTS' smallest)
 MAX_GROUP = 4                                         # a layer split runs on up to four cards (the live configs)
-DEFAULT_CONTEXT = 65536                               # one card (measured there: prompts up to 60K tokens)
 SPLIT_CONTEXT = 262144                                # a split whose RAM cannot pin the YaRN reach's K/V: the
 #                                                     #  K/V's RAM is cheap, the cards do not notice - but a PC
 #                                                     #  that cannot pin a full context's stays at 256K

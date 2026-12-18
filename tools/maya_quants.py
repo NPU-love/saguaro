@@ -168,7 +168,7 @@ QUANTS = (
     ("hy4", "maya-s", "Maya-S", "hy4-flash-maya-s"),
     ("hy4", "maya-m", "Maya-M", "hy4-flash-maya-m"),
     ("hy4", "maya-l", "Maya-L", "hy4-flash-maya-l"),
-    # Ling-3.2-air (saguaro-ling): a size is offered once tools/ling/download.json lists its files (tools/ling_fit.py's
+    # Ling-3.2-air (saguaro-ling): a size is offered once tools/ling/download.json lists its files (families/ling.py's
     # listed / published) - until then its row is here and nowhere on screen
     ("ling", "maya-s", "Maya-S", "ling-3.2-air-maya-s"),
     ("ling", "maya-m", "Maya-M", "ling-3.2-air-maya-m"),
@@ -252,7 +252,7 @@ QFN_SETUP_IDS = {GSQ_IQ3_S: "qwen3.8-flash-next-iq3_s", GSQ_CODER_IQ1_M: "qwen3.
 def qfn_setup_id(key: str) -> str:
     """A Qwen3.8-Flash-Next quant's setup id (qwen3.8-flash-next-ud-q4_k_xl)."""
     return QFN_SETUP_IDS.get(key, "qwen3.8-flash-next-" + key)
-# Qwen4 (tools/qwen4/models.json, tools/qwen4_fit.py) on saguaro-qfn, the qwen4exp graph: its configs are QFN's
+# Qwen4 (tools/qwen4/models.json, families/qwen4.py) on saguaro-qfn, the qwen4exp graph: its configs are QFN's
 # family (one engine, its settings and pages), the model named by the installer record's "qwen4_model" and
 # "qwen4_quant" (as ERNIE's on saguaro-ds4); its key here "<model>-<quant>" ("35b-a3b-q4_k_m")
 QWEN4 = "Qwen4"
@@ -335,7 +335,7 @@ def ik2_small_key(key) -> bool:
 
 
 def ik2_fit_size(key) -> str:
-    """tools/ik2_fit.py's size of an Inkling 2 file set: "mini", "small" (IQ2_XXS-mix) or "small-iq1s" (IQ1_S-mix)."""
+    """families/ik2.py's size of an Inkling 2 file set: "mini", "small" (IQ2_XXS-mix) or "small-iq1s" (IQ1_S-mix)."""
     k = str(key or "").lower()
     return "small-iq1s" if k == IK2_SMALL_IQ1S else "small" if k in IK2_SMALL_QUANTS else "mini"
 # files of another model than the family's shown name: its own name on screen.  Read by nothing here yet: shown() takes
@@ -360,7 +360,7 @@ def ik2_setup_id(key: str | None) -> str:
 
 
 # Ling-3.2-air: the names it is asked for by beyond its setup ids (QUANTS) and its model name (MODEL); the sizes'
-# files arrive with tools/ling/download.json (ling_fit.published), the ids resolve either way
+# files arrive with tools/ling/download.json (families.ling.published), the ids resolve either way
 LING_IDS = ("ling", "ling-3.2-air", "ling32", "ling32-air")
 
 

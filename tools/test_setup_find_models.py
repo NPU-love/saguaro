@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
 import saguaro as maya  # noqa: E402
-import qwen4_fit as F  # noqa: E402
+from families import qwen4 as F  # noqa: E402
 
 
 class FindModelsBase(unittest.TestCase):

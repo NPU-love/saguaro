@@ -1328,7 +1328,7 @@ class Inkling2(unittest.TestCase):
         self.assertEqual((d["family"], d["settings"]["kv"], d["command"]["exe"]), ("ik2", "fp8", "saguaro-ik2"))
 
     def test_prompt_chunk_is_checked_against_the_fit(self):
-        """The Models page checks Prompt chunk as the setup does (tools/ik2_fit.py chunk_max): the one-T4 quant resident
+        """The Models page checks Prompt chunk as the setup does (families/ik2.py chunk_max): the one-T4 quant resident
         on a 16 GB AMD card takes at most 1024 (2048 ran it out of memory on a 10K prompt); UD-Q4_K_XL's offload
         path there, or a card the page cannot read, has no cap."""
         cfg = {"exe": "/s/build-hip/saguaro-ik2", "backend": "hip", "gpu": [0],

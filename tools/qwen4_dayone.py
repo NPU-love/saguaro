@@ -28,9 +28,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT))   # (the families/ descriptors at the root)
 
 import data_folders  # noqa: E402  the data folder beside the project: saguaro-data, else Saguaro-data, else Maya-data
-import qwen4_fit as F  # noqa: E402
+from families import qwen4 as F  # noqa: E402  the family descriptor's catalog and memory fit
 import strata_tokenizer as ST  # noqa: E402
 
 DEFAULT_LLAMA = ROOT.parent / "llama.cpp-qwen4"   # (a checkout of its own: never the one a live build was made from)

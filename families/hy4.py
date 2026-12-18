@@ -1,20 +1,46 @@
-"""tools/hy4_fit.py - Hy4-Flash on saguaro-hy4: the layout for the cards a PC has, for the setup (saguaro.py) and the
-Models page (serve/model_pull.py) alike.
+"""families/hy4.py - Hy4-Flash (the "hy4" family): its descriptor.
 
-saguaro-hy4 keeps everything that is not a routed expert in VRAM (no RAM fallback: a size's "plan" in
-tools/hy4/download.json says how much, by context), fills the rest with experts and computes the others on the CPU.
-The one layout measured on Tesla T4s (bench/hy4/RESULTS.md) is the setup's for four equal 16 GB NVIDIA cards:
-
-  four cards  --tp 4 --chunk 2048 --reserve-gb 0.5, SAGUARO_HY4_HOT=1 (the experts placed by the learned scores),
-              SAGUARO_HY4_VISION_F16=1 (the vision tower's GEMMs on FP16 tensor cores: sm_75 has no BF16 ones), context 131072
-
-Any other set of cards gets the engine's own choices (--tp auto, --chunk auto) at a 32K context: it runs, nothing of it
-was measured here.  AMD cards (the HIP build's entries: arch "gfx...") are offered (G11) and always get that plain
-layout - the measured one is the T4s', and its SAGUARO_HY4_VISION_F16 is the CUDA cards' switch; the engine picks the vision
-tower's FP16 fallback itself per AMD card (upstream #1153).  Nothing in this file touches a GPU."""
+Tencent's 512-expert MoE with an n-gram table on its own engine (saguaro-hy4, build target "maya-hy4"; the CMake
+target keeps its old name "maya-hy4"), in Project Maya's GGUF quants pinned in tools/hy4/download.json - made
+for four cards (the layout measured on 4x Tesla T4), fewer NVIDIA cards run it with most experts on the CPU.  One
+conversation at a time (--parallel is not a setup flag for it) and no drafter is packed (no gain measured on T4s).
+No --plan: a P7 job.
+"""
 from __future__ import annotations
 
-MIN_CC = 70                                         # the engine's kernels: V100 on (sm_75 is what runs here)
+FAMILY = "hy4"
+NAME = "Hy4-Flash"                         # the --model id (the installer record's model; maya_quants.MODEL)
+SHOWN = "Hy4-Flash"                        # the model question's row (maya_quants.SHOWN["hy4"])
+IDS = ("Hy4-Flash",)
+
+ENGINE = {"target": "maya-hy4", "exe": "saguaro-hy4", "planner": False}
+
+QUANTS = {"manifest": "tools/hy4/download.json",
+          "catalog": None,
+          "shown": None,                   # (maya_quants.QUANTS' hy4 rows: "maya-s" -> Hy4-Flash-Maya-S ...)
+          "keys": ("maya-xs", "maya-s", "maya-m", "maya-l"),
+          "default": "maya-s"}             # the size measured on 4x T4
+
+VISION = None
+
+DRAFTER = None                             # (no drafter is packed: no gain measured on T4s)
+
+CONTEXTS = [8192, 32768, 65536, 131072, 262144, 524288, 1048576]   # 1M: the model's own trained context - the
+                                                                       #  GGUF's context_length; G4 offers it, the
+                                                                       #  elastic K/V of G3 keeps it free until a
+                                                                       #  conversation writes
+DEFAULT_CONTEXT = None                     # (the layout's measured context - the fit planner's, until the engine plans)
+
+PARALLEL = {"supported": False, "max": None, "why": None}
+
+BACKENDS = ("cuda", "hip")
+MIN_CC = 70                                # the engine's kernels: V100 on (sm_75 is what the measured layout runs)
+
+# ------------------------------------------------------------------------------------------------ the layout
+# (the family's fit rules, moved here from tools/hy4_fit.py verbatim - PLAN-p11-family-descriptors item 2:
+#  the fit models dissolve into the descriptors; the setup and the Models page read them from here.  The
+#  engine's own `--plan --json` is this family's planner once it has one - P7; until then the layout below
+#  is the fit, and the setup's fit check (saguaro.py setup_plan_check) asks a planner where there is one.)
 AMD_ARCH = "gfx"                                    # AMD cards (the HIP backend's): arch "gfx1201", not a CC number
 
 
@@ -28,7 +54,6 @@ T4_ARGS = ["--tp", "4", "--chunk", "2048", "--reserve-gb", "0.5"]
 T4_ENV = {"SAGUARO_HY4_HOT": "1", "SAGUARO_HY4_VISION_F16": "1"}
 T4_CONTEXT = 131072
 PLAIN_CONTEXT = 32768                               # (the largest context each size's plan lists)
-CONTEXTS = [8192, 32768, 65536, 131072, 262144, 524288, 1048576]   # (1M: the model's own trained context - the GGUF's
                                                                    #  context_length; G4 offers it, the elastic K/V
                                                                    #  of G3 keeps it free until a conversation writes)
 # the elastic start step (src/hy4/hy4_elastic.hpp's host step, SAGUARO_HY4_KV_HOST_STEP): the positions whose rows and

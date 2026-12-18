@@ -161,10 +161,12 @@ def _read_pc() -> tuple:
 
 
 def fit_notes(cards: list, ram_gb: float) -> dict:
-    """What Hy4-Flash and Inkling 2 Mini need and how they fit these cards (tools/hy4_fit.py, tools/ik2_fit.py - the
-    setup's own rules): {(family, key or None): {"needs", "fit", "recommended"}}.  "fit" is "" where no card was read."""
-    import hy4_fit as HY4F
-    import ik2_fit as IK2F
+    """What Hy4-Flash and Inkling 2 Mini need and how they fit these cards (families/hy4.py, families/ik2.py - the
+    setup's own rules, the family descriptors' fit sections): {(family, key or None): {"needs", "fit",
+    "recommended"}}.  "fit" is "" where no card was read."""
+    sys.path.insert(0, str(ROOT))            # (the families/ descriptors at the root)
+    from families import hy4 as HY4F
+    from families import ik2 as IK2F
     out = {("hy4", None): {"needs": "Made for four 16 GB NVIDIA cards (Linux), but its engine builds for AMD (HIP) "
                                     "too; Maya-S takes about 68 GB of VRAM and RAM together. One conversation at a time.",
                            "fit": "", "recommended": False},

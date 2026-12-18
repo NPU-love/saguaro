@@ -1,20 +1,51 @@
-"""tools/ik2_fit.py - Inkling 2 Mini on saguaro-ik2: what fits on a PC's cards, for the setup (saguaro.py) and the
-Models page (serve/models.py, serve/model_pull.py) alike.  Nothing here touches a GPU.
+"""families/ik2.py - Inkling-2-Mini (the "ik2" family): its descriptor.
 
-saguaro-ik2 (upstream Maya v1.1.74's engine) keeps every expert in VRAM where they fit (the resident token path);
-where they do not - a card under 24 GB with unsloth's UD-Q4_K_XL, or a context past what one holds - it takes the
-offload path: a tier of the most-used experts in VRAM, the others in pinned RAM, fetched by the GPU (or computed by
-the CPU lane) as tokens pick them.  Two NVIDIA cards: the first alone where it holds every expert, else the split -
-the first on the offload path (dense weights, cache, prompts, its tier), the second with the next experts.  AMD (HIP,
-Linux, one GPU of 12 GB or more): the same plan - every expert in the GPU's memory where the file fits, else the offload
-path; a card under 20 GB keeps 1 GiB beside the experts (SAGUARO_IK2_RESERVE_MB), which plan() counts (AMD_SMALL_CREDIT_GIB).
-
-The model's sizes are upstream's (an RTX 3090 measured: 18.3 GiB beside the cache at 262,144 with an FP8 cache, 14.7
-GiB of it UD-Q4_K_XL's experts); another file's experts (experts_gib_of: our one-T4 quant holds 11.45 GiB) take their
-place.  The layouts' speeds were measured on Tesla T4s (16 GB, NEXT-ik2.md) and an RX 9070 XT (docs/INKLING2-MINI.md)."""
+thinkingmachines' 26B looped MoE (8 of 128 experts a token) on its own engine (saguaro-ik2; program and CMake
+target share the Saguaro name), in unsloth's UD-Q4_K_XL GGUF pinned in tools/ik2/download.json; NVIDIA V100 /
+Tesla T4 / RTX 20 and newer with 8 GB or more, or an AMD RDNA 3 / 4 GPU with 12 GB or more; on the Mac
+saguaro-ik2-metal (src/ik2/metal) once ik2's METAL_READY.  Its engine answers up to 8 conversations at once
+where one GPU holds every expert, but the setup's command line does not take --parallel for it.  No --plan: a
+P7 job.
+"""
 from __future__ import annotations
 
 import os
+
+FAMILY = "ik2"
+NAME = "Inkling-2-Mini"                    # the --model id (the installer record's model; maya_quants.MODEL)
+SHOWN = "Inkling 2 Mini"                   # the model question's row (maya_quants.SHOWN["ik2"] - the spaced name)
+IDS = ("Inkling-2-Mini",)
+
+ENGINE = {"target": "saguaro-ik2", "exe": "saguaro-ik2", "planner": False}
+
+QUANTS = {"manifest": "tools/ik2/download.json",
+          "catalog": None,
+          "shown": None,
+          "keys": None,                   # (one quant: unsloth's UD-Q4_K_XL, the manifest's own files)
+          "default": None}
+
+VISION = {"note": "its vision tower, 0.6 GB (the manifest's own files)"}
+
+DRAFTER = {"drafting": "on where the defaults say drafting pays (the fit planner's default_drafting, until the "
+                       "engine plans); --drafting off / on"}
+
+CONTEXTS = [32768, 65536, 131072, 262144, 524288, 1048576]   # up to the trained 1,048,576
+DEFAULT_CONTEXT = None                     # (the layout's recommendation - the fit planner's, until it plans)
+
+PARALLEL = {"supported": False, "max": None, "why": None}   # (the engine answers up to 8 where one GPU holds every
+                                                            #  expert, but --parallel is not a setup flag: the
+                                                            #  Models page or the config's own --parallel)
+
+BACKENDS = ("cuda", "hip", "metal")        # (Inkling 2 Mini's Metal engine: saguaro-ik2-metal, src/ik2/metal -
+                                          #  its own switch METAL_READY, with the fit rules below)
+MIN_CC = 60                                         # the engine's kernels: Pascal on (the FP32 kernels of its own, no tensor cores; Volta: m8n8k4)
+
+
+# ------------------------------------------------------------------------------------------------ the fit rules
+# (moved here from tools/ik2_fit.py verbatim - PLAN-p11-family-descriptors item 2: the fit models dissolve
+#  into the descriptors; the setup and the Models page read them from here.  The engine's own `--plan --json`
+#  is this family's planner once it has one - P7; until then the layouts below are the fit, and the setup's
+#  fit check (saguaro.py setup_plan_check) asks a planner where there is one.)
 
 GIB = 1 << 30
 BASE_GIB = 18.3                                     # the model's weights, the windowed layers' cache, the scratch
@@ -26,7 +57,6 @@ OFF_HOST_GIB = 0.5                                  # the offload path's RAM bes
 OS_GIB = 1.5                                        # the system's and the server's RAM beside the engine ("tight" under)
 KV_BYTES = {"fp8": 16384, "f16": 32768}             # the cache of a context token (SAGUARO_IK2_KV)
 MARGIN_GIB = 0.5                                    # the driver's and the desktop's share of the card
-CONTEXTS = [32768, 65536, 131072, 262144, 524288, 1048576]   # up to the trained 1,048,576
 RECOMMEND_MAX = 262144                              # the largest context the setup recommends by itself
 FULL_VISITS = 8                                     # the visits of the layers without a window: KV_BYTES / 8 each
 SCRATCH_TOKEN_BYTES = 1152                          # the attention's scratch a context token past 262,144
@@ -36,7 +66,6 @@ OFF_TIER_MIN_GIB = 0.5                              # an offload layout streams 
 DEFAULT_KV = "f16"                                  # the engine's own (the T4 layouts were measured with it)
 MIN_VRAM_GB = 7.0                                   # the engine's own floor (an "8 GB" card)
 MIN_TOTAL_GB = 24.0                                 # RAM + VRAM that hold the model, as the refusal says it
-MIN_CC = 60                                         # the engine's kernels: Pascal on (the FP32 kernels of its own, no tensor cores; Volta: m8n8k4)
 AMD_ARCHS = ("gfx11", "gfx12")                      # AMD: RDNA 3 / 3.5 / 4 - the matrix-core prompt kernels (HIP)
 TWO_ROOM_GIB = 0.3                                  # the second card's room beside its experts
 ROOM_MB = 1024                                      # SAGUARO_IK2_ROOM_MB: the offload path's room (the engine's default)
@@ -73,7 +102,7 @@ def experts_gib_of(path) -> float | None:
         with open(path, "rb") as fh:
             if fh.read(8) == b"STRATA\x00\x01":
                 import sys as _sys
-                _sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "strata"))
+                _sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "strata"))
                 import strata_pack as SP
                 return SP.inkling_expert_bytes(SP.Pack(path)) / GIB
     except (OSError, ValueError, KeyError, ImportError, subprocess_error()):

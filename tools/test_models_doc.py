@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 import saguaro as maya  # noqa: E402
 import maya_quants as Q  # noqa: E402
-import ling_fit as LINGF  # noqa: E402
+from families import ling as LINGF  # noqa: E402
 
 DOC = (ROOT / "docs" / "MODELS.md").read_text(encoding="utf-8")
 FLAT = " ".join(DOC.split())                       # (a page's line wraps are not part of a sentence)

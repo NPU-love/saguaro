@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
-import ik2_fit as F  # noqa: E402
+from families import ik2 as F  # noqa: E402
 
 ONE_T4 = 11.45                                      # Inkling-2-Mini-T4-NVFP4-IQ3_XXS's experts
 

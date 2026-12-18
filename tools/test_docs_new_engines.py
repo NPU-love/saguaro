@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 import saguaro  # noqa: E402
 import maya_quants as Q  # noqa: E402
-import hy4_fit as HY4F  # noqa: E402
-import ik2_fit as IK2F  # noqa: E402
+from families import hy4 as HY4F  # noqa: E402
+from families import ik2 as IK2F  # noqa: E402
 
 PAGES = {n: (ROOT / n).read_text(encoding="utf-8") for n in
          ("README.md", "CHANGELOG.md", "NOTICE.md", "docs/MODELS.md", "docs/SETUP.md", "docs/SPEEDS.md",

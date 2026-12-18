@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # (the families/ descriptors at the root)
 import config_names  # noqa: E402  (tools/) the config name family: saguaro-<model>.json, the old maya- one found too
 import data_folders  # noqa: E402  (tools/) the data folder beside the project: saguaro-data, else Saguaro-data, else
 #  Maya-data, else saguaro-data (the one rule; models_dirs lists every one that exists for the leftover scan)
@@ -72,15 +73,15 @@ CONTEXT_FALLBACK_MAX = 262144   # ... and the largest when the model file does n
 # the largest context the dashboard offers without an "untested" warning, by engine: maya-ds4 its model's own 1M; the
 # GLM engine's 256K, and maya-mm3's 256K (MiniMax-M3.1 is offered up to its 1M; past 256K it has not been run end to
 # end yet)
-HY4_CONTEXTS = [8192, 32768, 65536, 131072, 262144, 524288, 1048576]   # ... Hy4-Flash (tools/hy4_fit.py's CONTEXTS:
+HY4_CONTEXTS = [8192, 32768, 65536, 131072, 262144, 524288, 1048576]   # ... Hy4-Flash (families/hy4.py's CONTEXTS:
                                                                   #  past 131072 the model's own 1M - the GGUF's
                                                                   #  context_length; the elastic K/V costs nothing
                                                                   #  at the load, G4 - untested past 131K so far)
-IK2_CONTEXTS = [32768, 65536, 131072, 262144]                     # ... and Inkling 2 Mini (tools/ik2_fit.py's)
+IK2_CONTEXTS = [32768, 65536, 131072, 262144]                     # ... and Inkling 2 Mini (families/ik2.py's)
 # (hy4, ik2: the largest context their measured Tesla T4 layouts ran at)
 LING_CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144]        # ... and Ling-3.2-air: the page offers its trained
                                                                   #  reach (the GGUF's context_length is the slider's
-                                                                  #  top).  The setup's menu (tools/ling_fit.py's
+                                                                  #  top).  The setup's menu (families/ling.py's
                                                                   #  CONTEXTS) grows past it to 524288 and 1048576 on
                                                                   #  the engine's elastic YaRN - extrapolation, no
                                                                   #  measured card run past 262,144 yet (1.2.8 L8)
@@ -123,8 +124,8 @@ LING_KV = ("f16", "q8")                                           # saguaro-ling
 ONE_AT_A_TIME = {"hy4": "Answers at once: Hy4-Flash answers one request at a time for now"}
 IK2_KV = ("f16", "fp8")                                           # saguaro-ik2's SAGUARO_IK2_KV (f16: its own)
 IK2_OTHER_ENV = re.compile(r"^SAGUARO_(?:GLM|MM3|DS4)_")         # another engine's settings: not added to its configs
-import ik2_fit as IK2F  # noqa: E402  (tools/) where drafting runs: the setup's own rules
-import ling_fit as LINGF  # noqa: E402  (tools/) Ling-3.2-air: the cache's rows, where they are read from
+from families import ik2 as IK2F  # noqa: E402  where drafting runs: the family descriptor's own rules
+from families import ling as LINGF  # noqa: E402  Ling-3.2-air: the cache's rows, where they are read from
 
 
 def ik2_draft_of(args: list) -> str:
@@ -156,7 +157,7 @@ def ik2_experts_gib(cfg: dict) -> float:
 
 
 def ik2_chunk_max(cfg: dict, args: list, kv: str) -> int | None:
-    """The largest Prompt chunk an Inkling 2 config's card runs at its context (ik2_fit.chunk_max), or None."""
+    """The largest Prompt chunk an Inkling 2 config's card runs at its context (families.ik2.chunk_max), or None."""
     card = ik2_card(cfg)
     return IK2F.chunk_max(float(card.get("vram_gb") or 0), _int(flag(args, "--max-context"), IK2F.CONTEXTS[0]), kv,
                           cfg.get("backend") == "hip", ik2_experts_gib(cfg))
@@ -785,7 +786,7 @@ def _apply(cfg: dict, settings: dict) -> dict:
         #  conversation's span - the engine refuses it over a layer split or --tp, so more than one needs a
         #  single-GPU config; the engine has no fixed conversation count of its own (no kParMax: its conversations
         #  are a vector sized by --parallel) - the card's memory is the limit, and what this card backs is what
-        #  tools/ling_fit.py's max_parallel says and the setup refuses above (p2-concurrency-above-8); the menu's
+        #  families/ling.py's max_parallel says and the setup refuses above (p2-concurrency-above-8); the menu's
         #  ceiling is the command line's, 32)
         par = _num(s, "parallel", 1, 32, "Answers at once", none_ok=False)
         if par > 1 and len(set(gpus)) > 1:
@@ -807,7 +808,7 @@ def _apply(cfg: dict, settings: dict) -> dict:
             v = _num(s, key, lo, hi, what)
             args = set_flag(args, name, v) if v is not None else drop_flag(args, name)
         kv = str(s.get("kv") or "f16")
-        cap = ik2_chunk_max(cfg, args, kv)             # (the setup's own fit: tools/ik2_fit.py)
+        cap = ik2_chunk_max(cfg, args, kv)             # (the setup's own fit: families/ik2.py)
         if cap is not None and _int(flag(args, "--chunk"), 0) > cap:
             raise ValueError(f"Prompt chunk: at most {cap} here - every expert stays on this card with little room "
                              "left, and a larger chunk runs it out of GPU memory on a long prompt")

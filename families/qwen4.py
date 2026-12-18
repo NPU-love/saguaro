@@ -1,19 +1,10 @@
-"""tools/qwen4_fit.py - the Qwen4 family on saguaro-qfn: the catalog (tools/qwen4/models.json), what a model's quant
-needs and where it runs - for the setup (saguaro.py), the docs' table and tools/qwen4_dayone.py.  No GPU is touched:
-the caller passes the cards ({"name", "vram_gb", "arch"}) and the RAM, so it is unit-testable.
+"""families/qwen4.py - Qwen4-35B-A3B (the "qwen4" family): its descriptor.
 
-The engine is QFN's (the qwen4exp graph) compiled for the model's sizes - saguaro-qfn, its kernels compiled for these
-sizes too; the compiled path is the only one (the q36 runtime driver is gone).  A MoE model keeps its dense weights and
-the resident K/V window on the cards and its experts where they fit - VRAM, then a pinned RAM tier (RAM less
-RAM_SPARE_GB), then the SSD - as Qwen3.8-Flash-Next does (tools/qfn_fit.py, whose measured constants this reuses):
-with --kv int8 a conversation's whole K/V sits in pinned RAM as it fills, the newest KV_RESIDENT cells of each layer on
-the cards (--kv-resident).
-A dense model has no experts to stream: all of its weights must sit in VRAM, split by layers across up to four
-cards - and the compiled engine is built for Qwen4-35B-A3B's sizes alone, so the catalog names no dense model (the
-engine refuses it).  Sizes are estimates from the parameter count and the quant's nominal bits until the quant's
-file exists (weights_gib then reads its size).
-
-    python tools/qwen4_fit.py --table     the docs' per-hardware table
+A model choice of its own whose configs are QFN's family (one engine, saguaro-qfn - the qwen4exp graph compiled
+for the model's sizes; its kernels compiled for these sizes too).  Its catalog is tools/qwen4/models.json (the
+models, their quants and sizes); offered once the catalog names a released model.  The engine answers
+`--plan --json` (saguaro-qfn, p3-plan-at-load), as QFN's does.  The drafter is the MTP block ("dmtp": Qwen4's
+own drafting choice); pictures through the QFN vision reader.
 """
 from __future__ import annotations
 
@@ -21,10 +12,47 @@ import json
 import os
 from pathlib import Path
 
-import qfn_fit as QF
+from families import qfn as QF   # (the Qwen4 family rides QFN's engine and reuses its measured
+                                  #  constants - as the fit model did: tools/qwen4_fit.py imported
+                                  #  qfn_fit for them)
+
+FAMILY = "qwen4"
+NAME = "Qwen4"                             # the --model id (the installer record's model; maya_quants.QWEN4)
+SHOWN = "Qwen4 (saguaro-qfn)"              # the model question's row (saguaro.py QWEN4_SHOWN)
+IDS = ("Qwen4",)
+
+ENGINE = {"target": "saguaro-qfn", "exe": "saguaro-qfn", "planner": True}
+
+QUANTS = {"manifest": None,
+          "catalog": "tools/qwen4/models.json",   # the models and their quants (tools/qwen4_fit -> families)
+          "shown": None,
+          "default": None,                  # (the catalog's default_quant per model)
+          "recommend": None}
+
+VISION = {"note": "pictures through QFN's picture reader (families/qfn.py VISION); the catalog's models name "
+                  "their own mmproj files"}
+
+DRAFTER = {"mtp": "the model's MTP block (the default)", "dmtp": "Qwen4-35B-A3B's own drafting choice"}
+
+CONTEXTS = None                            # (the menu comes from the catalog's model entry: cat["contexts"])
+DEFAULT_CONTEXT = None
+
+PARALLEL = {"supported": True, "max": 32,
+            "why": "Qwen3.8-Flash-Next's batch window holds 8 rows; a layer split runs more in pipelined groups "
+                   "and the engine says how many it uses"}
+
+BACKENDS = ("cuda", "hip", "metal")
+MIN_CC = 60                                # (QFN's engine's floor: it reads the sizes from the GGUF)
+
+# ------------------------------------------------------------------------------------------------ the fit rules
+# (moved here from tools/qwen4_fit.py verbatim - PLAN-p11-family-descriptors item 2: the fit models dissolve
+#  into the descriptors; the setup, the docs' table and tools/qwen4_dayone.py read them from here.  The
+#  engine's own `--plan --json` (saguaro-qfn, p3-plan-at-load - ENGINE["planner"] above) is the fit the
+#  setup's check (saguaro.py setup_plan_check) and --update's CTX-8 check ask: fit() below prices the
+#  catalog's models, the verdict comes from the engine.)
 
 GIB = 1 << 30
-CATALOG = Path(os.path.dirname(os.path.abspath(__file__))) / "qwen4" / "models.json"
+CATALOG = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) / "tools" / "qwen4" / "models.json"
 KV_BYTES_LAYER = QF.KV_BYTES // 12                    # int8 K/V a token per full-attention (QSA) layer (Flash-Next's)
 KV_RESIDENT = QF.KV_RESIDENT
 ACTIVATIONS_GIB = QF.ACTIVATIONS_GIB
