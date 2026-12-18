@@ -1,120 +1,137 @@
-VERDICT: MERGE-WITH-NITS
+# REVIEW-RESULT - p11-family-descriptors (local agent review, read-only)
 
-# REVIEW-RESULT int-p3b - the P3 wave B integration onto int-p3a
+VERDICT: FIX-FIRST
 
-Scope: `git diff bcd95ddcbc54..HEAD` - 49 files, +6783/-382: the seven `--no-ff` merges in the plan's order
-(`c95cb61fd7`, `d51afe01be`, `47f4f0bdd7`, `d095696df0`, `b1065a54d9`, `70a4d2b17a`, `12d7c4893b`), the four
-integration fixes (`ff6e30ab4d`, `3d3a7b04c1`, `3fede9aaf0`, `07e6a49b67`) and REPORT-int-p3b.md (`aa1d1aff25`),
-reviewed against PLAN-int-p3b.md and REPORT-int-p3b.md. Each branch's own diff passed its own branch review; this
-review covers the integration itself - merge fidelity, the conflict resolutions, the four fixes, and the tree-level
-invariants the review brief names. No blocking findings, no major findings; the nits below are all disclosed by the
-report itself and none needs action on this tree.
+Diff reviewed: `git diff 90e6c055921b4fa4e485f9c1a789ec3f406d2f1b..HEAD` (5 commits: 49c16c9041 step 1,
+9cf6358d87 step 2, 76d9ad522d step 3, f02a8cb1e4 the report, cab9174902 a comment-only fixup), against
+PLAN-p11-family-descriptors.md and REPORT-p11-family-descriptors.md. CPU only: no engine built or run, no GPU
+touched, no nvidia-smi; every temp file under scratch/; test modules run one at a time.
 
-## Findings (by severity)
-
-Blocking: none. Major: none.
-
-- **N1 (plan wording vs the run brief, disclosed).** The plan says "REPORT-int-p3b.md untracked"; the run committed
-  it with `-f` (`aa1d1aff25`) because the run brief named it - the report's own open question 1, with the int-p3a
-  report tracked the same way. The manager decides; the knock-on is that `test_repo_tidy` lists one more file of
-  its own kind.
-- **N2 (the base's review record is out of the tree, disclosed).** REVIEW-RESULT.md (int-p3a's own review) was
-  dropped by `d51afe01be` and kept as a deletion by the five later merges - consistent with the house clause
-  (agent working files stay out of the tree); the record lives in git history. This file re-establishes the record
-  for wave B. The report's open question 2.
-- **N3 (the ratification copy is out of the tree, disclosed).** `PLAN-p3-conv-owned-kv.md` went out with the other
-  agent files because `test_repo_tidy` names `PLAN-*`; the MANAGER RATIFICATION the plan's conv-owned-kv clause
-  points at lives in the branch's history (`834ae6ce5c`) and its branch review. Whether the queue copy is tracked
-  somewhere is the manager's call - the report's open question 3.
-- **N4 (script artifacts, disclosed).** `MERGE-STATUS.md` and `.merge-rc` remain untracked working files, not
-  product - the report's open question 6.
-- **N5 (verification split, disclosed).** The suite runs (ctest 93/93, the 13 engine CPU tests, serve 2133, tools
-  3186, each failure accounted item by item in the report) are the coder's record; PLAN-int-p3b names no test
-  modules, so this review re-ran no test module. What this review re-ran itself is listed under Verification, all
-  CPU-only.
-
-## Verification (this review - CPU-only, worktree-contained; stubs and logs under scratch/review-intp3b/)
-
-- **Ancestry and order:** all seven branch tips are ancestors of HEAD; the first-parent merge order matches the
-  plan's order exactly (plan-at-load, evict-experts, evict-conversations, evict-ple-pagecache, host-arena,
-  setup-validity, conv-owned-kv).
-- **Merge-tree parity, all 7 merges (the report's central claim, independently reproduced):** for every merge, a
-  fresh `git merge-tree --write-tree` of the two parents compared against the merge commit's tree - the only
-  differences are the resolved conflict files and the dropped agent files, nothing else. The clean merges differ
-  only by the dropped agent files.
-- **Conflict resolutions read, both intents kept in each:** `engines/qfn/CMakeLists.txt` (strata = generate +
-  `evict_experts.cpp` + `evict_conversations.cpp`; both include-crossing comment blocks kept);
-  `engines/qfn/metal/CMakeLists.txt` (both include lines - plan-at-load's `src/engine` and the branch's
-  `../../include`); top-level `CMakeLists.txt` (both test seats, evict_experts_test first then host_arena_test);
-  `engines/qfn/src/program/generate.cpp` (both include sets kept; the `--plan` block first - its early
-  `return r.valid ? 0 : 1` untouched - then the SAGUARO_OVERRIDE start block, still after the settings-file read
-  and before the fd-1 swap, so a `--plan` run never reaches the start lines and a load keeps the branch's own
-  ordering).
-- **No conflict marker survives anywhere** (`git grep -E '^(<{7} |>{7} )'` rc 1).
-- **`serve/qfn_engine.py`: 0-line diff from the base** - the generated engine file is untouched, as the brief
-  requires (the generator route is absent from this tree by design).
-- **The generated/registered files, by the tools' own scans:** `serve/env_switches.py` +2 names vs the base
-  (`SAGUARO_METAL_KEEP_FREE_GB` from the branch's own regeneration `97be6ac70f`; `SAGUARO_KV_HOST_ARENA` from fix
-  2 - exactly the one name its message claims, re-checked); `config/env_reads_allow.txt` +3/-0 (the three new
-  reads, nothing removed); `tools/test_repeatable_switches.py` +3, all three inside the NEUTRAL set (lines 324,
-  361, 418 within the set opening at :97), no REVIEW entry invented. Re-run here: `tools/check_env_ban.py` rc 0,
-  `tools/gen_env_switch_table.py --check` rc 0, `tools/gen_tuning_table.py --check` rc 0, `tools/lint/raw_alloc.py`
-  rc 0.
-- **The three pin updates (`3fede9aaf0`) verified against the source, not the report:** the pinned strings exist
-  verbatim - `const int j = strata::program::idle_vram_pick(cc, keep, admit_slot, admit_give);` at
-  `engines/qfn/src/program/generate.cpp:24963` and `while (freeable() < need && *lo_ > floor)` at
-  `engines/qfn/src/program/evict_experts.cpp:129`. Each pin now guards the mechanism where the branch moved it; no
-  assertion was dropped or weakened (the diff is the call site, the comment and the one added source file).
-- **conv-owned-kv's arm CLOSED by construction, re-verified:** `ConvChunks` is referenced only by its own
-  `conv_chunks.cpp`/`.hpp` and its test; zero external `bind`/`unbind` callers; the `.bind(` hits in the tree are
-  the mtp draft-head bindings (generate.cpp :8307/:13134/:30401/:30798) and mm3's, unrelated to the K/V binding.
-  Item 2's mechanism-only delivery, per its PLAN's ratification, holds on the merged tree.
-- **The merged generate.cpp syntax-checked rc 0** (`g++ -std=c++20 -fsyntax-only -DSTRATA_VERSION -DCUDART_VERSION`
-  against a CPU stub `cuda_runtime.h` under `scratch/review-intp3b/stub`, `-Iengines/qfn/include -Isrc -Iinclude
-  -Iruntime/mem/include`): the two branches' include sets do not collide and both start blocks co-parse. (The
-  engine's real CUDA/HIP/Metal builds are the manager's - GPU.)
-- **Secrets / outside-repo paths, full diff scanned:** the only hits are the report's own environment lines (the
-  venv python - the documented exception); no keys, no outside paths in any code or test file.
-- **Agent working files:** the only tracked REPORT files are int-14b, int-p3a and int-p3b; no branch
-  REPORT/FIX-REPORT/PLAN file is in the tree (the merge-tree parity check shows each one dropped at its merge).
-- **Behaviour with the feature OFF:** the merge-tree parity above is the integration's guarantee - the merged tree
-  is the union of the branches' reviewed diffs plus the named resolutions and dropped files, and each branch's own
-  review carried its OFF-path byte-identity. The four fixes touch no runtime behaviour: two regenerate config/
-  tables by the tools' own `--write`/generator routes, one classifies three reads in a test's own list, and the
-  pin commit changes three test files only.
-
-## Tests
-
-PLAN-int-p3b names no test modules, so none was re-run here (the run instruction permits only plan-named ones).
-The coder's suite record stands as the run's verification: cmake configure rc 0, CPU build rc 0 (196 targets),
-ctest 93/93, the 13 engine CPU tests at every branch report's counts, the serve/tools suites with every failure
-accounted (the pre-existing set, the documented flakes green in isolation, the one fixed classification). The
-serve shutdown-timeout errors and the tools load flakes are listed not fixed, per the plan's own clause - the
-right call, the code under test carrying no wave B line.
-
-## GPU work owed to the manager
-
-Carried by REPORT-int-p3b.md's list (the engine's CUDA + HIP gfx906 + Metal builds with the merged wiring - the
-stacked include crossings and the three-source strata target are only compiled there - then the per-branch card
-work and the integration serve suite on a card box). This review ran no GPU, no engine, no `nvidia-smi`.
+One blocking finding, and it is the binding conformance rule doing its job, not a code defect: plan item 2 says
+"delete the six Python fit models"; the tree at the base carried exactly six fit-named modules; the coder deleted
+the five the setup used and deferred the sixth (engines/qfn/strata_control/gpu_fit.py) with a reason (REPORT Q1).
+"Any required item missing or 'deferred' by the coder is FIX-FIRST, never MERGE / MERGE-WITH-NITS, whatever the
+reason given" - so the verdict is FIX-FIRST and the decision goes to the manager (F1 below). The coder's reading
+is well supported (gpu_fit.py is not read by the setup; deleting it breaks the live QFN control plane), and if
+the manager closes Q1 by confirming the plan's "six" does not include the engine tree's control-plane module,
+this branch merges as it stands - everything else checked out clean (verified list below).
 
 ## Plan conformance
 
-| PLAN-int-p3b item | status |
-|---|---|
-| Base: int-p3a (`bcd95ddcbc`) | done - every merge sits on the int-p3a line; the base diff is the wave's union |
-| Merge the seven wave B branches, one `--no-ff` each, in the plan's order | done - `c95cb61fd7`, `d51afe01be`, `47f4f0bdd7`, `d095696df0`, `b1065a54d9`, `70a4d2b17a`, `12d7c4893b`; order and ancestry re-verified above |
-| On a conflict keep both intents | done - the three conflicted files' resolutions read and verified; the merge-tree parity check reproduces the report's claim for all 7 merges |
-| p3-conv-owned-kv delivers item 2's mechanism only (its PLAN's MANAGER RATIFICATION) | done - the start block registers and gates only; bind/unbind have zero callers outside the library and its test; the arm stays CLOSED (verified above) |
-| A check failing also on int-p3a is listed, not fixed | done - the report lists the pre-existing set item by item (the tools' 5+2, the serve shutdown flakes, the ZFS-mtime flake, repo_tidy's tracked-file flags); none of the four fixes changes a check's behaviour - generated files by their own routes, the classification list, and the three pins following the branches' reviewed rewirings |
-| REPORT-int-p3b.md untracked | done under the run brief's own override, disclosed (N1): the report exists, is committed with `-f` per the brief that named it, and the deviation is the report's open question 1 for the manager |
+| item | what the PLAN requires | status |
+|---|---|---|
+| 1 | One descriptor per model family (name, engine binary, quants and their files, vision companion, drafter, default context/parallel rules, supported backends) replacing the per-family branches in saguaro.py/setup.py | done - 49c16c9041: families/ one file per family (9), the registry + loader (families/__init__.py:16-52), saguaro.py's branches read them (MODELS, FAMILIES, FAMILY_SHOWN, CC_FLOORS, family_target, NO_ENGINE, check_pc's min_cc, PARALLEL tables, ids map, the per-family constants; table in REPORT). setup.py carries no per-family branches (it is the installer's helper - verified, nothing to replace there) |
+| 2 | Fit = the engine's `--plan --json` (from p3-setup-validity); delete the six Python fit models (qwen4_fit, qfn_fit and the others - find them) and their tests, keeping the user-visible setup questions and outputs the same (golden tests over today's setup transcripts for each family on fake hardware facts) | missing (partial) - 9cf6358d87: the five setup fit models (tools/qfn_fit, qwen4_fit, hy4_fit, ik2_fit, ling_fit) dissolved verbatim into the descriptors' fit sections and deleted, their dedicated tests deleted with them (test_qfn_fit 58, test_ling_fit 14 - counts verified against the base), every importer re-bound, fit = `--plan` declared via ENGINE["planner"] (qfn, qwen4) with the QFN check in place (saguaro.py:4370 setup_plan_check, called at saguaro.py:12077; --update's verdict saguaro.py:4095), goldens re-run all green and count-equal. But the sixth fit module the tree carried - engines/qfn/strata_control/gpu_fit.py - was left in place and deferred by the coder (REPORT Q1: "Confirm that reading, or name the module you meant"). Per the binding rule that is a required item deferred -> FIX-FIRST; the decision is the manager's (F1) |
+| 3 | A new family is a new descriptor file, documented in docs/SETUP.md | done - 76d9ad522d: docs/SETUP.md's new section "Adding a model family: the family descriptors" (the fields, the three steps, what the setup reads from them, where fit stands until P7); the loader fails a descriptor missing a field (families/__init__.py:32-45), pinned by tools/test_family_descriptors.py |
+| report | REPORT-p11-family-descriptors.md: which branches/functions went, the golden tests | done - f02a8cb1e4: the report carries the branch/function table and the 26-module golden table (counts re-verified here, all equal). The plan says "untracked"; the coder committed it with -f (it is on info/exclude) - disclosed in the commit message and the report's Files section; a record-keeping deviation, not a content miss (nit N6) |
 
-Rules checked: VER-6 (this review's own conformance - the table above and this line); the merged branches' runtime rule ids (CTX-3a, MEM-1, MEM-6, MEM-7, MEM-11, PERF-7, PERF-9, CFG-2, CFG-3, SCHED-3, LIFE-I1, LIFE-I2, ARCH 2.4/5.5/5.6) are carried by their own branch reviews, which this integration takes as reviewed - the merge adds no runtime behaviour beyond the named resolutions and the four fixes; ref/SPEC-saguaro.md and plans/arch-next are absent from this worktree, so VER-6 is read against the tool's own text and the branch reviews' records.
+No PLAN-UPDATE or RCA is named by the plan as binding; ref/PLAN-migration.md P11 item 2 ("Setup: Family
+descriptors; fit = `--plan` (deletes the six Python fit models)") is the source of the item text above.
 
-## Run compliance
+Rules checked: none touched (ref/SPEC-saguaro.md - the brief names plans/arch-next/SPEC-saguaro.md, which does
+not exist in this worktree; the SPEC lives at ref/SPEC-saguaro.md. The diff is setup Python, families/ and docs:
+no engine, no request lifecycle, no user-visible behaviour change - the golden transcripts are byte-equal in
+count and every module is green)
 
-REVIEW-RESULT.md the only file written and committed (named-path add, never `git add -A`); `MERGE-STATUS.md`,
-`.merge-rc` and everything else left exactly as found. No code edited, no engine touched, no GPU, no
-`nvidia-smi`; relative paths only, nothing outside the worktree; every stub and log under `scratch/`; no test
-module run (none plan-named); no sub-agents; no questions asked; no `cd`, no `cd ..`, no `git stash`, no
-`pkill -f`/`pgrep -f`; no Co-Authored-By / Claude-Session / Assisted-by lines.
+## Findings
+
+### Blocking
+
+**F1 - the sixth fit model was deferred, not deleted (conformance; manager decision).** Plan item 2: "delete the
+six Python fit models (qwen4_fit, qfn_fit and the others - find them) and their tests". At the base the tree
+carried exactly six fit-named modules: tools/{qfn,qwen4,hy4,ik2,ling}_fit.py and
+engines/qfn/strata_control/gpu_fit.py (verified: `git ls-tree` of the base). The branch deletes the five and
+leaves the sixth, deferring it: REPORT Q1 ("Left in place: deleting it breaks the control plane, and its removal
+is A9 strata_control cleanup. Confirm that reading, or name the module you meant"), and the step-2 commit message
+names it too. The coder's reading is supported by the code: gpu_fit.py is Strata's control-plane card picker (its
+docstring names the old Strata tree's setup.py / strata_cli / native-fit.ts, none of which exist here); nothing
+in the setup reads it (no import in setup.py or saguaro.py - verified by grep); its only in-repo consumer is
+engines/qfn/strata_control/gpu_roles.py:19, which serve/qfn_engine.py:37 imports for the live server, so deleting
+it would break the running QFN control plane. Per the binding rule ("whatever the reason given"), a deferred
+required item is FIX-FIRST and goes to the manager, who decides either (a) the plan's "six" does not include the
+engine tree's control-plane module - Q1 closed, item 2 done as landed, branch merges - or (b) it does, and the
+deletion is required here (together with the gpu_roles.py dependency, or with gpu_fit.py's move to A9 as a
+recorded plan change). Note the item's own clause cuts toward (a): "keeping the user-visible setup questions and
+outputs the same" scopes the deletion to the setup's fit models, and gpu_fit.py is not one.
+
+### Nits and notes (all disclosed in the REPORT; none blocks on its own)
+
+- **N1 (Q5) - `family_target("ernie")` changed "maya" -> "maya-ds4".** saguaro.py:542 now delegates to
+  families.engine_target; the old dict's `.get(family, "maya")` gave "ernie" the dead "maya" default, the
+  descriptor gives its true target. Verified dead on every live path: `config_family` (saguaro.py:2612) reads
+  maya_quants.family_of (tools/maya_quants.py:466), which never returns "ernie" (ERNIE's configs read
+  "deepseek"); the only caller that passes "ernie" is tools/test_setup_amd.py:155, which asserts path relativity
+  only and passes either way (green). No behaviour change; noted for the record, as the REPORT does.
+- **N2 (Q6) - ERNIE's check_pc floor stays 60, its descriptor says 61.** saguaro.py:2114-2115's chain gives
+  ERNIE the glm floor (the old else-branch, kept exactly) while families/ernie.py:34 documents DeepSeek's 61.
+  Today's behaviour, kept; whether ERNIE should gate on 61 is the manager's call, as the REPORT says.
+- **N3 (Q2) - the Qwen4 flow runs no engine `--plan` check.** The seam is ready (families/qwen4.py ENGINE
+  planner True; setup_plan_check takes the engine's path) but wiring it adds lines to the Qwen4 golden
+  transcript, which the plan's "keeping the user-visible setup questions and outputs the same" clause forbids
+  here. The plan text does not require the wiring (the p3-setup-validity check is the QFN setup's, and predates
+  this branch), so this is not a conformance miss - flagged for the manager alongside F1 so the two decisions
+  land together if wanted.
+- **N4 (Q3) - the deleted arithmetic tests.** tools/test_qfn_fit.py (58) and tools/test_ling_fit.py (14) are
+  gone with their modules - the plan requires it ("and their tests"); the arithmetic lives on verbatim in the
+  descriptors (verified by diff, below). Re-adding them as the descriptors' own unit tests is offered, not
+  required; the plan does not ask for it.
+- **N5 (Q4) - stale old-path references left standing.** Comments/docstrings in the test modules, the C++
+  sources, docs, CHANGELOG/ROADMAPs, serve/web/models.js, tools/qwen4/models.json's "_" field,
+  tools/saguaro/rename_rules.py:257 (a historical rename fixture) and tools/test_rename_upstream.py:195 (a
+  synthetic path in a rename test) still name tools/*_fit.py. Verified comment-only: no code imports any deleted
+  module (grep for `import {qfn,qwen4,hy4,ik2,ling}_fit` across all .py: zero hits outside
+  engines/qfn/strata_control). A docs sweep is a follow-up if wanted.
+- **N6 - the REPORT is committed although the plan says "untracked".** Disclosed in f02a8cb1e4 (the file is on
+  info/exclude; committed with -f because the plan and the brief name it). Record-keeping deviation only; the
+  report's content requirement (branches/functions gone, the golden tests) is met.
+
+## Verified clean (evidence)
+
+- **MODELS moved verbatim**: the old saguaro.py dict and families/glm.py's extracted byte-identical (29,682
+  chars each, diffed here); saguaro.py imports it under its old name; tools/test_family_descriptors.py pins the
+  keys, a sha256 and `assertIs`.
+- **The five fit modules moved verbatim**: each old tools/X_fit.py diffed against families/X.py here - the only
+  changes are the descriptor header, the colliding names (CONTEXTS / MIN_CC / DEFAULT_CONTEXT) defined once at
+  the descriptor with their comments carried, and the path re-bases (qfn's MANIFEST, ik2's tools/strata insert,
+  ling's download_manifest, qwen4's CATALOG all resolve to the same tools/ files from families/; qwen4's
+  `import qfn_fit as QF` re-bound to `from families import qfn as QF`). No arithmetic line differs.
+- **Value pins, live-checked**: FAMILY_SHOWN == families.shown() (old literals vs descriptor SHOWN, all nine
+  equal); CC_FLOORS the same six rows in the same order ((glm 60, deepseek 61, qfn 60, qwen4 60, ik2 60, ling
+  61)); ids_map the same nine ids; PARALLEL_ENGINE_MAX the same five entries with the same why-strings (ling
+  supported, no cap - the card's); DS4_QUANTS / MM3_QUANTS / QFN_DEFAULT_QUANT / QFN_RECOMMEND / HY4_DEFAULT_QUANT
+  / DFLASH / QFN_VISION / MM3_COMPANIONS / MM3_VISION_FILES / all CONTEXTS and DEFAULT_CONTEXTs equal the old
+  literals; MIN_CC 60, DS4_MIN_CC 61; METAL_READY True before and after, so NO_ENGINE["metal"]'s keys are the
+  same five (deepseek, minimax, hy4, ling, ernie) and check_pc's metal gate (saguaro.py:2102) behaves the same.
+  PARALLEL_FAMILIES' order changed (ling now after qwen4) but its only use is membership (saguaro.py:2658) - no
+  behaviour change. check_pc's new min_cc chain (saguaro.py:2114-2115) matches the old per-family chain exactly
+  (the mm3 dynamic gate and the glm else-branch kept).
+- **No circular-import hazard**: families/__init__.py's ORDER loads qfn before qwen4, and families/qwen4.py's
+  `from families import qfn` resolves against sys.modules either way (all suites green, including direct
+  `serve.test_paul_kv_giveway` which imports families.qwen4 first).
+- **serve/qfn_engine.py (generated): 0-line diff** - untouched, so no source+generator question arises.
+- **Tests really exercise the change**: tools/test_family_descriptors.py (20, new) pins every value the branches
+  carried against the old literals, the loader's refusals, and the manifests on disk; the golden transcript
+  suite (one module per family, fake hardware facts) pins the user-visible screens and was re-run green after
+  each step. No test changed from "answered" to "refused/fails" and no assertion was weakened: the whole test-file
+  diff is import re-binds and comments (verified by reading every +/- line).
+- **Threads / locks / stdout**: the diff adds no threads, no locks (so no nested acquire), no print path - the
+  families package's only import-time work is loading nine pure modules and path constants (no I/O, no GPU, no
+  output).
+- **No paths outside the repo, no secrets**: every descriptor path is repo-relative (tools/...); the sys.path
+  inserts are the repo root and tools/strata; the hashes/URLs in MODELS/DFLASH are public download data.
+- **Tests run (CPU only, /opt/llm/saguaro/.venv/bin/python, one module at a time)** - all green, every count
+  equal to the REPORT's table: tools.test_family_descriptors 20; test_setup_qfn 219 (1 skip); test_setup_qwen4
+  110; test_setup_ds4 128; test_setup_mm3 37; test_setup_hy4 37; test_setup_ik2 76; test_setup_ling 38;
+  test_setup_plan 43; test_setup_all_gpus 4; test_setup_engine_env 16; test_setup_find_models 19;
+  test_setup_intel 14; test_setup_memlock 9; test_setup_amd 38; test_setup_quant_choices 8; test_ram_budget 17;
+  test_maya_parallel 16; test_bench 80; test_ik2_kv_start 11; test_docs_new_engines 7; test_models_doc 6;
+  serve.test_models 70; serve.test_model_api 28; serve.test_new_engines_ui 47; serve.test_paul_kv_giveway 16;
+  serve.test_batch_admit_fallback 14. CI (.github/workflows/tests.yml) discovers tools/test_*.py and serve's
+  test_*.py - nothing references the deleted test modules (.github, sup/, Makefile: zero hits).
+
+## GPU tests owed to the manager
+
+None from this branch: the item is Python-only (the setup and its tests); nothing here builds or runs an engine
+and no GPU fact is read differently than before. The REPORT's own note stands: the manager may still want, on a
+card host, the QFN setup's step-9 plan check end to end against the real saguaro-qfn `--plan` (the golden suite
+runs it against the fake) - that is p3-setup-validity's territory, unchanged here.
