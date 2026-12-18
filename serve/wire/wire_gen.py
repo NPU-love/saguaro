@@ -21,7 +21,7 @@ import struct as _struct
 
 PROTO = 3
 SCHEMA_NAME = "saguaro-wire"
-SCHEMA_HASH = "sha256:12cb182851339d119ab822ad540159a2395e5615cf36f392f4761773bb20867b"
+SCHEMA_HASH = "sha256:701ffa93a53b296b58199551b6db9aa09f46d0d6f6e40fa880481826de8cc342"
 
 #: the largest frame the decoder accepts
 MAX_FRAME = 1 << 28
@@ -134,7 +134,7 @@ Message(
 ),
 Message(
     'bgen', 22, 'server->engine', 'json',
-    'BGEN <slot> <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2505/2518; generate.cpp:24796)',
+    "BGEN <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2574/2584; generate.cpp:20985's BGEN parse, 20932's conv_place: the engine-placed form names no slot - the engine places the row and reports it on BPLACE (20923).  The optional sampling keys, conv=/gt= among them, sit between max_new and the ids.  A line that names the slot is the old form's, and the engine honours it)",
     "A request admitted into a batch slot: its prompt is read and decoded in that slot.  The engine places it (SCHED-3, D-003 - the server sends the tokens, the rank and the conversation hint and never picks a row): the engine-placed form of the line drops <slot>, the engine chooses the row and reports the placement on BPLACE (kind 71).  A line that names the slot is the old form's, and the engine honours it (tools/qwen4/restore_check.py and tools/test_bench.py send it directly).  conv/gt: the identity fields, as for gen (LIFE-I5).",
     (
     Field('slot', 'i32', True),
@@ -147,7 +147,7 @@ Message(
 ),
 Message(
     'bgeni', 23, 'server->engine', 'json',
-    'BGENI <slot> <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2505)',
+    'BGENI <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2574; as for bgen: the engine-placed form names no slot, the engine places it and reports the row on BPLACE)',
     "A picture request admitted into a batch slot.  As for bgen: the engine places it (the engine-placed form drops <slot>, the placement is reported on BPLACE; the old form's pinned slot is honoured), and conv/gt are the identity fields (LIFE-I5).",
     (
     Field('slot', 'i32', True),

@@ -39,6 +39,7 @@ threading.Thread(target=reader, daemon=True).start()
 print(f"INFO batch_slots={slots} slot_cache=1 layer_pause=1", flush=True)
 print("INFO context=262144 kv=int8 kv_resident=0 kv_bytes_token=15360 mtp=0 turbo=0 engine=0.1.49.2", flush=True)
 print("READY 262144 stop pause keepread", flush=True)
+busy = set()          # the engine's own view of its occupied slots (PLAN-p5-conv-identity: the engine places)
 while True:
     line = lines.get()
     if line == "QUIT":
@@ -48,7 +49,12 @@ while True:
         continue
     ids = [int(x) for x in f[-1].split(",")]
     adm = f[0] == "BGEN"
-    s = int(f[1]) if adm else 0
+    s = 0
+    if adm:                       # (the BGEN names no slot any more: the engine places - PLAN-p5-conv-identity)
+        free = [b for b in range(slots) if b not in busy]
+        s = free[0] if free else 0
+        busy.add(s)
+        print(f"BPLACE {s} new none", flush=True)
     print(f"INFO ctx_source=none ctx_reused=0 ctx_prompt={len(ids)}", flush=True)
     print("RESUME 0", flush=True)
     fresh, got, t0 = len(ids), 0, time.time()
@@ -71,6 +77,7 @@ while True:
     print("T 11", flush=True)
     print(f"DONE 1 {len(ids)} 5.0 1.0 length 0 0 0 0 0 0 0 0.0 {got} 0", flush=True)
     print(f"BADM {s} 0", flush=True)
+    busy.discard(s)
 '''
 
 

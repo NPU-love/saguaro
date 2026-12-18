@@ -217,6 +217,8 @@ slots = int(args[args.index("--batch") + 1])
 print(f"INFO engine=0.1.50 batch_slots={slots} slot_cache=1 batch_groups={slots} slot_admit=1 slot_keep=1", flush=True)
 print("READY 1048576 stop", flush=True)
 REPLY = [104, 105, 257]
+busy = set()          # the engine's own view of its occupied slots (PLAN-p5-conv-identity: the engine places;
+                      #  TESTBUSY injects one for a test, BDONE frees the placed slot)
 for line in sys.stdin:
     line = line.strip()
     if line == "QUIT":
@@ -225,17 +227,25 @@ for line in sys.stdin:
         continue
     f = line.split()
     ids = [int(x) for x in f[-1].split(",")]
+    if f[0] == "TESTBUSY":
+        busy.add(int(f[1]))
+        continue
     if f[0] == "GEN":
         for t in REPLY:
             print(f"T {t}", flush=True)
         print(f"DONE {len(REPLY)} {len(ids)} 5.0 1.0 stop 2 4 0", flush=True)
         continue
-    slot = int(f[1])
+    max_new = int(f[1])   # (the BGEN names no slot any more: the engine places - PLAN-p5-conv-identity item 5)
+    free = [b for b in range(slots) if b not in busy]
+    slot = free[0] if free else 0
+    busy.add(slot)
+    print(f"BPLACE {slot} new none", flush=True)
     print(f"BQ {slot} 1", flush=True)
     print(f"BRA {slot} 1 prompt={len(ids)} reused=0 read_ms=7.0 stage_ms=2.5 wait_ms=1.0", flush=True)
     for t in REPLY:
         print(f"BT {slot} {t}", flush=True)
     print(f"BDONE {slot} {len(REPLY)} stop 3.0 0 0 5 6", flush=True)
+    busy.discard(slot)
 '''
 
 
@@ -281,14 +291,13 @@ class QfnBatchDriver(unittest.TestCase):
         orig = self.eng.generate_batched
 
         def via_slot(ids, max_new, sampling, cancel, embeddings=None):
-            # another conversation holds the engine (a busy slot): this turn is admitted to a slot of its own
-            with self.eng.slot_cv:
-                self.eng.slot_busy[0] = True
+            # another conversation holds the engine (a busy slot): this turn is admitted to a slot of its own -
+            # the engine's own view of it (PLAN-p5-conv-identity item 5: the engine places, the driver follows
+            # its BPLACE), not the driver's mirror
+            self.eng._send("TESTBUSY 0")
             try:
                 yield from orig(ids, max_new, sampling, cancel, embeddings)
             finally:
-                with self.eng.slot_cv:
-                    self.eng.slot_busy[0] = False
                 stop.set()
         with mock.patch.object(self.eng, "generate_batched", via_slot):
             r = self.run_turn([1, 2, 3, 4, 5, 6])

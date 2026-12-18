@@ -67,7 +67,9 @@ while not quit_.is_set():
         line = ""
     if line and line.startswith("BGEN "):
         f = line.split()
-        slot = int(f[1])
+        free = [b for b in range(slots) if b not in active]   # the engine places (PLAN-p5-conv-identity item 5)
+        slot = free[0] if free else 0
+        print(f"BPLACE {slot} new none", flush=True)
         print("T 65", flush=True)                                  # the admission's own token (GEN 1): 'A', not a stop
         print("DONE 1 8 5.0 10.0 length 0 0 0", flush=True)        # the GEN-1 leg hit its 1: finish "length"
         active[slot] = [[66, 67, 68, 69, 70][:max(0, N - 1)], 1]   # the slot writes the rest (B..E), never a stop

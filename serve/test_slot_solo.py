@@ -4,7 +4,8 @@ context is no longer a home at all (PLAN-solo-loop-removal step 4: an admission 
 running request to end, tries a slot again, or fails honestly - serve/test_batch_admit_fallback.py).
 
 Two long conversations that alternate without overlapping settle in their own slots: each one's next turn is
-routed to the slot that holds its start (pick_slot's held-prefix rule), read beside the slots or resumed in
+routed to the slot that holds its start (the held-prefix rule, now the engine's - conv_identity answers BPLACE,
+PLAN-p5-conv-identity item 5), read beside the slots or resumed in
 place - never through the main context.
 
 The real QFN driver (serve/qfn_engine.py) runs against a fake engine that logs which path each request took."""
@@ -27,6 +28,7 @@ def note(s):
 print(f"INFO engine=0.1.49 batch_slots={slots} slot_cache=1 batch_groups={slots} slot_admit=1 slot_keep=1", flush=True)
 print("READY 1048576 stop", flush=True)
 held = {}                                   # slot -> ids it holds
+busy = set()                                # slots being served now (PLAN-p5-conv-identity: the engine places)
 REPLY = [11, 12, 13, 257]
 for line in sys.stdin:
     line = line.strip()
@@ -42,12 +44,28 @@ for line in sys.stdin:
             print(f"T {t}", flush=True)
         print(f"DONE {len(REPLY)} {len(ids)} 5.0 1.0 stop 0 0 0", flush=True)
         continue
-    slot = int(f[1])
-    h = held.get(slot, [])
-    own = 0
-    while own < min(len(h), len(ids)) and h[own] == ids[own]:
-        own += 1
+    # the engine places (PLAN-p5-conv-identity item 5, D-003): the BGEN names no slot.  A continuation goes to the
+    #  slot holding this prompt's own conversation (the direct rule); a new conversation to the first slot not
+    #  holding another, so each chat settles in its own place and stays there for its next turn.
+    best, own = None, 0
+    for s in range(slots):
+        h = held.get(s, [])
+        n = 0
+        while n < min(len(h), len(ids)) and h[n] == ids[n]:
+            n += 1
+        if n * 2 >= len(ids) and n > own:
+            best, own = s, n
+    if best is not None:
+        slot = best
+    else:
+        own = 0
+        slot = next((s for s in range(slots) if not held.get(s)), None)
+        if slot is None:
+            free = [s for s in range(slots) if s not in busy]
+            slot = free[0] if free else 0
+    busy.add(slot)
     direct = own * 2 >= len(ids)             # the engine's admission rule: the slot's own conversation
+    print(f"BPLACE {slot} {'continue' if own else 'new'} {'slot' if held.get(slot) else 'none'}", flush=True)
     note(f"BGEN {slot} {len(ids)} direct={int(direct)}")
     print(f"BQ {slot} {int(direct)}", flush=True)
     if direct:
@@ -61,10 +79,11 @@ for line in sys.stdin:
     for t in rest:
         print(f"BT {slot} {t}", flush=True)
     print(f"BDONE {slot} {len(REPLY)} stop 1.0", flush=True)
+    busy.discard(slot)
     held[slot] = ids + REPLY[:-1]
 '''
 
-TURN = QE.StrataEngine.TURN_ID
+TURN = 248045                    # <|im_start|>: the engine's default --turn-token (QE.TURN_ID is gone - D-003)
 
 
 def chat(seed: int, turns: int, n: int = 200) -> list[int]:

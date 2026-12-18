@@ -62,6 +62,7 @@ made = 0             # the REPLY tokens this conversation has made
 REPLY = [11, 12, 257]
 CH = 128
 tries = 0
+busy = set()         # the engine's own view of its occupied slots (PLAN-p5-conv-identity: the engine places)
 while True:
     line = sys.stdin.readline()
     if not line:
@@ -76,6 +77,15 @@ while True:
         note(f"BROKEN: the driver sent {f[0]} - the solo leg is gone (PLAN-solo-loop-removal step 4)")
         continue
     ids = [int(x) for x in f[-1].split(",")]
+    slot, max_new = None, 0
+    if f[0] in ("BGEN", "BGENI"):
+        # the engine places (PLAN-p5-conv-identity item 5, D-003): the BGEN names no slot.  BPLACE goes out before
+        #  the read so the driver knows the row it owns before any of this request's slot lines are emitted.
+        free = [b for b in range(slots) if b not in busy]
+        slot = free[0] if free else 0
+        busy.add(slot)
+        max_new = int(f[1])
+        print(f"BPLACE {slot} new none", flush=True)
     reuse = 0
     while reuse < min(len(held), len(ids)) and held[reuse] == ids[reuse]:
         reuse += 1
@@ -89,7 +99,6 @@ while True:
     held[:] = ids
     print(f"RDONE rid=0 new={got} ms={(time.time() - t0) * 1000:.1f}", flush=True)
     if f[0] in ("BGEN", "BGENI"):
-        slot = int(f[1])
         note(f"BGEN {slot} {len(ids)}")
         tries += 1
         if why is not None and (not once or tries == 1):
@@ -97,12 +106,14 @@ while True:
                 held[:] = []
                 print(f"DONE 0 {len(ids)} 5.0 0.0 length 0 0 {reuse} 0 0 0 0 0.0 {got}", flush=True)
                 print(f"BADM {slot} 0 {why[6:]}", flush=True)
+                busy.discard(slot)                 # (nothing read into it: the engine's slot is free again)
                 continue
             print(f"T {REPLY[made]}", flush=True)        # the first token, made before the refusal
             made += 1
             held[:] = ids + REPLY[:made]
             print(f"DONE {made} {len(ids)} 5.0 1.0 length 0 0 {reuse} 0 0 0 0 0.0 {got} 0", flush=True)
             print(f"BADM {slot} 0" + (f" {why}" if why else ""), flush=True)   # the slot could not hold it
+            busy.discard(slot)
             continue
         # the admission goes on in the slot: its first token on the control lines, then the slot's own BT lines
         print(f"T {REPLY[made]}", flush=True)
@@ -110,12 +121,13 @@ while True:
         held[:] = ids + REPLY[:made]
         print(f"DONE {made} {len(ids)} 5.0 1.0 length 0 0 {reuse} 0 0 0 0 0.0 {got} 0", flush=True)
         print(f"BADM {slot} 1", flush=True)
-        want = max(min(int(f[2]) - 1, len(REPLY) - made), 0)   # the tokens the slot still makes for this request
+        want = max(min(max_new - 1, len(REPLY) - made), 0)   # the tokens the slot still makes for this request
         for _ in range(want):
             time.sleep(0.01)
             print(f"BT {slot} {REPLY[made]}", flush=True)
             made += 1
-        print(f"BDONE {slot} {made} {'length' if want == int(f[2]) - 1 else 'stop'} 1.0", flush=True)
+        print(f"BDONE {slot} {made} {'length' if want == max_new - 1 else 'stop'} 1.0", flush=True)
+        busy.discard(slot)
         continue
 '''
 
@@ -283,13 +295,15 @@ class BatchAdmitFallback(unittest.TestCase):
 
 NO_ROOM = r'''import sys, time
 args = sys.argv[1:]
+slots = int(args[args.index("--batch") + 1]) if "--batch" in args else 3
 log = open(args[args.index("--log") + 1], "a")
-print("INFO batch_slots=3 slot_cache=1 layer_pause=1 slot_admit=1", flush=True)
+print(f"INFO batch_slots={slots} slot_cache=1 layer_pause=1 slot_admit=1", flush=True)
 print("INFO context=262144 kv=int8 kv_resident=0 kv_bytes_token=15360 mtp=0 turbo=0 engine=0.1.49.2", flush=True)
 print("READY 262144 stop pause keepread", flush=True)
 REPLY = [11, 12, 257]
 made = 0
 seen = {}
+busy = set()          # the engine's own view of its occupied slots (PLAN-p5-conv-identity: the engine places)
 while True:
     line = sys.stdin.readline()
     if not line:
@@ -302,7 +316,12 @@ while True:
         log.write(f"BROKEN: the driver sent {f[0]} - the solo leg is gone\n"); log.flush()
         continue
     ids = [int(x) for x in f[-1].split(",")]
-    slot = int(f[1])
+    free = [b for b in range(slots) if b not in busy]   # the engine places (PLAN-p5-conv-identity item 5, D-003)
+    slot = free[0] if free else 0
+    busy.add(slot)
+    print(f"BPLACE {slot} new none", flush=True)
+    time.sleep(0.02)                        # the engine's prompt read (see ELDER_LOAD): the previous request's slot
+                                            #  lines are out and consumed before this one's reach the driver's queue
     log.write(f"BGEN {ids[0]}\n"); log.flush()
     conv = ids[0]
     seen[conv] = seen.get(conv, 0) + 1
@@ -311,6 +330,7 @@ while True:
         # request waits the give out and tries a slot again; it is never failed for memory)
         print(f"DONE 0 {len(ids)} 5.0 0.0 length 0 0 0 0 0 0 0 0.0 0", flush=True)
         print(f"BADM {slot} 0 solo", flush=True)
+        busy.discard(slot)                 # (nothing was read into it: the engine's slot is free again)
         continue
     # the give completed: the admission goes on in the slot
     print(f"T {REPLY[made % 3]}", flush=True)
@@ -322,6 +342,7 @@ while True:
         print(f"BT {slot} {REPLY[made % 3]}", flush=True)
         made += 1
     print(f"BDONE {slot} {made} stop 1.0", flush=True)
+    busy.discard(slot)
 '''
 
 

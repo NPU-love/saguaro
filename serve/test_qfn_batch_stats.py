@@ -21,6 +21,8 @@ from serve.qfn_engine import StrataEngine
 # 3 drafts kept of 6).  --old: BDONE without the tail (an engine before the fields).
 FAKE_BATCH_STATS = r'''import queue, sys, threading, time
 old = "--old" in sys.argv
+slots = int(sys.argv[sys.argv.index("--batch") + 1])
+busy = set()          # the engine's own view of its occupied slots (PLAN-p5-conv-identity: the engine places)
 lines, quit_ = queue.Queue(), threading.Event()
 def reader():
     for l in sys.stdin:
@@ -41,7 +43,11 @@ while not quit_.is_set():
         continue
     f = line.split()
     if f[0] == "BGEN":
-        slot, max_new = int(f[1]), int(f[2])
+        max_new = int(f[1])       # (the BGEN names no slot any more: the engine places - PLAN-p5-conv-identity)
+        free = [b for b in range(slots) if b not in busy]
+        slot = free[0] if free else 0
+        busy.add(slot)
+        print(f"BPLACE {slot} new none", flush=True)
         ids = [int(x) for x in f[-1].split(",")]
         toks = [(i + 1000) % 256 for i in ids[:max_new]]
         print(f"T {toks[0]}", flush=True)
@@ -54,6 +60,7 @@ while not quit_.is_set():
             print(f"BT {slot} {t}", flush=True)
         tail = "" if old else " 40 50 3 6"
         print(f"BDONE {slot} {1 + min(3, len(toks) - 1)} stop 123.4{tail}", flush=True)
+        busy.discard(slot)
 print("bye", flush=True)
 '''
 

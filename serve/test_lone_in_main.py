@@ -41,6 +41,7 @@ threading.Thread(target=read, daemon=True).start()
 def note(s):
     log.write(s + "\n"); log.flush()
 jobs, wait = {}, []             # where ("main" or a slot) -> its answer; admissions not started yet
+busy = set()                    # the engine's own view of its occupied slots (PLAN-p5-conv-identity: the engine places)
 def say(where, j):
     print((f"T {5000 + j['p']}" if where == "main" else f"BT {where} {5000 + j['p']}"), flush=True)
     j["p"] += 1; j["n"] += 1
@@ -54,11 +55,20 @@ while True:
     if f and f[0] in ("GEN", "GENI", "BGEN", "BGENI"):
         b = f[0][0] == "B"
         ids = f[-1].split(",")
-        where = int(f[1]) if b else "main"
-        note(" ".join(f[:2] if b else f[:1]) + f" {ids[0]} {len(ids)}")
+        if b:
+            # the engine places (PLAN-p5-conv-identity item 5, D-003): the BGEN names no slot any more
+            free = [s for s in range(slots) if s not in busy]
+            where = free[0] if free else 0
+            busy.add(where)
+            max_new = int(f[1])
+            print(f"BPLACE {where} new none", flush=True)
+            note(f"{f[0]} {where} {ids[0]} {len(ids)}")
+        else:
+            where, max_new = "main", int(f[1])
+            note(f"{f[0]} {ids[0]} {len(ids)}")
         if "main" in jobs or wait or where in jobs or (not b and jobs):
             note("BROKEN: the engine is busy")
-        j = {"p": len(ids), "n": 0, "max": int(f[2 if b else 1]), "len": len(ids), "end": None}
+        j = {"p": len(ids), "n": 0, "max": max_new, "len": len(ids), "end": None}
         wait.append((time.time() + lag, where, j))
     elif f and f[0] in ("STOP", "BSTOP"):
         note(" ".join(f))
@@ -88,6 +98,8 @@ while True:
             why = "length" if j["n"] >= j["max"] else "cancel"
             print(f"DONE {j['n']} {j['len']} 5.0 1.0 {why} 0 0 0" if where == "main" else
                   f"BDONE {where} {j['n']} {why} 1.0", flush=True)
+            if where != "main":
+                busy.discard(where)        # (the slot's answer is out: the engine's slot is free again)
 '''
 MAC = "mtp=1+slot_drafts=0"
 
@@ -235,7 +247,9 @@ class SlotsThatDraft(Case):
                 b = Run(eng, 2, 20)
                 self.whole(a, b)
                 self.whole(Run(eng, 1, 60))
-                self.assertEqual(self.sent(), ["BGEN 0 1", "BGEN 1 2", "BGEN 1 1"])
+                # (the engine places: the two at once hold slots 0 and 1; the request that follows a freed
+                #  conversation takes the first free row - PLAN-p5-conv-identity item 5, D-003)
+                self.assertEqual(self.sent(), ["BGEN 0 1", "BGEN 1 2", "BGEN 0 1"])
 
     def test_the_engine_says_whether_its_slots_draft(self):
         """(was a pin over generate.cpp's slot_drafts= expression; P1 item 7: it runs it.)

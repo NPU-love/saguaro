@@ -1,7 +1,7 @@
 # WIRE - the engine<->server message schema
 
 GENERATED - do not edit by hand:  python3 tools/wire/gen.py   (--check verifies it against wire/schema.toml) (from `wire/schema.toml`, saguaro-wire proto 3,
-`sha256:12cb182851339d119ab822ad540159a2395e5615cf36f392f4761773bb20867b` - the handshake compares proto and hash on both sides; a mismatch stops
+`sha256:701ffa93a53b296b58199551b6db9aa09f46d0d6f6e40fa880481826de8cc342` - the handshake compares proto and hash on both sides; a mismatch stops
 the load with both values (ERR-12)).
 
 One engine process per loaded model, driven by the server over a private pipe pair, framed
@@ -38,8 +38,8 @@ resynchronisation - the protocol fd pair is rebuilt (ARCH 1, "Protocol fd").
 | 4 | `hello_ack` | server->engine | json | `` |
 | 20 | `gen` | server->engine | json | `GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)` |
 | 21 | `geni` | server->engine | json | `GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')` |
-| 22 | `bgen` | server->engine | json | `BGEN <slot> <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2505/2518; generate.cpp:24796)` |
-| 23 | `bgeni` | server->engine | json | `BGENI <slot> <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2505)` |
+| 22 | `bgen` | server->engine | json | `BGEN <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2574/2584; generate.cpp:20985's BGEN parse, 20932's conv_place: the engine-placed form names no slot - the engine places the row and reports it on BPLACE (20923).  The optional sampling keys, conv=/gt= among them, sit between max_new and the ids.  A line that names the slot is the old form's, and the engine honours it)` |
+| 23 | `bgeni` | server->engine | json | `BGENI <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2574; as for bgen: the engine-placed form names no slot, the engine places it and reports the row on BPLACE)` |
 | 24 | `stop` | server->engine | json | `STOP  (qfn_engine.py _control; generate.cpp:15749)` |
 | 25 | `bstop` | server->engine | json | `BSTOP <slot>  (qfn_engine.py:2173; generate.cpp:24738)` |
 | 26 | `byield` | server->engine | json | `BYIELD <slot>  (qfn_engine.py:2534; generate.cpp:24772)` |
