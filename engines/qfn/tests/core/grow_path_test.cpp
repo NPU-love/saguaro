@@ -64,12 +64,16 @@ public:
         const size_t got = want < releasable_ ? want : releasable_;
         releasable_ -= got;
         if (got > 0) give_order().push_back(rank_);
+        released_bytes_ += got;
         ++releases_;
         return got;
     }
 
     void set_releasable(size_t n) { releasable_ = n; }
     size_t releases() const { return releases_; }
+    // The bytes this holder actually gave (N2: the give-order log records ranks only, so this is how a
+    // test tells WHICH holder of a rank gave - and how much - when cost breaks the tie inside it).
+    size_t released_bytes() const { return released_bytes_; }
 
 private:
     Owner owner_;
@@ -77,6 +81,7 @@ private:
     double cost_;
     size_t releasable_ = 0;
     size_t releases_ = 0;
+    size_t released_bytes_ = 0;
 };
 
 // A ClaimBook on the qfn family (answer_reserve 32768 cells, config::kAnswerReserve).  `pool` and
@@ -144,12 +149,17 @@ static void test_cost_tiebreak_inside_rank() {
     GrowPath glue(claims, broker);
     (void) glue.admit(1, 10, 5, 1000, {{Where::device, 0, 150}});
     const std::vector<int>& ord = give_order();
-    // Both are rank 3, so the order log cannot tell them apart by rank - but the cheap one must give
-    // first (its release lands in the budget before the dear one's).  Pin it via the releases count and
-    // the bytes each gave: the cheap one gave 100 (all it had, first), the dear one 50.
+    // Both are rank 3, so the give-order log (ranks only) cannot tell them apart - but the broker takes
+    // from the cheapest cost first inside the rank (MEM-7), and that IS pinned here, by the bytes each
+    // gave: 150 are asked and each holder has 100, so cheap-first means the cheap one gives all 100 and
+    // the dear one 50 of its 100 (dear-first would reverse the two - both orderings passed before).  The
+    // rank-internal tie-break is also pinned one level down at the broker (runtime/mem/tests/broker_test,
+    // whose give log carries the byte counts); this pins it at the glue too, so the glue test's own
+    // attribution - "cost breaks ties inside a rank only" - is true of its checks (N2).
     check(ord.size() == 2, "cost tie: both rank-3 holders gave");
     check(cheap.releases() == 1 && dear.releases() == 1, "cost tie: each gave once");
-    // (the broker takes from the cheapest first: the cheap one's 100 then 50 of the dear's 100)
+    check(cheap.released_bytes() == 100 && dear.released_bytes() == 50,
+          "cost tie: the cheap holder gave first (all 100 of it, then 50 of the dear's) - pinned by bytes");
 }
 
 // ---- wait instead of end: the table exhausted -> kWaitMemory, never an end --------------------------
