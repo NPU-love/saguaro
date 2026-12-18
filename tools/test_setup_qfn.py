@@ -2085,6 +2085,7 @@ class PicturesOnEveryLayout(unittest.TestCase):
         except ModuleNotFoundError as e:                                # (jinja2, via serve.frontend)
             self.skipTest(f"{e.name} is not installed (./saguaro.sh --setup installs it into .venv)")
         from serve import qfn_engine as QE
+        from serve.vision.elastic import VisionLifecycle       # (P11 server split: _vision_up's body moved there)
 
         class Eng:
             info = {"vram_elastic": 0}                       # (the engine's own INFO: neither lend path)
@@ -2118,6 +2119,7 @@ class PicturesOnEveryLayout(unittest.TestCase):
 
             def __init__(self, eng):
                 self.engine, self.vision, self.vision_held = eng, Vis(), False
+                self.vision_lifecycle = VisionLifecycle(self)   # (P11 split: the Service method delegates to it)
 
         with patch("time.sleep", lambda s: None), patch("sys.stdout", new=io.StringIO()):
             svc = Svc(Eng())

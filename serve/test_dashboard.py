@@ -473,8 +473,8 @@ class ContextCost(unittest.TestCase):
 class QfnContext(unittest.TestCase):
     """The dashboard's Context size on a running QFN engine: QfnEngine.set_context no longer refuses with
     "this engine's context is set in its config" (which made every reload fail) - the driver rewrites
-    --max-context in its spawn command, and the shared _restart_with() starts the engine again with it,
-    exactly as the other engines' set_context + restart do."""
+    --max-context in its spawn command, and the shared _restart_with() (serve/admin.py) starts the engine again
+    with it, exactly as the other engines' set_context + restart do."""
 
     def engine(self, args):
         from serve.server import _qfn_engine_class
@@ -513,7 +513,7 @@ class QfnContext(unittest.TestCase):
         self.assertEqual(eng.spawn[1].count("--rope-scale"), 1)                       # (never a second pair)
 
     def test_the_reload_flow_reaches_it(self):
-        # Service._restart_with: hasattr(engine, "set_context") -> stop, set_context, restart.  QfnEngine.stop is
+        # serve/admin.py's _restart_with: hasattr(engine, "set_context") -> stop, set_context, restart.  QfnEngine.stop is
         # the known no-op (each request stops its own slot); set_context is the driver's, and restart() re-runs
         # the spawn command it just rewrote.
         eng = self.engine(["--max-context", "65536"])

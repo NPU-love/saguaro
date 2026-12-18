@@ -627,8 +627,8 @@ def qfn_yarn_follow(args: list) -> list:
     below it, and on a config without the YaRN pair, the args come back as they are (inside the trained
     context the elastic engine never reads the YaRN table, so the written factor stays).  One rule for every
     writer of a QFN context: the Models page (apply), the running server saving a live slider move
-    (server._save_context - a 1M move that saved only --max-context left the next start spawning a context its
-    factor cannot reach, under-scaled and silent), and the driver rewriting its spawn command
+    (serve/admin.py's _save_context - a 1M move that saved only --max-context left the next start spawning a
+    context its factor cannot reach, under-scaled and silent), and the driver rewriting its spawn command
     (serve/qfn_engine.py's set_context, whose copy of this rule it matches - gate on the config's own
     orig and compute with the same number, review finding 3: the constant gate could hand a hand-edited
     config a factor under 1, which the engine refuses)."""
@@ -839,8 +839,8 @@ def _apply(cfg: dict, settings: dict) -> dict:
         # (saguaro-qfn's own: the RAM tier is --resident-budget-gib, several answers at once are the config's
         #  "parallel" key (the driver turns it into --batch), and drafting off is --mtp-max-t 1 with --mtp kept)
         # C18: the Context size and the elastic YaRN factor stay in step - qfn_yarn_follow above, the same rule
-        # the running server saves a live slider move with (server._save_context) and the driver's set_context
-        # applies to its spawn command.
+        # the running server saves a live slider move with (serve/admin.py's _save_context) and the driver's
+        # set_context applies to its spawn command.
         args = qfn_yarn_follow(args)
         if s.get("draft") not in can["draft"]:
             raise ValueError("Drafting: this setup did not download the MTP draft layer (run the setup again)"

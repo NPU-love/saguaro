@@ -1,138 +1,143 @@
-# REVIEW-RESULT - int-p9a (the P9 branches merged onto int-14c)
+# REVIEW-RESULT.md — int-p11a local agent review: MERGE
 
-MERGE-WITH-NITS
+Verdict: **MERGE**. Read-only review of `git diff 0befbe9e0d7daaf3f13a1dc551460d29534b091e..HEAD`
+(the split-a merge 17d312ecc1, the split-a nit folds d616259433/7e94956bc4, the split-b merge
+be11923de2, the split-b nit folds 4ee6806ad0/3c823ae30d, the two integration fixes 981e6ad262/
+76d4fdb759, the task-file removal d82c1862df, the report ccf55e8e73; 20 files +1868/-1875) against
+PLAN-int-p11a.md and REPORT-int-p11a.md. No high, medium or low finding: every plan item is done,
+the merge is verified faithful mechanically, and both suites re-run by me at HEAD match the
+documented baseline exactly.
 
-Read-only review of `git diff 3e8b7b5176960ff6710d7672a40cd6d36ea4d447..HEAD` (17 files: the report's 16 +
-REPORT-int-p9a.md itself; 3930 insertions, 1 deletion - the spec.lock pin rewrite) against PLAN-int-p9a.md and
-REPORT-int-p9a.md. No blocking finding: the three merges are clean two-parent commits landing the reviewed tips
-in the plan's order, the merged content is byte-identical to the branch tips (below), the tree is purely
-additive over int-14c, every claim in the report that I could re-check re-checks out (including a fresh
-CPU-only build + ctest pass run by me), and the four new tests really exercise the change. Three observations
-(O1-O3), none blocking, all for the manager's awareness.
+## What I verified independently (file:line throughout)
 
-## What I verified myself (relative paths, CPU-only, one test module at a time)
+**Merge structure.** 17d312ecc1's parents are `0befbe9e0d` + `27e4f0dde1`; be11923de2's are
+`7e94956bc4` + `33ce33a294`; both branch tips are ancestors of HEAD; no rewrite (the plan's
+merge-in-order holds; the split-a merge was pre-existing and verified, per REPORT-int-p11a.md:10-14).
 
-- **The merges, in the plan's order, land the reviewed tips.** 82e5805e58 (parents 3e8b7b5176 + ad62410272),
-  2581832566 (82e5805e58 + 531dda67a9), af4c6e2af8 (2581832566 + 4198c39749); `git merge-base --is-ancestor`
-  rc 0 for all three tips. The branches stack (exec-comm's base is exec-choose's tip, comm-bench's is
-  exec-comm's - verified by the merge-bases), so the ordered merges carry everything.
-- **No evil merge.** `git diff 4198c39749..HEAD` shows NO change under runtime/exec/ or
-  tools/bench/comm_bench/: the merged library, tests and bench are byte-identical to the reviewed comm-bench
-  tip (which stacks the other two branches' content). The only branch-tip files not in HEAD are the task files
-  (FIX-REPORT.md, REPORT-p9-*.md, REVIEW-RESULT.md - the house agent-file rule, the plan's "remove task files
-  from the tree"), and HEAD's other content is int-14c's own (serve/, wire/, tuning/, ...), kept by the merges.
-- **Feature OFF unchanged / byte-identical paths.** The CMakeLists.txt diff is 89 purely additive lines
-  (CMakeLists.txt:290-352 the two INTERFACE libs + the comm_bench target with MAYA_COMM_BENCH_CUDA/HIP/NCCL
-  all `option(... OFF)`; :2368-2393 the four test entries under MAYA_BUILD_TESTS). No CMakeLists under
-  engines/, src/, serve/, tests/ or tools/ links maya_exec_choose or maya_exec_comm (grep rc 1), so no existing
-  build path changes; comm_bench is a new executable. `find_package(Threads REQUIRED)` is the only new
-  top-level configure statement (CMakeLists.txt:322) and configure succeeds (the coder's log, rc 0).
-  serve/, engines/ and every existing test file: untouched - the 17-file name-only listing confirms it.
-- **Generated files.** serve/qfn_engine.py, engines/qfn/serve/server.py, tools/saguaro/extract_qfn_engine.py:
-  0-line diff (not in the name-only listing) - no extractor run owed. tools/gen_env_switch_table.py --check
-  rc 0 re-run here (and a plain run wrote serve/env_switches.py byte-identical - git status clean).
-- **Locks / threads / stdout.** No mutex or lock in any new file (grep rc 1): the bench's concurrency is
-  atomics-only (bench_core.hpp:308-315), the workers never print (every printf in bench_core.hpp is at :623-639,
-  the single-threaded report path), the init-timeout path detaches and marks (bench_core.hpp:344-356), the
-  fail path joins bounded at 60 s and detaches on overrun (:363-371, join_bounded :422-437), and the detached
-  case leaks the group AND the backend in never-freed heap vectors (bench_core.hpp:748-749, 786-792) - the N1
-  fix reads sound and matches its review. The exec headers are header-only and pure (no threads, no I/O).
-- **Tests that really exercise the change, re-run here:** exec_choose_test 1744 checks OK rc 0,
-  exec_comm_test 157 checks OK rc 0, comm_bench_fake_test 561 checks OK rc 0 (the 557->561 growth matches the
-  O12 fix), `ctest -R comm_bench` 2/2 (16.76 s), full `ctest` **100/100 passed** rc 0 (73.84 s,
-  scratch/review-ctest-full.log) on the current build (ninja "no work to do" - the tree is what was built).
-  The counts match REPORT-int-p9a.md exactly. The tests pin the change: the five topologies, the rule rows,
-  the pick agreement, the bounce chunking, the JSON keys, the size table against the engine code it cites
-  (sizes.hpp; I re-checked three citations line-exact - program/generate.cpp:4161, src/ds4/ds4_model.cu:28222,
-  src/ds4/ds4_kernels.cuh:22 - all accurate).
-- **The manager's compile check is in the tree and is the manager's.** MANAGER-COMPILE-CHECK.md is
-  byte-identical to the branch's d478940e6a version; it records rc 0 for all three sm_75 configurations at
-  386dfe5561 - the branch's standing FIX-FIRST ground is closed by the manager's own record, as the plan says.
-  nvcc/hipcc absent here (command -v both rc 1, re-verified), so the plan's fallback (the CPU fake_test) is
-  the path this box can take, and the report takes it.
-- **No test weakened.** The only existing file touched is spec.lock:114 - PLAT-3's line goes from
-  `pending: P2` to the pin's three new test files, a strengthening (the VER-1-legal pending shrink the
-  exec-choose review set precedent for); no answered test became a refusal; the pin is not verifiable by
-  trace.py here (ref/ is not in this checkout - pre-existing, the branch reviews recorded the same).
-- **The suite logs match the report.** scratch/merge/serve-tests.log ends `Ran 2158 tests in 1106.610s,
-  FAILED (errors=2, skipped=24)` and tools-tests.log `Ran 3361 tests in 817.059s, FAILED (failures=8,
-  errors=2, skipped=33)` - the report's figures line-for-line; the repo_tidy failure it quotes names exactly
-  the three older files (tools-tests.log:2052); the six rerun-*.log flake re-runs all end OK; the five
-  lint/generated-file logs carry the claimed results. I did NOT re-run the two python suites (the diff
-  contains no python file, so neither can regress from this change; the logs are the record) - noted for
-  completeness.
-- **No paths outside the repo, no secrets.** The diff's only absolute paths are inside MANAGER-COMPILE-CHECK.md
-  (the manager's own record of the manager's own box) and code comments citing repo-relative engine files; no
-  credential-shaped string anywhere in the added lines.
-- **Commits are named-path, no attribution lines.** d73da7c373 (the report) and the three merges touch only
-  the files the report names; no Co-Authored-By / Claude-Session / Assisted-by trailers in the range.
+**The conflict resolution is the exact union, not a hand-merge.** I re-did the coder's mechanical
+check: the merged serve/server.py's +/- line set against the pre-merge HEAD equals base-vs-split-b
+**exactly** (321 lines, set-equal — scratch/int-p11a-review/merge-vs-premerge.txt vs
+base-vs-splitb.txt), and against split-b equals base-vs-split-a **exactly** (695 lines, set-equal).
+The import block is the union: serve/server.py:86 carries split-b's `admin, auth` on the
+`from serve import` line and serve/server.py:87 keeps split-a's `from serve.gpu_map import
+nvml_pids` re-import. `import serve.server, serve.admin, serve.auth, serve.metrics,
+serve.vision.elastic` is clean with CUDA_VISIBLE_DEVICES empty.
 
-## Findings by severity
+**Move-only fidelity (spot re-verification; the branch reviews did the full mechanical pass).**
+serve/admin.py, serve/auth.py, serve/test_route_auth.py are byte-identical to split-b's tip
+(33ce33a294); serve/vision/__init__.py, serve/gpu_map.py, serve/test_read_heartbeat.py
+byte-identical to split-a's tip; serve/metrics.py and serve/vision/elastic.py differ from split-a's
+tip only by the two folded nits (docstring + trailing whitespace). Normalised diff of the four
+core admin bodies vs base serve/server.py:4939-5018 (set_context, _restart_with, _reload,
+_save_context): only `self.` -> `svc.`, the svc-first helper call shapes
+(`_restart_with(svc, n)`, `_save_context(svc, n)`, `target=_reload, args=(svc, ...)`) and the def
+line — bodies verbatim. auth.note_priority_cap (serve/auth.py:59-69) keeps the lazy
+`from serve.server import PRIORITY_NAMES` (no import cycle) and the once-per-key `_cap_said` line.
 
-No finding of high or medium severity. None of low severity either - three observations:
+**The Service's thin delegators stay** (the plan's rule): admin at serve/server.py:4793-4973
+(set_context/set_port/network_info/set_allow/models_info/model_settings/switch_model/delete_model/
+finish_delete), the auth door at serve/server.py:9257-9271 (`_authorized` keeps the `_auth_key`
+reset, the no-key pass and the ERR-3 refusal, delegating the check to `auth.check_key`),
+`_response_owner` at :9270, `_note_priority_cap` at :4479, metrics at :5922/:6063 (via
+`self.metrics_tracker`, built at :4312), vision at :4667-4701 (via `self.vision_lifecycle`, built
+at :4311).
 
-- **O1 - the report's "no nits to fold" covers only one of the three branches; the other two's final reviews
-  each recorded three nits, none of which the reviews owed folding.** REPORT-int-p9a.md:27-28 cites re-review 6
-  (comm-bench, 4198c39749: no finding of any severity) but not the final reviews of the other two branches:
-  ad62410272's REVIEW-RESULT N1-N3 and 531dda67a9's REVIEW-RESULT N1-N3. Each of those six was adjudicated by
-  its own reviewer as not owed at merge time - choose N2 (peer-tier cost charges the 0.45 share when no expert
-  moves, choose.hpp:374-377) says "not owed now"; comm N1 (collectives reachable only through the Nvlink kind,
-  comm_impl.hpp:298-300 + comm.hpp:137) says "a flag for the manager and item 3 rather than a conformance
-  failure"; the rest are report-tracking/cosmetic - so the plan's "fold any nits in as separate commits" has
-  nothing to fold under those adjudications, and I read the row as done (below). The manager should carry the
-  two substantive ones forward: comm N1 MUST be answered when P9 item 3 wires a TP all-reduce through a Comm
-  (make_comm builds NcclComm only for Nvlink, so on mangonel/Paul the pick has no collective), and choose N2 is
-  a one-liner when item 2/3 next touches choose.hpp.
-- **O2 - committing REPORT-int-p9a.md makes it the fourth file test_repo_tidy flags.** The report's open
-  question 1 (REPORT-int-p9a.md:105-106) says repo_tidy "then still fails on the three older tracked task
-  files" - after d73da7c373 the test's pattern (tools/test_repo_tidy.py:12 matches REPORT-*.md) also flags
-  REPORT-int-p9a.md itself, so the failure is four files, not three. Same house pattern as the previous jobs
-  (REPORT-int-14b/14c committed past the shared info/exclude, which names REPORT-*.md), disclosed, and the
-  plan's own "REPORT-int-p9a.md untracked" is that exclude - this run's instructions required the report be
-  committed, which is what happened. The manager's policy call (report open question 2) covers the lot; the
-  wording of O2's count is the only inaccuracy.
-- **O3 - MERGE-STATUS.md and .merge-rc left untracked in the tree** (REPORT-int-p9a.md:113-114, disclosed;
-  the int-14c precedent). git status shows exactly these two untracked - the tree is otherwise clean. Fine as
-  disclosed; the manager may want them dropped like the task files.
+**Locks, threads, stdout.** `_reload` keeps the fifo -> status_lock order (serve/admin.py:64-65,
+:151); status_lock is never nested inside itself (:43 and :86 are standalone blocks); the daemon
+thread spawns keep their shapes (serve/admin.py:49, :143; serve/vision/elastic.py:176); every moved
+print keeps flush=True (16 in serve/admin.py; the two metrics.py prints at :258-259 and :268-269
+carry it on the continuation line). No new lock, no new thread, no stdout interleaving change.
+
+**Feature-OFF behaviour unchanged.** This is a pure move-only refactor (no flag, no new path); the
+route-auth pin — the auth behaviour table — passes byte-identical, and the full serve suite is
+green (below). The two integration fixes touch only a test's fake wiring
+(tools/test_setup_qfn.py:2088, :2122 — adds `vision_lifecycle = VisionLifecycle(self)`, every
+assertion unchanged) and the attribution tables (config/env_reads_allow.txt +serve/admin.py
+SAGUARO_MOCK_RELOAD_S/SAGUARO_RESTART_ON_UPDATE, -the stale serve/server.py line — the read itself
+lives at serve/admin.py:59 and nowhere else in serve/; tools/test_cfg7_completeness.py:247-250 pins
+admin.py's two config reads keyed exactly as server.py's). No test changed from answered to
+refused/fails; the KEY_PINS gain strengthens the scan.
+
+**Generated files.** serve/qfn_engine.py: 0-line diff vs base; engines/qfn/serve is absent, so the
+extract_qfn_engine.py rule never engaged. config/env_reads_allow.txt is the only other generated
+file touched and it moved via its house tool: `tools/check_env_ban.py` rc 0 on the final tree
+(3119 reads, 2266 pairs — re-run by me).
+
+**Tests — re-run by me, CPU-only, one module at a time** (/opt/llm/saguaro/.venv/bin/python,
+TMPDIR=scratch, CUDA_VISIBLE_DEVICES empty): serve.test_route_auth **8 OK** (the plan's "must pass
+unchanged" holds in the strong sense — the file is byte-identical to split-b's pin); tools.
+test_setup_qfn **219 OK skipped=1**; tools.test_cfg7_completeness **15 OK**; tools.
+test_check_env_ban **11 OK**; the full serve suite at HEAD (`unittest discover -s serve`) **Ran
+2294, OK, skipped=24** — zero failures, zero errors, the plan's two load-flaky subprocess tests
+passed in-suite (scratch/int-p11a-review/serve-suite-rerun.log); the tools suite at HEAD **Ran
+3361, failures=5, errors=2, skipped=33** — exactly the documented pre-existing set int-p5b
+recorded, re-triaged in my log (glm_oracle/shards import errors; api_doc's /slots/ family;
+rename_upstream x2; repo_tidy; setup_ling's ZFS-mtime sha256 flake — all environmental or carried
+by disclosure). The `FAIL: the on arm's mean KL ...` line in my log is the ds4_w4a8_kl tool's own
+verdict stdout inside a passing synthetic test — the unittest summary's failures=5 is fully
+accounted for by the five `FAIL: test_*` lines. 2294 = the base's 2286 + the 8 route-auth tests,
+and `git diff 3c823ae30d..HEAD -- serve/` is empty, so the coder's serve-suite run and mine cover
+the same tree. err_lint rc 0 on all six moved/merged modules; layering warn-only rc 0, 7 edge
+classes.
+
+**Task files, hygiene.** d82c1862df git rm's six named-path agent files; the tree carries none
+(MERGE-STATUS.md and .merge-rc left untracked as found — git status shows only those two). No
+secrets, no out-of-repo paths in the diff (scanned); no Co-Authored-By / Claude-Session /
+Assisted-by lines on any commit (scanned); every commit touches only its intended files; the
+brief's own rules held on both sides (no cd/stash/pkill/pgrep, relative paths, scratch/ for logs).
 
 ## Plan conformance
 
-PLAN-int-p9a.md (prose; its items enumerated as the reviews of this plan's family do). The plan names no
-PLAN-UPDATE or RCA as binding (none exists in the tree or the range).
+| # | PLAN-int-p11a.md item | Status |
+|---|----------------------|--------|
+| 1 | Base: int-p5b | done — 0befbe9e0d is the first parent of the split-a merge and an ancestor of HEAD |
+| 2 | Merge saguaro/q1-p11-server-split-a (metrics + vision) | done — 17d312ecc1, parents 0befbe9e0d + 27e4f0dde1, real merge verified; pre-existing from the interrupted run, verified not redone (REPORT-int-p11a.md:10-14, disclosed deviation 3) |
+| 3 | Merge saguaro/q1-p11-server-split-b (admin + auth, with the route-auth table test) | done — be11923de2, parents 7e94956bc4 + 33ce33a294, real merge verified |
+| 4 | Read each REVIEW-RESULT.md, fold the nits as separate commits | done — split-a N1 d616259433, N2 7e94956bc4, N3 recorded in REPORT-int-p11a.md:51-56 (its target file REPORT-p11-server-split-a.md left the tree at the split-a merge and is excluded past the shared info/exclude, so there is no tree file to fold into; the correction's substance — all three p3 branches carry the prometheus() hunks, prometheus() byte-unchanged vs base — is recorded); split-b N1 4ee6806ad0 (all five spots re-pointed: serve/server.py:11893, serve/models.py, serve/test_dashboard.py x2 — comment-only, verified), N2 3c823ae30d (report text; the file later left the tree with the other agent files), N3/N4 process disclosures carried in REPORT-int-p11a.md:71-74 with nothing in the tree to change |
+| 5 | Resolve the server.py conflicts keeping both moves; the Service's thin delegators stay | done — the union verified by exact line-set equality in both directions (above); delegators present at serve/server.py:4793-4973, :9257-9271, :4479, :5922, :6063, :4667-4701 |
+| 6 | Serve suite (the 2 load-flaky tests rerun alone if they are the only failures) | done — coder's run at 3c823ae30d (scratch/int-p11a/serve-suite.log: Ran 2294 OK skipped=24); my re-run at HEAD: Ran 2294 OK skipped=24, zero errors; the two flaky tests passed in-suite, no rerun owed |
+| 7 | Tools suite | done — first run found four beyond-base regressions; the two integration fixes 981e6ad262 + 76d4fdb759 (each its own commit, the int-p5b precedent) bring the tree back to exactly the documented baseline; my re-run at HEAD: Ran 3361 failures=5 errors=2 skipped=33, the set re-triaged above |
+| 8 | The route-auth test must pass unchanged | done — serve/test_route_auth.py byte-identical to split-b's pin (git diff 33ce33a294..HEAD empty); my re-run: 8 OK |
+| 9 | Remove task files from the tree | done — d82c1862df, six named-path git rm's |
+| 10 | REPORT-int-p11a.md untracked | done as committed (ccf55e8e73) — the plan's "untracked" note is overridden by this run's instruction to write and commit the report; disclosed at REPORT-int-p11a.md:174-179 with the house precedent (int-p5b's report, split-a's D4, split-b's O3 — all committed the same way, all disclosed); the brief itself reviews the report as a tracked tree file, so the override is the only reading under which this review is possible |
 
-| # | PLAN item | status |
-|---|---|---|
-| 1 | merge saguaro/q1-p9-exec-choose (reviewed tip ad62410272) | done - merge 82e5805e58, tip an ancestor of HEAD, content identical to the tip |
-| 2 | merge saguaro/q1-p9-exec-comm (tip 531dda67a9) | done - merge 2581832566, tip an ancestor, content identical |
-| 3 | merge saguaro/q1-p9-comm-bench (tip 4198c39749), its sm_75 compile check run by the manager (MANAGER-COMPILE-CHECK.md on its branch) | done - merge af4c6e2af8; MANAGER-COMPILE-CHECK.md in the tree, byte-identical to the manager's d478940e6a record, closing the branch's standing ground |
-| 4 | fold any nits in as separate commits | done - nothing owed to fold under the reviewers' own adjudications of the six recorded nits (see O1 for the two the manager should carry into item 3; the report's justification line under-covers, O1) |
-| 5 | resolve conflicts against int-14c keeping both | done - no content conflicts arose; verified both sides kept: the branch content is byte-identical to the tips and int-14c's own content (serve/, wire/, tuning/, the CMakeLists context) is intact (the 4198c39749..HEAD diff shows only the task files and int-14c's content) |
-| 6 | build incl. the comm_bench target, -DMAYA_COMM_BENCH_CUDA=ON if CMake finds the CUDA toolkit, otherwise the CPU fake_test | done - no nvcc/hipcc on this box (rc 1, re-verified), so the plan's fallback path: configure rc 0 with all three options OFF, ninja 248/248, comm_bench + comm_bench_fake_test built (build current, "no work to do", re-verified here); the CUDA compile side is the manager's, per the plan's own parenthetical |
-| 7 | ctest | done - re-run here: 100/100 passed rc 0 (scratch/review-ctest-full.log); the report's 100/100-twice claim matches its logs |
-| 8 | serve suite | done - the report ran it (2158 tests, the 2 documented flaky errors both OK on alone re-runs, logs verified against the report's figures); not re-run by me - the diff contains no python file |
-| 9 | tools suite | done - the report ran it (3361 tests, the documented pre-existing set + 4 load flakes all OK alone, logs verified); not re-run by me, same reason |
-| 10 | remove task files from the tree | done - no branch task file tracked (git ls-files: no REPORT-p9-*/REVIEW-RESULT/FIX-REPORT match); the house rule verified per merge; MERGE-STATUS.md/.merge-rc untracked as disclosed (O3) |
-| 11 | REPORT-int-p9a.md untracked | done as this run's instructions require - committed (d73da7c373, force-added past the shared info/exclude that names REPORT-*.md, the house way REPORT-int-14b/14c set), disclosed in the report's open question 1; the plan's "untracked" is that exclude; see O2 for the repo_tidy count |
-| 12 | P9 item 3 (switching engines) NOT in this job - needs comm_bench's card numbers first | done - not done, correctly; the report lists it under the GPU work owed to the manager (REPORT-int-p9a.md:97-98) |
+No item is absent from the tree or left undone by the coder; the two judgement calls (the report's
+tracking, split-a's N3 recorded-not-folded) are disclosed with house precedent and are the only
+consistent readings given the task-file rule in the same plan.
 
-No item absent, none left to a later round by the coder, no test changed from answered to refused, no weakened
-assertion (spec.lock:114's pin is a strengthening).
+## Observations for the manager (non-blocking)
 
-## GPU work owed to the manager (none run here - no GPU binary, no engine, no nvidia-smi)
+- **O1** — test_repo_tidy's flagged set is now REPORT-int-p11a.md + docs/REVIEW-LINT.md, and will
+  carry REVIEW-RESULT.md itself once this review is committed (the task-file regex matches the
+  `REVIEW-`/`REPORT-` prefixes). The test was already in the documented failure set at the int-p5b
+  baseline, so the suite's pass/fail state is unchanged; the flagged-list growth is the house
+  pattern every review commit shares. The docs/REVIEW-LINT.md rename-vs-exempt call and the report
+  tracking stay the manager's (REPORT-int-p11a.md:198-204).
+- **O2** — the ZFS-mtime sha256 flake (tools/test_setup_ling.py) reproduced in my tools run again;
+  the three files it hashes are 0-line diff vs base, environmental, as int-p5b judged; the
+  `sha256_checked` trust model remains the carried product question.
+- **O3** — the carried open questions stand as the report lists them: split-b's O1
+  (make_loading_handler's second inline key check at serve/server.py:10950 — auth.check_key would
+  serve it, follow-up scope), the plan-vs-ARCH-16 admin-row gap, the lazy reads' leaf homes,
+  split-a's D1-D4, and int-p5b's list (reachable in history at 0befbe9e0d).
 
-1. comm_bench's real card runs: mangonel's NCCL run, mortar's one-card no-op, Paul's bounce - the card numbers
-   P9 item 3 needs (the bench binary is built here; only the cards are missing).
-2. The toolkit builds of comm_bench where the toolkits exist: -DMAYA_COMM_BENCH_CUDA=ON (the sm_75 compile side
-   is already covered by MANAGER-COMPILE-CHECK.md), -DMAYA_COMM_BENCH_HIP=ON, -DMAYA_COMM_BENCH_NCCL=ON
-   (NCCL 2.29.7 on mangonel per that record).
-3. The pack-derived sizes run (with the card runs; keep --size IDs printable-ASCII-adjacent per the O12 fix).
-4. P9 item 3 itself - the engine switches - after the card numbers land, answering comm N1 (O1) in the wiring.
+## GPU work owed to the manager
 
-Rules checked: PLAT-3, PLAT-5, VER-1, VER-3, ARCH 6 (SPEC-saguaro.md absent from this worktree - ref/ is not in
-the checkout; rule ids cited from spec.lock and the branch reviews' precedent, as those reviews did).
+None added by this diff — both parts are CPU-only Python moves (no engine source, no C++, no
+generated file, no card path; the one route that would reach nvidia-smi, /api/catalog, is pinned
+keyless-401 only). int-p5b's list rides unchanged (REPORT-int-p5b.md, reachable in history at
+0befbe9e0d): the merged tree's full CUDA build and HIP gfx906 build; the wire-3 paused/resumed/
+bwait emission (kinds 71-73) with its CUDA+HIP builds and the frame mode's live end-to-end; the
+rank key's landing on card + card-side rank behaviour under real load + card-side /metrics
+(optional) + the migration's P5 exit items; the legacy driver owes nothing (its optional card-side
+check listed). I ran no GPU code: no CUDA/HIP binary, no engine, no nvidia-smi; every run above
+carried CUDA_VISIBLE_DEVICES empty.
 
-REVIEW-RESULT.md the only file written and committed (force-added past the shared info/exclude line 42 that
-names it, the house way); no code edited; no GPU, no engine, no nvidia-smi; no path outside the worktree read,
-listed or written (the venv python only as interpreter); scratch files under scratch/; relative paths only; no
-cd, no git stash, no git add -A; the plan's test modules run one at a time; no sub-agents; no questions asked;
-no attribution lines.
+Rules checked: none touched — plans/arch-next/SPEC-saguaro.md is absent from this worktree and the
+diff changes no SPEC rule's subject (serve/-internal Python only, plus the two attribution-table
+updates the moved reads own); the rules the content implements are the ones the branches' reviews
+cite (the move-only rule, CFG-2's env ban, ARCH-16's split lines). review_lint OK.
+
+REVIEW-RESULT.md the only file written and committed (named-path add); no code edited; no GPU, no
+engine, no nvidia-smi; no path outside the worktree; no sub-agents; no questions asked; relative
+paths only; no cd, no cd .., no git stash, no git add -A; no attribution lines.

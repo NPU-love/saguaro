@@ -83,7 +83,8 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record, vision_scale  # noqa: E402
+from serve import admin, auth, ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record, vision_scale  # noqa: E402
+from serve.gpu_map import nvml_pids  # noqa: E402  (P11 server split: moved to gpu_map.py)
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 import settings_schema  # noqa: E402  tools/settings_schema.py: the settings schema and its validator (P2a; CFG-1)
 
@@ -211,6 +212,8 @@ import config_names  # noqa: E402  (tools/) the config name family: saguaro-<mod
 import maya_quants  # noqa: E402  (tools/) the quants' names users see (the model first: "GLM-5.3 · Maya-S")
 import settings_schema  # noqa: E402  (tools/) the user-settings schema and the old-form mapping (1.4 P6)
 from saguaro_version import installed_version  # noqa: E402  the one place the VERSION line is read
+from serve.vision.elastic import VisionLifecycle  # noqa: E402  (P11 server split: vision encoder lifecycle)
+from serve.metrics import MetricsTracker, RATE_WINDOW_S  # noqa: E402  (P11 server split: metrics and rate tracking)
 
 SAGUARO_VERSION = installed_version(ROOT)     # Saguaro's release: /health, the dashboard's About and the report print
                                               #  this; asked in saguaro_version.py, never a stale or upstream string
@@ -267,22 +270,6 @@ def wait_gpu_release(pid: int, timeout: float = 60.0):
     print(f"[saguaro] the GPUs still list the old engine after {timeout:.0f} s; starting anyway", flush=True)
 
 
-def nvml_pids(pid: int | None, listed: set) -> set:
-    """The pids NVML may list a process the server started under (the GPU map): its own - or, when NVML lists
-    processes but not that one, also those of every process it started in turn: an engine run through a launcher (a
-    script that does not exec it, `nsys launch`, a debugger) holds its GPU memory in a child of the process the server
-    started.  psutil finds them (setup installs it); without it, the pid alone."""
-    if pid is None:
-        return set()
-    if pid in listed or not listed:
-        return {pid}
-    try:
-        import psutil
-        return {pid} | {c.pid for c in psutil.Process(pid).children(recursive=True)}
-    except Exception:  # noqa: BLE001 - no psutil, or the process has just ended: the pid alone
-        return {pid}
-
-
 # the dashboard's Context size range (serve/models.py: the Models page's Engine settings offer the same one)
 CONTEXT_MIN, CONTEXT_FALLBACK_MAX = models.CONTEXT_MIN, models.CONTEXT_FALLBACK_MAX
 CONTEXT_TESTED, CONTEXT_TESTED_DEFAULT = models.CONTEXT_TESTED, models.CONTEXT_TESTED_DEFAULT
@@ -324,12 +311,6 @@ def text_file_limit(context: int) -> int:
     bytes a token), at least the 512 KB the page always took and at most 16 MB.  The page sends the file as text, so
     the real limit is the model's context; the page says so when a file is over it."""
     return max(TEXT_FILE_MIN, min(TEXT_FILE_MAX, int(context or 0) * 4))
-# The live tok/s is a rate over a window, not a mean since the first token: a mean reads ~1/elapsed at the first
-# token (the Monitor showed five-digit numbers) and then undershoots for the first second of every answer.  5 s: drafted
-# tokens come in bursts of 1-4 a step, and over 2 s the rate swung +-25% around the engine's steady one
-RATE_WINDOW_S = 5.0
-READ_BEAT_STALE_S = 1.5      # P124v: an engine that beats (~4 a second) older than this is silence: a stalled
-#  read's rate then falls with it and drains to nothing past the window, instead of freezing at the last beat
 RATE_SAMPLE_S = 1.0        # PLAN-f8: the live rates are per-second samples - the tokens actually finished in the
 #  last second (read: booked by the drivers' hooks from the engine's RHB beats and PP lines; write: emitted), one
 #  sample a second, 0 in a second in which nothing advanced; the peaks are the highest samples seen, ungated
@@ -4523,6 +4504,8 @@ class Service:
         self.last_image_at = 0.0                         # when an image turn last ended (that encoder's idle stop)
         self._vision_enc = threading.Lock()              # the encode region of an elastic encoder that runs beside
         #                                                  the batch slots (VLEND): one encode, and the idle stop sees it
+        self.vision_lifecycle = VisionLifecycle(self)    # P11 server split: vision encoder lifecycle methods
+        self.metrics_tracker = MetricsTracker(self)      # P11 server split: metrics and rate tracking methods
         self.updater = Updater(SAGUARO_VERSION)             # About > Updates: a newer release, and updating to it
         # The ids that end an answer server-side.  A string that is not a special token in this vocabulary
         # (GLM-5.3 has no <|im_end|>) encodes to its TEXT pieces, whose ids occur inside ordinary answers -
@@ -4708,15 +4691,7 @@ class Service:
                 print("[saguaro] logprobs asked, but this engine does not report them: answered without", flush=True)
 
     def _note_priority_cap(self, label, asked, cap, what="priority"):
-        """A request held to its key's ceiling (1.2.5): one line per key for the whole run, naming the key and the
-        level it was kept to - never the key itself (`label` is the key's name, or a short hash when it has none).
-        `what` (W3): "priority" for a request's own level, "conversation priority" for the Monitor's control on a
-        conversation - the same rule and the same once-per-key line, said about the right thing."""
-        if label is None or label in self._cap_said:
-            return
-        self._cap_said.add(label)
-        print(f"[saguaro] key '{label}': {what} {PRIORITY_NAMES[asked]} asked, {PRIORITY_NAMES[cap]} allowed",
-              flush=True)
+        return auth.note_priority_cap(self, label, asked, cap, what)   # (serve/auth.py: the one line per key)
 
     def _note_rank_cap(self, label, asked, ceiling):
         """A request held to its principal's rank ceiling (P5 item 4, SCHED-4 / D-035): one line for the whole run
@@ -5010,8 +4985,7 @@ class Service:
     def _vision_lends(self) -> bool:
         """The QFN engine lends CUDA0's VRAM to the elastic encoder with VLEND / VRECLAIM (its INFO says so), so the
         encoder can start and stop while batch slots decode; without it the engine only takes VRAM between requests."""
-        return (getattr(self.vision, "elastic", False) and hasattr(self.engine, "vision_lend")
-                and str(getattr(self.engine, "info", {}).get("vision_lend") or "") == "1")
+        return self.vision_lifecycle._vision_lends()
 
     def _vision_up(self):
         """The image turn's start for an elastic QFN encoder that is not running.  With a lending engine (VLEND) the
@@ -5019,132 +4993,26 @@ class Service:
         while the batch slots decode, then the encoder starts.  Without one the caller holds every FIFO place (no
         conversation decodes, the engine takes the VRAM command between requests).  If the cache cannot shrink (an
         engine that neither lends nor has --vram-elastic), the encoder starts anyway, as a resident one would."""
-        v = self.vision
-        if not getattr(v, "elastic", False) or v.alive():
-            return
-        t0, room = time.time(), ""
-        if self._vision_lends() and self._engine_ready():
-            # the engine may hold its raised floor after ANY VLEND (a refusal can leave the give half-done), so the
-            # idle stop must send VRECLAIM even when the lend itself was refused
-            self.vision_held = True
-            # PLAN-vision-fast-start review 3: WHEN the command goes out and when its answer comes back - the line
-            # pairs with the engine's "read by the stdin reader" line, so a wait between the two can be placed
-            t_lend = time.monotonic()
-            print(f"[saguaro] images: VLEND {v.elastic_mib} MiB sent to the engine (its VLENT line answers)",
-                  flush=True)
-            tries = 0
-            while True:
-                tries += 1
-                try:
-                    out = self.engine.vision_lend(v.elastic_mib)   # waits for the engine's VLENT line
-                    print(f"[saguaro] images: VLENT after {(time.monotonic() - t_lend) * 1000:.0f} ms "
-                          f"({out.get('cache_mib')} MiB mapped)", flush=True)
-                    room = (f"the expert cache keeps {v.elastic_mib} MiB free for it "
-                            f"({out.get('cache_mib')} MiB left mapped); ")
-                    break
-                except LendTimeout as e:
-                    waited = (time.monotonic() - t_lend) * 1000
-                    if tries == 1:
-                        # review 4: keep the 45 s timeout, but on a timeout wait once more - the engine reads VLEND on
-                        # its own thread now and answers at the next settle, so the first 45 s only covers a read that
-                        # genuinely cannot pause yet; a second no-answer is the engine, not a queue (which is fixed)
-                        print(f"[saguaro] images: no VLENT after {waited:.0f} ms ({e}); waiting for the engine once more",
-                              flush=True)
-                        t_lend = time.monotonic()
-                        continue
-                    # a lending engine that will not answer: the encoder is never started on a card with no room (the
-                    # engine did not say vision_lend=0, so this is not the resident start-anyway path)
-                    print(f"[saguaro] images: still no VLENT after another {waited:.0f} ms; the image encoder is not "
-                          f"started without room", flush=True)
-                    raise ValueError(f"the engine made no room for the image encoder ({e})") from None
-                except ValueError as e:
-                    # an ERR refusal (the engine is alive and says "no room"): start it anyway, as a resident one would
-                    print(f"[saguaro] images: the lend was refused after {(time.monotonic() - t_lend) * 1000:.0f} ms "
-                          f"({e})", flush=True)
-                    room = f"the expert cache did not make room for it ({e}); "
-                    break
-        elif hasattr(self.engine, "vram_reserve") and self._engine_ready():
-            try:
-                out = self.engine.vram_reserve(v.elastic_mib)
-                self.vision_held = True
-                room = (f"the expert cache keeps {v.elastic_mib} MiB free for it "
-                        f"({out.get('expert_cache_mib')} of {out.get('expert_cache_full_mib')} MiB left); ")
-            except ValueError as e:
-                room = f"the expert cache did not make room for it ({e}); "
-            if self.vision_held:
-                time.sleep(0.2)      # the free-VRAM counter shows the cache's release a moment later
-        if not self.vision_held and hasattr(self.engine, "vision_room") and not self.engine.vision_room():
-            # neither lend path is configured on this engine (no "INFO vision_lend=1" from the give path, no
-            # --vram-elastic behind the VRAM command - its own start facts, serve/qfn_engine's vision_room): the
-            # encoder would start onto a card with nothing to give it, which is how the reader got SIGKILLed
-            # (U6's ./ref/vision-fail.log) - refuse the picture with a plain error instead
-            raise ValueError("this engine lends the picture encoder nothing: no batch slots to give room from "
-                             "and not started with --vram-elastic (its INFO says neither) - run the setup again "
-                             "or add \"vram_elastic\": true")
-        v.restart()
-        print(f"[saguaro] images: {room}the image encoder started in {time.time() - t0:.1f} s", flush=True)
+        self.vision_lifecycle._vision_up()
 
     @contextlib.contextmanager
     def _vision_active(self):
         """The encode region: the shared encoder's lend/reclaim bracket; QFN's elastic reader needs none (its up and
         down are this service's, around the encode)."""
-        active = getattr(self.vision, "active", None)
-        if active is None:
-            yield self.vision
-        else:
-            with active():
-                yield self.vision
+        with self.vision_lifecycle._vision_active() as v:
+            yield v
 
     def _vision_keep_hot(self):
         """The cheap-restart state after an idle stop: the elastic reader's weight files held in the OS file cache
         for elastic_keep_s (the process itself cannot idle without GPU memory - see the Vision class).  It costs no
         VRAM, so it outlives the stop; the VRAM (VRECLAIM) already went back at elastic_idle_s."""
-        keep_hot = getattr(self.vision, "keep_hot", None)
-        if keep_hot is not None:
-            try:
-                keep_hot()
-            except Exception as e:                    # a cold restart is the fallback, never a failed stop
-                print(f"[saguaro] images: keeping the encoder's weights hot: {e}", flush=True)
+        self.vision_lifecycle._vision_keep_hot()
 
     def _vision_idle_down(self, force: bool = False) -> str:
         """An elastic encoder idle for elastic_idle_s (or force) stops and the expert cache takes its VRAM back:
         "down", "busy" (an encode is running, or with a non-lending engine a request holds the engine, or a picture
         came more recently) or "nothing"."""
-        v = self.vision
-        if not getattr(v, "elastic", False) or not (self.vision_held or v.alive()):
-            return "nothing"
-        if not force and time.time() - self.last_image_at < v.elastic_idle_s:
-            return "busy"
-        if self._vision_lends():
-            # VRECLAIM works while the slots decode: only an encode on the encoder itself may not run under it
-            if not self._vision_enc.acquire(blocking=False):
-                return "busy"
-            try:
-                v.unload()
-                if self.vision_held and self._engine_ready():
-                    out = self.engine.vision_reclaim()
-                    print(f"[saguaro] images: the image encoder stopped after {v.elastic_idle_s:g} s without a "
-                          f"picture; the expert cache took its VRAM back ({out.get('cache_mib')} MiB mapped)",
-                          flush=True)
-                self.vision_held = False
-                self._vision_keep_hot()
-                return "down"
-            finally:
-                self._vision_enc.release()
-        if not self.fifo.acquire(blocking=False):     # every place, nobody even queued: the engine takes no answer now
-            return "busy"
-        try:
-            v.unload()
-            if self.vision_held and hasattr(self.engine, "vram_reserve") and self._engine_ready():
-                out = self.engine.vram_reserve(0)
-                print(f"[saguaro] images: the image encoder stopped after {v.elastic_idle_s:g} s without a picture; "
-                      f"the expert cache took its VRAM back ({out.get('expert_cache_mib')} of "
-                      f"{out.get('expert_cache_full_mib')} MiB)", flush=True)
-            self.vision_held = False
-            self._vision_keep_hot()
-            return "down"
-        finally:
-            self.fifo.release()
+        return self.vision_lifecycle._vision_idle_down(force)
 
     def _vision_encode_image(self, src):
         """One picture's encode (P3 item 10, MEM-13): every picture reaches its encoder inside the tower's maximum
@@ -5216,21 +5084,7 @@ class Service:
 
     def start_vision_idle(self):
         """The idle-stop thread for an elastic encoder (does nothing for every other vision setup)."""
-        v = self.vision
-        if not getattr(v, "elastic", False):
-            return
-        print(f"[saguaro] images: the image encoder starts with the first picture and stops after {v.elastic_idle_s:g} s "
-              f"without one (its weights stay hot for {getattr(v, 'elastic_keep_s', 0):g} s for a cheap restart); while "
-              f"it runs the expert cache keeps {v.elastic_mib} MiB free for it", flush=True)
-
-        def loop():
-            while True:
-                time.sleep(max(1.0, min(30.0, v.elastic_idle_s / 4)))
-                try:
-                    self._vision_idle_down()
-                except Exception as e:                 # tried again at the next tick; the thread keeps running
-                    print(f"[saguaro] images: stopping the idle image encoder: {e}", flush=True)
-        threading.Thread(target=loop, daemon=True).start()
+        self.vision_lifecycle.start_vision_idle()
 
     def unload(self, idle_for: float | None = None) -> str:
         """End the engine between requests: "unloaded", "not loaded", "busy" (a request is running or waiting, a context
@@ -5323,84 +5177,7 @@ class Service:
                 "load_s": getattr(self.engine, "load_s", None)}   # (the engine's last load: what a reload takes here)
 
     def set_context(self, n: int) -> dict:
-        """Reload the engine with an n-token context (the dashboard's Context size), on a thread: after the request in
-        flight; new requests get a 503 meanwhile.  A start that fails (the context does not fit) puts the old one back;
-        a good one is saved into the run config, so the next start keeps it."""
-        lim = self.context_limits()
-        if not lim["min"] <= n <= lim["max"]:
-            raise ValueError(f"the context must be between {lim['min']} and {lim['max']} tokens")
-        with self.status_lock:
-            if self.reload and self.reload.get("state") in ("waiting", "running"):
-                raise ValueError("the model is already reloading")
-            self.reload = {"state": "waiting", "from": self.engine.max_context, "to": n, "started": time.time(),
-                           "error": None}
-            reload = dict(self.reload)
-        threading.Thread(target=self._reload, args=(reload["from"], n), daemon=True).start()
-        return reload
-
-    def _restart_with(self, n: int):
-        if hasattr(self.engine, "set_context"):
-            self.engine.stop()
-            self.engine.set_context(n)
-            self.engine.restart()
-        else:                                            # the mock engine: nothing to start
-            time.sleep(float(os.environ.get("SAGUARO_MOCK_RELOAD_S", "2")))
-            self.engine.max_context = n
-
-    def _reload(self, old: int, n: int):
-        with self.fifo:                                  # the request in flight finishes first
-            with self.status_lock:
-                self.reload["state"] = "running"
-            print(f"[saguaro] reloading the model with a {n}-token context (was {old}) ...", flush=True)
-            err = None
-            t0 = time.time()
-            try:
-                self._restart_with(n)
-                self.engine.load_s = round(time.time() - t0, 1)
-            except Exception as e:  # noqa: BLE001 - any failed start: put the old context back
-                err = f"the engine did not start with a {n}-token context ({e})"
-                print(f"[saguaro] {err}; starting it again with {old} ...", flush=True)
-                try:
-                    self._restart_with(old)
-                except Exception as e2:  # noqa: BLE001
-                    err += f"; starting again with {old} failed too ({e2}) - the next request tries once more"
-            places = max(1, int(getattr(self.engine, "multi", 0) or 1))   # the reloaded engine's conversations
-            if places != self.fifo.capacity:
-                self.fifo.set_capacity(places)
-            if err is None:
-                self._save_context(n)
-                print(f"[saguaro] the model runs with a {n}-token context now", flush=True)
-            with self.status_lock:
-                self.reload.update(state="failed" if err else "done", error=err, ended=time.time(),
-                                   context=self.engine.max_context)
-
-    def _save_context(self, n: int):
-        """--max-context in the run config (its other keys as they are), so the next start keeps the new size -
-        and with it --rope-scale on a QFN config past its YaRN origin: the live move synced the driver's
-        command but not this file, and the next start spawns from the file (models.qfn_yarn_follow)."""
-        if not self.config_path:
-            return
-        try:
-            p = Path(self.config_path)
-            cfg = json.loads(p.read_text(encoding="utf-8-sig"))
-            inst = cfg.setdefault("installer", {})       # (the first change from the page: what the setup wrote first,
-            if "as_set_up" not in inst:                  #  the Models page's Reset - as models.save keeps it)
-                inst["as_set_up"] = models.settings_of(cfg)
-            args = list(cfg.get("args") or [])
-            if "--max-context" in args[:-1]:
-                args[args.index("--max-context") + 1] = str(int(n))
-            elif "--ctx" in args[:-1] and models.family(cfg) == "ling":   # (saguaro-ling's own name for it)
-                args[args.index("--ctx") + 1] = str(int(n))
-            else:
-                args += ["--max-context", str(int(n))]
-            args = models.qfn_yarn_follow(args)          # (a 1M slider move saves --rope-scale 4 with it: saved
-                                                         #  args the saved factor can actually reach)
-            cfg["args"] = args
-            tmp = p.with_name(p.name + ".tmp")
-            tmp.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
-            os.replace(tmp, p)
-        except (OSError, ValueError) as e:
-            print(f"[saguaro] could not save the new context in {self.config_path}: {e}", flush=True)
+        return admin.set_context(self, n)            # (serve/admin.py: the Settings' context reload)
 
     def think_budget_info(self) -> dict:
         """The dashboard's Thinking budget: tokens (0 = no limit), whether this model has a think block at all."""
@@ -5437,55 +5214,7 @@ class Service:
                 "saved": bool(self.config_path), "restarting": getattr(self, "port_restart", None)}
 
     def set_port(self, n: int) -> dict:
-        """The dashboard's Port: n saved into the run config (and Saguaro's start scripts for it), then - when saguaro.py
-        started this server - the server ends with RESTART_EXIT after the request in flight, and saguaro.py starts it again
-        on n.  The port must be free on this server's address now (a busy one: an error, nothing saved)."""
-        host, port = getattr(self, "listen", None) or ("127.0.0.1", None)
-        if not 1024 <= n <= 65535:
-            raise ValueError("the port must be a number from 1024 to 65535")
-        if n == port:
-            raise ValueError(f"Saguaro listens on {n} already")
-        if not self.config_path:
-            raise ValueError("this server runs without a config, so a port cannot be saved: start it with --port")
-        if getattr(self, "port_restart", None):
-            raise ValueError("Saguaro is already moving to another port")
-        import socket
-        try:
-            with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.bind((host, n))
-        except OSError as e:
-            raise ValueError(f"port {n} is in use or not allowed here ({e.strerror or e})") from None
-        self._save_port(n)
-        restarts = bool(os.environ.get("SAGUARO_RESTART_ON_UPDATE"))
-        if restarts:
-            self.port_restart = n
-            threading.Thread(target=self._restart_on_port, args=(n,), daemon=True).start()
-        print(f"[saguaro] the port {n} is saved" + (": Saguaro starts again on it" if restarts else
-              " - it applies from the next start"), flush=True)
-        return {"port": n, "restarts": restarts}
-
-    def _restart_on_port(self, n: int):
-        time.sleep(0.5)                                  # (the answer to the page goes out first)
-        with self.fifo:                                  # the request in flight finishes first
-            print(f"[saguaro] starting again on port {n} ...", flush=True)
-            self.close_for_restart()
-            os._exit(RESTART_EXIT)
-
-    def _save_port(self, n: int):
-        """"port" in the run config, and --port in Saguaro's start scripts beside it that start this config (setup writes
-        run-saguaro-<model>.sh / .bat with the port then chosen; a script would otherwise move it back)."""
-        self._save_run_config({"port": int(n)})
-        p = Path(self.config_path)
-        for script in list(p.parent.glob("run-*.bat")) + list(p.parent.glob("run-*.sh")):
-            try:
-                raw = script.read_bytes()                # (bytes: a .bat keeps its CR LF line ends)
-                if p.name.encode() not in raw:
-                    continue
-                new = re.sub(rb"(--port\s+)\d+", lambda m: m.group(1) + str(int(n)).encode(), raw)
-                if new != raw:
-                    script.write_bytes(new)
-            except OSError as e:
-                print(f"[saguaro] could not change the port in {script.name}: {e}", flush=True)
+        return admin.set_port(self, n)               # (serve/admin.py: the dashboard's Port)
 
     def _save_run_config(self, patch: dict):
         """Keys into the run config, the way the Port setting saves it: read, update, write beside, replace."""
@@ -5497,37 +5226,10 @@ class Service:
         os.replace(tmp, p)
 
     def network_info(self) -> dict:
-        """The dashboard's Network: the client networks the server answers (the config's "allow", what
-        Server.verify_request holds right now) and the low-priority idle grace (SAGUARO_PRIORITY_IDLE_S)."""
-        httpd = getattr(self, "http_server", None)
-        if httpd is not None:
-            allow = [str(n) for n in httpd.allow]
-        elif self.config_path:
-            try:
-                allow = [str(n) for n in parse_allow(json.loads(
-                    Path(self.config_path).read_text(encoding="utf-8-sig")).get("allow"))]
-            except (OSError, ValueError):
-                allow = []                       # (a config a hand left broken: nothing shown, the page can fix it)
-        else:
-            allow = []
-        return {"allow": allow, "idle_s": priority_idle_seconds(), "saved": bool(self.config_path)}
+        return admin.network_info(self)              # (serve/admin.py: the dashboard's Network)
 
     def set_allow(self, value) -> dict:
-        """The dashboard's Network allow list: the client networks the server answers, others closed before a byte
-        is read.  Saved into the run config like the Port, and - the server checks every connection as it arrives -
-        new connections follow it from now; a restart is needed for nothing.  This PC (loopback) is always let in,
-        so this page cannot lock itself out.  parse_allow checks the entries and says which one is wrong."""
-        strings = [str(n) for n in parse_allow(value)]      # (ValueError names a bad entry, nothing saved)
-        if not self.config_path:
-            raise ValueError('this server runs without a config, so the allow list cannot be saved: start it with --allow')
-        self._save_run_config({"allow": strings})
-        httpd = getattr(self, "http_server", None)
-        if httpd is not None:
-            httpd.allow = parse_allow(strings)
-            httpd.__dict__.pop("_refused", None)           # (an address allowed again may tell about itself again)
-        print("[saguaro] \"allow\": " + (", ".join(strings) if strings else "every client the address reaches") +
-              " - saved, new connections follow it now", flush=True)
-        return {"allow": strings}
+        return admin.set_allow(self, value)          # (serve/admin.py: the Network allow list)
 
     def set_priority_idle(self, value) -> dict:
         """The dashboard's Network: the low-priority idle grace, SAGUARO_PRIORITY_IDLE_S (5 s; 0 = no grace).
@@ -5593,18 +5295,7 @@ class Service:
         return out
 
     def models_info(self) -> dict:
-        """The configs the setup wrote, the running one marked, each with its engine settings; whether a switch or a
-        change to the running one can start Saguaro again at once (saguaro.py started this server)."""
-        out = models.listing(self.models_root(), self.config_path)
-        out.update(restarts=bool(os.environ.get("SAGUARO_RESTART_ON_UPDATE")),
-                   running=Path(self.config_path).name if self.config_path else None,
-                   restarting=getattr(self, "model_restart", None),
-                   deleted=getattr(self, "deleted", None),          # (the model running before, deleted at this start)
-                   loaded=not hasattr(self.engine, "alive") or bool(self.engine.alive()),
-                   can_unload=all(hasattr(self.engine, x) for x in ("close", "restart", "alive")),
-                   pull=self.pull_slot().snapshot(),                # (the download running now, or the last one)
-                   leftovers=models.leftovers(self.models_root()))
-        return out
+        return admin.models_info(self)               # (serve/admin.py: the Models page's listing)
 
     def _model_path(self, name) -> Path:
         name = str(name or "")
@@ -5623,26 +5314,7 @@ class Service:
             raise ValueError("Saguaro is reloading or updating; try again when it is done")
 
     def model_settings(self, name, settings, dry_run: bool = False) -> dict:
-        """The engine settings of the config `name` (the Models page): checked, and unless dry_run saved into it.  The
-        running model's start Saguaro again with them (when saguaro.py started this server), after the request in flight;
-        another model's apply when it is switched to.  dry_run: the command they make, nothing saved."""
-        p = self._model_path(name)
-        cfg = models.read(p)
-        if not cfg:
-            raise ValueError(f"{p.name}: not a config Saguaro can read")
-        new = models.apply(cfg, settings)                 # (a ValueError: what is wrong, nothing saved)
-        if dry_run:
-            return {"command": models.command(new), "settings": models.shown_settings(new)}
-        running = self._is_running(p)
-        if running:
-            self._restart_busy()
-        out = models.save(p, settings)
-        restarts = bool(running and out["changed"] and os.environ.get("SAGUARO_RESTART_ON_UPDATE"))
-        if restarts:
-            self._restart_into(p, "settings")
-        print(f"[saguaro] {p.name}: engine settings saved" + (": Saguaro starts again with them" if restarts else
-              " - they apply from its next start" if out["changed"] else " (nothing changed)"), flush=True)
-        return {**out, "running": running, "restarts": restarts}
+        return admin.model_settings(self, name, settings, dry_run)   # (serve/admin.py: the Models page's settings)
 
     def turbo_info(self) -> dict:
         """The Turbo button: whether it is on, what switching it on changes in the engine's settings, and whether this
@@ -5678,99 +5350,13 @@ class Service:
         return {**self.turbo_info(), "restarting_now": restarts, "changed": out["changed"]}
 
     def switch_model(self, name) -> dict:
-        """The Models page's Switch: the config `name` becomes the most recently used one (a start without --config
-        picks it), and when saguaro.py started this server it ends with RESTART_EXIT after the request in flight, leaving
-        saguaro.py a note (models.SWITCH_FILE) to start that config, on this port."""
-        p = self._model_path(name)
-        if self._is_running(p):
-            raise ValueError(f"{p.name} is the model running now")
-        cfg = models.read(p)
-        why = models.missing(cfg)                        # (saguaro.py would stop at it: no model would run)
-        if why:
-            raise ValueError(f"{p.name} cannot start: {why} - run the setup again to repair it")
-        self._restart_busy()
-        if models.own_defaults(p):                       # (its model's own sampling and level, as the setup writes)
-            print(f"[saguaro] {p.name}: its model's own sampling and thinking level written into it", flush=True)
-        os.utime(p)
-        restarts = bool(os.environ.get("SAGUARO_RESTART_ON_UPDATE"))
-        if restarts:
-            self._restart_into(p, "switch")
-        print(f"[saguaro] {p.name} is the model to start" + (": Saguaro starts again with it" if restarts else
-              " next (a start without --config picks it)"), flush=True)
-        return {"to": p.name, "model": cfg.get("model_name") or "", "restarts": restarts}
+        return admin.switch_model(self, name)        # (serve/admin.py: the Models page's Switch)
 
     def delete_model(self, name, files: bool = False, dry_run: bool = False, then=None) -> dict:
-        """The Models page's Delete: the config `name` off the list (models.delete), with `files` what its setup
-        downloaded for it as well.  Not while Saguaro starts again.  The model running: Saguaro switches to `then` first, and
-        the next server deletes it (models.DELETE_FILE) once the engine that ran from it is gone.  dry_run: what would
-        go (models.delete_plan), nothing deleted."""
-        p = self._model_path(name)
-        running = self._is_running(p)
-        if getattr(self, "model_restart", None):
-            raise ValueError("Saguaro is starting again; try again when it is done")
-        if dry_run:
-            return {"file": p.name, "running": running, **models.delete_plan(self.models_root(), p)}
-        if running:
-            return self._delete_running(p, files, then)
-        out = models.delete(self.models_root(), p, bool(files))
-        print(f"[saguaro] {p.name} deleted" + (f", and its files ({out['freed'] / 2**30:.1f} GB)" if files else
-              " (its files stay)") + "".join(f"; {n} drafts with MTP now (its DFlash2 drafter was deleted)"
-                                             for n in out["drafter_users"]), flush=True)
-        return out
-
-    def _delete_running(self, p: Path, files: bool, then) -> dict:
-        if not then:
-            raise ValueError(f"{p.name} is the model running now: pick the model Saguaro switches to first")
-        if not os.environ.get("SAGUARO_RESTART_ON_UPDATE"):
-            raise ValueError("this server was not started by saguaro.sh or START-SAGUARO.bat, so it cannot switch to another "
-                             f"model by itself: start another model, then delete {p.name}")
-        if files:                                        # (checked now: the next server only reports)
-            plan = models.delete_plan(self.models_root(), p)
-            if not plan["ok"]:
-                raise ValueError(plan["why"])
-        cfg = models.read(p)                             # (its name, for the page once the config is gone)
-        note = self.models_root() / models.DELETE_FILE
-        note.write_text(json.dumps({"config": str(p.resolve()), "files": bool(files), "time": time.time(),
-                                    "model": cfg.get("model_name") or "", "quant": models.quant_label(cfg, p)}),
-                        encoding="utf-8")
-        try:
-            out = self.switch_model(then)                # (its checks: not this one, can start, not busy)
-        except BaseException:
-            note.unlink(missing_ok=True)
-            raise
-        print(f"[saguaro] {p.name} is deleted once {out['to']} runs" + (", with its files" if files else ""), flush=True)
-        return {"deleting": p.name, "to": out["to"], "files": bool(files), "restarts": True}
+        return admin.delete_model(self, name, files, dry_run, then)   # (serve/admin.py: the Models page's Delete)
 
     def finish_delete(self):
-        """The model that ran before this start, deleted now that another one runs (the Models page deleted the
-        running one: its note, models.DELETE_FILE, read once - a .maya-delete.json note of before the C122 rename
-        is read too).  self.deleted says how it went, for the page."""
-        notes = config_names.note_paths(self.models_root(), models.DELETE_FILE)
-        try:
-            note = json.loads(notes[0].read_text(encoding="utf-8"))
-        except (IndexError, OSError, ValueError):
-            return
-        for f in notes:
-            try:
-                f.unlink()                               # (read once, under either name)
-            except OSError:
-                pass
-        p = config_names.resolve(Path(str(note.get("config") or "")))
-        if time.time() - float(note.get("time") or 0) > 900 or not p.is_file() or p.parent != self.models_root():
-            return                                       # (stale, gone already, or not one of these configs)
-        if self._is_running(p):                          # (the switch did not happen: it runs again)
-            self.deleted = {"file": p.name, "error": "it is the model running now", "time": time.time()}
-            print(f"[saguaro] {p.name} not deleted: it is the model running now", flush=True)
-            return
-        try:
-            out = models.delete(self.models_root(), p, bool(note.get("files")))
-        except (OSError, ValueError) as e:
-            self.deleted = {"file": p.name, "error": str(e), "time": time.time()}
-            print(f"[saguaro] {p.name} not deleted: {e}", flush=True)
-            return
-        self.deleted = {**out, "model": note.get("model") or "", "quant": note.get("quant") or "", "time": time.time()}
-        print(f"[saguaro] {p.name} deleted" + (f", and its files ({out['freed'] / 2**30:.1f} GB)" if out["files"] else
-              " (its files stay)"), flush=True)
+        return admin.finish_delete(self)             # (serve/admin.py: the delete note the next server reads)
 
     def pull_slot(self):
         """The model download slot (serve/model_pull.py); SAGUARO_PULL_COMMAND (a JSON list with {model}) replaces the
@@ -5948,35 +5534,22 @@ class Service:
         One sample per second (RATE_SAMPLE_S), no window averaging; a second with no token samples 0.  The sample
         is returned even when the answer has just ended: the last second's tokens were written in that second.
         A per-second figure above the peak becomes the peak (_note_peak: ungated)."""
-        with self.status_lock:
-            self._sample_rates(time.time())
-            return self._rs_write.rate
+        return self.metrics_tracker._tok_s()
 
     def _note_peak(self, tok_s, tokens, when, engine=False):
         """The Monitor's peak decode (status_lock held): the highest per-second write sample seen (PLAN-f8: no
         gating - with correct per-second data the peak comes out right on its own) - rounded as shown
         (0.1 tok/s).  engine=True records the separate peak_decode_engine: the engine TOTAL's per-second sample
         over several chats writing at once; peak_decode itself is only ever one chat's own speed."""
-        tok_s = round(tok_s or 0.0, 1)
-        key = "peak_decode_engine" if engine else "peak_decode"
-        peak = self.totals.get(key)
-        if tok_s > 0 and (peak is None or tok_s > peak["tok_s"]):
-            self.totals[key] = {"tok_s": tok_s, "tokens": tokens, "time": when}
+        return self.metrics_tracker._note_peak(tok_s, tokens, when, engine=engine)
 
     def _tok_s_mean(self):
         """The whole-request mean since the first token (the old formula), kept so the two can be compared."""
-        with self.status_lock:
-            s = dict(self.status)
-            r = self.latest_request if self.latest_request in self.current_requests else None
-        if not s.get("busy") or r is None:
-            return 0.0
-        return s["generated"] / max(1e-6, time.time() - r.first_token)
+        return self.metrics_tracker._tok_s_mean()
 
     def _prefill_tok_s_mean(self):
         """Engine-reported mean over newly read tokens, excluding the cached prefix."""
-        with self.status_lock:
-            reading = self.status.get("busy") and self.latest_request not in self.current_requests
-        return getattr(self.engine, "prefill_tok_s_mean", None) if reading else 0.0
+        return self.metrics_tracker._prefill_tok_s_mean()
 
     def _prefill_tok_s(self):
         """PLAN-f8: the engine-total READ rate - the tokens actually finished per second over the last sampled
@@ -5988,32 +5561,14 @@ class Service:
         read's end: its tokens were booked second by second while it ran.  A read shorter than a second (most
         agent turns on a cached prefix) still shows: the sample is returned after the read ended - its tokens
         were read in that second."""
-        with self.status_lock:
-            now = time.time()
-            self._sample_rates(now)
-            for st in self.running:                     # a read whose answer started is over: close its interval
-                if st.first_token is not None:          # (from now on its tokens spread across the read itself)
-                    self._read_close(st, st.first_token)
-            return self._rs_read.rate
+        return self.metrics_tracker._prefill_tok_s()
 
     def _sample_rates(self, now):
         """(status_lock held; PLAN-f8) the per-second samples (RateSampler): the engine totals (every read in
         flight's booked tokens; every token emitted) and each chat's own read and write.  Between samples the last
         value stands; a second in which nothing advanced reads 0.  The peaks are the highest samples seen, ungated:
         peak_prefill / peak_decode one chat's own, the *_engine ones the totals."""
-        d = self._rs_read.sample(now)                   # (each peak keeps the tokens its second counted)
-        if d:
-            self._note_peak_read(self._rs_read.rate, d, now, engine=True)
-        d = self._rs_write.sample(now)
-        if d:
-            self._note_peak(self._rs_write.rate, d, now, engine=True)
-        for st in self.running:
-            d = st.rs_read.sample(now)
-            if d:
-                self._note_peak_read(st.rs_read.rate, d, now)
-            d = st.rs_write.sample(now)
-            if d:
-                self._note_peak(st.rs_write.rate, d, now)
+        return self.metrics_tracker._sample_rates(now)
 
     def _book_read(self, stat, n_read, now):
         """(status_lock held; PLAN-f8) a read step - the request's read tokens so far, n_read (a beat's done +
@@ -6022,56 +5577,29 @@ class Service:
         delta: a split read's BRP (whole chunks the last card finished) trails the beats' per-layer done=, and a
         step that corrects read_pos down would have its tokens booked again on the way back up.  A real re-read
         (the restart branch, or a new admission leg starting below the mark) resets the mark."""
-        if stat.read_book_leg:                          # a new admission leg's first step: below the mark it is
-            stat.read_book_leg = False                  #  a retry reading again (a slice's next leg counts on
-            if n_read < stat.read_book_hw:              #  from its base, at or above the mark)
-                stat.read_book_hw = 0
-        d = n_read - stat.read_book_hw
-        if d > 0:
-            stat.read_book_hw = n_read
-            stat.rs_read.book(d, now)
-            self._rs_read.book(d, now)
+        return self.metrics_tracker._book_read(stat, n_read, now)
 
     def _book_write(self, stat, n, now):
         """(status_lock held; PLAN-f8) the write counterpart of _book_read: the answer's tokens so far, n."""
-        d = n - stat.rs_write.cum
-        if d > 0:
-            stat.rs_write.book(d, now)
-            self._rs_write.book(d, now)
+        return self.metrics_tracker._book_write(stat, n, now)
 
     def _read_open(self, stat, now):
         """One read of one request begins: its interval joins the list the window spreads reads over."""
-        stat.read_cur = [stat, now, None, None, collections.deque(maxlen=4096), stat.read_pos]   # (stat, t_start,
-        self.reads.append(stat.read_cur)                        #  t_end, tokens, steps (time, counted tokens), and
-        self._read_prune(now)                                   #  the count the read started from (a leg's prefix)
-        return stat.read_cur
+        return self.metrics_tracker._read_open(stat, now)
 
     def _read_close(self, stat, at=None):
         """(status_lock held) the read is over - its answer's first token, a retry, or the request ending: the whole
         count stands with its span for the window to spread it over."""
-        r = getattr(stat, "read_cur", None)
-        if r is None or r[2] is not None:
-            return
-        r[3] = max(0, stat.read_pos - r[5])             # (what THIS read counted, not the absolute position: a
-        r[2] = max(r[1], (time.time() if at is None else at) - 0.0)   #  slice's next leg starts from the held prefix)
-        stat.read_leg_ms += 1000.0 * (r[2] - r[1])      # (P124v2: the read's own elapsed span sums its legs)
-        self._read_prune(time.time())
+        return self.metrics_tracker._read_close(stat, at=at)
 
     def _read_exact(self, stat, tokens):
         """(status_lock held) the engine's exact new tokens for this request's read stand as its count, spread over
         the read's real span (the engine taking it -> its first token) - progress steps only ever previewed it."""
-        if not tokens or stat.engine_t0 is None or stat.first_token is None or stat.first_token <= stat.engine_t0:
-            return
-        mine = [r for r in self.reads if r[0] is stat]
-        r = mine[-1] if mine else None
-        if r is None:
-            return
-        r[1], r[2], r[3] = stat.engine_t0, stat.first_token, tokens
+        return self.metrics_tracker._read_exact(stat, tokens)
 
     def _read_prune(self, now):
         """(status_lock held) closed reads no window can reach anymore leave the list; an open one always stays."""
-        while self.reads and self.reads[0][2] is not None and self.reads[0][2] < now - 2 * RATE_WINDOW_S:
-            self.reads.popleft()
+        return self.metrics_tracker._read_prune(now)
 
     def _read_span_s(self, stat, now) -> float:
         """P124v2: the read's own elapsed span on the server's clock - the closed legs' wall time plus
@@ -6081,13 +5609,7 @@ class Service:
         time (the engine's stage_ms: the reused prefix's RAM -> VRAM copy, not read time) left out.
         0.0 when the server never saw the read's start (no start hook: the engine's own pair is the
         figure then); a closed read's span stands at its end."""
-        if getattr(stat, "engine_t0", None) is None:
-            return 0.0
-        r = getattr(stat, "read_cur", None)
-        wall = stat.read_leg_ms / 1000.0 + (max(0.0, now - r[1])
-                                            if r is not None and r[2] is None else 0.0)
-        stage = ((getattr(stat, "read_hb", None) or {}).get("stage_ms") or 0.0) / 1000.0
-        return max(0.0, wall - min(wall, stage))
+        return self.metrics_tracker._read_span_s(stat, now)
 
     def _own_read_rate(self, st, now, n_own) -> float:
         """One chat's live read rate (PLAN-f8): its own per-second sample - the prompt tokens this chat's read
@@ -6096,93 +5618,32 @@ class Service:
         (counted tokens over the read's own span) is what showed ~0 during a read and a spike at its end: a
         pipelined read's tokens only landed in done= when its chunks retired, and the span divided them by the
         read's whole age.  `n_own` is kept for the callers and ignored - the sample needs no bookkeeping."""
-        return float(getattr(st, "read_rate_1s", 0.0) or 0.0)
+        return self.metrics_tracker._own_read_rate(st, now, n_own)
 
     def _read_counted(self, stat) -> int:
         """The prompt tokens this request's reads have counted (closed intervals plus an open one's steps) - what
         the Monitor's figures and the tests read back.  int(): the -> int annotation stands even if a booking
         ever hands a fractional step (the RHB share at _note_hb is already booked whole)."""
-        n = sum(r[3] or 0 for r in self.reads if r[0] is stat and r[2] is not None)
-        r = getattr(stat, "read_cur", None)
-        return int(n + (max(0, stat.read_pos - r[5]) if r is not None and r[2] is None else 0))
+        return self.metrics_tracker._read_counted(stat)
 
     def _read_start(self, stat):
         """(a driver's hook) the engine took this request - a QFN admission after its wait for a slot says so too:
         its read's interval starts HERE (a queue wait inside the turn is no read time), the previous leg closes."""
-        now = time.time()
-        with self.status_lock:
-            self._read_close(stat, now)
-            stat.engine_t0 = now
-            if stat.engine_first is None:
-                stat.engine_first = now
-            stat.read_book_leg = True                   # (f8: the booking's high-water mark checks the leg's start)
-            stat.read_hb = None                         # (round 3 nit, round 4 commit: the previous read's last
-            #  beat is not this read's - _read_span_s subtracts read_hb's stage_ms from the span and the
-            #  _note_read belt keys on its done/chunk; both belong to the interval that just closed)
-            stat.read_share_unit, stat.read_split_share = None, False   # (round 5: a fresh read shares its units
-            #  again until a split's two cards show themselves on it)
-            #  (PLAN-f8: read_count_reset is NOT cleared HERE.  It marked the tokens a mid-read restart dropped
-            #  from the old cumulative readout's numerator; the per-second samples divide only the tokens booked
-            #  in each sampled second, so a restart cannot put the abandoned attempt's tokens over the retry's
-            #  span any more.  The field stays as the history figure's marker and ages with the closed
-            #  intervals it counts against - without a restart it is 0, so a plain slice leg is unchanged.)
-            self._read_open(stat, now)
+        return self.metrics_tracker._read_start(stat)
 
     def _note_read_safe(self, *a):
         """_note_read for the drivers' read callbacks: a Monitor figure must never fail the request it watches."""
-        try:
-            self._note_read(*a)
-        except Exception as e:                          # (logged once a kind, the answer goes on)
-            if type(e).__name__ not in getattr(self, "_note_read_errs", set()):
-                self._note_read_errs = getattr(self, "_note_read_errs", set()) | {type(e).__name__}
-                print(f"[saguaro] read-rate bookkeeping failed ({type(e).__name__}: {e}); the request goes on", flush=True)
+        return self.metrics_tracker._note_read_safe(*a)
 
     def _turn_record(self, stat, ids, n, finish, err, last, read_n, eng_read, end) -> None:
         """(status_lock held) this turn's record into self.turns (serve/turn_record.py, schema 1): the server's own
         clocks for the queue, first token and writing; the engine's own figures (its DONE / BDONE / BRA / RDONE) for
         what it reused, read and drafted.  Bookkeeping only: a fault here is said once and never fails the turn."""
-        try:
-            arrived = stat.queued_at
-            took = stat.engine_first or stat.started
-            first = stat.first_token
-            if eng_read and eng_read[1] > 0:
-                read_ms = eng_read[1]                   # (the engine's own time for this request's read)
-            elif last.get("prompt_ms") is not None:
-                read_ms = last.get("prompt_ms")
-            else:
-                read_ms = turn_record.ms_between(took, first)
-            reused = last.get("reused")
-            if reused is not None:
-                reused = min(max(0, int(reused)), len(ids))
-            if err is not None and finish not in ("error", "cancel", "disconnect"):
-                finish = "error"
-            conv = getattr(stat, "conv", None)
-            self.turns.add(turn_record.record(
-                time=arrived, end=end, source="server", model=self.model,
-                config=str(self.config_path) if getattr(self, "config_path", None) else None,
-                request=stat.id, conversation=getattr(conv, "id", None), slot=stat.slot, api=stat.api,
-                prompt_tokens=len(ids), reused_tokens=reused, read_tokens=read_n, read_ms=read_ms,
-                queue_ms=turn_record.ms_between(arrived, took), restore_ms=stat.restore_ms,
-                first_token_ms=turn_record.ms_between(arrived, first),
-                generated_tokens=n, write_ms=turn_record.ms_between(first, end) if n else None,
-                engine_generated=last.get("generated"), engine_write_ms=last.get("decode_ms"),
-                drafts_offered=last.get("drafts_offered"), drafts_accepted=last.get("drafts_accepted"),
-                finish=finish, error=err))
-        except Exception as e:                          # (never the request's problem)
-            if not getattr(self, "_turn_record_err", False):
-                self._turn_record_err = True
-                print(f"[saguaro] a turn record could not be made ({type(e).__name__}: {e}); the answer goes on",
-                      flush=True)
+        return self.metrics_tracker._turn_record(stat, ids, n, finish, err, last, read_n, eng_read, end)
 
     def _note_hb_safe(self, *a):
         """_note_hb for the drivers' heartbeat hook: a Monitor figure must never fail the request it watches."""
-        try:
-            self._note_hb(*a)
-        except Exception as e:                          # (logged once a kind, the answer goes on)
-            if type(e).__name__ not in getattr(self, "_note_hb_errs", set()):
-                self._note_hb_errs = getattr(self, "_note_hb_errs", set()) | {type(e).__name__}
-                print(f"[saguaro] read-heartbeat bookkeeping failed ({type(e).__name__}: {e}); the request goes on",
-                      flush=True)
+        return self.metrics_tracker._note_hb_safe(*a)
 
     def _note_hb(self, stat, hb):
         """(a driver's hook, PLAN-u5-read-heartbeat + PLAN-p124v-read-rate) the engine's own ~four-times-a-second
@@ -6195,75 +5656,7 @@ class Service:
         single-digit tok/s during a read that runs at 100-800).  The beat's own interval rate is NOT a peak
         candidate: only the readout itself feeds the peaks.  Nothing counts while it stages (the share is of a
         chunk being READ); while a chunk is being read its passed share counts (P124v2, below)."""
-        stat.read_hb = dict(hb, at=time.time())
-        sm = hb.get("stage_ms")
-        if isinstance(sm, (int, float)) and sm > 0 and sm > (stat.restore_ms or 0):
-            stat.restore_ms = float(sm)                 # (the turn record's restore_ms: the longest staging said)
-        n = hb.get("done") or 0
-        # P124v2 (PLAN-p124v2-read-rate-true): done= counts WHOLE units (chunks - or pieces, when the
-        # read pipelines) and never the unit in flight; the line's pass=<i>/<n> counts that unit's layer
-        # passes, and its pos0=/chunk= say the unit being read: pos0 - reused is where done stands when
-        # only whole units are done.  The readout then adds the in-flight unit's share,
-        # done + chunk x pass_i/pass_n - so the read's first chunk shows its true rate, never 0.0
-        # (the recorded mangonel sat at 0.0 for the first 1.8 s, and saw-toothed 1,178 -> 801 -> 1,214
-        # around a true 1,568 with whole chunks landing only at their ends).  When done stands further
-        # along than the reporting card's unit start - once some boundary above it has been revealed,
-        # a split read's cross-card figure already holds the share - nothing is added; between revealed
-        # boundaries done == the unit start for EVERY card (round 5, P2 - the flag below).  A beat
-        # whose tokens are only the share counts too.
-        chunk, pr, pos0 = hb.get("chunk") or 0, hb.get("pass"), hb.get("pos0")
-        new = hb.get("new") or 0
-        if chunk > 0 and pr and pr[1] > 0 and hb.get("stage") != "stage" and new > n and pos0 is not None \
-                and pos0 - (hb.get("reused") or 0) == n:
-            # (leftover t5 - what the RHB line's pass= means: pr[0] is the 0-based, card-relative index of the
-            #  layer that has JUST finished this unit's chunk, not how many layers are done.  The engine's host
-            #  point fires after layer l saying `the layers up through l have read this chunk and layer l + 1
-            #  has not` (prefill.cpp, P125j) and sends pass = l - LB, so a card that has finished k layers
-            #  reports k - 1; read_progress.hpp's report() words it "finished `pass` of its `passes` layers",
-            #  one short of the value sent.  The engine's own part-credit (refresh_: the in-flight chunk's
-            #  tokens x pass) and the share booked here take that figure as it comes, so frac lags the unit's
-            #  true completion by one layer by design - the layer-by-layer read the engine itself reports, the
-            #  P124v2 refinement that keeps a read's rate off 0.0 mid-chunk, not the final count (done= comes
-            #  from the chunk boundaries and report_full, never from this share).  Kept as the engine's figure
-            #  rather than bumped to (pass + 1) / passes: that would lead the engine's own and move the pinned
-            #  read-rate figures.)
-            frac = min(1.0, max(0.0, pr[0] / pr[1]))
-            # P124v2 (review round 5, P2): on a layer split this guard holds for EVERY card beating the
-            # unit in flight (read_progress.hpp:89-101: no part credit while no boundary above the
-            # reporting card's position has been revealed, so done stands exactly at the unit start for
-            # all of them) - and the belt below keeps the MAX of their shares, so the counter would
-            # follow the leading card, up to a whole unit of tokens over the engine's own cross-card
-            # figure.  A pass fraction that comes back DOWN on the SAME unit is two cards reporting it
-            # (one card's passes never go back): flag the read - from the flag on no share is added
-            # anywhere in it and the counter follows the engine's own figure, which is never behind its
-            # own steps.  Until a lower fraction lands the cards are indistinguishable from a single
-            # card (the line carries no card id) - what was booked for that unit stands, and a later
-            # step below it corrects DOWN in _note_read, it does not re-open the read (P1).
-            unit = getattr(stat, "read_share_unit", None)
-            if unit is None or unit[0] != pos0:
-                unit = [pos0, frac]
-            elif frac < unit[1]:
-                stat.read_split_share = True
-            if frac > unit[1]:
-                unit[1] = frac
-            stat.read_share_unit = unit
-            if not getattr(stat, "read_split_share", False):
-                n = int(min(new, n + min(chunk, new - n) * frac))
-        if n > 0:
-            if n < stat.read_pos:
-                # P124v2 (review round 2): the booking is belted like the engine belts done= - a beat never
-                # books a step BACKWARDS.  On a split read the guard above holds for every card working the
-                # unit in flight while their pass= fractions differ: the lead card books done + chunk x share,
-                # the lagging card's next beat (or either card's once done moves off the boundary and the
-                # guard fails and only the shared done= books) would book below that - and a booked decrease
-                # is _note_read's engine-counter-went-backwards signal: close the interval, double the closed
-                # leg in _read_counted, re-baseline engine_t0 mid-read - the span collapse this plan is about.
-                # Real restarts stand: _rhb belts done per new/rid and starts that belt over on a new read, a
-                # retry's or slice's first PP / BRP steps book below read_pos through the unbelted _note_read
-                # path (its restart branch resets read_pos, releasing this belt), BRA's exact figures correct.
-                n = stat.read_pos
-            rt = hb.get("rt")
-            self._note_read(stat, n, None, False, False, rt if rt and rt > 0 else hb.get("ms"))
+        return self.metrics_tracker._note_hb(stat, hb)
 
     def _note_read(self, stat, n_read, tok_s=None, exact=False, prov=False, read_ms=None):
         """A read step of one request: the drivers' PP lines and the batch slots' read counters call this (through
@@ -6278,110 +5671,7 @@ class Service:
         read_ms (PLAN-qfn-per-request-read-stats): the engine's OWN milliseconds this request's read has run
         (PP/BRP read_ms=, RDONE / BRA ms=) beside its own counted tokens - when it comes, the request's rate IS
         new_read / read_ms: no shared reader's clock, no wall time since the engine took it."""
-        now = time.time()
-        if read_ms is not None and not prov:            # (a prov step is a position, not a counted read: no pair)
-            if exact:
-                prev = stat.read_engine
-                # a leg of one request adds to it (BRA's read_ms is its own leg); a restarted read replaces it
-                stat.read_engine = (n_read, prev[1] + read_ms) if prev and n_read >= prev[0] else (n_read, read_ms)
-                stat.read_eng_n, stat.read_eng_ms = n_read, stat.read_engine[1]
-            else:
-                # the request's own pair: its tokens so far over the time its read has run - the finished legs'
-                # clock included, the held time never (read_ms is only what ran)
-                base_ms = stat.read_engine[1] if stat.read_engine and n_read >= stat.read_engine[0] else 0.0
-                stat.read_eng_n, stat.read_eng_ms = n_read, base_ms + read_ms
-        with self.status_lock:
-            r = stat.read_cur
-            if r is not None and r[2] is not None:      # (this read's interval closed with the answer: a new one)
-                r = None
-            if prov:
-                if r is None:
-                    r = self._read_open(stat, now)
-                if stat.read_t0 is None:
-                    stat.read_t0 = now
-                stat.read_t1 = now
-                if tok_s is not None:
-                    stat.read_avg = tok_s
-                    stat.read_prov = True
-                return
-            if exact:
-                if r is None:
-                    r = self._read_open(stat, now)
-                stat.read_prov = False                  # (the engine's own count and clock from here)
-                if sum(1 for x in self.running if x.at_engine and x.first_token is None) > 1:
-                    stat.read_shared = True             # (two admissions read at once: label the request's own rate)
-                if tok_s is not None:
-                    stat.read_avg = tok_s             # (the engine's own mean over the read, shown in the row)
-                if stat.read_t0 is None:
-                    stat.read_t0 = now
-                stat.read_t1 = now
-                d = n_read - stat.read_pos
-                if d:
-                    stat.read_pos = n_read
-                    r[4].append((now, n_read))
-                self._book_read(stat, n_read, now)    # (PLAN-f8: a correction below the booked figure books
-                #  nothing: the tokens it takes back were booked by beats that stood)
-                self._read_close(stat, now)             # (the engine's BRA ENDS this read: from here its tokens
-                return                                  #  spread over the read itself, never at its end)
-            was_open = r is not None                    # (the fall handling and the restart branch are for an
-            if r is None:                               #  OPEN read - a read whose interval closed opens a
-                r = self._read_open(stat, now)          #  fresh one first, exactly as before this branch)
-            if was_open and n_read < stat.read_pos:     # the engine's counter went back (round 2's restart
-                hb = getattr(stat, "read_hb", None)     #  signal) - or it merely lags the share its beats booked
-                if not (hb is not None                  # P124v2 round 5 (the review's P1): NOT a restart while a
-                        and now - hb.get("at", 0.0)     #  fresh live beat of THIS read (routed to this stat by its
-                        <= RATE_WINDOW_S + READ_BEAT_STALE_S   #  slot; its driver belt restarts with new/rid) says
-                        and n_read >= (hb.get("chunk") or 0)    #  so: at least one WHOLE unit stands closed in the
-                        and stat.read_pos - n_read      #  engine's counter (n_read >= its unit's chunk= - a
-                                <= 3 * (hb.get("chunk") or 0)):  #  restart of a read whose beats booked only the
-                    # P124v2 (review round 2): a real restart of this request's prompt (a retry, a slice's leg).  #  share of a still-OPEN first unit has n_read = 0
-                    # The engine's counter went back below the live beat's own figure, over one unit's size, or  #  behind that gate and takes the branch below),
-                    # with no live beat: close the interval, reset the counter, the engine pair and the span,    #  and the fall is at most that unit's size.  Then
-                    # re-baseline engine_t0, and count from nothing again - the share-booking belt in _note_hb   #  the engine's cumulative figure simply runs behind
-                    # never wraps these steps: that is what keeps this branch alive.                             #  the in-flight share the beats booked (a split
-                    self._read_close(stat, now)          #  read's cross-card figure, P2).  Nothing closes: the
-                    stat.read_pos, stat.read_avg, stat.read_last, stat.read_prev_t = 0, None, None, None
-                    stat.read_eng_n, stat.read_eng_ms = 0, None   # (the engine's live pair restarts with the read)
-                    stat.read_leg_ms = 0.0              # (P124v2: and so does its own elapsed span)
-                    stat.read_count_reset = self._read_counted(stat)   # (P124v2 review round 6, kept as the
-                    #  history figure's marker: PLAN-f8's per-second samples divide only the tokens booked in
-                    #  each sampled second, so the abandoned attempt's closed intervals - which stay in
-                    #  _read_counted as history - can never divide the retry's span any more)
-                    stat.read_hb = None                 # (round 3 nit: and its last beat goes too - _read_span_s
-                    #  subtracts read_hb's stage_ms, and the PREVIOUS read's stale staging figure would shrink the
-                    #  new read's span; the gate above keys on the beat's done/chunk alike)
-                    stat.read_share_unit, stat.read_split_share = None, False   # (round 5: the split-share flag and
-                    #  the unit tracker belong to the read that just ended - the retried read's beats share again)
-                    if stat.engine_t0 is not None:
-                        # (P124v2 review nit 3: the open leg's start re-baselines too - _read_span_s adds
-                        #  now - engine_t0 to the span, and the counter going backwards mid-admission would
-                        #  otherwise carry the PREVIOUS read's whole time into the new read's span)
-                        stat.engine_t0 = now
-                    self._read_open(stat, now)          # (counts from nothing again; the engine's counter reset)
-                    stat.read_book_hw = 0               # (f8: the retry's tokens are read again - booked anew)
-                # (f8: a layer split's BRP - the chunks the LAST card finished - trails the beats' cross-card done= by
-                #  up to (cards - 1) chunks; the production replay read every such BRP as a restart.  A fall within
-                #  3 units of a fresh beat is that lag.)
-                # else (round 5, replacing round 4's belt-UP): let the step book as it came - read_pos corrects
-                # DOWN to the engine's own figure below.  Belting it up kept a split read's leading card above
-                # the engine's cross-card figure until BRA's exact (the review's P2); the cumulative readout of
-                # round 4 already took the interval spike out, without the belt.
-            d = n_read - stat.read_pos
-            stat.read_pos = n_read
-            self._book_read(stat, n_read, now)        # (PLAN-f8: into the per-second samples' counters)
-            if stat.read_t0 is None:
-                stat.read_t0 = now
-            stat.read_t1 = now
-            if stat.read_prev_t is not None and now > stat.read_prev_t and stat.read_prev_n <= n_read:
-                stat.read_last = (n_read - stat.read_prev_n) / (now - stat.read_prev_t)   # (its last interval's rate)
-            stat.read_prev_t, stat.read_prev_n = now, n_read
-            if tok_s is not None:                       # the engine's own mean over THIS request's read (its PP line)
-                stat.read_avg = tok_s
-            if d <= 0:
-                return
-            if sum(1 for x in self.running if x.at_engine and x.first_token is None) > 1:
-                stat.read_shared = True                 # two chats read at once: neither's engine clock is just its own
-            stat.read_cur[4].append((now, n_read))
+        return self.metrics_tracker._note_read(stat, n_read, tok_s=tok_s, exact=exact, prov=prov, read_ms=read_ms)
 
     def _note_peak_read(self, tok_s, tokens, when, span=None, engine=False):
         """The Monitor's peak Prefill (status_lock held): the highest per-second READ sample seen (PLAN-f8: no
@@ -6391,13 +5681,7 @@ class Service:
         records the separate peak_prefill_engine: the engine TOTAL over several reads at once; peak_prefill
         itself is only ever ONE read's own speed.  (`span` is accepted and ignored: the old minimum-window gate
         is gone.)"""
-        tok_s = round(tok_s or 0.0, 1)
-        if tok_s <= 0:
-            return
-        key = "peak_prefill_engine" if engine else "peak_prefill"
-        peak = self.totals.get(key)
-        if peak is None or tok_s > peak["tok_s"]:
-            self.totals[key] = {"tok_s": tok_s, "tokens": tokens, "time": when}
+        return self.metrics_tracker._note_peak_read(tok_s, tokens, when, span=span, engine=engine)
 
     def _wall_tick(self):
         """The totals' wall clocks (status_lock held): the seconds during which at least one prompt was being read,
@@ -7024,145 +6308,12 @@ class Service:
     def metrics(self, all_requests=False) -> dict:
         """GET /metrics: what the Monitor tab shows - the engine's facts, what it is doing, the last requests, and
         the hardware (with a minute of history per series)."""
-        rate = self._tok_s()                            # (first: a live rate above the peak is the peak in `totals`)
-        pre_rate = self._prefill_tok_s()                # (the same for the read: 0.0 while nothing reads)
-        with self.status_lock:
-            s = dict(self.status)
-            reading_n = sum(1 for r in self.running if r.at_engine and r.first_token is None)
-            read_s, decode_s = self._wall_seconds()     # (the totals line divides by these, not by summed prompt_ms)
-            hist = list(self.history)
-            totals = dict(self.totals, read_s=read_s, decode_s=decode_s)
-            guard = dict(self.loop_guard_counts, on=bool(self.loop_guard))   # (what the loop guard did since start)
-            active = self.active
-            writing = len(self.current_requests)        # (of the active ones, those past their prompt)
-            spec_off = bool(self.current_requests) and all(r.spec_off for r in self.current_requests)
-            prios = {r.priority for r in self.running}  # (R122: the live state says at which priority it runs,
-            priority = prios.pop() if len(self.running) == 1 else None   #  and the Monitor tags high/low)
-            paused = any(r.paused_for_priority for r in self.running)
-            now = time.time()
-            convs = self._convs_list(now)               # (one entry per conversation: the Monitor's Conversations)
-            # PLAN-conv-titles step 4: the grouping - one entry per client session with a conversation in the
-            # table, carrying its label, its compaction story and the summaries of its engine conversations
-            # (the Monitor groups its rows by it; /metrics carries it so other tools can group too)
-            in_table = {e["session"] for e in convs if e.get("session")}
-            sessions = []
-            for sid, rec in self.conv_sessions.items():
-                if sid not in in_table:
-                    continue
-                sc = [dict(s) for s in rec["convs"].values()]
-                sessions.append({"session": sid, "label": rec["label"],
-                                 # the turn count continuing across compactions: every conversation of the
-                                 # session's turns, not just the current one's
-                                 "turns": sum(s["turns"] for s in sc),
-                                 "compacted": rec.get("compacted", 0),
-                                 "last_compaction_at": rec.get("last_at"),
-                                 "last_compaction_ctx": rec.get("last_ctx"),
-                                 "convs": sc})
-            ended = list(self.ended)
-            chats = self._chats_list(now)               # (every chat queued or with the engine, its own figures)
-        progress = getattr(self.engine, "progress", None)
-        if s.get("busy") and reading_n:
-            state = "reading"                           # (aggregate for older code: any chat reading is reading)
-        elif s.get("busy"):
-            state = "generating"
-        else:
-            state = "unloaded" if self.unloaded else "idle"
-        live = {"state": state, "queued": s.get("queued", 0), "active": active,   # (answering at once: --parallel)
-                "writing": writing, "spec_off": spec_off,   # (the request(s) running asked for no drafting)
-                "priority": priority, "paused_for_priority": paused,   # (R122: whose turn this is, and whether an
-                #  answer is sitting out for one above it - the chats rows carry each request's own)
-                "phase": s.get("phase") if s.get("busy") else None,
-                "prompt_tokens": s.get("prompt_tokens") if s.get("busy") else None,
-                "prompt_read": None, "prompt_total": None, "generated": s.get("generated") if s.get("busy") else None,
-                "max_tokens": s.get("max_tokens") if s.get("busy") else None,
-                "elapsed_s": round(now - s["started"], 1) if s.get("busy") and s.get("started") else None,
-                "tok_s": round(rate, 1) if s.get("busy") and writing else None,
-                "tok_s_mean": round(self._tok_s_mean(), 1) if state == "generating" else None,
-                "prefill_tok_s_mean": getattr(self.engine, "prefill_tok_s_mean", None) if s.get("busy") else None,
-                # the engine-total read rate (every chat reading, both drivers) and how many are: the Monitor's live
-                # Prefill figure and its label - the mean above stays what one chat's engine reported (as before)
-                "prefill_tok_s": round(pre_rate, 1) if s.get("busy") else None,
-                "reading_n": reading_n,
-                "chats": chats,                         # (every chat queued or with the engine: the "Now" rows)
-                "tok_s_window_s": RATE_WINDOW_S if s.get("busy") and writing else None}
-        progress = getattr(self.engine, "progress", None)
-        if state == "reading":
-            rd = [c for c in chats if c["state"] == "reading" and c.get("prompt_total")]
-            if rd:
-                live["prompt_read"], live["prompt_total"] = rd[-1]["prompt_read"], rd[-1]["prompt_total"]
-            elif reading_n == 1 and progress:           # (its PP line has not reached the view yet: the engine's own)
-                live["prompt_read"], live["prompt_total"] = progress[0], progress[1]
-        # U5 read heartbeat (PLAN-u5-read-heartbeat): what the reads in flight report about once a second -
-        # stage (staging the reused prefix from RAM, or reading new tokens), done/new (new tokens done of the
-        # total) and reused.  A mostly-reused read shows its stage and done/new on the Now card's row by these,
-        # and keeps the Throughput card's Prefill slot at "–" while nothing has been read yet (M1: fixed labels).
-        live["read_states"] = [{"stage": c["read_stage"], "done": c.get("read_done"), "new": c.get("read_new"),
-                                "reused": c.get("read_reused")}
-                               for c in chats if c["state"] == "reading" and c.get("read_stage")]
-        # several conversations at once: each running one's own figures (Conversations), and the counts summed over them
-        live["conversations"], live["ended"] = convs, ended
-        live["conversation_sessions"] = sessions        # (PLAN-conv-titles step 4: the rows grouped by client session)
-        running_turns = [c["turn"] for c in convs if c.get("turn")]
-        if len(running_turns) > 1:
-            live["generated"] = sum(t["generated"] for t in running_turns)
-        # the prompt the conversation cache already held (the Monitor's Context bar), from the engine's PP lines
-        live["prompt_reused"] = progress[2] if s.get("busy") and progress and len(progress) > 2 else None
-        engine = {"model": self.model, "model_label": self.model_label, "max_context": self.engine.max_context,
-                  "model_name_pretty": self.model_name_pretty, "model_quant": self.model_quant,
-                  "images": self.vision is not None,
-                  # (the engine's INFO facts - minus the ledger's raw report line (P2 item 5): it rides the
-                  #  structured "mem" section below, never twice)
-                  **{k: v for k, v in (getattr(self.engine, "info", {}) or {}).items() if k != "mem"},
-                  "saguaro_version": SAGUARO_VERSION,
-                  "trained_context": self.trained_context,
-                  **({"dspark": self.dspark} if self.dspark is not None else {})}
-        # the drafters on (empty: drafting is off): the Monitor's Speculation says "off", or the draft acceptance
-        engine["speculation"] = speculation_modes(engine, lookup=self.lookup)
-        with self.status_lock:
-            reload = dict(self.reload) if self.reload else None
-        tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "history": {}, "static": {}}
-        # the GLM engine's expert tiers (STAT lines): the latest reading and the recent series for the sparklines
-        tiers = None
-        stat = getattr(self.engine, "stat", None)
-        if stat:
-            sh = list(getattr(self.engine, "stat_history", []) or [])
-            tiers = {"now": stat, "history": {k: [s.get(k) for s in sh] for k in
-                                              ("tok_s", "ms_tok", "vram_hit", "ram_fetch", "disk", "promo",
-                                               "cpu", "ram", "disk_mb", "engram_ms")}}   # (the last four: DeepSeek's)
-            gb = self._gaveback.poll(getattr(self.engine, "log_path", None),
-                                     getattr(self.engine, "log_start", None))   # (ADDENDUM 6, from its log lines)
-            if gb > 0:
-                tiers["ram_gaveback_gb"] = round(gb, 2)
-        hw = dict(tel["now"])
-        cards = hw.pop("vram", None)                      # (each card's processes: for the GPU map only)
-        return {"engine": engine, "live": live, "tiers": tiers, "gpu_map": self._gpu_map(cards),
-                "mem": mem_ledger.section(getattr(self.engine, "info", None)),   # (P2 item 5: the ledger per owner;
-                #  None until the engine reports - every build before the ledger's says nothing)
-                # P5 item 8 (SCHED-7 / OBS-3): the per-rank expert ledger - hits / misses / bytes per rank (monotonic),
-                # and the sum across the ranks (the per-rank table adds up to it).  Each request counts under its own
-                # rank (P5 item 4); one with no rank counts under rank 5.
-                "expert_ranks": self.expert_counters.snapshot(),
-                "expert_totals": self.expert_counters.totals(),
-                "context": self._engine_context(convs),   # (the engine's Context panel: PLAN-context-panel)
-                "requests": hist[::-1][:None if all_requests else 12],
-                "requests_kept": len(hist), "totals": totals, "loop_guard": guard, "hardware": hw,
-                "hardware_static":
-                tel["static"], "history": tel["history"], "time": now, "reload": reload, "storage": self.storage(),
-                "savings": self.savings.summary() if self.savings is not None else None}
+        return self.metrics_tracker.metrics(all_requests)
 
     def _gpu_map(self, cards):
         """What fills each GPU (serve/gpu_map.py): the engine's VRAM lines and NVML's cards, with the engine's and the
         vision encoder's processes told apart from other programs; None for an engine without VRAM lines."""
-        report = getattr(self.engine, "vram", None)
-        if not report:
-            return None
-        proc = getattr(self.engine, "proc", None)
-        v = self.vision
-        vproc = getattr(v, "proc", None) if v is not None else None
-        lent = v is not None and getattr(v, "lend", None) is not None and (vproc is not None or getattr(v, "owed", False))
-        listed = {pid for c in cards or [] for pid in c.get("procs") or {}}
-        return gpu_map.view(report, cards, nvml_pids(proc.pid if proc is not None else None, listed),
-                            nvml_pids(vproc.pid if vproc is not None else None, listed), lent, now=time.monotonic())
+        return self.metrics_tracker._gpu_map(cards)
 
     # the GLM engine's live STAT values (StrataEngine._parse_stat) exported as gauges: key -> help
     PROM_STAT = {"tok_s": "Decode rate over the running request, tokens/s",
@@ -7352,53 +6503,7 @@ class Service:
         """GET /v1/status: what this server is and does, for a client that would rather ask than guess (a front-end
         that polls its OpenAI-compatible server's status, collabosm's for one): the model and its window, images,
         the APIs, what is running, and the last request's timings in llama.cpp's names.  /metrics has the rest."""
-        with self.status_lock:
-            s, totals = dict(self.status), dict(self.totals)
-            last_t, last_at = (dict(self.last_timings) if self.last_timings else None), self.last_request_at
-            active = self.active
-        tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "static": {}}
-        hw, static = tel.get("now") or {}, tel.get("static") or {}
-        places = max(1, int(getattr(self.engine, "multi", 0) or 0))   # requests the engine answers at once
-
-        def scaled(v, unit, digits=0):
-            return round(v / unit, digits) if isinstance(v, (int, float)) else None
-
-        busy, ctx = bool(s.get("busy")), self.engine.max_context
-        images = self.vision is not None
-        return {
-            "service": "maya", "model": self.model,
-            "engine": (getattr(self.engine, "info", {}) or {}).get("version"),
-            "started": int(self.started_at), "uptime_s": int(time.time() - self.started_at),
-            "cache_max_tokens": ctx,
-            "context": {"native": ctx, "max_positions": ctx},
-            "concurrency": {"serving": places, "requested": places},   # more than that wait their turn
-            "dialects": ["/v1/chat/completions", "/v1/responses", "/v1/messages"],
-            "responses": {"cache": self.responses.stats(), "jobs": self.response_jobs.stats(),
-                          "structured_outputs": {"mode": "validate-before-publish", "schema_draft": "2020-12",
-                                                 "constrained_decoding": False}},
-            "vision": {"enabled": images, "available": images,
-                       "error": None if images or (getattr(self.engine, "info", {}) or {}).get("vision") != "off"
-                       else "the model's vision tower did not load (the server's log says why)"},
-            # (a Windows APU: Windows' commit - the page file - kept experts off the GPU; either engine's NOTE says so)
-            "memory_note": (lambda i: None if not i.get("gpu_commit_capped_gb") else
-                            f"{i['gpu_commit_capped_gb']} GB of experts stay off the GPU: Windows' page file is too small; "
-                            f"a page file of {i.get('pagefile_hint_gb')} GB keeps them on the GPU")(
-                                getattr(self.engine, "info", {}) or {}),
-            "activity": {"requests": totals["requests"] + max(int(busy), active),
-                         "in_flight": max(int(busy), active) + int(s.get("queued") or 0),
-                         # the FIFO's state: a queue whose first waiter is old while nothing runs is stuck, not busy
-                         "queue": {"waiting": int(s.get("queued") or 0),
-                                   "first_waited_s": round(self.fifo.oldest_wait(), 1),
-                                   "places": self.fifo.capacity},
-                         "last_request_at": int(last_at) if last_at else None},
-            "last_timings": last_t,
-            "machine": {
-                "at": int(time.time()),
-                "gpu": {"name": static.get("gpu_name"), "used_mib": scaled(hw.get("gpu_mem_used"), 2 ** 20),
-                        "total_mib": scaled(hw.get("gpu_mem_total"), 2 ** 20), "util_pct": hw.get("gpu_util"),
-                        "temp_c": hw.get("gpu_temp"), "power_w": hw.get("gpu_power")} if static.get("gpu_name") else None,
-                "ram": {"used_gib": scaled(hw.get("ram_used"), 2 ** 30, 1),
-                        "total_gib": scaled(hw.get("ram_total"), 2 ** 30, 1)} if hw.get("ram_total") else None}}
+        return self.metrics_tracker.v1_status()
 
     @staticmethod
     def _reply_index(messages) -> int | None:
@@ -10226,7 +9331,7 @@ def make_handler(svc: Service):
                 return False
             if manage and not svc.api_key:
                 ip = self.client_address[0] if self.client_address else ""
-                if ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                if not auth.manage_local_only(ip):
                     self._err(errors.PERMISSION, "set an API key to download, delete or switch models over the network")
                     return False
             return True
@@ -10637,22 +9742,17 @@ def make_handler(svc: Service):
             self._auth_key = None                       # (1.2.5: the entry that let this request in, for check_request)
             if not svc.api_key:
                 return True
-            auth = self.headers.get("Authorization", "")
-            given = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
-            if given:
-                for e in key_entries(svc.api_key):      # (constant-time compare, as ever; the entry may carry a
-                    if hmac.compare_digest(given.encode(), e["key"].encode()):
-                        self._auth_key = e              #  priority and a name: _priority_header stamps them in)
-                        return True
+            # (the check itself: serve/auth.py - constant-time compare, as ever; the entry that let
+            #  the request in may carry a priority and a name: _priority_header stamps them in)
+            e = auth.check_key(self.headers, key_entries(svc.api_key))
+            if e is not None:
+                self._auth_key = e
+                return True
             self._err(errors.AUTHENTICATION, "missing or wrong API key")
             return False
 
         def _response_owner(self):
-            if not svc.api_key:
-                return "public"
-            auth = self.headers.get("Authorization", "")
-            given = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
-            return hashlib.sha256(given.encode()).hexdigest()
+            return auth.response_owner(self.headers, bool(svc.api_key))   # (serve/auth.py: the per-owner store key)
 
         def _response_lookup(self, owner, response_id):
             try:
@@ -13380,7 +12480,7 @@ def _qfn_engine_class():
             return True
 
         # (set_context: the driver's own - it rewrites --max-context in the spawn command and the shared
-        #  _restart_with() starts the engine again with it, as it does for the other engines)
+        #  _restart_with() (serve/admin.py) starts the engine again with it, as it does for the other engines)
 
         def stop(self, timeout: float = 60.0):
             pass   # (each request stops its own slot - BSTOP - when its consumer goes; no engine-wide STOP)

@@ -244,6 +244,10 @@ FLAG_PINS = {
 # install descriptors and the MCP server descriptors alike; gpu serves gpus and vision.gpu; the vision
 # section's fields are read off the section's own dict, which the callers also name cfg).
 KEY_PINS = {
+    "serve/admin.py": {                       # (P11 server split part B: the admin move - the same reads
+        "args": X(ENGINE_ARGS),               #  serve/server.py's admin carried before, now serve/admin.py's)
+        "model_name": X(IDENTITY),            #  keyed exactly as server.py's and models.py's copies are
+    },
     "serve/mcp.py": {
         "args": X(MCP_DESC),
         "command": X(MCP_DESC),
