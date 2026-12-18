@@ -144,6 +144,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #endif
 #include "strata/core/native_dense.hpp"
 #include "strata/program/batch_read.hpp"
+#include "strata/program/read_stop.hpp"   // layer-pause-reuse-zero: a stopped slot read keeps every token it read
 #include "strata/program/batch_gate.hpp"
 #include "strata/program/slot_persist.hpp"
 #include "strata/program/slot_takeover.hpp"   // PLAN-slot-takeover-stall: the takeover's take-in budget + grow target
@@ -22131,7 +22132,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                      ConvCheckpoint* turn) -> int64_t {
             BSlot& sl = bs[(size_t) b];
             const int64_t n = (int64_t) r.ids.size();
-            if (kept <= 0 || kept > n - 1 || r.img || sl.tainted || sl.active) {   // (a picture is never
+            if (strata::program::read_stop::kept(kept, n, r.img, sl.tainted) == 0 || sl.active) {   // (a picture is never
                 //  reused from the slot; #879's tainted state may have seeded the read; a decoding slot has other work)
                 if (ckpt_pool.on()) {   // (what the caller moved in goes back to the pool, not just freed)
                     for (ConvCheckpoint& c : grid) ckpt_pool.give(std::move(c));
@@ -22879,12 +22880,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                     for (ConvCheckpoint& c : sl.checks) ckpt_pool.give(std::move(c));
                 sl.checks.clear();
             };
-            if (adm_cancel[(size_t) b]) {   // BSTOP while it waited paused
-                adm_cancel[(size_t) b] = 0;
-                // G10: the read stopped at a chunk boundary, but chunks it handed to the later stages may still
-                // stand on their streams (P124q's pair): the pipeline drains and the stages sync before the slot
-                // may claim its sessions sit exactly where the read stopped - then its part read is kept (the
-                // solo read's #1620, batch side) and the BRA line says so; the driver sends the next BGEN back.
+            // G10 / SPEC LIFE-5: a read a BSTOP reached at a chunk boundary - its runs left the slot's sessions exactly
+            // at `j.at` (a paused read waiting for its turn, or a run the stop ended through stop_at_chunk, read_stop.hpp).
+            // Chunks it handed to the later stages may still stand on their streams (P124q's pair): the pipeline drains
+            // and the stages sync before the slot may claim its sessions sit there - then every token read is kept (the
+            // solo read's #1620, batch side) and the BRA line says so; the driver sends the next BGEN back.
+            auto keep_where_stopped = [&](const char* how) -> AdmEnd {
                 int64_t kept = 0;
                 if (!pipe_drain()) return AdmEnd::fatal;   // (pump said ERR)
                 bool synced = true;
@@ -22901,11 +22902,15 @@ vs.d_skip_usage = gs.d_skip_usage;
                                              j.have_ck && (int64_t) j.turn_ck.ids.size() <= j.at ? &j.turn_ck : nullptr);
                 }
                 if (kept == 0) end_slot();
-                std::fprintf(stderr, "saguaro batch: slot %d: its paused read was cancelled at %lld of %lld tokens%s\n", b,
-                             (long long) j.at, (long long) j.n,
+                std::fprintf(stderr, "saguaro batch: slot %d: %s at %lld of %lld tokens (%.0f ms read)%s\n", b, how,
+                             (long long) j.at, (long long) j.n, j.read_ms,
                              kept > 0 ? (" (keeps " + std::to_string(kept) + " read: G10)").c_str() : "");
                 strata::platform::protocol_printf("BRA %d 0 cancel%s\n", b, bra_kept(kept).c_str());
                 return AdmEnd::done;
+            };
+            if (adm_cancel[(size_t) b]) {   // BSTOP while it waited paused
+                adm_cancel[(size_t) b] = 0;
+                return keep_where_stopped("its paused read was cancelled");
             }
             const int64_t read_n = batch_on() ? adm_loan(j.read_end - j.at) : j.read_end - j.at;
             std::string e;
@@ -23083,8 +23088,15 @@ vs.d_skip_usage = gs.d_skip_usage;
                 return true;
             };
             std::atomic<bool> give_way{false};
-            sp.should_stop = [&] { return adm_stop.load(std::memory_order_acquire); };
-            sp.stop_at_chunk = [&] { return give_way.load(std::memory_order_acquire); };
+            // layer-pause-reuse-zero (SPEC LIFE-5): a BSTOP ends the run at a chunk boundary the way a give-way does -
+            // the run says where (stopped_at) and the slot keeps every token read.  Not should_stop: a "cancelled" run
+            // says nothing of where it ended, and the keep fell back to a checkpoint at or below the run's start (0 for
+            // a fresh one-message read: the 12-18 card run's "0 of 48,061 tokens reused").
+            sp.should_stop = nullptr;
+            sp.stop_at_chunk = [&] {
+                return strata::program::read_stop::at_chunk(adm_stop.load(std::memory_order_acquire),
+                                                            give_way.load(std::memory_order_acquire));
+            };
             std::atomic<bool> done{false};
             bool read_ok = true, paused = false;
             std::string read_err;
@@ -23149,6 +23161,10 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // [j.at, z): false on an error; `paused` when it stopped early (j.at is where)
                 auto run = [&](int64_t z) -> bool {
                     if (z <= j.at) return true;
+                    if (strata::program::read_stop::before_run(adm_stop.load(std::memory_order_acquire))) {
+                        paused = true;   // (a BSTOP taken: no next run - the read stands at j.at)
+                        return true;
+                    }
                     if (z > j.read_end) {   // past the loan this read was given: its buffers would lie over live experts
                         err = "a prompt pass past the end of its read (token " + std::to_string(z) + " of " +
                               std::to_string(j.read_end) + ")";
@@ -23164,7 +23180,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     grid_collect();
                     if (!ok) return false;
                     const int64_t stopped = sp.stopped_at();
-                    j.at = stopped >= 0 ? a + stopped : z;
+                    j.at = strata::program::read_stop::run_end(a, z, stopped);
                     paused = stopped >= 0;
                     return true;
                 };
@@ -23253,6 +23269,10 @@ vs.d_skip_usage = gs.d_skip_usage;
                 seen = in_lines.size();
             }
             reader.join();
+            {   // a BSTOP that came in while the read's last chunk ran is this read's stop too (read_stop::end_of)
+                std::lock_guard<std::mutex> lk(in_mu);
+                adm_lines();
+            }
             adm_reading = -1;
             swap.undo();
             swap.undo = nullptr;
@@ -23262,6 +23282,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (!pump_ok) return AdmEnd::fatal;   // (pump said ERR)
             if (!read_ok) {
                 if (adm_stop.load()) {
+                    // (a stop no longer fails a run - stop_at_chunk ends it where it stands, kept below: this is a run
+                    //  that FAILED while a stop was pending, and keeps what its checkpoints can prove)
                     // G10: the stop ended the run at a chunk boundary; the run's earlier chunks stand in flight on
                     // the stages' streams (P124q's pair again): the pipeline drains and the stages sync first.  But
                     // the stopped run's chunks that had STARTED are fully computed and the GDN/conv recurrence
@@ -23351,6 +23373,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
                 return AdmEnd::done;
             }
+            // a BSTOP (a priority cut, a client that left): the read stopped at a chunk boundary, or finished before
+            // the stop could land - either way its sessions sit at j.at and the slot keeps every token read, instead
+            // of the slot being admitted to decode for a request that has gone (SPEC LIFE-5)
+            if (strata::program::read_stop::end_of(read_ok, paused, adm_stop.load(std::memory_order_acquire)) ==
+                strata::program::read_stop::End::stopped)
+                return keep_where_stopped("its read was stopped");
             if (paused) {
                 ++j.pauses;
                 std::fprintf(stderr, "saguaro batch: slot %d: its read pauses at %lld of %lld tokens for a shorter "
