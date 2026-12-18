@@ -83,7 +83,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
+from serve import admin, ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -4937,84 +4937,7 @@ class Service:
                 "load_s": getattr(self.engine, "load_s", None)}   # (the engine's last load: what a reload takes here)
 
     def set_context(self, n: int) -> dict:
-        """Reload the engine with an n-token context (the dashboard's Context size), on a thread: after the request in
-        flight; new requests get a 503 meanwhile.  A start that fails (the context does not fit) puts the old one back;
-        a good one is saved into the run config, so the next start keeps it."""
-        lim = self.context_limits()
-        if not lim["min"] <= n <= lim["max"]:
-            raise ValueError(f"the context must be between {lim['min']} and {lim['max']} tokens")
-        with self.status_lock:
-            if self.reload and self.reload.get("state") in ("waiting", "running"):
-                raise ValueError("the model is already reloading")
-            self.reload = {"state": "waiting", "from": self.engine.max_context, "to": n, "started": time.time(),
-                           "error": None}
-            reload = dict(self.reload)
-        threading.Thread(target=self._reload, args=(reload["from"], n), daemon=True).start()
-        return reload
-
-    def _restart_with(self, n: int):
-        if hasattr(self.engine, "set_context"):
-            self.engine.stop()
-            self.engine.set_context(n)
-            self.engine.restart()
-        else:                                            # the mock engine: nothing to start
-            time.sleep(float(os.environ.get("SAGUARO_MOCK_RELOAD_S", "2")))
-            self.engine.max_context = n
-
-    def _reload(self, old: int, n: int):
-        with self.fifo:                                  # the request in flight finishes first
-            with self.status_lock:
-                self.reload["state"] = "running"
-            print(f"[saguaro] reloading the model with a {n}-token context (was {old}) ...", flush=True)
-            err = None
-            t0 = time.time()
-            try:
-                self._restart_with(n)
-                self.engine.load_s = round(time.time() - t0, 1)
-            except Exception as e:  # noqa: BLE001 - any failed start: put the old context back
-                err = f"the engine did not start with a {n}-token context ({e})"
-                print(f"[saguaro] {err}; starting it again with {old} ...", flush=True)
-                try:
-                    self._restart_with(old)
-                except Exception as e2:  # noqa: BLE001
-                    err += f"; starting again with {old} failed too ({e2}) - the next request tries once more"
-            places = max(1, int(getattr(self.engine, "multi", 0) or 1))   # the reloaded engine's conversations
-            if places != self.fifo.capacity:
-                self.fifo.set_capacity(places)
-            if err is None:
-                self._save_context(n)
-                print(f"[saguaro] the model runs with a {n}-token context now", flush=True)
-            with self.status_lock:
-                self.reload.update(state="failed" if err else "done", error=err, ended=time.time(),
-                                   context=self.engine.max_context)
-
-    def _save_context(self, n: int):
-        """--max-context in the run config (its other keys as they are), so the next start keeps the new size -
-        and with it --rope-scale on a QFN config past its YaRN origin: the live move synced the driver's
-        command but not this file, and the next start spawns from the file (models.qfn_yarn_follow)."""
-        if not self.config_path:
-            return
-        try:
-            p = Path(self.config_path)
-            cfg = json.loads(p.read_text(encoding="utf-8-sig"))
-            inst = cfg.setdefault("installer", {})       # (the first change from the page: what the setup wrote first,
-            if "as_set_up" not in inst:                  #  the Models page's Reset - as models.save keeps it)
-                inst["as_set_up"] = models.settings_of(cfg)
-            args = list(cfg.get("args") or [])
-            if "--max-context" in args[:-1]:
-                args[args.index("--max-context") + 1] = str(int(n))
-            elif "--ctx" in args[:-1] and models.family(cfg) == "ling":   # (saguaro-ling's own name for it)
-                args[args.index("--ctx") + 1] = str(int(n))
-            else:
-                args += ["--max-context", str(int(n))]
-            args = models.qfn_yarn_follow(args)          # (a 1M slider move saves --rope-scale 4 with it: saved
-                                                         #  args the saved factor can actually reach)
-            cfg["args"] = args
-            tmp = p.with_name(p.name + ".tmp")
-            tmp.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
-            os.replace(tmp, p)
-        except (OSError, ValueError) as e:
-            print(f"[saguaro] could not save the new context in {self.config_path}: {e}", flush=True)
+        return admin.set_context(self, n)            # (serve/admin.py: the Settings' context reload)
 
     def think_budget_info(self) -> dict:
         """The dashboard's Thinking budget: tokens (0 = no limit), whether this model has a think block at all."""
@@ -5051,55 +4974,7 @@ class Service:
                 "saved": bool(self.config_path), "restarting": getattr(self, "port_restart", None)}
 
     def set_port(self, n: int) -> dict:
-        """The dashboard's Port: n saved into the run config (and Saguaro's start scripts for it), then - when saguaro.py
-        started this server - the server ends with RESTART_EXIT after the request in flight, and saguaro.py starts it again
-        on n.  The port must be free on this server's address now (a busy one: an error, nothing saved)."""
-        host, port = getattr(self, "listen", None) or ("127.0.0.1", None)
-        if not 1024 <= n <= 65535:
-            raise ValueError("the port must be a number from 1024 to 65535")
-        if n == port:
-            raise ValueError(f"Saguaro listens on {n} already")
-        if not self.config_path:
-            raise ValueError("this server runs without a config, so a port cannot be saved: start it with --port")
-        if getattr(self, "port_restart", None):
-            raise ValueError("Saguaro is already moving to another port")
-        import socket
-        try:
-            with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.bind((host, n))
-        except OSError as e:
-            raise ValueError(f"port {n} is in use or not allowed here ({e.strerror or e})") from None
-        self._save_port(n)
-        restarts = bool(os.environ.get("SAGUARO_RESTART_ON_UPDATE"))
-        if restarts:
-            self.port_restart = n
-            threading.Thread(target=self._restart_on_port, args=(n,), daemon=True).start()
-        print(f"[saguaro] the port {n} is saved" + (": Saguaro starts again on it" if restarts else
-              " - it applies from the next start"), flush=True)
-        return {"port": n, "restarts": restarts}
-
-    def _restart_on_port(self, n: int):
-        time.sleep(0.5)                                  # (the answer to the page goes out first)
-        with self.fifo:                                  # the request in flight finishes first
-            print(f"[saguaro] starting again on port {n} ...", flush=True)
-            self.close_for_restart()
-            os._exit(RESTART_EXIT)
-
-    def _save_port(self, n: int):
-        """"port" in the run config, and --port in Saguaro's start scripts beside it that start this config (setup writes
-        run-saguaro-<model>.sh / .bat with the port then chosen; a script would otherwise move it back)."""
-        self._save_run_config({"port": int(n)})
-        p = Path(self.config_path)
-        for script in list(p.parent.glob("run-*.bat")) + list(p.parent.glob("run-*.sh")):
-            try:
-                raw = script.read_bytes()                # (bytes: a .bat keeps its CR LF line ends)
-                if p.name.encode() not in raw:
-                    continue
-                new = re.sub(rb"(--port\s+)\d+", lambda m: m.group(1) + str(int(n)).encode(), raw)
-                if new != raw:
-                    script.write_bytes(new)
-            except OSError as e:
-                print(f"[saguaro] could not change the port in {script.name}: {e}", flush=True)
+        return admin.set_port(self, n)               # (serve/admin.py: the dashboard's Port)
 
     def _save_run_config(self, patch: dict):
         """Keys into the run config, the way the Port setting saves it: read, update, write beside, replace."""
@@ -5111,37 +4986,10 @@ class Service:
         os.replace(tmp, p)
 
     def network_info(self) -> dict:
-        """The dashboard's Network: the client networks the server answers (the config's "allow", what
-        Server.verify_request holds right now) and the low-priority idle grace (SAGUARO_PRIORITY_IDLE_S)."""
-        httpd = getattr(self, "http_server", None)
-        if httpd is not None:
-            allow = [str(n) for n in httpd.allow]
-        elif self.config_path:
-            try:
-                allow = [str(n) for n in parse_allow(json.loads(
-                    Path(self.config_path).read_text(encoding="utf-8-sig")).get("allow"))]
-            except (OSError, ValueError):
-                allow = []                       # (a config a hand left broken: nothing shown, the page can fix it)
-        else:
-            allow = []
-        return {"allow": allow, "idle_s": priority_idle_seconds(), "saved": bool(self.config_path)}
+        return admin.network_info(self)              # (serve/admin.py: the dashboard's Network)
 
     def set_allow(self, value) -> dict:
-        """The dashboard's Network allow list: the client networks the server answers, others closed before a byte
-        is read.  Saved into the run config like the Port, and - the server checks every connection as it arrives -
-        new connections follow it from now; a restart is needed for nothing.  This PC (loopback) is always let in,
-        so this page cannot lock itself out.  parse_allow checks the entries and says which one is wrong."""
-        strings = [str(n) for n in parse_allow(value)]      # (ValueError names a bad entry, nothing saved)
-        if not self.config_path:
-            raise ValueError('this server runs without a config, so the allow list cannot be saved: start it with --allow')
-        self._save_run_config({"allow": strings})
-        httpd = getattr(self, "http_server", None)
-        if httpd is not None:
-            httpd.allow = parse_allow(strings)
-            httpd.__dict__.pop("_refused", None)           # (an address allowed again may tell about itself again)
-        print("[saguaro] \"allow\": " + (", ".join(strings) if strings else "every client the address reaches") +
-              " - saved, new connections follow it now", flush=True)
-        return {"allow": strings}
+        return admin.set_allow(self, value)          # (serve/admin.py: the Network allow list)
 
     def set_priority_idle(self, value) -> dict:
         """The dashboard's Network: the low-priority idle grace, SAGUARO_PRIORITY_IDLE_S (5 s; 0 = no grace).
@@ -5207,18 +5055,7 @@ class Service:
         return out
 
     def models_info(self) -> dict:
-        """The configs the setup wrote, the running one marked, each with its engine settings; whether a switch or a
-        change to the running one can start Saguaro again at once (saguaro.py started this server)."""
-        out = models.listing(self.models_root(), self.config_path)
-        out.update(restarts=bool(os.environ.get("SAGUARO_RESTART_ON_UPDATE")),
-                   running=Path(self.config_path).name if self.config_path else None,
-                   restarting=getattr(self, "model_restart", None),
-                   deleted=getattr(self, "deleted", None),          # (the model running before, deleted at this start)
-                   loaded=not hasattr(self.engine, "alive") or bool(self.engine.alive()),
-                   can_unload=all(hasattr(self.engine, x) for x in ("close", "restart", "alive")),
-                   pull=self.pull_slot().snapshot(),                # (the download running now, or the last one)
-                   leftovers=models.leftovers(self.models_root()))
-        return out
+        return admin.models_info(self)               # (serve/admin.py: the Models page's listing)
 
     def _model_path(self, name) -> Path:
         name = str(name or "")
@@ -5237,26 +5074,7 @@ class Service:
             raise ValueError("Saguaro is reloading or updating; try again when it is done")
 
     def model_settings(self, name, settings, dry_run: bool = False) -> dict:
-        """The engine settings of the config `name` (the Models page): checked, and unless dry_run saved into it.  The
-        running model's start Saguaro again with them (when saguaro.py started this server), after the request in flight;
-        another model's apply when it is switched to.  dry_run: the command they make, nothing saved."""
-        p = self._model_path(name)
-        cfg = models.read(p)
-        if not cfg:
-            raise ValueError(f"{p.name}: not a config Saguaro can read")
-        new = models.apply(cfg, settings)                 # (a ValueError: what is wrong, nothing saved)
-        if dry_run:
-            return {"command": models.command(new), "settings": models.shown_settings(new)}
-        running = self._is_running(p)
-        if running:
-            self._restart_busy()
-        out = models.save(p, settings)
-        restarts = bool(running and out["changed"] and os.environ.get("SAGUARO_RESTART_ON_UPDATE"))
-        if restarts:
-            self._restart_into(p, "settings")
-        print(f"[saguaro] {p.name}: engine settings saved" + (": Saguaro starts again with them" if restarts else
-              " - they apply from its next start" if out["changed"] else " (nothing changed)"), flush=True)
-        return {**out, "running": running, "restarts": restarts}
+        return admin.model_settings(self, name, settings, dry_run)   # (serve/admin.py: the Models page's settings)
 
     def turbo_info(self) -> dict:
         """The Turbo button: whether it is on, what switching it on changes in the engine's settings, and whether this
@@ -5292,99 +5110,13 @@ class Service:
         return {**self.turbo_info(), "restarting_now": restarts, "changed": out["changed"]}
 
     def switch_model(self, name) -> dict:
-        """The Models page's Switch: the config `name` becomes the most recently used one (a start without --config
-        picks it), and when saguaro.py started this server it ends with RESTART_EXIT after the request in flight, leaving
-        saguaro.py a note (models.SWITCH_FILE) to start that config, on this port."""
-        p = self._model_path(name)
-        if self._is_running(p):
-            raise ValueError(f"{p.name} is the model running now")
-        cfg = models.read(p)
-        why = models.missing(cfg)                        # (saguaro.py would stop at it: no model would run)
-        if why:
-            raise ValueError(f"{p.name} cannot start: {why} - run the setup again to repair it")
-        self._restart_busy()
-        if models.own_defaults(p):                       # (its model's own sampling and level, as the setup writes)
-            print(f"[saguaro] {p.name}: its model's own sampling and thinking level written into it", flush=True)
-        os.utime(p)
-        restarts = bool(os.environ.get("SAGUARO_RESTART_ON_UPDATE"))
-        if restarts:
-            self._restart_into(p, "switch")
-        print(f"[saguaro] {p.name} is the model to start" + (": Saguaro starts again with it" if restarts else
-              " next (a start without --config picks it)"), flush=True)
-        return {"to": p.name, "model": cfg.get("model_name") or "", "restarts": restarts}
+        return admin.switch_model(self, name)        # (serve/admin.py: the Models page's Switch)
 
     def delete_model(self, name, files: bool = False, dry_run: bool = False, then=None) -> dict:
-        """The Models page's Delete: the config `name` off the list (models.delete), with `files` what its setup
-        downloaded for it as well.  Not while Saguaro starts again.  The model running: Saguaro switches to `then` first, and
-        the next server deletes it (models.DELETE_FILE) once the engine that ran from it is gone.  dry_run: what would
-        go (models.delete_plan), nothing deleted."""
-        p = self._model_path(name)
-        running = self._is_running(p)
-        if getattr(self, "model_restart", None):
-            raise ValueError("Saguaro is starting again; try again when it is done")
-        if dry_run:
-            return {"file": p.name, "running": running, **models.delete_plan(self.models_root(), p)}
-        if running:
-            return self._delete_running(p, files, then)
-        out = models.delete(self.models_root(), p, bool(files))
-        print(f"[saguaro] {p.name} deleted" + (f", and its files ({out['freed'] / 2**30:.1f} GB)" if files else
-              " (its files stay)") + "".join(f"; {n} drafts with MTP now (its DFlash2 drafter was deleted)"
-                                             for n in out["drafter_users"]), flush=True)
-        return out
-
-    def _delete_running(self, p: Path, files: bool, then) -> dict:
-        if not then:
-            raise ValueError(f"{p.name} is the model running now: pick the model Saguaro switches to first")
-        if not os.environ.get("SAGUARO_RESTART_ON_UPDATE"):
-            raise ValueError("this server was not started by saguaro.sh or START-SAGUARO.bat, so it cannot switch to another "
-                             f"model by itself: start another model, then delete {p.name}")
-        if files:                                        # (checked now: the next server only reports)
-            plan = models.delete_plan(self.models_root(), p)
-            if not plan["ok"]:
-                raise ValueError(plan["why"])
-        cfg = models.read(p)                             # (its name, for the page once the config is gone)
-        note = self.models_root() / models.DELETE_FILE
-        note.write_text(json.dumps({"config": str(p.resolve()), "files": bool(files), "time": time.time(),
-                                    "model": cfg.get("model_name") or "", "quant": models.quant_label(cfg, p)}),
-                        encoding="utf-8")
-        try:
-            out = self.switch_model(then)                # (its checks: not this one, can start, not busy)
-        except BaseException:
-            note.unlink(missing_ok=True)
-            raise
-        print(f"[saguaro] {p.name} is deleted once {out['to']} runs" + (", with its files" if files else ""), flush=True)
-        return {"deleting": p.name, "to": out["to"], "files": bool(files), "restarts": True}
+        return admin.delete_model(self, name, files, dry_run, then)   # (serve/admin.py: the Models page's Delete)
 
     def finish_delete(self):
-        """The model that ran before this start, deleted now that another one runs (the Models page deleted the
-        running one: its note, models.DELETE_FILE, read once - a .maya-delete.json note of before the C122 rename
-        is read too).  self.deleted says how it went, for the page."""
-        notes = config_names.note_paths(self.models_root(), models.DELETE_FILE)
-        try:
-            note = json.loads(notes[0].read_text(encoding="utf-8"))
-        except (IndexError, OSError, ValueError):
-            return
-        for f in notes:
-            try:
-                f.unlink()                               # (read once, under either name)
-            except OSError:
-                pass
-        p = config_names.resolve(Path(str(note.get("config") or "")))
-        if time.time() - float(note.get("time") or 0) > 900 or not p.is_file() or p.parent != self.models_root():
-            return                                       # (stale, gone already, or not one of these configs)
-        if self._is_running(p):                          # (the switch did not happen: it runs again)
-            self.deleted = {"file": p.name, "error": "it is the model running now", "time": time.time()}
-            print(f"[saguaro] {p.name} not deleted: it is the model running now", flush=True)
-            return
-        try:
-            out = models.delete(self.models_root(), p, bool(note.get("files")))
-        except (OSError, ValueError) as e:
-            self.deleted = {"file": p.name, "error": str(e), "time": time.time()}
-            print(f"[saguaro] {p.name} not deleted: {e}", flush=True)
-            return
-        self.deleted = {**out, "model": note.get("model") or "", "quant": note.get("quant") or "", "time": time.time()}
-        print(f"[saguaro] {p.name} deleted" + (f", and its files ({out['freed'] / 2**30:.1f} GB)" if out["files"] else
-              " (its files stay)"), flush=True)
+        return admin.finish_delete(self)             # (serve/admin.py: the delete note the next server reads)
 
     def pull_slot(self):
         """The model download slot (serve/model_pull.py); SAGUARO_PULL_COMMAND (a JSON list with {model}) replaces the
