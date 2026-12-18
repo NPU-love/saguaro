@@ -1,64 +1,140 @@
-# REVIEW-RESULT.md - p11-server-split-a local agent review (fix-pass verification)
-
 VERDICT: MERGE-WITH-NITS
 
-Read-only review of `git diff 0befbe9e0d7daaf3f13a1dc551460d29534b091e..HEAD` (10 commits: f33319e962 vision move, 42a97f5f9c metrics start + nvml_pids, af861b72c9 report, a9d09e03a8 previous REVIEW-RESULT, e11c891909 metrics move, 8e7e3fc2af heartbeat test retarget, aadd030d67 cleanup, 922109ed41 report, e85acf7444 FIX-REPORT; 9 files +1229/-805) against PLAN-p11-server-split-a.md, REPORT-p11-server-split-a.md and FIX-REPORT.md. This review verifies the previous FIX-FIRST (B1/B2/B3, nits N1-N5) is addressed. No code edited; REVIEW-RESULT.md the only file written.
+# REVIEW-RESULT — p11-server-split-b (serve/admin.py + serve/auth.py out of serve/server.py)
 
-All three FIX-FIRST findings are fixed and verified below; the remaining items are disclosed deviations for the manager and minor nits, so the verdict is MERGE-WITH-NITS, not FIX-FIRST.
+Reviewed `git diff 0befbe9e0d7daaf3f13a1dc551460d29534b091e..HEAD` (4 commits: 375ef74063 pin,
+53d6b8545f admin, 58f40cbe76 auth, 372c145790 report) against PLAN-p11-server-split-b.md,
+ref/ARCH-16-server-split.md and REPORT-p11-server-split-b.md. Read-only review: no code edited.
+
+## Verdict
+
+**MERGE-WITH-NITS.** The split is faithful: a mechanical line-by-line comparison of both move commits
+(server.py deletions vs the new module's additions, normalised for `self.`→`svc.` and the `svc`-first
+thread/helper signatures) found every removed line accounted for, with only the intended signature
+changes. No correctness bug found. The auth pin (serve/test_route_auth.py) was verified by this review
+**before and after**: 8 OK on the extracted pre-move tree (commit 375ef74063's server.py, which is the
+base's) and 8 OK on HEAD, the pin file byte-identical between the two (0-line diff). The full serve suite
+on HEAD: **Ran 2294, OK, skipped=24, zero errors** (`scratch/review-serve-suite.log`) — stronger than the
+coder's per-commit runs, whose only 2 errors are the two flakes REPORT-int-p5b.md:106 documents as known
+(`test_load_crash…crash_page`, `test_starting…last_config`). Nits below; none blocks the merge.
+
+## Findings
+
+### High / medium
+
+None. Specifically checked and clean:
+
+- **Move-only fidelity.** Every deleted server.py body reappears in serve/admin.py / serve/auth.py with
+  only `self.`→`svc.` and the `svc`-first signatures (serve/admin.py:49,143 thread spawns carry `svc`;
+  serve/admin.py:308 `switch_model(svc, then)` replaces `self.switch_model(then)`, which delegates back to
+  the same function — behaviour identical). Delegation signatures and defaults kept
+  (serve/server.py:5107 `delete_model`, 5068 `model_settings`, 4496 `_note_priority_cap`).
+- **Security behaviour identical.** `_authorized` (serve/server.py:9876) keeps the `_auth_key` reset, the
+  no-key-set pass and the ERR-3 refusal, now via `auth.check_key` (serve/auth.py:27 — same
+  Bearer/x-api-key parse, same constant-time compare, returns the winning entry); `_response_owner`
+  (serve/server.py:9889 → serve/auth.py:41) keeps "public"-with-no-key / sha256-of-presented-key,
+  including the empty-key hash;   `_mapi_gate` (serve/server.py:9461) keeps its structure, the membership
+  test is `auth.manage_local_only(ip)` over the same tuple (serve/auth.py:56); CSRF order (do_POST's
+  foreign-Origin after the key at serve/server.py:10267, do_DELETE's before it at serve/server.py:9988,
+  OPTIONS keyless) unchanged. No `auth` name shadowing left in make_handler (the old local `auth`
+  variables are gone; the only other local `auth`, serve/server.py:11572, is inside
+  `make_loading_handler`'s own method, which never references the module).
+- **Locks/threads/stdout.** `status_lock` is a plain `threading.Lock` (serve/server.py:4297) and is still
+  acquired singly; `_reload`'s fifo→status_lock order is unchanged (serve/admin.py:64-66); FairLock stays
+  (serve/server.py:447, per the plan). Every moved `print` keeps `flush=True` (16 in admin.py, 1 in
+  auth.py — continuation lines checked), so stdout line interleaving is unchanged. No new locks, no new
+  threads, no nested acquire.
+- **Generated file.** serve/qfn_engine.py: 0-line diff, not in any commit's file list; no other generated
+  file (wire/schema, docs/SETTINGS.md, tuning tables) touched — the diff is 5 files: the 2 new modules,
+  server.py, the new test, the report.
+- **No dead code owed.** After the moves server.py still uses `config_names` (serve/server.py:5055,12575),
+  `hashlib`/`hmac` (serve/server.py:152,11574), and still defines `key_entries` (9120), `parse_allow`
+  (9174), `priority_idle_seconds` (440), `PRIORITY_NAMES` (402) — the lazy reads at serve/admin.py:177,197
+  and serve/auth.py:64 resolve; no import cycle (serve/models.py:41 puts tools/ on the path before
+  admin.py:33's `import config_names`; serve/admin.py imports nothing from serve.server at module level).
+  No test or tool calls a moved private helper by its old name (only comments — N1).
+- **Tests really exercise the change.** serve/test_route_auth.py walks the served Handler over real HTTP
+  (MockEngine, 127.0.0.1:0) across 72 route rows × 3 walks; the route table was cross-checked against the
+  do_GET/do_POST/do_DELETE/do_OPTIONS blocks (serve/server.py:9864-10600) — every path the code answers
+  appears, and the rows that would reach `nvidia-smi` (/api/catalog, via `gpu_free_bytes`-style paths —
+  actually only called from `main()`, serve/server.py:12719) or side effects are pinned keyless-401-only
+  or excluded, so the test adds no card path. No existing test changed (the diff touches no test file
+  but the new one); no assertion weakened anywhere in the diff.
+- **Paths/secrets.** Nothing outside the repo (all paths ROOT-relative); no secrets in the diff.
+
+### Nits
+
+- **N1 — stale comment references to the old homes** (behaviour-accurate but name methods Service no
+  longer has): serve/server.py:12512 (`_restart_with()`), serve/models.py:626 and 838
+  (`server._save_context`), serve/test_dashboard.py:476 and 516 (`_restart_with`, `Service._restart_with`).
+  The functions live in serve/admin.py now. The report discloses only the test_dashboard ones. A later
+  cleanup commit can re-point them; not worth a commit here.
+- **N2 — the report's layering claim is slightly off.** REPORT says "layering one new warn-only edge
+  (serve/admin.py:33 -> config_names, the serve/model_api.py:13 pattern)"; the lint
+  (tools/lint/layering.py, re-run by this review: `scratch/review-layering.log`) reports edge *classes*
+  ("server -> tools: 19"), not per-file edges, and that class pre-dates the move (serve/server.py:209
+  already imported config_names). Warn-only, exit 0 — verified — but the claim overstates what the tool
+  shows.
+- **N3 — the once-rerun logs for the two suite flakes are not saved.** The report claims "18 OK + 24 OK"
+  after each per-commit suite; scratch/ holds the three suite logs (baseline 2286 + 2 errors, admin 2294
+  + 2, auth 2294 + 2 — the same two documented flakes, confirmed) but no rerun logs, and
+  scratch/route-auth-run1.log is the *failed* first pin run (the /api/tokens body shape, since fixed).
+  The end state is verified regardless: this review's HEAD suite run had zero errors.
+- **N4 — step 0's method deviates from the plan's letter.** The plan names the three-dot
+  `git diff int-p5b...saguaro/q1-<b>`; the coder used two-dot/unique-commit history because the merge
+  bases predate int-p5b (REPORT:36-38, disclosed). This review spot-verified the conclusion independently:
+  q1-p5-conv-identity and q1-p6-live-config-migrate have 0 commits touching serve/server.py; q1-p6-turbo's
+  3 commits touch only turbo regions (49e2213b3e's make_handler hunk adds `"available"` to
+  /api/turbo/options — confirmed at the hunk); the p3 commits 3740e7bba6/bb647e45e4 touch /health and the
+  wait deadline, with `_note_priority_cap` appearing only as a context line. "Nothing stays put" stands.
+
+### Observations (for the manager, not this branch)
+
+- **O1 — `make_loading_handler`'s `_authorized`** (serve/server.py:11569) is the second inline copy of
+  the key check, outside `make_handler` — the plan scopes auth.py to "the key checks inside make_handler",
+  so keeping it is correct; REPORT's OQ1 offers `auth.check_key` as the follow-up. Left to whoever does
+  the http.py split.
+- **O2 — the plan's admin list is narrower than ARCH-16's admin row** (pulls, `set_turbo`/`turbo_info`,
+  `set_think_budget`, `set_priority_idle`, `report`, telemetry stay — REPORT's OQ3). This branch moved
+  exactly the plan's list; correct per the binding-conformance rule.
+- **O3 — the report is tracked, the plan says "untracked".** The coder force-added REPORT-p11-server-split-b.md
+  past the shared info/exclude, disclosing it as O1 (house precedent: REPORT-int-p5b.md and the branch
+  reports before it; the run instruction said commit the report). The artefact exists and is accurate;
+  noted, not a conformance failure.
 
 ## Plan conformance
 
-The PLAN has no numbered items; each requirement it states is listed below.
+| # | Plan item (PLAN-p11-server-split-b.md) | Status |
+|---|------------------------------------------|--------|
+| 1 | First, list which of the moved functions the active branches change (six named branches); anything an active branch edits stays put, said | done (REPORT:34-57 step-0 table; conclusion "nothing stays put"; spot-verified by this review — N4's method deviation disclosed) |
+| 2 | serve/admin.py: `set_context`, `set_port`, `network_info`/`set_allow`, `models_info`, `model_settings`, `switch_model`, the model delete path | done (53d6b8545f — all seven present incl. the private helpers `_restart_with`/`_reload`/`_save_context`, `_restart_on_port`/`_save_port`, `_delete_running`/`finish_delete`, serve/admin.py:36-345) |
+| 3 | serve/auth.py: the key checks inside `make_handler` as functions, `_note_priority_cap`; FairLock stays (P5 replaces it) | done (58f40cbe76 — `check_key`/`response_owner`/`manage_local_only`/`note_priority_cap`, serve/auth.py:27-69; FairLock stays serve/server.py:447; `make_loading_handler`'s own check correctly left, O1) |
+| 4 | Security behaviour identical: every route keeps exactly today's key/admin checks; add a test that walks the route table and asserts each route's auth requirement before and after | done (375ef74063 — serve/test_route_auth.py, 8 tests; verified by this review before: 8 OK on the extracted pre-move tree, after: 8 OK on HEAD, file byte-identical across both moves) |
+| 5 | Thin delegators on Service (part A's rule) | done (every moved Service method is a one-line `return admin.X(self, …)` / `auth.X(self, …)` — serve/server.py:4497,4932,4969,4981,4984,5050,5069,5105,5108,5111,9882,9890,9470) |
+| 6 | One move-only commit per module | done (53d6b8545f touches serve/admin.py + serve/server.py only; 58f40cbe76 touches serve/auth.py + serve/server.py only; per-commit stats verified) |
+| 7 | Cleanup separate | done (verified nothing owed: no dead import, no dead code — `config_names`/`hashlib`/`hmac`/`key_entries`/`parse_allow`/`priority_idle_seconds`/`PRIORITY_NAMES` all still live in server.py; N1's comments are the residue, disclosed in REPORT) |
+| 8 | Serve suite green after each commit | done (scratch/serve-baseline.log 2286+2 documented flakes, serve-suite-admin.log 2294+2, serve-suite-auth.log 2294+2 — the two flakes are the ones REPORT-int-p5b.md:106 documents; this review's HEAD run: Ran 2294, OK, skipped=24, 0 errors; N3's rerun-log gap noted) |
+| 9 | REPORT-p11-server-split-b.md | done (372c145790; the plan's word is "untracked" — the coder committed it per the run instruction and house precedent, disclosed as O1/O3 above; the report exists and matches the tree) |
 
-| # | PLAN requirement | Status |
-|---|------------------|--------|
-| 1 | First list which in-scope methods the six active branches change; a method one of them edits stays put (said in the report) | done - REPORT:95-96 keeps `prometheus()` and says why; I re-verified independently against each branch's own merge-base: p5-conv-identity and p6-live-config-migrate have zero serve/server.py diff; the p3 branches (p3-pause-engine, p3-mem-thread-pregrow, int-p3c, all from merge-base 8136ddd9) edit exactly one in-scope method body, `prometheus()` (deleted lines old 6797-6798, inside it; that method stays, serve/server.py:6234ff, byte-unchanged vs base); their vision-region hunk (old 4739..4744) is a pure INSERTION of new methods (`_vision_encode_image`, `_vision_vover`, ...) between `_vision_idle_down` and `start_vision_idle` with zero edits to either body, so all six moved vision methods stay compliant; p6-turbo (merge-base 3a4977c0) touches no in-scope method (its hunks reach only `_wall_tick`/`_wall_seconds`, which stayed per the ARCH-16 boundary). REPORT names prometheus as p3-edited; it lists two of the three p3 branches (p3-mem-thread-pregrow also edits it, same hunks) - conclusion unaffected (nit N3) |
-| 2 | serve/metrics.py gets `metrics`, `v1_status`, `_gpu_map`, the read/write rate group, `_note_hb` | done - commit e11c891909 + cleanup aadd030d67: the 22 rate-group methods (`_tok_s` .. `_note_peak_read`, incl. `_note_hb`, base 5559-6015), `metrics()` (base 6638), `v1_status()` (base 6912), `_gpu_map()` (base 6767) and constants RATE_WINDOW_S/READ_BEAT_STALE_S now live in serve/metrics.py (serve/metrics.py:29-679). I mechanically diffed all 25 against base serve/server.py: bodies verbatim except `self.X` -> `self.service.X` / `getattr(self, ` -> `getattr(self.service, ` and two disclosed lazy-import adjustments (`from serve.server import SAGUARO_VERSION, speculation_modes` inside metrics(), serve/metrics.py:489 - both exist at serve/server.py:217/3829; `gpu_map.nvml_pids` call prefix, see D1). The dead placeholder stubs of 42a97f5f9c (previous B1) are gone: metrics.py holds 27 real defs (25 methods + `__init__` + nested `scaled`), no `pass`/`...` bodies. `prometheus` staying is item 1. RATE_WINDOW_S re-imported at serve/server.py:215 (test_read_rate.py:25 imports it from serve.server); READ_BEAT_STALE_S has no server.py user (only serve/metrics.py:417) |
-| 3 | serve/vision/ gets `_vision_up` .. `start_vision_idle`, `_vision_lends` | done - commit f33319e962; serve/vision/elastic.py:19-176 holds all six (`_vision_lends`, `_vision_up`, `_vision_active`, `_vision_keep_hot`, `_vision_idle_down`, `start_vision_idle`); re-diffed each against base serve/server.py:4692-4847: verbatim except self-reference adjustments and the disclosed lazy `from serve.server import LendTimeout` (serve/vision/elastic.py:31; class at serve/server.py:935) |
-| 4 | Service keeps thin delegating methods so callers and tests do not change | done - 25 metrics delegates (serve/server.py:5421-5574, 6198-6201, 6203-6232, 6339-6343) and 6 vision delegates (serve/server.py:4675-4709), each keeping its original `def` line and docstring (the `_turn_record` docstring in serve/metrics.py:225 was adjusted to `self.service.turns` per the self-reference rule; the delegate keeps the base wording - nit N2); `_vision_active` keeps its `@contextlib.contextmanager` (serve/server.py:4688); keyword-arg call shapes verified (`_note_read`, `_note_peak_read`, `_note_peak`, `_read_close`); test_read_rate.py / test_vision_elastic.py / test_dashboard.py import and call through the delegates unchanged and pass |
-| 5 | One move-only commit per module (code moved verbatim, only imports/self-references adjusted), then a separate commit for any cleanup | done with disclosed deviations - vision: single move-only commit f33319e962. metrics: the module's move now spans 42a97f5f9c (the partial start with stubs + the unlisted nvml_pids move - the state the previous review FIX-FIRSTed), e11c891909 (the real move, verbatim, stubs removed) and aadd030d67 (cleanup). The NET diff base..HEAD for both modules is move-only (imports/self-references only) and the cleanup is a separate commit; the intermediate commit granularity deviates from the plan's one-commit ideal and is disclosed in FIX-REPORT B1/B3 - manager to decide whether to squash (D3) |
-| 6 | Full serve suite green after each commit (`python -m unittest discover -s serve -t .`) | done with one disclosed exception - the suite was run at every code commit of the fix pass; I verified the coder's logs: e11c891909 Ran 2286 FAILED (failures=1, skipped=24) - the single failure is `test_the_server_marks_the_heartbeat_fields_on_the_live_view` (scratch/suite_after_move.txt:3762), a source-LOCATION pin that the move invalidated, not a behaviour change; 8e7e3fc2af and aadd030d67 both Ran 2286 OK skipped=24 (scratch/suite_after_testfix.txt, suite_after_cleanup.txt). So the suite was red for exactly one intermediate commit and green again at the next; disclosed in FIX-REPORT B2. I re-ran the full suite myself at HEAD, CPU-only (CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch): Ran 2286, OK (skipped=24) - same count as the int-p5b base review, no regression (scratch/review_suite.txt) |
-| 7 | main() and LoadState stay where they are | done - LoadState (serve/server.py:10977) and main() (serve/server.py:12182) block byte-identical to base (diffed end-to-end: UNCHANGED); no diff hunk touches them |
-| 8 | REPORT untracked: what moved (method, old line, new file), what stayed and why, suite runs | done - REPORT lists every moved method with base line and new file, the keepers with reasons, and the suite table; the plan said "untracked" and it was committed (af861b72c9, 922109ed41) - disclosed as deviation 3, manager decides (D4) |
+No plan item is uncarried; nothing was left to a later step beyond what the plan itself scopes out (O2).
 
-All eight requirements are done; none is unaddressed. The previous review's B1 (metrics not moved, dead stubs), B2 (suite runs skipped), B3 (no cleanup, half-moved module) and nits N1-N3 are fixed; N4/N5 are addressed by documentation (D1/D4).
+## Tests this review ran (CPU-only, one module at a time, `CUDA_VISIBLE_DEVICES=` empty, `TMPDIR=scratch`)
 
-## Previous FIX-FIRST findings - verified fixed
-
-- B1: metrics module fully moved, verbatim (see conformance row 2; all 25 methods mechanically diffed against base); placeholder stubs removed - grep for `pass`/`...` bodies in serve/metrics.py: none.
-- B2: suite run at every code commit, logs verified (see conformance row 6); my own HEAD re-run green.
-- B3: cleanup commit exists (aadd030d67): deliberation comments dropped from serve/vision/elastic.py (N1 - verified gone; the lazy import at elastic.py:31 is the only remaining LendTimeout handling), `_gpu_map` docstring restored in full (serve/metrics.py:669-670 matches base wording), trailing newlines added (serve/metrics.py:680, serve/vision/__init__.py:1, serve/vision/elastic.py:176 - verified, N2).
-- N4 (nvml_pids move unlisted): kept and documented as REPORT deviation 1 (D1 below).
-- N5 (report committed vs "untracked"): documented as REPORT deviation 3 (D4 below).
-- Test change (disclosed, REPORT deviation 2): serve/test_read_heartbeat.py:488-493 - the heartbeat source-pin test pinned five field names in serve/server.py; `read_states` is built in `metrics()`, now in serve/metrics.py, so the pin for that one field is retargeted to serve/metrics.py while the other four stay pinned in serve/server.py. Same five quoted-field assertions, each against the file that owns it; the test passes at HEAD (in my 2286-test run). Not a weakening - flagged for the manager per the brief (D2).
-
-## Deviations for the manager (disclosed by the coder, judged acceptable)
-
-- D1. `nvml_pids` moved from serve/server.py (base :269) to serve/gpu_map.py:155, re-imported at serve/server.py:87. Not in the plan's module list. Verified verbatim; needed to keep serve/gpu_map.py self-contained (serve/metrics.py's `_gpu_map` consumes it; a back-import of serve.server would be circular); test_dashboard.py's pins pass via the re-import (full suite green). Defensible; REPORT deviation 1.
-- D2. serve/test_read_heartbeat.py source-pin retarget for `read_states` (see above). Assertion strength unchanged; the field's owner moved with `metrics()`. REPORT deviation 2. Per the brief ("a test changed ... goes to the manager") this is listed here for the manager's eyes.
-- D3. The metrics module's move spans three commits (42a97f5f9c partial start with stubs - the previous FIX-FIRST state - e11c891909 real move, aadd030d67 cleanup) instead of the plan's one move-only commit per module. The net diff is move-only and the suite is green at HEAD; a strict one-commit history would need a rewrite the coder did not do. Manager decides.
-- D4. REPORT-p11-server-split-a.md (and FIX-REPORT.md, this review's predecessors) are committed although the plan says the report is "untracked". Manager decides.
-
-## Nits (non-blocking)
-
-- N1. serve/vision/elastic.py:32 - the line after the lazy `LendTimeout` import carries trailing whitespace (8 spaces). Cosmetic.
-- N2. serve/metrics.py:225 - the moved `_turn_record` docstring says `self.service.turns` where the base said `self.turns`; a self-reference adjustment applied inside a docstring. The delegate keeps the base wording, so no source-pin breaks; noted only because the verbatim rule technically covers docstrings.
-- N3. REPORT:95 attributes the prometheus() edits to "p3-pause-engine / int-p3c"; p3-mem-thread-pregrow carries the identical hunks and edits it too. Conclusion (prometheus stays) unaffected.
-
-## Verified clean (no finding)
-
-- Feature OFF / byte-identical paths: flagless pure refactor; every moved body verbatim (mechanically diffed), every Service entry point delegates 1:1, full suite matches the base's 2286 OK / skipped=24.
-- Locks/threads/stdout: no new locks anywhere (grep of added server.py lines: no Lock/acquire/print/Thread); the moved code's lock usage is verbatim - `status_lock` acquires in the rate group and `metrics()`/`v1_status()` unchanged, the `_vision_enc` and `fifo` non-blocking acquires in `_vision_idle_down` (serve/vision/elastic.py:131,145) unchanged and never nested under another non-reentrant acquire, release in `finally` as at base; the idle-stop daemon thread (serve/vision/elastic.py:169-176) and every `print(..., flush=True)` line moved verbatim, so stdout interleaving is unchanged. The `_note_read_errs`/`_turn_record_err`/`_note_hb_errs` attributes still live on the Service (getattr(self.service, ...)), exactly as on self at base.
-- Generated file: serve/qfn_engine.py 0-line diff (verified); the extract_qfn_engine.py route was not needed and was not used.
-- Keepers byte-identical: prometheus(), _chats_list(), _gpu_busy(), _wall_tick(), _wall_seconds(), _read_tick(), _read_position() all diff UNCHANGED vs base; LoadState and main() blocks UNCHANGED.
-- Wiring: `self.vision_lifecycle` / `self.metrics_tracker` instantiated once in Service.__init__ (serve/server.py:4311-4312) before any moved method can be called; imports at serve/server.py:87,214,215; no circular import at module load (suite imports serve.server cleanly).
-- Tests: the only test file touched is serve/test_read_heartbeat.py (D2, strength unchanged); the moves are exercised by serve/test_vision_elastic.py (drives all six vision methods through the delegates), serve/test_read_rate.py (rate group through the delegates), serve/test_dashboard.py (metrics/_gpu_map/nvml_pids) - all pass in my HEAD run.
-- No secrets, no out-of-repo absolute paths in any added code line (grepped); no attribution lines (Co-Authored-By / Claude-Session / Assisted-by) on any of the 10 commits.
+- serve.test_route_auth — 8 OK on HEAD; 8 OK on the extracted pre-move tree (scratch/pin-base, since removed)
+- serve.test_dashboard — 102 OK; serve.test_models — 70 OK; serve.test_security — 6 OK
+- serve.test_priority — 101 OK; serve.test_errors — 24 OK; serve.test_response_jobs — 21 OK (1 skip)
+- Full serve suite on HEAD — Ran 2294, OK, skipped=24 (scratch/review-serve-suite.log); the coder's two
+  documented flakes did not reproduce
+- tools/lint/err_lint.py on the four touched Python files — clean; tools/lint/layering.py — warn-only,
+  exit 0 (scratch/review-layering.log); each commit's server.py compiles (py_compile at 375ef74/53d6b85/58f40cb)
+- No GPU, no engine, no `nvidia-smi`, no CUDA/HIP binary; nothing read, listed or written outside the worktree
 
 ## GPU tests owed to the manager
 
-None. Everything in this diff is CPU-only Python: I ran no CUDA/HIP binary, no engine, no nvidia-smi; my full-suite run used CUDA_VISIBLE_DEVICES empty. The coder's report likewise lists none.
+**None from this diff** — the split is CPU-only Python (no engine source, no C++, no generated file, no
+card code); serve/qfn_engine.py has a 0-line diff and the extract rule was never engaged. The pre-existing
+GPU debts int-p5b lists ride unchanged. (Agrees with REPORT's "GPU work owed to the manager: none".)
 
-Rules checked: none touched (the diff implements no SPEC rule; the brief's plans/arch-next/SPEC-saguaro.md and any ref/SPEC-saguaro.md are absent from this worktree; the change is a move-only refactor).
-
-Process: test module the plan names run one at a time - the full serve suite, once, at HEAD (CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch, venv python; 2286 OK skipped=24, ~17 min CPU-only); all comparisons are read-only git/file reads inside the worktree; scratch/ holds my temp files (review_base_server.py, review_mb_server.py, review_verify_moves.py, review_branch_hunks2.py, review_method_diffs.txt, review_p3_diff.txt, review_suite.txt); no sub-agents; no questions asked; relative paths only; no cd .., no git stash, no git add -A; REVIEW-RESULT.md the only file written; no attribution lines.
+Rules checked: none touched — plans/arch-next/SPEC-saguaro.md is not in this worktree (no SPEC file is
+tracked), and the diff changes no SPEC rule's subject: no engine, wire, schema, docs or tuning-table
+input moved; the change is serve/-internal Python only.
