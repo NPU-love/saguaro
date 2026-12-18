@@ -2359,6 +2359,17 @@ if(MAYA_BUILD_TESTS)
   add_executable(exec_comm_test runtime/exec/tests/comm_test.cpp)
   target_link_libraries(exec_comm_test PRIVATE maya_exec_comm)
   add_test(NAME exec_comm_test COMMAND exec_comm_test)
+  # p9-comm-bench: the bench's --fake flow (PLAN-p9-comm-bench; PLAT-3 - multi-GPU designs are N-way and
+  # topology-aware): the size table's figures against the engine code they cite, the fake box's pair rule
+  # (pairs of cards are the P2P pairs), the row set per pair (impls x ops x sizes), the two verification
+  # rows landing, the JSON's keys and the CPU build's refusal - all on the CPU fake device
+  # (tools/bench/comm_bench/fake_test.cpp; no GPU, no CUDA, no NCCL)
+  add_executable(comm_bench_fake_test tools/bench/comm_bench/fake_test.cpp src/ds4/ds4_host_ar.cpp)
+  target_link_libraries(comm_bench_fake_test PRIVATE maya_exec_comm maya_warnings)
+  add_test(NAME comm_bench_fake_test COMMAND comm_bench_fake_test)
+  # the bench binary's own --fake run as a ctest entry (the manager's card runs are the same binary without
+  # --fake; exact commands in REPORT-p9-comm-bench.md)
+  add_test(NAME comm_bench_fake COMMAND comm_bench --fake --iters 5 --warmup 2)
 endif()
 
 set(_maya_cpu_sources src/kernels/cpu/pool.cpp src/kernels/cpu/expert_layout.cpp
