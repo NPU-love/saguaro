@@ -8,12 +8,13 @@ Job A4 converts credit-only comments to "(upstream <sha>)" format and deletes cr
 
 ### Changes made
 
-**Files changed:** 5
-**Lines changed:** 16 (16 insertions, 16 deletions)
+**Files changed:** 6
+**Lines changed:** 18 (18 insertions, 18 deletions)
 
-**saguaro.py** (10 lines):
+**saguaro.py** (11 lines):
 - Line 184: "Project Maya's own quants" -> "quants"
 - Line 635: "Project Maya's own quants" -> "quants"
+- Line 773: "Project Maya's own GGUF quants" -> "GGUF quants"
 - Line 848: "Project Maya's GGUF quants" -> "GGUF quants"
 - Line 862: "Maya v1.1.74's" -> "(upstream v1.1.74)"
 - Line 877: "Project Maya's GGUF quants" -> "GGUF quants"
@@ -36,6 +37,9 @@ Job A4 converts credit-only comments to "(upstream <sha>)" format and deletes cr
 
 **tools/test_setup_mm3.py** (1 line):
 - Line 412: "Project Maya's GGUF quants" -> "GGUF quants" (docstring)
+
+**tools/test_hip_compat.py** (1 line):
+- Line 53: "Maya's own GemmEx" -> "the upstream GemmEx"
 
 ## What was left and why
 
