@@ -453,9 +453,14 @@ int main() {
         CHECK(j.find("\"max_context\":152520") != std::string::npos);
         CHECK(j.find("\"largest_term\":\"node 0\"") != std::string::npos);
         CHECK(to_string(r).find("VERDICT: invalid") != std::string::npos);
-        // p3-force (CTX-7): force_config off - the forced fields stay at their defaults (the warn-and-go path)
-        CHECK(j.find("\"forced\":false") != std::string::npos);
-        CHECK(j.find("\"short_by\":[]") != std::string::npos);
+        // p3-force (CTX-7) + N3 (REVIEW-RESULT): force_config off - the forced fields stay at their defaults
+        // (the warn-and-go path) AND the JSON carries NONE of them: feature off, the --plan --json bytes are
+        // the pre-p3-force's, byte for byte (the branch's pins here demanded "forced":false / "short_by":[] -
+        // the additive shape the feature-off rule rules out; the forced-case pins below are untouched)
+        CHECK(j.find("\"forced\"") == std::string::npos);
+        CHECK(j.find("\"configured\"") == std::string::npos);
+        CHECK(j.find("\"guaranteed\"") == std::string::npos);
+        CHECK(j.find("\"short_by\"") == std::string::npos);
         CHECK(r.forced == false && r.short_by.empty());
         CHECK(r.guaranteed.g == 0 && r.guaranteed.context == 0);
         CHECK(r.configured.g == 8 && r.configured.context == 1048576);

@@ -682,7 +682,6 @@ inline std::string to_json(const PlanResult& r) {
     using J = std::ostringstream;
     J s;
     s << "{\"valid\":" << (r.valid ? "true" : "false")
-      << ",\"forced\":" << (r.forced ? "true" : "false")   // p3-force (CTX-7): force_config's verdict rides the JSON
       << ",\"guarantee\":{\"conversations\":" << r.g << ",\"context\":" << r.max_context << "}"
       << ",\"pools\":{\"kv_total_bytes\":" << r.kv_total << ",\"kv_window_bytes\":" << r.kv_window
       << ",\"kv_pinned_bytes\":" << r.kv_pinned << ",\"weights_must_bytes\":" << r.weights_must
@@ -708,17 +707,23 @@ inline std::string to_json(const PlanResult& r) {
     s << "],\"pinned\":{\"need_bytes\":" << r.pinned_need << ",\"have_bytes\":" << r.host_pinned_capacity << "}"
       << ",\"shortfall_bytes\":" << r.shortfall << ",\"largest_term\":\"" << r.largest_term << "\""
       << ",\"suggestions\":{\"max_g\":" << r.suggestions.max_g << ",\"max_context\":" << r.suggestions.max_context
-      << ",\"pair_g\":" << r.suggestions.pair_g << ",\"pair_context\":" << r.suggestions.pair_context << "}"
-      // p3-force (CTX-7, ARCH 5.2a): the forced result - what the config asked, what the machine can
-      // guarantee under it, and the shortfall per line (the load line and --update read these).
-      << ",\"configured\":{\"g\":" << r.configured.g << ",\"context\":" << r.configured.context << "}"
-      << ",\"guaranteed\":{\"g\":" << r.guaranteed.g << ",\"context\":" << r.guaranteed.context << "}"
-      << ",\"short_by\":[";
-    for (size_t i = 0; i < r.short_by.size(); ++i) {
-        const ShortBy& sb = r.short_by[i];
-        s << (i ? "," : "") << "{\"where\":\"" << sb.where << "\",\"bytes\":" << sb.bytes << "}";
+      << ",\"pair_g\":" << r.suggestions.pair_g << ",\"pair_context\":" << r.suggestions.pair_context << "}";
+    if (r.forced) {
+        // p3-force (CTX-7, ARCH 5.2a): the forced result - the verdict, what the config asked, what the
+        // machine can guarantee under it, and the shortfall per line (the load line and --update read
+        // these).  A plan that is not forced carries NONE of the four: feature off, the --plan --json
+        // bytes are the pre-p3-force's, byte for byte (N3/REVIEW-RESULT: the feature-off rule).
+        s << ",\"forced\":true"
+          << ",\"configured\":{\"g\":" << r.configured.g << ",\"context\":" << r.configured.context << "}"
+          << ",\"guaranteed\":{\"g\":" << r.guaranteed.g << ",\"context\":" << r.guaranteed.context << "}"
+          << ",\"short_by\":[";
+        for (size_t i = 0; i < r.short_by.size(); ++i) {
+            const ShortBy& sb = r.short_by[i];
+            s << (i ? "," : "") << "{\"where\":\"" << sb.where << "\",\"bytes\":" << sb.bytes << "}";
+        }
+        s << "]";
     }
-    s << "]}";
+    s << "}";
     return s.str();
 }
 
