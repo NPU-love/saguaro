@@ -3964,6 +3964,11 @@ class Conversation:
         self.priority = None       # (task f1: the conversation's OWN queue priority, set from the Monitor:
         #  it beats what its requests ask for, for this turn and every following one, and it lives on this row
         #  - kept while the conversation is in a slot or parked, gone when the row leaves the cache)
+        # PLAN-p6-turbo item 4 (LIFE-I5): the mode this row's turns were made in - "exact" or "turbo"
+        #  (turbo_registry.mode_of).  A row is only ever continued by a request of the same mode: the K/V and
+        #  the prefix behind it were made under that one, and a Turbo cache is never picked up by an exact chat
+        #  or the reverse.  Set when the row opens (_conv_open); an old row reads as exact.
+        self.mode = turbo_registry.EXACT
 
 
 class RateSampler:
@@ -6055,12 +6060,18 @@ class Service:
         "turn 14" while the fourteenth turn is still being written.  `meta` is the request's client identity
         (client_identity, PLAN-conv-titles): a NEW row takes its label by step 2's rule (_conv_session_label) and
         joins the client's session; a continued row keeps its label and its session (_conv_session_touch).  With
-        SAGUARO_LOG_CLIENT_META=1 a new conversation says once what the client sent beside its prompt (step 1)."""
+        SAGUARO_LOG_CLIENT_META=1 a new conversation says once what the client sent beside its prompt (step 1).
+
+        PLAN-p6-turbo item 4 (SPEC DET-6, LIFE-I5): the row is tagged with the mode it was made in - exact or
+        Turbo (turbo_registry.mode_of, from this request's own Turbo) - and only a row of the SAME mode is
+        continued.  A Turbo turn's prefix is never picked up by an exact chat, and an exact one's by a Turbo
+        chat: the K/V behind a continued row was made under that mode, and the two never mix."""
         now = time.time()
         n = max(0, len(ids) - gen_tail)
+        mode = turbo_registry.mode_of(getattr(stat, "turbo", None))
         best = None
         for c in self.convs.values():                   # (the LRU holds <= CONV_MAX candidates; longest match wins)
-            if 0 < c.cont_len <= n and c.cont_hash == conv_hist_hash(ids[:c.cont_len]):
+            if c.mode == mode and 0 < c.cont_len <= n and c.cont_hash == conv_hist_hash(ids[:c.cont_len]):
                 if best is None or c.cont_len > best.cont_len:
                     best = c
         if best is not None:
@@ -6073,6 +6084,7 @@ class Service:
             self._conv_prune(now)
             return best
         c = Conversation(next(self._conv_ids), api, words or "")
+        c.mode = mode
         self.convs[c.key] = c
         c.stat, c.last_active, c.turns = stat, now, 1
         self._conv_session_label(c, words, meta, now, n)
@@ -6334,6 +6346,9 @@ class Service:
                  # PLAN-conv-titles: the row's label (a client title or its session's, "" -> the Monitor shows
                  # `words`) and the client session id grouping it (None: the client names none)
                  "title": c.title or None, "session": c.session,
+                 # PLAN-p6-turbo item 4: the mode this row's turns were made in ("exact" / "turbo") - a row is
+                 # only continued by a request of the same mode, so the two never share a cache (LIFE-I5)
+                 "mode": c.mode,
                  "read_tok_s": c.last_read_tok_s, "decode_tok_s": c.last_decode_tok_s,
                  "tokens_read": c.tokens_read, "tokens_written": c.tokens_written}
             st = c.stat
