@@ -34,8 +34,6 @@ namespace strata::kernels {
 namespace {
 
 constexpr int THREADS = 256;
-bool native_bf16 = false;
-bool native_postops = false;
 
 bool overlap(const void* a, size_t a_bytes, const void* b, size_t b_bytes) {
     if (a == nullptr || b == nullptr || a_bytes == 0 || b_bytes == 0) return false;
@@ -196,11 +194,6 @@ void ck(cudaError_t e, const char* what) {
 
 }  // namespace
 
-void ple_set_native_bf16(bool enabled) { native_bf16 = enabled; }
-bool ple_native_bf16_enabled() { return native_bf16; }
-void ple_set_native_postops(bool enabled) { native_postops = enabled; }
-bool ple_native_postops_enabled() { return native_postops; }
-
 void ple_history_advance(float* hist, const float* normalized, void* stream) {
     if (hist == nullptr || normalized == nullptr)
         throw std::invalid_argument("ple_history_advance: null history or normalized input");
@@ -214,15 +207,6 @@ void ple_history_advance(float* hist, const float* normalized, void* stream) {
 bool ple_block_available() {
     int n = 0;
     return cudaGetDeviceCount(&n) == cudaSuccess && n > 0;
-}
-
-uint64_t ple_block_scratch_bytes() {
-    // five hc_dim floats + n_embd + hc, then the Q8 activation image, then the BF16 embedding copy, each
-    // 16-byte aligned because `d_scratch` is cast to `float*` and `d_act` to `uint8_t*` at those offsets.
-    const size_t f = (size_t) (5 * NG_HC_DIM + NG_N_EMBD + NG_HC) * sizeof(float);
-    const size_t q = (size_t) (NG_N_EMBD / 32) * 34;
-    const size_t e = (size_t) NG_N_EMBD * sizeof(uint16_t);
-    return ((f + 15) & ~(size_t) 15) + ((q + 15) & ~(size_t) 15) + e + 256;
 }
 
 void ple_block(const float* emb, const float* hidden, const float* hist_rows, const PleWeights& w,
@@ -315,7 +299,7 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
         quantize_q8_0(emb, d_act, n_embd, st);
         s2_gemv_q8(d_act, w.key_codes, w.key_scales, d_key, n_embd, hc_dim, 8, st);
     }
-    if (!native_postops) {
+    if (!ple_native_postops_enabled()) {
         gnorm_kernel<<<hc, THREADS, 0, st>>>(d_key, w.norm_key, d_key, n_embd, NG_RMS_EPS);
         gnorm_kernel<<<hc, THREADS, 0, st>>>(hidden, w.norm_query, d_query, n_embd, NG_RMS_EPS);
     }
@@ -326,7 +310,7 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
     } else if (w.value_native_data != nullptr && native_key && w.pre_key == nullptr && w.key_bf16 == nullptr) {
         // the key's q8_1 image of emb (quantized just above) is the value's input too
         native_mmvq(w.value_native_type, w.value_native_data, w.key_native_q8_1, d_value, n_embd, n_embd, 1, stream);
-    } else if (native_bf16) {
+    } else if (ple_native_bf16_enabled()) {
         bf16_gemv_fp32_mmvf(emb, w.value_bf16, d_value, n_embd, n_embd, stream);
     } else {
         to_bf16_kernel<<<(n_embd + THREADS - 1) / THREADS, THREADS, 0, st>>>(emb, d_emb16, n_embd);
@@ -335,7 +319,7 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
     }
 
     const float* normalized_key = d_key;
-    if (native_postops) {
+    if (ple_native_postops_enabled()) {
         // The key norm has a distinct destination; temporary query storage can
         // be reused for normalized gated values after the gate consumes it.
         NativePlePostopsBuffers buffers{d_query,d_norm,d_gate,d_gated,d_norm,d_conv,out.result};
