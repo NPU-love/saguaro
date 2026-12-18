@@ -16,6 +16,10 @@
 //                   never re-sending, and the run equals the uninterrupted reference;
 //   * the break picks the most recently admitted (SCHED-9a / D-030), logged with both
 //                   conversations' sizes;
+//   * re-validation  - the deferred pick is RE-VALIDATED at the boundary (int-p3d, M1): a deadlock
+//                     dissolved between pick and boundary does not park, a later kHold clears the
+//                     pending pick, a grower that left the table drops it - the next on_wait
+//                     re-decides;
 //   * and the pinned SCHED-9a shape: two equal-rank growers into a FORCED-style tight pool BOTH
 //     finish - the break pauses the newer, the older runs to its end, the paused one resumes at
 //     the front of its rank and finishes too (ARCH 5.4's termination argument, through the glue).
@@ -322,6 +326,58 @@ static void test_park_refused_keeps_slot() {
     check(h.lines.size() == 1 && h.lines[0] == "BPAUSE 3 memory 1000", "refused: then BPAUSE");
 }
 
+// ---- int-p3d (M1): the deferred pick is RE-VALIDATED at the boundary - a pick that no longer fires
+// is dropped, never parked; a later kHold clears it; the next on_wait re-decides -----------------------
+static void test_boundary_revalidates_the_pick() {
+    // (a) The deadlock dissolved between pick and boundary: two equal-rank growers both blocked ->
+    // the break picks B (the most recently admitted).  Before the boundary, A is served from room
+    // that appeared: A is no longer blocked, SCHED-9a's "every grower blocked" no longer holds, and
+    // parking B now would carry a false 'deadlock_break' cause.  The boundary drops the pending
+    // pick; B stands; the next on_wait re-decides (A blocks again -> the break fires again).
+    Harness h;
+    h.path.track(h.conv(0, 1, kDefaultRank, 1.0, {100}));
+    h.path.track(h.conv(1, 2, kDefaultRank, 2.0, {200}));
+    h.path.set_growth(1, true, true);
+    h.path.set_growth(2, true, true);
+    check(h.path.on_wait(1) == WaitAction::kPauseRequested, "revalidate: the break fires at the pick");
+    h.path.set_growth(1, /*growing=*/true, /*blocked=*/false);   // A served from room that appeared
+    check(!h.path.run_boundary(), "revalidate: the dissolved deadlock does not park (SCHED-9a)");
+    check(!h.path.is_paused(2) && h.path.find(2) != nullptr && h.lines.empty() && h.logs.empty(),
+          "revalidate: B stands - nothing paused, nothing said");
+    check(!h.path.run_boundary(), "revalidate: the drop is final - the boundary runs nothing");
+    h.path.set_growth(1, true, true);   // A blocks again: the deadlock is real again
+    check(h.path.on_wait(1) == WaitAction::kPauseRequested, "revalidate: the re-decision fires again");
+    check(h.path.run_boundary() && h.path.is_paused(2), "revalidate: then the boundary parks B");
+
+    // (b) A later kHold clears the pending pick: the latest decision is the authority - G2's own
+    // wait answers hold (V is not below G2's rank, and the two growers are not one rank), and the
+    // boundary parks nothing on a pick that decision no longer sanctions.  G keeps waiting (BWAIT
+    // memory) and re-decides at its next settle - nothing is lost by the clear.
+    Harness h2;
+    h2.path.track(h2.conv(0, 1, kDefaultRank, 1.0, {15}));     // grower G, rank 5
+    h2.path.track(h2.conv(3, 2, /*rank=*/2, 0.5, {1000}));     // victim candidate V, rank 2
+    h2.path.track(h2.conv(4, 3, /*rank=*/2, 0.6, {1000}));     // G2, rank 2 - the hold's caller
+    h2.path.set_growth(1, true, true);
+    h2.path.set_growth(3, true, true);
+    check(h2.path.on_wait(1) == WaitAction::kPauseRequested, "hold-clear: V is picked for G (SCHED-9)");
+    check(h2.path.on_wait(3) == WaitAction::kHold,
+          "hold-clear: G2's own decision is a hold (V is not below G2's rank; not one rank)");
+    check(!h2.path.run_boundary(), "hold-clear: the kHold cleared the pending pick - nothing to run");
+    check(!h2.path.is_paused(2) && h2.path.find(2) != nullptr && h2.lines.empty(),
+          "hold-clear: V stands - a pause needs a current sanction");
+
+    // (c) The grower ends between pick and boundary: nobody to displace for - the pick drops.
+    Harness h3;
+    h3.path.track(h3.conv(0, 1, kDefaultRank, 1.0, {15}));
+    h3.path.track(h3.conv(3, 2, /*rank=*/2, 0.5, {1000}));
+    h3.path.set_growth(1, true, true);
+    check(h3.path.on_wait(1) == WaitAction::kPauseRequested, "revalidate-c: the victim is picked");
+    h3.path.forget(1);   // the grower's turn ends (BDONE/BRE)
+    check(!h3.path.run_boundary(), "revalidate-c: the grower gone - nothing to displace for");
+    check(!h3.path.is_paused(2) && h3.path.find(2) != nullptr && h3.lines.empty(),
+          "revalidate-c: V stands");
+}
+
 // ---- the pinned SCHED-9a shape (CB2 G4): two equal-rank growers into a tight (FORCED-style) pool BOTH
 // finish - the break pauses the newer, the older runs to its end, the paused one resumes at the front
 // of its rank and finishes too (ARCH 5.4's termination argument, through the real glue). --------------
@@ -389,6 +445,7 @@ int main() {
     test_resume_order_and_front_of_rank();
     test_room_gate();
     test_park_refused_keeps_slot();
+    test_boundary_revalidates_the_pick();
     test_two_equal_rank_growers_both_finish();
     std::printf("pause_path_test: %d checks passed\n", checks);
     return 0;

@@ -203,8 +203,11 @@ public:
     // leaves the check to the caller; this is where it is wired).  First the victim pick (MEM-7
     // step (8), SCHED-9: strictly lower base rank - inert in P3, everyone is rank 5), then the
     // deadlock break (step (9), SCHED-9a / D-030).  A pick is DEFERRED: run_boundary() runs the
-    // park at the next step boundary, where no window of the victim is in flight.  Neither fires:
-    // kHold - the BWAIT memory wait stands (SCHED-11), retried at the next settle.
+    // park at the next step boundary, where no window of the victim is in flight - and RE-VALIDATES
+    // it there (int-p3d, M1: the world may have moved between the pick and the boundary).  Neither
+    // fires: kHold - the BWAIT memory wait stands (SCHED-11), retried at the next settle, and any
+    // pending pick is cleared: the latest decision is the authority, a pause needs a current
+    // sanction (the grower re-decides at its next settle - nothing is lost by the clear).
     WaitAction on_wait(int grower) {
         const double now = hooks_.now_s();
         const std::vector<saguaro::sched::ConvState> view = displace_view();
@@ -214,30 +217,49 @@ public:
         in.table_exhausted = true;   // the broker's needs_pause IS the table-exhausted fact
         in.now = now;
         if (const auto victim = saguaro::sched::pick_victim(in)) {
-            pending_ = Pending{.id = *victim, .cause = PauseCause::kMemory, .by = grower};
+            pending_ = Pending{.id = *victim, .cause = PauseCause::kMemory, .by = grower, .grower = grower};
+            pending_break_ = saguaro::sched::DeadlockBreakEvent{};   // a new pick clears the other's state
             return WaitAction::kPauseRequested;
         }
         if (const auto ev = saguaro::sched::deadlock_break(in)) {
-            pending_ = Pending{.id = ev->paused, .cause = PauseCause::kDeadlockBreak, .by = ev->waiting};
+            pending_ = Pending{.id = ev->paused, .cause = PauseCause::kDeadlockBreak, .by = ev->waiting,
+                               .grower = grower};
             pending_break_ = *ev;
             return WaitAction::kPauseRequested;
         }
+        pending_.reset();
+        pending_break_ = saguaro::sched::DeadlockBreakEvent{};
         return WaitAction::kHold;
     }
 
     // Run the deferred pause at the next step boundary (the engine calls it from the settle, where
     // no window is in flight - ARCH 2.3's quiet point for the decode set).  No pending pause: false,
-    // nothing runs.  The park hook refuses (no room for the capture): false, the pause stays pending
-    // and is retried at the next boundary (the slot is KEPT - the park path's own rule).  On success
-    // the victim leaves the active table (LIFE-8: a paused conversation is not in it until it
-    // resumes), its slot stays reserved (Q8), and the lines go out:
+    // nothing runs.  The deferred pick is RE-VALIDATED first (int-p3d, M1): the decision is re-run
+    // against the CURRENT table (the same table-first order as on_wait), and the pending pick is
+    // dropped when it no longer fires - a deadlock dissolved between pick and boundary (a grower
+    // served from room that appeared) must NOT park (SCHED-9a's every-grower-blocked would no
+    // longer hold and the BPAUSE cause would be false), nor may one whose grower left the table.
+    // The dropped pick's grower keeps waiting (BWAIT memory) and the next on_wait re-decides.  The
+    // park hook refuses (no room for the capture): false, the pause stays pending and is retried at
+    // the next boundary (the slot is KEPT - the park path's own rule).  On success the victim leaves
+    // the active table (LIFE-8: a paused conversation is not in it until it resumes), its slot stays
+    // reserved (Q8), and the lines go out:
     //   BPAUSE <slot> <cause> <bytes>          (ARCH 1.2, through the protocol writer)
     //   sched.pause{conv, by, bytes, cause}    (ARCH 5.4)
     //   sched.deadlock_break{paused, paused_bytes, waiting, waiting_bytes}   (a break only)
     bool run_boundary() {
         if (!pending_) return false;
         const PauseConv* v = find(pending_->id);
-        if (v == nullptr) { pending_.reset(); return false; }   // it ended meanwhile: nothing to pause
+        if (v == nullptr) {   // it ended meanwhile: nothing to pause
+            pending_.reset();
+            pending_break_ = saguaro::sched::DeadlockBreakEvent{};
+            return false;
+        }
+        if (!revalidate_pending()) {   // M1: the pick no longer fires - drop it, re-decide next wait
+            pending_.reset();
+            pending_break_ = saguaro::sched::DeadlockBreakEvent{};
+            return false;
+        }
         const int slot = v->slot;
         if (!hooks_.park(slot)) return false;   // refused: KEEP the slot, retry at the next boundary
         const std::uint64_t bytes = held_sum(*v);
@@ -355,7 +377,36 @@ private:
         int id = -1;
         PauseCause cause = PauseCause::kMemory;
         int by = -1;
+        int grower = -1;               // the blocked grower that triggered the pick (int-p3d, M1:
+                                       // the boundary re-validates the pick for THIS grower)
     };
+
+    // M1 (int-p3d): re-validate the pending pick against the CURRENT table - the same table-first
+    // order as on_wait (SCHED-9's pick, then SCHED-9a's break), for the grower that triggered it,
+    // with the same table-exhausted contract.  True when the pick still fires for the pending
+    // victim (the park may run); false when the world moved on (a grower served from room that
+    // appeared dissolved the deadlock, the grower left the table, the victim's case changed) - the
+    // caller drops the pending pick and the next on_wait re-decides.  A re-fired break refreshes
+    // pending_break_, so the sched.deadlock_break line carries the current sizes.
+    bool revalidate_pending() {
+        const double now = hooks_.now_s();
+        const std::vector<saguaro::sched::ConvState> view = displace_view();
+        saguaro::sched::DisplaceInput in;
+        in.convs = view;
+        in.grower = pending_->grower;
+        in.table_exhausted = true;
+        in.now = now;
+        if (const auto victim = saguaro::sched::pick_victim(in)) {
+            return pending_->cause == PauseCause::kMemory && *victim == pending_->id;
+        }
+        if (const auto ev = saguaro::sched::deadlock_break(in)) {
+            if (pending_->cause == PauseCause::kDeadlockBreak && ev->paused == pending_->id) {
+                pending_break_ = *ev;   // the fresh sizes ride the log line
+                return true;
+            }
+        }
+        return false;
+    }
 
     static std::uint64_t held_sum(const PauseConv& c) {
         std::uint64_t total = 0;
