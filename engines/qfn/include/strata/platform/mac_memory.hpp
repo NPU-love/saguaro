@@ -47,6 +47,40 @@ inline bool mac_host_memory(MacHostMemory& m) {
 #endif
 }
 
+/// The host's VM page counts (host_statistics64 HOST_VM_INFO64), in pages - the raw figures the Mac arena-budget
+/// rule's arena_avail (runtime/mem/platform/mac_facts.hpp) turns into "what macOS can give now without paging
+/// anything out": free + purgeable + the clean file cache, other programs' inactive memory left out (macOS frees it
+/// only by compressing or swapping it).  `file_backed` is external_page_count, the file-backed pages macOS drops
+/// without writing.  The one sampler of this shape (MU-5: the Metal window's copies deleted); false off macOS / on failure.
+struct MacVmPages {
+    uint64_t free = 0;
+    uint64_t purgeable = 0;
+    uint64_t inactive = 0;
+    uint64_t speculative = 0;
+    uint64_t file_backed = 0;   ///< external_page_count
+    uint64_t page = 0;          ///< the page size in bytes the counts are of
+};
+
+inline bool mac_vm_pages(MacVmPages& p) {
+#if defined(__APPLE__)
+    vm_statistics64_data_t vs{};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    vm_size_t page = 0;
+    if (host_page_size(mach_host_self(), &page) != KERN_SUCCESS ||
+        host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t) &vs, &count) != KERN_SUCCESS) return false;
+    p.free = vs.free_count;
+    p.purgeable = vs.purgeable_count;
+    p.inactive = vs.inactive_count;
+    p.speculative = vs.speculative_count;
+    p.file_backed = vs.external_page_count;
+    p.page = page;
+    return true;
+#else
+    (void) p;
+    return false;
+#endif
+}
+
 /// The swap in use (vm.swapusage); false when unknown.
 inline bool mac_swap_used(uint64_t& bytes) {
 #if defined(__APPLE__)
@@ -61,18 +95,34 @@ inline bool mac_swap_used(uint64_t& bytes) {
 #endif
 }
 
-/// The kernel's memory pressure level (kern.memorystatus_vm_pressure_level): 1 normal, 2 warning, 4 critical;
-/// 0 when unknown.
-inline int mac_memory_pressure() {
+/// The kernel's memory-pressure state, both sysctls in one read: `level` (kern.memorystatus_vm_pressure_level:
+/// 1 normal, 2 warning, 4 critical; 0 when it cannot be read) and `pct` (kern.memorystatus_level: the share of
+/// the RAM macOS says is available, %; -1 unknown) - the two figures the arena's pressure hysteresis works with
+/// (runtime/mem/platform/mac_facts.hpp's pressure_step takes them mapped: 0 normal, 1 warn, 2 critical).  The one
+/// sampler of this shape (MU-5: the Metal window's copy deleted); callers that read often carry their own cadence.
+struct MacPressureState {
+    int level = 0;
+    int pct = -1;
+};
+
+inline MacPressureState mac_pressure_state() {
 #if defined(__APPLE__)
+    MacPressureState s;
     int level = 0;
     size_t len = sizeof level;
-    if (sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &len, nullptr, 0) != 0) return 0;
-    return level;
+    if (sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &len, nullptr, 0) == 0) s.level = level;
+    int pct = -1;
+    len = sizeof pct;
+    if (sysctlbyname("kern.memorystatus_level", &pct, &len, nullptr, 0) == 0) s.pct = pct;
+    return s;
 #else
-    return 0;
+    return {};
 #endif
 }
+
+/// The kernel's memory pressure level (kern.memorystatus_vm_pressure_level): 1 normal, 2 warning, 4 critical;
+/// 0 when unknown.
+inline int mac_memory_pressure() { return mac_pressure_state().level; }
 
 struct MacProcessMemory {
     uint64_t resident = 0;    ///< resident set

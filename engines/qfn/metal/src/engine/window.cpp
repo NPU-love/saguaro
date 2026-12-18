@@ -26,6 +26,7 @@
 #include "strata/kernels/ngram.hpp"
 #include "strata/kernels/cpu/hadamard.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
+#include "strata/platform/mac_memory.hpp"   // MU-5: the macOS samplers' one copy (the window's copies deleted)
 
 #include <algorithm>
 #include <chrono>
@@ -1516,18 +1517,18 @@ double Window::run_ds(Cached& c) {
 
 namespace {
 Window* g_stream_window = nullptr;
-// What the process holds now, all of it (task_info TASK_VM_INFO): phys_footprint is its anonymous + wired + compressed memory
-// (not the clean file pages it only maps), resident_size is the RSS (those pages too).  Bytes; 0 when the call fails.
+// What the process holds now, all of it (mac_memory.hpp's mac_process_memory, task_info TASK_VM_INFO): phys_footprint
+// is its anonymous + wired + compressed memory (not the clean file pages it only maps), resident_size is the RSS (those
+// pages too).  Bytes; 0 when the call fails.
 struct ProcMem {
     double footprint = 0, rss = 0;
 };
 ProcMem proc_mem() {
-    task_vm_info_data_t ti;
-    mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
+    strata::platform::MacProcessMemory m;
     ProcMem r;
-    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t) &ti, &cnt) == KERN_SUCCESS) {
-        r.footprint = (double) ti.phys_footprint;
-        r.rss = (double) ti.resident_size;
+    if (strata::platform::mac_process_memory(m)) {
+        r.footprint = (double) m.footprint;
+        r.rss = (double) m.resident;
     }
     return r;
 }
@@ -1552,14 +1553,13 @@ bool Window::stream_arena(std::string& err) {
     }
     const double used = (double) cx_->allocated();
     // what macOS gives now without paging anything out (arena_avail: free, purgeable, the clean file cache; not other
-    // programs' inactive memory, freed only by compressing or swapping it)
+    // programs' inactive memory, freed only by compressing or swapping it) - mac_memory.hpp's page counts, the one sampler
     auto avail_now = [&]() -> double {
-        vm_statistics64_data_t vs;
-        mach_msg_type_number_t cnt = HOST_VM_INFO64_COUNT;
-        if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t) &vs, &cnt) == KERN_SUCCESS) {
-            const double pg = (double) vm_page_size;
-            return saguaro::mem::arena_avail(vs.free_count * pg, vs.purgeable_count * pg, vs.inactive_count * pg,
-                                             vs.speculative_count * pg, vs.external_page_count * pg);
+        strata::platform::MacVmPages vp;
+        if (strata::platform::mac_vm_pages(vp)) {
+            const double pg = (double) vp.page;
+            return saguaro::mem::arena_avail((double) vp.free * pg, (double) vp.purgeable * pg, (double) vp.inactive * pg,
+                                             (double) vp.speculative * pg, (double) vp.file_backed * pg);
         }
         return (double) phys - (double) cx_->allocated();
     };
@@ -3307,17 +3307,18 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
 
 // ---------------------------------------------------------------------------------------------- the elastic K/V
 namespace {
-// what macOS gives now without paging anything out (arena_budget.h: arena_avail)
+// what macOS gives now without paging anything out: mac_memory.hpp's page counts (the one sampler) under
+// mac_facts.hpp's arena_avail.  The window's own host_statistics64 copy is deleted (MU-5).
 double mac_avail_now() {
-    vm_statistics64_data_t vs;
-    mach_msg_type_number_t cnt = HOST_VM_INFO64_COUNT;
-    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t) &vs, &cnt) != KERN_SUCCESS) return 0;
-    const double pg = (double) vm_page_size;
-    return saguaro::mem::arena_avail(vs.free_count * pg, vs.purgeable_count * pg, vs.inactive_count * pg,
-                                     vs.speculative_count * pg, vs.external_page_count * pg);
+    strata::platform::MacVmPages vp;
+    if (!strata::platform::mac_vm_pages(vp)) return 0;
+    const double pg = (double) vp.page;
+    return saguaro::mem::arena_avail((double) vp.free * pg, (double) vp.purgeable * pg, (double) vp.inactive * pg,
+                                     (double) vp.speculative * pg, (double) vp.file_backed * pg);
 }
 // macOS's memory-pressure level (kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical) and its share of the
-// RAM available (kern.memorystatus_level, %; -1 unknown), read at most every 0.5 s; SAGUARO_METAL_PRESSURE=0: never (a
+// RAM available (kern.memorystatus_level, %; -1 unknown): mac_memory.hpp's mac_pressure_state (the one sampler; its
+// raw level mapped to the 0/1/2 pressure_step takes), read at most every 0.5 s; SAGUARO_METAL_PRESSURE=0: never (a
 // dispatch memory-pressure source delivered nothing here: the M2 Max at warn and critical by this sysctl, no event in 60 s)
 struct MemPressure { int level = 0; double pct = -1; };
 MemPressure mem_pressure() {
@@ -3328,13 +3329,9 @@ MemPressure mem_pressure() {
     const double n = now_ms();
     if (n - t < 500) return mp;
     t = n;
-    int v = 1;
-    size_t len = sizeof v;
-    if (sysctlbyname("kern.memorystatus_vm_pressure_level", &v, &len, nullptr, 0) != 0) v = 1;
-    mp.level = v >= 4 ? 2 : v >= 2 ? 1 : 0;
-    int pct = -1;
-    len = sizeof pct;
-    mp.pct = sysctlbyname("kern.memorystatus_level", &pct, &len, nullptr, 0) == 0 ? (double) pct : -1;
+    const strata::platform::MacPressureState s = strata::platform::mac_pressure_state();
+    mp.level = s.level >= 4 ? 2 : s.level >= 2 ? 1 : 0;
+    mp.pct = s.pct >= 0 ? (double) s.pct : -1;
     return mp;
 }
 }  // namespace
