@@ -223,8 +223,8 @@ def claim_refusal(status_path: Path, tag: str) -> str:
         if pat.match(line):
             return ""
     return (f"no GPU CLAIM line for this run ({tag}) in {status_path} - the run has not claimed the cards it "
-            f"measures on; fix: claim them first (one \"CLAIM {tag}: <note> <date>\" line, the tools/ik2/claim.sh "
-            f"pattern) and remove the line after the run")
+            f"measures on; fix: claim them first (one \"CLAIM {tag}: <note> <date>\" line - the tag reads "
+            f"gate-<G>-<host>, the tools/ik2/claim.sh pattern) and remove the line after the run")
 
 
 def gpu_count(cfg: dict) -> int | None:
@@ -610,8 +610,9 @@ def main(argv: list) -> int:
     ap.add_argument("--dry-run", action="store_true", help="print the checks and the gate's plan: no "
                     "measurement, no result JSON")
     ap.add_argument("--claim-tag", default=None, help="the tag the run's CLAIM line in the card log carries "
-                    "(default gate-<gate>-<host>; a caller that holds the cards itself - release_gate.py's "
-                    "claim block - names its own)")
+                    "(default gate-<gate>-<host>: the line reads \"CLAIM gate-<G>-<host>: <note> <date>\" in "
+                    f"{STATUS_FILE}; a caller that holds the cards itself - release_gate.py's claim block - "
+                    "names its own)")
     for mod in GATE_MODULES.values():       # each gate's own options (PLAN item 1's --gate G0|...|G4 surface)
         mod.add_args(ap)
     a = ap.parse_args(argv[1:])

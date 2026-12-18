@@ -14,7 +14,9 @@ What is pinned, per PLAN item 2's four refusals and item 3's two asks:
     p3-force UPDATE 1 (VER-4): the RUNNING engine's /health is read too - an over-allocated or pin-failed
     engine refuses even over a clean config file (the config-edited-after-the-load case), and the check runs
     only when a health is named;
-  * a missing card log, and a log with another run's CLAIM, refuse; this run's CLAIM line passes;
+  * a missing card log, and a log with another run's CLAIM, refuse; this run's CLAIM line passes - and the tag
+    the check wants ("CLAIM gate-<G>-<host>:") is said in --help and in the refusal's fix line (PLAN
+    gate-run-preflight item 3);
   * clocks unlocked, or the status unreadable, refuse on a multi-card NVIDIA host; locked passes - and the
     parser reads the REAL `llm-gpu-clocks status` per-card CSV ("0, 1590 MHz, 42.51 W, 44.50", mangonel-g4.out:
     no "locked" word): locked when EVERY card reads the pinned SM clock, the pin from SAGUARO_CLOCK_PIN_MHZ or
@@ -251,6 +253,17 @@ class GateTest(unittest.TestCase):
     def test_claim_tag_shape(self):
         self.assertEqual(G.claim_tag("mangonel"), "gate-GS-mangonel")
         self.assertEqual(G.claim_tag("mortar", "GM"), "gate-GM-mortar")
+
+    def test_claim_tag_shape_is_stated_in_help_and_in_the_fix_line(self):
+        # PLAN gate-run-preflight item 3: the check wants "CLAIM gate-<G>-<host>:" - say so in --help and in
+        # the refusal's fix line, so an operator who hits the refusal knows the line to write.
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()) as buf:
+            G.main(["tools/gate/run.py", "--help"])
+        help_text = " ".join(buf.getvalue().split())     # argparse wraps; the shape must survive the wrap
+        self.assertIn("CLAIM gate-<G>-<host>:", help_text)
+        why = G.claim_refusal(self.status, "gate-GS-mangonel")
+        self.assertIn("gate-<G>-<host>", why)
+        self.assertIn("fix:", why)
 
     def test_claim_tag_override_names_the_callers_own_tag(self):
         # release_gate.py's claim block writes "CLAIM release-gate: ...": a caller that holds the cards itself
