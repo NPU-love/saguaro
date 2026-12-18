@@ -2,8 +2,10 @@
 
 PLAN-p7-prep-glm-kernels.md on base int-p5b (0befbe9e0d), branch saguaro/q1-p7-prep-glm-kernels.
 Design only, no code changes: the deliverable is DESIGN-p7-glm-kernels.md (committed 128fcf88f5,
-named-path add). This report is force-added past the `REPORT-*.md` exclude (info/exclude:28 + the
-name entry at :1765) because the task brief requires it committed - the plan line says "untracked",
+named-path add). This report is force-added past the `REPORT-*.md` exclude pattern in the repo's
+info/exclude (the exclude lives in the main repo's gitdir - outside this linked worktree, so its line
+numbers are not citable from here; the mechanism is corroborated by this file's force-add and the
+precedents below) because the task brief requires it committed - the plan line says "untracked",
 the brief says commit; the brief wins and the reconciliation is noted here (house precedent:
 b70a4af776 REPORT-int-p5b.md, and the force-added REPORTs 3bcd9c2af7 / b07ca3e4cc / 012ed94f2c).
 
