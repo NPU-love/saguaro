@@ -467,6 +467,12 @@ uint64_t qsa_scores_reserved_bytes(int32_t i);
 uint64_t qsa_scores_backed_bytes(int32_t i);
 /// A slot pool backed for `cells` from new chunks of its device (not a budget): a solo session's first cells.
 bool qsa_slots_grow_fresh(const QsaState& st, int64_t cells);
+/// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the arena feature's switch - true when
+/// SAGUARO_KV_HOST_ARENA=1.  The elastic host copies take their pages from the process HostArena below
+/// only when this is on; off (the default) is today's per-grow registration, byte for byte.  Exported
+/// for generate.cpp's serve setup, which gates its pregrow wiring (pregrow_wiring() below) on the same
+/// switch - the mem thread exists only with the feature on (p3-pregrow-wiring).
+bool host_arena_on();
 /// p3-host-arena (1.4 P3 item 7; ref/ARCH-saguaro.md 5.6 + 2.4, ref/SPEC-saguaro.md CTX-3a, MEM-1, PERF-9):
 /// the process-wide HostArena - the elastic host K/V's pre-registered 1 GiB chunks per NUMA node.  Host K/V
 /// growth takes pages from here (a sub-allocation plus a ledger retag to kv + the conversation id), so
@@ -491,11 +497,14 @@ saguaro::mem::HostArena& host_arena();
 /// The PREFIX shape (grain == 0) never posts: a cycle can MOVE the device aliases the kernels hold and
 /// needs the pool's gate with the device quiet, so it stays on the caller's thread (ARCH 2.3; the wiring's
 /// handler refuses a grain-0 range job as well, so a mis-posted PREFIX job can never race the kernels'
-/// aliases).  The VMM hook is null until the engine hands the wiring its maps: back/unback/remap jobs are
-/// then refused, not lost (the step's growth waits at the next compare, counted) - the wiring is
-/// arena-only until then, as pregrow_wiring.hpp's own contract says.  Built on first use and joined at
-/// exit (~PregrowWiring drains, then joins) - the host_arena() pattern; the serve loop is the only poster
-/// and the only drainer (qsa_host_arena_ensure's tail runs on it and drains its own backlog).
+/// aliases).  The VMM hook is the engine's qsa_pregrow_vmm (layer.cpp): it refuses back/unback/remap until
+/// the engine has a worker-safe VMM map act - the elastic pool's grow/shrink walk g_pools unlocked and end
+/// in a device sync, so they may never run on the worker - and the jobs are then refused, not lost (the
+/// step's growth waits at the next compare, counted) - the wiring is arena-only until then, as
+/// pregrow_wiring.hpp's own contract says.  Built on first use - p3-pregrow-wiring moves the first use to
+/// generate.cpp's serve setup (the thread exists for the whole serve, and the step's gate attaches to it
+/// there) - and joined at exit (~PregrowWiring drains, then joins) - the host_arena() pattern; the serve
+/// loop is the only poster and the only drainer.
 saguaro::mem::PregrowWiring& pregrow_wiring();
 /// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the arena's registration for one state's elastic
 /// host copy, OFF the step - keep the arena's adopted ranges registered up to the bytes the copy's next

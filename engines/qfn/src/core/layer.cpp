@@ -818,19 +818,8 @@ uint64_t host_cap() {
     }();
     return cap;
 }
-// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the elastic host copies take their pages from the
-// process HostArena - the pool's array runs are adopted at make, the arena puts their DMA registration
-// AHEAD of need (the ensure at slot_admit_fit's tail, off the step), and the growth path skips the
-// registration when the arena already holds it, so cudaHostRegister never runs on the step path (PERF-9,
-// ARCH 2.4).  Off (default): today's per-grow registration, byte for byte - the manager's CB1 G3 rows
-// A/B the flag; p3-mem-thread-pregrow moves the ensure to the mem thread.
-bool host_arena_on() {
-    static const bool on = [] {
-        const char* v = std::getenv("SAGUARO_KV_HOST_ARENA");
-        return v != nullptr && v[0] == '1';
-    }();
-    return on;
-}
+// (host_arena_on moved out of the anonymous namespace below - p3-pregrow-wiring: generate.cpp's serve setup
+// gates its pregrow wiring on the same switch, and the declaration now lives in strata/core/layer.hpp.)
 // p3-host-arena item 2: does the arena already hold the registration for EVERY array's prefix at `pages`
 // pages?  True means the growth path takes the pages without registering (the off-step ensure put them
 // ahead - PERF-9).  Prefix mode only: pieces mode registers piece by piece and checks is_backed per piece.
@@ -1271,6 +1260,22 @@ void host_make_room(uint64_t bytes) {
                  (double) *av / 1073741824.0, (double) got / 1073741824.0, (double) ask / 1073741824.0);
 }
 }  // namespace
+// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the elastic host copies take their pages from the
+// process HostArena - the pool's array runs are adopted at make, the arena puts their DMA registration
+// AHEAD of need (the ensure at slot_admit_fit's tail, off the step), and the growth path skips the
+// registration when the arena already holds it, so cudaHostRegister never runs on the step path (PERF-9,
+// ARCH 2.4).  Off (default): today's per-grow registration, byte for byte - the manager's CB1 G3 rows
+// A/B the flag.  p3-mem-thread-pregrow's landing moved the pieces-mode ensure to the mem thread (the tail
+// of qsa_host_arena_ensure posts it; p3-pregrow-wiring wires the step around it - the gate, the clock, the
+// drain); the PREFIX shape stays on the caller's thread under the pool's gate (ARCH 2.3).  Exported for
+// generate.cpp's serve setup, which gates its pregrow wiring on this same switch (p3-pregrow-wiring).
+bool host_arena_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("SAGUARO_KV_HOST_ARENA");
+        return v != nullptr && v[0] == '1';
+    }();
+    return on;
+}
 // ---- p3-host-arena (1.4 P3 item 7; ref/ARCH-saguaro.md 5.6 + 2.4, ref/SPEC-saguaro.md CTX-3a, MEM-1, PERF-9) ----
 // The process-wide HostArena: the pre-registered 1 GiB chunks per NUMA node the elastic host K/V's pages come
 // from.  The registration (the DMA pin) happens in ensure_ahead()/ensure_all() - which the caller runs off the
@@ -1304,17 +1309,31 @@ saguaro::mem::HostArena& host_arena() {
 }
 
 // ---- p3-mem-thread-pregrow (1.4 P3 item 7) ----------------------------------------------------------------
+// The engine's VMM map hook - the wiring's back/unback/remap jobs' act (p3-pregrow-wiring: the hook the
+// engine hands PregrowWiring at its construction line).  It REFUSES every such job today, and the refusal is
+// the honest state of the tree, not a stub: the engine's VMM map acts are qsa_kv_elastic_grow /
+// qsa_kv_elastic_shrink above, and neither may run on the worker's thread - they walk g_pools with no lock
+// of their own (the serve loop is their only caller today, so a worker calling them would race the serve
+// loop's own grow), qsa_kv_elastic_grow ends in a device sync, and pool_grow clears each fresh chunk with a
+// device memset: the worker must never touch the device while the step runs (ARCH 2.1's rule).  A refused
+// job is refused, not lost (pregrow_wiring.hpp's contract): the step's growth waits at the next compare,
+// counted (PregrowGate's stall).  When PLAN-p3-conv-owned-kv's conversation windows give the engine a
+// worker-safe map act - mapping new memory into unused VA needs no quiet point (ARCH 2.3) - this hook is
+// where it goes.
+static int64_t qsa_pregrow_vmm(const saguaro::mem::Job&) { return -1; }
 // The engine's ONE PregrowWiring: the `mem` worker thread over the process-wide arena (the plan: "HostArena's
 // ensure_ahead() and the VMM maps of growth move onto this thread").  qsa_host_arena_ensure's pieces tail posts
 // the safe-shape ensures through it; the PREFIX shape never posts (the handler refuses grain == 0 as well as the
 // builders documenting it: a cycle can move the device aliases and needs the pool's gate with the device quiet -
-// ARCH 2.3 - so it stays on the caller's thread).  The VMM hook is null until the engine hands the wiring its
-// maps: back/unback/remap jobs are then refused, not lost (the step's growth waits at the next compare, counted)
-// - the wiring is arena-only until then, as pregrow_wiring.hpp's own contract says.  A function-local static like
-// host_arena()'s: built on first use (every caller holds the pool's gate, which serialises construction), and
-// ~PregrowWiring drains and joins the worker at exit - after the serve loop has ended, so nothing posts again.
+// ARCH 2.3 - so it stays on the caller's thread).  The VMM hook is the engine's qsa_pregrow_vmm above: it
+// refuses back/unback/remap until the engine has a worker-safe VMM map act, so those jobs are refused, not
+// lost (the step's growth waits at the next compare, counted) - the wiring is arena-only until then, as
+// pregrow_wiring.hpp's own contract says.  A function-local static like host_arena()'s: built on first use -
+// p3-pregrow-wiring moves the first use to generate.cpp's serve setup (the thread exists for the whole serve;
+// generate.cpp's gate attaches to it there) - and ~PregrowWiring drains and joins the worker at exit, after
+// the serve loop has ended, so nothing posts again.
 saguaro::mem::PregrowWiring& pregrow_wiring() {
-    static saguaro::mem::PregrowWiring pw(host_arena(), {});   // null VMM hook: arena-only until the engine's maps land
+    static saguaro::mem::PregrowWiring pw(host_arena(), &qsa_pregrow_vmm);   // the engine's VMM hook (refuses until a worker-safe map act exists)
     return pw;
 }
 // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): the arena's registration for one state's elastic host
