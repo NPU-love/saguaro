@@ -244,7 +244,8 @@ class MetricsTracker:
             self.service.turns.add(turn_record.record(
                 time=arrived, end=end, source="server", model=self.service.model,
                 config=str(self.service.config_path) if getattr(self.service, "config_path", None) else None,
-                request=stat.id, conversation=getattr(conv, "id", None), slot=stat.slot, api=stat.api,
+                request=stat.id, conversation=getattr(conv, "id", None), slot=stat.slot,
+                mode=getattr(stat, "mode", None), tier=getattr(stat, "tier", None), api=stat.api,
                 prompt_tokens=len(ids), reused_tokens=reused, read_tokens=read_n, read_ms=read_ms,
                 queue_ms=turn_record.ms_between(arrived, took), restore_ms=stat.restore_ms,
                 first_token_ms=turn_record.ms_between(arrived, first),

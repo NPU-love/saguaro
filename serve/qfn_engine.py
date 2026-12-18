@@ -1301,21 +1301,9 @@ class StrataEngine:
         if asked and self.batch != asked:
             print(f"[saguaro] parallel requests: {asked} asked, the engine runs {self.batch or 'one at a time'} "
                   "(its log says why)", flush=True)
-        _bg = args[args.index("--batch-groups") + 1] if "--batch-groups" in args else "default"
-        # no `--batch-groups` (the default on a layer split) or `auto`: the engine picks the groups and says so
-        # (INFO batch_groups=G); a number is the group count asked for (1 = off)
-        groups = int(self.info.get("batch_groups") or 1) if _bg in ("auto", "default") else int(_bg)
-        groups = groups if self.batch and groups > 0 and self.batch % groups == 0 else 1
-        gs = self.batch // groups if self.batch else 0
-        # slots in the order that spreads requests over the pipeline's groups first: 0, gs, 2gs, .., 1, gs+1, ..
-        self.slot_order = [g * gs + t for t in range(gs) for g in range(groups)]
-        self.slot_group = [b // gs if gs else 0 for b in range(self.batch)]   # each slot's pipeline group
-        self.slot_groups = groups
-        # pipelined groups (the engine says how many it runs: INFO batch_groups; older engines: the args).  A pipelined
-        # group's window spans its slots up to its last busy one, and the engine keeps no pipelined slot as a
-        # conversation cache - see pick_slot
-        groups_run = int(self.info.get("batch_groups") or groups)
-        self.slot_gs = gs if groups > 1 and groups_run > 1 else 0
+        # PLAN-p5-conv-identity item 5 (D-003): the driver's slot tables (slot_order, slot_group, slot_groups,
+        # slot_gs) are gone with pick_slot - the engine places each request at its BGEN intake and answers BPLACE,
+        # and the groups are the engine's own (the INFO batch_groups word its placement validates)
         self.slot_q = [queue.Queue() for _ in range(self.batch)]
         # SAGUARO_SLOT_ADMIT (INFO slot_admit=1): an admission's prompt is read into its slot beside the decoding slots;
         # the engine answers BGEN with `BQ <slot> 1` and the rest comes on the slot's own lines (see generate_batched)
@@ -1324,9 +1312,6 @@ class StrataEngine:
         # cancel carries kept=<n> - the driver books it, the same prompt's next BGEN continues there, and the shared
         # server may therefore let its read preemption cut batch reads too (QfnEngine.keeps_stopped_batch_read)
         self.slot_keepread = bool(self.batch) and str(self.info.get("slot_keepread") or "") == "1"
-        # INFO slot_keep=1 (SAGUARO_PIPED_MTP: a window holds live slots only): an idle slot keeps its conversation, so
-        # pick_slot chooses by what the slots hold, as without pipelined groups
-        self.slot_keep = bool(self.batch) and str(self.info.get("slot_keep") or "") == "1"
         self.slot_busy = [False] * self.batch
         # #1603: who owns a busy flag.  slot_claims: slots a request of this server picked or reserved and has not
         # given back; slot_releasing: slots handed to the background BDONE wait.  A busy slot in neither has no owner
@@ -1339,8 +1324,9 @@ class StrataEngine:
         self.slot_kept: dict[int, tuple[int, float]] = {}
         self._next_pass = threading.local()
         self._orphan_seen: dict[int, float] = {}
-        # what each slot's sessions hold (prompt + every token a window fed), so a conversation's next turn goes to
-        # the slot that has its start (the engine checks it again); when the slot was last used
+        # what each slot's sessions hold (prompt + every token a window fed) - the Monitor's held figure and the
+        # context panel's; routing a conversation's next turn to the slot that has its start is the engine's now
+        # (PLAN-p5-conv-identity: its table matches the conversation, its placement serves it)
         self.slot_held: list[list[int]] = [[] for _ in range(self.batch)]
         # PLAN-port-conv-reuse: the last turns this engine answered, by their tokens (TurnReuse).  Carried across a
         # restart's __init__ so its hits/missed figures span the server's life rather than one engine process's, but
@@ -1350,7 +1336,6 @@ class StrataEngine:
         if "turn_reuse" not in self.__dict__:
             self.turn_reuse = TurnReuse()
         self.turn_reuse.forget()
-        self.slot_used = [0.0] * self.batch
         self.slot_live: list[dict | None] = [None] * self.batch   # /metrics: the request in each slot
         # PLAN-context-panel-held: which conversation each slot holds (the server's conversation id, the request's
         # own `_conv_id` sampling key).  A slot's figure is the engine's to give back: BIDLE empties slot_held and
@@ -1362,6 +1347,13 @@ class StrataEngine:
         # The session keeps the conversation until another one takes the home (or the process ends), so the last
         # request's conversation is what the main context holds now
         self.main_conv = None
+        # PLAN-p5-conv-identity item 5 (D-003): the engine places each request - BPLACE <slot> <mode> <tier>
+        # [conv=<id>] answers its BGEN on the control lines, and _control's BPLACE branch books the request's
+        # per-slot figures over what generate_batched stashed here before the send (_adm_live / _adm_conv).  The
+        # control lines serialize the admission window, so one request is in this trio at a time.
+        self._bplace = None
+        self._adm_live = None
+        self._adm_conv = None
         # #1012: the admission state belongs to the server, not to one engine process.  restart() runs this again
         # while requests still wait on it (they hold these very objects), so it is made once and kept: new ones
         # would leave the waiters on a lock and a condition nobody notifies, with their counts missing from the
@@ -2131,6 +2123,16 @@ class StrataEngine:
         if isinstance(rk, int) and not isinstance(rk, bool) and ranks.RANK_MIN <= rk <= ranks.RANK_MAX \
                 and rk != ranks.RANK_DEFAULT:
             keys += f" rank={rk}"
+        # PLAN-p5-conv-identity item 5 (LIFE-I5): the conversation's key and the open reply's generation tail - the
+        # engine matches the conversation by the prompt's start and answers the placement (BPLACE) with its mode;
+        # the id is a lookup hint and a display key only, never the match.  gt= is the tail the conversation's key
+        # is the prompt minus (the server's _gen_tail).  Absent: an anonymous request, no tail.
+        cid = sampling.get("_conv_id")
+        if isinstance(cid, int) and not isinstance(cid, bool) and cid > 0:
+            keys += f" conv={cid}"
+        gt = sampling.get("_gen_tail")
+        if isinstance(gt, int) and not isinstance(gt, bool) and gt > 0:
+            keys += f" gt={gt}"
         return (keys + turbo_live.turbo_keys(sampling) + StrataEngine.projection_key(sampling) +
                 bias_api.engine_key(sampling.get("logit_bias")))
 
@@ -2227,6 +2229,11 @@ class StrataEngine:
                 if line.split()[2:3] == ["1"]:
                     self._ctl_result = ("queued", True)
                     return
+            elif line.startswith("BPLACE "):             # PLAN-p5-conv-identity item 5 (LIFE-I6): the engine placed
+                #  this request - the booking rides _book_bplace_line, shared with _drain_control: a consumer that
+                #  left before this line was read rides the finally's drain, and the booking must not depend on
+                #  who read the line
+                self._book_bplace_line(line)
             elif line.startswith("YIELDED "):            # the read gave way (BYIELD): <slot> <tokens read>
                 f = line.split()
                 if len(f) >= 3 and f[1].lstrip("-").isdigit() and f[2].isdigit():
@@ -2239,6 +2246,58 @@ class StrataEngine:
         """The finish field of the DONE line the control lines read last (None: none since it was cleared)."""
         f = (getattr(self, "_last_done", None) or "").split()
         return f[5] if len(f) > 5 else None
+
+    def _book_bplace_line(self, line: str) -> None:
+        """PLAN-p5-conv-identity item 5 (LIFE-I6): book the engine's placement answer - `BPLACE <slot> <mode>
+        <tier> [conv=<id>]`, the row, the mode, the tier and the conversation id.  The driver no longer picks
+        (D-003): the request's per-slot bookkeeping keys off this line, over what generate_batched stashed
+        before the send (_adm_live / _adm_conv); the reused tokens ride the lines that report the read
+        (RESUME, BRA's reused=, BDONE).  Shared by _control (the request reads its own line) and
+        _drain_control (the consumer left early and the finally's drain reads the line this request's BGEN
+        earned): the booking must not depend on who read the line - a BPLACE the drain consumes still stamps
+        live["slot"] and claims the row, so generate_batched's finally recovers the slot from the live record,
+        rides the BADM-1 path, and _release_slot_when_done collects the placed slot's queue to its BDONE (the
+        orphan's lines never answer to the next request the engine places on that slot)."""
+        f = line.split()
+        try:
+            sl, mode, tier = int(f[1]), f[2], f[3]
+        except (IndexError, ValueError):
+            return                                  # not a placement: nothing is booked
+        place = {"slot": sl, "mode": mode, "tier": tier}
+        if len(f) >= 5 and f[4].startswith("conv="):
+            try:
+                place["conv"] = int(f[4][5:])
+            except ValueError:
+                pass
+        self._bplace = place
+        if 0 <= sl < len(self.slot_busy):
+            with self.slot_cv:
+                self.slot_busy[sl] = True           # the engine's word: from this line the request owns the slot
+                self.slot_claims.add(sl)
+            live = getattr(self, "_adm_live", None)
+            if live is not None:
+                live["slot"] = sl
+                live["mode"], live["tier"] = mode, tier   # the placement's mode and tier on this request's own
+                #  record: the turn record's (serve/server.py's _admission_wait override's on_turn) reads them
+                #  from here - the shared _bplace can be reset and answered over by a concurrent request once
+                #  generate_batched has released the ctl lock (REVIEW-RESULT F2)
+                self.slot_live[sl] = live
+            conv = getattr(self, "_adm_conv", None)
+            self.slot_conv[sl] = conv               # PLAN-context-panel-held: from this prompt on, the slot
+            #  holds this conversation - a read that gives way here keeps its part under THIS
+            #  conversation's name, never the slot's previous holder's.  Unconditionally, as the base
+            #  stamped: an anonymous admission (conv None) stamps None over what the slot held before,
+            #  so holds_conversation (slot_conv read together with slot_held) never claims the slot
+            #  still holds the previous conversation (REVIEW-RESULT F3)
+            self.slot_kept.pop(sl, None)
+            self.slot_held[sl] = []                 # the admission overwrites what the slot held
+            # (no drain of the slot's queue here: the queue's lines always end at a terminal line its
+            #  consumer reads - BDONE, or BRA 0 - and a consumer that left early rides
+            #  _release_slot_when_done, whose background wait collects the tail to that BDONE.  A drain
+            #  at this line would race the pump and eat the PREVIOUS request's unread lines - the
+            #  engine may place this request on the slot the moment its BDONE is out, before this
+            #  driver thread has read it.)
+            logctx.set_slot(sl)
 
     def _drain_control(self, until: str, timeout: float = 300.0, born: int | None = None, collect: list | None = None):
         """After a consumer left early: read the control lines up to the next `until` line (DONE or BADM) so the next
@@ -2258,6 +2317,13 @@ class StrataEngine:
                 return None
             if collect is not None and line.startswith("T "):
                 collect.append(int(line[2:]))
+            if line.startswith("BPLACE "):          # the placement this request's BGEN earned, booked exactly as
+                #  _control would book it: the consumer that left before reading it (suspended on a heartbeat
+                #  yield; the window is wide with slot admission off - the BGEN waits behind the in-flight
+                #  old-way request) would otherwise leave the placed slot's queue stale - live["slot"] and the
+                #  claim ride the line here, the finally's recovery hands the row back, and the BADM-1 path's
+                #  _release_slot_when_done collects the orphan's lines to its BDONE
+                self._book_bplace_line(line)
             if line.startswith("DONE"):
                 self._parse_done(line)
             if line.startswith(until) or line.startswith("ERR"):
@@ -2341,7 +2407,7 @@ class StrataEngine:
                     tail = []                       # SAGUARO_SLOT_ADMIT: an admission that never started
                     if line.startswith("BRA "):     # G10: `BRA <slot> 0 cancel kept=<n>`: the read stopped part-way and
                         for x in line.split()[4:]:  #  kept its part in the slot - that part is what it holds now, and
-                            if x.startswith("kept="):    #  pick_slot routes the same prompt's next BGEN back to it
+                            if x.startswith("kept="):    #  the engine's placement routes the same prompt's next BGEN back
                                 try:
                                     kept_read[0] = max(0, int(x[5:]))
                                 except ValueError:
@@ -2562,8 +2628,10 @@ class StrataEngine:
             return any(e[0] * 2 <= plen for e in self.wait_lens if going_on(e))
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None):
-        """--batch.  Every request goes to a slot from its first token (PLAN-solo-mode-flag): BGEN into a free slot
-        (the one holding the prompt's start, else empty, else least recent), then the slot's own BT lines until
+        """--batch.  Every request goes to a slot from its first token (PLAN-solo-mode-flag): a BGEN that names no
+        slot - the engine places it (PLAN-p5-conv-identity item 5, D-003: it answers BPLACE <slot> <mode> <tier>
+        [conv=<id>], and a BGEN it cannot place is answered ERR BGEN:, which this request takes as a wait for
+        capacity, never a refusal), then the slot's own BT lines until
         BDONE.  A slot left alone decodes at solo speed in place, on its own sessions, so there is no solo-vs-slot split and no copy between the two homes
         either way.  PLAN-solo-loop-removal step 4: the main context's solo leg is gone with the engine's decode
         loop - an admission a slot could not hold (BADM 0 ram / solo) waits for a running request to end, or for
@@ -2596,6 +2664,9 @@ class StrataEngine:
         holding, born = True, self.gen                  # (the engine it now has the control lines of)
         btrace("ctl acquired")
         slot, gen0, reserved = None, None, None
+        live = None                     # this request's slot_live record: the BPLACE branch stamps live["slot"] with
+        #  the row the engine placed, so the finally can give a claim back even when the consumer left before
+        #  generate_batched read _bplace (the local `slot` is assigned only after _control returns)
         phase = "none"            # (admit -> queued -> slot)
         stop_sent = False
         yields, refused = 0, 0
@@ -2616,9 +2687,13 @@ class StrataEngine:
                 direct = False      # SAGUARO_SLOT_ADMIT: this admission was read beside the slots
                 while True:
                     if slot is None:
-                        # a free slot (they free themselves at BDONE, which needs no control lines): the one that holds
-                        # the start of this prompt (its conversation's last turn), else the one used longest ago.
-                        # With none free the control lines are given back while waiting: a slot can be held by a read
+                        # PLAN-p5-conv-identity item 5 (D-003, SCHED-3): the engine places - this request's BGEN
+                        # names no slot and the driver no longer picks a row (pick_slot is gone).  What the driver
+                        # waits for here is room only: a slot the engine can place into.  The busy mirror is the
+                        # engine's own word (BPLACE claims it, the release paths give it back), so "some slot looks
+                        # free" is the capacity signal; the engine has the last say - a BGEN it cannot place is
+                        # answered ERR BGEN: below, and this request waits for a slot to free and tries again.
+                        # With no room the control lines are given back while waiting: a slot can be held by a read
                         # that gave way (BYIELD) and needs them to go on, so waiting with them is a deadlock - long,
                         # long, short at 0.25 s steps under parallel: 2 (ENGINE_REVIEW finding 1, reproduced in 0.1.41).
                         while True:
@@ -2629,15 +2704,8 @@ class StrataEngine:
                                 # PLAN-room-wait-bound: an elder waits for room and this request is not it - a
                                 #  request that has not started waits behind the elder, even with a slot free
                                 behind = bool(self.room_elders) and cancel not in self.room_elders
-                                slot = None if behind else self.pick_slot(prompt)
-                                if slot is not None:
-                                    self.slot_busy[slot] = True
-                                    self.slot_claims.add(slot)
-                                    self.slot_conv[slot] = (sampling or {}).get("_conv_id")   # PLAN-context-panel-held:
-                                    #  from the taking on, the slot is this request's - a read that gives way here keeps
-                                    #  its part under THIS conversation's name, never the slot's previous holder's
-                                    self.slot_kept.pop(slot, None)
-                                    logctx.set_slot(slot)
+                                room = any(not self.slot_busy[b] for b in range(self.batch))
+                                if not behind and room:
                                     if admit_wait:
                                         admit_wait = False
                                         self.admitting = max(0, self.admitting - 1)
@@ -2649,7 +2717,8 @@ class StrataEngine:
                                 self.ctl.release()
                                 holding = False
                             with self.slot_cv:
-                                if self.pick_slot(prompt) is None:
+                                room = any(not self.slot_busy[b] for b in range(self.batch))
+                                if not room:
                                     if (ENGINE_STALL_S or 0) > 0 and time.monotonic() - admit_since >= ENGINE_STALL_S:
                                         # the stall check of #1317 only watches a request on the control lines; one
                                         # waiting here is covered by looking for a slot nobody owns, and by saying so
@@ -2660,7 +2729,7 @@ class StrataEngine:
                                                   f"for a free slot (busy: {busy}, in use: {sorted(self.slot_claims)}, "
                                                   f"ending: {sorted(self.slot_releasing)}) (issue #1603)", flush=True)
                                     self._reap_orphan_slots()
-                                if self.pick_slot(prompt) is None or behind:
+                                if not room or behind:
                                     wait_remaining = deadline - time.monotonic() if deadline is not None else 1.0
                                     self.slot_cv.wait(timeout=min(1.0, max(0, wait_remaining)))
                             if cancel.is_set():
@@ -2670,7 +2739,7 @@ class StrataEngine:
                                 if not ok:
                                     return
                                 holding, born = True, self.gen
-                    if self._yielded is not None:           # it gave way: the others waiting then go first
+                    if slot is not None and self._yielded is not None:   # it gave way: the others waiting then go first
                         self.slot_held[slot] = list(prompt[:self._yielded[1]])
                         self._yielded = None
                         yields += 1
@@ -2682,38 +2751,39 @@ class StrataEngine:
                         if not ok:
                             return
                         holding, born = True, self.gen                  # (the engine it now has the control lines of)
-                    while not self.slot_q[slot].empty():
-                        self.slot_q[slot].get_nowait()
-                    head = f"BGENI {slot} {left}{keys} {embeddings}" if embeddings else f"BGEN {slot} {left}{keys}"
-                    live = {"slot": slot, "request_id": getattr(cancel, "_strata_request_id", None),
+                    # PLAN-p5-conv-identity item 5 (D-003): the request names no slot - the engine places it and
+                    # answers BPLACE <slot> <mode> <tier> [conv=<id>] on the control lines.  The per-slot bookkeeping
+                    # (slot_busy / claims, slot_live, slot_conv, the stale queue drain, slot_held) rides that line,
+                    # in _control's BPLACE branch over what this request stashes below; the reused figure rides the
+                    # lines that report the read (RESUME, BRA's reused=, BDONE) - the driver's G10 booking of it is
+                    # gone with the routing that needed it.
+                    head = f"BGENI {left}{keys} {embeddings}" if embeddings else f"BGEN {left}{keys}"
+                    live = {"slot": None, "request_id": getattr(cancel, "_strata_request_id", None),
                             "state": "reading", "prompt_tokens": len(prompt), "prompt_read": 0, "generated": 0,
                             "started": time.time(), "first_token": None}
                     deadline = getattr(cancel, "_strata_queue_deadline", None)
                     if deadline is not None and time.monotonic() >= deadline:
                         raise QueueWaitExpired("the inference queue wait deadline expired; retry later")
-                    self.slot_live[slot] = live
                     self._last_done = None                  # (#879: this admission's DONE decides below)
-                    held_start = self._held_prefix(slot, prompt)   # G10: a read the last pass kept in this slot
-                    if held_start:                                 #  (BRA 0 cancel kept=<n>): the engine reads on from
-                        self.reused = held_start                   #  there - the RESUME figure the continue line wants
-                    self.slot_conv[slot] = (sampling or {}).get("_conv_id")   # PLAN-context-panel-held: from this prompt on,
-                    self._send(f"{head} {','.join(str(int(t)) for t in prompt)}")   #  the slot holds this conversation
+                    self._bplace = None                     # (this send's answer; an ERR BGEN: leaves it None)
+                    self._adm_live, self._adm_conv = live, (sampling or {}).get("_conv_id")
+                    self._send(f"{head} {','.join(str(int(t)) for t in prompt)}")
                     if deadline is not None:
                         cancel._strata_queue_deadline = None
                     started = getattr(cancel, "_strata_queue_started", None)
                     if started is not None:
                         started()
-                    self.slot_held[slot] = []               # the admission overwrites what the slot held
                     phase = "admit"
                     self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
                     self._ctl_erred = False
                     asked = False
 
-                    def ask():        # as give_way above, for the slot this admission reads into
-                        nonlocal asked
-                        if (not asked and not embeddings and yields < self.YIELDS_MAX and
+                    def ask():        # as give_way above, for the slot this admission reads into (the engine's -
+                        nonlocal asked   # BPLACE's; a read only gives way once it has started, so none yet: no BYIELD)
+                        sl = slot if slot is not None else (self._bplace["slot"] if self._bplace else None)
+                        if (not asked and sl is not None and not embeddings and yields < self.YIELDS_MAX and
                                 self._shorter_waiting(len(prompt))):
-                            self._send(f"BYIELD {slot}")
+                            self._send(f"BYIELD {sl}")
                             asked = True
 
                     def note_progress():
@@ -2731,24 +2801,43 @@ class StrataEngine:
                                 note_progress()
                                 yield None
                     except ValueError as e:
-                        # #1994: the engine says this slot is not free (its view and ours differ for a moment, or a
-                        # slot it still holds).  That is not the request's fault and nothing was read: park the slot
-                        # for a moment (busy here too), and wait for another one - never a 400 for the conversation.
+                        # #1994 / PLAN-p5-conv-identity item 5 (SCHED-3): the engine answered ERR BGEN: - it has no
+                        # free slot for this request (its BGEN names no row, D-003: the refusal is the engine's
+                        # capacity speaking), or the line was malformed.  That is not the request's fault and nothing
+                        # was read: wait for a slot to free at the loop head and try again - never a 400 for the
+                        # conversation.
                         if not (self._ctl_erred and str(e).startswith("BGEN:") and left >= 1 and not cancel.is_set()):
                             raise
                         refused += 1
-                        print(f"[saguaro] parallel: the engine refused slot {slot} ({e}); trying another slot "
+                        print(f"[saguaro] parallel: the engine has no free slot ({e}); waiting for one to free "
                               f"({refused}/{self.BGEN_REFUSALS_MAX}) (issue #1994)", flush=True)
                         if refused > self.BGEN_REFUSALS_MAX:
                             raise GpuBusy("the engine's batch slots are not free right now; try again in a moment",
                                       retry_after=5) from e
-                        self.slot_live[slot] = None
-                        self.slot_held[slot] = []
+                        if slot is not None:   # a previous attempt's slot: its bookkeeping goes back (the engine
+                            #  places now - there is no slot to park, and the loop head waits for room)
+                            self.slot_live[slot] = None
+                            self.slot_held[slot] = []
+                            with self.slot_cv:
+                                self.slot_busy[slot] = False
+                                self.slot_claims.discard(slot)
+                                self.slot_cv.notify_all()
                         phase = "none"
                         self._ctl_erred = False
-                        self._park_slot(slot)
                         slot = None
                         continue
+                    if self._bplace is None:
+                        raise EngineDied("the engine answered a BGEN without a BPLACE: it places no request "
+                                         "(PLAN-p5-conv-identity needs the engine's BGEN intake)")
+                    slot = self._bplace["slot"]
+                    if not 0 <= slot < len(self.slot_busy):
+                        # the booking side ignores a row outside the batch (_book_bplace_line books only
+                        #  0 <= sl < len(slot_busy)); the use side taking the row as given would IndexError the
+                        #  request thread instead of a clean EngineDied - the two guards agree (REVIEW-RESULT
+                        #  F4).  The engine cannot emit one (it places only its own rows); the finally's drain
+                        #  still reads this admission's control lines to its BADM, leaving the channel clean
+                        raise EngineDied(f"the engine placed this request on slot {slot}, which this engine "
+                                         f"does not have (it has {len(self.slot_busy)})")
                     if self._ctl_result and self._ctl_result[0] == "queued":
                         # SAGUARO_SLOT_ADMIT: the engine reads this prompt into the slot beside the decoding slots and
                         # answers on the slot's lines; the control lines are the next request's meanwhile
@@ -2914,6 +3003,9 @@ class StrataEngine:
                         phase = "slot"
             except EngineDied:
                 pass
+            if slot is None and live is not None and live.get("slot") is not None:
+                slot = live["slot"]     # the engine placed this request (BPLACE claimed the slot) but _control had
+                #  not returned yet: the consumer left mid-admission.  The claim must be given back below.
             bdone_in = False
             if phase == "slot" and slot is not None and out and out[-1] in EOS_IDS and self.gen == born:
                 bd = self._bdone_after_eos(slot)            # (#1869) the slot's figures, not the admission's
@@ -2936,7 +3028,6 @@ class StrataEngine:
                     self.slot_cv.notify_all()
             if slot is not None:
                 self.slot_live[slot] = None
-                self.slot_used[slot] = time.time()
                 if getattr(self._next_pass, "on", False):
                     self._next_pass.on = False
                     with self.slot_cv:
@@ -2956,8 +3047,9 @@ class StrataEngine:
                     stream = (list(prompt) + out[gen0:] if phase == "slot" and gen0 is not None and len(out) > gen0
                               else list(prompt) if phase == "queued" and self.slot_keepread else None)
                     # G10: a read the priority preemption cut (or a client that left mid-read): wait briefly for its
-                    #  BRA 0 kept=<n> here - the cut request re-queues behind the one it stepped aside for and comes
-                    #  back through pick_slot, which must find the slot free AND booked with what the read kept.
+                    # BRA 0 kept=<n> here - the cut request re-queues behind the one it stepped aside for and comes
+                    # back; the engine's placement routes the same prompt to the slot that holds what the read kept
+                    # (PLAN-p5-conv-identity: its table matches the conversation, its held streams serve it).
                     t_wait = time.monotonic()
                     after = self._release_slot_when_done(
                         slot, stream,
@@ -3137,92 +3229,10 @@ class StrataEngine:
             elif line.startswith("BRE "):
                 raise engine_refusal(" ".join(f[2:]) or "the engine refused the admission")
 
-    slot_groups = 1         # --batch-groups (set when the engine starts)
-    SLOT_PREFIX_MIN = 512   # a held prefix shorter than this is not worth unbalancing the pipeline's groups
-    TURN_ID = 248045        # <|im_start|>: the engine's default --turn-token (its turn checkpoint sits at the last one)
-
-    def _held_prefix(self, b: int, prompt: list[int]) -> int:
-        # what of `prompt` the slot's cache serves: the slot's whole held stream (the prompt and what it decoded)
-        # when this prompt continues it, else its turn checkpoint - the engine takes one at the last <|im_start|> of
-        # a prompt (the next request of the chat renders the history again, but not the reply it decoded or the
-        # assistant header), so a prompt that agrees with the held tokens up to there is that chat's next turn
-        # too (#2518: it was only found by the engine's own source search, after pick_slot had sent it to another
-        # slot and the request in that slot had overwritten the chat whose cache the next one needed)
-        return self._held_of(self.slot_held[b], prompt)
-
-    def _held_of(self, h: list[int], prompt: list[int]) -> int:
-        """The rule of _held_prefix for any held token list (a slot's, or the main context's)."""
-        if not h:
-            return 0
-        if len(h) < len(prompt) and prompt[:len(h)] == h:
-            return len(h)
-        k = len(h) - 1 - h[::-1].index(self.TURN_ID) if self.TURN_ID in h else 0
-        return k if 0 < k < len(prompt) and prompt[:k] == h[:k] else 0
-
-    EDIT_KEEPS = 0.75       # an edited chat shares at least this much of what its slot holds; two chats that share only a
-    #                         long system prompt and tools stay below it and do not take each other's slots
-
-    def _edited_prefix(self, b: int, prompt: list[int]) -> int:
-        """How many tokens `prompt` shares with the slot's chat when it is that chat edited or asked again, else 0."""
-        h = self.slot_held[b]
-        lo, hi = int(self.EDIT_KEEPS * len(h)), min(len(h), len(prompt))
-        if lo < self.SLOT_PREFIX_MIN or lo > hi or h[:lo] != prompt[:lo]:
-            return 0
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if h[lo:mid] == prompt[lo:mid]:
-                lo = mid
-            else:
-                hi = mid - 1
-        return lo
-
-    def pick_slot(self, prompt: list[int]) -> int | None:
-        """A free slot for `prompt` (the caller holds slot_cv): the one whose held tokens are the longest start of the
-        prompt (the engine then reads only the rest), else an empty one, else the one used longest ago - so the
-        conversations other slots hold stay for their next turns.  None: every slot is busy."""
-        free = [b for b in self.slot_order if not self.slot_busy[b]]
-        me, now = threading.get_ident(), time.monotonic()
-        kept = {b: k for b, k in getattr(self, "slot_kept", {}).items() if k[1] > now}
-        mine = [b for b in free if b in kept and kept[b][0] == me]
-        if mine:                                     # this request's next pass: its own slot
-            return mine[0]
-        free = [b for b in free if b not in kept]    # another request's next pass is coming for these
-        if not free:
-            return None
-        gs = getattr(self, "slot_gs", 0)
-        if gs > 1 and not getattr(self, "slot_keep", False):
-            # pipelined groups of several slots: the engine keeps no idle slot below a busy one as a conversation cache
-            # (its pad row writes the slot), so nothing is worth keeping free for a next turn.  A group's window spans
-            # its slots up to its last busy one, so first fill a hole below a busy slot of the same group (it costs no
-            # extra row), then follow the spreading order
-            # (reported on #793: least-recently-used picks left leading holes, [_ B], that cost a whole row each)
-            def fills_hole(b):
-                g0 = b - b % gs
-                return any(self.slot_busy[x] for x in range(b + 1, g0 + gs))
-            if getattr(self, "slot_admit", False):
-                # SAGUARO_SLOT_ADMIT: a hole's group would wait for the slot's whole read (its window writes the slot):
-                # a slot above the busy ones of its group first
-                return min(free, key=lambda b: (fills_hole(b), self.slot_order.index(b)))
-            return min(free, key=lambda b: (not fills_hole(b), self.slot_order.index(b)))
-        held_prefix = lambda b: self._held_prefix(b, prompt)   # noqa: E731 (the longest start of the prompt)
-        best = max(free, key=held_prefix)
-        # without --batch-groups a held prefix of any length is taken, as before
-        if held_prefix(best) >= (self.SLOT_PREFIX_MIN if self.slot_groups > 1 else 1):
-            return best
-        # with --batch-groups: the group with the fewest busy slots first, so the requests spread over the
-        # pipeline's stages (two requests in one group leave the other stage idle); then empty, then least recent
-        busy_in = {}
-        for b in range(self.batch):
-            if self.slot_busy[b]:
-                busy_in[self.slot_group[b]] = busy_in.get(self.slot_group[b], 0) + 1
-        busy = lambda b: busy_in.get(self.slot_group[b], 0) if self.slot_groups > 1 else 0   # noqa: E731
-        # an edited chat goes on in its own slot, from that slot's own checkpoints (elsewhere they are copied first and
-        # the slot's memory is taken a second time) - unless its group is busier than another one
-        least = min(busy(b) for b in free)
-        edited = max((b for b in free if busy(b) == least), key=lambda b: self._edited_prefix(b, prompt))
-        if self._edited_prefix(edited, prompt) > 0:
-            return edited
-        return min(free, key=lambda b: (busy(b), bool(self.slot_held[b]), self.slot_used[b]))
+    # PLAN-p5-conv-identity item 5 (D-003): pick_slot and its helpers (_held_prefix, _held_of, _edited_prefix,
+    # SLOT_PREFIX_MIN, EDIT_KEEPS, TURN_ID) are gone - the engine places each request at its BGEN intake
+    # (conv_identity.hpp's decide(), generate.cpp's conv_place) and answers BPLACE; what a slot's held stream
+    # serves is the engine's figure to report (BRA's reused=, RESUME, BDONE), not the driver's to book.
 
     def slots_view(self) -> list[dict]:
         """/metrics: each batch slot - idle (with the tokens it holds for a next turn), reading or decoding."""

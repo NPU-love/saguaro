@@ -194,7 +194,7 @@ last 1000 turns in memory (oldest dropped first); a restart starts empty. The an
 {"schema": 1, "now": 1796484042.5, "kept": 1000, "count": 1, "file": null,
  "turns": [{"schema": 1, "time": 1796484040.166, "end": 1796484042.170, "source": "server",
             "model": "qwen4-35b-a3b", "config": "/opt/llm/saguaro/configs/qwen4.json", "label": null,
-            "request": 17, "conversation": 4, "slot": 1, "api": "openai",
+            "request": 17, "conversation": 4, "slot": 1, "mode": "continue", "tier": "slot", "api": "openai",
             "prompt_tokens": 8192, "reused_tokens": 2048, "read_tokens": 6144, "read_ms": 6012.4,
             "queue_ms": 2.3, "restore_ms": 150.0, "first_token_ms": 6170.9,
             "generated_tokens": 256, "write_ms": 4650.2, "engine_generated": 256, "engine_write_ms": 4641.0,
@@ -214,6 +214,7 @@ seconds (`time`, `end`) or milliseconds (`*_ms`).
 | `label` | `--bench` only: which measurement (`decode 1`, `prompt 8K #2`, `parallel 2 #1` ...) |
 | `request` / `conversation` | the server's request number and the Monitor's conversation id |
 | `slot` | the batch slot the turn was admitted to (Qwen3.8-Flash-Next / Qwen4 `parallel`); `null`: none |
+| `mode` / `tier` | the engine's placement report for the turn (Qwen4's `BPLACE` line, PLAN-p5-conv-identity item 5): `mode` is the conversation's - `continue` (the prompt continues the state the slot holds), `branch` (it diverges within it) or `new` (it continues nothing); `tier` is where the reused prefix came from as the placement saw it at intake - `slot` (the row's own held state served the prompt's start) or `none` (a fresh read). Both `null` for an engine that reports no placement |
 | `api` | the request's dialect as the server marks it: `openai` (the `/v1` routes and the Ollama `/api` chat), `anthropic` (`/v1/messages`) or `web` (the app's own page); `null` when none was marked |
 | `prompt_tokens` | the prompt's tokens |
 | `reused_tokens` | the part the engine already held (the conversation cache, a saved conversation) |

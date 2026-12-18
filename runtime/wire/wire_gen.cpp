@@ -490,6 +490,12 @@ std::vector<uint8_t> encode_gen_impl(const Gen& m) {
         o.obj.push_back(std::pair<std::string, Json>{"sampling", ko});
         }
     }
+    if (m.conv) {
+        o.obj.push_back(std::pair<std::string, Json>{"conv", jmk_i((int64_t) *m.conv)});
+    }
+    if (m.gt) {
+        o.obj.push_back(std::pair<std::string, Json>{"gt", jmk_i((int64_t) *m.gt)});
+    }
     {
         for (const int32_t x : m.tokens) put_i32(payload, x);
         o.obj.push_back(std::pair<std::string, Json>{"bin", jmk_i((int64_t) payload.size())});
@@ -523,6 +529,20 @@ Gen decode_gen_impl(const std::vector<uint8_t>& frame) {
         }
     }
     {
+        const Json* p = jget(o, "conv");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.conv = jnum(v, "conv");
+        }
+    }
+    {
+        const Json* p = jget(o, "gt");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.gt = jnum(v, "gt");
+        }
+    }
+    {
         const Json* bin = jget(o, "bin");
         if (bin != nullptr && jnum(*bin, "bin") != (int64_t) h.payload.size())
             throw wire_error("gen.bin: the header's bin does not match the payload");
@@ -550,6 +570,12 @@ std::vector<uint8_t> encode_geni_impl(const Geni& m) {
         for (const auto& [k, v] : *m.sampling) ko.obj.push_back(std::pair<std::string, Json>{k, jval_out(v)});
         o.obj.push_back(std::pair<std::string, Json>{"sampling", ko});
         }
+    }
+    if (m.conv) {
+        o.obj.push_back(std::pair<std::string, Json>{"conv", jmk_i((int64_t) *m.conv)});
+    }
+    if (m.gt) {
+        o.obj.push_back(std::pair<std::string, Json>{"gt", jmk_i((int64_t) *m.gt)});
     }
     {
         for (const int32_t x : m.tokens) put_i32(payload, x);
@@ -590,6 +616,20 @@ Geni decode_geni_impl(const std::vector<uint8_t>& frame) {
         }
     }
     {
+        const Json* p = jget(o, "conv");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.conv = jnum(v, "conv");
+        }
+    }
+    {
+        const Json* p = jget(o, "gt");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.gt = jnum(v, "gt");
+        }
+    }
+    {
         const Json* bin = jget(o, "bin");
         if (bin != nullptr && jnum(*bin, "bin") != (int64_t) h.payload.size())
             throw wire_error("geni.bin: the header's bin does not match the payload");
@@ -606,7 +646,9 @@ Geni decode_geni_impl(const std::vector<uint8_t>& frame) {
 std::vector<uint8_t> encode_bgen_impl(const Bgen& m) {
     Json o = jmk_obj();
     std::vector<uint8_t> payload;
-        o.obj.push_back(std::pair<std::string, Json>{"slot", jmk_i((int64_t) m.slot)});
+    if (m.slot) {
+        o.obj.push_back(std::pair<std::string, Json>{"slot", jmk_i((int64_t) *m.slot)});
+    }
         o.obj.push_back(std::pair<std::string, Json>{"max_new", jmk_i((int64_t) m.max_new)});
     if (m.rank) {
         o.obj.push_back(std::pair<std::string, Json>{"rank", jmk_i((int64_t) *m.rank)});
@@ -617,6 +659,12 @@ std::vector<uint8_t> encode_bgen_impl(const Bgen& m) {
         for (const auto& [k, v] : *m.sampling) ko.obj.push_back(std::pair<std::string, Json>{k, jval_out(v)});
         o.obj.push_back(std::pair<std::string, Json>{"sampling", ko});
         }
+    }
+    if (m.conv) {
+        o.obj.push_back(std::pair<std::string, Json>{"conv", jmk_i((int64_t) *m.conv)});
+    }
+    if (m.gt) {
+        o.obj.push_back(std::pair<std::string, Json>{"gt", jmk_i((int64_t) *m.gt)});
     }
     {
         for (const int32_t x : m.tokens) put_i32(payload, x);
@@ -632,9 +680,10 @@ Bgen decode_bgen_impl(const std::vector<uint8_t>& frame) {
     if (o.t != Json::T::Obj) throw wire_error("decode_bgen: the header is not an object");
     {
         const Json* p = jget(o, "slot");
-        if (p == nullptr) throw wire_error("bgen: missing field 'slot'");
-        const Json& v = *p;
-        m.slot = jnum(v, "slot");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.slot = jnum(v, "slot");
+        }
     }
     {
         const Json* p = jget(o, "max_new");
@@ -657,6 +706,20 @@ Bgen decode_bgen_impl(const std::vector<uint8_t>& frame) {
         }
     }
     {
+        const Json* p = jget(o, "conv");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.conv = jnum(v, "conv");
+        }
+    }
+    {
+        const Json* p = jget(o, "gt");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.gt = jnum(v, "gt");
+        }
+    }
+    {
         const Json* bin = jget(o, "bin");
         if (bin != nullptr && jnum(*bin, "bin") != (int64_t) h.payload.size())
             throw wire_error("bgen.bin: the header's bin does not match the payload");
@@ -673,7 +736,9 @@ Bgen decode_bgen_impl(const std::vector<uint8_t>& frame) {
 std::vector<uint8_t> encode_bgeni_impl(const Bgeni& m) {
     Json o = jmk_obj();
     std::vector<uint8_t> payload;
-        o.obj.push_back(std::pair<std::string, Json>{"slot", jmk_i((int64_t) m.slot)});
+    if (m.slot) {
+        o.obj.push_back(std::pair<std::string, Json>{"slot", jmk_i((int64_t) *m.slot)});
+    }
         o.obj.push_back(std::pair<std::string, Json>{"max_new", jmk_i((int64_t) m.max_new)});
     if (m.rank) {
         o.obj.push_back(std::pair<std::string, Json>{"rank", jmk_i((int64_t) *m.rank)});
@@ -685,6 +750,12 @@ std::vector<uint8_t> encode_bgeni_impl(const Bgeni& m) {
         for (const auto& [k, v] : *m.sampling) ko.obj.push_back(std::pair<std::string, Json>{k, jval_out(v)});
         o.obj.push_back(std::pair<std::string, Json>{"sampling", ko});
         }
+    }
+    if (m.conv) {
+        o.obj.push_back(std::pair<std::string, Json>{"conv", jmk_i((int64_t) *m.conv)});
+    }
+    if (m.gt) {
+        o.obj.push_back(std::pair<std::string, Json>{"gt", jmk_i((int64_t) *m.gt)});
     }
     {
         for (const int32_t x : m.tokens) put_i32(payload, x);
@@ -700,9 +771,10 @@ Bgeni decode_bgeni_impl(const std::vector<uint8_t>& frame) {
     if (o.t != Json::T::Obj) throw wire_error("decode_bgeni: the header is not an object");
     {
         const Json* p = jget(o, "slot");
-        if (p == nullptr) throw wire_error("bgeni: missing field 'slot'");
-        const Json& v = *p;
-        m.slot = jnum(v, "slot");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.slot = jnum(v, "slot");
+        }
     }
     {
         const Json* p = jget(o, "max_new");
@@ -728,6 +800,20 @@ Bgeni decode_bgeni_impl(const std::vector<uint8_t>& frame) {
         if (p != nullptr) {
             const Json& v = *p;
             m.sampling = [](const Json& v) { if (v.t != Json::T::Obj) throw wire_error("bgeni.sampling: not an object"); Kv r; for (const auto& [k, x] : v.obj) r.emplace(k, jval(x, k.c_str())); return r; }(v);
+        }
+    }
+    {
+        const Json* p = jget(o, "conv");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.conv = jnum(v, "conv");
+        }
+    }
+    {
+        const Json* p = jget(o, "gt");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.gt = jnum(v, "gt");
         }
     }
     {
@@ -2438,6 +2524,51 @@ Bwait decode_bwait_impl(const std::vector<uint8_t>& frame) {
     }
     return m;
 }
+// ---- bplace (kind 74, engine->server) ----
+std::vector<uint8_t> encode_bplace_impl(const Bplace& m) {
+    Json o = jmk_obj();
+    std::vector<uint8_t> payload;
+        o.obj.push_back(std::pair<std::string, Json>{"slot", jmk_i((int64_t) m.slot)});
+        o.obj.push_back(std::pair<std::string, Json>{"mode", jmk_s(m.mode)});
+        o.obj.push_back(std::pair<std::string, Json>{"tier", jmk_s(m.tier)});
+    if (m.conv) {
+        o.obj.push_back(std::pair<std::string, Json>{"conv", jmk_i((int64_t) *m.conv)});
+    }
+    return finish_frame(Bplace::msg_kind, dump(o), payload);
+}
+Bplace decode_bplace_impl(const std::vector<uint8_t>& frame) {
+    RawHeader h = split_frame(frame);
+    if (h.kind != Bplace::msg_kind) throw wire_error("decode_bplace: kind " + std::to_string(h.kind) + " is not bplace's");
+    Bplace m;
+    Json o = JsonParse(h.json).parse();
+    if (o.t != Json::T::Obj) throw wire_error("decode_bplace: the header is not an object");
+    {
+        const Json* p = jget(o, "slot");
+        if (p == nullptr) throw wire_error("bplace: missing field 'slot'");
+        const Json& v = *p;
+        m.slot = jnum(v, "slot");
+    }
+    {
+        const Json* p = jget(o, "mode");
+        if (p == nullptr) throw wire_error("bplace: missing field 'mode'");
+        const Json& v = *p;
+        m.mode = jstr(v, "mode");
+    }
+    {
+        const Json* p = jget(o, "tier");
+        if (p == nullptr) throw wire_error("bplace: missing field 'tier'");
+        const Json& v = *p;
+        m.tier = jstr(v, "tier");
+    }
+    {
+        const Json* p = jget(o, "conv");
+        if (p != nullptr) {
+            const Json& v = *p;
+            m.conv = jnum(v, "conv");
+        }
+    }
+    return m;
+}
 
 }   // namespace
 
@@ -2580,4 +2711,6 @@ std::vector<uint8_t> encode_resumed(const Resumed& m) { return encode_resumed_im
 Resumed decode_resumed(const std::vector<uint8_t>& frame) { return decode_resumed_impl(frame); }
 std::vector<uint8_t> encode_bwait(const Bwait& m) { return encode_bwait_impl(m); }
 Bwait decode_bwait(const std::vector<uint8_t>& frame) { return decode_bwait_impl(frame); }
+std::vector<uint8_t> encode_bplace(const Bplace& m) { return encode_bplace_impl(m); }
+Bplace decode_bplace(const std::vector<uint8_t>& frame) { return decode_bplace_impl(frame); }
 }   // namespace saguaro::wire

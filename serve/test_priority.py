@@ -1750,8 +1750,9 @@ for line in sys.stdin:
     if f[0] == "QUIT":
         break
     if f[0] in ("BGEN", "BGENI"):
-        slot = int(f[1])
+        slot = 0                         # (the BGEN names no slot any more - PLAN-p5-conv-identity item 5; batch_slots=1)
         ids = [int(x) for x in f[-1].split(",")]
+        sys.stdout.write(f"BPLACE {slot} new none\n")
         sys.stdout.write(f"RESUME {reuse}\n")
         sys.stdout.write(f"PP {reuse} {len(ids)} 12.0 900.0\n")
         sys.stdout.write(f"T {REPLY[made]}\n")

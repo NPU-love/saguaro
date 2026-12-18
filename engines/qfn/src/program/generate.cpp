@@ -192,6 +192,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/program/fast_lane.hpp"
 #include "strata/program/stall_watch.hpp"   // PLAN-no-hard-stalls step 2: the batch stall detector's policy
 #include "strata/program/admit_reuse.hpp"
+#include "strata/program/conv_identity.hpp"   // PLAN-p5-conv-identity item 5: the engine's continuation identity and placement
 #include "strata/program/admit_first.hpp"   // PLAN resume-first-1212: a returning turn's small read goes on its own
 #include "strata/program/br_gate.hpp"
 #include "strata/program/repeatable.hpp"
@@ -17302,6 +17303,15 @@ vs.d_skip_usage = gs.d_skip_usage;
         // of the slot paths first.
         strata::program::IdleVram idle_vram(bs.size());
         strata::program::ReturnAfterGive return_after_give(saguaro::config::kRecentS, "qfn");
+        // PLAN-p5-conv-identity item 5 (LIFE-I5, LIFE-I6, SCHED-3; D-003): the engine's conversation table and the
+        // slots' last use - the continuation identity and the placement (conv_identity.hpp, pick_slot's order over
+        // the engine's own state) live here now.  A slot that gives its state back takes its conversations with it
+        // (forget_slot at the BIDLE sites and where a slot's request ends without keeping); a slot's last use is
+        // stamped when its request ends and the slot starts holding (the LRU's order, as qfn_engine.py's slot_used
+        // is - 0 for a slot that never held, as QE's 0.0 is).
+        strata::program::conv_identity::Table conv_table;
+        uint64_t conv_stamp = 0;   // the table's and the slots' LRU clock (one monotonic counter, two orders)
+        std::vector<uint64_t> slot_used(bs.size(), 0);
         // fix 5: the slots routing with a skip bar (g_turbo_skip_live's per-slot truth).  Per-slot set/clear:
         // idempotent, so a request that runs slot_turbo twice, or never reaches its off-call, cannot drift the
         // count down (and a drift up only keeps the fold running as it did before the gate)
@@ -19645,9 +19655,11 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.lane_ids.clear();
             // a picture slot stays a cache too (its saves carry `imgs`; the reuse paths still refuse it by tokens alone)
             sl.cached = keep && o.prompt_cache > 0 && !sl.tainted;
+            slot_used[(size_t) b] = ++conv_stamp;   // PLAN-p5-conv-identity item 5: the slot's last use - the request's end, held or given back (the LRU's order, as qfn_engine.py's slot_used is)
             if (keep) return;
             sl.draft_ready = false;
             sl.ids.clear();
+            conv_table.forget_slot(b);   // PLAN-p5-conv-identity item 5: the slot gave its state back - the conversations keyed to it leave with it, as at BIDLE
             sl.imgs.clear();
             for (ConvCheckpoint& c : sl.checks)
                 if (ckpt_pool.on()) ckpt_pool.give(std::move(c));
@@ -22037,7 +22049,108 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (x.active && x.img) return true;
             return false;
         };
+        // PLAN-p5-conv-identity item 5 (LIFE-I5, LIFE-I6, SCHED-3; D-003): a BGEN/BGENI that names no slot - the
+        // engine places it.  The server sends the tokens, the rank and the conversation hint and never picks a row:
+        // the placement is conv_identity.hpp's decide() - pick_slot's order over the engine's own state, the driver
+        // half deleted with this - run here, at intake, and the line is rewritten into the old slot-named form so
+        // every consumer downstream (adm_decide's BQ answer, the fast lane, adm_run, the old way's GEN rewrite) is
+        // unchanged.  The placement is reported on BPLACE and said here (LIFE-I6), and the conversation's key is
+        // noted so the turn that continues it matches (the server's _conv_idle records the same key at the turn's
+        // end: the prompt minus the open reply's generation tail, the gt= the wire carries).  A line that names the
+        // slot is the old form's (tools/qwen4/restore_check.py and tools/test_bench.py send it): it is honoured as
+        // it is.  The disambiguation is the token after max_new's place: a plain integer is the old form's slot
+        // (BGEN <slot> <max_new> ...); a key (with '=') or the ids (commas within one token) is the engine-placed
+        // form's.  When every slot is busy the line goes on as BGEN -1, answered as today's busy slot is - BQ -1 0
+        // and the old way's ERR BGEN: - so the request waits, never a refusal (SCHED-3), and qfn_engine.py's #1994
+        // retry takes it.  A line this cannot parse is left as it is: the old way's own checks answer it, as they
+        // answer any malformed line today.
+        namespace ci = strata::program::conv_identity;
+        auto conv_place = [&](std::string& l) -> void {
+            const bool bimg = l.rfind("BGENI ", 0) == 0;
+            if (!bimg && l.rfind("BGEN ", 0) != 0) return;
+            const size_t pre = bimg ? 6 : 5;
+            char* e1 = nullptr;
+            const long long max_new = std::strtoll(l.c_str() + pre, &e1, 10);
+            if (e1 == l.c_str() + pre || max_new < 1) return;   // no usable max_new: not ours (the old way's checks answer)
+            const char* p = e1;
+            while (*p == ' ') ++p;
+            const char* q = p;
+            while (*q != '\0' && *q != ' ') ++q;
+            if (q > p) {   // the old form: a plain integer here is the slot the line names
+                char* e2 = nullptr;
+                std::strtoll(p, &e2, 10);
+                if (e2 == q) return;
+            }
+            // the engine-placed form: BGEN[B I] <max_new> [keys] [embeddings] <ids>
+            std::vector<int64_t> ids;
+            std::string pe;
+            int64_t hint = 0, gt = 0;
+            strata::turbo::Turbo tb;
+            const char* e = e1;
+            for (;;) {   // the keys (the request path's sampling keys; conv= and gt= are this plan's, the turbo
+                         // ones the mode's - its caches never cross, D-034; the rest ride the line unchanged)
+                while (*e == ' ') ++e;
+                const char* start = e;
+                while (*e != '\0' && *e != ' ') ++e;
+                if (e == start) break;
+                const std::string tok(start, (size_t) (e - start));
+                const size_t eq = tok.find('=');
+                if (eq == std::string::npos) { e = const_cast<char*>(start); break; }
+                const std::string key = tok.substr(0, eq);
+                const char* val = tok.c_str() + eq + 1;
+                if (key == "conv") hint = std::strtoll(val, nullptr, 10);
+                else if (key == "gt") gt = std::strtoll(val, nullptr, 10);
+                else if (key == "turbo_drop" || key == "turbo_skip") strata::turbo::turbo_key(tb, key, val);
+            }
+            if (bimg) {   // the embeddings file: the first token without an '=' (as adm_parse takes it)
+                while (*e == ' ') ++e;
+                const char* start = e;
+                while (*e != '\0' && *e != ' ') ++e;
+                if (e == start || std::string(start, (size_t) (e - start)).find('=') != std::string::npos) return;
+            }
+            if (!parse_i64_list(e, ids, pe)) return;
+            std::vector<int32_t> prompt(ids.size());
+            for (size_t i = 0; i < ids.size(); ++i) prompt[i] = (int32_t) ids[i];
+            // the placement: the slots as they are (busy: a request is in it or reserved for it; held: the tokens
+            // its sessions hold), the groups as the driver computes them from INFO's batch_groups (validated the
+            // same way), keep as INFO says (slot_keep=1 is emitted unconditionally), admit as this engine runs
+            int groups = o.batch_groups;
+            if (groups < 1 || bs.empty() || (int) bs.size() % groups != 0) groups = 1;
+            const int gsv = groups > 1 ? (int) bs.size() / groups : 0;
+            std::vector<ci::SlotView> sv(bs.size());
+            for (size_t i = 0; i < bs.size(); ++i) {
+                sv[i].slot = (int) i;
+                sv[i].busy = bs[i].active || bs[i].reading || (slot_waits && slot_waits((int) i));
+                // what the slot's state can serve: the tokens its sessions hold (cached) - a picture conversation
+                // never comes back from its slot by tokens alone (BSlot.img), so its stream attracts nothing
+                sv[i].held = (bs[i].cached && !bs[i].img) ? &bs[i].ids : nullptr;
+                sv[i].group = gsv > 0 ? (int) (i / (size_t) gsv) : 0;
+                sv[i].used = slot_used[i];
+            }
+            const bool turbo = !tb.off();
+            const ci::Decision d = ci::decide(prompt, hint, turbo, conv_table, sv, groups, gsv, true, slot_admit);
+            if (d.slot < 0) {   // every slot busy: the request waits (SCHED-3) - the line goes on as BGEN -1
+                std::fprintf(stderr, "saguaro conv: every slot busy - the request waits for one (SCHED-3; hint %lld, %zu prompt tokens)\n",
+                             (long long) hint, ids.size());
+                l.insert(pre, "-1 ");
+                return;
+            }
+            l.insert(pre, std::to_string(d.slot) + " ");   // the line goes on as the old form's: BGEN[B I] <slot> <max_new> ...
+            const int64_t hist_len = std::max<int64_t>(0, std::min<int64_t>((int64_t) prompt.size(), (int64_t) prompt.size() - gt));
+            conv_table.note(hint, hist_len, ci::hist_hash(prompt.data(), hist_len), d.slot, turbo, ++conv_stamp);
+            const char* const tier = d.reused > 0 ? "slot" : "none";
+            std::string conv_part;
+            if (hint != 0) conv_part = " conv=" + std::to_string(hint);
+            strata::platform::protocol_printf("BPLACE %d %s %s%s\n", d.slot, ci::mode_name(d.mode), tier, conv_part.c_str());
+            std::string branch_part;
+            if (d.mode == ci::kBranch)
+                branch_part = ", diverges within the held stream at token " + std::to_string(d.branch_at);
+            std::fprintf(stderr, "saguaro conv: slot %d takes the request: %s (hint %lld), %lld of %lld prompt tokens "
+                                 "served by the slot's state, tier %s%s\n", d.slot, ci::mode_name(d.mode),
+                         (long long) hint, (long long) d.reused, (long long) prompt.size(), tier, branch_part.c_str());
+        };
         auto adm_decide = [&](std::string& l) -> bool {
+            conv_place(l);   // PLAN-p5-conv-identity item 5: a BGEN that names no slot is placed here; the line goes on as the old form's
             AdmReq r;
             bool direct = false;
             const bool ok = adm_parse(l, r) && !r.main_only && (!picture_serial || mrope_identity || !img_decoding()) && r.slot >= 0 && r.slot < (int) bs.size() &&
@@ -22439,6 +22552,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.reading = false;
             sl.ids.assign(r.ids.begin(), r.ids.begin() + (size_t) kept);
             sl.cached = true;
+            slot_used[(size_t) b] = ++conv_stamp;   // PLAN-p5-conv-identity item 5: the slot's last use (a kept stopped read holds)
             sl.partial = false;
             sl.img = false;   // (the slot holds this TEXT conversation now, not the picture one it may have held
                               //  before this read - adm_prepare never cleared the slot's own flag, and a slot marked
@@ -25655,6 +25769,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                                          "expert cache is short of slots"
                                                        : "SAGUARO_ELASTIC_IDLE_S",
                                  sl.ids.size(), park_ms, drain_ms, note.c_str());
+                conv_table.forget_slot(b);   // PLAN-p5-conv-identity item 5: the conversations keyed to the slot leave with its state
                 strata::platform::protocol_printf("BIDLE %d\n", b);   // (the server: the slot holds nothing now)
             }
             for (size_t k = 0; k < bslot_ss.size(); ++k) elastic_idle(k, true, -1);   // (the caches take it back, refilled)
@@ -25728,6 +25843,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                      "its pinned RAM back (%.2f -> %.2f GiB pinned for K/V)\n",
                              keep < 0 ? "the solo session" : ("slot " + std::to_string(keep)).c_str(), j, held, pinned0,
                              (double) strata::core::qsa_kv_host_bytes() / 1073741824.0);
+                conv_table.forget_slot(j);   // PLAN-p5-conv-identity item 5: the conversations keyed to the slot leave with its state
                 strata::platform::protocol_printf("BIDLE %d\n", j);   // (the server: the slot holds nothing now)
                 for (size_t k = 0; k < bslot_ss.size(); ++k) elastic_idle(k, true, -1);
                 return 0;
@@ -25827,6 +25943,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                  "pinned for K/V); it resumes from there, nothing lost\n",
                          keep < 0 ? "the solo session" : ("slot " + std::to_string(keep)).c_str(), j, held, pinned0,
                          (double) strata::core::qsa_kv_host_bytes() / 1073741824.0);
+            conv_table.forget_slot(j);   // PLAN-p5-conv-identity item 5: the conversations keyed to the slot leave with its state
             strata::platform::protocol_printf("BIDLE %d\n", j);   // (the server: the slot holds nothing now)
             // q1-rc3-fixes: settle only - may_give would hand the freed chunks straight back to the expert cache
             // (elastic_idle's take_back) before the caller's fit retries, and the fit would fail again
@@ -26089,6 +26206,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             park_busy = false;
             req_pcie_hold = false;   // PLAN-solo-loop-removal step 3: each request starts without a held share (the GEN setup may set it)
             if (!adm_direct && (line.rfind("BGEN ", 0) == 0 || line.rfind("BGENI ", 0) == 0)) {
+                conv_place(line);   // PLAN-p5-conv-identity item 5: the funnel with slot admission off (and the old way's): a slotless BGEN is placed here too; a line already placed goes on as the old form's
                 const bool bimg = line.rfind("BGENI ", 0) == 0;
                 char* e1 = nullptr;
                 const long b = std::strtol(line.c_str() + (bimg ? 6 : 5), &e1, 10);

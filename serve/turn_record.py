@@ -19,9 +19,13 @@ SCHEMA = 1
 RING = 1000                                     # the records GET /metrics/turns keeps, oldest dropped first
 
 # every key of a record, in this order (a record always carries all of them; unknown = None)
-FIELDS = ("schema", "time", "end", "source", "model", "config", "label", "request", "conversation", "slot", "api",
-          "prompt_tokens", "reused_tokens", "read_tokens", "read_ms", "queue_ms", "restore_ms", "first_token_ms",
-          "generated_tokens", "write_ms", "engine_generated", "engine_write_ms",
+# mode / tier (after slot): the engine's placement report for the turn (BPLACE, PLAN-p5-conv-identity item 5) - the
+#  conversation's mode (continue / branch / new, the continuation match's answer) and the tier the prefix came from as
+#  the placement saw it at intake (slot: the row's own held state served the prompt's start; none: a fresh read).
+#  Both null for an engine that does not report a placement (every engine but QFN today) - never a guess.
+FIELDS = ("schema", "time", "end", "source", "model", "config", "label", "request", "conversation", "slot", "mode",
+          "tier", "api", "prompt_tokens", "reused_tokens", "read_tokens", "read_ms", "queue_ms", "restore_ms",
+          "first_token_ms", "generated_tokens", "write_ms", "engine_generated", "engine_write_ms",
           "drafts_offered", "drafts_accepted", "draft_acceptance", "finish", "error")
 
 _INT = {"slot", "prompt_tokens", "reused_tokens", "read_tokens", "generated_tokens", "engine_generated",

@@ -58,6 +58,7 @@ nt = 0                       # the fake's token clock (varied across requests, n
 REPLY = [11, 12, 257]
 prev = None                  # the last request's prompt, and the tokens made for it (a retry continues it)
 sent = 0
+busy = set()         # the engine's own view of its occupied slots (PLAN-p5-conv-identity: the engine places)
 CH = 512
 tries = 0
 while True:
@@ -73,7 +74,10 @@ while True:
         log.flush()
         continue
     ids = [int(x) for x in f[-1].split(",")]
-    slot = int(f[1])
+    free = [b for b in range(slots) if b not in busy]   # the engine places (PLAN-p5-conv-identity item 5, D-003)
+    slot = free[0] if free else 0
+    busy.add(slot)
+    print(f"BPLACE {slot} new none", flush=True)
     log.write(f"BGEN {slot} {len(ids)}\n")
     log.flush()
     got, t0 = 0, time.time()
@@ -95,11 +99,13 @@ while True:
         nt, made, sent, prev = nt + 1, 1, 1, ids
         print(f"DONE {made} {len(ids)} 5.0 1.0 length 0 0 0 0 0 0 0 0.0 {got} 0", flush=True)
         print(f"BADM {slot} 0 solo", flush=True)
+        busy.discard(slot)                 # (the refusal read nothing in: the engine's slot is free again)
         continue
     if want <= 0:                               # (the conversation already has its tokens: nothing more to make)
         print(f"DONE 0 {len(ids)} 5.0 0.0 stop 0 0 0 0 0 0 0 0.0 {got} 0", flush=True)
         print(f"BADM {slot} 1", flush=True)
         print(f"BDONE {slot} 0 stop 1.0", flush=True)
+        busy.discard(slot)
         continue
     # the admission goes on in the slot: its first token on the control lines, then the slot's own BT lines
     print(f"T {REPLY[nt % 3]}", flush=True)
@@ -112,6 +118,7 @@ while True:
         nt, made = nt + 1, made + 1
     sent, prev = sent + made, ids
     print(f"BDONE {slot} {made} stop 1.0", flush=True)
+    busy.discard(slot)
 '''
 
 PROMPT = [1000 + i % 90 for i in range(2000)]       # a long conversation's prompt (the fake reads it fast)

@@ -1,7 +1,7 @@
 # WIRE - the engine<->server message schema
 
 GENERATED - do not edit by hand:  python3 tools/wire/gen.py   (--check verifies it against wire/schema.toml) (from `wire/schema.toml`, saguaro-wire proto 3,
-`sha256:bbd006df6d2cf2021d70faa14d10aec759d97cda3562ddc1e69067744df123d2` - the handshake compares proto and hash on both sides; a mismatch stops
+`sha256:9085e654479d773e7901acf3ee0ddccbfaa0d6f924d730b13f577efc23c11c6d` - the handshake compares proto and hash on both sides; a mismatch stops
 the load with both values (ERR-12)).
 
 One engine process per loaded model, driven by the server over a private pipe pair, framed
@@ -38,8 +38,8 @@ resynchronisation - the protocol fd pair is rebuilt (ARCH 1, "Protocol fd").
 | 4 | `hello_ack` | server->engine | json | `` |
 | 20 | `gen` | server->engine | json | `GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)` |
 | 21 | `geni` | server->engine | json | `GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')` |
-| 22 | `bgen` | server->engine | json | `BGEN <slot> <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2505/2518; generate.cpp:24796)` |
-| 23 | `bgeni` | server->engine | json | `BGENI <slot> <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2505)` |
+| 22 | `bgen` | server->engine | json | `BGEN <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2574/2584; generate.cpp:20985's BGEN parse, 20932's conv_place: the engine-placed form names no slot - the engine places the row and reports it on BPLACE (20923).  The optional sampling keys, conv=/gt= among them, sit between max_new and the ids.  A line that names the slot is the old form's, and the engine honours it)` |
+| 23 | `bgeni` | server->engine | json | `BGENI <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2574; as for bgen: the engine-placed form names no slot, the engine places it and reports the row on BPLACE)` |
 | 24 | `stop` | server->engine | json | `STOP  (qfn_engine.py _control; generate.cpp:15749)` |
 | 25 | `bstop` | server->engine | json | `BSTOP <slot>  (qfn_engine.py:2173; generate.cpp:24738)` |
 | 26 | `byield` | server->engine | json | `BYIELD <slot>  (qfn_engine.py:2534; generate.cpp:24772)` |
@@ -81,6 +81,7 @@ resynchronisation - the protocol fd pair is rebuilt (ARCH 1, "Protocol fd").
 | 71 | `paused` | engine->server | json | `BPAUSE <slot> <cause> <bytes>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)` |
 | 72 | `resumed` | engine->server | json | `BRESUME <slot> <paused_ms>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)` |
 | 73 | `bwait` | engine->server | json | `BWAIT <slot> <reason>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)` |
+| 74 | `bplace` | engine->server | json | `BPLACE <slot> <mode> <tier> [conv=<id>]  (PLAN-p5-conv-identity item 1: the engine's BGEN intake writes it once the engine places - generate.cpp; qfn_engine.py's line parser reads it)` |
 
 ## Fields
 
@@ -129,18 +130,20 @@ Stage 2 of the startup handshake (D-006): the server answers with the proto and 
 
 ### `gen` (kind 20)
 
-A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5.
+A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).  conv/gt are the identity fields (LIFE-I5; PLAN-p5-conv-identity item 1): conv = the server's conversation id, a lookup hint and display key only - the engine matches a request's conversation by its prompt's start, never by the id; gt = the open reply's generation tail, the prompt's last gt tokens are the reply in progress and the conversation's key is the prompt minus them.  The line carries them as conv=/gt= keys among the sampling keys (the engine's key parse skips unknown keys until an intake reads them).  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5.
 
 | field | type | |
 |---|---|---|
 | `max_new` | i64 |  |
 | `rank` | i32 | optional |
 | `sampling` | kv | optional |
+| `conv` | i64 | optional |
+| `gt` | i64 | optional |
 | `tokens` | tokens |  |
 
 ### `geni` (kind 21)
 
-A picture request: the embeddings' file path plus the prompt tokens.  rank rides the k=v table as `rank=N`; absent = the default 5.
+A picture request: the embeddings' file path plus the prompt tokens.  conv/gt: the identity fields, as for gen (LIFE-I5).  rank rides the k=v table as `rank=N`; absent = the default 5.
 
 | field | type | |
 |---|---|---|
@@ -148,31 +151,37 @@ A picture request: the embeddings' file path plus the prompt tokens.  rank rides
 | `rank` | i32 | optional |
 | `file` | str |  |
 | `sampling` | kv | optional |
+| `conv` | i64 | optional |
+| `gt` | i64 | optional |
 | `tokens` | tokens |  |
 
 ### `bgen` (kind 22)
 
-A request admitted into batch slot <slot>: its prompt is read and decoded in that slot.  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5.
+A request admitted into a batch slot: its prompt is read and decoded in that slot.  The engine places it (SCHED-3, D-003 - the server sends the tokens, the rank and the conversation hint and never picks a row): the engine-placed form of the line drops <slot>, the engine chooses the row and reports the placement on BPLACE (kind 74).  A line that names the slot is the old form's, and the engine honours it (tools/qwen4/restore_check.py and tools/test_bench.py send it directly).  conv/gt: the identity fields, as for gen (LIFE-I5).  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5.
 
 | field | type | |
 |---|---|---|
-| `slot` | i32 |  |
+| `slot` | i32 | optional |
 | `max_new` | i64 |  |
 | `rank` | i32 | optional |
 | `sampling` | kv | optional |
+| `conv` | i64 | optional |
+| `gt` | i64 | optional |
 | `tokens` | tokens |  |
 
 ### `bgeni` (kind 23)
 
-A picture request admitted into batch slot <slot>.  rank rides the k=v table as `rank=N`; absent = the default 5.
+A picture request admitted into a batch slot.  As for bgen: the engine places it (the engine-placed form drops <slot>, the placement is reported on BPLACE; the old form's pinned slot is honoured), and conv/gt are the identity fields (LIFE-I5).  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5.
 
 | field | type | |
 |---|---|---|
-| `slot` | i32 |  |
+| `slot` | i32 | optional |
 | `max_new` | i64 |  |
 | `rank` | i32 | optional |
 | `file` | str |  |
 | `sampling` | kv | optional |
+| `conv` | i64 | optional |
+| `gt` | i64 | optional |
 | `tokens` | tokens |  |
 
 ### `stop` (kind 24)
@@ -602,6 +611,17 @@ An admission or growth on slot <slot> is waiting (memory, game, vision encode, c
 |---|---|---|
 | `slot` | i32 |  |
 | `reason` | str |  |
+
+### `bplace` (kind 74)
+
+The engine's placement report for one admitted batch request (LIFE-I6, SCHED-3): the row it placed the request in, the conversation's mode (continue / branch / new - the continuation match's answer, LIFE-I5), the tier the prefix came from as the placement saw it at intake (slot: the row's own held state serves the prompt's start; none: a fresh read - the read's own source, an idle slot's copy or the RAM / session-file cache, rides the lines that report the read), and the conversation id the request was given (a display key only; absent for an anonymous request).  The reused tokens and the read's time ride the lines that already carry them (BRA's reused= / read_ms=, RHB, BDONE and DONE).  This plan's addition: no line protocol carries it until the engine's BGEN intake reports its placement.
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `mode` | str |  |
+| `tier` | str |  |
+| `conv` | i64 | optional |
 
 ## Codecs
 

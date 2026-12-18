@@ -2487,6 +2487,11 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(admit_reuse_test src/program/admit_reuse_test.cpp)
   target_include_directories(admit_reuse_test PRIVATE include)
   add_test(NAME admit_reuse_test COMMAND admit_reuse_test)
+  # P5 item 5: the engine's continuation identity and placement - a request's conversation by prefix + the
+  # server's hint, its mode (continue/branch/new), and the slot it takes (header-only, CPU)
+  add_executable(conv_identity_test src/program/conv_identity_test.cpp)
+  target_include_directories(conv_identity_test PRIVATE include)
+  add_test(NAME conv_identity_test COMMAND conv_identity_test)
 endif()
 
 add_library(strata_kernels_cpu STATIC src/kernels/cpu/expert.cpp src/kernels/cpu/pool.cpp

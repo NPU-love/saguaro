@@ -139,8 +139,9 @@ class LoudFailures(unittest.TestCase):
         # a JSON frame whose header says a different payload length than it carries
         self.bad(json_frame(wire.BY_NAME["bgen"].kind, {"slot": 1, "max_new": 2, "bin": 99},
                             struct.pack("<i", 9)), "bin mismatch")
-        # missing required field / wrong type
-        self.bad(json_frame(wire.BY_NAME["bgen"].kind, {"max_new": 2, "tokens": [1]}), "missing slot")
+        # missing required field / wrong type (slot is optional since the engine places: max_new is the
+        # required figure a frame without it must fail on)
+        self.bad(json_frame(wire.BY_NAME["bgen"].kind, {"slot": 1, "tokens": [1]}), "missing max_new")
         self.bad(json_frame(wire.BY_NAME["bgen"].kind, {"slot": "one", "max_new": 2}), "slot not an int")
         self.bad(json_frame(wire.BY_NAME["done"].kind,
                             {"produced": 1, "prompt": 2, "prompt_ms": 1.0, "decode_ms": 1.0,
@@ -153,7 +154,7 @@ class LoudFailures(unittest.TestCase):
         with self.assertRaises(wire.WireError):
             wire.encode("no_such_message", {})
         with self.assertRaises(wire.WireError):
-            wire.encode("bgen", {"max_new": 2, "tokens": [1]})          # slot missing
+            wire.encode("bgen", {"slot": 1, "tokens": [1]})                 # max_new missing
         with self.assertRaises(wire.WireError):
             wire.encode("token", {"req": 1, "tokens": [2 ** 31], "flags": 0})   # i32 over
         with self.assertRaises(wire.WireError):

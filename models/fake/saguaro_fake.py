@@ -98,6 +98,7 @@ class SaguaroFake:
         self.held: dict[int, list[int]] = {}      # slot -> the prompt prefix the slot holds
         self.held_bytes: dict[int, int] = {}      # slot -> the card bytes its hold costs
         self.yields: dict[int, bool] = {}         # slot -> a BYIELD is waiting for it
+        self.busy: set[int] = set()               # slots being served now (PLAN-p5-conv-identity: the engine places)
         self.lines: queue.Queue = queue.Queue()
         self.quit = threading.Event()
         self.out_lock = threading.Lock()
@@ -134,15 +135,20 @@ class SaguaroFake:
             self.lines.put(line)
         self.quit.set()
 
-    # ---- one request: BGEN <slot> <max_new> [keys] <ids> (the batch path) or GEN <max_new> <ids> (solo)
+    # ---- one request: BGEN <max_new> [keys] <ids> (the batch path - the engine places the row, PLAN-p5-conv-identity
+    # item 5, and answers BPLACE naming it before the read) or GEN <max_new> <ids> (solo, slot -1)
     def serve(self, line: str) -> None:
         f = line.split()
         if not f:
             return
         if f[0] == "BGEN":
-            slot = int(f[1])
-            max_new = int(f[2])
+            max_new = int(f[1])
             ids = [int(x) for x in f[-1].split(",")]
+            slot = self.place(ids)
+            self.busy.add(slot)
+            reuse = self.held_prefix(slot, ids)
+            self.say(f"BPLACE {slot} {'continue' if reuse else 'new'} "
+                     f"{'slot' if self.held.get(slot) else 'none'}")
         elif f[0] == "GEN":
             slot = -1
             max_new = int(f[1])
@@ -150,6 +156,26 @@ class SaguaroFake:
         else:
             return   # an unknown line is nothing the stand-in owes an answer (the driver sends none of these)
         self.request(slot, max_new, ids)
+
+    def place(self, ids: list[int]) -> int:
+        """The row this prompt is placed into (PLAN-p5-conv-identity item 5, D-003): the slot whose held prefix it
+        continues - the conversation's own row, so a give-way's resend or the next turn lands back on it - else the
+        first slot not being served.  The driver's admission gate keeps BGENs to room, so a free row is there."""
+        best, best_len = None, 0
+        for s in range(self.slots):
+            h = self.held.get(s)
+            if h:
+                n = 0
+                while n < len(h) and n < len(ids) and h[n] == ids[n]:
+                    n += 1
+                if n > best_len:
+                    best, best_len = s, n
+        if best is not None and best_len > 0:
+            return best
+        for s in range(self.slots):
+            if s not in self.busy:
+                return s
+        return 0
 
     def held_prefix(self, slot: int, ids: list[int]) -> int:
         """The tokens the slot already holds that this prompt continues from (the give-way's resumption)."""
@@ -181,12 +207,14 @@ class SaguaroFake:
             self.note(f"{'BGEN' if slot >= 0 else 'GEN'} {slot} {len(ids)} reused={reuse} refused={self.admit_why}")
             if slot >= 0:
                 self.say(f"BADM {slot} 0 {self.admit_why}")
+                self.busy.discard(slot)        # (refused with nothing read: its row is free again)
             return
         if incremental > self.card.free():
             self.note(f"{'BGEN' if slot >= 0 else 'GEN'} {slot} {len(ids)} reused={reuse} "
                       f"refused={self.admit_why} free={self.card.free()} need={incremental}")
             if slot >= 0:
                 self.say(f"BADM {slot} 0 {self.admit_why}")
+                self.busy.discard(slot)        # (refused with nothing read: its row is free again)
             return
         self.card.take(incremental)
         if slot >= 0:
@@ -228,6 +256,8 @@ class SaguaroFake:
             for t in tokens[1:]:
                 self.say(f"BT {slot} {t}")
             self.say(f"BDONE {slot} {len(tokens)} {finish} 1.0")
+            self.busy.discard(slot)        # (answered: the row is free for the next admission; it KEEPS this
+                                           #  conversation's hold, so the next turn's held-prefix placement lands back)
         else:
             for t in tokens:
                 self.say(f"T {t}")

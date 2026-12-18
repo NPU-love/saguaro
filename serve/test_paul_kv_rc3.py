@@ -87,8 +87,8 @@ while True:
         log.write("BROKEN: not a BGEN: " + f[0] + "\n")
         log.flush()
         continue
-    slot = int(f[1])
-    max_new = int(f[2])
+    slot = 0                          # (the BGEN names no slot any more - PLAN-p5-conv-identity item 5; one slot,
+    max_new = int(f[1])               #  row 0: the engine places, and this fake keeps a single conversation)
     ids = [int(x) for x in f[-1].split(",")]
     log.write(f"BGEN {slot} {len(ids)}\n")
     need = min(1048576, len(ids) + max_new + 64)
@@ -113,6 +113,8 @@ while True:
         log.flush()
     log.write(f"FIT solo={need} slot={held} budget={BUDGET}\n")
     log.flush()
+    print(f"BPLACE {slot} new none", flush=True)      # the engine places (PLAN-p5-conv-identity item 5): row 0, after
+                                                #  any give-way parked the idle conversation (its BIDLE rides first)
     answer(ids, slot)
 '''
 

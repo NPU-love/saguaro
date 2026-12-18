@@ -139,6 +139,8 @@ while True:
         log.write(f"sessions: reading a {KEPT_TOKENS}-token conversation back from disk (4.59 GB, 0.7 s)\n")
         log.flush()
         parked = None
+    print("BPLACE 0 new none", flush=True)      # the engine places (PLAN-p5-conv-identity item 5): one slot, row 0,
+                                                #  after any give-way parked the idle conversation (BIDLE rides first)
     answer(ids)
     held = "A" if conv == 1000 else "B"         # the slot keeps the answered conversation (the rc2 line follows)
     log.write("batch: slot 0 keeps its %d tokens, trimmed to %d cells on CUDA0: its K/V residency starts over\n"

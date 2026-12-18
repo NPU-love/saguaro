@@ -34,6 +34,7 @@ print(f"INFO batch_slots={slots} slot_cache=1 layer_pause=1", flush=True)
 print("INFO context=262144 kv=int8 kv_resident=0 kv_bytes_token=15360 mtp=0 turbo=0 engine=0.1.49.2", flush=True)
 print("READY 262144 stop pause keepread", flush=True)
 held = {}                                    # session -> the prompt prefix it holds
+busy = set()                                 # the engine's own view of its occupied slots (BDONE frees them)
 REPLY = [11, 12, 257]
 CH = 128
 while True:
@@ -43,7 +44,22 @@ while True:
     f = line.split()
     ids = [int(x) for x in f[-1].split(",")]
     adm = f[0] == "BGEN"
-    s = int(f[1]) if adm else 0
+    s = 0
+    if adm:
+        # the engine places (PLAN-p5-conv-identity item 5, D-003): the slot whose held prefix matches the prompt
+        # wins - its table remembers the conversation - else the first free slot
+        best, best_len = None, -1
+        for b in range(slots):
+            h = held.get(b)
+            if h and h == ids[:len(h)] and len(h) > best_len:
+                best, best_len = b, len(h)
+        if best is not None:
+            s = best
+        else:
+            free = [b for b in range(slots) if b not in busy]
+            s = free[0] if free else 0
+        busy.add(s)
+        print(f"BPLACE {s} new none", flush=True)
     reuse = max((len(h) for h in held.values() if h == ids[:len(h)]), default=0)
     note(f"{f[0]} {s} {len(ids)} reused={reuse}")
     print(f"INFO ctx_source={'gpu' if reuse else 'none'} ctx_reused={reuse} ctx_prompt={len(ids)}", flush=True)
@@ -80,6 +96,7 @@ while True:
     for t in REPLY[1:]:
         print(f"BT {s} {t}", flush=True)
     print(f"BDONE {s} {len(REPLY)} stop 1.0", flush=True)
+    busy.discard(s)
 '''
 
 
