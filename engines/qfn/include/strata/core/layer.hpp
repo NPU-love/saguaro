@@ -490,6 +490,12 @@ saguaro::mem::HostArena& host_arena();
 /// ttm_limit_bytes: the ROCm TTM pages_limit (CTX-3a) - past the cap a chunk stays pageable and
 /// stages through the bounce ring, logged once (ARCH 5.6).
 bool host_arena_set_dedicated(uint64_t ttm_limit_bytes);
+/// p3-foreign-pressure item A step 3 (MEM-9): the host-RAM pressure give order's third step - under host RAM
+/// pressure a growing conversation's NEW K/V host copy goes to ordinary swappable memory instead of pinned (the
+/// arena's next chunk stays pageable and stages through the bounce ring; slower, alive).  The serve loop's
+/// foreign_host_tick drives it from the pressure thread's host ask; the pressure's end pins again.
+void qsa_set_host_unpin(bool on);
+bool qsa_host_unpin();
 /// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the arena's registration for one state's elastic
 /// host copy, OFF the step - keep the arena's adopted ranges registered up to the bytes the copy's next
 /// growth step needs (the plan's watermark), so qsa_host_grow's is_backed check finds the pages already

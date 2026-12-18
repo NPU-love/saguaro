@@ -155,6 +155,25 @@ public:
         return ensure_locked(node, total_bytes);
     }
 
+    // ---- the host-pressure pin pause (p3-foreign-pressure item A step 3; MEM-9) -----------------
+
+    // Pause the pinning of NEW chunks: while paused, a chunk ensure() makes stays PAGEABLE and stages
+    // through the bounce ring (ARCH 5.6's measured speed trade - slower, alive) instead of being
+    // DMA-registered, so a growing conversation's NEW K/V host copy costs swappable memory, not pinned
+    // memory (pinned host memory is the real Linux OOM risk: it cannot swap).  The pressure's end resumes
+    // pinning.  Chunks already pinned are untouched (unpinning a standing registration would move the
+    // device aliases the kernels hold), and the bounce ring itself still pins - small, and staging needs
+    // it.  The engine drives this from the host-pressure give order's step 3 (layer.cpp's
+    // qsa_set_host_unpin); the CPU test drives it against gpu::fake's pinned cap.
+    void set_pin_paused(bool paused) {
+        std::lock_guard<std::mutex> g(mu_);
+        pin_paused_ = paused;
+    }
+    bool pin_paused() const {
+        std::lock_guard<std::mutex> g(mu_);
+        return pin_paused_;
+    }
+
     // ---- growth (the decode path's sub-allocation; NO registration, NO ledger lock on a pass) -
 
     // Sub-allocate `bytes` of host K/V on `node`, charged to conversation `conv` under Owner::kv.
@@ -514,7 +533,7 @@ private:
         c.bytes = cfg_.chunk_bytes;
         c.node = node;
         c.registered = false;
-        if (ops_.reg) {
+        if (ops_.reg && !pin_paused_) {
             ++reg_calls_;
             if (ops_.reg(p, cfg_.chunk_bytes, node)) {
                 c.registered = true;
@@ -524,6 +543,12 @@ private:
                 ensure_bounce_ring_locked(node);
                 log_bounce_once_locked();
             }
+        } else if (ops_.reg) {
+            // p3-foreign-pressure item A step 3: the host is short of RAM - the chunk stays pageable and
+            // stages through the bounce ring (slower, alive) instead of adding to the pinned bytes.
+            bouncing_ = true;
+            ensure_bounce_ring_locked(node);
+            log_bounce_once_locked();
         }
         chunks_.push_back(c);
         return p;
@@ -583,6 +608,7 @@ private:
     std::vector<Adopted> adopted_;            // the engine's pool-owned ranges (item 2's adopt model)
     uint64_t reg_calls_ = 0;
     bool bouncing_ = false;
+    bool pin_paused_ = false;   // p3-foreign-pressure item A step 3: new chunks stay pageable (set_pin_paused)
     std::unordered_map<int, BounceRing> rings_;   // one bounce ring per node that bounced (review N3)
     bool bounce_logged_ = false;
 };

@@ -1330,6 +1330,17 @@ bool host_arena_set_dedicated(uint64_t ttm_limit_bytes) {
     g_arena_ttm_limit = ttm_limit_bytes;
     return true;
 }
+// p3-foreign-pressure item A step 3 (MEM-9): the host-RAM pressure give order's third step - when the host is
+// short of RAM, a growing conversation's NEW K/V host copy goes to ordinary swappable memory instead of pinned
+// (slower, alive).  The arena is where that lives: its set_pin_paused makes the NEXT chunk it ensures stay
+// pageable and stage through the bounce ring (ARCH 5.6's measured trade) instead of adding to the pinned bytes
+// (pinned host memory is the real Linux OOM risk - it cannot swap).  The serve loop's foreign_host_tick drives
+// this from the pressure thread's host ask; the pressure's end pins again.  Chunks already pinned are untouched
+// (unpinning a standing registration would move the device aliases the kernels hold), and the pool path's own
+// registrations (the non-arena grow-in-place arrays) are unchanged - their growth waits under pressure, never
+// refuses (the plan's item 3).
+void qsa_set_host_unpin(bool on) { host_arena().set_pin_paused(on); }
+bool qsa_host_unpin() { return host_arena().pin_paused(); }
 // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): the arena's registration for one state's elastic host
 // copy, OFF the step.  Keep the arena's adopted ranges registered up to the bytes the copy's next
 // growth step will need (the plan's watermark - the same arithmetic qsa_host_grow will run), so the
