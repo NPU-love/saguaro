@@ -289,9 +289,11 @@ static void test_resume_order_and_front_of_rank() {
     check(h.lines.size() == 4 && h.lines[3] == "BRESUME 3 2000",
           "resume: the one that paused FIRST resumes first (\"the paused ones resume in order\")");
 
-    // The front of the rank (LIFE-9 / SCHED-9): the resumed ones lead, in resume order; the rest
-    // follow in admission order (FIFO within the rank, SCHED-10) - the never-paused one (admitted
-    // earliest) comes AFTER the resumed ones.
+    // The front of the rank (LIFE-9 / SCHED-9): the resumed ones lead - in resume order, and when
+    // two resume on the SAME clock tick (both resume_next calls below share one tick, so their
+    // resumed_at ties) the tie falls to admission order (id 2 before id 4 - the comparator's
+    // tie-break, pause_path.hpp; deterministic); the rest follow in admission order (FIFO within
+    // the rank, SCHED-10) - the never-paused one (admitted earliest) comes AFTER the resumed ones.
     const std::vector<int> order = h.path.rank_order(2);
     check(order.size() == 3 && order[0] == 2 && order[1] == 4 && order[2] == 5,
           "resume: resumed ones go first in their rank, then admission order (LIFE-9, SCHED-10)");
