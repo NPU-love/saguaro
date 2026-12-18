@@ -19267,14 +19267,17 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (!sl.bwait_mem) {
                 strata::platform::protocol_printf("BWAIT %d %s\n", b, vision_hold ? "vision" : "memory");
                 sl.bwait_mem = true;
+                // N4 (REVIEW-RESULT): the shortfall's detail line rides the BWAIT's once-per-wait gate - a held
+                // slot is retried every settle, and this line said the same thing on every one of them.  The
+                // BWAIT the server reads is the protocol line above; this is the diagnostic beside it.
+                const bool ram0 = strata::core::qsa_host_pin_failed();
+                // P124e (round 6, manager card): which memory ran out - kept for the line, never an end word now
+                const bool vram0 = !ram0 && strata::core::qsa_dev_pin_failed();
+                std::fprintf(stderr, "saguaro batch: elastic slot %d waits at %lld tokens: %s\n", b, (long long) sl.p,
+                             ram0 ? "no RAM is left to pin its context, and no idle conversation is left to give it (SAGUARO_KV_HOST_ELASTIC)"
+                                  : vram0 ? "no VRAM is left for its context, and the card's expert cache has given all it can (SAGUARO_KV_VRAM_ELASTIC)"
+                                          : "the slot budget has no room to grow (SAGUARO_ELASTIC_SLOTS_MIB)");
             }
-            const bool ram = strata::core::qsa_host_pin_failed();
-            // P124e (round 6, manager card): which memory ran out - kept for the line below, never an end word now
-            const bool vram = !ram && strata::core::qsa_dev_pin_failed();
-            std::fprintf(stderr, "saguaro batch: elastic slot %d waits at %lld tokens: %s\n", b, (long long) sl.p,
-                         ram ? "no RAM is left to pin its context, and no idle conversation is left to give it (SAGUARO_KV_HOST_ELASTIC)"
-                             : vram ? "no VRAM is left for its context, and the card's expert cache has given all it can (SAGUARO_KV_VRAM_ELASTIC)"
-                                    : "the slot budget has no room to grow (SAGUARO_ELASTIC_SLOTS_MIB)");
             return 2;
         };
         auto copy_to_slot = [&](int b, const std::vector<int32_t>& ids, std::string& e) -> bool {
