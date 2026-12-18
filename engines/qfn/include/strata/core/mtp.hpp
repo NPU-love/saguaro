@@ -148,9 +148,11 @@ public:
     void set_ple_session(SessionState* s) { ple_ss_ = s; }
     std::function<bool(int, float)> chain_rule_;
     bool coupled() const { return coupled_active_; }
-    /// PROBABILISTIC DRAFT ACCEPTANCE (core/spec_prob.hpp, SAGUARO_SPEC_PROB=1): this request's drafts are SAMPLED from
+    /// PROBABILISTIC DRAFT ACCEPTANCE (core/spec_prob.hpp; the method comes from the temperature table,
+    /// core/verify_method.hpp - no per-engine switch): this request's drafts are SAMPLED from
     /// q and each draft j's distribution is in spec_q() + j * kSpecQStride (ids, -1 terminated; then float bits),
-    /// valid on the host once draft() has returned.  False for greedy requests and where the mode is off.
+    /// valid on the host once draft() has returned.  False for greedy requests (the table's greedy band) and where
+    /// the machinery is not set up.
     bool prob() const { return coupled_active_ && h_q_ != nullptr; }
     const int32_t* spec_q() const { return h_q_; }
 
@@ -362,7 +364,7 @@ private:
     int coupled_j_ = 0;
     strata::kernels::SamplerParams *h_cparams_ = nullptr, *m_cparams_ = nullptr, *cparams_ = nullptr;
     int32_t *h_chist_ = nullptr, *m_chist_ = nullptr, *cring_ = nullptr, *dinv_ = nullptr;
-    int32_t *h_q_ = nullptr, *m_q_ = nullptr;   ///< SAGUARO_SPEC_PROB: the drafts' q lists (mapped, max_t_ rows)
+    int32_t *h_q_ = nullptr, *m_q_ = nullptr;   ///< the drafts' q lists (mapped, max_t_ rows); the table's rejection band reads them
     void* cscratch_ = nullptr;
     const float* f32(const char* name) const;
     const uint16_t* bf16(const char* name) const;

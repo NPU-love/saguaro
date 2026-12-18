@@ -13,16 +13,26 @@ P6 item 2; ARCH 4, 4.1; SPEC CFG-5; DECISIONS D-005, D-001, D-027).
   * the policy values equal today's compiled defaults: answer_reserve_cells 32768 per family
     (D-001) and recent_s 120.0 (D-027), in every family file AND in the committed compiled header
     (the generator's data and the header's kAnswerReserve / kRecentS);
-  * the rows equal today's compiled defaults - the test RE-PARSES the cited C++ (engines/qfn/src/
-    core/nv_defaults.cpp, arch_defaults.cpp; src/ds4/ds4_arch_defaults.cpp), takes each table's
-    {"SAGUARO_*", "value"} pairs and its off switch, and compares them with the family file's
-    [[row]] values and off_switch; each row's cited source lines must cover the pairs they cite
-    (the igpu row's two ranges included); ds4's three cited tables must be empty, as the TOML
-    says; glm/ik2/hy4/ling/mm3 carry no rows and the tree carries no arch-default source for
-    them (their kernel choice is compile-time - nothing to move yet);
+  * the rows equal today's compiled defaults - RE-DERIVED after PLAN-p6-arch-rows (P6 item 6) moved
+    the hand-written tables of engines/qfn/src/core/nv_defaults.cpp, arch_defaults.cpp and
+    src/ds4/ds4_arch_defaults.cpp into runtime/tuning/<family>.toml (value for value; the engine's
+    lookups now read the generated header, and tools/test_gen_tuning_table.py pins that header
+    against tools/gen_tuning_table.py, so runtime rows == compiled defaults is pinned there).
+    This test's pin: each family file's [[row]] equals the runtime row(s) its arch names - values
+    (ints here, strings there), off switch and class - and the row's `source` citation names the
+    family's lookup source file (the cited line ranges are history: the lines the values were moved
+    FROM, which the merge replaced).  The one exception the old pin already carried: the gfx1103
+    row's off switch (SAGUARO_IGPU_PROMPT_SET) is the enable rule's, still a literal getenv in
+    arch_defaults.cpp's igpu_prompt_set_enabled - pinned there.  ds4's three cited tables must be
+    empty, as the TOML says, and their off switches are still literal in ds4_arch_defaults.cpp -
+    pinned by the branch slices that remain; glm/ik2/hy4/ling/mm3 carry no rows and the tree
+    carries no arch-default source for them (their kernel choice is compile-time - nothing to move
+    yet);
   * the plan's "No behaviour change": nothing under src/, engines/, serve/ or include/ names a
-    tuning/<family>.toml - the engines don't read the files yet (P3's resolver and P6's items 3/6
-    consume them).
+    tuning/<family>.toml - the engines don't read the files' rows yet - except the kernel
+    registry's own two files (PLAN-p6-kernel-registry item 3 wires the class tree on purpose:
+    "the engine picks per card from the card's capability class (tuning/*.toml)"; the generated
+    header and its test name tuning/qfn.toml as the tree's source, the rows staying unread);
 
 CPU only, no engine, no GPU: python -m unittest tools.test_tuning_tomls -v
 """
@@ -81,36 +91,43 @@ def cited_ranges(source: str) -> tuple:
     return path, out
 
 
-# ---- qfn's cited tables: arch -> (file, start marker, end marker, what) ----
+# ---- the rows' compiled home since PLAN-p6-arch-rows (P6 item 6) ----
+#
+# The hand-written tables the rows cite became rows of runtime/tuning/<family>.toml, value for
+# value (arch_rows_equiv.py proved it at the move), and the engine's lookups read the generated
+# header instead.  Each family file's arch key maps to the runtime row(s) it equals: one row per
+# exact target, the multi-target keys ("gfx1200/gfx1201") one row per target, every one equal to
+# the family file's row.
 
-QFN_SLICES = {
-    "sm_86": ("engines/qfn/src/core/nv_defaults.cpp",
-              "if (mj == 8 && mn == 6)", "} else if (mj == 7 && mn == 5)", "the sm_86 table"),
-    "sm_75": ("engines/qfn/src/core/nv_defaults.cpp",
-              "mj == 7 && mn == 5", "mj == 6 && mn == 0", "the sm_75 table"),
-    "sm_60": ("engines/qfn/src/core/nv_defaults.cpp",
-              "mj == 6 && mn == 0", "mj == 6 && mn == 1", "the sm_60 table"),
-    "sm_61": ("engines/qfn/src/core/nv_defaults.cpp",
-              "mj == 6 && mn == 1", "apply_nv_defaults", "the sm_61 table"),
-    "gfx1200/gfx1201": ("engines/qfn/src/core/arch_defaults.cpp",
-                        "gfx_arch_is_gfx12(gcn_arch)) {", "gfx_arch_is_gfx1151", "the gfx12 table"),
-    "gfx1151": ("engines/qfn/src/core/arch_defaults.cpp",
-                "gfx_arch_is_gfx1151(gcn_arch)) return t;", "igpu_prompt_defaults_arch",
-                "the gfx1151 table"),
-    "gfx1103": ("engines/qfn/src/core/arch_defaults.cpp",
-                "igpu_default_env(const char* gcn_arch, bool integrated)", "static void set_default",
-                "the integrated prompt set"),
+QFN_ROWS = {
+    "sm_86": [("nv", ["sm_86"])],
+    "sm_75": [("nv", ["sm_75"])],
+    "sm_60": [("nv", ["sm_60"])],
+    "sm_61": [("nv", ["sm_61"])],
+    "gfx1200/gfx1201": [("arch", ["gfx1200"]), ("arch", ["gfx1201"])],
+    "gfx1151": [("arch", ["gfx1151"])],
+    "gfx1103": [("igpu", ["gfx1103"])],
 }
 
-# The row's off switch is not always read in the slice that holds the values: the integrated
-# prompt set's switch is read by igpu_prompt_set_enabled (arch_defaults.cpp:84-91, the row's
-# first cited range), the values by igpu_default_env (:105-124, the second).
+DS4_ROWS = {
+    "sm_61": [("cuda", ["sm_61"])],
+    "sm_75": [("cuda", ["sm_75"])],
+    "gfx1200/gfx1201": [("hip", ["gfx1200"]), ("hip", ["gfx1201"])],
+}
+
+# The row's off switch is not always the runtime row's: the integrated prompt set's row carries the
+# enable rule's switch (SAGUARO_IGPU_PROMPT_SET, a literal getenv still read in arch_defaults.cpp's
+# igpu_prompt_set_enabled), while the runtime igpu rows carry the set's own off switch
+# (SAGUARO_IGPU_DEFAULTS).  Pinned in the enable rule, as the old pin had it.
 QFN_OFF_SLICES = {
     "gfx1103": ("engines/qfn/src/core/arch_defaults.cpp",
                 "bool igpu_prompt_set_enabled", "bool igpu_uma_arena_default",
                 "the prompt-set enable rule"),
 }
 
+# ds4's off switches are still literal getenvs in the branch slices that remain in
+# ds4_arch_defaults.cpp (the rows there are empty), so the old slice pin keeps - re-derived's
+# line ranges are the source fields' history, checked as path only below.
 DS4_SLICES = {
     "sm_61": ("src/ds4/ds4_arch_defaults.cpp",
               "if (major == 6 && minor == 1)", "major == 7 && minor == 5", "the ds4 sm_61 branch"),
@@ -121,6 +138,24 @@ DS4_SLICES = {
                         "ds4_default_env(const char* gcn_arch)", "apply_ds4_defaults(int",
                         "the ds4 gfx12 branch"),
 }
+
+
+def runtime_rows(family: str) -> dict:
+    """runtime/tuning/<family>.toml's rows as {(lookup, target): row} (one row per exact target)."""
+    import tomllib
+    data = tomllib.loads((ROOT / "runtime" / "tuning" / f"{family}.toml").read_text(encoding="utf-8"))
+    out = {}
+    for row in data.get("row", []):
+        for target in row["targets"]:
+            key = (row["lookup"], target)
+            assert key not in out, f"runtime/tuning/{family}.toml carries {key} twice"
+            out[key] = row
+    return out
+
+
+def cited_path(row: dict) -> str:
+    """The path of a row's "path:lo-hi" source citation."""
+    return row["source"].rsplit(":", 1)[0]
 
 
 class SchemaTests(unittest.TestCase):
@@ -244,40 +279,42 @@ class PolicyTests(unittest.TestCase):
 class QfnRowTests(unittest.TestCase):
     def setUp(self):
         self.rows = {r["arch"]: r for r in TS.load("qfn")["row"]}
+        self.runtime = runtime_rows("qfn")
 
     def test_seven_rows(self):
-        self.assertEqual(sorted(self.rows), sorted(QFN_SLICES))
+        self.assertEqual(sorted(self.rows), sorted(QFN_ROWS))
 
-    def test_values_equal_the_cited_cpp(self):
-        for arch, (rel, start, end, what) in QFN_SLICES.items():
+    def test_values_equal_the_runtime_rows(self):
+        # Re-derived after PLAN-p6-arch-rows: the compiled home of the values is
+        # runtime/tuning/qfn.toml (the lookups read the generated header it emits;
+        # tools/test_gen_tuning_table.py pins that header against the generator).
+        for arch, wanted in QFN_ROWS.items():
             row = self.rows[arch]
-            text = read(rel)
-            sl = slice_between(text, start, end, what)
-            self.assertEqual(row["values"], pairs_in(sl),
-                             f"tuning/qfn.toml's {arch} row does not equal {what} ({rel})")
-            if arch in QFN_OFF_SLICES:
-                off_rel, off_start, off_end, off_what = QFN_OFF_SLICES[arch]
-                off_sl = slice_between(read(off_rel), off_start, off_end, off_what)
-            else:
-                off_sl, off_what = sl, what
-            self.assertIn(row["off_switch"], off_sl,
-                          f"{arch}: the row's off switch {row['off_switch']} is not in {off_what}")
+            values = {k: str(v) for k, v in row["values"].items()}
+            for lookup, targets in wanted:
+                for target in targets:
+                    rr = self.runtime.get((lookup, target))
+                    self.assertIsNotNone(rr, f"runtime/tuning/qfn.toml carries no {lookup} row for {target}")
+                    self.assertEqual(values, dict(rr["values"]),
+                                     f"tuning/qfn.toml's {arch} row does not equal the runtime "
+                                     f"{lookup}/{target} row")
+                    if arch not in QFN_OFF_SLICES:
+                        self.assertEqual(row["off_switch"], rr["off_switch"],
+                                         f"{arch}: the off switch differs from the runtime "
+                                         f"{lookup}/{target} row")
+                    self.assertEqual(row["class"], rr["class"],
+                                     f"{arch}: the class differs from the runtime {lookup}/{target} row")
 
-    def test_cited_source_lines_cover_the_pairs(self):
-        for arch, (rel, start, end, what) in QFN_SLICES.items():
+    def test_citation_names_the_lookup_source(self):
+        # The cited line ranges are history (the lines the values were moved FROM, replaced by the
+        # merge); what stays pinned is that the citation names the family's lookup source.
+        for arch, wanted in QFN_ROWS.items():
             row = self.rows[arch]
-            path, ranges = cited_ranges(row["source"])
-            self.assertEqual(path, rel, f"{arch}: the citation names {path}, the values live in {rel}")
-            text = read(rel)
-            # the row's pairs: find them inside the slice, locate each in the whole file
-            sl = slice_between(text, start, end, what)
-            base = text.find(sl)
-            self.assertGreaterEqual(base, 0)
-            for m in PAIR.finditer(sl):
-                ln = line_of(text, base + m.start())
-                self.assertTrue(any(lo <= ln <= hi for lo, hi in ranges),
-                                f"{arch}: the pair {m.group(1)} at {rel}:{ln} is outside the row's "
-                                f"citation {row['source']}")
+            path = cited_path(row)
+            self.assertTrue((ROOT / path).is_file(), f"{arch}: the citation names {path}, which is absent")
+            expected = {GT.LOOKUP_SOURCE[("qfn", lookup)] for lookup, _ in wanted}
+            self.assertIn(path, expected,
+                          f"{arch}: the citation names {path}, the row's lookups read {sorted(expected)}")
 
     def test_igpu_row_off_switch_lives_in_the_enable_rule(self):
         row = self.rows["gfx1103"]
@@ -291,6 +328,7 @@ class QfnRowTests(unittest.TestCase):
 class Ds4RowTests(unittest.TestCase):
     def setUp(self):
         self.rows = {r["arch"]: r for r in TS.load("ds4")["row"]}
+        self.runtime = runtime_rows("ds4")
 
     def test_three_rows(self):
         self.assertEqual(sorted(self.rows), sorted(DS4_SLICES))
@@ -309,6 +347,22 @@ class Ds4RowTests(unittest.TestCase):
             self.assertTrue(any(lo <= line_of(text, text.find(sl)) <= hi for lo, hi in ranges),
                             f"{arch}: the citation {row['source']} does not cover {what}")
 
+    def test_values_equal_the_runtime_rows(self):
+        for arch, wanted in DS4_ROWS.items():
+            row = self.rows[arch]
+            self.assertEqual(row["values"], {})
+            for lookup, targets in wanted:
+                for target in targets:
+                    rr = self.runtime.get((lookup, target))
+                    self.assertIsNotNone(rr, f"runtime/tuning/ds4.toml carries no {lookup} row for {target}")
+                    self.assertEqual(dict(rr["values"]), {},
+                                     f"runtime/tuning/ds4.toml's {lookup}/{target} row is not empty")
+                    self.assertEqual(row["off_switch"], rr["off_switch"],
+                                     f"{arch}: the off switch differs from the runtime "
+                                     f"{lookup}/{target} row")
+                    self.assertEqual(row["class"], rr["class"],
+                                     f"{arch}: the class differs from the runtime {lookup}/{target} row")
+
 
 class NoTableFamilyTests(unittest.TestCase):
     def test_no_rows(self):
@@ -325,8 +379,18 @@ class NoTableFamilyTests(unittest.TestCase):
 
 
 class NoBehaviourChangeTests(unittest.TestCase):
+    # P6 item 3 (PLAN-p6-kernel-registry) wires the class tree on purpose: "the engine picks per
+    # card from the card's capability class (tuning/*.toml)".  The registry's generated header and
+    # its test cite tuning/qfn.toml as the class tree's source - the allowed names below; the rows
+    # stay unread (the compiled rows are runtime/tuning/'s, via the generated header).
+    WIRED_ON_PURPOSE = {"include/saguaro/config/kernel_registry_generated.hpp",
+                        "engines/qfn/src/kernels/kernel_registry_test.cpp"}
+
     def test_nothing_under_src_engines_serve_include_names_the_files(self):
-        needles = [f"tuning/{f}.toml".encode() for f in PLAN_FAMILIES]
+        # The root tuning/<family>.toml files, named as such - a comment citing
+        # runtime/tuning/<family>.toml (PLAN-p6-arch-rows' compiled rows) is not a name of the
+        # root file, so the match must not sit behind a path character.
+        needle = re.compile((r"(?<![\w/.-])tuning/(?:%s)\.toml" % "|".join(PLAN_FAMILIES)).encode())
         hits = set()
         for tree in ("src", "engines", "serve", "include"):
             for p in (ROOT / tree).rglob("*"):
@@ -336,12 +400,15 @@ class NoBehaviourChangeTests(unittest.TestCase):
                     continue
                 if "third_party" in p.parts:
                     continue
+                rel = str(p.relative_to(ROOT))
+                if rel in self.WIRED_ON_PURPOSE:
+                    continue
                 try:
                     blob = p.read_bytes()
                 except OSError:
                     continue
-                if any(n in blob for n in needles):
-                    hits.add(str(p.relative_to(ROOT)))
+                if needle.search(blob):
+                    hits.add(rel)
         self.assertEqual(hits, set(),
                          "a file outside tuning/ and tools/ names a tuning family file - the plan's "
                          "'No behaviour change' is broken until P3/P6 wire them on purpose")

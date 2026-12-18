@@ -4037,7 +4037,8 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
     if (head_sampling_ && (sampled || hist_d_ != nullptr || sampling_.logit_bias != nullptr)) {
         SamplerParams sp = sampling_;
         sp.counter = (uint64_t) pos0;
-        // SAGUARO_SPEC_PROB: the drafter's q lists for this window, judged by rejection sampling (spec_prob.hpp)
+        // the table's rejection band (core/verify_method.hpp): the drafter's q lists for this window, judged by
+        // rejection sampling (spec_prob.hpp); a greedy window never carries them (spec_q_ null -> exact match)
         bool judged = false;
         if (sampled && spec_q_ != nullptr && spec_nq_ > 0 && T > 1 && T <= strata::kernels::kVerifyWideMaxT) {   // burst-b1: the wide window's rows
             if (d_spec_ == nullptr &&

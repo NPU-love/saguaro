@@ -881,7 +881,8 @@ coupled_merge_kernel(const int2* __restrict__ cand, int n_blocks, int nv, int kp
     }
 }
 
-// ---- PROBABILISTIC DRAFT ACCEPTANCE (include/strata/core/spec_prob.hpp, SAGUARO_SPEC_PROB=1) ----
+// ---- PROBABILISTIC DRAFT ACCEPTANCE (include/strata/core/spec_prob.hpp; the method comes from the temperature
+// table, include/strata/core/verify_method.hpp - the sampled band judges by rejection) ----
 //
 // `sampled_probs_warp` is `sampled_tail_warp`'s chain without the pick: the same arithmetic instruction for
 // instruction (top_p's cut in double over the top_k list, min_p's threshold in logit space, temperature, the two

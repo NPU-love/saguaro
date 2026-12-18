@@ -2,6 +2,7 @@
 #include "strata/core/arch_defaults.hpp"
 
 #include "strata/kernels/gfx_arch.hpp"
+#include "saguaro/config/arch_rows_generated.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -11,68 +12,31 @@ namespace strata::core {
 
 std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gcn_arch) {
     std::vector<std::pair<std::string, std::string>> t;
+    // The row, from the compiled table (include/saguaro/config/arch_rows_generated.hpp, generated from
+    // runtime/tuning/qfn.toml - PLAN-p6-arch-rows, P6 item 6: this file's hand-written table became
+    // rows, value for value; tools/tuning/arch_rows_equiv.py proves it): the exact gcnArchName, the
+    // feature suffix out (gfx_arch.hpp's gfx_arch_is; "gfx12010" is not a match), today's matching -
+    // the class tree that replaces it is P6 item 2.  The rows' evidence (#1478, notes-142-amd.md, 9165,
+    // Aurora s23..s26) and what stays out of them (the 12-13 mortar crash's four batch-stack rows, the
+    // bit-changing switches) are the TOML's comments and arch_defaults.hpp's.
+    const saguaro::config::ArchDefaultRow* row = nullptr;
+    for (const auto& r : saguaro::config::kQfnArchRows) {
+        if (strata::kernels::gfx_arch_is(gcn_arch, r.target)) { row = &r; break; }
+    }
+    if (row == nullptr) return t;
+    // The row's off switch, read by its literal name: tools/gen_env_switch_table.py's scan sees a
+    // literal getenv only, and the name must reach serve/env_switches.py (serve/test_legacy_env_warn.py
+    // pins that file; src/ds4/ds4_arch_defaults.cpp's rows carry the same note).  The row names it
+    // (off_switch); the literals below are the scan's half of that contract.
     if (strata::kernels::gfx_arch_is_gfx12(gcn_arch)) {
-        // gfx1200 / gfx1201 (RDNA4): the PROMPT half of the gfx1151 table.  Reported exact (identical answers) on an R9700
-        // in #1478 and re-checked bitwise here (notes-142-amd.md); the rest of the gfx1151 decode half measured slower on
-        // that card, so it stays out - except 9165's lossless repack below, measured exact and faster on Linux RDNA4 by
-        // Strata PR 9165 (CyberZenSec), not by notes-142.
-        // SAGUARO_HCD_EXACT is left out: it needs the gfx1151 hipBLASLt tuning table, finds none on gfx12, says so on every start
-        // and does nothing (measured: with and without it identical, 0.0 to +0.1%).
-        // SAGUARO_GDN_CONVL2 is AMD-only on purpose: it is not bitwise on CUDA 13.3 sm_120 (#1522), and this table is never
-        // consulted by a CUDA build.
         const char* off12 = std::getenv("SAGUARO_GFX12_DEFAULTS");
         if (off12 != nullptr && off12[0] == '0') return t;
-        t = {
-            {"SAGUARO_GDN_HEAD", "1"},
-            {"SAGUARO_GDN_PP", "2"},
-            {"SAGUARO_GDN_CONVL2", "1"},
-            {"SAGUARO_GDN_NOY", "1"},
-            {"SAGUARO_CVEC_FUSE", "1"},
-            // 9165 (Strata PR 9165, CyberZenSec, measured on Linux RDNA4): the packed Q8_0 decode layout on by default -
-            // the bitwise-equal load-time repack the gfx1151 table already carries (+2.3 % there, S26).  Their ROUTE_WIN
-            // and CKPT_POOL_READY have no switch in this tree and stay out.
-            // 9165's four batch-stack rows (SAGUARO_CKPT_POOL, SAGUARO_SLOT_CKPT_MOVE, SAGUARO_SLOT_COPY_DIRECT,
-            // SAGUARO_SLOT_COPY_BATCHSYNC) are OUT since the 12-13 mortar crash (PLAN-gfx12-ckpt-capture): they take the
-            // host work out of every admission, so the next admission's setup/read thread reaches its capture-adjacent
-            // wait - the ConvSyncScope's cudaEventSynchronize of a stage verifier's deferred commit event
-            // (generate.cpp:2497; the events from slot_writers/commit_events, generate.cpp:20154, recorded on the
-            // verifier's stream cs_ at verify.cpp:5120) - nearer the serve thread's window captures on that same stream
-            // (verify.cpp:3049/3185/4378/4433).  HIP forbids the wait while cs_ captures ("operation not permitted on an
-            // event last recorded in a capturing stream", conversation_state.cpp:46) and the failed wait poisons the open
-            // capture: the next launch inside it fails and the engine exits (the crash-mortar-0017.log pair, both
-            // requests lost).  The switches stay opt-in - the same bytes move - and the structural fix (the commit event
-            // recorded on a watch stream no capture ever claims) is owed for 1.3.8 (REPORT-gfx12-ckpt-capture.md).
-            {"SAGUARO_Q8_PACKED", "1"},
-        };
-        return t;
+    } else {
+        const char* off = std::getenv("SAGUARO_GFX1151_DEFAULTS");
+        if (off != nullptr && off[0] == '0') return t;
     }
-    if (!strata::kernels::gfx_arch_is_gfx1151(gcn_arch)) return t;
-    const char* off = std::getenv("SAGUARO_GFX1151_DEFAULTS");
-    if (off != nullptr && off[0] == '0') return t;
-    // Exact (bitwise) on Aurora, each with its measured gain in aurora_s23.md:
-    t = {
-        // prompt
-        {"SAGUARO_GDN_HEAD", "1"},        // the GDN recurrence, four lanes a column + the grid-stride norm (S23)
-        {"SAGUARO_GDN_PP", "2"},          //   two columns per lane: 64K prompt +2.9% (stream A, round 2)
-        {"SAGUARO_GDN_CONVL2", "1"},      // conv + q/k L2 norm in one kernel: 64K -0.3 s (stream A)
-        {"SAGUARO_GDN_NOY", "1"},         // no dead FP32 store of the norm (stream A)
-        {"SAGUARO_CVEC_FUSE", "1"},       // a steered layer's write, control vector and next norm in one pass (S23)
-        {"SAGUARO_HCD_EXACT", "1"},       // the HC down GEMM in hipBLASLt solution 1176's k order: 64K +1.8% (stream S)
-        {"SAGUARO_PF_PAD", "1"},          // padded GEMM row strides (acts with SAGUARO_PF_GEMM; inert without it) (S23)
-        {"SAGUARO_TOPK_REG_MIN_BLOCKS", "4096"},   // the register top-k from 16K cells, not 28K: same ids; per 2,048 queries the ref takes 1.0 / 2.4 / 3.9 ms at 16K / 20K / 24K cells, the scan 0.87 / 0.93 / 1.00
-        // decode
-        {"SAGUARO_Q8_PACKED", "1"},       // the packed Q8_0 decode layout: +2.3% (S26)
-        {"SAGUARO_Q6_PACKED", "1"},       // the packed Q6_K heads (S26)
-        {"SAGUARO_MMVF_ROWS", "1"},       // bf16 multi-row GEMV, 4 rows per block (S25)
-        {"SAGUARO_ATTN_LANECELL", "1"},   // decode attention scores, one cell per thread (S25)
-        {"SAGUARO_EXPERT_V2", "1"},       // the grouped decode experts, IQ3_S gate/up + IQ4_NL down (S26)
-        {"SAGUARO_TSUM", "1"},            // several warp sums as one transposed butterfly (S26)
-        {"SAGUARO_LFUSE", "1"},           // fewer launches around the shared expert and the KV append (S26)
-        {"SAGUARO_GDN_SPLIT", "1"},       // the GDN step over 4 blocks per head (S25/S26)
-        {"SAGUARO_QFUSE", "1"},           // activation q8_1 images written by their producers (S26)
-        {"SAGUARO_PLE_BATCH", "1"},       // the verify window's PLE key / value projections at once (S25)
-        {"SAGUARO_SH_STREAM", "1"},       // the shared expert on its own stream: decode +1.8% / +6.7% (UD-Q4_K_XL) (140-m)
-    };
+    for (std::size_t i = 0; i < row->count; ++i)
+        t.emplace_back(row->values[i].key, row->values[i].value);
     return t;
 }
 
@@ -111,15 +75,17 @@ std::vector<std::pair<std::string, std::string>> igpu_default_env(const char* gc
     const bool win = false;
 #endif
     if (!igpu_prompt_set_enabled(gcn_arch, win)) return t;
-    // Measured on a Radeon 780M (gfx1103, P2006, Q2_0, notes-153-igpu.md / notes-148-amd.md): prompts 109.5 -> 214.7 tok/s
-    // with the first four, 233 with HC_UPMIX, decode unchanged.  Dense projections are 63% of a prompt's GPU time there.
-    t = {
-        {"SAGUARO_HIP_WMMA", "1"},      // the prompt attention on matrix cores
-        {"SAGUARO_PF_GEMM", "1"},       // the prompt's FP16 projections on the 128 x 256 WMMA GEMM
-        {"SAGUARO_PA_FAST", "1"},       // the prompt attention with single FP16 q and p
-        {"SAGUARO_SELECT_WMMA", "1"},   // the block scorer on matrix cores
-        {"SAGUARO_HC_UPMIX", "1"},      // the hyper-connection up projection with its epilogue
-    };
+    // The five keys, from the compiled table (the igpu rows of runtime/tuning/qfn.toml): the row's
+    // values, in the row's order.  The gating above (integrated + the arch + the set's switches) is
+    // the table's caller, not the row's; the row's evidence (the 780M's 109.5 -> 214.7 tok/s,
+    // notes-153-igpu.md / 021-minipc) is the TOML's comment.
+    const saguaro::config::ArchDefaultRow* row = nullptr;
+    for (const auto& r : saguaro::config::kQfnIgpuRows) {
+        if (strata::kernels::gfx_arch_is(gcn_arch, r.target)) { row = &r; break; }
+    }
+    if (row == nullptr) return t;   // cannot happen: igpu_prompt_defaults_arch names the row targets
+    for (std::size_t i = 0; i < row->count; ++i)
+        t.emplace_back(row->values[i].key, row->values[i].value);
     return t;
 }
 

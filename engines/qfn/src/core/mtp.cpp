@@ -10,6 +10,7 @@
 #include "strata/kernels/qsa_prompt_attn.hpp"
 #include "strata/core/coupled_draft.hpp"
 #include "strata/core/spec_prob.hpp"
+#include "strata/core/verify_method.hpp"   // the temperature table set_draft_sampling reads (the header it used without including)
 #include "strata/core/on_device.hpp"
 #include "strata/core/progress.hpp"
 
@@ -809,8 +810,9 @@ bool MtpDrafter::setup_coupled(std::string& err) {
         err = "mtp: the coupled draft sampler's buffers do not fit";
         return false;
     }
-    if (spec_prob_env() &&
-        !mapped((size_t) max_t_ * (size_t) kSpecQStride * sizeof(int32_t), (void**) &h_q_, (void**) &m_q_)) {
+    // the drafts' q lists: the temperature table (core/verify_method.hpp) picks rejection sampling for EVERY
+    // sampled request, and setup cannot know the next request's temperature, so the buffer goes with the machinery
+    if (!mapped((size_t) max_t_ * (size_t) kSpecQStride * sizeof(int32_t), (void**) &h_q_, (void**) &m_q_)) {
         err = "mtp: the draft distributions' buffer does not fit";
         return false;
     }
@@ -834,18 +836,18 @@ bool MtpDrafter::setup_coupled(std::string& err) {
         return false;
     }
     coupled_ok_ = true;
-    if (spec_prob_env())
-        std::fprintf(stderr, "saguaro mtp: probabilistic draft acceptance on (SAGUARO_SPEC_PROB): sampled requests draft by "
-                             "sampling the draft head's distribution over %lld tokens; the verifier accepts with "
-                             "min(1, p/q) and resamples the residual\n", (long long) nv);
-    else
-        std::fprintf(stderr, "saguaro mtp: coupled draft sampling on (SAGUARO_SPEC_COUPLED): sampled requests draft with the "
-                             "target's chain and Philox draw over %lld tokens\n", (long long) nv);
+    std::fprintf(stderr, "saguaro mtp: coupled draft sampling on (SAGUARO_SPEC_COUPLED): sampled requests draft by "
+                         "sampling the draft head's distribution over %lld tokens; the temperature table "
+                         "(core/verify_method.hpp) verifies them by rejection sampling - the verifier accepts with "
+                         "min(1, p/q) and resamples the residual - and greedy requests by greedy match\n", (long long) nv);
     return true;
 }
 
 void MtpDrafter::set_draft_sampling(const strata::kernels::SamplerParams& sp) {
-    coupled_active_ = coupled_ok_ && !strata::kernels::sampler_greedy_request(sp) && sp.temperature >= spec_min_temp();
+    // THE one method decision per request: the temperature table (core/verify_method.hpp, SPEC DRAFT-1 - no
+    // per-engine switch).  The greedy band keeps the argmax drafts and the exact-match rule; the sampled band
+    // drafts by sampling and verifies by rejection sampling (core/spec_prob.hpp).
+    coupled_active_ = coupled_ok_ && strata::core::verify_method_for_request(sp) == strata::core::VerifyMethod::kRejection;
     if (!coupled_active_) return;
     *h_cparams_ = sp;   // read by the next round graph (after the previous one has synced)
     std::fill(h_chist_, h_chist_ + kCoupledHistCap, -1);
@@ -956,7 +958,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
             std::fprintf(stderr, "saguaro mtp: SAGUARO_MTP_HEAD2=1 refused: the draft vocabulary subset (%s) names what the head covers; the copy would scan the whole vocabulary (drop the subset)\n",
                          vocab_file().c_str());
         } else if (coupled_draft_env()) {
-            std::fprintf(stderr, "saguaro mtp: SAGUARO_MTP_HEAD2=1 refused: the coupled draft sampler (SAGUARO_SPEC_COUPLED / SAGUARO_SPEC_PROB) reads the head's logits, which the 2-bit copy leaves unwritten (drop one)\n");
+            std::fprintf(stderr, "saguaro mtp: SAGUARO_MTP_HEAD2=1 refused: the coupled draft sampler (SAGUARO_SPEC_COUPLED) reads the head's logits, which the 2-bit copy leaves unwritten (drop one)\n");
         } else {
             head2_rows_ = n_vocab_;
             const size_t copy_b = strata::kernels::mtp_head2_bytes(head2_rows_);
@@ -1548,7 +1550,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         if (coupled_rec_) {
             // coupled draft sampling: the target's chain and Philox draw for the row that will verify this draft
             // (counter = this cell + 1, from its step record), penalties over the ring; T == 1 (full layer)
-            if (m_q_ != nullptr)   // SAGUARO_SPEC_PROB: a draw from q with its own stream, and q's list for the verifier
+            if (m_q_ != nullptr)   // the table's rejection band (core/verify_method.hpp): a draw from q with its own stream, and q's list for the verifier
                 spec_draft_sample(head_logits_, (int) nv, sub ? dvocab_ : nullptr, sub ? dinv_ : nullptr, (int) n_vocab_,
                                   cparams_, cring_, kCoupledHistCap, coupled_j_, step, cscratch_, out_ids_, probs_, m_q_,
                                   spec_gate_pick(), spec_draft_temp_scale(), cs);

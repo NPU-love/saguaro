@@ -1,4 +1,5 @@
-// include/strata/core/spec_prob.hpp - PROBABILISTIC DRAFT ACCEPTANCE (SAGUARO_SPEC_PROB=1, off by default).
+// include/strata/core/spec_prob.hpp - PROBABILISTIC DRAFT ACCEPTANCE (the temperature table's sampled band,
+// core/verify_method.hpp; SPEC DRAFT-1: the method follows from the request's temperature, no user switch).
 //
 // Speculative rejection sampling (Leviathan et al. / Chen et al.) for the MTP drafts of a SAMPLED request.  Under
 // sampling the verify window used to accept a draft only when it EQUALS the token the target sampled for that row
@@ -7,6 +8,12 @@
 // (its own Philox stream) and the verifier accepts d with probability min(1, p(d) / q(d)); on a reject it samples the
 // replacement from the residual norm(max(0, p - q)).  The output token of every row is then distributed exactly as
 // p, the target's chain (penalties -> top_k -> top_p -> min_p -> temperature), whatever q is.
+//
+// The method is picked by ONE temperature table (core/verify_method.hpp): greedy (temperature 0) verifies by exact
+// match, every sampled temperature verifies by this rejection sampling.  The old SAGUARO_SPEC_PROB and
+// SAGUARO_SPEC_MIN_TEMP env switches - the per-engine switches DRAFT-1's "there is no user switch" rules out - are
+// gone; the coupled machinery's setup switch (SAGUARO_SPEC_COUPLED / --coupled-draft) remains, and where it is off
+// the window keeps the exact-match rule, exact for a sampled request too.
 //
 //   p   the TARGET'S distribution at the row: the list the sampler really samples from, after penalties, top_k,
 //       top_p, min_p and temperature, renormalised.  At most 64 entries (kSelMax).  NOT the raw softmax: using it
@@ -57,17 +64,6 @@ inline float spec_draft_temp_scale() {
         const char* e = std::getenv("SAGUARO_SPEC_PROB_DT");
         const float v = e != nullptr ? (float) std::atof(e) : 1.0f;
         return v > 0.0f ? v : 1.0f;
-    }();
-    return s;
-}
-
-/// SAGUARO_SPEC_MIN_TEMP=x: coupled / probabilistic drafting only for requests with temperature >= x (default 0: every
-/// sampled request).  Measured on the RTX 3060 and 5070: sampled drafting gains at temperature 1.0 and loses below
-/// about 0.7, where the draft head's argmax is the better guess; below x the drafter keeps its argmax drafts.
-inline float spec_min_temp() {
-    static const float s = [] {
-        const char* e = std::getenv("SAGUARO_SPEC_MIN_TEMP");
-        return e != nullptr ? (float) std::atof(e) : 0.0f;
     }();
     return s;
 }

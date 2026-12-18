@@ -509,8 +509,11 @@ if(MAYA_BUILD_TESTS)
   # the per-architecture defaults tables (src/ds4/ds4_arch_defaults.cpp; PLAN-ds4-arch-tables.md, Brief 2 of
   # ref/REPORT-ds4-qfn-ideas.md): the table contents per arch, the user-wins rule and the off-switches -
   # QFN's engines/qfn/src/core/nv_defaults_test.cpp / arch_defaults_test.cpp's shape (host code only, no GPU,
-  # no CUDA - as the tests above)
+  # no CUDA - as the tests above).  The tables are rows of runtime/tuning/ds4.toml now (PLAN-p6-arch-rows,
+  # P6 item 6): the test compiles ds4_arch_defaults.cpp, which reads the generated
+  # include/saguaro/config/arch_rows_generated.hpp, so `include` joins the target's path
   add_executable(ds4_arch_defaults_test tests/ds4_arch_defaults_test.cpp src/ds4/ds4_arch_defaults.cpp)
+  target_include_directories(ds4_arch_defaults_test PRIVATE include)
   target_link_libraries(ds4_arch_defaults_test PRIVATE maya_warnings)
   add_test(NAME ds4_arch_defaults_test COMMAND ds4_arch_defaults_test)
   # saved conversations' disk reads off the serve thread, one helper for every engine (include/maya/program/restore.hpp;
@@ -1115,7 +1118,9 @@ int main() {
                               src/ds4/ds4_lt.cu src/ds4/ds4_host_ar.cpp src/ds4/ds4_packinfo.cpp
                               src/ds4/ds4_arch_defaults.cpp)
     set_target_properties(maya-ds4 PROPERTIES OUTPUT_NAME saguaro-ds4)   # the program's name (the target keeps its old one)
-    target_include_directories(maya-ds4 PRIVATE ${_maya_gpu_include_directories} third_party/ggml)
+    # `include`: ds4_arch_defaults.cpp reads the generated per-arch rows
+    # (include/saguaro/config/arch_rows_generated.hpp; PLAN-p6-arch-rows, P6 item 6)
+    target_include_directories(maya-ds4 PRIVATE include ${_maya_gpu_include_directories} third_party/ggml)
     # the commit and the release `maya-ds4 --version` and --verbose name, written at every build (cmake/build_id.cmake:
     # git's commit, a source archive's BUILD_ID file, or -DMAYA_BUILD_ID=...; the release from VERSION)
     set(MAYA_BUILD_ID "" CACHE STRING "maya-ds4 --version's build id (empty: git's commit, or the BUILD_ID file)")

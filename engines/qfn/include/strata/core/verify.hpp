@@ -174,11 +174,13 @@ public:
         hist_len_ = history_len;
         if (next_) next_->set_history(history, history_len);
     }
-    /// PROBABILISTIC DRAFT ACCEPTANCE (core/spec_prob.hpp, SAGUARO_SPEC_PROB=1): for the NEXT run() only, judge the
-    /// window's first `n_q` drafts against the drafter's distributions `q` (host memory, n_q rows of kSpecQStride
-    /// int32: ids, -1 terminated, then probabilities as float bits) with rejection sampling instead of exact match; the
-    /// drafts past `n_q` (a lookup chain's tail) are point masses.  Has no effect on a greedy request, a window of one
-    /// token, or where the split sampler cannot run - those take the exact-match path.  Cleared by run().
+    /// PROBABILISTIC DRAFT ACCEPTANCE (core/spec_prob.hpp; the method comes from the temperature table,
+    /// core/verify_method.hpp - the sampled band judges by rejection, no per-engine switch): for the NEXT run() only,
+    /// judge the window's first `n_q` drafts against the drafter's distributions `q` (host memory, n_q rows of
+    /// kSpecQStride int32: ids, -1 terminated, then probabilities as float bits) with rejection sampling instead of
+    /// exact match; the drafts past `n_q` (a lookup chain's tail) are point masses.  Has no effect on a greedy
+    /// request (the table's greedy band), a window of one token, or where the split sampler cannot run - those take
+    /// the exact-match path.  Cleared by run().
     void set_spec_q(const int32_t* q, int n_q) {
         spec_q_ = q;
         spec_nq_ = n_q;
