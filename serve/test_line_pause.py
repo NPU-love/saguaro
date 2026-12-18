@@ -73,7 +73,8 @@ while True:
     f = line.split()
     if f[0] not in ("BGEN", "BGENI"):
         continue
-    slot, ids = int(f[1]), [int(x) for x in f[-1].split(",")]
+    slot, ids = 0, [int(x) for x in f[-1].split(",")]   # (PLAN-p5-conv-identity: the engine places - BGEN names no slot)
+    print(f"BPLACE {slot} new none", flush=True)
     note(f"BGEN {slot} {ids[0]}")
     got = 0
     while got < len(ids):                        # the read, in chunks (PP per chunk, RDONE at its end)
@@ -85,7 +86,7 @@ while True:
     made += 1
     print(f"DONE 1 {len(ids)} 5.0 1.0 length 0 0 0 0 0 0 0 0.0 {got} 0", flush=True)
     print(f"BADM {slot} 1", flush=True)
-    want = max(min(int(f[2]) - 1, len(REPLY) - made), 0)
+    want = max(min(int(f[1]) - 1, len(REPLY) - made), 0)
     for i in range(want):                        # the slot's own tokens; a pause in the middle of them
         time.sleep(0.02)
         print(f"BT {slot} {REPLY[made]}", flush=True)
@@ -122,12 +123,13 @@ while True:
     f = line.split()
     if f[0] not in ("BGEN", "BGENI"):
         continue
-    slot, ids = int(f[1]), [int(x) for x in f[-1].split(",")]
+    slot, ids = 0, [int(x) for x in f[-1].split(",")]   # (PLAN-p5-conv-identity: the engine places - BGEN names no slot)
+    print(f"BPLACE {slot} new none", flush=True)
     print(f"BQ {slot} 1", flush=True)            # (the read goes on beside the slots, on the slot's lines)
     print(f"BWAIT {slot} vision", flush=True)    # (the vision tower holds the card: the admission waits)
     time.sleep(WAIT_S)
     print(f"BRA {slot} 1 prompt={len(ids)} reused=0 read_ms=7.0 stage_ms=0 wait_ms=1.0", flush=True)
-    want = max(min(int(f[2]), len(REPLY) - made), 0)
+    want = max(min(int(f[1]), len(REPLY) - made), 0)
     for _ in range(want):
         time.sleep(0.02)
         print(f"BT {slot} {REPLY[made]}", flush=True)
@@ -170,7 +172,8 @@ while True:
         continue
     if f[0] not in ("BGEN", "BGENI"):
         continue
-    slot, ids = int(f[1]), [int(x) for x in f[-1].split(",")]
+    slot, ids = 0, [int(x) for x in f[-1].split(",")]   # (PLAN-p5-conv-identity: the engine places - BGEN names no slot)
+    print(f"BPLACE {slot} new none", flush=True)
     note(f"BGEN {slot} {ids[0]}")
     got = 0
     while got < len(ids):

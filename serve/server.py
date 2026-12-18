@@ -9955,7 +9955,9 @@ def make_handler(svc: Service):
                                   # Monitor's red notice shows - need against room, the red tail's own values.
                                   # The flag is always there (false when the engine reports no whole-context
                                   # figure or the RAM cannot be read); the figures ride it when there are some
-                                  "over_allocated": bool(ub and ub["bytes"] > 0),
+                                  # (int-14e: named context_unbacked on the 1.4 line - p3-force UPDATE 1,
+                                  #  D-041, retired the over_allocated key for the load's report, overallocated)
+                                  "context_unbacked": bool(ub and ub["bytes"] > 0),
                                   **({"unbacked_need_bytes": ub["need"],
                                       "unbacked_room_bytes": ub["room"]} if ub else {})})
             elif path == "/api/context":
