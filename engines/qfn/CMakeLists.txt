@@ -394,6 +394,14 @@ if(SAGUARO_BUILD_CONVERSATION_TESTS)
   target_include_directories(turn_save_test PRIVATE include)
   target_link_libraries(turn_save_test PRIVATE Threads::Threads)
   add_test(NAME turn_save_test COMMAND turn_save_test)
+  # issue #17 (PLAN-stop-save-backlog): a stop after 620 short requests - the fake engine's replay of that shape
+  # on the session folder: the queue at the stop against one latest copy per conversation, the flush, and what
+  # a superseded queued save costs (CPU only)
+  add_executable(stop_save_backlog_test src/core/stop_save_backlog_test.cpp src/core/session_dir.cpp
+                 src/core/session_log.cpp src/core/conversation_file.cpp)
+  target_include_directories(stop_save_backlog_test PRIVATE include)
+  target_link_libraries(stop_save_backlog_test PRIVATE Threads::Threads)
+  add_test(NAME stop_save_backlog_test COMMAND stop_save_backlog_test)
 endif()
 
 if(SAGUARO_HIP_GFX906)
@@ -2269,6 +2277,10 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(root_boundary_test src/program/root_boundary_test.cpp)
   target_include_directories(root_boundary_test PRIVATE include)
   add_test(NAME root_boundary_test COMMAND root_boundary_test)
+  # 1.3.11 fix (#26): a batch admission's prompt read saves the root checkpoint the solo path saves (header-only, CPU)
+  add_executable(root_batch_test src/program/root_batch_test.cpp)
+  target_include_directories(root_batch_test PRIVATE include)
+  add_test(NAME root_batch_test COMMAND root_batch_test)
   add_executable(slot_grid_test src/program/slot_grid_test.cpp)
   target_include_directories(slot_grid_test PRIVATE include)
   add_test(NAME slot_grid_test COMMAND slot_grid_test)
@@ -2467,6 +2479,12 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   target_include_directories(evict_conversations_test PRIVATE include
                          "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
   add_test(NAME evict_conversations_test COMMAND evict_conversations_test)
+  # 1.3.11 (grow-or-wait-1311): the grow-short decision - a RAM/VRAM short is a wait, `length` keeps its end,
+  # and the one case a wait can never answer (RAM give-way exhausted, nothing else holding memory, nothing
+  # produced) ends with the clear error before any output (header-only, CPU)
+  add_executable(grow_wait_test src/program/grow_wait_test.cpp)
+  target_include_directories(grow_wait_test PRIVATE include)
+  add_test(NAME grow_wait_test COMMAND grow_wait_test)
   # PLAN-no-hard-stalls step 2: the batch stall detector's policy - the bar's parsing and the one-line-per-stall
   # decision (header-only, CPU)
   if(NOT TARGET stall_watch_test)   # (the top project defines this name too - one target per name in one CMake)

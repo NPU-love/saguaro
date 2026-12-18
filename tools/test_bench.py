@@ -1036,6 +1036,169 @@ class BenchParallel(unittest.TestCase):
         self.assertNotIn("several", run["phases"])
 
 
+class BenchBatchRequests(unittest.TestCase):
+    """Issue #18: --bench's requests against an engine whose solo decode loop is gone.  A QFN engine says
+    batch_slots= at its start and refuses a GEN line of more than one token ('the solo decode loop is gone ...
+    GEN 1 is the old way's admission's own', generate.cpp), so the bench's sequential requests (the warm-up, the
+    decode answers) and the several-at-once section's 1-answer round go in as BGEN into a batch slot - the way
+    the server drives decode (serve/qfn_engine.py's generate_batched) - in both shapes the engine answers in:
+    the old way's admission on the control lines (T / DONE / BADM, then BT / BDONE) and SAGUARO_SLOT_ADMIT's
+    read-beside-the-slots (BQ 1, BRA 1, BT, BDONE).  The fake engine below is CPU-only and speaks the compiled
+    engine's lines word for word, refusal included: on the code before the fix its first request came back as
+    that ERR and the bench stopped with it.  A slot whose read ends without an answer (BRA <slot> 0 <why>, the
+    protocol's terminal line for the slot, as BRE's) ends its round "failed: <why>" instead of hanging it."""
+
+    # the compiled engine's refusal of a GEN line of more than one token (generate.cpp:25295), word for word
+    REFUSAL = ("the solo decode loop is gone: a request of more than one token decodes in a batch slot; "
+               "GEN 1 is the old way's admission's own")
+
+    # a fake QFN engine: INFO batch_slots=2 before READY; GEN 1 answered on the plain lines, GEN n>1 refused
+    # with REFUSAL; BGEN answered in shape 'old' (T / DONE 1 / BADM 1, BT ... / BDONE) or 'direct' (BQ 1,
+    # BRA 1 with the read's figures, BT ..., BDONE); shape 'bra0' answers slot 1's BGEN with BQ 1 then
+    # BRA 1 0 ram - the admission read failed, the engine's word for it (generate.cpp:21707), no answer and no
+    # BT / BDONE after - and slot 0's in the direct shape; every request line it gets goes to requests.txt
+    MOCK = (
+        "import sys\n"
+        "reqs = open('__REQS__', 'a', encoding='utf-8')\n"
+        "shape = '__SHAPE__'\n"
+        "refusal = __REFUSAL__\n"
+        "print('INFO engine=0.1.50 batch_slots=2 slot_cache=1', flush=True)\n"
+        "print('READY 4096 stop', flush=True)\n"
+        "while True:\n"
+        "    line = sys.stdin.readline()\n"
+        "    if not line or line.strip() == 'QUIT':\n"
+        "        break\n"
+        "    f = line.split()\n"
+        "    if f:\n"
+        "        reqs.write(' '.join(f[:-1]) + '\\n')\n"
+        "        reqs.flush()\n"
+        "    if not f:\n"
+        "        continue\n"
+        "    if f[0] == 'GEN':\n"
+        "        if int(f[1]) > 1:\n"
+        "            print('ERR ' + refusal, flush=True)\n"
+        "            continue\n"
+        "        for _ in range(min(int(f[1]), 8)):\n"
+        "            print('T 7', flush=True)\n"
+        "        print('DONE 1 ' + str(len(f[-1].split(','))) + ' 100.0 1.0 length 0 0 0', flush=True)\n"
+        "    elif f[0] == 'BGEN':\n"
+        "        slot, n_new = int(f[1]), int(f[2])\n"
+        "        n_ids = len(f[-1].split(','))\n"
+        "        if shape == 'bra0' and slot == 1:\n"
+        "            print('BQ 1 1', flush=True)\n"
+        "            print('BRA 1 0 ram', flush=True)\n"
+        "            continue\n"
+        "        shp = 'direct' if shape in ('direct', 'bra0') else shape\n"
+        "        if shp == 'direct':\n"
+        "            print('BQ ' + str(slot) + ' 1', flush=True)\n"
+        "            print('BRA ' + str(slot) + ' 1 prompt=' + str(n_ids) + ' reused=3 read_ms=50.0 wait_ms=1.0',"
+        " flush=True)\n"
+        "            for _ in range(n_new):\n"
+        "                print('BT ' + str(slot) + ' 7', flush=True)\n"
+        "            print('BDONE ' + str(slot) + ' ' + str(n_new) + ' length 400.0 0 0 5 6', flush=True)\n"
+        "        else:\n"
+        "            print('T 7', flush=True)\n"
+        "            print('DONE 1 ' + str(n_ids) + ' 50.0 0.0 length 0 0 9', flush=True)\n"
+        "            print('BADM ' + str(slot) + ' 1', flush=True)\n"
+        "            for _ in range(n_new - 1):\n"
+        "                print('BT ' + str(slot) + ' 7', flush=True)\n"
+        "            print('BDONE ' + str(slot) + ' ' + str(n_new) + ' length 400.0 0 0 5 6', flush=True)\n"
+    )
+
+    def code(self, td, shape="old"):
+        return (self.MOCK.replace("__REQS__", str(Path(td) / "requests.txt"))
+                .replace("__SHAPE__", shape)
+                .replace("__REFUSAL__", repr(self.REFUSAL)))
+
+    def session(self, td, direct=False):
+        sess = MB.Session([sys.executable, "-c", self.code(td, "direct" if direct else "old")],
+                          None, td, Path(td) / "b.log")
+        self.addCleanup(sess.close)      # (QUIT, and the pipes close with it)
+        return sess
+
+    def test_a_refused_gen_becomes_a_bgen_into_a_slot(self):
+        # (the decode request - 256 tokens - goes in as BGEN 0 and comes back in parse_done's shape: the slot's
+        #  BDONE figures over the admission's read figures; before the fix the engine's refusal stopped the bench)
+        with tempfile.TemporaryDirectory() as td:
+            sess = self.session(td)
+            self.assertEqual((sess.multi, sess.batch), (0, 2))
+            d, toks = sess.gen(list(range(40)), 256)
+            self.assertEqual((d["produced"], len(toks)), (256, 256))
+            self.assertEqual((d["prompt"], d["prompt_ms"], d["reused"]), (40, 50.0, 9))
+            self.assertEqual((d["decode_ms"], d["finish"], d["d_acc"], d["d_off"]), (400.0, "length", 5, 6))
+            self.assertEqual(MB.decode_speed(d), 256 / 400.0 * 1000)
+            self.assertEqual(Path(td, "requests.txt").read_text().splitlines(), ["BGEN 0 256 temperature=0"])
+            # (a one-token request keeps the plain GEN line - the engine's own admission path, which it still answers)
+            sess.gen(list(range(40)), 1)
+            self.assertEqual(Path(td, "requests.txt").read_text().splitlines(),
+                             ["BGEN 0 256 temperature=0", "GEN 1 temperature=0"])
+
+    def test_the_read_beside_the_slots_shape(self):
+        # (SAGUARO_SLOT_ADMIT on - the shipping default: BQ 1, the read's figures on BRA 1, every token a BT,
+        #  the slot's own on the BDONE)
+        with tempfile.TemporaryDirectory() as td:
+            sess = self.session(td, direct=True)
+            d, toks = sess.gen(list(range(40)), 256)
+            self.assertEqual((d["produced"], len(toks)), (256, 256))
+            self.assertEqual((d["prompt"], d["prompt_ms"], d["reused"]), (40, 50.0, 3))
+            self.assertEqual((d["decode_ms"], d["finish"], d["d_acc"], d["d_off"]), (400.0, "length", 5, 6))
+            self.assertEqual(Path(td, "requests.txt").read_text().splitlines(), ["BGEN 0 256 temperature=0"])
+
+    def test_run_session_over_an_engine_that_refuses_gen(self):
+        # (the whole standard round - warm-up, the 256-token answers, the 2K / 8K prompts - against the refusing
+        #  engine: it runs to the end, and only the BGEN path answers it.  Before the fix the warm-up's GEN 32
+        #  came back as the refusal and the run stopped with "the engine refused a benchmark request: ...")
+        doc = list(range(20000))
+        prompts, warm = MB.plan_prompts(doc, 32768)
+        with tempfile.TemporaryDirectory() as td:
+            run = MB.run_session(([sys.executable, "-c", self.code(td)], None, td, Path(td) / "b.log"),
+                                 [doc[100:140], doc[200:240]], prompts, warm, "", lambda *a: None)
+            self.assertEqual(len(run["answers"]), 2)
+            self.assertTrue(all(a["produced"] == 256 and a["decode_ms"] == 400.0 for a in run["answers"]))
+            self.assertEqual({n: len(v) for n, v in run["reads"].items()}, {2048: 3, 8192: 3})
+            reqs = Path(td, "requests.txt").read_text().splitlines()
+            self.assertEqual(reqs.count("BGEN 0 32 temperature=0"), 1)      # (the warm-up)
+            self.assertEqual(reqs.count("BGEN 0 256 temperature=0"), 2)     # (the decode answers)
+            self.assertEqual(reqs.count("GEN 1 temperature=0"), 6)          # (the prompts: one token each)
+
+    def test_the_one_at_a_time_round_goes_in_as_bgen_too(self):
+        # (parallel_phase's 1-answer round used the plain GEN line the engine refuses; a slot engine takes every
+        #  round on BGEN now - and the 2-at-once round still spreads its requests over the slots)
+        plan = MB.plan_parallel(list(range(20000)), 32768)
+        with tempfile.TemporaryDirectory() as td:
+            sess = self.session(td)
+            out = MB.run_parallel(sess, plan, 256, 1, lambda *a: None)
+            self.assertEqual([n for n, _, _ in out["runs"]], [1, 2])     # (batch_slots=2: 1 and 2 at once)
+            for n, total, each in out["runs"]:
+                self.assertGreater(total, 0.0)
+                self.assertTrue(all(isinstance(x, float) for x in each))
+            reqs = Path(td, "requests.txt").read_text().splitlines()
+        self.assertEqual(reqs, ["BGEN 0 256 temperature=0",     # (the 1-answer round)
+                                "BGEN 0 256 temperature=0",     # (the 2-answer round: slot 0 ...)
+                                "BGEN 1 256 temperature=0"])    # (... and slot 1)
+
+    def test_a_slot_whose_read_ended_is_not_hung_on(self):
+        # (BRA <slot> 0 <why> - the read beside the slots ended without an answer (the admission read failed:
+        #  the engine's own word for it is "ram", generate.cpp:21707), the protocol's own terminal line for the
+        #  slot, as BRE's: that answer ends there "failed: <why>" while the other is still measured.  Every
+        #  round rides BGEN now, so the 1-answer round needs this too - the round would otherwise wait for a
+        #  BDONE that will not come)
+        plan = MB.plan_parallel(list(range(20000)), 32768)
+        with tempfile.TemporaryDirectory() as td:
+            sess = MB.Session([sys.executable, "-c", self.code(td, "bra0")], None, td, Path(td) / "b.log")
+            self.addCleanup(sess.close)
+            turns = []
+            out = MB.run_parallel(sess, plan, 256, 1, lambda *a: None, turns=turns)
+            self.assertEqual([n for n, _, _ in out["runs"]], [1, 2])
+            _, _, each1 = out["runs"][0]                       # (the 1-answer round: slot 0 answers as before)
+            self.assertTrue(all(isinstance(x, float) for x in each1))
+            _, total, each2 = out["runs"][1]
+            self.assertIsInstance(each2[0], float)
+            self.assertEqual(each2[1], "failed: ram")
+            self.assertGreater(total, 0.0)
+            self.assertEqual([t["error"] for t in turns if t["finish"] == "error"], ["ram"])
+
+
 class BenchTurnRecords(unittest.TestCase):
     """saguaro-bench.json's turns: every measured request as a turn record (serve/turn_record.py, schema 1) -
     the same fields GET /metrics/turns serves - from the one-answer phases and the several-at-once rounds."""
@@ -1066,7 +1229,9 @@ class BenchTurnRecords(unittest.TestCase):
         self.assertEqual(sum(x.startswith("prompt ") for x in labels), 6)
         self.assertEqual(sum(x.startswith("parallel 4 #") for x in labels), 4)
         dec = run["turns"][0]
-        self.assertEqual((dec["generated_tokens"], dec["prompt_tokens"]), (8, 40))
+        # (issue #18: the decode request is a BGEN into slot 0 now, and this mock's slot 0 ends at its admission -
+        #  the answer is the single token its DONE said, as in the several-at-once rounds below)
+        self.assertEqual((dec["generated_tokens"], dec["prompt_tokens"]), (1, 40))
         four = [t for t in run["turns"] if t["label"].startswith("parallel 4 #")]
         self.assertEqual([t["generated_tokens"] for t in four], [1, 8, 8, 8])   # (slot 0 ended at its admission)
         self.assertEqual([t["prompt_tokens"] for t in four], [2048] * 4)

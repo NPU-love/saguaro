@@ -9,14 +9,23 @@
 //     ms = b + a C + e C D        (D: the chunk's mid position in 1K tokens; e: attention's growth with depth)
 // robustly (relative residuals, Huber then Tukey reweighting: a chunk slowed by a decode beside it is dropped).  The
 // stages' sums give r(D) = sum b / (sum a + sum e D).  Settled once the chunks span enough sizes; after that a slow
-// EWMA follows drift and the value in force moves only when it is 15 % off, so a prompt's chunks stay put.
+// EWMA follows drift and the value in force moves only when it is 15 % off, so a prompt's chunks stay put.  A value
+// saved by an earlier run is used only for the same setup (Row: layout | state) and is replaced at once when this
+// run's first fit is more than 2x off it (issue #27: a stale 92 held 1024-token chunks for 14-59 reads).  While the
+// value in force is not this run's own checked fit - a fresh run measuring, or a saved value not yet checked - a
+// workload of same-size prompts plans the same chunks every read and the fit's 1.25x spread never forms, so about
+// one eligible read in five plans elsewhere instead (explore / explore_chunk) until a fit forms and the value is
+// checked (issue #27's follow-up: the 2x rule can then fire on such a workload too).
 #pragma once
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <map>
+#include <string>
 #include <vector>
 
 namespace strata::prefill::pipe_auto {
@@ -180,6 +189,16 @@ inline int64_t chunk_for_ratio(int64_t n, int64_t cap, int stages, int64_t r) {
     return (best < today && 100 * best_cost < 97 * today_cost) ? best : cap;
 }
 
+/// The exploring read's chunk size for a read the plan in force cuts in `c`-token chunks (issue #27's follow-up):
+/// at least kMinSpread away from it, downward where there is room - 512 is the least chunk a stage records - because
+/// smaller chunks give the exploring read more of them than a planned read, enough of the ring's sizes for the fit's
+/// spread gate (upward the exploring read would carry fewer chunks than a fifth of the ring and the gate could never
+/// pass).  With no room down (c < 640) it doubles, at most `cap`.
+inline int64_t explore_chunk(int64_t c, int64_t cap) {
+    if (c >= 640) return std::max<int64_t>(512, std::min<int64_t>(c, (c / 2 / 256) * 256));
+    return std::min(cap, std::max<int64_t>(512, 2 * c));
+}
+
 /// The run's estimate: per-stage rings of chunks, their fits, the r in force.  Not thread-safe (the caller locks).
 class Estimator {
 public:
@@ -188,16 +207,28 @@ public:
     static constexpr double kAlpha = 0.1;       // EWMA weight of each new chunk's refit once settled
     static constexpr double kMove = 0.15;       // the value in force moves when the EWMA is this far off it
 
+    static constexpr double kAdopt = 2.0;       // a saved value this far off the run's first fit is replaced at once
+
+    // While the value in force is not this run's own checked fit (a fresh run measuring, or a saved value not yet
+    // checked), a workload of same-size prompts plans the same chunks every read, the fit's kMinSpread gate never
+    // passes and the saved value is never checked (issue #27's follow-up).  About one read in kExploreEvery plans
+    // elsewhere instead - a prompt planned in kExploreMinChunks chunks or more only - so the fit forms within a few
+    // reads; exploring stops as soon as the value is checked.
+    static constexpr int kExploreEvery = 5;
+    static constexpr int kExploreMinChunks = 4;
+
     struct Event {
-        bool settled = false;   ///< the first estimate is in force now
-        bool moved = false;     ///< the value in force changed (drift)
+        bool settled = false;    ///< the first estimate is in force now
+        bool moved = false;      ///< the value in force changed (drift)
+        bool replaced = false;   ///< the saved value was replaced by this run's first fit (more than kAdopt off)
+        double saved = 0;        ///< (replaced) the saved value it replaced
     };
 
-    /// A value saved by an earlier run: in force from the start, refined by the EWMA.
+    /// A value saved by an earlier run: in force from the start, checked against this run's first fit, then refined.
     void load(double r0, double eps) {
         r0_ = ewma_r0_ = clamp_r(r0);
         eps_ = ewma_eps_ = std::max(0.0, eps);
-        settled_ = loaded_ = true;
+        settled_ = loaded_ = from_saved_ = true;
     }
 
     Event add(int stage, double tokens, double depth_k, double ms) {
@@ -216,6 +247,17 @@ public:
             settled_ = ev.settled = true;
             return ev;
         }
+        if (from_saved_) {   // the first fresh fit since the load: a saved value more than kAdopt off it goes at once
+            if (n_obs_ < kSettleObs) return ev;
+            from_saved_ = false;
+            if (r0 > kAdopt * r0_ || kAdopt * r0 < r0_) {
+                ev.saved = r0_;
+                r0_ = ewma_r0_ = r0;
+                eps_ = ewma_eps_ = eps;
+                ev.moved = ev.replaced = true;
+                return ev;
+            }
+        }
         ewma_r0_ += kAlpha * (r0 - ewma_r0_);
         ewma_eps_ += kAlpha * (eps - ewma_eps_);
         if (std::fabs(ewma_r0_ - r0_) > kMove * r0_) {
@@ -227,8 +269,23 @@ public:
     }
     void read_done() { ++reads_; }
 
+    /// Whether this read plans its chunks elsewhere (issue #27's follow-up): while the value in force is not this
+    /// run's own checked fit - a fresh run measuring, or a saved value not yet checked - every kExploreEvery-th
+    /// eligible read (kExploreMinChunks planned chunks or more) does, so a fit forms within a few reads even on a
+    /// workload of same-size prompts.  Never once the value is checked.  `planned_chunks` is the chunk count the
+    /// plan in force gives this prompt; the exploring size is explore_chunk's.
+    bool explore(int64_t planned_chunks) {
+        if (settled_ && !from_saved_) return false;
+        if (planned_chunks < kExploreMinChunks) return false;
+        const bool go = explore_n_ % kExploreEvery == 0;
+        ++explore_n_;
+        return go;
+    }
+
     bool settled() const { return settled_; }
     bool loaded() const { return loaded_; }
+    /// the value in force is still the saved one, not yet checked against a fit of this run
+    bool from_saved() const { return from_saved_; }
     double r0() const { return r0_; }                 ///< b/a at depth 0, tokens
     double eps() const { return eps_; }               ///< sum e / sum a: a's growth per 1K tokens of depth
     double ratio_at(double depth_k) const { return clamp_r(r0_ / (1.0 + eps_ * std::max(0.0, depth_k))); }
@@ -256,9 +313,100 @@ private:
     static double clamp_r(double r) { return std::min(1048576.0, std::max(2.0, std::isfinite(r) ? r : 2.0)); }
     std::map<int, std::deque<Obs>> obs_;
     std::map<int, Fit> fits_;
-    bool settled_ = false, loaded_ = false;
+    bool settled_ = false, loaded_ = false, from_saved_ = false;
     double r0_ = 0, eps_ = 0, ewma_r0_ = 0, ewma_eps_ = 0;
-    int64_t n_obs_ = 0, reads_ = 0;
+    int64_t n_obs_ = 0, reads_ = 0, explore_n_ = 0;
 };
+
+/// prefill-pipe.txt: "<layout> | <state>\t<b/a>\t<depth term>\t<chunks>\t<reads>\t<date>\t<build>" per setup, where the
+/// state names what else moves b/a (parallel, resident budget, expert blob size, build, VRAM residency).  An old
+/// (1.3.2-1.3.10) row is "<layout>\t<b/a>\t<depth term>\t<chunks>\t<reads>": no state, no date, no build.
+struct Row {
+    bool ok = false;
+    bool old_format = false;   ///< unknown age, build and state
+    std::string key;           ///< the first column
+    double r0 = 0, eps = 0;
+    long long chunks = 0, reads = 0;
+    std::string date, build;
+};
+
+inline std::vector<std::string> split_tabs(const std::string& line) {
+    std::vector<std::string> f;
+    std::string cur;
+    for (const char c : line) {
+        if (c == '\n' || c == '\r') break;
+        if (c == '\t') { f.push_back(cur); cur.clear(); }
+        else cur += c;
+    }
+    f.push_back(cur);
+    return f;
+}
+
+inline Row parse_row(const std::string& line) {
+    Row r;
+    if (line.empty() || line[0] == '#') return r;
+    const std::vector<std::string> f = split_tabs(line);
+    if (f.size() != 5 && f.size() != 7) return r;
+    char* end = nullptr;
+    r.key = f[0];
+    r.r0 = std::strtod(f[1].c_str(), &end);
+    if (end == f[1].c_str() || !(r.r0 > 1.0)) return r;
+    r.eps = std::strtod(f[2].c_str(), nullptr);
+    r.chunks = std::strtoll(f[3].c_str(), nullptr, 10);
+    r.reads = std::strtoll(f[4].c_str(), nullptr, 10);
+    r.old_format = f.size() == 5;
+    if (!r.old_format) {
+        r.date = f[5];
+        r.build = f[6];
+    }
+    r.ok = true;
+    return r;
+}
+
+/// The full key a row is saved under: the layout (pack, split, cards) and the state.
+inline std::string row_key(const std::string& layout, const std::string& state) { return layout + " | " + state; }
+
+/// What to use from the file's lines: this setup's own row, else an old-format row of the same layout (unknown age);
+/// `other` counts the rows of this layout saved under another state (not used).
+inline Row find_row(const std::vector<std::string>& lines, const std::string& layout, const std::string& state,
+                    int* other = nullptr) {
+    const std::string key = row_key(layout, state), prefix = layout + " | ";
+    Row mine, old;
+    int n_other = 0;
+    for (const std::string& l : lines) {
+        const Row r = parse_row(l);
+        if (!r.ok) continue;
+        if (!r.old_format && r.key == key) mine = r;
+        else if (r.old_format && r.key == layout) old = r;
+        else if (!r.old_format && r.key.compare(0, prefix.size(), prefix) == 0) ++n_other;
+    }
+    if (other) *other = n_other;
+    return mine.ok ? mine : old;
+}
+
+/// Whether a line stays when this setup's row is written: not this setup's own row, and not the old-format row of the
+/// same layout (the new row supersedes it); other layouts' and other states' rows stay.
+inline bool keep_line(const std::string& line, const std::string& layout, const std::string& state) {
+    if (line.empty() || line[0] == '#') return false;
+    const Row r = parse_row(line);
+    if (!r.ok) return true;
+    return !(r.old_format ? r.key == layout : r.key == row_key(layout, state));
+}
+
+inline std::string format_row(const std::string& layout, const std::string& state, double r0, double eps,
+                              long long chunks, long long reads, const std::string& date, const std::string& build) {
+    char num[160];
+    std::snprintf(num, sizeof num, "\t%.1f\t%.6g\t%lld\t%lld\t", r0, eps, chunks, reads);
+    return row_key(layout, state) + num + date + "\t" + build + "\n";
+}
+
+/// How a saved row is described in the log ("b/a 92 measured 2026-12-10 by build 3f2a from 6 reads").
+inline std::string describe(const Row& r) {
+    char b[96];
+    std::snprintf(b, sizeof b, "b/a %lld", (long long) std::llround(r.r0));
+    if (r.old_format) return std::string(b) + " from an old-format row (unknown age, build and setup)";
+    return std::string(b) + " measured " + r.date + " by build " + r.build + " from " + std::to_string(r.reads) +
+           (r.reads == 1 ? " read" : " reads");
+}
 
 }  // namespace strata::prefill::pipe_auto

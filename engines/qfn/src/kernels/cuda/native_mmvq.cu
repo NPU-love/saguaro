@@ -1297,10 +1297,10 @@ __global__ void native_mmvq_multi_kernel(const typename F::Block* __restrict__ w
 // eligible Q8_0 matrix gets packed planes and runs q8sm60::kernel, which never reaches this mapping - so the switch bites
 // only where the GGUF-layout exact kernels run (SAGUARO_Q8_SM60=0, or a shape the packed path declines), and the two must be
 // benched together (q8_gemv_bench, or the sweep with SAGUARO_Q8_SM60=0/1 x SAGUARO_SM61_Q8ROWS1=0/1).
-// The sm_61 defaults table (core/nv_defaults.cpp) also sets SAGUARO_SM75_Q8ROWS1=1, so dev_class reads it on sm_6x too -
-// the Pascal twin above keeps working (p40_sweep.sh's arms set it and its identity gate checks its log line, which only
-// SAGUARO_SM61_Q8ROWS1 prints); with the table's row the rule fires on a P40 by default, and the card A/B (table off /
-// on) is what admits it.
+// dev_class also reads SAGUARO_SM75_Q8ROWS1 on sm_6x, but the sm_61 defaults table (core/nv_defaults.cpp) no longer
+// sets it (1.3.11: issue #16's reporter, 2 x P40 Qwen4 Q8_0, the rule off alone is +1.1 to +3.3 % writing, reads
+// within ~1 %), so on a P40 the rule is opt-in: an explicit SAGUARO_SM75_Q8ROWS1=1, or the Pascal twin above -
+// p40_sweep.sh's arms set the twin and its identity gate checks its log line, which only SAGUARO_SM61_Q8ROWS1 prints.
 bool sm75_q8rows1_env() { const char* v = std::getenv("SAGUARO_SM75_Q8ROWS1"); return v != nullptr && v[0] == '1'; }
 bool sm61_q8rows1_env() {   // named once (as "saguaro q8 sm60:"), so a sweep can see the switch took effect on this card
     static const bool on = [] {
@@ -1325,7 +1325,7 @@ int dev_class() {   // 1 = gfx12, 2 = sm_86 (or sm_75 / sm_6x with their Q8ROWS1
         if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
             cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess &&
             ((major == 8 && minor == 6) || (strata::is_sm75(major, minor) && sm75_q8rows1_env()) ||
-             (major == 6 && (sm61_q8rows1_env() || sm75_q8rows1_env()))))   // Pascal (P40 / P100): SAGUARO_SM61_Q8ROWS1 (the sweep's twin) or SAGUARO_SM75_Q8ROWS1 (the sm_61 table's row)
+             (major == 6 && (sm61_q8rows1_env() || sm75_q8rows1_env()))))   // Pascal (P40 / P100): SAGUARO_SM61_Q8ROWS1 (the sweep's twin) or SAGUARO_SM75_Q8ROWS1 (explicit; the sm_61 table dropped it in 1.3.11)
             c = 2;
 #endif
         (void) cudaGetLastError();
@@ -2113,7 +2113,7 @@ __global__ void native_q8_0_packed_kernel(const int8_t* __restrict__ qs, const h
     }
 }
 
-struct Q8Packed { const int8_t* qs; const half* d; int n_in, n_out; };
+struct Q8Packed { const int8_t* qs; const half* d; int n_in, n_out; bool exact = false; };   // exact: the GGUF layout's bits (native_q8_0_sm60_pack_exact)
 std::unordered_map<const void*, Q8Packed>& q8_packed_registry() {
     static std::unordered_map<const void*, Q8Packed> registry;
     return registry;
@@ -2150,6 +2150,12 @@ bool q8_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
             validate_pointer(x_q8_1);
             validate_pointer(y);
             validate_stream(stream);
+            if (found->second.exact) {
+                if (!q8sm60::launch_exact(found->second.qs, found->second.d, static_cast<const Q81Block*>(x_q8_1), y, n_in,
+                                          n_out, ncols, static_cast<cudaStream_t>(stream))) return false;
+                launch_check();
+                return true;
+            }
             if (q8sm60::launch(found->second.qs, found->second.d, static_cast<const Q81Block*>(x_q8_1), y, n_in,
                                n_out, ncols, static_cast<cudaStream_t>(stream))) {
                 launch_check();
@@ -2350,6 +2356,14 @@ bool native_q8_0_sm60_pack(const void* weights, int n_in, int n_out, const char*
 }
 bool native_q8_0_sm60_pack_quiet(const void* weights, int n_in, int n_out, const char* what) {
     return q8_sm60_pack_impl(weights, n_in, n_out, what, true);
+}
+
+bool native_q8_0_sm60_pack_exact(const void* weights, int n_in, int n_out, const char* what) {
+    if (n_in % 1024 != 0 || !q8_sm60_pack_impl(weights, n_in, n_out, what, true)) return false;
+#if !defined(__HIPCC__)
+    q8_packed_registry()[weights].exact = true;
+#endif
+    return true;
 }
 
 namespace {

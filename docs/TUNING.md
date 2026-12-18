@@ -36,7 +36,8 @@ measured** (card, count, CPU); a number measured on one machine is a starting po
   sized by this PC's b/a in tokens (a chunk's fixed cost - the expert gather or stream - over a token's). Since 1.3.2
   the setup writes `--prefill-pipe auto`: each stage times the chunks it reads anyway, the engine fits b and a, logs
   `prefill-pipe auto: b/a N tokens from M reads` once and saves it beside the expert profile (`prefill-pipe.txt`) for
-  the next start. Our 4x Tesla T4 box seeds it with its measured 1536 (UD-Q4_K_XL) / 6144 (Q8_0) (`auto:1536`); a
+  the next start of the same setup (since 1.3.11 the row also names parallel, resident budget, quant, build and VRAM
+  residency, with its date and read count; a saved value more than 2x off the run's first fit is replaced at once). Our 4x Tesla T4 box seeds it with its measured 1536 (UD-Q4_K_XL) / 6144 (Q8_0) (`auto:1536`); a
   2x P40 box settles near 500 (issue #4). A number (`--prefill-pipe 500`) still fixes it.
 - **Balance the split by FREE VRAM per card, not by layer count.** The engine's `auto` split already prices each
   card's room for experts after its layers' weights and state; a hand-written split should leave the cards' free
@@ -79,6 +80,15 @@ since 1.3.2 the one `saguaro-qfn`, the same program and settings as Qwen3.8-Flas
 (`"layer_split"` in the config, handed to the engine as `--layer-split`; 11,22,33 on 4x Tesla T4), the measured
 prompt pipe (`--prefill-pipe`, `auto` measures it on each split), `--pool-workers` and the NUMA keys. Lock the T4
 clocks for any layer split - the "Pin the clocks" item above; the setup says so.
+
+- **Mismatched two-card pairs (since 1.3.11):** a two-card NVIDIA (CUDA) box whose cards are mismatched - the
+  smaller card's VRAM under 60 % of the larger's, and the larger holding everything but the experts plus a real
+  expert share - runs the engine's `--peer-device` expert-cache tier instead of the layer split: the larger card
+  every layer and the experts that fit on it, the smaller the experts that do not fit (measured, Qwen4
+  UD-Q4_K_XL, one chat, Tesla P40 24 GB + GTX 1080 8 GB: prompt reads 6K/24K/45K 768/752/719 -> 1071/1084/1019
+  tok/s, +39-44 %; decode at 3K/45K context 66.5/53.8 -> 64.6/59.8 tok/s; all 10240 experts on the two cards).
+  Equal or near-equal cards keep the layer split; `"no_peer": true` in the config forces it back
+  ([SETTINGS.md](SETTINGS.md#qwen4-35b-a3b-saguaro-qfn)).
 
 - **What it does** (4x Tesla T4, UD-Q4_K_XL, clocks locked; CHANGELOG 1.3.0): one chat 92 tok/s with drafting, 4 chats
   +30 % and 8 chats +64 % over the earlier engine, a 64K-token prompt read 17.6 s (2.4x faster), an 8K read 1.5x.

@@ -109,7 +109,9 @@ with `top_logprobs` 0-20 (an engine that reports them: the ones `/health`'s capa
 a body field beats, on every route: the seconds this request may wait - the queue, the engine, the card another
 program holds - and when they run out the answer is a 503 whose code is `wait_expired`, one the client may retry;
 without one a waiting request has no deadline, and its stream carries heartbeats saying what it waits for),
-`loop_guard` and the lossy `turbo` extra-body field ([SETTINGS.md](SETTINGS.md)). A non-streaming answer that has
+`loop_guard`, the lossy `turbo` extra-body field ([SETTINGS.md](SETTINGS.md)), and `strata_tune`: engine settings for
+this request only, for A/B tests without a restart - on a layer split's QFN / Qwen4 engine `{"prefill_pipe": R}`
+plans this prompt's chunks by R ([SETTINGS.md](SETTINGS.md), `--prefill-pipe`). A non-streaming answer that has
 to wait for the model is padded with spaces before its JSON, so patient clients keep the connection.
 
 ```bash
@@ -168,6 +170,7 @@ curl -s localhost:8080/v1/responses -H "Authorization: Bearer $KEY" \
 | GET | `/v1/models` | the same listing under its `/v1` name |
 | GET | `/props` | llama.cpp's props: default generation params, slots, the chat template |
 | GET | `/slots` | llama.cpp's slots: one row per parallel conversation |
+| POST | `/slots/{id}` | with the key, llama.cpp's disk-session API: `id` is `0` or `auto`, `?action=save` or `?action=restore` and `{"filename": NAME}` write or read back the conversation the engine holds under `--slot-save-path` (a 501 without the flag, on an engine without session files, or with parallel requests - `--batch`; 503 while a request runs, the next request restarts a ended engine). The answer carries `n_saved` or `n_restored`, the bytes and the timing |
 | GET | `/mcp` | the MCP servers, their state and tool count |
 | GET | `/settings` | the shared defaults every client gets for what it leaves out |
 | POST | `/settings` | **own page** sets them: `{"defaults": {...}}`, `{}` to clear |

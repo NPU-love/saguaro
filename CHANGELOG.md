@@ -44,6 +44,251 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   compiler) - and when neither is there, how to add the component (Visual Studio Installer › Modify › Individual
   components › "Clang compiler for Windows").
 
+### Saguaro 1.3.11 (2026-12-18)
+
+- **AMD: the engine no longer opens the integrated chip it cannot run on.** An automatic start shows the engine only the
+  devices this build has code for (`HIP_VISIBLE_DEVICES`): a Ryzen 9800X3D's display Radeon (gfx1036) beside a 9070 XT no
+  longer gets a context of its own (about 16 MB). An integrated GPU the build was compiled for - a laptop's or a Strix
+  Halo's - stays visible, and a card named in the config or in `HIP_VISIBLE_DEVICES` is used as named. The stock HIP build
+  now also builds the `strata-device` probe this choice runs, which it had not: the automatic choice had never run there.
+- **Tesla P40 (sm_61): the dense FP32 route's minimum T per Qwen4 shape follows the P40 speed measurements
+  (issue #16).** The route - the dense projections' FP16 GEMMs as `cublasSgemm` on exact FP32 copies of the FP16
+  operands, `SAGUARO_DENSE_F32` - took Qwen4's qkv/query 8192x2048 from T 256, the gate 4096x2048 from 512 and the
+  out 2048x4096 from 4096: Flash-Next's thresholds, which had not been measured on a P40. 2 x P40 (cuBLAS 12.8,
+  the cards power-capped): the FP32 route loses below those sizes - the gate -16 % at 512, the out -12 % at 768 -
+  and at 8192 wins on all three (+6 % to +13 %), while the two routes stay bitwise equal above T 128 / 256 / 512.
+  The minimum T is now qkv 640, gate 768, out 8192: the losses avoided, the bitwise side kept. The winner flips
+  between neighbouring sizes (cuBLAS choosing another kernel per size), so one minimum T cannot follow it -
+  `SAGUARO_GEMM_AUTOTUNE`'s prompt buckets are the per-size place. Flash-Next's 2560-column thresholds are
+  unchanged; `SAGUARO_DENSE_F32=0` or `SAGUARO_SM61_DEFAULTS=0` still turns the route off; `gemm_f32_parity`'s
+  Qwen4 shape set carries the new first T per shape.
+- **Tesla P40 (sm_61): `SAGUARO_TSUM` is on by default (issue #16).** The decode kernels' transposed warp sums, already
+  a default on Strix Halo, measured on 2 x P40 (Qwen4 UD-Q6_K, all experts in VRAM, 3 rotated rounds): writing
+  +0.4 to +1.8 %, 4 chats at once +4.5 %, prompt reads flat. The sums run in another order, so a few answers can
+  differ (6 of 620 short answers in that test, the same score). `SAGUARO_TSUM=0` or `SAGUARO_SM61_DEFAULTS=0` turns
+  it off.
+- **Tesla P40 (sm_61): the defaults table no longer turns on the dense Q8_0 one-row GEMV rule
+  (`SAGUARO_SM75_Q8ROWS1`, issue #16).** The rule - sm_86's one row per block for the dense Q8_0 GEMVs at
+  `n_out >= 2048` - went into the sm_61 table in 1.3.10 marked not yet measured on a P40. The reporter's A/B on
+  2 x P40 (Qwen4 Q8_0, one switch off at a time, identical text, writing tok/s) has it off at +1.8 % code,
+  +3.3 % file edit, +1.1 % prose, +1.4 % JSON, reads within about ±1 % - so the row leaves the table and the
+  rule is opt-in on a P40 again: `SAGUARO_SM61_Q8ROWS1=1`, or an explicit `SAGUARO_SM75_Q8ROWS1=1`
+  (`dev_class()` still reads it on sm_6x). The same A/B has `SAGUARO_KQ_SPLIT` and `SAGUARO_EXPERT_V2K`
+  neutral on writing, so both stay in the table. The sm_75 table is unchanged - a T4 keeps the row as part of
+  `SAGUARO_SM75_STACK`. Tests: `nv_defaults_test` and `arch_kernel_map_test` pin the five-row sm_61 table and
+  the row's absence from it.
+- **Fixed: the setup could not be re-run on a single-card HIP install.** `keep_config_gpus` - the rule that keeps,
+  at a `--yes` setup again, the cards the install's config ran on - read `--gpu 0` as not given (`not
+  getattr(a, "gpu", None)`: 0 is falsy), and a single-card config's `"gpu": [0]` became `a.gpus = "0"`; the HIP
+  picker's `--gpus` branch is the split's, and it refused that with "Saguaro's HIP port runs on one GPU or splits
+  the model across two or more: --gpu 0, or --gpus 0,1,2,3" (`len(want) < 2`). Seen on a 9070 XT + iGPU box with
+  and without `--gpu 0`. `--gpu 0` now counts as given everywhere (`is not None`, not truthiness), and
+  `keep_config_gpus` keeps a single-card config as `a.gpu` (an int) and a several-card one as `a.gpus`, so the
+  install's card reaches the HIP check's lone-card branch. Also: a card that no longer drives the display (the
+  monitor moved to the iGPU) - a setup again with `--yes` keeps the old `--vram-reserve-mib` (keep_args), no
+  silent change, and the setup line says when the detected display state would now give a different reserve
+  (3072 desktop vs 512 headless) and how to apply it, in every setup whose keep keeps a reserve (GLM, DeepSeek,
+  ERNIE, MiniMax, Hy4-Flash, Ling) - and only then: a figure the setup writes itself (Hy4-Flash's measured 4x-T4
+  layout, a fresh setup) is not a kept reserve and says nothing. Ling's APU is the one exception to the rule's
+  figure - its reserve is deliberately RAM-based (max(8 GB, 10%)), not the display rule's - so its setups stay
+  silent, and where Ling does keep a hand-set `--reserve-gb` the line names that flag, not `--vram-reserve-mib`
+  (saguaro-ling's engine has no such setting). Tests: the setup again on a one-card HIP config with
+  `--yes` (no flag, and `--gpu 0`), a two-card one, and the CUDA paths unchanged (`tools/test_maya_hip`,
+  `tools/test_setup_qwen4`); the kept-reserve notice and its silence (`tools/test_setup_ds4`,
+  `tools/test_setup_mm3`, `tools/test_maya_prefill`, `tools/test_setup_hy4`, `tools/test_setup_ling`).
+
+- **The Monitor's context bar shows the part of the configured context the host cannot back (red, at its right
+  edge).** A streamed conversation's K/V lives in pinned host RAM that grows with the conversation, so a box whose
+  RAM cannot hold the configured context's whole-context copies would refuse a request mid-answer - the load says
+  so in the log and nothing on the page showed it. The bar now carries a red segment whose width is the part of
+  the configured full-context K/V the host cannot back right now - the engine's pinned K/V for every session at
+  `--max-context` (its HMEM line's whole figure) less the K/V host copies it already holds (the same line's pinned
+  figure), against the RAM it may give - MemAvailable under the cgroup limits less the 4 GiB headroom, plus the
+  part of the expert RAM tier that can give way to a growing conversation (its KMEM line's per-card givable) -
+  clamped to 0, so the count follows the box: a third program freeing RAM shrinks or clears the tail on the next
+  refresh, and our own conversation growing moves the in-use right without growing the red - anchored at the
+  bar's RIGHT edge and growing leftwards, not appended after
+  the in-use segments: in-use grows from the left, the red fills the unusable tail from the right, and where the
+  two meet the in-use is drawn on top, so a conversation that reaches into the red is still shown as in use (that
+  is the risky state). Recomputed on every `/metrics` refresh, not only at the load; `/metrics` carries it as
+  `context.unbacked` and `/metrics/prometheus` as `saguaro_context_unbacked_bytes` (with
+  `saguaro_context_unbacked_need_bytes` and `saguaro_context_unbacked_room_bytes`). No new text row and no legend
+  cell - the colour and a hover title ("not backed by free RAM: a conversation that grows into this may swap") -
+  and hidden (width 0) when everything fits, on Metal and on CUDA/HIP alike; an engine that reports no
+  whole-context figure (no elastic slots, and every engine but QFN) shows no tail.
+
+- **`/health` flags an over-allocated run config.** A config is never refused for over-allocated context - it is
+  flagged. (The red notice line planned for the top of the Monitor is left out of 1.3.11: its RAM figure counted the
+  engine's own caches, which give way under pressure, as used, so it fired on configs that fit; it returns once the
+  engine reports its fixed RAM floor.) The bar itself is pinned for the overlap case: a conversation that reaches
+  into the red is still drawn as in use (in-use from the left over the red from the right, however wide the two get together). `/health`
+  now carries `over_allocated` (true/false - false when the engine reports no whole-context figure) with the two
+  figures `unbacked_need_bytes` and `unbacked_room_bytes`, read live from the same source as the tail.
+
+- **Fixed: a request whose memory can never come could wait for ever.** 1.3.10 removed the request-time memory
+  refusal - a request a slot could not hold waited for the engine's give to complete and tried a slot again, and
+  with nothing running it was never failed (RCA item C). When the need is larger than everything the engine can
+  ever free - the card's whole room is less than the conversation's K/V (the int-14a hang: a 1 MiB card against a
+  128-token prompt's 1966080 B, 319 identical retries in the fake engine's log) - that wait had no end. Now the
+  refusals in a row with nothing running to give memory back are counted (the engine's own give runs inside each
+  admission before its refusal): past two, the request ends with a clear error carrying the numbers - the refusal
+  count, the marker, the prompt's tokens, the context - the way a too-long conversation is, instead of waiting for
+  ever. One refusal is still waited out and answered on the retry (item C's course is unchanged), a running
+  request ending still resets the count, and the wait's log line now says how far the bound is.
+
+- **Fixed: a running answer is never ended for memory.** 1.3.10 ended a decoding batch slot whose context K/V
+  could not grow (`ram` / `vram`), and the server turned that into a 503 after the answer had already streamed.
+  A conversation within `--max-context` is now never refused for memory: the slot stays, the engine makes room
+  (the card's expert cache gives way, idle conversations park, the settle give-way runs) and the window retries -
+  the answer waits, its heartbeats go on, and the engine's log names the wait. `length` (truly at `--max-context`
+  / the slot budget) keeps its end, and a YaRN row's VRAM short waits instead of ending the slot. The one case a
+  wait can never answer - the RAM give-way exhausted, no other conversation holding or running memory, and
+  nothing of the request streamed yet - ends with the clear error before any output; mid-answer the wait goes on,
+  logged (the driver-side bound for a wait that can never be answered is wait-forever-refusal's, the same
+  release). The decision is the new pure header `strata/program/grow_wait.hpp`, with the CPU tests
+  `grow_wait_test` and `tools/test_grow_or_wait.py`.
+
+- **Metal: the load-time context check runs on the Mac too.** 1.3.10's guarantee - the load proves the box can
+  hold the configured `--max-context`'s K/V for every session, and says so (or warns it cannot, never refusing in
+  1.3.x) - keys on the KV-streaming pinned HOST copies, a CUDA/HIP mechanism: a Mac's K/V is unified memory in
+  the decode window that grows with the conversations, so the check had nothing to judge there and the Mac's load
+  printed no line (only the window's own "the K/V at the configured context: N slots x M cells = X GB"). The
+  window now carries the check on its own figures: need = the K/V at the full context for every session (the
+  window's load line's figure), room = what macOS can give now less the memory guard's floor (its keep and the
+  n-gram reserve - the K/V's own give-way rule); the same warning/guaranteed lines as the CUDA/HIP builds, the
+  consequence clause the Mac's truth (a conversation past the room runs on memory macOS compresses and swaps
+  for - slower, never refused). The engine also exposes the figures the way the CUDA/HIP builds do - the HMEM/KMEM
+  gauge lines the server reads (HMEM's whole is the need, its pinned the K/V held now; KMEM carries the room) -
+  giving the Monitor's context bar its numbers on the Mac (the bar's own RAM reading is still Linux-only; showing
+  the red tail on a Mac is the context bar's follow-up).
+  `ctx_check_test` (CPU only, the `arena_budget_test` pattern, run by the macos.yml qfn-metal job) carries the
+   arithmetic on the 32 GB Mac's own numbers: 2 x 1M is 30.4 GB of K/V against the ~10 GB of room a 17.8 GB
+   available reading leaves - the warning, with the 355319-cell context the room holds.
+
+- **Metal: an idle conversation's K/V gives way when memory is short, and a parked slot gives back its last turn
+  save's whole capture too.** Through 1.3.10 a Mac's batch slot K/V only grew - window_kv_room's trim runs for slot 0
+  alone, and the CUDA give-way of an idle conversation (vram_reclaim) is unreachable on Metal (its callers are the
+  slot budget's failed fits, which Metal never reaches, and session_zero keeps the K/V's cells) - so at 133365 tokens
+  the engine held 28.7 GB of its 26.8 GB cap with an idle slot still holding an earlier 204K-token conversation's K/V
+  (4.0 GB). Now, past the footprint cap or under macOS's critical memory pressure, the idle slot used longest ago is
+  saved first (persist_slot, BIDLE printed, as on CUDA) and its K/V gives its cells back (to 32768, none kept); a slot
+  taking a shorter conversation trims its K/V to the conversation it takes. And the real growth on Metal is not the
+  core's session carves (anonymous mmap reserved, never touched after session_init) but each turn save's whole
+  capture, held strong for the park that follows the turn (Malloc Large: 0.29 GB at load, 11.8 GB over the long-ctx
+  step) - after the park, the parked slot's capture is given back too, nothing adopting it once the slot holds
+  nothing. Measured, M2 Max 32 GB (Qwen4-35B-A3B UD-Q4_K_XL streamed, --parallel 2, --max-context 262144):
+  long_ctx_check PASS 6/6 (grow-ctx 1714 s, against 1811 s on 1.3.10), K/V 12.1 -> 5.1 GB at grow-ctx's start where 1.3.10 kept
+  the idle 204K slot, served-smoke and restart-saves PASS 6/6, lone chat's throughput unchanged (40.2 / 44.8 tok/s
+  against v1.3.10's 41.3 / 45.2). Metal only - the CUDA/HIP paths are unchanged; arena_budget_test carries the new
+  give-way and take-cap arithmetic on the M2 Max numbers.
+
+- **Two mismatched NVIDIA cards run the engine's `--peer-device` expert-cache tier instead of the layer split
+  (setup, Qwen4 + Qwen3.8-Flash-Next).** The setup's two writers check a two-card CUDA box for mismatched cards -
+  the smaller card's VRAM under 60 % of the larger's (`tools/qfn_fit.py`'s `peer_pair`) - and when the larger card
+  holds everything but the experts (its dense weights, the head, the draft layer, the resident K/V, the reserves)
+  plus a real expert share (`peer_holds`: a GiB to spare), they write `--peer-device 1` beside `--expert-profile`
+  instead of a `--layer-split`: the larger card runs every layer and the experts that fit on it, the smaller an
+  expert-cache tier - the engine's own peer path, no P2P needed (its host route). Measured on a Tesla P40 24 GB +
+  GTX 1080 8 GB box (Qwen4 UD-Q4_K_XL, one chat, the same prompts and bench as the layer-split run): prompt reads
+  6K/24K/45K 768/752/719 -> 1071/1084/1019 tok/s (+39-44 %), decode at 3K/45K context 66.5/53.8 -> 64.6/59.8
+  tok/s; all 10240 experts on the two cards (P40 9152 + 1080 1088, 2.1 GiB). Equal or near-equal cards (2x P40,
+  2x/4x T4), three or more cards, an AMD or Metal box, a dense model, a missing expert profile, a larger card under
+  the floor, and the config's new `"no_peer": true` all keep today's layer split byte for byte; the rule and its
+  CPU tests: `tools/qfn_fit.py`'s `peer_pair` / `peer_holds` / `split_args_out` and the three setup-test modules'
+  `PeerTier` classes.
+
+- **Fixed: every new chat on the batch path re-read the system prompt (issue #26).** 1.3.10's root-checkpoint
+  fix ran on the solo prompt path only, and the server sends every request through a batch slot (even at
+  `--parallel 1`) - the batch admission's prompt read saved no root checkpoint at all, its one system-prompt
+  checkpoint being the message boundary's, which needs the prompt at or past 8,192 tokens. A client whose system
+  prompt is under that floor (the reporter's 6.3K: the header, 3 tools and the client's system) got "0 reused" on
+  every new chat: the segment encoder's trailing generation-prompt turn puts the batch turn checkpoint after the
+  question, so it is not a prefix of the next chat either. The batch admission now computes the root with the
+  solo path's read-side scan - one shared helper (`root_scan`, root_boundary.hpp), the same
+  `SAGUARO_CACHE_ROOT_RUN` switch, the same `--prompt-cache-root` floor - and saves it on both of the admission's
+  read paths (the reader thread's and the pieces'), the slot keeping it across chats like the message / turn
+  checkpoints; the retention policy already pinned that position (`root_length` reads the same switch), so the
+  saved root is the pinned one. The 8,192 floor is untouched - the per-message checkpoints keep their own rule -
+  and a prompt past the floor gets the checkpoint it had, now as the pinned root; `SAGUARO_CACHE_ROOT_RUN=0`
+  restores the first-boundary scan (the switch's solo semantics), which on the reporter's 6.3K prompt saves
+  nothing (the first boundary is below the 2,048 floor) - today's batch path unchanged. Tests: the new
+  `root_batch_test` (CPU only, 20 checks - the reporter's 6.3K / 10K shapes, the second chat continuing from the
+  root where today's chain reuses 0, the switch's two semantics, the save / pin agreement); `root_boundary_test`
+  and `conv_cache_test` re-run unchanged. The card effect (the re-read saved) is not yet measured.
+- **New opt-in `SAGUARO_SPEC_PIPE=1`: while one conversation decodes alone on a two-card layer split, the first
+  card starts the next window from guesses while the second card finishes the current one** (port of issue #17,
+  code written by StrikeDeader's LLM and tested on 2x P40 only - a lead, not a claim; the reporter could not
+  confirm what the code says). While the window runs on the second card, the first launches the next, made of the
+  MTP drafts that cleared the gate (or the text after a long earlier match), supposing every row right; the verdict
+  gates every row and the bonus token - all kept and matching keeps the window ahead, else the state rolls back
+  (recurrence, indexer tail and the commit's block positions included - the author's own rollback bug, fixed here)
+  and the real prefix commits. Acts only while one conversation generates; the start logs one line saying ACTIVE or
+  not taken and why, and the batch summary counts the windows started ahead and kept. The author's figures (2x P40,
+  UD-Q6_K): +12-14 % over 14 long requests with the text identical 14 of 14, up to +65 % on copied text, +1-4 % on
+  prose. Tunables: `SAGUARO_SPEC_PIPE_ADAPT` (0: off; below the running draft-acceptance mean the window ahead
+  takes the short mode), `_ROWS` / `_GATE` (4 / 0.69), `_ROWS_LO` / `_GATE_LO` (2 / 0.2), `_COPY` / `_COPY_ROWS`
+  (6 / 8: the shortest match guessed from, and the rows copied text takes), `_CHAIN` (7: the drafts the drafter
+  chains). Default off; the ported gate handles exactly two cards (a 4-card split says so at the start and does
+  not run it); not yet measured on our stack.
+
+- **Fixed: a stale saved `--prefill-pipe auto` value could keep a layer split's prompt reads slow after a start
+  (issue #27).** The value saved in `prefill-pipe.txt` was keyed by the pack, the split and its cards only, so a b/a
+  measured under another state (another `parallel`, resident budget, build, or with part of the experts out of
+  VRAM) was taken for this one and printed as "measured"; and while it was in force it planned every read of a
+  prompt size in the same chunks, which the fit cannot learn from, so it was replaced only once varied reads came
+  in. A 2 x T4 box read a 12K prompt in 1024-token chunks under a saved 92 until such reads re-fitted it to about
+  830-1030. The row's key now also covers `parallel`, the resident budget, the experts' size, the engine build and
+  the share of the experts in VRAM; a row saved under another state is not used (`no saved value for this setup,
+  measuring`). The row stores, and the start and plan lines print, when the value was measured, by which build and
+  from how many reads; a saved value more than 2x off the run's first fit is replaced at once and the log says so.
+  That first fit needs chunk sizes 1.25x apart, which a workload of same-size prompts never produces while the saved
+  value plans them, so while the value is unchecked (or a fresh run has no fit yet) about one read in five - a prompt
+  planned in 4 or more chunks only - plans at a chunk size 1.25x or more away from the plan's, downward where it can
+  (smaller chunks give the exploring read more of them, enough of the ring's sizes for the fit's spread gate), so the
+  fit forms within a few reads and the value is checked even on such a workload; the exploring stops as soon as the
+  value is checked, and a per-request `strata_tune.prefill_pipe` value is never explored.
+  Rows from 1.3.10 and before still load, as unknown age, under the same 2x rule. `strata_tune.prefill_pipe` (a
+  request's own pipe value, for A/B tests) is now documented in SETTINGS.md and USING.md.
+- **Tesla P40 (sm_60 / sm_61): packed Q8_0 reads for the hyper-connections and the merged qkv / gate views
+  (decode, PR #19 by StrikeDeader).** `SAGUARO_HC_P40` gives Qwen4-35B-A3B's hyper-connection projections a second
+  copy of their Q8_0 weights in the order the kernel's lanes read them - one load brings 16 bytes (`down`) or 8
+  (`up`) - and runs the reduction as one launch of its own; `SAGUARO_QKV_PACKED` packs the merged `attn_qkv` /
+  `attn_gate` views for the decode too, with a kernel that keeps the GGUF-layout kernel's order of additions, so
+  both are bitwise the kernels they replace (unlike `SAGUARO_Q8_SM60`'s own). Both default on when the packed
+  copies fit without shrinking the expert cache below every expert - about 9 MiB and 19 MiB of VRAM a layer - and
+  off, said in one load line, when they would not, since a card where every expert does not fit anyway must not
+  lose cache slots to them; `=1` forces. Measured on a Tesla P40 (Qwen4 UD-Q4_K_XL): +8 % solo, +12 % with four
+  chats at once. `SAGUARO_HC_P40=0` / `SAGUARO_QKV_PACKED=0` keep the GGUF-layout reads.
+- **Tesla P40 (sm_61): the grouped expert kernel's Q5_K / Q6_K gate / up and Q6_K down read the weights straight
+  into registers (PR #25 by StrikeDeader, `SAGUARO_P40_EXPERT`).** On top of #16's `SAGUARO_SM61_EXPERT_GRP`
+  grouped kernel, `expert_p40.cuh` drops the 16-rows-to-shared-memory staging: the next 16 bytes are in flight
+  while a lane computes on these, more warps fit an SM, and up to 4 tokens of an expert share one read of its
+  weights. Bitwise `sm61_grp_kernel` - the same piece decomposition, the same weight bytes (the Q6_K extraction
+  and the Q5_K in-register `k_scale_min` decode verified value-identical on CPU), the same dp4a chain order, the
+  same FP32 trees and accumulation order. On by default on sm_61 with `SAGUARO_SM61_EXPERT_GRP`;
+  `SAGUARO_P40_EXPERT=0` keeps the staging kernel. Measured on a Tesla P40: +1 to +6 % decode. The engine says
+  `saguaro p40-expert:` when the switch is read on.
+- **Tesla P40 (sm_60 / sm_61): faster block scores, block top-k and int8 chunk attention for a decode window
+  (PR #20 by StrikeDeader).** `SAGUARO_SCORES_P40` keeps one query head in registers and adds its partial sums in
+  the warp butterfly's order by itself (bitwise `block_scores_multi_kernel`); `SAGUARO_TOPK_P40` reads the scores
+  once instead of six times - a bound from 1,024 samples, the candidates above it kept in shared memory, the radix
+  threshold over those, the same ids ties included, and too many or too few candidates take the six reads in the
+  same launch; `SAGUARO_ATTN_P40` stages the cells' scales and rows once a block, keeps the query in registers and
+  loads eight cells' bytes at a time (bitwise `attn_chunk_kernel_pre75`; another head layout keeps that kernel).
+  All three default on for a Pascal card and each has its `=0` arm back to the kernel it replaces. Measured by the
+  contributor on 2 x P40 with every expert in VRAM: +3.5 % at 60K and +5 % at 140K context - our single-P40 box,
+  where part of the experts sit in RAM, cannot resolve that, so the numbers are the contributor's.
+- **Tesla P40 (sm_60 / sm_61): the MoE entry of a decode window in one launch (PR #21 by StrikeDeader,
+  `SAGUARO_ROUTER_P40`).** `router_p40.cuh` fuses the router projection, the experts' q8_1 image of its input, the
+  top-k and the all-resident plan into a single launch - the last block to finish its rows runs the top-k and the
+  plan - bitwise the four launches it replaces, for Qwen4-35B-A3B's shape (256 experts, 8 picks) up to 8 rows; a
+  router LoRA, a routing prior or another shape keeps the four. `SAGUARO_ROUTER_P40_DRY` (on with it) runs one
+  more block's tail early on scratch memory only to bring its code into the instruction cache, and
+  `SAGUARO_P40_SHGATE` (on with it) computes the shared expert's gate row in the launch and lets the combine apply
+  it; either `=0` keeps its own launch, the same output. Default on for a Pascal card. Measured by the contributor
+  on 2 x P40 with every expert in VRAM: +1.7 % - our single-P40 box cannot resolve that either, so the number is
+  the contributor's.
+
 ### Saguaro 1.3.10 (2026-12-16)
 
 - **Fixed: a long conversation within `--max-context` could be refused for lack of VRAM** ("the GPU had no free

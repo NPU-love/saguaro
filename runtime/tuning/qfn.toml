@@ -139,7 +139,10 @@ SAGUARO_DENSE_F32 = "1"
 # (table off / on) is the A/B that admits them; a member drops with NAME=0.
 SAGUARO_KQ_SPLIT = "1"       # Q4_K / Q5_K / Q6_K / Q8_0 experts decoded once per window, not once per entry
 SAGUARO_EXPERT_V2K = "1"     # Q4_K | Q5_K gate/up + Q5_1 | Q8_0 down (Qwen4's 2048 / 512 is q36geo): 4 rows a warp, activations in LDS
-SAGUARO_SM75_Q8ROWS1 = "1"   # dense Q8_0 GEMVs: one row per block at n_out >= 2048 (sm_86's rule)
+# The sm_75 table's third expert row (SAGUARO_SM75_Q8ROWS1, the dense Q8_0 one-row GEMV rule) left this
+# row in 1.3.11 (sm61-q8rows1-off): issue #16's reporter, 2 x P40 Qwen4 Q8_0, has the rule off at +1.1 to
+# +3.3 % writing (reads within ~1 %), so on a P40 it is opt-in again - an explicit SAGUARO_SM75_Q8ROWS1=1
+# (dev_class reads it on sm_6x) or the Pascal twin SAGUARO_SM61_Q8ROWS1 still turns the rule on.
 # issue #16's grouped dp4a expert kernel (sm61_expert_grp.cuh), on by default on sm_61 (1.3.10):
 # P40 decode +4-5 % (UD-Q4_K_XL), and the GPU parity test PASSes at per-case relative L1 ~1e-7 - the
 # same terms as the per-entry kernels in another summation order (ref/REPORT-sm61-grp-kl-gap.md's
@@ -147,6 +150,9 @@ SAGUARO_SM75_Q8ROWS1 = "1"   # dense Q8_0 GEMVs: one row per block at n_out >= 2
 # the old kernel is not the bar for a rounding-order change - the comparison is against the BF16
 # model.  =0 drops it (a switch you set is kept, whatever it is).
 SAGUARO_SM61_EXPERT_GRP = "1"
+# issue #16 (1.3.11): 2 x P40 UD-Q6_K, TSUM on vs off: writing +0.4 to +1.8 %, 4 chats +4.5 %, reads flat; a
+# summation-order change (bench text identical, 6 of 620 answers differ, same score).
+SAGUARO_TSUM = "1"
 
 # ---- the HIP / RDNA rows (arch_default_env; engines/qfn/src/core/arch_defaults.cpp) ----
 

@@ -37,12 +37,15 @@ int main() {
     check(!strata::core::nv_default_env(8, 6).empty(), "sm_86 table unchanged");
 
     // sm_61 (Tesla P40 / GTX 10): PATTN_SM60 (issue #4's measurement) and DENSE_F32 (issue #14's, the reporter's;
-    // the manager's card A/B is the row's go), the staged / decode-once expert family (KQ_SPLIT, EXPERT_V2K,
-    // SM75_Q8ROWS1 - the sm_75 table's three expert rows; bitwise, dp4a, Qwen4's 2048 / 512 shape in their gates;
-    // the combined P40 card load is the A/B that admits them), and issue #16's grouped dp4a expert kernel
+    // the manager's card A/B is the row's go), the staged / decode-once expert family (KQ_SPLIT, EXPERT_V2K - two of
+    // the sm_75 table's expert rows; bitwise, dp4a, Qwen4's 2048 / 512 shape in their gates; the P40 A/B has each
+    // switch off alone neutral on writing), and issue #16's grouped dp4a expert kernel
     // (SM61_EXPERT_GRP - P40 decode +4-5 %, the GPU parity's PASS at per-case relative L1 ~1e-7; not token-identical,
-    // the summation order only).  Its off switch SAGUARO_SM61_DEFAULTS=0 must be honoured, must not touch sm_60's
-    // table, and must not make 6.0 answer as 6.1.
+    // the summation order only).  SM75_Q8ROWS1 - the sm_75 table's third expert row - left this table in 1.3.11: the
+    // same P40 A/B (issue #16's reporter, 2 x P40 Qwen4 Q8_0) has the rule off at +1.1 to +3.3 % writing, so the
+    // table must NOT carry it (opt-in on sm_6x again: dev_class reads an explicit SAGUARO_SM75_Q8ROWS1=1 and the
+    // Pascal twin SAGUARO_SM61_Q8ROWS1).  Its off switch SAGUARO_SM61_DEFAULTS=0 must be honoured, must not touch
+    // sm_60's table, and must not make 6.0 answer as 6.1.
     unsetenv("SAGUARO_SM61_DEFAULTS");
     unsetenv("SAGUARO_SM60_PERF");
     check(!strata::core::nv_default_env(6, 0).empty(), "sm_60 table unchanged");
@@ -50,10 +53,13 @@ int main() {
         const auto t61 = strata::core::nv_default_env(6, 1);
         check(t61.size() == 6 && has(t61, "SAGUARO_PATTN_SM60", "1") && has(t61, "SAGUARO_DENSE_F32", "1"),
               "sm_61 table: the Pascal prompt attention and the dense FP32 GEMMs");
-        check(has(t61, "SAGUARO_KQ_SPLIT", "1") && has(t61, "SAGUARO_EXPERT_V2K", "1") && has(t61, "SAGUARO_SM75_Q8ROWS1", "1"),
-              "sm_61 table: the staged / decode-once expert family (KQ_SPLIT, EXPERT_V2K, SM75_Q8ROWS1)");
+        check(has(t61, "SAGUARO_KQ_SPLIT", "1") && has(t61, "SAGUARO_EXPERT_V2K", "1"),
+              "sm_61 table: the staged / decode-once expert family (KQ_SPLIT, EXPERT_V2K)");
+        check(!has(t61, "SAGUARO_SM75_Q8ROWS1", "1"),
+              "sm_61 table: SM75_Q8ROWS1 is not a default (1.3.11: P40 Q8_0 A/B - the rule off gains +1.1 to +3.3 % writing)");
         check(has(t61, "SAGUARO_SM61_EXPERT_GRP", "1"),
               "sm_61 table: issue #16's grouped dp4a expert kernel (SM61_EXPERT_GRP)");
+        check(has(t61, "SAGUARO_TSUM", "1"), "sm_61 table: the transposed warp sums (TSUM, issue #16's 1.3.11 A/B)");
     }
     check(has(strata::core::nv_default_env(6, 0), "SAGUARO_PATTN_SM60", "1"), "sm_60 table: the Pascal prompt attention");
     setenv("SAGUARO_SM61_DEFAULTS", "0", 1);

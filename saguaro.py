@@ -1549,6 +1549,41 @@ def gpu_reserve_why(gpus) -> str:
     return "the desktop may run on the GPU and allocate beside the engine"
 
 
+def kept_reserve_says(a, pc: dict, kept, flag: str, per_mib: float,
+                      apply_flag: str | None = "--vram-reserve-mib") -> None:
+    """A setup again keeps the config before's VRAM reserve (keep_args): the kept value stands - no silent change -
+    but when the display state detected now would give a different one (a card that no longer drives the display,
+    the monitor moved to the iGPU: 3072 where a desktop drives the card, 512 where none does), the setup line says
+    so: what the config before holds, what the rule gives on the cards as they are now, and the flag that applies
+    it.  `kept` is what keep_args kept for this setup and `flag` the reserve argument among them: the line is the
+    config before's to say, so a value equal to what this setup writes itself - or a fresh setup's, which keeps
+    nothing - says nothing (the 4xT4 Hy4 layout's own --reserve-gb 0.5 and Ling's APU RAM-based --reserve-gb are
+    written by the setup, not kept).  `per_mib` MiB per unit (1 for the MiB flags, 1024 for GiB, 1e9/1048576 for a
+    decimal GB); `apply_flag` None where the family's engine has no --vram-reserve-mib mapping (Ling): the line
+    then names the config's own flag, not one the engine would ignore."""
+    if getattr(a, "vram_reserve_mib", None) is not None:
+        return    # (given now: the setup writes it, above the rule - its own line says so)
+    value = None
+    for entry in kept or []:
+        parts = str(entry).split(None, 1)
+        if len(parts) == 2 and parts[0] == flag:
+            value = parts[1]
+    if value is None:
+        return    # (nothing kept from the config before: this setup writes the reserve itself)
+    try:
+        kept_mib = float(value) * per_mib
+    except (TypeError, ValueError):
+        return    # (a kept reserve no number reads)
+    gpus = pc.get("gpus") or []
+    rule = gpu_reserve_mib(gpus)
+    if abs(kept_mib - rule) < 2:
+        return
+    how = f"- {apply_flag} {rule} applies it" if apply_flag is not None else \
+        f"- this engine takes no --vram-reserve-mib: edit the config's {flag} to apply it"
+    ok(f"VRAM kept free: the config before's {kept_mib:.0f} MiB stands; on the cards as they are now the rule would "
+       f"give {rule} MiB ({gpu_reserve_why(gpus)}) {how}")
+
+
 # (#1156) whose reserve a config's is, for the engines' measured extra beside it (src/core/vram_late.hpp): the MiB the
 # SETUP wrote by itself on an AMD GPU - the engines then keep the default rule (nothing extra kept unless that reserve
 # would be used up) - or "0": set by the user (--vram-reserve-mib), the measured extra is kept on top
@@ -6609,6 +6644,8 @@ def write_config(a, pc, meta, pack: Path, quant: str, ctx: int, models: Path, vi
         kept += keep_profile(old, cfg["args"])
         if kept:
             ok("kept from the config before: " + ", ".join(kept))
+        if not metal:      # (the kept reserve stands; said when the display state now gives another - item 4)
+            kept_reserve_says(a, pc, kept, "--vram-reserve-mib", 1)
     if metal and flag_value(cfg["args"], "--expert-profile-save") == str(pack / "expert-profile.bin"):
         # (the learned profile is this install's: the shared <model folder>/metal/ copy moved in by its owner)
         oa = read_json(cfg_path).get("args") or [] if cfg_path.exists() else []
@@ -10190,6 +10227,7 @@ def write_config_ds4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path
         if hip:
             rmark = (mark_reserve, mib)   # (#1156: the setup's own - the engine keeps the default rule beside it)
         ok(f"VRAM kept free on each GPU: {mib} MiB ({gpu_reserve_why(pc['gpus'])}; --vram-reserve-mib changes it)")
+    kept_reserve_says(a, pc, kept, "--reserve-mib", 1)   # (item 4: kept, and the state now gives another)
     # AMD on Linux: the experts VRAM and RAM cannot both hold kept in the RAM store, read past the page cache
     # (--ssd-cache auto; the engine turns it off where every expert fits in RAM) - RX 9070 XT + 91 GB, GSQ-RCO IQ2_XS:
     # decode 4.4 -> 11.1 tok/s, the same prompt speed
@@ -10580,6 +10618,7 @@ def write_config_ernie(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Pa
         set_arg(args, "--reserve-mib", mib)
         rmark = (mark_reserve, mib) if hip else None
         ok(f"VRAM kept free on each GPU: {mib} MiB ({gpu_reserve_why(pc['gpus'])}; --vram-reserve-mib changes it)")
+    kept_reserve_says(a, pc, kept, "--reserve-mib", 1)   # (item 4: kept, and the state now gives another)
     ds4_state_profile(d, pack, old, args)
     cfg = {"exe": str(DS4_EXE), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            **({"backend": "hip"} if hip else {}),
@@ -11149,6 +11188,7 @@ def write_config_mm3(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path
         if hip:
             rmark = (mark_reserve, mib)   # (#1156: the setup's own - the engine keeps the default rule beside it)
         ok(f"VRAM kept free on each GPU: {mib / 1024:.1f} GB ({gpu_reserve_why(pc['gpus'])}; --vram-reserve-mib changes it)")
+    kept_reserve_says(a, pc, kept, "--reserve-gb", 1024)   # (item 4: kept in GiB, state now gives another)
     cfg = {"exe": str(MM3_EXE), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            **({"backend": "hip"} if hip else {}),
            "model_name": MM3_MODEL_NAME, "gpu": [g["index"] for g in pc["gpus"]],
@@ -12145,6 +12185,31 @@ def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Pat
                  f"make a matching profile first: {sys.executable} tools/make_profile.py --no-base --n-expert "
                  f"{shape[1]} --out {profile} (a routing trace of yours - a run with --dump-routing - ranks it; "
                  "--help for the rest) and run the setup again")
+    # (plan setup-peer-device-mismatch, 1.3.11: two MISMATCHED NVIDIA cards run the engine's --peer-device instead
+    #  of the layer split - the larger card every layer and the experts that fit on it, the smaller an expert-cache
+    #  tier.  The rule and its measured case: tools/qfn_fit.py's peer_pair / peer_holds.  Where it does not fire -
+    #  equal or near-equal cards, three or more, an AMD or a Metal box, a larger card that cannot hold its
+    #  non-expert load plus a real expert share, no expert profile for the tier to start from, or the config's
+    #  "no_peer" - the layout stays the layer split's, byte for byte.)
+    peer = None
+    if (lay["layer_split"] and len(pc["gpus"]) == 2 and profile_ok and not old.get("no_peer")
+            and (pc.get("backend") or "cuda") == "cuda"):
+        pair = QF.peer_pair(pc["gpus"])
+        if pair:
+            big, small = pair
+            non_expert = (QF.dense_gib(quant) + QF.kv_resident_gib(lay["kv_resident"])
+                          + QF.ACTIVATIONS_GIB + QF.RESERVE_GIB)
+            if QF.peer_holds(non_expert, float(big.get("vram_gb") or 0)):
+                peer = (big, small)
+    if peer is not None:
+        big, small = peer
+        vbig, vsmall = float(big.get("vram_gb") or 0), float(small.get("vram_gb") or 0)
+        lay = {**lay, "layer_split": None, "args": QF.split_args_out(lay["args"]),
+               "env": QF.layout_env(False, lay["t4"], quant, qfn_cpu_info(), pascal=QF.pascal_only(pc["gpus"]))}
+        ok(f"the two cards are mismatched ({vsmall:.0f} GB and {vbig:.0f} GB): the {vsmall:.0f} GB card joins as an "
+           f"expert-cache tier (--peer-device 1) instead of splitting the layers - the {vbig:.0f} GB card holds "
+           f"everything else and the experts that fit on it, the {vsmall:.0f} GB card the rest (faster than the "
+           "layer split on a measured pair: +39-44 % prompt reads, 1.3.11)")
     args = ["--pack", str(pack), "--native", str(files[0])]
     if profile_ok:
         args += ["--expert-profile", str(profile), "--expert-profile-save", str(profile)]
@@ -12180,6 +12245,12 @@ def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Pat
                                                        #  every PC gets, the split's pipelined reads and stage
                                                        #  pools, the quant's --prompt-cache, --pool-workers on a
                                                        #  multi-socket CPU - qfn_fit's plan says which)
+    if peer is not None:
+        args += ["--peer-device", "1"]                 # (the smaller card as an expert-cache tier: the engine's
+                                                       #  own flag, needs --expert-profile and the expert cache -
+                                                       #  generate.cpp "--peer-device needs --expert-profile and
+                                                       #  the expert cache"; the profile is written above or the
+                                                       #  rule above does not fire)
     args += ["--rope-scaling", "yarn", "--rope-scale", QF.yarn_scale_text(ctx), "--yarn-orig-ctx",
              str(QF.YARN_ORIG_CTX)]     # (C18: past 262144 the factor follows the chosen max - 512K: 2, 1M: 4,
                                         #  384K: 1.5 as computed; inside the trained context the 4 stays as every
@@ -12260,7 +12331,11 @@ def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Pat
     sampling, effort = Q.model_defaults({"installer": inst})
     cfg = {"exe": str(qfn_exe()), "args": args, "env": env, "cwd": str(ROOT / "engines" / "qfn"),
            "tokenizer": str(pack / "tokenizer"), "model_name": name, **({"backend": "hip"} if hip else {}),
-           "gpu": [g["index"] for g in pc["gpus"]],
+           "gpu": ([g["index"] for g in pc["gpus"]] if peer is None else [peer[0]["index"], peer[1]["index"]]),
+           **({"gpu_order": "as_given"} if peer is not None else {}),   # (the peer tier's cards are the order the
+                                                                        #  engine stages them in: the primary
+                                                                        #  first, the peer 1 - the measured hand
+                                                                        #  configs' own key, ref/mkcfg*.py)
            **({"layer_split": lay["layer_split"]} if lay["layer_split"] else {}), "sampling": sampling,
            "lib_dirs": meta.get("lib_dirs") or old.get("lib_dirs") or [], "port": port,
            **({"vram_elastic": True} if vram_elastic else {}),   # (engine_args -> --vram-elastic: the encoder's
@@ -12282,6 +12357,8 @@ def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Pat
         cfg["api_key"] = a.api_key
     if kept:
         ok("kept from the config before: " + ", ".join(kept))
+    if old.get("no_peer"):
+        cfg["no_peer"] = True     # (the forced layer split survives the setup again: the user said no peer tier)
     cfg["log"] = str(cfg_path.with_suffix(".log"))
     cfg["installer"] = {**inst, "quant": Q.QFN_QUANTS[quant],
                         **({"ram_budget_gib": rb[2]} if rb[2] is not None else {}),
@@ -12962,7 +13039,37 @@ def write_config_qwen4(a, pc: dict, meta: dict, m: str, q: str, files: list, pac
         else:
             ok(f"{e['name']} splits across " + " + ".join(f"GPU {g['index']}" for g in cards) +
                " (one peer group: the split's copies go card to card)")
-    split = Q4F.layer_split(m, cards)
+    # (plan setup-peer-device-mismatch, 1.3.11: two MISMATCHED NVIDIA cards run the engine's --peer-device instead
+    #  of the layer split - the larger card every layer and the experts that fit on it, the smaller an expert-cache
+    #  tier.  The rule and its measured case: tools/qfn_fit.py's peer_pair / peer_holds, priced with this family's
+    #  own fit numbers (Q4F.weights_gib * dense_fraction, kv_gib at the resident window, the shared activation and
+    #  reserve constants).  Where it does not fire - a dense model (no expert tier), equal or near-equal cards,
+    #  three or more, an AMD or a Metal box, no expert profile for the tier to start from (generate.cpp:
+    #  "--peer-device needs --expert-profile and the expert cache"), a larger card that cannot hold its non-expert
+    #  load plus a real expert share, or the config's "no_peer" - the layout stays the layer split's, byte for byte.)
+    peer = None
+    if (len(cards) > 1 and not dense and not old.get("no_peer")
+            and (pc.get("backend") or "cuda") == "cuda"
+            and (qfn_expert_shape(pack) is not None or (var / "expert-profile.bin").exists())):
+        pair = QF.peer_pair(cards)
+        if pair:
+            big, small = pair
+            non_expert = (Q4F.weights_gib(m, q) * Q4F.dense_fraction(m)
+                          + Q4F.kv_gib(m, min(ctx, Q4F.KV_RESIDENT))
+                          + QF.ACTIVATIONS_GIB + QF.RESERVE_GIB)
+            if QF.peer_holds(non_expert, float(big.get("vram_gb") or 0)):
+                peer = (big, small)
+    if peer is not None:
+        big, small = peer
+        vbig, vsmall = float(big.get("vram_gb") or 0), float(small.get("vram_gb") or 0)
+        cards = [big, small]     # (the engine stages them in the config's order: the primary first, the peer 1)
+        split = None             # (no --layer-split: generate.cpp refuses it beside --peer-device)
+        ok(f"the two cards are mismatched ({vsmall:.0f} GB and {vbig:.0f} GB): the {vsmall:.0f} GB card holds the "
+           f"experts that do not fit on the {vbig:.0f} GB card as an expert-cache tier (--peer-device 1) instead "
+           f"of splitting the layers - the {vbig:.0f} GB card every layer and the experts that fit on it (faster "
+           "than the layer split on a measured pair: +39-44 % prompt reads, 1.3.11)")
+    else:
+        split = Q4F.layer_split(m, cards)
     if len(cards) > 1:
         t4_clock_note(cards)
     cvision, cvram_elastic = None, False
@@ -13014,6 +13121,11 @@ def write_config_qwen4(a, pc: dict, meta: dict, m: str, q: str, files: list, pac
     profile = qwen4_compiled_profile(pack, var)
     if profile is not None:
         args += ["--expert-profile", str(profile), "--expert-profile-save", str(profile)]
+    if peer is not None:
+        args += ["--peer-device", "1"]                 # (the smaller card as an expert-cache tier: the engine's
+                                                       #  own flag, needs --expert-profile and the expert cache -
+                                                       #  generate.cpp "--peer-device needs --expert-profile and
+                                                       #  the expert cache"; the gate above has the profile)
     saves = session_saves_mode(a, old)                 # (--session-saves on|evict|off: issue #6, the QFN engine's)
     if saves == "off":                                 # (in place of the cap's auto: one value, flag_value reads it back)
         args = drop_flag(args, "--session-dir-gib") + ["--session-dir-gib", "0"]   # (the folder is not opened)
@@ -13063,6 +13175,10 @@ def write_config_qwen4(a, pc: dict, meta: dict, m: str, q: str, files: list, pac
            "tokenizer": str(pack / "tokenizer"), "model_name": f"{e['name']}-{e['quants'][q]['type']}",
            "arch": "qwen4exp",
            **({"backend": "hip"} if hip else {}), "gpu": [g["index"] for g in cards],
+           **({"gpu_order": "as_given"} if peer is not None else {}),   # (the peer tier's cards are the order the
+                                                                        #  engine stages them in: the primary
+                                                                        #  first, the peer 1 - the measured hand
+                                                                        #  configs' own key, ref/mkcfg*.py)
            **({"layer_split": split} if split else {}), "sampling": sampling, "reasoning_effort": effort,
            "lib_dirs": meta.get("lib_dirs") or old.get("lib_dirs") or [], "port": port}
     if par > 1:
@@ -13075,6 +13191,8 @@ def write_config_qwen4(a, pc: dict, meta: dict, m: str, q: str, files: list, pac
         cfg["host"] = a.host
     if a.api_key:
         cfg["api_key"] = a.api_key
+    if old.get("no_peer"):
+        cfg["no_peer"] = True     # (the forced layer split survives the setup again: the user said no peer tier)
     if cvision is not None:
         cfg["vision"] = vision_entry(a, old, cvision, pc)
         if cvram_elastic:
@@ -14091,6 +14209,10 @@ def write_config_hy4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path
         put = set_vram_reserve(args, "hy4", a.vram_reserve_mib)
         rmark = (mark_reserve, None, pc.get("backend") == "hip")
         ok(f"VRAM kept free on each GPU: {a.vram_reserve_mib} MiB (--vram-reserve-mib: {put})")
+    # (item 4: --reserve-gb kept from the config before on the same cards - a decimal GB - said when the state now
+    #  gives another; the layout's own figure (the 4xT4's --reserve-gb 0.5) is this setup's to write, not kept:
+    #  a fresh setup and a setup again on the same cards say nothing)
+    kept_reserve_says(a, pc, kept, "--reserve-gb", 1e9 / 1048576)
     inst = {"family": "hy4", "hy4_quant": quant, "quant": HY4_QUANTS[quant]}
     sampling, effort = Q.model_defaults({"installer": inst})
     cfg = {"exe": str(HY4_EXE), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
@@ -15289,6 +15411,11 @@ def write_config_ling(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
     # (asked: the answer replaces a cap the config before wrote)
     kept = keep_args(old.get("args") or [], args,
                      tuple(f for f in LING_KEPT_FLAGS if f != "--ram-cap-gib" or rb[1] is None))
+    # (item 4: --reserve-gb kept from the config before, said when the display state now gives another.  An APU's
+    #  reserve is deliberately RAM-based (max(8 GB, 10%)), not the display rule's, and saguaro-ling's engine takes
+    #  no --vram-reserve-mib: the line names the config's own flag, and an APU setup stays silent)
+    if not any(hip_unified_memory(g) for g in pc.get("gpus") or []):
+        kept_reserve_says(a, pc, kept, "--reserve-gb", 1024, apply_flag=None)
     inst = {"family": "ling", "quant": quant_name, **({"ling_quant": key} if key else {}), "drafting": drafting}
     sampling, effort = Q.model_defaults({"installer": inst})   # (the model's own, every setup)
     cfg = {"exe": str(LING_EXE), "backend": pc.get("backend", "cuda"), "gpu": gpus, "args": args, "cwd": str(ROOT),

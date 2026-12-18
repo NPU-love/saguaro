@@ -768,12 +768,16 @@ Verifier::~Verifier() {
         if (kv.second) cudaGraphExecDestroy(kv.second);
     if (arena_b_) cudaFree(arena_b_);
     for (float* p : dsave_) cudaFree(p);
+    if (spec_gdn_) strata::mem_route::routed_cudaFree(spec_gdn_);
+    if (spec_tail_) strata::mem_route::routed_cudaFree(spec_tail_);
+    if (spec_hist_) strata::mem_route::routed_cudaFree(spec_hist_);
     for (auto& kv : dcommit_ev_)
         if (kv.second) cudaEventDestroy(kv.second);
     if (watch_ev_) cudaEventDestroy(watch_ev_);
     if (watch_) cudaStreamDestroy(watch_);
     if (h_commitb_) strata::core::host_free_guarded(h_commitb_);
-    if (qcnt_) cudaFree(qcnt_);
+    if (qcnt_) strata::mem_route::routed_cudaFree(qcnt_);
+    if (rp40_) strata::mem_route::routed_cudaFree(rp40_);
     if (d_spec_) cudaFree(d_spec_);
     if (tap_file_) std::fclose(tap_file_);
     if (tap_dev_) cudaFree(tap_dev_);
@@ -1307,6 +1311,12 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             qcnt_ = nullptr;
         }
     }
+    if (strata::kernels::router_p40_on() &&
+        (strata::mem_route::routed_cudaMalloc((void**) &rp40_, 256 + strata::kernels::kRouterP40Scratch) != cudaSuccess || cudaMemset(rp40_, 0, 256 + strata::kernels::kRouterP40Scratch) != cudaSuccess)) {
+        cudaGetLastError();
+        if (rp40_) strata::mem_route::routed_cudaFree(rp40_);
+        rp40_ = nullptr;
+    }
     if (all_resident_ || device_plan_) {
         bool ok2 = true;
         if (device_plan_)
@@ -1409,7 +1419,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const int64_t N = g.n_embd, HC = g.hc, K = ss.k, C = g.ssm_conv_channels, ZV = g.ssm_value_dim;
     const int64_t HV = g.ssm_v_heads, HK = g.ssm_k_heads, NH = g.n_head, HD = g.head_dim, NKV = g.n_head_kv;
     const int64_t IQ = g.idx_q_heads, ID = g.idx_key_dim, NE = g.n_expert, MT = max_t_;
-    const QsaShapes s = shapes_of(g);
+    const strata::kernels::QsaShapes s = shapes_of(g);
     const GrShapes gs{g.n_embd, g.hc, g.hc_lr};
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
@@ -2389,7 +2399,27 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         trv.layer = (int32_t) l;
         trv.n_expert = (int32_t) g.n_expert;
         const bool nat = native_router_enabled() && native_router_geo_fits(NE, K);
-        if (has_gate_l && w_router != nullptr) {
+        // P40: the router, the top-k, the all-resident plan and the experts' q8_1 image in one launch (router_p40.cuh)
+        bool p40_entry = false;
+        static const bool p40_prior = std::getenv("SAGUARO_ROUTE_PRIOR") != nullptr;
+        if (rp40_ != nullptr && grp < 64 && !has_gate_l && w_router != nullptr && w_router->data != nullptr && nat && ar_on() && !prof_on_ &&
+            !p40_prior && !(route_resident_cfg().margin > 0.0f) && !rs_on_ && !q8_ffn && w_sgi == nullptr && n <= 8 && NE == 256 && K == 8 &&
+            N == 2048 && !g_qdedup() && strata::kernels::cpu::expert_layout().native &&
+            !strata::kernels::cpu::expert_layout().fmt[(size_t) l].had_gu) {
+            // SAGUARO_P40_SHGATE (default 1): the shared expert's gate row with it, applied by the combine (as SAGUARO_LFUSE)
+            static const bool shgate = [] { const char* e = std::getenv("SAGUARO_P40_SHGATE"); return e == nullptr || e[0] != '0'; }();
+            const WeightRef* wsh = shgate && native_moe_combine_enabled() && shared_expert_native_bf16_enabled() ? v.get("ffn_gate_inp_shexp.weight") : nullptr;
+            const uint16_t* wg = wsh != nullptr ? (const uint16_t*) wsh->data : nullptr;
+            try {
+                p40_entry = router_plan_p40(mixed_ + tb * N, (const uint16_t*) w_router->data, logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n, trv,
+                                            nat_xq_ + (size_t) tb * (N / 32) * 36, hits_.d_res + l * g.n_expert, (int) g.n_expert,
+                                            hits_.cache_base, slot_off_d_, (long long) hits_.blob,
+                                            plan_ + (size_t) grp * (size_t) (plan_i32_ + 16), (long long) max_t_ * K, m_plan_err_, rp40_ + grp, rp40_ + 64, cs, wg, wg != nullptr ? sh_g_ + tb : nullptr);
+                sg_ready = p40_entry && wg != nullptr;
+            } catch (const std::exception& e) { err = "verify router (p40): " + std::string(e.what()); return false; }
+        }
+        if (p40_entry) {
+        } else if (has_gate_l && w_router != nullptr) {
             // the looped adapter's router LoRA: the logits take their delta before the top-k (the LFUSE gate-row
             // fusion steps aside above - it cannot ride this GEMV); the top-k is the stock batched path's, turbo's
             // drop / skip / residency riding along as they do there
@@ -2470,7 +2500,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         }
         if (rs_on_ && G == 1 && n <= 8 && T <= 8)
             strata::kernels::route_marginal_stats(ids_ + tb * K, n, (int) K, rs_dev_ + ((size_t) T * (size_t) g.n_layers + (size_t) l) * 8, cs);
-        if (ar_on()) {
+        if (p40_entry) {   // (its plan is made)
+        } else if (ar_on()) {
             resident_plan(ids_ + tb * K, n * (int) K, (int) K, hits_.d_res + l * g.n_expert, (int) g.n_expert,
                           hits_.cache_base, slot_off_d_, (long long) hits_.blob,
                           plan_ + (size_t) grp * (size_t) (plan_i32_ + 16), (long long) max_t_ * K, nullptr, 0, cs, m_plan_err_);
@@ -2556,7 +2587,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (f.had_gu) {   // nat_xr_ exists: init carved it because this layer is folded (had_gu_any)
                 hadamard_rows(xm, nat_xr_ + (size_t) tb * N, n, N, f.had_block, had_sx_, cs);
                 quantize_q8_1_rows(nat_xr_ + (size_t) tb * N, n, N, nat_xq_ + (size_t) tb * (N / 32) * 36, cs);
-            } else if (!qdedup && !q8_ffn) {
+            } else if (!qdedup && !q8_ffn && !p40_entry) {
                 quantize_q8_1_rows(xm, n, N, nat_xq_ + (size_t) tb * (N / 32) * 36, cs);
             }
         } else
@@ -3204,7 +3235,7 @@ bool Verifier::capture_commit(std::string& err) {
     using namespace strata::kernels;
     const ModelGeometry& g = *g_;
     SessionState& ss = *ss_;
-    const QsaShapes s = shapes_of(g);
+    const strata::kernels::QsaShapes s = shapes_of(g);
     const int64_t C = g.ssm_conv_channels, HV = g.ssm_v_heads, ID = g.idx_key_dim, MT = max_t_;
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
@@ -3340,7 +3371,7 @@ bool Verifier::capture_commit(std::string& err) {
 void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
     using namespace strata::kernels;
     const ModelGeometry& g = *g_;
-    const QsaShapes s = shapes_of(g);
+    const strata::kernels::QsaShapes s = shapes_of(g);
     int32_t* const pk = h_pos_ + (size_t) max_t_ * g.n_head;
     int32_t* const pi = pk + (size_t) max_t_ * g.n_head_kv;
     int32_t* const td = h_pos_ + (size_t) max_t_ * (g.n_head + g.n_head_kv + g.idx_q_heads + 3);
@@ -4458,7 +4489,7 @@ bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::stri
     if (strata::kernels::slot_rope_enabled()) no_table.emplace(nullptr);
     using namespace strata::kernels;
     const ModelGeometry& g = *g_;
-    const QsaShapes s = shapes_of(g);
+    const strata::kernels::QsaShapes s = shapes_of(g);
     const int64_t C = g.ssm_conv_channels, HV = g.ssm_v_heads, ZV = g.ssm_value_dim, ID = g.idx_key_dim, MT = max_t_;
     const int64_t CB = cb_, nQ = g.n_qsa_layers();
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
@@ -4762,8 +4793,18 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
     // reads VMM addresses the session has given back - the illegal memory access the mangonel crashes died of.
     // The driver's grow / admit / idle-trim guards key on `active`/`reading` flags a different thread's window
     // launch does not see, so catch it HERE, naming the slot, the rows' cell range and the backed window.
+    // hip-batch-fault-226k: `slot_cells` counts only the slot's K/V ring.  A window over a streamed slot also
+    // indexes the device follow state's page table and pooled keys, the RoPE rows and the pinned host copy by the
+    // same cell, and any of those VMM ranges can be backed less than the ring (a trim or a give-way that pulled
+    // them back on its own), so the row is bounded by the smaller of the ring and the session's `session_backed_cells`
+    // - the fewest cells ALL of those arrays are mapped for at once (the same bound the solo read path runs inside,
+    // generate.cpp's solo_backed_cells).  A row inside the ring but past one of them reads an address given back -
+    // the RDNA4 "unspecified launch failure" that left the card dead until a reboot.
     int64_t backed[kVerifyMaxT];
-    for (int t = 0; t < S; ++t) backed[t] = slots_[(size_t) rows[t]]->slot_cells;
+    for (int t = 0; t < S; ++t) {
+        const SessionState& sx = *slots_[(size_t) rows[t]];
+        backed[t] = batch_row_bound(sx.slot_cells, session_backed_cells(sx));
+    }
     if (const int past = first_row_past_backed(S, pos, backed); past >= 0) {
         err = "verify: slot " + std::to_string(rows[past]) + " row at cell " + std::to_string(pos[past]) +
               " reads past the " + std::to_string(backed[past]) + " cells backed for it";
@@ -4796,7 +4837,7 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
         ++bgraph_n_;
     }
     const Clock::time_point t0 = Clock::now();
-    const QsaShapes s = shapes_of(g);
+    const strata::kernels::QsaShapes s = shapes_of(g);
     // per-slot positions (--vision beside other slots): a row's rotary position and its indexer block's (t, h, w) from
     // its slot's own table; decoded cells are text, so t = h = w for the row itself
     const bool row_rope = strata::kernels::slot_rope_enabled();
@@ -4954,6 +4995,7 @@ bool Verifier::batch_launch_rows(const int* rows, int S, int hbase, const int32_
         if (cudaEventSynchronize(dcommit_ev_[hbase]) != cudaSuccess) { err = "verify: a deferred batch commit failed"; return false; }
         dcommit_live_[hbase] = false;
     }
+    if (spec_pipe_ && !spec_wait_commits(err)) return false;
     if (pre_launch_ && !pre_launch_(cs_, err)) return false;
     if (!stage_batch(rows, S, hbase, tokens, pos, err)) return false;
     if (!deferred_save_live(err)) return false;   // (this window overwrites the arena rows a pending commit reads)
@@ -5061,11 +5103,153 @@ bool Verifier::deferred_save_live(std::string& err) {
 }
 
 bool Verifier::batch_launch_ready(int hbase) {
+    if (spec_pipe_) {   // (one slot's windows alternate between the groups: any commit still queued may be its own)
+        const OnDevice on_d(device_);
+        for (auto& kv : dcommit_live_) {
+            if (!kv.second) continue;
+            if (cudaEventQuery(dcommit_ev_[kv.first]) == cudaErrorNotReady) return false;
+            kv.second = false;
+        }
+        return true;
+    }
     const auto it = dcommit_live_.find(hbase);
     if (it == dcommit_live_.end() || !it->second) return true;
     const OnDevice on_device(device_);
     if (cudaEventQuery(dcommit_ev_[hbase]) == cudaErrorNotReady) return false;
     it->second = false;   // (an error shows at the launch's own calls)
+    return true;
+}
+
+bool Verifier::spec_wait_commits(std::string& err) {
+    for (auto& kv : dcommit_live_) {
+        if (!kv.second) continue;
+        if (cudaEventSynchronize(dcommit_ev_[kv.first]) != cudaSuccess) { err = "verify: a deferred batch commit failed"; return false; }
+        kv.second = false;
+    }
+    return true;
+}
+
+bool Verifier::spec_spans(int slot, float*& gdn, size_t& gdn_bytes, float*& tail, size_t& tail_bytes) {
+    const ModelGeometry& g = *g_;
+    const strata::kernels::QsaShapes s = shapes_of(g);
+    const size_t gdn_floats = (size_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
+                              (size_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
+    int64_t g0 = 0, ng = 0;
+    for (int64_t l = 0; l < le_; ++l)
+        if (!is_qsa_layer(g, l)) (l < lb_ ? g0 : ng) += 1;
+    SessionState& sx = *slots_[(size_t) slot];
+    const size_t nts = (size_t) g.n_qsa_layers() * (size_t) ((s.idx_block - 1) * g.idx_key_dim);
+    gdn = sx.gdn_state + (size_t) (g0 - sx.gdn_ord0) * gdn_floats;
+    gdn_bytes = (size_t) ng * gdn_floats * sizeof(float);
+    tail = tail_snap_b_ + (size_t) slot * nts;
+    tail_bytes = nts * sizeof(float);
+    return true;
+}
+
+bool Verifier::spec_commit(int hbase, std::string& err) {
+    const OnDevice on_device(device_);
+    auto it = dwin_.find(hbase);
+    if (it == dwin_.end() || arena_holds_ != hbase || it->second.save >= 0) { err = "verify: spec_commit: not the live window"; return false; }
+    const DeferredWin w = it->second;
+    const int slot = w.rows[0];
+    float *gd, *tl; size_t gb, tb;
+    spec_spans(slot, gd, gb, tl, tb);
+    if (spec_gdn_ == nullptr && strata::mem_route::routed_cudaMalloc((void**) &spec_gdn_, gb) != cudaSuccess) {
+        err = "verify: spec_commit: no room for the saved state";
+        return false;
+    }
+    if (spec_tail_ == nullptr && strata::mem_route::routed_cudaMalloc((void**) &spec_tail_, tb) != cudaSuccess) {
+        err = "verify: spec_commit: no room for the saved state";
+        return false;
+    }
+    int b = -1;
+    for (size_t i = 0; i < dsave_.size() && b < 0; ++i) if (!dsave_used_[i]) b = (int) i;
+    if (b < 0) { err = "verify: spec_commit: no free save buffer"; return false; }
+    SessionState& sx = *slots_[(size_t) slot];
+    spec_ple_[0] = sx.ple_prev[0];
+    spec_ple_[1] = sx.ple_prev[1];
+    const int32_t* const c = h_commitb_ + (size_t) slot * (size_t) cb_;
+    spec_thw_.assign(c + 2 + max_t_, c + cb_);   // (empty without per-slot positions)
+    if (cudaMemcpyAsync(spec_gdn_, gd, gb, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
+        cudaMemcpyAsync(spec_tail_, tl, tb, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+        err = "verify: spec_commit: the state copy failed";
+        return false;
+    }
+    if (!deferred_copy(dsave_[(size_t) b], w.S, true, err)) return false;
+    std::vector<int> keep(slots_.size(), 1);
+    keep[(size_t) slot] = w.S;
+    if (!commit_deferred(hbase, keep.data(), err)) return false;
+    dsave_used_[(size_t) b] = true;
+    DeferredWin& n = dwin_[hbase];
+    n = w;
+    n.save = b;
+    return spec_wait_commits(err);   // (the next window rewrites the host rows this commit reads)
+}
+
+bool Verifier::spec_mark(int slot, std::string& err) {
+    SessionState& sx = *slots_[(size_t) slot];
+    if (!ss_->ple.ready() || !ple_stage()) return true;
+    const OnDevice on_device(device_);
+    const size_t hb = (size_t) strata::kernels::NG_HIST * strata::kernels::NG_HC_DIM * sizeof(float);
+    if ((spec_hist_ == nullptr && strata::mem_route::routed_cudaMalloc((void**) &spec_hist_, hb) != cudaSuccess) ||
+        cudaMemcpyAsync(spec_hist_, sx.ple_hist, hb, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+        err = "verify: spec_mark: the history copy failed";
+        return false;
+    }
+    return true;
+}
+
+void Verifier::spec_accept(int hbase) {
+    auto it = dwin_.find(hbase);
+    if (it == dwin_.end()) return;
+    if (it->second.save >= 0) dsave_used_[(size_t) it->second.save] = false;
+    if (arena_holds_ == hbase) arena_holds_ = -1;
+    dwin_.erase(it);
+}
+
+bool Verifier::spec_rollback(int hbase, int dependent, int lone_slot, std::string& err) {
+    const OnDevice on_device(device_);
+    spec_accept(dependent);   // dropped: none of its rows is kept
+    if (lone_slot >= 0) {   // the window before kept its only row itself: just the indexer tail the dropped one wrote
+        const ModelGeometry& g = *g_;
+        const strata::kernels::QsaShapes s = shapes_of(g);
+        const size_t TS = (size_t) ((s.idx_block - 1) * g.idx_key_dim), nQ = (size_t) g.n_qsa_layers();
+        int64_t qi = 0;
+        for (int64_t l = 0; l < le_; ++l) {
+            if (!is_qsa_layer(g, l)) continue;
+            if (l >= lb_ && cudaMemcpyAsync(slots_[(size_t) lone_slot]->qsa_states[qi].idx_tail,
+                                            tail_snap_b_ + ((size_t) lone_slot * nQ + (size_t) qi) * TS, TS * sizeof(float),
+                                            cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+                err = "verify: spec_rollback: the indexer tail copy failed";
+                return false;
+            }
+            ++qi;
+        }
+        if (ss_->ple.ready() && ple_stage() &&
+            cudaMemcpyAsync(slots_[(size_t) lone_slot]->ple_hist, spec_hist_,
+                            (size_t) strata::kernels::NG_HIST * strata::kernels::NG_HC_DIM * sizeof(float),
+                            cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+            err = "verify: spec_rollback: the history copy failed";
+            return false;
+        }
+        return true;
+    }
+    auto it = dwin_.find(hbase);
+    if (it == dwin_.end() || it->second.save < 0) { err = "verify: spec_rollback: nothing kept aside"; return false; }
+    const int slot = it->second.rows[0];
+    float *gd, *tl; size_t gb, tb;
+    spec_spans(slot, gd, gb, tl, tb);
+    if (cudaMemcpyAsync(gd, spec_gdn_, gb, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
+        cudaMemcpyAsync(tl, spec_tail_, tb, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+        err = "verify: spec_rollback: the state copy failed";
+        return false;
+    }
+    SessionState& sx = *slots_[(size_t) slot];
+    sx.ple_prev[0] = spec_ple_[0];
+    sx.ple_prev[1] = spec_ple_[1];
+    // the commit's indexer appends rotate a completed block at the position staged here, not at the dropped window's
+    if (!spec_wait_commits(err)) return false;
+    std::copy(spec_thw_.begin(), spec_thw_.end(), h_commitb_ + (size_t) slot * (size_t) cb_ + 2 + max_t_);
     return true;
 }
 
@@ -5106,6 +5290,7 @@ bool Verifier::commit_deferred(int hbase, const int* keep, std::string& err) {
         if (!deferred_save_live(err) || !deferred_copy(dsave_[(size_t) w.save], w.S, false, err)) return false;
     }
     arena_holds_ = -1;
+    if (spec_pipe_ && !spec_wait_commits(err)) return false;
     const int S = w.S;
     const int64_t CB = cb_;
     for (int t = 0; t < S;) {   // one prefix per slot: rejected draft rows must not enter the recurrent state

@@ -3178,7 +3178,9 @@ elseif(SAGUARO_QFN AND MAYA_ENABLE_HIP)
   set(SAGUARO_GGML_DIR "${SAGUARO_QFN_GGML_DIR}")
   set(SAGUARO_ISA_FLOOR "")
   add_subdirectory(engines/qfn ${CMAKE_CURRENT_BINARY_DIR}/qfn EXCLUDE_FROM_ALL)
-  add_custom_target(saguaro-qfn DEPENDS strata)
+  # (strata-device: the server's automatic HIP card choice runs its --list-devices; without it beside the engine an
+  #  integrated chip stayed visible to every start - 1.3.11 hip-hide-igpu)
+  add_custom_target(saguaro-qfn DEPENDS strata strata-device)
 endif()
 
 # the glm-dsa (GLM-5.3) sources and tests, kept in their own file

@@ -91,8 +91,8 @@ constexpr ArchRowValue kQfnNvValues[] = {
     {"SAGUARO_DENSE_F32", "1"},
     {"SAGUARO_KQ_SPLIT", "1"},
     {"SAGUARO_EXPERT_V2K", "1"},
-    {"SAGUARO_SM75_Q8ROWS1", "1"},
     {"SAGUARO_SM61_EXPERT_GRP", "1"},
+    {"SAGUARO_TSUM", "1"},
 };
 
 constexpr ArchDefaultRow kQfnNvRows[] = {

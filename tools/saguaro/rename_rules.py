@@ -363,6 +363,38 @@ EXC_TEXT = [
     # rename layer's call, not this pass's).  The exception list, not a reword - the way every entry above
     # does it.  Kept, reported by --check
     ("tools/test_calibrate_driver.py", re.compile(r"ST" + r"RATA_FLAGS")),
+    # rel-1311-checks: the tools suite's rename gate (test_rename_upstream's RealTree) was red on these before
+    # 1.3.11 too - 13 of the 17 already fail at the v1.3.10 tag; the four others (test_qfn_vram_finish's
+    # docstring line, test_dense_f32_thresholds, test_grow_or_wait, test_spec_pipe_rollback) came in with the
+    # rc merges (ad8b6a8513, 81818c2481, 0315897e5d).  Every flagged text names the QFN engine's real strata
+    # side - its STRATA_ macros (STRATA_DP4A, STRATA_F16_DEVICE, the tuning magics), its include/strata/ paths
+    # and strata:: symbols (engines/qfn keeps them: INTERNAL_SKIP_PATHS) - or quotes an upstream / PR name in
+    # a record (the PR's STRATA_Q8_V70, Strata #3476's STRATA_ROUTE_WIN).  A rewrite would make the texts
+    # false and break the tests that pin the engine's real sources (serve's paul-kv family and the three
+    # tools/ pinners read engines/qfn/include/strata/ directly).  The exception list, not a reword - the way
+    # every entry above does it.  Kept, reported by --check
+    ("bench/card-138/ports.py", re.compile(r"STRATA_Q8_V70")),
+    ("docs/ARCH-NV-GATING.md", re.compile(r"STRATA_DP4A|STRATA_PA_SM80|STRATA_SEL_SM80|include/strata/|strata::")),
+    ("docs/MMVQ_IL_TABLE.md", re.compile(r"strata::")),
+    ("docs/SETTINGS.md", re.compile(r"STRATA_ROUTE_WIN")),
+    ("docs/SM61-FP16-AUDIT.md", re.compile(r"STRATA_F16_DEVICE")),
+    ("include/maya/spec/suffix_drafter.hpp", re.compile(r"include/strata/")),
+    ("serve/test_paul_kv_180k.py", re.compile(r"strata::|strata/|\"strata\"")),
+    ("serve/test_paul_kv_180k_2.py", re.compile(r"strata::|\"strata\"")),
+    ("serve/test_paul_kv_giveway.py", re.compile(r"strata::|\"strata\"")),
+    ("serve/test_paul_kv_rc3.py", re.compile(r"strata::|strata/|\"strata\"")),
+    ("serve/test_qfn_vram_finish.py", re.compile(r"strata/")),
+    ("src/ds4/ds4_arch_defaults.cpp", re.compile(r"strata/kernels/")),
+    ("tools/qwen4/engram_check.py", re.compile(r"strata::")),
+    ("tools/test_dense_f32_thresholds.py", re.compile(r"strata::|\"strata\"")),
+    ("tools/test_grow_or_wait.py", re.compile(r"strata::|strata/|\"strata\"")),
+    ("tools/test_spec_pipe_rollback.py", re.compile(r"strata::|\"strata\"")),
+    # rel-1311-checks: the legacy-env migration test's fixture quotes MAYA_GLM_SPLIT on purpose (migrate_env_names
+    # renames DS4_* only; the key shows an old-prefix key that is NOT renamed).  The readers: the engine reads
+    # SAGUARO_GLM_SPLIT (src/core/glm_model.cu's getenv; serve/env_switches.py lists it), nothing reads the old
+    # name - the other in-tree mentions are historical bench records (skipped paths) - so the settings layer's
+    # rename would collide with the live SAGUARO_GLM_SPLIT for no reason.  The fixture keeps the old name, masked
+    ("serve/test_legacy_env_warn.py", re.compile(r"MAYA_GLM_SPLIT")),
 ]
 
 

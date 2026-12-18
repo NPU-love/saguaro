@@ -3,9 +3,18 @@
 #if defined(SAGUARO_GPU_METAL)
 #include <sys/mman.h>
 #include <string>
+#include "../../metal/src/engine/ctx_check.h"   // metal-ctx-check-1311: the load-time context check's pure arithmetic
 namespace strata::metal_engine {
 bool window_vram_parts(uint64_t& weights, uint64_t& kv, uint64_t& pool, uint64_t& prompt);
 bool window_kv_room(int64_t want, int64_t* room, std::string& why);
+bool window_ctx_figures(CtxFigures& f);   // metal-ctx-check-1311: the window's unified-memory figures
+}
+namespace strata::core { struct SessionState; }
+namespace strata::metal_engine {   // 1.3.11: an idle conversation's K/V gives way (window.cpp)
+bool window_kv_short(const strata::core::SessionState* ss, int64_t want, std::string& why);
+bool window_kv_holds(const strata::core::SessionState* ss);
+uint64_t window_kv_give(const strata::core::SessionState* ss);
+void window_kv_take(const strata::core::SessionState* ss, int64_t cells);
 }
 #endif
 #include "strata/core/capture_lock.hpp"
@@ -164,6 +173,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "evict_conversations.hpp"   // p3-evict-conversations: MEM-7's ranks (1)/(3)/(6) for the conversations' evictables
 #include "evict_ple_cache.hpp"   // p3-evict-ple-pagecache: the PLE rows (rank 4) + the weight page cache (rank 2) as Evictables; evict_registry() hands them to the Broker
 #include "grow_path.hpp"   // p3-grow-path (PLAN steps 2-4): the glue - ClaimBook + Broker + the slot-fit decision, wired into slot_admit_fit / slot_grow_or_end
+#include "strata/program/grow_wait.hpp"   // 1.3.11 (grow-or-wait-1311): the grow-short decision - wait, never end for memory
 #include "strata/program/eidle_park.hpp"
 #include "strata/program/split_rules.hpp"
 #include "strata/program/vram_live.hpp"
@@ -6447,16 +6457,23 @@ int main(int argc, char** argv) {
             : 0;
     if (split_ring_mib > 0) strata::prefill::Prefill::set_ring_override(96);
     if (o.prefill_pipe >= 0.0) strata::prefill::Prefill::set_pipe(o.prefill_pipe);
+    // --prefill-pipe auto's saved value (prefill-pipe.txt beside the expert profile): one row per layout (the pack, the
+    // split, its cards) and state (what else moves b/a).  The state string is built where the row loads - once the
+    // caches are filled and the VRAM share is known - not here: --resident-budget's host cap and the arena's
+    // over-commit fallback move o.resident_budget, and the batch sizing moves o.batch, after this point, so the key
+    // built here would record the REQUESTED figures, not the effective ones the run executes with (REVIEW-RESULT N1)
+    std::string pipe_auto_path, pipe_auto_layout;
+    bool pipe_auto_stateful = false;
     if (o.prefill_pipe_auto && multi_gpu) {
-        // saved beside the expert profile, one line per layout: the pack, the split and its cards set b and a
         const std::string& prof = !o.expert_profile_save.empty() ? o.expert_profile_save : o.expert_profile;
         const size_t slash = prof.find_last_of("/\\");
-        const std::string path = prof.empty() ? std::string() :
-                                 (slash == std::string::npos ? std::string() : prof.substr(0, slash + 1)) + "prefill-pipe.txt";
+        pipe_auto_path = prof.empty() ? std::string() :
+                         (slash == std::string::npos ? std::string() : prof.substr(0, slash + 1)) + "prefill-pipe.txt";
         std::string devs;
         for (const int d : split_devs) devs += "," + std::to_string(d);
-        strata::prefill::Prefill::set_pipe_auto(o.prefill_pipe_seed, path,
-                                                o.pack + " split " + o.layer_split + " on 0" + devs);
+        pipe_auto_layout = o.pack + " split " + o.layer_split + " on 0" + devs;
+        pipe_auto_stateful = true;
+        strata::prefill::Prefill::set_pipe_auto(o.prefill_pipe_seed);
     }
     // SAGUARO_GEMM_AUTOTUNE: the table's home is the config's var dir - the one --session-dir's sessions are
     // under - not the expert profile's folder: a test config reusing a production expert profile used to write
@@ -7818,6 +7835,41 @@ int main(int argc, char** argv) {
                               : std::max(strata::program::batch_groups::piped_mtp_group_rows(
                                              o.batch / n_groups, pm_drafts, strata::kernels::kVerifyMaxT),
                                          batch_mtp ? std::min(o.spec, (int) strata::kernels::kVerifyMaxT) : 1);
+    // SAGUARO_SPEC_PIPE=1: a conversation alone on a layer split over two cards.  While its window runs on the second
+    // card the first one runs the next, made of guesses that suppose every row of it right; a wrong guess is taken back.
+    // (the patch read the names through an env_int(name, default) lambda; the house read shape is the literal
+    // getenv of each name - the switch table's scan (tools/gen_env_switch_table.py) and the repeatable review's
+    // (tools/test_repeatable_switches.py) both see that shape only - so the lambdas take the value read here)
+    auto env_int = [](const char* v, int d) { return v != nullptr && v[0] != '\0' ? std::atoi(v) : d; };
+    const bool spec_pipe = env_int(std::getenv("SAGUARO_SPEC_PIPE"), 0) != 0 && grouped && batch_mtp && n_groups == 2 && stages.size() == 1;
+    const int spec_rows = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_ROWS"), 4), 2, (int) strata::kernels::kVerifyMaxT);
+    const int spec_chain = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_CHAIN"), 7), 1, (int) strata::kernels::kVerifyMaxT - 1);
+    auto env_f = [](const char* v, float d) { return v != nullptr && v[0] != '\0' ? (float) std::atof(v) : d; };
+    const float spec_gate = env_f(std::getenv("SAGUARO_SPEC_PIPE_GATE"), 0.69f);
+    const int spec_copy_rows = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_COPY_ROWS"), 8), 2, (int) strata::kernels::kVerifyMaxT);
+    const int spec_copy = env_int(std::getenv("SAGUARO_SPEC_PIPE_COPY"), 6);   // the shortest match whose text is guessed from (0: never)
+    // SAGUARO_SPEC_PIPE_ADAPT=x (0: off): below a draft acceptance of x (its running mean), the window ahead takes
+    // SAGUARO_SPEC_PIPE_ROWS_LO rows at SAGUARO_SPEC_PIPE_GATE_LO - short and often where the drafts are often wrong
+    const float spec_adapt = env_f(std::getenv("SAGUARO_SPEC_PIPE_ADAPT"), 0.0f);
+    const int spec_rows_lo = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_ROWS_LO"), 2), 2, (int) strata::kernels::kVerifyMaxT);
+    const float spec_gate_lo = env_f(std::getenv("SAGUARO_SPEC_PIPE_GATE_LO"), 0.2f);
+    // The startup line (the card test's proof it ran, the route window's shape): ACTIVE when the window ahead runs,
+    // else SAGUARO_SPEC_PIPE=1 says which gate refuses it - one reason each, in the order the gates run above.
+    if (env_int(std::getenv("SAGUARO_SPEC_PIPE"), 0) != 0) {
+        if (spec_pipe)
+            std::fprintf(stderr, "saguaro generate: SAGUARO_SPEC_PIPE: ACTIVE - a conversation alone on the two-card "
+                                 "layer split: the next window starts on the first card from the MTP drafts (or copied "
+                                 "text) while the second card finishes the current one; a wrong guess is rolled back "
+                                 "(the verdict gates every row, so the tokens are the same)\n");
+        else
+            std::fprintf(stderr, "saguaro generate: SAGUARO_SPEC_PIPE is on but not taken - %s\n",
+                         !grouped ? "the batch is not grouped over cards (it needs --batch 2 or more in more than "
+                                     "one group: the layer split)"
+                         : !batch_mtp ? "--batch-mtp is off (the window ahead is made of MTP drafts)"
+                         : n_groups != 2 ? "the split has more than two groups (the patch handles two cards today)"
+                         : stages.size() != 1 ? "the split runs over several stage pairs (it needs exactly one)"
+                                              : "an unknown gate");
+    }
     // what a decode window may carry (window_plan.hpp)
     strata::program::window_plan::Limits plan_limits;
     plan_limits.rows = pm_group_rows;
@@ -8017,13 +8069,13 @@ int main(int argc, char** argv) {
                 // verifies in (MtpDrafter::load takes at most kVerifyMaxT rows); a wider --spec would end the
                 // start here, at "batch MTP slot N: mtp: max_t out of range" below.
                 if (!d->load(o.mtp, draft_geometry, *bslot_ss.back()[(size_t) b],
-                             strata::program::batch_groups::slot_drafter_rows(o.spec, strata::kernels::kVerifyMaxT),
+                             strata::program::batch_groups::slot_drafter_rows(spec_pipe ? (int) strata::kernels::kVerifyMaxT : o.spec, strata::kernels::kVerifyMaxT),
                              err, o.mtp_window, &mtp)) {
                     std::fprintf(stderr, "saguaro generate: batch MTP slot %d: %s%s\n", b, err.c_str(),
                                  vram_free_note().c_str());
                     return 1;
                 }
-                d->set_max_drafts(std::max(plan_limits.mtp_alone, plan_limits.mtp_shared));
+                d->set_max_drafts(std::max({plan_limits.mtp_alone, plan_limits.mtp_shared, spec_pipe ? spec_chain : 0}));
                 d->set_ple_session(bslot_ss[0][(size_t) b].get());
                 // SAGUARO_KV_HOST_ELASTIC: its host copy follows the slot's (backed now for what the slot already is)
                 strata::core::SessionState& owner = *bslot_ss.back()[(size_t) b];
@@ -8389,6 +8441,11 @@ int main(int argc, char** argv) {
     // give; 2: not now (a read or windows in flight).  `k`: the short card;  `keep`: the slot asking (-1: the solo
     // session).  Only a device fault ends the request (the caller's sticky check).  Set with the batch slots
     std::function<int(size_t, int)> vram_reclaim;
+#if defined(SAGUARO_GPU_METAL)
+    // 1.3.11: on the Mac vram_reclaim gives an idle conversation's K/V back to the unified memory (window.cpp:
+    // window_kv_give) when the decode window says memory is short (window_kv_short) - this is why, for its line
+    std::string metal_give_why;
+#endif
     auto solo_host_fit_r = [&](int64_t cells) -> bool {
         while (!solo_host_fit(cells))
             if (!strata::core::qsa_host_pin_failed() || !ram_reclaim || ram_reclaim(-1, false) != 0) return false;
@@ -9459,6 +9516,29 @@ int main(int argc, char** argv) {
         // #9449: the cap is unconditional now - one slot per (layer, expert) pair, a loaded profile's
         // pairs when there is one (cap_auto_cache_slots in expert_cache.hpp); it used to apply only with a profile.
         slots = strata::core::cap_auto_cache_slots(slots, profile.size(), g.n_layers, g.n_expert);
+        // PR #19's second copies (SAGUARO_HC_P40 / SAGUARO_QKV_PACKED, packed by NativeDense::load above): free_b
+        // above already lost them, so `slots` below the cap means they shrank this cache under every expert - the
+        // experts that fall out are read from elsewhere and the text can change with their rounding.  The default
+        // is kept only when the cache still reaches its cap with them; otherwise they are given back and the
+        // cache is sized as if they had never been packed (=1 on either switch forces them; an explicit
+        // --expert-cache N is the operator's own sizing and keeps them as loaded).
+        if (native_dense.second_copy_default() && native_dense.second_copy_bytes() > 0) {
+            const int64_t cap = strata::core::cap_auto_cache_slots(std::numeric_limits<int64_t>::max(),
+                                                                   profile.size(), g.n_layers, g.n_expert);
+            if (slots < cap) {
+                const uint64_t freed = native_dense.second_copy_bytes();
+                native_dense.release_second_copies();
+                size_t free_b2 = 0, total_b2 = 0;
+                if (cudaMemGetInfo(&free_b2, &total_b2) == cudaSuccess) free_b = free_b2;
+                slots = ((int64_t) free_b - reserve) / blob;
+                slots = strata::core::cap_auto_cache_slots(slots, profile.size(), g.n_layers, g.n_expert);
+                std::fprintf(stderr, "saguaro generate: SAGUARO_HC_P40 / SAGUARO_QKV_PACKED off by default: their %llu MiB "
+                                     "of packed second copies would leave the expert cache below every expert (%lld of %lld "
+                                     "slots); the experts that fall out of the cache are read elsewhere and the text can "
+                                     "change - SAGUARO_HC_P40=1 / SAGUARO_QKV_PACKED=1 forces them on\n",
+                             (unsigned long long) (freed >> 20), (long long) slots, (long long) cap);
+            }
+        }
 #if defined(SAGUARO_GPU_METAL)
         // Metal: the decode window reads its experts from its own arena (metal/src/engine/window.cpp), and the device copies the shared host
         // code makes - this cache included - are given back before the arena is sized.  An auto cache of everything that is "free" (14.56 GiB on
@@ -10034,6 +10114,23 @@ int main(int argc, char** argv) {
             }
         };
         fill_sized(room);
+        // PR #19's second copies on this card (st.dense's load above): kept only when the cache still reaches
+        // every profiled pair with them - `sized` below the profile means they shrank it (the experts that fall
+        // out are read from elsewhere and the text can change with their rounding).  Given back and the cache
+        // re-filled otherwise; =1 on either switch forces them.  (No profile: no cache on this card, nothing to
+        // shrink - the copies stay as loaded.)
+        if (st.dense.second_copy_default() && st.dense.second_copy_bytes() > 0 &&
+            (int64_t) sized.size() < (int64_t) st.profile.size()) {
+            const uint64_t freed = st.dense.second_copy_bytes();
+            st.dense.release_second_copies();
+            fill_sized(room + (int64_t) freed);
+            std::fprintf(stderr, "saguaro generate: layer split, CUDA%d: SAGUARO_HC_P40 / SAGUARO_QKV_PACKED off by "
+                                 "default: their %llu MiB of packed second copies would leave this card's expert cache "
+                                 "below every profiled pair (%zu of %zu slots); the experts that fall out of the cache "
+                                 "are read elsewhere and the text can change - SAGUARO_HC_P40=1 / SAGUARO_QKV_PACKED=1 "
+                                 "forces them on\n",
+                         st.dev, (unsigned long long) (freed >> 20), sized.size(), st.profile.size());
+        }
         // ---- qfn-prompt-reserve: a cache below the loan floor must not size the prompt path out of its card.
         // With borrowing the stage caches are sized with no room held for the prompt path (split_pf_mib = 0), so a
         // cache can come out below the loan floor - the slots a chunk's buffers need, plus the 128 a loan keeps
@@ -12099,6 +12196,21 @@ int main(int argc, char** argv) {
                          ev, v.why.c_str());
         return false;
     };
+    if (pipe_auto_stateful) {
+        int64_t held = xcache.slots();
+        for (auto& st : stages) held += st->cache.slots();
+        const int64_t all = (int64_t) g.n_layers * g.n_expert;
+        const std::string vram = held >= all ? "all" : std::to_string(all > 0 ? held * 10 / all * 10 : 0) + "-" +
+                                                           std::to_string(all > 0 ? held * 10 / all * 10 + 10 : 0) + " %";
+        // the state's figures are read here, at the load: o.resident_budget may already be capped by the host check
+        // or shrunk by the arena fallback, and o.batch by the sizing above - the key records the effective values
+        char state[160];
+        std::snprintf(state, sizeof state, "parallel %d, resident budget %.2f GiB, expert blob %llu B, build %s",
+                      std::max(1, o.batch), (double) o.resident_budget / 1073741824.0,
+                      (unsigned long long) strata::kernels::cpu::expert_layout().max_blob, SAGUARO_BUILD_STAMP);
+        strata::prefill::Prefill::load_pipe_auto(pipe_auto_path, pipe_auto_layout,
+                                                 std::string(state) + ", experts in VRAM " + vram, SAGUARO_BUILD_STAMP);
+    }
     if (o.serve) {
         if (o.spec < 2 || o.prefill_chunk <= 0 ||
             (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
@@ -13441,6 +13553,40 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
             }
         }
+#if defined(SAGUARO_GPU_METAL)
+        // metal-ctx-check-1311 (PLAN-metal-ctx-check-1311, SPEC CTX-3): the configured context is guaranteed at
+        // load on Metal too - the same line as the CUDA/HIP builds' guarantee, on unified memory's numbers.  The
+        // Metal engine pins no host K/V copies (the KV-streaming host tier is the CUDA/HIP builds'; the window's
+        // K/V is unified memory that grows with the conversations - window.cpp's kv_resize), so a check that
+        // keys on the pinned copies' reserve has nothing to judge here (1.3.10's Mac load printed no such line).
+        // What the box must hold is the K/V at the configured context for every session the server can hold -
+        // the window's own load line's figure (ctx_check.h) - against the room the memory guard reports: what
+        // macOS can give now less its floor (arena_budget.h's rule, kv_room's own).  A warning, never a refusal
+        // in 1.3.x (the 1.3.10-rc5 rule): the load goes on, and a K/V that grows past the room runs on memory
+        // macOS compresses and swaps for - slower, never refused (window.cpp's kv_room; the K/V never refuses a
+        // request within --max-context).  The figures: window_ctx_figures (false: the window is not up - no
+        // line, as the CUDA/HIP builds' guarantee prints nothing without its facts).
+        {
+            strata::metal_engine::CtxFigures cf;
+            cf.max_context = (uint64_t) std::max<int64_t>(o.max_context, 0);
+            if (strata::metal_engine::window_ctx_figures(cf)) {
+                const strata::metal_engine::CtxCheckVerdict gd = strata::metal_engine::metal_ctx_check(cf);
+                if (gd.checked && !gd.fits)
+                    std::fprintf(stderr,
+                                 "saguaro generate: WARNING: the configured --max-context %lld is not guaranteed at load: %s - "
+                                 "the box may not hold every conversation at the full context at once: it holds %lld or less "
+                                 "for all of them together; the load goes on (a conversation that grows past the room then runs "
+                                 "on memory macOS compresses and swaps for - slower, never refused); lower --max-context or the "
+                                 "conversations at once --batch/--parallel allows to make it guaranteed\n",
+                                 (long long) o.max_context, gd.why.c_str(), (long long) gd.ctx_fits);
+                if (gd.checked && gd.fits)
+                    std::fprintf(stderr, "saguaro generate: the configured --max-context %lld is guaranteed at load: %s - "
+                                         "every conversation within it is answered, never refused for memory (RULE: the "
+                                         "context wins over the caches)\n",
+                                 (long long) o.max_context, gd.why.c_str());
+            }
+        }
+#endif
         for (int st = 0; st < n_stages && n_stages > 1; ++st) {
             split_drive.plan[st] = stage_ver(st).plan_sink();
             if (st > 0) {
@@ -17236,6 +17382,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             int32_t x = 0;                 ///< the token the next window feeds (not yet in the slot's state)
             std::array<int32_t, strata::kernels::kVerifyMaxT> draft{}; ///< the slot's next MTP proposal
             bool draft_ready = false;
+            bool spec_set = false;         ///< ... and spec_sure is final
+            int spec_sure = 0;             ///< SAGUARO_SPEC_PIPE: drafts landed that clear the gate, the round maybe still running
+            float spec_acc = 0.75f;        ///< SAGUARO_SPEC_PIPE_ADAPT: the running mean of its windows' draft acceptance
             int n_draft = 1;               ///< SAGUARO_PIPED_MTP: how many of `draft` are proposals
             int64_t p = 0;                 ///< its position
             int64_t produced = 0, max_new = 0;
@@ -17536,7 +17685,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (!sl.draft_ready) return m;
             m.draft = sl.draft.data();
             m.n_draft = sl.n_draft;
-            m.n_sure = std::min(sl.n_draft, slot_mtp[(size_t) b]->sure_drafts());
+            m.n_sure = std::min(sl.n_draft, spec_pipe ? sl.spec_sure : slot_mtp[(size_t) b]->sure_drafts());
             return m;
         };
         // a window of one conversation as the draft policy learns from it: its rows and what they cost.  Not one beside a
@@ -17947,7 +18096,49 @@ vs.d_skip_usage = gs.d_skip_usage;
         // HMEM <pinned> <whole> <slots> then <bytes> per slot: the RAM pinned for the KV-streaming host copies, what it would
         // be pinned whole, and each slot's part on every stage (SAGUARO_KV_HOST_ELASTIC)
         std::vector<uint64_t> kmem_last, hmem_last;
+#if defined(SAGUARO_GPU_METAL)
+        // metal-ctx-check-1311 (PLAN-metal-ctx-check-1311 step 3): on Metal the context-memory gauges are the
+        // window's own unified-memory figures, in the same stdout lines the server already reads from the
+        // CUDA/HIP builds (serve/qfn_engine.py's HMEM/KMEM parse -> its engine info): HMEM's whole is the K/V
+        // at the configured context for every session - the figure the load-time check above judges, the
+        // server's context bar's need - and HMEM's pinned is the K/V the window's buffers hold now; KMEM
+        // carries the room: what macOS can give now (free) and what is giveable past the memory guard's floor
+        // (givable, arena_budget.h's keep).  (KMEM's budget is 0: Metal has no slot budget - the window's K/V
+        // grows into what macOS gives, kv_room's rule.)  Re-emitted when the figures change, at the same
+        // cadence as kmem_note (the load, and after each request: the window's K/V grows with the
+        // conversations), so the server's live reads find them move.
+        std::vector<uint64_t> metal_hmem_last, metal_kmem_last;
+        auto metal_kv_note = [&]() {
+            strata::metal_engine::CtxFigures fig;
+            if (!strata::metal_engine::window_ctx_figures(fig)) return;
+            const uint64_t whole = fig.cells * fig.slots * fig.per_cell;
+            std::vector<uint64_t> h = {fig.held, whole};
+            for (const uint64_t n : fig.per_slot) h.push_back(n);
+            if (whole > 0 && h != metal_hmem_last) {
+                metal_hmem_last = h;
+                std::string ln = "HMEM " + std::to_string(h[0]) + " " + std::to_string(h[1]) + " " +
+                                 std::to_string(fig.slots);
+                for (size_t i = 2; i < h.size(); ++i) ln += " " + std::to_string(h[i]);
+                ln += "\n";
+                std::fwrite(ln.data(), 1, ln.size(), stdout);   // one write: other threads print lines too
+                std::fflush(stdout);
+            }
+            if (!fig.known) return;   // (no reading: no room to claim)
+            const std::vector<uint64_t> v = {(uint64_t) fig.available, (uint64_t) strata::metal_engine::ctx_room(fig)};
+            if (v == metal_kmem_last) return;
+            metal_kmem_last = v;
+            // (KMEM <cards> then <device> <budget> <free> <givable>: one unified "card" - device 0, no slot
+            // budget, free is what macOS can give now, givable is the room past the guard's floor)
+            std::string ln = "KMEM 1 0 0 " + std::to_string(v[0]) + " " + std::to_string(v[1]) + "\n";
+            std::fwrite(ln.data(), 1, ln.size(), stdout);
+            std::fflush(stdout);
+        };
+#endif
         auto kmem_note = [&]() {
+#if defined(SAGUARO_GPU_METAL)
+            metal_kv_note();   // (Metal: the window's K/V gauges - the same lines, its own unified-memory figures)
+            return;
+#endif
             if (!eslots_on) return;
             std::vector<uint64_t> v;
             for (size_t k = 0; k < bslot_ss.size(); ++k) {
@@ -19389,6 +19580,13 @@ vs.d_skip_usage = gs.d_skip_usage;
         }
         auto slot_admit_fit = [&](int b, int64_t upto, std::string& e, int keep = -1) -> bool {
             BatchStallPhase _stp(stall_watch, "admission's slot fit");   // PLAN-no-hard-stalls: phase marker
+#if defined(SAGUARO_GPU_METAL)
+            // 1.3.11: the slot's K/V trimmed to the conversation it takes (window.cpp kv_take - kv_room's trim, which
+            // only the solo window had: the 1.3.10 long-ctx step's batch slot took a 259-token conversation and kept
+            // the earlier one's 262144 cells)
+            for (size_t k = 0; k < bslot_ss.size(); ++k)
+                strata::metal_engine::window_kv_take(bslot_ss[k][(size_t) b].get(), upto + 1);
+#endif
             if (!efit_on) return true;   // (P124e: elastic VRAM ring OR elastic host copies - the slots' memory follows
                                          // their conversations in both kinds; pinned-whole slots keep the old fast return)
             for (size_t k = 0; k < bslot_ss.size(); ++k) {
@@ -19621,9 +19819,20 @@ vs.d_skip_usage = gs.d_skip_usage;
         // alone, CTX-2).  Its state is whole (no window of it is in flight).
         // 0: backed; 2: wait - a busy card, or memory the give-way has not freed yet (the caller tries again later)
         bool ram_short = false;   // a slot waits for RAM an idle conversation can give once nothing is in flight
+        // 1.3.11 (grow-or-wait-1311): the per-slot memory-wait state - whether the slot is in a wait, when its
+        // next retry (and the give-way run that rides it) is due, and when the wait line was last said.
+        struct GrowWait {
+            bool waiting = false;
+            Clock::time_point next{}, said{};
+        };
+        std::vector<GrowWait> grow_waits(bs.size());
+        auto grow_wait_active = [&] {
+            for (const GrowWait& w : grow_waits) if (w.waiting) return true;
+            return false;
+        };
         // Every ending of a slot: its state, and the line its request is waiting for.  A slot still reading its prompt
         // (the lane) is waited for on the control lines (DONE + BADM) or at its admission (BRA), never at a BDONE.
-        // `keep`: the slot holds exactly sl.ids (no window of it in flight) and stays a cache
+        // `keep`: the slot holds exactly sl.ids (no window of it is in flight) and stays a cache
         auto slot_end = [&](int b, const char* fin, bool keep) {
             BSlot& sl = bs[(size_t) b];
             // p3-evict-conversations: the slot's turn ends here - the stamp the recent_s rank split reads (MEM-7's
@@ -19652,6 +19861,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             sl.active = sl.lane = sl.lane_ctl = sl.lane_tail = false;
             sl.bwait_mem = false;   // (p3-grow-path: the slot's turn ends, so any memory wait with it - QE clears the slot's BWAIT on its BDONE too)
+            grow_waits[(size_t) b].waiting = false;   // (1.3.11: a memory wait ends with the slot)
             sl.lane_ids.clear();
             // a picture slot stays a cache too (its saves carry `imgs`; the reuse paths still refuse it by tokens alone)
             sl.cached = keep && o.prompt_cache > 0 && !sl.tainted;
@@ -19681,6 +19891,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                 backed = backed && (u.slot_cells < 0 || need <= u.slot_cells) && (hc < 0 || need <= hc);
             }
             if (backed) return 0;
+            // 1.3.11 (grow-or-wait-1311, ported onto p3-grow-path's wait): a stopped wait ends at once (Ken's
+            // rule: running answers finish on stop) - no window of this slot is coming to process the stop, so
+            // the wait ends it as a window's verdict would: "cancel", and a lane slot keeps nothing of the read
+            if (sl.bwait_mem && sl.stop) {
+                slot_end(b, "cancel", !sl.lane);
+                return 1;
+            }
             // p3-grow-path step 3 (PLAN item 3; ARCH 5.4): the step boundary's growth check runs through the
             // claim book and the Broker - a growth inside the claim always succeeds (MEM-6: the glue answers
             // kBacked without a call), and past the claim the SAME table walk the admission ran (ranks 1..7,
@@ -19980,7 +20197,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             strata::core::qsa_rope_yarn_trim();
         };
         // slot b's next window writes below `need` (none of it in flight): a plain slot that would pass yarn_thr moves
-        // first, a YaRN one has its rows backed.  0: ready; 2: wait for a busy card; 1: it ended (no VRAM for the rows)
+        // first, a YaRN one has its rows backed.  0: ready; 2: wait (a busy card, or VRAM the give-way is working
+        // on - 1.3.11); 1: it ended (the test hook's refusal, or a move that failed - a fault, not a memory short)
         auto slot_yarn = [&](int b, int64_t need, const std::function<bool(size_t)>& quiet) -> int {
             BSlot& sl = bs[(size_t) b];
             const bool cross = bslot_ss[0][(size_t) b]->rope_level == 0;
@@ -20014,6 +20232,39 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
             }
             if (why == nullptr) return 0;
+            // 1.3.11 (grow-or-wait-1311): a YaRN row's room is memory of the card, and a conversation within
+            // --max-context is never ended for it - the slot waits at the same pace as slot_grow_or_end's wait.
+            // The test hook's refusal (SAGUARO_TEST_YARN_REFUSE) and a failed move (the slot tainted) keep their
+            // end below: a fault is not a wait.
+            if (why == "no VRAM for its YaRN RoPE rows") {
+                GrowWait& w = grow_waits[(size_t) b];
+                // A stopped wait ends at once (as slot_grow_or_end's: running answers finish on stop)
+                if (sl.stop) {
+                    slot_end(b, "cancel", !sl.lane);
+                    return 1;
+                }
+                const auto now = Clock::now();
+                if (w.waiting && now < w.next) return 2;
+                if (!w.waiting) {
+                    w.waiting = true;
+                    w.said = now;
+                    std::fprintf(stderr, "saguaro batch: SAGUARO_YARN_ELASTIC: slot %d waits for VRAM for its YaRN RoPE "
+                                 "rows at %lld tokens: the answer waits - the give-way runs and the window retries "
+                                 "(1.3.11: a conversation within --max-context is never ended for memory)\n",
+                                 b, (long long) sl.p);
+                } else if (now - w.said >= std::chrono::seconds(30)) {
+                    w.said = now;
+                    std::fprintf(stderr, "saguaro batch: SAGUARO_YARN_ELASTIC: slot %d still waits for VRAM for its "
+                                 "YaRN RoPE rows at %lld tokens\n", b, (long long) sl.p);
+                }
+                if (now >= w.next) {
+                    for (size_t k = 0; k < bslot_ss.size(); ++k)
+                        if (quiet(k)) elastic_idle(k, true, b);   // (the settle give-way, at the wait's pace)
+                    strata::core::progress_beat();
+                    w.next = now + std::chrono::milliseconds(strata::program::grow_wait::kRetryMs);
+                }
+                return 2;
+            }
             std::fprintf(stderr, "saguaro batch: SAGUARO_YARN_ELASTIC: slot %d ends at %lld tokens: %s\n", b, (long long) sl.p, why);
             strata::core::device_fatal_if_sticky("a slot's move to YaRN");
             slot_end(b, "vram", true);   // (the rows and the move both want memory of the card: never `length`)
@@ -20174,6 +20425,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             int round_kept = 0;
             int drafting = 0;               ///< slots whose drafts are running (dpend): its next window waits for them
             bool dpend[strata::kernels::kVerifyMaxT] = {};
+            int ahead = -1;                 ///< SAGUARO_SPEC_PIPE: the group whose window supposes this one's rows right
+            bool doomed = false;            ///< ... this window's guesses were wrong: it ends with its stage
             bool dpass = false;             ///< SAGUARO_MTP_DRAFT_PASSES: its drafts in flight run as the runner's pass round
             Clock::time_point started, picked, landed{};   ///< first launch, picks in, drafts in
             bool lane = false;              ///< its window holds a prompt's rows (SAGUARO_FAST_LANE)
@@ -20181,6 +20434,10 @@ vs.d_skip_usage = gs.d_skip_usage;
         };
         std::vector<PGroup> pg((size_t) (o.batch > 0 ? n_groups : 0));
         std::vector<int> stage_group((size_t) n_pipe, -1);
+        long long sp_launched = 0, sp_kept = 0, sp_copy = 0, sp_differs = 0;
+        double st_ms[2][9] = {}; long long st_n[2][9] = {};   // a window's time on a stage by its rows
+        Clock::time_point st_t0[2];
+        if (spec_pipe) for (int k = 0; k < n_pipe; ++k) stage_verifier(k).set_spec_pipe(true);
         // the slots each group holds, group-major: member t of group gi is slot gi * GS + t until SAGUARO_REGROUP trades
         // two
         std::vector<int> gmem(pg.size() * (size_t) GS);
@@ -20386,8 +20643,38 @@ vs.d_skip_usage = gs.d_skip_usage;
                         fl_dump_first(vk, L.first[t], pr, "path");
                     }
                 }
+            bool sp_ok = false;
+            if (spec_pipe && L.S > 0) {
+                const int b = L.rows[0];
+                PGroup& H = pg[(size_t) grp_of[(size_t) b]];
+                for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t)   // a round still running guessed past this window
+                    if (H.dpend[t] && H.slot[t] == b && slot_mtp[(size_t) b]->draft_live()) {
+                        slot_mtp[(size_t) b]->draft_cancel();
+                        H.dpend[t] = false;
+                        --H.drafting;
+                    }
+            }
+            if (G.ahead >= 0) {
+                PGroup& N = pg[(size_t) G.ahead];
+                const int b = L.rows[0];
+                bool nf = false;
+                for (int r = 0; r < L.S; ++r) nf = nf || vk.nonfinite_in(r);
+                sp_ok = !nf && !bs[(size_t) b].stop && keep[(size_t) b] == L.S && outb[L.S - 1] == N.lay.tok[0];
+                G.ahead = -1;
+                if (sp_ok) {
+                    ver.spec_accept(G.hbase);
+                    ++sp_kept;
+                } else {
+                    if (!ver.spec_rollback(G.hbase, N.hbase, L.drafts ? -1 : b, err)) { std::printf("ERR %s\n", err.c_str()); return false; }
+                    if (stage_group[0] == (int) (&N - pg.data())) N.doomed = true;   // (it ends with its stage)
+                    else if (N.inflight) {   // (a guess window whose stage-0 launch failed vram_short is already out of flight and was never counted: subtracting it would skew the prefetch's solo gate negative)
+                        N.inflight = false;
+                        if (drive.d.pf != nullptr) drive.d.pf->decoding.fetch_sub(N.lay.active, std::memory_order_relaxed);
+                    }
+                }
+            }
             if (L.drafts)
-                for (int k = 0; k < n_pipe; ++k)
+                for (int k = sp_ok ? 1 : 0; k < n_pipe; ++k)
                     if (!stage_verifier(k).commit_deferred(G.hbase, keep.data(), err)) { strata::platform::protocol_printf("ERR %s\n", err.c_str()); return false; }
             int32_t lane_next[strata::kernels::kVerifyMaxT][strata::kernels::kVerifyMaxT] = {};   // its drafter's catch-up
             for (int t = 0; t < strata::kernels::kVerifyMaxT; ++t) {
@@ -20401,6 +20688,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                 bool nf = false;   // #879: a row of this slot held non-finite logits: the slot ends, nothing emitted
                 for (int r = i; r < i + L.n[t]; ++r) nf = nf || vk.nonfinite_in(r);
                 sl.draft_ready = false;
+                if (spec_adapt > 0.0f && L.n[t] > 1) sl.spec_acc = 0.9f * sl.spec_acc + 0.1f * (float) (std::min((int) keep[(size_t) b], L.n[t]) - 1) / (float) (L.n[t] - 1);
+                sl.spec_sure = 0;
+                sl.spec_set = false;
                 if (nf) {
                     std::fprintf(stderr, "saguaro batch: non-finite logits (#879) in slot %d at position %lld: it "
                                          "ends (BDONE nonfinite) and the next request reads its prompt from token 0\n",
@@ -20511,20 +20801,24 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
                 // alone, a draft is made only while the one before it clears --spec-min-p; beside others all at once
                 if (!d.draft_launch(L.n[t], outb + L.first[t], L.pos[L.first[t]], keep[b] - 1,
-                                    live == 1 ? plan_limits.mtp_alone : plan_limits.mtp_shared,
-                                    live == 1 ? (float) o.spec_min_p : 0.0f, err)) {
+                                    live == 1 ? (spec_pipe ? spec_chain : plan_limits.mtp_alone) : plan_limits.mtp_shared,
+                                    live != 1 ? 0.0f : spec_pipe ? (spec_adapt > 0.0f && bs[(size_t) b].spec_acc < spec_adapt ? spec_gate_lo : spec_gate) : (float) o.spec_min_p, err)) {
                     strata::platform::protocol_printf("ERR batch MTP slot %d: %s\n", b, err.empty() ? "the draft launch failed" : err.c_str());
                     return false;
                 }
-                G.dpend[t] = true;
-                ++G.drafting;
+                // (SAGUARO_SPEC_PIPE: a window of guesses ran under the other group's number; the slot's drafts are its own's)
+                PGroup& DG = spec_pipe ? pg[(size_t) grp_of[(size_t) b]] : G;
+                int dt = t;
+                if (&DG != &G) { dt = 0; while (DG.dpend[dt]) ++dt; DG.slot[dt] = b; }
+                DG.dpend[dt] = true;
+                ++DG.drafting;
                 ++sfx_launches;
             }
             // Basalt #2403's shape: a round whose launch the lookup skipped is a window the policy learns from too
             // (its own rows and accepts, as a landed round's lesson), or the lookup rate freezes at the value that
             // started the skipping and a bad decision can never be unlearned.  Nothing is in flight for the group,
             // so the lesson is taken here rather than at pm_collect's landing.
-            if (sfx_skipped && G.drafting == 0) {
+            if (!spec_pipe && sfx_skipped && G.drafting == 0) {   // (SAGUARO_SPEC_PIPE: as the landing's lesson, below)
                 G.landed = Clock::now();
                 learn_round(G.round, G.round_kept,
                             std::chrono::duration<double, std::milli>(G.landed - G.started).count());
@@ -20607,6 +20901,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                         BSlot& sl = bs[(size_t) G.slot[t]];
                         const int r = slot_mtp[(size_t) G.slot[t]]->draft_poll(sl.draft.data(), &sl.n_draft, err);
                         if (r < 0) { strata::platform::protocol_printf("ERR batch MTP slot %d: %s\n", G.slot[t], err.c_str()); return false; }
+                        if (spec_pipe) {   // the window takes the drafts likely enough all together; the next one the rest
+                            const strata::core::MtpDrafter& d = *slot_mtp[(size_t) G.slot[t]];
+                            const int have = r == 0 ? d.draft_have() : sl.n_draft;
+                            int n = 0;
+                            while (n < have && n < plan_limits.mtp_alone && d.draft_prob(n) >= (float) o.spec_min_p) ++n;
+                            sl.spec_sure = n;
+                            sl.spec_set = n < have || n >= plan_limits.mtp_alone;
+                        }
                         if (r == 0) continue;
                         G.dpend[t] = false;
                         --G.drafting;
@@ -20617,7 +20919,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 G.landed = Clock::now();
                 ++pm_drafts_n;
                 pm_draft_ms += std::chrono::duration<double, std::milli>(G.landed - G.picked).count();
-                learn_round(G.round, G.round_kept, std::chrono::duration<double, std::milli>(G.landed - G.started).count());
+                if (!spec_pipe) learn_round(G.round, G.round_kept, std::chrono::duration<double, std::milli>(G.landed - G.started).count());
             }
             return true;
         };
@@ -20634,6 +20936,7 @@ vs.d_skip_usage = gs.d_skip_usage;
         auto regroup = [&] {
             regroup_hold = -1;
             if (!regroup_on || pg.size() < 2) return;
+            if (spec_pipe) for (const PGroup& x : pg) if (x.inflight && (x.doomed || x.ahead >= 0 || (x.lay.S > 0 && &pg[(size_t) grp_of[(size_t) x.lay.rows[0]]] != &x))) return;
             std::unique_ptr<bool[]> live(new bool[gmem.size()]), free_slot(new bool[gmem.size()]);
             for (size_t i = 0; i < gmem.size(); ++i) {
                 const BSlot& sl = bs[(size_t) gmem[i]];
@@ -20748,6 +21051,15 @@ vs.d_skip_usage = gs.d_skip_usage;
                 stage_group[(size_t) k] = -1;
                 if (eslots_on) eidle_due[(size_t) k] = 1;
                 PGroup& G = pg[(size_t) gi];
+                if (spec_pipe && k < 2) {
+                    st_ms[k][G.lay.S] += std::chrono::duration<double, std::milli>(Clock::now() - st_t0[k]).count();
+                    ++st_n[k][G.lay.S];
+                }
+                if (G.doomed) {
+                    G.doomed = G.inflight = false;
+                    if (drive.d.pf != nullptr) drive.d.pf->decoding.fetch_sub(G.lay.active, std::memory_order_relaxed);
+                    continue;
+                }
                 if (k + 1 < n_pipe) { G.stage = k + 1; G.since = pipe_tick; continue; }
                 // the last stage: the group's picks
                 G.inflight = false;
@@ -20878,15 +21190,110 @@ vs.d_skip_usage = gs.d_skip_usage;
                             if (bs[(size_t) gm(gi, t)].active && bs[(size_t) gm(gi, t)].lane) return true;
                         return false;
                     };
+                    bool sp_pick = false;
+                    if (spec_pipe && active_total() == 1 && !conc_serving && !in_prompt_read) {
+                        int wi = -1, n_out = 0;
+                        for (int gi = 0; gi < (int) pg.size(); ++gi) if (pg[(size_t) gi].inflight) { ++n_out; wi = gi; }
+                        if (n_out == 1 && !pg[(size_t) wi].doomed && pg[(size_t) wi].stage == 1 && pg[(size_t) wi].ahead < 0 &&
+                            !pg[(size_t) wi].lane && pg[(size_t) wi].lay.S >= 1 && pg[(size_t) wi].lay.active == 1) {
+                            PGroup& W = pg[(size_t) wi];
+                            const auto& L = W.lay;
+                            const int b = L.rows[0];
+                            BSlot& sl = bs[(size_t) b];
+                            const int na = L.S;
+                            const bool running = slot_mtp[(size_t) b]->draft_live();
+                            const int have = running ? slot_mtp[(size_t) b]->draft_have() : sl.draft_ready ? sl.n_draft : 0;
+                            auto is_eos = [&](int32_t y) { return std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end(); };
+                            int32_t gs[strata::kernels::kVerifyMaxT] = {};
+                            int n = 0;
+                            bool wait = false, copy = false;
+                            bool same = sl.active && sl.p == L.pos[0] && sl.x == L.tok[0];
+                            for (int j = 0; j + 1 < na && j < have; ++j) same = same && sl.draft[(size_t) j] == L.tok[j + 1];
+                            if (sl.active && sl.p == L.pos[0] && spec_copy > 0 && plan_limits.copy_drafts > 0) {
+                                slot_text[(size_t) b].follow(sl.ids, sl.x, sl.t0.time_since_epoch().count());
+                                auto& dr = slot_text[(size_t) b].drafter();
+                                const int c = dr.propose_after(L.tok + 1, na - 1, spec_copy_rows, gs);
+                                // (a longer match is trusted for more rows)
+                                if (c >= 2 && dr.last_match() >= spec_copy) { n = std::min(c, dr.last_match() >= 2 * spec_copy ? spec_copy_rows : 4); copy = true; }
+                            }
+                            const bool lo = spec_adapt > 0.0f && sl.spec_acc < spec_adapt;
+                            const int rows_e = lo ? spec_rows_lo : spec_rows;
+                            const float gate_e = lo ? spec_gate_lo : spec_gate;
+                            if (n == 0 && same) {
+                                if (running && have < na - 1 + rows_e) wait = true;
+                                else if (have > na)
+                                    for (; n < rows_e && na - 1 + n < have && (n == 1 || slot_mtp[(size_t) b]->draft_prob(na - 1 + n) >= gate_e); ++n) gs[n] = sl.draft[(size_t) (na - 1 + n)];
+                            } else if (n == 0) ++sp_differs;
+                            const int64_t p2 = L.pos[0] + na, need = p2 + strata::kernels::kVerifyMaxT + 4;
+                            bool ok = !wait && n >= 2 && !sl.stop && sl.produced + na + n + 1 < sl.max_new && need + 2 < o.max_context;
+                            for (int j = 1; ok && j < na; ++j) ok = !is_eos(L.tok[j]);
+                            if (ok && is_eos(gs[0])) ok = false;
+                            for (const auto& v : bslot_ss) {
+                                const strata::core::SessionState& u = *v[(size_t) b];
+                                const int64_t hc = strata::core::session_host_backed_cells(u);
+                                ok = ok && (u.slot_cells < 0 || need <= u.slot_cells) && (hc < 0 || need <= hc);
+                            }
+                            if (ok && (!L.drafts || ver.spec_live(W.hbase)) && stage_verifier(0).batch_launch_ready(W.hbase)) {
+                                if (!(L.drafts ? ver.spec_commit(W.hbase, err) : ver.spec_mark(b, err))) { std::printf("ERR %s\n", err.c_str()); return false; }
+                                const int ni = 1 - wi;
+                                PGroup& N = pg[(size_t) ni];
+                                N.lay = {};
+                                for (int a = 0; a < strata::kernels::kVerifyMaxT; ++a) N.lay.first[a] = -1;
+                                N.lay.first[0] = 0;
+                                N.lay.n[0] = N.lay.S = n;
+                                N.lay.active = 1;
+                                N.lay.drafts = true;
+                                N.lay.copy[0] = copy;
+                                for (int j = 0; j < n; ++j) { N.lay.rows[j] = b; N.lay.tok[j] = gs[j]; N.lay.pos[j] = p2 + j; }
+                                // (the other group's own drafts in flight, if any, keep their members: none while one decodes)
+                                if (N.drafting == 0 || N.slot[0] == b) N.slot[0] = b;
+                                N.round = {};
+                                N.hbase = strata::program::batch_groups::piped_mtp_hbase(ni, pm_group_rows);
+                                N.lane = false;
+                                N.wait0 = ver.ms_wait;
+                                N.pool0 = ver.ms_pool;
+                                N.started = Clock::now();
+                                N.landed = {};
+                                N.inflight = true;
+                                N.doomed = false;
+                                N.ahead = -1;
+                                N.stage = 0;
+                                W.ahead = ni;
+                                ++sp_launched;
+                                sp_copy += copy ? 1 : 0;
+                                pick = ni;
+                                sp_pick = true;
+                                drive.d.failed = false;
+                            }
+                        }
+                        if (!sp_pick && n_out > 0) continue;   // (its next window waits for this one's verdict)
+                        if (!sp_pick) {   // enough drafts landed: the window starts, the round goes on beside it
+                            for (int b = 0; b < (int) bs.size(); ++b)
+                                if (bs[(size_t) b].active && !bs[(size_t) b].lane && bs[(size_t) b].spec_set &&
+                                    slot_mtp[(size_t) b]->draft_live() &&
+                                    stage_verifier(0).batch_launch_ready(strata::program::batch_groups::piped_mtp_hbase(grp_of[(size_t) b], pm_group_rows))) {
+                                    bs[(size_t) b].draft_ready = true;
+                                    bs[(size_t) b].n_draft = slot_mtp[(size_t) b]->draft_have();
+                                    pick = grp_of[(size_t) b];
+                                }
+                        }
+                    }
+                    auto sp_holds = [&](int gi) {   // a window of one of its slots runs under the other group's number
+                        if (!spec_pipe) return false;
+                        for (const PGroup& x : pg)
+                            if (x.inflight && x.lay.S > 0 && grp_of[(size_t) x.lay.rows[0]] == gi) return true;
+                        return false;
+                    };
                     for (int j = 0; j < 2 * (int) pg.size() && pick < 0; ++j) {
                         const int gi = (int) ((rr + j) % (int64_t) pg.size());
                         if (j < (int) pg.size() && (fast_lane_max <= 0 || !lane_in(gi))) continue;
-                        if (!pg[(size_t) gi].inflight && pg[(size_t) gi].drafting == 0 && group_active(gi) && gi != regroup_hold &&
+                        if (!pg[(size_t) gi].inflight && !sp_holds(gi) && pg[(size_t) gi].drafting == 0 && group_active(gi) && gi != regroup_hold &&
                             stage_verifier(0).batch_launch_ready(
                                 strata::program::batch_groups::piped_mtp_hbase(gi, pm_group_rows)))
                             pick = gi;
                     }
                     if (pick < 0) continue;
+                    if (!sp_pick) {
                     rr = pick + 1;
                     PGroup& G = pg[(size_t) pick];
                     // its slots backed on every stage before the window starts (SAGUARO_FAST_LANE: a lane slot's whole
@@ -20943,6 +21350,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         strata::platform::protocol_printf("ERR an adaptive refill failed\n");
                         return false;
                     }
+                    }
                 }
                 PGroup& G = pg[(size_t) pick];
                 // (the group's commit queued here at its verdict runs before its next window is staged here)
@@ -20977,6 +21385,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     continue;
                 }
                 stage_group[(size_t) k] = pick;
+                if (spec_pipe && k < 2) st_t0[k] = Clock::now();
                 // X2b (the prefetch's solo gate): the group's conversations decode from this first stage's launch
                 if (k == 0 && drive.d.pf != nullptr)
                     drive.d.pf->decoding.fetch_add(G.lay.active, std::memory_order_relaxed);
@@ -21005,6 +21414,18 @@ vs.d_skip_usage = gs.d_skip_usage;
                                      "%.1f rows/s (admissions included)\n", n_groups, GS, (long long) bt_windows,
                              (long long) bt_rows, wall, 1000.0 * bt_rows / std::max(wall, 1e-9));
                 stage_pool_note();
+                if (spec_pipe)
+                    std::fprintf(stderr, "saguaro batch: SAGUARO_SPEC_PIPE: %lld windows started ahead (%lld from copied text), "
+                                         "%lld kept (%.0f%%)\n", sp_launched, sp_copy, sp_kept,
+                                 100.0 * (double) sp_kept / (double) std::max<long long>(sp_launched, 1));
+                if (spec_pipe) for (int k = 0; k < 2; ++k) {
+                    std::string m;
+                    for (int r = 1; r <= 8; ++r)
+                        if (st_n[k][r] > 0) m += " " + std::to_string(r) + "r:" + std::to_string(st_ms[k][r] / (double) st_n[k][r]).substr(0, 5) + "ms(x" + std::to_string(st_n[k][r]) + ")";
+                    std::fprintf(stderr, "saguaro batch: stage %d by rows:%s\n", k, m.c_str());
+                    for (int r = 0; r < 9; ++r) { st_ms[k][r] = 0; st_n[k][r] = 0; }
+                }
+                sp_launched = sp_kept = sp_copy = sp_differs = 0;
                 if (batch_mtp)   // the cost of a window by its rows: what SAGUARO_PIPED_MTP_DRAFTS trades
                     std::fprintf(stderr, "saguaro batch (pipelined): MTP proposals accepted %lld of %lld (%.1f%%); %lld "
                                          "windows of %.2f rows avg, %.1f ms launch to picks, drafts %.1f ms after; "
@@ -22343,6 +22764,15 @@ vs.d_skip_usage = gs.d_skip_usage;
             ConvCheckpoint msg_ck;
             std::vector<ConvCheckpoint> mparts;
             std::vector<char> mpart_ok;
+            // 1.3.11 fix (#26): the root checkpoint - the end of the run of leading same-role turns (the system
+            // prompt's end), saved by a read that starts at token 0, as the solo path's read saves it (the same
+            // root_scan, root_boundary.hpp).  The batch path's only system-prompt checkpoint was the message
+            // boundary's (min_prefix 8,192), so a shorter system prompt was re-read by every new chat
+            int64_t root_at = -1;
+            bool have_root = false;
+            ConvCheckpoint root_ck;
+            std::vector<ConvCheckpoint> rparts;
+            std::vector<char> rpart_ok;
             // SAGUARO_SLOT_GRID: the grid checkpoints this read saves (slot_grid.hpp): path A's whole ones, path B's
             // stage parts (one entry per position, made before the pieces are queued; each stage writes its own part)
             std::vector<int64_t> grid_at;
@@ -22529,10 +22959,10 @@ vs.d_skip_usage = gs.d_skip_usage;
         // caller has drained everything the stopped read left in flight AND brought the slot's sessions back to
         // exactly `kept` (a read stopped mid-run restores its deepest checkpoint at or below the point reached first,
         // the solo path's P124b - its committed chunks left the sessions past the last completed position), and
-        // hands the read's grid checkpoints at or below `kept` in `grid`, plus its message / turn checkpoint when it
-        // holds one.  0: nothing kept (the caller drops the read as before).
+        // hands the read's grid checkpoints at or below `kept` in `grid`, plus its root / message / turn checkpoint
+        // when it holds one.  0: nothing kept (the caller drops the read as before).
         auto keep_stopped_read = [&](int b, const AdmReq& r, int64_t resume, int64_t kept,
-                                     std::vector<ConvCheckpoint>& grid, ConvCheckpoint* msg,
+                                     std::vector<ConvCheckpoint>& grid, ConvCheckpoint* root, ConvCheckpoint* msg,
                                      ConvCheckpoint* turn) -> int64_t {
             BSlot& sl = bs[(size_t) b];
             const int64_t n = (int64_t) r.ids.size();
@@ -22540,12 +22970,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                 //  reused from the slot; #879's tainted state may have seeded the read; a decoding slot has other work)
                 if (ckpt_pool.on()) {   // (what the caller moved in goes back to the pool, not just freed)
                     for (ConvCheckpoint& c : grid) ckpt_pool.give(std::move(c));
+                    if (root != nullptr && !root->ids.empty()) ckpt_pool.give(std::move(*root));
                     if (msg != nullptr && !msg->ids.empty()) ckpt_pool.give(std::move(*msg));
                     if (turn != nullptr && !turn->ids.empty()) ckpt_pool.give(std::move(*turn));
                 }
                 return 0;
             }
             std::vector<ConvCheckpoint> checks = slot_grid_settle(sl.checks, std::min(resume, kept), r.ids, grid);
+            if (root != nullptr && !root->ids.empty() && (int64_t) root->ids.size() <= kept) checks.push_back(std::move(*root));
             if (msg != nullptr && !msg->ids.empty() && (int64_t) msg->ids.size() <= kept) checks.push_back(std::move(*msg));
             if (turn != nullptr && !turn->ids.empty() && (int64_t) turn->ids.size() <= kept) checks.push_back(std::move(*turn));
             sl.checks = std::move(checks);
@@ -22561,7 +22993,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.cvec = cvec_cached;
             turn_slot[(size_t) b].reset();          // PLAN-p124a2: what the slot holds now is its file's next whole write
             turn_slot[(size_t) b].adopt_clear();
-            if (ckpt_pool.on()) {                   // (a message/turn checkpoint above `kept` was not taken along)
+            if (ckpt_pool.on()) {                   // (a root/message/turn checkpoint above `kept` was not taken along)
+                if (root != nullptr && !root->ids.empty()) ckpt_pool.give(std::move(*root));
                 if (msg != nullptr && !msg->ids.empty()) ckpt_pool.give(std::move(*msg));
                 if (turn != nullptr && !turn->ids.empty()) ckpt_pool.give(std::move(*turn));
             }
@@ -22570,7 +23003,7 @@ vs.d_skip_usage = gs.d_skip_usage;
         // the whole checkpoints a multi read had taken above `resume` and at or below `kept`: its stage parts
         // assembled the way finish() would, so a kept stopped read carries the same chain a finished read gets
         auto adm_keep_checkpoints = [&](AdmJob& j, int64_t kept, std::vector<ConvCheckpoint>& grid,
-                                        ConvCheckpoint& msg, ConvCheckpoint& turn) {
+                                        ConvCheckpoint& root, ConvCheckpoint& msg, ConvCheckpoint& turn) {
             const size_t ns = stages.size() + 1;
             for (auto& [gp, gparts] : j.gparts) {
                 const std::vector<char>& okv = j.gpart_ok[gp];
@@ -22580,6 +23013,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                 ConvCheckpoint gc = std::move(gparts[0]);
                 for (size_t k = 1; k < ns; ++k) gc.stage_parts.push_back(std::move(gparts[k]));
                 grid.push_back(std::move(gc));
+            }
+            bool have_root = j.root_at > j.resume && j.root_at <= kept && j.rparts.size() == ns && j.rpart_ok.size() == ns;
+            for (size_t k = 0; k < ns && have_root; ++k) have_root = j.rpart_ok[k] != 0;
+            if (have_root) {
+                root = std::move(j.rparts[0]);
+                for (size_t k = 1; k < ns; ++k) root.stage_parts.push_back(std::move(j.rparts[k]));
             }
             bool have_msg = j.msg_at > j.resume && j.msg_at <= kept && j.mparts.size() == ns && j.mpart_ok.size() == ns;
             for (size_t k = 0; k < ns && have_msg; ++k) have_msg = j.mpart_ok[k] != 0;
@@ -22610,9 +23049,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // G10: the read stands at a piece boundary with nothing of it in flight (held reads are only held
                 // once their fed pieces landed and their queued ones were taken back): keep its part read.
                 std::vector<ConvCheckpoint> grid;
-                ConvCheckpoint msg, turn;
-                adm_keep_checkpoints(j, j.at, grid, msg, turn);
-                const int64_t kept = keep_stopped_read(b, j.r, j.resume, j.at, grid, &msg, &turn);
+                ConvCheckpoint root, msg, turn;
+                adm_keep_checkpoints(j, j.at, grid, root, msg, turn);
+                const int64_t kept = keep_stopped_read(b, j.r, j.resume, j.at, grid, &root, &msg, &turn);
                 if (kept == 0) {
                     sl.reading = false;
                     sl.ids.clear();
@@ -23215,6 +23654,19 @@ vs.d_skip_usage = gs.d_skip_usage;
                 j.msg_at = msg_on && j.turn_at > 0
                     ? strata::program::message_checkpoint_boundary(j.r.ids, j.resume, j.turn_at, o.turn_token) : -1;
             }
+            // 1.3.11 fix (#26): the root checkpoint's position - the solo path's read-side scan as it is
+            // (root_scan, root_boundary.hpp): a read that starts at token 0 looks for the end of the run of
+            // leading same-role turns below the turn cut, kept only at or past --prompt-cache-root.  The
+            // retention pin (checkpoint_at's root_length, conv_cache.hpp) reads the same switch, so the root
+            // this admission saves and the root the chain's retention pins are the same position.
+            // SAGUARO_CACHE_ROOT_RUN=0 falls back to the first-boundary scan - the switch's solo semantics.
+            static const bool root_run = [] {
+                const char* e = std::getenv("SAGUARO_CACHE_ROOT_RUN");
+                return e == nullptr || std::atoi(e) != 0;
+            }();
+            if (o.prompt_cache > 0 && j.resume == 0 && j.turn_at > 0)
+                j.root_at = strata::program::root_scan(j.r.ids.data(), j.r.ids.size(), o.turn_token,
+                                                       o.prompt_cache_root, j.turn_at, root_run);
             // The last tokens of a prompt go through the slot's windows with its last token, not through a prompt pass of
             // their own: what follows the turn checkpoint when one window holds it, or a whole read the lane would take.
             j.read_end = n - 1;
@@ -23232,7 +23684,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     ? strata::program::spread_grid_new(j.at, n, o.prompt_cache_every, ckpt_spread, held)
                     : strata::program::slot_grid_new(j.at, n, o.prompt_cache_every, slot_grid_buckets, held);
                 for (const int64_t gp : gnew)
-                    if (gp != j.msg_at && gp != j.turn_at && gp < j.read_end) j.grid_at.push_back(gp);
+                    if (gp != j.msg_at && gp != j.turn_at && gp != j.root_at && gp < j.read_end) j.grid_at.push_back(gp);
             }
             sl.cached = false;
             sl.partial = false;
@@ -23304,6 +23756,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     for (ConvCheckpoint& c : j.grid_ck)
                         if (!c.ids.empty() && (int64_t) c.ids.size() <= j.at) grid.push_back(std::move(c));
                     kept = keep_stopped_read(b, j.r, j.resume, j.at, grid,
+                                             j.have_root && (int64_t) j.root_ck.ids.size() <= j.at ? &j.root_ck : nullptr,
                                              j.have_msg && (int64_t) j.msg_ck.ids.size() <= j.at ? &j.msg_ck : nullptr,
                                              j.have_ck && (int64_t) j.turn_ck.ids.size() <= j.at ? &j.turn_ck : nullptr);
                 }
@@ -23576,6 +24029,37 @@ vs.d_skip_usage = gs.d_skip_usage;
                     return true;
                 };
                 if (j.read_end <= j.at) return true;   // (the slot's windows read it all: nothing was lent)
+                // 1.3.11 fix (#26): the root checkpoint first - the end of the run of leading same-role turns,
+                // as the solo read saves it (its cuts list root_at before message_at: a message boundary the
+                // root's cut has passed is skipped there, and so is it here).  Below the message boundary's
+                // 8,192-token floor this is the batch path's only system-prompt checkpoint (the fix for #26).
+                if (j.root_at > j.at) {
+                    if (!run(j.root_at)) return false;
+                    if (paused) return true;
+                    if (!sync_stages()) { err = "a device sync before the slot's root checkpoint failed"; return false; }
+                    const ConvSyncScope own(true, &writers);
+                    j.root_ck = ConvCheckpoint{};
+                    j.root_ck.ids.assign(ids.begin(), ids.begin() + j.root_at);
+                    j.root_ck.imgs = imgs_below(j.imgs, j.root_at);   // (a picture's key and grid: empty for a text read)
+                    bool rk_ok = true;
+                    for (size_t k = 0; k < n_st && rk_ok; ++k) {
+                        const strata::core::OnDevice on(k == 0 ? adm_main_dev : stages[k - 1]->dev);
+                        ConvCheckpoint part;
+                        part.ids = j.root_ck.ids;
+                        if (!checkpoint_save(k == 0 ? j.root_ck : part, *bslot_ss[k][(size_t) b], g)) {
+                            // #3350: as the message / turn checkpoints below - a copy out of memory only costs
+                            // the checkpoint; an unwell GPU still fails the read
+                            if (!checkpoint_failure_is_survivable()) { err = "saving the slot's root checkpoint failed"; return false; }
+                            std::fprintf(stderr, "saguaro serve: slot %d: root checkpoint at %lld skipped: its state could "
+                                                 "not be copied out (see above)\n", b, (long long) j.root_at);
+                            rk_ok = false;
+                            break;
+                        }
+                        if (k > 0) j.root_ck.stage_parts.push_back(std::move(part));
+                    }
+                    if (rk_ok) j.have_root = true;
+                    else j.root_ck = ConvCheckpoint{};
+                }
                 if (j.msg_at > j.at) {
                     if (!run(j.msg_at)) return false;
                     if (paused) return true;
@@ -23698,6 +24182,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         };
                         for (const ConvCheckpoint& c : sl.checks) deeper(c);
                         for (const ConvCheckpoint& c : j.grid_ck) deeper(c);
+                        if (j.have_root) deeper(j.root_ck);
                         if (j.have_msg) deeper(j.msg_ck);
                         if (j.have_ck) deeper(j.turn_ck);
                         if (land != nullptr) {
@@ -23718,6 +24203,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         for (ConvCheckpoint& c : j.grid_ck)
                             if (!c.ids.empty() && (int64_t) c.ids.size() <= kept) grid.push_back(std::move(c));
                         kept = keep_stopped_read(b, j.r, j.resume, kept, grid,
+                                                 j.have_root && (int64_t) j.root_ck.ids.size() <= kept ? &j.root_ck : nullptr,
                                                  j.have_msg && (int64_t) j.msg_ck.ids.size() <= kept ? &j.msg_ck : nullptr,
                                                  j.have_ck && (int64_t) j.turn_ck.ids.size() <= kept ? &j.turn_ck : nullptr);
                     }
@@ -23790,6 +24276,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.look0 = drive.d.cache_hits + drive.d.cache_admitted + drive.d.cache_refused;
             adm_seat(sl, j);
             for (ConvCheckpoint& c : grid) sl.checks.push_back(std::move(c));
+            if (j.have_root) sl.checks.push_back(std::move(j.root_ck));   // 1.3.11 fix (#26): the root the next new chat reuses
             if (j.have_msg) sl.checks.push_back(std::move(j.msg_ck));
             if (j.have_ck) sl.checks.push_back(std::move(j.turn_ck));
             sl.adm_log = true;
@@ -24382,6 +24869,27 @@ vs.d_skip_usage = gs.d_skip_usage;
                                                   int64_t pos0, int64_t chunk) {
                     rhb_slot(*jp, b, n, jp->t_read, lb, pos0, (long long) pass, (long long) passes, staged, chunk);
                 };
+                // 1.3.11 fix (#26): stage k's part of the root checkpoint, as it reaches it (the pieces end at
+                // root_at like they end at msg_at; a stage that could not copy its state out leaves the set
+                // incomplete, as for the message / turn / grid parts below)
+                if (j.root_at > j.resume && z == j.root_at && (int64_t) jp->rparts.size() == (int64_t) n_st)
+                    for (size_t k = 0; k < n_st; ++k)
+                        pj->on_stage_chunk.push_back([&, jp, k, b](int64_t done, std::string& err) -> bool {
+                            if (done != jp->root_at) return true;
+                            ConvCheckpoint& part = jp->rparts[k];
+                            ConvStreams w = stage_writers(k);
+                            const ConvSyncScope own(true, &w);
+                            part.ids.assign(jp->r.ids.begin(), jp->r.ids.begin() + jp->root_at);
+                            if (!checkpoint_save(part, *bslot_ss[k][(size_t) b], g)) {
+                                if (!checkpoint_failure_is_survivable()) { err = "saving the slot's root checkpoint failed"; return false; }
+                                std::fprintf(stderr, "saguaro serve: slot %d: root checkpoint part %zu skipped: its state could "
+                                                     "not be copied out (see above)\n", b, k);
+                                part = ConvCheckpoint{};
+                                return true;
+                            }
+                            jp->rpart_ok[k] = 1;
+                            return true;
+                        });
                 if (j.msg_at > j.resume && z == j.msg_at && (int64_t) jp->mparts.size() == (int64_t) n_st)
                     for (size_t k = 0; k < n_st; ++k)   // stage k's part of the message checkpoint, as it reaches it
                         pj->on_stage_chunk.push_back([&, jp, k, b](int64_t done, std::string& err) -> bool {
@@ -24464,6 +24972,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                 j.part_ok.assign(n_st, 0);
                 j.mparts.assign(n_st, ConvCheckpoint{});
                 j.mpart_ok.assign(n_st, 0);
+                j.rparts.assign(n_st, ConvCheckpoint{});   // 1.3.11 fix (#26): the root checkpoint's stage parts
+                j.rpart_ok.assign(n_st, 0);
                 j.gparts.clear();
                 j.gpart_ok.clear();
                 j.align_grid(P);
@@ -24474,9 +24984,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                     }
                 const bool ck = j.turn_at > j.at;
                 const bool mk = j.msg_at > j.at;
+                const bool rk = j.root_at > j.at;
                 std::vector<std::pair<int64_t, int64_t>> cuts;
                 for (int64_t a = j.at; a < j.read_end;) {
                     int64_t z = std::min(j.read_end, a + P);
+                    if (rk && a < j.root_at && z > j.root_at) z = j.root_at;
                     if (mk && a < j.msg_at && z > j.msg_at) z = j.msg_at;
                     if (ck && a < j.turn_at && z > j.turn_at) z = j.turn_at;
                     for (const auto& gpe : j.gparts)   // SAGUARO_SLOT_GRID: a piece ends at each grid position (ascending)
@@ -24537,9 +25049,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // #1620, batch side), and say so on the BRA line for the driver.
                     const int64_t done_at = std::max(j.resume, j.done_at.load());
                     std::vector<ConvCheckpoint> grid;
-                    ConvCheckpoint msg, turn;
-                    adm_keep_checkpoints(j, done_at, grid, msg, turn);
-                    const int64_t kept = keep_stopped_read(b, j.r, j.resume, done_at, grid, &msg, &turn);
+                    ConvCheckpoint root, msg, turn;
+                    adm_keep_checkpoints(j, done_at, grid, root, msg, turn);
+                    const int64_t kept = keep_stopped_read(b, j.r, j.resume, done_at, grid, &root, &msg, &turn);
                     if (kept == 0) end_slot();
                     std::fprintf(stderr, "saguaro batch: slot %d: its admission was cancelled during the read (%.0f ms)%s\n",
                                  b, j.read_ms,
@@ -24586,6 +25098,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                     msg_ck.msg_tail = true;
                     for (size_t k = 1; k < n_st; ++k) msg_ck.stage_parts.push_back(std::move(j.mparts[k]));
                 }
+                // 1.3.11 fix (#26): the root checkpoint, assembled the way the message / turn ones are
+                bool have_root = j.root_at > j.resume && j.rpart_ok.size() == n_st;
+                for (size_t k = 0; k < n_st && have_root; ++k) have_root = j.rpart_ok[k] != 0;
+                ConvCheckpoint root_ck;
+                if (have_root) {
+                    root_ck = std::move(j.rparts[0]);
+                    for (size_t k = 1; k < n_st; ++k) root_ck.stage_parts.push_back(std::move(j.rparts[k]));
+                }
                 std::vector<ConvCheckpoint> grid_new;   // SAGUARO_SLOT_GRID: the grid checkpoints whose parts are all there
                 for (auto& [gp, gparts] : j.gparts) {
                     const std::vector<char>& okv = j.gpart_ok[gp];
@@ -24613,6 +25133,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 sl.look0 = drive.d.cache_hits + drive.d.cache_admitted + drive.d.cache_refused;
                 adm_seat(sl, j);
                 for (ConvCheckpoint& c : grid) sl.checks.push_back(std::move(c));
+                if (have_root) sl.checks.push_back(std::move(root_ck));   // 1.3.11 fix (#26): the root the next new chat reuses
                 if (have_msg) sl.checks.push_back(std::move(msg_ck));
                 if (have_ck) sl.checks.push_back(std::move(turn_ck));
                 sl.adm_log = true;
@@ -24702,6 +25223,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     if (j == nullptr || waiting >= br_max) break;
                     const int64_t a = j->at;
                     int64_t z = std::min(j->read_end, a + P);
+                    if (j->root_at > a && z > j->root_at) z = j->root_at;   // (a piece ends at the root checkpoint too)
                     if (j->msg_at > a && z > j->msg_at) z = j->msg_at;   // (a piece ends at the message checkpoint too)
                     const bool ck = j->turn_at > a;
                     if (ck && z > j->turn_at) z = j->turn_at;
@@ -24737,6 +25259,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     if (j == nullptr) return;
                     const int64_t a = j->at;
                     int64_t z = std::min(j->read_end, a + P);
+                    if (j->root_at > a && z > j->root_at) z = j->root_at;   // (a piece ends at the root checkpoint too)
                     if (j->msg_at > a && z > j->msg_at) z = j->msg_at;   // (a piece ends at the message checkpoint too)
                     const bool ck = j->turn_at > a;
                     if (ck && z > j->turn_at) z = j->turn_at;
@@ -24869,6 +25392,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                                 j->part_ok.assign(n_st, 0);
                                 j->mparts.assign(n_st, ConvCheckpoint{});   // (SAGUARO_CACHE_MESSAGE_BOUNDARY)
                                 j->mpart_ok.assign(n_st, 0);
+                                j->rparts.assign(n_st, ConvCheckpoint{});   // (1.3.11 fix #26: the root checkpoint)
+                                j->rpart_ok.assign(n_st, 0);
                                 j->align_grid(P);
                                 for (const int64_t gp : j->grid_at)   // SAGUARO_SLOT_GRID (the feeders end a piece at each)
                                     if (gp > j->at) {
@@ -25164,6 +25689,9 @@ vs.d_skip_usage = gs.d_skip_usage;
         // SAGUARO_ELASTIC_IDLE_FAST_S instead of the timer (strata::program::idle_reclaim)
         std::vector<strata::program::SlotIdleSeen<Clock::time_point>> eidle_seen(bs.size());
         Clock::time_point eidle_last{};
+#if defined(SAGUARO_GPU_METAL)
+        Clock::time_point metal_give_t{};   // (eidle_tick's look at the Mac's memory, every 2 s)
+#endif
         const double eidle_s = elastic_idle_seconds();
         const double eidle_fast_s = elastic_idle_fast_seconds();
         if (eidle_on) {
@@ -25650,6 +26178,15 @@ vs.d_skip_usage = gs.d_skip_usage;
             };
         auto eidle_tick = [&]() -> bool {
             BatchStallPhase _stp(stall_watch, "elastic idle tick");   // PLAN-no-hard-stalls: phase marker
+#if defined(SAGUARO_GPU_METAL)
+            // 1.3.11 (window.cpp kv_short): between windows, past the engine's footprint cap (an answer's K/V grew there)
+            // or under macOS's critical memory pressure, an idle conversation's K/V gives way - one each look, 2 s apart
+            // (vram_reclaim: the one used longest ago, saved first; not while a read or a window is in flight)
+            if (vram_reclaim && Clock::now() - metal_give_t >= std::chrono::seconds(2)) {
+                metal_give_t = Clock::now();
+                if (strata::metal_engine::window_kv_short(nullptr, 0, metal_give_why)) (void) vram_reclaim(0, -1);
+            }
+#endif
             if (!strata::program::vlen_pause::idle_ticks(eidle_on, give_on)) return true;
             vlen_consume();   // review 4: a lend the stdin reader took is pending here too (the idle path runs the step)
             vover_consume();   // (p3-vision-loan-engine step 2: a VOVER the reader took is absorbed here)
@@ -25907,7 +26444,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                 cc[(size_t) b].slot = b;
                 cc[(size_t) b].busy = sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||
                                       adm_paused[(size_t) b] || adm_reading == b || adm_stop_of[(size_t) b] != nullptr;
+#if defined(SAGUARO_GPU_METAL)
+                // (the Mac: the decode window's K/V past its first capacity - there is no ring; slot_cells stays -1)
+                cc[(size_t) b].holds = strata::metal_engine::window_kv_holds(bslot_ss[k][(size_t) b].get());
+#else
                 cc[(size_t) b].holds = bslot_ss[k][(size_t) b]->slot_cells > 1;   // (a resting slot's ring is already at 1)
+#endif
                 cc[(size_t) b].t0 = std::chrono::duration<double>(sl.t0.time_since_epoch()).count();
                 cc[(size_t) b].turn_end = idle_vram.turn_end(b);   // (0.0: never ended a turn this run - fall back to t0)
                 if (cc[(size_t) b].turn_end == 0.0) cc[(size_t) b].turn_end = cc[(size_t) b].t0;
@@ -25917,6 +26459,19 @@ vs.d_skip_usage = gs.d_skip_usage;
             BSlot& sj = bs[(size_t) j];
             const size_t held = sj.ids.size();
             if (sj.cached) (void) persist_slot(j, false, {}, false, "it gives its VRAM to another conversation", true);
+#if defined(SAGUARO_GPU_METAL)
+            // the decode window's K/V of the slot back to its first capacity, then the session starts over
+            uint64_t freed = 0;
+            for (size_t q = 0; q < bslot_ss.size(); ++q) {
+                strata::core::SessionState& u = *bslot_ss[q][(size_t) j];
+                freed += strata::metal_engine::window_kv_give(&u);
+                strata::core::session_zero(u, g, nullptr, nullptr);
+            }
+            // and the whole capture its last turn save left for a park to adopt (TurnHold::adopt_cap - a host copy of
+            // the conversation's K/V, about 15 KB a token, in the same unified memory): the save above did without it or
+            // took it, and nothing else adopts it once the slot holds nothing
+            turn_slot[(size_t) j].adopt_clear();
+#else
             const double pinned0 = (double) strata::core::qsa_kv_host_bytes() / 1073741824.0;
             for (size_t q = 0; q < bslot_ss.size(); ++q) {
                 strata::core::SessionState& u = *bslot_ss[q][(size_t) j];
@@ -25926,6 +26481,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 strata::core::session_zero(u, g, nullptr, nullptr);   // its K/V map named the page slots given back
                 if (strata::core::device_sync() != cudaSuccess) return 1;
             }
+#endif
             // p3-evict-conversations: this conversation's VRAM gave way here (its ring, follow pools and backing
             // went back to the budget; its conversation was saved first when it is a cache - the write-before-drop
             // rule, LIFE-11; the release parks the window through the park path, LIFE-10).  MEM-7's counter ties a
@@ -25938,11 +26494,17 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (ckpt_pool.on())
                 for (ConvCheckpoint& c : sj.checks) ckpt_pool.give(std::move(c));
             sj.checks.clear();
+#if defined(SAGUARO_GPU_METAL)
+            std::fprintf(stderr, "saguaro batch: memory is short (%s): idle slot %d parks its %zu tokens - its K/V gives "
+                                 "%.2f GB back; it resumes from the conversation cache or the session folder, nothing lost\n",
+                         metal_give_why.c_str(), j, held, (double) freed / 1e9);
+#else
             std::fprintf(stderr, "saguaro batch: no VRAM left for %s's context: idle slot %d parks its %zu tokens - its "
                                  "K/V window, follow pools and backing give way to the host tier (%.2f -> %.2f GiB "
                                  "pinned for K/V); it resumes from there, nothing lost\n",
                          keep < 0 ? "the solo session" : ("slot " + std::to_string(keep)).c_str(), j, held, pinned0,
                          (double) strata::core::qsa_kv_host_bytes() / 1073741824.0);
+#endif
             conv_table.forget_slot(j);   // PLAN-p5-conv-identity item 5: the conversations keyed to the slot leave with its state
             strata::platform::protocol_printf("BIDLE %d\n", j);   // (the server: the slot holds nothing now)
             // q1-rc3-fixes: settle only - may_give would hand the freed chunks straight back to the expert cache
@@ -26063,6 +26625,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                     turn_tick();
                     kv_verify_tick();
                     if (!decode_turn()) return 1;
+                    if (!pipe_inflight() && grow_wait_active())   // (1.3.11: a slot waits for room - the loop polls at the wait's pace, it does not spin)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     continue;
                 }
                 adm_direct = adm_take(line);
@@ -26913,6 +27477,23 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::fprintf(stderr, "saguaro serve: %s - this answer may run to %lld tokens\n", why.c_str(),
                                  (long long) (room - n - 8));
                     max_new = room - n - 8;
+                }
+                // 1.3.11 (Ken 12-13, window.cpp kv_short): past the engine's footprint cap with what kv_room gives already
+                // given (the pooled park blocks, the expert arena to its least), or under macOS's critical memory pressure,
+                // the idle conversations' K/V gives way - the one used longest ago first, saved before it gives (the
+                // CUDA give-way's last step, vram_reclaim); the admission's own slot first when it is not this prompt's
+                // source (the hand-off overwrites it), last when it may be (the read then resumes from its save).  The
+                // prompt and the reply's first stretch are what grows now; the rest grows as it comes (the idle tick).
+                if (vram_reclaim) {
+                    if (admit_slot >= 0 && admit_slot < (int) bs.size()) {
+                        const BSlot& as = bs[(size_t) admit_slot];
+                        bool src = as.partial || (as.cached && strata::program::starts_prompt(ids, as.ids));
+                        for (const ConvCheckpoint& c : as.checks) src = src || strata::program::starts_prompt(ids, c.ids);
+                        admit_give = src ? strata::program::AdmitGive::Last : strata::program::AdmitGive::First;
+                    }
+                    const int64_t grows_to = n + std::min<int64_t>(max_new, kSoloPinAhead) + 8;
+                    while (strata::metal_engine::window_kv_short(nullptr, grows_to, metal_give_why) && vram_reclaim(0, -1) == 0) {}
+                    admit_give = strata::program::AdmitGive::Never;
                 }
             }
 #endif
@@ -29140,16 +29721,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             }();
             const int64_t last_turn = turn_at;   // ckpt=0 drops the split there, the root is still looked for before it
             if (!req_ckpt) turn_at = -1;
+            // (root_scan, root_boundary.hpp: the same lines a batch admission's prompt read runs - the 1.3.11
+            // fix for #26 gave the batch path the same root save, through the same helper.)
             int64_t root_at = -1;
-            if (o.prompt_cache > 0 && o.turn_token >= 0 && o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0)) {
-                int64_t found = -1;
-                if (root_run)
-                    found = strata::program::leading_run_end(ids.data(), ids.size(), o.turn_token, last_turn);
-                else
-                    for (int64_t i = 1; i < last_turn; ++i)
-                        if (ids[(size_t) i] == o.turn_token) { found = i; break; }
-                if (found >= o.prompt_cache_root) root_at = found;
-            }
+            if (o.prompt_cache > 0 && (read_from == 0 || resumed_from0))
+                root_at = strata::program::root_scan(ids.data(), ids.size(), o.turn_token,
+                                                     o.prompt_cache_root, last_turn, root_run);
             static const bool message_checkpoint = [] {
                 const char* e = std::getenv("SAGUARO_CACHE_MESSAGE_BOUNDARY");
                 return e != nullptr && std::atoi(e) != 0;
