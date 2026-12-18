@@ -510,8 +510,8 @@ int main() {
 
     // ---- p3-force UPDATE 1 (CTX-7, ARCH 5.2a, D-041): over-allocation reporting - no setting, no forcing ----
     {
-        // The over-allocated Mac 2 x 1M (the plan's pin): the machine guarantees 2 x 816708 (the suggestions'
-        // pair - 816709 does not fit), the config asked 2 x 1048576, and the shortfall is the one line that
+        // The over-allocated Mac 2 x 512K (the live fixture since p2-planner-report; was 2 x 1M): the machine
+        // guarantees 2 x 473447 (the suggestions' pair), the config asked 2 x 524288, and the shortfall is the one line that
         // fails.  No force_config anywhere: the plan is over-allocated, that is all.
         {
             MachineFacts f;
@@ -523,21 +523,21 @@ int main() {
             const auto r = plan(f, d, c);
             CHECK(!r.valid);
             CHECK(!r.pin_failed);
-            CHECK(r.configured.g == 2 && r.configured.context == 1048576);
-            CHECK(r.guaranteed.g == 2 && r.guaranteed.context == 816708);
+            CHECK(r.configured.g == 2 && r.configured.context == 524288);
+            CHECK(r.guaranteed.g == 2 && r.guaranteed.context == 473447);
             CHECK(r.short_by.size() == 1);
             CHECK(r.short_by[0].where == "unified pool");
-            CHECK(r.short_by[0].bytes == 6306782827ull);   // the same figure the shortfall carries
+            CHECK(r.short_by[0].bytes == 2384821355ull);   // the same figure the shortfall carries
             const std::string line =
-                "OVER-ALLOCATED: guaranteed 2 x 816708, configured 2 x 1048576, short 5.87 GiB unified pool";
+                "OVER-ALLOCATED: guaranteed 2 x 473447, configured 2 x 524288, short 2.22 GiB unified pool";
             CHECK(over_allocated_line(r) == line);
             CHECK(to_string(r).find(line) != std::string::npos);   // the table carries the line too
             const std::string j = to_json(r);
             CHECK(j.find("\"overallocated\":true") != std::string::npos);
             CHECK(j.find("\"pin_failed\"") == std::string::npos);
-            CHECK(j.find("\"configured\":{\"g\":2,\"context\":1048576}") != std::string::npos);
-            CHECK(j.find("\"guaranteed\":{\"g\":2,\"context\":816708}") != std::string::npos);
-            CHECK(j.find("\"short_by\":[{\"where\":\"unified pool\",\"bytes\":6306782827}]") != std::string::npos);
+            CHECK(j.find("\"configured\":{\"g\":2,\"context\":524288}") != std::string::npos);
+            CHECK(j.find("\"guaranteed\":{\"g\":2,\"context\":473447}") != std::string::npos);
+            CHECK(j.find("\"short_by\":[{\"where\":\"unified pool\",\"bytes\":2384821355}]") != std::string::npos);
         }
         // The discrete over-allocated case (ARCH 5.2's rejection config): the card fits its weights + window,
         // the node and the pinned total carry the shortfall - one short_by entry per failing line.
