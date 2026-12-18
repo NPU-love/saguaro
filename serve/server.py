@@ -83,7 +83,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
+from serve import ds4_vision, driver, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
 from serve import queues as srv_queue  # noqa: E402  (P11 server split part D: serve/queues.py - rank order, heartbeats; the plan's serve/queue.py name would shadow the stdlib queue for the file's script runs)
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
@@ -4639,13 +4639,7 @@ class Service:
 
     def close_for_restart(self, why: str = "Saguaro is starting again"):
         """Before the server ends for an update: the engine, the pictures encoder and the MCP servers stop first."""
-        self.stopping, self.stop_why = True, why
-        for part in (self.response_jobs, self.engine, self.vision, self.mcp):
-            try:
-                if part is not None and hasattr(part, "close"):
-                    part.close()
-            except Exception as e:  # noqa: BLE001 - ending anyway
-                print(f"[saguaro] stopping {type(part).__name__}: {e}", flush=True)
+        return driver.close_for_restart(self, why)   # (serve/driver/: the stop before an update)
 
     def ensure_engine(self):
         """The engine running (the caller holds the FIFO): started again after an idle unload, or after it died in an
@@ -4688,7 +4682,7 @@ class Service:
 
     def _engine_ready(self) -> bool:
         """The engine runs, so its stdin takes a command (engines without an alive() are always ready here)."""
-        return not hasattr(self.engine, "alive") or self.engine.alive()
+        return driver._engine_ready(self)   # (serve/driver/: the engine runs)
 
     def _vision_lends(self) -> bool:
         """The QFN engine lends CUDA0's VRAM to the elastic encoder with VLEND / VRECLAIM (its INFO says so), so the
@@ -4850,61 +4844,15 @@ class Service:
     def unload(self, idle_for: float | None = None) -> str:
         """End the engine between requests: "unloaded", "not loaded", "busy" (a request is running or waiting, a context
         reload is on, or - with idle_for - one ran more recently than that) or "unsupported"."""
-        if not (hasattr(self.engine, "close") and hasattr(self.engine, "restart") and hasattr(self.engine, "alive")):
-            return "unsupported"
-        if not self.fifo.acquire(blocking=False):        # every place: nothing runs or waits for the engine
-            return "busy"
-        try:
-            if not self.engine.alive():
-                return "not loaded"
-            with self.status_lock:
-                if self.status.get("busy") or self.status.get("queued") or self.active:
-                    return "busy"
-                if self.reload and self.reload.get("state") in ("waiting", "running"):
-                    return "busy"
-            if idle_for is not None and time.time() - (self.last_request_at or self.started_at) < idle_for:
-                return "busy"
-            # QUIT (close: with SAGUARO_GLM_SLOT_KEEP the engine first writes the conversation it holds), then the GPU has
-            # its memory back.  (StrataEngine.stop is the request's STOP, not the engine's end.)
-            self.stop_why = "the model was unloaded"
-            self.engine.close()
-            self.engine.ended = True
-            pid = getattr(getattr(self.engine, "proc", None), "pid", None)
-            if pid is not None:
-                wait_gpu_release(pid)
-            self.unloaded = True
-            print(f"[saguaro] model unloaded{f' after {idle_for:.0f} s idle' if idle_for else ''} (GPU memory and the "
-                  "RAM tier given back); the next request loads it again", flush=True)
-            return "unloaded"
-        finally:
-            self.fifo.release()
+        return driver.unload(self, idle_for)   # (serve/driver/: the engine ended between requests)
 
     def idle_limit(self) -> float:
         """Seconds without a request before the model unloads: the last request's keep_alive, else the config's
         idle_unload_s; 0 = never."""
-        ka = self.keep_alive_s
-        if ka is None:
-            return self.idle_unload_s
-        return 0.0 if ka < 0 else ka
+        return driver.idle_limit(self)   # (serve/driver/: the idle unload's limit)
 
     def start_idle_unload(self):
-        if not hasattr(self.engine, "close"):
-            return
-        if self.idle_unload_s:
-            print(f"[saguaro] the model unloads after {self.idle_unload_s:g} s without requests", flush=True)
-
-        def loop():
-            while True:
-                limit = self.idle_limit()
-                time.sleep(max(1.0, min(30.0, (limit or 120.0) / 4)))
-                limit = self.idle_limit()
-                if not limit:
-                    continue
-                try:
-                    self.unload(idle_for=limit)
-                except Exception as e:  # noqa: BLE001 - tried again at the next turn; the thread keeps running
-                    print(f"[saguaro] idle unload: {e}", flush=True)
-        threading.Thread(target=loop, daemon=True).start()
+        return driver.start_idle_unload(self)   # (serve/driver/: the idle unload thread)
 
     def reloading(self) -> bool:
         with self.status_lock:
@@ -5232,10 +5180,7 @@ class Service:
         return bool(self.config_path) and p.resolve() == Path(self.config_path).resolve()
 
     def _restart_busy(self):
-        if getattr(self, "model_restart", None) or getattr(self, "port_restart", None):
-            raise ValueError("Saguaro is already starting again")
-        if self.reloading() or self.updater.busy():
-            raise ValueError("Saguaro is reloading or updating; try again when it is done")
+        return driver._restart_busy(self)   # (serve/driver/: the restart guards)
 
     def model_settings(self, name, settings, dry_run: bool = False) -> dict:
         """The engine settings of the config `name` (the Models page): checked, and unless dry_run saved into it.  The
@@ -5429,20 +5374,10 @@ class Service:
         return out
 
     def _restart_into(self, p: Path, why: str):
-        _, port = getattr(self, "listen", None) or ("127.0.0.1", None)
-        note = {"config": str(p.resolve()), "port": port, "why": why, "time": time.time()}
-        (self.models_root() / models.SWITCH_FILE).write_text(json.dumps(note), encoding="utf-8")
-        self.model_restart = {"to": p.name, "why": why, "started": time.time()}
-        threading.Thread(target=self._restart_for_models, args=(p.name, why), daemon=True).start()
+        return driver._restart_into(self, p, why)   # (serve/driver/: the switch note + the restart thread)
 
     def _restart_for_models(self, name: str, why: str):
-        time.sleep(0.5)                                  # (the answer to the page goes out first)
-        with self.fifo:                                  # the request in flight finishes first
-            print(f"[saguaro] starting again with {name} ..." if why == "switch" else
-                  f"[saguaro] starting again with {name}'s new engine settings ...", flush=True)
-            self.close_for_restart(f"the server switches to {name}" if why == "switch" else
-                                   "Saguaro is starting again with new engine settings")
-            os._exit(RESTART_EXIT)
+        return driver._restart_for_models(self, name, why)   # (serve/driver/: the models restart)
 
     def storage(self) -> dict | None:
         """The model's folder and the free space on its drive (About)."""
