@@ -42,6 +42,8 @@ def note(s):
     log.write(s + "\n"); log.flush()
 jobs, wait = {}, []             # where ("main" or a slot) -> its answer; admissions not started yet
 busy = set()                    # the engine's own view of its occupied slots (PLAN-p5-conv-identity: the engine places)
+last_used = {s: 0 for s in range(slots)}   # the LRU's order: the engine's slot_used - 0 until first use, stamped
+tick = [0]                                 #  when the request ends (generate.cpp's conv_place reads it for decide())
 def say(where, j):
     print((f"T {5000 + j['p']}" if where == "main" else f"BT {where} {5000 + j['p']}"), flush=True)
     j["p"] += 1; j["n"] += 1
@@ -56,9 +58,12 @@ while True:
         b = f[0][0] == "B"
         ids = f[-1].split(",")
         if b:
-            # the engine places (PLAN-p5-conv-identity item 5, D-003): the BGEN names no slot any more
+            # the engine places (PLAN-p5-conv-identity item 5, D-003): the BGEN names no slot any more.
+            #  decide()'s step 5 among the free rows (the held streams are not modelled here - the tests'
+            #  prompts hold nothing the fake's slots serve): the least recently used wins, ties the first
+            #  in natural order - decide()'s walk replaces only on a strictly smaller `used`, as min() does
             free = [s for s in range(slots) if s not in busy]
-            where = free[0] if free else 0
+            where = min(free, key=lambda s: last_used[s]) if free else 0
             busy.add(where)
             max_new = int(f[1])
             print(f"BPLACE {where} new none", flush=True)
@@ -100,6 +105,9 @@ while True:
                   f"BDONE {where} {j['n']} {why} 1.0", flush=True)
             if where != "main":
                 busy.discard(where)        # (the slot's answer is out: the engine's slot is free again)
+                tick[0] += 1
+                last_used[where] = tick[0]   # the engine stamps the slot's last use when its request ends
+                                             # (generate.cpp's slot_used - the LRU's order for decide())
 '''
 MAC = "mtp=1+slot_drafts=0"
 
@@ -247,9 +255,12 @@ class SlotsThatDraft(Case):
                 b = Run(eng, 2, 20)
                 self.whole(a, b)
                 self.whole(Run(eng, 1, 60))
-                # (the engine places: the two at once hold slots 0 and 1; the request that follows a freed
-                #  conversation takes the first free row - PLAN-p5-conv-identity item 5, D-003)
-                self.assertEqual(self.sent(), ["BGEN 0 1", "BGEN 1 2", "BGEN 0 1"])
+                # (the engine places: the two at once hold slots 0 and 1; the request that follows takes
+                #  the least recently used of the free rows - slot 1, its neighbour b (20 tokens) having
+                #  ended before a's 400: decide()'s LRU step, the slot the base's pick_slot picked too -
+                #  PLAN-p5-conv-identity item 5, D-003; REVIEW-RESULT F5: the fake's placement mirrors
+                #  decide()'s answer, not its own first-free policy)
+                self.assertEqual(self.sent(), ["BGEN 0 1", "BGEN 1 2", "BGEN 1 1"])
 
     def test_the_engine_says_whether_its_slots_draft(self):
         """(was a pin over generate.cpp's slot_drafts= expression; P1 item 7: it runs it.)
