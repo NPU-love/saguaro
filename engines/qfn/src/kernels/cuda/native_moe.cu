@@ -31,7 +31,6 @@
 
 namespace strata::kernels {
 namespace {
-std::atomic<bool> enabled{false};
 // the unrolled combines' top-k: the loaded shape's (kernel_geo.hpp), one instance per shape
 static_assert(strata::geo::Shape<false>::kTopK <= 15 && strata::geo::Shape<true>::kTopK <= 15, "the hits mask holds up to 15 experts");
 // GATED (S26 SAGUARO_LFUSE): `shared` is the shared expert's unscaled output and sg its raw gate logit per token;
@@ -169,8 +168,6 @@ bool overlap(const void* a, size_t an, const void* b, size_t bn) {
     return ap < bp + bn && bp < ap + an;
 }
 }
-void native_moe_combine_set_enabled(bool value) { enabled.store(value, std::memory_order_relaxed); }
-bool native_moe_combine_enabled() { return enabled.load(std::memory_order_relaxed); }
 void native_moe_combine(const float* parts, const float* weights, const float* shared,
                         float* output, int64_t n_embd, int64_t k, void* stream) {
     if (!stream || n_embd <= 0 || n_embd > std::numeric_limits<int>::max() || k < 1 || k > 15)
