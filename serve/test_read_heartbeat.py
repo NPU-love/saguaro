@@ -486,9 +486,11 @@ BRP
             self.assertIn('self.read_live = {"solo": None, "slots": {}}', text)
 
     def test_the_server_marks_the_heartbeat_fields_on_the_live_view(self):
-        text = (ROOT / "serve" / "server.py").read_text(encoding="utf-8")
-        for field in ("read_stage", "read_done", "read_new", "read_reused", "read_states"):
-            self.assertIn(f'"{field}"', text)
+        server = (ROOT / "serve" / "server.py").read_text(encoding="utf-8")
+        metrics = (ROOT / "serve" / "metrics.py").read_text(encoding="utf-8")
+        for field in ("read_stage", "read_done", "read_new", "read_reused"):
+            self.assertIn(f'"{field}"', server)
+        self.assertIn('"read_states"', metrics)
         js = (ROOT / "serve" / "web" / "monitor.js").read_text(encoding="utf-8")
         self.assertIn("read_states", js)
         # M1 (the Monitor redesign): the stage no longer builds a sentence in the Throughput label - the read's
