@@ -18134,9 +18134,16 @@ vs.d_skip_usage = gs.d_skip_usage;
         if (xc_verify_on) xc_hook = xcache_verify;
         // slot b's sessions on every stage backed for `need` cells - whole steps past it, else just `need`.  `trim` gives
         // back first what that does not need: only with no window in flight.  `quiet(k)`: card k may give now.
+        // p3-grow-path plan item 3 (REVIEW-RESULT round 3 F3): slot_fit keeps ONLY the backing call the
+        // Broker's releases feed - the expert cache's give that used to live here (paul-kv-giveway-164k's
+        // floor give: 0 for an admission or a grow, give_floor for the routine fits) is gone.  The give
+        // runs through the table now: the Broker's rank-7 seat (sized for the working minimum 0) frees
+        // the cache before this call - the admission's walk (slot_admit_fit) and the step boundary's grow
+        // (slot_grow_or_end) - and the routine settle's give (give_floor) is giveway_step /
+        // free_to_driver's own.  RULE-context-wins-over-caches stands: an admission or a decoding slot's
+        // grow still finds the cache at its working minimum, given through the table's order (Q7/D-002).
         // 0: backed; 1: no memory; 2: card k's cache could give but is busy (try again when it is quiet)
-        auto slot_fit = [&](int b, int64_t need, bool trim, const std::function<bool(size_t)>& quiet,
-                            int64_t floor) -> int {
+        auto slot_fit = [&](int b, int64_t need, bool trim, const std::function<bool(size_t)>& quiet) -> int {
             BatchStallPhase _stp(stall_watch, "elastic slot grow");   // PLAN-no-hard-stalls: phase marker
             const int64_t target = strata::core::slot_grow_target(need, eslot_step, o.max_context);
             for (size_t k = 0; k < bslot_ss.size(); ++k) {
@@ -18175,14 +18182,15 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (u.slot_cells < 0) return 1;   // host copies (+ P124e's follow pools) only: no VRAM budget to
                                                   // hand over - the RAM give-way ran inside the failed qsa_host_grow
                                                   // and the expert cache's relief inside the failed qsa_follow_grow
-                // paul-kv-giveway-164k: the cache gives to `floor` - an admission or a decoding slot's grow gives to
-                // the working minimum (0: evicted experts compute from the RAM tier), never a refusal while it can.
-                if (!give_on || gv[k].lo <= floor) return 1;
-                if (!quiet(k)) return 2;
-                int64_t fr = 0;
-                strata::core::qsa_slot_budget_chunks(eslot_dev(k), &fr, nullptr);
-                give(k, std::max<int64_t>(strata::core::session_slot_need(u, target) - fr, 16), floor);
-                if (!fits(false) || !slot_wake(k, b)) return 1;
+                // (p3-grow-path plan item 3 / F3: the cache's give used to be here - the floor give, 0 for
+                // an admission or a decoding slot's grow (paul-kv-giveway-164k: evicted experts compute
+                // from the RAM tier, never a refusal while the cache can give), give_floor for the routine
+                // fits.  It runs through the table now: the Broker's rank-7 seat (sized for the working
+                // minimum 0) frees the cache and feeds this card's budget BEFORE this call - the
+                // admission's walk (slot_admit_fit) and the step boundary's grow (slot_grow_or_end) - and
+                // the routine give is the settle's own (giveway_step / free_to_driver).  The Broker's
+                // releases fed the budget, so there is nothing left for the fit to give: no memory.)
+                return 1;
             }
             return 0;
         };
@@ -19109,23 +19117,24 @@ vs.d_skip_usage = gs.d_skip_usage;
             // vision loan holds the rest (MEM-5's exception) - say BWAIT once (the server's heartbeat carries
             // the reason) and run the fit as the fallback: the interim retry until p3-pause-engine adds the
             // pause (REPORT-p3-grow-path section 9.1), so the admission is never worse off than today.  The
-            // fit's own give to the working minimum stays as the interim's safety net - the Broker's releases
-            // fed the budget, so its give is a no-op when the table served the ask.  kAtMaxContext cannot
-            // land here (GrowPath::admit maps only the Broker's outcomes); a claim at max_context ends
-            // `length` through the verdict's own check (CTX-2).
+            // fit keeps only the backing call (F3): the expert cache's give to the working minimum ran
+            // through the table's rank-7 seat above - the Broker's releases fed the budget.  kAtMaxContext
+            // cannot land here (GrowPath::admit maps only the Broker's outcomes); a claim at max_context
+            // ends `length` through the verdict's own check (CTX-2).
             if (gd != strata::program::GrowDecision::kBacked && !bs[(size_t) b].bwait_mem) {
                 strata::platform::protocol_printf("BWAIT %d %s\n", b,
                     gd == strata::program::GrowDecision::kWaitVision ? "vision" : "memory");
                 bs[(size_t) b].bwait_mem = true;
             }
-            bool ok = slot_fit(b, upto + 1, true, all_quiet, 0) == 0;
+            bool ok = slot_fit(b, upto + 1, true, all_quiet) == 0;
             if (ok) bs[(size_t) b].bwait_mem = false;   // (the wait is served)
             // (the drop loop is gone - p3-grow-path step 2: the table's ranks (3)/(6) park the idle slots'
             //  conversations in the Broker's walk above, through the same park path, in the table's order.)
             // PLAN-solo-loop-removal step 1: back the slot before a memory refusal ends the admission.  The
-            // table's walk above parks the idle slots' conversations; when RAM is what is short the
-            // conversation cache gives its oldest too (a parked one is written to --session-dir first), and
-            // the expert cache's relief ran inside the fit.  The admission's own run flags are not "someone
+            // table's walk above parks the idle slots' conversations and gives the expert cache to its
+            // working minimum; when RAM is what is short the
+            // conversation cache gives its oldest too (a parked one is written to --session-dir first).  The
+            // admission's own run flags are not "someone
             // else in flight" - the card is drained here - so the reclamation fires on the direct path too, as
             // it always did on the copy_to_slot path.  Each pass gives something back, so the loop ends;
             // ram_reclaim returns 2 while a share is live, reads are held at a piece boundary or a window is
@@ -19133,7 +19142,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             while (!ok && strata::core::qsa_host_pin_failed() && ram_reclaim) {
                 const int q = ram_reclaim(b, true);
                 if (q != 0) break;
-                ok = slot_fit(b, upto + 1, true, all_quiet, 0) == 0;
+                ok = slot_fit(b, upto + 1, true, all_quiet) == 0;
             }
             // a trimmed slot's K/V map may name page slots given back: it starts over before anything reads it (the copy
             // after this, or a pad row when the admission fails)
@@ -19163,7 +19172,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // the expert caches settle
             for (int j = 0; j < (int) bs.size(); ++j)
                 if (j != b && bs[(size_t) j].active)
-                    (void) slot_fit(j, bs[(size_t) j].p + 2 + eslot_step, false, all_quiet, give_floor);
+                    (void) slot_fit(j, bs[(size_t) j].p + 2 + eslot_step, false, all_quiet);
             // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): the arena's registration runs off the step HERE -
             // the slot is backed a step ahead now (the loop above), so the arena pre-registers what the next
             // growth step needs and the decode path's qsa_host_grow finds the pages already pinned
@@ -19248,9 +19257,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             // slot's, as at admission; a slot the book does not hold (admitted outside the wiring) keeps the
             // fit alone.  The decision only SHARPENS the wait's reason below - an in-flight vision loan is
             // MEM-5's one named exception, the sharper wait - and kAtMaxContext is not decided here: `length`
-            // is the verdict's own end (CTX-2: the only end), and it stays there.  The fit below then backs
-            // the slot exactly as it always did (the Broker's releases fed the budget, so the fit's own give
-            // is a no-op when the table served the ask).
+            // is the verdict's own end (CTX-2: the only end), and it stays there.  The fit below then keeps
+            // only the backing call (F3): the Broker's releases fed the budget - the expert cache's give to
+            // its working minimum ran through the table's rank-7 seat above.
             bool vision_hold = false;
             if (grow_claims.admitted((saguaro::conv::ConvId) b + 1)) {
                 for (size_t k = 0; k < bslot_ss.size(); ++k) {
@@ -19263,9 +19272,10 @@ vs.d_skip_usage = gs.d_skip_usage;
                     break;   // (the first short stage asks; the fit that follows is the authority on backing)
                 }
             }
-            // paul-kv-giveway-164k: a decoding slot's grow gives the expert cache to its working minimum too - an
+            // paul-kv-giveway-164k stands through the table (F3): a decoding slot's grow gave the expert
+            // cache to its working minimum via the rank-7 seat above - an
             // answer in flight is never ended `length` while a cache can still give way (RULE-context-wins-over-caches)
-            int r = slot_fit(b, need, false, quiet, 0);
+            int r = slot_fit(b, need, false, quiet);
             while (r == 1 && strata::core::qsa_host_pin_failed() && ram_reclaim) {   // RAM: idle conversations give theirs
                 const int q = ram_reclaim(b, false);
                 // N1 (REVIEW-RESULT): this early return is a WAIT too - the pipeline must drain before a group
@@ -19281,7 +19291,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     return 2;   // (no group starts until the pipeline drains)
                 }
                 if (q == 1) break;
-                r = slot_fit(b, need, false, quiet, 0);
+                r = slot_fit(b, need, false, quiet);
             }
             if (r == 0) {
                 sl.bwait_mem = false;   // (the wait is served: the slot grew; a later shortfall says BWAIT again)
@@ -22530,12 +22540,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             struct FitNote { std::function<void()> f; ~FitNote() { f(); } } fit_note{[&] { note("room made for the slot (queued reads waited for, groups drained)", t_fit); }};
             if (efit_on) {
                 const std::function<bool(size_t)> busy = [](size_t) { return false; };
-                if (slot_fit(b, n + 1, false, busy, 0) != 0) {
+                if (slot_fit(b, n + 1, false, busy) != 0) {
                     std::string fe;
                     if (adm_quiet && !adm_quiet()) return AdmEnd::fatal;   // (no queued read beside the fit)
                     if (!pipe_drain()) return AdmEnd::fatal;
                     // SAGUARO_ELASTIC_IDLE: with the cards quiet the expert caches give room and the slot keeps what it holds
-                    if (!(eidle_on && slot_fit(b, n + 1, false, all_quiet, 0) == 0)) {
+                    if (!(eidle_on && slot_fit(b, n + 1, false, all_quiet) == 0)) {
                         if (!slot_admit_fit(b, n, fe, adm_keep)) {
                             sl.cached = false;
                             return no_room(fe);
@@ -23355,7 +23365,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             if (efit_on) {   // backed for the whole read now, or the queued way (which may make room)
                 const std::function<bool(size_t)> busy = [](size_t) { return false; };
-                if (slot_fit(b, n + 1 + strata::kernels::kVerifyMaxT, false, busy, 0) != 0) return false;
+                if (slot_fit(b, n + 1 + strata::kernels::kVerifyMaxT, false, busy) != 0) return false;
             }
             std::vector<int32_t> ids(r.ids.begin(), r.ids.end());
             if (sl.cached && !strata::program::slot_ids_continue(ids, sl.ids) && !from_this &&
