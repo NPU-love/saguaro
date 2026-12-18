@@ -1,8 +1,8 @@
 // engines/qfn/src/program/pause_path.hpp - p3-pause-engine (PLAN-migration P3 item 4; wave C):
-// the PAUSE half of the grow path's tail - what happens when the broker answers `needs_pause`
-// (p3-grow-path's BWAIT placeholder), instead of the slot only holding and retrying.  SPEC LIFE-8,
-// LIFE-9, SCHED-9, SCHED-9a, MEM-7 steps (8)/(9), DRAFT-3; ref/ARCH-saguaro.md 1.2 + 5.4;
-// DECISIONS D-001, D-030, D-032.  Header-only and pure like its neighbours (grow_path.hpp,
+// the PAUSE / RESUME mechanism at the grow path's tail - what happens when the broker answers
+// `needs_pause` (p3-grow-path's BWAIT placeholder), instead of the slot only holding and retrying.
+// SPEC LIFE-8, LIFE-9, SCHED-9, SCHED-9a, MEM-7 steps (8)/(9), DRAFT-3; ref/ARCH-saguaro.md 1.2 +
+// 5.4; DECISIONS D-001, D-030, D-032.  Header-only and pure like its neighbours (grow_path.hpp,
 // displace.hpp): no device, no engine state beyond what the caller hands in, so the CPU test
 // (engines/qfn/tests/core/pause_path_test.cpp) drives it with FAKE park/restore hooks.
 //
@@ -27,6 +27,14 @@
 // log line `sched.pause{conv, by, bytes, cause}` (+ `sched.deadlock_break{...}` with both
 // conversations' sizes for a break, ARCH 5.4).  The cause vocabulary is the serve side's
 // (serve/qfn_engine.py _pause_line): "memory" for a displacement, "deadlock_break" for the break.
+//
+// The resume (LIFE-9, step 2): when the broker has room (the grower finished and its bytes are
+// back, or memory returned), the paused conversation restores through the SAME path a saved
+// conversation takes, into the SAME slot (Q8), then `BRESUME <slot> <paused_ms>` and
+// sched.resume{conv, paused_ms}.  It re-enters at the FRONT of its rank (rank_order), and for
+// config::kResumeGraceS (~30 s, D-032/rv-Q3) of decoding it may not be paused again - the grace
+// pick_victim reads through resumed_at.  Several paused: they resume in the order they paused
+// ("the paused ones resume in order", ARCH 5.4's termination argument).
 #pragma once
 
 #include "saguaro/sched/displace.hpp"   // saguaro::sched::pick_victim, deadlock_break, ConvState, DisplaceInput
@@ -74,16 +82,14 @@ struct PauseConv {
 };
 
 // A conversation that has paused (LIFE-8's PAUSED): no VRAM claim, its state through the park path,
-// its slot reserved (Q8), its request still waiting with heartbeats (SCHED-11).
+// its slot reserved (Q8), its request still waiting with heartbeats (SCHED-11).  `conv` is the row
+// it paused with, kept whole so the resume re-tracks it unchanged (same slot, same held bytes).
 struct PausedRecord {
-    int slot = -1;
-    int id = -1;
-    int base_rank = saguaro::config::kDefaultRank;
-    double admitted_at = 0.0;
+    PauseConv conv;
     double paused_at = 0.0;              // seconds, the caller's clock, when the pause ran
-    std::uint64_t bytes = 0;             // what the park path took (the BPAUSE line's bytes)
     PauseCause cause = PauseCause::kMemory;
     int by = -1;                         // the conversation it gave way to (the grower)
+    std::uint64_t bytes = 0;             // what the park path took (the BPAUSE line's bytes)
 };
 
 // What on_wait landed on.
@@ -105,6 +111,14 @@ struct PauseHooks {
     // memory - the hook must not touch them.  True = parked; false = refused (KEEP the slot, the
     // pause is retried at the next boundary - the park path's own room rules).
     std::function<bool(int slot)> park;
+    // LIFE-9's restore: the paused conversation comes back through the SAME path a saved
+    // conversation takes, into the SAME slot (Q8).  True = restored; false = not yet (the resume is
+    // retried - the restore path's own waits).
+    std::function<bool(int slot)> restore;
+    // The bytes free right now for a resume (the Broker's / Ledger's view).  Optional: when set,
+    // resume_next waits for room >= the conversation's held bytes ("resume when the broker has
+    // room"); when unset the caller decides when there is room and calls resume_next.
+    std::function<std::uint64_t()> room;
     // The protocol line (BPAUSE / BRESUME), one complete line without the newline.
     std::function<void(std::string_view)> emit_line;
     // The structured log line (sched.pause / sched.deadlock_break / sched.resume), the house shape.
@@ -116,9 +130,10 @@ struct PauseHooks {
 class PausePath {
 public:
     PausePath(PauseHooks hooks) : hooks_(std::move(hooks)) {
-        if (!hooks_.park || !hooks_.emit_line || !hooks_.log_line)
-            throw std::invalid_argument("strata::program::PausePath: park, emit_line and log_line "
-                                        "are required (the pause lines go through the protocol writer)");
+        if (!hooks_.park || !hooks_.restore || !hooks_.emit_line || !hooks_.log_line)
+            throw std::invalid_argument("strata::program::PausePath: park, restore, emit_line and "
+                                        "log_line are required (the pause lines go through the "
+                                        "protocol writer)");
         if (!hooks_.now_s) {
             hooks_.now_s = [] {
                 return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -147,7 +162,7 @@ public:
     // a BRESUME, the serve side pops its record on the same lines).  No lines: the turn is over.
     void forget(int conv) {
         std::erase_if(convs_, [conv](const PauseConv& e) { return e.id == conv; });
-        std::erase_if(paused_, [conv](const PausedRecord& p) { return p.id == conv; });
+        std::erase_if(paused_, [conv](const PausedRecord& p) { return p.conv.id == conv; });
         resumed_at_.erase(conv);
     }
 
@@ -198,20 +213,17 @@ public:
         if (!hooks_.park(slot)) return false;   // refused: KEEP the slot, retry at the next boundary
         const std::uint64_t bytes = held_sum(*v);
         PausedRecord rec;
-        rec.slot = slot;
-        rec.id = v->id;
-        rec.base_rank = v->base_rank;
-        rec.admitted_at = v->admitted_at;
+        rec.conv = *v;
         rec.paused_at = hooks_.now_s();
         rec.bytes = bytes;
         rec.cause = pending_->cause;
         rec.by = pending_->by;
         paused_.push_back(rec);
-        const int victim_id = rec.id;
+        const int victim_id = rec.conv.id;
         std::erase_if(convs_, [victim_id](const PauseConv& e) { return e.id == victim_id; });
         emit_line("BPAUSE " + std::to_string(slot) + " " + pause_cause_name(rec.cause) + " " +
                   std::to_string(bytes));
-        log_line("sched.pause{conv=" + std::to_string(rec.id) + ",by=" + std::to_string(rec.by) +
+        log_line("sched.pause{conv=" + std::to_string(victim_id) + ",by=" + std::to_string(rec.by) +
                  ",bytes=" + std::to_string(bytes) + ",cause=" + pause_cause_name(rec.cause) + "}");
         if (rec.cause == PauseCause::kDeadlockBreak) {
             log_line("sched.deadlock_break{paused=" + std::to_string(pending_break_.paused) +
@@ -224,12 +236,77 @@ public:
         return true;
     }
 
+    // ---- step 2: the resume - when the broker has room, back into the SAME slot (LIFE-9) ------------
+
+    // Resume the next paused conversation: the one that paused FIRST ("the paused ones resume in
+    // order", ARCH 5.4's termination argument - the break repeats until one grower fits, and the
+    // paused ones resume in order).  The broker-has-room gate: when the `room` hook is set, the
+    // resume waits for room >= the conversation's held bytes (the grower that broke the deadlock
+    // finished and its bytes are back); when it is unset the caller decides when there is room.
+    // The restore hook is the SAME path a saved conversation takes, into the SAME slot (Q8); a
+    // false keeps it paused for the next try.  On success:
+    //   BRESUME <slot> <paused_ms>           (ARCH 1.2; paused_ms from the caller's clock)
+    //   sched.resume{conv, paused_ms}        (ARCH 5.4)
+    // and the conversation re-enters the active table at the FRONT of its rank (rank_order), with
+    // its resume time stamped for the ~30 s anti-thrash grace (config::kResumeGraceS, D-032):
+    // pick_victim skips it inside the grace, so it decodes before it can be paused again.  Its
+    // state is intact (LIFE-9): the park/restore pair carried K/V + recurrent state, the drafter
+    // state (DRAFT-3) and the sampler's counter; the BSlot fields never left memory.  Returns
+    // false when nothing is paused, the room is not there yet, or the restore is not ready.
+    bool resume_next() {
+        if (paused_.empty()) return false;
+        size_t oldest = 0;
+        for (size_t i = 1; i < paused_.size(); ++i)
+            if (paused_[i].paused_at < paused_[oldest].paused_at) oldest = i;
+        const PausedRecord& rec = paused_[oldest];
+        if (hooks_.room && hooks_.room() < rec.bytes) return false;   // the broker has no room yet
+        if (!hooks_.restore(rec.conv.slot)) return false;             // not ready: retry
+        const double now = hooks_.now_s();
+        const std::int64_t paused_ms =
+            static_cast<std::int64_t>((now - rec.paused_at) * 1000.0 + 0.5);
+        emit_line("BRESUME " + std::to_string(rec.conv.slot) + " " + std::to_string(paused_ms));
+        log_line("sched.resume{conv=" + std::to_string(rec.conv.id) + ",paused_ms=" +
+                 std::to_string(paused_ms) + "}");
+        PauseConv c = rec.conv;
+        c.growing = false;   // the engine's set_growth drives its flags from here on
+        c.blocked = false;
+        track(c);
+        resumed_at_[c.id] = now;   // LIFE-9's grace: kResumeGraceS of decoding before a pause again
+        paused_.erase(paused_.begin() + static_cast<long>(oldest));
+        return true;
+    }
+
+    // The order a rank's conversations are served in after resumes (LIFE-9: "resumes at the front
+    // of its rank"; SCHED-9: "A displaced conversation resumes at the front of its rank").  The
+    // resumed ones come first, in the order they resumed; the rest follow in admission order (FIFO
+    // within the rank, SCHED-10), id breaking ties.  The engine reads this where it orders a rank's
+    // queue (admission after a resume, the displacement's own view); `held`/flags play no part.
+    std::vector<int> rank_order(int rank) const {
+        std::vector<int> ids;
+        for (const PauseConv& e : convs_)
+            if (e.base_rank == rank) ids.push_back(e.id);
+        std::stable_sort(ids.begin(), ids.end(), [this](int a, int b) {
+            const PauseConv& ca = *find(a);
+            const PauseConv& cb = *find(b);
+            const double ra = resumed_at_of(a), rb = resumed_at_of(b);
+            const bool resa = ra >= 0.0, resb = rb >= 0.0;
+            if (resa != resb) return resa;                       // resumed ones go first
+            if (resa && ra != rb) return ra < rb;                // ...in the order they resumed
+            if (ca.admitted_at != cb.admitted_at) return ca.admitted_at < cb.admitted_at;
+            return a < b;
+        });
+        return ids;
+    }
+
+    // The last resume's time (negative = never resumed); the grace check reads it.
+    double resumed_at(int conv) const { return resumed_at_of(conv); }
+
     // ---- views (the engine's logs, /metrics and its own ordering read them) --------------------------
 
     const std::vector<PausedRecord>& paused() const { return paused_; }
     bool is_paused(int conv) const {
         for (const PausedRecord& p : paused_)
-            if (p.id == conv) return true;
+            if (p.conv.id == conv) return true;
         return false;
     }
     const PauseConv* find(int conv) const {
