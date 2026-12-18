@@ -36,7 +36,7 @@ def fixture(root: Path):
     leave alone."""
     (root / "engines" / "qfn" / "src" / "kernels" / "cuda").mkdir(parents=True)
     (root / "src" / "kernels" / "cpu").mkdir(parents=True)
-    (root / "include" / "strata").mkdir(parents=True)
+    (root / "include" / "maya").mkdir(parents=True)
     (root / "tests").mkdir()
     (root / "tools").mkdir()
     (root / "engines" / "qfn" / "src" / "kernels" / "cuda" / "a.cu").write_text(
@@ -48,7 +48,7 @@ def fixture(root: Path):
         "#define PART 2\n"
         '#include "rows.cpp"\n')
     (root / "src" / "kernels" / "cpu" / "rows.cpp").write_text("int part() { return PART; }\n")
-    (root / "include" / "strata" / "k.h").write_text('#include "impl.cu"\n')
+    (root / "include" / "maya" / "k.h").write_text('#include "impl.cu"\n')
     (root / "tests" / "t.cpp").write_text(
         '// #include "line_comment.cu"\n'
         "/*\n"
@@ -94,7 +94,7 @@ class NoIncludeSource(unittest.TestCase):
             self.assertEqual({(rel, no, target) for rel, no, target in got}, {
                 ("engines/qfn/src/kernels/cuda/a.cu", 2, "b.cu"),
                 ("src/kernels/cpu/rows_z.cpp", 2, "rows.cpp"),
-                ("include/strata/k.h", 1, "impl.cu"),
+                ("include/maya/k.h", 1, "impl.cu"),
                 ("tests/main.cu", 1, "../src/kernels/cpu/rows.cpp"),
             }, f"{sorted(got)}")   # (the commented-out and header includes are no offenders; tools/ is not read)
             bad = N.check(root)
@@ -108,7 +108,7 @@ class NoIncludeSource(unittest.TestCase):
             r = subprocess.run([sys.executable, str(TOOL), str(root)], capture_output=True, text=True, timeout=300)
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
             for rel in ("engines/qfn/src/kernels/cuda/a.cu:2", "src/kernels/cpu/rows_z.cpp:2",
-                        "include/strata/k.h:1", "tests/main.cu:1"):
+                        "include/maya/k.h:1", "tests/main.cu:1"):
                 self.assertIn(rel, r.stdout)
 
     def test_the_allowlist_quiets_a_listed_file(self):

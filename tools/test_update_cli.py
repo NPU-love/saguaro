@@ -97,8 +97,12 @@ class FakeInstall:
         a.update(over)
         return SimpleNamespace(**a)
 
-    def patches(self, built, fail=False, src="new"):
-        """saguaro.py's globals pointed at this install; cmake replaced (the build recorded, or failing)."""
+    def patches(self, built, fail=False, src="new", gen_cache=None):
+        """saguaro.py's globals pointed at this install; cmake replaced (the build recorded, or failing).
+        gen_cache: None - every folder's cached generator is patched to none (the default: a Ninja folder or no
+        cache, so nothing migrates); "real" - the real cached_generator reads each folder's CMakeCache.txt (the test
+        writes one, so the generator migration sees the folder's real generator); any other string - every folder is
+        reported with that generator."""
         def fake_steps(conf, build_cmd, env, bat, nvcc=None):
             target = build_cmd[build_cmd.index("--target") + 1]
             if fail:
@@ -112,7 +116,7 @@ class FakeInstall:
 
         fakeS = SimpleNamespace(ARM=False, ENGINE_SOURCES=("src",), source_hash=lambda *_: src,
                                 arm_cpu_arch=lambda: None)
-        return [
+        out = [
             patch.object(SG, "ROOT", self.root), patch.object(SG, "BUILD", self.build),
             patch.object(SG, "STAMP", self.stamp), patch.object(SG, "VBUILD", self.root / "build-vision"),
             patch.object(SG, "VSTAMP", self.root / "build-vision" / "MAYA-BUILD.json"),
@@ -126,17 +130,23 @@ class FakeInstall:
             patch.object(SG, "S", fakeS),
             patch.object(SG, "mem_gb", return_value=(64.0, 48.0)),   # (macOS reads it through S.out(vm_stat))
             patch.object(SG, "pick_cmake", return_value="cmake"),
-            patch.object(SG, "cached_generator", return_value=None),
             patch.object(SG, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None),
             patch.object(SG, "toolkit_root_defs", return_value=[]),
             patch.object(SG, "cuda_lib_dirs", return_value=[]),
             patch.object(SG, "cmake_steps", side_effect=fake_steps),
         ]
+        if gen_cache is None:
+            out.append(patch.object(SG, "cached_generator", return_value=None))
+        elif gen_cache != "real":
+            out.append(patch.object(SG, "cached_generator", return_value=gen_cache))
+            #  ("real" leaves the real cached_generator: the test writes the folder's CMakeCache.txt)
+        return out
 
     def run_update(self, built, **over):
         import contextlib
         with contextlib.ExitStack() as stack:
-            for p in self.patches(built, **{k: v for k, v in over.items() if k in ("fail", "src")}):
+            for p in self.patches(built, **{k: v for k, v in over.items()
+                                            if k in ("fail", "src", "gen_cache")}):
                 stack.enter_context(p)
             stack.enter_context(patch.object(SG, "say"))
             stack.enter_context(patch.object(SG, "ok"))
@@ -464,6 +474,137 @@ class UpdateOnAFakeInstall(unittest.TestCase):
             stack.enter_context(patch.object(SG, "warn", side_effect=warns.append))
             rc = SG.do_update(inst.args())
         return rc, warns, oks
+
+
+@unittest.skipUnless(HAVE_GIT, "git is not installed")
+class UpdateMigratesAnotherGenerator(unittest.TestCase):
+    """(update-ninja-migrate / BLD-1: --update on a 1.3.x install whose build folder was configured with another
+    generator - Unix Makefiles, or Visual Studio on Windows.  CMake refuses a second generator in one folder, and the
+    stock update used to stop naming the folder ("delete build-hip and run --setup again").  It migrates it now: the
+    folder moves aside whole, is configured fresh with Ninja and every target that lived in it rebuilt, and the folder
+    from before is deleted only after all of them built - put back when one did not, so the update's rollback keeps
+    working, and a running server's engine keeps its file (the folder moves, it is never overwritten in place).  No
+    GPU, no real compile: the build is replaced; the folder's CMakeCache.txt is the real one the migration reads
+    (gen_cache="real"), so cached_generator and the migration see the folder's true generator.)"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def migration_install(self, inst, generator, ext=""):
+        """A HIP install whose build-hip/ cache names `generator` (a 1.3.x folder) and holds one engine."""
+        hip = inst.root / "build-hip"
+        hip.mkdir()
+        (hip / "CMakeCache.txt").write_text(f"CMAKE_GENERATOR:INTERNAL={generator}\n")
+        (self.tmp / "rocm").mkdir()
+        hexe = hip / f"saguaro-glm{ext}"
+        hexe.write_text("engine-glm-before")
+        (hip / "MAYA-BUILD.json").write_text(json.dumps(
+            {"src": "old", "archs": ["gfx906"], "rocm": str(self.tmp / "rocm"),
+             "llama": str(inst.root / "llama"), "targets": ["maya"]}))
+        inst.configs["glm"].write_text(json.dumps(
+            {"exe": str(hexe), "backend": "hip", "gpu": [0], "model_name": "glm"}))
+        return hip, hexe
+
+    def run_migrate(self, inst, built, fail_build=False, win=False):
+        """do_update over the install with the HIP build replaced by fake_compile_hip: it configures the (moved)
+        build folder fresh with Ninja and writes the engine + stamp, or - fail_build - leaves a partial folder and
+        fails.  file_in_use answers from an empty set (nothing runs), WIN pinned to `win`."""
+        import contextlib
+        warns, oks = [], []
+
+        def fake_compile_hip(pc, llama, src, soft=False, target="maya", clean=False):
+            if fail_build:
+                SG.BUILD.mkdir(parents=True, exist_ok=True)         # (a partial configure, then the compiler dies)
+                (SG.BUILD / "partial.o").write_text("stale")
+                raise SystemExit(1)
+            built.append(target)
+            SG.BUILD.mkdir(parents=True, exist_ok=True)
+            name = {"maya": "saguaro-glm", "maya-ds4": "saguaro-ds4",
+                    "maya-mm3": "saguaro-mm3"}.get(target, target)
+            (SG.BUILD / f"{name}{inst.ext}").write_text(f"engine-{target}-after")
+            (SG.BUILD / "CMakeCache.txt").write_text("CMAKE_GENERATOR:INTERNAL=Ninja\n")   # (configured fresh)
+            (SG.BUILD / "MAYA-BUILD.json").write_text(json.dumps(
+                {"src": src, "backend": "hip", "archs": pc["archs"], "rocm": pc["rocm"],
+                 "llama": str(llama), "targets": [target]}))
+
+        with contextlib.ExitStack() as stack:
+            for p in inst.patches(built, gen_cache="real"):
+                stack.enter_context(p)
+            stack.enter_context(patch.object(SG, "WIN", win))
+            stack.enter_context(patch.object(SG, "file_in_use", side_effect=lambda q: False))
+            stack.enter_context(patch.object(SG, "hip_clang",
+                                             return_value=str(self.tmp / "rocm" / "bin" / "hipcc")))
+            stack.enter_context(patch.object(SG, "compile_engine_hip", side_effect=fake_compile_hip))
+            stack.enter_context(patch.object(SG, "say"))
+            stack.enter_context(patch.object(SG, "ok", side_effect=oks.append))
+            stack.enter_context(patch.object(SG, "warn", side_effect=warns.append))
+            rc = SG.do_update(inst.args())
+        return rc, warns, oks
+
+    def test_a_makefiles_configured_folder_is_migrated_to_ninja(self):
+        inst = FakeInstall(self.tmp / "prod", models=("glm",))
+        hip, hexe = self.migration_install(inst, "Unix Makefiles")
+        built = []
+        rc, warns, oks = self.run_migrate(inst, built)
+        self.assertEqual(rc, 0)
+        self.assertEqual(built, ["maya"])                           # (the one target that lived in it ...
+        self.assertFalse((self.tmp / "prod" / "build-hip.stamp-prev").exists())   # (... rebuilt: the folder from
+        self.assertEqual(hexe.read_text(), "engine-maya-after")      #  before is deleted and the engine is new)
+        self.assertIn("Ninja", (hip / "CMakeCache.txt").read_text())  # (configured fresh with Ninja ...)
+        self.assertNotIn("Unix Makefiles", (hip / "CMakeCache.txt").read_text())   #  ... not the old generator)
+        self.assertEqual(json.loads((hip / "MAYA-BUILD.json").read_text())["src"], "new")
+        self.assertFalse((hip / "update-prev-backup").exists())      # (no backup left behind)
+
+    def test_a_failed_migration_puts_the_folder_back(self):
+        inst = FakeInstall(self.tmp / "prod", models=("glm",))
+        hip, hexe = self.migration_install(inst, "Unix Makefiles")
+        built = []
+        rc, warns, oks = self.run_migrate(inst, built, fail_build=True)
+        self.assertEqual(rc, 1)                                      # (non-zero: the update did not happen)
+        self.assertEqual(built, [])
+        self.assertEqual(hexe.read_text(), "engine-glm-before")      # (the folder from before is back - engine ...)
+        self.assertEqual(json.loads((hip / "MAYA-BUILD.json").read_text())["src"], "old")   #  ... and stamp ...
+        self.assertIn("Unix Makefiles", (hip / "CMakeCache.txt").read_text())               #  ... and cache)
+        self.assertFalse((hip / "partial.o").exists())               # (the partial fresh folder is gone)
+        self.assertFalse((self.tmp / "prod" / "build-hip.stamp-prev").exists())   # (moved back, not left aside)
+        self.assertFalse((hip / "update-prev-backup").exists())
+
+    def test_a_visual_studio_configured_folder_is_migrated_too(self):
+        inst = FakeInstall(self.tmp / "prod", models=("glm",))
+        hip, hexe = self.migration_install(inst, "Visual Studio 17 2022")
+        built = []
+        rc, warns, oks = self.run_migrate(inst, built)
+        self.assertEqual(rc, 0)
+        self.assertEqual(built, ["maya"])
+        self.assertIn("Ninja", (hip / "CMakeCache.txt").read_text())
+        self.assertNotIn("Visual Studio", (hip / "CMakeCache.txt").read_text())
+        self.assertFalse((self.tmp / "prod" / "build-hip.stamp-prev").exists())
+
+    def test_a_windows_install_with_a_visual_studio_folder_is_migrated(self):
+        inst = FakeInstall(self.tmp / "prod", models=("glm",), ext=".exe")
+        hip, hexe = self.migration_install(inst, "Visual Studio 17 2022", ext=".exe")
+        built = []
+        rc, warns, oks = self.run_migrate(inst, built, win=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(built, ["maya"])
+        self.assertEqual(hexe.read_text(), "engine-maya-after")
+        self.assertIn("Ninja", (hip / "CMakeCache.txt").read_text())
+        self.assertFalse((self.tmp / "prod" / "build-hip.stamp-prev").exists())
+
+    def test_ninja_defs_refuses_a_folder_it_will_not_rebuild(self):
+        """(update-ninja-migrate step 2: ninja_defs keeps refusing a folder configured with another generator - the
+        paths that DO rebuild it (--update, --setup) migrate it first - and a Ninja folder, or none, takes the line.)"""
+        folder = self.tmp / "build-hip"
+        folder.mkdir()
+        (folder / "CMakeCache.txt").write_text("CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n")
+        with patch.object(SG, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None):
+            with self.assertRaises(SystemExit):
+                SG.ninja_defs(folder)
+        (folder / "CMakeCache.txt").write_text("CMAKE_GENERATOR:INTERNAL=Ninja\n")
+        with patch.object(SG, "venv_tool", side_effect=lambda n: "/venv/ninja" if n == "ninja" else None):
+            defs = SG.ninja_defs(folder)
+        self.assertEqual(defs[:2], ["-G", "Ninja"])
 
 
 @unittest.skipUnless(HAVE_GIT, "git is not installed")

@@ -1,8 +1,10 @@
 """tools/test_config_names.py - C122's config name family: a new setup writes saguaro-<model>.json, an old install
 is found, shown, switched, deleted and updated under its maya- name, a model under both names is the new one, the
 sidecars beside a config move with its rename and stay out of its list, a --config path given as the old name
-after the rename still resolves, a rename that cannot happen (a read-only folder) leaves everything working, and
-the server's notes are read under either name, written under the new one and never survive the server.
+after the rename still resolves, a rename that cannot happen (a read-only folder) leaves everything working, the
+server's notes are read under either name, written under the new one and never survive the server, and the GM
+step's per-engine plan (engine_plan) narrows to one config named as a path, a bare name or a stem - a path of
+another folder being no match, said as such (1.4.0-beta.2).
 
     python -m unittest tools.test_config_names -v
 """
@@ -168,6 +170,85 @@ class Api(unittest.TestCase):
             self.assertEqual(CN.resolve(now), now)
             self.assertEqual(CN.resolve(d / "maya-none.json"), d / "maya-none.json")
             self.assertEqual(CN.resolve(gone / "sub" / "maya-x.json"), gone / "sub" / "maya-x.json")
+
+
+class EnginePlan(unittest.TestCase):
+    """engine_plan's `only` - the GM step's narrowing to one config (the plan p0-gm-per-engine item 1): a config
+    named as a path, a bare name or a stem is that config alone (1.4.0-beta.2: the gate's
+    --config /opt/llm/saguaro-beta/<stem>.json found nothing, because the install's own list carries bare names),
+    and a path under another folder than the install is no match whatever its name - only_note says where the
+    plan looked."""
+
+    def _install(self, d, name, family="qwen", exe="build/qfn/saguaro-qfn"):
+        p = Path(d) / name
+        p.write_text(json.dumps({"exe": exe, "args": ["--max-context", "262144"],
+                                 "installer": {"family": family}}), encoding="utf-8")
+        return p
+
+    def test_a_full_path_of_the_install_is_that_config(self):
+        """The beta.1 gate failure: the config is there, named with its full path, and the plan came back empty
+        ("no production engine config in /opt/llm/saguaro-beta")."""
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            p = self._install(d, "saguaro-qwen4-gate-p8.json")
+            self._install(d, "saguaro-glm-53.json", "glm", "build/glm/saguaro-glm")
+            self.assertEqual(CN.engine_plan(d, only=str(p)), [("qfn", p)])
+            self.assertEqual(CN.engine_plan(d, only=str(p) + "  "), [("qfn", p)])    # (a trailing space: trimmed)
+
+    def test_the_install_listed_by_its_own_folder(self):
+        """The gate's own shape (release_gate's long-ctx step: cd "$BETA", --root left at ".", the config as the
+        absolute path it was given): the list's bare names and the absolute path are one file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            p = self._install(d, "saguaro-qwen4-gate-p8.json")
+            here = os.getcwd()
+            os.chdir(d)
+            try:
+                self.assertEqual([fam for fam, q in CN.engine_plan(".", only=str(p))], ["qfn"])
+                self.assertEqual(CN.engine_plan(".", only="./saguaro-qwen4-gate-p8.json"),
+                                 [("qfn", Path("saguaro-qwen4-gate-p8.json"))])
+            finally:
+                os.chdir(here)
+
+    def test_a_bare_name_a_stem_and_the_display_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            p = self._install(d, "saguaro-qwen4-gate-p8.json")
+            self._install(d, "saguaro-glm-53.json", "glm", "build/glm/saguaro-glm")
+            self.assertEqual(CN.engine_plan(d, only="saguaro-qwen4-gate-p8.json"), [("qfn", p)])   # the file name
+            self.assertEqual(CN.engine_plan(d, only="saguaro-qwen4-gate-p8"), [("qfn", p)])        # the stem
+            self.assertEqual(CN.engine_plan(d, only="qwen4-gate-p8"), [("qfn", p)])                # the display name
+            self.assertEqual(CN.engine_plan(d, only="saguaro-ik2-none.json"), [])                  #  not there
+
+    def test_a_path_under_another_folder_is_no_match_and_is_said(self):
+        """A config of the same name in another folder is another install's, not this one's: the plan is empty
+        (never the neighbour's config under this install's name), and only_note names both folders."""
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as elsewhere:
+            d, other = Path(tmp), Path(elsewhere)
+            p = self._install(d, "saguaro-qwen4-gate-p8.json")
+            twin = self._install(other, "saguaro-qwen4-gate-p8.json")
+            self.assertEqual(CN.engine_plan(d, only=str(twin)), [])
+            self.assertEqual(CN.engine_plan(d), [("qfn", p)])                    # (this install's own plan is whole)
+            note = CN.only_note(d, str(twin))
+            self.assertIn("is under", note)
+            self.assertIn("saguaro-qwen4-gate-p8.json", note)
+            self.assertIn(str(other), note)                       # (where it is)
+            self.assertIn(str(d.resolve()), note)                 #  and where the plan looked
+            self.assertEqual(CN.only_note(d, ""), "")
+            self.assertIn("not a config", CN.only_note(d, str(d / "gone.json")))
+            self.assertIn("no config of", CN.only_note(d, "nope"))
+
+    def test_a_sidecar_path_is_no_config(self):
+        """A path to a file kept beside a config (the server's conversation labels): not a config, so not the
+        plan - the sidecar rule (the module's own) holds for a named path too."""
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            p = self._install(d, "saguaro-qwen4-gate-p8.json")
+            labels = d / "saguaro-qwen4-gate-p8.conv-sessions.json"
+            labels.write_text(json.dumps({"sessions": {"s1": {"label": "the run", "at": 1.0}}}))
+            self.assertEqual(CN.engine_plan(d, only=str(labels)), [])
+            self.assertIn("not a config", CN.only_note(d, str(labels)))
+            self.assertEqual(CN.engine_plan(d, only=str(p)), [("qfn", p)])
 
 
 class Migration(unittest.TestCase):

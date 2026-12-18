@@ -81,6 +81,25 @@ def run_main(*argv) -> tuple:
     return rc, out.getvalue()
 
 
+def config_file(d, name, family="qwen", exe="build/qfn/saguaro-qfn") -> Path:
+    """An installed model's config, the way the install's own tools/config_names.py lists it (a json carrying the
+    engine); the sidecars beside a config are not configs there either."""
+    p = Path(d) / name
+    p.write_text(json.dumps({"exe": exe, "args": ["--max-context", "262144"],
+                             "installer": {"family": family}}), encoding="utf-8")
+    return p
+
+
+def engine_plan_cmd(cwd, config, root=".") -> tuple:
+    """(rc, stdout, stderr) of the plan command the long-ctx step's script runs - `cd "$BETA"` first, then the
+    install's own config_names.py with --root left at "." and the config as it was given (the install is a
+    checkout of this tree, so this tree's tools/ and python stand in for it).  CPU only: no ssh, no engine."""
+    p = subprocess.run([sys.executable, str(ROOT / "tools" / "config_names.py"), "--root", root,
+                        "--engine-plan", "--config", config],
+                       cwd=str(cwd), capture_output=True, text=True)
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+
 class Hosts(unittest.TestCase):
     def test_the_five_test_hosts(self):
         self.assertEqual(list(RG.HOSTS), ["mangonel", "mortar", "paul", "mac", "win"])
@@ -370,6 +389,31 @@ class LongCtxStep(unittest.TestCase):
     def test_a_named_config_covers_its_engine_alone(self):
         s = steps(config="saguaro-qwen4-35b-a3b.json")["long-ctx"]
         self.assertIn("tools/config_names.py --engine-plan --config \"$CFG\"", s)
+
+    def test_a_config_given_as_a_full_path_is_the_install_config(self):
+        """1.4.0-beta.1's gate failure on mangonel and Paul: `--config /opt/llm/saguaro-beta/<stem>.json` left
+        the step's plan empty - "no production engine config in /opt/llm/saguaro-beta" - although the config is
+        there, because the install's own list carries bare names and the plan compared the whole path to them.
+        The step still passes the path through as $CFG, and the plan command it runs - here, for real, on a temp
+        install (the step's own shape: the cwd is the install, --root is left at ".") - plans that config's
+        engine; a config of another folder is no match and the command says why on stderr."""
+        full = str(Path(BETA) / "saguaro-qwen4-gate-p8.json")
+        s = steps(config=full)["long-ctx"]
+        self.assertIn("tools/config_names.py --engine-plan --config \"$CFG\"", s)
+        self.assertIn("CFG=" + full, s)                                      # (the path reaches the plan as $CFG)
+        with tempfile.TemporaryDirectory() as here, tempfile.TemporaryDirectory() as elsewhere:
+            p = config_file(here, "saguaro-qwen4-gate-p8.json")
+            twin = config_file(elsewhere, "saguaro-qwen4-gate-p8.json")
+            rc, out, err = engine_plan_cmd(here, str(p))
+            # (the config the gate named: its engine, the config as the install lists it - under --root ".")
+            self.assertEqual((rc, out, err), (0, "qfn\tsaguaro-qwen4-gate-p8.json", ""))
+            rc, out, err = engine_plan_cmd(here, str(twin))
+            self.assertEqual((rc, out), (0, ""))                             # (another folder's config: no match)
+            self.assertIn("is under", err)                                   #  and the command says where it looked
+            self.assertIn(str(elsewhere), err)
+            self.assertIn(str(Path(here).resolve()), err)
+            rc, out, err = engine_plan_cmd(here, "saguaro-qwen4-gate-p8.json")   # (the bare name still works)
+            self.assertEqual((rc, out, err), (0, "qfn\tsaguaro-qwen4-gate-p8.json", ""))
 
     def test_the_step_follows_long_answer_and_is_a_model_step(self):
         names = [name for name, _ in RG.steps_for("mangonel", "v1.3.0-rc8", knobs())]

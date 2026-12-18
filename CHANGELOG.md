@@ -19,8 +19,43 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.4 beta (unreleased)
+### Saguaro 1.4.0-beta (prerelease)
 
+The 1.4 prereleases: the 1.4 rework, with no intended change in how a model answers. Test releases for the gates
+on every host, not release candidates.
+
+- **One rule book and one harness:** a written spec with rule IDs that the code, tests and reviews trace to; the gate
+  runner folded into one tool (`tools/gate/run.py`) with the long-context, per-engine memory and agent-gap checks.
+- **Build:** two CUDA toolchains (an older one for Pascal/Turing, a current one for newer cards), a compatibility
+  header that keeps the CUDA and HIP sources one source, generated kernel variants instead of hand-copied wrappers,
+  a check that every object is fresh, and a Windows CI build of the engines the Windows setup installs.
+- **Cleaner engines:** the engine talks to the server on its own protocol channel instead of stdout; restoring a
+  saved conversation runs off the serving thread; dead code paths and the SYCL (Intel) target removed (Intel comes
+  back as a planned runtime backend).
+- **Tests:** a fake GPU for the server's behaviour tests, behaviour tests in place of source-text pins, and lints for
+  layering and includes.
+- **Memory ledger:** every engine allocation is booked to an owner (weights, experts, K/V, scratch, reserves) in one
+  ledger, reconciled against what the driver reports; route allocations go through it, the Metrics page reads it.
+- **Planner:** at load the planner works out what the configured context and parallel count need on each card and
+  in host RAM, and reports it; it reports and warns only, it does not refuse a load.
+- **Settings and tuning files:** settings and per-card tuning come from generated TOML tables instead of hand-kept
+  code lists.
+- **The Mac in the gate set:** the release gate runs the QFN Metal engine on the Mac (UD-IQ3_XXS, 2 x 512K).
+- **One CMake build** for every engine.
+- **Fixed: `--update` now migrates a build folder configured with another generator to Ninja.** Every 1.3.x install
+  upgrading with a `build-hip/` (or `build/`, `build-metal/`, `build-sycl/`) configured with the Unix Makefiles or
+  Visual Studio generator stopped at "was configured with the Unix Makefiles generator - delete it and run --setup
+  again" (BLD-1: every setup build is Ninja now). The stock update moves such a folder aside whole, configures it
+  fresh with Ninja, rebuilds every target that lived in it, and deletes the folder from before only once all of them
+  built - putting it back if one did not, so the update's rollback keeps working and a running server's engine keeps
+  its file. `--setup` migrates it the same way; `ninja_defs` still refuses a folder it is not going to rebuild.
+- **Fixed: the gate's long-context step could not find the run config when it was named as a path** -
+  `release_gate.py <host> <ref> --config /opt/llm/saguaro-beta/<model>.json`
+  failed long-ctx with "no production engine config in /opt/llm/saguaro-beta" although the config was there. The
+  step asks the install for its per-engine plan (`tools/config_names.py --engine-plan --config <path>`) and that
+  plan compared the given path to the bare file names of the install's own list, so a path never matched. The plan
+  now reads a path as the file it is - however the caller spelled the install's folder - still answers a bare name
+  or a stem, takes a config of another folder as no match, and says on stderr why a named config was not found.
 - **The setup checks the CUDA toolchain per card set before it builds (D-014).** From the detected cards it works
   out which toolkit versions can build for them (Pascal and Volta need CUDA 12.x - CUDA 13 dropped them; Blackwell
   needs 12.8 or newer), scans every toolkit root it knows (PATH, `CUDA_PATH` - and now `CUDA_HOME` too - and the
@@ -66,6 +101,27 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
    read **tok/s** (off the sums), **read time**, and **queue waits** - reported at `GET /metrics` as
    `totals.by_priority`, tagged on each `done:` log line (`prio=high`), and summarised in one throttled INFO line
    while `SAGUARO_PRIORITY_READS=1` is on, so the 8-agent test can split the night's tally by priority.
+- **Memory, continued:** the planner counts the engine's load-time K/V reservation, and its fixtures carry each
+  host's production config. A conversation that needs more K/V grows through one admission-and-give-way path: it
+  waits for memory instead of ending, other holders (the expert cache, idle conversations) give way in rank order,
+  and what was given comes back afterwards. Host memory for a growing conversation is prepared ahead on a memory
+  worker thread instead of on the decode step.
+- **Conversations placed by the engine:** a request names its conversation and the engine says where it runs
+  (a new place, or the slot that holds its prefix), instead of the server picking a slot.
+- **More conversations at once where the card backs it:** Ling's setup offers up to 32 conversations at once (was
+  8) when the card's memory fits them; the other engines' limits of 8 are their own and are now said where they apply.
+- **Kernel registry and calibration:** generated kernel-variant tables per card class; one calibrate driver that
+  writes a per-machine tuning profile; `--update` migrates the live configs' retired settings.
+- **One sampler and one artifact reader** shared by the engines, pinned bit-for-bit to the engine's own code.
+- **Server split into modules** (HTTP, queues, the engine driver, metrics, admin, model families); one descriptor
+  per model family replaces the setup's per-family branches; a packager for prebuilt engines (not yet used by the
+  setup).
+- **Everything in 1.3.11** (below) is in this beta.
+- **Fixed: the NVIDIA engine build stopped in a build folder that holds Qwen4's engine as well** - an update on a CUDA
+  host: "ninja: error: ... third_party/ggml-tq/tq.cuh is defined as an output multiple times".
+  The trellis prompt-kernel overlay listed `tq.cuh` as a configure input a second time (`configure_file` already
+  does), which ninja refuses. Checked with a fresh configure of the stock setup's options: it fails without the fix
+  and builds with it.
 
 ### Saguaro 1.3.11 (2026-12-18)
 
