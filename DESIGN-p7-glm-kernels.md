@@ -30,8 +30,10 @@ GPU kernels and link only `maya_kernels_cpu`).
 
 Kernel files live in three places:
 
-- `src/kernels/cuda/` - the `maya_kernels` static lib: 7 `glm_*` files, 5 `glmd_*` files (Ling's),
-  and the qwen4exp-era non-glm set (dequant/GEMV/rope/sampler/router/KV/expert kernels).
+- `src/kernels/cuda/` - the `maya_kernels` static lib: 7 `glm_*` files and the qwen4exp-era non-glm
+  set (dequant/GEMV/rope/sampler/router/KV/expert kernels). The directory also holds 5 `glmd_*` files
+  (Ling's), which live there but are **not** in `maya_kernels` - they compile directly into the
+  saguaro-ling target (CMakeLists.txt:705-741 vs :1758 sources; §3.5).
 - `src/prefill/` - the prompt path: `gemm.cu` (444), `kernels.cu` (750), `moe_mmq.cu` (338, the
   llama.cpp MMQ wrapper; HIP requires `-DMAYA_PREFILL_MMQ=ON`, CMakeLists.txt:84-92),
   `moe_fused_rdna4.cu` (833, the RDNA4 int8-WMMA fused MoE, GLM E=4096/FF=2048),
