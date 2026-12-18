@@ -21,7 +21,7 @@ import struct as _struct
 
 PROTO = 3
 SCHEMA_NAME = "saguaro-wire"
-SCHEMA_HASH = "sha256:2c352d6316485185cef1a5e32516a462c8f667919e990a1c8e3408123fe42731"
+SCHEMA_HASH = "sha256:12cb182851339d119ab822ad540159a2395e5615cf36f392f4761773bb20867b"
 
 #: the largest frame the decoder accepts
 MAX_FRAME = 1 << 28
@@ -110,44 +110,52 @@ Message(
 Message(
     'gen', 20, 'server->engine', 'json',
     "GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)",
-    'A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).',
+    "A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).  conv/gt are the identity fields (LIFE-I5; PLAN-p5-conv-identity item 1): conv = the server's conversation id, a lookup hint and display key only - the engine matches a request's conversation by its prompt's start, never by the id; gt = the open reply's generation tail, the prompt's last gt tokens are the reply in progress and the conversation's key is the prompt minus them.  The line carries them as conv=/gt= keys among the sampling keys (the engine's key parse skips unknown keys until an intake reads them).",
     (
     Field('max_new', 'i64', False),
     Field('sampling', 'kv', True),
+    Field('conv', 'i64', True),
+    Field('gt', 'i64', True),
     Field('tokens', 'tokens', False),
     ),
 ),
 Message(
     'geni', 21, 'server->engine', 'json',
     "GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')",
-    "A picture request: the embeddings' file path plus the prompt tokens.",
+    "A picture request: the embeddings' file path plus the prompt tokens.  conv/gt: the identity fields, as for gen (LIFE-I5).",
     (
     Field('max_new', 'i64', False),
     Field('file', 'str', False),
     Field('sampling', 'kv', True),
+    Field('conv', 'i64', True),
+    Field('gt', 'i64', True),
     Field('tokens', 'tokens', False),
     ),
 ),
 Message(
     'bgen', 22, 'server->engine', 'json',
     'BGEN <slot> <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2505/2518; generate.cpp:24796)',
-    'A request admitted into batch slot <slot>: its prompt is read and decoded in that slot.',
+    "A request admitted into a batch slot: its prompt is read and decoded in that slot.  The engine places it (SCHED-3, D-003 - the server sends the tokens, the rank and the conversation hint and never picks a row): the engine-placed form of the line drops <slot>, the engine chooses the row and reports the placement on BPLACE (kind 71).  A line that names the slot is the old form's, and the engine honours it (tools/qwen4/restore_check.py and tools/test_bench.py send it directly).  conv/gt: the identity fields, as for gen (LIFE-I5).",
     (
-    Field('slot', 'i32', False),
+    Field('slot', 'i32', True),
     Field('max_new', 'i64', False),
     Field('sampling', 'kv', True),
+    Field('conv', 'i64', True),
+    Field('gt', 'i64', True),
     Field('tokens', 'tokens', False),
     ),
 ),
 Message(
     'bgeni', 23, 'server->engine', 'json',
     'BGENI <slot> <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2505)',
-    'A picture request admitted into batch slot <slot>.',
+    "A picture request admitted into a batch slot.  As for bgen: the engine places it (the engine-placed form drops <slot>, the placement is reported on BPLACE; the old form's pinned slot is honoured), and conv/gt are the identity fields (LIFE-I5).",
     (
-    Field('slot', 'i32', False),
+    Field('slot', 'i32', True),
     Field('max_new', 'i64', False),
     Field('file', 'str', False),
     Field('sampling', 'kv', True),
+    Field('conv', 'i64', True),
+    Field('gt', 'i64', True),
     Field('tokens', 'tokens', False),
     ),
 ),
@@ -552,6 +560,17 @@ Message(
     Field('kind', 'str', False),
     Field('published', 'bool', False),
     Field('msg', 'str', False),
+    ),
+),
+Message(
+    'bplace', 71, 'engine->server', 'json',
+    "BPLACE <slot> <mode> <tier> [conv=<id>]  (PLAN-p5-conv-identity item 1: the engine's BGEN intake writes it once the engine places - generate.cpp; qfn_engine.py's line parser reads it)",
+    "The engine's placement report for one admitted batch request (LIFE-I6, SCHED-3): the row it placed the request in, the conversation's mode (continue / branch / new - the continuation match's answer, LIFE-I5), the tier the prefix came from as the placement saw it at intake (slot: the row's own held state serves the prompt's start; none: a fresh read - the read's own source, an idle slot's copy or the RAM / session-file cache, rides the lines that report the read), and the conversation id the request was given (a display key only; absent for an anonymous request).  The reused tokens and the read's time ride the lines that already carry them (BRA's reused= / read_ms=, RHB, BDONE and DONE).  This plan's addition: no line protocol carries it until the engine's BGEN intake reports its placement.",
+    (
+    Field('slot', 'i32', False),
+    Field('mode', 'str', False),
+    Field('tier', 'str', False),
+    Field('conv', 'i64', True),
     ),
 )
 ]

@@ -24,7 +24,7 @@ namespace saguaro::wire {
 /// The schema's protocol version and content hash (sha256 of wire/schema.toml): both sides check them
 /// at the handshake; a mismatch stops the load with both values (ERR-12).
 inline constexpr int proto = 3;
-inline constexpr const char* schema_hash = "sha256:2c352d6316485185cef1a5e32516a462c8f667919e990a1c8e3408123fe42731";
+inline constexpr const char* schema_hash = "sha256:12cb182851339d119ab822ad540159a2395e5615cf36f392f4761773bb20867b";
 inline constexpr const char* schema_name = "saguaro-wire";
 
 /// The largest frame the decoders accept (a length over it, or a frame shorter than its length, fails).
@@ -104,45 +104,53 @@ struct HelloAck {
     static constexpr const char* msg_name = "hello_ack";
 };
 
-/// A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).
+/// A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).  conv/gt are the identity fields (LIFE-I5; PLAN-p5-conv-identity item 1): conv = the server's conversation id, a lookup hint and display key only - the engine matches a request's conversation by its prompt's start, never by the id; gt = the open reply's generation tail, the prompt's last gt tokens are the reply in progress and the conversation's key is the prompt minus them.  The line carries them as conv=/gt= keys among the sampling keys (the engine's key parse skips unknown keys until an intake reads them).
 /// Today's line:  GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)
 struct Gen {
     int64_t max_new;
     std::optional<Kv> sampling;
+    std::optional<int64_t> conv;
+    std::optional<int64_t> gt;
     std::vector<int32_t> tokens;
     static constexpr uint8_t msg_kind = 20;
     static constexpr const char* msg_name = "gen";
 };
 
-/// A picture request: the embeddings' file path plus the prompt tokens.
+/// A picture request: the embeddings' file path plus the prompt tokens.  conv/gt: the identity fields, as for gen (LIFE-I5).
 /// Today's line:  GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')
 struct Geni {
     int64_t max_new;
     std::string file;
     std::optional<Kv> sampling;
+    std::optional<int64_t> conv;
+    std::optional<int64_t> gt;
     std::vector<int32_t> tokens;
     static constexpr uint8_t msg_kind = 21;
     static constexpr const char* msg_name = "geni";
 };
 
-/// A request admitted into batch slot <slot>: its prompt is read and decoded in that slot.
+/// A request admitted into a batch slot: its prompt is read and decoded in that slot.  The engine places it (SCHED-3, D-003 - the server sends the tokens, the rank and the conversation hint and never picks a row): the engine-placed form of the line drops <slot>, the engine chooses the row and reports the placement on BPLACE (kind 71).  A line that names the slot is the old form's, and the engine honours it (tools/qwen4/restore_check.py and tools/test_bench.py send it directly).  conv/gt: the identity fields, as for gen (LIFE-I5).
 /// Today's line:  BGEN <slot> <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2505/2518; generate.cpp:24796)
 struct Bgen {
-    int32_t slot;
+    std::optional<int32_t> slot;
     int64_t max_new;
     std::optional<Kv> sampling;
+    std::optional<int64_t> conv;
+    std::optional<int64_t> gt;
     std::vector<int32_t> tokens;
     static constexpr uint8_t msg_kind = 22;
     static constexpr const char* msg_name = "bgen";
 };
 
-/// A picture request admitted into batch slot <slot>.
+/// A picture request admitted into a batch slot.  As for bgen: the engine places it (the engine-placed form drops <slot>, the placement is reported on BPLACE; the old form's pinned slot is honoured), and conv/gt are the identity fields (LIFE-I5).
 /// Today's line:  BGENI <slot> <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2505)
 struct Bgeni {
-    int32_t slot;
+    std::optional<int32_t> slot;
     int64_t max_new;
     std::string file;
     std::optional<Kv> sampling;
+    std::optional<int64_t> conv;
+    std::optional<int64_t> gt;
     std::vector<int32_t> tokens;
     static constexpr uint8_t msg_kind = 23;
     static constexpr const char* msg_name = "bgeni";
@@ -551,6 +559,17 @@ struct Serr {
     static constexpr const char* msg_name = "serr";
 };
 
+/// The engine's placement report for one admitted batch request (LIFE-I6, SCHED-3): the row it placed the request in, the conversation's mode (continue / branch / new - the continuation match's answer, LIFE-I5), the tier the prefix came from as the placement saw it at intake (slot: the row's own held state serves the prompt's start; none: a fresh read - the read's own source, an idle slot's copy or the RAM / session-file cache, rides the lines that report the read), and the conversation id the request was given (a display key only; absent for an anonymous request).  The reused tokens and the read's time ride the lines that already carry them (BRA's reused= / read_ms=, RHB, BDONE and DONE).  This plan's addition: no line protocol carries it until the engine's BGEN intake reports its placement.
+/// Today's line:  BPLACE <slot> <mode> <tier> [conv=<id>]  (PLAN-p5-conv-identity item 1: the engine's BGEN intake writes it once the engine places - generate.cpp; qfn_engine.py's line parser reads it)
+struct Bplace {
+    int32_t slot;
+    std::string mode;
+    std::string tier;
+    std::optional<int64_t> conv;
+    static constexpr uint8_t msg_kind = 71;
+    static constexpr const char* msg_name = "bplace";
+};
+
 
 // ---- the framing (implemented in wire_gen.cpp) ----
 
@@ -653,5 +672,7 @@ std::vector<uint8_t> finish_frame(uint8_t kind, const std::string& header_json,
     Restored decode_restored(const std::vector<uint8_t>& frame);
     std::vector<uint8_t> encode_serr(const Serr& m);
     Serr decode_serr(const std::vector<uint8_t>& frame);
+    std::vector<uint8_t> encode_bplace(const Bplace& m);
+    Bplace decode_bplace(const std::vector<uint8_t>& frame);
 
 }   // namespace saguaro::wire

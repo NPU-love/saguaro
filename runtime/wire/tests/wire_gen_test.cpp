@@ -84,6 +84,21 @@ int main() {
         ROUNDRIP(encode_geni, decode_geni, g, m2.file == g.file && m2.tokens == g.tokens && !m2.sampling);
     }
 
+    // ---- the engine-placed request and the placement report (PLAN-p5-conv-identity) ----
+    {
+        Bgen b; b.max_new = 8; b.tokens = {9, 8}; b.conv = 7; b.gt = 3;   // no slot: the engine places it
+        ROUNDRIP(encode_bgen, decode_bgen, b,
+                 !m2.slot && m2.max_new == 8 && m2.tokens == b.tokens &&
+                 m2.conv && *m2.conv == 7 && m2.gt && *m2.gt == 3);
+        Bplace p; p.slot = 3; p.mode = "continue"; p.tier = "slot"; p.conv = 42;
+        ROUNDRIP(encode_bplace, decode_bplace, p,
+                 m2.slot == 3 && m2.mode == "continue" && m2.tier == "slot" &&
+                 m2.conv && *m2.conv == 42);
+        Bplace q; q.slot = 0; q.mode = "new"; q.tier = "none";   // an anonymous request: no conv
+        ROUNDRIP(encode_bplace, decode_bplace, q,
+                 m2.slot == 0 && m2.mode == "new" && m2.tier == "none" && !m2.conv);
+    }
+
     // ---- the fieldless commands ----
     {
         Stop s; auto f = encode_stop(s);
@@ -170,7 +185,7 @@ int main() {
 
     // ---- bad frames throw wire_error, loudly ----
     {
-        auto good = encode_bgen(Bgen{3, 64, std::nullopt, {9, 8}});
+        auto good = encode_bgen(Bgen{3, 64, std::nullopt, std::nullopt, std::nullopt, {9, 8}});
         auto throws = [](auto&& fn) {
             try { fn(); } catch (const wire_error&) { return true; } catch (...) { return false; }
             return false;
@@ -206,14 +221,15 @@ int main() {
         push(hdr); f.push_back(0);
         for (int i = 0; i < 4; ++i) f.push_back(0);
         CHECK(throws([&] { decode_bgen(f); }));
-        // a missing required field and a wrong type
-        const std::string no_slot = "{\"max_new\":2,\"bin\":4}";
+        // a missing required field and a wrong type (slot is optional since the engine places: max_new is the
+        // required figure a frame without it must fail on)
+        const std::string no_max_new = "{\"slot\":1,\"bin\":4}";
         std::vector<uint8_t> f2;
-        len = 1 + no_slot.size() + 1 + 4;
-        for (int i = 0; i < 4; ++i) f2.push_back((uint8_t) (len >> (8 * i)));
+        len = 1 + no_max_new.size() + 1 + 4;
+        for (int i = 0; i < 4; i++) f2.push_back((uint8_t) (len >> (8 * i)));
         f2.push_back(Bgen::msg_kind);
-        f2.insert(f2.end(), no_slot.begin(), no_slot.end()); f2.push_back(0);
-        for (int i = 0; i < 4; ++i) f2.push_back(0);
+        f2.insert(f2.end(), no_max_new.begin(), no_max_new.end()); f2.push_back(0);
+        for (int i = 0; i < 4; i++) f2.push_back(0);
         CHECK(throws([&] { decode_bgen(f2); }));
         const std::string str_slot = "{\"slot\":\"one\",\"max_new\":2}";
         std::vector<uint8_t> f3;
