@@ -590,8 +590,10 @@ def backend_definition_gaps(repo: Path, cc: str | None, ggml_arg: str | None) ->
                 declared[name] = (p, off, inline, path)
     candidates = set(declared)
     ambiguous = {name for name, paths in leaf_paths.items() if len(paths) > 1}
+    # every namespace path a leaf is declared in resolves to the leaf: the nm side's qualified match tells the
+    # ambiguous leaves apart (block_bytes in dp4a and in sm75mma are one name to the textual side, two symbols)
     declared_paths = {(f"{path}::{name}" if path else name): name
-                      for name, (p, off, inline, path) in declared.items()}
+                      for name, paths in leaf_paths.items() for path in paths}
     scans = {}
     for p in all_files:
         text = p.read_text(encoding="utf-8", errors="replace")
