@@ -2,7 +2,7 @@
 // third unit: the map's M10 - sched/'s first slice, R31's pure half; P4 item 1's fourth unit, PLAN-p4-unit-4:
 // R31's auto-resolution, resolve_groups_auto, joined it; P4 item 1's fifth unit, PLAN-p4-unit-5: R38's prompt-path
 // pool selector, prompt_pool_of, joined it; P4 item 1's sixth unit, PLAN-p4-unit-6: R61's quiet predicate,
-// stage_quiet_of, joined it; P4 item 1's seventh unit, PLAN-p4-unit-7: R63's decode turn, decode_turn, joined it -
+// stage_quiet, joined it; P4 item 1's seventh unit, PLAN-p4-unit-7: R63's decode turn, decode_turn, joined it -
 // the sections below say which is which).
 //
 // Moved from engines/qfn/src/program/generate.cpp (PLAN-p4-unit-3; ref/ARCH-saguaro.md's sched/ unit: the ranks,
