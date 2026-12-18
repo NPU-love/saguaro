@@ -118,7 +118,7 @@ MANIFEST: list[tuple[str, str, str]] = [
     ("R72", "adm_multi_run", "lam"),
     ("R73", "make_piece", "lam"),
     ("R74", "adm_run", "lam"),
-    ("R75", "ram_pressure_tick", "lam"),
+    ("R75", "park_tick", "lam"),              # (int-14f: was ram_pressure_tick - p3-foreign-pressure replaced it)
     ("R76", "solo_draft", "lam"),             # the main serve loop (24593-25385)
     ("R77", "upload_mrope", "lam"),
     ("R78", "read_windows_pl", "lam"),
@@ -252,6 +252,15 @@ def resolve(lines: list[str], anchor: str, kind: str) -> list[dict]:
     return out
 
 
+# Regions a P4/P5 unit already moved out of generate.cpp (int-14f): the anchor is looked up in its new home.
+MOVED: dict[str, str] = {
+    "R04": "engines/qfn/src/spec/draft_glue.cpp",        # df2_vram_note (P4 spec/ move)
+    "R11": "engines/qfn/src/spec/draft_glue.cpp",        # chain_tail
+    "R12": "engines/qfn/include/strata/turbo/registry.hpp",   # Turbo (strata::turbo)
+    "R31": "engines/qfn/src/sched/group_policy.cpp",     # batch_groups_for (P4 sched/ move)
+}
+
+
 def run(path: Path, only_region: str | None = None, only_anchor: str | None = None) -> list[dict]:
     lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
     results = []
@@ -261,7 +270,15 @@ def run(path: Path, only_region: str | None = None, only_anchor: str | None = No
         if only_anchor and anchor != only_anchor:
             continue
         defs = resolve(lines, anchor, kind)
+        moved_to = None
+        if not defs and region in MOVED and path == DEFAULT_FILE:
+            home = ROOT / MOVED[region]
+            if home.exists():
+                home_lines = home.read_text(encoding="utf-8", errors="replace").split("\n")
+                defs = resolve(home_lines, anchor, kind) or resolve(home_lines, anchor, "func")   # (a moved lambda is a function)
+                moved_to = MOVED[region] if defs else None
         results.append({
+            "moved_to": moved_to,
             "region": region,
             "anchor": anchor,
             "kind": kind,
@@ -294,7 +311,8 @@ def main(argv: list[str] | None = None) -> int:
             if r["found"]:
                 spans = ", ".join(f"{d['start']}-{d['end']}" for d in r["defs"])
                 lines_s = ", ".join(str(d["line"]) for d in r["defs"])
-                print(f"{r['region']:>4}  {r['anchor']:<24} [{r['kind']:<6}]  def@{lines_s:<12} range {spans}")
+                print(f"{r['region']:>4}  {r['anchor']:<24} [{r['kind']:<6}]  def@{lines_s:<12} range {spans}"
+                      + (f"  (moved: {r['moved_to']})" if r.get("moved_to") else ""))
             else:
                 print(f"{r['region']:>4}  {r['anchor']:<24} [{r['kind']:<6}]  MISSING")
     if args.check and missing:

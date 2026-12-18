@@ -251,6 +251,8 @@ class TheRules(unittest.TestCase):
 
 class TheRealLiveConfig(unittest.TestCase):
     def test_mangonels_config_drops_exactly_the_sm75_rows_own_value(self):
+        if not REF_CONFIG.is_file():   # (ref/ is local, untracked: absent in a fresh worktree - the glm_oracle rule)
+            self.skipTest(f"{REF_CONFIG.relative_to(ROOT)} absent")
         cfg = json.loads(REF_CONFIG.read_text(encoding="utf-8"))
         new, changes = MC.migrate(cfg)
         dropped = [c for c in changes if c.action == "drop"]
@@ -298,6 +300,8 @@ class Fixtures(unittest.TestCase):
                 self.assertEqual((drops, keeps), FIXTURE_FATES[name], name)
 
     def test_mangonels_fixture_is_the_real_config_and_loses_only_mmq_direct(self):
+        if not REF_CONFIG.is_file():   # (ref/ is local, untracked: absent in a fresh worktree - the glm_oracle rule)
+            self.skipTest(f"{REF_CONFIG.relative_to(ROOT)} absent")
         cfg = json.loads((FIXTURES / "mangonel-qwen4-1m-x16.json").read_text(encoding="utf-8"))
         ref = json.loads(REF_CONFIG.read_text(encoding="utf-8"))
         self.assertEqual(cfg, ref)                                    # (the copy, verbatim)
@@ -334,6 +338,8 @@ class TheCli(unittest.TestCase):
         shutil.rmtree(SCRATCH, ignore_errors=True)
 
     def _copy(self, name="cfg.json") -> Path:
+        if not REF_CONFIG.is_file():   # (ref/ is local, untracked: absent in a fresh worktree - the glm_oracle rule)
+            self.skipTest(f"{REF_CONFIG.relative_to(ROOT)} absent")
         dst = SCRATCH / name
         shutil.copy2(REF_CONFIG, dst)
         return dst
