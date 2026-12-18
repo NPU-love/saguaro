@@ -8209,7 +8209,10 @@ int main(int argc, char** argv) {
             // guarantee uses the pause/wait path (it may stall).  The load runs shared whatever the config said
             // (D-020: a forced config cannot lock the bytes a dedicated promise locks - runs_shared's rule).
             std::fprintf(stderr, "saguaro generate: %s", saguaro::mem::to_string(r).c_str());
-            if (o.settings.memory_mode == "dedicated")   // the downgrade runs_shared states (D-020)
+            // N5 (REVIEW-RESULT): the rule CALLED, not retyped - the note fires when the config said
+            // dedicated AND runs_shared's rule puts this (forced) load on shared anyway (D-020).
+            if (o.settings.memory_mode == "dedicated" &&
+                saguaro::mem::runs_shared(r.forced, o.settings.memory_mode))
                 std::fprintf(stderr, "saguaro generate: note: the forced load runs shared - memory_mode dedicated "
                                      "is downgraded for this load (D-020: a forced config cannot lock the bytes a "
                                      "dedicated promise locks)\n");
