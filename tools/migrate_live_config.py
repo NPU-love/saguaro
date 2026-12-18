@@ -231,8 +231,9 @@ def migrate(cfg: dict, defaults: dict | None = None) -> tuple[dict, list]:
     for key, value in env.items():
         name = str(key)
         text = "" if value is None else str(value)
-        # (the --update path renames the old prefixes before this runs (migrate_env_names /
-        #  migrate_engine_env_names); standalone, a bare key's SAGUARO_ twin is the name the homes know)
+        # (the --update path renames the engine prefixes before this runs (migrate_engine_env_names, in
+        #  do_update); the MAYA_/STRATA_ rename (migrate_env_names) runs at server start, in
+        #  server_command, not in --update; standalone, a bare key's SAGUARO_ twin is the name the homes know)
         candidates = (name,) if name.startswith("SAGUARO_") else (name, "SAGUARO_" + name)
         home = None
         for candidate in candidates:
