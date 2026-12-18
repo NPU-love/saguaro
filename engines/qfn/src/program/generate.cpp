@@ -18906,7 +18906,9 @@ vs.d_skip_usage = gs.d_skip_usage;
         // conversation of one bucket of one card through the park path (the write-before-drop rule, LIFE-11;
         // the return-after-give note, D-027; the BIDLE line) and returns the bytes the card's budget got.
         // grow_quiet (assigned where pipe_inflight exists): the cards are quiet - a window or read in flight
-        // parks nothing, exactly as vram_reclaim's guard.  grow_park_skip: the admission's exclusions (its
+        // parks nothing (REVIEW-RESULT round 3 F1: THIS is the quiet check, not the admission's own run
+        // flags - conv_park runs inside the admission, which sets those flags itself; vram_reclaim's flag
+        // guard, copied here at first, killed ranks (3)/(6) on the main admission path).  grow_park_skip: the admission's exclusions (its
         // slot, the keep slot - P125v), set around the Broker's walk.  conv_cands is the busy/holds/t0/
         // turn_end face vram_reclaim already builds, with the admission's exclusions added.
         std::function<size_t(size_t, strata::program::IdleStep)> conv_park;
@@ -21388,12 +21390,21 @@ vs.d_skip_usage = gs.d_skip_usage;
         // stages; the return-after-give note, D-027; BIDLE; the settle), and answer the bytes the card's slot
         // budget ACTUALLY got back (the chunks' delta x the granularity - not an estimate).  The parked
         // conversation's claim leaves with it (it resumes from the host tier / disk, re-admitted and re-claimed
-        // then).  0: nothing to park (a card in flight - exactly vram_reclaim's guard - or the bucket is
-        // empty); the Broker's walk moves on to the next rank.
+        // then).  0: nothing to park (a window or read in flight on the card, a share live, reads held at a
+        // piece boundary - or the bucket is empty); the Broker's walk moves on to the next rank.
+        // REVIEW-RESULT round 3 F1: the guard must NOT read the admission's own run flags as "someone else
+        // in flight" - conv_park runs only inside the admission (the Broker's walk), and that admission sets
+        // adm_active / in_prompt_read / conc_serving itself (adm_run) before the cards are drained
+        // (pipe_drain) and the fit runs.  The vram_reclaim guard copied here read the admission's own hand
+        // as a busy card and killed ranks (3)/(6) on the very path that needs them - the drop loop's
+        // replacement was dead.  The meaningful quiet check is grow_quiet()/pipe_inflight() above (a window
+        // or read in flight parks nothing), with conv_cands' per-candidate busy set excluding every slot
+        // with work of its own; a share live on another thread and reads held at a piece boundary (their
+        // loans stay) still take nothing.
         conv_park = [&](size_t k, strata::program::IdleStep step) -> size_t {
             if (k >= bslot_ss.size()) return 0;
             if (!grow_quiet || !grow_quiet()) return 0;
-            if (conc_serving || in_prompt_read || adm_active || share_live || cy_held_n > 0) return 0;
+            if (share_live || cy_held_n > 0) return 0;
             const std::vector<strata::program::ConvCand> cc = conv_cands(k);
             const double now_s = park_clock();
             int j = -1;
