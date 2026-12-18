@@ -29,8 +29,10 @@ P6 item 2; ARCH 4, 4.1; SPEC CFG-5; DECISIONS D-005, D-001, D-027).
     carries no arch-default source for them (their kernel choice is compile-time - nothing to move
     yet);
   * the plan's "No behaviour change": nothing under src/, engines/, serve/ or include/ names a
-    tuning/<family>.toml - the engines don't read the files yet (P3's resolver and P6's items 3/6
-    consume them).
+    tuning/<family>.toml - the engines don't read the files' rows yet - except the kernel
+    registry's own two files (PLAN-p6-kernel-registry item 3 wires the class tree on purpose:
+    "the engine picks per card from the card's capability class (tuning/*.toml)"; the generated
+    header and its test name tuning/qfn.toml as the tree's source, the rows staying unread);
 
 CPU only, no engine, no GPU: python -m unittest tools.test_tuning_tomls -v
 """
@@ -377,6 +379,13 @@ class NoTableFamilyTests(unittest.TestCase):
 
 
 class NoBehaviourChangeTests(unittest.TestCase):
+    # P6 item 3 (PLAN-p6-kernel-registry) wires the class tree on purpose: "the engine picks per
+    # card from the card's capability class (tuning/*.toml)".  The registry's generated header and
+    # its test cite tuning/qfn.toml as the class tree's source - the allowed names below; the rows
+    # stay unread (the compiled rows are runtime/tuning/'s, via the generated header).
+    WIRED_ON_PURPOSE = {"include/saguaro/config/kernel_registry_generated.hpp",
+                        "engines/qfn/src/kernels/kernel_registry_test.cpp"}
+
     def test_nothing_under_src_engines_serve_include_names_the_files(self):
         # The root tuning/<family>.toml files, named as such - a comment citing
         # runtime/tuning/<family>.toml (PLAN-p6-arch-rows' compiled rows) is not a name of the
@@ -391,12 +400,15 @@ class NoBehaviourChangeTests(unittest.TestCase):
                     continue
                 if "third_party" in p.parts:
                     continue
+                rel = str(p.relative_to(ROOT))
+                if rel in self.WIRED_ON_PURPOSE:
+                    continue
                 try:
                     blob = p.read_bytes()
                 except OSError:
                     continue
                 if needle.search(blob):
-                    hits.add(str(p.relative_to(ROOT)))
+                    hits.add(rel)
         self.assertEqual(hits, set(),
                          "a file outside tuning/ and tools/ names a tuning family file - the plan's "
                          "'No behaviour change' is broken until P3/P6 wire them on purpose")
