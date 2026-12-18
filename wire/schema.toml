@@ -16,7 +16,11 @@
 # protocol_out.hpp).  Each message's `line` note shows its text form today; the wire form is the frame
 # format below, which does not depend on the text.  The two handshake messages (hello, hello_ack) are
 # the D-006 addition: no line protocol carries them today (docs/design/arch14/D-handshake.md: there is
-# no version check today).
+# no version check today).  The three lifecycle messages at the end (paused, resumed, bwait) are the
+# P5 item 10 addition: the interim line protocol's pause half - BPAUSE/BRESUME/BWAIT (ARCH 1.2, P3
+# item 5; the branch saguaro/q1-p3-line-protocol, whose driver half never entered this tree's base) -
+# rides the wire from here on, and the wire frames are where that line protocol was dropped
+# (PLAN-p5-drop-line-protocol; ref/PLAN-migration.md P5 item 10).
 #
 # FRAMING (ref/ARCH-saguaro.md "Wire 3"):
 #   frame   = u32 length | u8 kind | header | optional binary payload      (all integers little-endian)
@@ -1098,4 +1102,62 @@ type = "bool"
 
 [[message.field]]
 name = "msg"
+type = "str"
+
+# ------------------------------------------------------- the lifecycle (P5 item 10, ARCH 1.2) --------
+# The interim line protocol's pause half, carried as wire-3 frames: BPAUSE / BRESUME / BWAIT (ARCH
+# section 1.2, P3 item 5 - the branch saguaro/q1-p3-line-protocol; its driver half never entered this
+# tree's base, and no engine prints the lines).  ARCH's wire events are paused{cause, bytes} /
+# resumed{ms} (and queued{pos, reason} for the wait); the frames keep the line protocol's slot, since
+# the slot's record stays reserved through a pause and is freed only by the slot's bdone (P3-BREAKDOWN
+# Q8).  The server treats all three as heartbeats with their reason (SCHED-11): a paused request never
+# times out by itself, and the slot is released only on bdone.
+
+[[message]]
+name = "paused"
+kind = 71
+direction = "engine->server"
+line = "BPAUSE <slot> <cause> <bytes>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)"
+note = "The engine paused slot <slot>'s conversation: its row and VRAM are released (<bytes>), and the slot id stays reserved for that conversation.  cause: memory | game | vision | card_in_use | deadlock_break.  ARCH's paused{cause, bytes}."
+
+[[message.field]]
+name = "slot"
+type = "i32"
+
+[[message.field]]
+name = "cause"
+type = "str"
+
+[[message.field]]
+name = "bytes"
+type = "i64"
+
+[[message]]
+name = "resumed"
+kind = 72
+direction = "engine->server"
+line = "BRESUME <slot> <paused_ms>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)"
+note = "Slot <slot>'s conversation resumed: it was paused <paused_ms> ms.  ARCH's resumed{ms}."
+
+[[message.field]]
+name = "slot"
+type = "i32"
+
+[[message.field]]
+name = "paused_ms"
+type = "i64"
+
+[[message]]
+name = "bwait"
+kind = 73
+direction = "engine->server"
+line = "BWAIT <slot> <reason>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)"
+note = "An admission or growth on slot <slot> is waiting (memory, game, vision encode, card in use).  reason: memory | game | vision | card_in_use | deadlock_break.  ARCH's queued{pos, reason}, slot-shaped."
+
+[[message.field]]
+name = "slot"
+type = "i32"
+
+[[message.field]]
+name = "reason"
 type = "str"

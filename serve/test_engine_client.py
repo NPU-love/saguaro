@@ -14,6 +14,9 @@ What is pinned, over the real pipe pair the wire runs on:
   * the error frames: an `err` ends the request on the control lines, a `fatal` ends the engine
     (the stream ends, loudly), and a broken frame fails as a WireError - the stream ends as a dead
     one, never resynchronised;
+  * the paused/resumed lifecycle (P5 item 10): the `paused` / `bwait` / `resumed` frames (the
+    interim line protocol's BPAUSE/BRESUME/BWAIT, ARCH 1.2) and `bidle` ride the by-name dispatch -
+    the on_message hook's, else the control queue's;
   * cancel: `stop` / `bstop` frames go out and the engine's answer (done / bdone) ends the request;
   * the keep-alive: quiet_s ages with the silence, heartbeat_due is the request loop's 10 s beat;
   * reconnect/backoff: the ladder retries a dead start (retry_s between, on_retry between), ends
@@ -179,9 +182,8 @@ class RequestAndTokenStream(unittest.TestCase):
             self.assertIn("wire error", client.last_err or "")
 
     def test_a_lifecycle_event_rides_the_stream(self):
-        # bidle (a parked slot holds nothing) is today's stand-in for the paused/resumed lifecycle
-        # class; EngineClient dispatches by name, so ARCH's paused{cause, bytes} / resumed{ms} ride
-        # this same path when the schema gains them.  The on_message hook keeps it off the queue.
+        # bidle (a parked slot holds nothing) rides the dispatch by name like every other event.
+        # The on_message hook keeps it off the queue.
         with fake_engine(FE_BIDLE=1) as proc:
             client = EngineClient(proc=proc, mode="frame")
             client.handshake()
@@ -196,6 +198,34 @@ class RequestAndTokenStream(unittest.TestCase):
             self.assertEqual(drain(lines), [])                    # the control queue's only item is its end
             self.assertEqual([n for n, _ in seen], ["bidle"])
             self.assertEqual(seen[0][1]["slot"], 0)
+
+    def test_the_pause_lifecycle_frames_ride_the_stream(self):
+        # P5 item 10: the interim line protocol's BPAUSE/BRESUME/BWAIT are wire-3 frames now
+        # (paused / bwait / resumed, kinds 71-73).  They ride the same by-name dispatch: the
+        # on_message hook sees them with their fields, and without the hook they are the control
+        # queue's - the server treats them as heartbeats with their reason (SCHED-11).
+        with fake_engine(FE_PAUSE=1) as proc:
+            client = EngineClient(proc=proc, mode="frame")
+            client.handshake()
+            lines, seen = queue.Queue(), []
+
+            def on_message(name, fields):
+                seen.append((name, fields))
+                return True
+
+            client.open(lines=lines, on_message=on_message)
+            client.send_message("quit")
+            self.assertEqual(drain(lines), [])
+            self.assertEqual([n for n, _ in seen], ["paused", "bwait", "resumed"])
+            self.assertEqual(seen[0][1], {"slot": 0, "cause": "memory", "bytes": 4096})
+            self.assertEqual(seen[1][1], {"slot": 0, "reason": "game"})
+            self.assertEqual(seen[2][1], {"slot": 0, "paused_ms": 250})
+
+        with fake_engine(FE_PAUSE=1) as proc:                     # no hook: the control queue's
+            client, lines, _ = frame_client(proc)
+            client.send_message("quit")
+            got = drain(lines)
+            self.assertEqual([n for n, _ in got], ["paused", "bwait", "resumed"])
 
 
 class Cancel(unittest.TestCase):

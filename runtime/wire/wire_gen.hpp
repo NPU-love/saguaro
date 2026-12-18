@@ -24,7 +24,7 @@ namespace saguaro::wire {
 /// The schema's protocol version and content hash (sha256 of wire/schema.toml): both sides check them
 /// at the handshake; a mismatch stops the load with both values (ERR-12).
 inline constexpr int proto = 3;
-inline constexpr const char* schema_hash = "sha256:8ffeb6f613563607ae502cd775b5c136a239626a524ffcc4672326022b7757e7";
+inline constexpr const char* schema_hash = "sha256:bbd006df6d2cf2021d70faa14d10aec759d97cda3562ddc1e69067744df123d2";
 inline constexpr const char* schema_name = "saguaro-wire";
 
 /// The largest frame the decoders accept (a length over it, or a frame shorter than its length, fails).
@@ -555,6 +555,34 @@ struct Serr {
     static constexpr const char* msg_name = "serr";
 };
 
+/// The engine paused slot <slot>'s conversation: its row and VRAM are released (<bytes>), and the slot id stays reserved for that conversation.  cause: memory | game | vision | card_in_use | deadlock_break.  ARCH's paused{cause, bytes}.
+/// Today's line:  BPAUSE <slot> <cause> <bytes>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)
+struct Paused {
+    int32_t slot;
+    std::string cause;
+    int64_t bytes;
+    static constexpr uint8_t msg_kind = 71;
+    static constexpr const char* msg_name = "paused";
+};
+
+/// Slot <slot>'s conversation resumed: it was paused <paused_ms> ms.  ARCH's resumed{ms}.
+/// Today's line:  BRESUME <slot> <paused_ms>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)
+struct Resumed {
+    int32_t slot;
+    int64_t paused_ms;
+    static constexpr uint8_t msg_kind = 72;
+    static constexpr const char* msg_name = "resumed";
+};
+
+/// An admission or growth on slot <slot> is waiting (memory, game, vision encode, card in use).  reason: memory | game | vision | card_in_use | deadlock_break.  ARCH's queued{pos, reason}, slot-shaped.
+/// Today's line:  BWAIT <slot> <reason>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)
+struct Bwait {
+    int32_t slot;
+    std::string reason;
+    static constexpr uint8_t msg_kind = 73;
+    static constexpr const char* msg_name = "bwait";
+};
+
 
 // ---- the framing (implemented in wire_gen.cpp) ----
 
@@ -657,5 +685,11 @@ std::vector<uint8_t> finish_frame(uint8_t kind, const std::string& header_json,
     Restored decode_restored(const std::vector<uint8_t>& frame);
     std::vector<uint8_t> encode_serr(const Serr& m);
     Serr decode_serr(const std::vector<uint8_t>& frame);
+    std::vector<uint8_t> encode_paused(const Paused& m);
+    Paused decode_paused(const std::vector<uint8_t>& frame);
+    std::vector<uint8_t> encode_resumed(const Resumed& m);
+    Resumed decode_resumed(const std::vector<uint8_t>& frame);
+    std::vector<uint8_t> encode_bwait(const Bwait& m);
+    Bwait decode_bwait(const std::vector<uint8_t>& frame);
 
 }   // namespace saguaro::wire

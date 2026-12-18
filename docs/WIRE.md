@@ -1,7 +1,7 @@
 # WIRE - the engine<->server message schema
 
 GENERATED - do not edit by hand:  python3 tools/wire/gen.py   (--check verifies it against wire/schema.toml) (from `wire/schema.toml`, saguaro-wire proto 3,
-`sha256:8ffeb6f613563607ae502cd775b5c136a239626a524ffcc4672326022b7757e7` - the handshake compares proto and hash on both sides; a mismatch stops
+`sha256:bbd006df6d2cf2021d70faa14d10aec759d97cda3562ddc1e69067744df123d2` - the handshake compares proto and hash on both sides; a mismatch stops
 the load with both values (ERR-12)).
 
 One engine process per loaded model, driven by the server over a private pipe pair, framed
@@ -78,6 +78,9 @@ resynchronisation - the protocol fd pair is rebuilt (ARCH 1, "Protocol fd").
 | 68 | `saved` | engine->server | json | `SAVED <entries> <bytes> <ms>  (generate.cpp:25067)` |
 | 69 | `restored` | engine->server | json | `RESTORED <entries> <bytes> <ms>  (generate.cpp:25219)` |
 | 70 | `serr` | engine->server | json | `SERR <kind> <published> <msg>  (generate.cpp:24881)` |
+| 71 | `paused` | engine->server | json | `BPAUSE <slot> <cause> <bytes>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)` |
+| 72 | `resumed` | engine->server | json | `BRESUME <slot> <paused_ms>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)` |
+| 73 | `bwait` | engine->server | json | `BWAIT <slot> <reason>  (ARCH 1.2; the interim line protocol's form - no engine prints it today)` |
 
 ## Fields
 
@@ -571,6 +574,34 @@ A session error: its kind, whether the request saw it, and the words.
 | `kind` | str |  |
 | `published` | bool |  |
 | `msg` | str |  |
+
+### `paused` (kind 71)
+
+The engine paused slot <slot>'s conversation: its row and VRAM are released (<bytes>), and the slot id stays reserved for that conversation.  cause: memory | game | vision | card_in_use | deadlock_break.  ARCH's paused{cause, bytes}.
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `cause` | str |  |
+| `bytes` | i64 |  |
+
+### `resumed` (kind 72)
+
+Slot <slot>'s conversation resumed: it was paused <paused_ms> ms.  ARCH's resumed{ms}.
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `paused_ms` | i64 |  |
+
+### `bwait` (kind 73)
+
+An admission or growth on slot <slot> is waiting (memory, game, vision encode, card in use).  reason: memory | game | vision | card_in_use | deadlock_break.  ARCH's queued{pos, reason}, slot-shaped.
+
+| field | type | |
+|---|---|---|
+| `slot` | i32 |  |
+| `reason` | str |  |
 
 ## Codecs
 

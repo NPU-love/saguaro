@@ -16,8 +16,10 @@ The scenario is the environment's:
   FE_FATAL=1                  ... a fatal frame (the engine cannot go on)
   FE_DIE_AFTER_HELLO=1        the engine ends right after the handshake (the reconnect tests' death)
   FE_BAD_FRAME=1              writes a broken frame after the handshake (the WireError test)
-  FE_BIDLE=1                  a `bidle` frame (a parked slot holds nothing - today's stand-in for the
-                              paused/resumed lifecycle class) right after the handshake
+  FE_BIDLE=1                  a `bidle` frame (a parked slot holds nothing) right after the handshake
+  FE_PAUSE=1                  the paused/resumed lifecycle (P5 item 10, ARCH 1.2's BPAUSE/BRESUME/
+                              BWAIT as wire-3 frames): a `paused`, a `bwait` and a `resumed` for
+                              slot 0 right after the handshake
 
     serve/fake_wire_engine.py            (EngineClient spawns it; the env drives the scenario)
 """
@@ -84,7 +86,12 @@ def main() -> int:
         write(struct.pack("<I", wire.MAX_FRAME + 1))   # a length over the cap: WireError, no body read
         return 0
     if os.environ.get("FE_BIDLE"):
-        say("bidle", slot=0)                    # a parked slot holds nothing (the lifecycle class)
+        say("bidle", slot=0)                    # a parked slot holds nothing
+    if os.environ.get("FE_PAUSE"):
+        # the lifecycle (P5 item 10): the slot's conversation pauses, its admission waits, it resumes
+        say("paused", slot=0, cause="memory", bytes=4096)
+        say("bwait", slot=0, reason="game")
+        say("resumed", slot=0, paused_ms=250)
 
     tokens = int(os.environ.get("FE_TOKENS", "3"))
     slots = int(os.environ.get("FE_SLOTS", "1"))
