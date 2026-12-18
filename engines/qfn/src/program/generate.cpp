@@ -12572,7 +12572,11 @@ int main(int argc, char** argv) {
         // chunk that does not fit is tried again one size smaller, down to 512 tokens (a smaller chunk only reads slower).
         // SAGUARO_STAGE_SERVE: each stage's prompt path takes its stage's pool (set below, where the pools start)
         std::vector<strata::kernels::cpu::ExpertPool*> prompt_pool;
-        auto prompt_pool_of = [&](size_t st) { return st < prompt_pool.size() ? prompt_pool[st] : &pool; };
+        // P4 item 1's fifth unit (PLAN-p4-unit-5; the map's M10, R38's pool selector): the prompt_pool_of lambda
+        // moved to strata/sched/ - the explicit state struct carries the two locals its [&] captured (the map's
+        // section 4); the vector is main()'s prompt_pool above, the reference binds main()'s pool, and the struct's
+        // references see every later push_back, as the capture did.
+        const strata::sched::PromptPoolState prompt_pool_state{prompt_pool, pool};
         auto init_prompt_paths = [&]() -> int {   // 0: ready; 1: failed (err set); 2: failed with "do not fit"
             for (size_t i = 0; i < stages.size(); ++i) {
                 GpuStage& st = *stages[i];
@@ -12586,7 +12590,7 @@ int main(int argc, char** argv) {
                     sb = st.cache.device_slot(pf_parts[i + 1].first);
                     sbb = part_bytes(pf_parts[i + 1], pf_parts[i + 1].first);
                 }
-                if (share_pool) st.sp.set_cpu_pool(prompt_pool_of(i + 1));   // one stage at a time takes a shared one (prefill.cpp)
+                if (share_pool) st.sp.set_cpu_pool(strata::sched::prompt_pool_of(prompt_pool_state, i + 1));   // one stage at a time takes a shared one (prefill.cpp)
                 if (!st.sp.init(st.wt, g, st.ss, srcp, &st.cache, host_res.data(), o.prefill_chunk, (void*) st.stream,
                                 err, sb, sbb)) {
                     err = "layer split, CUDA" + std::to_string(st.dev) + " prompt path: " + err;
@@ -12595,7 +12599,7 @@ int main(int argc, char** argv) {
             }
             if (multi_gpu) sp.set_stage(0, split_at[0], &stages[0]->sp);
             if (multi_gpu) sp.set_hand_node(strata::core::numa_place_node(stages[0]->dev));
-            if (share_pool) sp.set_cpu_pool(prompt_pool_of(0));
+            if (share_pool) sp.set_cpu_pool(strata::sched::prompt_pool_of(prompt_pool_state, 0));
             if (!sp.init(wt, g, ss, prefill_src, &xcache, host_res.data(), o.prefill_chunk, main_cs, err, borrow, borrow_bytes,
                          o.prefill_head_alias))
                 return err.find("do not fit") != std::string::npos ? 2 : 1;
@@ -19775,8 +19779,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                                  sv.host_works ? " + the service thread" : "");
                 }
                 if (!stsv.empty() && share_pool) {   // the prompt paths: their stage's pool from now on
-                    sp.set_cpu_pool(prompt_pool_of(0));
-                    for (size_t i = 0; i < stages.size(); ++i) stages[i]->sp.set_cpu_pool(prompt_pool_of(i + 1));
+                    sp.set_cpu_pool(strata::sched::prompt_pool_of(prompt_pool_state, 0));
+                    for (size_t i = 0; i < stages.size(); ++i) stages[i]->sp.set_cpu_pool(strata::sched::prompt_pool_of(prompt_pool_state, i + 1));
                 }
                 if (!stsv.empty() && grouped) {
                     for (int k = 0; k < n_pipe; ++k) {
@@ -20314,8 +20318,13 @@ vs.d_skip_usage = gs.d_skip_usage;
         // SAGUARO_ELASTIC_SLOTS: a card gives the slots room only while quiet (no window in flight, no prompt read beside),
         // and settles its slots' memory once after each window it finishes
         std::vector<uint8_t> eidle_due((size_t) n_pipe, 0);
+        // P4 item 1's sixth unit (PLAN-p4-unit-6; the map's M10, R61's quiet predicate): the stage_quiet lambda
+        // moved to strata/sched/ - the explicit state struct carries the three locals its [&] captured (the map's
+        // section 4); the references bind the same locals the capture had, seeing every later write (the flags' in
+        // the admission and solo paths, the table's in the pump), as the capture did.
+        const strata::sched::StageQuietState stage_quiet_state{conc_serving, in_prompt_read, stage_group};
         const std::function<bool(size_t)> stage_quiet = [&](size_t k) {
-            return !conc_serving && !in_prompt_read && k < stage_group.size() && stage_group[k] < 0;
+            return strata::sched::stage_quiet(stage_quiet_state, k);
         };
         // group gi's window found no VRAM on stage k: each request ends with `BDONE <slot> <n> vram` and the
         // slot drops its state (the stages before k may have run the window)
@@ -21704,8 +21713,8 @@ vs.d_skip_usage = gs.d_skip_usage;
         // by design: never with the share.
         auto read_share_set = [&](bool on) {
             if (!rt_share) return;
-            sp.set_cpu_pool(on ? prompt_pool_of(0) : nullptr);
-            for (size_t i = 0; i < stages.size(); ++i) stages[i]->sp.set_cpu_pool(on ? prompt_pool_of(i + 1) : nullptr);
+            sp.set_cpu_pool(on ? strata::sched::prompt_pool_of(prompt_pool_state, 0) : nullptr);
+            for (size_t i = 0; i < stages.size(); ++i) stages[i]->sp.set_cpu_pool(on ? strata::sched::prompt_pool_of(prompt_pool_state, i + 1) : nullptr);
             share_live = on;
         };
         struct ShareScope {
