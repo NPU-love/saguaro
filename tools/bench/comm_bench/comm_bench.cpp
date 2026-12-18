@@ -12,6 +12,7 @@
 // 2 a command line was wrong.
 #include "bench_core.hpp"
 
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -55,6 +56,18 @@ long parse_long(const char* s, const char* what) {
     return v;
 }
 
+// The int-valued options (--fake-cards, --iters, --warmup) go through here: a value beyond int range used
+// to wrap through the CLI's static_cast<int> and abort on an uncaught std::length_error instead of being
+// refused at the command line (O13).
+int parse_int(const char* s, const char* what) {
+    const long v = parse_long(s, what);
+    if (v < INT_MIN || v > INT_MAX) {
+        std::fprintf(stderr, "comm_bench: %s wants a value in [%d, %d], got '%s'\n", what, INT_MIN, INT_MAX, s);
+        std::exit(2);
+    }
+    return static_cast<int>(v);
+}
+
 int add_size(bench::Options& opts, const char* s) {
     const char* eq = std::strchr(s, '=');
     if (eq == nullptr || eq == s) {
@@ -80,11 +93,11 @@ int main(int argc, char** argv) {
         if (a == "--fake") {
             opts.fake = true;
         } else if (a == "--fake-cards") {
-            opts.fake_cards = static_cast<int>(parse_long(need_value(argc, argv, i, "--fake-cards"), "--fake-cards"));
+            opts.fake_cards = parse_int(need_value(argc, argv, i, "--fake-cards"), "--fake-cards");
         } else if (a == "--iters") {
-            opts.iters = static_cast<int>(parse_long(need_value(argc, argv, i, "--iters"), "--iters"));
+            opts.iters = parse_int(need_value(argc, argv, i, "--iters"), "--iters");
         } else if (a == "--warmup") {
-            opts.warmup = static_cast<int>(parse_long(need_value(argc, argv, i, "--warmup"), "--warmup"));
+            opts.warmup = parse_int(need_value(argc, argv, i, "--warmup"), "--warmup");
         } else if (a == "--ds4-dim") {
             opts.ds4_dim = static_cast<size_t>(parse_long(need_value(argc, argv, i, "--ds4-dim"), "--ds4-dim"));
         } else if (a == "--size") {
