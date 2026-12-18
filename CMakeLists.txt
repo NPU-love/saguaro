@@ -434,6 +434,14 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_reconcile_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_reconcile_test PRIVATE maya_warnings)
   add_test(NAME mem_reconcile_test COMMAND mem_reconcile_test)
+  # mu-5-mac-facts (1.4 P3 item 17; DESIGN-metal-unify MU-5): the Mac arena-budget arithmetic - keep-free, the
+  # footprint cap, the pressure hysteresis, the stepped fill - moved out of the Metal tree (engine/arena_budget.h)
+  # into runtime/mem/platform/mac_facts.hpp, pure over plain inputs; its test (the sizes of the Macs the rule was
+  # measured on) runs here on CPU (no GPU, no Metal, no macOS - the policy is Linux-tested)
+  add_executable(mac_facts_test runtime/mem/tests/mac_facts_test.cpp)
+  target_include_directories(mac_facts_test PRIVATE runtime/mem)
+  target_link_libraries(mac_facts_test PRIVATE maya_warnings)
+  add_test(NAME mac_facts_test COMMAND mac_facts_test)
   # p3-broker-lib: the give-way library (MEM-5, MEM-7, MEM-9, MEM-12; D-002, D-008, D-031): the Evictable
   # interface and the Broker over the compiled give-way table (config::kGiveWayOrder, read never retyped),
   # the order's pin (MEM-7: "The order is pinned by a test") and the broker's CPU test

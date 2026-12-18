@@ -1,12 +1,13 @@
-// metal/tests/arena_budget_test.cpp - the SSD-streaming arena's size rule (src/engine/arena_budget.h), on the sizes of
-// the Macs it was measured on.  No GPU: plain arithmetic.  Exit 0 = every check passed.
-#include "../src/engine/arena_budget.h"
+// runtime/mem/tests/mac_facts_test.cpp - the SSD-streaming arena's size rule (runtime/mem/platform/mac_facts.hpp,
+// moved out of the Metal tree's engine/arena_budget.h by 1.4 P3 item 17 / MU-5), on the sizes of the Macs it was
+// measured on.  No GPU, no Metal, no macOS: plain arithmetic, in the Linux ctest suite.  Exit 0 = every check passed.
+#include "platform/mac_facts.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <vector>
 
-using namespace strata::metal_engine;
+using namespace saguaro::mem;
 
 static int failures = 0;
 static void check(bool ok, const char* what, double got) {
