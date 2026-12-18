@@ -192,6 +192,7 @@ class LegacyDriver:
     them are wire-3 frames (map_line), so a consumer of either driver reads the same names."""
 
     HEARTBEAT_S = 10.0        # the request loop's heartbeat (EngineClient's cadence; ARCH 1.2)
+    ERR_DONE_S = 0.5          # how long the DONE an engine may print after an ERR may take (StrataEngine's)
     serves_ranks = False      # the engine admits none by rank: P5 item 4's ranks do not reach a legacy engine
 
     def __init__(self, proc, log=None, fatal_exit_s: float = 0.0):
@@ -366,8 +367,9 @@ class LegacyDriver:
             self.last_err = line[4:].strip()
         lines.put(None)
         with self._routes_lock:
-            for q in self._routes.values():
-                q.put(None)
+            routes = list(self._routes.values())      # (a snapshot: a request ending may pop one meanwhile)
+        for q in routes:
+            q.put(None)
         for q in slot_queues:
             q.put(None)
         if fatal:
@@ -380,8 +382,11 @@ class LegacyDriver:
                     pass
 
     def _route_rid(self, line: str) -> int:
-        """The rid a rid-tagged line rides (multi mode): the tagged line's first field, or RHB's rid= key;
-        0 for a line that carries none."""
+        """The rid a rid-tagged line rides (multi mode only - StrataEngine._route runs `if self.multi`, and
+        a solo line's first field is its token / figure, not a rid): the tagged line's first field, or
+        RHB's rid= key; 0 for a line that carries none."""
+        if not self.multi:
+            return 0
         f = line.split()
         if len(f) >= 2 and f[0] in ("T", "LP", "PP", "DONE", "ERR", "RESUME") and f[1].isdigit():
             return int(f[1])
@@ -481,6 +486,9 @@ class LegacyDriver:
         try:
             self.send(line)
         except EngineGone as e:
+            if rid is not None:
+                with self._routes_lock:
+                    self._routes.pop(rid, None)        # (the request never went: its queue is nobody's)
             raise LegacyDied(str(e)) from None
         return n
 
@@ -526,6 +534,12 @@ class LegacyDriver:
         started = False
         try:
             while True:
+                if self.ended and self._reader_done() and src.empty():
+                    # (the engine is gone, its end was heard, and nothing is left queued: a request that
+                    #  starts, or still waits, ends on it - the queues will never carry another event.  A
+                    #  queued event is still read first: the token before the end it came with.)
+                    raise LegacyDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})",
+                                     started=started)
                 try:
                     ev = src.get(timeout=self.HEARTBEAT_S)
                 except queue.Empty:
@@ -569,6 +583,7 @@ class LegacyDriver:
                     return
                 elif name == "err":
                     done = True
+                    self._done_after_err(src)      # (maya-ds4 / maya-mm3 end the request with a DONE after it)
                     raise EngineErr(fields.get("msg") or "the engine said ERR")
         finally:
             if rid is not None:
@@ -576,6 +591,32 @@ class LegacyDriver:
                     self._routes.pop(rid, None)
             if not done:
                 self._drain(src)
+
+    def _done_after_err(self, src=None) -> None:
+        """After an ERR: take the DONE the engine may print after it (maya-ds4 / maya-mm3 end the request
+        with one), so the next request does not read that stale DONE as its own end (it returned an empty
+        answer).  STAT / info events meanwhile are taken; the wait ends at another event, at the engine's
+        end or after ERR_DONE_S.  (StrataEngine._done_after_err, over the events.)"""
+        src = self.lines if src is None else src
+        end = time.monotonic() + self.ERR_DONE_S
+        while True:
+            try:
+                ev = src.get(timeout=max(0.01, end - time.monotonic()))
+            except queue.Empty:
+                return
+            if ev is None:
+                if src is self.lines:
+                    self.lines.put(None)        # (the engine is gone: the next reader hears it too)
+                return
+            name, fields = ev
+            if name == "done":
+                return
+            if name == "stat":
+                self.stat = fields
+            elif name == "info":
+                self.info.update(fields.get("entries") or {})
+            else:
+                return                          # (not this request's end: dropped, as before)
 
     def _drain(self, src) -> None:
         """The consumer stopped early (a cancel, a disconnect, an error): STOP the engine and drain to the
@@ -591,6 +632,8 @@ class LegacyDriver:
             try:
                 ev = src.get(timeout=5)
             except queue.Empty:
+                if self.ended and self._reader_done():
+                    break                       # (the engine is gone and its end was already heard: nothing to drain)
                 continue
             if ev is None:
                 if src is self.lines:
@@ -651,6 +694,11 @@ class LegacyDriver:
 
     def alive(self) -> bool:
         return not self.ended and self.proc.poll() is None
+
+    def _reader_done(self) -> bool:
+        """The stream's reader has ended (EOF processed): nothing more will arrive on the queues."""
+        reader = self.reader
+        return reader is not None and not reader.is_alive()
 
     def exit_code(self):
         try:

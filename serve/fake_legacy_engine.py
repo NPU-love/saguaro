@@ -88,6 +88,7 @@ def run_gen(line: str) -> None:
     stop.clear()
     if ERR and gens_done == 1:
         out(f"ERR {tag}the fake engine refuses this request")
+        out(f"DONE {tag}0 {len(ids)} 0.0 0.0 stop 0 0 0 0 0")   # (maya-ds4 / maya-mm3 end with a DONE after it)
         return
     out(f"PP {tag}0 {len(ids)} 0.5 0.0 new_read={len(ids)} read_ms=0.5")
     n = min(TOKENS, max_new)
@@ -98,6 +99,7 @@ def run_gen(line: str) -> None:
             return
         if ERR_AFTER and i >= ERR_AFTER:
             out(f"ERR {tag}the fake engine failed mid-answer")
+            out(f"DONE {tag}{emitted} {len(ids)} 1.0 2.0 stop 0 0 0 0 0")
             return
         out(f"T {tag}{1000 + 100 * (gens_done - 1) + 10 * rid + i}")
         emitted += 1
