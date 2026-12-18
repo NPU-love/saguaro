@@ -149,7 +149,8 @@ target_compile_definitions(strata_metal_kernels PRIVATE
 target_compile_options(strata_metal_kernels PRIVATE -Wno-c++11-narrowing)
 target_link_libraries(strata_metal_kernels PUBLIC strata_metal_host mtl_rt)
 
-add_executable(strata ${S}/program/generate.cpp ${S}/program/evict_conversations.cpp)
+add_executable(strata ${S}/program/generate.cpp ${S}/program/evict_conversations.cpp
+  ${S}/program/evict_experts.cpp ${S}/program/evict_ple_cache.cpp)   # p3-grow-path: the glue's Broker walks evict_registry()'s two evictables; the expert give-way's class was a pre-existing gap here (the CUDA / HIP build has always compiled it)
 # P3 (p3-engine-settings): --settings-file's reader (strata/core/settings_file.hpp) takes the top tree's
 # JSON reader (src/strata_fmt/sf_json.h) the way the engine takes Saguaro's shared hip_compat layer: the
 # include path crosses the trees ("strata_fmt/sf_json.h")
@@ -161,6 +162,9 @@ target_include_directories(strata PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/engine
 # p3-evict-conversations: the conversations' evictables read the compiled give-way table from the top
 # tree's include/ (the same crossing the CUDA / HIP build makes)
 target_include_directories(strata PRIVATE "${SAGUARO_ROOT}/../../include")
+# p3-grow-path: the glue reads the claim book from runtime/conv/include (runtime/mem/include reaches this
+# target through strata_gpu_metal's PUBLIC include dirs)
+target_include_directories(strata PRIVATE "${SAGUARO_ROOT}/../../runtime/conv/include")
 target_link_libraries(strata PRIVATE strata_metal_kernels strata_metal_host strata_metal_kernels)
 set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # Saguaro: the program's name, as the CUDA / HIP
                                                                 # build's (the target keeps Strata's)

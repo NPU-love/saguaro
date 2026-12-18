@@ -1296,7 +1296,8 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   target_include_directories(dflash2_attn_bench PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(dflash2_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
 
-  add_executable(strata src/program/generate.cpp src/program/evict_experts.cpp src/program/evict_conversations.cpp)
+  add_executable(strata src/program/generate.cpp src/program/evict_experts.cpp src/program/evict_conversations.cpp
+    src/program/evict_ple_cache.cpp)   # p3-grow-path: the glue's Broker walks evict_registry()'s two evictables (the PLE rows + the page cache)
   set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # the program's name (the target keeps its old one)
   strata_utf8_manifest(strata)
   target_include_directories(strata PRIVATE ${_strata_gpu_include_directories})
@@ -1313,6 +1314,10 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   # compiled give-way table's ids and recent_s from the top tree's include/ (the same crossing the table's
   # three runtime libraries make; Q19 pins every file that names the table directly)
   target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
+  # p3-grow-path: the glue (src/program/grow_path.hpp) reads the claim book from runtime/conv/include
+  # (saguaro/conv/claims.hpp; the same crossing the table's runtime libraries make above) - runtime/mem/include
+  # is directory-scoped at the top of this file (line 41)
+  target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/conv/include")
   target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec ${_strata_gpu_runtime_target})
   if(WIN32 AND SAGUARO_ENABLE_HIP)
     # 0.2.1.2: the ROCm math libraries live in <package>\rocm\bin, which is on PATH only when the launcher starts the engine; load them on first

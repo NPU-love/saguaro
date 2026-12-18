@@ -152,6 +152,8 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/program/idle_reclaim.hpp"
 #include "strata/program/vram_park_pick.hpp"   // q1-rc3-fixes: the admission's own slot gives way (one owner)
 #include "evict_conversations.hpp"   // p3-evict-conversations: MEM-7's ranks (1)/(3)/(6) for the conversations' evictables
+#include "evict_ple_cache.hpp"   // p3-evict-ple-pagecache: the PLE rows (rank 4) + the weight page cache (rank 2) as Evictables; evict_registry() hands them to the Broker
+#include "grow_path.hpp"   // p3-grow-path (PLAN steps 2-4): the glue - ClaimBook + Broker + the slot-fit decision, wired into slot_admit_fit / slot_grow_or_end
 #include "strata/program/eidle_park.hpp"
 #include "strata/program/split_rules.hpp"
 #include "strata/program/vram_live.hpp"
@@ -17870,8 +17872,13 @@ vs.d_skip_usage = gs.d_skip_usage;
         // routine floor, so the give's behaviour and its lines are exactly what they were.  Lazy: gv is empty when
         // the give path is off, and this is reached only from give_body / take_back, which run only when it is on.
         std::vector<std::unique_ptr<strata::program::ExpertVramEvictable>> gvev(gv_parts);
-        auto evictable = [&](size_t k) -> strata::program::ExpertVramEvictable& {
-            if (gvev[k] != nullptr) return *gvev[k];
+        // p3-grow-path: the seat's body split from its seat, so the Broker can be handed a SECOND seat of the
+        // same card sized for the admission's give - the working minimum 0 (paul-kv-giveway-164k: an admission
+        // or a decoding slot's grow gives the cache to its working minimum) - while the routine seat keeps
+        // give_floor exactly as it was.  Both seats move the same live cells (Give's lo/top, the residency
+        // mirror, the heat): the band's state is the shared truth, and the serve loop's thread uses one at a
+        // time (the Broker's walk and the routine give never run at once).
+        auto make_vram_evictable = [&](size_t k, int64_t staging) {
             Give& v = gv[k];
             const size_t kk = k;
             strata::program::VramPlumbing pl;
@@ -17899,9 +17906,13 @@ vs.d_skip_usage = gs.d_skip_usage;
             pl.guard_regions = [&guard_regions](const void* xc) {
                 return guard_regions ? guard_regions(xc) : std::vector<strata::core::GiveRegion>{};
             };
-            gvev[k] = std::make_unique<strata::program::ExpertVramEvictable>(
-                *v.cache, v.dev, give_floor, g.n_expert, v.lb, v.le, &host_res, &drive.d.usage, &v.prof,
+            return std::make_unique<strata::program::ExpertVramEvictable>(
+                *v.cache, v.dev, staging, g.n_expert, v.lb, v.le, &host_res, &drive.d.usage, &v.prof,
                 std::move(pl), &v.lo, &v.top, v.gpath);
+        };
+        auto evictable = [&](size_t k) -> strata::program::ExpertVramEvictable& {
+            if (gvev[k] != nullptr) return *gvev[k];
+            gvev[k] = make_vram_evictable(k, give_floor);
             return *gvev[k];
         };
         // card k's cache gives its budget at least `need` chunks (fewer when it is at its floor); the card is quiet.
@@ -18835,6 +18846,178 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             return s;
         };
+        // ---- p3-grow-path steps 2-4 (PLAN items 2-4): admission and growth run through the claim book and
+        // the give-way Broker (grow_path.hpp's glue; ref/ARCH-saguaro.md 5.3 + 5.4; SPEC MEM-5, MEM-6, MEM-7,
+        // SCHED-3, CTX-1, CTX-2; DECISIONS D-001, D-002).  One conversation claim book + the Broker over the
+        // compiled table config::kGiveWayOrder + the per-call decision, one instance beside the slots (the
+        // glue's own note: main() only calls it).  The claim's ConvId is the slot's (slot + 1: one conversation
+        // per slot at a time, a resume replaces its claim and charges the difference, kNoConv stays the
+        // Broker's "none"); the claim leaves with the slot's turn (slot_end) or with a park (the table's own
+        // release below, ram_reclaim / vram_reclaim).  pool_cells is the derived figure (REPORT-p3-grow-path
+        // section 9's open question 2): the per-card slot budgets' total in cells.  A wrong figure errs safe -
+        // too small: every step past the claim asks the Broker, which checks the free bytes first; too large:
+        // the fit's own backing check is the authority - and CB2 confirms it on cards.  The host target is
+        // open with it (the host's free figure has no engine API yet): the device targets below + the
+        // ram_reclaim loop (kept - the plan names only the drop loop and the expert-first give) cover the
+        // RAM-short admission as today.
+        const int64_t kv_cell_bytes =
+            (int64_t) (strata::core::qsa_kv_bytes_per_cell(g) * (uint64_t) std::max<int64_t>(0, g.n_qsa_layers()));
+        int64_t grow_pool_cells = 0;
+        if (eslots_on && kv_cell_bytes > 0) {
+            int64_t pool_bytes = 0;
+            for (size_t k = 0; k < bslot_ss.size(); ++k) {
+                uint64_t bt = 0, bf = 0;
+                strata::core::qsa_slot_budget(eslot_dev(k), bt, bf);
+                pool_bytes += (int64_t) bt;
+            }
+            grow_pool_cells = pool_bytes / kv_cell_bytes;
+        }
+        saguaro::conv::ClaimBook grow_claims(grow_pool_cells, std::max<int64_t>(1, kv_cell_bytes), "qfn");
+        // The Broker's free-bytes source: the card's slot budget's free - the engine's live figure.  The host
+        // answers 0 with the host target open above (the walk then gives through the host-side ranks only).
+        saguaro::mem::Broker grow_broker([](saguaro::mem::Where where, int dev) -> uint64_t {
+            if (where != saguaro::mem::Where::device) return 0;
+            uint64_t bt = 0, bf = 0;
+            strata::core::qsa_slot_budget(dev, bt, bf);
+            return bf;
+        });
+        strata::program::GrowPath grow_glue(grow_claims, grow_broker);
+        // The registered Evictables - the table's holders (MEM-7), in the table's order the Broker walks:
+        //  * rank 7 (expert_vram_cache), per card: the card's own ExpertVramEvictable as a SECOND seat sized
+        //    for the admission's give - the working minimum 0 (paul-kv-giveway-164k); the routine seat keeps
+        //    give_floor, untouched (make_vram_evictable above).
+        //  * ranks 2/4 (page_cache, ple_rows): evict_registry()'s - inert until the load region sets their
+        //    figures (p3-evict-ple-pagecache's own note); the walk skips a holder that answers 0.
+        //  * ranks 1/3/6 (saved_ram_copies, idle_vram_old, idle_vram_recent): the conversations' bytes through
+        //    the hooks below - the tested park/eviction mechanisms behind the table's face (Q7: the idle
+        //    conversations' VRAM now gives way BEFORE any expert does - D-002's order, the report says so).
+        //  * rank 5 (expert_ram_tier): no live ExpertRamEvictable is built in this tree (the class exists,
+        //    evict_experts.hpp); the walk skips the rank - recorded for CB2, not invented here.
+        // Pure bookkeeping + the existing mechanisms; no new lock, and the Broker is called from the serve
+        // loop's thread only (its own threading rule, ARCH 2.1/5.3).
+        std::vector<std::unique_ptr<strata::program::ExpertVramEvictable>> grow_gvev(gv_parts);
+        if (give_on)
+            for (size_t k = 0; k < gv.size() && k < gv_parts; ++k)
+                grow_gvev[k] = make_vram_evictable(k, 0);
+        for (size_t k = 0; k < grow_gvev.size(); ++k)
+            if (grow_gvev[k]) grow_broker.add(grow_gvev[k].get());
+        strata::program::evict_registry().add_to(grow_broker);
+        // The conversations' hooks.  conv_park (assigned where persist_slot exists, below) parks the coldest
+        // conversation of one bucket of one card through the park path (the write-before-drop rule, LIFE-11;
+        // the return-after-give note, D-027; the BIDLE line) and returns the bytes the card's budget got.
+        // grow_quiet (assigned where pipe_inflight exists): the cards are quiet - a window or read in flight
+        // parks nothing, exactly as vram_reclaim's guard.  grow_park_skip: the admission's exclusions (its
+        // slot, the keep slot - P125v), set around the Broker's walk.  conv_cands is the busy/holds/t0/
+        // turn_end face vram_reclaim already builds, with the admission's exclusions added.
+        std::function<size_t(size_t, strata::program::IdleStep)> conv_park;
+        std::function<bool()> grow_quiet;
+        std::vector<int> grow_park_skip;
+        auto conv_cands = [&](size_t k) {
+            std::vector<strata::program::ConvCand> cc(bs.size());
+            for (int b = 0; b < (int) bs.size(); ++b) {
+                const BSlot& sl = bs[(size_t) b];
+                cc[(size_t) b].slot = b;
+                cc[(size_t) b].busy = sl.active || sl.reading || sl.partial ||
+                                      (slot_waits && slot_waits(b)) || b == admit_slot || b == adm_fill ||
+                                      std::find(grow_park_skip.begin(), grow_park_skip.end(), b) !=
+                                          grow_park_skip.end();
+                cc[(size_t) b].holds = k < bslot_ss.size() && bslot_ss[k][(size_t) b]->slot_cells > 1;
+                cc[(size_t) b].t0 = std::chrono::duration<double>(sl.t0.time_since_epoch()).count();
+                cc[(size_t) b].turn_end = idle_vram.turn_end(b);   // (0.0: never ended a turn - fall back to t0)
+                if (cc[(size_t) b].turn_end == 0.0) cc[(size_t) b].turn_end = cc[(size_t) b].t0;
+            }
+            return cc;
+        };
+        // One idle-VRAM evictable per recent_s bucket (MEM-7 ranks 3/6, the split idle_step gives): the
+        // releasable is the bucket's held bytes on the card now; the release parks the bucket's coldest
+        // (D-002) through conv_park, looping until the ask is served or the bucket is empty.  The exact
+        // per-bucket recency split of the park order and the byte accounting are CB2's G3 resume arm's check
+        // (REPORT-p3-grow-path section 9's open question 3); the pick itself is the tested coldest-first.
+        auto conv_vram_evictable = [&](strata::program::IdleStep step) {
+            return std::make_unique<strata::program::HookEvictable>(
+                saguaro::mem::Owner::kv,
+                step == strata::program::IdleStep::Old ? strata::program::IdleVram::rank_old()
+                                                       : strata::program::IdleVram::rank_recent(),
+                1.0,
+                [&, step](saguaro::mem::Where where, int dev) -> size_t {
+                    if (where != saguaro::mem::Where::device) return 0;
+                    for (size_t k = 0; k < bslot_ss.size(); ++k) {
+                        if (eslot_dev(k) != dev) continue;
+                        const std::vector<strata::program::ConvCand> cc = conv_cands(k);
+                        const double now_s = park_clock();
+                        size_t n = 0;
+                        for (const strata::program::ConvCand& c : cc) {
+                            if (!strata::program::conv_releasable(c)) continue;
+                            if (strata::program::idle_step(c, now_s) != step) continue;
+                            n += strata::core::session_slot_backed(*bslot_ss[k][(size_t) c.slot]);
+                        }
+                        return n;
+                    }
+                    return 0;
+                },
+                [&, step](saguaro::mem::Where where, int dev, size_t want,
+                          saguaro::mem::QuietPoint) -> size_t {
+                    if (where != saguaro::mem::Where::device || !conv_park) return 0;
+                    for (size_t k = 0; k < bslot_ss.size(); ++k) {
+                        if (eslot_dev(k) != dev) continue;
+                        size_t got = 0;
+                        while (got < want) {
+                            const size_t g = conv_park(k, step);
+                            if (g == 0) break;
+                            got += g;
+                        }
+                        return got;
+                    }
+                    return 0;
+                });
+        };
+        std::vector<std::unique_ptr<strata::program::HookEvictable>> grow_conev;
+        grow_conev.push_back(conv_vram_evictable(strata::program::IdleStep::Old));
+        grow_conev.push_back(conv_vram_evictable(strata::program::IdleStep::Recent));
+        // Rank 1 (saved_ram_copies): the RAM copies whose disk copy is clean - SavedRamCopies::pick's
+        // coldest-clean order (the cache's evict_oldest would not do), the unsaved ones written first
+        // (LIFE-11, the flush) and dropped through the cache's own eviction.  The host's bytes: the device
+        // answers 0 (the rank is host RAM).
+        grow_conev.push_back(std::make_unique<strata::program::HookEvictable>(
+            saguaro::mem::Owner::kv, strata::program::SavedRamCopies::rank(), 1.0,
+            [&](saguaro::mem::Where where, int) -> size_t {
+                if (where == saguaro::mem::Where::device) return 0;
+                std::vector<strata::program::RamCopyRec> recs;
+                recs.reserve(conversations.size());
+                const double now_s = park_clock();
+                for (const strata::core::ConversationCache::Info& e : conversations.list())
+                    recs.push_back({e.serial, e.bytes, e.tokens, e.parked_at > 0.0 ? now_s - e.parked_at : 0.0,
+                                    e.on_disk, e.keep});
+                return strata::program::SavedRamCopies::releasable(recs);
+            },
+            [&](saguaro::mem::Where where, int, size_t want, saguaro::mem::QuietPoint) -> size_t {
+                if (where == saguaro::mem::Where::device) return 0;
+                size_t got = 0;
+                bool flushed = false;
+                while (got < want && conversations.size() > 0) {
+                    const size_t bytes0 = conversations.bytes();
+                    std::vector<strata::program::RamCopyRec> recs;
+                    recs.reserve(conversations.size());
+                    const double now_s = park_clock();
+                    for (const strata::core::ConversationCache::Info& e : conversations.list())
+                        recs.push_back({e.serial, e.bytes, e.tokens, e.parked_at > 0.0 ? now_s - e.parked_at : 0.0,
+                                        e.on_disk, e.keep});
+                    const long serial = strata::program::SavedRamCopies::pick(recs);
+                    bool dropped = false;
+                    if (serial >= 0) {
+                        dropped = conversations.drop((uint64_t) serial);   // (clean: its file is written)
+                    } else {
+                        if (!flushed && sdir) { sdir->flush(); flushed = true; }   // (LIFE-11: write first)
+                        dropped = conversations.evict_oldest();
+                    }
+                    if (!dropped) break;
+                    const size_t freed = bytes0 > conversations.bytes() ? bytes0 - conversations.bytes() : 0;
+                    if (freed == 0) break;   // (nothing came back: the ask is not served here)
+                    got += freed;
+                }
+                return got;
+            }));
+        for (const auto& e : grow_conev) grow_broker.add(e.get());
         auto slot_admit_fit = [&](int b, int64_t upto, std::string& e, int keep = -1) -> bool {
             BatchStallPhase _stp(stall_watch, "admission's slot fit");   // PLAN-no-hard-stalls: phase marker
             if (!efit_on) return true;   // (P124e: elastic VRAM ring OR elastic host copies - the slots' memory follows
@@ -18846,49 +19029,73 @@ vs.d_skip_usage = gs.d_skip_usage;
             // PLAN-slot-takeover-stall (a): the cards' gives in parallel before the serial fit (SAGUARO_SLOT_TAKEOVER):
             // the fit that follows then finds the budget fed and gives nothing (or only what a card still lacks).
             if (slot_takeover_on) give_parallel(b, upto + 1);
-            // paul-kv-giveway-164k: an admission gives the expert cache down to its working minimum (floor 0) - the
-            // conversation's K/V wins over the cache (RULE-context-wins-over-caches); evicted experts compute from
-            // the RAM tier, slower, never refused.  The routine floor (give_floor) is what left Paul's 164K read
-            // with "the slot budget has no room" on a 24 GB card.
+            // p3-grow-path step 2 (PLAN item 2): the admission runs through the claim book and the give-way
+            // Broker.  The conversation is claimed (MEM-6: min(max_context, prompt + min(max_new,
+            // answer_reserve))), then the Broker is grown for the claim's bytes per card - it walks free ->
+            // the compiled table's ranks 1..7 (MEM-7, D-002) through the registered Evictables (the
+            // conversations' ranks 1/3/6, the PLE rows + page cache 2/4, the expert VRAM cache 7 down to the
+            // working minimum - paul-kv-giveway-164k: an admission gives the cache to its working minimum,
+            // RULE-context-wins-over-caches).  Q7: this is today's order REVERSED - the idle conversations'
+            // VRAM gives way before any expert does (D-002); the report says so.  The drop loop this replaces
+            // parked the idle slots' conversations itself; the table's ranks (3) idle_vram_old and (6)
+            // idle_vram_recent now do it, in the table's order, through the same park path (conv_park).  The
+            // ask per card is the claim's bytes minus the bytes the slot already holds backed on it (the fit
+            // trims what the new conversation does not need); a card whose ring already covers the claim is
+            // not asked.
+            const saguaro::conv::ConvId ckey = (saguaro::conv::ConvId) b + 1;   // (kNoConv stays the Broker's "none")
+            grow_claims.admit(ckey, upto, o.max_new, o.max_context);   // (books the claim; GrowPath::admit below
+                                                                        //  re-admits idempotently - the delta is 0)
+            const saguaro::conv::Cells claim = grow_claims.claim_of(ckey);
+            std::vector<strata::program::GrowTarget> grow_targets;
+            for (size_t k = 0; k < bslot_ss.size(); ++k) {
+                strata::core::SessionState& u = *bslot_ss[k][(size_t) b];
+                const int64_t want = std::max<int64_t>(
+                    (int64_t) claim * std::max<int64_t>(1, kv_cell_bytes) -
+                        (int64_t) strata::core::session_slot_backed(u), 0);
+                if (want > 0) grow_targets.push_back({saguaro::mem::Where::device, eslot_dev(k), (size_t) want});
+            }
+            grow_park_skip.clear();
+            grow_park_skip.push_back(b);
+            if (keep >= 0) grow_park_skip.push_back(keep);   // (P125v: the keep slot's conversation is not parked)
+            const strata::program::GrowDecision gd =
+                grow_glue.admit(ckey, upto, o.max_new, o.max_context, grow_targets);
+            grow_park_skip.clear();
+            // p3-grow-path step 4 (PLAN item 4): the claim per admission, on the engine's own lines - the
+            // book's view beside the Broker's mem.give line per give (both on stderr, the house logger's
+            // shape; no Monitor change: the server's /metrics folds the engine's INFO lines, and this is a
+            // diagnostic like every other elastic-slots line).
+            std::fprintf(stderr, "saguaro batch: slot %d's conversation claimed %lld cells of context (%lld cells "
+                                 "charged of %lld pool cells, %lld free; family \"%s\", reserve %lld cells, %lld "
+                                 "bytes/cell)\n",
+                         b, (long long) claim, (long long) grow_claims.charged_cells(),
+                         (long long) grow_claims.pool_cells(), (long long) grow_claims.free_cells(),
+                         grow_claims.family().c_str(), (long long) grow_claims.reserve(),
+                         (long long) std::max<int64_t>(1, kv_cell_bytes));
+            // kWaitMemory / kWaitVision (needs_pause / wait_vision): the table is exhausted, or an in-flight
+            // vision loan holds the rest (MEM-5's exception) - say BWAIT once (the server's heartbeat carries
+            // the reason) and run the fit as the fallback: the interim retry until p3-pause-engine adds the
+            // pause (REPORT-p3-grow-path section 9.1), so the admission is never worse off than today.  The
+            // fit's own give to the working minimum stays as the interim's safety net - the Broker's releases
+            // fed the budget, so its give is a no-op when the table served the ask.  kAtMaxContext cannot
+            // land here (GrowPath::admit maps only the Broker's outcomes); a claim at max_context ends
+            // `length` through the verdict's own check (CTX-2).
+            if (gd != strata::program::GrowDecision::kBacked && !bs[(size_t) b].bwait_mem) {
+                strata::platform::protocol_printf("BWAIT %d %s\n", b,
+                    gd == strata::program::GrowDecision::kWaitVision ? "vision" : "memory");
+                bs[(size_t) b].bwait_mem = true;
+            }
             bool ok = slot_fit(b, upto + 1, true, all_quiet, 0) == 0;
-            for (int pass = 0; !ok && pass < 2; ++pass)
-                for (int j = 0; !ok && j < (int) bs.size(); ++j) {
-                    BSlot& sj = bs[(size_t) j];
-                    bool big = false;
-                    for (const auto& v : bslot_ss)
-                        big = big || v[(size_t) j]->slot_cells > 1 ||
-                              strata::core::session_host_backed_cells(*v[(size_t) j]) > ehost_step;
-                    // P125v: `keep` is the idle slot this admission's prompt continues from: room for the new slot
-                    // must not be made by dropping the conversation the read is about to copy from it
-                    if (j == b || j == admit_slot || j == keep || sj.active || sj.reading ||
-                        sj.partial != (pass == 1) || !big) continue;
-                    if (slot_drop_save) slot_drop_save(j, "it gives its memory to another slot");
-                    for (size_t k = 0; k < bslot_ss.size(); ++k) {
-                        strata::core::SessionState& u = *bslot_ss[k][(size_t) j];
-                        if (u.slot_cells < 0 && !strata::core::session_host_elastic(u)) continue;
-                        const strata::core::OnDevice on_k(eslot_dev(k));
-                        (void) strata::core::session_slot_fit(u, 1, true);
-                        strata::core::session_zero(u, g, nullptr, nullptr);   // its K/V map named the slots given back
-                        if (strata::core::device_sync() != cudaSuccess) { e = "elastic slots: device sync failed"; return false; }
-                    }
-                    // p3-evict-conversations: this slot's conversation's VRAM gave way here (its memory went to the
-                    // admitting slot; the conversation itself is dropped - saved to --session-dir first when there is
-                    // one, the write-before-drop rule, LIFE-11).  MEM-7's counter ties a return of it back to this
-                    // give by the conversation's tokens (D-027).
-                    return_after_give.note_give(strata::program::conv_key(sj.ids), park_clock());
-                    std::fprintf(stderr, "saguaro batch: elastic slots: slot %d gives its memory to slot %d and drops the "
-                                         "%zu tokens it kept%s\n", j, b, sj.ids.size(), sj.partial ? " (a parked read)" : "");
-                    sj.cached = false;
-                    sj.partial = false;
-                    ok = slot_fit(b, upto + 1, true, all_quiet, 0) == 0;
-                }
-            // PLAN-solo-loop-removal step 1: back the slot before a memory refusal ends the admission.  The drop loop
-            // above rests the idle slots; when RAM is what is short the conversation cache gives its oldest too (a
-            // parked one is written to --session-dir first), and the expert cache's relief ran inside the fit.  The
-            // admission's own run flags are not "someone else in flight" - the card is drained here - so the
-            // reclamation fires on the direct path too, as it always did on the copy_to_slot path.  Each pass gives
-            // something back, so the loop ends; ram_reclaim returns 2 while a share is live, reads are held at a piece
-            // boundary or a window is in flight, and nothing is taken then.
+            if (ok) bs[(size_t) b].bwait_mem = false;   // (the wait is served)
+            // (the drop loop is gone - p3-grow-path step 2: the table's ranks (3)/(6) park the idle slots'
+            //  conversations in the Broker's walk above, through the same park path, in the table's order.)
+            // PLAN-solo-loop-removal step 1: back the slot before a memory refusal ends the admission.  The
+            // table's walk above parks the idle slots' conversations; when RAM is what is short the
+            // conversation cache gives its oldest too (a parked one is written to --session-dir first), and
+            // the expert cache's relief ran inside the fit.  The admission's own run flags are not "someone
+            // else in flight" - the card is drained here - so the reclamation fires on the direct path too, as
+            // it always did on the copy_to_slot path.  Each pass gives something back, so the loop ends;
+            // ram_reclaim returns 2 while a share is live, reads are held at a piece boundary or a window is
+            // in flight, and nothing is taken then.
             while (!ok && strata::core::qsa_host_pin_failed() && ram_reclaim) {
                 const int q = ram_reclaim(b, true);
                 if (q != 0) break;
@@ -18951,6 +19158,10 @@ vs.d_skip_usage = gs.d_skip_usage;
             // idle_vram_old / idle_vram_recent: a turn that ended more than config::kRecentS ago is the old one).
             // Every ending notes it, kept slot or not: a kept slot's conversation is the cache's next candidate.
             idle_vram.note_turn_end(b, park_clock());
+            // p3-grow-path: the slot's claim leaves with the slot's turn - a kept slot's conversation is the
+            // cache's next candidate and re-admits (re-claims) when it resumes; a dropped one's claim goes with
+            // it.  Idempotent - a slot the claim book does not hold is a no-op.
+            grow_claims.release((saguaro::conv::ConvId) b + 1);
             if (sl.lane) {
                 const strata::program::fast_lane::ReadEnd e = strata::program::fast_lane::read_end(fin);
                 if (sl.lane_ctl) {
@@ -18996,6 +19207,28 @@ vs.d_skip_usage = gs.d_skip_usage;
                 backed = backed && (u.slot_cells < 0 || need <= u.slot_cells) && (hc < 0 || need <= hc);
             }
             if (backed) return 0;
+            // p3-grow-path step 3 (PLAN item 3; ARCH 5.4): the step boundary's growth check runs through the
+            // claim book and the Broker - a growth inside the claim always succeeds (MEM-6: the glue answers
+            // kBacked without a call), and past the claim the SAME table walk the admission ran (ranks 1..7,
+            // MEM-7, D-002) grows the bytes the claim needs on the card that is short.  The claim key is the
+            // slot's, as at admission; a slot the book does not hold (admitted outside the wiring) keeps the
+            // fit alone.  The decision only SHARPENS the wait's reason below - an in-flight vision loan is
+            // MEM-5's one named exception, the sharper wait - and kAtMaxContext is not decided here: `length`
+            // is the verdict's own end (CTX-2: the only end), and it stays there.  The fit below then backs
+            // the slot exactly as it always did (the Broker's releases fed the budget, so the fit's own give
+            // is a no-op when the table served the ask).
+            bool vision_hold = false;
+            if (grow_claims.admitted((saguaro::conv::ConvId) b + 1)) {
+                for (size_t k = 0; k < bslot_ss.size(); ++k) {
+                    const strata::core::SessionState& u = *bslot_ss[k][(size_t) b];
+                    const int64_t hc = strata::core::session_host_backed_cells(u);
+                    if (!((u.slot_cells >= 0 && need > u.slot_cells) || (hc >= 0 && need > hc))) continue;
+                    const strata::program::GrowDecision gd = grow_glue.grow(
+                        (saguaro::conv::ConvId) b + 1, bs[(size_t) b].p, saguaro::mem::Where::device, eslot_dev(k));
+                    if (gd == strata::program::GrowDecision::kWaitVision) vision_hold = true;
+                    break;   // (the first short stage asks; the fit that follows is the authority on backing)
+                }
+            }
             // paul-kv-giveway-164k: a decoding slot's grow gives the expert cache to its working minimum too - an
             // answer in flight is never ended `length` while a cache can still give way (RULE-context-wins-over-caches)
             int r = slot_fit(b, need, false, quiet, 0);
@@ -19032,7 +19265,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // max_context alone (CTX-2: the verdict's own end, pm_verdict / fl_verdict) - never for memory.  The
             // pause that ends the wait for good (a lower-rank pause, the deadlock break) is p3-pause-engine's.
             if (!sl.bwait_mem) {
-                strata::platform::protocol_printf("BWAIT %d memory\n", b);
+                strata::platform::protocol_printf("BWAIT %d %s\n", b, vision_hold ? "vision" : "memory");
                 sl.bwait_mem = true;
             }
             const bool ram = strata::core::qsa_host_pin_failed();
@@ -19492,6 +19725,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             return adapt_run.th.joinable();
         };
         xc_busy = pipe_inflight;
+        // p3-grow-path: the conversations' evictables park only on quiet cards (exactly vram_reclaim's guard) -
+        // a window or read in flight parks nothing.  Wired here, once pipe_inflight exists.
+        grow_quiet = [&] { return !pipe_inflight(); };
         // PLAN-no-hard-stalls step 2: the stall detector's "slots were decoding" - a slot active, or a pipelined group
         // in flight.  Wired here, once the slots and the groups exist; before this the watch treats the engine as idle.
         stall_watch.decoding = [&] {
@@ -21142,6 +21378,65 @@ vs.d_skip_usage = gs.d_skip_usage;
         size_t cy_held_n = 0;                // reads held at a piece boundary (cy_held, below)
         bool cy_yielded = false;             // the last run of reads ended by yielding
         int cy_served = 0;                   // old-way lines served since the held reads last went on
+        // p3-grow-path: conv_park - the Broker's release action for the conversations' ranks (3) idle_vram_old
+        // and (6) idle_vram_recent: park the coldest releasable conversation of ONE bucket of ONE card through
+        // the park path vram_reclaim already runs (the write-before-drop rule, LIFE-11 - persist_slot first;
+        // the ring, follow pools and backing down to one cell, session_slot_fit / session_zero across the
+        // stages; the return-after-give note, D-027; BIDLE; the settle), and answer the bytes the card's slot
+        // budget ACTUALLY got back (the chunks' delta x the granularity - not an estimate).  The parked
+        // conversation's claim leaves with it (it resumes from the host tier / disk, re-admitted and re-claimed
+        // then).  0: nothing to park (a card in flight - exactly vram_reclaim's guard - or the bucket is
+        // empty); the Broker's walk moves on to the next rank.
+        conv_park = [&](size_t k, strata::program::IdleStep step) -> size_t {
+            if (k >= bslot_ss.size()) return 0;
+            if (!grow_quiet || !grow_quiet()) return 0;
+            if (conc_serving || in_prompt_read || adm_active || share_live || cy_held_n > 0) return 0;
+            const std::vector<strata::program::ConvCand> cc = conv_cands(k);
+            const double now_s = park_clock();
+            int j = -1;
+            double coldest = 0.0;
+            for (const strata::program::ConvCand& c : cc) {
+                if (!strata::program::conv_releasable(c)) continue;
+                if (strata::program::idle_step(c, now_s) != step) continue;
+                if (j < 0 || c.t0 < coldest) { j = c.slot; coldest = c.t0; }   // (D-002: the coldest first)
+            }
+            if (j < 0) return 0;
+            BSlot& sj = bs[(size_t) j];
+            if (sj.cached) (void) persist_slot(j, false, {}, false, "it gives its VRAM to the give-way table", true);
+            const int dev = eslot_dev(k);
+            const double pinned0 = (double) strata::core::qsa_kv_host_bytes() / 1073741824.0;
+            int64_t fr0 = 0, made0 = 0;
+            strata::core::qsa_slot_budget_chunks(dev, &fr0, &made0);
+            for (size_t q = 0; q < bslot_ss.size(); ++q) {
+                strata::core::SessionState& u = *bslot_ss[q][(size_t) j];
+                if (u.slot_cells < 0) continue;   // host copies only: nothing on this card to park
+                const strata::core::OnDevice on_q(eslot_dev(q));
+                (void) strata::core::session_slot_fit(u, 1, true);
+                strata::core::session_zero(u, g, nullptr, nullptr);   // its K/V map named the page slots given back
+                if (strata::core::device_sync() != cudaSuccess) break;
+            }
+            int64_t fr1 = 0, made1 = 0;
+            strata::core::qsa_slot_budget_chunks(dev, &fr1, &made1);
+            const size_t freed = fr1 > fr0 ? (size_t) (fr1 - fr0) * (size_t) strata::core::vmm_granularity(dev) : 0;
+            // p3-evict-conversations: the conversation's VRAM gave way here through the table (MEM-7's
+            // counter ties a return of it back to this give by the conversation's tokens, D-027).
+            return_after_give.note_give(strata::program::conv_key(sj.ids), park_clock());
+            grow_claims.release((saguaro::conv::ConvId) j + 1);
+            sj.cached = false;
+            if (ckpt_pool.on())
+                for (ConvCheckpoint& c : sj.checks) ckpt_pool.give(std::move(c));
+            sj.checks.clear();
+            std::fprintf(stderr, "saguaro batch: the give-way table asked for room: idle slot %d parks its %zu tokens "
+                                 "(%s) - its K/V window, follow pools and backing give way to the host tier (%.2f -> "
+                                 "%.2f GiB pinned for K/V); it resumes from there, nothing lost\n",
+                         j, sj.ids.size(), step == strata::program::IdleStep::Old ? "rank (3) idle_vram_old" : "rank (6) idle_vram_recent",
+                         pinned0, (double) strata::core::qsa_kv_host_bytes() / 1073741824.0);
+            strata::platform::protocol_printf("BIDLE %d\n", j);   // (the server: the slot holds nothing now)
+            // q1-rc3-fixes: settle only - may_give would hand the freed chunks straight back to the expert
+            // cache before the caller's fit retries (elastic_idle's take_back)
+            for (size_t q = 0; q < bslot_ss.size(); ++q) elastic_idle(q, false, -1);
+            return freed;
+        };
         // (in_mu held) the line waiting first is a text request the old way (not a picture: the position table stays);
         // review 4b: a pending lend / reclaim pre-empts a piece of held read too - the reads stop at their next piece
         // boundary and the step runs there, exactly like a text request the old way waiting first (VLEND / VRECLAIM are
@@ -24918,6 +25213,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // LIFE-11).  MEM-7's counter ties a return of it back to this give by the conversation's tokens
                 // (D-027), within 2 x recent_s (config::kRecentS).
                 return_after_give.note_give(strata::program::conv_key(sj.ids), park_clock());
+                // p3-grow-path: the parked conversation's claim leaves with it (it resumes re-admitted and
+                // re-claimed, from the host tier / disk).  Idempotent - a slot the book does not hold is a no-op.
+                grow_claims.release((saguaro::conv::ConvId) j + 1);
                 sj.cached = false;
                 if (ckpt_pool.on())
                     for (ConvCheckpoint& c : sj.checks) ckpt_pool.give(std::move(c));
@@ -25013,6 +25311,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             // rule, LIFE-11; the release parks the window through the park path, LIFE-10).  MEM-7's counter ties a
             // return of it back to this give by the conversation's tokens (D-027), within 2 x recent_s.
             return_after_give.note_give(strata::program::conv_key(sj.ids), park_clock());
+            // p3-grow-path: the parked conversation's claim leaves with it (it resumes re-admitted and
+            // re-claimed, from the host tier / disk).  Idempotent - a slot the book does not hold is a no-op.
+            grow_claims.release((saguaro::conv::ConvId) j + 1);
             sj.cached = false;
             if (ckpt_pool.on())
                 for (ConvCheckpoint& c : sj.checks) ckpt_pool.give(std::move(c));
