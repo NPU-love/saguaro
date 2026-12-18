@@ -720,11 +720,17 @@ inline BenchResult run_bench(const Options& opts, std::string& err) {
 
 #if defined(SAGUARO_EXEC_NCCL)
     // The groups whose workers start() detached on a failure path (a rank stuck inside ncclCommInitRank
-    // touches the group - id, raw[], op - and the backend when it returns).  Both are leaked for the
-    // process's lifetime instead of freed under them (REVIEW-RESULT F1's use-after-free); the bench has at
-    // most n*(n-1)/2 pairs, so the leak is bounded and intentional.
-    std::vector<std::unique_ptr<NcclGroup>> leaked_groups;
-    std::vector<std::shared_ptr<Backend>> leaked_backends;
+    // touches the group - id, raw[], op - and the backend when it returns).  The keep-alive vectors are
+    // heap-allocated and NEVER deleted: it must outlive this function's return, because a detached worker
+    // may still be running when run_bench returns (it is stuck past the 60 s deadline; the later pairs'
+    // measurement does not synchronise with it) - and ~NcclGroup's shutdown() cannot wait for a detached
+    // worker (it joins only joinable threads).  A function-local static would not do either: its destructor
+    // runs at exit, while detached workers may still be running then too.  The raw pointers are locals with
+    // trivial destructors; the pointees are freed by nothing.  The leak is bounded and intentional (at most
+    // n*(n-1)/2 pairs).  REVIEW-RESULT N1: as run_bench locals these vectors were destroyed at its return,
+    // freeing the group and the backend under a detached worker - F1's use-after-free with a larger window.
+    auto* leaked_groups = new std::vector<std::unique_ptr<NcclGroup>>();
+    auto* leaked_backends = new std::vector<std::shared_ptr<Backend>>();
 #endif
 
     const size_t chunk = 8ull << 20;   // the bounce ring's default slot (CommConfig's; MM3's staging shape)
@@ -764,9 +770,10 @@ inline BenchResult run_bench(const Options& opts, std::string& err) {
                 if (group->workers_detached) {
                     // The old group.reset() here freed the group under the detached workers (REVIEW-RESULT
                     // F1); the pair is measured without its nccl rows either way, but the group and the
-                    // backend stay alive for the workers that may still be inside ncclCommInitRank.
-                    leaked_groups.push_back(std::move(group));
-                    leaked_backends.push_back(backend);
+                    // backend stay alive for the workers that may still be inside ncclCommInitRank - in the
+                    // never-freed keep-alive vectors above, so they outlive run_bench's return too (N1).
+                    leaked_groups->push_back(std::move(group));
+                    leaked_backends->push_back(backend);
                 } else {
                     group.reset();
                 }
