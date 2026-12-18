@@ -19,7 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))
 import setup as S  # noqa: E402
-import strata_pack  # noqa: E402
+
+# strata_pack pulls in canonical_xcheck, which reads ref/load.py - and ref/ is upstream Project Maya's own
+# reference tree, OPTIONAL in a checkout (not tracked here): without it the pack-verify class skips with a
+# reason instead of erroring at import; the shard checks above need neither ref/ nor a model
+HAVE_REF_LOAD = (ROOT / "ref" / "load.py").is_file()
+if HAVE_REF_LOAD:
+    import strata_pack  # noqa: E402
 
 
 class Stop(Exception):
@@ -80,6 +86,9 @@ class ShardCheck(unittest.TestCase):
         self.assertIn("m-00001-of-00002.gguf is not a whole GGUF shard", str(cm.exception))
 
 
+@unittest.skipUnless(HAVE_REF_LOAD,
+                     "ref/load.py (the optional Project Maya reference tree) is absent - strata_pack's verify "
+                     "path reads canonical_xcheck, which imports it")
 class PackVerifyHash(unittest.TestCase):
     """verify over a manifest with no tensor entries: the only check left is the source hash."""
 

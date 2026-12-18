@@ -41,6 +41,7 @@ PREFIX_ROUTES = {
     ("GET", "/fonts/"): "/fonts/{name}",
     ("GET", "/web/"): "/web/{name}",
     ("POST", "/api/conversations/"): "/api/conversations/{id}/priority",   # (and endswith "/priority")
+    ("POST", "/slots/"): "/slots/{id}",                                     # (id 0|auto, ?action=save|restore)
 }
 
 # the table rows of docs/USING.md: | GET | `/path` | ... |  (a header or separator row never matches)
