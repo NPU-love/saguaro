@@ -12,8 +12,12 @@
 # under its --out folder (default scratch/layer-pause) and nothing of the live box's config, log or
 # sessions is touched (its config is only read).  SAGUARO_LAYER_PAUSE=1 and SAGUARO_PRIORITY_IDLE_S=0
 # (P125j's defaults) are exported for the server it starts.  Then:
-#   phase L: a fresh ~60K-token prompt asked at "low" priority (temperature 0, 64 tokens); at CUTS random
-#            read positions a short NORMAL request runs through and cuts the read.  Per cut: the engine must
+#   phase L: a fresh TOKENS-token prompt (60K by default; sized with the server's own tokenizer, POST
+#            /api/tokens - the ~4 chars a token guess alone was ~20 % short: 48,061 for 60,000) asked at "low"
+#            priority (temperature 0, 64 tokens); at CUTS random read positions INSIDE the read (between a
+#            quarter of the prompt and two chunks before its end, ascending - a cut drawn past the last chunk
+#            lands after the read finished and tests nothing) a short NORMAL request runs through and cuts the
+#            read.  Per cut: the engine must
 #            log "the read paused at chunk" (a between-LAYERS pause, not the old chunk-end stop), the server
 #            line must name it ("inside chunk c at layer l"), the normal request's first token must land
 #            within FIRST_TOKEN_S seconds (1 by default - the whole point of P125j), and the low read must
@@ -26,6 +30,10 @@
 #            prompt (nothing read twice) and the last leg ends at reused + read = the prompt.
 #   phase C: the SAME prompt asked uninterrupted on a fresh engine (the server restarts with an empty
 #            session dir): the control answer.
+# REQUIRE_LAYER=0 drops the "between layers" requirement (the rest stands): a --batch engine that reads prompts
+# INTO their slots (SAGUARO_SLOT_ADMIT, on by default since v1.3.6: "prompts are read into their slots") stops a
+# cut read at its next CHUNK end and keeps it there (SPEC LIFE-5) - that path has no layer pause, so with it the
+# between-layers check cannot pass (the script says so when it sees that line).
 # PASS: every cut resumed with M > 0, at least one cut landed between layers, the TTFT of a cut's normal
 # request was within FIRST_TOKEN_S, the reads summed to the prompt, and phase L's answer equals phase C's
 # (64 tokens, temperature 0 - an uninterrupted read's answer to the same prompt).  No benchmarks, nothing
@@ -49,6 +57,8 @@ TOKENS=${TOKENS:-60000}
 CUTS=${CUTS:-2}                       # random cut moments; each is one short normal request
 FIRST_TOKEN_S=${FIRST_TOKEN_S:-1.0}   # the plan's bound: the cut normal request's first token within 1 s
 READ_TOL=${READ_TOL:-1024}            # tokens of slack in the "sum of reads = the prompt" check
+CHUNK=${CHUNK:-4096}                  # the read's chunk: no cut is drawn within two of them of the prompt's end
+REQUIRE_LAYER=${REQUIRE_LAYER:-1}     # 0: a cut need not land between layers (the slot-read path has no layer pause)
 ANSWER_TOKENS=${ANSWER_TOKENS:-64}
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT_DIR" || exit 1
@@ -144,7 +154,29 @@ while n < int(sys.argv[1]):
 print(f"P125j layer-pause probe {sys.argv[2]}: " + " ".join(out))
 PY
 }
-prompt "$((TOKENS * 4))" L > "$DIR/prompt_L.txt" || fail "prompt L"
+count_tokens() {   # the prompt's real token count as the server renders it (POST /api/tokens, the chat template)
+    "$PYTHON" - "$1" "$MODEL" "$PORT" <<'PY'
+import json, sys, urllib.request
+body = json.dumps({"model": sys.argv[2], "messages": [{"role": "user", "content": open(sys.argv[1]).read()}]})
+req = urllib.request.Request(f"http://127.0.0.1:{sys.argv[3]}/api/tokens", data=body.encode(),
+                             headers={"content-type": "application/json"})
+print(json.load(urllib.request.urlopen(req, timeout=120))["tokens"])
+PY
+}
+CHARS=$((TOKENS * 4))
+for _ in 1 2 3; do                    # ~4 chars a token to start, then scaled by what the tokenizer says
+    prompt "$CHARS" L > "$DIR/prompt_L.txt" || fail "prompt L"
+    NTOK=$(count_tokens "$DIR/prompt_L.txt") || fail "no token count from /api/tokens"
+    off=$(( NTOK > TOKENS ? NTOK - TOKENS : TOKENS - NTOK ))
+    [ $(( off * 50 )) -le "$TOKENS" ] && break              # within 2 %
+    CHARS=$(( CHARS * TOKENS / NTOK ))
+done
+echo "prompt L: $NTOK tokens (asked for $TOKENS)"
+LO=$(( NTOK / 4 ))
+HI=$(( NTOK * 3 / 4 < NTOK - 2 * CHUNK ? NTOK * 3 / 4 : NTOK - 2 * CHUNK ))
+[ "$HI" -gt "$LO" ] || fail "a $NTOK-token prompt leaves no room for a cut inside the read (CHUNK=$CHUNK): raise TOKENS"
+mapfile -t TARGETS < <("$PYTHON" -c 'import random, sys; lo, hi, n = map(int, sys.argv[1:]); print(*sorted(random.randint(lo, hi) for _ in range(n)), sep="\n")' "$LO" "$HI" "$CUTS")
+[ "${#TARGETS[@]}" -eq "$CUTS" ] || fail "could not draw the cut positions"
 
 ask() {   # ask <prompt-file> <tag>: the low request; its answer lands in $DIR/resp_<tag>.json
     "$PYTHON" - "$1" "$MODEL" "$ANSWER_TOKENS" <<'PY' > "$DIR/body_$2.json"
@@ -174,7 +206,7 @@ count() { serve_lines "$1" | grep -cF "$2" || true; }
 ecount() { engine_lines "$1" | grep -cF "$2" || true; }
 
 # ---- phase L: the fresh low read, cut at random moments ------------------------------------------------------
-echo "== phase L: a fresh ${TOKENS}-token-ish low read, ${CUTS} normal interruptions at random moments =="
+echo "== phase L: a fresh ${NTOK}-token low read, ${CUTS} normal interruptions at random read positions ${TARGETS[*]} =="
 MARK_L=$(bytes_now "$SERVE_LOG")
 MARK_EL=$(bytes_now "$ELOG")
 ask "$DIR/prompt_L.txt" L &
@@ -182,14 +214,14 @@ LOW_PID=$!
 PAUSE_SEEN=0
 TTFT_WORST=0
 for i in $(seq 1 "$CUTS"); do
-    # a random cut moment between a quarter and three quarters of the (approximate) prompt
-    target=$(( TOKENS / 4 + (RANDOM % (TOKENS / 2)) ))
+    target=${TARGETS[$((i - 1))]}     # (inside the read: a quarter of the prompt to two chunks before its end)
     while :; do
         p=$(maxpos "$MARK_L"); p=${p:-0}
         [ "$p" -ge "$target" ] && break
         kill -0 "$LOW_PID" 2>/dev/null || fail "the low read ended before position $target (cut $i)"
         sleep 1
     done
+    [ "$p" -lt $(( NTOK - CHUNK )) ] || fail "cut $i would land at read position $p of $NTOK - in or past the read's last chunk, the read is over before the cut can reach it (the test's timing, not the engine: lower the targets or raise TOKENS)"
     echo "-- cut $i at read position ${p} >= ${target} (random): running a short normal request"
     TTFT=$(short) || fail "the short normal request (cut $i) failed"
     TTFT_WORST=$("$PYTHON" -c "print(max($TTFT_WORST, $TTFT))")
@@ -220,7 +252,15 @@ for i in $(seq 1 "$CUTS"); do
 done
 wait "$LOW_PID" || fail "the low request failed (see $DIR/resp_L.json): prompt too long for this config?"
 grep -qE 'finish' "$DIR/resp_L.json" 2>/dev/null || fail "the low request did not answer"
-[ "$PAUSE_SEEN" -ge 1 ] || fail "no cut paused the read between layers (${CUTS} random moments all hit chunk ends? raise CUTS)"
+if grep -qF 'prompts are read into their slots' "$ELOG"; then   # (the engine's load line, before phase L's mark)
+    echo "   slot reads: this engine reads --batch prompts into their slots (SAGUARO_SLOT_ADMIT) - a cut stops the read"
+    echo "   at its next chunk end and keeps it there; that path has no between-layers pause"
+fi
+if [ "$REQUIRE_LAYER" != 0 ]; then
+    [ "$PAUSE_SEEN" -ge 1 ] || fail "no cut paused the read between layers (${CUTS} random moments all hit chunk ends? raise CUTS; on the slot-read path above there is no layer pause: REQUIRE_LAYER=0 checks the rest)"
+else
+    echo "   (REQUIRE_LAYER=0: the between-layers requirement is off; $PAUSE_SEEN cut(s) paused between layers)"
+fi
 if [ "$(ecount "$MARK_EL" 'on a thread of its own')" -gt 0 ]; then
     echo "   batch lane: the read ran on its own thread (SAGUARO_PIPED_CONCURRENT) and the cuts paused it"
     echo "   there - the leg that silently ran reads to their end until P125m captured the pause on it"
@@ -234,7 +274,7 @@ for r in "${REUSED[@]}"; do
 done
 # the engine's own per-leg figures (its own lines only: the short requests' small prompts are not legs)
 LEG_FIGS=$(engine_lines "$MARK_EL" | grep -oE "prompt [0-9]+ tokens = [0-9]+ reused \+ [0-9]+( of [0-9]+)? read in" \
-    | awk '{gsub(/=/,""); if ($2 + 0 >= '"$TOKENS"' / 2) print $2, $4, $7}' || true)
+    | awk '{gsub(/=/,""); if ($2 + 0 >= '"$NTOK"' / 2) print $2, $4, $7}' || true)
 [ -n "$LEG_FIGS" ] || fail "no engine read figures for the low read (the 'prompt N tokens = R reused + K read' lines)"
 echo "$LEG_FIGS" | awk '{printf "   leg: prompt %s tokens, %s reused, %s read\n", $1, $2, $3}'
 read -r SUM_K LAST_N LAST_R LAST_K <<EOF
