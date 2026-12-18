@@ -22,9 +22,12 @@ cards another run claims or whose clocks move under the measurement:
   3. the GPU claim (the card protocol, PERF-8): no CLAIM line for THIS run in the host's card log
      (/tmp/gpu-status - the file tools/release_gate.py, tools/ik2/claim.sh and tools/ik2/bench.py use): the run
      must have claimed the cards it is about to measure on.
-  4. the clock lock (PERF-6): clocks not locked (`llm-gpu-clocks status`) on a multi-card NVIDIA host - an
-     unpinned multi-card measurement is void (mortar's 9070 XT is the noted exception: measured unlocked, noted
-     per row).
+  4. the clock lock (PERF-6): clocks not locked on a multi-card NVIDIA host - an unpinned multi-card measurement
+     is void (mortar's 9070 XT is the noted exception: measured unlocked, noted per row).  `llm-gpu-clocks status`
+     answers per-card CSV ("0, 1590 MHz, 42.51 W, 44.50" - card, SM clock, power, temperature; the helper pins
+     with `nvidia-smi -lgc 1590,1590` and unlocked idle T4s read 300-585 MHz - mangonel-g4.out, 12-18), so
+     locked means EVERY card reads the pinned SM clock - the pin from SAGUARO_CLOCK_PIN_MHZ or the per-host
+     table HOST_CLOCK_PINS, never hard-coded in the check; anything else is unknown, and unknown refuses.
 
 P1 folds G0-G4 under this entry (PLAN-migration P1 item 14, ARCH 15.1): each gate is a module beside this one
 (tools/gate/g0.py ... g4.py) with its inputs, its pass rule (a pure function over recorded sample results) and
@@ -81,6 +84,15 @@ PENDING_WHY = {
 # would fall to the "host is unknown" note though its vendor is known - paul is the single P40 ("idle only").
 HOST_VENDORS = {"mangonel": "nvidia", "p40": "nvidia", "paul": "nvidia", "mortar": "amd", "mac": "apple"}
 HOST_CARDS = {"mangonel": 4, "p40": 1, "paul": 1, "mortar": 1, "mac": 1}
+
+# The SM clock each card box's cards are pinned to, in MHz - what `llm-gpu-clocks status`'s per-card CSV must
+# read on EVERY card for the clock check to answer "locked" (the helper /usr/local/sbin/llm-gpu-clocks pins with
+# `nvidia-smi -lgc 1590,1590`; the T4s' pinned SM clock is 1590, unlocked idle T4s read 300-585 MHz).  The pin
+# comes from SAGUARO_CLOCK_PIN_MHZ (tools/ik2/bench.py's SAGUARO_CLOCK_CMD convention's sibling) when set, else
+# from this table - never hard-coded in the check itself (PLAN gate-run-preflight item 1).  A box the table does
+# not name and the env does not pin is unknown, and unknown refuses on a multi-card NVIDIA host.
+HOST_CLOCK_PINS = {"mangonel": 1590}
+CLOCK_PIN_ENV = "SAGUARO_CLOCK_PIN_MHZ"
 
 
 # ------------------------------------------------------------------------------------------------ the tree stamp
@@ -232,20 +244,54 @@ def vendor_of(cfg: dict, host: str) -> str | None:
     return None
 
 
-def clocks_state(rc, output: str):
-    """True / False / None (unknown) from `llm-gpu-clocks status`'s answer.  Locked only when the command
-    SUCCEEDED (rc == 0 - a failed command's output cannot vouch for the lock state, and the runner's error path
-    returns rc None) and the output says "locked" and not "unlocked"/"not locked"; anything else the tool prints
-    is unknown, and unknown refuses - the gate may not call a measurement clock-locked it cannot read.
-    (The status wording is to be confirmed on mangonel - REPORT-p0-gate-run.md's open question.)"""
-    out = (output or "").lower()
+def clock_pin(host: str) -> float | None:
+    """The SM clock this host's cards are pinned to, in MHz: SAGUARO_CLOCK_PIN_MHZ when it names one (a
+    malformed value is unknown, not a silent fall-through), else the per-host table HOST_CLOCK_PINS; None when
+    neither says.  The clock check never hard-codes a pin (PLAN gate-run-preflight item 1)."""
+    env = os.environ.get(CLOCK_PIN_ENV)
+    if env is not None and str(env).strip() != "":
+        try:
+            return float(str(env).strip())
+        except ValueError:
+            return None
+    return HOST_CLOCK_PINS.get(host)
+
+
+def clocks_state(rc, output: str, pin_mhz: float | None = None):
+    """True / False / None (unknown) from `llm-gpu-clocks status`'s answer.  The tool prints per-card CSV -
+    "0, 1590 MHz, 42.51 W, 44.50" (card index, SM clock, power, temperature; the helper pins with
+    `nvidia-smi -lgc 1590,1590`, unlocked idle T4s read 300-585 MHz - mangonel-g4.out, 12-18) - so LOCKED means
+    the command SUCCEEDED (rc == 0 - a failed command's output cannot vouch for the lock state, and the runner's
+    error path returns rc None) and EVERY card's line reads the pinned SM clock (pin_mhz:
+    SAGUARO_CLOCK_PIN_MHZ or the per-host table).  An output that plainly says "unlocked"/"not locked" answers
+    False; anything else - a failed command, no pin named, a line that does not parse, a card off the pin, a
+    card list that reads as empty - is unknown, and unknown refuses: the gate may not call a measurement
+    clock-locked it cannot read.  (This answers REPORT-p0-gate-run.md's open question 1: mangonel's status
+    prints the CSV, with no "locked" word for a word-based parser to find.)"""
     if rc != 0:
         return None
+    out = (output or "").lower()
     if "unlocked" in out or "not locked" in out:
         return False
-    if "locked" in out:
-        return True
-    return None
+    if pin_mhz is None:
+        return None
+    cards = 0
+    for line in (output or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        fields = [f.strip() for f in line.split(",")]
+        if len(fields) < 2:
+            return None
+        m = re.match(r"^([\d.]+)\s*mhz$", fields[1], re.IGNORECASE)
+        if not m:
+            return None
+        if float(m.group(1)) != pin_mhz:
+            return None                      # a card off the pin: not every card reads it
+        cards += 1
+    if cards == 0:
+        return None
+    return True
 
 
 def clocks_runner():
@@ -278,12 +324,16 @@ def clocks_refusal(cfg: dict, host: str, runner=None) -> tuple:
                    "name --host or give the config its gpu list"
     if n < 2:
         return "", f"single-card ({n} card) - PERF-6's clock-lock clause is for multi-card measurements"
+    pin = clock_pin(host)
     rc, output = (runner or clocks_runner())()
-    state = clocks_state(rc, output)
+    state = clocks_state(rc, output, pin)
     if state is None:
+        pin_words = (f"locked means every card reads the pinned SM clock ({pin:g} MHz on {host!r})"
+                     if pin is not None else
+                     f"no pinned SM clock is named for host {host!r} - {CLOCK_PIN_ENV} or a HOST_CLOCK_PINS row")
         return (f"the clock-lock state cannot be read on a multi-card NVIDIA host ({n} cards) - "
                 f"`{(os.environ.get('SAGUARO_CLOCK_CMD') or CLOCK_CMD_DEFAULT)} status` did not answer a "
-                f"readable lock state; fix: run it by hand and lock the clocks "
+                f"readable lock state ({pin_words}); fix: run it by hand and lock the clocks "
                 f"(`{(os.environ.get('SAGUARO_CLOCK_CMD') or CLOCK_CMD_DEFAULT)} lock`) before measuring",
                 "clocks: unknown")
     if not state:

@@ -15,8 +15,11 @@ What is pinned, per PLAN item 2's four refusals and item 3's two asks:
     engine refuses even over a clean config file (the config-edited-after-the-load case), and the check runs
     only when a health is named;
   * a missing card log, and a log with another run's CLAIM, refuse; this run's CLAIM line passes;
-  * clocks unlocked, or the status unreadable, refuse on a multi-card NVIDIA host; locked passes; AMD and
-    single-card hosts skip with a note (PERF-6's own exception);
+  * clocks unlocked, or the status unreadable, refuse on a multi-card NVIDIA host; locked passes - and the
+    parser reads the REAL `llm-gpu-clocks status` per-card CSV ("0, 1590 MHz, 42.51 W, 44.50", mangonel-g4.out:
+    no "locked" word): locked when EVERY card reads the pinned SM clock, the pin from SAGUARO_CLOCK_PIN_MHZ or
+    the per-host table (never hard-coded in the check), unknown - refusing - on anything else (idle clocks, a
+    card off the pin, no pin named); AMD and single-card hosts skip with a note (PERF-6's own exception);
   * every refusal string carries "fix:" (PLAN item 3);
   * --dry-run prints every check with its verdict and writes nothing;
   * the entry refuses the gate P0 has not landed (GM) with where it lands; G0-G4 are folded in under P1
@@ -49,8 +52,21 @@ def fake_cfg(**over) -> dict:
     return cfg
 
 
+# The real `llm-gpu-clocks status` answers (mangonel-g4.out, 12-18): per-card CSV - card, SM clock, power,
+# temperature - with NO "locked" word for a word-based parser to find.  The helper pins with
+# `nvidia-smi -lgc 1590,1590`; unlocked idle T4s read 300-585 MHz.
+REAL_LOCKED = ("0, 1590 MHz, 42.51 W, 44.50\n"
+               "1, 1590 MHz, 40.10 W, 43.80\n"
+               "2, 1590 MHz, 41.02 W, 44.10\n"
+               "3, 1590 MHz, 39.77 W, 43.50\n")
+REAL_IDLE = ("0, 300 MHz, 42.51 W, 44.50\n"
+             "1, 585 MHz, 40.10 W, 43.80\n"
+             "2, 300 MHz, 41.02 W, 44.10\n"
+             "3, 450 MHz, 39.77 W, 43.50\n")
+
+
 def locked_ok():
-    return (0, "Graphics clocks: locked at 1590 MHz")
+    return (0, REAL_LOCKED)
 
 
 def unlocked():
@@ -275,9 +291,78 @@ class GateTest(unittest.TestCase):
             self.assertEqual(note, "clocks: unknown")
 
     def test_clocks_locked_passes(self):
+        # the REAL locked output (per-card CSV, every card at the T4's 1590 pin) answers locked on mangonel
         why, note = G.clocks_refusal(fake_cfg(), "mangonel", locked_ok)
         self.assertEqual(why, "")
         self.assertEqual(note, "clocks: locked")
+
+    # ------------------------------------------- PLAN gate-run-preflight item 1: the real CSV + the pin's source
+    def test_clocks_idle_real_output_refuses(self):
+        # the REAL idle output (unlocked T4s read 300-585 MHz): readable, not pinned -> unknown, refuses
+        why, note = G.clocks_refusal(fake_cfg(), "mangonel", lambda: (0, REAL_IDLE))
+        self.assertIn("cannot be read", why)
+        self.assertIn("1590 MHz", why)          # the refusal names what locked would have to read
+        self.assertIn("fix:", why)
+        self.assertEqual(note, "clocks: unknown")
+
+    def test_clocks_partially_pinned_refuses(self):
+        some = REAL_LOCKED.replace("2, 1590 MHz", "2, 585 MHz")
+        why, note = G.clocks_refusal(fake_cfg(), "mangonel", lambda: (0, some))
+        self.assertIn("cannot be read", why)
+        self.assertEqual(note, "clocks: unknown")
+
+    def test_clocks_state_pin_is_the_source_of_locked(self):
+        self.assertTrue(G.clocks_state(0, REAL_LOCKED, 1590))
+        self.assertIsNone(G.clocks_state(0, REAL_IDLE, 1590))       # readable, not pinned: unknown
+        self.assertIsNone(G.clocks_state(0, REAL_LOCKED, None))     # no pin named: unknown
+        self.assertIsNone(G.clocks_state(0, REAL_LOCKED, 1500))     # wrong pin: every card "off the pin"
+        self.assertIsNone(G.clocks_state(1, REAL_LOCKED, 1590))     # a failed command cannot vouch
+        self.assertIsNone(G.clocks_state(None, REAL_LOCKED, 1590))
+        self.assertFalse(G.clocks_state(0, "Graphics clocks: unlocked", 1590))   # a plain word still reads
+        self.assertTrue(G.clocks_state(0, "0, 1500 MHz, 40.0 W, 44.0\n1, 1500 MHz, 41.0 W, 44.0", 1500))
+        self.assertIsNone(G.clocks_state(0, "", 1590))              # an empty answer: unknown
+        self.assertIsNone(G.clocks_state(0, "1590 MHz\n1590 MHz", 1590))   # no CSV commas: unknown
+
+    def test_clock_pin_env_and_table(self):
+        # the pin comes from SAGUARO_CLOCK_PIN_MHZ or the per-host table - never hard-coded in the check
+        self.assertEqual(G.HOST_CLOCK_PINS.get("mangonel"), 1590)   # the T4s' pinned SM clock
+        self.assertIsNone(G.clock_pin("somebox"))
+        old = os.environ.get(G.CLOCK_PIN_ENV)
+        os.environ[G.CLOCK_PIN_ENV] = "1500"
+        try:
+            self.assertEqual(G.clock_pin("somebox"), 1500.0)
+            self.assertEqual(G.clock_pin("mangonel"), 1500.0)       # the env names it for any host
+            os.environ[G.CLOCK_PIN_ENV] = "not-a-number"
+            self.assertIsNone(G.clock_pin("mangonel"))              # malformed: unknown, not a silent fallback
+            del os.environ[G.CLOCK_PIN_ENV]
+            self.assertEqual(G.clock_pin("mangonel"), 1590)         # back to the table
+        finally:
+            if old is None:
+                os.environ.pop(G.CLOCK_PIN_ENV, None)
+            else:
+                os.environ[G.CLOCK_PIN_ENV] = old
+
+    def test_clocks_unknown_host_without_a_pin_refuses(self):
+        # a multi-card NVIDIA host the table does not name and the env does not pin: unknown, refuses (the
+        # refusal names the fix - SAGUARO_CLOCK_PIN_MHZ or a HOST_CLOCK_PINS row)
+        cfg = {"exe": "bin/saguaro-glm", "gpu": [0, 1], "env": {"CUDA_VISIBLE_DEVICES": "0,1"}}
+        why, note = G.clocks_refusal(cfg, "somebox", locked_ok)
+        self.assertIn("cannot be read", why)
+        self.assertIn("SAGUARO_CLOCK_PIN_MHZ", why)
+        self.assertIn("HOST_CLOCK_PINS", why)
+        self.assertEqual(note, "clocks: unknown")
+        # with the pin named by env, the same real output passes
+        old = os.environ.get(G.CLOCK_PIN_ENV)
+        os.environ[G.CLOCK_PIN_ENV] = "1590"
+        try:
+            why, note = G.clocks_refusal(cfg, "somebox", locked_ok)
+            self.assertEqual(why, "")
+            self.assertEqual(note, "clocks: locked")
+        finally:
+            if old is None:
+                os.environ.pop(G.CLOCK_PIN_ENV, None)
+            else:
+                os.environ[G.CLOCK_PIN_ENV] = old
 
     def test_clocks_skipped_on_amd_host(self):
         why, note = G.clocks_refusal(fake_cfg(), "mortar", unlocked)
