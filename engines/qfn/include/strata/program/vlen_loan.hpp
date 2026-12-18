@@ -17,6 +17,7 @@
 
 #include "saguaro/mem/broker.hpp"
 
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -60,8 +61,9 @@ inline bool parse_vover(std::string_view line, int64_t& excess_b) {
     while (*s == ' ' || *s == '\t') ++s;
     if (*s == '\0') return false;   // ("VOVER" alone: nothing to absorb)
     char* e = nullptr;
+    errno = 0;
     const long long mib = std::strtoll(s, &e, 10);
-    if (e == s || *e != '\0' || mib < 0) return false;
+    if (e == s || *e != '\0' || mib < 0 || errno == ERANGE) return false;   // (a bad number, or one past int64: dropped)
     excess_b = mib << 20;
     return true;
 }

@@ -2328,6 +2328,15 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(vlen_preempt_test src/program/vlen_preempt_test.cpp)
   target_include_directories(vlen_preempt_test PRIVATE include)
   add_test(NAME vlen_preempt_test COMMAND vlen_preempt_test)
+  # p3-vision-loan-engine steps 1-2: the vision loan as a Broker loan - VLEND lends (in flight the loan is not
+  # reclaimable: a K/V growth waits for the encode, MEM-5's exception, D-031), the encode's end reclaims (no loan
+  # between encodes), VOVER is absorbed like foreign pressure (MEM-13, MEM-9) with the one vision.loan_overrun line.
+  # The glue over a real Broker with fake evictables and fake free bytes (the broker_test pattern; the compiled
+  # give-way table the ranks read from is the top tree's include/, the same crossing evict_conversations_test's):
+  add_executable(vlen_loan_test src/program/vlen_loan_test.cpp)
+  target_include_directories(vlen_loan_test PRIVATE include
+                         "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
+  add_test(NAME vlen_loan_test COMMAND vlen_loan_test)
   # SAGUARO_FAST_LANE: a short read's rows in the group windows, kept whole, the first token from its last row (header-only, CPU)
   add_executable(fast_lane_test src/program/fast_lane_test.cpp)
   target_link_libraries(fast_lane_test PRIVATE strata_spec)
