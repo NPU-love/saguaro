@@ -209,6 +209,8 @@ from serve.update import RESTART_EXIT, Updater, engine_stale_note  # noqa: E402
 import config_names  # noqa: E402  (tools/) the config name family: saguaro-<model>.json, the old maya- one found too
 import maya_quants  # noqa: E402  (tools/) the quants' names users see (the model first: "GLM-5.3 · Maya-S")
 import settings_schema  # noqa: E402  (tools/) the user-settings schema and the old-form mapping (1.4 P6)
+import turbo_registry  # noqa: E402  (tools/) the Turbo registry (PLAN-p6-turbo): the lossy modes, the model's
+                      #  availability and level, the labels a Turbo reply carries (SPEC DET-6, D-034)
 from saguaro_version import installed_version  # noqa: E402  the one place the VERSION line is read
 
 SAGUARO_VERSION = installed_version(ROOT)     # Saguaro's release: /health, the dashboard's About and the report print
@@ -4383,6 +4385,16 @@ class Service:
             req["turbo"] = dict(default) if default else None
         if self.no_live_turbo():   # (no Turbo in these engines: the request runs exact)
             req["turbo"] = None
+        # PLAN-p6-turbo (SPEC DET-6, D-034): nothing lossy runs unless the request's chat opted in AND the
+        # model's config makes Turbo available.  A request that asks where the config does not is refused
+        # (ERR-2's 400); where it does, the config's level is the ceiling the request runs at.  Only a request
+        # that asks pays for reading the config - an exact one never does.
+        if turbo_live.turbo_on(req.get("turbo")):
+            level = self.turbo_level(req["turbo"])
+            if level is None:
+                raise ValueError("turbo: this model's config does not make Turbo available "
+                                 "(settings: {\"turbo\": {\"available\": true, \"level\": {...}}})")
+            req["turbo"] = level
         bias = logit_bias_of(req.get("logit_bias"), len(getattr(self.tok, "tokens", None) or ()) or None)
         if bias and (getattr(self.engine, "info", None) or {}).get("logit_bias") != 1:
             raise ValueError("logit_bias: this engine does not apply token biases - update Saguaro (./saguaro.sh --setup)")
@@ -4497,6 +4509,11 @@ class Service:
         t = turbo_live.normalize_turbo(value)
         if self.no_live_turbo() and turbo_live.turbo_on(t):
             raise ValueError(f"Turbo: {self.no_live_turbo()}'s engine has none - its requests run exact")
+        if turbo_live.turbo_on(t) and not self.turbo_available():
+            # (PLAN-p6-turbo: the model's config makes Turbo available; storing a level here would only buy a
+            #  400 on every chat that follows it)
+            raise ValueError("Turbo: this model's config does not make Turbo available "
+                             '(settings: {"turbo": {"available": true, "level": {...}}})')
         self.turbo_default = turbo_live.turbo_on(t)     # (off, None: the model answers exact unless a request says otherwise)
         if self.turbo_path:
             try:
@@ -4515,6 +4532,27 @@ class Service:
         if name is None and (getattr(getattr(self, "engine", None), "info", None) or {}).get("turbo") == 0:
             name = getattr(self, "model_name_pretty", None) or "this model"
         return name
+
+    def turbo_available(self) -> bool:
+        """PLAN-p6-turbo (SPEC DET-6): whether this model's config makes Turbo available - its
+        `settings.turbo.available`.  The page shows no button and a request asking for Turbo is refused where
+        it is false.  A server started without a run config has no model config to consult, so today's live
+        Turbo stands there: the request's own opt-in is the only gate (an engine with no Turbo at all is
+        `no_live_turbo`, which says so by name)."""
+        if not self.config_path:
+            return True
+        return turbo_registry.available(models.read(Path(self.config_path)))
+
+    def turbo_level(self, ask):
+        """The level a request that asked for Turbo runs at (PLAN-p6-turbo item 1): the ask at the model's
+        config level as its ceiling, in the shape the engine's line takes - or None where the model's config
+        does not make Turbo available (check_request's 400).  A server with no run config runs what it is
+        asked (turbo_available's rule), normalized as always."""
+        if not self.config_path:
+            return turbo_live.normalize_turbo(ask)
+        cfg = models.read(Path(self.config_path))
+        level = turbo_registry.resolve(cfg, ask)
+        return None if level is None else turbo_live.normalize_turbo(level)
 
     def turbo_skip_supported(self) -> bool:
         """PLAN-p5: whether this engine applies the skip half of the live Turbo.  The engines do (GLM, DeepSeek,
@@ -10306,6 +10344,10 @@ def make_handler(svc: Service):
                     self._json(200, {"turbo": dict(svc.turbo_default) if svc.turbo_default else None,
                                      "turbo_skip": svc.turbo_skip_supported(),   # (PLAN-p5: false only where the
                                      # engine leaves skip off - the page hides the Skip control on that)
+                                     # PLAN-p6-turbo (DET-6): whether this model's config makes Turbo available -
+                                     # false hides the chat's bolt and the panel's rows, and a request that asks
+                                     # anyway is refused (check_request's 400)
+                                     "available": svc.turbo_available(),
                                      **({"supported": False} if svc.no_live_turbo() else {})})
             elif path == "/api/models":
                 # the Models page: the configs the setup wrote, the running one, each one's engine settings
