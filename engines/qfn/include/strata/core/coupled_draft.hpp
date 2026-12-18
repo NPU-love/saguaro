@@ -6,10 +6,12 @@
 // seed alone, whatever the drafts are: drafts only decide how many tokens a window yields.
 //
 // The MTP draft layer used to propose its ARGMAX.  In coupled mode it SAMPLES instead, with the target's own chain
-// (the request's top_k / top_p / min_p / temperature and penalties over the same history) and the SAME uniform the
-// target will draw for the row that verifies the draft.  When the draft's distribution is close to the target's,
-// the two inverse-CDF picks from one uniform agree far more often than an argmax agrees with a sample; the target's
-// pick - and so the text - does not change, because verification is still exact-match against the target's sample.
+// (the request's top_k / top_p / min_p / temperature and penalties over the same history).  The VERIFY method the
+// sampled drafts are judged by comes from the one temperature table (core/verify_method.hpp, SPEC DRAFT-1): the
+// greedy band (temperature 0) keeps the exact-match rule - a draft is kept only when it EQUALS the token the target
+// sampled for that row - and the sampled band (temperature > 0) verifies by rejection sampling (core/spec_prob.hpp:
+// accept min(1, p/q), resample the residual).  Either way the output is a function of the seed alone, whatever the
+// drafts are: drafts only decide how many tokens a window yields.
 //
 // SAGUARO_SPEC_GUMBEL=1 (opt-in) replaces the inverse-CDF pick on BOTH sides with a Gumbel-max pick: argmax p_i / E_i,
 // E_i ~ Exp(1) keyed by (seed, counter, token id) (sampler.cu `gumbel_exp`).  A token then gets the same noise in the
@@ -62,20 +64,14 @@ inline bool& coupled_draft_state() {
     return on;
 }
 
-/// SAGUARO_SPEC_PROB=1: probabilistic draft acceptance (core/spec_prob.hpp).  It runs on the coupled drafter's
-/// machinery (the chain's sampling over the draft head, the penalty ring), so it switches that setup on too.
-inline bool spec_prob_env() {
-    static const bool on = [] {
-        const char* e = std::getenv("SAGUARO_SPEC_PROB");
-        return e != nullptr && *e != '\0' && std::strcmp(e, "0") != 0;
-    }();
-    return on;
-}
-
-/// Whether coupled draft sampling is enabled (via SAGUARO_SPEC_COUPLED=1 or --coupled-draft CLI flag), or the
-/// probabilistic mode that needs the same buffers and graphs.
+/// Whether the coupled drafter's machinery is set up (SAGUARO_SPEC_COUPLED=1 or --coupled-draft): the setup
+/// switch for the draft strategy (sampling the drafts over the draft head, the penalty ring).  It is NOT the
+/// verify method's switch: the method (greedy match vs rejection sampling) comes from the one temperature
+/// table (core/verify_method.hpp, SPEC DRAFT-1 - "there is no user switch"), which the old SAGUARO_SPEC_PROB
+/// env read used to stand in for.  With the machinery set up, every sampled request verifies by rejection
+/// (core/spec_prob.hpp) and every greedy one by exact match.
 inline bool coupled_draft_env() {
-    return coupled_draft_state() || spec_prob_env();
+    return coupled_draft_state();
 }
 
 inline void set_coupled_draft(bool on) {

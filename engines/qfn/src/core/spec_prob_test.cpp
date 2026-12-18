@@ -14,6 +14,11 @@
 // up in the pairs first), with a draft of depth 2 whose second row is conditioned on the first draft.
 // Truncation regressions: a point-mass row inside a window that also has q rows (a lookup chain's tail) behaves as
 // exact match (accept probability p(d)), and "no list" is never "q = 0".
+//
+// Then the plan's item 2 in its two-sample form: the SAME target p at temperatures 0.3, 1.0, 1.5 and four draft
+// qualities (q = p the perfect drafter, a perturbed q, a point-mass argmax draft, a q disjoint from p), the
+// emitted-token histograms with drafting ON vs OFF agreeing within a two-sample chi-square bound (99.9%), and a
+// deliberately biased verify (always accept) failing it - which shows the bound can tell.
 #include "strata/core/spec_prob.hpp"
 
 #include <algorithm>
@@ -126,6 +131,35 @@ void report(const char* name, const Chi& c, bool expect_fail = false) {
                 expect_fail ? "  (control: must fail)" : "");
 }
 
+// Two-sample chi-square (test of homogeneity) of two histograms over the same vocabulary: the 2 x k contingency
+// table's df is k - 1.  Cells thin in EITHER sample are pooled into one extra column (their expectation is the
+// pooled row totals), so a rare token's noise cannot masquerade as a difference.  Returns the same Chi shape as
+// chi_square so report() can bind it.
+Chi chi_two(const std::vector<double>& A, const std::vector<double>& B) {
+    double nA = 0.0, nB = 0.0;
+    for (double x : A) nA += x;
+    for (double x : B) nB += x;
+    const double N = nA + nB;
+    double stat = 0.0, pool_oA = 0.0, pool_eA = 0.0, pool_oB = 0.0, pool_eB = 0.0;
+    int cells = 0;
+    for (size_t i = 0; i < A.size(); ++i) {
+        const double tot = A[i] + B[i];
+        const double eA = nA * tot / N, eB = nB * tot / N;
+        if (eA < 5.0 || eB < 5.0) { pool_oA += A[i]; pool_eA += eA; pool_oB += B[i]; pool_eB += eB; continue; }
+        stat += (A[i] - eA) * (A[i] - eA) / eA + (B[i] - eB) * (B[i] - eB) / eB;
+        ++cells;
+    }
+    if (pool_eA + pool_eB >= 5.0) {
+        stat += (pool_oA - pool_eA) * (pool_oA - pool_eA) / pool_eA + (pool_oB - pool_eB) * (pool_oB - pool_eB) / pool_eB;
+        ++cells;
+    }
+    const int df = std::max(1, cells - 1);
+    const double z = 3.0902;   // 99.9%
+    const double a = 2.0 / (9.0 * df);
+    const double crit = df * std::pow(1.0 - a + z * std::sqrt(a), 3.0);
+    return {stat, df, crit};
+}
+
 enum class Rule { Standard, AlwaysAccept, NoListMeansZeroQ };
 
 // one row: draw d from q, judge it
@@ -183,6 +217,29 @@ std::vector<float> rand_logits(std::mt19937_64& g, float spread) {
     std::vector<float> l(V);
     for (float& x : l) x = nd(g);
     return l;
+}
+
+// The plan's item 2, the two-sample form: the SAME target p, sampled two ways - drafting ON (the draft drawn from
+// q, the row judged by `rule`, the emitted token recorded) and drafting OFF (a plain inverse-CDF sample of p, the
+// target's own chain with no draft in the loop).  Rejection sampling keeps p exactly whatever q is, so the two
+// histograms must agree within the bound; a deliberately biased `rule` (always accept) must NOT.  One shared RNG
+// stream keeps the two arms independent draws from the same seed.
+void run_two_sample(const char* name, const List& P, const List* Q, int32_t point_d, int trials, std::mt19937_64& g,
+                    Rule rule, bool expect_fail, double* acc_rate) {
+    std::vector<double> on((size_t) V, 0.0), off((size_t) V, 0.0);
+    long long acc = 0;
+    for (int t = 0; t < trials; ++t) {
+        bool a = false;
+        const int32_t tok_on = one_trial(g, P, Q, point_d, rule, &a);
+        on[(size_t) tok_on] += 1.0;
+        acc += a;
+        const int32_t tok_off = draw(P, uni(g));   // drafting off: the target's own sample, no draft
+        off[(size_t) tok_off] += 1.0;
+    }
+    if (acc_rate) *acc_rate = (double) acc / trials;
+    char nm[160];
+    std::snprintf(nm, sizeof nm, "%s (accept %.3f)", name, (double) acc / trials);
+    report(nm, chi_two(on, off), expect_fail);
 }
 
 }  // namespace
@@ -361,6 +418,57 @@ int main() {
         ++g_cases;
         if (rej != 0) ++g_fail;
         std::printf("  %-4s p == q: every draft is accepted (%lld rejected)\n", rej == 0 ? "ok" : "FAIL", rej);
+    }
+
+    // ---- the plan's item 2: drafting ON vs OFF, two-sample.  The same target p at several temperatures and draft
+    // qualities; the emitted-token histogram with the draft judged by rejection sampling must agree with the plain
+    // sample of p within the bound (rejection keeps p exactly, whatever q is - that is the claim under test), and a
+    // biased verify (always accept) must fail it.
+    {
+        std::printf("drafting on vs off (two-sample, %d trials per arm)\n", N);
+        for (const float temp : {0.3f, 1.0f, 1.5f}) {
+            const Chain c{64, 1.0f, 0.0f, temp};
+            std::printf("temperature %.1f\n", temp);
+            const std::vector<float> lp = rand_logits(g, 2.0f);
+            const List P = chain_list(lp, c);
+            // q = p: the perfect drafter
+            run_two_sample("q = p (perfect drafter)", P, &P, 0, N, g, Rule::Standard, false, nullptr);
+            // a perturbed q: the typical drafter, cut by its own chain
+            std::vector<float> lq = lp;
+            std::normal_distribution<float> nd(0.0f, 1.0f);
+            for (float& x : lq) x += nd(g);
+            const List Qp = chain_list(lq, c);
+            run_two_sample("perturbed q", P, &Qp, 0, N, g, Rule::Standard, false, nullptr);
+            // q a point mass at its argmax: the argmax draft, no list
+            {
+                const List Q1 = chain_list(lq, Chain{1, 1.0f, 0.0f, 1.0f});
+                run_two_sample("q = point mass (argmax draft, no list)", P, nullptr, Q1.id[0], N, g, Rule::Standard,
+                               false, nullptr);
+            }
+            // q disjoint from p: the drafter's top tokens are the target's tail
+            {
+                std::vector<float> ld(V);
+                for (int i = 0; i < V; ++i) ld[i] = -lp[i];
+                const List Qd = chain_list(ld, c);
+                run_two_sample("q disjoint from p (inverted logits)", P, &Qd, 0, N, g, Rule::Standard, false, nullptr);
+            }
+        }
+        // controls: the biased verify must fail the two-sample bound
+        std::printf("controls (a biased verify must fail the bound)\n");
+        {
+            const Chain c{64, 0.95f, 0.0f, 1.0f};
+            const std::vector<float> lp = rand_logits(g, 2.0f);
+            std::vector<float> lq = lp;
+            std::normal_distribution<float> nd(0.0f, 1.0f);
+            for (float& x : lq) x += nd(g);
+            const List P = chain_list(lp, c);
+            const List Qp = chain_list(lq, c);
+            run_two_sample("always accept the draft (perturbed q)", P, &Qp, 0, N, g, Rule::AlwaysAccept, true, nullptr);
+            std::vector<float> ld(V);
+            for (int i = 0; i < V; ++i) ld[i] = -lp[i];
+            const List Qd = chain_list(ld, c);
+            run_two_sample("always accept the draft (disjoint q)", P, &Qd, 0, N, g, Rule::AlwaysAccept, true, nullptr);
+        }
     }
 
     std::printf("spec_prob_test: %d cases, %d failed\n", g_cases, g_fail);
