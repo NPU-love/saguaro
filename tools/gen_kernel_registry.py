@@ -197,13 +197,30 @@ def classify_gfx(gcn: str) -> str:
     return ""
 
 
+def _metal_token_whole(name: str, token: str) -> bool:
+    """The token occurs in the chip name as a whole token - no letter or digit on either side -
+    so a hypothetical future "M10"-generation part does not hit "M1" (the review's N2; the C++
+    side matches the same way)."""
+    start = 0
+    while True:
+        pos = name.find(token, start)
+        if pos < 0:
+            return False
+        end = pos + len(token)
+        if (pos == 0 or not name[pos - 1].isalnum()) and (end >= len(name)
+                                                          or not name[end].isalnum()):
+            return True
+        start = end
+
+
 def classify_metal(chip: str) -> str:
-    """The Metal chip's class, "" when unknown (the chip generation in its name)."""
+    """The Metal chip's class, "" when unknown (the chip generation in its name); the generation
+    token matches whole (the review's N2)."""
     if not chip:
         return ""
     for cls in _classes():
         for token in metal_tokens(cls["id"], cls["match"]):
-            if token and token in chip:
+            if token and _metal_token_whole(chip, token):
                 return cls["id"]
     return ""
 
@@ -480,13 +497,31 @@ def render(classes: list) -> str:
     a("  return \"\";")
     a("}")
     a("")
-    a("// A Metal chip: the chip generation in its name (\"Apple M4 Pro\" -> M4 -> apple9).")
+    a("// A Metal chip: the chip generation in its name (\"Apple M4 Pro\" -> M4 -> apple9).  The")
+    a("// generation token matches whole - a letter or digit on either side is no match - so a")
+    a("// hypothetical future \"M10\"-generation part does not hit \"M1\" (the review's N2;")
+    a("// outside CFG-5's M1..M4 today).")
+    a("inline bool metal_token_whole(const std::string& name, const char* token) {")
+    a("  const auto alnum = [](char c) {")
+    a("    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');")
+    a("  };")
+    a("  const std::size_t tlen = std::strlen(token);")
+    a("  std::size_t pos = 0;")
+    a("  while ((pos = name.find(token, pos)) != std::string::npos) {")
+    a("    const bool left_ok = (pos == 0 || !alnum(name[pos - 1]));")
+    a("    const bool right_ok = (pos + tlen >= name.size() || !alnum(name[pos + tlen]));")
+    a("    if (left_ok && right_ok) return true;")
+    a("    pos += tlen;")
+    a("  }")
+    a("  return false;")
+    a("}")
+    a("")
     a("inline const char* classify_metal(const char* chip) {")
     a("  if (chip == nullptr) return \"\";")
     a("  const std::string name(chip);")
     a("  for (const auto& c : kKernelClasses)")
     a("    for (std::size_t i = 0; i < c.nmetal; ++i)")
-    a("      if (name.find(c.metal[i]) != std::string::npos) return c.id;")
+    a("      if (c.metal[i][0] != '\\0' && metal_token_whole(name, c.metal[i])) return c.id;")
     a("  return \"\";")
     a("}")
     a("")

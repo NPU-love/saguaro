@@ -495,13 +495,31 @@ inline const char* classify_gfx(const char* gcn) {
   return "";
 }
 
-// A Metal chip: the chip generation in its name ("Apple M4 Pro" -> M4 -> apple9).
+// A Metal chip: the chip generation in its name ("Apple M4 Pro" -> M4 -> apple9).  The
+// generation token matches whole - a letter or digit on either side is no match - so a
+// hypothetical future "M10"-generation part does not hit "M1" (the review's N2;
+// outside CFG-5's M1..M4 today).
+inline bool metal_token_whole(const std::string& name, const char* token) {
+  const auto alnum = [](char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+  };
+  const std::size_t tlen = std::strlen(token);
+  std::size_t pos = 0;
+  while ((pos = name.find(token, pos)) != std::string::npos) {
+    const bool left_ok = (pos == 0 || !alnum(name[pos - 1]));
+    const bool right_ok = (pos + tlen >= name.size() || !alnum(name[pos + tlen]));
+    if (left_ok && right_ok) return true;
+    pos += tlen;
+  }
+  return false;
+}
+
 inline const char* classify_metal(const char* chip) {
   if (chip == nullptr) return "";
   const std::string name(chip);
   for (const auto& c : kKernelClasses)
     for (std::size_t i = 0; i < c.nmetal; ++i)
-      if (name.find(c.metal[i]) != std::string::npos) return c.id;
+      if (c.metal[i][0] != '\0' && metal_token_whole(name, c.metal[i])) return c.id;
   return "";
 }
 
