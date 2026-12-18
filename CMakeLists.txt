@@ -95,8 +95,9 @@ else()
 endif()
 if(NOT MAYA_CPU_X86 AND NOT MSVC AND NOT _maya_clang_cl)
   # ggml-cpu's reference sums must not be re-associated by the compiler (parity with the x86 kernels' order).
-  # clang-cl is left out: it is MSVC mode, whose default FP model is already precise (no contraction, as cl's);
-  # -ffp-contract=off is the GCC/Clang-in-GNU-mode spelling and clang-cl does not take it.
+  # clang-cl is left out: it is MSVC mode, whose default FP model is already precise (no contraction, as cl's -
+  # the same reading the /fp:strict sites below take MSVC for), so the flag is not needed there; -ffp-contract=off
+  # is the GCC/Clang-in-GNU-mode spelling.
   add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
 endif()
 # The flags spelled for clang-cl (D-021; PLAN-p4-windows-clang-cl item 1).  CMAKE_MSVC_RUNTIME_LIBRARY above is
@@ -292,10 +293,12 @@ endif()
 # flags.  Host flags for CUDA must go through -Xcompiler, which is what COMPILE_LANGUAGE:CUDA does below.
 add_library(maya_warnings INTERFACE)
 if(_maya_clang_cl)
-  # clang-cl (D-021): MSVC's warning spellings - /W4 /utf-8, /WX under MAYA_WERROR - the one compiler family's
-  # own dialect; -Wall / -Wextra are the GCC and Clang-in-GNU-mode ones and clang-cl in MSVC mode does not take
-  # them.  CUDA's host code is cl whatever compiles the C++, so -Xcompiler=/W4 stands as under MSVC.  HIP keeps
-  # -Wall / -Wextra: ROCm's clang compiles those files, not clang-cl.
+  # clang-cl (D-021): MSVC's warning spellings - /W4 /utf-8, /WX under MAYA_WERROR - the one compiler family's own
+  # dialect, the levels the MSVC half of this build already uses.  (-Wall / -Wextra do compile under clang-cl too -
+  # engines/qfn's Windows build passes them through strata_warnings' compiler-ID genex - but they are the GCC and
+  # Clang-in-GNU-mode spellings, and /W4 is cl's own.)  CUDA's host code is cl whatever compiles the C++, so
+  # -Xcompiler=/W4 stands as under MSVC.  HIP keeps -Wall / -Wextra: ROCm's clang compiles those files, not
+  # clang-cl.
   target_compile_options(maya_warnings INTERFACE
     $<$<COMPILE_LANGUAGE:CXX>:/W4>
     $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
