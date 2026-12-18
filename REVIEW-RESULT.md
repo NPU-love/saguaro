@@ -1,155 +1,56 @@
-# REVIEW-RESULT - int-p5b (P5 merge: engine client, ranks, legacy driver, wire-3 paused/resumed onto int-14c)
+# REVIEW-RESULT.md - p11-server-split-a local agent review
 
-MERGE
+VERDICT: FIX-FIRST
 
-Read-only review of `git diff 3e8b7b5176960ff6710d7672a40cd6d36ea4d447..HEAD` (base int-14c, tip
-`b70a4af776`; 35 files, +4601/-271) against PLAN-int-p5b.md and REPORT-int-p5b.md. Every claim below
-I re-verified myself in this worktree (commands, logs under `scratch/`, gitignored); nothing taken on
-the report's word alone.
+Read-only review of `git diff 0befbe9e0d7daaf3f13a1dc551460d29534b091e..HEAD` (3 commits: f33319e962 vision move, 42a97f5f9c metrics start, af861b72c9 the report; 6 files +370/-154) against PLAN-p11-server-split-a.md and REPORT-p11-server-split-a.md. No code edited; REVIEW-RESULT.md the only file written.
 
-## What the diff is
-
-Four `--no-ff` merge commits carrying the four P5 branches (verified: each is a real merge with the
-expected parents - `94e4008f28` engine-client, `cee47cd4a3` ranks, `9c635b9933` legacy-driver,
-`7879d9559b` drop-line-protocol; all four branch tips and the base are ancestors of HEAD,
-`git merge-base --is-ancestor` all OK; no history rewrite), plus three integration fixes
-(`a33c72d3dd`, `27d7949794`, `488d6b03a4`) and the report (`b70a4af776`). The branch content itself
-was reviewed on each branch and those reviews ride in the history (engine-client re-review
-`a8b29c9a0f` MERGE; ranks round 2 `c839a832e6` MERGE-WITH-NITS; legacy-driver `1aa11ef4a2`
-MERGE-WITH-NITS; drop-line `899e8bca18` MERGE-WITH-NITS). The new content this branch adds is the
-merge resolutions and the three fixes - reviewed line by line below.
-
-## Findings
-
-### Blocking
-
-None. No correctness bug found in the merge resolutions or the three fixes; no plan item missing;
-no test weakened (the three test-shape updates each track a deliberate, already-reviewed change and
-two of them strengthen - see "Tests" below).
-
-### Nits / observations (non-blocking)
-
-- O1 (disclosed, verified): the first three merges are the interrupted first attempt's commits.
-  They are real merge commits with correct parents and the full verification ran on the merged tree
-  per the plan's wording; the report discloses this and MERGE-STATUS.md records the attempt's
-  conflicts. No rewrite, no re-do owed.
-- O2 (disclosed, verified): merge 4's `REVIEW-RESULT.md` modify/delete conflict kept deleted per
-  house state (the base `3e8b7b5` has no REVIEW-RESULT.md - `git cat-file -e` rc 1; the int-14c
-  merges set that state). The review records are not lost: `899e8bca18` and the other branch
-  reviews are ancestors of HEAD and reachable. Matches the precedent the report names.
-- O3 (environmental, re-confirmed): the tools suite's `test_setup_ling.test_model_step_checks_the_sha256`
-  ZFS-mtime flake failed again in my run; `tools/test_setup_ling.py` and `tools/saguaro.py` are a
-  0-line diff vs base (verified), so it is not a merge regression. The design call stays the
-  manager's, as the report lists it.
-- O4 (carried, manager's scope call, per the branch reviews): ranks O1 - SCHED-6's prompt-read-slices
-  clause unwired; drop-line O2 - the field spellings (`resumed.paused_ms`, `bwait`) on a fresh
-  stable band; drop-line N1 - the C++ round trip still does not exercise kinds 71-73 (the Python
-  half does; `runtime/wire/tests/wire_gen_test.cpp` untouched in substance by this branch); the
-  legacy driver not yet wired into `serve/server.py` (verified: `grep legacy_driver serve/server.py`
-  empty - the driver is a standalone addition, existing behaviour untouched); the fate of
-  `saguaro/q1-p3-line-protocol`.
-- O5 (cosmetic): `.merge-rc` (the interrupted attempt's exit code) is left untracked beside
-  MERGE-STATUS.md; the plan names only MERGE-STATUS.md. Harmless; the manager may delete it.
-
-## Checks (the brief's list, each verified in this worktree)
-
-- **Merge structure / generated files**: all six generator checks rc 0 on HEAD -
-  `tools/wire/gen.py --check` (49 messages, sha256:bbd006df6d2c... - matches the report; the merged
-  schema carries kinds 71/72/73 at `wire/schema.toml:1117-1152` and the `rank` field, 8 mentions),
-  `tools/check_env_ban.py`, `tools/gen_settings_doc.py --check`, `tools/gen_env_switch_table.py --check`,
-  `tools/wire/record_replay.py --check`, `tools/gen_tuning_table.py --check`. The merge-4 codec
-  conflicts were regenerated, not hand-merged (the --check green proves the codecs match the
-  auto-merged `wire/schema.toml`); `config/env_reads_allow.txt` was regenerated with
-  `check_env_ban.py --write` (`a33c72d3dd`: exactly the two new (file, env) pairs at
-  `config/env_reads_allow.txt:938` and the test_qfn_rank_sched pair, nothing removed);
-  `docs/SETTINGS.md` regenerated (`488d6b03a4`, `--check` green); the replay fixture re-recorded
-  with `tools/wire/record_replay.py` (`27d7949794`, `--check` green) - the documented fix for a
-  schema-hash move, the hello frames carrying PROTO/SCHEMA_HASH. `serve/env_switches.py` unchanged
-  and `--check` green.
-- **serve/qfn_engine.py**: not touched by any integration commit (`git log 9c635b9933..HEAD --no-merges`
-  over the fixes: empty); its diff vs base is exactly the branches' reviewed content. The generator
-  route stays inapplicable in this tree: `tools/saguaro/extract_qfn_engine.py` and `engines/qfn/serve`
-  absent (verified), the file self-declares the source at `serve/qfn_engine.py:4`.
-- **Feature OFF unchanged**: the branch reviews established it and the merges add nothing on the
-  live path - ranks' ordering gate off with all-default waiters and no rank key at 5/None/bool
-  (pinned by the branch's tests, which pass); engine-client's move is behaviour-identical for the
-  text path (re-review `a8b29c9a0f`); drop-line's schema is additive (kinds 71-73, no engine emits
-  them; `FE_PAUSE` off by default); the legacy driver is not imported by `serve/server.py` (verified
-  above), so today's engines run exactly as before. The one cross-branch behaviour change - the
-  schema hash - only affects wire-3 hello frames, and no engine speaks wire 3 in this tree.
-- **Locks / threads / stdout**: the three fixes add no lock, thread, print or I/O - they touch a
-  generated allow-list, two test files, a binary fixture, a settings schema entry, two tools tests,
-  a doc and one C++ test initializer. The branch-level lock safety (slot_cv a Condition over an
-  RLock, `_client_lock` class-level with a lock-free fast path, the daemon reader) was verified by
-  the branch reviews and their tests pass here.
-- **Tests really exercise the change**: `controller_test` (with the rank weights and
-  `split_by_rank` pins, `engines/qfn/src/spec/controller.cpp:57-65`) passes inside ctest (#74).
-  `window_plan_test` is not registered in this build's ctest, so I built it myself with the host
-  g++ (the branches' method: the test plus the four `strata_spec` sources) and ran it:
-  `window_plan_test: all passed`, including `rank_share` and `rank0_idle`
-  (`engines/qfn/tests/program/window_plan_test.cpp:233,256,309-310`). `wire_gen_test.cpp` is
-  compiled and run by `tools/test_wire_cpp_codec.py` (host compiler, `-Werror`), which passed in my
-  tools run - so the `Bgen{3, 64, std::nullopt, std::nullopt, {9, 8}}` initializer at
-  `runtime/wire/tests/wire_gen_test.cpp:173` matches the regenerated struct's field order
-  (`runtime/wire/wire_gen.hpp:132-137`: slot, max_new, rank, sampling, tokens) - a compile fix for
-  the deliberate `rank` field, round-trip bytes' shape unchanged.
-- **No test weakened** (the brief's FIX-FIRST trigger): the three test updates in `27d7949794` /
-  `488d6b03a4` each track a deliberate change one branch made: `serve/test_server.py:2666-2682`'s
-  expected entry dicts gain `"max_rank": None` (q1-p5-ranks made `key_entries` return it - the new
-  behaviour is pinned as new in `serve/test_rank_server.py`; the dicts are still exact-equality);
-  `serve/test_legacy_driver.py:138-150` replaces the `assertNotIn(paused/resumed, wire.BY_NAME)`
-  premise (dead once drop-line added kinds 71-73) with a stronger pin - BPAUSE/BRESUME/BWAIT lines
-  still map to nothing and the driver's whole emitted event vocabulary over every mappable legacy
-  line is asserted clear of the lifecycle names; `tools/test_settings_schema.py` /
-  `tools/test_cfg7_completeness.py:358` track the deliberate `rank_ceiling` schema addition
-  (`config/settings.toml:584`). No assertion was loosened; two are stronger.
-- **No secrets, no out-of-repo paths**: scanned every added line of the diff for key/secret
-  patterns and home-directory paths - empty. The only absolute path in play is the run instruction's
-  own `/opt/llm/saguaro/.venv/bin/python`. No SPEC/plan file is touched by the diff
-  (`git diff --name-only -- ref plans` empty).
-- **Tests re-run by me** (CPU only, one at a time, `TMPDIR=$PWD/scratch`, `CUDA_VISIBLE_DEVICES=`
-  empty; logs `scratch/review-*.log`): incremental build rc 0 (`ninja: no work to do` - the build
-  matches HEAD's C++ content); **ctest 89/89 passed**; **serve suite 2286 tests OK (skipped=24)** -
-  the plan's two known flaky tests (`test_load_crash...crash_page`, `test_starting...last_config`)
-  passed inside it, so the plan's once-rerun is not owed (it matched the coder's final run);
-  **tools suite 3361 tests, failures=5, errors=2, skipped=33** - exactly the documented pre-existing
-  set, re-triaged in my log: `test_glm_oracle` + `test_shards` (import errors, `ref/` absent),
-  `test_api_doc.test_no_unmapped_route_families`, `test_rename_upstream` x2,
-  `test_repo_tidy.test_no_task_files_tracked`, and the `test_setup_ling` ZFS-mtime flake (O3). None
-  is a regression of this integration. Plus `window_plan_test` built and run by hand (above).
+FIX-FIRST because the plan's required metrics-module move is missing and explicitly deferred by the coder (REPORT-p11-server-split-a.md:84-92), and the plan's per-commit suite run was skipped. Per the brief, any required item missing or deferred by the coder is FIX-FIRST whatever the reason given.
 
 ## Plan conformance
 
-Every numbered item PLAN-int-p5b.md requires (the plan is one paragraph; its items are its clauses):
+The PLAN has no numbered items; each requirement it states is listed below.
 
-| # | Item (PLAN-int-p5b.md) | Status |
-|---|------------------------|--------|
-| 1 | Merge the four branches (engine-client, ranks, legacy-driver, drop-line-protocol) as real merge commits, none skipped | done (`94e4008f28`, `cee47cd4a3`, `9c635b9933`, `7879d9559b`; parents and ancestry verified, O1) |
-| 2 | Generated files (wire codecs, serve/env_switches.py, config/env_reads_allow.txt) regenerated with their tools, never hand-merged | done (merge-4 conflicts regenerated via `tools/wire/gen.py`; `a33c72d3dd` env_reads_allow via `check_env_ban.py --write`; `27d7949794` replay fixture via `record_replay.py`; `488d6b03a4` docs/SETTINGS.md via `gen_settings_doc.py`; all six --check rc 0 re-verified on HEAD) |
-| 3 | Full CPU verification: build + ctest + serve + tools suites on the merged tree | done and re-verified by me (build rc 0, ctest 89/89, serve 2286 OK, tools 3361 with only the documented set; `window_plan_test` built and run by hand) |
-| 4 | Known flaky serve tests (test_load_crash...crash_page, test_starting...last_config) rerun once | done (conditional satisfied: both passed in the coder's final run and in my full re-run, so no rerun was owed) |
-| 5 | MERGE-STATUS.md untracked | done (`git status`: `?? MERGE-STATUS.md`, not committed; `.merge-rc` also left untracked, O5) |
+| # | PLAN requirement | Status |
+|---|------------------|--------|
+| 1 | First list which in-scope methods the six active branches change; a method one edits stays put (said in the report) | done - REPORT:58-70 lists them; I re-verified independently: p3-pause-engine / p3-mem-thread-pregrow / int-p3c hunks edit `prometheus()` (base hunk @@ -6784) and ADD new methods adjacent to the vision region (base hunks @@ -4562/-4572/-4596/-4739 touch `_ensure_engine` and insert `_vision_encode_image`/`_vision_overrun` etc. between `_vision_idle_down` and `start_vision_idle`) but edit NONE of the six moved methods; p5-conv-identity and p6-live-config-migrate have zero serve/server.py diff vs base; p6-turbo's hunks (base 209/3962/4383/4497/4516/6017/6035/6296/8862/9093/9139/10306) are outside the metrics/vision scope. The report's claim is accurate |
+| 2 | serve/metrics.py gets `metrics`, `prometheus`, `v1_status`, `_gpu_map`, the read/write rate group, `_note_hb` | missing - only `_gpu_map` moved (serve/server.py:6636-6638 delegates to serve/metrics.py:31-40). `metrics()` (serve/server.py:6506), `v1_status()` (serve/server.py:6771), the ~23-method read/write rate group and `_note_hb` were NOT moved; MetricsTracker holds placeholder stubs (serve/metrics.py:19-27) that are not moves. `prometheus` staying is legitimate (edited by p3 branches, item 1). REPORT:44-54, 86-88 defers these explicitly |
+| 3 | serve/vision/ gets `_vision_up` .. `start_vision_idle`, `_vision_lends` | done - commit f33319e962; serve/vision/elastic.py holds all six methods; I mechanically diffed each moved method against base 0befbe9e serve/server.py:4692-4847: verbatim, only `self.` -> `self.service.` self-reference adjustments plus one deferred `from serve.server import LendTimeout` (an import adjustment, allowed) |
+| 4 | Service keeps thin delegating methods so callers and tests do not change | done for what moved - serve/server.py:4682-4715 and 6636-6638; test_vision_elastic.py calls `svc._vision_idle_down` / `svc.start_vision_idle` unchanged and passes |
+| 5 | One move-only commit per module (code moved verbatim, only imports/self-references adjusted), then a separate commit for any cleanup | missing - the vision commit is move-only (verified); the metrics commit 42a97f5f9c is NOT move-only (placeholder stubs, plus an unlisted extra move: `nvml_pids` server.py -> serve/gpu_map.py:155); no cleanup commit was made (REPORT:92 defers it) |
+| 6 | Full serve suite green after each commit (`python -m unittest discover -s serve -t .`) | missing as required - the coder ran neither code commit's suite (REPORT:82 "Full serve suite: Not run"). I ran the full suite once at HEAD, CPU-only (CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch): 2286 tests, OK, skipped=24 - green, and the same count as the int-p5b base review, so no regression; but the per-commit obligation was skipped and deferred, which is FIX-FIRST regardless |
+| 7 | main() and LoadState stay where they are | done - zero diff hunks touch them (LoadState serve/server.py:11455, main serve/server.py:12660 untouched) |
+| 8 | REPORT-p11-server-split-a.md untracked: what moved (method, old line, new file), what stayed and why, suite runs | done with two deviations - the report exists and lists moves/keepers, but (a) the plan says "untracked" and the coder committed it (af861b72c9), (b) it honestly reports the suite was not run and the work incomplete |
 
-No required item is missing or deferred by the coder. The report's disclosures (the interrupted
-attempt's first three merges, the force-added report past `info/exclude`, the REVIEW-RESULT.md
-deletion) are all accurate against the tree and carry house precedent; none is a skipped plan item.
+Required items 2, 5 and 6 are missing or deferred by the coder -> FIX-FIRST (brief, "Plan conformance" section).
 
-## GPU work owed to the manager (none run here - no GPU, no engine, no nvidia-smi)
+## Findings
 
-As the report lists them, verified against the diff: the merged tree's full CUDA build and HIP
-gfx906 build (this diff adds engine-side C++ - `generate.cpp`'s rank=N transport,
-`controller.cpp`'s `split_by_rank`, `window_plan.hpp`'s SCHED-6/8 - that has only had host-compiler
-and unit-level verification, mine included); the QFN engine's wire-3 paused/resumed/bwait emission
-(kinds 71-73) with its builds and the frame mode's live end-to-end; the rank key's landing on card
-and card-side rank behaviour under real load + `/metrics`; the migration's P5 exit items. The
-legacy driver owes nothing (its plan is CPU-only).
+### Blocking (FIX-FIRST)
 
-Rules checked: none touched (the diff changes no SPEC file); the rules the merged content implements
-are SCHED-4/5/6/7/8/10/11/12, DRAFT-2, OBS-3, ERR-12 (ref/SPEC-saguaro.md) and D-004/D-006/D-018/
-D-032/D-035 (ref/DECISIONS.md); the brief's plans/arch-next/SPEC-saguaro.md path is absent from this
-worktree; review_lint run on this file: OK.
+- B1. Metrics module not moved (plan item 2). `metrics()`, `v1_status()`, the read/write rate group and `_note_hb` remain in serve/server.py while serve/metrics.py:19-27 carries `metrics`/`v1_status` placeholder stubs whose bodies are `pass` - they return None despite `-> dict` annotations. Nothing calls them today (the only delegation is `_gpu_map`, serve/server.py:6638), so they are dead landmines: any future caller of `self.metrics_tracker.metrics()` silently gets None instead of the real dict. The real methods must be moved verbatim (or the stubs deleted) in the redo.
+- B2. Per-commit suite runs skipped (plan item 6; REPORT:82). The coder's own report admits it. I verified HEAD is green (2286 OK skipped=24), which bounds the damage but does not satisfy the plan's rule; the redo must run the suite after each move commit.
+- B3. No cleanup commit and the work is presented as "started" (REPORT:7, 92) where the plan says Part A moves BOTH modules. A half-moved module also makes the "one move-only commit per module" rule unachievable as committed: 42a97f5f9c mixes a partial move, stubs and an extra relocation.
 
-REVIEW-RESULT.md the only file written and committed (named-path add); no code edited; no GPU, no
-engine, no nvidia-smi; no path outside the worktree (temp binaries and logs under scratch/,
-gitignored); no sub-agents; no questions asked; relative paths only; no cd .., no git stash, no
-git add -A; no attribution lines.
+### Non-blocking nits (fix in the redo)
+
+- N1. serve/vision/elastic.py:11-13 - leftover deliberation comments ("Actually, we need to import it from somewhere. Let me check where it's defined. For now, we'll pass it as a parameter or import it when needed.") shipped in the code. Delete; the deferred import at serve/vision/elastic.py:39 is the right pattern, the comments are not.
+- N2. Missing trailing newlines: serve/metrics.py:40, serve/vision/__init__.py:1, serve/vision/elastic.py:180.
+- N3. serve/metrics.py:31-32 - the moved `_gpu_map` docstring drops the base's trailing sentence "None for an engine without VRAM lines." (base serve/server.py, `_gpu_map` docstring); a move-only change should keep it verbatim.
+- N4. The `nvml_pids` move to serve/gpu_map.py:155 is not in the plan's module list. It is defensible (serve/metrics.py needs it without importing serve.server; the old `serve.server.nvml_pids` still resolves via the re-import at serve/server.py:87, and test_dashboard.py:888-906 passes) but the redo's report must list it as a deviation.
+- N5. The plan says the report is untracked; it was committed (af861b72c9). Not harmful, but note it for the manager.
+
+### Verified clean (no finding)
+
+- Behaviour with the feature OFF / byte-identical paths: this is a flagless pure refactor; every moved body is verbatim (mechanically compared), every Service entry point delegates 1:1, and the full suite matches the base's 2286 OK / skipped=24.
+- Locks/threads/stdout: no new locks; the `_vision_enc` and `fifo` non-blocking acquires in `_vision_idle_down` are unchanged and never nested under another non-reentrant acquire; the idle-stop daemon thread and its print-with-flush lines moved verbatim (serve/vision/elastic.py:161-180).
+- Generated file: serve/qfn_engine.py has a 0-line diff; the extract_qfn_engine.py route was not needed.
+- Tests: no test file is touched by the diff, so no assertion was weakened; the change is exercised by serve/test_vision_elastic.py (which drives all six moved methods through the Service delegates) and the full serve suite, both green.
+- No secrets, no out-of-repo paths in the diff (grepped); nothing under serve/qfn_engine.py's generated region.
+
+## GPU tests owed to the manager
+
+None. The change is CPU-only Python moves; I ran no CUDA/HIP binary, no engine, no nvidia-smi (the serve suite ran with CUDA_VISIBLE_DEVICES empty). The coder's report likewise lists none.
+
+Rules checked: none touched (the diff changes no SPEC file; the brief's plans/arch-next/SPEC-saguaro.md path is absent from this worktree).
+
+Process: test module the plan names run one at a time - the full serve suite, once, at HEAD (2286 OK skipped=24, ~20 min, CPU-only); no sub-agents; no questions asked; relative paths only; no cd .., no git stash, no git add -A; REVIEW-RESULT.md the only file written (scratch/ holds the comparison temp); no attribution lines.
