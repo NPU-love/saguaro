@@ -20,6 +20,11 @@ branch's own merge-base blob):
 | saguaro/q1-p11-server-split-a | 17 hunks | none |
 | saguaro/q1-p11-server-split-b | 10 hunks | none |
 
+The counts above are at git's default three-line diff context; a zero-context (`-U0`) recount gives
+56/56/56/36/14 for the same five hunk-bearing branches (p5-conv-identity stays none under both).  The
+method-level conclusion is identical under either count - only `prepare`, three hunks, in the p3 lineage -
+so nothing turns on the context width the counts were taken at.
+
 So **`prepare` stays put** (the plan's "one an active branch edits stays put"): the p3 lineage's vision
 overrun work lives inside it. Everything else ARCH-16 lists for families/ moved. (The p3 branches also
 touch `ensure_engine`'s docstring and `prometheus()`-adjacent code - outside the families row; part B's
