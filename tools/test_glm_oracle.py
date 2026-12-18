@@ -26,9 +26,17 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "ref"))
 import numpy as np  # noqa: E402
 
 import glm_synth_gguf  # noqa: E402
-from glm import Glm5Next  # noqa: E402  (ref/glm.py)
+
+# ref/ is upstream Project Maya's own reference tree and is OPTIONAL in a checkout (it is not tracked here):
+# without ref/glm.py there is no oracle to check against, so the module skips with a reason instead of erroring
+HAVE_REF_GLM = (pathlib.Path(__file__).resolve().parent.parent / "ref" / "glm.py").is_file()
+if HAVE_REF_GLM:
+    from glm import Glm5Next  # noqa: E402  (ref/glm.py)
 
 
+@unittest.skipUnless(HAVE_REF_GLM,
+                     "ref/glm.py (the optional Project Maya reference tree) is absent - "
+                     "the oracle test needs the reference forward pass to check against")
 class GlmOracleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
