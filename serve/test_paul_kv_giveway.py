@@ -260,17 +260,24 @@ class EngineSpeaksTheGiveway(unittest.TestCase):
         cls.exp = (ROOT / "engines/qfn/src/program/evict_experts.cpp").read_text(encoding="utf-8")
 
     def test_the_admission_and_a_decoding_slots_grow_give_to_the_working_minimum(self):
-        """pin: "no refusal path while any cache can still give way" - the admission's fits and a decoding
-        slot's grow pass floor 0 (every evicted expert computes from the RAM tier); the routine gives keep
+        """pin: "no refusal path while any cache can still give way" - the admission and a decoding slot's
+        grow run through the give-way Broker (p3-grow-path items 2-3; REVIEW-RESULT round 3 F3): the
+        Broker's rank-7 seat is sized for the working minimum 0 (every evicted expert computes from the
+        RAM tier) and slot_fit keeps ONLY the backing call the Broker's releases feed - the fit's own
+        floor give is gone, the working-minimum give rides the table's order.  The routine gives keep
         give_floor.  The 128-slot floor stopping an admission is what left Paul's 164K read refused."""
-        self.assertIn("slot_fit(b, upto + 1, true, all_quiet, 0)", self.src)   # admission's own fits (x3)
-        self.assertIn("slot_fit(b, need, false, quiet, 0)", self.src)          # slot_grow_or_end (x2)
+        self.assertIn("grow_glue.admit(ckey, upto, o.max_new, o.max_context, grow_targets)", self.src)  # the admission walks the table
+        self.assertIn("grow_gvev[k] = make_vram_evictable(k, 0);", self.src)   # the Broker's rank-7 seat: working minimum 0
+        self.assertIn("slot_fit(b, upto + 1, true, all_quiet)", self.src)      # admission's own fits (x2)
+        self.assertIn("slot_fit(b, need, false, quiet)", self.src)             # slot_grow_or_end (x2)
         self.assertIn("int64_t floor) -> int64_t", self.src)                   # give_body takes the floor
-        self.assertIn("int64_t floor) -> int {", self.src)                     # slot_fit takes the floor
         self.assertIn("while (freeable() < need && *lo_ > floor)", self.exp)   # the give loop honours it (p3-evict-experts: moved into the Evictable)
         self.assertIn("const int64_t give_floor = 128;", self.src)             # the routine floor is unchanged
         self.assertIn("give(k, n - spare, give_floor)", self.src)              # free_to_driver: routine
-        # a refusal while the cache can still give is gone: the fit's give now reaches floor 0 from admission
+        # F3: slot_fit keeps only the backing call - its floor give is gone (the Broker's rank-7 seat
+        # carries the working-minimum give through the table's order, Q7/D-002)
+        self.assertNotIn("if (!give_on || gv[k].lo <= floor) return 1;", self.src)
+        # a refusal while the cache can still give is gone: the admission's give reaches floor 0 through the table
         self.assertNotIn("if (!give_on || gv[k].lo <= give_floor) return 1;", self.src)
 
     def test_the_refusal_says_what_the_give_way_had_done(self):

@@ -165,6 +165,7 @@ target_compile_options(strata_metal_kernels PRIVATE -Wno-c++11-narrowing)
 target_link_libraries(strata_metal_kernels PUBLIC strata_metal_host mtl_rt)
 
 add_executable(strata ${S}/program/generate.cpp ${S}/program/evict_conversations.cpp
+  ${S}/program/evict_experts.cpp ${S}/program/evict_ple_cache.cpp   # p3-grow-path: the glue's Broker walks evict_registry()'s two evictables; the expert give-way's class was a pre-existing gap here (the CUDA / HIP build has always compiled it)
   # p3-memory-modes (MEM-11, ARCH 5.7): the platform lock library's one source, compiled into the
   # engine (the CUDA / HIP tree seats it in the strata target the same way).  On macOS its mlock path
   # is empty (ARCH 17.1: the wired-limit check is the whole of dedicated there) and the load line says
@@ -184,6 +185,9 @@ target_include_directories(strata PRIVATE "${SAGUARO_ROOT}/../../include")
 # p3-memory-modes (MEM-11): the platform lock library's headers (saguaro/platform/lock.hpp) - the
 # engine's dedicated load's wired-limit check and figures read it
 target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/platform/include")
+# p3-grow-path: the glue reads the claim book from runtime/conv/include (runtime/mem/include reaches this
+# target through strata_gpu_metal's PUBLIC include dirs)
+target_include_directories(strata PRIVATE "${SAGUARO_ROOT}/../../runtime/conv/include")
 target_link_libraries(strata PRIVATE strata_metal_kernels strata_metal_host strata_metal_kernels)
 set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # Saguaro: the program's name, as the CUDA / HIP
                                                                 # build's (the target keeps Strata's)
