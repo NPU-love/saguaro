@@ -83,7 +83,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
+from serve import ds4_vision, errors, expert_counters, families, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -4545,24 +4545,7 @@ class Service:
         return ids + (self.tok.encode(suffix, parse_special=True) if suffix else [])
 
     def render_ids(self, messages, tools, kwargs, suffix="") -> list[int]:
-        """The template rendered for `messages` and `tools` (+ `suffix`, text the server appends to the prompt) and
-        tokenized.  A special token's text inside a message or a tool is encoded as that text; only the literals the
-        template (or the suffix) writes are special tokens."""
-        if getattr(self.template, "qwen4", False):
-            ids = self._qwen4_ids(messages, tools, kwargs, suffix)
-            if ids is not None:
-                return ids
-        marked, marked_tools, changed = mark_literals(messages, tools, self.literals)
-        prompt = self.template.render(marked, tools=marked_tools, **kwargs)
-        if kwargs.get("enable_thinking") is False and prompt.endswith("<think>"):
-            # GLM-5.3's template opens the thinking block whatever it is told (no enable_thinking, and an effort it
-            # does not know means 'max'): with thinking off the answer was written inside an open <think>.  Close
-            # it empty, the form the same template writes for a past turn that did not think.
-            prompt += "</think>"
-        if not changed:
-            return self.tok.encode(prompt + suffix, parse_special=True)
-        prompt, plain = unmark_literals(prompt, self.literals)
-        return self.tok.encode(prompt + suffix, parse_special=True, plain=plain)
+        return families.render_ids(self, messages, tools, kwargs, suffix)   # (serve/families/: the shared render)
 
     def set_shared(self, defaults) -> dict:
         """The Chat settings every client gets for what it leaves out; {} / None = clients use their own again."""
@@ -7250,65 +7233,16 @@ class Service:
         return ids, thinking, max_new
 
     def chat_prompt(self, req: dict):
-        """A chat request's template messages, tools and kwargs as prepare() gets them (the run config's thinking
-        level included), for measuring its prompt without running it."""
-        messages, tools, kw = openai_to_messages(req, deepseek=getattr(self.template, "deepseek", False), inkling=getattr(self.template, "inkling", False))
-        kw = {k: v for k, v in kw.items() if k != "_force_tool"}
-        if req.get("strata_mcp") is True and self.mcp is not None:
-            own = {t.get("name") for t in tools or []}
-            tools = (tools or []) + self.mcp.template_tools(exclude=own) or None
-        if self.default_effort and "reasoning_effort" not in kw and "enable_thinking" not in kw:
-            kw = {**kw, **(deepseek_effort_kwargs(self.default_effort) if getattr(self.template, "deepseek", False)
-                                  else effort_kwargs(self.default_effort))}
-        return messages, tools, kw
+        return families.chat_prompt(self, req)   # (serve/families/: the request's messages, tools and kwargs)
 
     def tokenize(self, req: dict) -> dict:
-        """POST /tokenize (llama.cpp's and vLLM's): the ids of `content` (llama.cpp's name) or `prompt` (vLLM's), or
-        of a chat request's whole prompt (`messages`, with its `tools`: chat_prompt, as /api/tokens counts it - a
-        picture as its marker).  A special token's text in the text is that token unless parse_special is false;
-        add_special (or add_special_tokens) puts the tokenizer's BOS first."""
-        if "messages" in req:
-            messages, tools, kw = self.chat_prompt(req)
-            ids = self.render_ids(messages, tools, kw)
-        else:
-            text = req.get("content", req.get("prompt"))
-            if not isinstance(text, str):
-                raise ValueError("tokenize needs content (or prompt) as a string, or messages")
-            ids = self.tok.encode(text, parse_special=req.get("parse_special", True) is not False)
-            bos = (getattr(self.tok, "special_ids", None) or {}).get("bos")
-            if (req.get("add_special") or req.get("add_special_tokens")) and bos is not None:
-                ids = [bos] + ids
-        return {"tokens": ids, "count": len(ids), "max_model_len": self.engine.max_context}
+        return families.tokenize(self, req)      # (serve/families/: POST /tokenize)
 
     def detokenize(self, req: dict) -> dict:
-        """POST /detokenize: the text of `tokens`, as `content` (llama.cpp's name) and `prompt` (vLLM's)."""
-        ids = req.get("tokens")
-        if not isinstance(ids, list) or not all(isinstance(t, int) and not isinstance(t, bool) and t >= 0 for t in ids):
-            raise ValueError("detokenize needs tokens as a list of token ids")
-        text = self.tok.decode(ids)
-        return {"content": text, "prompt": text}
+        return families.detokenize(self, req)    # (serve/families/: POST /detokenize)
 
     def count_tokens(self, req: dict) -> dict:
-        """POST /api/tokens: how many tokens this chat request's prompt takes - the same template, thinking level,
-        tools and tokenizer as prepare(), with nothing run (no image encoder: a picture or a video counts as its
-        marker, so the count is approximate then).  The web app's context meter."""
-        messages, tools, kw = self.chat_prompt(req)
-        if getattr(self.template, "deepseek", False) or isinstance(self.vision, mm3_vision.Vision):
-            # (DeepSeek, MiniMax: the engine's own vision tower - a picture's span is its resize's)
-            sources = (deepseek_images(messages) if getattr(self.template, "deepseek", False)
-                       else [src for kind, src in media_of(messages) if kind == "image"])
-            n, approximate = len(self.render_ids(messages, tools, kw)), bool(sources)
-            if sources and isinstance(self.vision, ENGINE_VISION):
-                try:
-                    n += sum(self.vision.picture(src).tokens - 1 for src in sources)
-                    approximate = False
-                except (ValueError, OSError):
-                    pass
-            return {"tokens": n, "images": len(sources), "approximate": approximate,
-                    "max_context": self.engine.max_context}
-        media = media_of(messages)
-        return {"tokens": len(self.render_ids(messages, tools, kw)), "images": len(media),
-                "approximate": bool(media), "max_context": self.engine.max_context}
+        return families.count_tokens(self, req)  # (serve/families/: POST /api/tokens, the context meter)
 
     @staticmethod
     def _say_malformed(parser):
@@ -7592,22 +7526,10 @@ class Service:
         return (self.tok.encode(tail, parse_special=True), self._opens_thinking(f))
 
     def _opens_thinking(self, prompt: str) -> bool:
-        """Whether a rendered prompt ends in an open thinking block (Hy4-flash's is its suffixed <think:..>)."""
-        opens = getattr(self.template, "opens_thinking", None)
-        return bool(opens(prompt)) if callable(opens) else prompt.rstrip().endswith("<think>")
+        return families.opens_thinking(self, prompt)   # (serve/families/: the open thinking block check)
 
     def _collapse(self, messages):
-        """A conversation that carries a loop across turns (loop_guard.collapse): its prompt without what the model
-        already wrote - only that prompt changes."""
-        c = loop_guard.collapse(messages)
-        if c is None:
-            return messages
-        print(f"[saguaro] loop guard: the conversation repeats itself - left out of the prompt: {c.paragraphs} pieces "
-              f"of the model's own text it had written before, {c.rounds} tool rounds that repeat earlier ones",
-              flush=True)
-        with self.status_lock:
-            self.loop_guard_counts["collapsed"] += 1
-        return c.messages
+        return families.collapse(self, messages)   # (serve/families/: the loop guard's collapse)
 
     def _kept_going(self, kept, text):
         print(f"[saguaro] loop guard: the model would end its turn with nothing ({' '.join(text.split())[:80]!r}): "
