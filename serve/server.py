@@ -83,8 +83,9 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import admin, auth, ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
+from serve import admin, auth, ds4_vision, errors, expert_counters, families, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
 from serve.gpu_map import nvml_pids  # noqa: E402  (P11 server split: moved to gpu_map.py)
+from serve.families import qwen, qwen4  # noqa: E402  (serve/families/: the Qwen family's think close, Qwen4's segment tokenizing)
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -197,8 +198,8 @@ from serve.frontend import (CALL_END, CALL_START, THINK_END, MINIMAX_NS, ChatTem
                             EFFORT_WORDS, QWEN_EFFORT, anthropic_to_messages, check_messages,
                             deepseek_effort_kwargs, deepseek_images,
                             effort_kwargs,
-                            effort_level, effort_name, literal_tags, mark_literals, media_of, openai_to_messages,
-                            unmark_literals, INK_CALL, INK_END, INK_EOS, INK_MODEL, INK_OTHER_TEXT, INK_TEXT)
+                            effort_level, effort_name, literal_tags, media_of, openai_to_messages,
+                            INK_CALL, INK_END, INK_EOS, INK_MODEL, INK_OTHER_TEXT, INK_TEXT)
 from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
 from serve.responses import (ResponseStore, input_items, input_page, normalize_request,  # noqa: E402
                              new_response, response_collect, response_events)
@@ -4506,38 +4507,10 @@ class Service:
                 "repeatable": bool(getattr(self.engine, "repeatable", False))}
 
     def _qwen4_ids(self, messages, tools, kwargs, suffix):
-        """Qwen4-35B-A3B's prompt tokenized segment by segment, as Qwen's encoder defines the training format: a
-        data segment never parses a control token and BPE never merges across it.  None: the encoder refused (the
-        jinja path serves the request)."""
-        try:
-            segs = self.template.qwen4_segments(messages, tools, **kwargs)
-        except Exception as e:
-            print(f"[qwen4] segment encoder refused ({type(e).__name__}: {e}); jinja render for this request", flush=True)
-            return None
-        ids = []
-        for s in segs:
-            ids += self.tok.encode(s.text, parse_special=True, plain=() if s.allow_special else [(0, len(s.text))])
-        return ids + (self.tok.encode(suffix, parse_special=True) if suffix else [])
+        return qwen4.qwen4_ids(self, messages, tools, kwargs, suffix)   # (serve/families/qwen4.py)
 
     def render_ids(self, messages, tools, kwargs, suffix="") -> list[int]:
-        """The template rendered for `messages` and `tools` (+ `suffix`, text the server appends to the prompt) and
-        tokenized.  A special token's text inside a message or a tool is encoded as that text; only the literals the
-        template (or the suffix) writes are special tokens."""
-        if getattr(self.template, "qwen4", False):
-            ids = self._qwen4_ids(messages, tools, kwargs, suffix)
-            if ids is not None:
-                return ids
-        marked, marked_tools, changed = mark_literals(messages, tools, self.literals)
-        prompt = self.template.render(marked, tools=marked_tools, **kwargs)
-        if kwargs.get("enable_thinking") is False and prompt.endswith("<think>"):
-            # GLM-5.3's template opens the thinking block whatever it is told (no enable_thinking, and an effort it
-            # does not know means 'max'): with thinking off the answer was written inside an open <think>.  Close
-            # it empty, the form the same template writes for a past turn that did not think.
-            prompt += "</think>"
-        if not changed:
-            return self.tok.encode(prompt + suffix, parse_special=True)
-        prompt, plain = unmark_literals(prompt, self.literals)
-        return self.tok.encode(prompt + suffix, parse_special=True, plain=plain)
+        return families.render_ids(self, messages, tools, kwargs, suffix)   # (serve/families/: the shared render)
 
     def set_shared(self, defaults) -> dict:
         """The Chat settings every client gets for what it leaves out; {} / None = clients use their own again."""
@@ -6355,65 +6328,16 @@ class Service:
         return ids, thinking, max_new
 
     def chat_prompt(self, req: dict):
-        """A chat request's template messages, tools and kwargs as prepare() gets them (the run config's thinking
-        level included), for measuring its prompt without running it."""
-        messages, tools, kw = openai_to_messages(req, deepseek=getattr(self.template, "deepseek", False), inkling=getattr(self.template, "inkling", False))
-        kw = {k: v for k, v in kw.items() if k != "_force_tool"}
-        if req.get("strata_mcp") is True and self.mcp is not None:
-            own = {t.get("name") for t in tools or []}
-            tools = (tools or []) + self.mcp.template_tools(exclude=own) or None
-        if self.default_effort and "reasoning_effort" not in kw and "enable_thinking" not in kw:
-            kw = {**kw, **(deepseek_effort_kwargs(self.default_effort) if getattr(self.template, "deepseek", False)
-                                  else effort_kwargs(self.default_effort))}
-        return messages, tools, kw
+        return families.chat_prompt(self, req)   # (serve/families/: the request's messages, tools and kwargs)
 
     def tokenize(self, req: dict) -> dict:
-        """POST /tokenize (llama.cpp's and vLLM's): the ids of `content` (llama.cpp's name) or `prompt` (vLLM's), or
-        of a chat request's whole prompt (`messages`, with its `tools`: chat_prompt, as /api/tokens counts it - a
-        picture as its marker).  A special token's text in the text is that token unless parse_special is false;
-        add_special (or add_special_tokens) puts the tokenizer's BOS first."""
-        if "messages" in req:
-            messages, tools, kw = self.chat_prompt(req)
-            ids = self.render_ids(messages, tools, kw)
-        else:
-            text = req.get("content", req.get("prompt"))
-            if not isinstance(text, str):
-                raise ValueError("tokenize needs content (or prompt) as a string, or messages")
-            ids = self.tok.encode(text, parse_special=req.get("parse_special", True) is not False)
-            bos = (getattr(self.tok, "special_ids", None) or {}).get("bos")
-            if (req.get("add_special") or req.get("add_special_tokens")) and bos is not None:
-                ids = [bos] + ids
-        return {"tokens": ids, "count": len(ids), "max_model_len": self.engine.max_context}
+        return families.tokenize(self, req)      # (serve/families/: POST /tokenize)
 
     def detokenize(self, req: dict) -> dict:
-        """POST /detokenize: the text of `tokens`, as `content` (llama.cpp's name) and `prompt` (vLLM's)."""
-        ids = req.get("tokens")
-        if not isinstance(ids, list) or not all(isinstance(t, int) and not isinstance(t, bool) and t >= 0 for t in ids):
-            raise ValueError("detokenize needs tokens as a list of token ids")
-        text = self.tok.decode(ids)
-        return {"content": text, "prompt": text}
+        return families.detokenize(self, req)    # (serve/families/: POST /detokenize)
 
     def count_tokens(self, req: dict) -> dict:
-        """POST /api/tokens: how many tokens this chat request's prompt takes - the same template, thinking level,
-        tools and tokenizer as prepare(), with nothing run (no image encoder: a picture or a video counts as its
-        marker, so the count is approximate then).  The web app's context meter."""
-        messages, tools, kw = self.chat_prompt(req)
-        if getattr(self.template, "deepseek", False) or isinstance(self.vision, mm3_vision.Vision):
-            # (DeepSeek, MiniMax: the engine's own vision tower - a picture's span is its resize's)
-            sources = (deepseek_images(messages) if getattr(self.template, "deepseek", False)
-                       else [src for kind, src in media_of(messages) if kind == "image"])
-            n, approximate = len(self.render_ids(messages, tools, kw)), bool(sources)
-            if sources and isinstance(self.vision, ENGINE_VISION):
-                try:
-                    n += sum(self.vision.picture(src).tokens - 1 for src in sources)
-                    approximate = False
-                except (ValueError, OSError):
-                    pass
-            return {"tokens": n, "images": len(sources), "approximate": approximate,
-                    "max_context": self.engine.max_context}
-        media = media_of(messages)
-        return {"tokens": len(self.render_ids(messages, tools, kw)), "images": len(media),
-                "approximate": bool(media), "max_context": self.engine.max_context}
+        return families.count_tokens(self, req)  # (serve/families/: POST /api/tokens, the context meter)
 
     @staticmethod
     def _say_malformed(parser):
@@ -6595,35 +6519,7 @@ class Service:
         return pp[:2] if isinstance(pp, (tuple, list)) and len(pp) >= 2 else None
 
     def _closed_as_rendered(self, ids, produced, think_end):
-        """Upstream 92b457276: when the SERVER closes the thinking, the tokens the engine goes on from are written the way
-        a Qwen3.x template renders that turn in the next request's history - `<think>\\n` + reasoning.strip() +
-        `\\n</think>\\n\\n` - in the tokenizer's own ids, not a bare close after the last token (which read back
-        differently and cost the whole answer again).  What the client got is unchanged.  None: as before."""
-        if not getattr(self.template, "qwen", False) or not produced:
-            return None
-        tok = self.tok
-        nl, open_ = tok.encode("\n"), tok.encode("<think>", parse_special=True)
-        compact = getattr(self.template, "qwen4", False)   # (Qwen4: <think> + reasoning.strip() + </think>, no newlines)
-        if compact:
-            if len(open_) != 1 or not ids or ids[-1] != open_[0]:
-                return None
-        elif len(nl) != 1 or len(open_) != 1 or len(ids) < 2 or list(ids[-2:]) != [open_[0], nl[0]]:
-            return None
-        if any(t in set(self.stop_ids) | {think_end, open_[0]} for t in produced):
-            return None
-        try:
-            text = b"".join(tok.token_bytes(t) for t in produced).decode("utf-8")
-        except (UnicodeDecodeError, AttributeError, KeyError, IndexError):
-            return None
-        body = text.strip()
-        if not body:
-            return None
-        if compact:
-            return tok.encode(body) + [think_end]
-        canon = tok.encode("\n" + body + "\n")   # (the chunk between <think> and </think> in the next render)
-        if not canon or canon[0] != nl[0]:
-            return None
-        return canon[1:] + [think_end] + tok.encode("\n\n")
+        return qwen.closed_as_rendered(self, ids, produced, think_end)   # (serve/families/qwen.py)
 
     def _loop_guard_on(self, sampling) -> bool:
         """The loop guard for this request: its own "loop_guard" when it sends one, else the server's."""
@@ -6697,22 +6593,10 @@ class Service:
         return (self.tok.encode(tail, parse_special=True), self._opens_thinking(f))
 
     def _opens_thinking(self, prompt: str) -> bool:
-        """Whether a rendered prompt ends in an open thinking block (Hy4-flash's is its suffixed <think:..>)."""
-        opens = getattr(self.template, "opens_thinking", None)
-        return bool(opens(prompt)) if callable(opens) else prompt.rstrip().endswith("<think>")
+        return families.opens_thinking(self, prompt)   # (serve/families/: the open thinking block check)
 
     def _collapse(self, messages):
-        """A conversation that carries a loop across turns (loop_guard.collapse): its prompt without what the model
-        already wrote - only that prompt changes."""
-        c = loop_guard.collapse(messages)
-        if c is None:
-            return messages
-        print(f"[saguaro] loop guard: the conversation repeats itself - left out of the prompt: {c.paragraphs} pieces "
-              f"of the model's own text it had written before, {c.rounds} tool rounds that repeat earlier ones",
-              flush=True)
-        with self.status_lock:
-            self.loop_guard_counts["collapsed"] += 1
-        return c.messages
+        return families.collapse(self, messages)   # (serve/families/: the loop guard's collapse)
 
     def _kept_going(self, kept, text):
         print(f"[saguaro] loop guard: the model would end its turn with nothing ({' '.join(text.split())[:80]!r}): "
