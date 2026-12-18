@@ -287,6 +287,18 @@ add_library(maya_mem_planner INTERFACE)
 target_include_directories(maya_mem_planner INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/mem/include)
 target_link_libraries(maya_mem_planner INTERFACE maya_warnings)
 
+# ---- maya_exec_choose --------------------------------------------------------
+# The pure exec::choose (PLAN-migration P9 item 1; PLAT-3): one parallel plan for every engine - the layer
+# split / tensor parallel / expert parallel per card set, the link each step's traffic takes (NVLink, P2P on
+# one socket, the host bounce across sockets, none), and the expected per-step cost, from probed topology
+# facts.  The measured rules are data (runtime/exec/include/saguaro/exec/rules.hpp's table), not code.
+# Header-only and defined OUT of the MAYA_BUILD_TESTS guard like maya_mem_planner: P9 item 3 switches the
+# engines one at a time, each only where its G3 is at least today's speed, and each links this without
+# tests.  No engine reads it yet.
+add_library(maya_exec_choose INTERFACE)
+target_include_directories(maya_exec_choose INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/exec/include)
+target_link_libraries(maya_exec_choose INTERFACE maya_warnings)
+
 if(MAYA_BUILD_TESTS)
   add_executable(exl3_hip_scalar_policy_test tests/exl3_hip_scalar_policy_test.cpp)
   add_test(NAME exl3_hip_scalar_policy_test COMMAND exl3_hip_scalar_policy_test)
@@ -2302,6 +2314,13 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(mem_planner_test PRIVATE maya_mem_planner)
   add_test(NAME mem_planner_test COMMAND mem_planner_test)
   set_tests_properties(mem_planner_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  # p9-exec-choose: the pure exec::choose (PLAN-migration P9 item 1; PLAT-3 - multi-GPU designs are N-way
+  # and topology-aware): the five topologies of the plan as fake facts (mangonel's 4xT4 two-socket box,
+  # mortar's one card, Paul's P40 + GTX 1080 without P2P, a fake 4xV100 NVLink box, a fake 8-card box), the
+  # rule table's rows and the cost model's arithmetic (runtime/exec/tests/choose_test.cpp; no GPU, no CUDA)
+  add_executable(exec_choose_test runtime/exec/tests/choose_test.cpp)
+  target_link_libraries(exec_choose_test PRIVATE maya_exec_choose)
+  add_test(NAME exec_choose_test COMMAND exec_choose_test)
 endif()
 
 set(_maya_cpu_sources src/kernels/cpu/pool.cpp src/kernels/cpu/expert_layout.cpp
