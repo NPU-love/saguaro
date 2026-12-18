@@ -1,11 +1,12 @@
-// memory_modes_test.cpp - p3-memory-modes (1.4 P3 item 8; MEM-11, MEM-9 off in dedicated, CTX-7,
-// D-008, D-020): the memory modes' glue (strata/core/memory_modes.hpp) - the pure half.  The plan's
-// step-4 tests that live here: "forced -> shared" (the pin's verdict: a failed pin stops, force_config
-// continues shared labelled FORCED - D-020 / CTX-7) and "retag-only give" (the dedicated own give-way
-// moves locked chunks by Ledger::retag, never by unpinning - ARCH 5.7's table).  Plus the mode parse,
-// the dedicated load's byte plan over the REAL planner (the load_plan_test pattern: paul's box, the
-// Qwen4-35B-A3B demand), the VRAM-backed == plan check and the lines.  Everything on CPU against the
-// fake backend - no GPU, no CUDA, no engine (the ledger_test / load_plan_test pattern).
+// memory_modes_test.cpp - p3-memory-modes (1.4 P3 item 8; MEM-11, MEM-9 off in dedicated, D-008;
+// UPDATE D-041): the memory modes' glue (strata/core/memory_modes.hpp) - the pure half.  The plan's
+// step-4 tests that live here: "forced -> shared" (the pin's verdict, reworked for UPDATE D-041: a
+// failed pin CONTINUES shared, loudly - there is no force_config and no stop) and "retag-only give"
+// (the dedicated own give-way moves locked chunks by Ledger::retag, never by unpinning - ARCH 5.7's
+// table).  Plus the mode parse, the dedicated load's byte plan over the REAL planner (the
+// load_plan_test pattern: paul's box, the Qwen4-35B-A3B demand), the VRAM-backed == plan check and
+// the lines.  Everything on CPU against the fake backend - no GPU, no CUDA, no engine (the
+// ledger_test / load_plan_test pattern).
 #include "strata/core/memory_modes.hpp"
 
 #include "strata/core/load_plan.hpp"   // (the named-overhead constant the demand carries - the fixtures' figure)
@@ -144,37 +145,30 @@ int main() {
         check(!vram_backed_matches(p.device_total + 1, p), "a byte over fails (the share is the pool's own)");
     }
 
-    // ---- the pin's verdict: stop, or continue shared FORCED (D-020, CTX-7) ----------------------------------
+    // ---- the pin's verdict: a failed pin continues SHARED (UPDATE D-041; MEM-11) ----------------------------
     {
-        const ModeVerdict ok = dedicated_verdict(true, 0, "", false);
-        check(ok.mode == MemoryMode::dedicated && !ok.forced && !ok.stop, "the pin holds: dedicated, not forced");
+        const ModeVerdict ok = dedicated_verdict(true, 0, "");
+        check(ok.mode == MemoryMode::dedicated && !ok.pin_failed, "the pin holds: dedicated");
 
-        const ModeVerdict stop = dedicated_verdict(false, 84 * GI, "host", false);
-        check(stop.stop && stop.mode == MemoryMode::shared && !stop.forced,
-              "a failed pin stops the load (D-020: no silent fallback from a promise the box did not keep)");
-        check(stop.short_by == 84 * GI && stop.short_where == "host", "the stop carries the pin's numbers");
-
-        const ModeVerdict forced = dedicated_verdict(false, 84 * GI, "host", true);
-        check(forced.mode == MemoryMode::shared && forced.forced && !forced.stop,
-              "force_config continues SHARED, labelled FORCED (CTX-7's only way past; a forced load always runs shared)");
-        check(forced.short_by == 84 * GI && forced.short_where == "host", "the FORCED label carries the shortfall");
+        const ModeVerdict failed = dedicated_verdict(false, 84 * GI, "host");
+        check(failed.mode == MemoryMode::shared && failed.pin_failed,
+              "a failed pin continues SHARED (UPDATE D-041: there is no force_config - the load never stops on the pin)");
+        check(failed.short_by == 84 * GI && failed.short_where == "host", "the verdict carries the pin's numbers");
     }
 
-    // ---- the lines: FORCED (ARCH 5.2a's shape) and the dedicated load's --------------------------------------
+    // ---- the lines: the loud pin-failed line (UPDATE D-041) and the dedicated load's -------------------------
     {
         const PlanResult r = plan(paul_facts(), qwen4_demand(), paul_config());
-        const ForceState fs = force_state_of(r, 84 * GI, "host");
-        check(fs.forced && fs.guaranteed_g == r.g && fs.guaranteed_context == r.max_context &&
-                  fs.configured_g == r.g && fs.configured_context == r.max_context &&
-                  fs.short_by == 84 * GI && fs.short_where == "host",
-              "the pin case's ForceState: p3-force's fields over the plan's guarantee");
-        const std::string line = forced_line(fs, "VmLck 12.0 of 96.4 GiB: LimitMEMLOCK is 8 MiB");
-        check(line.rfind("FORCED: guaranteed 2 x 524288, configured 2 x 524288, short 84.00 GiB host - ", 0) == 0,
-              "the FORCED line is ARCH 5.2a's shape over the pin's numbers");
-        check(line.find("VmLck 12.0 of 96.4 GiB: LimitMEMLOCK is 8 MiB") != std::string::npos,
-              "the FORCED line carries the pin's numbers and the fix");
-        check(line.find("the load continues shared") != std::string::npos,
-              "the FORCED line says the load continues shared");
+        const ModeVerdict mv = dedicated_verdict(false, 84 * GI, "host");
+        const std::string line = pin_failed_line(mv, "VmLck 12.0 of 96.4 GiB: LimitMEMLOCK is 8 MiB");
+        check(line.rfind("the dedicated pin failed: VmLck 12.0 of 96.4 GiB: LimitMEMLOCK is 8 MiB - ", 0) == 0,
+              "the loud line leads with the failed pin and carries the pin's numbers and the fix");
+        check(line.find("short 84.00 GiB host") != std::string::npos,
+              "the loud line carries the shortfall");
+        check(line.find("the load continues SHARED") != std::string::npos,
+              "the loud line says the load continues shared");
+        check(line.find("FORCED") == std::string::npos,
+              "no FORCED label (UPDATE D-041: there is no force_config)");
 
         const DedicatedLoadPlan p = dedicated_load_plan(r);
         const std::string dl = dedicated_load_line(p, p.host_lock_bytes, p.device_total, "");

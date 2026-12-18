@@ -13,14 +13,13 @@
 // from them.  Shared stays the default - and what Paul, mortar and mangonel run (MEM-11: the shared
 // machines run shared mode).
 //
-// THE FAILED PIN (D-020: "no silent fallback from a promise the box did not keep").  A failed pin
-// stops the load with the numbers and the fix (ERR-12's line is lock.hpp's pin_failure_line -
-// "VmLck 12.0 of 96.4 GiB: LimitMEMLOCK is 8 MiB in saguaro.service; run ./saguaro.sh --setup or
-// set LimitMEMLOCK=infinity").  force_config (CTX-7) is the ONLY way past: it continues SHARED,
-// labelled FORCED, with p3-force's fields (ARCH 5.2a: `forced`, `guaranteed`, `short_by` - the
-// shape p3-force puts on the plan result; the pin case fills them here so the two jobs meet on one
-// vocabulary).  A forced load always runs shared: dedicated promises locked bytes a forced config
-// cannot lock (ARCH 5.2a).
+// THE FAILED PIN (UPDATE, Ken 12-17, D-041 - it supersedes D-020's stop for the pin case).  There
+// is NO force_config.  A failed dedicated pin CONTINUES on SHARED, loudly: the load line carries
+// the pin's numbers and the fix (ERR-12's line is lock.hpp's pin_failure_line - "VmLck 12.0 of
+// 96.4 GiB: LimitMEMLOCK is 8 MiB in saguaro.service; run ./saguaro.sh --setup or set
+// LimitMEMLOCK=infinity"), and the INFO line flags pin_failed=1, which rides the server's generic
+// key=value ingestion; /metrics' saguaro_pin_failed is p3-force's report (ARCH 5.2a's fields are
+// p3-force's).  force_config is not added or read here.
 //
 // THE OWN GIVE-WAY (step 3; ARCH 5.7's table: "internal give-way - same, by retagging locked
 // chunks; nothing unpinned").  Foreign give-back (MEM-9) is OFF in dedicated - the pressure thread
@@ -91,76 +90,33 @@ inline bool vram_backed_matches(uint64_t backed_bytes, const DedicatedLoadPlan& 
     return backed_bytes == p.device_total;
 }
 
-// ---- the pin's verdict: stop, or continue shared FORCED (D-020, CTX-7) ------------------------------------
+// ---- the pin's verdict: a failed pin continues SHARED (MEM-11; UPDATE D-041) ----------------------------
 
-// p3-force's fields (ARCH 5.2a) - the shape p3-force puts on the plan result (`forced`,
-// `guaranteed`, `configured`, `short_by`).  The pin-failure case fills them here so the load line,
-// the FORCED label and (when p3-force lands) /metrics' saguaro_forced /
-// saguaro_forced_shortfall_bytes speak one vocabulary:
-//   forced      - force_config got past a failed pin (CTX-7's only way past, D-020);
-//   guaranteed  - what the machine's capacity says it holds (the plan's guarantee: the pin failure
-//                 is the OS refusing to lock bytes the plan already counted - capacity exists);
-//   configured  - what the config asked for (the same plan's guarantee in the pin case);
-//   short_by    - the shortfall's bytes (here: the pin's - the bytes the OS would not lock, or the
-//                 device share that did not allocate);
-//   short_where - where the shortfall is ("host" for the pin, "device" for the VRAM-backed arm).
-struct ForceState {
-    bool forced = false;
-    uint64_t guaranteed_g = 0;
-    uint64_t guaranteed_context = 0;
-    uint64_t configured_g = 0;
-    uint64_t configured_context = 0;
-    uint64_t short_by = 0;
-    std::string short_where;
-};
-
-// The pin case's ForceState: the plan's guarantee on both sides (the capacity exists; the OS
-// refused to lock it), the pin's shortfall named.  (The invalid-plan case - guaranteed = the
-// planner's largest fitting pair, configured = the request - is p3-force's, ARCH 5.2a.)
-inline ForceState force_state_of(const saguaro::mem::PlanResult& r, uint64_t short_by,
-                                 const std::string& short_where) {
-    ForceState f;
-    f.forced = true;
-    f.guaranteed_g = r.g;
-    f.guaranteed_context = r.max_context;
-    f.configured_g = r.g;
-    f.configured_context = r.max_context;
-    f.short_by = short_by;
-    f.short_where = short_where;
-    return f;
-}
-
-// What the load does with the pin check (MEM-11, CTX-7, D-020):
-//   pin ok                 -> dedicated, not forced: the guarantee is locked and backed;
-//   pin failed, no force   -> the load STOPS (stop: the caller prints lock.hpp's pin_failure_line
-//                             as the one ERR-12 config_invalid line with the numbers and the fix,
-//                             and returns 1 - D-020: no silent fallback from a promise the box did
-//                             not keep);
-//   pin failed + force     -> shared, FORCED (a forced load always runs shared, ARCH 5.2a:
-//                             dedicated promises locked bytes a forced config cannot lock).
+// What the load does with the pin check (MEM-11; UPDATE D-041 - there is no force_config):
+//   pin ok       -> dedicated: the guarantee is locked and backed;
+//   pin failed   -> shared, pin_failed: the load GOES ON (the bytes locked and backed so far
+//                   stand - nothing is silently given back), the loud line carries the pin's
+//                   numbers and the fix (pin_failed_line below), and the INFO line flags
+//                   pin_failed=1 - the fact p3-force's /metrics saguaro_pin_failed reports on.
+//                   (D-041 supersedes D-020's stop for the pin case: a failed pin never stops
+//                   the load, and nothing forces its way past - there is no force_config.)
 struct ModeVerdict {
     MemoryMode mode = MemoryMode::shared;
-    bool forced = false;
-    bool stop = false;
+    bool pin_failed = false;
     uint64_t short_by = 0;
     std::string short_where;
 };
 
-inline ModeVerdict dedicated_verdict(bool pin_ok, uint64_t short_by, const std::string& short_where,
-                                     bool force_config) {
+inline ModeVerdict dedicated_verdict(bool pin_ok, uint64_t short_by, const std::string& short_where) {
     ModeVerdict v;
     if (pin_ok) {
         v.mode = MemoryMode::dedicated;
         return v;
     }
+    v.mode = MemoryMode::shared;
+    v.pin_failed = true;
     v.short_by = short_by;
     v.short_where = short_where;
-    if (force_config) {
-        v.mode = MemoryMode::shared;
-        v.forced = true;
-    } else {
-        v.stop = true;
-    }
     return v;
 }
 
@@ -173,19 +129,15 @@ using saguaro::mem::planner_detail::num;
 
 }  // namespace memory_modes_detail
 
-// The FORCED load line (ARCH 5.2a's shape: "FORCED: guaranteed 2 x 262144, configured 4 x 1048576,
-// short 41.2 GiB host / 3.1 GiB CUDA1"), over the pin's numbers: `pin_line` is lock.hpp's
-// pin_failure_line (the numbers and the fix).  The load continues shared - the line says so, and
-// says why (a forced load always runs shared).
-inline std::string forced_line(const ForceState& f, const std::string& pin_line) {
+// The loud load line on a failed pin (UPDATE D-041): the pin's numbers and the fix (`pin_line` is
+// lock.hpp's pin_failure_line), the shortfall, and the fact the load continues SHARED.  There is
+// no FORCED label - nothing is forced past anything any more; the INFO line's pin_failed=1 is the
+// fact p3-force's /metrics saguaro_pin_failed reports on (ARCH 5.2a's fields are p3-force's).
+inline std::string pin_failed_line(const ModeVerdict& v, const std::string& pin_line) {
     using namespace memory_modes_detail;
-    std::string s = "FORCED: guaranteed " + num(f.guaranteed_g) + " x " + num(f.guaranteed_context) +
-                    ", configured " + num(f.configured_g) + " x " + num(f.configured_context) +
-                    ", short " + gib(f.short_by) + " " + f.short_where +
-                    " - the dedicated pin failed: " + pin_line +
-                    "; the load continues shared (a forced load always runs shared, ARCH 5.2a: "
-                    "dedicated promises locked bytes a forced config cannot lock)";
-    return s;
+    return "the dedicated pin failed: " + pin_line + " - short " + gib(v.short_by) + " " +
+           v.short_where + "; the load continues SHARED (UPDATE D-041: there is no force_config - "
+           "a failed pin never stops the load)";
 }
 
 // The dedicated load's success line (OBS-4's shape for the mode): what was locked, what was backed,

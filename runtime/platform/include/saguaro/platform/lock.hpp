@@ -6,9 +6,10 @@
 // engine backs and locks the guarantee at load - the guarantee's host share plus the expert RAM
 // tier pinned, the guarantee's device share physically allocated into the Ledger's pool - and the
 // LOAD CHECK verifies the pin: locked bytes (Linux VmLck AND VmPin, Windows locked working set,
-// Apple wired) and VRAM backed must match the plan.  A failed pin stops the load with the numbers
-// and the fix (D-020); force_config (CTX-7) is the only way past - it continues shared, labelled
-// FORCED.  Shared stays the default: Paul, mortar and mangonel are shared machines (MEM-11).
+// Apple wired) and VRAM backed must match the plan.  A failed pin does NOT stop the load
+// (UPDATE D-041, Ken 12-17: there is no force_config): it continues on SHARED, loudly - the
+// numbers and the fix ride the load line, and /metrics' saguaro_pin_failed is p3-force's report.
+// Shared stays the default: Paul, mortar and mangonel are shared machines (MEM-11).
 //
 // This library is the OS half of that (ARCH 5.7, one shape per platform):
 //   * Linux:   mlock of 2 MiB-aligned arenas (THP; hugetlbfs when configured), then DMA
@@ -190,8 +191,9 @@ bool rocm_lock_ops(LockOps& ops, saguaro::mem::Backend& backend, size_t ttm_limi
 // The lock arena: the guarantee's host share + the expert RAM tier, locked and registered at
 // load (MEM-11).  lock() allocates, locks and registers one range; lock_range() does the same
 // for a range the caller already owns (the engine's own pools' memory).  A refusal leaves the
-// ranges locked so far standing - the pin check reports the shortfall and D-020 stops the load;
-// nothing is silently given back or retried.  release_all() unlocks, unregisters and frees
+// ranges locked so far standing - the pin check reports the shortfall and the load continues
+// shared on the loud line (UPDATE D-041); nothing is silently given back or retried.
+// release_all() unlocks, unregisters and frees
 // everything held (the teardown; the engine holds the guarantee for the process's lifetime - its
 // arena outlives every block, like the process Ledger).
 class LockArena {

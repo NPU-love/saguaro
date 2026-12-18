@@ -569,10 +569,10 @@ if(SAGUARO_BUILD_TESTS)
   add_executable(load_plan_test src/core/load_plan_test.cpp)
   target_include_directories(load_plan_test PRIVATE include)
   add_test(NAME load_plan_test COMMAND load_plan_test)
-  # p3-memory-modes (1.4 P3 item 8; MEM-11, MEM-9 off in dedicated, CTX-7, D-008, D-020): the memory
+  # p3-memory-modes (1.4 P3 item 8; MEM-11, MEM-9 off in dedicated, D-008; UPDATE D-041): the memory
   # modes' glue - the mode parse, the dedicated load's byte plan over the real planner, the pin's
-  # stop/forced verdict (D-020: a failed pin stops; force_config continues shared, FORCED - CTX-7),
-  # the FORCED and dedicated lines, and the retag-only own give-way (Ledger::retag moves a committed
+  # verdict (D-041: a failed pin continues shared, loudly - there is no force_config), the
+  # pin-failed and dedicated lines, and the retag-only own give-way (Ledger::retag moves a committed
   # chunk's owner; nothing is unpinned; the HostArena's sub-allocation retag rides the same rule)
   # (header-only + the fake backend, CPU; the runtime/mem include directory is already on this tree's
   # path, p2-route-allocs - no GPU, no model; the lock library's own test is the top lock_test)

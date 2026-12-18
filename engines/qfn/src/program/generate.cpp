@@ -4088,8 +4088,9 @@ int main(int argc, char** argv) {
     // the server having validated it before it spawned the engine (serve/server.py's qfn_settings_args).  An
     // unknown or invalid key stops the engine here too, so a standalone run refuses what the server refuses.
     // The values are read and held; p3-plan-at-load consumes them (G and the caps price the plan at load and
-    // in --plan) and p3-memory-modes consumes memory_mode + force_config (the dedicated load below and the
-    // plan block's dedicated step; CTX-7: the config file's block is the only source - never env, never argv).
+    // in --plan) and p3-memory-modes consumes memory_mode (the dedicated load below and the plan block's
+    // dedicated step; UPDATE D-041: force_config is not read here - it stays a p3-force hook; CTX-7: the
+    // config file's block is the only source - never env, never argv).
     if (!o.settings_file.empty()) {
         std::string settings_error;
         if (!strata::core::load_settings_file(o.settings_file, o.settings, settings_error)) {
@@ -8272,17 +8273,17 @@ int main(int argc, char** argv) {
                 strata::platform::protocol_printf("INFO over_allocated=1 plan_shortfall_bytes=%llu\n",
                                                   (unsigned long long) r.shortfall);
         }
-        // p3-memory-modes (step 2; MEM-11, ARCH 5.7's table; D-008, D-020; CTX-7's force_config):
+        // p3-memory-modes (step 2; MEM-11, ARCH 5.7's table; D-008; UPDATE D-041, Ken 12-17):
         // dedicated mode - at load the engine backs and locks the guarantee.  The guarantee's host
         // share plus the expert RAM tier are locked and DMA-registered (the lock arena; the
         // HostArena went all-at-load at the settings read - ARCH 5.6); the guarantee's device share
         // is physically allocated into the Ledger's pool (the route's cudaMalloc under the kv scope
         // records it - P2's route records, P3's DeviceArena allocates THROUGH the Ledger).  Then the
         // CHECK (MEM-11): VmLck AND VmPin >= plan (ROCm: VmPin - a lock counts only when VmPin shows
-        // it, D-039), VRAM backed == plan.  A failed pin stops the load with the numbers and the fix
-        // (ERR-12; D-020: no silent fallback from a promise the box did not keep); force_config
-        // (CTX-7) is the only way past: it continues SHARED, labelled FORCED (a forced load always
-        // runs shared, ARCH 5.2a).  Shared stays the default - Paul, mortar and mangonel are shared
+        // it, D-039), VRAM backed == plan.  A failed pin does NOT stop the load (UPDATE D-041: there
+        // is no force_config): it continues SHARED with the loud line - the pin's numbers and the
+        // fix (ERR-12's shape) - and the INFO line's pin_failed=1 (/metrics' saguaro_pin_failed is
+        // p3-force's report).  Shared stays the default - Paul, mortar and mangonel are shared
         // machines and run shared mode (MEM-11).
         if (o.settings.memory_mode == "dedicated") {
             const strata::core::DedicatedLoadPlan dlp = strata::core::dedicated_load_plan(r);
@@ -8372,27 +8373,22 @@ int main(int argc, char** argv) {
                 pin_short = dlp.device_total - vram_backed;
                 pin_where = "device";
             }
-            // 4. the verdict (D-020, CTX-7): stop with the ERR-12 line, or continue shared FORCED.
+            // 4. the verdict (MEM-11; UPDATE D-041): a failed pin continues SHARED, loudly - there
+            // is no force_config and no stop here (D-041 supersedes D-020's stop for the pin case);
+            // /metrics' saguaro_pin_failed is p3-force's report on the INFO line's pin_failed=1.
             const strata::core::ModeVerdict mv = strata::core::dedicated_verdict(
-                pin_ok, pin_short, pin_where, o.settings.force_config);
-            if (mv.stop) {
-                const std::string line = "config_invalid: " + pin_line;
-                std::fprintf(stderr, "saguaro generate: ERROR: %s\n", line.c_str());
-                strata::platform::protocol_printf("ERR %s\n", line.c_str());
-                return 1;
-            }
-            if (mv.forced) {
-                // force_config got past the failed pin (CTX-7's only way past): the load continues
-                // SHARED, labelled FORCED.  The bytes locked and backed so far stand (nothing is
+                pin_ok, pin_short, pin_where);
+            if (mv.pin_failed) {
+                // The load continues SHARED: the bytes locked and backed so far stand (nothing is
                 // silently given back); the guarantee is bookkeeping-only from here (CTX-5), and the
-                // foreign-pressure responses stay on (shared mode's, MEM-9).
-                const strata::core::ForceState fs =
-                    strata::core::force_state_of(r, mv.short_by, mv.short_where);
-                std::fprintf(stderr, "saguaro generate: %s\n",
-                             strata::core::forced_line(fs, pin_line).c_str());
+                // foreign-pressure responses stay on (shared mode's, MEM-9).  The loud line carries
+                // the pin's numbers and the fix; the INFO line's pin_failed=1 rides the server's
+                // generic key=value ingestion (p3-force reports /metrics' saguaro_pin_failed).
+                std::fprintf(stderr, "saguaro generate: WARNING: %s\n",
+                             strata::core::pin_failed_line(mv, pin_line).c_str());
                 if (o.serve)
                     strata::platform::protocol_printf(
-                        "INFO memory_mode=shared forced=1 short_by=%llu short_where=%s\n",
+                        "INFO memory_mode=shared pin_failed=1 short_by=%llu short_where=%s\n",
                         (unsigned long long) mv.short_by, mv.short_where.c_str());
             } else {
                 dedicated_run = true;
@@ -8407,7 +8403,7 @@ int main(int argc, char** argv) {
                              strata::core::dedicated_load_line(dlp, locked, vram_backed, note).c_str());
                 if (o.serve)
                     strata::platform::protocol_printf(
-                        "INFO memory_mode=dedicated forced=0 locked_bytes=%llu vram_backed_bytes=%llu\n",
+                        "INFO memory_mode=dedicated locked_bytes=%llu vram_backed_bytes=%llu\n",
                         (unsigned long long) locked, (unsigned long long) vram_backed);
             }
         }
