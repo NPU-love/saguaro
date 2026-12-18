@@ -35,7 +35,6 @@
 
 namespace strata::kernels {
 namespace {
-std::atomic<bool> enabled{false};
 bool overlaps(const void* a, size_t an, const void* b, size_t bn) {
     auto x = reinterpret_cast<uintptr_t>(a), y = reinterpret_cast<uintptr_t>(b);
     return x <= y ? y - x < an : x - y < bn;
@@ -181,19 +180,7 @@ bool same_scaling(const RopeScaling& a, const RopeScaling& b) {
            a.orig_ctx == b.orig_ctx && a.ext_factor == b.ext_factor && a.attn_factor == b.attn_factor &&
            a.beta_fast == b.beta_fast && a.beta_slow == b.beta_slow;
 }
-// opt-in: SAGUARO_ROPE_TABLE=1 (the table's angles differ from the fast-math ones in the last bits, so outputs move)
-bool g_rope_table_forced = false;
 }  // namespace
-// exported (mrope.hpp): layer.cpp's qsa_rope_table_skipped reads it - SAGUARO_ROPE_TABLE_LAZY leaves the session's
-// table out exactly when this is off and the native rope and indexer kernels compute their angles
-bool rope_table_enabled() {
-    static const bool on = [] {
-        const char* e = std::getenv("SAGUARO_ROPE_TABLE");
-        return e != nullptr && e[0] == '1';
-    }();
-    return on || g_rope_table_forced;
-}
-void rope_table_force(bool on) { g_rope_table_forced = on; }
 void rope_table_set(const float* cos_tab, const float* sin_tab, int max_pos, const RopeScaling& scaling, int min_pos) {
     rope_tab[mrope_dev()] = RopeReg{RopeTab{cos_tab, sin_tab, max_pos, min_pos}, scaling};
 }
@@ -207,8 +194,6 @@ RopeTab rope_table_for(const RopeScaling& scaling) {
     const RopeReg& r = rope_tab[mrope_dev()];
     return r.tab.cos != nullptr && same_scaling(r.scaling, scaling) ? r.tab : RopeTab{};
 }
-void native_rope_set_enabled(bool value) { enabled.store(value, std::memory_order_relaxed); }
-bool native_rope_enabled() { return enabled.load(std::memory_order_relaxed); }
 bool native_norm_rope_usable(int head_dim, int n_rot) {
     static const bool on = [] {
         const char* off = std::getenv("SAGUARO_NO_NORM_ROPE");
