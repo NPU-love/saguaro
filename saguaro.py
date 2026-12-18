@@ -4278,6 +4278,121 @@ def refresh_metal_inputs(cfg: dict) -> None:
         fail(f"the drafter's model file is missing ({mtp})", f"run {ME} --setup to repair it")
 
 
+# ----------------------------------------------------------------------------- prebuilt engine packages (P11 item 6)
+#
+# The other half of tools/package/build_package.py: a prebuilt package is a finished stock build dir's engines,
+# packed for machines that should not compile anything (D-014's two CUDA toolchains, D-015's Windows build). The
+# install side below verifies a package, unpacks it into the engine dir and records it the way a local build is
+# recorded - <target>.stamp (tools/build_stamp.py's write_stamp) and the build meta (MAYA-BUILD.json) - so
+# --update and the build-stamp check treat an installed package exactly as they treat a compiled engine: the same
+# stamp comparison, the same clean-rebuild rule.  There is no download and no CI upload here (step 2 adds them);
+# the package arrives as a file and install_engine_package takes its path.
+
+
+class EnginePackageError(RuntimeError):
+    """A prebuilt engine package could not be installed: the archive is malformed, the manifest does not check
+    out, or a file's SHA-256 does not match (a tampered or truncated package).  Nothing was installed - the engine
+    dir is left exactly as it was, and the message names the file that failed."""
+
+
+def engine_exe_in(engine_dir, target: str) -> Path:
+    """The path an engine target's binary has inside an engine dir: the place a local build puts it (exe_for_target's
+    mapping, relative to `engine_dir` instead of the BUILD global) - saguaro-qfn in <dir>/qfn/, the rest at the top
+    of it.  find_installed_engine and a config's "exe" both name an engine through this."""
+    ext = ".exe" if WIN else ""
+    if target == QFN_TARGET:
+        return Path(engine_dir) / "qfn" / (QFN_TARGET + ext)
+    prog = {"maya": "saguaro-glm", "maya-ds4": "saguaro-ds4", "maya-mm3": "saguaro-mm3",
+            "maya-hy4": "saguaro-hy4"}.get(target, target)
+    return Path(engine_dir) / (prog + ext)
+
+
+def install_engine_package(archive, engine_dir=None, *, target: str | None = None) -> dict:
+    """Install a prebuilt engine package (a .tar.zst / .zip from tools/package/build_package.py) into the engine
+    dir, recorded the way a local build is recorded, so --update and the build-stamp check treat it the same.
+
+    The package is unpacked to a staging folder and EVERY file's SHA-256 is checked against the manifest before
+    anything is copied: a tampered or truncated package raises EnginePackageError and installs nothing (the engine
+    dir is left as it was).  The verified files are then copied into `engine_dir` (default: this backend's build
+    folder), the executable bit set on the engines and strata-device, and the build record written the way
+    compile_engine writes it - <target>.stamp (the package's own stamp + options record, so the build-stamp check
+    compares the very number the CI build carried) and the build meta (MAYA-BUILD.json: the archs, targets and
+    lib_dirs the package carries, marked prebuilt with its entrypoints so find_installed_engine - and a later
+    --update, step 2 - can read them).
+
+    Returns the install record: {engine_dir, targets, exe: {target: path}, stamp, backend, toolchain, archs,
+    version}.  `target` names which engine of a multi-engine package is the primary one (default: the first)."""
+    import tempfile
+    from package import build_package as BP
+    engine_dir = Path(engine_dir or BUILD)
+    with tempfile.TemporaryDirectory() as t:
+        staging = Path(t) / "pkg"
+        try:
+            manifest = BP.unpack_package(archive, staging)
+            BP.verify_payload(manifest, staging)
+        except BP.PackageError as exc:
+            raise EnginePackageError(str(exc)) from None
+        engine_dir.mkdir(parents=True, exist_ok=True)   # only once the package is proven: a refusal creates nothing
+        for item in manifest["files"]:
+            src, dst = staging / item["path"], engine_dir / item["path"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        if not WIN:
+            for item in manifest["files"]:
+                try:
+                    os.chmod(engine_dir / item["path"], item["mode"] & 0o777)
+                except OSError:
+                    pass
+            for rel in list(manifest["entrypoints"].values()):
+                exe = engine_dir / rel
+                os.chmod(exe, 0o755)
+                device = exe.parent / ("strata-device" + (".exe" if WIN else ""))
+                if device.is_file():
+                    os.chmod(device, 0o755)
+        stamp = manifest.get("build_stamp")
+        for tgt in manifest["targets"]:
+            if stamp:
+                BS.write_stamp(engine_dir / f"{tgt}.stamp", tgt, manifest.get("stamp_options") or {}, stamp)
+        meta = {"src": "", "archs": manifest["archs"], "gpu_ids": [], "nvcc": "", "host_compiler": "", "llama": "",
+                "lib_dirs": manifest.get("lib_dirs") or [],
+                "date": manifest.get("created") or time.strftime("%Y-%m-%d %H:%M"),
+                "targets": manifest["targets"], "entrypoints": manifest["entrypoints"], "prebuilt": True,
+                "package": {"archive": str(archive), "format": BP.PACKAGE_FORMAT, "build_stamp": stamp,
+                            "backend": manifest["backend"], "toolchain": manifest["toolchain"],
+                            "version": manifest["version"]}}
+        (engine_dir / "MAYA-BUILD.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    exe = {tgt: engine_dir / rel for tgt, rel in manifest["entrypoints"].items()}
+    primary = target if target in exe else (target or next(iter(exe), None))
+    return {"engine_dir": engine_dir, "targets": manifest["targets"], "exe": exe, "stamp": stamp,
+            "backend": manifest["backend"], "toolchain": manifest["toolchain"], "archs": manifest["archs"],
+            "version": manifest["version"], "primary": primary}
+
+
+def find_installed_engine(engine_dir=None, target: str | None = None) -> Path | None:
+    """The engine an installed package (or a local build) left in the engine dir: the path of `target`'s engine,
+    or - with no target - the first engine that is there.  None when the dir holds no installed engine.  It reads
+    the build record install_engine_package wrote (the meta's entrypoints for a prebuilt install; the targets,
+    mapped through engine_exe_in, for a local build) - the lookup a start or an install check asks, the way
+    exe_for_target asks it of the BUILD global.  A path is returned only when the engine file is really there."""
+    engine_dir = Path(engine_dir or BUILD)
+    meta = read_json(engine_dir / "MAYA-BUILD.json")
+    candidates = []
+    entrypoints = meta.get("entrypoints")
+    if isinstance(entrypoints, dict) and entrypoints:
+        candidates = [(str(tgt), engine_dir / str(rel)) for tgt, rel in entrypoints.items()]
+    else:
+        candidates = [(str(tgt), engine_exe_in(engine_dir, tgt)) for tgt in (meta.get("targets") or [])]
+    if target:
+        for tgt, path in candidates:
+            if tgt == target:
+                return path if path.is_file() else None
+        return None
+    for _tgt, path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
 # ----------------------------------------------------------------------------- --update: the stock update path
 
 

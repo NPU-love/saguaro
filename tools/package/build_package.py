@@ -157,12 +157,19 @@ def read_build_record(build_dir) -> dict:
             meta, meta_name = data, name
             break
     targets = [str(t) for t in (meta.get("targets") or []) if str(t).strip()]
+    # A build dir's stamps are read by target name (build/<target>.stamp); the meta names them, but a dir whose meta
+    # is missing or stale still carries its stamps, so every known target's stamp file is looked for too - a stamp
+    # that is there is carried, one that is not is simply absent (a package may then carry no stamp, and the install
+    # writes none: --update rebuilds an engine it cannot show to be this tree's, which is the honest answer).
+    for target in ENGINE_EXES.values():
+        if target not in targets:
+            targets.append(target)
     stamps = {}
     for target in targets:
         rec = _read_json(build_dir / f"{target}.stamp")
         if rec.get("stamp"):
             stamps[target] = {"stamp": str(rec["stamp"]), "options": rec.get("options") or {}}
-    return {"meta": meta, "meta_name": meta_name, "targets": targets, "stamps": stamps}
+    return {"meta": meta, "meta_name": meta_name, "targets": sorted(set(targets)), "stamps": stamps}
 
 
 # ----------------------------------------------------------------------------------------------- collecting files
