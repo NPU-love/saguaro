@@ -386,6 +386,59 @@ class ConfigMakesItAvailable(unittest.TestCase):
         self.svc.set_turbo_default(None)
 
 
+class LabelsOnTheReply(unittest.TestCase):
+    """PLAN-p6-turbo item 3 (SPEC DET-6): every reply made in Turbo carries the label - the response field and
+    the page's marker - so a lossy answer is never mistaken for an exact one.  An exact reply carries neither:
+    its chunks and its completion stay byte for byte what they were."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tok = ByteTokenizer()
+        cls.engine = RecordingEngine(cls.tok, "ok", max_context=32768)
+        cls.svc = Service(cls.engine, cls.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+
+    def chunks(self, **extra):
+        from serve.server import openai_chunks
+        req = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4, **extra}
+        self.svc.check_request(req)
+        return list(openai_chunks(self.svc, req, [1, 2, 3], None, None, 4, __import__("threading").Event()))
+
+    def test_a_turbo_reply_carries_its_label(self):
+        from serve.server import openai_collect
+        cs = self.chunks(turbo={"drop": 3, "skip": "ram"})
+        first = cs[0]
+        self.assertEqual(first["saguaro_turbo"], {"label": "Turbo · -3 experts · VRAM only",
+                                                  "features": ["drop=3", "skip=ram"]})
+        self.assertNotIn("saguaro_turbo", cs[1])                     # (once, on the first chunk)
+        out = openai_collect(iter(cs))
+        self.assertEqual(out["saguaro_turbo"], first["saguaro_turbo"])
+
+    def test_an_exact_reply_carries_nothing(self):
+        from serve.server import openai_collect
+        for extra in ({}, {"turbo": None}, {"turbo": {"drop": 0, "skip": "off"}}):
+            with self.subTest(extra=extra):
+                cs = self.chunks(**extra)
+                self.assertNotIn("saguaro_turbo", cs[0])
+                self.assertNotIn("saguaro_turbo", openai_collect(iter(cs)))
+
+    def test_the_label_is_the_registry_s_own(self):
+        """The words come from the registry (tools/turbo_registry.py), so the API, the page and the Monitor say
+        the same thing - and the exact one says nothing."""
+        import turbo_registry as TR
+        self.assertEqual(T.turbo_label({"turbo": {"drop": 3}}),
+                         {"label": TR.label({"drop": 3}), "features": TR.features({"drop": 3})})
+        self.assertIsNone(T.turbo_label({"turbo": {"drop": 0, "skip": "off"}}))
+        self.assertIsNone(T.turbo_label({}))
+        self.assertIsNone(T.turbo_label(None))
+
+    def test_the_responses_api_carries_it_too(self):
+        from serve.responses import new_response
+        req = {"input": "hi", "turbo": {"drop": 2, "skip": "off"}}
+        out = new_response("model", req)
+        self.assertEqual(out["saguaro_turbo"], {"label": "Turbo · -2 experts", "features": ["drop=2"]})
+        self.assertNotIn("saguaro_turbo", new_response("model", {"input": "hi"}))
+
+
 class ResponsesApi(unittest.TestCase):
     def test_turbo_is_an_allowed_responses_parameter(self):
         from serve.responses import normalize_request
@@ -424,6 +477,18 @@ class PageSide(unittest.TestCase):
         self.assertIsNone(r["toggle_off"])
         self.assertEqual(r["badge"], "-2 experts · VRAM only")
         self.assertTrue(r["empty"])
+
+    def test_the_answer_s_marker_is_the_server_s_label(self):
+        """PLAN-p6-turbo item 3: the page's marker reads the server's own label - `saguaro_turbo` on a chunk,
+        kept on the message as `turbo` - and says nothing for an exact answer or a chat's options."""
+        r = self.run_js('''console.log(JSON.stringify({
+  chunk: T.turboMark({saguaro_turbo: {label: "Turbo · -3 experts", features: ["drop=3"]}}),
+  kept: T.turboMark({turbo: {label: "Turbo · -3 experts", features: ["drop=3"]}}),
+  exact: T.turboMark({}), none: T.turboMark(null), bad: T.turboMark({turbo: {label: 3}}),
+  chat: T.turboMark({turbo: {drop: 2, skip: "off"}})}));''')
+        self.assertEqual(r["chunk"], "Turbo · -3 experts")
+        self.assertEqual(r["kept"], "Turbo · -3 experts")
+        self.assertEqual((r["exact"], r["none"], r["bad"], r["chat"]), ("", "", "", ""))
 
     def test_the_options_are_named_plainly(self):
         """PLAN-p5: the words the rows and the menu show; the warning text exists only for RAM."""

@@ -216,6 +216,10 @@
 .dot-pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--st-ink); animation: pulse 1s ease-in-out infinite; }
 .answer__actions { display: flex; align-items: center; gap: 2px; margin-left: -8px; min-height: 32px; }
 .answer__meta { margin-left: 8px; font-size: var(--st-fs-sm); color: var(--st-ink-muted); font-variant-numeric: tabular-nums; }
+/* the label an answer made in Turbo carries (PLAN-p6-turbo item 3): the level and what was bent, beside the
+   answer's own marks - an exact answer carries none of it */
+.answer__turbo { margin-left: 8px; font-size: var(--st-fs-sm); font-weight: 600; color: #b8420c; white-space: nowrap; }
+.answer__turbo[hidden] { display: none; }
 /* the answer's numbers, behind its info button: a line each, below it */
 .answer__pop { position: absolute; z-index: 20; left: 0; top: calc(100% + 6px); width: max-content; max-width: min(320px, 80vw);
                display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: var(--st-r-md); background: var(--st-surface);

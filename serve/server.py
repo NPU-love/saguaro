@@ -8900,21 +8900,35 @@ def json_from_text(text: str) -> str:
     return text
 
 
+def turbo_label(req) -> dict | None:
+    """What a reply made in Turbo carries beside OpenAI's fields (PLAN-p6-turbo item 3; SPEC DET-6): serve/
+    turbo_live.py's turbo_label - the level, in words and as the features bent.  None for an exact reply."""
+    return turbo_live.turbo_label(req)
+
+
 def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, run=None):
     """The chat-completion stream, with one thing beside OpenAI's fields (W3): `strata_conv` - the id of the
     Conversation this turn rides on - on the first chunk that knows it, and only for the web app's own chats
     (`"_api" == "web"`, which its `strata_resume` marks it with), so every API client's stream is byte for byte
     what it was, as with `strata_mcp`.  The page keeps that id with the chat: the header's priority control is
     keyed by it, and the row's level comes back from /metrics.  Closing this closes its run with it (the 3.12
-    shape P124c's audit asked for)."""
+    shape P124c's audit asked for).
+
+    PLAN-p6-turbo item 3: a reply made in Turbo also carries `saguaro_turbo` - the level and the features bent -
+    on its first chunk, for every client (an exact reply carries neither and is unchanged)."""
     body = _openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run)
     mine = isinstance(req, dict) and req.get("_api") == "web"
-    told = False
+    told, conv_told = False, False
+    label = turbo_label(req)
     try:
         for c in body:
-            if c is not None and mine and not told and req.get("_conv_id") is not None:
-                c["strata_conv"] = req["_conv_id"]        # (Service.run stamps it as the conversation opens)
-                told = True
+            if c is not None:
+                if label and not told:
+                    c["saguaro_turbo"] = label
+                    told = True
+                if mine and not conv_told and req.get("_conv_id") is not None:
+                    c["strata_conv"] = req["_conv_id"]   # (Service.run stamps it as the conversation opens)
+                    conv_told = True
             yield c
     finally:
         body.close()
@@ -9131,12 +9145,19 @@ def jobs_put(job: StreamJob, places: int = 1) -> None:
 
 def openai_collect(chunks, logprobs: bool = False) -> dict:
     """The chunks as one chat.completion; `logprobs` (the request asked): the choice's logprobs, every text chunk's
-    entries in order - OpenAI's `content`, and `reasoning_content` when there was reasoning."""
+    entries in order - OpenAI's `content`, and `reasoning_content` when there was reasoning.
+
+    PLAN-p6-turbo item 3: a Turbo reply's `saguaro_turbo` (its first chunk carries it) comes back on the
+    completion too - the same label, so a client that reads neither the stream's first chunk nor the header still
+    cannot mistake a lossy answer for an exact one."""
     content, reasoning, by_index, last, mcp = [], [], {}, None, []
     lp_content, lp_reasoning = [], []
+    turbo = None
     for c in chunks:
         if c is None or c.get("prompt_progress"):  # a heartbeat, a prompt-progress chunk: not answer content
             continue
+        if turbo is None and c.get("saguaro_turbo"):
+            turbo = c["saguaro_turbo"]
         if c.get("strata_mcp"):
             mcp.append(c["strata_mcp"])
         if c.get("saguaro_late_close"):           # (#1286: the answer's text so far was the thinking)
@@ -9177,6 +9198,8 @@ def openai_collect(chunks, logprobs: bool = False) -> dict:
                                          **({"reasoning_content": lp_reasoning} if lp_reasoning else {})}
     if last.get("timings"):
         out["timings"] = last["timings"]
+    if turbo:
+        out["saguaro_turbo"] = turbo
     return out
 
 

@@ -89,3 +89,13 @@ export const turboBadge = (t) => {
   if (t.skip && t.skip !== "off") parts.push(({ssd: "no SSD", ram: "VRAM only"})[t.skip] || t.skip);
   return parts.join(" · ");
 };
+
+// the label an answer made in Turbo carries (PLAN-p6-turbo item 3; SPEC DET-6): the server's own words for the
+// reply - `saguaro_turbo` on a chunk, kept on the message as `turbo` - "" for an exact one, so a lossy answer is
+// never mistaken for an exact one.  The words are the registry's (tools/turbo_registry.py), the same the API's
+// `saguaro_turbo` field and the Monitor's badge carry.
+export const turboMark = (x) => {
+  if (!x || typeof x !== "object") return "";
+  const t = x.saguaro_turbo || x.turbo;
+  return (t && typeof t === "object" && typeof t.label === "string") ? t.label : "";
+};

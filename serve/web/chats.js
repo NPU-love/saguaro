@@ -496,6 +496,11 @@ export async function answer(resumeJob = null) {
           saveChat(chat);                           //  priority control is keyed by it, /metrics shows its level)
           emit();
         }
+        if (j.saguaro_turbo && !m.turbo) {
+          m.turbo = j.saguaro_turbo;                // (PLAN-p6-turbo item 3: this answer was made in Turbo - the
+          saveChat(chat);                           //  marker stays with it, so a lossy answer is never read as exact)
+          emit();
+        }
         const d = (j.choices && j.choices[0] && j.choices[0].delta) || {};
         const lastTool = m.tools && m.tools.length ? m.tools[m.tools.length - 1] : null;   // a new round after a tool
         if (d.reasoning_content) {
