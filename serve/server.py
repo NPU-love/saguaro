@@ -82,10 +82,11 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import admin, auth, ds4_vision, errors, expert_counters, families, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record, vision_scale  # noqa: E402
+from serve import admin, auth, driver, ds4_vision, errors, expert_counters, families, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record, vision_scale  # noqa: E402
 from serve.gpu_map import nvml_pids  # noqa: E402  (P11 server split: moved to gpu_map.py)
 from serve.families import qwen, qwen4  # noqa: E402  (serve/families/: the Qwen family's think close, Qwen4's segment tokenizing)
 from serve.httpserver import BadBody, Server, _backlog  # noqa: E402  (P11 server split F: Server, BadBody and _backlog moved to serve/httpserver.py - ARCH-16's "serve/http.py" line, renamed off http.py so it stops shadowing the stdlib http package when the server runs as a script)
+from serve import queues as srv_queue  # noqa: E402  (P11 server split part D: serve/queues.py - rank order, heartbeats; the plan's serve/queue.py name would shadow the stdlib queue for the file's script runs)
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 import settings_schema  # noqa: E402  tools/settings_schema.py: the settings schema and its validator (P2a; CFG-1)
 
@@ -4989,13 +4990,7 @@ class Service:
 
     def close_for_restart(self, why: str = "Saguaro is starting again"):
         """Before the server ends for an update: the engine, the pictures encoder and the MCP servers stop first."""
-        self.stopping, self.stop_why = True, why
-        for part in (self.response_jobs, self.engine, self.vision, self.mcp):
-            try:
-                if part is not None and hasattr(part, "close"):
-                    part.close()
-            except Exception as e:  # noqa: BLE001 - ending anyway
-                print(f"[saguaro] stopping {type(part).__name__}: {e}", flush=True)
+        return driver.close_for_restart(self, why)   # (serve/driver/: the stop before an update)
 
     def ensure_engine(self):
         """The engine running (the caller holds the FIFO): started again after an idle unload, or after it died in an
@@ -5142,7 +5137,7 @@ class Service:
 
     def _engine_ready(self) -> bool:
         """The engine runs, so its stdin takes a command (engines without an alive() are always ready here)."""
-        return not hasattr(self.engine, "alive") or self.engine.alive()
+        return driver._engine_ready(self)   # (serve/driver/: the engine runs)
 
     def _vision_lends(self) -> bool:
         """The QFN engine lends CUDA0's VRAM to the elastic encoder with VLEND / VRECLAIM (its INFO says so), so the
@@ -5251,61 +5246,15 @@ class Service:
     def unload(self, idle_for: float | None = None) -> str:
         """End the engine between requests: "unloaded", "not loaded", "busy" (a request is running or waiting, a context
         reload is on, or - with idle_for - one ran more recently than that) or "unsupported"."""
-        if not (hasattr(self.engine, "close") and hasattr(self.engine, "restart") and hasattr(self.engine, "alive")):
-            return "unsupported"
-        if not self.fifo.acquire(blocking=False):        # every place: nothing runs or waits for the engine
-            return "busy"
-        try:
-            if not self.engine.alive():
-                return "not loaded"
-            with self.status_lock:
-                if self.status.get("busy") or self.status.get("queued") or self.active:
-                    return "busy"
-                if self.reload and self.reload.get("state") in ("waiting", "running"):
-                    return "busy"
-            if idle_for is not None and time.time() - (self.last_request_at or self.started_at) < idle_for:
-                return "busy"
-            # QUIT (close: with SAGUARO_GLM_SLOT_KEEP the engine first writes the conversation it holds), then the GPU has
-            # its memory back.  (StrataEngine.stop is the request's STOP, not the engine's end.)
-            self.stop_why = "the model was unloaded"
-            self.engine.close()
-            self.engine.ended = True
-            pid = getattr(getattr(self.engine, "proc", None), "pid", None)
-            if pid is not None:
-                wait_gpu_release(pid)
-            self.unloaded = True
-            print(f"[saguaro] model unloaded{f' after {idle_for:.0f} s idle' if idle_for else ''} (GPU memory and the "
-                  "RAM tier given back); the next request loads it again", flush=True)
-            return "unloaded"
-        finally:
-            self.fifo.release()
+        return driver.unload(self, idle_for)   # (serve/driver/: the engine ended between requests)
 
     def idle_limit(self) -> float:
         """Seconds without a request before the model unloads: the last request's keep_alive, else the config's
         idle_unload_s; 0 = never."""
-        ka = self.keep_alive_s
-        if ka is None:
-            return self.idle_unload_s
-        return 0.0 if ka < 0 else ka
+        return driver.idle_limit(self)   # (serve/driver/: the idle unload's limit)
 
     def start_idle_unload(self):
-        if not hasattr(self.engine, "close"):
-            return
-        if self.idle_unload_s:
-            print(f"[saguaro] the model unloads after {self.idle_unload_s:g} s without requests", flush=True)
-
-        def loop():
-            while True:
-                limit = self.idle_limit()
-                time.sleep(max(1.0, min(30.0, (limit or 120.0) / 4)))
-                limit = self.idle_limit()
-                if not limit:
-                    continue
-                try:
-                    self.unload(idle_for=limit)
-                except Exception as e:  # noqa: BLE001 - tried again at the next turn; the thread keeps running
-                    print(f"[saguaro] idle unload: {e}", flush=True)
-        threading.Thread(target=loop, daemon=True).start()
+        return driver.start_idle_unload(self)   # (serve/driver/: the idle unload thread)
 
     def reloading(self) -> bool:
         with self.status_lock:
@@ -5470,10 +5419,7 @@ class Service:
         return bool(self.config_path) and p.resolve() == Path(self.config_path).resolve()
 
     def _restart_busy(self):
-        if getattr(self, "model_restart", None) or getattr(self, "port_restart", None):
-            raise ValueError("Saguaro is already starting again")
-        if self.reloading() or self.updater.busy():
-            raise ValueError("Saguaro is reloading or updating; try again when it is done")
+        return driver._restart_busy(self)   # (serve/driver/: the restart guards)
 
     def model_settings(self, name, settings, dry_run: bool = False) -> dict:
         return admin.model_settings(self, name, settings, dry_run)   # (serve/admin.py: the Models page's settings)
@@ -5562,20 +5508,10 @@ class Service:
         return out
 
     def _restart_into(self, p: Path, why: str):
-        _, port = getattr(self, "listen", None) or ("127.0.0.1", None)
-        note = {"config": str(p.resolve()), "port": port, "why": why, "time": time.time()}
-        (self.models_root() / models.SWITCH_FILE).write_text(json.dumps(note), encoding="utf-8")
-        self.model_restart = {"to": p.name, "why": why, "started": time.time()}
-        threading.Thread(target=self._restart_for_models, args=(p.name, why), daemon=True).start()
+        return driver._restart_into(self, p, why)   # (serve/driver/: the switch note + the restart thread)
 
     def _restart_for_models(self, name: str, why: str):
-        time.sleep(0.5)                                  # (the answer to the page goes out first)
-        with self.fifo:                                  # the request in flight finishes first
-            print(f"[saguaro] starting again with {name} ..." if why == "switch" else
-                  f"[saguaro] starting again with {name}'s new engine settings ...", flush=True)
-            self.close_for_restart(f"the server switches to {name}" if why == "switch" else
-                                   "Saguaro is starting again with new engine settings")
-            os._exit(RESTART_EXIT)
+        return driver._restart_for_models(self, name, why)   # (serve/driver/: the models restart)
 
     def storage(self) -> dict | None:
         """The model's folder and the free space on its drive (About)."""
@@ -5653,36 +5589,7 @@ class Service:
         a FIFO place that is never given back (a request waiting on an engine line that never came, a place leaked by
         an error) makes every later request wait for ever, and until this line appeared nothing said anything - the
         server looked idle, the requests piled up, and none of them expired."""
-        if getattr(self, "_queue_watch", None) is not None:
-            return
-
-        def loop():
-            warned = 0.0
-            while True:
-                time.sleep(QUEUE_TICK_S)
-                try:
-                    oldest, waiting = self.fifo.oldest_wait(), self.fifo.waiting()
-                    low_only = self.fifo.all_low_waiting()   # (R122: a low request waiting long behind the
-                    #  people is the no-aging rule, not a wedge: the WARNING is for the line a person waits in)
-                except Exception:  # noqa: BLE001 - a diagnostic must never end the thread
-                    continue
-                if not waiting or oldest < QUEUE_WEDGED_S or low_only \
-                        or time.monotonic() - warned < QUEUE_WARN_S:
-                    continue
-                warned = time.monotonic()
-                with self.status_lock:
-                    s = dict(self.status)
-                    active = self.active
-                doing = (f"a request is running ({s.get('phase') or 'working'}, {s.get('generated')} tokens so far)"
-                         if s.get("busy") else "nothing is running")
-                print(f"[saguaro] WARNING: {waiting} request(s) have waited for the engine for up to {oldest:.0f} s and "
-                      f"{doing}; {self.fifo.held_by()}, {active} request(s) counted active. A request that holds the "
-                      f"engine and waits on it for ever stops every request behind it - SAGUARO_REQUEST_QUIET_S / "
-                      f"SAGUARO_DRAIN_S bound those waits, so this line is what a wedged FIFO would look like. "
-                      f"Queue state: GET /status, /metrics (queued, active).", flush=True)
-
-        self._queue_watch = threading.Thread(target=loop, daemon=True, name="strata-queue-watch")
-        self._queue_watch.start()
+        return srv_queue.start_queue_watch(self)   # (serve/queues.py: the queue watchdog)
 
     def _gpu_busy(self) -> bool:
         """Any of the engine's GPUs busier than STALL_GPU_BUSY in the telemetry's last sample (one a second)."""
@@ -6312,41 +6219,7 @@ class Service:
         again as usual.  Exactly the three names, anything else a ValueError naming the field (a 400); an id the
         Monitor does not show: None (a 404).  Returns the row's new level - the level it was ALLOWED, which
         /metrics carries back to the control - plus "capped" when the ceiling held the ask down."""
-        p = priority_level(value)
-        capped = ceiling is not None and p > ceiling
-        if capped:                          # (g9) a key may not raise a conversation above its own ceiling;
-            self._note_priority_cap(key_label, p, ceiling, "conversation priority")
-            p = ceiling                     #  the row gets the level it was allowed, and says so back
-        with self.status_lock:
-            c = self.convs.get(str(cid))
-            if c is None:
-                return None
-            c.priority = p
-            # (round-1 finding 3) EVERY turn the row carries takes the level, not just its newest: _conv_open
-            #  hands c.stat to the latest request while an older one still queues or runs, and a turn decides
-            #  at its OWN stat.prio - skip it and that turn runs its whole turn at its request's own level,
-            #  its ticks and pause points never seeing the set. A stat is in `waiting` until its turn starts
-            #  and in `running` from there on, both moved under this lock, so the two sets are every live
-            #  turn. Only the decision level moves here, and the queue claim right below (never under this
-            #  lock: the FIFO is nobody's guest); an answer that already has its grant keeps stat.fifo_prio
-            #  naming the level that grant was taken at until its own thread regrades it at the next pause
-            #  point (regrade_held)
-            turns = [st for st in list(self.waiting) + list(self.running) if st.conv is c]
-            for st in turns:
-                st.prio = p
-                st.priority = PRIORITY_NAMES[p]
-        # (W3) and the place each waiting turn stands in: an entry still in the line moves to the new level,
-        #  which is the reordering the control asks for; one already granted is its runner's own to move, at
-        #  its next pause point. A moved entry means the grant it wins will be taken at p, so the release that
-        #  names that grant has to name p too (stat.fifo_prio) - the two are only ever apart while the entry
-        #  waits, exactly as a running turn's are between a set and its pause point
-        for st in turns:
-            if self.fifo.regrade_queued(st, p):
-                st.fifo_prio = p
-        out = {"id": c.id, "priority": PRIORITY_NAMES[p], "priority_set": True}
-        if capped:
-            out["capped"] = True
-        return out
+        return srv_queue.set_conv_priority(self, cid, value, ceiling, key_label)   # (serve/queues.py: the conversation priority control)
 
     def clear_conversation_cache(self) -> dict:
         """(Basalt #2576's shape - POST /v1/cache/clear, the ops idea for the long-running serve) Empty this
@@ -7103,34 +6976,8 @@ class Service:
     def _progress(self, last_print, stat, every=1.0):
         """A progress line in the server window every `every` seconds while a request runs - its own figures (with
         several at once the shared status mixed one request's count with another's clock)."""
-        now = time.time()
-        pp = getattr(getattr(self.engine, "_tls", None), "own_pp", None)   # (this thread's prompt progress, its rate)
-        with self.status_lock:
-            if pp and stat.first_token is None:
-                stat.progress, stat.prefill_tok_s = pp
-            if now - last_print < every:
-                return last_print
-            self._sample_rates(now)                     # (PLAN-f8: the line's rate is a fresh per-second sample)
-            r = stat.view(now)
-            rate = None
-            if stat.first_token is None:                # (the read's own per-second sample, the Monitor row's figure)
-                try:
-                    rate = self._own_read_rate(stat, now, self._read_counted(stat))
-                except Exception:                       # (a log line never fails the request it describes)
-                    rate = None
-        el = r["elapsed_s"] or 0
-        if stat.first_token is None:
-            pr = stat.progress or getattr(self.engine, "progress", None)   # (position reached, prompt tokens): a reused
-            done = f"{pr[0]:,} of {pr[1]:,}" if pr and pr[1] else f"{r['prompt_tokens']:,}"   # prefix counts as read (#29)
-            speed = f", {rate:,.0f} tok/s" if rate and rate > 0 else ""
-            print(f"[saguaro] reading the prompt: {done} tokens{speed}, {el:.0f} s so far", flush=True)
-        else:
-            rate = r["generated"] / max(1e-6, now - stat.first_token)
-            print(f"[saguaro] {r['phase']}: {r['generated']} of max {r['max_tokens']} tokens, {rate:.1f} tok/s, "
-                  f"{el:.0f} s", flush=True)
-        return now
+        return srv_queue._progress(self, last_print, stat, every)   # (serve/queues.py: the progress line)
 
-    @contextlib.contextmanager
     def _turn(self, hold, cancel=None, units=1, priority=None, stat=None):
         """The engine's turn for one request: the FIFO, given back at the end unless a fair slice already did.  The
         place is taken (and given up) inside the try: an exception while waiting - a FIFO that throws instead of
@@ -7140,30 +6987,7 @@ class Service:
         request opened with; without a stat (a maintenance path, an encode) the level given is the one to name.
         And (task W3) the tag its place in line carries, which is how `set_conv_priority` finds that place again
         to move it while the request still waits."""
-        place = None
-        try:
-            if hold[0]:
-                pass                                    # (the turn taken already: _queue_wait's, with keep-alives)
-            elif cancel is None:
-                self.fifo.acquire(units=units, priority=priority, tag=stat)
-                hold[0] = True
-            else:
-                place = self.fifo.enqueue(units, priority, stat)
-                while not cancel.is_set():
-                    if self.fifo.wait_turn(place, timeout=0.05):
-                        hold[0] = True
-                        break
-            yield
-        finally:
-            if place is not None:
-                self.fifo.leave(place)
-            if hold[0]:
-                hold[0] = False
-                # (R122: its level - a normal or high request that ends here is a finished answer: the idle
-                #  rule's grace for the low queue starts with it.  Task f1: the level its GRANT was taken at,
-                #  which a conversation-priority set moved with each pause point - naming the opening level
-                #  instead would look for a _held entry that is no longer at that level)
-                self.fifo.release(units=units, priority=stat.fifo_prio if stat is not None else priority)
+        return srv_queue._turn(self, hold, cancel, units, priority, stat)   # (serve/queues.py: the engine turn)
 
     def _queue_wait(self, hold, cancel, units=1, priority=None, stat=None) -> Iterator[tuple[str, object]]:
         """A request's wait in the FIFO for its first turn, as ("ping", None) every QUEUE_PING_S - the streams write
