@@ -302,7 +302,12 @@ public:
 
     // One beat: sample, decide, post. The thread body and the test's driver (the pure decisions
     // above are functions over the figures; this is the sampling + state machine around them).
+    // MEM-11: the shared-mode guard lives HERE as well as in start() - a beat in dedicated mode posts
+    // nothing whatever the samplers say, so the dedicated silence is an invariant of beat(), not only
+    // of the thread that never runs (REVIEW N2: the dedicated test's "beat posts nothing" then pins
+    // the mode, not a vacuous sampler).
     void beat() {
+        if (!cfg_.shared_mode) return;
         const auto now = std::chrono::steady_clock::now();
         for (int dev = 0; dev < cfg_.devices; ++dev) {
             if (!samplers_.device) break;
@@ -402,7 +407,13 @@ private:
         const bool pressed = host_under_pressure(f, cfg_.host_floor);
         if (pressed) {
             host_calm_since_ = {};
-            const uint64_t want = std::min(cfg_.host_step_bytes, host_short_by(f, cfg_.host_floor));
+            // The posted round is floor-INDEPENDENT (REVIEW N1): PSI can say pressure on its own - a
+            // stalled-but-roomy host, available over the floor - and the predicate, the state and the
+            // enter line all say pressure, so the round posts too: the bounded round (the give order
+            // is the gentle end - the tier's coldest experts first, then the parks, then the unpin).
+            // A PSI-only beat that posted nothing entered the pressed state and did nothing.
+            uint64_t want = std::min(cfg_.host_step_bytes, host_short_by(f, cfg_.host_floor));
+            if (want == 0) want = cfg_.host_step_bytes;
             if (!host_pressed_) {
                 host_pressed_ = true;
                 host_since_ = now;

@@ -414,12 +414,39 @@ int main() {
             fig.valid = true;
             return fig;
         };
+        // REVIEW N2: the FULL sampler set - with no card_total the ask is 0 whatever the mode and the
+        // "posts nothing" check passes vacuously; the shared-mode monitor below runs the SAME samplers
+        // and posts, so the dedicated silence below is the mode's, not the sampler's.
+        samplers.card_total = [](int dev) -> uint64_t {
+            size_t f = 0, t = 0;
+            if (gf::mem_get_info(&f, &t, dev) != gf::kSuccess) return 0;
+            return t;
+        };
+        samplers.host = [] {
+            HostUseFigures f;
+            f.available = 8 * G;   // roomy, calm: the host sampler cannot post either way
+            f.psi_some10 = 1.0;
+            return f;
+        };
         PressureMonitor monitor(cfg, samplers, [&](const PressureRequest& r) { posted.push_back(r); });
 
         check(!monitor.start(), "dedicated mode never starts the `pressure` thread");
         check(!monitor.running(), "the thread is not running");
-        monitor.beat();   // even a beat posts nothing: dedicated gives no foreign way back
+        monitor.beat();   // even a beat posts nothing: dedicated gives no foreign way back (the guard is
+                          // in beat() itself, so the full sampler set above cannot post - REVIEW N2)
         check(posted.empty(), "dedicated mode posts nothing - foreign give-back is off");
+
+        // the contrast that makes the check above non-vacuous: the same figures post in shared mode
+        std::vector<PressureRequest> posted_shared;
+        PressureMonitor::Config cfg_shared;
+        cfg_shared.shared_mode = true;
+        cfg_shared.devices = 1;
+        cfg_shared.device_reserve = 24 * M;
+        PressureMonitor monitor_shared(cfg_shared, samplers,
+                                       [&](const PressureRequest& r) { posted_shared.push_back(r); });
+        monitor_shared.beat();
+        check(posted_shared.size() == 1 && !posted_shared[0].host && posted_shared[0].want == 8 * M,
+              "the same samplers post in shared mode: the dedicated silence is the mode's");
         gf::release_vram(48 * M);
     }
 
@@ -439,6 +466,36 @@ int main() {
         check(monitor.running(), "the thread is running");
         monitor.stop();
         check(!monitor.running(), "stop() joins the thread");
+    }
+
+    {   // the host beat posts what the bars say (REVIEW N1: PSI alone is pressure - the state, the
+        // enter line and the posted round agree; a stalled-but-roomy host gets the bounded round too)
+        std::vector<PressureRequest> posted;
+        PressureMonitor::Config cfg;
+        cfg.shared_mode = true;
+        cfg.devices = 0;              // device sampling off: the host only
+        cfg.host_step_bytes = 64 * M;
+        cfg.host_clear_after_s = 0.0; // the calm takes the host back at once (the beat cannot wait 30 s)
+        PressureMonitor::Samplers samplers;
+        // the monitor copies its samplers at construction: the figures live in this flag, not the lambda
+        bool stalled = true;   // PSI some avg10 over the bar, available fine: stalled but roomy
+        samplers.host = [&stalled] {
+            HostUseFigures f;
+            f.available = 8 * G;
+            f.psi_some10 = stalled ? 10.1 : 1.0;
+            return f;
+        };
+        PressureMonitor monitor(cfg, samplers, [&](const PressureRequest& r) { posted.push_back(r); });
+        monitor.beat();
+        check(posted.size() == 1 && posted[0].host && posted[0].want == 64 * M,
+              "a PSI-only stall posts the floor-independent bounded round (N1: the beat posts what the bars say)");
+        check(monitor.host_pressed(), "the host is pressed");
+        // calm again: nothing posts, and the calm's clear posts the take-back
+        posted.clear();
+        stalled = false;
+        monitor.beat();
+        check(posted.size() == 1 && posted[0].want == 0, "the calm posts the take-back clear");
+        check(!monitor.host_pressed(), "the host's press is over");
     }
 
     // ---- item A step 3: HostArena::set_pin_paused keeps NEW K/V host chunks pageable ----------------
