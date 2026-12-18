@@ -24,7 +24,7 @@ run (see "Tests").
   (pointer-table A/B), D-027 (one compiled recent_s), D-031 (vision loan), D-034 (Turbo), D-036 - each verified
   present in the file.
 - `src/ds4` as it is today: `ds4_main.cpp` (6,015 lines), `ds4_model.cu` (29,816), `ds4_elastic.hpp` (833),
-  `ds4_elastic_group.hpp`, `ds4_slots.hpp` (950), `ds4_store.hpp`, `ds4_ep.hpp`, `ds4_borrow.hpp`,
+  `ds4_elastic_group.hpp`, `ds4_slots.hpp` (162), `ds4_store.hpp`, `ds4_ep.hpp`, `ds4_borrow.hpp`,
   `ds4_reader_pin.hpp`, `ds4_read_group.hpp`, `ds4_prefetch_recent.hpp`, `ds4_draft_placement.hpp`,
   `ds4_take_fmt.hpp`, `ds4_markov_q8.hpp`, `ds4_vision.cu`, `ds4_packinfo.cpp`, `ds4_ernie_rx.{h,cu}`,
   `ds4_kernels.cu` (the ERNIE section :6313-6844).
@@ -39,14 +39,16 @@ run (see "Tests").
   `serve/legacy_driver.py`, `tools/gen_tuning_table.py`, `tools/tuning_schema.py`, `tools/release_gate.py` (the GM
   step), `CMakeLists.txt` (the `saguaro-ds4` output names :1012/:1016, the HIP VMM probe :1059-1099).
 - `spec.lock` (the pending lines; CTX-4 at :16 and DET-1 at :74 are `pending: P7`).
-- The `SAGUARO_DS4_*` inventory, built from both read shapes (`getenv` and `saguaro_env("DS4_...")`) plus the
-  kernel libraries the engine links and the serve stack: `scratch/ds4_switches_all.txt` - 394 runtime-read names
-  (389 engine-source + 3 kernel-library + 2 serve); classified by `scratch/classify.py`; the coverage pinned by
-  `scratch/coverage.py`.
+- The `SAGUARO_DS4_*` inventory, built from every read shape (the full-prefix and direct `saguaro_env("DS4_...")`
+  literals, the wrappers - `env`/`cs_env`/`store_env`/`q8_env`/`envi`/`el_env_mb`/the `env_f`-family - and the
+  three dynamic sites) plus the kernel libraries the engine links and the serve stack:
+  `scratch/ds4_switches_all.txt` - 417 names (416 runtime-read: 410 engine-source + 3 kernel-library + 3 serve;
+  plus HIP_VMM, a configure-time definition); the engine's reads extracted by `scratch/extract_engine_reads.py`;
+  classified by `scratch/classify.py`; the coverage pinned two-directionally by `scratch/coverage.py`.
 
 ## What changed
 
-One new file, `DESIGN-p7-ds4.md` (361 lines), committed in seven steps. It turns the P7 row into a concrete
+One new file, `DESIGN-p7-ds4.md` (384 lines), committed in nine steps. It turns the P7 row into a concrete
 unit plan with the brief's four items:
 
 1. **Section 1** - 21 runtime-relevant DS4 pieces mapped to their 1.4 owners (ledger, claims, planner, conv-owned
@@ -57,9 +59,10 @@ unit plan with the brief's four items:
    `models/ds4/ernie/` family split, E2 the ERNIE_RX helper GPU onto the plan), each release-sized with its gate
    (GS/G2/G3 at the DS4 1214 + xs2 row, GM, decode during a 32K read, G4 where behaviour moves) and its deletion
    list; the entry conditions name the P-phase items the units depend on.
-3. **Section 3** - all 394 runtime-read `SAGUARO_DS4_*` names classified: 3a's 123 individually (each a tuning
-   row / a capability / deleted, with the replacing mechanism) and 3b's 271 in 14 families; 123 + 271 = 394,
-   pinned by `scratch/coverage.py`. This seeds P6 item 5's `names.csv`.
+3. **Section 3** - all 417 inventory names classified: 3a's 127 individually (each a tuning row / a capability /
+   deleted, with the replacing mechanism) and 3b's 290 in 14 families; 127 + 290 = 417 (= the 416 runtime-read
+   names + HIP_VMM, whose verdict lives in the comm family), pinned two-directionally by `scratch/coverage.py`.
+   This seeds P6 item 5's `names.csv`.
 4. **Section 4** - 15 risks where DS4's speed depends on a runtime piece that does not exist yet, each naming the
    P-phase item that covers it.
 
@@ -70,6 +73,8 @@ the unit-count calibration).
 
 | Commit | What |
 |---|---|
+| `d7f1432121` | the review's N7/N8 citation fixes: ARCH 3:305 (`Model::drafter()`), the solo loop's real span ds4_main.cpp:2391-2589 (both cites), the binding glob runtime/mem/include/saguaro/mem/, ARCH 8:781's real quote, and piece 1's allocation count split into the verified 48 raw + 184 wrapper call lines |
+| `74eaf8d154` | the review's B1 + N1-N5: the inventory completed to 416 runtime-read names (every read shape - the 20 wrapper-missed names, plus HELPER_RECENT_NEED/_WIN/_FILLS, which the review's own extraction also missed, read in the helper Knob loop); HIP_VMM reclassified as a configure-time definition (417 in the inventory); 3a 127 + 3b 290 (the stale 268 header corrected); the tree-wide tally redone (432 = 414 + 18); the pin made two-directional |
 | `5448f554f1` | the HIP VMM probe citation widened to the block's real span (CMakeLists.txt:1059-1099) |
 | `f99e2e86bf` | the switch inventory completed: the runtime reads 394 names, not 389 (3 kernel-library + 2 serve-stack reads added; the '~44 tools/docs' figure corrected to the tree-wide accounting: 14 setup/docs/test names + 2 parse artifacts) |
 | `5bc7852c17` | R14's coverage cell cites what the tree says (ARCH 21:1219-1226's pending measured inputs; SPEC:231's "being measured" note) |
@@ -83,10 +88,14 @@ Each commit is a named-path `git add` of `DESIGN-p7-ds4.md` (never `git add -A`)
 
 ## Files
 
-- `DESIGN-p7-ds4.md` - new, the deliverable (committed; seven commits).
+- `DESIGN-p7-ds4.md` - new, the deliverable (committed; nine commits).
 - `REPORT-p7-prep-ds4.md` - this file (committed; see "Deviation" below).
-- `scratch/ds4_switches_all.txt`, `scratch/classify.py`, `scratch/coverage.py` - working files, untracked
-  (`scratch/` is gitignored, `.gitignore:22`); the design cites `coverage.py` as the pin for the 394-name check.
+- `FIX-REPORT.md` - new in this round (committed right after this report's update): the finding-by-finding
+  mapping of REVIEW-RESULT.md's B1/N1-N10 to what changed; committed with `git add -f` (the shared exclude
+  names it, as it names this report - house precedent).
+- `scratch/ds4_switches_all.txt`, `scratch/extract_engine_reads.py`, `scratch/engine_reads_all.txt`,
+  `scratch/classify.py`, `scratch/coverage.py` - working files, untracked (`scratch/` is gitignored,
+  `.gitignore:22`); the design cites `coverage.py` as the two-directional pin for the 417-name check.
 - No other file touched. No source, no build file, no test, no `ref/` file changed.
 
 ## What the design found (the load-bearing points)
@@ -108,12 +117,16 @@ Each commit is a named-path `git add` of `DESIGN-p7-ds4.md` (never `git add -A`)
   the sched//conv//spec//sample unit split (P4), the kernel registry + names.csv + arch rows + Turbo (P6 items
   3/5/6/8), one sampler (P8), artifact::Source (P8), exec::Plan/Comm (P9). `spec.lock`: CTX-4 (1M per engine) and
   DET-1 (exact math) are `pending: P7` (`spec.lock:16,74`) - this port owes them.
-- **The switch inventory is large: the runtime reads 394 distinct `SAGUARO_DS4_*` names** - 389 from the engine's
-  own sources (both read shapes), 3 through the kernel libraries the engine links (EXL3_MV1/EXL3_NT in
-  `src/kernels/cuda/exl3.cu`, IQ1M_PDEP in `src/kernels/cpu/iq_avx2.cpp`), and 2 through the serve stack
-  (KEEP_THINKING, RESTORE_TURNS). The tree carries 16 more mentions outside those (14 setup/docs/test names + 2
-  parse artifacts = 410 tree-wide). The classification: 123 individual verdicts (3a) + 271 in 14 families (3b),
-  pinned by `scratch/coverage.py` (rc 0: 394/394 mentioned, 0 typos). The behaviour-changing deletions -
+- **The switch inventory is large: the runtime reads 416 distinct `SAGUARO_DS4_*` names** - 410 from the engine's
+  own sources (every read shape: the full-prefix and direct literals, the wrappers, and the three dynamic sites),
+  3 through the kernel libraries the engine links (EXL3_MV1/EXL3_NT in `src/kernels/cuda/exl3.cu`, IQ1M_PDEP in
+  `src/kernels/cpu/iq_avx2.cpp`), and 3 through the serve stack (KEEP_THINKING, RESTORE_TURNS, RESTORE_TAIL).
+  Plus `SAGUARO_DS4_HIP_VMM`, a configure-time compile definition (CMakeLists.txt:1094, consumed via `#elif
+  defined` at ds4_elastic.hpp:343) - 417 in the inventory. The tree carries 432 distinct full-prefix strings
+  (`git grep -ohE 'SAGUARO_DS4_[A-Z0-9_]+'`, tracked files): 414 of the inventory's 417 + 18 outside (11
+  setup/docs/test names, EXL3_NT2 docs-only, 6 parse artifacts). The classification: 127 individual verdicts (3a)
+  + 290 in 14 families (3b), pinned two-directionally by `scratch/coverage.py` (rc 0: every engine read in the
+  inventory, every inventory name exactly one verdict). The behaviour-changing deletions -
   ELASTIC_*, BORROW, LEND_SHADOW, FAT_*, SLOT_*, READER*, the Yoco/rewind family, ~37 debug names - are the rows
   Ken reviews per CFG-3 (open question 8 below).
 - **tuning/ds4.toml exists and carries the compiled policy rows** (`answer_reserve_cells = 32768` :27 per D-001;
@@ -155,10 +168,12 @@ or test; no GPU, no engine, no `nvidia-smi` was run. The verification this task 
   slot/ERNIE_RX entries, the CMake output names, links and HIP VMM probe, the spec.lock lines, the tuning policy
   rows, the ARCH 10:841 and ARCH 18:1145-1149 gate citations, and the five non-engine read sites added with the
   inventory: exl3.cu:2784-2798, iq_avx2.cpp:428, frontend.py:359-362, server.py:1605-1608/11418).
-- The switch inventory was built from both read shapes plus the engine's linked kernel libraries and the serve
-  stack, and the classification pinned: `scratch/coverage.py` rc 0 - 394/394 runtime-read names mentioned in the
-  design, 123 in the 3a table, 0 design names outside the inventory (no typos), the 3b families summing to 271
-  (123 + 271 = 394).
+- The switch inventory was built from every read shape (the engine's 410 reads extracted by
+  `scratch/extract_engine_reads.py`) plus the engine's linked kernel libraries and the serve stack, and the
+  classification pinned two-directionally: `scratch/coverage.py` rc 0 - all 410 engine reads are in the
+  inventory, every one of the inventory's 417 names is mentioned in the design, 127 in the 3a table, every 3a
+  name an inventory name (no typos), the 3b families disjoint and summing with 3a to 417 exactly
+  (127 + 290 = 417).
 - The cited decision entries (D-001/007/016/025/027/031/034/036) verified against `ref/DECISIONS.md`; the P3/P6
   item lists verified against `ref/PLAN-migration.md`.
 - Six self-caught errors were corrected in the fix-up commits rather than shipped: the tuning-file citation lines
@@ -208,7 +223,7 @@ None of these were run here (design only). They are owed to the manager when the
 6. **The clean-build re-measure (Q6/R14).** Both DS4 rows are marked "re-measure on a clean stamped build"; the
    clean EP-branch measurement is a pending input (ARCH 21:1222; SPEC:231). Owed before U1's G3.
 7. **The solo-loop removal's gate coverage (Q7).** U4 deletes the `while (!multi)` solo loop
-   (`ds4_main.cpp:2394-2598`) with SCHED-1; the lone-chat speed from every origin (SCHED-2) must be gated at U4,
+   (`ds4_main.cpp:2391-2589`) with SCHED-1; the lone-chat speed from every origin (SCHED-2) must be gated at U4,
    not left to a later phase.
 8. **The names.csv review schedule.** The design's 3a/3b classification seeds P6 item 5's `names.csv`; the
    behaviour-changing deletions (the 3a "deleted" verdicts: ELASTIC_*, BORROW, LEND_SHADOW, FAT_*, SLOT_*,
@@ -219,6 +234,25 @@ None of these were run here (design only). They are owed to the manager when the
    design cites A9 2.15 (the ERNIE family split) from ARCH 3's description. Is there an A9 document the ports
    should conform to? (The sibling mm3-hy4 report asked the same.)
 
+## Post-review corrections (REVIEW-RESULT.md, FIX-FIRST)
+
+The review found one blocking finding and eight nits; all are fixed - in two commits to the design
+(`74eaf8d154` B1 + N1-N5, `d7f1432121` N7/N8) and this report's own update (N6 + the counts above). B1: the
+inventory was built from full-prefix + direct literals only and missed every wrapper-read name - the runtime
+reads 416, not 394. The review caught 20 (the 11 STORE_* of --ssd-cache, UMA_FREE/UMA_HEADROOM_GIB, Q8_SHARE,
+PREFETCH_SLOTS/MAX/RANK/LOG, ELASTIC_HYST_MB/TAKE_STEP_MB); the fix's own all-shapes extraction found 3 more
+the review also missed - HELPER_RECENT_NEED/_WIN/_FILLS, read in the helper Knob loop (ds4_model.cu:17554-17559,
+guarded :17497-17499) - so the engine's true read set is 410 and the inventory 417 (416 + the configure-time
+HIP_VMM, N2). All 23 are classified (3a 123 -> 127, 3b 271 -> 290; the stale 268 header - N1 - corrected);
+the pin is two-directional (engine-reads subset of inventory, every inventory name exactly one verdict);
+RESTORE_TAIL is reattributed to its serve reader (N3); the serve-side touchpoints are named where a deletion
+must migrate them (N4); the tree-wide tally is redone (N5: 432 full-prefix strings under the design's stated
+regex = 414 of the inventory + 18 outside; the review's 433/39 also counts the bare `SAGUARO_DS4_` token and
+files the missed names' literals outside - both are inside the corrected accounting). N6: this report's
+`ds4_slots.hpp` figure, 950 -> 162 (`wc -l`). N7/N8: the citations piece 1/15/19, U4, R4, R10 carried - each
+re-verified against the tree. N9/N10: disclosures/observations, no action. The finding-by-finding mapping,
+with the commands that verify each fix, is in `FIX-REPORT.md`.
+
 ## Deviation disclosed
 
 The plan says "REPORT-p7-prep-ds4.md untracked" (`PLAN-p7-prep-ds4.md:12`); the run instruction says to write and
@@ -227,7 +261,7 @@ commit it. I committed it, following the house precedent this repo's history rec
 past the shared info/exclude that names it"). `git check-ignore` reports the shared exclude names this file
 (`/data/llm/maya/.git/info/exclude:1763` - git reported the rule's location; the file itself was not read or
 modified), so the commit is a `git add -f` of the named path. `DESIGN-p7-ds4.md` is not ignored and was added
-normally (seven commits, each named-path, never `git add -A`). The deviation is tracking status only; the content
+normally (nine commits, each named-path, never `git add -A`). The deviation is tracking status only; the content
 is the plan's report.
 
 ## Rules checked
