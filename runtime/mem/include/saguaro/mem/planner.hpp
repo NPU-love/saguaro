@@ -472,8 +472,15 @@ inline PlanResult plan(const MachineFacts& facts, const ModelDemand& demand, con
         r.guaranteed.g = r.suggestions.pair_g;
         r.guaranteed.context = r.suggestions.pair_context;
         if (r.unified) {
+            // N4 (REVIEW-RESULT): one pool, one entry - the failing lines' deficits SUMMED, so a strict
+            // parser never meets two identical {where="unified pool"} series in one scrape (/metrics emits
+            // one sample per entry; a duplicate label set is a scrape error).  The pool is one thing and its
+            // shortfall is one number.  (core() gives the unified branch one device line today, so the sum
+            // equals that line's deficit - the pin below is unchanged; the shape no longer CAN duplicate.)
+            uint64_t pool_short = 0;
             for (const DeviceLine& dl : r.devices)
-                if (!dl.ok) r.short_by.push_back(ShortBy{"unified pool", dl.need - dl.have});
+                if (!dl.ok) pool_short += dl.need - dl.have;
+            if (pool_short) r.short_by.push_back(ShortBy{"unified pool", pool_short});
         } else {
             for (const DeviceLine& dl : r.devices)
                 if (!dl.ok) r.short_by.push_back(ShortBy{"device " + std::to_string(dl.id), dl.need - dl.have});
