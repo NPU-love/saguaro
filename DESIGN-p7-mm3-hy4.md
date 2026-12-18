@@ -168,9 +168,10 @@ today carries the class tree and policy but no `[[row]]` values (`tuning/mm3.tom
 | **Deleted - mechanism replaced by an owner** | `ELASTIC` (-> `mem::DeviceArena`/`Broker`), `KV_HOST_ELASTIC`/`KV_HOST_` (-> `HostArena`), `NUMA_POOL`/`POOL_REGISTER` (-> `HostArena` NUMA), `KV_GATHER`/`IC_STREAM` (-> the K/V host tier + ReadPipeline), `VISION_LEND` (-> a `mem` loan, 5.8/MEM-12), `SLOTS_FIT` (-> planner/claims), `SLOT_DIR`/`SLOT_DAYS` (-> `session_dir` + PERS-3), `FILE_EVICT`/`FILE_READERS`/`LATE_FILE` (-> `experts::Residency` file tier + ReadPipeline) | the env named a hand-rolled mechanism the 1.4 owner now owns; the behaviour stays, the switch goes (CFG-2: no `getenv` outside the config module) |
 | **Deleted - experiment / diagnostic** | `PROF`, `TIMER_MS`, `DUMP_ROUTER`, `HOP_EVENTS`, `IC_CHECK`, `ATTN_TC_CHECK`, `DIRECT`, `SPLIT_OLD`, `MM3_KV_HOST_` (the probe variants), `WARM`-style one-offs | profiling / dump / check switches become obs/log topics (OBS-2) or die as experiments (CFG-3, expire at 1.5) |
 
-(The full ~55-name list is in `src/mm3` via `mm3_env.hpp`'s `SAGUARO_` prefix; the groups above cover every
-name. Behaviour-changing deletions - `ELASTIC`, `KV_HOST_ELASTIC`, `VISION_LEND` - are the rows Ken reviews
-in `names.csv`, CFG-3.)
+(MM3 reads its switches through `mm3_env.hpp`'s `env()` helper, which prepends `SAGUARO_` - ~60 distinct
+`mm3::env("MM3_*")` reads in `src/mm3`, the source comments spelling the full `SAGUARO_MM3_*` names; the
+groups above cover every name. Behaviour-changing deletions - `ELASTIC`, `KV_HOST_ELASTIC`, `VISION_LEND` -
+are the rows Ken reviews in `names.csv`, CFG-3.)
 
 ### MM3.4 Risks - runtime pieces not built yet
 
@@ -269,8 +270,9 @@ the per-engine save (A9 2.4).
 
 ### Hy4.3 `SAGUARO_HY4_*` switches: tuning row / capability / deleted
 
-Same rule as MM3.3. Hy4 carries the largest switch set of the four (~170 distinct `SAGUARO_HY4_*` names in
-`src/hy4`); the groups below cover every family, the per-name rows are P6 item 5's `names.csv`.
+Same rule as MM3.3. Hy4 carries one of the two largest switch sets (~190 distinct `SAGUARO_HY4_*` names in
+`src/hy4`, read with `getenv` directly); the groups below cover every family, the per-name rows are P6 item
+5's `names.csv`.
 `tuning/hy4.toml` carries the class tree and policy, no `[[row]]` values yet.
 
 | Class | Switch families | Why |
