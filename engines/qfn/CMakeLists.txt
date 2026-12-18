@@ -829,6 +829,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
                           src/kernels/cuda/router_top10.cu
                           src/kernels/cuda/quantize_act.cu
                           src/kernels/cuda/rope.cu
+    src/kernels/rope_host.cpp   # MU-11: rope.cu's host half, backend-neutral
                           src/kernels/cuda/sampler.cu
                           src/kernels/cuda/s2_gemv_q8.cu
     src/kernels/cuda/s2_expert_grouped.cu
