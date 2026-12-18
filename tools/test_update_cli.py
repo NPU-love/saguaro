@@ -411,6 +411,47 @@ class UpdateOnAFakeInstall(unittest.TestCase):
                 rc, warns, _ = self.update_said(inst)
                 self.assertEqual((rc, inst.configs["glm"].read_text()), (0, before))
 
+    def test_the_live_config_migration_drops_a_tuning_equal_key_and_reports(self):
+        """(PLAN-p6-live-config-migrate item 1's do_update wiring - the branch review's N1: the migration's own
+        module tests pin the rules, this pins --update's live branch, which no in-tree test exercised: a fake
+        install whose config carries an env block.  The tuning-equal key drops (the engines inject the same
+        values themselves), the config's old copy is kept as .bak-<date>-pre-live-config, the report says the
+        drop and every kept key, and a second update has nothing to do.)"""
+        inst = FakeInstall(self.tmp / "prod-live", models=("glm",))
+        cfg = {"exe": str(inst.exe["glm"]), "gpu": [0], "model_name": "glm",
+               "env": {"SAGUARO_MMQ_DIRECT": "1", "SAGUARO_NO_SUCH_SWITCH": "7"}}
+        inst.configs["glm"].write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+        original = inst.configs["glm"].read_text()
+        import contextlib
+        oks, says, warns = [], [], []
+        with contextlib.ExitStack() as stack:
+            for p in inst.patches([]):
+                stack.enter_context(p)
+            stack.enter_context(patch.object(SG, "say", side_effect=says.append))
+            stack.enter_context(patch.object(SG, "ok", side_effect=oks.append))
+            stack.enter_context(patch.object(SG, "warn", side_effect=warns.append))
+            rc = SG.do_update(inst.args())
+        self.assertEqual((rc, warns), (0, []))
+        new = json.loads(inst.configs["glm"].read_text())
+        self.assertNotIn("SAGUARO_MMQ_DIRECT", new["env"])               # (the sm_75 row's own value, dropped)
+        self.assertEqual(new["env"], {"SAGUARO_NO_SUCH_SWITCH": "7"})    # (the unknown key stays)
+        baks = sorted(inst.root.glob("saguaro-glm.json.bak-*-pre-live-config"))
+        self.assertEqual(len(baks), 1, baks)
+        self.assertEqual(baks[0].read_text(), original)                  # (the old copy, verbatim)
+        self.assertTrue(any("the tuning table already gives SAGUARO_MMQ_DIRECT=1" in x for x in oks), oks)
+        self.assertTrue(any("SAGUARO_NO_SUCH_SWITCH=7" in x for x in says), says)
+        before = inst.configs["glm"].read_text()                         # (and again: idempotent)
+        oks2, says2 = [], []
+        with contextlib.ExitStack() as stack:
+            for p in inst.patches([]):
+                stack.enter_context(p)
+            stack.enter_context(patch.object(SG, "say", side_effect=says2.append))
+            stack.enter_context(patch.object(SG, "ok", side_effect=oks2.append))
+            stack.enter_context(patch.object(SG, "warn", side_effect=warns.append))
+            rc = SG.do_update(inst.args())
+        self.assertEqual((rc, inst.configs["glm"].read_text()), (0, before))
+        self.assertEqual(sorted(inst.root.glob("saguaro-glm.json.bak-*-pre-live-config")), baks)
+
     @staticmethod
     def update_said(inst):
         import contextlib
