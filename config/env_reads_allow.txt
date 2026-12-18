@@ -18,7 +18,6 @@ engines/qfn/include/strata/core/conversation_buffer.hpp	SAGUARO_PARK_POOL_MIB
 engines/qfn/include/strata/core/conversation_cache.hpp	SAGUARO_CKPT_SPREAD
 engines/qfn/include/strata/core/conversation_cache.hpp	SAGUARO_YARN_PLAIN_REUSE
 engines/qfn/include/strata/core/coupled_draft.hpp	SAGUARO_SPEC_COUPLED
-engines/qfn/include/strata/core/coupled_draft.hpp	SAGUARO_SPEC_PROB
 engines/qfn/include/strata/core/dma_batch.hpp	SAGUARO_DMA_BATCH
 engines/qfn/include/strata/core/emulate.hpp	SAGUARO_EMULATE_CC
 engines/qfn/include/strata/core/expert_source.hpp	SAGUARO_REPIN_STEP_MIB
@@ -34,7 +33,6 @@ engines/qfn/include/strata/core/route_window.hpp	SAGUARO_ROUTE_WIN
 engines/qfn/include/strata/core/slot_give_guard.hpp	SAGUARO_DEBUG_SLOT_GUARD
 engines/qfn/include/strata/core/sm120_series.hpp	SAGUARO_SM120_PERF
 engines/qfn/include/strata/core/sm75_series.hpp	SAGUARO_SM75_PERF
-engines/qfn/include/strata/core/spec_prob.hpp	SAGUARO_SPEC_MIN_TEMP
 engines/qfn/include/strata/core/spec_prob.hpp	SAGUARO_SPEC_PROB_DT
 engines/qfn/include/strata/core/spec_prob.hpp	SAGUARO_SPEC_PROB_GATE
 engines/qfn/include/strata/core/uma_cache.hpp	SAGUARO_UMA_RESERVE_GIB

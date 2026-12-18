@@ -28648,8 +28648,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
                 tr("window", p, T);
                 const Clock::time_point tw0 = Clock::now();
-                // SAGUARO_SPEC_PROB: the MTP drafts' distributions q, judged by rejection sampling (core/spec_prob.hpp);
-                // a suffix window and the lookup chain's tail are point masses and keep the exact-match rule
+                // the temperature table (core/verify_method.hpp): the MTP drafts' distributions q, judged by rejection
+                // sampling (core/spec_prob.hpp) on the sampled band; a suffix window and the lookup chain's tail are
+                // point masses and keep the exact-match rule
                 // (never on a first window: a merged one holds prompt tokens, not drafts)
                 if (use_mtp && mtp.prob() && !from_sfx && !first_window && T_mtp > 1) ver.set_spec_q(mtp.spec_q(), T_mtp - 1);
                 if (!ver.run(T, window.data(), p, win_pool_fn, win_pool_user, outv.data(), err) || drive.d.failed) {
