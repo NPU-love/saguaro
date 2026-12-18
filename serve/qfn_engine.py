@@ -8,6 +8,9 @@ from pathlib import Path as _P
 _QFN = str(_P(__file__).resolve().parents[1] / "engines" / "qfn")
 if _QFN not in _sys.path:
     _sys.path.append(_QFN)   # (strata_control: QFN's own package; appended, so the shared tools/ come first)
+_TOOLS = str(_P(__file__).resolve().parents[1] / "tools")
+if _TOOLS not in _sys.path:
+    _sys.path.append(_TOOLS)   # (calibrate_driver.profile: the machine tuning profile, CFG-6)
 
 import collections
 import base64
@@ -35,6 +38,7 @@ from strata_control import draft_layer  # noqa: E402
 from strata_control import drafting  # noqa: E402
 from strata_control import user_args  # noqa: E402
 from strata_control import gpu_roles  # noqa: E402
+from calibrate_driver import profile as machine_profile  # noqa: E402  (the machine tuning profile's reader, CFG-6)
 from serve import logit_bias as bias_api  # noqa: E402
 from serve.engine_stats import EngineLog, EngineStats  # noqa: E402
 from serve import logctx  # noqa: E402
@@ -4363,7 +4367,16 @@ def engine_args(cfg: dict) -> list[str]:
     args += parallel_args(cfg, args)
     args += pool_cores_args(cfg, args)
     args = learned_profile_args(cfg, args)
+    args = machine_tuning_args(cfg, args)
     return repeatable_sanitize(cfg, args)
+
+def machine_tuning_args(cfg: dict, args: list[str]) -> list[str]:
+    """CFG-6 / D-024 (P11 item 4): this card set's machine tuning profile (var/tuning/<device-key>.toml, written by
+    tools/calibrate_driver.py) at load - after the compiled tuning row, before the config's own args and env, each
+    value said with the source that set it; a stale profile (tuning ABI / driver major, S-16) is ignored with one
+    line.  ignore_machine_profile and --repeatable leave the args alone."""
+    return machine_profile.tuning_args("qfn", cfg, args, repeatable=repeatable_on(cfg),
+                                       say=lambda line: print(line, flush=True))
 
 def repeatable_env_on(value) -> bool:
     """The engine's SAGUARO_REPEATABLE switch rule (strata/program/repeatable.hpp's repeatable_env): set and non-zero
