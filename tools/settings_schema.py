@@ -12,9 +12,12 @@ setup.py's):
     refuses (SettingsError, carrying the problems) rather than resolving settings it did not validate.
 
 The stop is the caller's (P3: config validity at load stops, setup offers the suggestion - CFG-1,
-ERR-12); this module is the report.  force_config is config-file only by rule (CTX-7) and no key seeded
-here may come from env (the schema's env markers): a new setting goes to config/settings.toml, never to
-a SAGUARO_* env read (item 3's ban, tools/check_env_ban.py).
+ERR-12); this module is the report.  No key seeded here may come from env (the schema's env markers): a
+new setting goes to config/settings.toml, never to a SAGUARO_* env read (item 3's ban,
+tools/check_env_ban.py).  WITHDRAWN keys (REMOVED_KEYS - force_config, Ken 12-17 p3-force UPDATE 1,
+D-041: over-allocation is reported, never forced) are not refused: validate() does not report them and
+resolve() drops them, so an old config naming one is otherwise ignored (UPDATE 1 item 5 - the engine's
+reader warns about it once at load, settings_file.hpp).
 
 Needs Python 3.11+ (tomllib).  CPU only, no engine, no GPU:
 
@@ -23,7 +26,7 @@ Needs Python 3.11+ (tomllib).  CPU only, no engine, no GPU:
     from settings_schema import load_schema, validate, validate_config, resolve
     validate({"memory_mode": "dedicated"})                       # []
     validate_config(json.loads(Path(cfg).read_text()))           # the config's "settings" block
-    resolve({"force_config": True})                               # the effective settings, defaults filled
+    resolve({"memory_mode": "dedicated"})                        # the effective settings, defaults filled
 """
 from __future__ import annotations
 
@@ -41,6 +44,12 @@ TYPES = ("bool", "int", "float", "string", "table", "array")
 ITEM_TYPES = ("bool", "int", "float", "string")
 # the fields a [settings.x] entry holds itself; any other key inside it is a subtable (a field of it)
 ENTRY_FIELDS = frozenset({"type", "default", "min", "max", "choices", "sentinel", "item_type", "env", "rule", "doc"})
+
+# Keys WITHDRAWN from the schema (Ken 12-17, p3-force UPDATE 1, D-041): force_config is gone -
+# over-allocation is reported, never forced.  A config still naming one is not refused (UPDATE 1 item 5):
+# validate() does not report it and resolve() drops it - an old config naming it gets one warning (the
+# engine's reader, settings_file.hpp, warns at load) and is otherwise ignored.
+REMOVED_KEYS = frozenset({"force_config"})
 
 _NO_DEFAULT = object()
 
@@ -148,17 +157,30 @@ def _entry(name, table, where) -> dict:
     return out
 
 
+def removed_keys_found(settings) -> list:
+    """The withdrawn keys (REMOVED_KEYS) a settings dict still names, sorted - for a caller that wants to
+    warn about them (UPDATE 1 item 5: one warning, otherwise ignored; the engine's reader warns at load,
+    settings_file.hpp).  Not a problem and never a refusal: validate() skips them."""
+    if not isinstance(settings, dict):
+        return []
+    return sorted(k for k in settings if k in REMOVED_KEYS)
+
+
 def validate(settings, schema=None, prefix="") -> list:
     """Every problem in a settings dict against the schema, in key order: unknown keys, type errors,
     range errors (min/max, and an array's item bounds) and value errors (choices, a sentinel mismatch).
     Nothing is dropped and nothing is changed: a key the schema does not name is reported, and so is a
-    key whose value it cannot take.  An empty dict is valid; a non-dict is one type problem."""
+    key whose value it cannot take.  The withdrawn keys (REMOVED_KEYS) are the one exception - they are
+    neither reported nor checked (UPDATE 1 item 5: ignored; resolve() drops them).  An empty dict is
+    valid; a non-dict is one type problem."""
     schema = load_schema() if schema is None else schema
     if not isinstance(settings, dict):
         return [Problem(prefix or "<settings>", "type", None,
                         f"expected a settings table, got {_tn(settings)}")]
     problems = []
     for key in sorted(settings):
+        if key in REMOVED_KEYS:
+            continue                      # withdrawn: ignored, not reported (UPDATE 1 item 5)
         spec = schema.get(key)
         if spec is None:
             problems.append(Problem(f"{prefix}{key}", "unknown", None,
@@ -280,8 +302,7 @@ def _merge(spec, value):
 
 def defaults(schema=None) -> dict:
     """The effective settings with nothing set: the schema's defaults - every key seeded here keeps
-    1.3.10 behaviour (no force, shared, no caps, every conversation guaranteed, Turbo off, profiles
-    honoured)."""
+    1.3.10 behaviour (shared, no caps, every conversation guaranteed, Turbo off, profiles honoured)."""
     return resolve({}, schema)
 
 

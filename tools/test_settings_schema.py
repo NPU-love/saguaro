@@ -1,13 +1,16 @@
 """tools/test_settings_schema.py - config/settings.toml and its validator (PLAN-p2a items 1-2; SPEC CFG-1).
 
-  * the schema: every key P3-P5 needs is seeded (force_config, memory_mode, ram_cap_mib, vram_cap_mib,
+  * the schema: every key P3-P5 needs is seeded (memory_mode, ram_cap_mib, vram_cap_mib,
     full_context_conversations, turbo, ignore_machine_profile), each with its type, default, range, the
-    rule id it serves and a one-line doc; the defaults keep 1.3.10 behaviour (no force, shared, no caps,
+    rule id it serves and a one-line doc; the defaults keep 1.3.10 behaviour (shared, no caps,
     every conversation guaranteed, Turbo off, profiles honoured); the env marker is false for every key -
-    a new setting goes to the schema, never to env (item 3's ban; CTX-7 for force_config);
+    a new setting goes to the schema, never to env (item 3's ban);
   * the validator: unknown keys (at any depth), type errors, range errors and value errors, each
     reported with the key's path and the rule id; no key silently dropped - validate() reports every key
-    it cannot accept and resolve() refuses; validate_config reads a model config's "settings" block;
+    it cannot accept and resolve() refuses; validate_config reads a model config's "settings" block.
+    The withdrawn keys (REMOVED_KEYS - force_config, Ken 12-17 p3-force UPDATE 1, D-041) are the one
+    exception: neither reported nor checked, dropped by resolve() - an old config naming one is
+    otherwise ignored (UPDATE 1 item 5);
   * the CLI: a config with a bad settings block exits 1 naming the key and the rule, a good one 0.
 
 CPU only, no engine, no GPU: python -m unittest tools.test_settings_schema -v
@@ -33,7 +36,6 @@ from serve import turbo_live  # noqa: E402  the schema's turbo range pins today'
 RULE_ID = re.compile(r"^[A-Z]+-[0-9A-Za-z]+$")
 
 EXPECTED_DEFAULTS = {
-    "force_config": False,
     "full_context_conversations": "parallel",
     "ignore_machine_profile": False,
     "memory_mode": "shared",
@@ -41,7 +43,7 @@ EXPECTED_DEFAULTS = {
     "turbo": {"available": False, "level": {"drop": 0, "skip": "off"}},
     "vram_cap_mib": [],
 }
-SEED_KEYS = {"force_config", "memory_mode", "ram_cap_mib", "vram_cap_mib",
+SEED_KEYS = {"memory_mode", "ram_cap_mib", "vram_cap_mib",
              "full_context_conversations", "turbo", "ignore_machine_profile"}
 
 
@@ -92,7 +94,7 @@ class SchemaFile(unittest.TestCase):
                 self.assertRegex(rule.strip(), RULE_ID, f"{path}: {rule}")
 
     def test_no_key_may_come_from_env(self):
-        # (the ban, item 3: a new setting goes to config/settings.toml, never to env; CTX-7 on force_config)
+        # (the ban, item 3: a new setting goes to config/settings.toml, never to env)
         for path, entry in _walk(self.schema):
             self.assertFalse(entry["env"], f"{path} must not be readable from env")
 
@@ -153,11 +155,21 @@ class Validate(unittest.TestCase):
         self.assertEqual(SS.validate({}, self.schema), [])
 
     def test_a_good_settings_block_is_valid(self):
-        good = {"force_config": True, "memory_mode": "dedicated", "ram_cap_mib": 4096,
+        good = {"memory_mode": "dedicated", "ram_cap_mib": 4096,
                 "vram_cap_mib": [0, 8192], "full_context_conversations": 2,
                 "ignore_machine_profile": True,
                 "turbo": {"available": True, "level": {"drop": 3, "skip": "ssd"}}}
         self.assertEqual(SS.validate(good, self.schema), [])
+
+    def test_a_withdrawn_key_is_ignored_not_reported(self):
+        """p3-force UPDATE 1 item 5 (Ken 12-17, D-041): force_config is withdrawn - a config still naming
+        it is neither reported nor checked (its value is not even type-checked): one warning - the engine's
+        reader, settings_file.hpp, warns at load - and otherwise ignored."""
+        self.assertEqual(SS.validate({"force_config": True}, self.schema), [])
+        self.assertEqual(SS.validate({"force_config": "yes"}, self.schema), [])
+        self.assertEqual(SS.removed_keys_found({"force_config": "yes", "memory_mode": "shared"}),
+                         ["force_config"])
+        self.assertNotIn("force_config", SS.resolve({"force_config": True}, self.schema))
 
     def test_an_unknown_key_is_reported_with_its_path(self):
         problems = SS.validate({"nope": 1}, self.schema)
@@ -169,9 +181,9 @@ class Validate(unittest.TestCase):
         self.assertEqual([(p.key, p.kind) for p in problems], [("turbo.mode", "unknown")])
 
     def test_a_type_error_names_the_key_and_the_rule(self):
-        problems = SS.validate({"force_config": "yes", "ram_cap_mib": True}, self.schema)
+        problems = SS.validate({"memory_mode": 5, "ram_cap_mib": True}, self.schema)
         self.assertEqual([(p.key, p.kind, p.rule) for p in problems],
-                         [("force_config", "type", "CTX-7"), ("ram_cap_mib", "type", "CTX-3")])
+                         [("memory_mode", "type", "MEM-11"), ("ram_cap_mib", "type", "CTX-3")])
 
     def test_a_range_error_names_the_key_and_the_rule(self):
         problems = SS.validate({"ram_cap_mib": -1, "full_context_conversations": -5}, self.schema)
@@ -222,10 +234,17 @@ class Resolve(unittest.TestCase):
 
     def test_resolve_fills_every_default(self):
         self.assertEqual(SS.resolve({}, self.schema), EXPECTED_DEFAULTS)
-        got = SS.resolve({"force_config": True}, self.schema)
-        self.assertEqual(got["force_config"], True)
-        self.assertEqual({k: v for k, v in got.items() if k != "force_config"},
-                         {k: v for k, v in EXPECTED_DEFAULTS.items() if k != "force_config"})
+        got = SS.resolve({"memory_mode": "dedicated"}, self.schema)
+        self.assertEqual(got["memory_mode"], "dedicated")
+        self.assertEqual({k: v for k, v in got.items() if k != "memory_mode"},
+                         {k: v for k, v in EXPECTED_DEFAULTS.items() if k != "memory_mode"})
+
+    def test_resolve_drops_a_withdrawn_key(self):
+        """p3-force UPDATE 1 item 5 (Ken 12-17, D-041): the withdrawn force_config does not ride into the
+        effective settings - it is dropped, not kept and not reported."""
+        got = SS.resolve({"force_config": True, "memory_mode": "dedicated"}, self.schema)
+        self.assertNotIn("force_config", got)
+        self.assertEqual(got["memory_mode"], "dedicated")
 
     def test_resolve_merges_tables_over_the_field_defaults(self):
         got = SS.resolve({"turbo": {"available": True}}, self.schema)
