@@ -260,6 +260,34 @@ void test_json() {
     // the escape: a quote in a note / name survives the round trip
     CHECK(json_escape("a\"b\\c\nd") == "a\\\"b\\\\c\\nd");
     CHECK(json_escape("") == "");
+    // the row serializer escapes every string field, not just the note (a --size ID with a quote or a
+    // backslash is command-line-controlled: REVIEW-RESULT F3) and a long ID is not truncated
+    BenchResult tr;
+    tr.mode = "fake";
+    Row w;
+    w.a = 0;
+    w.b = 1;
+    w.pick = "pe\"er";
+    w.size = "a\"b\\c";
+    w.impl = "hos\"t-bounce";
+    w.op = "sen\"d";
+    w.bytes = 1024;
+    w.iters = 1;
+    w.note = "no\"te";
+    tr.rows.push_back(w);
+    const std::string tj = to_json(tr, Options());
+    CHECK(tj.find("\"pick\": \"pe\\\"er\"") != std::string::npos);
+    CHECK(tj.find("\"size\": \"a\\\"b\\\\c\"") != std::string::npos);
+    CHECK(tj.find("\"impl\": \"hos\\\"t-bounce\"") != std::string::npos);
+    CHECK(tj.find("\"op\": \"sen\\\"d\"") != std::string::npos);
+    CHECK(tj.find("\"note\": \"no\\\"te\"") != std::string::npos);
+    CHECK(tj.find("\"bytes\": 1024") != std::string::npos);
+    Row long_w = w;
+    long_w.size = std::string(2000, 'x');
+    tr.rows.clear();
+    tr.rows.push_back(long_w);
+    const std::string lj = to_json(tr, Options());
+    CHECK(lj.find("\"size\": \"" + std::string(2000, 'x') + "\"") != std::string::npos);
 }
 
 void test_cpu_build_refusal() {

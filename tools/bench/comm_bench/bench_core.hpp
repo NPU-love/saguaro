@@ -520,6 +520,14 @@ inline const char* backend_mode() {
 #endif
 }
 
+/// A millisecond figure as JSON's %.6f, in its own buffer - a row is built from strings, never through one
+/// fixed snprintf buffer (a long --size ID used to truncate the row mid-string).
+inline std::string fmt_ms(double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.6f", v);
+    return buf;
+}
+
 inline std::string to_json(const BenchResult& r, const Options& o) {
     std::string j = "{\n  \"tool\": \"comm_bench\",\n";
     j += "  \"mode\": \"" + json_escape(r.mode) + "\",\n";
@@ -545,14 +553,14 @@ inline std::string to_json(const BenchResult& r, const Options& o) {
     for (size_t i = 0; i < r.rows.size(); ++i) {
         const Row& w = r.rows[i];
         if (i) j += ", ";
-        char buf[512];
-        std::snprintf(buf, sizeof buf,
-                      "{\"pair\": [%d, %d], \"pick\": \"%s\", \"size\": \"%s\", \"bytes\": %zu, \"impl\": \"%s\", "
-                      "\"op\": \"%s\", \"median_ms\": %.6f, \"min_ms\": %.6f, \"max_ms\": %.6f, \"iters\": %ld, "
-                      "\"ok\": %s, \"note\": \"%s\"}",
-                      w.a, w.b, w.pick.c_str(), w.size.c_str(), w.bytes, w.impl.c_str(), w.op.c_str(), w.median_ms,
-                      w.min_ms, w.max_ms, w.iters, w.ok ? "true" : "false", json_escape(w.note).c_str());
-        j += buf;
+        // Every string field escaped (a --size ID carries the manager's pack text: a quote or backslash in it
+        // used to write invalid JSON) and no fixed buffer (a long ID used to truncate the row).
+        j += "{\"pair\": [" + std::to_string(w.a) + ", " + std::to_string(w.b) + "], \"pick\": \"" +
+             json_escape(w.pick) + "\", \"size\": \"" + json_escape(w.size) + "\", \"bytes\": " +
+             std::to_string(w.bytes) + ", \"impl\": \"" + json_escape(w.impl) + "\", \"op\": \"" +
+             json_escape(w.op) + "\", \"median_ms\": " + fmt_ms(w.median_ms) + ", \"min_ms\": " + fmt_ms(w.min_ms) +
+             ", \"max_ms\": " + fmt_ms(w.max_ms) + ", \"iters\": " + std::to_string(w.iters) + ", \"ok\": " +
+             (w.ok ? "true" : "false") + ", \"note\": \"" + json_escape(w.note) + "\"}";
     }
     j += "]\n}\n";
     return j;
