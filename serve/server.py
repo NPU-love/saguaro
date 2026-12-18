@@ -73,7 +73,6 @@ import time
 import traceback
 import urllib.request
 import uuid
-import socketserver
 from array import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -85,6 +84,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
 from serve import admin, auth, ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
 from serve.gpu_map import nvml_pids  # noqa: E402  (P11 server split: moved to gpu_map.py)
+from serve.httpserver import BadBody, Server, _backlog  # noqa: E402  (P11 server split F: Server, BadBody and _backlog moved to serve/httpserver.py - ARCH-16's "serve/http.py" line, renamed off http.py so it stops shadowing the stdlib http package when the server runs as a script)
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -8462,13 +8462,6 @@ def anthropic_collect(events) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ HTTP
-def _backlog() -> int:
-    try:
-        return max(5, int(os.environ.get("SAGUARO_HTTP_BACKLOG") or 256))
-    except ValueError:
-        return 256
-
-
 def request_timeout() -> float:
     """Seconds one socket read or write may wait (a client that sends half a request and nothing more must not hold a
     thread for ever): 300 by default, SAGUARO_REQUEST_TIMEOUT_S changes it.  Per operation: a long answer that writes
@@ -8488,14 +8481,6 @@ def body_limit() -> int:
     except ValueError:
         mib = 0
     return (mib if mib > 0 else 256) << 20
-
-
-class BadBody(Exception):
-    """A request body that cannot be read (a bad Content-Length, a malformed or oversized chunked body)."""
-
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
 
 
 def key_entries(value) -> list[dict]:
@@ -10468,49 +10453,6 @@ def make_handler(svc: Service):
                 self.wfile.write(b"event: error\ndata: " + json.dumps(err).encode() + b"\n\n")
 
     return Handler
-
-
-class Server(ThreadingHTTPServer):
-    # On Windows SO_REUSEADDR lets a second server bind a port that is already serving, and requests then land on
-    # either one (a forgotten second start of run-<model>.bat).  Without it the second start fails loudly instead.
-    allow_reuse_address = os.name != "nt"
-    # socketserver listens with a backlog of 5: an agent or a load of clients opening 30-40 connections at once got
-    # "connection reset by peer" on the first ones (Strata 0.1.41); the requests wait in the server's queue instead
-    # (SAGUARO_HTTP_BACKLOG overrides it)
-    request_queue_size = _backlog()
-
-    def server_bind(self):
-        # http.server's own bind asks the resolver for the bound address's host name (socket.getfqdn) - nothing here uses
-        # it, and on a PC whose resolver is slow or down every start (and every test server) waited for it, tens of seconds
-        socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address[0], self.server_address[1]
-
-    allow: list = []        # the client networks answered (parse_allow); empty = every client
-
-    def verify_request(self, request, client_address):
-        # "allow": a client outside the listed networks is closed before a byte is read - no page, no API, no error
-        # text (socketserver shuts the connection when this answers False).  One log line per address.
-        ip = client_address[0] if client_address else ""
-        if client_allowed(ip, self.allow):
-            return True
-        seen = self.__dict__.setdefault("_refused", set())
-        if ip not in seen and len(seen) < 256:
-            seen.add(ip)
-            print(f"[saguaro] refused a connection from {ip}: not in \"allow\" "
-                  f"({', '.join(str(n) for n in self.allow)})", flush=True)
-        return False
-
-    def server_close(self):
-        service = getattr(self, "response_service", None)
-        try:
-            if service is not None:
-                service.response_jobs.close()
-        finally:
-            super().server_close()
-
-    def handle_error(self, request, client_address):
-        if not isinstance(sys.exc_info()[1], ConnectionError):   # a client that hangs up needs no stack trace
-            super().handle_error(request, client_address)
 
 
 SERVER_ENV = ("SAGUARO_ENGINE_STALL_S", "SAGUARO_REQUEST_QUIET_S", "SAGUARO_DRAIN_S", "SAGUARO_HTTP_BACKLOG",
