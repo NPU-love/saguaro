@@ -1,155 +1,164 @@
-# REVIEW-RESULT - int-p5b (P5 merge: engine client, ranks, legacy driver, wire-3 paused/resumed onto int-14c)
+# REVIEW-RESULT - ninja-tq-cuh-dup (the Ninja generator's tq.cuh duplicate output)
 
-MERGE
+MERGE-WITH-NITS
 
-Read-only review of `git diff 3e8b7b5176960ff6710d7672a40cd6d36ea4d447..HEAD` (base int-14c, tip
-`b70a4af776`; 35 files, +4601/-271) against PLAN-int-p5b.md and REPORT-int-p5b.md. Every claim below
-I re-verified myself in this worktree (commands, logs under `scratch/`, gitignored); nothing taken on
-the report's word alone.
+Read-only review of `git diff 0befbe9e0d7daaf3f13a1dc551460d29534b091e..HEAD` (2 commits, 2 files:
+the fix `d9f4b8c986` - engines/qfn/cmake/strata_ggml_tq_overlay.cmake, +8/-1 - and the report
+`cad57af4df`) against PLAN-ninja-tq-cuh-dup.md and REPORT-ninja-tq-cuh-dup.md. Every load-bearing
+claim below I re-verified myself in this worktree (commands and logs under `scratch/review/`,
+gitignored); nothing taken on the report's word alone.
 
 ## What the diff is
 
-Four `--no-ff` merge commits carrying the four P5 branches (verified: each is a real merge with the
-expected parents - `94e4008f28` engine-client, `cee47cd4a3` ranks, `9c635b9933` legacy-driver,
-`7879d9559b` drop-line-protocol; all four branch tips and the base are ancestors of HEAD,
-`git merge-base --is-ancestor` all OK; no history rewrite), plus three integration fixes
-(`a33c72d3dd`, `27d7949794`, `488d6b03a4`) and the report (`b70a4af776`). The branch content itself
-was reviewed on each branch and those reviews ride in the history (engine-client re-review
-`a8b29c9a0f` MERGE; ranks round 2 `c839a832e6` MERGE-WITH-NITS; legacy-driver `1aa11ef4a2`
-MERGE-WITH-NITS; drop-line `899e8bca18` MERGE-WITH-NITS). The new content this branch adds is the
-merge resolutions and the three fixes - reviewed line by line below.
+One CMake definition line plus its comment: `_tq` in `strata_ggml_tq_overlay()` goes from the
+`..`-spelled `set(_tq "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/ggml-tq")` to
+`get_filename_component(_tq "..." ABSOLUTE)` (engines/qfn/cmake/strata_ggml_tq_overlay.cmake:29).
+The report's diagnosis is correct and I confirmed its mechanism end to end: `configure_file()`
+(CMake 3.31) auto-watches its input on the directory's rerun list under the `..`-collapsed
+spelling, while BLD-1's explicit `CMAKE_CONFIGURE_DEPENDS` entry (line 176) kept the given
+`cmake/../` spelling; CMake dedupes rerun entries only on identical strings, and the Ninja
+generator's "missing CMake input file is not an error" phony edge lists every rerun input as an
+output of one statement, where ninja normalizes `cmake/../third_party` to `third_party` and reads
+one output defined twice. The fix makes the two entries one string. No other file in the tree is
+touched: no test, no generated file, no runtime code (verified: `git diff --name-only` over the
+range lists exactly the two files).
 
 ## Findings
 
 ### Blocking
 
-None. No correctness bug found in the merge resolutions or the three fixes; no plan item missing;
-no test weakened (the three test-shape updates each track a deliberate, already-reviewed change and
-two of them strengthen - see "Tests" below).
+None. The fix is correct (below), the plan's verification is done and re-verified, the Makefiles
+output is unchanged, and no test was changed or weakened (the diff contains no test file).
 
 ### Nits / observations (non-blocking)
 
-- O1 (disclosed, verified): the first three merges are the interrupted first attempt's commits.
-  They are real merge commits with correct parents and the full verification ran on the merged tree
-  per the plan's wording; the report discloses this and MERGE-STATUS.md records the attempt's
-  conflicts. No rewrite, no re-do owed.
-- O2 (disclosed, verified): merge 4's `REVIEW-RESULT.md` modify/delete conflict kept deleted per
-  house state (the base `3e8b7b5` has no REVIEW-RESULT.md - `git cat-file -e` rc 1; the int-14c
-  merges set that state). The review records are not lost: `899e8bca18` and the other branch
-  reviews are ancestors of HEAD and reachable. Matches the precedent the report names.
-- O3 (environmental, re-confirmed): the tools suite's `test_setup_ling.test_model_step_checks_the_sha256`
-  ZFS-mtime flake failed again in my run; `tools/test_setup_ling.py` and `tools/saguaro.py` are a
-  0-line diff vs base (verified), so it is not a merge regression. The design call stays the
-  manager's, as the report lists it.
-- O4 (carried, manager's scope call, per the branch reviews): ranks O1 - SCHED-6's prompt-read-slices
-  clause unwired; drop-line O2 - the field spellings (`resumed.paused_ms`, `bwait`) on a fresh
-  stable band; drop-line N1 - the C++ round trip still does not exercise kinds 71-73 (the Python
-  half does; `runtime/wire/tests/wire_gen_test.cpp` untouched in substance by this branch); the
-  legacy driver not yet wired into `serve/server.py` (verified: `grep legacy_driver serve/server.py`
-  empty - the driver is a standalone addition, existing behaviour untouched); the fate of
-  `saguaro/q1-p3-line-protocol`.
-- O5 (cosmetic): `.merge-rc` (the interrupted attempt's exit code) is left untracked beside
-  MERGE-STATUS.md; the plan names only MERGE-STATUS.md. Harmless; the manager may delete it.
+- N1 (the plan's last line vs the run instruction): the plan says "REPORT-ninja-tq-cuh-dup.md
+  untracked"; the coder committed it (`cad57af4df`, force-added past the shared info/exclude,
+  which I confirmed names the file at its line 1793 via `git check-ignore --no-index`). The
+  deviation is disclosed in the report with house precedents (876f6f678a, ce750f29c2) and the
+  int-p8a B1 counter-precedent. I checked the test angle the counter-precedent raises:
+  `tools/test_repo_tidy.py:16` (`test_no_task_files_tracked`) was ALREADY failing at the base -
+  `git ls-tree 0befbe9e` shows five tracked task files (REPORT-int-14b/-14c/-p5b,
+  REPORT-p5-drop-line-protocol, REVIEW-RESULT.md) - so the tracked report adds no new test
+  regression, and the int-p5b review already carried that test as pre-existing-red. The manager's
+  one-line remedy (`git rm --cached REPORT-ninja-tq-cuh-dup.md`) stands if it prefers the plan's
+  note. Not a skipped work item: the task message ordered the commit, the plan's line is a
+  tracking-state note, and the deviation is disclosed.
+- N2 (report wording, substance correct): the report calls `scratch/mk-n-before.log` vs
+  `scratch/mk-n.log` "byte-identical"; they are identical except the build-directory path
+  substring (`mkbefore` vs `mkafter`, unavoidable - the two configs live in different dirs).
+  Verified: `sed 's/mkbefore/BUILD/g' ... | diff - <(sed 's/mkafter/BUILD/g' ...)` clean, 65
+  lines each, the `libstrata_core.a` quirk present in both (2x each). The claim's substance
+  (no before/after difference in the make -n plan) holds.
+- N3 (the report's own open question, verified in scope): the collision needs a `..`-spelled
+  watched `configure_file` input; `_tq` was the only one built that way. The other spellings come
+  from the LLAMA argument; the only caller passes a clean absolute path
+  (engines/qfn/CMakeLists.txt:2587-2591: `SAGUARO_GGML_DIR` or `strata_llamacpp_SOURCE_DIR`;
+  the single other include is the script-mode test, engines/qfn/cmake/ggml_tq_overlay_test.cmake:6,
+  which takes LLAMA from -D). A caller passing a `..`-in-path SAGUARO_GGML_DIR would re-open the
+  collision for every copied ggml-cuda header; out of the plan's scope, agreed. (The symlink
+  angle is a non-issue either way: ninja treats distinct symlinked paths as distinct outputs, so
+  the error can only fire on `..`-normalization collisions - which ABSOLUTE removes - and a
+  spelling mismatch under a symlinked checkout would merely watch the file twice.)
+- N4 (disclosed by the report, no effect): one `ninja` was run where a dry run was meant and
+  killed after 82 objects, scratch-only. None of the results depend on it; my own re-verification
+  is dry-run only.
 
 ## Checks (the brief's list, each verified in this worktree)
 
-- **Merge structure / generated files**: all six generator checks rc 0 on HEAD -
-  `tools/wire/gen.py --check` (49 messages, sha256:bbd006df6d2c... - matches the report; the merged
-  schema carries kinds 71/72/73 at `wire/schema.toml:1117-1152` and the `rank` field, 8 mentions),
-  `tools/check_env_ban.py`, `tools/gen_settings_doc.py --check`, `tools/gen_env_switch_table.py --check`,
-  `tools/wire/record_replay.py --check`, `tools/gen_tuning_table.py --check`. The merge-4 codec
-  conflicts were regenerated, not hand-merged (the --check green proves the codecs match the
-  auto-merged `wire/schema.toml`); `config/env_reads_allow.txt` was regenerated with
-  `check_env_ban.py --write` (`a33c72d3dd`: exactly the two new (file, env) pairs at
-  `config/env_reads_allow.txt:938` and the test_qfn_rank_sched pair, nothing removed);
-  `docs/SETTINGS.md` regenerated (`488d6b03a4`, `--check` green); the replay fixture re-recorded
-  with `tools/wire/record_replay.py` (`27d7949794`, `--check` green) - the documented fix for a
-  schema-hash move, the hello frames carrying PROTO/SCHEMA_HASH. `serve/env_switches.py` unchanged
-  and `--check` green.
-- **serve/qfn_engine.py**: not touched by any integration commit (`git log 9c635b9933..HEAD --no-merges`
-  over the fixes: empty); its diff vs base is exactly the branches' reviewed content. The generator
-  route stays inapplicable in this tree: `tools/saguaro/extract_qfn_engine.py` and `engines/qfn/serve`
-  absent (verified), the file self-declares the source at `serve/qfn_engine.py:4`.
-- **Feature OFF unchanged**: the branch reviews established it and the merges add nothing on the
-  live path - ranks' ordering gate off with all-default waiters and no rank key at 5/None/bool
-  (pinned by the branch's tests, which pass); engine-client's move is behaviour-identical for the
-  text path (re-review `a8b29c9a0f`); drop-line's schema is additive (kinds 71-73, no engine emits
-  them; `FE_PAUSE` off by default); the legacy driver is not imported by `serve/server.py` (verified
-  above), so today's engines run exactly as before. The one cross-branch behaviour change - the
-  schema hash - only affects wire-3 hello frames, and no engine speaks wire 3 in this tree.
-- **Locks / threads / stdout**: the three fixes add no lock, thread, print or I/O - they touch a
-  generated allow-list, two test files, a binary fixture, a settings schema entry, two tools tests,
-  a doc and one C++ test initializer. The branch-level lock safety (slot_cv a Condition over an
-  RLock, `_client_lock` class-level with a lock-free fast path, the daemon reader) was verified by
-  the branch reviews and their tests pass here.
-- **Tests really exercise the change**: `controller_test` (with the rank weights and
-  `split_by_rank` pins, `engines/qfn/src/spec/controller.cpp:57-65`) passes inside ctest (#74).
-  `window_plan_test` is not registered in this build's ctest, so I built it myself with the host
-  g++ (the branches' method: the test plus the four `strata_spec` sources) and ran it:
-  `window_plan_test: all passed`, including `rank_share` and `rank0_idle`
-  (`engines/qfn/tests/program/window_plan_test.cpp:233,256,309-310`). `wire_gen_test.cpp` is
-  compiled and run by `tools/test_wire_cpp_codec.py` (host compiler, `-Werror`), which passed in my
-  tools run - so the `Bgen{3, 64, std::nullopt, std::nullopt, {9, 8}}` initializer at
-  `runtime/wire/tests/wire_gen_test.cpp:173` matches the regenerated struct's field order
-  (`runtime/wire/wire_gen.hpp:132-137`: slot, max_new, rank, sampling, tokens) - a compile fix for
-  the deliberate `rank` field, round-trip bytes' shape unchanged.
-- **No test weakened** (the brief's FIX-FIRST trigger): the three test updates in `27d7949794` /
-  `488d6b03a4` each track a deliberate change one branch made: `serve/test_server.py:2666-2682`'s
-  expected entry dicts gain `"max_rank": None` (q1-p5-ranks made `key_entries` return it - the new
-  behaviour is pinned as new in `serve/test_rank_server.py`; the dicts are still exact-equality);
-  `serve/test_legacy_driver.py:138-150` replaces the `assertNotIn(paused/resumed, wire.BY_NAME)`
-  premise (dead once drop-line added kinds 71-73) with a stronger pin - BPAUSE/BRESUME/BWAIT lines
-  still map to nothing and the driver's whole emitted event vocabulary over every mappable legacy
-  line is asserted clear of the lifecycle names; `tools/test_settings_schema.py` /
-  `tools/test_cfg7_completeness.py:358` track the deliberate `rank_ceiling` schema addition
-  (`config/settings.toml:584`). No assertion was loosened; two are stronger.
-- **No secrets, no out-of-repo paths**: scanned every added line of the diff for key/secret
-  patterns and home-directory paths - empty. The only absolute path in play is the run instruction's
-  own `/opt/llm/saguaro/.venv/bin/python`. No SPEC/plan file is touched by the diff
-  (`git diff --name-only -- ref plans` empty).
-- **Tests re-run by me** (CPU only, one at a time, `TMPDIR=$PWD/scratch`, `CUDA_VISIBLE_DEVICES=`
-  empty; logs `scratch/review-*.log`): incremental build rc 0 (`ninja: no work to do` - the build
-  matches HEAD's C++ content); **ctest 89/89 passed**; **serve suite 2286 tests OK (skipped=24)** -
-  the plan's two known flaky tests (`test_load_crash...crash_page`, `test_starting...last_config`)
-  passed inside it, so the plan's once-rerun is not owed (it matched the coder's final run);
-  **tools suite 3361 tests, failures=5, errors=2, skipped=33** - exactly the documented pre-existing
-  set, re-triaged in my log: `test_glm_oracle` + `test_shards` (import errors, `ref/` absent),
-  `test_api_doc.test_no_unmapped_route_families`, `test_rename_upstream` x2,
-  `test_repo_tidy.test_no_task_files_tracked`, and the `test_setup_ling` ZFS-mtime flake (O3). None
-  is a regression of this integration. Plus `window_plan_test` built and run by hand (above).
+- **Correctness / the mechanism, reproduced by me both ways**:
+  - Pre-fix: I copied engines/qfn to `scratch/review/qfn-prefix`, reverted the one line to the
+    base form, configured `-G Ninja` (same options as the report: nvcc 13.1 for the compiler
+    tests only, `-DSAGUARO_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75`,
+    `-DSAGUARO_GGML_DIR=scratch/fullrepro/fakeggml`, `-DSAGUARO_BUILD_TESTS=OFF`): configure and
+    generate succeed, then `ninja -n saguaro-qfn` fails at load with the manager's exact error -
+    `ninja: error: build.ninja:6472: .../third_party/ggml-tq/tq.cuh is defined as an output
+    multiple times` (scratch/review/ninja-prefix.log) - and that build.ninja carries tq.cuh under
+    BOTH spellings (2x each: the RERUN_CMAKE input list and the phony edge), the collapsed one
+    proving configure_file's auto-watch. The same tree with `-G "Unix Makefiles"` generates clean
+    with the pair present in CMakeFiles/Makefile.cmake (scratch/review/build-prefix-mk) - the
+    Makefiles tolerance the report claims, independently confirmed.
+  - Post-fix (HEAD): a fresh configure `scratch/review/build-ninja` is clean
+    (scratch/review/configure-ninja.log, rc 0); build.ninja carries tq.cuh under exactly ONE
+    spelling, twice in the file but once per statement (RERUN_CMAKE input, phony output);
+    `ninja -n saguaro-qfn` plans the full graph - 174 edges ending `Linking CXX executable
+    saguaro-qfn`, rc 0, no errors (scratch/review/ninja-dryrun7.log; the fresh-dir "Re-running
+    CMake" bookkeeping is the VerifyGlobs `_force` phony the report describes - I confirmed the
+    identical bookkeeping explanation with `ninja -d explain` and cleared it by touching the
+    generator-edge chain, as the report says). The 174-edge count matches the report exactly.
+- **The plan's "exactly one rule that the others depend on"**: after the fix the file is watched
+  by one entry (the two dedupe to one string) and both generated statements (rerun edge, phony
+  edge) list it once - engines/qfn/cmake/strata_ggml_tq_overlay.cmake:175-176 is the single
+  production site; verified in the generated build.ninja above.
+- **Feature OFF unchanged**: the function is called only under
+  `SAGUARO_MMQ_TQ_OVERLAY AND (CUDA OR HIP)` with no native tqk6 instance
+  (engines/qfn/CMakeLists.txt:2581-2595); with the feature off the changed line never runs. With
+  it on, the only observable change is the rerun-list spelling: the coder's Makefiles captures
+  check out under my own diff - the generated file list is identical (1345 files,
+  scratch/mk-files-before.txt vs after, diff clean) and the overlay's 15 copied files are md5
+  identical (scratch/mk-overlay-before.txt vs after) - and the pre-fix pair survives in
+  scratch/mkbefore/CMakeFiles/Makefile.cmake while the post-fix one carries the single collapsed
+  spelling (I re-grepped both; matches the report). Makefiles production behaviour is
+  byte-for-byte the same build graph.
+- **Locks / threads / stdout**: N/A - a configure-time CMake definition line; no runtime code,
+  no I/O, no interleaving surface.
+- **Generated file**: serve/qfn_engine.py and engines/qfn/serve are untouched (not in the diff;
+  the generator route does not apply - no CMake change produces them). No add_custom_command or
+  other generator touched anywhere in the tree.
+- **Tests that really exercise the change**: the plan names no test module (the report says so;
+  agreed - I ran none, per the run instruction). The change is build-system-only and the plan's
+  own verification (Ninja configure + `ninja -n saguaro-qfn`, Makefiles file-list diff) is the
+  test; I re-ran all three myself above. The registered `ggml_tq_overlay` ctest
+  (engines/qfn/CMakeLists.txt:2609) exercises the overlay's edited CONTENTS, which this diff does
+  not change (md5-identical), and it needs the real llama.cpp tree - listed for the manager below,
+  as the report does. No test was changed, refused or weakened (no test file in the diff).
+- **No paths outside the repo, no secrets**: scanned every added line of the diff and both commit
+  messages for key/secret patterns and home paths - empty. The only absolute paths named are the
+  toolchain's /usr/local/cuda-13.1/bin/nvcc (allowed by the plan for the configure) and the
+  shared repo's info/exclude line reference (repo config, not a secret). The diff touches no
+  SPEC/plan file (`git diff --name-only` = the two files above).
+- **House rules on the commits**: both commits are single-purpose, named-path (the fix commit
+  touches exactly one file, the report commit exactly one), no attribution lines
+  (`git show --stat` of both inspected). The working tree is clean.
 
 ## Plan conformance
 
-Every numbered item PLAN-int-p5b.md requires (the plan is one paragraph; its items are its clauses):
+PLAN-ninja-tq-cuh-dup.md is one paragraph; its items are its clauses. It names no PLAN-UPDATE or
+RCA as binding.
 
-| # | Item (PLAN-int-p5b.md) | Status |
-|---|------------------------|--------|
-| 1 | Merge the four branches (engine-client, ranks, legacy-driver, drop-line-protocol) as real merge commits, none skipped | done (`94e4008f28`, `cee47cd4a3`, `9c635b9933`, `7879d9559b`; parents and ancestry verified, O1) |
-| 2 | Generated files (wire codecs, serve/env_switches.py, config/env_reads_allow.txt) regenerated with their tools, never hand-merged | done (merge-4 conflicts regenerated via `tools/wire/gen.py`; `a33c72d3dd` env_reads_allow via `check_env_ban.py --write`; `27d7949794` replay fixture via `record_replay.py`; `488d6b03a4` docs/SETTINGS.md via `gen_settings_doc.py`; all six --check rc 0 re-verified on HEAD) |
-| 3 | Full CPU verification: build + ctest + serve + tools suites on the merged tree | done and re-verified by me (build rc 0, ctest 89/89, serve 2286 OK, tools 3361 with only the documented set; `window_plan_test` built and run by hand) |
-| 4 | Known flaky serve tests (test_load_crash...crash_page, test_starting...last_config) rerun once | done (conditional satisfied: both passed in the coder's final run and in my full re-run, so no rerun was owed) |
-| 5 | MERGE-STATUS.md untracked | done (`git status`: `?? MERGE-STATUS.md`, not committed; `.merge-rc` also left untracked, O5) |
+| # | Item (PLAN-ninja-tq-cuh-dup.md) | Status |
+|---|--------------------------------|--------|
+| 1 | Find the two rules that list tq.cuh as an OUTPUT (plan guessed an add_custom_command/configure_file/generated-header step per target or arch) | done - the investigation found there is no custom command for tq.cuh anywhere; the duplicate is two RERUN watch entries under two spellings (configure_file's collapsed auto-watch + BLD-1's `..`-spelled CMAKE_CONFIGURE_DEPENDS, engines/qfn/cmake/strata_ggml_tq_overlay.cmake:176), mechanism reproduced by me pre-fix on a scratch copy with the manager's exact error at build.ninja:6472 |
+| 2 | Make tq.cuh produced by exactly one rule that the others depend on | done (`d9f4b8c986`) - `_tq` collapsed once at its definition (line 29, `get_filename_component ... ABSOLUTE`); post-fix build.ninja carries it under one spelling, one listing per statement; re-verified on my fresh configure |
+| 3 | Check with a Ninja configure + `ninja -n saguaro-qfn` (dry run; nvcc for the configure only if allowed, else a CPU-only configure that still generates the rule - and say which) | done - engines/qfn standalone, `-G Ninja`, nvcc 13.1 for compiler identification/tests only (nothing compiled for or run on a card), said in the report as the plan requires; I re-ran it: configure rc 0 and `ninja -n saguaro-qfn` plans all 174 edges rc 0. The top-level build's own check over the real third_party/llama.cpp is not possible in this worktree (the checkout is absent - `ls third_party`: beellama.cpp, exllamav3, ggml, wheels) and is listed for the manager; the plan's verification itself is satisfied on the tree that produces the rule |
+| 4 | Makefiles output must not change (diff the generated file list) | done - the generated file list is identical (1345 files, diff clean, my own re-check of the coder's captures) and the overlay's contents are md5 identical (15 files); the only change in the generated output is the intended rerun-list dedupe, and I independently confirmed the pre-fix Makefiles generate is clean with the pair present |
+| 5 | REPORT-ninja-tq-cuh-dup.md untracked | done per the task message - committed (`cad57af4df`) against the plan's note, deviation disclosed in the report with precedents and the remedy; N1 above (the tidy test it would trip was already red at the base, so no test state changed) |
 
-No required item is missing or deferred by the coder. The report's disclosures (the interrupted
-attempt's first three merges, the force-added report past `info/exclude`, the REVIEW-RESULT.md
-deletion) are all accurate against the tree and carry house precedent; none is a skipped plan item.
+No required work item was skipped or left to a later round by the coder; the only deviation from
+the plan's letter is item 5's tracking state, made by the task message's explicit order and
+disclosed (N1). No test changed from answered to refused; no assertion weakened.
 
-## GPU work owed to the manager (none run here - no GPU, no engine, no nvidia-smi)
+## GPU / real-tree work owed to the manager (none run here - no GPU, no engine, no nvidia-smi)
 
-As the report lists them, verified against the diff: the merged tree's full CUDA build and HIP
-gfx906 build (this diff adds engine-side C++ - `generate.cpp`'s rank=N transport,
-`controller.cpp`'s `split_by_rank`, `window_plan.hpp`'s SCHED-6/8 - that has only had host-compiler
-and unit-level verification, mine included); the QFN engine's wire-3 paused/resumed/bwait emission
-(kinds 71-73) with its builds and the frame mode's live end-to-end; the rank key's landing on card
-and card-side rank behaviour under real load + `/metrics`; the migration's P5 exit items. The
-legacy driver owes nothing (its plan is CPU-only).
+As the report lists them, verified against the diff and this worktree:
 
-Rules checked: none touched (the diff changes no SPEC file); the rules the merged content implements
-are SCHED-4/5/6/7/8/10/11/12, DRAFT-2, OBS-3, ERR-12 (ref/SPEC-saguaro.md) and D-004/D-006/D-018/
-D-032/D-035 (ref/DECISIONS.md); the brief's plans/arch-next/SPEC-saguaro.md path is absent from this
-worktree; review_lint run on this file: OK.
+- the top-level build's own check with the real pinned tree: `cmake -G Ninja -DSAGUARO_QFN=ON
+  -DMAYA_ENABLE_CUDA=ON` (tools/build.py / tools/qfn/build.sh's recipe) then `ninja -n saguaro-qfn`
+  - the real third_party/llama.cpp checkout is absent here; the rule's parse is generator-global
+  and proven on the tree that produces it, but the top-level configure owes a machine with the tree.
+- the CUDA build of saguaro-qfn itself (strata, saguaro_kq, saguaro_kq_tab) and the trellis MMQ
+  runtime checks on a card (mmq_qwen4_parity, the native_expert_parity tqk6/tq2_t pairs).
+- the `ggml_tq_overlay` ctest (engines/qfn/CMakeLists.txt:2609) - CPU-side but needs the real
+  llama.cpp tree for its LLAMA argument.
+- the HIP gfx906 build: the overlay branch is shared (`SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP`,
+  engines/qfn/CMakeLists.txt:2584), so the fix reaches it unchanged; its configure + build owe a
+  ROCm machine.
 
-REVIEW-RESULT.md the only file written and committed (named-path add); no code edited; no GPU, no
-engine, no nvidia-smi; no path outside the worktree (temp binaries and logs under scratch/,
-gitignored); no sub-agents; no questions asked; relative paths only; no cd .., no git stash, no
-git add -A; no attribution lines.
+Rules checked: none touched (the diff changes no SPEC file; the brief's plans/arch-next/SPEC-saguaro.md
+path is absent from this worktree - no plans/ or ref/ directory exists here).
+
+REVIEW-RESULT.md the only file written and committed (named-path add, past the shared exclude that
+names it); no code edited; no GPU, no engine, no nvidia-smi; no path outside the worktree (all
+repro builds, the pre-fix copy and the logs under scratch/, gitignored; TMPDIR inside scratch/);
+no sub-agents; no questions asked; relative paths only; no cd, no git stash, no pkill/pgrep -f,
+no git add -A; no attribution lines; the plan names no test module, so none was run.
