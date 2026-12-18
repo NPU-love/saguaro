@@ -8327,6 +8327,13 @@ int main(int argc, char** argv) {
                     (void) cudaGetLastError();
                 }
             }
+#if !defined(SAGUARO_GPU_METAL)
+            // The review's F5 (informational, fixed as cheap): the loop above leaves the CUDA
+            // device on the last card it touched - put it back on the primary so the rest of the
+            // load sees the device state it would see without the dedicated step (harmless on
+            // this base either way: the later load paths set the device per use).
+            (void) cudaSetDevice(primary_device);
+#endif
             // 3. the CHECK (MEM-11): the process's own figures against the plan, and the VRAM the
             //    pool holds against it.  Linux CUDA: VmLck AND VmPin; ROCm: VmPin (D-039); macOS:
             //    the wired limit (setup offered the raise; the check confirms it took effect).
