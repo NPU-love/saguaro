@@ -64,6 +64,8 @@ class Reader:
                 name = self._str(fh)
                 (nd,) = struct.unpack("<I", fh.read(4))
                 shape = list(struct.unpack(f"<{nd}Q", fh.read(8 * nd)))
+                while len(shape) > 1 and shape[-1] == 1:   # converters pad dims to 4 with trailing 1s
+                    shape.pop()
                 tid, off = struct.unpack("<IQ", fh.read(12))
                 self.tensors[name] = Tensor(name, shape, TYPE_NAMES.get(tid, f"type{tid}"), off)
             align = self.meta.get("general.alignment", ("u32", 32))[1]
