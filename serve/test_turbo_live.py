@@ -221,6 +221,11 @@ class ButtonAndLiveApart(unittest.TestCase):
         cls.svc = Service(cls.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
         cls.d = Path(tempfile.mkdtemp())
         cls.p = glm_cfg(cls.d)
+        # PLAN-p6-turbo (SPEC DET-6): the model's config makes Turbo available and sets its level - without
+        # this the live half below could not be switched on at all (the request would be a 400)
+        cfg = M.read(cls.p)
+        cfg.setdefault("settings", {})["turbo"] = {"available": True, "level": {"drop": 3, "skip": "off"}}
+        M.write(cls.p, cfg)
         cls.svc.config_path = str(cls.p)
         cls.svc.turbo_path = str(cls.p.with_suffix("")) + ".turbo.json"   # (where main() keeps the live Turbo)
         cls.httpd = serve(cls.svc, port=0)
@@ -285,6 +290,155 @@ class ButtonAndLiveApart(unittest.TestCase):
         self.assertEqual(self.page(), {"drop": 1, "skip": "ssd"})
 
 
+class ConfigMakesItAvailable(unittest.TestCase):
+    """PLAN-p6-turbo item 1 (SPEC DET-6, D-034): nothing lossy runs unless the request's chat opted in AND the
+    model's config makes it available.  The config says so (`settings.turbo: {available, level}`, the schema's
+    keys); a request that asks where it does not is refused (ERR-2's 400), and where it does the config's level
+    is the ceiling the request runs at.  A server with no run config has no model config to consult and keeps
+    today's live Turbo (the classes above)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tok = ByteTokenizer()
+        cls.engine = RecordingEngine(cls.tok, "ok", max_context=32768)
+        cls.svc = Service(cls.engine, cls.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        cls.d = Path(tempfile.mkdtemp())
+        cls.p = glm_cfg(cls.d)
+        cls.svc.config_path = str(cls.p)
+        cls.httpd = serve(cls.svc, port=0)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        shutil.rmtree(cls.d, ignore_errors=True)
+
+    def setUp(self):
+        M.write(self.p, M.read(self.p))                      # (as it was: no declaration)
+
+    def declare(self, turbo):
+        cfg = M.read(self.p)
+        cfg.setdefault("settings", {})["turbo"] = turbo
+        M.write(self.p, cfg)
+
+    def get(self, path):
+        import urllib.request
+        with urllib.request.urlopen(self.base + path) as r:
+            return r.status, json.loads(r.read())
+
+    def post(self, path, body):
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    def test_a_config_that_says_nothing_refuses_what_asks(self):
+        self.assertFalse(self.svc.turbo_available())
+        for ask in ({"drop": 2, "skip": "ram"}, {"drop": 1}, True):
+            with self.subTest(ask=ask):
+                req = {"messages": [], "turbo": ask}
+                with self.assertRaises(ValueError) as cm:
+                    self.svc.check_request(req)
+                self.assertIn("turbo", str(cm.exception))
+        with self.assertRaises(ValueError):                  # (the panel cannot store one either: every chat
+            self.svc.set_turbo_default({"drop": 1})          #  that followed would be a 400)
+
+    def test_available_false_refuses_too(self):
+        self.declare({"available": False, "level": {"drop": 3}})
+        self.assertFalse(self.svc.turbo_available())
+        with self.assertRaises(ValueError):
+            self.svc.check_request({"messages": [], "turbo": {"drop": 1}})
+
+    def test_an_exact_request_is_never_refused(self):
+        """An exact request never pays for the config either: nothing asked, nothing read, nothing refused."""
+        self.declare({"available": False})
+        for req in ({"messages": []}, {"messages": [], "turbo": None}, {"messages": [], "turbo": {"drop": 0}}):
+            self.svc.check_request(req)
+            self.assertFalse(T.turbo_on(req.get("turbo")))       # (an explicit off stays the canonical off)
+
+    def test_where_it_is_available_the_level_is_the_ceiling(self):
+        self.declare({"available": True, "level": {"drop": 1, "skip": "off"}})
+        self.assertTrue(self.svc.turbo_available())
+        req = {"messages": [], "turbo": {"drop": 3, "skip": "ssd"}}
+        self.svc.check_request(req)
+        self.assertEqual(req["turbo"], {"drop": 1, "skip": "ssd"})      # (drop capped at the config's, skip as asked)
+        self.assertEqual(T.turbo_keys({"turbo": req["turbo"]}), " turbo_drop=1 turbo_skip=ssd")
+        self.assertEqual(self.svc.turbo_level({"drop": 9}), {"drop": 1, "skip": "off"})
+        self.assertIsNone(self.svc.turbo_level({"drop": 0, "skip": "off"}))
+
+    def test_the_page_is_told_whether_it_is_available(self):
+        """GET /api/turbo/options carries `available`: false hides the chat's bolt and the panel's rows
+        (DET-6: unavailable means no button)."""
+        status, out = self.get("/api/turbo/options")
+        self.assertEqual((status, out["available"], out["turbo"]), (200, False, None))
+        self.declare({"available": True, "level": {"drop": 3}})
+        status, out = self.get("/api/turbo/options")
+        self.assertEqual((status, out["available"]), (200, True))
+        status, out = self.post("/api/turbo/options", {"turbo": {"drop": 2, "skip": "ram"}})
+        self.assertEqual((status, out), (200, {"turbo": {"drop": 2, "skip": "ram"}}))
+        self.assertEqual(self.svc.turbo_default, {"drop": 2, "skip": "ram"})
+        self.svc.set_turbo_default(None)
+
+
+class LabelsOnTheReply(unittest.TestCase):
+    """PLAN-p6-turbo item 3 (SPEC DET-6): every reply made in Turbo carries the label - the response field and
+    the page's marker - so a lossy answer is never mistaken for an exact one.  An exact reply carries neither:
+    its chunks and its completion stay byte for byte what they were."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tok = ByteTokenizer()
+        cls.engine = RecordingEngine(cls.tok, "ok", max_context=32768)
+        cls.svc = Service(cls.engine, cls.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+
+    def chunks(self, **extra):
+        from serve.server import openai_chunks
+        req = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4, **extra}
+        self.svc.check_request(req)
+        return list(openai_chunks(self.svc, req, [1, 2, 3], None, None, 4, __import__("threading").Event()))
+
+    def test_a_turbo_reply_carries_its_label(self):
+        from serve.server import openai_collect
+        cs = self.chunks(turbo={"drop": 3, "skip": "ram"})
+        first = cs[0]
+        self.assertEqual(first["saguaro_turbo"], {"label": "Turbo · -3 experts · VRAM only",
+                                                  "features": ["drop=3", "skip=ram"]})
+        self.assertNotIn("saguaro_turbo", cs[1])                     # (once, on the first chunk)
+        out = openai_collect(iter(cs))
+        self.assertEqual(out["saguaro_turbo"], first["saguaro_turbo"])
+
+    def test_an_exact_reply_carries_nothing(self):
+        from serve.server import openai_collect
+        for extra in ({}, {"turbo": None}, {"turbo": {"drop": 0, "skip": "off"}}):
+            with self.subTest(extra=extra):
+                cs = self.chunks(**extra)
+                self.assertNotIn("saguaro_turbo", cs[0])
+                self.assertNotIn("saguaro_turbo", openai_collect(iter(cs)))
+
+    def test_the_label_is_the_registry_s_own(self):
+        """The words come from the registry (tools/turbo_registry.py), so the API, the page and the Monitor say
+        the same thing - and the exact one says nothing."""
+        import turbo_registry as TR
+        self.assertEqual(T.turbo_label({"turbo": {"drop": 3}}),
+                         {"label": TR.label({"drop": 3}), "features": TR.features({"drop": 3})})
+        self.assertIsNone(T.turbo_label({"turbo": {"drop": 0, "skip": "off"}}))
+        self.assertIsNone(T.turbo_label({}))
+        self.assertIsNone(T.turbo_label(None))
+
+    def test_the_responses_api_carries_it_too(self):
+        from serve.responses import new_response
+        req = {"input": "hi", "turbo": {"drop": 2, "skip": "off"}}
+        out = new_response("model", req)
+        self.assertEqual(out["saguaro_turbo"], {"label": "Turbo · -2 experts", "features": ["drop=2"]})
+        self.assertNotIn("saguaro_turbo", new_response("model", {"input": "hi"}))
+
+
 class ResponsesApi(unittest.TestCase):
     def test_turbo_is_an_allowed_responses_parameter(self):
         from serve.responses import normalize_request
@@ -323,6 +477,18 @@ class PageSide(unittest.TestCase):
         self.assertIsNone(r["toggle_off"])
         self.assertEqual(r["badge"], "-2 experts · VRAM only")
         self.assertTrue(r["empty"])
+
+    def test_the_answer_s_marker_is_the_server_s_label(self):
+        """PLAN-p6-turbo item 3: the page's marker reads the server's own label - `saguaro_turbo` on a chunk,
+        kept on the message as `turbo` - and says nothing for an exact answer or a chat's options."""
+        r = self.run_js('''console.log(JSON.stringify({
+  chunk: T.turboMark({saguaro_turbo: {label: "Turbo · -3 experts", features: ["drop=3"]}}),
+  kept: T.turboMark({turbo: {label: "Turbo · -3 experts", features: ["drop=3"]}}),
+  exact: T.turboMark({}), none: T.turboMark(null), bad: T.turboMark({turbo: {label: 3}}),
+  chat: T.turboMark({turbo: {drop: 2, skip: "off"}})}));''')
+        self.assertEqual(r["chunk"], "Turbo · -3 experts")
+        self.assertEqual(r["kept"], "Turbo · -3 experts")
+        self.assertEqual((r["exact"], r["none"], r["bad"], r["chat"]), ("", "", "", ""))
 
     def test_the_options_are_named_plainly(self):
         """PLAN-p5: the words the rows and the menu show; the warning text exists only for RAM."""

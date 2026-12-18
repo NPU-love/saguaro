@@ -12,6 +12,13 @@ per-chat half of the same options."""
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import turbo_registry  # noqa: E402  (tools/) the Turbo registry: the lossy modes, the model's availability and
+                       #  level, and the words a Turbo reply carries (PLAN-p6-turbo; SPEC DET-6, D-034)
+
 SKIP_LEVELS = ("off", "ssd", "ram")
 DROP_MAX = 9   # the MoE routers pick 10 experts; dropping all 10 is off
 
@@ -62,3 +69,14 @@ def turbo_keys(sampling):
     if t.get("skip", "off") != "off":
         keys += f" turbo_skip={t['skip']}"
     return keys
+
+
+def turbo_label(req):
+    """What a reply made in Turbo carries beside the dialect's own fields (PLAN-p6-turbo item 3; SPEC DET-6):
+    the level it was made at, in the words a person reads (`label`, the same the page's badge shows) and the
+    features that were bent.  None for an exact reply - its answer stays byte for byte what it was.  The words
+    are the registry's (tools/turbo_registry.py), so the API, the page and the Monitor say the same thing."""
+    t = turbo_on(req.get("turbo") if isinstance(req, dict) else None)
+    if not t:
+        return None
+    return {"label": turbo_registry.label(t), "features": turbo_registry.features(t)}

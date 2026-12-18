@@ -1877,6 +1877,24 @@ console.log(JSON.stringify({off, ssd, ram}));""")
             self.assertEqual(any("callout--warn" in s for s in tree), name == "ram", name)
             self.assertEqual(warn in tree, name == "ram", name)
 
+    def test_no_button_where_the_models_config_does_not_make_turbo_available(self):
+        # PLAN-p6-turbo (SPEC DET-6): /api/turbo/options says available false - the chat's bolt and the panel's
+        # rows are not shown at all, and a request that asks for Turbo anyway is refused by the server
+        # (serve/test_turbo_live.py's ConfigMakesItAvailable).  An older server carries no field: shown, as today
+        got = self.node(self.WALK + """
+const tb = await import(web + "/turbo.js"), cv = await import(web + "/chat-view.js");
+st.S.turboLive = {drop: 1, skip: "ram"};
+st.S.current = {turbo: {drop: 1, skip: "ram"}};
+const chip = () => strs(cv.TurboChip({menu: false, setMenu: () => {}, btn: () => {}}));
+const shown = {row: strs(tb.TurboLive()), chip: chip(), avail: st.S.turboAvail};
+st.S.turboAvail = false;
+const hidden = {row: strs(tb.TurboLive()), chip: chip()};
+console.log(JSON.stringify({shown, hidden}));""")
+        self.assertIs(got["shown"]["avail"], True)
+        for half in ("row", "chip"):
+            self.assertTrue(got["shown"][half], half)               # (the bolt and the rows are there)
+            self.assertEqual(got["hidden"][half], [], half)         # (and gone where the config says no)
+
     def test_the_skip_control_hides_where_the_engine_leaves_it_off(self):
         # PLAN-p5: the server's /api/turbo/options says turbo_skip false (a QFN whose engine applies drop only);
         # loadTurboLive keeps that in S.turboSkip, and the Skip control disappears - the Settings row and the

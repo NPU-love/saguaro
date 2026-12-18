@@ -212,6 +212,8 @@ from serve.update import RESTART_EXIT, Updater, engine_stale_note  # noqa: E402
 import config_names  # noqa: E402  (tools/) the config name family: saguaro-<model>.json, the old maya- one found too
 import maya_quants  # noqa: E402  (tools/) the quants' names users see (the model first: "GLM-5.3 · Maya-S")
 import settings_schema  # noqa: E402  (tools/) the user-settings schema and the old-form mapping (1.4 P6)
+import turbo_registry  # noqa: E402  (tools/) the Turbo registry (PLAN-p6-turbo): the lossy modes, the model's
+                      #  availability and level, the labels a Turbo reply carries (SPEC DET-6, D-034)
 from saguaro_version import installed_version  # noqa: E402  the one place the VERSION line is read
 from serve.vision.elastic import VisionLifecycle  # noqa: E402  (P11 server split: vision encoder lifecycle)
 from serve.metrics import MetricsTracker, RATE_WINDOW_S  # noqa: E402  (P11 server split: metrics and rate tracking)
@@ -4187,6 +4189,11 @@ class Conversation:
         self.priority = None       # (task f1: the conversation's OWN queue priority, set from the Monitor:
         #  it beats what its requests ask for, for this turn and every following one, and it lives on this row
         #  - kept while the conversation is in a slot or parked, gone when the row leaves the cache)
+        # PLAN-p6-turbo item 4 (LIFE-I5): the mode this row's turns were made in - "exact" or "turbo"
+        #  (turbo_registry.mode_of).  A row is only ever continued by a request of the same mode: the K/V and
+        #  the prefix behind it were made under that one, and a Turbo cache is never picked up by an exact chat
+        #  or the reverse.  Set when the row opens (_conv_open); an old row reads as exact.
+        self.mode = turbo_registry.EXACT
 
 
 class RateSampler:
@@ -4679,6 +4686,16 @@ class Service:
             req["turbo"] = dict(default) if default else None
         if self.no_live_turbo():   # (no Turbo in these engines: the request runs exact)
             req["turbo"] = None
+        # PLAN-p6-turbo (SPEC DET-6, D-034): nothing lossy runs unless the request's chat opted in AND the
+        # model's config makes Turbo available.  A request that asks where the config does not is refused
+        # (ERR-2's 400); where it does, the config's level is the ceiling the request runs at.  Only a request
+        # that asks pays for reading the config - an exact one never does.
+        if turbo_live.turbo_on(req.get("turbo")):
+            level = self.turbo_level(req["turbo"])
+            if level is None:
+                raise ValueError("turbo: this model's config does not make Turbo available "
+                                 "(settings: {\"turbo\": {\"available\": true, \"level\": {...}}})")
+            req["turbo"] = level
         bias = logit_bias_of(req.get("logit_bias"), len(getattr(self.tok, "tokens", None) or ()) or None)
         if bias and (getattr(self.engine, "info", None) or {}).get("logit_bias") != 1:
             raise ValueError("logit_bias: this engine does not apply token biases - update Saguaro (./saguaro.sh --setup)")
@@ -4770,6 +4787,11 @@ class Service:
         t = turbo_live.normalize_turbo(value)
         if self.no_live_turbo() and turbo_live.turbo_on(t):
             raise ValueError(f"Turbo: {self.no_live_turbo()}'s engine has none - its requests run exact")
+        if turbo_live.turbo_on(t) and not self.turbo_available():
+            # (PLAN-p6-turbo: the model's config makes Turbo available; storing a level here would only buy a
+            #  400 on every chat that follows it)
+            raise ValueError("Turbo: this model's config does not make Turbo available "
+                             '(settings: {"turbo": {"available": true, "level": {...}}})')
         self.turbo_default = turbo_live.turbo_on(t)     # (off, None: the model answers exact unless a request says otherwise)
         if self.turbo_path:
             try:
@@ -4788,6 +4810,27 @@ class Service:
         if name is None and (getattr(getattr(self, "engine", None), "info", None) or {}).get("turbo") == 0:
             name = getattr(self, "model_name_pretty", None) or "this model"
         return name
+
+    def turbo_available(self) -> bool:
+        """PLAN-p6-turbo (SPEC DET-6): whether this model's config makes Turbo available - its
+        `settings.turbo.available`.  The page shows no button and a request asking for Turbo is refused where
+        it is false.  A server started without a run config has no model config to consult, so today's live
+        Turbo stands there: the request's own opt-in is the only gate (an engine with no Turbo at all is
+        `no_live_turbo`, which says so by name)."""
+        if not self.config_path:
+            return True
+        return turbo_registry.available(models.read(Path(self.config_path)))
+
+    def turbo_level(self, ask):
+        """The level a request that asked for Turbo runs at (PLAN-p6-turbo item 1): the ask at the model's
+        config level as its ceiling, in the shape the engine's line takes - or None where the model's config
+        does not make Turbo available (check_request's 400).  A server with no run config runs what it is
+        asked (turbo_available's rule), normalized as always."""
+        if not self.config_path:
+            return turbo_live.normalize_turbo(ask)
+        cfg = models.read(Path(self.config_path))
+        level = turbo_registry.resolve(cfg, ask)
+        return None if level is None else turbo_live.normalize_turbo(level)
 
     def turbo_skip_supported(self) -> bool:
         """PLAN-p5: whether this engine applies the skip half of the live Turbo.  The engines do (GLM, DeepSeek,
@@ -5771,12 +5814,18 @@ class Service:
         "turn 14" while the fourteenth turn is still being written.  `meta` is the request's client identity
         (client_identity, PLAN-conv-titles): a NEW row takes its label by step 2's rule (_conv_session_label) and
         joins the client's session; a continued row keeps its label and its session (_conv_session_touch).  With
-        SAGUARO_LOG_CLIENT_META=1 a new conversation says once what the client sent beside its prompt (step 1)."""
+        SAGUARO_LOG_CLIENT_META=1 a new conversation says once what the client sent beside its prompt (step 1).
+
+        PLAN-p6-turbo item 4 (SPEC DET-6, LIFE-I5): the row is tagged with the mode it was made in - exact or
+        Turbo (turbo_registry.mode_of, from this request's own Turbo) - and only a row of the SAME mode is
+        continued.  A Turbo turn's prefix is never picked up by an exact chat, and an exact one's by a Turbo
+        chat: the K/V behind a continued row was made under that mode, and the two never mix."""
         now = time.time()
         n = max(0, len(ids) - gen_tail)
+        mode = turbo_registry.mode_of(getattr(stat, "turbo", None))
         best = None
         for c in self.convs.values():                   # (the LRU holds <= CONV_MAX candidates; longest match wins)
-            if 0 < c.cont_len <= n and c.cont_hash == conv_hist_hash(ids[:c.cont_len]):
+            if c.mode == mode and 0 < c.cont_len <= n and c.cont_hash == conv_hist_hash(ids[:c.cont_len]):
                 if best is None or c.cont_len > best.cont_len:
                     best = c
         if best is not None:
@@ -5789,6 +5838,7 @@ class Service:
             self._conv_prune(now)
             return best
         c = Conversation(next(self._conv_ids), api, words or "")
+        c.mode = mode
         self.convs[c.key] = c
         c.stat, c.last_active, c.turns = stat, now, 1
         self._conv_session_label(c, words, meta, now, n)
@@ -6050,6 +6100,9 @@ class Service:
                  # PLAN-conv-titles: the row's label (a client title or its session's, "" -> the Monitor shows
                  # `words`) and the client session id grouping it (None: the client names none)
                  "title": c.title or None, "session": c.session,
+                 # PLAN-p6-turbo item 4: the mode this row's turns were made in ("exact" / "turbo") - a row is
+                 # only continued by a request of the same mode, so the two never share a cache (LIFE-I5)
+                 "mode": c.mode,
                  "read_tok_s": c.last_read_tok_s, "decode_tok_s": c.last_decode_tok_s,
                  "tokens_read": c.tokens_read, "tokens_written": c.tokens_written}
             st = c.stat
@@ -8513,21 +8566,35 @@ def json_from_text(text: str) -> str:
     return text
 
 
+def turbo_label(req) -> dict | None:
+    """What a reply made in Turbo carries beside OpenAI's fields (PLAN-p6-turbo item 3; SPEC DET-6): serve/
+    turbo_live.py's turbo_label - the level, in words and as the features bent.  None for an exact reply."""
+    return turbo_live.turbo_label(req)
+
+
 def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, run=None):
     """The chat-completion stream, with one thing beside OpenAI's fields (W3): `strata_conv` - the id of the
     Conversation this turn rides on - on the first chunk that knows it, and only for the web app's own chats
     (`"_api" == "web"`, which its `strata_resume` marks it with), so every API client's stream is byte for byte
     what it was, as with `strata_mcp`.  The page keeps that id with the chat: the header's priority control is
     keyed by it, and the row's level comes back from /metrics.  Closing this closes its run with it (the 3.12
-    shape P124c's audit asked for)."""
+    shape P124c's audit asked for).
+
+    PLAN-p6-turbo item 3: a reply made in Turbo also carries `saguaro_turbo` - the level and the features bent -
+    on its first chunk, for every client (an exact reply carries neither and is unchanged)."""
     body = _openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run)
     mine = isinstance(req, dict) and req.get("_api") == "web"
-    told = False
+    told, conv_told = False, False
+    label = turbo_label(req)
     try:
         for c in body:
-            if c is not None and mine and not told and req.get("_conv_id") is not None:
-                c["strata_conv"] = req["_conv_id"]        # (Service.run stamps it as the conversation opens)
-                told = True
+            if c is not None:
+                if label and not told:
+                    c["saguaro_turbo"] = label
+                    told = True
+                if mine and not conv_told and req.get("_conv_id") is not None:
+                    c["strata_conv"] = req["_conv_id"]   # (Service.run stamps it as the conversation opens)
+                    conv_told = True
             yield c
     finally:
         body.close()
@@ -8752,12 +8819,19 @@ def jobs_put(job: StreamJob, places: int = 1) -> None:
 
 def openai_collect(chunks, logprobs: bool = False) -> dict:
     """The chunks as one chat.completion; `logprobs` (the request asked): the choice's logprobs, every text chunk's
-    entries in order - OpenAI's `content`, and `reasoning_content` when there was reasoning."""
+    entries in order - OpenAI's `content`, and `reasoning_content` when there was reasoning.
+
+    PLAN-p6-turbo item 3: a Turbo reply's `saguaro_turbo` (its first chunk carries it) comes back on the
+    completion too - the same label, so a client that reads neither the stream's first chunk nor the header still
+    cannot mistake a lossy answer for an exact one."""
     content, reasoning, by_index, last, mcp = [], [], {}, None, []
     lp_content, lp_reasoning = [], []
+    turbo = None
     for c in chunks:
         if c is None or c.get("prompt_progress"):  # a heartbeat, a prompt-progress chunk: not answer content
             continue
+        if turbo is None and c.get("saguaro_turbo"):
+            turbo = c["saguaro_turbo"]
         if c.get("strata_mcp"):
             mcp.append(c["strata_mcp"])
         if c.get("saguaro_late_close"):           # (#1286: the answer's text so far was the thinking)
@@ -8798,6 +8872,8 @@ def openai_collect(chunks, logprobs: bool = False) -> dict:
                                          **({"reasoning_content": lp_reasoning} if lp_reasoning else {})}
     if last.get("timings"):
         out["timings"] = last["timings"]
+    if turbo:
+        out["saguaro_turbo"] = turbo
     return out
 
 
@@ -9987,6 +10063,10 @@ def make_handler(svc: Service):
                     self._json(200, {"turbo": dict(svc.turbo_default) if svc.turbo_default else None,
                                      "turbo_skip": svc.turbo_skip_supported(),   # (PLAN-p5: false only where the
                                      # engine leaves skip off - the page hides the Skip control on that)
+                                     # PLAN-p6-turbo (DET-6): whether this model's config makes Turbo available -
+                                     # false hides the chat's bolt and the panel's rows, and a request that asks
+                                     # anyway is refused (check_request's 400)
+                                     "available": svc.turbo_available(),
                                      **({"supported": False} if svc.no_live_turbo() else {})})
             elif path == "/api/models":
                 # the Models page: the configs the setup wrote, the running one, each one's engine settings

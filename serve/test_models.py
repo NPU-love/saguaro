@@ -711,6 +711,10 @@ class QfnTurbo(unittest.TestCase):
     def test_one_at_a_time_alone_is_held_by_the_server(self):
         cfg = M.read(self.p)
         cfg = M.apply(cfg, {"draft": "mtp"})                           # (only "parallel" left for Turbo to change)
+        # (PLAN-p6-turbo's availability gate: set_turbo_default refuses a live level a config that does not
+        #  make Turbo available - the fixture declares it the way serve/test_turbo_live.py's ButtonAndLiveApart
+        #  fixture does; the test's assertions are the one-at-a-time holding, none about the gate)
+        cfg["settings"] = {"turbo": {"available": True, "level": {"drop": 3, "skip": "off"}}}
         M.write(self.p, cfg)
         self.assertEqual(set(M.turbo_patch(cfg)), {"parallel"})
         self.assertEqual(M.turbo_info(cfg)["plan"], {})

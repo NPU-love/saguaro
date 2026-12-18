@@ -34,8 +34,8 @@ import release_gate as RG  # noqa: E402
 BETA = "/opt/llm/saguaro-beta"
 GGUF = "/opt/llm/models/qwen4/shard1.gguf"
 WIN_BETA = r"C:\llm\saguaro-beta"
-STEP_NAMES = ("update", "build-log", "report", "served-smoke", "monitor", "page", "restart-saves", "long-answer",
-              "long-ctx")
+STEP_NAMES = ("update", "build-log", "report", "prod-configs", "served-smoke", "monitor", "page",
+              "restart-saves", "long-answer", "long-ctx")
 # the win host's steps, in order: the cardless-VM steps the plan names (update, check, setup, build-log, probe,
 # update-running), then the model steps, which SKIP while nvidia-smi does not answer
 WIN_STEP_NAMES = ("update", "check", "setup", "build-log", "probe", "update-running",
@@ -455,6 +455,30 @@ class LoadStep(unittest.TestCase):
         self.assertIn("--steady-s 300", steps(load=True, steady_s=300)["load"])
 
 
+class ProdConfigsStep(unittest.TestCase):
+    """The P6 item 10 gate check (ref/PLAN-migration.md P6: "no overrides in production configs (gate
+    check)"): the beta install's tools/check_production_configs.py over the PRODUCTION install's configs -
+    read-only, between the report step and the model steps, and never prod-clear wrapped (it loads nothing)."""
+
+    def test_the_step_runs_the_check_over_the_production_install(self):
+        s = steps()["prod-configs"]
+        self.assertIn("tools/check_production_configs.py", s)
+        self.assertIn(f"--install {RG.PRODUCTION}", s)
+        self.assertIn(".venv/bin/python", s)               # (the install's own venv python, the house idiom)
+        self.assertIn(f"BETA={BETA}", s)
+
+    def test_the_step_sits_between_report_and_the_model_steps_and_is_not_wrapped(self):
+        names = [name for name, _ in RG.steps_for("mangonel", "v1.3.0-rc8", knobs())]
+        self.assertGreater(names.index("prod-configs"), names.index("report"))
+        self.assertLess(names.index("prod-configs"), names.index("served-smoke"))
+        self.assertNotIn("prod-configs", RG.MODEL_STEPS)
+        self.assertNotIn("CLAIM release-gate", steps()["prod-configs"])
+
+    def test_the_win_host_has_no_prod_configs_step(self):
+        # (the Windows VM carries no production install)
+        self.assertNotIn("prod-configs", [name for name, _ in RG.steps_for("win", "v1.3.0-rc8", knobs())])
+
+
 class ProdClear(unittest.TestCase):
     """The plans gate-prod-stop and gate-inflight-check: around the steps that load a model (served-smoke,
     monitor, page, restart-saves, long-answer, load) the gate claims the cards, waits on the server's own
@@ -673,8 +697,9 @@ class RunHost(unittest.TestCase):
             self.assertFalse([s for h, s in self.calls if h == "mangonel" and "paul.hold" in s], host)
 
     def test_a_step_exit_254_is_an_away_with_its_reason(self):
-        # (the three cheap steps pass, then served-smoke - a model step - says AWAY)
-        self.replies["paul"] = [(0, ""), (0, ""), (0, ""),
+        # (the four cheap steps pass - update, build-log, report, prod-configs - then served-smoke, a model
+        #  step, says AWAY)
+        self.replies["paul"] = [(0, ""), (0, ""), (0, ""), (0, ""),
                                 (RG.AWAY_RC, "the step refused\nAWAY: GPU 1 still shows 20000 MiB")]
         rc, rows, out = self.run_host("paul")
         self.assertEqual(rc, 2)
@@ -685,7 +710,7 @@ class RunHost(unittest.TestCase):
         self.assertIn("AWAY paul:", out)
 
     def test_the_hold_is_removed_even_when_the_host_is_unreachable(self):
-        self.replies["paul"] = [(0, ""), (0, ""), (0, ""),
+        self.replies["paul"] = [(0, ""), (0, ""), (0, ""), (0, ""),
                                 (255, "ssh: connect to host paul port 22: Connection refused")]
         rc, rows, _ = self.run_host("paul")
         self.assertEqual(rc, 2)
@@ -952,24 +977,35 @@ class WinModelSteps(unittest.TestCase):
 class ProductionIsNeverTouched(unittest.TestCase):
     def test_no_generated_script_names_the_production_install(self):
         """The steps the gate does not clear production around (every step on the Mac, every non-model step
-        everywhere) never name the production install."""
+        everywhere) never name the production install.  The one exception is prod-configs, read-only: the
+        P6 item 10 gate check (ref/PLAN-migration.md P6: "no overrides in production configs (gate check)")
+        names the production install's configs by the plan - the pin's own "the plans give by name" - and
+        only reads them (ProdConfigsStep pins what the script runs)."""
         for kw in ({}, {"load": True}, {"config": "/x/c.json"}, {"beta": BETA}):
             for host in RG.HOSTS:
                 for name, script in RG.steps_for(host, "v1.3.0-rc8", knobs(**kw)):
                     if host == "mac" or name not in RG.MODEL_STEPS:
+                        if name == "prod-configs":
+                            self.assertIn("check_production_configs.py", script)
+                            continue
                         self.assertIsNone(PROD_RE.search(script), f"{host}/{name} names the production install")
 
     def test_paul_s_clear_names_only_the_plans_production_paths(self):
         """The production paths the plans give by name for Paul's box: the server's log (the in-flight wait's
         fallback - the requests are its lines, llama-swap's journal does NOT log requests) and the run config
         (the port of his server's own /metrics, read-only - the plan gate-inflight-check).  Nothing else of the
-        production install is named, and mangonel's and mortar's clears name no production path but the log."""
+        production install is named, and mangonel's and mortar's clears name no production path but the log.
+        (prod-configs is excluded: the P6 item 10 gate check's read-only naming, above.)"""
         s = steps(host="paul")["served-smoke"]
         self.assertIn(RG.P40_LOG, s)
         self.assertEqual(s.count("/opt/llm/saguaro/"), 2)          # (the log and the config's port)
         for name, script in RG.steps_for("mortar", "v1.3.0-rc8", knobs(load=True)):
+            if name == "prod-configs":
+                continue
             self.assertIsNone(PROD_RE.search(script), f"mortar/{name}")
         for name, script in RG.steps_for("mangonel", "v1.3.0-rc8", knobs(load=True)):   # its log alone, the fallback's
+            if name == "prod-configs":
+                continue
             self.assertIsNone(PROD_RE.search(script.replace(RG.MANGONEL_LOG, "")), f"mangonel/{name}")
 
     def test_the_production_dir_is_refused_as_beta(self):

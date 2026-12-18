@@ -4,11 +4,15 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 import time
 import uuid
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from serve.response_store import ResponseStore  # compatibility import for existing callers
 from serve.response_schema import ResponseValidation, OutputValidationError, with_system_note
+from serve.turbo_live import turbo_label  # noqa: E402  (PLAN-p6-turbo item 3: the label a Turbo reply carries)
 
 
 def _string(value, name, *, empty=False):
@@ -297,6 +301,9 @@ def new_response(model, req, response_id=None, status="in_progress"):
         response["prompt_cache_key"] = req["prompt_cache_key"]
     if "top_logprobs" in req:
         response["top_logprobs"] = req["top_logprobs"]
+    label = turbo_label(req)                      # (PLAN-p6-turbo item 3: a Turbo reply says what it was made
+    if label:                                     #  with - an exact one carries no such field)
+        response["saguaro_turbo"] = label
     return response
 
 

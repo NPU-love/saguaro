@@ -382,6 +382,76 @@ class UpdateOnAFakeInstall(unittest.TestCase):
             rc, _, _ = self.update_said(FakeInstall(self.tmp / "again", models=("glm",)))
         self.assertEqual((rc, len(execs)), (0, 1))                   # (once: the new version's run does not again)
 
+    def test_a_models_live_turbo_is_declared_in_its_config(self):
+        """(PLAN-p6-turbo item 2: a model that ran Turbo from the sidecar beside its config - mortar's GLM Maya-L
+        at drop 3 - has that level folded into the config by --update, so the model says for itself that Turbo
+        is available and at what level (SPEC DET-6).  The sidecar is kept: it is still the page's own default.)"""
+        inst = FakeInstall(self.tmp / "prod", models=("glm",))
+        side = inst.root / "saguaro-glm.turbo.json"
+        side.write_text(json.dumps({"drop": 3, "skip": "off"}), encoding="utf-8")
+        rc, warns, oks = self.update_said(inst)
+        self.assertEqual((rc, warns), (0, []))
+        cfg = json.loads(inst.configs["glm"].read_text())
+        self.assertEqual(cfg["settings"]["turbo"], {"available": True, "level": {"drop": 3, "skip": "off"}})
+        self.assertTrue(any("Turbo is available" in x for x in oks), oks)
+        self.assertEqual(json.loads(side.read_text()), {"drop": 3, "skip": "off"})   # (the sidecar is kept)
+        before = inst.configs["glm"].read_text()
+        rc, warns, oks = self.update_said(inst)                              # (and again: idempotent)
+        self.assertEqual((rc, inst.configs["glm"].read_text()), (0, before))
+
+    def test_a_model_with_no_live_turbo_is_left_alone(self):
+        """(no sidecar, or one that says off: nothing says the config makes Turbo available - the button stays
+        hidden and --update writes nothing.)"""
+        for live in (None, {"drop": 0, "skip": "off"}):
+            with self.subTest(live=live):
+                inst = FakeInstall(self.tmp / f"prod-{live}", models=("glm",))
+                if live is not None:
+                    (inst.root / "saguaro-glm.turbo.json").write_text(json.dumps(live), encoding="utf-8")
+                before = inst.configs["glm"].read_text()
+                rc, warns, _ = self.update_said(inst)
+                self.assertEqual((rc, inst.configs["glm"].read_text()), (0, before))
+
+    def test_the_live_config_migration_drops_a_tuning_equal_key_and_reports(self):
+        """(PLAN-p6-live-config-migrate item 1's do_update wiring - the branch review's N1: the migration's own
+        module tests pin the rules, this pins --update's live branch, which no in-tree test exercised: a fake
+        install whose config carries an env block.  The tuning-equal key drops (the engines inject the same
+        values themselves), the config's old copy is kept as .bak-<date>-pre-live-config, the report says the
+        drop and every kept key, and a second update has nothing to do.)"""
+        inst = FakeInstall(self.tmp / "prod-live", models=("glm",))
+        cfg = {"exe": str(inst.exe["glm"]), "gpu": [0], "model_name": "glm",
+               "env": {"SAGUARO_MMQ_DIRECT": "1", "SAGUARO_NO_SUCH_SWITCH": "7"}}
+        inst.configs["glm"].write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+        original = inst.configs["glm"].read_text()
+        import contextlib
+        oks, says, warns = [], [], []
+        with contextlib.ExitStack() as stack:
+            for p in inst.patches([]):
+                stack.enter_context(p)
+            stack.enter_context(patch.object(SG, "say", side_effect=lambda *a: says.append(" ".join(map(str, a)))))
+            stack.enter_context(patch.object(SG, "ok", side_effect=oks.append))
+            stack.enter_context(patch.object(SG, "warn", side_effect=warns.append))
+            rc = SG.do_update(inst.args())
+        self.assertEqual((rc, warns), (0, []))
+        new = json.loads(inst.configs["glm"].read_text())
+        self.assertNotIn("SAGUARO_MMQ_DIRECT", new["env"])               # (the sm_75 row's own value, dropped)
+        self.assertEqual(new["env"], {"SAGUARO_NO_SUCH_SWITCH": "7"})    # (the unknown key stays)
+        baks = sorted(inst.root.glob("saguaro-glm.json.bak-*-pre-live-config"))
+        self.assertEqual(len(baks), 1, baks)
+        self.assertEqual(baks[0].read_text(), original)                  # (the old copy, verbatim)
+        self.assertTrue(any("the tuning table already gives SAGUARO_MMQ_DIRECT=1" in x for x in oks), oks)
+        self.assertTrue(any("SAGUARO_NO_SUCH_SWITCH=7" in x for x in says), says)
+        before = inst.configs["glm"].read_text()                         # (and again: idempotent)
+        oks2, says2 = [], []
+        with contextlib.ExitStack() as stack:
+            for p in inst.patches([]):
+                stack.enter_context(p)
+            stack.enter_context(patch.object(SG, "say", side_effect=lambda *a: says2.append(" ".join(map(str, a)))))
+            stack.enter_context(patch.object(SG, "ok", side_effect=oks2.append))
+            stack.enter_context(patch.object(SG, "warn", side_effect=warns.append))
+            rc = SG.do_update(inst.args())
+        self.assertEqual((rc, inst.configs["glm"].read_text()), (0, before))
+        self.assertEqual(sorted(inst.root.glob("saguaro-glm.json.bak-*-pre-live-config")), baks)
+
     @staticmethod
     def update_said(inst):
         import contextlib
@@ -558,9 +628,10 @@ class UpdateWithAnEngineInUse(unittest.TestCase):
     """(H: the stock update path on Windows - START-SAGUARO.bat --update: a running engine .exe cannot be
     replaced in place there, though it can be renamed, so --update moves the one from before aside
     (<exe>.update-running), builds the new engine at the config's path, and the running process keeps its file
-    until the supervisor restarts it.  Mocked: WIN on and the in-use probe - Linux cannot lock a file the way
-    Windows locks a running .exe; every file move, copy and rename is the real one.  The busy set names what a
-    process holds: the engine's file under its own name AND under the aside it was moved to.)"""
+    until the supervisor restarts it.  Mocked: WIN on, the in-use probe and find_clang_cl - Linux cannot lock a
+    file the way Windows locks a running .exe, and D-021 (every Windows target's C++ compiled by clang-cl) has no
+    LLVM to find in a simulated Windows install; every file move, copy and rename is the real one.  The busy set
+    names what a process holds: the engine's file under its own name AND under the aside it was moved to.)"""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -572,13 +643,17 @@ class UpdateWithAnEngineInUse(unittest.TestCase):
 
     def run_win(self, inst, busy, built, win=True, **over):
         """do_update with WIN pinned to `win` (always patched: the tools suite also runs on a Windows runner, where
-        the off case must still mean Linux semantics) and the probe answering from `busy`."""
+        the off case must still mean Linux semantics), the probe answering from `busy`, and find_clang_cl a
+        stand-in (D-021: every Windows target's compile names clang-cl; the path is only recorded in the
+        configure line - the fake build never runs it)."""
         import contextlib
         warns, oks = [], []
         with contextlib.ExitStack() as stack:
             for pth in inst.patches(built, **{k: v for k, v in over.items() if k in ("fail", "src")}):
                 stack.enter_context(pth)
             stack.enter_context(patch.object(SG, "WIN", win))
+            stack.enter_context(patch.object(SG, "find_clang_cl",
+                                             return_value=r"C:\Program Files\LLVM\bin\clang-cl.exe"))
             stack.enter_context(patch.object(SG, "file_in_use", side_effect=lambda q: str(q) in busy))
             stack.enter_context(patch.object(SG, "say"))
             stack.enter_context(patch.object(SG, "ok", side_effect=oks.append))
