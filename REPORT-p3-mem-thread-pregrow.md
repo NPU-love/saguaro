@@ -73,7 +73,9 @@ them is engine work this plan cannot verify here:
 tail) and `engines/qfn/src/core/layer.cpp:1317` (`qsa_host_arena_ensure`, whose PREFIX shape is the
 one that must not move). Step 3 therefore delivers the **mechanism and the builders**, and the
 rewiring is owed (below). Note also that `grow_path.hpp` itself is still unwired into `generate.cpp`
-- p3-grow-path deferred that and review accepted it.
+- p3-grow-path deferred that and review accepted it. (Since this step, the engine HALF of the
+rewiring has landed - `PregrowWiring`, the handler that runs the arena's ensures and the growth's
+VMM maps on the worker - see Post-review additions below; the call sites themselves remain owed.)
 
 ### Step 4 - `01dc426ebc` - the CPU test on gpu::fake
 
@@ -99,6 +101,25 @@ Three defects were found by the test itself and fixed: the full-queue block neve
 job (so the worker never entered its handler); the range job raced on the handler's counter, which
 moves *before* the work, now waited on instead via `HostArena::adopted_registered`; and the handler
 called the chunk overload for every `arena_ensure` job, ignoring the range job's `ptr`/`grain`.
+
+### Post-review additions (the review fix pass)
+
+Two commits after the four steps above, answering the re-review (`REVIEW-RESULT.md`):
+
+- **INFO-1** (`e2f3cf8b5c`): `StepHostClock::info_facts` now emits the SPEC metric names
+  (`saguaro_step_host_seconds_decode` / `saguaro_step_host_seconds_prefill` /
+  `saguaro_grow_stall_total`) instead of `step_host_decode_s` / `step_host_prefill_s` /
+  `grow_stall_total` - the `/metrics` contract (SPEC PERF-9) is met by NAME, not only by value.
+  M1's pin updated with it; `mem_worker_test` still 63 checks, passed.
+- **Item 3's engine half** (this commit): new
+  `runtime/mem/include/saguaro/mem/pregrow_wiring.hpp` - `PregrowWiring`, the ONE handler the
+  engine instantiates: a `MemWorker` whose handler dispatches on `JobKind`. The arena's two safe
+  ensure shapes (chunk; range/PIECES) run `HostArena::ensure_ahead` on the worker's thread; the
+  PREFIX shape (`grain == 0`) is REFUSED - it may never run on the worker; back/unback/remap run
+  the engine's injected VMM hook (no hook: refused, not lost). Pinned by 22 new checks in
+  `mem_worker_test` (85 total), mutation-checked (removing the PREFIX refusal fails the pin). The
+  engine call sites (`generate.cpp:18932`, `layer.cpp:1317`) remain owed - the rewiring needs a
+  real toolkit (open question 2).
 
 ## Files touched
 
@@ -170,7 +191,9 @@ tree with no engine and no GPU. What can be stated:
 1. **`step_overhead` is absent from this branch.** The plan's Run-ONLY list names it, but
    `tests/perf/` does not exist here. Needs `saguaro/q1-p3-step-overhead` merged (int-p3c) before
    the PERF-9 budget can be checked against this branch.
-2. **The engine call sites are not moved (step 3 is half-landed).** `generate.cpp:18932` and
+2. **The engine call sites are not moved (step 3 is half-landed - the engine half of the handler
+   has since landed, the call sites have not).** `PregrowWiring` (post-review additions below) is
+   the engine's handler, CPU-pinned and ready to instantiate, but `generate.cpp:18932` and
    `layer.cpp:1317` still call their ensures inline. Moving them needs the engine built, which this
    CPU-only tree cannot do. Also stale: `layer.cpp:825`, `layer.cpp:1309`, `generate.cpp:18929`,
    `engines/qfn/include/strata/core/layer.hpp:474`, `:488`,

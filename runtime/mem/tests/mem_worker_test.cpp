@@ -23,8 +23,13 @@
 // Plus the finisher's pin (review M1): StepHostClock's INFO fact string - the keys and values the
 // server's parser folds into /metrics - parsed against that parser's exact shape, since a malformed
 // fact would drop from /metrics silently (OBS-3).
+// Plus the wiring's pin (review INFO-1 / item 3's engine half): PregrowWiring's ONE handler -
+// back jobs run the engine's VMM hook off the caller's thread, both safe arena shapes run
+// HostArena::ensure_ahead off the step, the PREFIX shape (grain == 0) is REFUSED (it may never
+// run on the worker), and a wiring without a hook refuses back/unback/remap instead of losing them.
 #include "saguaro/mem/host_arena.hpp"
 #include "saguaro/mem/mem_worker.hpp"
+#include "saguaro/mem/pregrow_wiring.hpp"
 
 #include "gpu_fake.hpp"
 
@@ -415,6 +420,112 @@ int main() {
                       std::fabs(p2 - clock.seconds(StepClass::prefill)) <= 1e-9 &&
                       d2 > 0.0 && p2 > 0.0,
               "facts: the emitted values are the clock's accumulated seconds (both classes)");
+    }
+
+    // ---- the engine's wiring: ONE handler over the arena and the VMM maps, all off the caller -------
+    // PregrowWiring is item 3's engine half as a runtime component: the handler that turns a posted
+    // job into the arena's ensure or the engine's VMM act.  Pinned here on gpu::fake: the acts run
+    // on the WORKER's thread, the PREFIX shape is refused, and a wiring without a hook refuses
+    // instead of losing (the step's growth then waits at the next compare, counted).
+    {
+        maya::gpu::fake::Config fc;
+        fc.device_count = 1;
+        fc.numa_nodes = 1;
+        fc.node_bytes = 1ull << 30;
+        fc.pinned_cap_bytes = 0;
+        maya::gpu::fake::configure(fc);
+
+        RejectBackend backend;
+        Ledger ledger(backend);
+        HostArenaConfig ac;
+        ac.chunk_bytes = 16ull << 20;   // small enough to allocate in a test
+        ac.mode = HostArenaMode::shared;
+        HostArenaOps ops;
+        ops.alloc = [](size_t bytes, int) { return std::malloc(bytes == 0 ? 1 : bytes); };
+        ops.free = [](void* p, size_t) { std::free(p); };
+        ops.reg = [](void* p, size_t bytes, int node) {
+            return maya::gpu::fake::host_register(p, bytes, node) == maya::gpu::fake::kSuccess;
+        };
+        ops.unreg = [](void* p) { return maya::gpu::fake::host_unregister(p) == maya::gpu::fake::kSuccess; };
+        HostArena arena(&ledger, std::move(ops), ac);
+
+        // The engine's VMM acts, counted and thread-recorded: the hook must run on the worker.
+        std::atomic<std::thread::id> vmm_thread{};
+        std::atomic<int> vmm_calls{0};
+        std::atomic<int64_t> vmm_cells{0};
+        PregrowWiring wiring(arena, [&](const Job& j) {
+            vmm_thread.store(std::this_thread::get_id());
+            ++vmm_calls;
+            vmm_cells += j.cells;
+            return j.cells;   // the hook moved the job's cells
+        },
+                    /*depth=*/16);
+        check(wiring.worker().running(), "wiring: the worker runs after the wiring is built");
+
+        // The gate posts through the wiring: a back job under the watermark runs the VMM hook OFF
+        // the caller's thread - the growth's VMM maps are on the `mem` thread (ARCH 2.3: mapping
+        // new memory needs no quiet point).
+        PregrowGate gate(&wiring.worker(), /*watermark_cells=*/4096);
+        const GrowthCheck r = gate.check(7, Where::host_pinned, 0, /*pos=*/99000, /*window=*/100,
+                                         /*backed_hi=*/100000);
+        check(r == GrowthCheck::kPosted, "wiring: the watermark posts a back job through the wiring's worker");
+        check(gate.grow_stall_total() == 0, "wiring: a post is not a stall");
+        check(wait_for([&] { return vmm_calls.load() == 1; }), "wiring: the back job ran");
+        check(vmm_thread.load() != caller, "wiring: the VMM hook ran on the WORKER's thread, not the caller's");
+        check(vmm_cells.load() == gate.back_cells(), "wiring: the hook received the job's cells");
+        Completion out[8];
+        check(wiring.drain(out, 8) == 1, "wiring: the completion came back to the serve loop");
+        check(out[0].kind == JobKind::back && out[0].conv == 7 && out[0].ok &&
+                      out[0].done == gate.back_cells(),
+              "wiring: the completion carries the job's identity and what the hook moved");
+
+        // The chunk shape through the wiring's handler: node 0 gets a chunk, registered off the step.
+        const uint64_t regs_before = maya::gpu::fake::register_count();
+        check(wiring.post_arena_ensure_chunk(/*node=*/0, /*backed_bytes=*/0, /*conv=*/9),
+              "wiring: the chunk-shape ensure posted");
+        check(wait_for([&] { return arena.chunk_count(0) >= 1; }),
+              "wiring: the chunk shape registered via the handler");
+        check(maya::gpu::fake::register_count() > regs_before,
+              "wiring: the chunk's DMA registration happened (off the step)");
+
+        // The range shape, PIECES mode, through the wiring's handler: wait on the arena's own
+        // recorded prefix, not on a counter that moves before the work.
+        std::vector<uint8_t> range(64 * 1024, 0);
+        arena.adopt_range(0, range.data(), range.size());
+        check(wiring.post_arena_ensure_range(range.data(), range.size(), /*grain=*/4096, /*conv=*/10),
+              "wiring: the range-shape ensure posted");
+        check(wait_for([&] { return arena.adopted_registered(range.data()) == range.size(); }),
+              "wiring: the range shape registered the whole adopted extent");
+        check(arena.is_backed(range.data(), range.size()),
+              "wiring: the adopted range's registration is ahead of need (is_backed says so)");
+
+        // The PREFIX shape (grain == 0) is REFUSED by the handler - it cycles a standing
+        // registration and can move device aliases, so it must NEVER run on the worker (the
+        // engine's qsa_host_arena_ensure keeps it on the caller's thread under the pool gate).
+        const uint64_t regs_pre_prefix = maya::gpu::fake::register_count();
+        check(wiring.post_arena_ensure_range(range.data(), range.size(), /*grain=*/0, /*conv=*/11),
+              "wiring: the prefix-shape job posts (the refusal is the handler's)");
+        check(wait_for([&] { return wiring.worker().done() == 4; }), "wiring: all four jobs ran");
+        Completion p[8];
+        const size_t pn = wiring.drain(p, 8);   // the back job's completion was drained above: three remain
+        check(pn == 3, "wiring: the chunk, range and prefix completions came back");
+        bool prefix_refused = false;
+        for (size_t i = 0; i < pn; ++i)
+            if (p[i].conv == 11) prefix_refused = !p[i].ok && p[i].kind == JobKind::arena_ensure;
+        check(prefix_refused, "wiring: the PREFIX shape (grain == 0) was REFUSED by the handler");
+        check(maya::gpu::fake::register_count() == regs_pre_prefix,
+              "wiring: the refused PREFIX shape registered nothing");
+
+        // No VMM hook: the wiring is arena-only - back/unback/remap jobs are refused, not lost.
+        {
+            PregrowWiring bare(arena, nullptr, /*depth=*/8);
+            check(bare.worker().post(back_job(3, 4096)), "wiring (no hook): the back job posts");
+            check(wait_for([&] { return bare.worker().done() == 1; }), "wiring (no hook): the job ran");
+            Completion b[4];
+            check(bare.worker().drain(b, 4) == 1 && b[0].kind == JobKind::back && !b[0].ok &&
+                          b[0].conv == 3,
+                  "wiring (no hook): the back job is REFUSED (ok=false), not lost - the step's growth waits, counted");
+        }
     }
 
     std::printf("mem_worker_test: %d checks passed\n", checks);
