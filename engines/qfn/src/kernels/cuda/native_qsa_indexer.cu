@@ -34,7 +34,6 @@
 
 namespace strata::kernels {
 namespace {
-std::atomic<bool> enabled{false};
 // D (the key width) is a template parameter: 128 (Flash-Next, kCompiledGeometry) or 256 (Qwen4's indexer)
 constexpr int D128 = 128, R = 4, ROT = 64, THREADS = 256;
 static_assert(D128 == strata::geo::shared_size(&strata::core::ModelGeometry::idx_key_dim) && R == strata::geo::shared_size(&strata::core::ModelGeometry::idx_block) && ROT == strata::geo::shared_size(&strata::core::ModelGeometry::n_rot),
@@ -284,8 +283,6 @@ bool overlaps(Span a, Span b) {
 }
 } // namespace
 
-void native_qsa_indexer_set_enabled(bool value) { enabled.store(value, std::memory_order_relaxed); }
-bool native_qsa_indexer_enabled() { return enabled.load(std::memory_order_relaxed); }
 template <int D>
 void append_steps_impl(const float* raw, const int32_t* relative_pos_device,
                                      int pos_stride, int n_steps, int32_t pos_base,

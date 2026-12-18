@@ -861,6 +861,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
                           src/kernels/cuda/native_ple_postops.cu
                           src/kernels/cuda/native_flash_attn.cu
                           src/kernels/cuda/native_qsa_indexer.cu
+    src/kernels/native_qsa_indexer_host.cpp   # MU-11: native_qsa_indexer.cu's host half, backend-neutral
                           src/kernels/cuda/native_qsa_score.cu
                           src/kernels/cuda/ple.cu
     src/kernels/ple_host.cpp   # MU-11: ple.cu's host half, backend-neutral
