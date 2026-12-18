@@ -29,7 +29,8 @@ the compiled pick against the engine's lookups):
     classifies back to its class, and an untested card of a supported class (sm_87, gfx1102) is a
     target of its class;
   * the unknown-card fallback: an unclassified card and a class declaring none of an op's needs
-    both get the op's portable variant with one single-line log line - never an abort.
+    both get the op's portable variant with one single-line log line - never an abort - printed
+    once per (op, class) pair (CFG-5's "says so once") through the header's log_fallback_once.
 
 CPU only, no engine, no GPU: python -m unittest tools.test_kernel_registry -v
 """
@@ -347,6 +348,15 @@ class FallbackTests(unittest.TestCase):
                 self.assertIsInstance(line, str)
                 self.assertNotIn("\n", line)
                 self.assertTrue(line.startswith("saguaro: "))
+
+    def test_the_header_carries_the_once_logger(self):
+        # "Unknown capability = the portable kernel + one log line, never an abort" (PLAN item 3):
+        # the line prints once per (op, class) pair - CFG-5's "says so once" - through the header's
+        # log_fallback_once (the compiled once-ness is pinned by the engine's kernel_registry_test).
+        text = read(HEADER)
+        self.assertIn("inline bool log_fallback_once(const char* op, const char* class_id)", text)
+        self.assertIn("said.insert(key)", text)
+        self.assertIn("std::fprintf(stderr", text)
 
 
 if __name__ == "__main__":

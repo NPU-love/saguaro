@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <set>
 #include <string>
 
 namespace saguaro::config {
@@ -530,13 +532,28 @@ inline const KernelVariant* pick(const char* op, const char* quant, const char* 
   return nullptr;   // never for the ops the registry carries: every op has a portable variant
 }
 
-// The one log line a fallback names (PLAN item 3): single line, no abort.  The caller prints
-// it once per process (the once-ness is the caller's; the engine's wiring is card work).
+// The one log line a fallback names (PLAN item 3): single line, no abort.  log_fallback_once
+// below prints it, once per (op, class) pair; the engine's wiring is card work.
 inline std::string fallback_line(const char* op, const char* class_id) {
   const char* cls = (class_id == nullptr || class_id[0] == '\0') ? "unknown" : class_id;
   return std::string("saguaro: ") + op + ": class '" + cls
        + "' declares none of the capabilities the registered variants need - the portable "
        + "kernel runs (one line; nothing is aborted)";
+}
+
+// PLAN item 3: "Unknown capability = the portable kernel + one log line, never an abort."
+// The line, on stderr, once per (op, class) pair - a card that falls back on every step of
+// every request says so once, not per request (CFG-5's "says so once").  Returns whether
+// this call printed it.  Never aborts: the portable kernel runs either way.
+inline bool log_fallback_once(const char* op, const char* class_id) {
+  static std::mutex m;
+  static std::set<std::string> said;
+  const std::string key = std::string(op == nullptr ? "" : op) + "\n"
+                        + (class_id == nullptr ? "" : class_id);
+  std::lock_guard<std::mutex> g(m);
+  if (!said.insert(key).second) return false;
+  std::fprintf(stderr, "%s\n", fallback_line(op, class_id).c_str());
+  return true;
 }
 
 }  // namespace saguaro::config

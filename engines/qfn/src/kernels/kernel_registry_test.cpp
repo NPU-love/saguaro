@@ -229,6 +229,15 @@ void scenario_fallback() {
             check(v != nullptr, "every op answers a pick on every class");
         }
     }
+    // PLAN item 3's "one log line": the same (op, class) falls back once per process, not per
+    // request (CFG-5's "says so once"); a different op or class says its own line.
+    check(kr::log_fallback_once("prompt_wmma", "amd.rdna2"), "the first fallback prints its line");
+    check(!kr::log_fallback_once("prompt_wmma", "amd.rdna2"), "the same fallback does not print twice");
+    check(kr::log_fallback_once("prompt_wmma", ""), "a different class says its own line");
+    check(kr::log_fallback_once("prompt_mma_f16", "amd.rdna2"), "a different op says its own line");
+    check(!kr::log_fallback_once("prompt_mma_f16", "amd.rdna2"), "and not again");
+    // "Never an abort": the portable kernel runs on every answer above - pick returned a variant
+    // each time (checked above), and logging the line never throws or exits.
 }
 }  // namespace
 
