@@ -985,6 +985,7 @@ serve/server.py	SAGUARO_MOCK_TOK_S
 serve/server.py	SAGUARO_MODEL_MANAGEMENT
 serve/server.py	SAGUARO_PACK_TEMPLATE
 serve/server.py	SAGUARO_PRIORITY_IDLE_S
+serve/server.py	SAGUARO_PRIORITY_READS
 serve/server.py	SAGUARO_PULL_COMMAND
 serve/server.py	SAGUARO_QUEUE_PING_S
 serve/server.py	SAGUARO_REQUEST_QUIET_S
