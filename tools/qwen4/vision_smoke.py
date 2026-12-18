@@ -33,11 +33,12 @@ import signal
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
 import zlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # (gate_work beside this file)
+import gate_work as GW  # noqa: E402  (tools/qwen4/gate_work.py: the work folder on disk, its sessions/ removed at the end)
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -277,7 +278,8 @@ def main() -> int:
         (a.write_pngs / "red-circle.png").write_bytes(circle_png())
         print(f"wrote {a.write_pngs}/digits-42.png, red-circle.png")
         return 0
-    work = a.work or pathlib.Path(tempfile.mkdtemp(prefix="qwen4-vision-"))
+    work = a.work or GW.default_work(root, "qwen4-vision-")
+    GW.register(work)
     work.mkdir(parents=True, exist_ok=True)
     cfg = json.loads(a.config.read_text(encoding="utf-8"))   # (only the port, the log and the saved conversations moved)
     cfg.update(port=a.port, log=str(work / "server.log"))
@@ -357,4 +359,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(GW.run_main(main))   # (the work folder's sessions/ removed on every exit path)

@@ -33,10 +33,11 @@ import pathlib
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # (gate_work beside this file)
+import gate_work as GW  # noqa: E402  (tools/qwen4/gate_work.py: the work folder on disk, its sessions/ removed at the end)
 
 # the plan's words: a prompt that makes the model think at length (the budget, not the prompt, caps the answer -
 # max_tokens 6000 with thinking on is the > 90 s of decoding on the Mac the plan names)
@@ -99,7 +100,8 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     root = a.root.resolve()
-    work = a.work or pathlib.Path(tempfile.mkdtemp(prefix="qwen4-long-"))
+    work = a.work or GW.default_work(root, "qwen4-long-")
+    GW.register(work)
     work.mkdir(parents=True, exist_ok=True)
     cfg = json.loads(a.config.read_text(encoding="utf-8"))
     cfg.update(port=a.port, log=str(work / "server.log"))
@@ -188,4 +190,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(GW.run_main(main))   # (the work folder's sessions/ removed on every exit path)

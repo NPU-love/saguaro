@@ -276,7 +276,9 @@ class DryRuns(TempDir):
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
         self.assertIn("ctx-file (the prepared 262144-token conversation restored from the saved file)", r.stdout)
         self.assertIn("not grown live", r.stdout)
-        self.assertTrue((work / "sessions" / "conv-1.bin").is_file())   # (seeded before the plan is printed)
+        self.assertIn("1 session file(s) seeded into", r.stdout)   # (seeded before the plan is printed)
+        self.assertFalse((work / "sessions").exists())                # (and removed at the end: gate_work.run_main)
+        self.assertTrue((work / "longctx.json").is_file() or work.is_dir())   # (the small files stay)
 
     def test_a_bad_artifact_fails_before_any_server(self):
         cfg = fake_config(self.d / "q2", "qfn")

@@ -41,7 +41,6 @@ import json
 import pathlib
 import shutil
 import sys
-import tempfile
 import time
 import types
 
@@ -50,6 +49,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
 import long_ctx_check as LCC   # noqa: E402  (the growth, the verdicts, the server and the config copy - one way)
 import maya_quants as MQ        # noqa: E402  (the config's engine family)
 import release_gate as RG       # noqa: E402  (the engine's name in the output)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # (gate_work beside this file)
+import gate_work as GW  # noqa: E402  (tools/qwen4/gate_work.py: the work folder on disk, its sessions/ removed at the end)
 
 MANIFEST_FORMAT = "saguaro-longctx-session"
 MANIFEST_VERSION = 1
@@ -119,7 +120,8 @@ def main() -> int:
     label = RG.longctx_engine_label(family)
     target = a.target if a.target is not None else LCC.read_max_context(cfg.get("args") or [])
     out = (a.out or root / f"longctx-session-{family}").resolve()
-    work = (a.work or pathlib.Path(tempfile.mkdtemp(prefix="longctx-prepare-"))).resolve()
+    work = (a.work or GW.default_work(root, "longctx-prepare-")).resolve()
+    GW.register(work)
     work.mkdir(parents=True, exist_ok=True)
     cfg, note = LCC.copied_config(cfg, family, work, a.port)
     if note:
@@ -212,4 +214,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(GW.run_main(main))   # (the work folder's sessions/ removed on every exit path)

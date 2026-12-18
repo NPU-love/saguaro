@@ -33,9 +33,10 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 
 import numpy as np
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # (gate_work beside this file)
+import gate_work as GW  # noqa: E402  (tools/qwen4/gate_work.py: the work folder on disk, its sessions/ removed at the end)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BUILD = ROOT / "build-q4-sm75"
@@ -161,7 +162,8 @@ def main() -> int:
                     "follows timing and is not repeatable)")
     ap.add_argument("--pcie-frac", type=float, default=0.3, help="the compiled engine's --pcie-frac (pinned)")
     a = ap.parse_args()
-    work = a.work or pathlib.Path(tempfile.mkdtemp(prefix="qwen4-xcheck-"))
+    work = a.work or GW.default_work(None, "qwen4-xcheck-")
+    GW.register(work)
     work.mkdir(parents=True, exist_ok=True)
     a.expert_profile = a.expert_profile or work / "expert-profile.bin"
     a.run_profile = work / "expert-profile-run.bin"
@@ -233,4 +235,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(GW.run_main(main))   # (the work folder's sessions/ removed on every exit path)
