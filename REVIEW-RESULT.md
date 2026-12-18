@@ -1,182 +1,179 @@
 # REVIEW-RESULT.md - review of p3-memory-modes (diff 90e6c05592..HEAD) against PLAN-p3-memory-modes.md / REPORT-p3-memory-modes.md / FIX-REPORT.md
 
-VERDICT: FIX-FIRST
+VERDICT: MERGE-WITH-NITS
 
-Rules checked: MEM-9, MEM-11, CTX-7, ERR-12 (ref/SPEC-saguaro.md); D-008, D-020, D-039 and the plan's closing UPDATE (D-041, Ken 12-17) per the plan's refs. D-041 is **not** a row in ref/DECISIONS.md (grep: 0 hits), and ref/SPEC-saguaro.md's MEM-11/CTX-7 rows are unamended - see F1.
+Round 3. Reviewed `git diff 90e6c055921b4fa4e485f9c1a789ec3f406d2f1b..HEAD` (the four delivered steps +
+the report + the two reviews + the five round-1 fixes + the round-2 F3 fix + FIX-REPORT) against
+`PLAN-p3-memory-modes.md` (incl. its closing UPDATE, Ken 12-17, D-041), `REPORT-p3-memory-modes.md` and
+`FIX-REPORT.md`. Every claim re-verified first-hand this round; the plan's three test modules re-run one
+at a time, CPU only. **No blocking finding.** The code is correct, complete and conforms to the plan and
+its binding UPDATE; the round-2 doc-consistency gate is met by the ratified text in version control. The
+nits below are report-accuracy and comment staleness - none changes the merge content (a code-only diff).
 
-This is a re-review of the post-fix tree. The first review (`2e191e4120`) was FIX-FIRST on one item - the
-plan's closing UPDATE (D-041) was not implemented. The coder then landed five fix commits (F1 `b9b29c71b8`
-the UPDATE; F2 `9114bce2a8`; F3 `f60490274b`; F4 `3bece6fc4e`; F5 `8fdc0fce81`) and FIX-REPORT.md
-(`c648ac8669`). I re-verified every claim first-hand: the code read line by line, the three plan-named
-tests rebuilt and re-run one at a time (CPU only), the feature-OFF path re-checked, and the diff scanned
-for secrets/outside paths.
+## What was checked, and how
 
-**The code is correct and complete.** The UPDATE is implemented (no `force_config` is read on the pin path;
-a failed dedicated pin continues SHARED with a loud line + the `pin_failed=1` fact, never stops), all five
-fixes are sound, the plan's three tests pass, and the shared (feature-OFF) path is unchanged. **The verdict
-is nonetheless FIX-FIRST, and not because of any code defect or any missing plan item** - see "Why FIX-FIRST"
-below. The gating item is a documentation-consistency gap the change leaves open, and it is the manager's
-(Ken's) to close.
+- **The diff** (14 files, +2660/-137): `runtime/platform/{include/saguaro/platform/lock.hpp,
+  src/lock.cpp, tests/lock_test.cpp}`, `engines/qfn/include/strata/core/{memory_modes.hpp, layer.hpp}`,
+  `engines/qfn/src/core/{memory_modes_test.cpp, layer.cpp}`, `engines/qfn/src/program/generate.cpp`, the
+  three `CMakeLists.txt`, and the three reports. `serve/` is **out of the diff** (0 files) -
+  `serve/qfn_engine.py` and `serve/server.py` untouched; the engine's new INFO lines ride the server's
+  existing generic key=value ingestion (`serve/server.py:1886-1891`, spread `serve/server.py:7026`;
+  `serve/qfn_engine.py:1209-1212/1421-1430` carries the same generic reader), so the generated driver
+  needed no change and none was made.
+- **The UPDATE (D-041) is implemented** - verified, not taken on trust:
+  - `force_config` is **not read** anywhere on the pin path (`grep` for `.force_config`/`settings.force_config`
+    in `generate.cpp`: 0 hits; the only mentions are comments). The settings schema still parses the key
+    (`settings_file.hpp:114-119`, pre-existing - p3-force's hook), but the dedicated step never reads it.
+  - A failed dedicated pin **continues SHARED**: `memory_modes.hpp:110-121` (`dedicated_verdict` has no
+    force parameter and no stop arm; `ModeVerdict{mode, pin_failed, short_by, short_where}`);
+    `generate.cpp:8386-8399` (the loud `WARNING` line via `pin_failed_line` + `INFO memory_mode=shared
+    pin_failed=1 short_by=... short_where=...`; `dedicated_run` stays false so shared's give-way gates stand;
+    the locked/backed bytes stand - nothing silently given back).
+  - `/metrics saguaro_pin_failed` is **p3-force's** per the UPDATE's parenthetical: this branch delivers the
+    source fact (the INFO `pin_failed=1`); p3-force's `1bbced4f98` implements the named counter from it
+    (verified present: `saguaro_pin_failed 1` from `einfo.get("pin_failed")`, `/health pin_failed`). Building
+    the counter here would duplicate a committed surface - the division is correct.
+- **Feature-OFF (shared) is behaviour-unchanged** - the dedicated step is inside
+  `if (o.settings.memory_mode == "dedicated")` (`generate.cpp:8288`, default shared); the three give-way
+  gates reduce to the base condition when `dedicated_run` is false (`generate.cpp:18567` vs base `:18341`,
+  `:16907` vs base `:16687`, `:24488` vs base `:24263` - compared against the base file directly);
+  `host_arena_on()`'s dedicated arm is false in shared (`layer.cpp:828-834`); `host_arena()`'s
+  check-then-create was restored to `std::call_once` (`layer.cpp:1297-1318`, the round-1 F2 fix - the
+  C++11 magic-static guarantee); `probe_ttm_pinned_limit` is a behaviour-preserving extraction of
+  `probe_host_facts`'s TTM loop (`generate.cpp:3400-3408`, `:3426` - same two paths, same fallback, the
+  field's default is 0). No new thread, no new env read in the diff.
+- **Locks / threads / stdout**: no new thread anywhere in the diff (the pressure-thread gate only prevents
+  a start). `LockArena` has no internal locking (documented load-time single-threaded contract,
+  `lock.hpp:200-202`, `lock.cpp:257-259/302-304`); `Ledger::retag` takes the Ledger mutex once
+  (`ledger.hpp:156-169`, no production caller yet - `retag_give` is the entry point, p3-grow-path wires it);
+  `HostArena::ensure_all` takes the arena mutex (`host_arena.hpp:153-156`, pre-existing). No nested acquire
+  of a non-reentrant lock introduced. The new output is load-time, single-threaded, before READY - no stdout
+  interleaving change.
+- **Correctness**: the dedicated step's device loop restores the primary CUDA device (`generate.cpp:8335`,
+  the round-1 F5 fix); `routed_cudaMalloc`/`Scope`/`alloc_host`/`retag` signatures all exist
+  (`mem_route.hpp:117/261/301`, `backend.hpp:40-43`, `ledger.hpp:156`); `NodeLine.guarantee` is `uint64_t`
+  (`planner.hpp:117`); `rocm_lock_ops` refuses an ask past TTM, never truncates (`lock.cpp:361-367`, pinned
+  by `lock_test`). A refusal leaves what stands and the check reports it (fails safe); unknown figures read
+  as 0 and fail the check (`lock.cpp:76-110`, `pin_check`).
+- **Tests really exercise the change; nothing weakened**: the round-1 F1 test rework removed only checks
+  that pinned the deleted stop/force/`ForceState` API and added stronger ones (the no-FORCED check, the
+  numbers); the round-1 F4 addition is +2 checks (`git diff fcce94edbb..HEAD` on both test files: additive
+  only). Nothing flipped answered->refused.
+- **No secrets, no outside-repo paths** in the diff (the only filesystem reads are the engine's own
+  `/proc/self/status`, `/sys/module/...`, `/sys/devices/...` - standard for this codebase; the test writes
+  its fake status under `temp_directory_path()`, run with `TMPDIR` under `scratch/`).
 
-## Why FIX-FIRST (read this first)
+## Findings by severity
 
-The brief's binding FIX-FIRST triggers are (a) a required PLAN item missing/deferred and (b) a test flipped
-from answered to refused/fails or a weakened assertion. **Neither is met here:** all five plan items are
-code-complete, the tests pass, and the `memory_modes_test` rework is faithful (it removed checks that pinned
-the deleted stop/force/`ForceState` API and added a "no FORCED label" check - not a weakening).
+### Blocking
 
-The FIX-FIRST is a reviewer judgement on a consistency gap the change introduces, against the merge criterion
-the first review set and the FIX-REPORT itself endorses. Concretely:
+None.
 
-- The plan's UPDATE (D-041) says a failed dedicated pin **continues on SHARED** and there is **no
-  force_config**. The code now does exactly that (`memory_modes.hpp:110-121`, `generate.cpp:8386-8399`).
-- But the **committed** SPEC and DECISIONS say the opposite, and were not amended by this change:
-  - `ref/SPEC-saguaro.md:59` (MEM-11): "A failed pin **stops** the load with the numbers and the fix.
-    `force_config` is the only way past: it continues shared, labelled FORCED."
-  - `ref/SPEC-saguaro.md:42` (CTX-7): "`force_config` ... is also the only way past a failed dedicated pin
-    (MEM-11) ... say FORCED ...".
-  - `ref/DECISIONS.md:34` (D-020): "a failed dedicated pin **stops** the load ...; `force_config` is the only
-    way past (continues shared, labelled FORCED)."
-- So after this change the tree is **internally inconsistent**: the engine does the opposite of what its own
-  committed MEM-11/CTX-7/D-020 say, and the UPDATE that authorises the new behaviour (D-041) is ratified
-  nowhere in the version-controlled docs (it lives only in the gitignored `PLAN-p3-memory-modes.md`, which has
-  no git history, and D-041 is absent from `ref/DECISIONS.md`).
+### Nits (no code rework required; the manager should be aware)
 
-The first review's closing line was "Do not merge until the plan/SPEC and the code agree on one behaviour,"
-and FIX-REPORT.md agrees that condition "stands: the code now agrees with the PLAN; the SPEC needs its two
-rows amended to match." That condition is **still not met** - the code and the PLAN agree, but the committed
-SPEC/DECISIONS contradict both. Merging now would land code that contradicts its committed spec, with the
-authorising decision (D-041) unratified. That is exactly the kind of doc/code drift the conformance discipline
-exists to catch, so the verdict is FIX-FIRST pending the manager's ratification. **The fix is a doc
-ratification, not a code change** - the coder's work needs no rework.
+- **N1 - FIX-REPORT's working-tree "byte-identical" claim is no longer true on disk.**
+  `FIX-REPORT.md:12/:59-61/:75` states this worktree's `ref/` trio (`SPEC-saguaro.md`, `DECISIONS.md`,
+  `ARCH-saguaro.md`) is "byte-identical to `dda06010ee`'s (hash-verified)" and "the on-disk docs are the
+  ratified ones". **Verified false now**: `git hash-object` of all three differs from `git rev-parse
+  dda06010ee:ref/<file>`, and their content is the **pre-ratification** text - `ref/SPEC-saguaro.md:42`
+  still reads CTX-7 "Force ... `force_config: true` ... the only way past a failed dedicated pin", `:59`
+  still reads MEM-11 "A failed pin stops the load ... `force_config` is the only way past", and
+  `ref/DECISIONS.md` has **no D-041 row**. All five `ref/*.md` carry mtime `21:19:11`, **after** the
+  report commit `020e935ad3` at `20:08:20` - the shared `ref/` directory was re-synced after the commit.
+  Whether the alignment was reverted externally or never landed cannot be told from the worktree alone.
+  **Merge impact: none** - `ref/` is untracked and on the shared `info/exclude` here, the diff is
+  code-only, and the ratification the gate needed exists in version control (`dda06010ee`, Ken-signed,
+  reachable from `saguaro/q1-int-p3c`; `saguaro/q1-p3-force`'s tip tracks the trio byte-identical). The
+  merge touches no `ref/` file. **Action:** read the ratified docs from `dda06010ee` /
+  `saguaro/q1-p3-force:ref/`, not from this worktree's `ref/`; the on-disk copies here contradict both the
+  code and the report and should be re-synced (or simply ignored - the integration keeps `ref/` out).
+- **N2 - residual pre-UPDATE comment wording** (comment-only; behaviour and the ratified docs are
+  consistent). The F3 round fixed `generate.cpp:69`; these spots still describe the withdrawn stop/forced
+  behaviour: `runtime/platform/include/saguaro/platform/lock.hpp:124` ("D-020: the load stops with the
+  numbers and the fix"), `runtime/platform/src/lock.cpp:389` ("D-020 stops the load"),
+  `runtime/platform/tests/lock_test.cpp:7` ("the glue's stop/forced decision"), `CMakeLists.txt:299`
+  ("D-020's stop with the numbers and the fix") and `:352` ("the partial-lock stop's numbers and fix"),
+  `engines/qfn/src/program/generate.cpp:16906`, `:18563-18564`, `:24488` ("a forced load runs shared" -
+  there is no forced load any more; a failed pin continues shared). Each is a stale gloss on correct code.
+
+### Observations (informational, no action owed by the coder)
+
+- **O1 - `parse_status_field_kb` overflow edge** (`lock.cpp:63-69`): the guard `kb > max/10` lets a value
+  whose first 19 digits equal `max/10` and whose 20th digit is 6-9 wrap (e.g. `18446744073709551616` kB
+  reads as 0 instead of "absurd"). It **fails safe** - a wrapped figure reads as ~0, which fails the pin
+  check for any real want, exactly as "unknown" does - and no real kernel emits a ~1.8e19 kB status value.
+  Not a correctness bug in practice; noted for completeness.
+- **O2 - the load line's exact wording vs the ratified docs' illustrative shape.** The ratified MEM-11
+  names the line "PIN FAILED: ... running shared"; the engine emits "the dedicated pin failed: <pin_line>
+  - short <X> GiB <where>; the load continues SHARED" (`memory_modes.hpp:136-141`). The facts are the same
+  (the pin's numbers, the fix, continuing shared, the `pin_failed=1` fact that feeds `saguaro_pin_failed`),
+  and the engine's wording is pinned by `memory_modes_test`. FIX-REPORT discloses this (`:163-166`). The
+  functional contract is met.
+- **O3 - the three residual stale spots inside the ratified docs themselves** (disclosed by FIX-REPORT
+  `:82-92`, verified present in `dda06010ee`): `ref/SPEC-saguaro.md:183` (ERR-12 row still lists "MEM-11
+  pin failure (unless forced)" among the load-stops), `:307` (the historical "stops" test list), and
+  `ref/ARCH-saguaro.md:645` (5.7's table cell still ends "else stop"). These are the canonical text's own
+  pre-existing spots; amending them on this branch would re-diverge from `dda06010ee`. The manager's next
+  doc reconciliation is the right place.
+- **O4 - integration state**: `saguaro/q1-int-p3c` carries this branch through `c648ac8669` (verified
+  ancestor); it does **not** carry the round-2 review (`4ea72a4ce1`), the F3 fix (`ceba819978`) or the
+  round-2 FIX-REPORT (`020e935ad3`) - a re-merge of this branch is owed (FIX-REPORT `:178-181` says the
+  same; the re-merge is `ref/`-clean by construction).
 
 ## Plan conformance
 
-| # | Plan item | Status |
-|---|-----------|--------|
-| 1 | Platform lock library (`runtime/platform/.../lock.hpp` + `.cpp`): Linux mlock of 2 MiB-aligned arenas then DMA registration via the Ledger backend; ROCm `hipHostMalloc` within TTM (lock counted only when `VmPin` shows it); Windows `SetProcessWorkingSetSizeEx` + `VirtualLock` (compile-only); macOS wired-limit check (`iogpu.wired_limit_mb`) with the P10 note on the load line | done (`66ea8542b4`; `runtime/platform/src/lock.cpp`, `lock.hpp`; CMake `saguaro_platform_lock` at `CMakeLists.txt:302-306`) |
-| 2 | `memory_mode: dedicated` (settings): at load lock the guarantee's host share + expert RAM tier (HostArena all-at-load), back the device share into the Ledger pool, then CHECK `VmLck` AND `VmPin` >= plan (ROCm: `VmPin`), VRAM backed == plan; failure behaviour per the plan's UPDATE (item 5) | done (`21f9e856ee`; `engines/qfn/include/strata/core/memory_modes.hpp`, `engines/qfn/src/program/generate.cpp:8288-8416`, `engines/qfn/src/core/layer.cpp`; the failure behaviour is item 5's, not the pre-UPDATE stop) |
-| 3 | Dedicated: the foreign-pressure thread is not started; own give-way between our own owners uses `Ledger::retag`, never unpin; shared stays the default | done (`855e681e83`; gates at `generate.cpp:16907`, `18567`, `24488`; `memory_modes.hpp:171-174` `retag_give`) |
-| 4 | Tests: lock success, partial lock -> stop with numbers, forced/failed -> shared, ROCm `VmPin` rule, retag-only give; run ONLY the new tests + `mem_ledger_test`; REPORT with "Rules checked" + CB2 mangonel steps; don't touch setup's OS prep (P11) | done (`fcce94edbb` tests, reworked by `b9b29c71b8`; `dfc0cf26d2` report; re-run by this review, all pass - see "Tests run by this review") |
-| 5 | UPDATE (Ken 12-17, D-041): "there is NO force_config. A failed dedicated pin continues on SHARED with a loud load line + /metrics `saguaro_pin_failed` (p3-force does the reporting); do not add or read force_config here." | done **in code** (`b9b29c71b8`; `memory_modes.hpp:110-141`, `generate.cpp:8386-8399` - `force_config` is not read on the pin path, a failed pin continues shared, the loud line + `pin_failed=1` fact). Two follow-ons are outstanding and are the manager's: the SPEC/DECISIONS ratification (**F1 - the FIX-FIRST gate**) and the `saguaro_pin_failed` counter division (**F2**, confirm with Ken) |
+Every numbered item the PLAN requires, plus its closing UPDATE (binding, Ken 12-17, D-041). Each marked
+done with the commit that delivers it.
 
-## Findings
+| # | PLAN item | state | commit / evidence |
+|---|-----------|-------|-------------------|
+| 1 | Platform lock library `lock.hpp`/`.cpp`: Linux mlock of 2 MiB-aligned arenas + DMA registration via the Ledger backend; ROCm `hipHostMalloc` within TTM (lock counted only when `VmPin` shows it); Windows `SetProcessWorkingSetSizeEx`+`VirtualLock` (compile-only); macOS wired-limit check + the P10 note | done | `66ea8542b4` (`lock.hpp`, `lock.cpp`, CMake `saguaro_platform_lock`) |
+| 2 | `memory_mode: dedicated` (settings): lock the guarantee's host share + expert RAM tier (HostArena all-at-load), back the device share into the Ledger pool, then CHECK `VmLck` AND `VmPin` >= plan (ROCm: `VmPin`), VRAM backed == plan; failure reported with the ERR-12 numbers and the fix | done | `21f9e856ee` (glue + the engine's dedicated step), reworked for the UPDATE in `b9b29c71b8` |
+| 3 | Dedicated: the foreign-pressure thread is not started; own give-way uses `Ledger::retag`, never unpin; shared stays the default | done | `855e681e83` (the qe4 give-way + pressure-thread gates on `!dedicated_run`; `retag_give` over `Ledger::retag`) |
+| 4 | Tests: lock success, partial lock -> numbers, forced -> shared (reworked: failed pin -> shared), ROCm `VmPin` rule, retag-only give; run ONLY the new tests + `mem_ledger_test` | done | `fcce94edbb` (`lock_test`, `memory_modes_test`), reworked in `b9b29c71b8`; this review re-ran all three (below) |
+| 5 | `REPORT-p3-memory-modes.md` with "Rules checked" + CB2's mangonel test-config steps | done | `dfc0cf26d2`; carried and reworked for D-041 in FIX-REPORT |
+| UPDATE | D-041 (binding): there is NO `force_config`; a failed dedicated pin continues on SHARED with a loud load line + `/metrics saguaro_pin_failed` (p3-force does the reporting); do not add or read `force_config` here | done | `b9b29c71b8` (verified above: no `force_config` read, continues shared, the source fact delivered; the named counter is p3-force's `1bbced4f98`) |
+| - | PLAN's "Don't": change setup's OS preparation (P11) | honoured | setup untouched (no `setup/` file in the diff) |
 
-### F1 (FIX-FIRST gate - manager ratification required; NOT a code defect) - the code now contradicts the committed SPEC/DECISIONS, and the UPDATE (D-041) is ratified nowhere
+No item is absent and none was deferred by the coder. The round-2 gate ("do not merge until the plan/SPEC
+and the code agree on one behaviour") is met: the PLAN's UPDATE, the ratified SPEC/DECISIONS/ARCH in
+version control (`dda06010ee`) and this branch's code all say one thing - a failed dedicated pin is
+reported loudly and the load continues shared, never dedicated, and there is no `force_config`. (The
+on-disk `ref/` copies in this worktree are stale - N1 - but they are untracked, excluded, outside the
+diff, and not the version-control state the gate refers to.)
 
-Detail and evidence in "Why FIX-FIRST" above. The code (`memory_modes.hpp:110-121` `dedicated_verdict`:
-pin failed -> `shared` + `pin_failed`, no stop arm; `generate.cpp:8386-8399`: the `pin_failed` branch emits
-the WARNING + `INFO memory_mode=shared pin_failed=1 ...` and continues, `dedicated_run` stays false) does the
-opposite of `ref/SPEC-saguaro.md:59` (MEM-11), `ref/SPEC-saguaro.md:42` (CTX-7) and `ref/DECISIONS.md:34`
-(D-020), all of which still say a failed pin **stops** and `force_config` is the only way past. The UPDATE
-that authorises the new behaviour is not in `ref/DECISIONS.md` (0 hits for D-041) and the SPEC rows are
-unamended; the UPDATE itself lives only in the gitignored, history-less `PLAN-p3-memory-modes.md`.
+Rules checked: MEM-9, MEM-11, CTX-7, ERR-12 (ref/SPEC-saguaro.md, the ratified text per dda06010ee); D-008, D-020, D-039, D-041 per the plan's refs.
 
-**Action (manager/Ken, no code change):** ratify D-041 - amend `ref/SPEC-saguaro.md`'s MEM-11 and CTX-7 rows
-and `ref/DECISIONS.md` (amend D-020's pin clause; add a D-041 row) to the UPDATE's behaviour (a failed
-dedicated pin continues SHARED with a loud line + the `pin_failed` fact; no `force_config` on the pin path) -
-so the committed docs, the plan and the code agree on one behaviour. If instead Ken intends the committed
-SPEC/D-020 to stand, then the code (and this branch's item 5) must be reverted to the stop/force_config
-behaviour. Either way the tree must not carry code that contradicts its committed spec. The first review's
-criterion ("do not merge until the plan/SPEC and the code agree") is the bar; it is not yet met.
+## Tests run (CPU only, the plan's three and nothing else, one at a time)
 
-### F2 (open question - confirm with Ken) - the `/metrics saguaro_pin_failed` counter: source fact delivered, named counter left to p3-force
+Rebuilt from the current tree first (the three test binaries deleted and relinked; every object verified
+newer than its source), then run with `CUDA_VISIBLE_DEVICES=` and `TMPDIR` under `scratch/`:
 
-The UPDATE names "+ /metrics `saguaro_pin_failed` (p3-force does the reporting)". This branch delivers the
-loud line (`generate.cpp:8394-8395`) and the `pin_failed=1` INFO fact (`generate.cpp:8398`), which rides the
-server's existing generic key=value ingestion (`serve/server.py:1886-1891`) and reaches the metrics spread
-(`serve/server.py:7026`) - so the failure is machine-readable today. The **named** `/metrics` counter
-`saguaro_pin_failed` is left to p3-force (FIX-REPORT's reading of the parenthetical; the first review left it
-open: "confirm with Ken"). This is a reasonable reading, but the UPDATE is ambiguous about whether this job
-emits the named counter or only its source fact. **Confirm with Ken:** if this job must emit
-`saguaro_pin_failed`, it is not done here; if p3-force owns the counter (as the parenthetical reads), this is
-complete. Flagged so it is a conscious decision, not an oversight.
+- `lock_test` (`scratch/build`): **Passed, `lock_test: 67 checks OK`** (the real-mlock arm ran - this
+  box's rlimit is over 2 MiB; no skip line).
+- `mem_ledger_test` (`scratch/build`): **Passed, `mem_ledger_test: 150 checks OK`** (file unchanged; the
+  plan names it beside the new tests).
+- `memory_modes_test` (`scratch/build-qfn`): **Passed, `memory_modes_test: 47 checks OK`**.
 
-### F3 (nit, cosmetic) - stale include comment
+The counts match FIX-REPORT's. No test module beyond the plan's three ran. No GPU, no engine build, no
+`nvidia-smi`.
 
-`engines/qfn/src/program/generate.cpp:69` (the `memory_modes.hpp` include) still describes "the pin's
-**stop/forced** verdict" - the pre-F1 behaviour. After F1 the verdict is `pin_failed` (no stop, no forced).
-The comment is stale; cosmetic only, no behaviour impact. Worth a one-word fix when the file is next touched.
+## GPU work owed to the manager (carried - none run here)
 
-### Note (not a finding) - REPORT-p3-memory-modes.md is the pre-UPDATE record
+The engine's CUDA build (`strata` with `lock.cpp` + the dedicated wiring) and its ctest under a GPU
+toolkit; the HIP build (the ROCm arm of `engine_lock_ops`, the `VmPin`-only check, the TTM refusal, the
+HostArena's dedicated all-at-load on the TTM-capped backend, the bounce-ring interaction); the Metal build
+(the wired-limit check arm + the P10 note); the Windows build (the `VirtualLock`/`SetProcessWorkingSetSizeEx`
+arm - compile-only on this tree); the real-mlock load on a box with `LimitMEMLOCK=infinity` and a real
+registration refusal; and the CB2 mangonel steps (FIX-REPORT `:157-177`, the expectations now the ratified
+D-041 ones - a failed pin continues shared, it does not stop).
 
-`REPORT-p3-memory-modes.md` describes the force_config/stop behaviour and CB2 steps 2/4 that this branch no
-longer has; FIX-REPORT.md explicitly supersedes those passages. Left unamended as the coder's record, which is
-fine - the manager should read FIX-REPORT.md as the current state, not the original REPORT's CTX-7/D-020/CB2
-sections.
+## Run discipline (this review)
 
-## Checks that passed (evidence - the code itself is sound)
-
-- **The UPDATE is correctly implemented**: `force_config` is not read on the pin path (the only
-  `force_config` mentions in `generate.cpp` are comments at `:1068`, `:4092`, `:5557`, `:8284`, `:8384`; the
-  schema key itself stays elsewhere as p3-force's hook, which the UPDATE permits - "do not add or read
-  force_config **here**"). `dedicated_verdict` (`memory_modes.hpp:110-121`) has no stop arm and no
-  force parameter; the `pin_failed` branch (`generate.cpp:8388-8399`) continues shared with `dedicated_run`
-  left false (so shared mode's give-way gates stand), and `dedicated_run = true` only on success
-  (`generate.cpp:8401`). `ForceState`/`force_state_of`/`forced_line` are gone; `pin_failed_line`
-  (`memory_modes.hpp:136-141`) is the loud line.
-- **Feature OFF (shared) unchanged**: the dedicated step is inside `if (o.settings.memory_mode == "dedicated")`
-  (`generate.cpp:8288`; the mode defaults to shared, `memory_modes.hpp:52-54`); the settings-read dedicated
-  block is gated the same way (`generate.cpp:4107-4116`); `dedicated_run` is false unless the dedicated check
-  passes (`generate.cpp:8234`, `8401`), so the give-way gates' added `!dedicated_run`
-  (`generate.cpp:16907`, `18567`, `24488`) is true when OFF - behaviour-identical to the base; the HostArena's
-  dedicated flag defaults false; `probe_ttm_pinned_limit` is a behaviour-preserving extraction (`probe_host_facts`
-  still sets `facts.ttm_pinned_limit_bytes` through it, `generate.cpp:3426`). The shared path is unchanged.
-- **Fixes F2-F5 verified**: F2 - `host_arena()`'s first-use init is restored to `std::call_once`
-  (`layer.cpp:1297-1318`), so the base's magic-static guarantee is back (no data race / double creation if a
-  later job moves the first ensure off the main thread); `host_arena_set_dedicated` (`layer.cpp:1327-1332`)
-  is called at load before first use, so its bare `g_arena_ptr` read is race-free by contract. F3 - the
-  lock library's two unsynchronised globals carry load-time-single-threaded comments (`lock.cpp:257-259`,
-  `302-304`). F4 - `pin_failure_line`'s Linux arm no longer blames RAM/cgroup when the failing figure is
-  `VmPin`; it names the DMA-registration refusal and is limit-independent for that arm (`lock.cpp:200-208`),
-  while the `VmLck`-short arms keep the plan's ERR-12 example to the digit. F5 - the device-share loop ends
-  with `cudaSetDevice(primary_device)` (`generate.cpp:8335`).
-- **Locks/threads/stdout**: no nested acquire of a non-reentrant lock and no new mutex in the diff;
-  dedicated mode starts no new thread (the pressure thread is gated off, `generate.cpp:24488`); the new
-  `protocol_printf` lines follow the existing line-oriented pattern (no stdout interleaving change).
-- **Generated file**: `serve/qfn_engine.py` and `serve/server.py` are **not** in the diff. The new INFO lines
-  ride the server's existing generic key=value INFO ingestion (`serve/server.py:1886-1891`) - no server
-  change, as the report claims.
-- **Tests really exercise the change**: `lock_test` runs the real library against the plan's fake seams and
-  pins the plan's ERR-12 example to the digit (`lock_test.cpp:249-250`) and the ROCm `VmPin`-only rule;
-  `memory_modes_test` runs the real planner over the paul fixtures and pins the verdict (failed pin -> shared
-  + `pin_failed` + the numbers), the loud line's content (incl. **no FORCED**, `memory_modes_test.cpp:170-171`)
-  and the retag-only rule with a free-counter on the fake backend (nothing unpins). The engine's dedicated
-  wiring in `generate.cpp` is GPU-gated and not CPU-unit-testable - correctly listed as the manager's work.
-- **No secrets, no paths outside the repo** in the diff (the scan's only hits are the FIX-REPORT's own prose
-  and a `kv_bytes_per_token` test constant); setup's OS preparation untouched (P11).
-- **Commits**: one per numbered step (`66ea8542b4`, `21f9e856ee`, `855e681e83`, `fcce94edbb`) + the report
-  (`dfc0cf26d2`) + the review (`2e191e4120`) + one per finding (`b9b29c71b8`, `9114bce2a8`, `f60490274b`,
-  `3bece6fc4e`, `8fdc0fce81`) + FIX-REPORT (`c648ac8669`); named-path adds, no Co-Authored-By / Claude-Session
-  / Assisted-by trailer lines.
-
-## Tests run by this review (the plan's three, one at a time, CPU only, `CUDA_VISIBLE_DEVICES=` empty, `TMPDIR` under `scratch/`)
-
-- `lock_test` - rebuilt (`scratch/build`, ninja: no work to do - the tree reflects HEAD), ctest **Passed**,
-  direct run `lock_test: 67 checks OK` (65 pre-F4 + F4's 2).
-- `mem_ledger_test` - rebuilt, ctest **Passed**, direct run `mem_ledger_test: 150 checks OK` (the file is
-  unchanged; the plan names it beside the new tests).
-- `memory_modes_test` - rebuilt (`scratch/build-qfn`), ctest **Passed**, direct run
-  `memory_modes_test: 47 checks OK` (49 pre-F1; the two ForceState/forced-line checks went with the removed
-  API, the verdict block 5 -> 3, the lines block reworked to pin `pin_failed_line` incl. the no-FORCED check).
-
-No test module beyond the plan's three ran. No assertion was weakened and nothing flipped from answering to
-refusing (F1's rework removes checks that pinned removed API - the review names the rework itself).
-
-## GPU tests owed to the manager (none run here - no GPU, no engine build, no `nvidia-smi`)
-
-As listed in REPORT/FIX-REPORT and confirmed not run: the engine's CUDA build (the `strata` target with
-`lock.cpp` + the dedicated wiring) and its ctest under a GPU toolkit; the HIP build (the ROCm arm of
-`engine_lock_ops`, the `VmPin`-only check, the TTM refusal path); the Metal build (the wired-limit arm + the
-P10 note); the Windows build (the `VirtualLock` arm is compile-only, never compiled on this tree); the
-real-mlock load on a box with `LimitMEMLOCK=infinity`; and the CB2 mangonel steps - the FIX-REPORT's reworked
-list (step 2: a failed pin **continues shared**, loudly - no exit 1; step 4: the `force_config` arm is gone),
-which are the right expectations for the UPDATE but should be re-checked once F1's ratification lands.
-
-## Run discipline
-
-Read-only review: no code edited, only `REVIEW-RESULT.md` written (and committed by named path, never
-`git add -A`). No GPU anywhere (no CUDA/HIP test binary, no engine build, no `nvidia-smi`); the three
-plan-named test modules ran, one at a time, CPU only. Stayed inside the worktree (relative paths only; the
-one `../../../` read that resolved outside was refused and not retried). Temp files and logs under
-`scratch/`. No `cd`/`cd ..`, no `git stash`, no `pkill -f`/`pgrep -f`; no sub-agents; no questions asked.
+No GPU anywhere (no CUDA/HIP test binary, no engine build, no `nvidia-smi`); stayed inside the worktree
+(relative paths only); temp files and this review's scratch under `scratch/` (`scratch/dda-spec.md`,
+`scratch/dda-decisions.md`, `scratch/base-generate.cpp`); ran ONLY the plan's three test modules, one at
+a time, CPU only; `serve/qfn_engine.py` and `serve/server.py` never touched (out of the diff); no `cd`,
+no `git stash`, no `pkill -f`/`pgrep -f`; no sub-agents; no questions asked; REVIEW-RESULT.md the only
+file written and committed (named path, never `git add -A`); no code edited; no Co-Authored-By /
+Claude-Session / Assisted-by lines.
