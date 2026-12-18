@@ -807,6 +807,17 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
     add_executable(strata-device src/core/device_main.cpp)
     target_link_libraries(strata-device PRIVATE strata_core)
     set(_strata_device_own ON)
+    set(_strata_device_target strata-device)
+  elseif(SAGUARO_ENABLE_HIP)
+    # Under the top project on HIP the name is taken by the top's older tool (no --list-devices), which lands in
+    # build/; serve's hip_auto_devices runs `strata-device --list-devices` BESIDE the engine (build/qfn/), so this
+    # tree's own tool is built under another target name, same file name, in this binary dir.
+    add_executable(strata-device-qfn src/core/device_main.cpp)
+    target_link_libraries(strata-device-qfn PRIVATE strata_core)
+    set_target_properties(strata-device-qfn PROPERTIES OUTPUT_NAME strata-device
+                          RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set(_strata_device_own ON)
+    set(_strata_device_target strata-device-qfn)
   endif()
 
   add_executable(strata-load src/core/load_main.cpp)
@@ -2120,9 +2131,9 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   #  test below would run that binary under this tree's test name - not registered.)
   if(_strata_device_own)
     if(SAGUARO_ENABLE_CUDA)
-      add_test(NAME cuda_device_selftest COMMAND strata-device --selftest)
+      add_test(NAME cuda_device_selftest COMMAND ${_strata_device_target} --selftest)
     else()
-      add_test(NAME hip_device_selftest COMMAND strata-device --selftest)
+      add_test(NAME hip_device_selftest COMMAND ${_strata_device_target} --selftest)
     endif()
   endif()
 
