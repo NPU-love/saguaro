@@ -12,7 +12,11 @@ cards another run claims or whose clocks move under the measurement:
      when `build/<engine>.clean` - the file the clean build writes after `ninja -t clean` / a fresh dir, holding
      the tree stamp, that any incremental build deletes - is missing, or its stamp is not the checked-out tree's.
      The tree stamp is build-stamp-1310's (D-029, D-037) once that plan merges; until then a git-tree hash
-     placeholder stands in (tree_stamp's TODO names it).
+     placeholder stands in (tree_stamp's TODO names it).  The check binds only the gates that report numbers -
+     GS (the stamp gate itself), G2 (the KL numbers) and G3 (the speed/timing numbers); G0/G1's equality and
+     identity verdicts and G4/GM's behaviour steps run with the check listed as "not a timing gate" in the
+     result JSON, because nothing writes the marker/stamp files yet (build-stamp-1310 in review - do not fake a
+     marker; PLAN gate-run-preflight item 2).
   2. the config (VER-4): a config with Turbo on - the release gate never runs a Turbo config.  (force_config is
      withdrawn - Ken 12-17, p3-force UPDATE 1, D-041: over-allocation is reported, never forced; the gate has no
      force_config handling any more.)  When the caller names the RUNNING engine's /health (gs_checks' health),
@@ -77,6 +81,18 @@ GATE_MODULES = {"G0": G0MOD, "G1": G1MOD, "G2": G2MOD, "G3": G3MOD, "G4": G4MOD}
 PENDING_WHY = {
     "GM": "the GM steps are tools/release_gate.py's until P0 item 3 wires them here",
 }
+
+# The clean-build check binds only the gates that report numbers (PERF-8: a number only from a known build):
+# GS - the stamp gate itself, the check being its purpose - G2 (the KL numbers) and G3 (the speed/timing
+# numbers).  G0/G1 judge byte-equality and greedy identity, and G4/GM's steps are behaviour (a step's exit code
+# is its verdict): those run with the check listed as "not a timing gate" in the result JSON, because nothing
+# writes build/<engine>.clean + <engine>.stamp yet (build-stamp-1310 still in review) and a behaviour gate's
+# verdict is not a number - PLAN gate-run-preflight item 2.  Do not fake a marker to pass the bound gates.
+TIMING_GATES = ("GS", "G2", "G3")
+NOT_A_TIMING_GATE = ("not a timing gate - the clean-build check binds only the gates that report numbers "
+                     "(GS, G2, G3; PERF-8), and nothing writes build/<engine>.clean + <engine>.stamp yet "
+                     "(build-stamp-1310 in review): this gate's verdict is not a number, so it runs "
+                     "without the marker")
 
 # The known card boxes and what each one's cards are (bench/card-138/ports.py's HOSTS, the same facts): the
 # clock-lock check needs the vendor (NVIDIA only - PERF-6) and, when the config names no cards, the card count.
@@ -390,9 +406,15 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
                 checks.append((name, False, f"skipped: the tree stamp cannot be computed, so {name} does not run"))
             return checks, refusals, notes, None
     add("tree stamp", True, tree[:12])
-    why = clean_build_refusal(cfg, build_dir, tree, engine)
-    add("clean build", not why, why or
-        f"{Path(build_dir) / (engine_of(cfg, engine) + '.clean')} present, stamp matches the tree")
+    if gate in TIMING_GATES:
+        why = clean_build_refusal(cfg, build_dir, tree, engine)
+        add("clean build", not why, why or
+            f"{Path(build_dir) / (engine_of(cfg, engine) + '.clean')} present, stamp matches the tree")
+    else:
+        # PLAN gate-run-preflight item 2: the behaviour/identity gates run with the check listed as
+        # "not a timing gate" in the result JSON (nothing writes the marker/stamp files yet - build-stamp-1310
+        # in review; do not fake a marker to pass the bound gates).
+        add("clean build", True, NOT_A_TIMING_GATE)
     why = config_refusal(cfg)
     add("config", not why, why or "no Turbo")
     if health is not None:
