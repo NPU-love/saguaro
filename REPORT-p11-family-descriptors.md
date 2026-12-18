@@ -55,10 +55,20 @@ DFLASH, the QFN vision config).
 **Deleted** (the plan's "six Python fit models ... and their tests"): `tools/qfn_fit.py` (692 lines),
 `tools/qwen4_fit.py` (681), `tools/ik2_fit.py` (544), `tools/ling_fit.py` (479), `tools/hy4_fit.py` (98),
 and their dedicated test modules `tools/test_qfn_fit.py` (58 tests) and `tools/test_ling_fit.py` (14).
-The sixth fit-model-shaped module in the tree is `engines/qfn/strata_control/gpu_fit.py` - Strata's legacy
-control-plane fit (`gpu_roles.py` reads it; its docstring names the old Strata tree's setup.py, not this
-repo's). It is not one of the setup's fit models and deleting it would break the control plane; its removal
-belongs to the A9 strata_control cleanup, not to this item (open question Q1).
+The plan's "six" resolves through its own reading list: ref/ARCH-saguaro.md:332 - the only explicit
+enumeration anywhere - names `tools/mem_vs_ctx.py` as the sixth (with the five `_fit.py` modules), and
+neither it nor the base tree's other fit-named module is a setup fit model. `tools/mem_vs_ctx.py` is kept
+by recorded scope decision (Q1, the re-review's F1): it is not a fit model in function (P124n's
+memory-vs-context CHECK harness - "It builds the CHECK for every engine; it does not fix engines"), the
+setup reads it zero times (deletion would change no setup question or output either way), it is the
+manager's live card tool (its ERNIE 32K-vs-1M check, 324d70a054; `tools/card_tests/ik2_kv_start.sh` tells
+the operator to run it; a documented release check, docs/RELEASE-CHECKS.md:13), and ARCH's deletion sentence
+is tied to A9 2.9 and to "One planner decides for setup, load and `--update`" - the full planner landing is
+P7, and only qfn and qwen4 plan today. The base tree's sixth fit-NAMED module,
+`engines/qfn/strata_control/gpu_fit.py`, is not in ARCH's list: it is Strata's legacy control-plane fit
+(`gpu_roles.py` reads it; its docstring names the old Strata tree's setup.py, not this repo's), and
+deleting it would break the running control plane; its removal belongs to the A9 strata_control cleanup, not
+to this item (Q1).
 
 **Dissolved into the descriptors**: the five fit modules' code moved verbatim into the fit sections of
 `families/qfn.py`, `qwen4.py`, `hy4.py`, `ik2.py`, `ling.py` (each constant diffed against the old module
@@ -142,17 +152,36 @@ against the fake), which is p3-setup-validity's own territory and unchanged here
 
 ## Open questions
 
-- **Q1 - the sixth fit model - CLOSED by decision (the review-fix run; the record is FIX-REPORT.md).** The
-  plan says six; the setup carried five (`tools/*_fit.py`, all dissolved and deleted). The sixth
-  fit-model-shaped module is `engines/qfn/strata_control/gpu_fit.py` (Strata's control-plane fit, read by
-  `gpu_roles.py`). Decision: the plan's "six" does not include it - item 2 scopes itself to the setup's fit
-  models ("keeping the user-visible setup questions and outputs the same"; "their tests" = test_qfn_fit's
-  and test_ling_fit's, both deleted), nothing in the setup reads gpu_fit.py (zero references in saguaro.py
-  and setup.py), and it is the engine tree's control-plane card picker (gpu_roles.py:19 reads it;
-  serve/qfn_engine.py:37 imports gpu_roles for the live server): deleting it here would break the running
-  QFN control plane - plainly outside a setup-descriptor item. Its own test was already pruned earlier
-  (f5ec61040b, engines/qfn/tests/terminal/test_gpu_fit.py); if the A9 strata_control cleanup ever removes
-  the module, it goes together with the gpu_roles.py dependency. Item 2 is done as landed.
+- **Q1 - the plan's "six Python fit models" - CLOSED by decision (the review-fix run, then the re-review-fix
+  run; the records are each run's FIX-REPORT.md, the second written with this amendment).** The plan says
+  "the six Python fit models (qwen4_fit, qfn_fit and the others - find them)"; ref/ARCH-saguaro.md:332 - the
+  only explicit enumeration anywhere - lists "tools/{qfn,hy4,ik2,ling,qwen4}_fit.py, mem_vs_ctx.py". The
+  setup's five fit models are dissolved into the descriptors and deleted, with their dedicated tests
+  (test_qfn_fit's 58, test_ling_fit's 14). Two modules stay, both recorded scope decisions, neither a miss
+  any more:
+  (1) `tools/mem_vs_ctx.py` - ARCH's enumerated sixth, which the first pass missed entirely (the re-review's
+  F1: neither report named it) - is kept. It is not a fit model in function (its docstring: "It builds the
+  CHECK for every engine; it does not fix engines" - P124n's memory-vs-context check harness); the setup
+  reads it zero times (zero Python references repo-wide, grep-verified - deletion changes no setup question
+  or output either way); it is the manager's live card tool (the ERNIE 32K-vs-1M check was added to it "as
+  the manager's card test", 324d70a054 12-01, docs/ERNIE55.md:59; `tools/card_tests/ik2_kv_start.sh:29,260`
+  - a script the manager still runs - tells the operator to run it; a documented release check,
+  docs/RELEASE-CHECKS.md:13,313-314,390; a DIVERGENCE.md:427 gain measurement); and ARCH's deletion sentence
+  is tied to A9 2.9 and to "One planner decides for setup, load and `--update`" - the full planner landing
+  is P7, and only qfn and qwen4 plan today (`ENGINE["planner"]`). The manager may still require its deletion
+  here - then its references (ik2_kv_start.sh:29,260; RELEASE-CHECKS.md:13,313-314,390; ERNIE55.md:59;
+  DIVERGENCE.md:427) go with the module and its CPU test - but deleting the manager's own card tool on the
+  coder's assumption is the riskier error, and item 2's kept-outputs clause is unaffected either way.
+  (2) `engines/qfn/strata_control/gpu_fit.py` - the base tree's sixth fit-NAMED module, which the first
+  fix run's criterion consulted - is not in ARCH's list, and the re-review confirms that decision stands:
+  zero setup references (saguaro.py, setup.py), and it is the engine tree's live control-plane card picker
+  (gpu_roles.py:19 reads it; serve/qfn_engine.py:37 imports gpu_roles for the live server): deleting it
+  here would break the running QFN control plane - plainly outside a setup-descriptor item. Its own test was
+  pruned earlier (f5ec61040b); if the A9 strata_control cleanup ever removes the module, it goes together
+  with the gpu_roles.py dependency. Item 2 is done as landed: every fit model the setup carried is deleted,
+  and the two kept modules are decisions on record with their grounds - the first fix run's "six fit-named
+  modules" criterion was the wrong list (fit-named, not ARCH's enumeration), which is how mem_vs_ctx.py was
+  missed; this record replaces it.
 - **Q2 - the Qwen4 flow's plan check.** `set_up_qwen4` writes its config without an engine `--plan` check
   (today's behavior, pinned by its golden transcript; its tests' fake engine cannot answer `--plan`). The
   seam is ready - the descriptor says `planner: True` and `setup_plan_check` takes the engine's path - but
@@ -192,4 +221,5 @@ against the fake), which is p3-setup-validity's own territory and unchanged here
   test_setup_engine_env,test_setup_find_models,test_setup_hy4,test_setup_ik2,test_setup_intel,
   test_setup_ling,test_setup_memlock,test_setup_qwen4}.py`
 - commits: 49c16c9041 (step 1), 9cf6358d87 (step 2), 76d9ad522d (step 3), this report, the review-fix run's
-  Q1 close (the next commit; its full record is FIX-REPORT.md)
+  Q1 close (493b0214be + 88ffae720f, its full record is FIX-REPORT.md), the re-review-fix run's N7 comment
+  restore (d61d7591ce) and Q1 re-record (the next commit; its full record is FIX-REPORT.md again)
