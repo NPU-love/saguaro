@@ -95,6 +95,12 @@ class Change(NamedTuple):
     value: str
     reason: str
 
+    def short_reason(self) -> str:
+        """The fate in a few words, for --update's one report line per config (saguaro.py's do_update):
+        the reason's first clause - "no home yet", "an override of the tuning default 2", the settings
+        path a move went to."""
+        return self.reason.split(" - ")[0].split(" (")[0]
+
 
 class TuningDefault(NamedTuple):
     """A tuning row value: the one default every row giving the name carries (None when the rows disagree

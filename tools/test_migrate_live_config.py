@@ -215,6 +215,18 @@ class TheRules(unittest.TestCase):
         self.assertEqual([c.key for c in changes], list(env))
         self.assertEqual([c.action for c in changes], ["drop", "keep", "keep", "keep", "keep"])
 
+    def test_the_short_reason_is_the_update_lines_few_words(self):
+        # (saguaro.py's do_update reports each config's fates in one line per kind, from short_reason())
+        cfg, changes = MC.migrate({"env": {"SAGUARO_TUNE_ON": "1", "SAGUARO_TUNE_N": "9",
+                                           "SAGUARO_AMBIG": "1", "SAGUARO_NO_HOME": "1"}}, SYNTH)
+        short = {c.action + c.key: c.short_reason() for c in changes}
+        self.assertEqual(short["dropSAGUARO_TUNE_ON"], "the tuning table already gives it")
+        self.assertEqual(short["keepSAGUARO_TUNE_N"], "an override of the tuning default 2")
+        self.assertEqual(short["keepSAGUARO_AMBIG"], "a tuning name the rows give different defaults")
+        self.assertEqual(short["keepSAGUARO_NO_HOME"], "no home yet")
+        for c in changes:
+            self.assertNotIn("\n", c.short_reason())
+
 
 class TheRealLiveConfig(unittest.TestCase):
     def test_mangonels_config_drops_exactly_the_sm75_rows_own_value(self):
