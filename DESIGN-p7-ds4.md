@@ -29,11 +29,16 @@ the engine's raw-allocation allowlist entry removed; per-model kernel copies on 
 templates; the Windows support level in docs. Deleted at the end of P7 (after the last engine): LegacyDriver,
 SRV StrataEngine, GEN/STOP/WRAP/PAUSE, `include/maya`, every `SAGUARO_*_SLOT_DIR`.
 
-The PERF-3 gate row (ref/SPEC-saguaro.md:231): mangonel 4xT4, DeepSeek-V4.1-Flash-1214 UD-IQ2_XXS + xs2 drafter
-(DRAFT_VRAM 32): decode 20.8 / 13.0 / 8.2 per chat at 1/2/4 conversations; 8K read 299 tok/s (drafting off);
-32K read 470 at 35.2K (drafting off). Marked "re-measure on a clean stamped build" (PERF-8) - the manager owes the
-clean-build baseline before the port's first A/B. ERNIE's row (SPEC:233): mortar 9070 XT, 17.3 solo, 444 8K read,
-746 at 35.2K, drafting off; also "re-measure clean". ERNIE also runs on a 2xP40 split (docs/ERNIE55.md section 6).
+The PERF-3 gate row the P7 row names (ref/SPEC-saguaro.md:231): mangonel 4xT4, DeepSeek-V4.1-Flash-1214 UD-IQ2_XXS +
+xs2 drafter (DRAFT_VRAM 32): decode 20.8 / 13.0 / 8.2 per chat at 1/2/4 conversations; 8K read 299 tok/s (drafting
+off); 32K read 470 at 35.2K (drafting off). Marked "re-measure on a clean stamped build" (PERF-8) - the manager owes
+the clean-build baseline before the port's first A/B. A second DS4 row exists at SPEC:233 (mortar RX 9070 XT,
+drafting off: 17.3 solo / 444 8K / 746 at 35.2K, also "re-measure clean"). ERNIE has no PERF-3 row of its own - it
+rides the ds4 engine (an arch inside src/ds4), so the P7 row's gate set covers it; its parity reference is
+docs/ERNIE55.md section 5 (tools/ds4/ref_ernie55.py: layer 0 to 1e-4 relative, median logits KL 0.008-0.012, every
+path answers the code-word prompt at 16K and 128K) and its field numbers section 6 (RTX 5070 + RX 6700 helper:
+decode 17.3-21.5, prompts 31.6-347 by context; the user-reported 2xP40 box: decode 11.5, prompts 76/63, a 94K read
+at 56.7).
 
 Units are "release-sized" in the calibration sense (ref/PLAN-migration.md:50-54: M = 3-5.5 h, L = 8-9 h, from
 finished-job actuals); each ends at a mergeable, gated state. The prep plan (PLAN-p7-prep-ds4.md:8) allows 3-4
@@ -78,10 +83,12 @@ ReadPipeline, Store, loans). Line numbers are this tree's.
 
 Gates per unit use the P7 row's set: **G2** (KL <= 1.5x base-vs-base floor - DS4 is E1 placement-variant, SPEC:151),
 **G3** (PERF-3 row: DS4 1214 + xs2 - decode 1/2/4 per chat, 8K/32K reads, TTFT under load; clock-locked,
-interleaved, 2 loads per arm; the ERNIE row where ERNIE moves), **GM** (VER-4: 200K + max_context + restores + two
+interleaved, 2 loads per arm; ERNIE rides the same row - it has no PERF-3 row of its own, its references being
+ERNIE55.md section 6's field numbers), **GM** (VER-4: 200K + max_context + restores + two
 long + impossible config + the per-release 1M saved file; DS4 included from P0), **decode during a 32K read**
 (ARCH 18:1145-1149), plus **GS** (stamp/clean) everywhere and **G4** where behaviour moves. Entry condition for
-the whole row: P3 (claims/Broker/conv-KV/loans), P4 (the runtime units), P6 (resolver, Turbo, names.csv) landed -
+the whole row: P3 (claims/Broker/conv-KV/loans/Evictables), P4 (the runtime units), P6 (kernel registry + arch rows
++ names.csv, Turbo) landed -
 the critical path (PLAN-migration.md:342) puts P7 after them; unit U2 cannot start before P3's libraries exist.
 
 ### DS4-U1 (L, 8-9 h) - ledger, planner, NUMA staging: every allocation owned, the plan decides the sizes
@@ -168,8 +175,11 @@ ARCH 3's describe/plan); ERNIE_CHUNKS/ERNIE_HEAD_Q8 become family tuning rows (t
 documented trade, kept as a row); one request at a time today becomes the runtime's admission (it is simply G=1's
 shared step). No memory-mechanism change - E1 is a code move + registration; it can start after U1 and overlap
 U2/U3.
-Gate: GS + G2 (ERNIE is E1 class) + G3 at the ERNIE row (mortar 9070: 17.3 solo / 444 8K / 746 35.2K; the 2xP40
-split case, docs/ERNIE55.md section 6) + GM (the 128K-on-12GB case is ERNIE's own: ERNIE_HEAD_Q8) + G4.
+Gate: GS + G2 (ERNIE is E1 class; its parity reference is ref_ernie55.py's check - layer 0 to 1e-4 relative, median
+logits KL 0.008-0.012, docs/ERNIE55.md section 5) + G3 at the row's gate set (the P7 row names the DS4 1214 + xs2
+row; ERNIE rides the same engine - no separate PERF-3 row exists), with ERNIE55.md section 6's field numbers as
+references (RTX 5070 + RX 6700 helper decode 17.3-21.5; the 2xP40 box decode 11.5, the 94K read at 56.7),
+clock-locked and clean-stamped like every G3 + GM (the 128K-on-12GB case is ERNIE's own: ERNIE_HEAD_Q8) + G4.
 Deletes: the `ernie` branches from the shared DS4 layers (the family files carry them), `SAGUARO_DS4_ERNIE_CHUNKS`,
 `SAGUARO_DS4_ERNIE_HEAD_Q8`, `SAGUARO_DS4_ERNIE_SYNC` (family rows / debug deletion).
 
@@ -182,8 +192,9 @@ dlopen ABI (ernx_api) stays as the lane's driver interface, but no allocation by
 (ERNIE_RX_MIB, 9216 default) becomes planner sizing. If `exec::choose` (P9) has not landed by E2's turn, the lane
 stays a ModelSpec fact and E2 ships the ledger routing only - the dlopen mechanism is kept behind the Residency
 interface (ARCH 6:719-720's rule: switched only where G3 is at least today's).
-Gate: GS + G3 (the helper path's decode; the 2xP40 + AMD-helper case) + GM; the helper library builds in CI
-(HIP, as today).
+Gate: GS + G3 (the helper path's decode: the RX 6700 helper case - 20.4-21.5 vs 17.3-20.4 alone - and the 2xP40
+split's 11.5 decode / 56.7 94K-read references, both clock-locked and clean-stamped) + GM; the helper library builds
+in CI (HIP, as today).
 Deletes: `SAGUARO_DS4_ERNIE_RX/_RX_DEVICE/_RX_MIB` (config/topology facts), `SAGUARO_DS4_HELPER_CHECK/_FAIL`
 (debug), `SAGUARO_DS4_FLOW_HELPER*` (flow's helper shape - with U3's loan work if the flow survives to P9).
 
@@ -318,7 +329,7 @@ calibration knobs join P6 item 4's calibrate driver, the docs lines are rewritte
 | R11 | artifact::Source (piece: pack loading, ds4_packinfo.cpp DSE1): load time only, not decode speed | absent (P8 item 3) | P8 (Ds4Source adapter; no forced repack, S-21) |
 | R12 | The ERNIE_RX helper GPU has NO ARCH 18 row: its dlopen library allocates on a device the main runtime does not drive - today it bypasses MEM-1 entirely | nearest owner: exec::Plan ExpertHome peer (P9) | open question Q2: E2 in P7 (ledger routing behind the ernx_api interface) or deferred to P9; until then the helper's allocations stay off-ledger and are named in the release notes (MEM-1's allowlist entry keeps its phase line) |
 | R13 | 1M context (CTX-4) and exact math (DET-1) are `pending: P7` (spec.lock:16,74): the elastic caches are how DS4/ERNIE reach 1M; the port must not lose them or bend the sums | this port | U2/U4's GM 1M step + G2 at the 1214 row are the pinned verification |
-| R14 | The gate baselines themselves: the DS4 and ERNIE PERF-3 rows are "re-measure on a clean stamped build" (SPEC:231,233; PERF-8) - an A/B against a stale number is void | the clean EP-branch measurement was in flight at round 4 (ARCH 21) | the manager owes the clean-build re-measure before U1's G3 (GPU list in the report) |
+| R14 | The gate baselines themselves: the two DS4 PERF-3 rows (mangonel SPEC:231, mortar SPEC:233) are marked "re-measure on a clean stamped build" (PERF-8) - an A/B against a stale number is void; ERNIE has no PERF-3 row of its own (it rides the ds4 engine), its references being ERNIE55.md section 6's field numbers | the clean EP-branch measurement was in flight at round 4 (ARCH 21) | the manager owes the clean-build re-measure before U1's G3 (GPU list in the report) |
 | R15 | Card time: every gate needs mangonel 4xT4 (DS4's production box) + mortar 9070 (ERNIE's); Paul P40 idle-only for the 2xP40 ERNIE case | - | the report's GPU list; ~20 gate rounds spread over P7 (PLAN-migration.md:336-338) |
 
 ---
@@ -330,6 +341,6 @@ Q2 ERNIE_RX: E2 in P7 or deferred to P9 (R12).
 Q3 conv::Store timing vs U4 (R5).
 Q4 recent_s: re-gate DS4's give-way when P0's p90 lands (R3).
 Q5 the pointer-table A/B inside U2's G3 on T4 if P2.5 says pointer tables (R4).
-Q6 the clean-build re-measure of the DS4/ERNIE rows before U1 (R14).
+Q6 the clean-build re-measure of the DS4 rows (SPEC:231,233) before U1 (R14).
 Q7 the solo-loop removal's gate coverage (SCHED-1/2; U4).
 Q8 the report's tracking status (the plan says untracked; the run brief says commit - house precedent commits).
