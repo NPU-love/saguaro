@@ -833,6 +833,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
                           src/kernels/cuda/sampler.cu
                           src/kernels/cuda/s2_gemv_q8.cu
     src/kernels/cuda/s2_expert_grouped.cu
+    src/kernels/shared_expert_host.cpp   # MU-11: shared_expert.cu's host half, backend-neutral
                           src/kernels/cuda/shared_expert.cu
     src/kernels/gr_host.cpp   # MU-11: gr.cu's host half, backend-neutral
                           src/kernels/cuda/gr.cu

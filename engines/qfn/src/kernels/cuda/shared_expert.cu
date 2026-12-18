@@ -44,7 +44,6 @@ namespace strata::kernels {
 namespace {
 
 constexpr int THREADS = 128;
-bool native_bf16 = false;
 
 // `f32_to_f16` used to live here as a private copy.  Round 198 found it - and the identical one in
 // `quantize_act.cu` - returning a NaN for every FINITE value that overflows fp16 (1e30, 65536, 1e45) instead
@@ -161,9 +160,6 @@ __global__ void moe_combine_kernel(const float* __restrict__ parts, const float*
 
 }  // namespace
 
-void shared_expert_set_native_bf16(bool enabled) { native_bf16 = enabled; }
-bool shared_expert_native_bf16_enabled() { return native_bf16; }
-
 namespace {
 __global__ void scale_rows_kernel(float* __restrict__ out, const float* __restrict__ g, int n) {
     const int t = blockIdx.y;
@@ -277,15 +273,15 @@ void shared_expert_multi(int n_tok, const float* x, const uint16_t* x_bf16, cons
         return;
     }
     static const bool batch = [] { const char* v = std::getenv("SAGUARO_DEC_BATCH"); return v == nullptr || std::atoi(v) != 0; }();
-    if (native_bf16 && batch && n_tok > 1) {   // one gemv for all rows (outputs identical), fused sigmoid+scale
+    if (shared_expert_native_bf16_enabled() && batch && n_tok > 1) {   // one gemv for all rows (outputs identical), fused sigmoid+scale
         bf16_gemv_fp32_mmvf_multi(x, n_embd, gate_inp_bf16, g, 1, n_embd, 1, n_tok, stream);
         launch_sigmoid_scale_rows(out, g, (int) n_embd, n_tok, cs);
-    } else if (native_bf16 && n_tok == 1) {
+    } else if (shared_expert_native_bf16_enabled() && n_tok == 1) {
         bf16_gemv_fp32_mmvf(x, gate_inp_bf16, g, n_embd, 1, stream);
         launch_sigmoid_scale_rows(out, g, (int) n_embd, 1, cs);
     } else {
         for (int t = 0; t < n_tok; ++t) {
-            if (native_bf16) {
+            if (shared_expert_native_bf16_enabled()) {
                 bf16_gemv_fp32_mmvf(x + (size_t) t * n_embd, gate_inp_bf16, g + t, n_embd, 1, stream);
                 native_scalar_sigmoid_kernel<<<1, 1, 0, cs>>>(g + t);
             } else {
@@ -297,14 +293,6 @@ void shared_expert_multi(int n_tok, const float* x, const uint16_t* x_bf16, cons
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) throw std::runtime_error(std::string("shared_expert_multi: ") + cudaGetErrorString(e));
-}
-
-uint64_t shared_expert_scratch_bytes(int64_t n_ff) {
-    // gate (n_ff f32) | up (n_ff f32) | q8_0 (n_ff/32*34) | q8k (n_ff/256*292) | g (1 f32), 16-byte aligned
-    const uint64_t a = ((uint64_t) n_ff * 4 + 15) & ~15ull;
-    const uint64_t q0 = ((uint64_t) (n_ff / 32) * 34 + 15) & ~15ull;
-    const uint64_t qk = ((uint64_t) (n_ff / 256) * 292 + 15) & ~15ull;
-    return a * 2 + q0 + qk + 32;
 }
 
 void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const uint16_t* x_bf16, const SForm& gate_form,
@@ -322,7 +310,7 @@ void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const uint16_t* 
                             stream, nullptr, 0);
         return;
     }
-    const bool use_native = native_bf16;
+    const bool use_native = shared_expert_native_bf16_enabled();
     const bool native_gate = native && native->gate_data && native_mmvq_supported(native->gate_type);
     const bool native_up = native && native->up_data && native_mmvq_supported(native->up_type);
     const bool native_down = native && native->down_data && native_mmvq_supported(native->down_type);
