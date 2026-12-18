@@ -1,173 +1,119 @@
-# REVIEW-RESULT - int-14d (one 1.4 trunk: the six passed phase lines merged into int-p3d)
+# REVIEW-RESULT - mu-5-mac-facts (1.4 P3 item 17, MU-5): arena_budget.h -> runtime/mem/platform/mac_facts.hpp
 
-MERGE-WITH-NITS
+VERDICT: MERGE-WITH-NITS
 
-Read-only review of `git diff 16db01c3afc789de9333b71beee67760b140a1d2..HEAD` (201 files, +42353/-4055:
-the six plan merges as separate merge commits off base `16db01c3af` (int-p3d), the two integration
-fixes `e9e97cd4cb` + `18c0355005`, and the report `9c3dbe3a49`) against PLAN-int-14d.md and
-REPORT-int-14d.md. Load-bearing claims re-verified in this worktree, not taken on the report's word:
-the merge chain and branch tips, the force_config withdrawal end to end, the engine known-set, both
-generated files against their tools, the server.py errors migration, the qfn_engine.py pump port,
-generate.cpp's qualifications, the overlay's feature-OFF gate, the run logs, and a CPU-only test
-pass (commands and scratch/ below). No GPU, no engine, no `nvidia-smi`; the GPU list is the report's
-section 6, owed to the manager.
+Reviewed `git diff dc22ce06f7880da28aa3752859bd76b80ba3e1f0..HEAD` (base int-14d) on branch
+`saguaro/q1-mu-5-mac-facts`: 5 commits (`3c5b725099`, `f86c761404`, `5c38584f59`, `2025360814`, `417dc63385` = the
+report), 11 files + the report, against PLAN-mu-5-mac-facts.md and REPORT-mu-5-mac-facts.md. Read-only review: no
+code edited; the only file written is this one.
 
-## What the diff is
+## 1. What the reviewer ran and verified (CPU only, one test module, one at a time)
 
-Six phase lines merged onto int-p3d in the plan's order, each a merge commit, then two integration
-fixes the final serve + tools suites turned up (the house pattern). The plan's one design choice -
-force_config - is settled the other way from its tiebreaker and listed (finding 1). The base's own
-behaviour is otherwise kept: the merges keep both sides where two lines edited one file, and the two
-fixes realign pins and regenerate two generated files (never hand-edit).
+| check | how | result |
+|---|---|---|
+| the plan's named unit test | `ctest --test-dir scratch/build -R "^mac_facts_test$" --output-on-failure` (test #10) + the binary directly (`scratch/review/ctest_run.log`) | 1/1 passed; "all passed", rc 0; 62 `check(...)` calls (63 hits minus the definition) |
+| the build behind the test | `ninja -C scratch/build -n` at HEAD; `scratch/build_full.log` | "no work to do" (build current with HEAD); the log ends 226/226, 0 "warning", 0 "error"/"FAILED" |
+| body identity of the move | `diff` of the base's `engines/qfn/metal/src/engine/arena_budget.h` vs `runtime/mem/platform/mac_facts.hpp` (re-done by the reviewer, not trusted from the report) | identical except the file's header comment, the namespace line (`strata::metal_engine` -> `saguaro::mem`) and the missing trailing newline (nit 1) |
+| test identity | `diff` of the base's `engines/qfn/metal/tests/arena_budget_test.cpp` vs `runtime/mem/tests/mac_facts_test.cpp` | identical except the header comment, the include line, the `using` line - the 62 checks byte-identical; nothing weakened |
+| git sees both as renames | `git diff --name-status -M` | R094 (header), R097 (test) - the move is what it claims |
+| no env knob added/moved | `git diff` grep for `^+.*getenv` / `^-.*getenv` over the range | 0 / 0; `config/env_reads_allow.txt` untouched and still accurate (its metal rows are in files whose getenv lines did not move) |
+| no sampler left in window.cpp | grep for `task_info` / `host_statistics64` / `memorystatus` / `HOST_VM_INFO64` | only comments; the kept `hw.memsize` / `vm.vm_page_filecache_min` reads are the ones REPORT section 5.2 says stay (MU-2/MU-3 rework them) |
+| no stale include of the old header | `git grep 'include.*arena_budget'` | none; the three consumers include `platform/mac_facts.hpp` (window.cpp:18, stream.cpp:6, generate.cpp:78) |
+| include-path rewiring sound | read `engines/qfn/metal/CMakeLists.txt` | `strata_metal_kernels` gains `runtime/mem` (:160-161); the `strata` target's `src/engine` entry (:184) was used only by generate.cpp's old `arena_budget.h` include - generate.cpp's and evict_conversations.cpp's other includes resolve via the existing entries; `"strata/platform/mac_memory.hpp"` reaches window.cpp through `strata_metal_host`/`mtl_rt`'s PUBLIC `engines/qfn/include` export; no `src/platform` dir can shadow `platform/mac_facts.hpp` |
+| workflow yaml | `yaml.safe_load` (documented venv python) + step list | parses; qfn-metal's steps are checkout x2, metal-cpp cache + download, configure, build, `--help` - the dead `arena_budget_test` step is out, no other job touched |
+| generated files | `git diff --name-status` | `serve/qfn_engine.py` and `engines/qfn/serve` 0-line diff; no extract tool owed |
+| commits | `git log` over the range | one commit per numbered step + the report; plain messages; 0 Co-Authored-By / Claude / Assisted-by lines; branch has no upstream (no push) |
+| worktree containment | `git status`, the diff body | clean tree; scratch/ is git-ignored and holds every log; no path outside the repo and no secret in the diff (the only `/tmp`//`/opt`//`/data` strings are the report's own prose about the rules it honoured) |
 
-## Plan conformance
+Not re-run (and why): the full ctest suite and the engines/qfn sub-build - the brief runs only the plan-named test
+module; the Metal TUs - macOS-only, cannot build here (the coder's `-fsyntax-only` parses of generate.cpp both shapes
+and the three mac_memory.hpp consumers are in `scratch/mu5/`, logs zero bytes = zero output; the stub
+`scratch/mu5/stub/sys/sysctl.h` is a sane Linux stand-in for the parse).
 
-Every numbered item the PLAN requires, each done (commit) or not. The six merges are the plan's
-numbered items; the binding clauses after them are listed too.
+## 2. Behaviour-preservation analysis (the review brief's correctness checks)
 
-| # | Plan item | Status | Where |
-|---|-----------|--------|-------|
-| 1 | Merge saguaro/q1-int-p5b (engine client, ranks, legacy driver, line protocol dropped) | done - `bba831f55a` | second parent `0befbe9e0d` = the branch tip; 10 conflicts kept both sides |
-| 2 | Merge saguaro/q1-int-p6b (kernel registry, exact verify) | done - `48b03c711c` | second parent `2197634ac4` = tip; metal/CMakeLists adjacency + REVIEW-RESULT |
-| 3 | Merge saguaro/q1-int-p9a (exec::choose, exec::Comm, comm_bench) | done - `523f4d71b2` | second parent `7846862b1a` = tip; CMakeLists both library sets |
-| 4 | Merge saguaro/q1-int-p11a (server split A + B) | done - `505e446c25` | second parent `8355faf279` = tip; server.py import union |
-| 5 | Merge saguaro/q1-p4-unit-4 (units 1-4 out of QFN main()) | done - `659b823289` | second parent `e21c0c1adb` = tip; generate.cpp 5 hunks + CMakeLists link union |
-| 6 | Merge saguaro/q1-ninja-tq-cuh-dup (build fix) | done - `27eaab4b99` | second parent `f918ad4fae` = tip; the overlay fix auto-merged, verified at the file |
-| - | Each a separate merge commit, in the plan's order | done | first-parent chain off `16db01c3af`; six two-parent merge commits, order verified |
-| - | Conflicts kept both sides; a design choice takes the later phase's side and is listed | done, with the one listed deviation (finding 1) | force_config kept the base's withdrawal, not p5b's side; listed at report 3.1 + open question 1 |
-| - | After each merge: build + ctest | done | scratch/ctest-m1..m6.log: 101/101, 101/101, 105/105, 105/105, 105/105, 105/105 |
-| - | After the last: serve + tools suites | done | serve run2 2367 OK/24 skip; tools run2 3449, 5F+2E = the documented set (below) |
-| - | The two Real* serve tests re-run alone if they are the only failures | done - clause unexercised as a failure; run alone on the final tree 2 OK (3.28 s), re-verified here | serve.test_load_crash.RealCrash + serve.test_starting.RealStart |
-| - | REPORT-int-14d.md untracked | done per the run brief (committed), disclosed | report open question 6; the run brief's "commit it" over the plan's note, int-p3d precedent |
+- **The arithmetic**: body-identical (verified above), so every reachable case is unchanged; the 62 checks pin the
+  rule on the sizes of the Macs it was measured on.
+- **`mem_pressure()`** (window.cpp:3322-3341): the old failure path mapped a failed level read to normal (`v=1` -> 0)
+  and the new one too (`mac_pressure_state`'s level 0 -> 0); `pct` is -1 unreadable both ways. One disclosed edge:
+  a successful sysctl returning a negative pct (not a real memorystatus_level value) would have kept its value before
+  and maps to -1 now - unreachable in practice, disclosed (REPORT section 5.4). The 0.5 s cadence, the
+  `SAGUARO_METAL_PRESSURE=0` gate and the 0/1/2 mapping are untouched.
+- **`stream_arena`'s `avail_now` lambda** (window.cpp:1556-1565): the host_statistics64-failure fallback
+  (`phys - allocated`) kept; the five counts and the page-size multiply are the same (the `vm_statistics64` fields
+  are 64-bit, so `(double) vp.free * pg` is the old `vs.free_count * pg`); `host_page_size()` returns the same value
+  the `vm_page_size` global carried.
+- **`mac_avail_now()`** (window.cpp:3312-3317): same composition, failure still returns 0.
+- **`proc_mem()`** (window.cpp:1524-1531): `mac_process_memory` maps `resident_size`/`phys_footprint` identically and
+  returns false on failure -> 0/0 as before; the extra `getrusage` is disclosed and ignored by the caller.
+- **`mac_memory_pressure()`** (mac_memory.hpp:125): the delegation returns the same raw level (0 unknown); its one
+  consumer (conversation_memory.cpp:292, `>= 2`) is unaffected. The extra pct sysctl read per call is disclosed
+  (REPORT section 5.4).
+- **Feature OFF**: there is no runtime switch; the concern is the non-Metal build. On Linux the only touched code is
+  the additive ctest seat (CMakeLists.txt:437-444) and `mac_memory.hpp`'s new readers, whose Linux arms return
+  false/`{}`; generate.cpp's changed block sits inside `#if defined(SAGUARO_GPU_METAL)` (generate.cpp:76-79). The
+  top-level build at HEAD is current and green (226/226, zero warnings) - the Linux side is byte-for-byte as before
+  apart from the added test.
+- **Locks / threads / stdout**: the diff adds no lock, no thread and no output statement; `mem_pressure`'s statics
+  and the give/grow `fprintf` lines are pre-existing and unchanged (only qualifications moved around them), so no
+  new interleaving or nested-acquire surface exists.
+- **SPEC MEM-14** (the arena rule's behaviour) is preserved by construction (body-identical move + pinned checks +
+  mechanical call sites); **CFG-2**: no getenv added or moved; **BLD-1**: the two CMakeLists re-track the header's
+  new home (the Mac half of that tracking is pending the Mac build - section 4).
 
-No item is un-done. The two notes above (the force_config side, the report's tracking) are disclosed
-deviations with house precedent, not skipped work; neither is a test turned from answered to
-refused, and no assertion is weakened (the pin changes in the two fixes are extensions or the
-stronger form - verified below).
+## 3. Plan conformance
 
-## Findings
+The plan names ref/DESIGN-metal-unify.md (MU-5 row + 3.1), ref/PLAN-migration.md P3 item 17 and
+ref/DECISIONS-ken-metal-unify.md; item 17's text is the binding requirement set (move / pure + Linux-tested /
+deduplicate / delete the W:3311-3340 copies), plus the plan's own sentences (mechanical call sites + the REPORT
+says what the Mac build must check; no SAGUARO_* env knobs; the report file; named paths, plain commits, no
+attribution, no push). No PLAN-UPDATE or RCA is named. Every item:
 
-### Blocking
+| # | required item | status |
+|---|---|---|
+| 1 | arena budget arithmetic moved from `engines/qfn/metal/src/engine/arena_budget.h` into `runtime/mem/platform/mac_facts.hpp`, pure functions over plain inputs | done (`3c5b725099`; reviewer re-verified body identity by diff; pure: no Metal/Apple APIs, no env reads, no I/O in the header). Note: the plan's "(RAM, wired limit, footprint, pressure level)" parenthetical - the old header had no wired-limit field (the wired limit is planner.hpp's `MetalFacts` `wired_limit_bytes`, read by `probe_metal_facts` beside the moved `arena_keep`, generate.cpp:3354-3367); the coder treated the arithmetic + its 62 pinned checks as the contract and disclosed the reading (REPORT section 5.3). Reviewer agrees: adding a field would break the body-identity the move is judged on |
+| 2 | unit-tested on Linux in ctest | done (`3c5b725099`: the test moved with the policy, `runtime/mem/tests/mac_facts_test.cpp`, seat at `CMakeLists.txt:441-444`; reviewer ran it: 1/1, 62 checks green). DESIGN 3.1's "runs on Linux CI" is a repo-wide aspiration: no workflow configures the top-level project with `MAYA_BUILD_TESTS=ON` yet (gpuless-ci.md:26's own note, its open item 4; REPORT section 5.5) - a pre-existing gap for every top-level test, not specific to this job |
+| 3 | Mac samplers deduplicated with `mac_memory.hpp` | done (`5c38584f59`: `mac_vm_pages` + `mac_pressure_state` added, `mac_memory_pressure` delegates; window.cpp composes them; reviewer grep-verified no sampler shape left in window.cpp) |
+| 4 | the duplicated copies the plan names deleted (W:3311-3340, found by content) | done (`5c38584f59`: the base window.cpp:3311-3340 region held exactly the two raw sampler bodies - the `host_statistics64` reader and the two `sysctlbyname` reads; both raw bodies are gone, the reads now exist once in mac_memory.hpp. What remains is `mac_avail_now()` / `mem_pressure()` as thin composition + cadence wrappers (REPORT section 5.1) - not copies: they carry no sampler code. Reviewer accepts the reading; the stricter "functions themselves gone" follow-up is the coder's open question 1 for the manager) |
+| 5 | the Metal code calls the new header; call sites kept mechanical; the REPORT says what the Mac build must check | done (`f86c761404`: window.cpp / stream.cpp / generate.cpp's metal block qualified `saguaro::mem::`, the two CMakeLists include entries re-pointed, the old header `git rm`'d; REPORT section 3 lists the five Mac-build checks) |
+| 6 | no SAGUARO_* env knobs | done (reviewer: 0 getenv lines added or removed over the range; the callers' existing reads are untouched where they were) |
+| 7 | REPORT-mu-5-mac-facts.md | done (`417dc63385`; contents match the commits - file list, step boundaries, test results all verified against the tree) |
+| 8 | named paths, plain commit messages, no attribution lines, no push | done (5 commits verified: one per step + the report; `git add` of named paths only; 0 attribution lines; no upstream on the branch) |
 
-None. Every merge landed with both sides kept where the plan says, the one design choice is the
-disclosed force_config item (finding 1), no test was weakened, the generated files match their tools,
-and the CPU-only tests pass (the runs I did and the run logs I checked).
+No test was changed from "answered" to "refused/fails"; no assertion weakened (the moved test is byte-identical).
 
-### 1. force_config - the plan's tiebreaker settled the other way, disclosed (the manager confirms)
+## 4. Findings by severity
 
-The plan's tiebreaker: "if a conflict needs a design choice, take the later phase's side and list
-it." For force_config the coder took the BASE's side (withdrawal) instead of p5b's (live key), and
-listed it (report 3.1, open question 1). This is the one place the resolution departs from the
-tiebreaker's letter. I judge it correct, not a skip:
+**Correctness bugs**: none found. The move is body-identical, the rewiring is mechanical, and every behaviour note
+in the report (pressure-failure mapping, page size, the extra sysctl, the getrusage) checks out against the code.
 
-- The plan's PRIMARY rule in the same clause is "Do not change behaviour while resolving." p5b's
-  side would restore a key the base withdrew (D-041, Ken 12-17 18:16 - four hours AFTER p5b's tip
-  `0befbe9e0d` at 14:18), actively undoing the base's current behaviour. The tiebreaker exists for
-  phase-vs-phase evolution, not to discard a human decision newer than every phase.
-- p5b carries zero functional dependency on the key: serve/server.py and engines/qfn's
-  settings_file.hpp have no force_config read on either side; only the schema/test layer named it.
-- The withdrawal is consistent end to end in the merged tree - I verified each leg:
-  tools/settings_schema.py:70 `REMOVED_KEYS = {"force_config"}`; the schema loads 48 top-level
-  entries with force_config out (load_schema); validate ignores it, resolve drops it,
-  removed_keys_found names it (tools/test_settings_schema.py:335-342, 413-416); the engine warns once
-  and ignores it (engines/qfn/include/strata/core/settings_file.hpp:128); kSettingsKeys excludes it
-  (settings_file.hpp:58-71, set-checked against the schema below); docs/SETTINGS.md renders no row;
-  cfg7's MECHANISM_SEEDS excludes it (tools/test_cfg7_completeness.py:431). The 45 test_settings_schema
-  tests and the 14 test_settings_load tests (including the withdrawal pin) pass here.
+**Nits (non-blocking)**:
 
-Not FIX-FIRST: this is a resolved, listed design choice, not a required item left undone or a test
-turned refused. But it IS the one thing the manager should confirm - report open question 1 asks
-exactly this, and "say the word and the key comes back with p5b's side" is the coder's own offer.
-Verdict stands at MERGE-WITH-NITS on the reasoning above; if the manager prefers the tiebreaker's
-letter over the primary rule, this is the single item to revisit.
+1. `runtime/mem/platform/mac_facts.hpp:218` - the file ends without a trailing newline ("\ No newline at end of
+   file"); the base header had one. Cosmetic.
+2. Stale line references carried into updated text (pre-existing at the base, not introduced): `.github/workflows/
+   macos.yml:179`'s comment cites `engines/qfn/metal/CMakeLists.txt:67-70` for runtime_hello's ctest entry - the
+   `add_test` is at `engines/qfn/metal/CMakeLists.txt:88`; `docs/design/arch14/gpuless-ci.md:154` keeps
+   `:43-49`/`:69-70` for the same file (the glob is at :54-60, the `add_test` at :88). Both were already off before
+   this change; a drive-by fix would be welcome but is not this job's.
 
-### 2. Nits / observations (non-blocking)
+**For the manager (disclosed by the coder, judged consistent with the plan - not FIX-FIRST)**:
 
-- N1 (report wording, substance correct): the docs/SETTINGS.md regeneration is described as "the
-  force_config row out, the one diff" (report 4.2, commit `18c0355005`), but the diff also ADDS the
-  `oom_priority` row (docs/SETTINGS.md). That addition is correct - oom_priority is a live key in the
-  merged schema (p3-foreign-pressure) that the p6-lineage-generated doc never carried - and the
-  regenerated file matches the schema (`gen_settings_doc.py --check` rc 0, verified here). The
-  description is just incomplete about the second row.
-- N2 (report figure, point-in-time accurate): report section 2 records "17 tests OK" for
-  tools/test_gen_tuning_table.py at merge 1. Verified: the file carries 17 test defs at `16db01c3af`,
-  `0befbe9e0d` and `bba831f55a`; it grows to 27 at merge 2 (`48b03c711c`) via p6-arch-rows' own
-  auto-merged content (commit `3cf2f925a5`, "gains 10 tests ... 27/27 pass"). The "17" was correct
-  when written; 27 tests pass here.
-- N3 (spec.lock, the merged branch's own mapping): the diff moves spec.lock's PLAT-3 from `pending:
-  P2` to the three p9a test files (choose_test.cpp, comm_test.cpp, fake_test.cpp). That is the p9a
-  branch's own rule-to-test mapping, merged clean and passed on its own line - not a change the merge
-  resolution made. Noted so the manager is not surprised by it; no action.
-- N4 (test_repo_tidy's 14 tracked records): the tools run-2 failure set includes
-  test_repo_tidy.test_no_task_files_tracked, which flags the 14 tracked task records the merged
-  branches carry (report open question 2). The house pattern has been to leave branch records tracked
-  for review; the manager's call. Not this merge's defect.
+- The two interpretations above (rows 1 and 4 of the conformance table): the wired-limit parenthetical and the
+  kept composition wrappers. If Ken reads either strictly, the follow-ups are mechanical.
+- No CI lane runs the top-level ctest yet, so `mac_facts_test` runs wherever the suite is run manually (green here,
+  1/1) but not in CI - gpuless-ci.md's open item 4, pre-existing.
+- `mac_memory_pressure()` now reads both pressure sysctls per call (the discarded pct); negligible at its call
+  frequency (REPORT section 5.4).
 
-## Verification I ran (CPU-only; logs under scratch/)
+**GPU / Mac work left to the manager (none run in this review - no GPU, no engine, no `nvidia-smi`; the CUDA
+toolkit headers appear only in the coder's `-fsyntax-only` parses)**:
 
-- Merge chain: `git log --first-parent 16db01c3af..HEAD` shows the six merge commits in the plan's
-  order; each merge's second parent equals the named branch tip (`git rev-parse` for all six match:
-  p5b `0befbe9e0d`, p6b `2197634ac4`, p9a `7846862b1a`, p11a `8355faf279`, p4-unit-4 `e21c0c1adb`,
-  ninja-tq-cuh-dup `f918ad4fae`).
-- Engine known-set (fix 4.1): kSettingsKeys (settings_file.hpp:58-71) is set-equal to the schema's
-  48 top-level entries AND in settings.toml's `[settings.*]` file order (scripted check, exact). The
-  drift pin serve/test_settings_load.py:140 passes (14 tests OK here). settings_file.hpp compiles
-  clean under `g++ -std=c++20 -Wall -Wextra -fsyntax-only` (zero warnings).
-- generate.cpp (merge 5): `g++ -std=c++20 -fsyntax-only` over the metal_compat stub gate
-  (CUDART_VERSION 12060, STRATA_VERSION set) is rc 0, zero output - the strata::turbo / strata::sched
-  qualifications and the kept rank lines resolve (generate.cpp:17278, :7550-7551, :17499, :22389).
-- Generated files: `tools/gen_settings_doc.py --check` rc 0 (docs/SETTINGS.md matches the schema);
-  `tools/check_env_ban.py` rc 0 ("3118 reads, all in the allowlist (2266 pairs)"); the p4 moves' four
-  env reads are listed under their new paths (config/env_reads_allow.txt:884-887) and match the
-  getenv sites (group_policy.cpp:24-26, registry.cpp:24-25); the three stale generate.cpp entries are
-  dropped.
-- server.py errors migration (3.2): error_body is gone (one comment at :981); WaitExpired's
-  `code = "wait_expired"` (server.py:956) rides errors.from_exception's `.code` through `_BY_CODE` to
-  WAIT_EXPIRED / ERR-10 / 503 (errors.py:68, :125-135); the three WaitExpired handlers
-  (server.py:10352, :10888, :10989) keep ERR-10, the anthropic SSE keeps its own wire shape.
-  check_request carries both max_wait_s (:4613-4630) and rank (:4632-4647); both header methods
-  (:10536, :10544) and both /metrics row families present. Import union at :86-87 (admin, auth,
-  errors, expert_counters, ranks, vision_scale, gpu_map.nvml_pids) resolves - the serve suite imports
-  server.py clean.
-- qfn_engine.py pump port (3.3): _pause_line is BYTE-IDENTICAL to the base's (diffed); the pause
-  dispatch is ported into _pump_dispatch (:1454, PAUSE_LINES branch :1538, BT/BDONE-BRE/BRE pops,
-  BRA's pause_waiting pop); SLOT_LINES carries all eight lines (:714). heartbeat_due
-  (engine_client.py:333-338, HEARTBEAT_S 10.0) is behaviour-identical to the base's inline
-  `time.monotonic() - beat >= 10.0` (base :2140). The pump is the single reader thread's dispatch
-  (read_lines, engine_client.py:188); the pause dicts are single-writer with a defensive
-  retry-on-RuntimeError read (pause_view) - no new lock, no nested acquire.
-- Feature-OFF gate: the tq overlay runs only under `SAGUARO_MMQ_TQ_OVERLAY AND (CUDA OR HIP)`
-  (engines/qfn/CMakeLists.txt:2738); the CPU-only tree never enters it, so the feature-OFF path is
-  byte-unchanged. The fix itself is the one `_tq` collapse (strata_ggml_tq_overlay.cmake:29).
-- Secrets / paths: scanned every added line - no key/secret patterns (the api_key/bearer hits are the
-  config field, its docs and the auth code; "sag-key" is a test fixture). The only absolute paths are
-  the documented venv python, the repo's own /tmp/gpu-status card-box CLAIM convention
-  (release_gate.py:218), and the manager's MANAGER-COMPILE-CHECK.md note. No stray path.
-- Tests I ran here (one at a time, CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch): serve.test_settings_load
-  14 OK; the two Real* serve tests 2 OK (3.28 s); tools.test_settings_schema 45 OK;
-  tools.test_cfg7_completeness 15 OK; tools.test_gen_settings_doc 17 OK; tools.test_check_env_ban
-  11 OK; tools.test_gen_tuning_table 27 OK.
-- Run logs I checked against the report: baseline ctest 99/99 (the 11 "Not Run" in the first base run
-  are the EXCLUDE_FROM_ALL targets before the by-name build - disclosed); per-merge ctest 101/101,
-  101/101, 105/105, 105/105, 105/105, 105/105; final 105/105. Serve run1 2367/1F (the 4.1 gap,
-  test_engine_known_keys_pin_the_schema) / run2 2367 OK/24 skip. Tools run1 3449/13F+2E / run2
-  3449/5F+2E = 3409 ok, the documented set one for one (glm_oracle+shards ref/ importers, api_doc,
-  rename_upstream x2, repo_tidy's 14 records, the setup_ling ZFS-mtime flake - 0-line diff vs base).
-  The "FAIL: the on arm's mean KL" line in the tools log is a ds4_w4a8_kl stdout diagnostic, not a
-  unittest failure header (the run-2 count is 5F+2E).
+- On a Mac (macos.yml's qfn-metal job on the next push, or the manager's Mac): the `engines/qfn/metal` configure +
+  build - the include-path rewiring is the real test of this change (REPORT section 3.1); `saguaro-qfn --help`;
+  `runtime_hello`; then the parity herd on Mac hardware.
+- The arena-regrow / pressure scenario on the M2 Max - MU-2's acceptance card, after MU-2 lands (REPORT section 4).
+- The usual manager rounds untouched by this job: the V100 parity round (CONTRIBUTING.md), the engines/qfn GPU
+  suite, the top-level ctest GPU block.
 
-## Rules checked
-
-Rules checked: none touched. This is an integration/merge review; no SPEC rule's behaviour changed.
-(plans/arch-next/SPEC-saguaro.md is not in this worktree; the only rule-shaped change in the diff is
-spec.lock's PLAT-3 line, the p9a branch's own rule-to-test mapping - finding N3.)
-
-## GPU work owed to the manager (none run here)
-
-Carried from report section 6, unchanged by this review: the merged tree's CUDA + HIP gfx906 builds
-(the engine TUs - generate.cpp, the p5-ranks transport, the p4 moves, binding_selftest.cpp, fix 4.1's
-header - are host-compiler/unit-verified only here, generate.cpp not being in the CPU-only build);
-the top-level Ninja + `ninja -n saguaro-qfn` over the real tree (third_party/llama.cpp absent); the
-engine's CPU-only test seats on an engine build (settings_file_test, group_policy/registry/
-draft_glue/batch_groups, window_plan); and the card-side items the branch reports carry (rank
-behaviour under load, wire-3 pause frames end to end, the p3-pause-engine CB2 items).
+Rules checked: MEM-14 (the Metal arena rule - behaviour preserved: body-identical move, 62 pinned checks, mechanical call sites), CFG-2 (no getenv added or moved; env_reads_allow.txt owes no regeneration), BLD-1 (the header's source dependencies re-tracked in both CMakeLists; the Linux build green at HEAD, the Mac half pending the Mac build), VER-6 (this review's own process rule: the conformance table and the rules-checked line above).
