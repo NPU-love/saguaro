@@ -97,7 +97,9 @@ class SpotValues(unittest.TestCase):
         self.section = G.render()
 
     def test_the_seeded_defaults_render(self):
-        self.assertIn("| `force_config` | bool | `false` |", self.section)
+        # force_config is withdrawn (Ken 12-17, p3-force UPDATE 1, D-041): the key is gone from the
+        # schema, no row renders for it - the pin is the absence
+        self.assertNotIn("force_config", self.section)
         self.assertIn("| `gpus` | array of int | `[0]` |", self.section)
         self.assertIn("| `max_context` | int | `32768` |", self.section)
         self.assertIn("| `full_context_conversations` | int | `parallel` |", self.section)

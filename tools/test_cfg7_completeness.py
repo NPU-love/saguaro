@@ -348,6 +348,9 @@ KEY_PINS = {
         "load_by_name": K("load_by_name"),
         "log": X(DESC),
         "loop_guard": K("loop_guard"),
+        "max_pixels": X("the vision reader's pixel budget (P3 item 10, MEM-13): the config's explicit "
+                        "max_pixels, else its max_tokens on the tower's grid - the reader's own bound, "
+                        "the vision table does not name it"),
         "max_tokens": K("vision.max_tokens"),
         "min_tokens": K("vision.min_tokens"),
         "mmproj": K("vision.mmproj"),
@@ -363,6 +366,9 @@ KEY_PINS = {
         "reasoning_budget_tokens": K("thinking_budget"),
         "reasoning_effort": K("reasoning_effort"),
         "sampling": K("sampling"),
+        "settings": X("the settings block itself - the mechanism's entry (qfn_settings_args validates and "
+                      "resolves the block before the engine spawns; the block's name is the schema's "
+                      "container, not an entry)"),
         "slot_save_path": K("slot_save_path"),
         "thinking_budget": K("thinking_budget"),
         "threads": K("vision.threads"),
@@ -414,10 +420,15 @@ KEY_PINS = {
     },
 }
 
-# The p2a seeds: the keys P3-P5 needed, read by no entry point yet - the settings mechanism itself
-# (settings_schema.validate / resolve) reads and provides them, the consumption is P3's (the stop is the
-# caller's).  They are the only entries the reverse direction accepts without a read of name or old form.
-MECHANISM_SEEDS = {"force_config", "memory_mode", "ram_cap_mib", "vram_cap_mib",
+# The p2a seeds as they stand after the int-14d merges (test_settings_schema.py's SEED_KEYS, which the
+# test below pins this against): the keys P3-P5 needed - the settings mechanism itself (settings_schema.validate /
+# resolve) reads and provides them, the consumption is the engine's and P3's.  force_config is out - withdrawn
+# (Ken 12-17, p3-force UPDATE 1, D-041: REMOVED_KEYS, warned about and ignored, never known); oom_priority is in
+# (p3-foreign-pressure item B: the engine's reader takes it at load, settings_file.hpp, and generate.cpp applies
+# its posture) - the same engine-read family as the others; the pin table scans the Python entry points only, so
+# the engine's reads ride with the seeds.  They are the only entries the reverse direction accepts without a
+# read of name or old form.
+MECHANISM_SEEDS = {"memory_mode", "oom_priority", "ram_cap_mib", "vram_cap_mib",
                    "full_context_conversations", "ignore_machine_profile", "turbo"}
 
 
