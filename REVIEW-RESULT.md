@@ -1,173 +1,175 @@
-# REVIEW-RESULT - int-14d (one 1.4 trunk: the six passed phase lines merged into int-p3d)
+# REVIEW-RESULT - mu-4-fake-unified (1.4 P3 item 16: gpu::fake unified device)
 
 MERGE-WITH-NITS
 
-Read-only review of `git diff 16db01c3afc789de9333b71beee67760b140a1d2..HEAD` (201 files, +42353/-4055:
-the six plan merges as separate merge commits off base `16db01c3af` (int-p3d), the two integration
-fixes `e9e97cd4cb` + `18c0355005`, and the report `9c3dbe3a49`) against PLAN-int-14d.md and
-REPORT-int-14d.md. Load-bearing claims re-verified in this worktree, not taken on the report's word:
-the merge chain and branch tips, the force_config withdrawal end to end, the engine known-set, both
-generated files against their tools, the server.py errors migration, the qfn_engine.py pump port,
-generate.cpp's qualifications, the overlay's feature-OFF gate, the run logs, and a CPU-only test
-pass (commands and scratch/ below). No GPU, no engine, no `nvidia-smi`; the GPU list is the report's
-section 6, owed to the manager.
+Read-only review of `git diff dc22ce06f7880da28aa3752859bd76b80ba3e1f0..HEAD` (three linear commits -
+`418e39d95a` step 1, `4298701101` step 2, `5c6d2a3bf8` the report; 6 files, +585/-14) against
+PLAN-mu-4-fake-unified.md and REPORT-mu-4-fake-unified.md. Load-bearing claims re-verified in this
+worktree, not taken on the report's word: the per-commit file stats, the capacity-rule equality against
+planner.hpp term for term, the Ledger/backend path the test claims to run, every guard on the discrete
+path, the report's exclude/-f disclosure, the window.cpp citation, and a CPU-only re-run of both test
+modules (logs under scratch/). No GPU, no engine, no nvidia-smi, no CUDA/HIP build; the GPU list is
+"none owed" with the reason (below).
 
 ## What the diff is
 
-Six phase lines merged onto int-p3d in the plan's order, each a merge commit, then two integration
-fixes the final serve + tools suites turned up (the house pattern). The plan's one design choice -
-force_config - is settled the other way from its tiebreaker and listed (finding 1). The base's own
-behaviour is otherwise kept: the merges keep both sides where two lines edited one file, and the two
-fixes realign pins and regenerate two generated files (never hand-edit).
+`gpu::fake` gains a unified-memory mode: `Config::unified` + `Config::unified_facts` (a `UnifiedFacts`
+mirroring the planner's `MetalFacts` field for field) and three figures (`is_unified()`,
+`unified_capacity()`, `unified_used_bytes()`). In the mode the device's bytes (`malloc_device`, VMM
+chunks) and the host's bytes (`host_alloc`, `host_register`) draw ONE capacity computed by the planner's
+own `unified_capacity` rule, so the fake's ceiling and the planner's `unified_capacity` are one number
+from the same facts; there is no separate host tier (the per-node caps and the TTM pinned limit do not
+bind - D-045 / SPEC LIFE-10's unified wording). The compat shim gains `cudaHostRegisterDefault` so the
+real mem:: backend (`runtime/mem/src/backend_cuda.cpp`) compiles against the fake, and a new ctest seat
+(`gpu_fake_unified_test`) pins the plan's three properties plus the real Ledger over the fake's one pool
+and the real planner over the same facts. The discrete path is guarded branch by branch (verified).
+
+## Findings by severity
+
+**Blocking: none.** Every plan requirement is done (table below); no test weakened (the diff changes no
+existing test; `gpu_fake_test` passes 121/121 unchanged); no required item skipped.
+
+**Nits (non-blocking):**
+
+- **N1 - the third "integrated" answer was not updated with the other two.** `device_integrated` and
+  `device_get_attribute(kAttrIntegrated)` answer 1 in unified mode
+  (src/gpu/fake/gpu_fake.cpp:248, :256), but the shim's `cudaGetDeviceProperties` still answers
+  `cfg.integrated ? 1 : 0` (src/gpu/fake/compat/cuda_runtime.h:235) - 0 in a unified config that does
+  not also set `integrated`. The engine's host files read the property's field
+  (engines/qfn/src/program/generate.cpp:4274, :9358, :9434, :9484). No impact today: nothing in the
+  tree sets `Config::unified` (scan: only the new test does) and no fake test links the engine's TUs,
+  so no behaviour changes with the feature off or on. Flagged for MU-2: if its L1 scenarios read the
+  property through the engine's host code on the fake, the two answers diverge; the one-line fix
+  (`cfg.unified || cfg.integrated`) is the manager's call. The report disclosed the attribute answer
+  (report §5.4) but not this one.
+
+**Manager confirmations (raised by the report itself; I verified the substance, they are not coder
+errors):**
+
+- **M1 - hard vs soft ceiling.** The fake refuses one byte past the capacity
+  (src/gpu/fake/gpu_fake.cpp:311-316, :418-426, :471-479, :686-692), per the plan's "enforced as a
+  ceiling" and the fake's long-standing VRAM semantics. On a real Mac the allocator does NOT refuse past
+  the footprint cap - the report's citation checks out (engines/qfn/metal/src/engine/window.cpp:1894:
+  "past the engine's own footprint cap the K/V grows anyway - macOS compresses and swaps for it, slower,
+  not stopped"). Report §5.2 / open question 2: confirm the hard ceiling, or revisit for MU-2's L1 case
+  4 ("grows past the cap and logs, with no refusal").
+- **M2 - three vs four input figures.** The plan names "(total RAM, wired limit, footprint cap)";
+  `UnifiedFacts` mirrors all four `MetalFacts` fields and keeps the planner's OS-allowance term, so the
+  fake's ceiling equals the planner's `unified_capacity` exactly (pinned at
+  tests/gpu_fake_unified_test.cpp:243-244). I re-derived the rule equality myself:
+  `unified_capacity_of` (src/gpu/fake/gpu_fake.cpp:118-125) is term-for-term
+  runtime/mem/include/saguaro/mem/planner.hpp:274-277 (its saturating subtraction == the fake's
+  `pool > allowance ? pool - allowance : 0`; same min order). Report §5.1 / open question 1 stands: if
+  Ken meant exactly three input fields, narrowing breaks the one property the item exists for.
+- **M3 - the capacity rule's home.** The fake mirrors `planner.hpp`, not `arena_budget.h`, until MU-5
+  lands `runtime/mem/platform/mac_facts.hpp` (report §5.3 / open question 3). Correct for this base
+  (no `mac_facts.hpp` here); the mirror is pinned field-for-field by the test's conversion
+  (tests/gpu_fake_unified_test.cpp:225-233).
+
+## Verification I ran (CPU only, one at a time)
+
+Environment: `CUDA_VISIBLE_DEVICES=` and `TMPDIR=scratch` for every run; logs under `scratch/`
+(`review_unified_test.log`, `review_discrete_test.log`). No GPU, no engine, no nvidia-smi, no
+CUDA/HIP build.
+
+| Check | Command | Result |
+|---|---|---|
+| the plan's new seat | `ctest --test-dir scratch/build -R "^gpu_fake_unified_test$"` + the binary direct | **Passed** - 79 checks OK, one for one with the report's claim |
+| the discrete regression | `ctest --test-dir scratch/build -R "^gpu_fake_test$"` + the binary direct | **Passed** - 121/121, one for one with the base (feature-OFF unchanged, empirically) |
+| build state at HEAD | `ninja -n` in scratch/build | "no work to do" - the configured tree matches HEAD exactly; `scratch/build_all.log` (the coder's) shows 204 steps, 0 warning lines |
+
+Static verification, all re-done by me on the diff:
+
+- **Feature OFF unchanged.** Every unified branch fires only on `cfg.unified`: gpu_fake.cpp:267
+  (`mem_get_info`), :311-312 (`malloc_device`), :418 (`host_alloc`), :471 (`host_register`), :522
+  (`node_free_bytes`), :687-688 (`vmm_create`), and the two integrated answers (:248, :256) collapse to
+  `cfg.integrated` when off. `live_pool_bytes` / `unified_capacity_of` (gpu_fake.cpp:106-125) are new
+  functions reachable only from those branches and the three new figures. The discrete expressions are
+  the original ones verbatim (`cap - min(live, cap)` with `cap = vram_bytes`, `live =
+  live_device_bytes(dev)`). `gpu_fake_test`'s 121 checks pass unchanged; `tests/gpu_fake_test.cpp` is
+  not in the diff.
+- **Nothing turns the mode on.** Scan: no code outside `src/gpu/fake` and the new test sets
+  `Config::unified` / `unified_facts`; the default is `false` (src/gpu/fake/gpu_fake.hpp:88).
+- **Locks / threads / stdout.** One non-reentrant `std::mutex` guards every table
+  (src/gpu/fake/gpu_fake.cpp:69-72); the new helpers are lock-free and run under it (their comments say
+  so); the three new figures each acquire once. The Ledger's own `mu_` nests into the fake's from
+  `alloc_raw` (runtime/mem/include/saguaro/mem/ledger.hpp:475-483) - one order only, the fake never
+  calls the Ledger. No new threads, no new prints (the test's single final printf is single-threaded).
+- **The Ledger seat is real.** `Where::unified` -> `alloc_device` -> `cudaMalloc` -> the fake's
+  `malloc_device`; `Where::host_pinned` -> `alloc_host(pinned)` -> `cudaHostAlloc` -> the fake's
+  `host_alloc` (ledger.hpp:478-480 through the shim's forwards at src/gpu/fake/compat/cuda_runtime.h:113,
+  :129). The test compiles the real `runtime/mem/src/backend_cuda.cpp` (the one source of the CUDA/HIP/
+  Metal builds) against the shim; its one new symbol need, `cudaHostRegisterDefault`
+  (backend_cuda.cpp:76), is the shim's added constant (compat/cuda_runtime.h:82) - value 0, matching
+  CUDA and the metal_compat numbering. The Ledger reserves without a capacity check (accounting only),
+  so the test's refusal check exercises the fake's ceiling through the real backend path - genuine.
+- **The planner seat is real.** `MachineFacts::metal` is `std::optional<MetalFacts>`
+  (planner.hpp:92); the test's field-for-field conversion pins the mirror; the Metal branch
+  (planner.hpp:271-297) is what runs; `"unified pool"` is the planner's own entry name
+  (planner.hpp:149, :486); `load_verdict`'s `kOverAllocated` path is
+  engines/qfn/include/strata/core/load_plan.hpp:49-52. The test's arithmetic re-derived by me:
+  need = 1 MiB + 100000 x 1000 B = 101048576 vs the 20 MiB cap; guaranteed.context =
+  (20971520 - 1048576) / 1000 = 19922 - both match the pins.
+- **Generated files / serve.** `serve/qfn_engine.py` and every generated file untouched (the diff is
+  the six named files); no generator route implicated. No conflict markers. No secrets and no
+  out-of-repo paths in the diff (scan clean - the only "token" hit is the test's
+  `kv_bytes_per_token`).
+- **No Metal code; no env knobs.** No Metal file in the diff; the diff's five `SAGUARO_` mentions are
+  comments ("no SAGUARO_* env knobs"), no `getenv` anywhere in the fake.
+- **Commit hygiene.** Per-commit stats match the report (step 1: 3 files +129/-14; step 2: 2 files
+  +286); author Ken, empty trailers (no Co-Authored-By / Claude-Session / Assisted-by lines); the
+  branch carries no upstream (no push); the base is exactly `dc22ce06f7` (the int-14d review), an
+  ancestor of HEAD, linear.
+- **The report's own disclosure verified.** `REPORT-mu-4-fake-unified.md` sits on the shared git
+  exclude (confirmed with `git check-ignore --no-index`; exclude line 1873), so the named-path `-f`
+  was indeed needed - the disclosed deviation is accurate, and the manager's `git rm --cached` remedy
+  stands if the report should be untracked.
 
 ## Plan conformance
 
-Every numbered item the PLAN requires, each done (commit) or not. The six merges are the plan's
-numbered items; the binding clauses after them are listed too.
+The PLAN is one paragraph with no numbers; every requirement it carries is listed. None is missing or
+deferred by the coder, so the conformance rule (a skipped item is FIX-FIRST) is not engaged; no test
+changed from "answered" to "refused/fails" and no assertion weakened (`tests/gpu_fake_test.cpp` is not
+in the diff and passes 121/121; the new test is additive).
 
-| # | Plan item | Status | Where |
+| # | Plan requirement | Status | Where |
 |---|-----------|--------|-------|
-| 1 | Merge saguaro/q1-int-p5b (engine client, ranks, legacy driver, line protocol dropped) | done - `bba831f55a` | second parent `0befbe9e0d` = the branch tip; 10 conflicts kept both sides |
-| 2 | Merge saguaro/q1-int-p6b (kernel registry, exact verify) | done - `48b03c711c` | second parent `2197634ac4` = tip; metal/CMakeLists adjacency + REVIEW-RESULT |
-| 3 | Merge saguaro/q1-int-p9a (exec::choose, exec::Comm, comm_bench) | done - `523f4d71b2` | second parent `7846862b1a` = tip; CMakeLists both library sets |
-| 4 | Merge saguaro/q1-int-p11a (server split A + B) | done - `505e446c25` | second parent `8355faf279` = tip; server.py import union |
-| 5 | Merge saguaro/q1-p4-unit-4 (units 1-4 out of QFN main()) | done - `659b823289` | second parent `e21c0c1adb` = tip; generate.cpp 5 hunks + CMakeLists link union |
-| 6 | Merge saguaro/q1-ninja-tq-cuh-dup (build fix) | done - `27eaab4b99` | second parent `f918ad4fae` = tip; the overlay fix auto-merged, verified at the file |
-| - | Each a separate merge commit, in the plan's order | done | first-parent chain off `16db01c3af`; six two-parent merge commits, order verified |
-| - | Conflicts kept both sides; a design choice takes the later phase's side and is listed | done, with the one listed deviation (finding 1) | force_config kept the base's withdrawal, not p5b's side; listed at report 3.1 + open question 1 |
-| - | After each merge: build + ctest | done | scratch/ctest-m1..m6.log: 101/101, 101/101, 105/105, 105/105, 105/105, 105/105 |
-| - | After the last: serve + tools suites | done | serve run2 2367 OK/24 skip; tools run2 3449, 5F+2E = the documented set (below) |
-| - | The two Real* serve tests re-run alone if they are the only failures | done - clause unexercised as a failure; run alone on the final tree 2 OK (3.28 s), re-verified here | serve.test_load_crash.RealCrash + serve.test_starting.RealStart |
-| - | REPORT-int-14d.md untracked | done per the run brief (committed), disclosed | report open question 6; the run brief's "commit it" over the plan's note, int-p3d precedent |
+| 1 | gpu::fake gains a unified-memory mode: one pool shared by the device and host allocations | done - `418e39d95a` | `live_pool_bytes` (src/gpu/fake/gpu_fake.cpp:106-113: device + VMM + host + the foreign grab, counted once per CTX-3); `malloc_device` / `vmm_create` / `host_alloc` / `host_register` draw it (gpu_fake.cpp:311-316, :686-692, :418-426, :471-479) |
+| 2 | Capacity from a MetalFacts-style input (total RAM, wired limit, footprint cap) | done - `418e39d95a` | `UnifiedFacts` (src/gpu/fake/gpu_fake.hpp:65-70) mirrors the planner's `MetalFacts` field for field; `unified_capacity_of` (gpu_fake.cpp:118-125) equals the planner's rule (planner.hpp:274-277) term for term; the four-figures reading of the plan's three is disclosed (report §5.1, confirmation M2 above) |
+| 3 | So L1 scenario tests can run "as a Mac" on Linux; the Ledger and the planner see it as unified (no separate host tier; parking goes to disk per D-045) | done - `418e39d95a` + `4298701101` | host bytes draw the one pool and the per-node caps / TTM pinned limit do not bind (gpu_fake.cpp:418-426, :471-479); the real Ledger over the real backend seat (tests/gpu_fake_unified_test.cpp:180-218) and the real planner seat (:220-267); the parking mechanism itself is MU-2's (DESIGN-metal-unify §4) - the fake's contribution is the absent host tier, disclosed (report §5.3) |
+| 4 | Tests in ctest: allocation from both sides draws the one pool | done - `4298701101` | tests/gpu_fake_unified_test.cpp:115-153 (device 12 + host 5 + registered 2 + a VMM chunk + the foreign grab all off the one 20 MiB capacity; refusal under the host's bytes on the device side and vice versa; freeing on either side gives back; the seat registered in CMakeLists.txt:2420-2433) |
+| 5 | Tests in ctest: the footprint cap is enforced as a ceiling | done - `4298701101` | tests/gpu_fake_unified_test.cpp:155-178 (the host fills the whole cap; a device alloc, a host alloc and a chunk each refuse one byte past it; the ceiling is on the pool's total, not per side); the hard-ceiling reading is disclosed (report §5.2, confirmation M1 above) |
+| 6 | Tests in ctest: over-allocation is reported, never refused (D-041) | done - `4298701101` | tests/gpu_fake_unified_test.cpp:220-267 (the same facts through `saguaro::mem::plan`: the shortfall, the one "unified pool" entry, configured vs guaranteed 1 x 19922; `load_verdict` is `kOverAllocated` - warns and goes on; a fitting plan on the same facts is valid and the fake still serves) |
+| 7 | No Metal code | done | the diff touches no Metal file - six files only: the fake's two, the compat shim, the new test, CMakeLists.txt, the report |
+| 8 | No SAGUARO_* env knobs | done | the mode is configured through the library (`Config::unified`); the diff's five `SAGUARO_` mentions are comments; no `getenv` in the fake (scan) |
+| 9 | REPORT-mu-4-fake-unified.md | done - `5c6d2a3bf8` | committed with the named-path `-f`: the file sits on the shared git exclude (verified, exclude line 1873) - the disclosed deviation, the int-14d / ninja-tq-cuh-dup precedent; the manager's `git rm --cached` remedy stands |
+| 10 | Named paths, plain commit messages, no attribution lines, no push | done | three single-purpose commits, named-path adds (no `git add -A`), empty trailers, the branch carries no upstream |
+| 11 | Base: int-14d (`dc22ce06f7`) | done | the review diff's base is exactly `dc22ce06f7`; three linear commits on top, no merges, base is an ancestor of HEAD |
 
-No item is un-done. The two notes above (the force_config side, the report's tracking) are disclosed
-deviations with house precedent, not skipped work; neither is a test turned from answered to
-refused, and no assertion is weakened (the pin changes in the two fixes are extensions or the
-stronger form - verified below).
+## GPU work owed to the manager
 
-## Findings
-
-### Blocking
-
-None. Every merge landed with both sides kept where the plan says, the one design choice is the
-disclosed force_config item (finding 1), no test was weakened, the generated files match their tools,
-and the CPU-only tests pass (the runs I did and the run logs I checked).
-
-### 1. force_config - the plan's tiebreaker settled the other way, disclosed (the manager confirms)
-
-The plan's tiebreaker: "if a conflict needs a design choice, take the later phase's side and list
-it." For force_config the coder took the BASE's side (withdrawal) instead of p5b's (live key), and
-listed it (report 3.1, open question 1). This is the one place the resolution departs from the
-tiebreaker's letter. I judge it correct, not a skip:
-
-- The plan's PRIMARY rule in the same clause is "Do not change behaviour while resolving." p5b's
-  side would restore a key the base withdrew (D-041, Ken 12-17 18:16 - four hours AFTER p5b's tip
-  `0befbe9e0d` at 14:18), actively undoing the base's current behaviour. The tiebreaker exists for
-  phase-vs-phase evolution, not to discard a human decision newer than every phase.
-- p5b carries zero functional dependency on the key: serve/server.py and engines/qfn's
-  settings_file.hpp have no force_config read on either side; only the schema/test layer named it.
-- The withdrawal is consistent end to end in the merged tree - I verified each leg:
-  tools/settings_schema.py:70 `REMOVED_KEYS = {"force_config"}`; the schema loads 48 top-level
-  entries with force_config out (load_schema); validate ignores it, resolve drops it,
-  removed_keys_found names it (tools/test_settings_schema.py:335-342, 413-416); the engine warns once
-  and ignores it (engines/qfn/include/strata/core/settings_file.hpp:128); kSettingsKeys excludes it
-  (settings_file.hpp:58-71, set-checked against the schema below); docs/SETTINGS.md renders no row;
-  cfg7's MECHANISM_SEEDS excludes it (tools/test_cfg7_completeness.py:431). The 45 test_settings_schema
-  tests and the 14 test_settings_load tests (including the withdrawal pin) pass here.
-
-Not FIX-FIRST: this is a resolved, listed design choice, not a required item left undone or a test
-turned refused. But it IS the one thing the manager should confirm - report open question 1 asks
-exactly this, and "say the word and the key comes back with p5b's side" is the coder's own offer.
-Verdict stands at MERGE-WITH-NITS on the reasoning above; if the manager prefers the tiebreaker's
-letter over the primary rule, this is the single item to revisit.
-
-### 2. Nits / observations (non-blocking)
-
-- N1 (report wording, substance correct): the docs/SETTINGS.md regeneration is described as "the
-  force_config row out, the one diff" (report 4.2, commit `18c0355005`), but the diff also ADDS the
-  `oom_priority` row (docs/SETTINGS.md). That addition is correct - oom_priority is a live key in the
-  merged schema (p3-foreign-pressure) that the p6-lineage-generated doc never carried - and the
-  regenerated file matches the schema (`gen_settings_doc.py --check` rc 0, verified here). The
-  description is just incomplete about the second row.
-- N2 (report figure, point-in-time accurate): report section 2 records "17 tests OK" for
-  tools/test_gen_tuning_table.py at merge 1. Verified: the file carries 17 test defs at `16db01c3af`,
-  `0befbe9e0d` and `bba831f55a`; it grows to 27 at merge 2 (`48b03c711c`) via p6-arch-rows' own
-  auto-merged content (commit `3cf2f925a5`, "gains 10 tests ... 27/27 pass"). The "17" was correct
-  when written; 27 tests pass here.
-- N3 (spec.lock, the merged branch's own mapping): the diff moves spec.lock's PLAT-3 from `pending:
-  P2` to the three p9a test files (choose_test.cpp, comm_test.cpp, fake_test.cpp). That is the p9a
-  branch's own rule-to-test mapping, merged clean and passed on its own line - not a change the merge
-  resolution made. Noted so the manager is not surprised by it; no action.
-- N4 (test_repo_tidy's 14 tracked records): the tools run-2 failure set includes
-  test_repo_tidy.test_no_task_files_tracked, which flags the 14 tracked task records the merged
-  branches carry (report open question 2). The house pattern has been to leave branch records tracked
-  for review; the manager's call. Not this merge's defect.
-
-## Verification I ran (CPU-only; logs under scratch/)
-
-- Merge chain: `git log --first-parent 16db01c3af..HEAD` shows the six merge commits in the plan's
-  order; each merge's second parent equals the named branch tip (`git rev-parse` for all six match:
-  p5b `0befbe9e0d`, p6b `2197634ac4`, p9a `7846862b1a`, p11a `8355faf279`, p4-unit-4 `e21c0c1adb`,
-  ninja-tq-cuh-dup `f918ad4fae`).
-- Engine known-set (fix 4.1): kSettingsKeys (settings_file.hpp:58-71) is set-equal to the schema's
-  48 top-level entries AND in settings.toml's `[settings.*]` file order (scripted check, exact). The
-  drift pin serve/test_settings_load.py:140 passes (14 tests OK here). settings_file.hpp compiles
-  clean under `g++ -std=c++20 -Wall -Wextra -fsyntax-only` (zero warnings).
-- generate.cpp (merge 5): `g++ -std=c++20 -fsyntax-only` over the metal_compat stub gate
-  (CUDART_VERSION 12060, STRATA_VERSION set) is rc 0, zero output - the strata::turbo / strata::sched
-  qualifications and the kept rank lines resolve (generate.cpp:17278, :7550-7551, :17499, :22389).
-- Generated files: `tools/gen_settings_doc.py --check` rc 0 (docs/SETTINGS.md matches the schema);
-  `tools/check_env_ban.py` rc 0 ("3118 reads, all in the allowlist (2266 pairs)"); the p4 moves' four
-  env reads are listed under their new paths (config/env_reads_allow.txt:884-887) and match the
-  getenv sites (group_policy.cpp:24-26, registry.cpp:24-25); the three stale generate.cpp entries are
-  dropped.
-- server.py errors migration (3.2): error_body is gone (one comment at :981); WaitExpired's
-  `code = "wait_expired"` (server.py:956) rides errors.from_exception's `.code` through `_BY_CODE` to
-  WAIT_EXPIRED / ERR-10 / 503 (errors.py:68, :125-135); the three WaitExpired handlers
-  (server.py:10352, :10888, :10989) keep ERR-10, the anthropic SSE keeps its own wire shape.
-  check_request carries both max_wait_s (:4613-4630) and rank (:4632-4647); both header methods
-  (:10536, :10544) and both /metrics row families present. Import union at :86-87 (admin, auth,
-  errors, expert_counters, ranks, vision_scale, gpu_map.nvml_pids) resolves - the serve suite imports
-  server.py clean.
-- qfn_engine.py pump port (3.3): _pause_line is BYTE-IDENTICAL to the base's (diffed); the pause
-  dispatch is ported into _pump_dispatch (:1454, PAUSE_LINES branch :1538, BT/BDONE-BRE/BRE pops,
-  BRA's pause_waiting pop); SLOT_LINES carries all eight lines (:714). heartbeat_due
-  (engine_client.py:333-338, HEARTBEAT_S 10.0) is behaviour-identical to the base's inline
-  `time.monotonic() - beat >= 10.0` (base :2140). The pump is the single reader thread's dispatch
-  (read_lines, engine_client.py:188); the pause dicts are single-writer with a defensive
-  retry-on-RuntimeError read (pause_view) - no new lock, no nested acquire.
-- Feature-OFF gate: the tq overlay runs only under `SAGUARO_MMQ_TQ_OVERLAY AND (CUDA OR HIP)`
-  (engines/qfn/CMakeLists.txt:2738); the CPU-only tree never enters it, so the feature-OFF path is
-  byte-unchanged. The fix itself is the one `_tq` collapse (strata_ggml_tq_overlay.cmake:29).
-- Secrets / paths: scanned every added line - no key/secret patterns (the api_key/bearer hits are the
-  config field, its docs and the auth code; "sag-key" is a test fixture). The only absolute paths are
-  the documented venv python, the repo's own /tmp/gpu-status card-box CLAIM convention
-  (release_gate.py:218), and the manager's MANAGER-COMPILE-CHECK.md note. No stray path.
-- Tests I ran here (one at a time, CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch): serve.test_settings_load
-  14 OK; the two Real* serve tests 2 OK (3.28 s); tools.test_settings_schema 45 OK;
-  tools.test_cfg7_completeness 15 OK; tools.test_gen_settings_doc 17 OK; tools.test_check_env_ban
-  11 OK; tools.test_gen_tuning_table 27 OK.
-- Run logs I checked against the report: baseline ctest 99/99 (the 11 "Not Run" in the first base run
-  are the EXCLUDE_FROM_ALL targets before the by-name build - disclosed); per-merge ctest 101/101,
-  101/101, 105/105, 105/105, 105/105, 105/105; final 105/105. Serve run1 2367/1F (the 4.1 gap,
-  test_engine_known_keys_pin_the_schema) / run2 2367 OK/24 skip. Tools run1 3449/13F+2E / run2
-  3449/5F+2E = 3409 ok, the documented set one for one (glm_oracle+shards ref/ importers, api_doc,
-  rename_upstream x2, repo_tidy's 14 records, the setup_ling ZFS-mtime flake - 0-line diff vs base).
-  The "FAIL: the on arm's mean KL" line in the tools log is a ds4_w4a8_kl stdout diagnostic, not a
-  unittest failure header (the run-2 count is 5F+2E).
+**None from MU-4.** The item is the fake: CPU-only, no Metal code, no CUDA/HIP, no engine; the discrete
+path is byte-unchanged (every unified branch fires only on `cfg.unified`, verified above and pinned
+empirically by `gpu_fake_test` 121/121), and nothing in the tree turns the mode on, so no existing GPU
+test's behaviour changes and there is nothing to re-run on a card because of MU-4. Downstream context,
+not owed by this item: MU-2's L1 unified scenarios run on Linux CI as CPU tests; the Mac gate rounds
+(G3 / G4) and the real Metal unified backend are the manager's per PLAN-migration P3's exit. The report
+lists the same (report §6); I concur.
 
 ## Rules checked
 
-Rules checked: none touched. This is an integration/merge review; no SPEC rule's behaviour changed.
-(plans/arch-next/SPEC-saguaro.md is not in this worktree; the only rule-shaped change in the diff is
-spec.lock's PLAT-3 line, the p9a branch's own rule-to-test mapping - finding N3.)
+Rules checked: MEM-7, MEM-14, LIFE-10 (ref/SPEC-saguaro.md - the unified wording this fake mode
+implements: MEM-7/LIFE-10's "moving to RAM frees nothing ... park to disk" precondition, MEM-14's
+"the unified capacity, CTX-3a"; D-041 over-allocation reported-never-refused and D-045 unified parking
+are the decisions the plan binds and the tests pin). No SPEC file is in the diff. The brief's
+plans/arch-next/SPEC-saguaro.md path is absent from this worktree (no plans/ dir) - the house reading
+from the int-14d and int-p5b reviews applies; tools/review_lint.py run on this file: OK.
 
-## GPU work owed to the manager (none run here)
+## Process notes
 
-Carried from report section 6, unchanged by this review: the merged tree's CUDA + HIP gfx906 builds
-(the engine TUs - generate.cpp, the p5-ranks transport, the p4 moves, binding_selftest.cpp, fix 4.1's
-header - are host-compiler/unit-verified only here, generate.cpp not being in the CPU-only build);
-the top-level Ninja + `ninja -n saguaro-qfn` over the real tree (third_party/llama.cpp absent); the
-engine's CPU-only test seats on an engine build (settings_file_test, group_policy/registry/
-draft_glue/batch_groups, window_plan); and the card-side items the branch reports carry (rank
-behaviour under load, wire-3 pause frames end to end, the p3-pause-engine CB2 items).
+- Wrote REVIEW-RESULT.md only; no code edited; the two test runs and this review's scratch logs are the
+  only writes besides the file (scratch/review_unified_test.log, scratch/review_discrete_test.log).
+- No GPU, no engine, no nvidia-smi; no path outside the worktree read, listed or written; relative
+  paths only; no cd / cd .., no git stash, no pkill -f / pgrep -f; no sub-agents; no questions asked
+  (unattended); the two plan-named test modules run one at a time; the report committed by its author
+  before this review - nothing of the coder's to re-commit.
