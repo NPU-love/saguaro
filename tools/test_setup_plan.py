@@ -9,11 +9,12 @@ refusal), and an invalid verdict with no suggestions key at all in "bare" mode (
 a refusal, keep or go back).
 
 Covered: a valid config is left alone; an invalid one at --yes takes the nearest valid pair; an invalid one the
-user keeps is written exactly as it was and carries no force_config (Ken 12-16: over-allocation is never refused,
-so "keep" writes nothing); "go back" asks the two questions again and the new config is checked; an engine that
-is not built yet, or that has no --plan, is a spoken skip that says where the planner runs; a config already
-carrying "settings": {"force_config": true} is left alone; a model that cannot run at any size is the one refusal;
-and the QFN setup's own flow runs the check on the config it writes.
+user keeps is written exactly as it was and carries no force_config (Ken 12-16, UPDATE 1: over-allocation is
+never refused, so "keep" writes nothing - and there is no force flag anywhere to write); "go back" asks the two
+questions again and the new config is checked; an engine that is not built yet, or that has no --plan, is a
+spoken skip that says where the planner runs; a config still naming force_config gets the ordinary offer
+(p3-force UPDATE 1, Ken 12-17, D-041: the key is withdrawn - ignored, not honoured); a model that cannot run at
+any size is the one refusal; and the QFN setup's own flow runs the check on the config it writes.
 
     python -m unittest tools.test_setup_plan -v
 """
@@ -155,8 +156,9 @@ class Check(unittest.TestCase):
         self.assertIn(f"1 answers at once x {maya.context_label(ROOM)}", out)
 
     def test_an_invalid_config_kept_is_written_as_it_was_and_forces_nothing(self):
-        """Ken 12-16's CHANGE: over-allocation is never refused, so "keep" accepts the user's config exactly -
-        no rewrite and no "settings": {"force_config": true} (the force flag is for a physical-fit refusal)."""
+        """Ken 12-16's CHANGE (and p3-force UPDATE 1, Ken 12-17): over-allocation is never refused and there
+        is no force flag anywhere any more, so "keep" accepts the user's config exactly - no rewrite, nothing
+        added."""
         exe, cfg = self.engine(), written(self.t, ctx=1048576)
         before = cfg.read_text()
         got, out, rewrites, asks = self.run_check(exe, cfg, answers=["2"])
@@ -209,16 +211,16 @@ class Check(unittest.TestCase):
         self.assertIn("cannot answer the plan check", out)
         self.assertIn("goes on as before", out)
 
-    def test_a_config_already_forced_is_left_alone(self):
+    def test_a_config_naming_force_config_gets_the_ordinary_offer(self):
+        """p3-force UPDATE 1 (Ken 12-17, D-041): force_config is withdrawn - a config still naming it is
+        ignored (the engine's reader warns about it once at load), so the setup sees an ordinary invalid
+        config and offers what it offers any: at --yes, the nearest valid pair."""
         exe, cfg = self.engine(), written(self.t, ctx=1048576, settings={"force_config": True})
-        before = cfg.read_text()
         got, out, rewrites, asks = self.run_check(exe, cfg, a=args(yes=True))
+        self.assertEqual(rewrites, [(1, ROOM)])                   # (the planner's nearest valid pair)
         self.assertEqual(got, cfg)
-        self.assertEqual(cfg.read_text(), before)
-        self.assertEqual(rewrites, [])
-        self.assertEqual(asks, [])
-        self.assertIn("force_config", out)
-        self.assertIn("known and accepted", out)
+        self.assertEqual(json.loads(cfg.read_text())["args"][-2:], ["--max-context", str(ROOM)])
+        self.assertEqual(asks, [])                                # (--yes: nobody is asked)
 
     def test_a_model_that_cannot_run_at_any_size_is_refused(self):
         """PLAT-5's one refusal: the planner offers no size at all - the model cannot run here at any context or
@@ -276,10 +278,6 @@ class Check(unittest.TestCase):
         self.assertEqual(maya.config_context_parallel(self.t / "none.json"), (None, 1))
         self.assertEqual(maya.config_context_parallel(written(self.t, ctx=32768, par=3)), (32768, 3))
         self.assertEqual(maya.config_context_parallel(written(self.t, ctx=32768)), (32768, 1))
-        self.assertFalse(maya.config_is_forced(written(self.t)))
-        self.assertTrue(maya.config_is_forced(written(self.t, settings={"force_config": True})))
-        self.assertFalse(maya.config_is_forced(written(self.t, settings={"force_config": False})))
-        self.assertFalse(maya.config_is_forced(written(self.t, settings="not a block")))
 
     def test_the_suggestions_are_the_planners_own_three(self):
         verdict = {"suggestions": {"max_g": 2, "max_context": 524288, "pair_g": 2, "pair_context": 131072}}

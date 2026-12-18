@@ -434,15 +434,15 @@ class EnginePlan(unittest.TestCase):
 
 
 class ImpossibleConfigSkip(unittest.TestCase):
-    """The impossible-config check (the plan p0-gm-per-engine item 1): a config CTX-3 rejects must be refused
-    at load with numbers and run under force_config labelled FORCED - until they are in the tree, the step's
-    skip line names them."""
+    """The impossible-config check (the plan p0-gm-per-engine item 1): a model that physically cannot run must
+    be refused at load with numbers; the check is not wired into this step yet, so the step's skip line names
+    it - and force_config's withdrawn status (Ken 12-17, p3-force UPDATE 1, D-041)."""
 
-    def test_the_skip_line_names_ctx3_and_force_config(self):
+    def test_the_skip_line_names_the_planner_and_the_withdrawn_force_config(self):
         line = RG.longctx_impossible_skip()
         self.assertTrue(line.startswith("SKIP impossible-config:"))
-        self.assertIn("CTX-3", line)
         self.assertIn("force_config", line)
+        self.assertIn("withdrawn", line)
         self.assertIn("FORCED", line)
         self.assertIn("refused at load with the numbers", line)
 

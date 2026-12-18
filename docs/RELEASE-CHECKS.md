@@ -76,9 +76,10 @@ Each host, in order:
    needle - a fact planted in the first turn - recalled, the restore's own lines in the log), then two >=128K
    conversations at once. Any refusal (`EngineOutOfVram` / `EngineOutOfRam`, "no free memory", "could not
    hold", the DS4/GLM elastic refusals), truncation (the needle gone) or `finish=length` below `max_tokens`
-   fails the step. Each engine run prints the impossible-config check's skip line (a config CTX-3 rejects must
-   be refused at load with numbers and run under `force_config` labelled FORCED - until the planner and
-   `force_config` land, the plan p0-gm-per-engine item 1 names the skip),
+   fails the step. Each engine run prints the impossible-config check's skip line (a model that physically
+   cannot run must be refused at load with numbers - the check is not wired into this step yet, and
+   `force_config` is withdrawn, Ken 12-17 p3-force UPDATE 1 D-041 - the plan p0-gm-per-engine item 1 names
+   the skip),
 8. for the engines that changed, a short load run (`--load`: `tools/parity_load.py --steady-s 120`, SKIP where the
    tree has no such tool),
 9. the soak - for rc tags by default (`--soak` forces it on any ref, `--no-soak` skips it; `--soak-min N`,

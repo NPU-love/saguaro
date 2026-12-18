@@ -292,22 +292,22 @@ class UpdatePlanCheck(unittest.TestCase):
         self.assertIsNone(inst.note())
         self.assertTrue(any("--max-context 262144 written" in x for x in oks), oks)
 
-    def test_the_terminal_choice_2_sets_force_config_with_a_backup_first(self):
-        """(the offer's (2): the config is kept and forced - "settings": {"force_config": true} - an explicit
-        choice, never a silent force; the config from before is kept beside it.)"""
+    def test_the_terminal_choice_2_keeps_the_config_and_forces_nothing(self):
+        """(the offer's (2): the config is kept exactly as it is - p3-force UPDATE 1 (Ken 12-17, D-041):
+        over-allocation is reported, never refused, and there is no force flag to set any more; the update
+        goes on with the config the user chose.)"""
         inst = FakeInstall(self.tmp / "prod")
         inst.invalid()
         built = []
+        before = inst.configs["glm"].read_text()
         rc, says, oks, warns, asks = inst.run_update(built, ask_answer="2")
-        self.assertEqual(rc, 0)
-        cfg = json.loads(inst.configs["glm"].read_text())
-        self.assertIs(cfg["settings"]["force_config"], True)
-        baks = sorted(inst.root.glob("saguaro-glm.json.bak-*-pre-update-plan"))
-        self.assertEqual(len(baks), 1)
-        self.assertNotIn("settings", json.loads(baks[0].read_text()))  # (the config from before: no force)
-        self.assertEqual(head_sha(inst.root) != inst.before, True)
+        self.assertEqual(rc, 0)                                        # (the update went on with the config)
+        self.assertEqual(len(asks), 1)                                 # (the offer was made, once)
+        self.assertEqual(inst.configs["glm"].read_text(), before)      # (kept exactly as it was)
+        self.assertEqual(list(inst.root.glob("saguaro-glm.json.bak-*-pre-update-plan")), [])
+        self.assertEqual(head_sha(inst.root) != inst.before, True)     # (the checkout moved: the update happened)
         self.assertIsNone(inst.note())
-        self.assertTrue(any("force_config" in x for x in oks), oks)
+        self.assertTrue(any("kept as it is" in x for x in oks), oks)
 
     def test_a_completed_update_clears_a_stale_block_note(self):
         """(/health shows the block until an update completes: a completed --update removes the note.)"""

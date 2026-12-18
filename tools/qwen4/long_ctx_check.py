@@ -34,9 +34,10 @@ server.py on a spare port.  The items, in order:
   pair        two long conversations (>= --pair-tokens, the plan: 128K) grown and answered at once, one
               thread each: both needles recalled, no refusal between them
 
-Each run also prints the impossible-config check's skip line (release_gate.longctx_impossible_skip: a config
-CTX-3 rejects must be refused at load with numbers and run under force_config labelled FORCED - until the
-planner and force_config land in this tree, the plan p0-gm-per-engine item 1 names the skip).
+Each run also prints the impossible-config check's skip line (release_gate.longctx_impossible_skip: a model
+that physically cannot run must be refused at load with numbers - the check is not wired into this step yet,
+and force_config is withdrawn, Ken 12-17 p3-force UPDATE 1 D-041 - the plan p0-gm-per-engine item 1 names the
+skip).
 
 --prepared-session DIR (the plan p0-gm-per-engine item 2) takes the per-release saved conversation tools/
 prepare_long_session.py wrote once per release per host (session.json - the conversation's history, its
