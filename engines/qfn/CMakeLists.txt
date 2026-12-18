@@ -842,6 +842,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
                           src/kernels/cuda/elementwise.cu
                           src/kernels/cuda/bf16_gemv.cu
                           src/kernels/cuda/native_mmvq.cu
+    src/kernels/native_mmvq_host.cpp   # MU-11: native_mmvq.cu's host half (the type gate), backend-neutral
                           src/kernels/cuda/native_bf16.cu
                           src/kernels/cuda/splitk.cu
                           src/kernels/cuda/native_gr_norm.cu
