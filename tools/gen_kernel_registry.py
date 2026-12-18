@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""tools/gen_kernel_registry.py - generate the kernel registry (1.4 P6 item 3; ref/PLAN-migration.md
+P6 item 3: "A registry: each kernel variant declares the capabilities it needs ...; the engine picks
+per card from the card's capability class (tuning/*.toml), never from an exact-cc match"; ARCH 4.1;
+SPEC CFG-5; D-005: "Support every NVIDIA sm_60..current and other AMD/Apple parts via
+capability-class inheritance ... untested cards must work").
+
+Emits include/saguaro/config/kernel_registry_generated.hpp:
+
+  * the 25 CFG-5 capability classes (tuning_schema.load("qfn")'s class tree - the same data
+    tools/test_tuning_tomls.py pins), each with its OWN declared capabilities (never inherited,
+    CFG-5), its backend and its targets (the class tree's match string, expanded per class);
+  * the kernel-variant table below: each variant declares the capabilities it needs (the CFG-5
+    vocabulary), the backend it serves and the class its kernels are exact for ("" = any class
+    declaring the needs);
+  * classify (compute capability / gcnArchName / Metal chip -> class id, "" when unknown), pick
+    (the best registered variant whose needs the device's OWN class declares and whose targets
+    include the device - ARCH 4.1: "It never picks from a list of tested cards") and the fallback
+    line (PLAN item 3: "Unknown capability = the portable kernel + one log line, never an abort").
+
+The variant table is this file's data (the house pattern of tools/gen_tuning_table.py holding the
+class metadata): one entry per kernel family today's selection answers - the interleaved decode
+kernels (mmvq_il_table.hpp / arch_kernel_map_test), the AMD matrix-core prompt kernels
+(gfx_arch.hpp's WMMA lists), the FP16 / int8 tensor-core prompt kernels (DESIGN's per-arch map) and
+the Metal simdgroup kernels (engines/qfn/metal/kernels/mma.metal) - each with the portable variant
+its class falls back to.  The engines do not read the header yet (wiring the launch paths is card
+work); the pick table is pinned by tools/test_kernel_registry.py and the engine's own
+kernel_registry_test, CPU only.
+
+    python3 tools/gen_kernel_registry.py           (writes the header)
+    python3 tools/gen_kernel_registry.py --check   (exit 1 while it is not what this file gives)
+
+CPU only, no engine, no GPU.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import tuning_schema as TS  # noqa: E402
+
+OUT = ROOT / "include" / "saguaro" / "config" / "kernel_registry_generated.hpp"
+
+# The 12 CFG-5 capabilities, in tools/tuning_schema.py's order - the vocabulary a variant's `needs`
+# draws from and a class declares from.
+CAPS = TS.CAPS
+
+# The backend a class's kernels are compiled for: the class id's vendor prefix.
+BACKEND_OF_PREFIX = (("nv.", "cuda"), ("amd.", "hip"), ("apple", "metal"), ("x86.", "cpu"), ("arm.", "cpu"))
+
+
+def backend_of(class_id: str) -> str:
+    for prefix, backend in BACKEND_OF_PREFIX:
+        if class_id.startswith(prefix):
+            return backend
+    raise ValueError(f"class {class_id!r} carries no known vendor prefix")
+
+
+# ---- the class tree's match strings, expanded per class ----
+#
+# The NVIDIA matches enumerate compute capabilities ("sm_61/62" -> sm_61, sm_62; bare numbers take
+# the first token's prefix).  The AMD matches are exact targets or one-digit families ("gfx103x" =
+# the gfx103N parts).  Apple's are chip generations.  A target the expansion does not name is an
+# unknown card: classify returns "" and pick falls back to the portable kernel with one log line
+# (PLAN item 3) - today's behaviour for every part the tree does not name (no row, no WMMA kernel).
+
+def cc_targets(match: str) -> tuple:
+    """The compute capabilities a class's match names ("sm_61/62" -> ("sm_61", "sm_62")); no other
+    backend's match is a compute capability."""
+    if not match.startswith("sm_"):
+        return ()
+    out = []
+    prefix = ""
+    for token in match.split("/"):
+        if token.startswith("sm_"):
+            prefix = token[:3]
+            out.append(token)
+        else:
+            out.append(prefix + token)
+    return tuple(out)
+
+
+def gfx_targets(match: str) -> tuple:
+    """The gcnArchName targets / families a class's match names ("gfx908/90a/94x" -> the three)."""
+    if not match.startswith("gfx"):
+        return ()
+    out = []
+    prefix = ""
+    for token in match.split("/"):
+        if token.startswith("gfx"):
+            prefix = token[:3]   # the bare tokens take the "gfx" prefix ("90a" -> "gfx90a")
+            out.append(token)
+        else:
+            out.append(prefix + token)
+    return tuple(out)
+
+
+def metal_tokens(class_id: str, match: str) -> tuple:
+    """The chip generations an Apple class's match names ("M3/M4" -> ("M3", "M4")); no other
+    backend's match is a chip name."""
+    if not class_id.startswith("apple") or not match:
+        return ()
+    return tuple(match.split("/"))
+
+
+# ---- the kernel-variant table (PLAN item 3: "each kernel variant declares the capabilities it needs") ----
+#
+# One entry per kernel family today's selection answers, portable variant included (pick falls
+# back to it; never an abort).  `needs` draws from the 12 CFG-5 capabilities; `exact_class` "" is
+# "any class declaring the needs", a class id is the CFG-5 `a`-class rule (a variant runs only on
+# its exact class).  Registration order is the tie-break pick pins.
+
+KERNEL_VARIANTS = (
+    dict(op="decode_mmvq_il", quant="", needs=(), exact_class="", backend="cuda", portable=False,
+         note="the interleaved decode kernels (native_mmvq.cu's IL family, mmvq_il_table.hpp's "
+              "tables) - compiled for every CUDA class; the per-class table switches "
+              "(SAGUARO_SM60_TABLE and friends) are tuning, not capability"),
+    dict(op="decode_mmvq_il", quant="", needs=(), exact_class="", backend="", portable=True,
+         note="native_mmvq's per-row kernels - the portable decode path"),
+    dict(op="prompt_wmma", quant="", needs=("wmma_gfx11",), exact_class="", backend="hip",
+         portable=False,
+         note="the gfx11 matrix-core prompt kernels (gfx_arch.hpp's gfx11 WMMA list: gfx1100-1103, "
+              "gfx1150, gfx1151)"),
+    dict(op="prompt_wmma", quant="", needs=("wmma_gfx12",), exact_class="", backend="hip",
+         portable=False,
+         note="the gfx12 (RDNA4) matrix-core prompt kernels (gfx_arch.hpp's gfx12 WMMA list: "
+              "gfx1200, gfx1201)"),
+    dict(op="prompt_wmma", quant="", needs=(), exact_class="", backend="", portable=True,
+         note="hipBLASLt / the portable kernels - the fallback gfx_arch.hpp's comment names for a "
+              "part outside the WMMA lists"),
+    dict(op="prompt_mma_f16", quant="", needs=("mma_f16",), exact_class="", backend="cuda",
+         portable=False,
+         note="the FP16 tensor-core prompt kernels (wmma on sm_70+, mma on sm_75+; DESIGN's "
+              "per-arch map)"),
+    dict(op="prompt_mma_f16", quant="", needs=(), exact_class="", backend="", portable=True,
+         note="the FP32 / cuBLAS prompt path - a class that declares no FP16 tensor cores "
+              "(sm_61 runs FP16 at 1/64 rate: CFG-5's own example)"),
+    dict(op="prompt_mma_i8", quant="", needs=("mma_i8",), exact_class="", backend="cuda",
+         portable=False,
+         note="the int8 tensor-core prompt kernels (sm_75+; DESIGN's per-arch map)"),
+    dict(op="prompt_mma_i8", quant="", needs=(), exact_class="", backend="", portable=True,
+         note="the dp4a MMQ tiles (dp4a_mmq.cu - the sm_61 path today)"),
+    dict(op="decode_simdgroup", quant="", needs=("simdgroup_mm",), exact_class="", backend="metal",
+         portable=False,
+         note="the Metal simdgroup matrix kernels (engines/qfn/metal/kernels/mma.metal)"),
+    dict(op="decode_simdgroup", quant="", needs=(), exact_class="", backend="", portable=True,
+         note="the scalar decode path - a Metal part that declares no simdgroup matrix"),
+)
+
+# The ops the registry carries, in the table's order (the test pins every one answers a pick).
+OPS = tuple(dict.fromkeys(v["op"] for v in KERNEL_VARIANTS))
+
+
+# ---- classify / fallback, the header's inline functions mirrored in Python ----
+#
+# The same answers over the same data (the C++ header carries the compiled ones; the engine's
+# kernel_registry_test pins the compiled side against today's selection, tools/test_kernel_registry.py
+# this side).  A card no class names: classify returns "" and pick falls back to the portable
+# kernel with one log line (PLAN item 3), never an abort.
+
+def _classes() -> list:
+    return TS.load("qfn")["class"]
+
+
+def classify_cc(major: int, minor: int) -> str:
+    """The compute capability's class, "" when unknown (exact targets; the `a` variants are
+    compile targets, so sm_90 does not name nv.c90a)."""
+    target = f"sm_{major}{minor}"
+    for cls in _classes():
+        if target in cc_targets(cls["match"]):
+            return cls["id"]
+    return ""
+
+
+def classify_gfx(gcn: str) -> str:
+    """The gcnArchName's class, "" when unknown: exact targets, then the one-digit families
+    ("gfx103x" names the gfx103N parts)."""
+    if not gcn:
+        return ""
+    base = gcn.split(":", 1)[0]
+    for cls in _classes():
+        for t in gfx_targets(cls["match"]):
+            if t == base:
+                return cls["id"]
+            if (t.endswith("x") and len(base) == len(t) and base[:-1] == t[:-1]
+                    and base[-1].isdigit()):
+                return cls["id"]
+    return ""
+
+
+def classify_metal(chip: str) -> str:
+    """The Metal chip's class, "" when unknown (the chip generation in its name)."""
+    if not chip:
+        return ""
+    for cls in _classes():
+        for token in metal_tokens(cls["id"], cls["match"]):
+            if token and token in chip:
+                return cls["id"]
+    return ""
+
+
+def fallback_line(op: str, class_id: str) -> str:
+    """The one log line a fallback names (PLAN item 3): single line, no abort."""
+    cls = class_id if class_id else "unknown"
+    return (f"saguaro: {op}: class '{cls}' declares none of the capabilities the registered "
+            f"variants need - the portable kernel runs (one line; nothing is aborted)")
+
+
+def cap_bits(needs) -> int:
+    bits = 0
+    for cap in needs:
+        if cap not in CAPS:
+            raise ValueError(f"needs names {cap!r}, which is not one of CFG-5's {CAPS}")
+        bits |= 1 << CAPS.index(cap)
+    return bits
+
+
+def _cstr(text: str) -> str:
+    assert '"' not in text and "\\" not in text, text
+    return f'"{text}"'
+
+
+def render(classes: list) -> str:
+    """include/saguaro/config/kernel_registry_generated.hpp."""
+    out = []
+    a = out.append
+    a("// include/saguaro/config/kernel_registry_generated.hpp - the kernel registry (1.4 P6 item 3;")
+    a("// ARCH 4.1; SPEC CFG-5; D-005).")
+    a("//")
+    a("// GENERATED - do not edit by hand:  python3 tools/gen_kernel_registry.py   (writes this file;")
+    a("// --check verifies it).  The source data is tools/gen_kernel_registry.py: the CFG-5 class")
+    a("// tree (tuning/qfn.toml, read through tools/tuning_schema.py - the same data")
+    a("// tools/test_tuning_tomls.py pins) and the kernel-variant table.  The engines do not read")
+    a("// this header yet (wiring the launch paths is card work); the pick table is pinned by")
+    a("// tools/test_kernel_registry.py and engines/qfn's kernel_registry_test, CPU only.")
+    a("//")
+    a("// Each kernel variant declares the capabilities it needs (the 12 of CFG-5, below); pick")
+    a("// takes the best registered variant whose needs the device's OWN class declares - never an")
+    a("// exact-cc match, never inherited (CFG-5) - and whose backend and exact class fit.  A card")
+    a("// no class names (or a class declaring none of the needs) gets the op's portable variant")
+    a("// with one log line, never an abort (PLAN item 3; today's behaviour for every part the")
+    a("// class tree does not name: no row, no WMMA kernel).")
+    a("#pragma once")
+    a("")
+    a("#include <cstdint>")
+    a("#include <cstdio>")
+    a("#include <cstring>")
+    a("#include <string>")
+    a("")
+    a("namespace saguaro::config {")
+    a("")
+    a("// ---- the 12 CFG-5 capabilities as one bit set (tools/tuning_schema.py's CAPS order) ----")
+    a("")
+    for i, cap in enumerate(CAPS):
+        name = "kCap" + "".join(w.capitalize() for w in cap.split("_"))
+        a(f"constexpr std::uint32_t {name} = 1u << {i};   // {cap}")
+    a("")
+    a("// ---- the capability classes (the class tree; capabilities DECLARED, never inherited) ----")
+    a("")
+    a("struct KernelClass {")
+    a("  const char* id;          // the CFG-5 class id (\"nv.c61\")")
+    a("  const char* backend;     // the kernels' backend: cuda | hip | metal | cpu")
+    a("  const char* match;       // the class tree's match string, verbatim (\"sm_61/62\", \"gfx103x\", \"M1\")")
+    a("  std::uint32_t caps;      // the class's OWN declaration (CFG-5): every bit it declares true")
+    a("  bool arch_specific;      // the CFG-5 `a` class: its arch-specific kernels run only here")
+    a("  const char* const* cc;   // the compute capabilities the match names (\"sm_61\", \"sm_90a\")")
+    a("  std::size_t ncc;")
+    a("  const char* const* gfx;  // the gcnArchName targets / one-digit families (\"gfx1201\", \"gfx103x\")")
+    a("  std::size_t ngfx;")
+    a("  const char* const* metal;  // the chip generations (\"M1\", \"M4\")")
+    a("  std::size_t nmetal;")
+    a("};")
+    a("")
+    a("// The class's cc targets, per class (the match expanded; classify's exact-match list).")
+    for cls in classes:
+        backend = backend_of(cls["id"])
+        cc = cc_targets(cls["match"])
+        gfx = gfx_targets(cls["match"])
+        metal = metal_tokens(cls["id"], cls["match"])
+        # An empty list still names one slot (a zero-length array is not standard C++); the count
+        # below says how many of the slots the match names.
+        a(f"constexpr const char* kCls_{cls['id'].replace('.', '_')}_cc[] = "
+          + ("{" + ", ".join(_cstr(t) for t in cc) + "};" if cc else "{nullptr};"))
+        a(f"constexpr const char* kCls_{cls['id'].replace('.', '_')}_gfx[] = "
+          + ("{" + ", ".join(_cstr(t) for t in gfx) + "};" if gfx else "{nullptr};"))
+        a(f"constexpr const char* kCls_{cls['id'].replace('.', '_')}_metal[] = "
+          + ("{" + ", ".join(_cstr(t) for t in metal) + "};" if metal else "{nullptr};"))
+        caps_bits = cap_bits([c for c in CAPS if cls["capabilities"][c]])
+        a("")
+        a(f"constexpr KernelClass kCls_{cls['id'].replace('.', '_')} = {{")
+        a(f"  {_cstr(cls['id'])}, {_cstr(backend)}, {_cstr(cls['match'])}, {caps_bits}u, "
+          + ("true" if cls["arch_specific"] else "false") + ",")
+        # The counts are literals, not sizeof: an empty list still names one {nullptr} slot.
+        a(f"  kCls_{cls['id'].replace('.', '_')}_cc, {len(cc)},")
+        a(f"  kCls_{cls['id'].replace('.', '_')}_gfx, {len(gfx)},")
+        a(f"  kCls_{cls['id'].replace('.', '_')}_metal, {len(metal)},")
+        a("};")
+    a("")
+    a("constexpr KernelClass kKernelClasses[] = {")
+    for cls in classes:
+        a(f"    kCls_{cls['id'].replace('.', '_')},   // {cls['match']}" if cls["match"]
+          else f"    kCls_{cls['id'].replace('.', '_')},")
+    a("};")
+    a("")
+    a("// ---- the kernel variants: each declares the capabilities it needs (CFG-5's 12) ----")
+    a("")
+    a("struct KernelVariant {")
+    a("  const char* op;           // the kernel family's op the variant serves")
+    a("  const char* quant;        // the quant type it serves (\"\" = any)")
+    a("  std::uint32_t needs;      // the capabilities the variant needs (a subset of a class's OWN")
+    a("                            //   declaration is what makes it pickable - ARCH 4.1)")
+    a("  const char* exact_class;  // \"\" = any class declaring the needs; else the CFG-5 `a`-class")
+    a("                            //   rule: the variant runs only on its exact class")
+    a("  const char* backend;      // the backend it serves (\"\" = any)")
+    a("  bool portable;            // the portable fallback: needs = 0, picked when nothing else fits")
+    a("  const char* note;")
+    a("};")
+    a("")
+    a("constexpr KernelVariant kKernelVariants[] = {")
+    for v in KERNEL_VARIANTS:
+        needs = cap_bits(v["needs"])
+        kind = "portable" if v["portable"] else ("exact " + v["exact_class"] if v["exact_class"]
+                                                 else ("needs " + "+".join(v["needs"]) if v["needs"] else "any class"))
+        a(f"    {{{_cstr(v['op'])}, {_cstr(v['quant'])}, {needs}u, {_cstr(v['exact_class'])}, "
+          f"{_cstr(v['backend'])}, {'true' if v['portable'] else 'false'},")
+        a(f"     {_cstr(v['note'])}}},   // {kind}")
+    a("};")
+    a("")
+    a("// ---- classify: the card's capability class, \"\" when unknown ----")
+    a("")
+    a("inline const KernelClass* class_of(const char* id) {")
+    a("  if (id == nullptr) return nullptr;")
+    a("  for (const auto& c : kKernelClasses)")
+    a("    if (std::strcmp(c.id, id) == 0) return &c;")
+    a("  return nullptr;")
+    a("}")
+    a("")
+    a("// A gcnArchName with the feature suffix out (\"gfx1201:sramecc-:xnack-\" -> \"gfx1201\"),")
+    a("// gfx_arch.hpp's gfx_arch_is semantics.")
+    a("inline std::string gcn_base(const char* gcn) {")
+    a("  if (gcn == nullptr) return std::string();")
+    a("  const char* colon = std::strchr(gcn, ':');")
+    a("  return colon == nullptr ? std::string(gcn) : std::string(gcn, static_cast<std::size_t>(colon - gcn));")
+    a("}")
+    a("")
+    a("// An exact cc target (\"sm_61\"; the `a` variants are separate compile targets, so sm_90 does")
+    a("// not match sm_90a - an `a` class's card is named by its build, not by its cc).")
+    a("inline const char* classify_cc(int major, int minor) {")
+    a("  char target[16];")
+    a("  std::snprintf(target, sizeof(target), \"sm_%d%d\", major, minor);")
+    a("  for (const auto& c : kKernelClasses)")
+    a("    for (std::size_t i = 0; i < c.ncc; ++i)")
+    a("      if (std::strcmp(c.cc[i], target) == 0) return c.id;")
+    a("  return \"\";")
+    a("}")
+    a("")
+    a("// A gcnArchName: exact targets, then the one-digit families (\"gfx103x\" names the gfx103N")
+    a("// parts; a name the families do not cover is unknown - the portable path + one line).")
+    a("inline const char* classify_gfx(const char* gcn) {")
+    a("  const std::string base = gcn_base(gcn);")
+    a("  if (base.empty()) return \"\";")
+    a("  for (const auto& c : kKernelClasses)")
+    a("    for (std::size_t i = 0; i < c.ngfx; ++i) {")
+    a("      const std::string t(c.gfx[i]);")
+    a("      if (t == base) return c.id;")
+    a("      if (t.size() > 0 && t[t.size() - 1] == 'x' && base.size() == t.size()")
+    a("          && base[t.size() - 1] >= '0' && base[t.size() - 1] <= '9'")
+    a("          && base.compare(0, t.size() - 1, t, 0, t.size() - 1) == 0) return c.id;")
+    a("    }")
+    a("  return \"\";")
+    a("}")
+    a("")
+    a("// A Metal chip: the chip generation in its name (\"Apple M4 Pro\" -> M4 -> apple9).")
+    a("inline const char* classify_metal(const char* chip) {")
+    a("  if (chip == nullptr) return \"\";")
+    a("  const std::string name(chip);")
+    a("  for (const auto& c : kKernelClasses)")
+    a("    for (std::size_t i = 0; i < c.nmetal; ++i)")
+    a("      if (name.find(c.metal[i]) != std::string::npos) return c.id;")
+    a("  return \"\";")
+    a("}")
+    a("")
+    a("// ---- pick: the best registered variant for (op, quant) on the device's OWN class ----")
+    a("")
+    a("// ARCH 4.1: \"pick(op, quant, device) takes the best registered variant whose `needs` the")
+    a("// device's OWN class declares and whose `targets` include the device's fat-binary target. It")
+    a("// never picks from a list of tested cards.\"  Here: the class's caps carry every bit the")
+    a("// variant needs, the variant's backend serves the class, and its exact class (when it names")
+    a("// one) is the class itself.  Registration order is the tie-break.  No variant fits (an")
+    a("// unknown class, or a class declaring none of the needs): the op's portable variant - one")
+    a("// log line via fallback_line, never an abort (PLAN item 3).")
+    a("inline const KernelVariant* pick(const char* op, const char* quant, const char* class_id) {")
+    a("  const KernelClass* cls = class_of(class_id);")
+    a("  const std::uint32_t caps = cls == nullptr ? 0u : cls->caps;")
+    a("  for (const auto& v : kKernelVariants) {")
+    a("    if (v.portable || std::strcmp(v.op, op) != 0) continue;")
+    a("    if (v.quant[0] != '\\0' && (quant == nullptr || std::strcmp(v.quant, quant) != 0)) continue;")
+    a("    if (v.needs & ~caps) continue;   // the class's OWN declaration, never inherited (CFG-5)")
+    a("    if (v.backend[0] != '\\0' && (cls == nullptr || std::strcmp(v.backend, cls->backend) != 0)) continue;")
+    a("    if (v.exact_class[0] != '\\0' && (cls == nullptr || std::strcmp(v.exact_class, cls->id) != 0)) continue;")
+    a("    return &v;")
+    a("  }")
+    a("  for (const auto& v : kKernelVariants)")
+    a("    if (!std::strcmp(v.op, op) && v.portable")
+    a("        && (v.backend[0] == '\\0' || (cls != nullptr && std::strcmp(v.backend, cls->backend) == 0)))")
+    a("      return &v;")
+    a("  return nullptr;   // never for the ops the registry carries: every op has a portable variant")
+    a("}")
+    a("")
+    a("// The one log line a fallback names (PLAN item 3): single line, no abort.  The caller prints")
+    a("// it once per process (the once-ness is the caller's; the engine's wiring is card work).")
+    a("inline std::string fallback_line(const char* op, const char* class_id) {")
+    a("  const char* cls = (class_id == nullptr || class_id[0] == '\\0') ? \"unknown\" : class_id;")
+    a("  return std::string(\"saguaro: \") + op + \": class '\" + cls")
+    a("       + \"' declares none of the capabilities the registered variants need - the portable \"")
+    a("       + \"kernel runs (one line; nothing is aborted)\";")
+    a("}")
+    a("")
+    a("}  // namespace saguaro::config")
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--check", action="store_true",
+                    help="exit 1 while the header is not what this file gives")
+    a = ap.parse_args(argv)
+    try:
+        data = TS.load("qfn")
+    except TS.TuningError as exc:
+        print(f"gen_kernel_registry: {exc}", file=sys.stderr)
+        return 2
+    text = render(data["class"])
+    if a.check:
+        now = OUT.read_text(encoding="utf-8") if OUT.is_file() else None
+        if now != text:
+            print("kernel_registry_generated.hpp is not what the generator gives - run: "
+                  "python3 tools/gen_kernel_registry.py", file=sys.stderr)
+            return 1
+        return 0
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(text, encoding="utf-8")
+    print(f"{OUT.relative_to(ROOT)}: {len(data['class'])} classes, {len(KERNEL_VARIANTS)} variants "
+          f"({len(OPS)} ops) written")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
