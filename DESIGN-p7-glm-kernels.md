@@ -137,14 +137,15 @@ whole.
 
 ### 3.3 Shared kernels - merge
 
-The non-glm files the GLM engine actually calls. All are already single sources in `maya_kernels`;
+The non-glm files the GLM engine actually calls. All are already single sources in `maya_kernels` (the
+`exl3` pair being the one exception - two files that merge and stay coupled as one unit);
 the merge's work for them is the BLD-4 check (one source, per-engine geometry only via
 `saguaro_kernel_variants`/templates), an API freeze (the shared-kernel API carries no GLM-isms),
 and keeping their parity harnesses green. Line counts from the usage table (§1.1).
 
 | File | Consumers (verified) | Note |
 |---|---|---|
-| `exl3.cu` | GLM (glm_prefill, glm_rows, glm_window, glm_fast) + DS4 (ds4_gguf.cuh, ds4_model.cu) + MM3 (mm3_exl3.hpp) | The canonical shared source across three engines. BLD-4 check: only platform defines (`MAYA_USE_HIP`), no per-model defines - merges as-is. |
+| `exl3.cu` + `exl3_legacy.cu` (1092) | GLM (glm_prefill, glm_rows, glm_window, glm_fast) + DS4 (ds4_gguf.cuh, ds4_model.cu) + MM3 (mm3_exl3.hpp) | The canonical shared source across three engines, **merging as a pair**: exl3.cu:44-52 declares the headerless `maya::kernels::exl3::legacy` API (no header - it lives inside exl3.cu) and dispatches to it at :3110/:3115/:3120/:3311/:3340/:3352 via the `EXL3_LEGACY`/`EXL3_LEGACY_MOE` macros (:53-58); `use_legacy()` (:2989-3009) selects v1.1.8's kernels on every NVIDIA GPU with compute capability major < 8 (sm_75 T4 = mangonel, the G3 gate host) and on any GPU under `SAGUARO_GLM_EXL3_DECODE=legacy`. exl3_legacy.cu implements the six symbols and is **live**: deleting it breaks the CUDA link of `maya_kernels` and removes the documented A/B decode path. BLD-4 check on the pair: only platform defines (`MAYA_USE_HIP`), no per-model defines. |
 | `sampler.cu` | GLM (glm_mtp, glm_mtp_rows, glm_rows, generate.cpp) + DS4 (ds4_kernels.cuh, ds4_model.cu) | Shared across two engines. |
 | `iq_kernels.cu` | GLM (glm_dflash, glm_fast_path, glm_model, glm_prefill, remote_experts) + internal (dequant_bf16.cu, native_mmvq.cu) | The dequant/expert-GEMV family; carries the PF_WMMA prompt-expert variant (§3.2). The QFN-side counterpart (1361 lines, diverged) is out of scope (§6). |
 | `native_mmvq.cu` | GLM (glm_model.cu) + internal (shared_expert.cu - dead) | The native-pack MMVQ source. |
@@ -160,15 +161,19 @@ and keeping their parity harnesses green. Line counts from the usage table (§1.
 ### 3.4 Dead closure - deletes (unit 1)
 
 Files with **no production caller** in this tree (verified by header-include grep + function-name
-grep + transitive consumer closure; the `moe_combine(` hits in ds4/ik2/ling are each engine's own
-local function with a different signature, not callers of `shared_expert.hpp`). These are the
+grep + macro-name grep + transitive consumer closure; the `moe_combine(` hits in ds4/ik2/ling are each engine's own
+local function with a different signature, not callers of `shared_expert.hpp`). **Correction (review F1):** the
+header-include and function-name greps cannot see a headerless API declared inside another `.cu`, so the first
+revision of this table misclassified `exl3_legacy.cu` (1092) as dead; the macro-name grep
+(`EXL3_LEGACY` / `EXL3_LEGACY_MOE`) shows exl3.cu dispatching to it on six live paths (§3.3) - it merges as a
+pair with `exl3.cu` and is **not** deleted here. The same macro-name grep was re-run over the remaining 15 files:
+no live production reference to any of them. These are the
 qwen4exp-era per-model kernel copies the P7 exit wants off the per-engine build: the GLM engine no
 longer calls them (the qwen driver is gone), and they survive only on parity harnesses and inert
 CLI flags.
 
 | File (lines) | Survives only on |
 |---|---|
-| `exl3_legacy.cu` (1092) | nothing (uses exl3 internally; no caller) |
 | `verify_kernels.cu` (566) | nothing (GDN verify windows - GLM-5.3-Flash uses KDA, not GDN; the tools/qfn_fit.py:149 reference is to QFN's own file) |
 | `shared_expert.cu` (346) | shared_expert_parity.cpp |
 | `s_gemv.cu` (686) | s_gemv_parity.cpp, s_gemv_q8k_parity.cpp; its only consumers (s2_gemv_fast/quads, shared_expert) are themselves dead |
@@ -185,7 +190,7 @@ CLI flags.
 | `s2_gemv.cu` (63) | s2_gemv_parity.cpp |
 | `dequant_s2.cu` (51) | dequant_s2_parity.cpp |
 
-Total: **16 files, 4090 lines**, plus their exclusive parity harnesses (bf16_gemv, dequant_s2,
+Total: **15 files, 2998 lines** (4090 minus the 1092-line `exl3_legacy.cu`, reclassified to §3.3), plus their exclusive parity harnesses (bf16_gemv, dequant_s2,
 rope, s2_gemv, s2_gemv_q8, s_gemv, s_gemv_q8k, shared_expert), their `maya_kernels` CMake entries
 (CMakeLists.txt:705-741), and the four inert CLI flags. The flags are shipped surface: deleting them
 is behaviorally neutral (they do nothing today) but must be recorded in docs + REPORT; if the
@@ -267,7 +272,8 @@ merge lands:
 
 ### Unit 1 (L) - dead-closure deletion + registry data
 
-**Deletes**: the §3.4 dead closure - 16 files / 4090 lines, their 8 exclusive parity harnesses,
+**Deletes**: the §3.4 dead closure - 15 files / 2998 lines (`exl3_legacy.cu` is NOT in this list - it is live,
+§3.3), their 8 exclusive parity harnesses,
 their `maya_kernels` CMake entries (CMakeLists.txt:705-741), and the four inert CLI flags
 (`--native-bf16`, `--native-bf16-extra`, `--native-moe-combine`, `--native-flash-attn-short`;
 recorded in docs + REPORT as shipped-surface removals, behaviorally neutral).
