@@ -2,7 +2,8 @@
 // third unit: the map's M10 - sched/'s first slice, R31's pure half; P4 item 1's fourth unit, PLAN-p4-unit-4:
 // R31's auto-resolution, resolve_groups_auto, joined it; P4 item 1's fifth unit, PLAN-p4-unit-5: R38's prompt-path
 // pool selector, prompt_pool_of, joined it; P4 item 1's sixth unit, PLAN-p4-unit-6: R61's quiet predicate,
-// stage_quiet_of, joined it - the sections below say which is which).
+// stage_quiet_of, joined it; P4 item 1's seventh unit, PLAN-p4-unit-7: R63's decode turn, decode_turn, joined it -
+// the sections below say which is which).
 //
 // Moved from engines/qfn/src/program/generate.cpp (PLAN-p4-unit-3; ref/ARCH-saguaro.md's sched/ unit: the ranks,
 // the admission, the StepPolicy): batch_groups_for (the Options -> batch_groups::Input adapter the --batch-groups /
@@ -20,8 +21,9 @@
 
 #include "strata/program/batch_groups.hpp"
 
-#include <cstddef>   // size_t (prompt_pool_of's stage index)
-#include <vector>    // std::vector (PromptPoolState's prompt_pool reference)
+#include <cstddef>    // size_t (prompt_pool_of's stage index)
+#include <functional> // std::function (DecodeTurnState's pump / pipe_inflight callables)
+#include <vector>     // std::vector (PromptPoolState's prompt_pool reference)
 
 namespace strata::kernels::cpu { class ExpertPool; }   // (the state carries a reference to the engine's pool and pointers to the stage pools; the selector never constructs or destroys one - the forward declaration keeps this header device- and pool-free, as prefill.hpp's does)
 
@@ -109,5 +111,24 @@ struct StageQuietState {
 /// within the table's range, and no group on it: the pump's slot_yarn / slot_grow_or_end calls take it as their
 /// quiet question.  The moved body, verbatim modulo the three capture reads.
 bool stage_quiet(const StageQuietState& st, size_t k);
+
+// P4 item 1's seventh unit (PLAN-p4-unit-7; the map's M10, R63's decode turn): decode_turn - the serve loop's turn
+// driver, which generate.cpp's main() held as a [&] lambda - moved here with the explicit state struct its
+// captures became (the map's section 4).
+
+/// The explicit state for the moved decode turn: the grouped flag and the two callables the [&] captured.  Built in
+/// main() where the lambda was: the flag's reference binds main()'s const `grouped` (declared once, never written
+/// after, so the reference sees what the capture saw), and the two std::function members hold copies of the
+/// `pump` / `pipe_inflight` closures - neither lambda is ever reassigned, so the copies call the same code the
+/// capture called, one indirection later (REPORT-p4-unit-7.md lists every rewritten line).
+struct DecodeTurnState {
+    const bool& grouped;                 ///< the slots in groups that follow each other through the cards of a layer split; otherwise all of them are one group
+    std::function<bool(bool)> pump;      ///< one turn: serve every running stage, hand finished groups on, start what can start (the argument: start what can start)
+    std::function<bool()> pipe_inflight; ///< a pipelined group or the adaptive tier's round is in flight
+};
+
+/// The serve loop's turn: with one group its window runs to the end, so whatever the loop does next finds no window
+/// in flight; several groups go on in flight.  The moved body, verbatim modulo the four capture reads.
+bool decode_turn(const DecodeTurnState& st);
 
 }  // namespace strata::sched
