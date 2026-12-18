@@ -399,6 +399,22 @@ if(MAYA_BUILD_TESTS)
     engines/qfn/src/program runtime/conv/include runtime/mem/include ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(grow_path_test PRIVATE maya_warnings)
   add_test(NAME grow_path_test COMMAND grow_path_test)
+  # p3-pause-engine (PLAN-migration P3 item 4; wave C; ref/ARCH-saguaro.md 1.2 + 5.4; SPEC LIFE-8,
+  # LIFE-9, SCHED-9, SCHED-9a, MEM-7 steps (8)/(9), DRAFT-3, DET-4; D-001, D-030, D-032): the
+  # pause/resume mechanism at the grow path's tail - engines/qfn/src/program/pause_path.hpp -
+  # pinned on FAKE park/restore hooks: the broker's needs_pause consults the victim pick first
+  # (SCHED-9) then the deadlock break (SCHED-9a), the pick is DEFERRED to the next step boundary
+  # (the park runs only there), BPAUSE/sched.pause/sched.deadlock_break go out with it, the resumed
+  # one returns to the SAME slot (Q8) at the FRONT of its rank after config::kResumeGraceS of grace
+  # (D-032), a seeded request draws the same token at the same position across the pause (Q18/
+  # DET-4), and the pinned SCHED-9a shape: two equal-rank growers into a tight (FORCED-style) pool
+  # BOTH finish.  CPU only: no GPU, no CUDA, no engine (the grow_path_test pattern).
+  add_executable(pause_path_test engines/qfn/tests/core/pause_path_test.cpp)
+  target_include_directories(pause_path_test PRIVATE
+    engines/qfn/src/program runtime/conv/include runtime/mem/include runtime/sched/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(pause_path_test PRIVATE maya_warnings)
+  add_test(NAME pause_path_test COMMAND pause_path_test)
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)
