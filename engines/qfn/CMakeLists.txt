@@ -47,6 +47,14 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/mem/include)
 # compile the lookups.
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../include)
 
+# The fat-binary target list (PLAN-p6-kernel-registry, P6 item 2): the build's CUDA/HIP target list
+# comes from the registry's capability classes (sm_60..current, gfx11/12), so an untested card in a
+# supported class gets the class's kernels - generated from the class tree by
+# tools/gen_kernel_registry.py, pinned by tools/test_kernel_registry.py.  The variables land here
+# for a fat-binary build to name; the default arch list stays the user's (switching it is a build
+# change for every host - the list and the seam are the step's deliverable).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/kernel_targets_generated.cmake)
+
 # windows.h defines min/max macros that break std::min/std::max wherever it is included before <algorithm>;
 # some headers set NOMINMAX themselves, but the include order cannot be relied on - set it for every target.
 if(WIN32)
@@ -2237,6 +2245,13 @@ if(SAGUARO_BUILD_TESTS OR SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(arch_kernel_map_test src/kernels/arch_kernel_map_test.cpp src/core/nv_defaults.cpp)
   target_include_directories(arch_kernel_map_test PRIVATE include)
   add_test(NAME arch_kernel_map_test COMMAND arch_kernel_map_test)
+  # the kernel registry (PLAN-p6-kernel-registry, P6 item 3): the capability-class pick - which kernel variant a
+  # card's class gets, the unknown-card portable fallback - pinned without a card against the engine's own lookups
+  # (kernel_registry_generated.hpp + mmvq_il_table.hpp's arch_allowed + nv/arch_defaults + gfx_arch.hpp; CPU)
+  add_executable(kernel_registry_test src/kernels/kernel_registry_test.cpp src/core/nv_defaults.cpp
+                                                          src/core/arch_defaults.cpp)
+  target_include_directories(kernel_registry_test PRIVATE include)
+  add_test(NAME kernel_registry_test COMMAND kernel_registry_test)
   # the batch window's row layout (a slot's group of proposed rows, the layer split's hand-off capacity; header-only, CPU)
   add_executable(batch_rows_test tests/core/batch_rows_test.cpp)
   target_include_directories(batch_rows_test PRIVATE include)

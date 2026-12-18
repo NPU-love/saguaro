@@ -120,6 +120,7 @@ engines/qfn/src/kernels/gr_parity.cpp 33 expires:2027-06-14
 engines/qfn/src/kernels/hc_persist_parity.cpp 6 expires:2027-06-14
 engines/qfn/src/kernels/iq_multi_parity.cpp 23 expires:2027-06-14
 engines/qfn/src/kernels/iq_parity.cpp 6 expires:2027-06-14
+engines/qfn/src/kernels/kernel_registry_test.cpp 5 expires:2027-06-14
 engines/qfn/src/kernels/kv_hybrid_parity.cpp 11 expires:2027-06-14
 engines/qfn/src/kernels/kv_q4_parity.cpp 18 expires:2027-06-14
 engines/qfn/src/kernels/kv_q8_parity.cpp 2 expires:2027-06-14
