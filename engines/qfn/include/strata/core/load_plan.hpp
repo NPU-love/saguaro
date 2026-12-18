@@ -11,8 +11,9 @@
 // cannot run - the weights that must stay (plus the vision loan, D-031) do not fit a card's capacity after
 // the named overheads and the user's caps (PLAT-5: refuse only what physically cannot run) - and that
 // refusal is the one ERR-12 config_invalid line with the numbers, before the weights load (ERR-12, CTX-3).
-// force_config (CTX-7) stays a p3-force hook: the planner has no `forced` field yet (ARCH 5.2a) and nothing
-// here needs one - an invalid plan warns and flags, it does not stop.
+// force_config is withdrawn (Ken 12-17, p3-force UPDATE 1, D-041): over-allocation is reported, never
+// forced - an invalid plan warns and flags (the planner's over-allocation report: guaranteed, configured,
+// short_by, pin_failed), it does not stop.
 //
 // Pure arithmetic and text: no GPU, no I/O, no allocation beyond the result (the kv_ctx_guarantee.hpp
 // pattern, unit-testable on a CPU - src/core/load_plan_test.cpp).  The probes that fill saguaro::mem::
@@ -133,7 +134,10 @@ inline std::string config_invalid_line(const saguaro::mem::PlanResult& r) {
 
 /// The over-allocation warning's numbers (the load warns and goes on - Ken 12-16): the guarantee asked
 /// for, the room the machine has for it, where the shortfall is largest, and the way out.  The flag
-/// (/metrics, /health: over_allocated) is the caller's INFO line; this is the log's numbers beside it.
+/// (/metrics, /health: overallocated) is the caller's INFO line; this is the log's numbers beside it.
+/// p3-force UPDATE 1 (Ken 12-17, D-041): the engine's load prints the planner's table with the one
+/// OVER-ALLOCATED: foot line instead of this WARNING - this line stays the header's tested numbers for
+/// the callers that want them (its CPU test pins it).
 inline std::string over_allocated_line(const saguaro::mem::PlanResult& r) {
     using namespace load_plan_detail;
     std::string s = "the guarantee of " + num(r.g) + " x " + num(r.max_context) + " does not fit the machine - ";

@@ -53,8 +53,8 @@ Each host, in order (each step's exit code is its verdict; a FAIL stops the host
                 truncation (the needle gone) or finish=length below max_tokens FAILS the gate; the parsing is
                 release_gate's own (longctx_refusal_lines and the verdicts below), pinned by
                 tools/test_release_gate.py against the Paul 12-15 lines.  Each engine run also prints the
-                impossible-config check's skip line (longctx_impossible_skip: the CTX-3 planner and
-                force_config are not in this tree yet - the plan names the check)
+                impossible-config check's skip line (longctx_impossible_skip: the check is not wired into this
+                step yet; force_config is withdrawn - Ken 12-17, UPDATE 1, D-041)
   load          (--load only, for the engines that changed) tools/parity_load.py --steady-s <n>
   soak          (rc tags by default; --soak forces it on any ref, --no-soak skips it; --soak-min N, 15-30,
                 default 20) the install's own server started like the other steps, then
@@ -1196,18 +1196,19 @@ def longctx_engine_label(family: str) -> str:
     return family
 
 
-# The impossible-config check (the plan p0-gm-per-engine item 1): a config CTX-3 rejects (SPEC CTX-3: the
-# guarantee must physically exist in the machine's VRAM + RAM at setup/load) must be refused at load with the
-# numbers, and run under force_config (SPEC CTX-7, D-019: a config-file setting, the load line and /metrics
-# say FORCED with the guaranteed vs configured context and the shortfall) labelled FORCED.  Neither the
-# CTX-3 planner nor force_config is in this tree yet, so the step prints this skip line naming them - once
-# per engine run - and the check is owed when they land.
+# The impossible-config check (the plan p0-gm-per-engine item 1): a model that physically cannot run (the
+# weights that must stay past a card's capacity) is refused at load with the numbers - the one ERR-12
+# config_invalid line (p3-plan-at-load, PLAT-5).  force_config is WITHDRAWN (Ken 12-17, p3-force UPDATE 1,
+# D-041: over-allocation is reported, never forced), so the check's "run under force_config labelled FORCED"
+# half is retired with it; the refusal-at-load half is in the tree but not wired into this step yet, so the
+# step prints this skip line (once per engine run) and the check is owed.
 def longctx_impossible_skip() -> str:
     """The impossible-config check's skip line (the plan: "until then a skip line naming it")."""
-    return ("SKIP impossible-config: the CTX-3 planner and force_config (CTX-7, D-019/D-039) are not in this "
-            "tree: a config CTX-3 rejects must be refused at load with the numbers (need vs have, the largest "
-            "term, a suggested valid config) and run under force_config: true labelled FORCED; until they "
-            "land this check is skipped (the plan p0-gm-per-engine item 1 names it)")
+    return ("SKIP impossible-config: a model that physically cannot run must be refused at load with the "
+            "numbers (need vs have, the largest term, a suggested valid config - the ERR-12 config_invalid "
+            "line; the planner is in this tree - p3-plan-at-load - but the check is not wired into this step "
+            "yet, the plan p0-gm-per-engine item 1 names it); force_config is withdrawn (Ken 12-17, UPDATE 1, "
+            "D-041: over-allocation is reported, never forced) - the run-under-FORCED half is retired")
 
 
 def _step_long_ctx(beta: str, a) -> str:

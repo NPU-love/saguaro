@@ -10,7 +10,7 @@
 #               a key's default may be it (full_context_conversations = "parallel")
 #   item_type - for array: bool | int | float | string, the element type
 #   env       - may the value come from a SAGUARO_* env read? false for every key seeded here: a new
-#               setting goes to this file, never to env (PLAN-p2a item 3; CTX-7 for force_config)
+#               setting goes to this file, never to env (PLAN-p2a item 3; CFG-2)
 #   rule      - the spec rule the key serves (SPEC-saguaro.md; more than one, comma-separated)
 #   doc       - one line, what the key does
 #
@@ -21,13 +21,6 @@
 # tools/check_env_ban.py --write.
 
 schema = 1
-
-[settings.force_config]
-type = "bool"
-default = false
-env = false
-rule = "CTX-7"
-doc = "Accept a config CTX-3 rejects, or one inside the reserve: the load runs shared, labelled FORCED (saguaro_forced in /metrics); config file only - never env, never the command line."
 
 [settings.memory_mode]
 type = "string"

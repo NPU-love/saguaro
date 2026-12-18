@@ -4477,7 +4477,8 @@ def stage_update_prev(src: Path, stage: Path) -> Path:
 # force, never leave the service down).
 UPDATE_BLOCKED_CHOICES = (
     "write the suggested valid context to the config (the config from before is kept beside it)",
-    "keep the config and set \"settings\": {\"force_config\": true} (it loads forced: the shortfall is real)",
+    "keep the config as it is - it loads: the load line warns with the numbers, and /metrics, /health and the "
+    "Monitor page flag the over-allocated part (UPDATE 1: over-allocation is reported, never refused)",
     "cancel and stay on the current release (the checkout, the engines and the stamps from before go back)",
 )
 
@@ -4637,10 +4638,12 @@ def backup_config_before_fix(cfg_path: Path) -> None:
 def offer_invalid_plan(cfg_path: Path, verdict: dict) -> str:
     """The CTX-8 check's invalid-plan half at a terminal (D-033's three choices): show the shortfall, offer
     (1) write the suggested valid context to the config - a backup of the config from before goes beside it
-    first, (2) keep the config and set "settings": {"force_config": true} - the engine loads it forced, the
-    shortfall real, (3) cancel and stay on the current release.  Returns "write", "force" or "cancel".  The
-    check is not re-run after a fix: choice 1 writes the planner's own suggestion, choice 2 is an explicit
-    force - and an engine without --plan would answer the same verdict again."""
+    first, (2) keep the config as it is - it loads: the load line warns with the numbers and /metrics, /health
+    and the Monitor page flag the over-allocated part (p3-force UPDATE 1, Ken 12-17: over-allocation is
+    reported, never refused - "keep" writes nothing), (3) cancel and stay on the current release.  Returns
+    "write", "keep" or "cancel".  The check is not re-run after a fix: choice 1 writes the planner's own
+    suggestion, choice 2 is the user's explicit keep - and an engine without --plan would answer the same
+    verdict again."""
     say(f"{cfg_path.name}: the new release's planner says this config does not fit this machine "
         f"({plan_shortfall_text(verdict)}).")
     for i, choice in enumerate(UPDATE_BLOCKED_CHOICES, 1):
@@ -4662,15 +4665,8 @@ def offer_invalid_plan(cfg_path: Path, verdict: dict) -> str:
         ok(f"  {cfg_path.name}: --max-context {context} written (the config from before is kept beside it)")
         return "write"
     if answer == "2":
-        cfg = read_json(cfg_path)
-        backup_config_before_fix(cfg_path)
-        settings = cfg.get("settings")
-        cfg["settings"] = dict(settings) if isinstance(settings, dict) else {}
-        cfg["settings"]["force_config"] = True
-        cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
-        ok(f"  {cfg_path.name}: \"settings\": {{\"force_config\": true}} set - the engine loads the config "
-           f"forced (the shortfall is real); the config from before is kept beside it")
-        return "force"
+        setup_plan_keep_said(cfg_path)
+        return "keep"
     return "cancel"
 
 
@@ -4685,12 +4681,12 @@ def offer_invalid_plan(cfg_path: Path, verdict: dict) -> str:
 # config write, the first point in the setup where both the engine and the config it reads are there.  An engine
 # that is not built yet at that point is a spoken skip, never a refusal: the check belongs after the build.
 #
-# Ken 12-16 (ref/DECISIONS-ken-p3.md, the CHANGE over CTX-3 / CTX-7): an over-allocated context is NEVER refused,
-# here or at load - the config loads, the load line warns with the numbers, /metrics and /health carry it and the
-# Monitor page shows the red unbacked segment and the top notice.  Setup therefore offers a fitting value and
-# ACCEPTS the user's: "keep" leaves the config exactly as it is and writes no force_config - the force flag belongs
-# to a physical-fit refusal, the only refusal left (Ken 12-16 drops it from over-allocation; p3-force decides
-# whether a physical-fit refusal ever needs an override).  The one refusal that stays is the model that cannot run
+# Ken 12-16 (ref/DECISIONS-ken-p3.md, the CHANGE over CTX-3 / CTX-7) and p3-force UPDATE 1 (Ken 12-17,
+# D-041): an over-allocated context is NEVER refused, here or at load - the config loads, the load line warns
+# with the numbers, /metrics and /health carry it and the Monitor page shows the red unbacked segment and the
+# top notice.  Setup therefore offers a fitting value and ACCEPTS the user's: "keep" leaves the config exactly
+# as it is - there is no force flag anywhere any more (force_config is withdrawn, UPDATE 1; over-allocation is
+# reported, never forced).  The one refusal that stays is the model that cannot run
 # here at ANY size - the planner offers no size at all - which is PLAT-5's "refuse only what physically cannot
 # run" and the standing support-everyone-viable rule (a box that can run the model at some size is never refused).
 SETUP_PLAN_CHOICES = (
@@ -4762,14 +4758,6 @@ def config_context_parallel(cfg_path: Path) -> tuple:
     return ctx, par
 
 
-def config_is_forced(cfg_path: Path) -> bool:
-    """Whether a written config already carries "settings": {"force_config": true} (CTX-7): an explicit "I know
-    what I'm doing" on the file, so the planner's shortfall is known and accepted and the setup has nothing to
-    offer about it."""
-    settings = read_json(cfg_path).get("settings")
-    return isinstance(settings, dict) and settings.get("force_config") is True
-
-
 def setup_plan_keep_said(cfg_path: Path) -> None:
     """The line for a config kept as it is (Ken 12-16: over-allocation is never refused): what happens to it."""
     ok(f"{cfg_path.name}: kept as it is - it loads.  The load line warns with the numbers, /metrics and /health "
@@ -4798,13 +4786,13 @@ def setup_plan_check(a, cfg_path: Path, exe: Path, shown: str, reask, rewrite) -
     run, one not built yet at this point of the setup - the setup goes on as it did.
 
     Invalid: the need against the have and the planner's suggestions are shown, and the nearest valid pair is
-    offered - (1) write it, (2) keep this config (Ken 12-16: over-allocation is never refused, so "keep" writes
-    nothing and no force_config), (3) go back and choose again.  Unattended (--yes, no terminal, systemd) takes
-    (1).  A config that already carries "settings": {"force_config": true} is left alone: its shortfall is known
-    and accepted.  The one refusal is the planner offering NO size at all - suggestions it carries, every one of
-    them zero - the model cannot run here at any, which is PLAT-5's "refuse only what physically cannot run".
-    An invalid verdict with no suggestions at all is NOT that refusal (support-everyone-viable: the planner
-    offered no fix, it has not said no size fits): the offer is then keep or go back, never fail().
+    offered - (1) write it, (2) keep this config (Ken 12-16, UPDATE 1: over-allocation is never refused and
+    there is no force flag - "keep" writes nothing), (3) go back and choose again.  Unattended (--yes, no
+    terminal, systemd) takes (1).  The one refusal is the planner offering NO size at all - suggestions it
+    carries, every one of them zero - the model cannot run here at any, which is PLAT-5's "refuse only what
+    physically cannot run".  An invalid verdict with no suggestions at all is NOT that refusal
+    (support-everyone-viable: the planner offered no fix, it has not said no size fits): the offer is then
+    keep or go back, never fail().
 
     `reask(ctx, par)` asks the two questions again and returns the new (context, answers at once), or None to keep
     what is there; `rewrite(par, ctx)` writes the config with that pair and returns its path.  Returns the
@@ -4818,10 +4806,6 @@ def setup_plan_check(a, cfg_path: Path, exe: Path, shown: str, reask, rewrite) -
             return cfg_path
         if verdict.get("valid"):
             ok(f"{cfg_path.name}: the planner says this config fits this machine")
-            return cfg_path
-        if config_is_forced(cfg_path):
-            ok(f"{cfg_path.name}: the config is forced (\"settings\": {{\"force_config\": true}}) - the planner's "
-               f"shortfall ({plan_shortfall_text(verdict)}) is known and accepted")
             return cfg_path
         ctx, par = config_context_parallel(cfg_path)
         pair = plan_nearest_pair(verdict, ctx, par)
@@ -4908,7 +4892,8 @@ def do_update(a) -> int:
     the server it updates under (H).  And before the run reports success, every config's just-built engine answers
     the NEW release's planner on its config (CTX-8 / D-033, ARCH 5.2b): valid - as before; invalid at a terminal -
     show the shortfall and offer (1) write the suggested valid context (the config from before is kept beside it),
-    (2) set "settings": {"force_config": true}, (3) cancel and stay; invalid unattended (--yes, supervised, no tty)
+    (2) keep the config as it is - it loads, the over-allocated part flagged (UPDATE 1: reported, never refused),
+    (3) cancel and stay; invalid unattended (--yes, supervised, no tty)
     - stop without asking, with the checkout, the engines and the stamps from before back in place, the block noted
     for /health and the exit code non-zero (never silently shrink, never silently force, never leave the old
     release unable to start)."""

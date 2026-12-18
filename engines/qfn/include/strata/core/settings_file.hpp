@@ -1,9 +1,9 @@
 #pragma once
-// settings_file.hpp - P3 (p3-engine-settings; SPEC CFG-1, CTX-7, ERR-12): the model config's "settings"
+// settings_file.hpp - P3 (p3-engine-settings; SPEC CFG-1, ERR-12): the model config's "settings"
 // block, the engine's own read of it.  The server validates the block before it spawns the engine
 // (serve/server.py's qfn_settings_args, over tools/settings_schema.py) and hands the engine the config's
-// PATH - --settings-file <config.json>: a path on argv is not the value (CTX-7: force_config is
-// config-file only, never env, never the command line), and the engine reads ONLY the config's "settings"
+// PATH - --settings-file <config.json>: a path on argv is not the value (the settings are config-file
+// only, CFG-1), and the engine reads ONLY the config's "settings"
 // object - nothing else of the config but the top-level "parallel" the full_context_conversations
 // sentinel resolves against.  The JSON reader is the tree's own (src/strata_fmt/sf_json.h, the minimal
 // parser the .strata manifests read; engines/qfn's CMake puts the top tree's src/ on the include path
@@ -11,17 +11,21 @@
 //
 // An unknown or invalid key stops the engine (CFG-1: an unknown or invalid key stops the load, ERR-12) -
 // the same stop the server's validation makes before the spawn, so a standalone run refuses what the
-// server refuses.  The known keys are config/settings.toml's top-level entries (p2a, kSettingsKeys): the
-// five the struct maps are read into it; ignore_machine_profile and turbo are recognised and
+// server refuses.  The ONE exception: force_config is WITHDRAWN (Ken 12-17, p3-force UPDATE 1, D-041:
+// over-allocation is reported, never forced) - a config that still names it gets ONE warning on stderr
+// and is otherwise ignored (UPDATE 1 item 5); every other unknown key still stops.  The known keys are
+// config/settings.toml's top-level entries (p2a, kSettingsKeys): the four the struct maps are read into
+// it; ignore_machine_profile and turbo are recognised and
 // type-checked with their consumers landing later (CFG-6, DET-6), so a config the schema accepts never
 // stops here on a key the schema knows.  A test pins the set against the schema file
 // (serve/test_settings_load.py).
 //
-// The values are read and held; nothing consumes them yet - the P3 jobs after this one do (force, the
-// memory modes, the plan at load).  Header-only, pure file reading - no GPU (the kv_ctx_guarantee.hpp
-// pattern, unit-testable on a CPU: tests/core/settings_file_test.cpp).
+// The values are read and held; nothing consumes them yet - the P3 jobs after this one do (the plan at
+// load and its over-allocation report, the memory modes).  Header-only, pure file reading - no GPU (the
+// kv_ctx_guarantee.hpp pattern, unit-testable on a CPU: tests/core/settings_file_test.cpp).
 
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -34,7 +38,6 @@ namespace strata::core {
 /// The settings the engine reads: the config's "settings" block's keys this tree consumes today, every
 /// one at its schema default (config/settings.toml) when the config does not set it.
 struct Settings {
-    bool force_config = false;              ///< CTX-7: accept a config the plan rejects, labelled FORCED; config-file only
     std::string memory_mode = "shared";     ///< MEM-11: "shared" | "dedicated"
     int64_t ram_cap_mib = 0;                ///< CTX-3: host RAM cap in MiB; 0 = no cap, as 1.3.10
     std::vector<int64_t> vram_cap_mib;      ///< MEM-10: per-GPU VRAM caps in MiB; 0 or absent = no cap, as 1.3.10
@@ -44,11 +47,13 @@ struct Settings {
                                             ///< --batch 1 default, qfn_engine.py's parallel_args)
 };
 
-/// The keys the engine knows: config/settings.toml's top-level entries (p2a).  The five Settings maps are
+/// The keys the engine knows: config/settings.toml's top-level entries (p2a).  The four Settings maps are
 /// read into the struct; the rest are recognised, so a config the schema accepts never stops here on a
 /// key the schema knows - their consumers land later (ignore_machine_profile: CFG-6, turbo: DET-6).
+/// force_config is NOT among them: it is withdrawn (Ken 12-17, UPDATE 1, D-041) - a config naming it is
+/// warned about once and ignored (load_settings_file), not refused.
 inline constexpr const char* kSettingsKeys[] = {
-    "force_config", "memory_mode", "ram_cap_mib", "vram_cap_mib", "full_context_conversations",
+    "memory_mode", "ram_cap_mib", "vram_cap_mib", "full_context_conversations",
     "ignore_machine_profile", "turbo",
 };
 
@@ -64,8 +69,9 @@ inline bool settings_key_known(const std::string& key) {
 /// "parallel" either way).  False + `error` naming the key and what is wrong on anything the schema
 /// would refuse: a file that cannot be read, a config that is not an object or JSON, a "settings" that
 /// is not a table, a key config/settings.toml does not name (CFG-1), or a value of the wrong type or
-/// outside the schema's range.  The first problem in key order stops; the server's validation reports
-/// every one before the spawn.
+/// outside the schema's range - the one exception is the withdrawn force_config (UPDATE 1, D-041):
+/// warned about once on stderr and ignored.  The first problem in key order stops; the server's
+/// validation reports every one before the spawn.
 inline bool load_settings_file(const std::string& path, Settings& out, std::string& error) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -106,18 +112,22 @@ inline bool load_settings_file(const std::string& path, Settings& out, std::stri
         return false;
     }
     for (const auto& [key, value] : block->o) {   // std::map: the keys in order; the first problem stops
+        if (key == "force_config") {
+            // UPDATE 1 (Ken 12-17, D-041): force_config is WITHDRAWN - over-allocation is reported, never
+            // forced.  An old config naming it gets ONE warning and is otherwise ignored (UPDATE 1 item 5);
+            // its value is not even read (the key is gone, whatever it says).  Every other unknown key
+            // still stops the load (CFG-1).
+            std::fprintf(stderr, "saguaro settings: note: \"settings.force_config\" is gone - force_config is "
+                                 "withdrawn (Ken 12-17, UPDATE 1, D-041): over-allocation is reported, never "
+                                 "forced; the key is ignored\n");
+            continue;
+        }
         if (!settings_key_known(key)) {
             error = "settings." + key + ": unknown setting - not in config/settings.toml "
                     "(CFG-1: an unknown key stops the load)";
             return false;
         }
-        if (key == "force_config") {
-            if (value.t != strata_fmt::JVal::BOOL) {
-                error = "settings.force_config: expected a bool";
-                return false;
-            }
-            s.force_config = value.bv();
-        } else if (key == "memory_mode") {
+        if (key == "memory_mode") {
             if (value.t != strata_fmt::JVal::STR) {
                 error = "settings.memory_mode: expected a string";
                 return false;

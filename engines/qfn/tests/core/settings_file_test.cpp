@@ -1,10 +1,12 @@
 // settings_file_test.cpp - the settings-file reader (strata/core/settings_file.hpp; P3, p3-engine-settings;
-// CFG-1, CTX-7, ERR-12): the config's "settings" block - a valid block read into the struct, an unknown
+// CFG-1, ERR-12): the config's "settings" block - a valid block read into the struct, an unknown
 // key stopping (CFG-1), a wrong type or range stopping with the key named, the "parallel" sentinel
 // resolving against the config's "parallel" (absent, false, a non-number or below 1: 1, the server's
 // --batch 1 default), the recognised-not-read pair (ignore_machine_profile CFG-6, turbo DET-6) neither
-// stopping a valid config nor accepting a wrong shape, and the refusals (a file that cannot be read, a
-// config that is not an object or JSON, a "settings" that is not a table).  Synthetic configs only -
+// stopping a valid config nor accepting a wrong shape, the refusals (a file that cannot be read, a
+// config that is not an object or JSON, a "settings" that is not a table), and p3-force UPDATE 1's
+// (Ken 12-17, D-041) withdrawn-key rule: a config still naming force_config is accepted - the key is
+// warned about once on stderr and otherwise ignored, whatever its value.  Synthetic configs only -
 // no model, no GPU (the route_window_test pattern, header-only CPU).
 //
 //     ctest -R settings_file_test
@@ -70,10 +72,12 @@ int main() {
     std::filesystem::create_directories(dir);
 
     // the known set: config/settings.toml's top-level entries and nothing else (a test in
-    // serve/test_settings_load.py pins the set against the schema file itself)
-    for (const char* k : {"force_config", "memory_mode", "ram_cap_mib", "vram_cap_mib",
+    // serve/test_settings_load.py pins the set against the schema file itself); force_config is NOT in
+    // it - the key is withdrawn (UPDATE 1, D-041), warned about and ignored, never known
+    for (const char* k : {"memory_mode", "ram_cap_mib", "vram_cap_mib",
                           "full_context_conversations", "ignore_machine_profile", "turbo"})
         CHECK(settings_key_known(k));
+    CHECK(!settings_key_known("force_config"));
     CHECK(!settings_key_known("force"));
     CHECK(!settings_key_known("FORCE_CONFIG"));
     CHECK(!settings_key_known(""));
@@ -84,7 +88,6 @@ int main() {
         accepts(R"({
             "parallel": 4,
             "settings": {
-                "force_config": true,
                 "memory_mode": "dedicated",
                 "ram_cap_mib": 16384,
                 "vram_cap_mib": [8192, 0, 4096],
@@ -93,7 +96,6 @@ int main() {
                 "turbo": {"available": true, "level": {"drop": 3, "skip": "ssd"}}
             }
         })", s);
-        CHECK(s.force_config);
         CHECK(s.memory_mode == "dedicated");
         CHECK(s.ram_cap_mib == 16384);
         CHECK(s.vram_cap_mib.size() == 3 && s.vram_cap_mib[0] == 8192 && s.vram_cap_mib[1] == 0 &&
@@ -106,12 +108,12 @@ int main() {
     {
         Settings s;
         accepts(R"({"parallel": 4})", s);
-        CHECK(!s.force_config && s.memory_mode == "shared" && s.ram_cap_mib == 0 && s.vram_cap_mib.empty());
+        CHECK(s.memory_mode == "shared" && s.ram_cap_mib == 0 && s.vram_cap_mib.empty());
         CHECK(s.full_context_conversations == 4);
         accepts(R"({"settings": {}})", s = Settings{});
         CHECK(s.full_context_conversations == 1);          // no "parallel" in the config: the one conversation
         accepts(R"({"settings": null, "parallel": 2})", s = Settings{});
-        CHECK(s.full_context_conversations == 2 && !s.force_config && s.memory_mode == "shared");
+        CHECK(s.full_context_conversations == 2 && s.memory_mode == "shared");
         accepts(R"({"settings": {"memory_mode": "shared"}})", s = Settings{});
         CHECK(s.memory_mode == "shared" && s.ram_cap_mib == 0);
     }
@@ -142,8 +144,6 @@ int main() {
     refuses(R"({"settings": {"memory_mode": "shared", "bogus": 1}})", "settings.bogus");
 
     // a wrong type or range stops, the error naming the key (the schema's types and ranges, per key)
-    refuses(R"({"settings": {"force_config": "yes"}})", "settings.force_config");
-    refuses(R"({"settings": {"force_config": 1}})", "settings.force_config");
     refuses(R"({"settings": {"memory_mode": 5}})", "settings.memory_mode");
     refuses(R"({"settings": {"memory_mode": "other"}})", "settings.memory_mode");
     refuses(R"({"settings": {"ram_cap_mib": -1}})", "settings.ram_cap_mib");
@@ -157,6 +157,22 @@ int main() {
     refuses(R"({"settings": {"full_context_conversations": 1.5}})", "settings.full_context_conversations");
     refuses(R"({"settings": {"ignore_machine_profile": "true"}})", "settings.ignore_machine_profile");
     refuses(R"({"settings": {"turbo": 5}})", "settings.turbo");
+
+    // p3-force UPDATE 1 (Ken 12-17, D-041): force_config is WITHDRAWN - an old config naming it is
+    // accepted: the reader warns about the key once on stderr and otherwise ignores it, whatever its value
+    // (UPDATE 1 item 5: one warning, otherwise ignored).  The warning itself goes to stderr; what this
+    // pins is the acceptance and the defaults standing - the key sets nothing.
+    {
+        Settings s;
+        accepts(R"({"settings": {"force_config": true, "memory_mode": "dedicated"}})", s = Settings{});
+        CHECK(s.memory_mode == "dedicated");               // the block's other keys still read
+        accepts(R"({"settings": {"force_config": false}})", s = Settings{});
+        CHECK(s.memory_mode == "shared" && s.ram_cap_mib == 0);   // ignored, defaults stand
+        accepts(R"({"settings": {"force_config": "yes"}})", s = Settings{});   // not even type-checked
+        CHECK(s.memory_mode == "shared");
+        accepts(R"({"settings": {"force_config": 1}})", s = Settings{});
+        CHECK(s.memory_mode == "shared");
+    }
 
     // the file itself: not a config object, not JSON, a "settings" that is not a table, no such file
     refuses("[1, 2]", "expected a config object");

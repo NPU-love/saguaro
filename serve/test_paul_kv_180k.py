@@ -364,21 +364,25 @@ class PlanAtLoadPins(unittest.TestCase):
         self.assertNotIn("LoadVerdict::kOverAllocated", block)            # (the gate refuses the one verdict)
 
     def test_the_guarantee_point_warns_and_flags_an_over_allocated_context_and_never_refuses(self):
-        """pin (MEM-4, OBS-4; Ken 12-16): after the rc5 guarantee block (whose WARNING stays - the manager's
-        override), the plan runs over the LOADED pack's real sizes (Q16: the arenas' and the native dense
-        projections' device bytes, not the manifest's estimate): valid -> the plan table and the guaranteed
-        line, INFO over_allocated=0; over-allocated -> the WARNING with the numbers and INFO
-        over_allocated=1 plan_shortfall_bytes=N - the flag the server carries to /metrics and /health.  No
-        return in the block: the load goes on."""
+        """pin (MEM-4, OBS-4; Ken 12-16, and p3-force UPDATE 1 Ken 12-17/D-041): after the rc5 guarantee block
+        (whose WARNING stays - the manager's override), the plan runs over the LOADED pack's real sizes (Q16:
+        the arenas' and the native dense projections' device bytes, not the manifest's estimate): valid -> the
+        plan table and the guaranteed line, INFO over_allocated=0; over-allocated or pin-failed -> the plan
+        table with the one loud foot line (OVER-ALLOCATED: / PIN FAILED: ... running shared) and the INFO
+        facts the server carries to /metrics and /health (over_allocated=1 plan_shortfall_bytes=N, the
+        per-line overallocation_short_<where>_bytes=N, pin_failed=1).  No return in the block: the load
+        goes on."""
         after_gd = self.src.split("const strata::core::CtxVerdict gd = strata::core::guarantee_ctx_at_load(cf);")[1]
         self.assertIn("plan_demand(g, o, must,", after_gd)
-        self.assertIn("if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kValid) {", after_gd)
+        self.assertIn("if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kValid && !r.pin_failed) {",
+                      after_gd)
         self.assertIn("saguaro::mem::to_string(r)", after_gd)
         self.assertIn("guaranteed_line(r)", after_gd)
         self.assertIn('protocol_printf("INFO over_allocated=0\\n");', after_gd)
-        self.assertIn("over_allocated_line(r)", after_gd)
-        self.assertIn('protocol_printf("INFO over_allocated=1 plan_shortfall_bytes=%llu\\n",', after_gd)
-        block = after_gd.split("if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kValid) {")[1] \
+        self.assertIn("saguaro::mem::runs_shared(r.pin_failed, o.settings.memory_mode)", after_gd)
+        self.assertIn("overallocation_short_", after_gd)
+        self.assertIn("pin_failed=1", after_gd)
+        block = after_gd.split("if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kValid && !r.pin_failed) {")[1] \
                         .split("// SAGUARO_KV_VRAM_ELASTIC needs")[0]
         self.assertNotIn("return 1;", block)      # (Ken 12-16: over-allocated warns and flags; it never refuses)
 
@@ -409,12 +413,14 @@ class PlanAtLoadPins(unittest.TestCase):
         self.assertIn("return r.valid ? 0 : 1;", plan)
 
     def test_health_carries_the_over_allocated_flag(self):
-        """pin (Ken 12-16): /health carries the engine's INFO over_allocated flag - 0 the configured context is
-        guaranteed, 1 over-allocated (the load warned with the numbers and went on; the shortfall rides in
-        /metrics, among the engine's INFO facts).  Absent until the engine says it (an older engine's, or a
-        load that has not planned yet)."""
+        """pin (Ken 12-16, and p3-force UPDATE 1 Ken 12-17/D-041): /health carries the engine's INFO
+        over_allocated fact as overallocated: true (the load warned with the numbers and went on; the
+        shortfall rides in /metrics, among the engine's INFO facts) and pin_failed: true when a dedicated
+        pin failed.  Absent until the engine says it (an older engine's, or a load that has not planned
+        yet)."""
         self.assertIn('over_alloc = (getattr(svc.engine, "info", None) or {}).get("over_allocated")', self.server)
-        self.assertIn('**({"over_allocated": over_alloc} if over_alloc is not None else {}),', self.server)
+        self.assertIn('**({"overallocated": True} if over_alloc else {}),', self.server)
+        self.assertIn('**({"pin_failed": True} if pin_failed else {}),', self.server)
 
 
 if __name__ == "__main__":

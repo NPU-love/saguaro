@@ -93,7 +93,9 @@ int main() {
         const PlanResult r = run(paul_facts(), qwen4_demand(), paul_config(4194304, 2));
         check(!r.valid, "4M x 2 does not fit Paul's RAM");
         check(load_verdict(r) == LoadVerdict::kOverAllocated, "over-allocation is kOverAllocated, never a refusal");
-        const std::string line = over_allocated_line(r);
+        // (qualified: p3-force UPDATE 1 added saguaro::mem::over_allocated_line - the planner's OVER-ALLOCATED
+        // load line; this file pins strata::core's, the header's own numbers line)
+        const std::string line = strata::core::over_allocated_line(r);
         check(has(line, "does not fit the machine"), "the warning line says what it priced");
         check(has(line, "over_allocated"), "the warning line names the flag the server carries");
         check(has(line, "largest term"), "the warning line carries the largest term");

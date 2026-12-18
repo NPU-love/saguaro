@@ -1,4 +1,4 @@
-"""p3-engine-settings step 3 (server half; SPEC CFG-1, CTX-7, ERR-12): the config's "settings" block, validated
+"""p3-engine-settings step 3 (server half; SPEC CFG-1, ERR-12): the config's "settings" block, validated
 before the QFN engine spawns (serve/server.py's qfn_settings_args, over tools/settings_schema.py).  The
 properties, CPU-only - no engine, no GPU:
 
@@ -6,9 +6,11 @@ properties, CPU-only - no engine, no GPU:
     message), before the vision encoder and the engine spawn - shown where a failed load is shown today (no new
     Monitor row);
   * a valid block - and a config WITHOUT the block (every 1.3.10 config passes) - gives the engine argv
-    --settings-file <absolute path of the model config>: the path, never the values (CTX-7: force_config is
-    config-file only, and a path on argv is not the value); the engine reads only the "settings" block itself
-    (engines/qfn/include/strata/core/settings_file.hpp, its CPU test tests/core/settings_file_test.cpp);
+    --settings-file <absolute path of the model config>: the path, never the values (the settings are
+    config-file only, CFG-1, and a path on argv is not the value); the engine reads only the "settings" block
+    itself (engines/qfn/include/strata/core/settings_file.hpp, its CPU test tests/core/settings_file_test.cpp);
+  * a WITHDRAWN key is ignored, not refused (p3-force UPDATE 1, Ken 12-17, D-041): force_config is gone - a
+    config still naming it does not stop the load (the engine's reader warns about it once at load);
   * the drift pin: the engine's known-key set (kSettingsKeys) is config/settings.toml's top-level entries -
     a key the schema names and the engine does not know stops the engine (CFG-1), so the two sets move
     together; a new schema key fails this test until the engine recognises it.
@@ -56,8 +58,8 @@ class SettingsLoadTest(unittest.TestCase):
 
     # the flag: the config's absolute path, for a valid block, no block and a null block alike
     def test_valid_block_gives_the_absolute_path(self):
-        path = self.write_config({"parallel": 4, "settings": {"force_config": True, "memory_mode": "dedicated"}})
-        args = qfn_settings_args({"parallel": 4, "settings": {"force_config": True}}, path)
+        path = self.write_config({"parallel": 4, "settings": {"memory_mode": "dedicated", "ram_cap_mib": 16384}})
+        args = qfn_settings_args({"parallel": 4, "settings": {"memory_mode": "dedicated"}}, path)
         self.assertEqual(args, ["--settings-file", os.path.abspath(path)])
         self.assertTrue(os.path.isabs(args[1]))
         self.assertEqual(os.path.realpath(args[1]), os.path.realpath(path))
@@ -73,21 +75,29 @@ class SettingsLoadTest(unittest.TestCase):
         self.assertEqual(args[:1], ["--settings-file"])
 
     def test_every_seeded_key_is_valid(self):
-        # one value per key from config/settings.toml, all seven at once: the server accepts what the engine knows
-        cfg = {"settings": {"force_config": True, "memory_mode": "dedicated", "ram_cap_mib": 16384,
+        # one value per key from config/settings.toml, all six at once: the server accepts what the engine knows
+        cfg = {"settings": {"memory_mode": "dedicated", "ram_cap_mib": 16384,
                             "vram_cap_mib": [8192, 0], "full_context_conversations": "parallel",
                             "ignore_machine_profile": False, "turbo": {"available": True}}}
         self.assertEqual(self.args_for(cfg)[:1], ["--settings-file"])
 
+    def test_a_withdrawn_key_does_not_stop_the_load(self):
+        # (p3-force UPDATE 1, Ken 12-17, D-041: force_config is withdrawn - a config still naming it is
+        # ignored, not refused: the engine's reader warns about it once at load)
+        args = self.args_for({"settings": {"force_config": True, "memory_mode": "dedicated"}})
+        self.assertEqual(args[:1], ["--settings-file"])
+        args = self.args_for({"settings": {"force_config": "yes"}})   # not even type-checked
+        self.assertEqual(args[:1], ["--settings-file"])
+
     # a problem stops the load: the key, the rule and the message
     def test_wrong_type_stops(self):
         with self.assertRaises(ConfigInvalid) as cm:
-            self.args_for({"settings": {"force_config": "yes"}})
+            self.args_for({"settings": {"ram_cap_mib": "4"}})
         msg = str(cm.exception)
         self.assertTrue(msg.startswith("config_invalid: "), msg)
-        self.assertIn("settings.force_config", msg)
-        self.assertIn("CTX-7", msg)          # the rule the schema gives the key
-        self.assertIn("expected a bool", msg)
+        self.assertIn("settings.ram_cap_mib", msg)
+        self.assertIn("CTX-3", msg)          # the rule the schema gives the key
+        self.assertIn("expected an integer", msg)
 
     def test_unknown_key_stops(self):
         with self.assertRaises(ConfigInvalid) as cm:
@@ -110,9 +120,9 @@ class SettingsLoadTest(unittest.TestCase):
 
     def test_every_problem_is_listed(self):
         with self.assertRaises(ConfigInvalid) as cm:
-            self.args_for({"settings": {"force_config": "yes", "ram_cap_mib": -1, "bogus": 1}})
+            self.args_for({"settings": {"memory_mode": "other", "ram_cap_mib": -1, "bogus": 1}})
         msg = str(cm.exception)
-        for key in ("settings.force_config", "settings.ram_cap_mib", "settings.bogus"):
+        for key in ("settings.memory_mode", "settings.ram_cap_mib", "settings.bogus"):
             self.assertIn(key, msg)
 
     def test_non_table_block_stops(self):

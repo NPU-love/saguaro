@@ -453,6 +453,118 @@ int main() {
         CHECK(j.find("\"max_context\":152520") != std::string::npos);
         CHECK(j.find("\"largest_term\":\"node 0\"") != std::string::npos);
         CHECK(to_string(r).find("VERDICT: invalid") != std::string::npos);
+        // p3-force UPDATE 1 (CTX-7, D-041): an over-allocated plan carries the report - the verdict's companion,
+        // never a refusal
+        CHECK(j.find("\"overallocated\":true") != std::string::npos);
+        CHECK(j.find("\"pin_failed\"") == std::string::npos);   // the pin check arrives with p3-memory-modes
+        CHECK(j.find("\"configured\":{\"g\":8,\"context\":1048576}") != std::string::npos);
+        CHECK(r.configured.g == 8 && r.configured.context == 1048576);
+    }
+
+    // ---- p3-force UPDATE 1 (CTX-7, ARCH 5.2a, D-041): over-allocation reporting - no setting, no forcing ----
+    {
+        // The over-allocated Mac 2 x 1M (the plan's pin): the machine guarantees 2 x 816708 (the suggestions'
+        // pair - 816709 does not fit), the config asked 2 x 1048576, and the shortfall is the one line that
+        // fails.  No force_config anywhere: the plan is over-allocated, that is all.
+        {
+            MachineFacts f;
+            ModelDemand d;
+            PlanConfig c;
+            std::string err;
+            CHECK(load_fixture("mac", f, d, c, err));
+            CHECK(err.empty());
+            const auto r = plan(f, d, c);
+            CHECK(!r.valid);
+            CHECK(!r.pin_failed);
+            CHECK(r.configured.g == 2 && r.configured.context == 1048576);
+            CHECK(r.guaranteed.g == 2 && r.guaranteed.context == 816708);
+            CHECK(r.short_by.size() == 1);
+            CHECK(r.short_by[0].where == "unified pool");
+            CHECK(r.short_by[0].bytes == 6306782827ull);   // the same figure the shortfall carries
+            const std::string line =
+                "OVER-ALLOCATED: guaranteed 2 x 816708, configured 2 x 1048576, short 5.87 GiB unified pool";
+            CHECK(over_allocated_line(r) == line);
+            CHECK(to_string(r).find(line) != std::string::npos);   // the table carries the line too
+            const std::string j = to_json(r);
+            CHECK(j.find("\"overallocated\":true") != std::string::npos);
+            CHECK(j.find("\"pin_failed\"") == std::string::npos);
+            CHECK(j.find("\"configured\":{\"g\":2,\"context\":1048576}") != std::string::npos);
+            CHECK(j.find("\"guaranteed\":{\"g\":2,\"context\":816708}") != std::string::npos);
+            CHECK(j.find("\"short_by\":[{\"where\":\"unified pool\",\"bytes\":6306782827}]") != std::string::npos);
+        }
+        // The discrete over-allocated case (ARCH 5.2's rejection config): the card fits its weights + window,
+        // the node and the pinned total carry the shortfall - one short_by entry per failing line.
+        {
+            const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
+            const auto d = demand(1 * GiB, 0, 10560);
+            PlanConfig c = config(1048576, 8, 8);
+            const auto r = plan(f, d, c);
+            CHECK(!r.valid);
+            CHECK(r.short_by.size() == 2);
+            CHECK(r.short_by[0].where == "node 0");
+            CHECK(r.short_by[0].bytes == 75698798592ull);
+            CHECK(r.short_by[1].where == "host");
+            CHECK(r.short_by[1].bytes == 75698798592ull);
+            CHECK(r.guaranteed.g == 8 && r.guaranteed.context == 152520);   // the pair: 8 x 152520 fits, 8 x 152521 does not
+            CHECK(plan(f, d, [&] { PlanConfig c2 = c; c2.max_context = 152520; return c2; }()).valid);
+            CHECK(!plan(f, d, [&] { PlanConfig c2 = c; c2.max_context = 152521; return c2; }()).valid);
+        }
+        // A valid plan: nothing to report - the fields stay at their defaults AND the JSON carries NONE of
+        // them: a valid plan's --plan --json bytes are the pre-p3-force's, byte for byte (the N3/REVIEW-RESULT
+        // feature-off rule - UPDATE 1 has no setting, so "off" is a valid plan).
+        {
+            const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
+            const auto d = demand(1 * GiB, 0, 10560);
+            const auto r = plan(f, d, config(32768, 1, 1));
+            CHECK(r.valid);
+            CHECK(!r.pin_failed);
+            CHECK(r.short_by.empty());
+            CHECK(r.guaranteed.g == 0 && r.guaranteed.context == 0);
+            CHECK(r.configured.g == 1 && r.configured.context == 32768);   // core() records what the config asked
+            const std::string j = to_json(r);
+            CHECK(j.find("\"overallocated\"") == std::string::npos);
+            CHECK(j.find("\"pin_failed\"") == std::string::npos);
+            CHECK(j.find("\"configured\"") == std::string::npos);
+            CHECK(j.find("\"guaranteed\"") == std::string::npos);
+            CHECK(j.find("\"short_by\"") == std::string::npos);
+            CHECK(to_string(r).find("OVER-ALLOCATED") == std::string::npos);
+            CHECK(to_string(r).find("PIN FAILED") == std::string::npos);
+        }
+        // A failed dedicated pin (the half p3-memory-modes sets; the report shape is ready for it): the plan
+        // stays valid, the line says the load runs shared, and the JSON carries pin_failed and not
+        // overallocated.
+        {
+            PlanResult r;
+            r.valid = true;
+            r.pin_failed = true;
+            r.g = 2;
+            r.max_context = 816708;
+            r.configured = {2, 816708};
+            r.guaranteed = {2, 816708};
+            const std::string line = "PIN FAILED: guaranteed 2 x 816708, configured 2 x 816708 - running shared";
+            CHECK(pin_failed_line(r) == line);
+            CHECK(to_string(r).find(line) != std::string::npos);
+            const std::string j = to_json(r);
+            CHECK(j.find("\"pin_failed\":true") != std::string::npos);
+            CHECK(j.find("\"overallocated\"") == std::string::npos);
+        }
+        // The fixture parser no longer knows force_config: an old fixture naming it is an unknown key (the
+        // config-file warning path is the settings code's - settings_file.hpp / tools/settings_schema.py).
+        {
+            std::istringstream s("device 8589934592\nram 17179869184\nmax_context 32768\nforce_config 1\n");
+            MachineFacts f;
+            ModelDemand d;
+            PlanConfig c;
+            std::string err;
+            CHECK(!parse(s, f, d, c, err));
+            CHECK(err.find("unknown key 'force_config'") != std::string::npos);
+        }
+        // D-020 / D-041: a failed dedicated pin always continues shared - the dedicated promise is what the
+        // failed pin did not lock.
+        CHECK(runs_shared(true, "dedicated"));
+        CHECK(runs_shared(true, "shared"));
+        CHECK(!runs_shared(false, "dedicated"));
+        CHECK(runs_shared(false, "shared"));
     }
 
     if (fails) {
