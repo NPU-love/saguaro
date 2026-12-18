@@ -666,7 +666,8 @@ class MetricsTracker:
                         "total_gib": scaled(hw.get("ram_total"), 2 ** 30, 1)} if hw.get("ram_total") else None}}
 
     def _gpu_map(self, cards):
-        """What fills each GPU (serve/gpu_map.py): the engine's VRAM lines and NVML's cards."""
+        """What fills each GPU (serve/gpu_map.py): the engine's VRAM lines and NVML's cards, with the engine's and the
+        vision encoder's processes told apart from other programs; None for an engine without VRAM lines."""
         report = getattr(self.service.engine, "vram", None)
         if not report:
             return None

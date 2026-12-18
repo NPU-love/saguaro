@@ -8,10 +8,6 @@ import contextlib
 import threading
 import time
 
-# LendTimeout is defined in serve.server; we import it here to avoid circular dependency
-# Actually, we need to import it from somewhere. Let me check where it's defined.
-# For now, we'll pass it as a parameter or import it when needed.
-
 
 class VisionLifecycle:
     """Vision encoder lifecycle management for elastic QFN encoders."""
