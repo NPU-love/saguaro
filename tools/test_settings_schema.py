@@ -53,7 +53,8 @@ COMPLETE_KEYS = {"aliases", "allow", "api_key", "backend", "cors_origins", "draf
                  "host", "idle_unload_s", "ignore_machine_profile", "layer_split", "live_prices",
                  "load_by_name", "loop_guard", "max_context", "mcp", "mcp_servers", "memory_mode",
                  "mmap_experts", "model_management", "mtp", "open_browser", "parallel", "pin_model", "port",
-                 "priority", "priority_idle_s", "ram_budget_gib", "ram_cap_mib", "reasoning_effort",
+                 "priority", "priority_idle_s", "ram_budget_gib", "ram_cap_mib", "rank_ceiling",
+                 "reasoning_effort",
                  "sampling", "session_saves", "slot_save_path", "thinking_budget", "tokenizer", "turbo",
                  "turn_log", "user_args", "vision", "vram_cap_mib", "vram_elastic", "vram_reserve_mib"}
 
@@ -92,6 +93,7 @@ EXPECTED_DEFAULTS = {
     "priority_idle_s": 5,
     "ram_budget_gib": "auto",
     "ram_cap_mib": 0,
+    "rank_ceiling": 5,
     "reasoning_effort": "auto",
     "sampling": {},
     "session_saves": "on",

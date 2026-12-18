@@ -581,6 +581,15 @@ replaces = ["priority_idle_s"]
 rule = "SCHED-8"
 doc = "The idle rule (SCHED-8): a low-priority request starts, or resumes after a pause, only when nothing normal or high runs or waits and none finished within this many seconds (the default 5); 0: no grace."
 
+[settings.rank_ceiling]
+type = "int"
+min = 0
+max = 9
+default = 5
+env = false
+rule = "SCHED-4, D-035"
+doc = "The principal's rank ceiling (D-035): the highest rank (0-9) a request on this server may run at when its API key names no ceiling of its own (\"max_rank\"); a request may lower its rank, never raise it past this; the default 5 (the ceiling with no principal, behind llama-swap, D-018)."
+
 [settings.turn_log]
 type = ["bool", "string"]
 default = false

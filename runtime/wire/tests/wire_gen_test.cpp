@@ -170,7 +170,7 @@ int main() {
 
     // ---- bad frames throw wire_error, loudly ----
     {
-        auto good = encode_bgen(Bgen{3, 64, std::nullopt, {9, 8}});
+        auto good = encode_bgen(Bgen{3, 64, std::nullopt, std::nullopt, {9, 8}});
         auto throws = [](auto&& fn) {
             try { fn(); } catch (const wire_error&) { return true; } catch (...) { return false; }
             return false;
