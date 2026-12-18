@@ -19151,7 +19151,10 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (u.slot_cells < 0 && !strata::core::session_host_elastic(u)) continue;
                 const strata::core::OnDevice on_k(eslot_dev(k));
                 strata::core::session_zero(u, g, nullptr, nullptr);
-                if (strata::core::device_sync() != cudaSuccess) { e = "elastic slots: device sync failed"; return false; }
+                // N-claims (REVIEW-RESULT round 3): a failed admission leaves its claim booked nowhere -
+                // the slot holds nothing, so the claim leaves with the failure (idempotent: a slot the book
+                // does not hold is a no-op; a retry re-admits and re-claims).
+                if (strata::core::device_sync() != cudaSuccess) { grow_claims.release(ckey); e = "elastic slots: device sync failed"; return false; }
             }
             if (!ok) {
                 // P125z: a poisoned context makes every grow fail - name the fault and exit (the server
@@ -19166,6 +19169,10 @@ vs.d_skip_usage = gs.d_skip_usage;
                                       std::to_string(b) + " (the card's expert cache gave all it can)"
                                 : "elastic slots: the slot budget (SAGUARO_ELASTIC_SLOTS_MIB) has no room for " +
                                       std::to_string(upto) + " cells in slot " + std::to_string(b) + give_tail();
+                // N-claims (REVIEW-RESULT round 3): the admission failed - the slot holds nothing, so the
+                // claim leaves with the failure (charged_cells / free_cells stay true for the next
+                // admission's maths; a retry re-admits and re-claims).
+                grow_claims.release(ckey);
                 return false;
             }
             // the slots decoding beside it are backed a step ahead now, while everything is quiet; then idle slots and
