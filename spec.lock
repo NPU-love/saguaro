@@ -51,11 +51,11 @@ LIFE-I1: pending: P3
 LIFE-I2: pending: P3
 LIFE-I3: pending: P3
 LIFE-I4: pending: P3
-LIFE-I5: engines/qfn/src/program/admit_reuse_test.cpp
-LIFE-I6: pending: P5
+LIFE-I5: engines/qfn/src/program/admit_reuse_test.cpp engines/qfn/src/program/conv_identity_test.cpp
+LIFE-I6: engines/qfn/src/program/conv_identity_test.cpp
 SCHED-1: pending: P1
 SCHED-2: pending: P3
-SCHED-3: pending: P5
+SCHED-3: engines/qfn/src/program/conv_identity_test.cpp
 SCHED-4: pending: P5
 SCHED-5: pending: P5
 SCHED-6: pending: P5
