@@ -417,6 +417,79 @@ void test_errors(const fs::path& dir) {
     check(err.find("not a QFN pack folder") != std::string::npos, "the no-index refusal says why");
 }
 
+// ---- the two refusal-timing differences from the engine's loader (branch review N3) -------------------
+//
+// Both are disclosed in the branch's report; this test pins each side so the timing cannot drift unnoticed:
+// (a) a shape-only row (code_bits != 0 && dst_bytes == 0 - the pack carries the shape only): the engine
+//     refuses the whole pack at load (weights.cpp's "only in its GGUF form"), QfnSource lists the row and
+//     refuses the read - the read-refusal path this fixture set never exercised before;
+// (b) a missing payload file: the engine fails at load ("cannot open"), QfnSource::create succeeds and the
+//     failure is lazy - on the first read/map/identity.
+
+void test_refusal_timing(const fs::path& dir) {
+    std::fprintf(stderr, "refusal timing (the engine's load vs QfnSource's read):\n");
+    const fs::path sub = dir / "timing";
+    fs::create_directories(sub);
+    std::string err;
+
+    // (a) shape-only row: the engine refuses the pack at load, QfnSource lists + refuses the read
+    {
+        const fs::path p = sub / "shapeonly";
+        fs::create_directories(p);
+        write_index(p,
+                    "# align 64 pool 64 tensors 1\n"
+                    "blk.0.attn_q.weight 0 2 0 0 0 0 4 2 4 0 0 0 0 0 0 0 0 0\n");
+        void* arena = nullptr;
+        check(cudaMalloc(&arena, 64) == cudaSuccess, "timing arena allocated");
+        strata::core::WeightTable wt;
+        check(!wt.load(p.string(), arena, 64, err), "the engine refuses a shape-only row at load");
+        check(err.find("only in its GGUF form") != std::string::npos, "the engine's load refusal says why");
+        cudaFree(arena);
+        auto src = QfnSource::create(p, err);
+        check(src != nullptr, "QfnSource creates a pack with a shape-only row");
+        if (src) {
+            check(src->tensors().size() == 1, "the shape-only row is listed");
+            const TensorRef* r = src->find("blk.0.attn_q.weight");
+            check(r != nullptr && r->bytes == 0, "the listed row carries no bytes");
+            std::vector<uint8_t> tmp(8);
+            check(!src->read(*r, 0, tmp.data(), tmp.size()), "reading the shape-only row refuses");
+            check(src->error().find("shape-only") != std::string::npos, "the read refusal says it is shape-only");
+            MappedView mv;
+            check(!src->map(*r, mv), "mapping the shape-only row refuses too");
+        }
+    }
+
+    // (b) missing payload file: the engine fails at load, QfnSource fails lazily
+    {
+        const fs::path p = sub / "missing";
+        fs::create_directories(p);
+        write_index(p,
+                    "# align 64 pool 64 tensors 1\n"
+                    "blk.0.attn_q.weight 0 2 0 16 0 16 4 4 0 0 0 0 0 0 0 0 0 0\n");
+        void* arena = nullptr;
+        check(cudaMalloc(&arena, 64) == cudaSuccess, "timing arena allocated (missing file)");
+        strata::core::WeightTable wt;
+        check(!wt.load(p.string(), arena, 64, err), "the engine fails at load on a missing payload file");
+        check(err.find("cannot open") != std::string::npos, "the engine's load failure says it cannot open the file");
+        cudaFree(arena);
+        auto src = QfnSource::create(p, err);
+        check(src != nullptr, "QfnSource creates a pack whose payload file is missing");
+        if (src) {
+            check(src->tensors().size() == 1, "the row is listed without the file being opened");
+            const TensorRef* r = src->find("blk.0.attn_q.weight");
+            std::vector<uint8_t> tmp(8);
+            check(!src->read(*r, 0, tmp.data(), tmp.size()), "the first read refuses");
+            check(src->error().find("cannot open") != std::string::npos,
+                  "the lazy read failure says it cannot open the file");
+            MappedView mv;
+            check(!src->map(*r, mv), "map refuses too");
+            uint64_t id = 0;
+            check(!src->identity(id, err), "identity refuses (a missing file is an error)");
+            check(err.find("cannot open") != std::string::npos, "the identity failure says it cannot open the file");
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -428,6 +501,7 @@ int main() {
         test_qfn_source(dir.path);
         test_open(dir.path);
         test_errors(dir.path);
+        test_refusal_timing(dir.path);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "artifact qfn_source_test threw: %s\n", e.what());
         return 1;
