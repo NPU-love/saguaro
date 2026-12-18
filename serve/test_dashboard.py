@@ -2644,7 +2644,7 @@ console.log(JSON.stringify({
         self.assertIn(".c-unbacked { background: var(--st-danger); }", css)   # (red, and no legend swatch rule)
         self.assertNotIn(".sw.c-unbacked", css)
 
-    def test_the_over_allocated_notice_sits_at_the_top_only_while_the_red_is_nonzero(self):
+    def test_no_over_allocated_notice_line_only_the_red_tail(self):
         # PLAN-ctx-overalloc-notice item 1: the red notice at the TOP of the Monitor page, shown ONLY while the
         # configured context's unbacked part is non-zero - one line with the same live figures as the Context bar's
         # red tail (the server's context.unbacked: the need against the room), the one explicit exception to "no new
@@ -2688,11 +2688,10 @@ console.log(JSON.stringify({
   tail: [n(shown, 'class="c-unbacked"'), n(zero, 'class="c-unbacked"')],
   cells: [n(cardOf(shown), 'class="lcell"'), n(cardOf(zero), 'class="lcell"')],
 }));""")
-        self.assertTrue(got["text"])                         # (the one line, the red segment's own live figures)
-        self.assertEqual(got["danger"], [1, 0, 0, 0])        # (shown once as a danger callout; gone when it fits,
-                                                             #  when the server says nothing, on the fallback page)
-        self.assertTrue(got["alert"])                        # (role="alert": a problem, not a status)
-        self.assertTrue(got["top"])                          # (at the TOP of the page: above the first card)
+        # 1.3.11 (Ken 12-17): the notice line is removed (its room figure counted the engine's own caches as used);
+        # only the Context bar's red tail stays.
+        self.assertFalse(got["text"])
+        self.assertEqual(got["danger"], [0, 0, 0, 0])
         self.assertEqual(got["tail"], [1, 0])                # (the bar's tail rides along with the same figures)
         self.assertEqual(got["cells"], [4, 4])               # (nothing else added: the card keeps its four cells)
 
