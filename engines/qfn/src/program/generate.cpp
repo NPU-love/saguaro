@@ -30,6 +30,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/platform/numa.hpp"
 #include "strata/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the protocol fd - stdout carries only protocol lines)
 #include "strata/program/turbo_skip.hpp"
+#include "strata/turbo/registry.hpp"   // (P4 item 1's second unit: the turbo registry - the map's R12 - moved to strata/turbo/)
 #include "strata/core/arch_defaults.hpp"
 #include "strata/core/nv_defaults.hpp"
 #include "strata/core/pcie_fast_link.hpp"
@@ -1488,100 +1489,6 @@ void usage() {
                  "                       tier's swaps advance between verify windows instead of a window waiting for a\n"
                  "                       whole round (the arena: copy-in only).  Not bit-exact run to run.  0 (default)\n"
                  "                       = the blocking tier.\n");
-}
-
-// PLAN-turbo-live: the per-request lossy options on the request line: `turbo_drop=N` (the reply's decode windows route
-// with the top-k minus N experts, renormalised: SessionState::turbo_drop, native_router.hpp) and `turbo_skip=ssd|ram`
-// (a pick the row's tier leaves out is its top-1 at weight 0 like a dropped one: ram = anything not resident in VRAM,
-// ssd = anything in neither VRAM nor the RAM tier; the row's top-1 always stays).  Absent = off: the request is exact.
-struct Turbo {
-    int drop = 0;     // 0 = off, else 1..9 (the router's k is 10)
-    int skip = 0;     // the wire value: 0 off, 1 ssd, 2 ram (strata/program/turbo_skip.hpp; the kernel bar is turbo_skip_of's)
-    bool off() const { return drop == 0 && skip == 0; }
-};
-void turbo_key(Turbo& t, const std::string& key, const char* val) {
-    if (key == "turbo_drop") t.drop = std::clamp(std::atoi(val), 0, 9);
-    else if (key == "turbo_skip") t.skip = strata::program::turbo_skip::wire_of(val);
-}
-/// SAGUARO_ROUTE_PRIOR / SAGUARO_ROUTE_RESIDENT re-pick the top-10 after the router, which would undo a Turbo cut.
-bool turbo_repick_on() {
-    static const bool repick = [] {
-        if (strata::program::repeatable()) return false;   // bl33 --repeatable: the router's top-10 stands, never re-picked
-        const char* a = std::getenv("SAGUARO_ROUTE_PRIOR");
-        const char* b = std::getenv("SAGUARO_ROUTE_RESIDENT");
-        return (a && std::atof(a) > 0.0) || (b && std::atof(b) > 0.0);
-    }();
-    return repick;
-}
-/// The drop a request's reply routes with (0 with a re-pick on: said once).
-int turbo_drop_of(const Turbo& t) {
-    if (t.drop > 0 && strata::program::repeatable()) {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo drop is off under --repeatable (the run is exact)\n");
-        said = true;
-        return 0;
-    }
-    if (t.drop > 0 && turbo_repick_on()) {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo drop is off beside SAGUARO_ROUTE_PRIOR / SAGUARO_ROUTE_RESIDENT\n");
-        said = true;
-        return 0;
-    }
-    return t.drop;
-}
-/// Set once the engine runs with the device residency table the skip reads (main, after the cache's table).
-bool g_turbo_res = false;
-/// What the RAM LAYOUT says about skip=ssd (main, once the expert source is settled): 0 = no reliable RAM-tier
-/// fact (plain mmap / page cache: said once, the request runs exact), 1 = the engine holds every expert in RAM
-/// (a no-op, said once), 2 = the resident RAM mode: the compact copy is the tier's fact, mirrored on the device.
-int g_turbo_ssd = 0;
-/// Is anything asking the kernels to skip right now, and could their skipped-pick counts still sit in the device
-/// usage table?  fold_skip_usage reads them at every adaptive round; with turbo idle there is nothing to read,
-/// and a synchronising D2H per round (that waits on the legacy stream) must not touch a skipping-off engine
-/// (REVIEW-RESULT finding 5).  g_turbo_skip_live: requests routing with a skip bar (a lost decrement only keeps
-/// the fold running as it did before the gate); g_turbo_skip_dirty: set when one starts, cleared by the fold
-/// that drains the table once none is live.
-std::atomic<int64_t> g_turbo_skip_live{0};
-std::atomic<bool> g_turbo_skip_dirty{false};
-/// The kernel bar a request's reply routes with (strata/program/turbo_skip.hpp: 1 = the wire's ram, 2 = the wire's
-/// ssd - the wire value does NOT ride to the kernels untranslated): off beside a re-pick or without the residency
-/// table; ssd only where the layout mirrors the RAM tier.  Each refusal said once, and the request runs exact.
-int turbo_skip_of(const Turbo& t) {
-    namespace ts = strata::program::turbo_skip;
-    if (t.skip != 0 && strata::program::repeatable()) {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo skip is off under --repeatable (skipping reads the device's "
-                                        "usage table; the run is exact)\n");
-        said = true;
-        return 0;
-    }
-    switch (ts::refusal(t.skip, turbo_repick_on(), g_turbo_res, g_turbo_ssd)) {
-    case 1: {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo skip is off beside SAGUARO_ROUTE_PRIOR / SAGUARO_ROUTE_RESIDENT\n");
-        said = true;
-        return 0;
-    }
-    case 2: {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo skip needs the device residency table (the expert cache "
-                                        "with its profile): this engine runs the request exact\n");
-        said = true;
-        return 0;
-    }
-    case 3: {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo skip=ssd: %s - the request runs exact\n",
-                                g_turbo_ssd == 1 ? "this engine holds every expert in RAM, so nothing is read from SSD "
-                                                   "(the tier is a no-op)"
-                                                 : "this layout has no reliable RAM-tier fact (plain mmap / page cache): "
-                                                   "the engine will not guess");
-        said = true;
-        return 0;
-    }
-    default:
-        return ts::bar_of(t.skip);
-    }
 }
 
 bool parse_i64_list(const char* s, std::vector<int64_t>& out, std::string& err) {
@@ -12137,10 +12044,10 @@ int main(int argc, char** argv) {
         // table.  ssd adds the RAM tier: the arena holds the whole model in RAM (nothing is read from SSD: a no-op),
         // the resident RAM mode's compact copy IS the tier's fact (mirrored onto every card, and re-uploaded
         // whenever the copy moved), and a plain mmap / page-cache layout has no reliable RAM-tier fact to route on.
-        g_turbo_res = thits.d_res != nullptr;
+        strata::turbo::g_turbo_res = thits.d_res != nullptr;
         std::vector<int32_t> host_ram;
         int32_t* d_ram = nullptr;
-        if (g_turbo_res && srcp != &arena_src && src.complement_ready()) {
+        if (strata::turbo::g_turbo_res && srcp != &arena_src && src.complement_ready()) {
             int64_t outside = 0;
             for (int64_t l = 0; l < g.n_layers; ++l)
                 for (int64_t e = 0; e < g.n_expert; ++e) {
@@ -12150,7 +12057,7 @@ int main(int argc, char** argv) {
                     outside += !held && !src.has_resident(l, e);
                 }
             if (outside == 0 && std::getenv("SAGUARO_RAM_ADAPT") == nullptr)
-                g_turbo_ssd = 1;   // the copy holds exactly what the GPU does not, and nothing else moves it
+                strata::turbo::g_turbo_ssd = 1;   // the copy holds exactly what the GPU does not, and nothing else moves it
             else if (strata::mem_route::routed_cudaMalloc((void**) &d_ram, host_res.size() * sizeof(int32_t)) == cudaSuccess) {
                 host_ram.assign(host_res.size(), -1);
                 for (int64_t l = 0; l < g.n_layers; ++l)
@@ -12168,7 +12075,7 @@ int main(int argc, char** argv) {
                                                       cudaMemcpyHostToDevice);
                     if (r == cudaSuccess) r = e1;
                 }
-                if (r == cudaSuccess) g_turbo_ssd = 2;
+                if (r == cudaSuccess) strata::turbo::g_turbo_ssd = 2;
                 else {
                     std::fprintf(stderr, "saguaro serve: the RAM-tier mirror for turbo skip=ssd could not be staged: "
                                          "skip=ssd runs exact\n");
@@ -12176,8 +12083,8 @@ int main(int argc, char** argv) {
                     d_ram = nullptr;
                 }
             } else host_ram.clear();
-        } else if (g_turbo_res && srcp == &arena_src)
-            g_turbo_ssd = 1;   // every expert byte is in the arena
+        } else if (strata::turbo::g_turbo_res && srcp == &arena_src)
+            strata::turbo::g_turbo_ssd = 1;   // every expert byte is in the arena
         vh.d_ram = d_ram;
         int64_t ram_ver = -1;
         bool ram_mirror_said = false;
@@ -12186,7 +12093,7 @@ int main(int argc, char** argv) {
             // windows: the exchange commits and the RAM-adaptive rounds); the version check keeps that free.
             // The mirror is not the window's business: a failed copy is said once and leaves the bar routing
             // on the last table (as it already does one window deep on the pipelined paths); no request fails
-            if (g_turbo_ssd != 2) return cudaSuccess;
+            if (strata::turbo::g_turbo_ssd != 2) return cudaSuccess;
             const int64_t v = src.exchanges() + src.ram_adapts();
             if (v == ram_ver) return cudaSuccess;
             for (int64_t l = 0; l < g.n_layers; ++l)
@@ -12214,7 +12121,7 @@ int main(int argc, char** argv) {
         // this device table (native_router.hpp's TurboRoute::skip_usage), and the adaptive tier folds it into its
         // own usage once a round, so hot skipped experts are brought in outside the skipping request's path.
         float* d_skip_usage = nullptr;
-        if (g_turbo_res && o.adapt_every > 0 && o.adapt_swaps > 0 &&
+        if (strata::turbo::g_turbo_res && o.adapt_every > 0 && o.adapt_swaps > 0 &&
             strata::mem_route::routed_cudaMalloc((void**) &d_skip_usage, (size_t) (g.n_layers * g.n_expert) * sizeof(float)) == cudaSuccess) {
             if (cudaMemset(d_skip_usage, 0, (size_t) (g.n_layers * g.n_expert) * sizeof(float)) != cudaSuccess)
                 d_skip_usage = nullptr;
@@ -12236,8 +12143,8 @@ int main(int argc, char** argv) {
             // fix 5: nothing has routed with skip and nothing may still sit in the table: the zero read (a
             // synchronising D2H, per stage, on the legacy default stream) is new cost a turbo-off engine
             // should not pay per adaptive round
-            if (g_turbo_skip_live.load(std::memory_order_relaxed) == 0 &&
-                !g_turbo_skip_dirty.exchange(false, std::memory_order_relaxed)) return;
+            if (strata::turbo::g_turbo_skip_live.load(std::memory_order_relaxed) == 0 &&
+                !strata::turbo::g_turbo_skip_dirty.exchange(false, std::memory_order_relaxed)) return;
             std::vector<float> back(drive.d.usage.size());
             const strata::core::OnDevice on0(ver.device());
             if (cudaMemcpy(back.data(), d_skip_usage, back.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess)
@@ -16648,7 +16555,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // as in the multi loops, they are shared with the other slots decoding meanwhile) and its own MTP drafts
             int64_t cache0 = 0, look0 = 0, draft_acc = 0, draft_off = 0;
             // PLAN-turbo-live: the request line's lossy options for this slot's request (off = exact)
-            Turbo turbo;
+            strata::turbo::Turbo turbo;
         };
         std::vector<BSlot> bs((size_t) std::max(o.batch, 0));
         // fix 5: the slots routing with a skip bar (g_turbo_skip_live's per-slot truth).  Per-slot set/clear:
@@ -16666,11 +16573,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                 char& live = slot_skip_live[(size_t) b];
                 if (skip != 0 && !live) {
                     live = 1;
-                    g_turbo_skip_dirty.store(true, std::memory_order_relaxed);
-                    g_turbo_skip_live.fetch_add(1, std::memory_order_relaxed);
+                    strata::turbo::g_turbo_skip_dirty.store(true, std::memory_order_relaxed);
+                    strata::turbo::g_turbo_skip_live.fetch_add(1, std::memory_order_relaxed);
                 } else if (skip == 0 && live) {
                     live = 0;
-                    g_turbo_skip_live.fetch_sub(1, std::memory_order_relaxed);
+                    strata::turbo::g_turbo_skip_live.fetch_sub(1, std::memory_order_relaxed);
                 }
             }
             (void) ram_upload();   // PLAN-turbo-live: the slot's rows may route with skip=ssd: the mirror first
@@ -16702,7 +16609,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                           (long long) sl.draft_acc, (long long) sl.draft_off);
             // PLAN-turbo-live: one line per request with skip or drop on, on its BDONE (like the solo request's)
             {
-                const int d = turbo_drop_of(sl.turbo), s = turbo_skip_of(sl.turbo);
+                const int d = strata::turbo::turbo_drop_of(sl.turbo), s = strata::turbo::turbo_skip_of(sl.turbo);
                 if (d != 0 || s != 0) {
                     unsigned long long c3[3];
                     turbo_take(b + 1, c3);
@@ -19130,7 +19037,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             // read: the slot decodes from here as one admitted through the prompt path would
             sl.lane = false;
-            slot_turbo(b, turbo_drop_of(sl.turbo), turbo_skip_of(sl.turbo));
+            slot_turbo(b, strata::turbo::turbo_drop_of(sl.turbo), strata::turbo::turbo_skip_of(sl.turbo));
             sl.lane_ids.clear();
             sl.lane_ids.shrink_to_fit();
             sl.adm_read_ms = ms;
@@ -20723,7 +20630,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::vector<uint64_t> img_keys;
             strata::kernels::SamplerParams sp;
             std::vector<int64_t> ids;
-            Turbo turbo;
+            strata::turbo::Turbo turbo;
         };
         auto adm_parse = [&](const std::string& l, AdmReq& r) -> bool {
             r.img = l.rfind("BGENI ", 0) == 0;
@@ -20750,7 +20657,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (key == "logit_bias" || key == "pin" || key.rfind("loop_", 0) == 0) r.main_only = true;
                 else if (key == "ckpt") r.ckpt = std::atoi(val) != 0;
                 else if (key == "cont") { if (std::atoi(val) != 0) r.ckpt = false; }   // (no checkpoint: see req_cont)
-                else if (key == "turbo_drop" || key == "turbo_skip") turbo_key(r.turbo, key, val);
+                else if (key == "turbo_drop" || key == "turbo_skip") strata::turbo::turbo_key(r.turbo, key, val);
                 else if (key == "temperature") temperature = fv;
                 else if (key == "top_p") top_p = fv;
                 else if (key == "top_k") top_k = std::atoi(val);
@@ -21579,7 +21486,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 sl.lane_resume = j.resume;
                 sl.lane_t0 = sl.t0 - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(j.read_ms));
             }
-            slot_turbo(j.r.slot, sl.lane ? 0 : turbo_drop_of(sl.turbo), sl.lane ? 0 : turbo_skip_of(sl.turbo));   // (a prompt reads exact)
+            slot_turbo(j.r.slot, sl.lane ? 0 : strata::turbo::turbo_drop_of(sl.turbo), sl.lane ? 0 : strata::turbo::turbo_skip_of(sl.turbo));   // (a prompt reads exact)
         };
         // BGENI's prepare (PLAN-solo-loop-removal step 2): read the embeddings file and build this read's (t, h, w)
         // per cell and its pictures' keys, as the main context's GENI builds them for itself - the job's own rows
@@ -25271,7 +25178,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // in prompt order.  With them the conversation cache matches a picture by its key and grid, not by its
             // embedding floats, so a picture encoded again with other bits still matches.  Absent: the embeddings' hash.
             std::vector<uint64_t> req_img_keys;
-            Turbo req_turbo;   // PLAN-turbo-live: this request's lossy options (off: the request is exact)
+            strata::turbo::Turbo req_turbo;   // PLAN-turbo-live: this request's lossy options (off: the request is exact)
             bool req_pcie_set = false;   // the request names its own share (the measured one holds meanwhile)
             if (endp != nullptr) {   // GENI takes the same keys (#75: image requests were always greedy); its
                                      // embedding file path is the first token without an =
@@ -25306,7 +25213,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     else if (key == "spec_min_p") req_spec_min_p = std::clamp((double) fv, 0.0, 1.0);
                     else if (key == "pipe") req_pipe = std::max(0.0, (double) fv);
                     else if (key == "aux_cpus") req_aux_cpus = std::atoi(tok.c_str() + eq + 1) != 0 ? 1 : 0;
-                    else if (key == "turbo_drop" || key == "turbo_skip") turbo_key(req_turbo, key, tok.c_str() + eq + 1);
+                    else if (key == "turbo_drop" || key == "turbo_skip") strata::turbo::turbo_key(req_turbo, key, tok.c_str() + eq + 1);
                     else if (key == "img_keys") {
                         req_img_keys.clear();
                         const char* q = tok.c_str() + eq + 1;
@@ -28360,7 +28267,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             } solo_turbo;
             solo_turbo.sx.push_back(&ss);
             for (auto& st : stages) solo_turbo.sx.push_back(&st->ss);
-            const int solo_drop = turbo_drop_of(req_turbo), solo_skip = turbo_skip_of(req_turbo);
+            const int solo_drop = strata::turbo::turbo_drop_of(req_turbo), solo_skip = strata::turbo::turbo_skip_of(req_turbo);
             for (auto* u : solo_turbo.sx) { u->turbo_drop = solo_drop; u->turbo_skip = solo_skip; }
             (void) ram_upload();   // PLAN-turbo-live: the reply's windows may route with skip=ssd: the mirror first
             if (solo_drop != 0 || solo_skip != 0) { unsigned long long z3[3]; turbo_take(0, z3); }   // the request's own counters
@@ -28368,8 +28275,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             bool solo_skip_live = false;
             if (solo_skip != 0) {
                 solo_skip_live = true;
-                g_turbo_skip_dirty.store(true, std::memory_order_relaxed);
-                g_turbo_skip_live.fetch_add(1, std::memory_order_relaxed);
+                strata::turbo::g_turbo_skip_dirty.store(true, std::memory_order_relaxed);
+                strata::turbo::g_turbo_skip_live.fetch_add(1, std::memory_order_relaxed);
             }
             if (cancelled) finish = nf_hit ? "nonfinite" : read_vram ? "vram" : "cancel";
             // PLAN-solo-loop-removal step 4: the solo decode loop is gone - the batch windows decode every
@@ -29241,7 +29148,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     sl.produced = 1;
                     sl.max_new = admit_max_new;
                     sl.turbo = req_turbo;
-                    slot_turbo(admit_slot, turbo_drop_of(sl.turbo), turbo_skip_of(sl.turbo));
+                    slot_turbo(admit_slot, strata::turbo::turbo_drop_of(sl.turbo), strata::turbo::turbo_skip_of(sl.turbo));
                     sl.t0 = Clock::now();
                     sl.ids = live;
                     // (PLAN-slot-takeover-stall: with the handoff off this thread the drafter's first proposal
@@ -29527,7 +29434,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             if (solo_skip_live) {   // fix 5: this request no longer routes with a skip bar
                 solo_skip_live = false;
-                g_turbo_skip_live.fetch_sub(1, std::memory_order_relaxed);
+                strata::turbo::g_turbo_skip_live.fetch_sub(1, std::memory_order_relaxed);
             }
             stage_pool_note();
             kmem_note();   // (HMEM: the solo session's host copies may have grown for this request)

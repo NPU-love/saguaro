@@ -1267,7 +1267,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # the program's name (the target keeps its old one)
   strata_utf8_manifest(strata)
   target_include_directories(strata PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec ${_strata_gpu_runtime_target})
+  target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec strata_turbo ${_strata_gpu_runtime_target})
   if(WIN32 AND SAGUARO_ENABLE_HIP)
     # 0.2.1.2: the ROCm math libraries live in <package>\rocm\bin, which is on PATH only when the launcher starts the engine; load them on first
     # use (main() adds that folder to the DLL search first) so `strata.exe --version` works from the package folder.  amdhip64_7.dll and the
@@ -2073,6 +2073,11 @@ endif()
 add_library(strata_spec STATIC src/spec/suffix_drafter.cpp src/spec/controller.cpp src/spec/draft_policy.cpp
             src/spec/draft_source.cpp src/spec/draft_glue.cpp)
 target_include_directories(strata_spec PUBLIC include)
+# P4 item 1's second unit (PLAN-p4-unit-2; the map's M4): the turbo registry moved out of generate.cpp's file
+# scope (R12 - the Turbo struct, the request line's parse, the drop/skip refusals, the g_turbo_* layout globals).
+# CPU only: no model, no GPU - the env reads, the stdio refusals and the atomics are the whole of it.
+add_library(strata_turbo STATIC src/turbo/registry.cpp)
+target_include_directories(strata_turbo PUBLIC include)
 if(SAGUARO_BUILD_TESTS)
   add_executable(arch_defaults_test src/core/arch_defaults_test.cpp src/core/arch_defaults.cpp)
   target_include_directories(arch_defaults_test PRIVATE include)
@@ -2123,6 +2128,11 @@ if(SAGUARO_BUILD_TESTS)
   add_executable(draft_glue_test src/spec/draft_glue_test.cpp)
   target_link_libraries(draft_glue_test PRIVATE strata_spec)
   add_test(NAME draft_glue_test COMMAND draft_glue_test)
+  # P4 item 1's second unit (PLAN-p4-unit-2; the map's M4): the turbo registry moved out of generate.cpp's file
+  # scope (R12).  CPU only: no model, no GPU.
+  add_executable(registry_test src/turbo/registry_test.cpp)
+  target_link_libraries(registry_test PRIVATE strata_turbo)
+  add_test(NAME registry_test COMMAND registry_test)
   add_executable(window_plan_test tests/program/window_plan_test.cpp)
   target_link_libraries(window_plan_test PRIVATE strata_spec)
   add_test(NAME window_plan_test COMMAND window_plan_test)
