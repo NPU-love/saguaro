@@ -84,10 +84,13 @@ const FileMap* open_map(Maps& maps, const std::filesystem::path& dir, const std:
 }
 
 // The tensor's file mapping plus its in-file offset and payload length, or nullptr (and err) when the tensor
-// is unknown, has no bytes in the pack, or the range [at, at+n) lies outside the payload or the file.
-const FileMap* payload(const std::map<std::string, size_t>& index, const std::vector<TensorRef>& refs, Maps& maps,
-                       const std::filesystem::path& dir, const std::string& name, uint64_t at, size_t n,
-                       uint64_t& offset_out, uint64_t& bytes_out, std::string& err) {
+// is unknown, has no bytes in the pack, is a shape-only row the engine refuses (code_bits != 0 with no dst
+// bytes - weights.cpp's load refuses the whole pack on it, src bytes or not), or the range [at, at+n) lies
+// outside the payload or the file.
+const FileMap* payload(const std::map<std::string, size_t>& index, const std::vector<TensorRef>& refs,
+                       const std::vector<Row>& rows, Maps& maps, const std::filesystem::path& dir,
+                       const std::string& name, uint64_t at, size_t n, uint64_t& offset_out, uint64_t& bytes_out,
+                       std::string& err) {
     const auto it = index.find(name);
     if (it == index.end()) {
         err = "qfn-pack: no such tensor " + name;
@@ -97,6 +100,11 @@ const FileMap* payload(const std::map<std::string, size_t>& index, const std::ve
     if (t.bytes == 0) {
         err = "qfn-pack: " + name +
               " has no bytes in the pack (a shape-only row: the engine serves it from the GGUF)";
+        return nullptr;
+    }
+    if (rows[it->second].code_bits != 0 && rows[it->second].dst_bytes == 0) {
+        err = "qfn-pack: " + name +
+              " is a shape-only row (the pack holds it only in its GGUF form; the engine serves it from there)";
         return nullptr;
     }
     if (at > t.bytes || n > t.bytes - at) {
@@ -120,6 +128,7 @@ const FileMap* payload(const std::map<std::string, size_t>& index, const std::ve
 struct QfnSource::Impl {
     std::filesystem::path dir;
     std::vector<TensorRef> refs;              // the index's rows, in order
+    std::vector<Row> rows;                    // the parsed index rows, parallel to refs
     std::map<std::string, size_t> index;      // name -> position in refs
     std::vector<std::string> identity_files;  // index.txt, then each referenced file in first-appearance order
     Maps maps;                                // lazy per-file mapping, for read() and map() alike
@@ -212,6 +221,7 @@ std::unique_ptr<QfnSource> QfnSource::create(const std::filesystem::path& pack_d
         if (std::find(im.identity_files.begin(), im.identity_files.end(), path) == im.identity_files.end())
             im.identity_files.push_back(path);
     }
+    im.rows = std::move(rows);
     return src;
 }
 
@@ -224,8 +234,8 @@ const TensorRef* QfnSource::find(std::string_view name) const {
 
 bool QfnSource::read(const TensorRef& t, uint64_t at, void* buf, size_t n) {
     uint64_t offset = 0, bytes = 0;
-    const FileMap* m = payload(impl_->index, impl_->refs, impl_->maps, impl_->dir, t.name, at, n, offset, bytes,
-                               err_);
+    const FileMap* m = payload(impl_->index, impl_->refs, impl_->rows, impl_->maps, impl_->dir, t.name, at, n,
+                               offset, bytes, err_);
     if (m == nullptr) return false;
     std::memcpy(buf, m->base() + offset + at, n);
     return true;
@@ -242,8 +252,8 @@ bool QfnSource::read(std::string_view name, uint64_t at, void* buf, size_t n) {
 
 bool QfnSource::map(const TensorRef& t, MappedView& out) {
     uint64_t offset = 0, bytes = 0;
-    const FileMap* m = payload(impl_->index, impl_->refs, impl_->maps, impl_->dir, t.name, 0, (size_t) t.bytes,
-                               offset, bytes, err_);
+    const FileMap* m = payload(impl_->index, impl_->refs, impl_->rows, impl_->maps, impl_->dir, t.name, 0,
+                               (size_t) t.bytes, offset, bytes, err_);
     if (m == nullptr) return false;
     out.base = m->base();
     out.file_offset = offset;

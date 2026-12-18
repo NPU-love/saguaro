@@ -417,14 +417,17 @@ void test_errors(const fs::path& dir) {
     check(err.find("not a QFN pack folder") != std::string::npos, "the no-index refusal says why");
 }
 
-// ---- the two refusal-timing differences from the engine's loader (branch review N3) -------------------
+// ---- the refusal differences from the engine's loader (branch review N3; int-p8a review N5) -------------
 //
-// Both are disclosed in the branch's report; this test pins each side so the timing cannot drift unnoticed:
+// (a) and (b) are disclosed in the branch's report; this test pins each side so the timing cannot drift
+// unnoticed, and (c) pins the shape-only refusal the int-p8a review found diverged:
 // (a) a shape-only row (code_bits != 0 && dst_bytes == 0 - the pack carries the shape only): the engine
 //     refuses the whole pack at load (weights.cpp's "only in its GGUF form"), QfnSource lists the row and
 //     refuses the read - the read-refusal path this fixture set never exercised before;
 // (b) a missing payload file: the engine fails at load ("cannot open"), QfnSource::create succeeds and the
 //     failure is lazy - on the first read/map/identity.
+// (c) a shape-only row that still carries src bytes: the engine refuses it at load like (a), and QfnSource
+//     refuses the read and the map too - before int-p8a's fix it listed the row and served its src bytes.
 
 void test_refusal_timing(const fs::path& dir) {
     std::fprintf(stderr, "refusal timing (the engine's load vs QfnSource's read):\n");
@@ -451,6 +454,33 @@ void test_refusal_timing(const fs::path& dir) {
             check(src->tensors().size() == 1, "the shape-only row is listed");
             const TensorRef* r = src->find("blk.0.attn_q.weight");
             check(r != nullptr && r->bytes == 0, "the listed row carries no bytes");
+            std::vector<uint8_t> tmp(8);
+            check(!src->read(*r, 0, tmp.data(), tmp.size()), "reading the shape-only row refuses");
+            check(src->error().find("shape-only") != std::string::npos, "the read refusal says it is shape-only");
+            MappedView mv;
+            check(!src->map(*r, mv), "mapping the shape-only row refuses too");
+        }
+    }
+
+    // (c) shape-only row with src bytes: the engine refuses the pack at load, QfnSource refuses the read too
+    {
+        const fs::path p = sub / "shapeonly_src";
+        fs::create_directories(p);
+        write_index(p,
+                    "# align 64 pool 64 tensors 1\n"
+                    "blk.0.attn_q.weight 0 2 0 16 0 0 4 2 4 0 0 0 0 0 0 0 0 0\n");
+        void* arena = nullptr;
+        check(cudaMalloc(&arena, 64) == cudaSuccess, "timing arena allocated (shape-only with src bytes)");
+        strata::core::WeightTable wt;
+        check(!wt.load(p.string(), arena, 64, err), "the engine refuses a shape-only row with src bytes at load");
+        check(err.find("only in its GGUF form") != std::string::npos, "the engine's load refusal says why");
+        cudaFree(arena);
+        auto src = QfnSource::create(p, err);
+        check(src != nullptr, "QfnSource creates a pack with a shape-only row carrying src bytes");
+        if (src) {
+            check(src->tensors().size() == 1, "the shape-only row is listed");
+            const TensorRef* r = src->find("blk.0.attn_q.weight");
+            check(r != nullptr && r->bytes == 16, "the listed row carries its src bytes");
             std::vector<uint8_t> tmp(8);
             check(!src->read(*r, 0, tmp.data(), tmp.size()), "reading the shape-only row refuses");
             check(src->error().find("shape-only") != std::string::npos, "the read refusal says it is shape-only");
