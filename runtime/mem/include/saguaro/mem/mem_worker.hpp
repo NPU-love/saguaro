@@ -264,8 +264,14 @@ enum class GrowthCheck : uint8_t {
 // prefix); this gate only compares against it.
 class PregrowGate {
 public:
-    PregrowGate(MemWorker& worker, int64_t watermark_cells = kPreGrowCells)
+    // `worker` may be null: the gate then only compares and counts - the engine backs on the step,
+    // as it does today - and never posts.  The engine attaches its MemWorker once it has one
+    // (set_worker), so the compare and the stall figure are available before the thread is.
+    explicit PregrowGate(MemWorker* worker = nullptr, int64_t watermark_cells = kPreGrowCells)
         : worker_(worker), watermark_(watermark_cells <= 0 ? kPreGrowCells : watermark_cells) {}
+
+    void set_worker(MemWorker* worker) { worker_ = worker; }
+    MemWorker* worker() const { return worker_; }
 
     // One row.  Posts a back job when the row is under the watermark, and reports whether the step
     // may run.  The stall counter moves ONLY when the step must wait - a post under the watermark
@@ -273,7 +279,7 @@ public:
     GrowthCheck check(ConvId conv, Where where, int dev, int64_t pos, int64_t window, int64_t backed_hi) {
         const int64_t room = backed_hi - pos;
         bool posted = false;
-        if (room < watermark_) {
+        if (room < watermark_ && worker_ != nullptr) {
             Job job;
             job.kind = JobKind::back;
             job.conv = conv;
@@ -281,7 +287,7 @@ public:
             job.dev = dev;
             job.cells = back_cells_;
             job.seq = ++seq_;
-            posted = worker_.post(job);
+            posted = worker_->post(job);
             if (posted) ++posts_;
         }
         if (pos + window <= backed_hi) {
@@ -303,7 +309,7 @@ public:
     uint64_t posts() const { return posts_; }
 
 private:
-    MemWorker& worker_;
+    MemWorker* worker_;
     int64_t watermark_;
     int64_t back_cells_ = kPreGrowCells;
     uint64_t seq_ = 0;
