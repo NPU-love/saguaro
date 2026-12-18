@@ -1769,7 +1769,7 @@ class MayaQuants(unittest.TestCase):
                 maya.ds4_alt_drafter()                   # (a typo must not quietly draft with the 8 GB one)
 
     def test_maya_s_one_split(self):
-        """Maya-S is one GGUF split of 6 shards with its Engram tables (Q6_K, shards 5 and 6), from Maya's repo."""
+        """Maya-S is one GGUF split of 6 shards with its Engram tables (Q6_K, shards 5 and 6), from the repo."""
         m = maya.ds4_gguf_model("maya-s")
         self.assertEqual(sorted(m["files"]), ["DeepSeek-V4.1-Flash-1017-Maya-S-IQ2_XXS-%05d-of-00006.gguf" % i
                                               for i in range(1, 7)])
