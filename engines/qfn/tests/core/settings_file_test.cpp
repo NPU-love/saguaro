@@ -66,6 +66,18 @@ void accepts(const std::string& json, Settings& s) {
     }
 }
 
+// M2 (REVIEW-RESULT): setenv/unsetenv are POSIX-only - an MSVC build of this CMake target would not compile
+// the env block below with them.  The repo's own pattern (file_expert_source_test.cpp's set_env) guards
+// Windows with _putenv_s; a null value removes the name.
+void set_env(const char* name, const char* value) {
+#if defined(_WIN32)
+    _putenv_s(name, value != nullptr ? value : "");
+#else
+    if (value != nullptr) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -170,7 +182,7 @@ int main() {
     // path-only argv is pinned by serve/test_settings_load.py.)
     {
         for (const char* name : {"SAGUARO_FORCE_CONFIG", "SAGUARO_FORCE", "SAGUARO_SETTINGS_FORCE_CONFIG"})
-            ::setenv(name, "1", 1);
+            set_env(name, "1");
         Settings s;
         accepts(R"({"parallel": 2})", s = Settings{});
         CHECK(!s.force_config);                       // env cannot set it: the default stands
@@ -179,7 +191,7 @@ int main() {
         accepts(R"({"settings": {"force_config": true}})", s = Settings{});
         CHECK(s.force_config);                        // the file's true - and the file alone
         for (const char* name : {"SAGUARO_FORCE_CONFIG", "SAGUARO_FORCE", "SAGUARO_SETTINGS_FORCE_CONFIG"})
-            ::unsetenv(name);
+            set_env(name, nullptr);                   // remove (M2: the guarded helper, not bare ::unsetenv)
     }
 
     // the file itself: not a config object, not JSON, a "settings" that is not a table, no such file
