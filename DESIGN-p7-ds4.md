@@ -336,7 +336,7 @@ calibration knobs join P6 item 4's calibrate driver, the docs lines are rewritte
 
 ## 5. Open questions for the manager (detail in REPORT-p7-prep-ds4.md)
 
-Q1 unit count vs the migration row (L x3, 24-35 h vs this design's 4+2 units, ~33-47 h): PLAN-UPDATE candidate.
+Q1 unit count vs the migration row (L x3, 24-35 h vs this design's 4+2 units, ~36.5-47 h: DS4 29.5-36 + ERNIE 7-11): PLAN-UPDATE candidate.
 Q2 ERNIE_RX: E2 in P7 or deferred to P9 (R12).
 Q3 conv::Store timing vs U4 (R5).
 Q4 recent_s: re-gate DS4's give-way when P0's p90 lands (R3).
