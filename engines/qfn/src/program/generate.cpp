@@ -31,6 +31,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the protocol fd - stdout carries only protocol lines)
 #include "strata/program/turbo_skip.hpp"
 #include "strata/turbo/registry.hpp"   // (P4 item 1's second unit: the turbo registry - the map's R12 - moved to strata/turbo/)
+#include "strata/sched/group_policy.hpp"   // (P4 item 1's third unit: the batch-group policy - the map's R31 pure half - moved to strata/sched/)
 #include "strata/core/arch_defaults.hpp"
 #include "strata/core/nv_defaults.hpp"
 #include "strata/core/pcie_fast_link.hpp"
@@ -6888,22 +6889,6 @@ int main(int argc, char** argv) {
         const char* v = std::getenv("SAGUARO_PIPED_MTP_MAX");
         return v != nullptr && v[0] != '\0' ? std::atoi(v) : 2;
     }();
-    auto batch_groups_for = [&](bool mtp_on) {
-        strata::program::batch_groups::Input bin;
-        bin.set = o.batch_groups_set;
-        bin.auto_given = o.batch_groups_auto;
-        bin.given = o.batch_groups;
-        bin.batch = o.batch;
-        bin.later_stages = (int) stages.size();
-        bin.batch_mtp = mtp_on;
-        bin.adapt_async = o.adapt_async != 0;
-        { const char* ms = std::getenv("SAGUARO_BATCH_MTP_SERIAL"); bin.mtp_serial = ms != nullptr && ms[0] != '\0' && ms[0] != '0'; }
-#if !defined(SAGUARO_USE_HIP)
-        { const char* nv = std::getenv("SAGUARO_BATCH_GROUPS_NV_SERIAL"); bin.nv_serial_faster = nv == nullptr || nv[0] != '0'; }   // PROPOSED 0.2.1 default (NVIDIA, 2 cards)
-#endif
-        bin.piped_mtp = piped_mtp_env;
-        return strata::program::batch_groups::resolve(bin);
-    };
     const char* batch_mtp_env = std::getenv("SAGUARO_BATCH_MTP");
     bool batch_mtp = o.batch_mtp || (batch_mtp_env != nullptr && batch_mtp_env[0] != '\0' && batch_mtp_env[0] != '0');
     // SAGUARO_PIPED_MTP=1: the pipelined slot groups run --batch-mtp's drafts (it implies --batch-mtp on a layer split)
@@ -6912,6 +6897,12 @@ int main(int argc, char** argv) {
     // the solo loop's MTP gave it, so the move to --batch 1 does not trade drafting away.  (--serve: the slots are
     // a serve path; a one-shot run with neither asks for nothing and hears nothing.)
     if (o.batch >= 1 && o.serve) batch_mtp = true;   // the slots draft wherever the gate below lets them
+    // P4 item 1's third unit (PLAN-p4-unit-3; the map's M10, sched/'s first slice): the batch-group resolution
+    // (batch_groups_for, slots_in_windows - R31's pure half) moved to strata/sched/.  The struct is the explicit
+    // state the moved lambdas' [&] captures became: Options and the stages are this file's types, so it carries
+    // the fields by reference - the same locals, the same order, the same live reads the capture had.
+    strata::sched::GroupPolicy group_policy{o.batch_groups_set, o.batch_groups_auto, o.batch_groups, o.batch,
+                                             o.adapt_async, (int) stages.size(), piped_mtp_env, batch_mtp};
     if (batch_mtp) {
         // (--pipeline-windows is already off with --batch slots)
         const char* why = o.batch < 1 ? "it needs --batch 1 or more" : o.mtp.empty() ? "it needs --mtp"
@@ -6919,8 +6910,8 @@ int main(int argc, char** argv) {
                         ? "it needs each stage of a layer split on its own GPU"
                         : !o.serve ? "it needs --serve" : nullptr;
         // the groups it would run with (the default gives way to it: one group; a number or auto given pipelines)
-        if (why == nullptr && !stages.empty() && batch_groups_for(true).groups > 1 && !piped_mtp_env)
-            why = batch_groups_for(true).mtp_dropped
+        if (why == nullptr && !stages.empty() && strata::sched::batch_groups_for(group_policy, true).groups > 1 && !piped_mtp_env)
+            why = strata::sched::batch_groups_for(group_policy, true).mtp_dropped
                 ? "a layer split with --batch pipelines the slots in groups by default and the pipelined groups run no slot "
                   "drafts (4 streams on 2 GPUs: 25-30% faster than the serial MTP windows); --batch-groups 1 or "
                   "SAGUARO_BATCH_MTP_SERIAL=1 keeps --batch-mtp with serial windows (fewer streams, or when prompts arrive "
@@ -6934,23 +6925,6 @@ int main(int argc, char** argv) {
             batch_mtp = false;
         }
     }
-    // The most slots, up to n, whose windows hold at most kVerifyMaxT rows each: n itself up to that, more only as
-    // pipelined groups on a layer split - the groups as resolved below (a number given, auto, or the default's one
-    // group for --adapt-async 1), dividing the slots, each at most kVerifyMaxT, all at most one group's worth per
-    // stage.  (--batch-mtp: n, as before.)
-    auto slots_in_windows = [&](int n) {
-        const int cap = strata::kernels::kVerifyMaxT;
-        if (batch_mtp || n <= cap) return n;
-        const int asked = o.batch;
-        for (; n > cap; --n) {
-            o.batch = n;
-            const int gr = batch_groups_for(batch_mtp).groups;
-            if (!stages.empty() && gr > 1 && n % gr == 0 && n / gr <= cap && n <= cap * ((int) stages.size() + 1))
-                break;
-        }
-        o.batch = asked;
-        return n;
-    };
     std::vector<std::vector<std::unique_ptr<strata::core::SessionState>>> bslot_ss;
     if (o.batch != 0) {
         const int cap = strata::kernels::kVerifyMaxT;
@@ -6977,7 +6951,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "saguaro generate: WARNING: --batch %d is off: %s\n", o.batch, off);
             o.batch = 0;
         } else if (o.batch > cap && !batch_mtp) {
-            const int n = slots_in_windows(o.batch);
+            const int n = strata::sched::slots_in_windows(group_policy, o.batch);
             if (n < o.batch) {
                 std::fprintf(stderr, "saguaro generate: WARNING: --batch %d: a batch window holds at most %d rows, so %d "
                                      "slots\n", o.batch, cap, n);
@@ -6999,7 +6973,7 @@ int main(int argc, char** argv) {
     // way to --batch-mtp and --adapt-async 1, which need the serial windows: one group, said once.
     int groups_said = 0;
     auto resolve_groups_auto = [&] {
-        const auto r = batch_groups_for(batch_mtp);
+        const auto r = strata::sched::batch_groups_for(group_policy, batch_mtp);
         if (!r.from_auto) return;
         o.batch_groups = r.groups;
         if (groups_said == r.groups) return;   // (the second call, once the slots that fit are known, says nothing new)
@@ -7227,7 +7201,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
         } else {
-            const int n = slots_in_windows(fit);   // (the slots that fit are held to kVerifyMaxT rows per group too)
+            const int n = strata::sched::slots_in_windows(group_policy, fit);   // (the slots that fit are held to kVerifyMaxT rows per group too)
             if (n < fit) {
                 std::fprintf(stderr, "saguaro generate: WARNING: --batch: %d slot sessions fit, and a batch window holds "
                                      "at most %d rows, so %d slots\n", fit, (int) strata::kernels::kVerifyMaxT, n);

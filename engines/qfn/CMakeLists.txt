@@ -1267,7 +1267,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # the program's name (the target keeps its old one)
   strata_utf8_manifest(strata)
   target_include_directories(strata PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec strata_turbo ${_strata_gpu_runtime_target})
+  target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec strata_turbo strata_sched ${_strata_gpu_runtime_target})
   if(WIN32 AND SAGUARO_ENABLE_HIP)
     # 0.2.1.2: the ROCm math libraries live in <package>\rocm\bin, which is on PATH only when the launcher starts the engine; load them on first
     # use (main() adds that folder to the DLL search first) so `strata.exe --version` works from the package folder.  amdhip64_7.dll and the
@@ -2078,6 +2078,18 @@ target_include_directories(strata_spec PUBLIC include)
 # CPU only: no model, no GPU - the env reads, the stdio refusals and the atomics are the whole of it.
 add_library(strata_turbo STATIC src/turbo/registry.cpp)
 target_include_directories(strata_turbo PUBLIC include)
+# P4 item 1's third unit (PLAN-p4-unit-3; the map's M10, sched/'s first slice): the batch-group policy moved out
+# of generate.cpp's main() (R31's pure half - the Options -> batch_groups::Input adapter and the window clamp,
+# with the explicit GroupPolicy state struct the moved lambdas' captures became).  CPU only: no model, no GPU -
+# the two env reads, the arithmetic and the batch_groups library call are the whole of it.
+add_library(strata_sched STATIC src/sched/group_policy.cpp)
+target_include_directories(strata_sched PUBLIC include)
+# The moved body keeps generate.cpp's `#if !defined(SAGUARO_USE_HIP)` line verbatim, so the library must see the
+# same SAGUARO_USE_HIP the strata target (generate.cpp) does: the definition rides the GPU runtime target's
+# INTERFACE (cmake/hip_backend.cmake:106), so link the same one strata links - when a GPU build.
+if(DEFINED _strata_gpu_runtime_target)
+  target_link_libraries(strata_sched PRIVATE ${_strata_gpu_runtime_target})
+endif()
 if(SAGUARO_BUILD_TESTS)
   add_executable(arch_defaults_test src/core/arch_defaults_test.cpp src/core/arch_defaults.cpp)
   target_include_directories(arch_defaults_test PRIVATE include)
@@ -2133,6 +2145,14 @@ if(SAGUARO_BUILD_TESTS)
   add_executable(registry_test src/turbo/registry_test.cpp)
   target_link_libraries(registry_test PRIVATE strata_turbo)
   add_test(NAME registry_test COMMAND registry_test)
+  # P4 item 1's third unit (PLAN-p4-unit-3; the map's M10, sched/'s first slice): the batch-group policy moved out
+  # of generate.cpp's main() (R31's pure half).  CPU only: no model, no GPU.
+  add_executable(group_policy_test src/sched/group_policy_test.cpp)
+  target_link_libraries(group_policy_test PRIVATE strata_sched)
+  if(DEFINED _strata_gpu_runtime_target)   # (the same SAGUARO_USE_HIP view the library's body compiled with)
+    target_link_libraries(group_policy_test PRIVATE ${_strata_gpu_runtime_target})
+  endif()
+  add_test(NAME group_policy_test COMMAND group_policy_test)
   add_executable(window_plan_test tests/program/window_plan_test.cpp)
   target_link_libraries(window_plan_test PRIVATE strata_spec)
   add_test(NAME window_plan_test COMMAND window_plan_test)

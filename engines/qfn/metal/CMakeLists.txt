@@ -123,6 +123,7 @@ set(SAGUARO_METAL_HOST_SOURCES
   ${S}/spec/suffix_drafter.cpp ${S}/spec/controller.cpp ${S}/spec/draft_policy.cpp ${S}/spec/draft_source.cpp
   ${S}/spec/draft_glue.cpp   # P4 item 1: the drafting glue moved out of generate.cpp (strata/spec/draft_glue.hpp)
   ${S}/turbo/registry.cpp    # P4 item 1's second unit: the turbo registry moved out of generate.cpp (strata/turbo/registry.hpp)
+  ${S}/sched/group_policy.cpp   # P4 item 1's third unit: the batch-group policy moved out of generate.cpp (strata/sched/group_policy.hpp)
   ${S}/kernels/cpu/pool.cpp ${S}/kernels/cpu/expert_layout.cpp ${S}/kernels/cpu/native_expert.cpp
   ${S}/kernels/cpu/hadamard.cpp ${S}/kernels/cpu/tq_cpu.cpp)   # Gyro: the Hadamard rotation, the scalar trellis rows
 set_source_files_properties(${S}/core/device.cu ${S}/core/pinned.cu PROPERTIES LANGUAGE CXX)
