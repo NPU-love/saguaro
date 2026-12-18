@@ -1,179 +1,217 @@
-VERDICT: MERGE
+# REVIEW-RESULT - p5-conv-identity (continuation identity + mode in the engine; pick_slot deleted)
 
-# REVIEW-RESULT.md - p5-engine-client (EngineClient, from QE) - re-review after the fixes
+VERDICT: FIX-FIRST
 
-Read-only re-review of `git diff ad5fbaaaa55772cf9f0aacb836a268d70be7d6d6..HEAD` - the original
-EngineClient move (serve/engine_client.py, serve/fake_wire_engine.py, serve/test_engine_client.py new;
-serve/qfn_engine.py switched) **plus the fixes for the prior REVIEW-RESULT.md's FIX-FIRST findings**
-(F1/N1/N2: serve/server.py's hooks rewired, serve/test_vision_elastic.py's ProductionWiring,
-serve/test_engine_client.py's TextHandshake, serve/qfn_engine.py's `_client_lock`) - against
-PLAN-p5-engine-client.md, REPORT-p5-engine-client.md and FIX-REPORT.md. Verdict MERGE: the move is
-faithful for QE's text path, all three prior findings are fixed and verified (the new ProductionWiring
-tests fail on the pre-fix source and pass on HEAD - they really exercise the seam they pin), the serve
-suite is green, nothing the user sees changes. No blocking finding; the remaining notes are observations
-(theoretical / disclosed / pre-existing), none requiring action.
+Reviewed `git diff a8b29c9a0f367beb47a79b93ac101de18970824b..HEAD` (33 files, +1905 / -407; the report's own
+file excluded, +1677 / -407 as the REPORT says) against PLAN-p5-conv-identity.md and REPORT-p5-conv-identity.md,
+base p5-engine-client (`a8b29c9a0f`, re-review MERGE).  Six commits, one per step plus the report; named-path
+commits, no attribution lines, working tree clean.  CPU only throughout this review: no GPU built or run, no
+engine, no `nvidia-smi` (the GPU work owed to the manager is listed at the end).
 
-## The prior findings - fixed and verified
+The change is sound in its main strokes: `conv_identity.hpp` is a faithful port of the deleted `pick_slot`'s
+order (verified rule-by-rule against the base: the spreading order, `fills_hole`, the held-prefix threshold,
+the least-busy-group + edited step, the empty-before-held then LRU tie-break, and `_held_of` / `_edited_prefix`
+verbatim), the wire schema leads the codecs (verified in sync), and the fakes were rewritten consistently.
+The verdict is FIX-FIRST on one correctness regression the switch opened (F1 below) - a silent output-corruption
+path the base code did not have - plus two lower behaviour regressions against the base (F2, F3).  The fixes
+are small; nothing else blocks.
 
-- **F1 (was blocking)** - the move bypassed the shared server's two `QfnEngine` hooks. Fixed
-  (5b00a7f533): the reader starts through the `self._pump` seam again (serve/qfn_engine.py:1371
-  `threading.Thread(target=self._pump, ...)`), so serve/server.py:12438 `QfnEngine._pump` runs and wraps
-  `self.lines` in `_VlenLines` before the client's `read_lines`; the handshake keeps
-  `EngineClient.wait_ready` with a new `on_line` hook (serve/engine_client.py:97,125-126) that
-  `QfnEngine._ready_line` (serve/server.py:12509-12521) overrides to capture the start-up `VRAM dev=`
-  lines; the dead `QE.StrataEngine._ready_pump` reference is gone with the rewired method. Verified: the
-  four new ProductionWiring tests (serve/test_vision_elastic.py:565) drive the real `QfnEngine.__init__`
-  over a fake line engine and **fail on the pre-fix source** (checked out 718bbbdb75's
-  serve/{qfn_engine,server,engine_client}.py and ran them: `LendTimeout` on the lend, `eng.vram` empty,
-  the `ERR VLEND:` landing on a request's lines - exactly F1's symptoms), and pass on HEAD (29 OK). The
-  vision lend / VRAM follow are diverted as in production.
-- **N1 (was nit)** - the text-mode handshake had no direct unit test. Fixed (85f8ebd019): `TextHandshake`
-  (serve/test_engine_client.py:293) drives `wait_ready`/`_ready_reader` directly - READY's context and
-  capability words, the INFO facts, a session note shown and kept but never an answer, the `on_line` hook
-  (F1's seam) seeing every forwarded line up to READY, a still-loading engine timing out rather than
-  hanging (3/3 stable runs), and output that closes before READY being an eof.
-- **N2 (was nit)** - `_client()`'s creation window could hand two threads two clients (two write locks on
-  one stdin). Fixed (025b313c2d): the creation/swap runs under a class-level `_client_lock`
-  (serve/qfn_engine.py:1381,1393-1400) with a lock-free fast path (serve/qfn_engine.py:1389-1392); the
-  guard is held only for the cheap `EngineClient` construction, which takes no other lock (no nested
-  acquire, no lock-order cycle), and being class-level, test-built engines (`object.__new__`) get it too.
+## Findings by severity
 
-## Verified good (the checks that passed)
+### F1 (medium, correctness regression - the blocker): a consumer that leaves before its BPLACE is read leaves the placed slot's queue stale; the next requests on that slot answer with the orphan's tokens
 
-- Move fidelity for QE's own text path: the per-line dispatch is the old `_pump` body verbatim
-  (serve/qfn_engine.py:1431-1519 `_pump_dispatch` - the session notes, INFO facts, BSTAT/PSTAT, BIDLE,
-  HMEM, KMEM, STAT, RHB, BRA, the slot routing); the fatal line's order is equivalent (`FATAL_PREFIXES`
-  are all `ERR verify...`, no collision with the dispatch prefixes; `es.on_line` and the ERR log write
-  still run first, serve/qfn_engine.py:1436-1445, then the reader's fatal check,
-  serve/engine_client.py:204-210); the EOF publication, the fatal self-exit grace and the remaining kill
-  are in the old order (serve/engine_client.py:212-227 vs the base `_pump`); the `self.proc is proc`
-  guards are kept (`_pump_eof`/`_pump_fatal`, serve/qfn_engine.py:1525,1537); the keep-alive computation
-  is identical (`>= 10.0`, all six beat sites moved: serve/qfn_engine.py:2059, 2371, 2897, 2921, 2931,
-  3154, via serve/engine_client.py:331-336, `HEARTBEAT_S` 10.0); `_send`'s `EngineGone` -> `EngineDied`
-  wrap is equivalent (serve/qfn_engine.py:2030-2036 vs the base's `(OSError, AttributeError, ValueError)`
-  -> `EngineDied`); `wlock` is gone with `_send` and no other user existed (the base's only `wlock` user
-  was `_send`, base serve/qfn_engine.py:2011; the other direct `stdin.write` sites - the drain STOP
-  serve/qfn_engine.py:3207, close's STOP+QUIT :3404 - never took it in the base either); the restart
-  ladder is equivalent (the marked `EngineStuck` ends it at once, serve/qfn_engine.py:1712-1714 +
-  serve/engine_client.py:352-354; the F2 context restore skips a stuck failure,
-  serve/qfn_engine.py:1724-1727); the between-tries line is preserved, print-then-sleep
-  (serve/qfn_engine.py:1717-1719 via serve/engine_client.py:357-359).
-- The shared server's hooks: `QfnEngine._pump` (serve/server.py:12438-12451) wraps `self.lines` in
-  `_VlenLines` and drains what was queued before the swap, so the VLENT/VRECLAIMED/ERR VLEND:/ERR
-  VRECLAIM: answers go to `vlen_lines` and the `VRAM dev=` follow to `_vram_follow`
-  (serve/server.py:12453-12465) - the lend answers and the Monitor's map work as in production. The
-  start-up VRAM capture rides the handshake's `on_line` hook (`_ready_line`, serve/server.py:12509-12521,
-  the same `gpu_map.parse`/`act_own`/`at` the base's `_ready_pump` used); `gpu_map.parse` is defensive
-  (returns None on a malformed line, never raises - serve/gpu_map.py:20-38), so moving the capture onto
-  the `__init__` path adds no failure mode. `self.vram = []`/`self.vlen_lines` are initialised in
-  `QfnEngine.__init__` (serve/server.py:12410-12411, pre-existing in the base), so the reset the deleted
-  `_ready_pump` did still happens on every start/restart.
-- Locks: one leaf write lock (serve/engine_client.py:85), acquired only in `send`/`_write`
-  (serve/engine_client.py:289,302); no nested acquire; `reconnect` sleeps without holding it;
-  `_client_lock` (serve/qfn_engine.py:1381) is held only for the cheap construction and never re-entered.
-  No lock-order cycle.
-- Threads/stdout: the reader is a daemon thread as before (serve/qfn_engine.py:1371,
-  serve/engine_client.py:183-184); `close()` still joins it (serve/qfn_engine.py:3459-3460); the client
-  prints nothing itself; stdin writes are under the one write lock (the direct-write sites never took it
-  in the base either, so no new interleaving).
-- Feature OFF: there is no feature switch; frame mode is new code QE never enables (`mode="text"`,
-  serve/qfn_engine.py:1177), and the generated codecs are untouched (the diff touches no serve/wire/
-  file) - the text path is behaviour-identical to the base.
-- Generated file: serve/qfn_engine.py is edited directly - the generator route (engines/qfn/serve/server.py
-  + tools/saguaro/extract_qfn_engine.py) is inapplicable in this tree (both absent; serve/qfn_engine.py:3
-  "This file is the source: edit it directly."; the deletion 3b064de7d9 is an ancestor of the base).
-  Disclosed (REPORT O3) and accepted, as the wave-A reviews did.
-- Tests: no existing test was weakened or flipped; the new tests are additive (test_engine_client.py
-  26 -> 31, test_vision_elastic.py 25 -> 29). The new tests really exercise the change (ProductionWiring
-  fails pre-fix, verified above). The wire library is unchanged (the report re-runs
-  serve.test_wire_codec/handshake green).
-- No paths outside the repo, no secrets (the new files use only `Path(__file__)`-relative paths); no
-  engine-side change (the diff is serve/ + the reports only).
+The base knew the slot before the send: `pick_slot` claimed it, the driver drained `slot_q[slot]`
+(base serve/qfn_engine.py:2523-2524, `while not self.slot_q[slot].empty(): get_nowait()`), then sent
+`BGEN <slot> ...`.  Any early exit then rode the finally: `_drain_control("BADM")` -> BADM 1 -> phase
+"slot" -> `_release_slot_when_done`, whose wait collects the slot's queue to its BDONE - so the orphan's
+lines were always cleaned before the slot was reusable.
 
-## Observations (non-blocking, no action required)
+The new flow sends BGEN slot-less and learns the row only from BPLACE, which `_control`'s BPLACE branch
+(serve/qfn_engine.py:2115-2153) reads and books.  If the consumer leaves while `_control` is suspended on a
+heartbeat yield before BPLACE arrives, the line is later consumed **unprocessed** by the finally's
+`_drain_control("BADM")` (serve/qfn_engine.py:2168-2190 - it has no BPLACE branch), so `live["slot"]` stays
+None, the early-exit recovery (serve/qfn_engine.py:2802-2804) is a no-op, `slot` stays None, and the finally's
+`if slot is not None:` block - the only thing that would drain the queue - is skipped.  The orphan then runs
+to completion on the placed slot (no STOP reaches it: the `_control` that would send one is closed), its
+BRP/BRA/BT/BDONE lines pile up in `slot_q[sl]` unread, and the driver's mirror calls the slot free.  The next
+request the engine places there reads the orphan's stale BRA/BT/BDONE first: its output becomes the orphan's
+tokens, it "finishes" at the orphan's BDONE while its own real request still decodes, and the real lines then
+corrupt the following consumer - a cascade on that slot until the queues drain.  Silent wrong output, no crash.
 
-- O1: the N2 fix guards `_client()`'s creation/swap but not `__init__`'s client creation
-  (serve/qfn_engine.py:1177), which runs outside `_client_lock`. The window is unreachable in practice:
-  during `__init__` the engine is not READY (no request thread is sending) and the pump thread starts
-  only after the client is set (serve/qfn_engine.py:1371), so no other thread reaches `_client()`
-  concurrently; and even a stray second client would be dropped (every `_send` re-resolves `_client()`).
-  Noted only so the "one client per process" invariant's coverage is on the record; routing `__init__`'s
-  creation through the same guard would make it airtight.
-- O2: QE's cancel goes through `_send("STOP")` / `_send(f"BSTOP {slot}")` (serve/qfn_engine.py:2055,
-  2193, 2672, ...) rather than the client's `cancel()`/`cancel_slot()` (serve/engine_client.py:308-322).
-  Functionally identical in text mode (both end at `client.send` under the one write lock), and the
-  report discloses "QE's `_send` keeps its shape"; the client's cancel methods are the frame-mode API and
-  are unit-tested (serve/test_engine_client.py Cancel). Not a gap - the cancel's write lock and pipe are
-  the client's.
-- O3: `_VlenLines.put`'s INFO branch (serve/server.py:12342-12347) is dead on the QfnEngine path -
-  `_pump_dispatch` folds INFO first and returns True (serve/qfn_engine.py:1448-1456), so INFO never
-  reaches the queue. Pre-existing (the base's inline `_pump` consumed INFO the same way); unchanged by
-  this diff.
-- O4: the prior review's accepted disclosures stand - the report committed where the plan says "untracked"
-  (the run instruction's; house precedent), the generator route inapplicable (above), and `paused`/
-  `resumed` not yet in wire/schema.toml (item 1 owns the schema; EngineClient dispatches by name,
-  serve/engine_client.py:259-274, so they ride the stream when it gains them; the `bidle` stand-in is
-  tested).
+Reachability: BPLACE is answered at the engine's BGEN intake.  With SAGUARO_SLOT_ADMIT on (the default,
+engines/qfn/src/program/generate.cpp:15892-15922) intake is prompt - `adm_lines` answers a BGEN at once even
+during an in-flight read (generate.cpp:21003-21015) - so the window is milliseconds and a heartbeat yield
+landing inside it is not realistic.  With slot admission **off** (`SAGUARO_SLOT_ADMIT=0`, or the auto-off
+reasons at generate.cpp:15915-15922), a BGEN waits behind the in-flight old-way request on the main loop, so
+the window is that request's whole read + decode (seconds to minutes); a client disconnect landing on a
+heartbeat yield in it is a realistic production event.  The BPLACE branch's own comment
+(serve/qfn_engine.py:2146-2153) claims "a consumer that left early rides `_release_slot_when_done`" - true
+for phases "slot"/"queued", but not for this phase-"admit"-with-unknown-slot case, which is exactly the case
+the base handled and this switch dropped.  No test covers it: the fakes answer BPLACE within 0.02 s
+(REPORT deviation 5), far under any heartbeat cadence, so the window is never exercised.  The REPORT's
+deviation 4 reasoned about this window's claim-leak half (fixed, via `live["slot"]`) but the fix only works
+when BPLACE was read; the drain half went with the deleted pre-send drain.
+
+Fix direction (small): share the BPLACE booking between `_control` and `_drain_control` - extract the BPLACE
+branch's body into a helper and call it from both - so a BPLACE consumed by the drain stamps `live["slot"]`
+and claims the row, the existing recovery then sets `slot`, and the BADM-1 path rides
+`_release_slot_when_done` (BSTOP is a no-op on a finished request; the wait collects the orphan's lines to
+its BDONE and releases).  A test worth adding: a fake that answers BPLACE only after a delay longer than the
+driver's heartbeat, with a consumer leaving at a heartbeat in between, then a second request on the same slot
+asserting it gets its own tokens.
+
+### F2 (low, race, metrics-only): the turn record's mode/tier are read from shared driver state after the ctl lock is released
+
+serve/server.py:12617-12620 (`QfnEngine._admission_wait` override): `bp = getattr(self, "_bplace", None) or {}`
+feeds `turn_fact(slot=slot, mode=..., tier=...)`.  This runs after `generate_batched` released the ctl lock
+(serve/qfn_engine.py:2651, before the `yield from self._admission_wait(...)` at 2654) - outside the
+admission-window serialisation the `_bplace` / `_adm_live` / `_adm_conv` trio relies on (the trio's writes and
+BPLACE-branch reads are all under ctl, which is sound).  A concurrent request can take the ctl, reset
+`_bplace = None` (serve/qfn_engine.py:2588) and answer its own BPLACE before this request's `turn_fact` reads
+it: the turn record then carries None or the other request's mode/tier.  The window is nanoseconds of
+instructions (the reader needs ~5 ops, the writer ~50 plus two `slot_cv` acquisitions) and needs a preemption
+to lose the race; the consequence is a mislabelled metrics record, never a request failure.  Fix: stamp
+mode/tier onto the per-request `live` record in the BPLACE branch (as `live["slot"]` already is) and read them
+from there in the override.
+
+### F3 (low, behaviour change vs the base, UI bookkeeping): an anonymous admission leaves the previous conversation stamped on the slot
+
+serve/qfn_engine.py:2141-2144: `conv = getattr(self, "_adm_conv", None); if conv is not None:
+self.slot_conv[sl] = conv`.  The base set it unconditionally (base serve/qfn_engine.py:2537,
+`self.slot_conv[slot] = (sampling or {}).get("_conv_id")` - None for an anonymous request).  An anonymous
+request admitted on a slot that previously held conversation X leaves X stamped; when the anonymous request's
+BDONE stamps `slot_held[sl]` with its own tokens, `holds_conversation(X)` (serve/qfn_engine.py:3071-3072:
+`slot_conv[b] == conv_id and slot_held[b]`) returns True - the Monitor's Context panel claims X is still held
+(its context counted in Used, its row's Cache column filled) when the slot no longer holds it.  One-line fix:
+stamp unconditionally (`self.slot_conv[sl] = conv`), as the base did.  The rewritten
+`test_a_bplace_without_a_conv_names_only_the_row_mode_and_tier` misses this: it asserts `slot_conv[1] is None`
+on a fresh driver where the slot was never stamped.
+
+### F4 (nit, robustness): `slot = self._bplace["slot"]` has no range check
+
+serve/qfn_engine.py:2646.  The BPLACE branch guards its booking with `0 <= sl < len(self.slot_busy)`
+(2132), but the send path takes the row as given: an out-of-range slot would IndexError the request thread
+instead of a clean EngineDied.  The engine cannot emit one (it places only its own rows, and the disambiguation
+at generate.cpp:20856-20863 keeps the old form's slot honoured), so this is defence-in-depth only - but the
+booking-side guard and the use-side guard should agree.
+
+### F5 (nit, test fidelity): test_lone_in_main's rewritten assertion pins the fake's policy, not the engine's
+
+serve/test_lone_in_main.py:250-252: the expectation moved from `["BGEN 0 1", "BGEN 1 2", "BGEN 1 1"]` to
+`[..., "BGEN 0 1"]` because the fake now places "the first free row".  The real `decide()` would answer slot 1
+in that scenario - the prompt matches no held start (the held streams run past the 10-token prompt, so
+`held_prefix` is 0; `edited_prefix` is below the bar), so it falls to the LRU step, and slot 1 was released
+earlier (request b, 20 tokens, before request a, 400 tokens) - the same slot the base's `pick_slot` picked,
+which is why the old expectation said 1.  The test's fake therefore diverges from the engine's actual rule,
+and the assertion no longer pins realistic end-to-end placement.  Not a blocker - the plan mandates deleting
+`pick_slot` and rewriting its tests "against the engine's answer", the driver-follows-BPLACE contract is still
+pinned, and the routing properties live in test_slot_solo (held-prefix fake) and conv_identity_test - but the
+fake here should mirror `decide()`'s rules (test_slot_solo's does for the held-prefix case), or this test
+should drop the slot pin and keep the "stays in its slot" shape it actually verifies.
+
+### F6 (nit, disclosure): `_park_slot` / `SLOT_PARK_S` are now caller-less and not in the report's vestigial list
+
+serve/qfn_engine.py:2316-2333.  The ERR BGEN path no longer parks (the engine places; there is no slot to
+park), so `_park_slot` has no callers - the same category as the items in the REPORT's deviation 3
+(`reserved`, `reused0`, `keep_slot_for_next`, `drop_kept_slots`, `slot_kept`, `_next_pass.on`, `take_spill`,
+all verified caller-less), but it is not listed there.  Dead code, no behaviour; a one-word addition to the
+disclosure list would close it.
+
+### Info
+
+- The REPORT's commit table says `feff647d0`; the actual hash is `ffeff647d0` (typo only).
+- Plan item 4's "same reuse as today on the recorded agent fixtures (a test that compares reused-token counts
+  old vs new)" landed as a comparison inside conv_identity_test (decide()'s `reused` against hand-computed
+  old-rule values over the plan's agent fixtures), not as a replay of
+  serve/fixtures/qwen4-batch-reads-20261205.txt - REPORT deviation 2.  I verified the premise: that fixture
+  records each admission's reused count without its prompt (e.g. "72437 prompt tokens (72308 reused)"), so
+  neither the old nor the new match can be recomputed from it, and the old driver-side matcher is deleted by
+  this plan.  The item is met in substance; the fixture source deviates as disclosed.  Flagged here so the
+  manager can judge whether a literal .txt replay is wanted (it would need a new recording with prompts).
+- The review brief's generated-file rule ("serve/qfn_engine.py changed only via source + generator"): in this
+  worktree serve/qfn_engine.py declares itself the source ("This file is the source: edit it directly",
+  serve/qfn_engine.py:3); no generator for it exists here (`tools/saguaro/extract_qfn_engine.py` and
+  `engines/qfn/serve/server.py` are not in the tree), and history shows it has always been edited directly.
+  The generated artefacts of this change are the wire codecs - serve/wire/wire_gen.py,
+  runtime/wire/wire_gen.{hpp,cpp} and docs/WIRE.md from wire/schema.toml via tools/wire/gen.py - and they are
+  in sync: `tools/wire/gen.py --check` green (47 messages, sha256:701ffa93...).
+
+## Checks performed (the brief's list)
+
+- **Correctness bugs**: F1-F4 above.  The decision library itself was verified rule-by-rule against the base
+  `pick_slot` (spreading order and `fills_hole`, the held-prefix threshold `>= (groups > 1 ? 512 : 1)`,
+  first-on-ties everywhere the base's `max`/`min` were first-on-ties, `_held_of` and `_edited_prefix` verbatim,
+  the LRU/empty-before-held tie-break); `conv_place`'s old-vs-new-form disambiguation is sound for every shape
+  the driver and the tools send (a slotless BGEN with or without keys, a BGENI with the embeddings file, the
+  busy-case `BGEN -1` re-entering the old way, the already-placed line re-entering it), and the engine's key
+  parsers skip the new conv=/gt= keys (adm_parse, generate.cpp:20763-20800; the GEN parser's unknown-key skip,
+  generate.cpp:25453).
+- **Behaviour with the feature OFF**: this plan has no runtime flag - the switch is unconditional by design
+  (item 2).  What must not change does not: the solo GEN/GENI path is untouched (`conv_place` reacts only to
+  the "BGEN "/"BGENI " prefixes, generate.cpp:20847-20849); a slot-named BGEN (the old form, sent directly by
+  tools/qwen4/restore_check.py and tools/test_bench.py) is honoured as before; everything downstream of the
+  intake parses the rewritten old-form line unchanged.
+- **Locks**: the BPLACE branch takes `slot_cv` without holding it (serve/qfn_engine.py:2133); the lock order
+  stays ctl -> slot_cv everywhere (the room-wait releases ctl before taking slot_cv, 2529-2536; the finally
+  releases ctl before `_release_slot_when_done`, 2815-2816); no nested acquire of a non-reentrant lock is
+  introduced.  The `_bplace`/`_adm_live`/`_adm_conv` trio is written and read under the ctl lock except for
+  F2's one post-release read.
+- **Threads / stdout line interleaving**: BPLACE goes out through `protocol_printf` (one write(2) per line,
+  engines/qfn/include/strata/platform/protocol_out.hpp:109) and precedes the BQ/BADM/answer lines at intake
+  (generate.cpp:20923 before 20936 and 24927), so line order on the control channel is preserved; the
+  engine-log placement line goes to stderr (a separate stream); the driver's prints carry flush=True.
+- **Generated files**: see Info above - the wire codecs verified in sync; serve/qfn_engine.py is this repo's
+  source.
+- **Tests really exercise the change**: conv_identity_test (64 checks: the plan's fixtures - agent turns, a
+  resumed turn after a tool call, a fork, a new chat with the same system prompt, three interleaved agents,
+  restart, LRU cap, forget_slot, held/edited prefix rules, ARCH 1.1's placement properties - and the old-vs-new
+  reused comparison); test_qfn_slot_alloc rewritten against the engine's answer (booking, malformed and
+  out-of-batch rows, the stale-booking reset, the early-exit `live["slot"]` premise); test_slot_solo (the fake
+  places + answers BPLACE; the routing assertions follow); test_turn_metrics (mode/tier on the record, with a
+  TESTBUSY-injected busy slot); the wire tests (bplace / conv / gt / slot-less bgen round trips, both codecs,
+  the missing-required-field negative moved from slot to max_new as slot became optional - a necessary change,
+  not a weakening).  The gap is F1's window: no test leaves a consumer mid-admission before BPLACE is read.
+- **No paths outside the repo, no secrets**: the diff scanned clean (no /tmp, /opt, /data paths, no keys).
+- **Plan conformance**: all four numbered items done (table below); no PLAN-UPDATE or RCA is named binding by
+  the plan; ref/PLAN-conversation-identity.md's rules (folded in) are implemented engine-side and its four
+  test cases all appear in conv_identity_test.
 
 ## Plan conformance
 
-PLAN-p5-engine-client.md carries no numbered items; its requirements are enumerated below (no PLAN-UPDATE
-or RCA is named by it as binding). PLAN-migration.md P5 item 3 ("EngineClient (from QE) (L)") is the
-binding item.
+| # | Plan item | Status | Commit(s) |
+|---|---|---|---|
+| 1 | The engine owns continuation identity: the conversation matched by the engine (prefix + the wire-3 identity fields), the mode (continue / branch / new) decided there and reported back on the wire | done | ffeff647d0 (conv_identity.hpp: Table / decide / Mode - the match by prompt start + mode, the id a hint only, LIFE-I5); 509a215dda (wire: gen/geni/bgen/bgeni gain conv/gt, bgen/bgeni's slot optional, the bplace event kind 71, codecs + tests regenerated); 8bb967ed0e (generate.cpp: conv_place at the BGEN intake - both funnels - decide() + the BPLACE answer + the engine-log line); 8760c5dcab (the driver sends conv=/gt=, qfn_engine.py:2012-2021, and follows BPLACE) |
+| 2 | Delete serve/qfn_engine.py's pick_slot (~QE:2965) and its tests; the server forwards and no longer places | done | 8760c5dcab (pick_slot, _held_prefix, _held_of, _edited_prefix, the slot tables and TURN_ID/EDIT_KEEPS/SLOT_PREFIX_MIN deleted; test_qfn_slot_alloc rewritten against the engine's answer; the old slot-named line form still honoured by the engine for the tools that send it) |
+| 3 | Placement facts (which slot, reused tokens, mode) go to the engine log, /metrics and the context panel's existing data (no new UI rows) | done | 8bb967ed0e (the engine-log "saguaro conv:" line: slot, mode, reused, tier); 8760c5dcab (BPLACE books slot_live -> /metrics and slot_conv -> the context panel's held state; reused rides the lines that already carry it); 80e7e48b9a (the turn record gains mode/tier -> /metrics/turns; docs/USING.md).  No serve/web/* file in the diff: no new UI rows |
+| 4 | Tests: engine unit tests for matching/mode on fixtures (agent turns, a branch, a new chat with the same system prompt); the serve tests that covered pick_slot rewritten against the engine's answer; the same reuse as today on the recorded agent fixtures (a test comparing reused-token counts old vs new); CPU only | done (one disclosed deviation - the reused-comparison runs on the plan's fixtures hand-built in C++ rather than a replay of the .txt fixture, which verifiably records counts without prompts; see Info) | ffeff647d0 (conv_identity_test: 64 checks, host compiler, -Wall -Wextra -Werror clean, re-run green in step 4; includes the old-vs-new reused comparison); 8760c5dcab (test_qfn_slot_alloc rewritten, 6 OK; test_slot_solo's routing assertions follow) |
 
-| # | plan requirement | status |
-|---|---|---|
-| 1 | Base: int-p5a (wire/schema.toml + generated codecs, the two-stage handshake, the error envelope, rank counters) | done - base ad5fbaaaa5 is the int-p5a tip; no serve/wire/ file in the diff |
-| 2 | Read ref/PLAN-migration.md P5 item 3, ref/ARCH-saguaro.md (EngineClient), ref/SPEC-saguaro.md WIRE-* rules | done - the report and the code cite D-006/ERR-12 (the plan's WIRE-* id is stale, prior review O1) |
-| 3 | CPU only | done - no GPU code built or run; every test re-run here CPU-only |
-| 4 | Build serve/engine_client.py: one class owning an engine process's connection | done (1ba30496d2) - EngineClient, serve/engine_client.py:71 |
-| 5 | the handshake | done - text `wait_ready` + frame `handshake` (two-stage, ERR-12 one line both values), serve/engine_client.py:97,155 |
-| 6 | sending requests | done - `send`/`send_message` under the one write lock, `EngineGone`, serve/engine_client.py:283-306 |
-| 7 | the TOKEN/paused/resumed/error frame stream | done - `read_frames` dispatches by name (serve/engine_client.py:229-279); paused/resumed ride it when the schema gains them (O4); bidle stand-in tested |
-| 8 | cancel | done - `cancel`/`cancel_slot` (serve/engine_client.py:308-322); QE's text cancel via `_send` -> `client.send` (O2) |
-| 9 | keep-alive | done - `quiet_s`/`heartbeat_due`; all six of QE's beat sites moved, identical computation |
-| 10 | reconnect/backoff | done - `reconnect` ladder + `start_backoff_s` (2/4/8), serve/engine_client.py:340-365 |
-| 11 | extracted from serve/qfn_engine.py where QE does each of these today, with QE switched to use it (a move, not a rewrite: same behaviour, the serve suite stays green) | done - F1 fixed and verified (the two QfnEngine hooks restored; the ProductionWiring test fails pre-fix, passes now); the move is faithful (above); the suite's spot-checks green |
-| 12 | No engine-side change | done - the diff touches serve/ + the reports only |
-| 13 | Unit tests over a fake engine that speaks wire 3 (frames from the generated codecs) | done (cc00704e81) - serve/fake_wire_engine.py + serve/test_engine_client.py; 31 OK re-run |
-| 14 | Nothing the user sees changes | done - F1 fixed; the text path is behaviour-identical; the vision lend / VRAM follow are diverted as production (pinned by ProductionWiring) |
-| 15 | REPORT-p5-engine-client.md (what moved from where, the QE lines it replaces, tests) | done - the report carries all three sections; disclosed deviation: committed where the plan says untracked (the run instruction's; tracking status only) |
+Rules checked: LIFE-I5, LIFE-I6, SCHED-3 (ref/SPEC-saguaro.md - the rules this change touches; spec.lock pins
+all three to conv_identity_test, and tools/spec/trace.py --check is ok).  Also read against D-003 (the engine
+owns placement), DET-6's caches-never-cross clause (the table matches by mode) and OBS-1 (the context panel's
+placement facts), none of which the change touches beyond what the table lists.
 
-All 15 are done; the prior FIX-FIRST's two open items (11, 14) are now closed (F1 fixed and verified).
-The report's open questions (paused/resumed's schema home, the frame mode's live peer) are later items'
-work, disclosed and accepted - they are not the coder setting aside a plan item.
+## Tests run (CPU only, one module at a time)
 
-## Tests run and their results (CPU only, one module at a time)
+- engines/qfn conv_identity_test, host `g++ -std=c++17 -Wall -Wextra -Werror`: 64 checks passed.
+- serve.test_qfn_slot_alloc: 6 OK.
+- serve.test_slot_solo + serve.test_turn_metrics: 17 OK.
+- serve.test_wire_codec + serve.test_wire_handshake: 22 OK.
+- tools.test_wire_cpp_codec + tools.test_wire_cpp_handshake: 2 OK (host compiler).
+- serve.test_conversations: 37 OK.
+- serve.test_read_rate_replay: 4 OK (the recorded fixture replays through the real driver parse).
+- tools/wire/gen.py --check: up to date (47 messages, sha256:701ffa93...).
+- tools/spec/trace.py --check: ok (129 DECIDED rules covered or pending).
 
-No GPU code was built or run, no engine, no `nvidia-smi` - the cards served other work, by rule.
+No GPU code was built or run as a GPU binary, no engine, no `nvidia-smi`; temp files under scratch/.
 
-- serve.test_engine_client: 31 OK (the plan's module; the prior 26 + the 5 new TextHandshake; the
-  timeout case run 3/3 to check it is not flaky)
-- serve.test_vision_elastic: 29 OK (the prior 25 + the 4 new ProductionWiring)
-- The pre-fix check: the 4 ProductionWiring tests run against 718bbbdb75's
-  serve/{qfn_engine,server,engine_client}.py fail (LendTimeout, empty vram, the ERR on a request's lines)
-  and pass against HEAD - they exercise the F1 seam for real; the three source files were restored from
-  HEAD afterwards (tree confirmed clean, `git diff HEAD` empty)
-- The serve suite spot-checks (the plan's "the serve suite stays green"), each alone: serve.test_starting
-  24, serve.test_restart_recovery 7, serve.test_read_heartbeat 19, serve.test_priority 101,
-  serve.test_errors 24, serve.test_stop 21 (1 skip), serve.test_shutdown_inflight 4,
-  serve.test_qfn_control_cancel 2 - all OK, matching the prior review's counts
+## GPU work owed to the manager (not run here, by rule - confirming the REPORT's list)
 
-## GPU work owed to the manager
-
-- None from this diff: serve-side Python only, no engine-side change (the report and FIX-REPORT agree).
-  No GPU code built or run, no engine, no `nvidia-smi`.
-- The p5-handshake branch's engine-side CUDA + HIP builds of runtime/wire (noted "owed with P5 item 3" in
-  REPORT-int-p5a.md:89) remain owed to the manager if still wanted - that code is untouched here.
-- An end-to-end of EngineClient's frame mode against a live wire-3 engine is future work (no engine
-  speaks wire 3 yet; wire/schema.toml's own note) - not owed now.
-
-Rules checked: none touched (the diff changes no SPEC file); the rules this change implements are ERR-12
-(ref/SPEC-saguaro.md:183) and D-006's two-stage handshake (ref/ARCH-saguaro.md:79); the brief's
-plans/arch-next/SPEC-saguaro.md path is absent from this worktree (ref/SPEC-saguaro.md is the spec here);
-review under the VER-6/R24 contract tools/review_lint.py enforces - run on this file: OK.
-
-REVIEW-RESULT.md the only file written and committed (named-path add); no code edited (the pre-fix check
-checked out three source files and restored them from HEAD, tree confirmed clean); no GPU, no engine, no
-nvidia-smi; no path outside the worktree; no sub-agents; no questions asked; relative paths only; no
-cd .., no git stash, no git add -A; no attribution lines.
+1. The engine's CUDA + HIP build of generate.cpp (conv_place, the BPLACE answer, the engine-log placement
+   line), conv_identity.hpp and the regenerated runtime/wire C++: built here was the host compiler over the
+   pure-decision test only (conv_identity_test).  conv_place's parsing and placement code was reviewed by eye
+   in this review but has never been compiled; the card build is owed.
+2. The on-card run of a real BGEN intake - the engine placing requests, answering BPLACE, writing
+   "saguaro conv:" - the fakes model the intake and conv_identity_test pins the decision; nothing card-side
+   was exercised.  (F1's fix, if taken, changes driver-side code only; the intake side is unaffected.)
+3. The frame mode's live wire-3 end-to-end - bplace / conv / gt are in the schema and the engine's intake
+   writes BPLACE, but no engine speaks wire 3 yet (future work, as step 2 recorded it).
