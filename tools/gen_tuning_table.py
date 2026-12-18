@@ -1,27 +1,40 @@
 #!/usr/bin/env python3
-"""tools/gen_tuning_table.py - generate include/saguaro/config/tuning_table_generated.hpp: the compiled
-tuning table, the policy constants and the per-arch rows (1.4 P2 item 7; ARCH 4, 4.1; SPEC MEM-7,
-SCHED-5, SCHED-6, CFG-5; DECISIONS D-001, D-002, D-004, D-018, D-027, D-032, D-035).
+"""tools/gen_tuning_table.py - generate the compiled tuning tables (1.4 P2 item 7; 1.4 P6 item 6,
+started early; ARCH 4, 4.1; SPEC MEM-7, SCHED-5, SCHED-6, CFG-4, CFG-5; DECISIONS D-001, D-002, D-004,
+D-005, D-018, D-027, D-032, D-035):
 
-    python3 tools/gen_tuning_table.py           (writes the header)
-    python3 tools/gen_tuning_table.py --check   (exit 1 while the header is not what this file gives)
+  * include/saguaro/config/tuning_table_generated.hpp - the policy constants and the per-arch class
+    metadata (this file's data, one constant per decision, each citing the rule it carries).  Nothing
+    reads that header yet (the P2 plan's own words: "No behaviour change: the engines don't read it
+    yet"); P3 wires it (ref/PLAN-migration.md P3 items 1-3: claims with answer_reserve, the broker over
+    the give-way table, evictables idle by recent_s).
+  * include/saguaro/config/arch_rows_generated.hpp - the per-arch default rows (P6 item 6: "Today's
+    arch tables (arch_defaults.cpp, nv_defaults.cpp) become rows").  The source data is NOT here: it is
+    runtime/tuning/<family>.toml, the hand-written tables of engines/qfn/src/core/nv_defaults.cpp,
+    arch_defaults.cpp and src/ds4/ds4_arch_defaults.cpp moved value for value (PLAN-p6-arch-rows: "Do
+    not change any value"); the engine's lookups read the emitted header instead of their hand-written
+    switches, and tools/tuning/arch_rows_equiv.py proves every (arch, key) pair resolves the same
+    before and after.  tools/test_gen_tuning_table.py pins the give-way order (D-002: "a test pins the
+    order"; MEM-7: "The order is pinned by a test; changing it needs Ken"), every constant below and
+    the rows' shape.
 
-The source data lives here - one constant per decision, each citing the rule it carries - and the
-emitted header is the compiled table (ARCH 4: "Compiled tuning tables ... -> generated struct Tuning").
-Nothing reads the header yet (the plan's own words: "No behaviour change: the engines don't read it
-yet"); P3 wires it (ref/PLAN-migration.md P3 items 1-3: claims with answer_reserve, the broker over the
-give-way table, evictables idle by recent_s).  tools/test_gen_tuning_table.py pins the give-way order
-(D-002: "a test pins the order"; MEM-7: "The order is pinned by a test; changing it needs Ken") and
-every constant below.  CPU only, no engine, no GPU.
+    python3 tools/gen_tuning_table.py           (writes both headers)
+    python3 tools/gen_tuning_table.py --check   (exit 1 while either is not what this file gives)
+
+CPU only, no engine, no GPU.
 """
 from __future__ import annotations
 
 import argparse
+import re
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "include" / "saguaro" / "config" / "tuning_table_generated.hpp"
+TUNING_DIR = ROOT / "runtime" / "tuning"
+OUT_ROWS = ROOT / "include" / "saguaro" / "config" / "arch_rows_generated.hpp"
 
 # ---- the policy constants (compiled, not user settings - D-018: "Weights and aging live in the
 # compiled tuning table, not a user setting") ----
@@ -133,6 +146,187 @@ ARCH_ADJUSTERS = (
 # class; ARCH 4) land with the resolver (P3).  tuning_abi (CFG-6: a hash of the kernel-variant ids and
 # the exact-choice field definitions, generated with the tuning tables) waits for the kernel registry and
 # the field definitions to exist; hashing nothing today would mint a constant that looks real.
+
+# ---- the per-arch default rows (1.4 P6 item 6, started early: PLAN-p6-arch-rows) ----
+
+# The rows' source data is NOT here: it is runtime/tuning/<family>.toml (ARCH 4: "Compiled tuning
+# tables tuning/<backend>.toml -> generated struct Tuning") - one row per exact target, the
+# measurement evidence as the TOML's comments.  This file holds the contract the rows are checked
+# against - which lookups (the engine's functions) a family's rows feed, and the validation that stops
+# a malformed row at generation (CFG-1's rule for the settings schema, the tables' own: an unknown or
+# invalid key stops the load, nothing is silently dropped).  The emitted header
+# (include/saguaro/config/arch_rows_generated.hpp) is what the engine's lookups read; the equivalence
+# proof is tools/tuning/arch_rows_equiv.py.
+LOOKUPS = {
+    # family -> {lookup: backend}; the lookup names the engine's table the group feeds
+    "qfn": {"nv": "cuda", "arch": "hip", "igpu": "hip"},
+    "ds4": {"cuda": "cuda", "hip": "hip"},
+}
+LOOKUP_SOURCE = {
+    # (family, lookup) -> the engine source whose hand-written switch the rows replace
+    ("qfn", "nv"): "engines/qfn/src/core/nv_defaults.cpp",
+    ("qfn", "arch"): "engines/qfn/src/core/arch_defaults.cpp",
+    ("qfn", "igpu"): "engines/qfn/src/core/arch_defaults.cpp",
+    ("ds4", "cuda"): "src/ds4/ds4_arch_defaults.cpp",
+    ("ds4", "hip"): "src/ds4/ds4_arch_defaults.cpp",
+}
+ROW_KEYS = {"lookup", "backend", "targets", "class", "off_switch", "note", "values"}
+CUDA_TARGET = re.compile(r"sm_[0-9]+\Z")
+GFX_TARGET = re.compile(r"gfx[0-9a-z]+\Z")
+SWITCH_NAME = re.compile(r"SAGUARO_[A-Z0-9_]+\Z")
+
+
+def load_rows() -> list:
+    """The rows of runtime/tuning/*.toml - [(family, row), ...] in file order then row order -
+    validated; a malformed entry stops the load (CFG-1's rule)."""
+    if not TUNING_DIR.is_dir():
+        raise ValueError(f"{TUNING_DIR.relative_to(ROOT)} does not exist - the rows' source data is missing")
+    rows = []
+    seen = set()
+    for path in sorted(TUNING_DIR.glob("*.toml")):
+        family = path.stem
+        if family not in FAMILIES:
+            raise ValueError(f"{path.name}: {family!r} is not one of ARCH 17's families {FAMILIES}")
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        unknown_top = set(data) - {"schema", "row"}
+        if unknown_top:
+            raise ValueError(f"{path.name}: unknown top-level key(s) {sorted(unknown_top)}")
+        if data.get("schema") != 1:
+            raise ValueError(f"{path.name}: schema must be 1")
+        for i, row in enumerate(data.get("row", [])):
+            where = f"{path.name} row {i + 1}"
+            unknown = set(row) - ROW_KEYS
+            if unknown:
+                raise ValueError(f"{where}: unknown key(s) {sorted(unknown)}")
+            missing = ROW_KEYS - set(row)
+            if missing:
+                raise ValueError(f"{where}: missing key(s) {sorted(missing)}")
+            lookup, backend = row["lookup"], row["backend"]
+            if lookup not in LOOKUPS.get(family, {}):
+                raise ValueError(f"{where}: lookup {lookup!r} is not one of {family}'s "
+                                 f"{sorted(LOOKUPS.get(family, {}))}")
+            if backend != LOOKUPS[family][lookup]:
+                raise ValueError(f"{where}: backend {backend!r} does not match lookup {lookup!r}'s "
+                                 f"{LOOKUPS[family][lookup]!r}")
+            targets = row["targets"]
+            if not isinstance(targets, list) or not targets or not all(isinstance(t, str) for t in targets):
+                raise ValueError(f"{where}: targets must be a non-empty list of strings")
+            rx = CUDA_TARGET if backend == "cuda" else GFX_TARGET
+            for t in targets:
+                if not rx.match(t):
+                    raise ValueError(f"{where}: target {t!r} is not a {backend} target")
+                if (family, lookup, t) in seen:
+                    raise ValueError(f"{where}: target {t!r} appears twice in {family}'s {lookup} rows")
+                seen.add((family, lookup, t))
+            if row["class"] not in {cls for cls, _ in ARCH_CLASSES}:
+                raise ValueError(f"{where}: class {row['class']!r} is not one of CFG-5's classes")
+            if not SWITCH_NAME.match(row["off_switch"]):
+                raise ValueError(f"{where}: off_switch {row['off_switch']!r} is not a SAGUARO_* name")
+            note = row["note"]
+            if not isinstance(note, str) or "\n" in note or "\r" in note:
+                raise ValueError(f"{where}: note must be a single-line string")
+            values = row["values"]
+            if not isinstance(values, dict):
+                raise ValueError(f"{where}: values must be a table")
+            for k, v in values.items():
+                if not SWITCH_NAME.match(k):
+                    raise ValueError(f"{where}: value key {k!r} is not a SAGUARO_* name")
+                if not isinstance(v, str):
+                    raise ValueError(f"{where}: value {k!r} must be a string (the env value the engine reads)")
+            rows.append((family, row))
+    # every lookup the engine reads must have its rows: the emitted arrays are referenced by name
+    present = {(family, row["lookup"]) for family, row in rows}
+    missing_groups = set(LOOKUP_SOURCE) - present
+    if missing_groups:
+        raise ValueError(f"runtime/tuning carries no rows for {sorted(missing_groups)} - "
+                         f"the engine's lookups need them")
+    return rows
+
+
+def _title(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def render_arch_rows(rows: list) -> str:
+    """include/saguaro/config/arch_rows_generated.hpp: the rows as a compiled C++ table - one group
+    per (family, lookup): the values pool the rows point into (one block per row, in row order) and
+    the rows themselves, in TOML order."""
+    groups = {}
+    for family, row in rows:
+        groups.setdefault((family, row["lookup"]), []).append(row)
+    out = []
+    a = out.append
+    a("// include/saguaro/config/arch_rows_generated.hpp - the per-arch default rows (1.4 P6 item 6,")
+    a("// started early: PLAN-p6-arch-rows; ARCH 4, 4.1; SPEC CFG-4, CFG-5; D-005).")
+    a("//")
+    a("// GENERATED - do not edit by hand:  python3 tools/gen_tuning_table.py   (writes this file; --check")
+    a("// verifies it).  The source data is runtime/tuning/<family>.toml - one row per exact target, the")
+    a("// measurement evidence as the TOML's comments.  The rows are today's hand-written tables")
+    a("// (engines/qfn/src/core/nv_defaults.cpp, arch_defaults.cpp, src/ds4/ds4_arch_defaults.cpp)")
+    a("// moved value for value; the lookups read these arrays instead of their hand-written switches,")
+    a("// and tools/tuning/arch_rows_equiv.py proves every (arch, key) pair resolves the same before")
+    a("// and after.")
+    a("//")
+    a("// A row matches its target exactly - today's exact-cc / exact-gfx matching (the compute")
+    a("// capability as \"sm_<major><minor>\", the gcnArchName with the feature suffix out); the class")
+    a("// tree that replaces it is P6 item 2.  The off switch is read by the lookup - the literal getenv")
+    a("// stays in the lookup's source so the name reaches serve/env_switches.py (the scan in")
+    a("// tools/gen_env_switch_table.py sees a literal getenv only).")
+    a("#pragma once")
+    a("")
+    a("#include <cstddef>")
+    a("")
+    a("namespace saguaro::config {")
+    a("")
+    a("// A row's (key, value) pair, in the row's order: the key is the switch's SAGUARO_* name, the")
+    a("// engine reads it by that name; the user's setting always wins (apply skips a key already set,")
+    a("// whatever it is).")
+    a("struct ArchRowValue { const char* key; const char* value; };")
+    a("")
+    a("// One row of a family's per-arch defaults: the exact target the row matches, the row's off switch")
+    a("// (=0 turns the row off), and the row's ordered values.  count 0 = the row is a key with an empty")
+    a("// table (values is then nullptr).  The admission rule of the table the row replaces: a member")
+    a("// joins only when it is measured exact AND faster on that architecture.")
+    a("struct ArchDefaultRow {")
+    a("  const char* target;")
+    a("  const char* off_switch;")
+    a("  const ArchRowValue* values;")
+    a("  std::size_t count;")
+    a("};")
+    a("")
+    for (family, lookup), group_rows in groups.items():
+        pool_name = f"k{_title(family)}{_title(lookup)}Values"
+        rows_name = f"k{_title(family)}{_title(lookup)}Rows"
+        a(f"// ---- {family}: the {lookup} rows (runtime/tuning/{family}.toml;")
+        a(f"//      {LOOKUP_SOURCE[(family, lookup)]} reads them) ----")
+        a("")
+        if any(row["values"] for row in group_rows):
+            a("// The values pool: one block per row, in row order; the rows point into it.")
+            a(f"constexpr ArchRowValue {pool_name}[] = {{")
+            for row in group_rows:
+                if not row["values"]:
+                    continue
+                targets = ", ".join(row["targets"])
+                a(f"    // {targets} ({row['class']}, {row['off_switch']}): {row['note']}")
+                for k, v in row["values"].items():
+                    a(f"    {{{_cstr(k)}, {_cstr(v)}}},")
+            a("};")
+            a("")
+        a(f"constexpr ArchDefaultRow {rows_name}[] = {{")
+        offset = 0
+        for row in group_rows:
+            n = len(row["values"])
+            if n:
+                ptr = f"&{pool_name}[{offset}]"
+                offset += n
+            else:
+                ptr = "nullptr"
+            for t in row["targets"]:
+                a(f"    {{{_cstr(t)}, {_cstr(row['off_switch'])}, {ptr}, {n}}},")
+        a("};")
+        a("")
+    a("}  // namespace saguaro::config")
+    return "\n".join(out) + "\n"
 
 
 def _cstr(text: str) -> str:
@@ -297,20 +491,32 @@ def render() -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true",
-                    help="exit 1 while the header is not what this file gives")
+                    help="exit 1 while either header is not what this file gives")
     a = ap.parse_args(argv)
     text = render()
+    try:
+        rows = load_rows()
+        text_rows = render_arch_rows(rows)
+    except ValueError as exc:
+        print(f"gen_tuning_table: {exc}", file=sys.stderr)
+        return 2
     if a.check:
-        now = OUT.read_text(encoding="utf-8") if OUT.is_file() else None
-        if now != text:
-            print(f"{OUT.relative_to(ROOT)} is not what the generator gives - run: "
-                  "python3 tools/gen_tuning_table.py", file=sys.stderr)
-            return 1
-        return 0
-    OUT.parent.mkdir(parents=True, exist_ok=True)
+        rc = 0
+        for out, want in ((OUT, text), (OUT_ROWS, text_rows)):
+            now = out.read_text(encoding="utf-8") if out.is_file() else None
+            if now != want:
+                print(f"{out.relative_to(ROOT)} is not what the generator gives - run: "
+                      "python3 tools/gen_tuning_table.py", file=sys.stderr)
+                rc = 1
+        return rc
+    for out in (OUT, OUT_ROWS):
+        out.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(text, encoding="utf-8")
+    OUT_ROWS.write_text(text_rows, encoding="utf-8")
     print(f"{OUT.relative_to(ROOT)}: {len(GIVE_WAY_ORDER)} give-way steps, {len(ARCH_CLASSES)} arch "
           f"classes, {len(FAMILIES)} families written")
+    print(f"{OUT_ROWS.relative_to(ROOT)}: {len(rows)} arch rows in "
+          f"{len({(f, r['lookup']) for f, r in rows})} groups written")
     return 0
 
 

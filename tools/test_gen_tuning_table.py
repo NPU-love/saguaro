@@ -12,6 +12,11 @@
     D-035) - each in the generator's data and in the committed header;
   * the per-arch rows: CFG-5's 25 capability classes, the documented cut (sm_61's FP16) and the three
     named adjusters (ARCH 4.1);
+  * the per-arch DEFAULT rows (1.4 P6 item 6, started early: PLAN-p6-arch-rows): runtime/tuning/*.toml
+    loads and validates (an unknown or invalid entry stops the load - CFG-1's rule), its rows carry the
+    tables' own off switches, classes and value counts, no row targets an Apple part (the equivalence
+    proof's Metal half), and the committed arch_rows_generated.hpp is what the generator gives and
+    carries every row;
   * the generator's own contract: --check passes, render() is the committed header, the header carries
     the GENERATED banner - and nothing in the tree reads the header yet, the plan's "No behaviour
     change: the engines don't read it yet" (P3 wires it).
@@ -20,8 +25,10 @@ CPU only, no engine, no GPU: python -m unittest tools.test_gen_tuning_table -v
 """
 from __future__ import annotations
 
+import copy
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -238,6 +245,158 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(hits - allowed, set(),
                          "a file outside the generator and this test names the table - the plan's "
                          "'No behaviour change' is broken until P3 wires it on purpose")
+
+
+class ArchRowsTomlTests(unittest.TestCase):
+    """The per-arch default rows (PLAN-p6-arch-rows): runtime/tuning/*.toml is the source data of
+    include/saguaro/config/arch_rows_generated.hpp.  The test carries its own copy of the rows' shape
+    - family, lookup, target, CFG-5 class, off switch, value count - so the pin survives a change of
+    the TOML (the values themselves are proved by tools/tuning/arch_rows_equiv.py, old vs new)."""
+
+    # (family, lookup, target, class, off_switch, value count) - the tables' own off switches, as the
+    # lookups read them (the literal getenv stays in the lookup's source: the scan in
+    # tools/gen_env_switch_table.py sees a literal getenv only).
+    ROWS = (
+        ("qfn", "nv", "sm_86", "nv.c80", "SAGUARO_SM86_PERF", 9),
+        ("qfn", "nv", "sm_75", "nv.c75", "SAGUARO_SM75_STACK", 9),
+        ("qfn", "nv", "sm_60", "nv.c60", "SAGUARO_SM60_PERF", 8),
+        ("qfn", "nv", "sm_61", "nv.c61", "SAGUARO_SM61_DEFAULTS", 6),
+        ("qfn", "arch", "gfx1200", "amd.rdna4", "SAGUARO_GFX12_DEFAULTS", 6),
+        ("qfn", "arch", "gfx1201", "amd.rdna4", "SAGUARO_GFX12_DEFAULTS", 6),
+        ("qfn", "arch", "gfx1151", "amd.rdna35", "SAGUARO_GFX1151_DEFAULTS", 19),
+        ("qfn", "igpu", "gfx1103", "amd.rdna3", "SAGUARO_IGPU_DEFAULTS", 5),
+        ("qfn", "igpu", "gfx1150", "amd.rdna35", "SAGUARO_IGPU_DEFAULTS", 5),
+        ("qfn", "igpu", "gfx1151", "amd.rdna35", "SAGUARO_IGPU_DEFAULTS", 5),
+        ("ds4", "cuda", "sm_61", "nv.c61", "SAGUARO_DS4_SM61_DEFAULTS", 0),
+        ("ds4", "cuda", "sm_75", "nv.c75", "SAGUARO_DS4_SM75_DEFAULTS", 0),
+        ("ds4", "hip", "gfx1200", "amd.rdna4", "SAGUARO_DS4_GFX12_DEFAULTS", 0),
+        ("ds4", "hip", "gfx1201", "amd.rdna4", "SAGUARO_DS4_GFX12_DEFAULTS", 0),
+    )
+
+    def shape(self, rows):
+        return sorted((family, row["lookup"], t, row["class"], row["off_switch"], len(row["values"]))
+                      for family, row in rows for t in row["targets"])
+
+    def test_rows_load_with_the_tables_own_shape(self):
+        rows = GT.load_rows()
+        self.assertEqual(self.shape(rows), sorted(self.ROWS),
+                         "the rows' shape drifted - the off switches, classes and value counts are the "
+                         "tables' own contract (the lookups read the off switches by these names)")
+
+    def test_every_lookup_the_engine_reads_has_its_rows(self):
+        groups = {(family, row["lookup"]) for family, row in GT.load_rows()}
+        self.assertEqual(groups, set(GT.LOOKUP_SOURCE))
+
+    def test_no_row_targets_an_apple_part(self):
+        # The equivalence proof's Metal half (PLAN-p6-arch-rows enumerates "sm_60..sm_120,
+        # gfx906..gfx1201, Metal"): no row carries an Apple target or class - a Metal device resolves
+        # no row, as today (the Metal engine reads no per-arch env table).
+        for family, row in GT.load_rows():
+            for t in row["targets"]:
+                self.assertRegex(t, r"^(sm_[0-9]+|gfx[0-9a-z]+)$", f"{family}: {t!r} is not cc/gfx")
+            self.assertRegex(row["class"], r"^(nv|amd)\.", f"{family}: {row['class']!r} is not NVIDIA/AMD")
+
+    def test_keys_and_switches_are_saguaro_names(self):
+        for family, row in GT.load_rows():
+            for k in row["values"]:
+                self.assertRegex(k, r"^SAGUARO_[A-Z0-9_]+$")
+
+    def test_invalid_rows_stop_the_load(self):
+        # CFG-1's rule on the tables: an unknown or invalid entry stops the load, nothing is dropped.
+        good = GT.load_rows()
+        cases = {
+            "unknown row key": lambda rows: rows[0][1].update(bogus="1"),
+            "missing row key": lambda rows: rows[0][1].pop("note"),
+            "bad lookup": lambda rows: rows[0][1].update(lookup="nope"),
+            "bad class": lambda rows: rows[0][1].update({"class": "nv.c99"}),
+            "bad off switch": lambda rows: rows[0][1].update(off_switch="SM86_PERF"),
+            "bad value key": lambda rows: rows[0][1]["values"].update({"NO_SAGUARO": "1"}),
+        }
+        for label, mutate in cases.items():
+            rows = copy.deepcopy(good)
+            mutate(rows)
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                self._write(tmp, rows)
+                old = GT.TUNING_DIR
+                GT.TUNING_DIR = tmp
+                try:
+                    with self.assertRaises(ValueError, msg=label):
+                        GT.load_rows()
+                finally:
+                    GT.TUNING_DIR = old
+
+    def test_a_missing_family_stops_the_load(self):
+        rows = [r for r in GT.load_rows() if r[0] != "ds4"]
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            self._write(tmp, rows)
+            old = GT.TUNING_DIR
+            GT.TUNING_DIR = tmp
+            try:
+                with self.assertRaises(ValueError):
+                    GT.load_rows()
+            finally:
+                GT.TUNING_DIR = old
+
+    @staticmethod
+    def _write(tmp, rows):
+        fams = {}
+        for family, row in rows:
+            fams.setdefault(family, []).append(row)
+        for family, rws in fams.items():
+            lines = ["schema = 1"]
+            for row in rws:
+                lines.append("[[row]]")
+                for k in ("lookup", "backend", "class", "off_switch", "note"):
+                    if k in row:
+                        lines.append(f'{k} = "{row[k]}"')
+                if "targets" in row:
+                    lines.append("targets = [" + ", ".join(f'"{t}"' for t in row["targets"]) + "]")
+                if "values" in row:
+                    if row["values"]:
+                        lines.append("[row.values]")
+                        for k, v in row["values"].items():
+                            lines.append(f'{k} = "{v}"')
+                    else:
+                        lines.append("values = {}")
+                for k, v in row.items():
+                    if k not in ("lookup", "backend", "class", "off_switch", "note", "targets", "values"):
+                        lines.append(f'{k} = "{v}"' if isinstance(v, str) else f"{k} = {v}")
+            (tmp / f"{family}.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+ROW_LINE = re.compile(r'\{"([^"]+)",\s*"([^"]+)",\s*(?:&(\w+)\[(\d+)\]|nullptr),\s*(\d+)\},')
+
+
+class ArchRowsHeaderTests(unittest.TestCase):
+    def test_render_matches_the_committed_header(self):
+        want = GT.render_arch_rows(GT.load_rows())
+        self.assertEqual(want, GT.OUT_ROWS.read_text(encoding="utf-8"),
+                         "the committed header is not what the generator gives - run: "
+                         "python3 tools/gen_tuning_table.py")
+
+    def test_header_is_marked_generated(self):
+        text = GT.OUT_ROWS.read_text(encoding="utf-8")
+        self.assertIn("GENERATED - do not edit by hand", text)
+        self.assertIn("python3 tools/gen_tuning_table.py", text)
+        self.assertIn("#pragma once", text)
+        self.assertIn("namespace saguaro::config", text)
+        self.assertIn("#include <cstddef>", text)
+
+    def test_header_carries_every_row(self):
+        text = GT.OUT_ROWS.read_text(encoding="utf-8")
+        got = sorted((m.group(1), m.group(2), int(m.group(5))) for m in ROW_LINE.finditer(text))
+        want = sorted((t, row["off_switch"], len(row["values"]))
+                      for _, row in GT.load_rows() for t in row["targets"])
+        self.assertEqual(got, want, "the committed header does not carry the rows - regenerate it")
+
+    def test_header_carries_the_group_names_the_engine_reads(self):
+        # The engine's lookups (step 3) reference these arrays by name; a rename here is a build break
+        # there, and this pin says so before the compiler does.
+        text = GT.OUT_ROWS.read_text(encoding="utf-8")
+        for name in ("kQfnNvRows", "kQfnArchRows", "kQfnIgpuRows", "kDs4CudaRows", "kDs4HipRows"):
+            self.assertIn(f"constexpr ArchDefaultRow {name}[]", text)
 
 
 if __name__ == "__main__":
