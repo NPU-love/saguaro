@@ -13,6 +13,9 @@
 //                same broker call runs; at max_context the answer ends `length` (the only end).
 // Plus the conversation adapter's face (HookEvictable): the broker reaches the engine's conversation
 // bytes through the injected releasable/release hooks, at the table's rank.
+// Plus the p3-mem-thread-pregrow glue (review N1): GrowPath::growth()/pregrow() - the step's per-row
+// growth check delegates to PregrowGate with the caller's figures (verdict and stall figure move with
+// them), and the gate is the engine's one wiring point (same object through every accessor).
 #include "grow_path.hpp"   // engines/qfn/src/program/grow_path.hpp - the glue under test
 
 #include <cstdio>
@@ -331,6 +334,59 @@ static void test_hook_evictable() {
     check(release_calls == 1 && released_bytes == 250, "hook evictable: release ran once for the bytes");
 }
 
+// ---- p3-mem-thread-pregrow item 2's glue: the step's per-row growth check runs through the gate (N1) --
+// GrowPath::growth()/pregrow() had no pin of their own (review N1): the delegation is one line and
+// PregrowGate is tested directly (runtime/mem/tests/mem_worker_test), but the GLUE's own surface -
+// growth() forwarding the caller's figures to the gate, and the gate being the engine's one wiring
+// point - was pinned by nothing.  Pinned here, thread-free: with no worker attached (the default
+// until the engine attaches its MemWorker) growth() is the pure compare, and every verdict and
+// counter it reports comes from PregrowGate::check with exactly the figures growth() was handed.
+static void test_step_growth_gate() {
+    give_order_reset();
+    auto claims = make_claims(1000000, 1);
+    auto broker = make_broker(0);
+
+    GrowPath glue(claims, broker);
+    // The gate starts worker-less (the engine attaches its MemWorker with set_worker once it has one):
+    // growth() is then a pure compare - the verdicts and the stall figure still run (ARCH 2.2).
+    check(glue.pregrow().worker() == nullptr, "pregrow glue: no worker until the engine attaches one");
+    check(glue.pregrow().watermark_cells() == saguaro::mem::kPreGrowCells &&
+                  glue.pregrow().back_cells() == saguaro::mem::kPreGrowCells,
+          "pregrow glue: the watermark and the back ask start at the plan's 4096 cells");
+
+    // growth() IS the gate's check with the caller's figures: a row the backing reaches is backed -
+    // and nothing is posted or counted (steady state, ARCH 2.4: the step's own cost is the compare).
+    saguaro::mem::GrowthCheck r =
+        glue.growth(/*conv=*/1, Where::device, /*dev=*/0, /*pos=*/0, /*window=*/100, /*backed_hi=*/100000);
+    check(r == saguaro::mem::GrowthCheck::kBacked, "pregrow glue: a row the backing reaches is backed");
+    check(glue.pregrow().posts() == 0 && glue.pregrow().grow_stall_total() == 0,
+          "pregrow glue: steady state posts nothing and stalls nothing");
+
+    // The same call for a row PAST the backing: kStall, counted ONCE in the gate - the figure the
+    // engine exports as saguaro_grow_stall_total (PERF-9).  This is the delegation pin: the verdict
+    // moves with pos/window/backed_hi, so growth() forwards them to PregrowGate::check.
+    r = glue.growth(1, Where::device, 0, /*pos=*/99950, /*window=*/100, /*backed_hi=*/100000);
+    check(r == saguaro::mem::GrowthCheck::kStall, "pregrow glue: a row past the backing WAITS (kStall)");
+    check(glue.pregrow().grow_stall_total() == 1, "pregrow glue: the stall counts once (PERF-9's figure)");
+    r = glue.growth(1, Where::device, 0, /*pos=*/0, /*window=*/100, /*backed_hi=*/100000);
+    check(r == saguaro::mem::GrowthCheck::kBacked && glue.pregrow().grow_stall_total() == 1,
+          "pregrow glue: the counter did not move again for a backed row");
+
+    // The gate is the engine's wiring point: pregrow() hands out the SAME gate on every call - const
+    // and non-const alike - so the engine can attach its worker and read the stall total through it.
+    check(&glue.pregrow() == &glue.pregrow(), "pregrow glue: pregrow() is the one gate, every call");
+    const GrowPath& cglue = glue;
+    check(&cglue.pregrow() == &glue.pregrow(), "pregrow glue: the const accessor names the same gate");
+    glue.pregrow().set_worker(nullptr);   // stays worker-less: the compare-only shape
+    check(glue.pregrow().worker() == nullptr, "pregrow glue: set_worker(nullptr) keeps the compare-only shape");
+    glue.pregrow().set_back_cells(8192);
+    check(glue.pregrow().back_cells() == 8192, "pregrow glue: the back ask is settable through the accessor");
+
+    // The claim-side growth and the backing-side growth are independent: growth() touched neither the
+    // claim book nor the broker (the give-order log is empty, the claim is unadmitted).
+    check(give_order().empty(), "pregrow glue: the growth check never asks the broker");
+}
+
 // ---- the decision enum has exactly the four the plan names, and only kAtMaxContext is an end --------
 static void test_decision_set() {
     // A memory shortfall (kWaitMemory) and a vision wait (kWaitVision) are waits, not ends; the slot is
@@ -352,6 +408,7 @@ int main() {
     test_claim_growth_books_after_grant();
     test_claim_growth_at_max();
     test_hook_evictable();
+    test_step_growth_gate();
     test_decision_set();
     std::printf("grow_path_test: %d checks passed\n", checks);
     return 0;

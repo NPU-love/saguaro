@@ -2420,6 +2420,17 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(pressure_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
   add_test(NAME pressure_test COMMAND pressure_test)
   set_tests_properties(pressure_test PROPERTIES TIMEOUT 120)
+  # p3-mem-thread-pregrow (1.4 P3 item 7; ref/ARCH-saguaro.md 2.1's `mem` thread + 2.2's step loop +
+  # 5.6's host arena, ref/SPEC-saguaro.md PERF-9/OBS-3): the mem worker's CPU test on gpu::fake -
+  # jobs run off the caller's thread, completions come back, the pregrow watermark posts instead of
+  # stalling and grow_stall_total() moves only when the step must wait, a full queue drops rather than
+  # blocking the step, stop() drains, and the arena's ensure (both shapes) runs on the worker's thread.
+  # No GPU, no CUDA (the host_arena_test pattern).
+  add_executable(mem_worker_test runtime/mem/tests/mem_worker_test.cpp)
+  target_include_directories(mem_worker_test PRIVATE runtime/mem/include)
+  target_link_libraries(mem_worker_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME mem_worker_test COMMAND mem_worker_test)
+  set_tests_properties(mem_worker_test PROPERTIES TIMEOUT 120)
   # The planner's CLI and table test.  The planner library itself (maya_mem_planner -
   # runtime/mem/include/saguaro/mem/planner.hpp, namespace saguaro::mem) is defined above, out of this guard,
   # per PLAN-int-14b step 3 / ref/P3-BREAKDOWN.md Q3: the planner moved out of src/mem and is no longer

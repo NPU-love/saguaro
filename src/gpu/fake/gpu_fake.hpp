@@ -126,6 +126,9 @@ Error event_synchronize(Event e);
 /// Graph capture the fake tolerates: begin records nothing, end hands back an opaque handle (the capture_lock's
 /// discipline runs unchanged; nothing is ever replayed).
 using Graph = void*;
+/// An instantiated graph's handle: the fake replays nothing, so the exec is the captured graph's handle
+/// re-typed (p3-mem-thread-pregrow's compile check of the engine's host files reads the name).
+using GraphExec = void*;
 Error stream_begin_capture(Stream s, int mode);
 Error stream_end_capture(Stream s, Graph* g);
 

@@ -40,10 +40,12 @@
 // kv_ctx_guarantee.hpp / ledger.hpp pattern): one translation unit per consumer, no build-graph
 // change until the engine links it.
 //
-// Threading: `ensure_ahead` / `ensure_all` run off the decode step (the `mem` thread once
-// p3-mem-thread-pregrow lands; until then the caller runs them where a slot is backed a step
-// ahead - generate.cpp's slot_admit_fit tail).  `alloc` / `release` run on whatever thread owns
-// the conversation; the arena's own mutex guards its chunk table, and the Ledger guards its own.
+// Threading: `ensure_ahead` / `ensure_all` run off the decode step, and the `mem` worker
+// (mem_worker.hpp; p3-mem-thread-pregrow) is what runs them - post arena_ensure_chunk_job /
+// arena_ensure_range_job and its handler calls in here, so the DMA registration never lands on the
+// step.  An engine whose call sites are not yet moved keeps running them where a slot is backed a
+// step ahead - generate.cpp's slot_admit_fit tail.  `alloc` / `release` run on whatever thread
+// owns the conversation; the arena's own mutex guards its chunk table, and the Ledger guards its own.
 #pragma once
 
 #include "saguaro/mem/ledger.hpp"
@@ -135,8 +137,9 @@ public:
     // Keep `node` registered one chunk past its pre-grow watermark: while the node's chunks cover
     // fewer than `backed_bytes + chunk_bytes` bytes, allocate and register the next chunk.  This is
     // the ONLY path (besides ensure_all) that registers, and the caller runs it off the step - the
-    // `mem` thread once p3-mem-thread-pregrow lands, until then generate.cpp's slot_admit_fit tail
-    // where the decoding slots are backed a step ahead.  Returns the chunks added (0: already ahead).
+    // `mem` worker posts it as arena_ensure_chunk_job (mem_worker.hpp), until an engine's call sites
+    // move it there (generate.cpp's slot_admit_fit tail runs it inline today).  Returns the chunks
+    // added (0: already ahead).
     // Dedicated mode (MEM-11, review N5) refuses here: everything was registered at load by
     // ensure_all, and nothing is ever registered again - the mode is enforced by the arena, not left
     // to the caller never calling this.

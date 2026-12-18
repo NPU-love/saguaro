@@ -22,6 +22,7 @@
 #include "saguaro/conv/claims.hpp"     // saguaro::conv::ClaimBook, GrowOutcome, GrowResult, Cells, ConvId
 #include "saguaro/mem/broker.hpp"      // saguaro::mem::Broker, GrowOutcome, GrowResult, Evictable, Where, QuietPoint
 #include "saguaro/mem/evictable.hpp"   // saguaro::mem::Evictable, GiveRank, Owner
+#include "saguaro/mem/mem_worker.hpp"  // saguaro::mem::PregrowGate, GrowthCheck (p3-mem-thread-pregrow)
 
 #include <cstddef>
 #include <functional>
@@ -136,6 +137,32 @@ public:
     saguaro::mem::Broker& broker() { return broker_; }
     const saguaro::mem::Broker& broker() const { return broker_; }
 
+    // ---- the step's per-row growth (ARCH 2.2; p3-mem-thread-pregrow item 2) ------------------------------
+    // The slot-fit region's growth check, per row, exactly as ARCH 2.2's step loop states it:
+    //   ensure growth -> pos + window <= backed_hi ?  else wait on the pre-grow (counted)
+    //   pre-grow      -> backed_hi - pos < 4096 cells ? post a back job to `mem` (off the step)
+    //
+    // This is the OTHER half of a step's growth: GrowPath::grow above decides whether the CLAIM may
+    // grow (ClaimBook + the broker's give-way), this decides whether the BACKING reaches the row and
+    // tells the `mem` thread to put more ahead of it.  The step's own cost is the two compares and,
+    // under the watermark, one post (ARCH 2.4: "<= 0.2 us per row") - it never maps, never registers
+    // and never takes the Ledger's lock: the backing is the worker's (runtime/mem/mem_worker.hpp).
+    //
+    // `backed_hi` is the caller's figure - how far the backing reaches for this row, in cells (the
+    // engine reads it from the slot's backed cells / the arena's registered prefix).  The gate only
+    // compares against it.  A null worker (the default until the engine attaches one) makes this a
+    // pure compare: the step backs on itself as today, and the stall figure still counts.
+    saguaro::mem::GrowthCheck growth(saguaro::conv::ConvId conv, saguaro::mem::Where where, int dev,
+                                     saguaro::conv::Cells pos, saguaro::conv::Cells window,
+                                     saguaro::conv::Cells backed_hi) {
+        return pregrow_.check(conv, where, dev, pos, window, backed_hi);
+    }
+
+    // The gate itself: the engine attaches its MemWorker (set_worker), sets the watermark and reads
+    // saguaro_grow_stall_total from it.
+    saguaro::mem::PregrowGate& pregrow() { return pregrow_; }
+    const saguaro::mem::PregrowGate& pregrow() const { return pregrow_; }
+
 private:
     // Grow the broker for every target and combine: any wait_vision wins (MEM-5's exception is the
     // sharper wait), else any needs_pause is a memory wait, else every target is backed.
@@ -157,6 +184,7 @@ private:
 
     saguaro::conv::ClaimBook& claims_;
     saguaro::mem::Broker& broker_;
+    saguaro::mem::PregrowGate pregrow_;   // the step's per-row backing check (null worker until attached)
 };
 
 }  // namespace strata::program
