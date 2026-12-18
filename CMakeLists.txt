@@ -438,6 +438,34 @@ if(MAYA_COMM_BENCH_NCCL)
   target_link_libraries(comm_bench PRIVATE ${NCCL_LIBRARY})
 endif()
 
+# ---- saguaro_artifact --------------------------------------------------------
+# The artifact leaf (PLAN-migration P8 item 3, ref/ARCH-saguaro.md section 11): artifact::Source, the one
+# artifact reader, and its first adapters - GgufSource (over the engine's multi-shard GGUF reader) and
+# QfnSource (over the QFN pack folder the engine reads today).  A leaf utility like runtime/mem: defined out
+# of the MAYA_BUILD_TESTS guard so P3's load links it without tests.  The engines' own readers stay as they
+# are until each engine's switch-over job (P8 item 3 switches nothing); the parity test in
+# runtime/artifact/tests/ pins QfnSource's bytes against the engine's current reader.  GgufSource's adapter
+# is the only piece that sees the engine's headers (strata/artifact/gguf_reader.hpp), and it sees them
+# behind a pimpl in its .cpp, so the PUBLIC include path stays free of engines/qfn.
+add_library(saguaro_artifact STATIC runtime/artifact/src/source.cpp runtime/artifact/src/gguf_source.cpp
+                                                       runtime/artifact/src/qfn_source.cpp)
+target_include_directories(saguaro_artifact PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime/artifact/include)
+# GgufSource wraps the engine's GGUF reader (strata/artifact/gguf_reader.hpp) behind a pimpl, so only this
+# library's own translation units see engines/qfn - the PUBLIC include path stays free of it.
+target_include_directories(saguaro_artifact PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engines/qfn/include)
+target_link_libraries(saguaro_artifact PUBLIC maya_warnings)
+
+# ---- maya_sample -----------------------------------------------------------
+# The one sampler (PLAN-migration P8 item 1, A9 2.6; ref/ARCH-saguaro.md 3.1 and 8): header-only under
+# runtime/sample/include/saguaro/sample/, namespace saguaro::sample - the chain (types, rng, mask, chain,
+# accept) and the Sampler dispatch (host reference now, engine backend table for the device path).  Params
+# is field-for-field QFN's SamplerParams, which P7 aliases onto this.  Defined OUT of the MAYA_BUILD_TESTS
+# guard like maya_mem_planner: the engines link it without tests.  recorded_logits.inc pins the reference
+# math's picks bit-for-bit against the tree's own host twins.
+add_library(maya_sample INTERFACE)
+target_include_directories(maya_sample INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/sample/include)
+target_link_libraries(maya_sample INTERFACE maya_warnings)
+
 if(MAYA_BUILD_TESTS)
   add_executable(exl3_hip_scalar_policy_test tests/exl3_hip_scalar_policy_test.cpp)
   add_test(NAME exl3_hip_scalar_policy_test COMMAND exl3_hip_scalar_policy_test)
@@ -542,6 +570,46 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_binding_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_binding_test PRIVATE maya_warnings)
   add_test(NAME mem_binding_test COMMAND mem_binding_test)
+  # p8-artifact-source: the artifact::Source interface + GgufSource (the engine's multi-shard GGUF reader
+  # wrapped, not rewritten) + the open() sniff + files_identity, on tiny synthetic GGUF fixtures
+  # (runtime/artifact/tests/source_test.cpp; no GPU, no CUDA, no engine, no model files)
+  add_executable(artifact_source_test runtime/artifact/tests/source_test.cpp)
+  target_include_directories(artifact_source_test PRIVATE runtime/artifact/include)
+  target_link_libraries(artifact_source_test PRIVATE saguaro_artifact maya_warnings)
+  add_test(NAME artifact_source_test COMMAND artifact_source_test)
+  # the fixtures go under $TMPDIR (the suite runs with TMPDIR=scratch); run from the source root so that
+  # resolves to <root>/scratch whatever the build dir is (the glm_layer_parity / mem_planner_test precedent)
+  set_tests_properties(artifact_source_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  # p8-artifact-source step 4: QfnSource's parity proof - the engine's OWN reader (engines/qfn's weights.cpp,
+  # compiled unmodified against the gpu::fake shim - the gpu_fake_expert_cache pattern: src/gpu/fake/compat
+  # first on the include path) and QfnSource over the SAME tiny fixture pack, proving they list the same
+  # tensors and read the same bytes.  No GPU, no CUDA toolkit, no engine binary, no model files.
+  add_executable(artifact_qfn_source_test
+    runtime/artifact/tests/qfn_source_test.cpp
+    engines/qfn/src/core/weights.cpp
+    engines/qfn/src/platform/memory.cpp)
+  target_include_directories(artifact_qfn_source_test PRIVATE
+    src/gpu/fake/compat src/gpu/fake engines/qfn/include runtime/mem/include)
+  target_link_libraries(artifact_qfn_source_test PRIVATE
+    saguaro_artifact maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME artifact_qfn_source_test COMMAND artifact_qfn_source_test)
+  set_tests_properties(artifact_qfn_source_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                         TIMEOUT 120)
+  # p8-one-sampler: the one sampler's chain and its recorded-logits bit-identity proof (PLAN-migration P8
+  # item 1, A9 2.6): sample_chain_test.cpp replays recorded_logits.inc - the reference math's picks, recorded
+  # from the tree's own host twins (sampler_parity.cpp's mirrors) - plus the chain order's observability, the
+  # penalty shape, the mask hook, the greedy floor's edges and the Sampler's host dispatch (no GPU, no CUDA)
+  add_executable(sample_chain_test runtime/sample/tests/sample_chain_test.cpp)
+  target_link_libraries(sample_chain_test PRIVATE maya_sample)
+  add_test(NAME sample_chain_test COMMAND sample_chain_test)
+  # p8-one-sampler: the speculative-acceptance step - saguaro::sample against the engine's own twin
+  # (engines/qfn/include/strata/core/spec_prob.hpp) bit for bit over a 20000-case battery, the point-mass /
+  # prefix / method rules, and the distribution-invariance chi-square at temperatures {0, 0.6, 1.0, 1.5}
+  # against two adversarial drafters (no GPU, no CUDA)
+  add_executable(sample_accept_test runtime/sample/tests/sample_accept_test.cpp)
+  target_include_directories(sample_accept_test PRIVATE engines/qfn/include)
+  target_link_libraries(sample_accept_test PRIVATE maya_sample)
+  add_test(NAME sample_accept_test COMMAND sample_accept_test)
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)

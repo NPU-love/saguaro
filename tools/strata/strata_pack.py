@@ -3,9 +3,15 @@
 Format and decode arithmetic ported from Strata (MIT, Copyright (c) 2026 Strata contributors):
 engine/src/artifact/strata_reader.cpp, engine/src/quant/sk_codecs.cpp, engine/src/inkling2/inkling2_loop.cpp.
 Model-independent: Inkling 2 Mini packs today, Hy4-Flash SQ packs later (same container, same S_K codecs).
+
+SGPK v1 (tools/strata/sgpk_pack.py, the container for NEW packs - PLAN-migration P8 item 4, S-21 no forced repack)
+reads here too: the same header and section table, plus S6 the model identity, S5 a SHA-256 self-check over the
+header and S0..S4, and 4 KiB-aligned expert bodies.  Existing .strata packs take exactly the path they always took -
+this reader gains no check an old pack can fail (S-21: nothing is repacked, nothing is re-judged).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import mmap
 import struct
@@ -14,8 +20,10 @@ import subprocess
 import numpy as np
 
 MAGIC = b"STRATA\x00\x01"
+SGPK_MAGIC = b"SGPK\x00\x00\x00\x01"   # "SGPK" + u32 LE version 1 (tools/strata/sgpk_pack.py's MAGIC)
 PAGE = 4096
 NSEC = 6
+SGPK_NSEC = (7, 9)                     # SGPK v1 carries S0..S6; 8/9 are ARCH section 11's optional drafter/vision
 SEC_FMT = "<QQ32sIIQ"
 EXP_FMT = "<HBBHHQIIII"
 
@@ -29,28 +37,75 @@ CODE_NAMES = {S1_25: "S1_25", S1_5: "S1_5", S2_K: "S2_K", S3_K: "S3_K", S4_K: "S
 FMT_CODES = {v: k for k, v in CODE_NAMES.items()}
 
 
+def zstd_raw_decode(buf: bytes) -> bytes:
+    """A zstd frame holding RAW blocks only, decoded without the zstd program - the frames tools/strata/sgpk_pack.py
+    writes (its zstd_raw_frame's inverse).  ValueError on anything else, so a compressed .strata manifest falls
+    through to the zstd program exactly as before.  (Kept here rather than imported from the writer: the reader is
+    the tool converters and exactness checks run with, and it must not depend on the writer being present.)"""
+    if len(buf) < 6 or buf[:4] != b"\x28\xb5\x2f\xfd":
+        raise ValueError("not a zstd frame")
+    fhd = buf[4]
+    flag, single = (fhd >> 6) & 3, (fhd >> 5) & 1
+    pos = 5
+    pos += 0 if flag == 0 else {1: 2, 2: 4, 3: 8}[flag]
+    pos += 0 if single else 1          # a non-single-segment frame carries a window descriptor
+    out = bytearray()
+    while pos + 3 <= len(buf):
+        v = buf[pos] | buf[pos + 1] << 8 | buf[pos + 2] << 16
+        pos += 3
+        if (v >> 1) & 3:
+            raise ValueError("zstd frame holds a compressed block, not raw")
+        size, last = v >> 3, v & 1
+        out += buf[pos:pos + size]
+        pos += size
+        if last:
+            return bytes(out)
+    raise ValueError("truncated zstd frame")
+
+
 class Pack:
     def __init__(self, path):
         self.path = str(path)
-        self.fh = open(self.path, "rb")
+        self.fh = open(path, "rb")
         self.mm = mmap.mmap(self.fh.fileno(), 0, access=mmap.ACCESS_READ)
         hdr = self.mm[:PAGE]
-        if hdr[:8] != MAGIC:
+        self.sgpk = hdr[:8] == SGPK_MAGIC
+        if not self.sgpk and hdr[:8] != MAGIC:
             raise ValueError(f"{path}: not a .strata pack (magic {hdr[:8]!r})")
         self.flags, self.profile, nsec = struct.unpack_from("<IHH", hdr, 8)
-        if nsec != NSEC:
+        if not self.sgpk and nsec != NSEC:
             raise ValueError(f"{path}: {nsec} sections")
-        self.sections = [struct.unpack_from(SEC_FMT, hdr, 0x10 + 64 * i) for i in range(NSEC)]
+        if self.sgpk and not SGPK_NSEC[0] <= nsec <= SGPK_NSEC[1]:
+            raise ValueError(f"{path}: {nsec} sections (SGPK v1 carries {SGPK_NSEC[0]}: S0..S6)")
+        self.sections = [struct.unpack_from(SEC_FMT, hdr, 0x10 + 64 * i) for i in range(nsec)]
         for i, s in enumerate(self.sections):
             if s[1] and s[0] % PAGE:
                 raise ValueError(f"section {i} not 4 KiB aligned")
+        self.identity = None
+        if self.sgpk:   # (S5 is a .strata section too - its contents are Strata's own; only SGPK defines it as a check)
+            off, n = self.sections[5][:2]
+            if n != 32:
+                raise ValueError(f"{path}: S5 is {n} bytes, an SGPK self-check is a 32 B SHA-256")
+            if hashlib.sha256(self.mm[:off]).digest() != bytes(self.mm[off:off + 32]):
+                raise ValueError(f"{path}: SGPK self-check mismatch - the pack changed after it was written")
         off, n = self.sections[0][:2]
         raw = self.mm[off:off + n]
-        try:   # (the zstd program; without it the manifest is not read - inkling_expert_bytes knows Inkling's shape)
-            self.manifest = json.loads(subprocess.run(["zstd", "-dc"], input=raw, capture_output=True,
-                                                      check=True).stdout)
+        try:   # (raw-block frames need no program; otherwise the zstd program - without it the manifest is not
+               # read, and inkling_expert_bytes knows Inkling's shape)
+            try:
+                data = zstd_raw_decode(raw)
+            except ValueError:
+                data = subprocess.run(["zstd", "-dc"], input=raw, capture_output=True, check=True).stdout
+            self.manifest = json.loads(data)
         except (OSError, subprocess.CalledProcessError, ValueError):
             self.manifest = {}
+        if self.sgpk and nsec > 6:   # S6: the model identity (plain JSON)
+            off, n = self.sections[6][:2]
+            if n:
+                try:
+                    self.identity = json.loads(bytes(self.mm[off:off + n]))
+                except ValueError:
+                    self.identity = None
         off, n = self.sections[3][:2]
         s3 = self.mm[off:off + n]
         if self.sections[3][4] & 1:   # v1.1: 32 B entries then a u16 VRAM load order

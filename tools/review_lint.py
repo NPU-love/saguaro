@@ -20,7 +20,7 @@ It prints the failing reason in one line ("FAIL: <reason>"), or "OK" when the re
     python tools/review_lint.py [REVIEW-RESULT.md]
 
 The path defaults to REVIEW-RESULT.md in the working directory; the supervisor (sup/) calls it per review it
-queues - see docs/REVIEW-LINT.md.
+queues - see docs/LINTS.md.
 """
 import re
 import sys
