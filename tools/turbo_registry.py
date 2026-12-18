@@ -303,6 +303,8 @@ def migrate_turbo_config(cfg, live=None, cfg_path=None) -> bool:
     (nothing says its config makes Turbo available - the button stays hidden).  True when the config changed."""
     if not isinstance(cfg, dict) or _turbo(cfg).get("available") is not None:
         return False
+    if "settings" in cfg and not isinstance(cfg["settings"], dict):
+        return False                       # (a "settings" that is not a table: not ours to rewrite)
     lvl = live if isinstance(live, dict) else None
     if lvl is None:
         lvl = sidecar_level(cfg_path) if cfg_path is not None else None

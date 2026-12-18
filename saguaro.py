@@ -4561,8 +4561,7 @@ def do_update(a) -> int:
                 ok(f"{p.name}: Qwen4's draft floor (--spec-min-p) moved 0.7 -> 0.5, measured +3.7% with a third fewer "
                    "wasted drafts (the config's old copy is kept beside it)")
             if turbo:
-                lvl = (cfg.get("settings", {}).get("turbo", {}).get("level") or {})
-                ok(f"{p.name}: Turbo is available for this model at {turbo_registry.label(lvl)} "
+                ok(f"{p.name}: Turbo is available for this model at {turbo_registry.label(turbo_registry.level_of(cfg))} "
                    "(the config's settings.turbo says so now; the sidecar beside it is kept)")
         select_build_backend(cfg.get("backend", "cuda"))              # (H1: on a HIP / Metal / Intel install the
                                                                         #  stamp and the engines live in that
