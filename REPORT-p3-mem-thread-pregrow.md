@@ -75,7 +75,7 @@ rewiring is owed (below). Note also that `grow_path.hpp` itself is still unwired
 
 ### Step 4 - `01dc426ebc` - the CPU test on gpu::fake
 
-New `runtime/mem/tests/mem_worker_test.cpp` (284 lines, 50 checks), following the `host_arena_test`
+New `runtime/mem/tests/mem_worker_test.cpp` (285 lines, 50 checks), following the `host_arena_test`
 pattern against `maya_gpu_fake` - no GPU, no CUDA. It covers exactly the plan's list plus the
 builders:
 
@@ -102,8 +102,8 @@ called the chunk overload for every `arena_ensure` job, ignoring the range job's
 
 | File | Change |
 | --- | --- |
-| `runtime/mem/include/saguaro/mem/mem_worker.hpp` | new, 459 lines (steps 1-3) |
-| `runtime/mem/tests/mem_worker_test.cpp` | new, 284 lines (step 4) |
+| `runtime/mem/include/saguaro/mem/mem_worker.hpp` | new, 460 lines (steps 1-3) |
+| `runtime/mem/tests/mem_worker_test.cpp` | new, 285 lines (step 4) |
 | `engines/qfn/src/program/grow_path.hpp` | +28 (step 2) |
 | `runtime/mem/include/saguaro/mem/host_arena.hpp` | comments only (step 3) |
 | `CMakeLists.txt` | +11, the test seat (step 4) |
@@ -169,7 +169,8 @@ tree with no engine and no GPU. What can be stated:
 2. **The engine call sites are not moved (step 3 is half-landed).** `generate.cpp:18932` and
    `layer.cpp:1317` still call their ensures inline. Moving them needs the engine built, which this
    CPU-only tree cannot do. Also stale: `layer.cpp:825`, `layer.cpp:1309`, `generate.cpp:18929`,
-   `include/strata/core/layer.hpp:474`, `:488`, `include/strata/core/session.hpp:148` all still say
+   `engines/qfn/include/strata/core/layer.hpp:474`, `:488`,
+   `engines/qfn/include/strata/core/session.hpp:148` all still say
    "p3-mem-thread-pregrow moves it to the mem thread" - left as-is on purpose, since editing them
    without moving the calls would make the comments wrong in the other direction.
 3. **`grow_path.hpp` is still unwired into `generate.cpp`** (inherited from p3-grow-path, accepted
