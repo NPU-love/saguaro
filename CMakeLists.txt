@@ -18,6 +18,23 @@ if("${CMAKE_PROJECT_TOP_LEVEL_INCLUDES}" STREQUAL "")
   unset(CMAKE_PROJECT_TOP_LEVEL_INCLUDES)
 endif()
 
+# D-021 (ref/DECISIONS.md): on Windows, clang-cl compiles ALL the engines' C++ - MSVC's cl is only nvcc's host
+# compiler (no CMAKE_CUDA_HOST_COMPILER is set below, so nvcc takes the cl of the vcvars64 environment), and a HIP
+# build's C++ is ROCm's clang (cmake/hip_backend.cmake).  The pick is made by whoever passes the compiler: saguaro.py's
+# compile_engine names -DCMAKE_C_COMPILER / -DCMAKE_CXX_COMPILER=clang-cl for every Windows target, and
+# .github/workflows/windows.yml does the same (CI builds exactly what ships); a hand cmake that names none keeps the
+# environment's cl.  Detected here: a Clang-ID compiler whose driver is clang-cl - the driver's own name at the end of
+# the compiler path (the name is what every flow above passes; ROCm's clang.exe, the HIP build's compiler on Windows,
+# does not carry it).  A normal variable, not a cache entry: the Linux CMakeCache.txt stays byte-for-byte the same.
+set(_maya_clang_cl OFF)
+if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+  string(TOLOWER "${CMAKE_CXX_COMPILER}" _maya_cxx_compiler_lower)
+  if(_maya_cxx_compiler_lower MATCHES "clang-cl(\\.exe)?$")
+    set(_maya_clang_cl ON)
+    message(STATUS "Saguaro: the engines' C++ is compiled by clang-cl (${CMAKE_CXX_COMPILER}); nvcc's host code stays cl")
+  endif()
+endif()
+
 # the older -DSTRATA_X spelling of the build options still works (as MAYA_X, with a deprecation note)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/maya_old_names.cmake)
 add_compile_definitions(MAYA_VERSION="${PROJECT_VERSION}")
@@ -50,8 +67,9 @@ if(SAGUARO_TU_STAMPS AND NOT WIN32)
   endforeach()
 endif()
 # issue #31: release builds keep a PDB beside the exe (not shipped in it), so a minidump from a stalled engine can
-# be read back to the exact source line
-if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")
+# be read back to the exact source line.  clang-cl emits the same PDBs as cl (/Zi, and link.exe's /DEBUG - it links
+# with link.exe as cl does), so the reason holds for both compilers of the Windows build (D-021).
+if((MSVC OR _maya_clang_cl) AND CMAKE_BUILD_TYPE STREQUAL "Release")
   add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/Zi>)
   add_link_options(/DEBUG /OPT:REF /OPT:ICF)
 endif()
@@ -60,7 +78,7 @@ endif()
 # instead of this machine's (Strata's own AVX-512 kernels are per-file and chosen at run time either way), and
 # the MSVC runtime linked in, so no Visual C++ redistributable is needed.
 option(MAYA_PORTABLE "build for other PCs: AVX2 baseline, static MSVC runtime" OFF)
-if(MAYA_PORTABLE AND MSVC)
+if(MAYA_PORTABLE AND (MSVC OR _maya_clang_cl))
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
@@ -75,9 +93,28 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64|i.86")
 else()
   set(MAYA_CPU_X86 OFF)
 endif()
-if(NOT MAYA_CPU_X86 AND NOT MSVC)
+if(NOT MAYA_CPU_X86 AND NOT MSVC AND NOT _maya_clang_cl)
   # ggml-cpu's reference sums must not be re-associated by the compiler (parity with the x86 kernels' order).
+  # clang-cl is left out: it is MSVC mode, whose default FP model is already precise (no contraction, as cl's);
+  # -ffp-contract=off is the GCC/Clang-in-GNU-mode spelling and clang-cl does not take it.
   add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
+endif()
+# The flags spelled for clang-cl (D-021; PLAN-p4-windows-clang-cl item 1).  CMAKE_MSVC_RUNTIME_LIBRARY above is
+# CMake's own switch and whether it reaches clang-cl's objects depends on the CMake version, so the static runtime
+# is also spelled here - /MT for the C and C++ objects and, through -Xcompiler, for CUDA's host code (cl's, so the
+# binary carries one CRT); Release's /O2; and MAYA_PORTABLE's AVX2 baseline.  The same flag twice is harmless, a
+# missing /MT is not (the prebuilt's "no VC redistributable needed" promise).  /arch:AVX2 goes on at directory
+# level: the per-file /arch: properties of maya_kernels_cpu's sources come after it in the compile line and cl and
+# clang-cl both take the last /arch, so the AVX-512 kernels keep their own level.  Guarded by MAYA_CPU_X86: /arch:
+# is x86's spelling.
+if(MAYA_PORTABLE AND _maya_clang_cl)
+  add_compile_options(
+    $<$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>:/MT>
+    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/MT>
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Release>>:/O2>)
+  if(MAYA_CPU_X86)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/arch:AVX2>)
+  endif()
 endif()
 option(MAYA_ENABLE_CUDA "Build the CUDA targets (Phase 2+)" OFF)
 option(MAYA_ENABLE_HIP "Build the HIP targets for gfx1100 wave32 hardware" OFF)
@@ -254,19 +291,37 @@ endif()
 # with "A single input file is required for a non-link phase" - it parses them as inputs rather than host
 # flags.  Host flags for CUDA must go through -Xcompiler, which is what COMPILE_LANGUAGE:CUDA does below.
 add_library(maya_warnings INTERFACE)
-target_compile_options(maya_warnings INTERFACE
-  $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/W4>
-  $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>
-  $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Wall>
-  $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Wextra>
-  $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CXX_COMPILER_ID:MSVC>>:-Xcompiler=/W4>
-  $<$<COMPILE_LANGUAGE:HIP>:-Wall>
-  $<$<COMPILE_LANGUAGE:HIP>:-Wextra>)
-if(MAYA_WERROR)
+if(_maya_clang_cl)
+  # clang-cl (D-021): MSVC's warning spellings - /W4 /utf-8, /WX under MAYA_WERROR - the one compiler family's
+  # own dialect; -Wall / -Wextra are the GCC and Clang-in-GNU-mode ones and clang-cl in MSVC mode does not take
+  # them.  CUDA's host code is cl whatever compiles the C++, so -Xcompiler=/W4 stands as under MSVC.  HIP keeps
+  # -Wall / -Wextra: ROCm's clang compiles those files, not clang-cl.
   target_compile_options(maya_warnings INTERFACE
-    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/WX>
-    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Werror>
-    $<$<COMPILE_LANGUAGE:HIP>:-Werror>)
+    $<$<COMPILE_LANGUAGE:CXX>:/W4>
+    $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
+    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/W4>
+    $<$<COMPILE_LANGUAGE:HIP>:-Wall>
+    $<$<COMPILE_LANGUAGE:HIP>:-Wextra>)
+  if(MAYA_WERROR)
+    target_compile_options(maya_warnings INTERFACE
+      $<$<COMPILE_LANGUAGE:CXX>:/WX>
+      $<$<COMPILE_LANGUAGE:HIP>:-Werror>)
+  endif()
+else()
+  target_compile_options(maya_warnings INTERFACE
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/W4>
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Wall>
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Wextra>
+    $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CXX_COMPILER_ID:MSVC>>:-Xcompiler=/W4>
+    $<$<COMPILE_LANGUAGE:HIP>:-Wall>
+    $<$<COMPILE_LANGUAGE:HIP>:-Wextra>)
+  if(MAYA_WERROR)
+    target_compile_options(maya_warnings INTERFACE
+      $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/WX>
+      $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Werror>
+      $<$<COMPILE_LANGUAGE:HIP>:-Werror>)
+  endif()
 endif()
 
 # ---- maya_artifact -------------------------------------------------------
@@ -1154,7 +1209,7 @@ int main() {
     # (ds4_q6k_mmv.hpp reaches maya/kernels/f16_bits.hpp by an angle-include: the test links no target whose PUBLIC
     #  include would supply it, so add include/ itself)
     target_include_directories(ds4_q6k_mmv_test PRIVATE include)
-    if(NOT MSVC)
+    if(NOT MSVC AND NOT _maya_clang_cl)
       target_compile_options(ds4_q6k_mmv_test PRIVATE -ffp-contract=off)
     else()
       target_compile_options(ds4_q6k_mmv_test PRIVATE /fp:strict)
@@ -1533,7 +1588,7 @@ int main() {
     # (the offload path's exact CPU lane, ik2_lane.cpp, on saguaro-hy4's lane threads and src/hy4/ds4's CPU rows, as
     #  saguaro-hy4 builds them; built without contraction)
     set(_ik2_lane_sources src/ik2/ik2_lane.cpp src/hy4/hy4_lane.cpp src/hy4/ds4/ds4_iq_cpu.cpp src/hy4/ds4/ds4_gguf_cpu.cpp)
-    if(MSVC)   # (no contraction either way: the CPU lane's rows must match the GPU's bit for bit, as saguaro-ling's)
+    if(MSVC OR _maya_clang_cl)   # (no contraction either way: the CPU lane's rows must match the GPU's bit for bit, as saguaro-ling's)
       set_source_files_properties(src/ik2/ik2_lane.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     else()
       set_source_files_properties(src/ik2/ik2_lane.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
@@ -1751,7 +1806,7 @@ int main() {
                                 src/kernels/cuda/glmd_dec.cu src/kernels/cuda/glmd_batch.cu
                                 src/ds4/ds4_iq.cu src/hy4/ds4/ds4_iq_cpu.cpp src/ds4/ds4_lane_parity.cpp
                                 src/hy4/ds4/ds4_gguf_cpu.cpp src/ds4/ds4_lt.cu)
-    if(MSVC)   # (no contraction either way: the CPU lane's rows must match the GPU's bit for bit)
+    if(MSVC OR _maya_clang_cl)   # (no contraction either way: the CPU lane's rows must match the GPU's bit for bit)
       set_source_files_properties(src/ling/ling_parity.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
     else()
       set_source_files_properties(src/ling/ling_parity.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
@@ -2294,8 +2349,9 @@ endif()
 add_library(maya_kernels_cpu STATIC ${_maya_cpu_sources})
 target_include_directories(maya_kernels_cpu PUBLIC include)
 # Plan v0.3 P6: only the kernel files get the AVX-512 / AVX2 flags; the pool and the probe run on any x86-64,
-# and the engine picks the kernels at run time (cpu_avx512_ok).
-if(MAYA_CPU_X86 AND MSVC)
+# and the engine picks the kernels at run time (cpu_avx512_ok).  clang-cl takes the MSVC branch's /arch: spelling
+# (D-021); the block below the source lists gives it the /clang: feature flags cl does not need named.
+if(MAYA_CPU_X86 AND (MSVC OR _maya_clang_cl))
   set_source_files_properties(src/kernels/cpu/expert.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
   set_source_files_properties(src/kernels/cpu/q2_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
 elseif(MAYA_CPU_X86)
@@ -2361,7 +2417,7 @@ if(MAYA_NATIVE_EXPERTS)
     endforeach()
   else()
     set(GGML_NATIVE ON CACHE BOOL "" FORCE)
-    if(MSVC AND MAYA_CPU_X86)
+    if((MSVC OR _maya_clang_cl) AND MAYA_CPU_X86)
       # ggml-cpu's AVX2/FMA choice from the CPU itself, not from test programs Smart App Control can block
       include(cmake/win_cpu_guard.cmake)
       maya_win_cpu_guard_seed()
@@ -2395,7 +2451,7 @@ if(MAYA_NATIVE_EXPERTS)
     target_sources(maya_kernels_cpu PRIVATE src/kernels/cpu/native_expert.cpp)
   endif()
   target_include_directories(maya_kernels_cpu PRIVATE third_party/ggml)
-  if(MAYA_CPU_X86 AND MSVC)
+  if(MAYA_CPU_X86 AND (MSVC OR _maya_clang_cl))
     set_source_files_properties(src/kernels/cpu/iq_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
     set_source_files_properties(src/kernels/cpu/kq_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
     # Match the non-MSVC no-contraction mode: IQ1_M's subnormal-scale parity checks need it too.
@@ -2432,7 +2488,7 @@ if(MAYA_NATIVE_EXPERTS)
   endif()
   target_link_libraries(maya_kernels_cpu PUBLIC ggml-cpu ggml-base)
   target_compile_definitions(maya_kernels_cpu PUBLIC MAYA_NATIVE_EXPERTS=1)
-  if(MAYA_CPU_X86 AND MSVC)
+  if(MAYA_CPU_X86 AND (MSVC OR _maya_clang_cl))
     # BLD-4 (SPEC S-18, ARCH 13.1, PLAN-migration P1 item 10): the AVX-512 forms' own compile - the *_z.cpp
     # wrappers (deleted) were the base .cpp under IQ?V_PART=2 and /arch:AVX512; saguaro_kernel_variants()
     # (engines/qfn/cmake/, included below for the pool's use) compiles each base under its PART=2 define instead,
@@ -2449,7 +2505,7 @@ if(MAYA_NATIVE_EXPERTS)
     # to either belongs in both.  Called after the links and MAYA_NATIVE_EXPERTS: the call reads the target's
     # flags once, at the call.
     include(${CMAKE_CURRENT_SOURCE_DIR}/engines/qfn/cmake/saguaro_kernel_variants.cmake)
-    if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    if(_maya_clang_cl)
       set(_maya_iqv_z_opts "/arch:AVX512;/fp:strict;/clang:-mavx512f;/clang:-mavx512bw;/clang:-mavx512vl"
                            "/clang:-mavx512dq;/clang:-mavx512vnni;/clang:-mavx512vbmi;/clang:-mavx512vpopcntdq"
                            "/clang:-mbmi2;/clang:-mf16c;/clang:-mfma")
@@ -2592,7 +2648,8 @@ if(MAYA_NATIVE_EXPERTS)
     target_include_directories(maya_mmq PRIVATE ${_maya_gg}/include ${_maya_gg}/src ${_maya_mmq}
                                PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(maya_mmq PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda -use_fast_math>)
-    if(MSVC)
+    if(MSVC OR _maya_clang_cl)   # (nvcc's host code is cl's whatever compiles the C++ - D-021 - so the big-object
+                                 #  host flag stands under clang-cl as under MSVC)
       target_compile_options(maya_mmq PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/bigobj>)
     endif()
     target_link_libraries(maya_mmq PUBLIC ggml-base ${_maya_gpu_runtime_target})
@@ -2666,6 +2723,43 @@ if(MAYA_NATIVE_EXPERTS)
     target_include_directories(native_expert_parity PRIVATE ${_maya_gpu_include_directories})
     target_link_libraries(native_expert_parity PRIVATE maya_kernels maya_kernels_cpu maya_artifact ${_maya_gpu_runtime_target})
   endif()
+endif()
+
+# clang-cl (D-021): it takes cl's /arch: spelling but, unlike cl, checks intrinsics against the enabled features -
+# /arch:AVX512 leaves VNNI / VBMI (and F16C / FMA) off, /arch:AVX2 leaves FMA / F16C off - so every CPU kernel file
+# carrying an /arch: level gets the same feature set the GCC/Clang branches above name through their -m flags,
+# spelled /clang:.  The same shape as the closing block of engines/qfn/CMakeLists.txt (the one that globs engines/qfn's
+# own src/kernels/cpu tree); a flag the file's options already carry is not repeated.  The AVX-512 superset matches
+# what cl's /arch:AVX512 enables today (the GCC branch's narrower iq_avx512 set is about the assembler's #535, not
+# about what may run).  Files without a per-file /arch: level (the pool, the probe, exl3_cpu.cpp and the AVX1 rows,
+# whose ISAs are per-function target attributes) are left alone.  The saguaro_kernel_variants() copies are build-tree
+# files outside this glob and carry their own explicit OPTIONS list.  Here, past the MAYA_NATIVE_EXPERTS section, so
+# expert.cpp and q2_avx2.cpp - whose /arch: levels the block above maya_kernels_cpu sets with or without it - are
+# covered too.
+if(_maya_clang_cl)
+  file(GLOB _maya_cpu_kernel_files "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/cpu/*.cpp")
+  foreach(_f IN LISTS _maya_cpu_kernel_files)
+    get_source_file_property(_o "${_f}" COMPILE_OPTIONS)
+    if(NOT _o)
+      continue()
+    endif()
+    set(_add)
+    if(_o MATCHES "/arch:AVX512")
+      set(_add "/clang:-mavx512f" "/clang:-mavx512bw" "/clang:-mavx512vl" "/clang:-mavx512dq"
+               "/clang:-mavx512vnni" "/clang:-mavx512vbmi" "/clang:-mavx512vpopcntdq" "/clang:-mbmi2"
+               "/clang:-mf16c" "/clang:-mfma")
+    elseif(_o MATCHES "/arch:AVX2")
+      set(_add "/clang:-mavx2" "/clang:-mfma" "/clang:-mf16c")
+    elseif(_o MATCHES "/arch:AVX")
+      set(_add "/clang:-mavx")
+    endif()
+    foreach(_flag IN LISTS _add)
+      if(NOT _flag IN_LIST _o)
+        list(APPEND _o "${_flag}")
+      endif()
+    endforeach()
+    set_source_files_properties("${_f}" PROPERTIES COMPILE_OPTIONS "${_o}")
+  endforeach()
 endif()
 
 if(MAYA_ENABLE_CUDA AND MAYA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/micro/hit_cpu_order_parity.cu")
