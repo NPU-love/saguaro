@@ -20,16 +20,23 @@
 //     waits on the worker, and the watermark posts again at the next step);
 //   * the arena's ensure runs on the worker's thread (ARCH 5.6) - the fake's register_count moves
 //     and the registration's thread is the worker's, never the caller's.
+// Plus the finisher's pin (review M1): StepHostClock's INFO fact string - the keys and values the
+// server's parser folds into /metrics - parsed against that parser's exact shape, since a malformed
+// fact would drop from /metrics silently (OBS-3).
 #include "saguaro/mem/host_arena.hpp"
 #include "saguaro/mem/mem_worker.hpp"
 
 #include "gpu_fake.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace saguaro::mem;
@@ -88,6 +95,65 @@ Job back_job(ConvId conv, int64_t cells) {
     j.conv = conv;
     j.cells = cells;
     return j;
+}
+
+// serve/server.py's INFO parser, mirrored exactly (serve/server.py:1886-1891): the engine prints
+// "INFO " + the fact tokens; the server splits the line on whitespace, partitions each token on its
+// FIRST "=", and a token with no "=" or an empty key is SILENTLY skipped (no error anywhere); the
+// value is stored as int(v) when v.lstrip("-").isdigit() and as the string otherwise.
+// serve/server.py:7026 then spreads every info key into the /metrics engine section, so a fact that
+// does not survive this parse never reaches /metrics (OBS-3) - which is why the fact string is
+// pinned against this shape here (review M1).  `dropped` counts the tokens this mirror would skip;
+// every fact string the clock emits must have dropped == 0.
+struct ParsedFacts {
+    std::vector<std::pair<std::string, std::string>> kv;
+    int dropped = 0;
+};
+
+ParsedFacts parse_info_facts(const std::string& facts) {
+    ParsedFacts out;
+    size_t i = 0;
+    while (i < facts.size()) {
+        while (i < facts.size() && std::isspace(static_cast<unsigned char>(facts[i]))) ++i;
+        const size_t b = i;
+        while (i < facts.size() && !std::isspace(static_cast<unsigned char>(facts[i]))) ++i;
+        if (b == i) continue;   // no token here (runs of whitespace)
+        const std::string tok = facts.substr(b, i - b);
+        const size_t eq = tok.find('=');
+        if (eq == std::string::npos || eq == 0) {   // the parser: `if not eq or not k: continue`
+            ++out.dropped;
+            continue;
+        }
+        out.kv.emplace_back(tok.substr(0, eq), tok.substr(eq + 1));
+    }
+    return out;
+}
+
+// The parser's int(v) path: all digits after an optional leading '-' (v.lstrip("-").isdigit()).
+bool all_digits(const std::string& v) {
+    const size_t i = (!v.empty() && v[0] == '-') ? 1 : 0;
+    return i < v.size() && v.find_first_not_of("0123456789", i) == std::string::npos;
+}
+
+// The parser's string path's consumer: /metrics reads the non-int values as numbers.  True only when
+// the WHOLE token converts (no trailing garbage).
+bool parses_as_double(const std::string& s, double* out) {
+    try {
+        size_t pos = 0;
+        const double v = std::stod(s, &pos);
+        if (pos != s.size()) return false;
+        if (out != nullptr) *out = v;
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+// Spin for at least `d` - the clock test's only timing need: the bracketed steps must carry real
+// duration, so the emitted seconds are not zeros.
+void spin_at_least(std::chrono::microseconds d) {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - t0 < d) std::this_thread::yield();
 }
 
 }  // namespace
@@ -278,6 +344,74 @@ int main() {
         check(ensure_thread.load() != caller, "the range shape also ran on the worker's thread");
         check(arena.is_backed(range.data(), range.size()),
               "the adopted range's registration is now ahead of need (is_backed says so)");
+    }
+
+    // ---- StepHostClock's INFO facts: the keys and values serve/server.py folds into /metrics (M1) ------
+    // The fact string is the contract with the server's INFO parser (parse_info_facts mirrors it):
+    // the engine prints "INFO " + these tokens at the emission point, the server keeps every
+    // k=v token and drops anything malformed WITHOUT an error (serve/server.py:1886-1891), and
+    // serve/server.py:7026 spreads the info keys into the /metrics engine section.  A malformed fact
+    // would therefore drop from /metrics silently (OBS-3), so the keys, the values and the shape are
+    // pinned here - before the emission point is wired into the engine.
+    {
+        PregrowGate gate(nullptr, 4096);
+        // One stall through the null-worker gate, so the stall fact has a nonzero figure to carry.
+        const GrowthCheck backed = gate.check(1, Where::device, 0, /*pos=*/0, /*window=*/100, /*backed_hi=*/100);
+        check(backed == GrowthCheck::kBacked, "facts: a backed row is backed (no worker attached)");
+        const GrowthCheck stalled = gate.check(1, Where::device, 0, /*pos=*/99990, /*window=*/100, /*backed_hi=*/100);
+        check(stalled == GrowthCheck::kStall && gate.grow_stall_total() == 1,
+              "facts: the row that does not fit stalls and counts once");
+
+        StepHostClock clock;
+
+        // No gate handed in: exactly the two step-class facts, and nothing else.
+        const ParsedFacts fresh = parse_info_facts(clock.info_facts());
+        check(fresh.dropped == 0, "facts: no token is dropped by the server's parser (none lacks '=')");
+        check(fresh.kv.size() == 2, "facts: a fresh clock emits exactly the two step-class facts");
+        check(fresh.kv.size() == 2 && fresh.kv[0].first == "step_host_decode_s" &&
+                      fresh.kv[1].first == "step_host_prefill_s",
+              "facts: the keys are step_host_decode_s and step_host_prefill_s");
+        double dsec = 0.0, psec = 0.0;
+        check(fresh.kv.size() == 2 && parses_as_double(fresh.kv[0].second, &dsec) &&
+                      parses_as_double(fresh.kv[1].second, &psec) &&
+                      dsec == clock.seconds(StepClass::decode) && psec == clock.seconds(StepClass::prefill),
+              "facts: the values are the clock's own seconds (whole tokens parse as doubles)");
+
+        // With a gate: the stall total rides along as an INTEGER - the parser's int(v) path (all
+        // digits) is how /metrics gets a number rather than a string for it.
+        const ParsedFacts with_gate = parse_info_facts(clock.info_facts(&gate));
+        check(with_gate.dropped == 0, "facts: the gate's fact survives the parser too");
+        check(with_gate.kv.size() == 3 && with_gate.kv[2].first == "grow_stall_total",
+              "facts: the third key is grow_stall_total");
+        check(with_gate.kv.size() == 3 && all_digits(with_gate.kv[2].second) &&
+                      with_gate.kv[2].second == std::to_string(gate.grow_stall_total()),
+              "facts: grow_stall_total carries the gate's counter, all digits (the parser's int path)");
+
+        // The seconds facts track the bracketed steps: two decode steps and one prefill step of real
+        // (spun) duration; an end() without a begin() is a no-op and counts nothing.
+        for (int i = 0; i < 2; ++i) {
+            clock.begin(StepClass::decode);
+            spin_at_least(std::chrono::microseconds(50));
+            clock.end(StepClass::decode);
+        }
+        clock.begin(StepClass::prefill);
+        spin_at_least(std::chrono::microseconds(50));
+        clock.end(StepClass::prefill);
+        clock.end(StepClass::prefill);   // no begin: must not move the count
+        check(clock.steps(StepClass::decode) == 2 && clock.steps(StepClass::prefill) == 1,
+              "facts: the clock counted the bracketed steps (an unbracketed end counts nothing)");
+        check(clock.seconds(StepClass::decode) > 0.0 && clock.mean_seconds(StepClass::decode) > 0.0,
+              "facts: the decode seconds and mean are real figures, not zeros");
+        const ParsedFacts after = parse_info_facts(clock.info_facts(&gate));
+        double d2 = 0.0, p2 = 0.0;
+        check(after.dropped == 0 && after.kv.size() == 3, "facts: still exactly three facts after stepping");
+        // %.9f rounds to 9 decimals, so the round-trip through the string carries at most 5e-10.
+        check(after.kv.size() == 3 && parses_as_double(after.kv[0].second, &d2) &&
+                      parses_as_double(after.kv[1].second, &p2) &&
+                      std::fabs(d2 - clock.seconds(StepClass::decode)) <= 1e-9 &&
+                      std::fabs(p2 - clock.seconds(StepClass::prefill)) <= 1e-9 &&
+                      d2 > 0.0 && p2 > 0.0,
+              "facts: the emitted values are the clock's accumulated seconds (both classes)");
     }
 
     std::printf("mem_worker_test: %d checks passed\n", checks);
