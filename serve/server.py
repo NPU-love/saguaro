@@ -84,6 +84,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
 from serve import ds4_vision, errors, expert_counters, families, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
+from serve.families import qwen4  # noqa: E402  (serve/families/qwen4.py: Qwen4's segment-by-segment tokenizing)
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -4531,18 +4532,7 @@ class Service:
                 "repeatable": bool(getattr(self.engine, "repeatable", False))}
 
     def _qwen4_ids(self, messages, tools, kwargs, suffix):
-        """Qwen4-35B-A3B's prompt tokenized segment by segment, as Qwen's encoder defines the training format: a
-        data segment never parses a control token and BPE never merges across it.  None: the encoder refused (the
-        jinja path serves the request)."""
-        try:
-            segs = self.template.qwen4_segments(messages, tools, **kwargs)
-        except Exception as e:
-            print(f"[qwen4] segment encoder refused ({type(e).__name__}: {e}); jinja render for this request", flush=True)
-            return None
-        ids = []
-        for s in segs:
-            ids += self.tok.encode(s.text, parse_special=True, plain=() if s.allow_special else [(0, len(s.text))])
-        return ids + (self.tok.encode(suffix, parse_special=True) if suffix else [])
+        return qwen4.qwen4_ids(self, messages, tools, kwargs, suffix)   # (serve/families/qwen4.py)
 
     def render_ids(self, messages, tools, kwargs, suffix="") -> list[int]:
         return families.render_ids(self, messages, tools, kwargs, suffix)   # (serve/families/: the shared render)
