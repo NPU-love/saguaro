@@ -2146,9 +2146,12 @@ if(SAGUARO_BUILD_TESTS)
   target_link_libraries(registry_test PRIVATE strata_turbo)
   add_test(NAME registry_test COMMAND registry_test)
   # P4 item 1's third unit (PLAN-p4-unit-3; the map's M10, sched/'s first slice): the batch-group policy moved out
-  # of generate.cpp's main() (R31's pure half).  CPU only: no model, no GPU.
+  # of generate.cpp's main() (R31's pure half).  CPU only: no model, no GPU.  P4 item 1's fifth unit
+  # (PLAN-p4-unit-5; the map's R38): the test builds ExpertPools (strata_kernels_cpu, defined below - the forward
+  # target name resolves at generate time) to pin the pool selector's two arms.
   add_executable(group_policy_test src/sched/group_policy_test.cpp)
   target_link_libraries(group_policy_test PRIVATE strata_sched)
+  target_link_libraries(group_policy_test PRIVATE strata_kernels_cpu)
   if(DEFINED _strata_gpu_runtime_target)   # (the same SAGUARO_USE_HIP view the library's body compiled with)
     target_link_libraries(group_policy_test PRIVATE ${_strata_gpu_runtime_target})
   endif()

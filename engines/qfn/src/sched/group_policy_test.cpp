@@ -1,14 +1,20 @@
 // src/sched/group_policy_test.cpp - P4 item 1's third unit: the batch-group policy moved out of generate.cpp's
 // main() (include/strata/sched/group_policy.hpp - the map's R31 pure half: batch_groups_for, slots_in_windows;
-// P4 item 1's fourth unit, PLAN-p4-unit-4: R31's auto-resolution, resolve_groups_auto, joined the file).
+// P4 item 1's fourth unit, PLAN-p4-unit-4: R31's auto-resolution, resolve_groups_auto, joined the file; P4 item
+// 1's fifth unit, PLAN-p4-unit-5: R38's prompt-path pool selector, prompt_pool_of, joined the file).
 // CPU only: no model, no GPU, no device.  The bodies moved with their capture reads going through the explicit
 // state struct, so the test pins the moved behaviour: the Input the policy builds (the two env reads that moved
-// with it, the mtp_on parameter, the adapt_async read), the clamp's mutate-and-restore of st.batch, and the
-// auto resolution's write-back and said-once latch (resolve_groups_auto).
+// with it, the mtp_on parameter, the adapt_async read), the clamp's mutate-and-restore of st.batch, the
+// auto resolution's write-back and said-once latch (resolve_groups_auto), and the pool selector's two arms with
+// the state's live view of the pushed stage pools (prompt_pool_of - the pools it builds are the CPU pool
+// library's, one unpinned worker each, SAGUARO_POOL_SPIN_US=0 so they park without the spin).
 #include "strata/sched/group_policy.hpp"
+
+#include "strata/kernels/cpu/pool.hpp"   // ExpertPool: the pool objects the prompt_pool_of arms build (the selector itself only points at them)
 
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 using namespace strata::sched;
 
@@ -207,6 +213,28 @@ int main() {
         resolve_groups_auto(st);
         check(c.given == 1 && said == 1, "the next auto answer differs (serial): re-said, one group");
         env_unset("SAGUARO_BATCH_MTP_SERIAL");
+    }
+    {   // prompt_pool_of: the moved pool selector (P4 item 1's fifth unit, PLAN-p4-unit-5; the map's R38) - the
+        // fallback arm: an empty prompt_pool list answers the engine's pool for every stage index
+        env_put("SAGUARO_POOL_SPIN_US", "0");   // the test knob: the pools' workers park without the 20 ms spin
+        strata::kernels::cpu::ExpertPool engine(std::vector<int>{}, /*host_works=*/true, /*tasks=*/0);
+        std::vector<strata::kernels::cpu::ExpertPool*> prompt_pool;
+        PromptPoolState pools{prompt_pool, engine};
+        check(prompt_pool_of(pools, 0) == &engine, "an empty prompt_pool list: stage 0 falls back to the engine's pool");
+        check(prompt_pool_of(pools, 7) == &engine, "an empty prompt_pool list: any index falls back to the engine's pool");
+        {   // the live-reference arm: the state's vector reference sees the push_backs the [&] capture saw - the
+            // selector answers the pushed pool from the moment it is pushed, with no rebuild
+            strata::kernels::cpu::ExpertPool stage_a(std::vector<int>{}, /*host_works=*/true, /*tasks=*/0);
+            strata::kernels::cpu::ExpertPool stage_b(std::vector<int>{}, /*host_works=*/true, /*tasks=*/0);
+            check(prompt_pool_of(pools, 0) == &engine, "before the push: still the engine's pool");
+            prompt_pool.push_back(&stage_a);
+            check(prompt_pool_of(pools, 0) == &stage_a && prompt_pool_of(pools, 1) == &engine,
+                  "one push: stage 0's pool answers, stage 1 still falls back");
+            prompt_pool.push_back(&stage_b);
+            check(prompt_pool_of(pools, 1) == &stage_b && prompt_pool_of(pools, 2) == &engine,
+                  "two pushes: stage 1's pool answers, stage 2 (== size) still falls back");
+        }
+        env_unset("SAGUARO_POOL_SPIN_US");
     }
     if (g_fail == 0) std::printf("group_policy_test: OK\n");
     return g_fail == 0 ? 0 : 1;

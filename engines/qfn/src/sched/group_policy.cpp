@@ -66,4 +66,11 @@ void resolve_groups_auto(const GroupsAutoState& st) {
                      r.groups == 1 ? "" : "s", st.batch / r.groups, st.batch / r.groups == 1 ? "" : "s");
 }
 
+// P4 item 1's fifth unit (PLAN-p4-unit-5; the map's M10, R38's pool selector): the layer split's prompt-path pool
+// choice - the moved lambda's body with its three capture reads (the prompt_pool list twice, the engine's pool
+// once) going through the state struct (REPORT-p4-unit-5.md lists every rewritten line).
+strata::kernels::cpu::ExpertPool* prompt_pool_of(const PromptPoolState& pools, size_t st) {
+    return st < pools.prompt_pool.size() ? pools.prompt_pool[st] : &pools.pool;
+}
+
 }  // namespace strata::sched
