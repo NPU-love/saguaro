@@ -916,6 +916,7 @@ saguaro.py	SAGUARO_UPDATE_REEXEC
 serve/admin.py	SAGUARO_MOCK_RELOAD_S
 serve/admin.py	SAGUARO_RESTART_ON_UPDATE
 serve/frontend.py	SAGUARO_DS4_KEEP_THINKING
+serve/httpserver.py	SAGUARO_HTTP_BACKLOG
 serve/lifeline.py	SAGUARO_LIFELINE
 serve/lifeline.py	SAGUARO_RUNTIME_PROFILE
 serve/logctx.py	SAGUARO_LOG_TIME
@@ -956,7 +957,6 @@ serve/server.py	SAGUARO_FAIR_READ_S
 serve/server.py	SAGUARO_FAIR_READ_YIELD_S
 serve/server.py	SAGUARO_FAIR_SLICE_S
 serve/server.py	SAGUARO_GLM_THINK_RESERVE
-serve/server.py	SAGUARO_HTTP_BACKLOG
 serve/server.py	SAGUARO_LATE_CLOSE
 serve/server.py	SAGUARO_LOAD_BY_NAME
 serve/server.py	SAGUARO_LOG_CLIENT_META
