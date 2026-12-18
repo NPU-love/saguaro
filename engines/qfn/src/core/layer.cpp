@@ -1341,7 +1341,9 @@ saguaro::mem::PregrowWiring& pregrow_wiring() {
 // growth step will need (the plan's watermark - the same arithmetic qsa_host_grow will run), so the
 // growth path's is_backed check finds the pages already pinned and cudaHostRegister never runs on
 // the step (PERF-9, ARCH 2.4).  generate.cpp's slot_admit_fit tail runs it where the slots are backed
-// a step ahead (p3-mem-thread-pregrow moves it to the mem thread).
+// a step ahead; p3-mem-thread-pregrow's landing posts the pieces-mode ensure onto the mem worker from
+// this tail (a refused post falls back to the inline ensure), and p3-pregrow-wiring brackets the
+// boundary with the step's clock and drains the worker there.
 //
 // Prefix mode: the arena's ensure CYCLES a standing registration to the superset (a registration may
 // not overlap another), which can MOVE the device aliases the kernels hold - so a cycle runs under
@@ -1436,14 +1438,17 @@ void qsa_host_arena_ensure(const QsaState& st, int64_t cells) {
     }
     // pieces mode: the coverage grows piece by piece (disjoint registrations; no standing alias
     // moves), so no gate and no sync - the arena's pieces join the pool's own from the front.
-    // p3-mem-thread-pregrow item 3: THIS is the safe shape, and it moves onto the mem worker's thread -
+    // p3-mem-thread-pregrow item 3: THIS is the safe shape, and it runs on the mem worker's thread -
     // the post; the worker runs HostArena::ensure_ahead under the arena's own mutex while the step
     // sub-allocates.  A refused post (queue full, worker stopped) falls back to the inline ensure -
     // today's behaviour exactly - so the step never waits and never loses the registration.  The serve
-    // loop is the only poster and the only drainer (MemWorker's rule), and this tail runs on it: the
-    // posted jobs' completions are informational here (the fallback is synchronous), and draining at
-    // the tail keeps the worker's completion queue from growing until the finisher's step-boundary
-    // drain (the glue's wiring) takes the consumption over.
+    // loop is the only poster and the only drainer (MemWorker's rule): this tail runs on it, and
+    // p3-pregrow-wiring's step-boundary drain (generate.cpp's slot_admit_fit tail - the sole caller
+    // chain, via session_host_arena_ensure) takes the consumption over, superseding this tail's own
+    // drain (the stopgap until that drain landed).  The posted jobs' completions are informational
+    // here (the fallback is synchronous), and the backlog stays bounded by what was posted since the
+    // last boundary.  A new caller of this function must run on the serve loop and drain at its step
+    // boundary (MemWorker's rule).
     saguaro::mem::PregrowWiring& pw = pregrow_wiring();
     for (size_t i = 0; i < p.per.size(); ++i) {
         const int64_t want = host_pieces(p, i, pages);
@@ -1451,10 +1456,6 @@ void qsa_host_arena_ensure(const QsaState& st, int64_t cells) {
         if (!pw.post_arena_ensure_range(p.base + p.off[i], (uint64_t) want * kHostPiece, kHostPiece))
             (void) host_arena().ensure_ahead(p.base + p.off[i], (uint64_t) want * kHostPiece, kHostPiece);
     }
-    saguaro::mem::Completion done[16];
-    const size_t cap = sizeof done / sizeof done[0];
-    while (pw.drain(done, cap) == cap) {
-    }   // a full batch: take the next until one comes up short (the backlog is bounded by what was posted)
 }
 // P125z2 Part 2: the launch sites' cheap backed check.  TRUE: a host write up to (exclusive) `end_cell` lands
 // inside what every array's registration covers now (or the copy is pinned whole: always covered).  FALSE: the
