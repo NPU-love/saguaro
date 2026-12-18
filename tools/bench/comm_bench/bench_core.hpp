@@ -204,9 +204,9 @@ struct CudaBackend final : Backend {
     int set_device(int dev) override { return static_cast<int>(cudaSetDevice(dev)); }
     int alloc(void** p, size_t bytes) override { return static_cast<int>(cudaMalloc(p, bytes)); }
     void dealloc(void* p) override { cudaFree(p); }
-    int stream_create(void** s) override { return static_cast<int>(cudaStreamCreate(static_cast<cudaStream_t*>(s))); }
+    int stream_create(void** s) override { return static_cast<int>(cudaStreamCreate(reinterpret_cast<cudaStream_t*>(s))); }
     void stream_destroy(void* s) override { cudaStreamDestroy(static_cast<cudaStream_t>(s)); }
-    int event_create(void** e) override { return static_cast<int>(cudaEventCreate(static_cast<cudaEvent_t*>(e))); }
+    int event_create(void** e) override { return static_cast<int>(cudaEventCreate(reinterpret_cast<cudaEvent_t*>(e))); }
     void event_destroy(void* e) override { cudaEventDestroy(static_cast<cudaEvent_t>(e)); }
     void event_record(void* e, void* s) override {
         cudaEventRecord(static_cast<cudaEvent_t>(e), static_cast<cudaStream_t>(s));
@@ -250,9 +250,9 @@ struct HipBackend final : Backend {
     int set_device(int dev) override { return static_cast<int>(hipSetDevice(dev)); }
     int alloc(void** p, size_t bytes) override { return static_cast<int>(hipMalloc(p, bytes)); }
     void dealloc(void* p) override { hipFree(p); }
-    int stream_create(void** s) override { return static_cast<int>(hipStreamCreate(static_cast<hipStream_t*>(s))); }
+    int stream_create(void** s) override { return static_cast<int>(hipStreamCreate(reinterpret_cast<hipStream_t*>(s))); }
     void stream_destroy(void* s) override { hipStreamDestroy(static_cast<hipStream_t>(s)); }
-    int event_create(void** e) override { return static_cast<int>(hipEventCreate(static_cast<hipEvent_t*>(e))); }
+    int event_create(void** e) override { return static_cast<int>(hipEventCreate(reinterpret_cast<hipEvent_t*>(e))); }
     void event_destroy(void* e) override { hipEventDestroy(static_cast<hipEvent_t>(e)); }
     void event_record(void* e, void* s) override {
         hipEventRecord(static_cast<hipEvent_t>(e), static_cast<hipStream_t>(s));
@@ -307,11 +307,19 @@ struct NcclGroup {
     std::thread workers[2];
     std::atomic<int> gen{0};
     std::atomic<bool> stop{false};
-    std::atomic<bool> ready[2]{{false, false}};
-    std::atomic<int> enqueued[2]{{0, 0}};
+    std::atomic<bool> ready[2];
+    std::atomic<int> enqueued[2];
     Op op;
     double elapsed[2] = {0, 0};
-    std::string err;
+    std::atomic<int> fail{0};   // 0 none, 1 set_device, 2 ncclCommInitRank, 3 the init timeout (the worker
+                                // threads' one channel back - a std::string here would race start()'s poll)
+
+    NcclGroup() {
+        ready[0].store(false);
+        ready[1].store(false);
+        enqueued[0].store(0);
+        enqueued[1].store(0);
+    }
 
     ~NcclGroup() { shutdown(); }
 
@@ -328,24 +336,24 @@ struct NcclGroup {
         // on one side) would leave the other blocked inside the call, so a bounded wait releases the run.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
         while (!ready[0].load() || !ready[1].load()) {
-            if (!err.empty()) break;
+            if (fail.load() != 0) break;
             if (stop.load() || std::chrono::steady_clock::now() > deadline) {
-                if (err.empty()) err = "ncclCommInitRank did not complete in 60 s";
+                if (fail.load() == 0) fail.store(3);
                 stop.store(true);
                 gen.fetch_add(1);
                 for (int r = 0; r < 2; ++r)
                     if (workers[r].joinable()) workers[r].detach();
-                e = err;
+                e = fail_message();
                 return false;
             }
             std::this_thread::yield();
         }
-        if (!err.empty()) {
+        if (fail.load() != 0) {
             stop.store(true);
             gen.fetch_add(1);
             for (int r = 0; r < 2; ++r)
                 if (workers[r].joinable()) workers[r].join();
-            e = err;
+            e = fail_message();
             return false;
         }
         return true;
@@ -355,6 +363,15 @@ struct NcclGroup {
         if (!stop.exchange(true)) gen.fetch_add(1);
         for (int r = 0; r < 2; ++r)
             if (workers[r].joinable()) workers[r].join();
+    }
+
+    std::string fail_message() const {
+        switch (fail.load()) {
+            case 1: return "set_device failed for a rank";
+            case 2: return "ncclCommInitRank failed for a rank";
+            case 3: return "ncclCommInitRank did not complete in 60 s";
+            default: return "nccl group failed";
+        }
     }
 
     /// One op on both ranks; returns the slower rank's milliseconds (0 on failure; elapsed[] keeps the sides).
@@ -384,14 +401,14 @@ struct NcclGroup {
 private:
     void worker(int r) {
         if (backend->set_device(devs[r]) != 0) {
-            err = "set_device failed for rank " + std::to_string(r);
+            fail.store(1);
             stop.store(true);
             gen.fetch_add(1);
             ready[r].store(true);
             return;
         }
         if (ncclCommInitRank(&raw[r], 2, id, r) != ncclSuccess) {
-            err = "ncclCommInitRank failed for rank " + std::to_string(r);
+            fail.store(2);
             stop.store(true);
             gen.fetch_add(1);
             ready[r].store(true);
