@@ -1,155 +1,183 @@
-# REVIEW-RESULT - int-p5b (P5 merge: engine client, ranks, legacy driver, wire-3 paused/resumed onto int-14c)
+# REVIEW-RESULT.md - p7-prep-glm-kernels (GLM kernels merge design), local agent review
 
-MERGE
+VERDICT: FIX-FIRST
 
-Read-only review of `git diff 3e8b7b5176960ff6710d7672a40cd6d36ea4d447..HEAD` (base int-14c, tip
-`b70a4af776`; 35 files, +4601/-271) against PLAN-int-p5b.md and REPORT-int-p5b.md. Every claim below
-I re-verified myself in this worktree (commands, logs under `scratch/`, gitignored); nothing taken on
-the report's word alone.
+Scope reviewed: `git diff 0befbe9e0d7daaf3f13a1dc551460d29534b091e..HEAD` on branch
+saguaro/q1-p7-prep-glm-kernels - two commits, two new files, +485/-0, nothing else:
+DESIGN-p7-glm-kernels.md (128fcf88f5, 359 lines) and REPORT-p7-prep-glm-kernels.md (b610987449,
+126 lines, force-added). Design-only task: no code, CMake, generated file, test or
+serve/qfn_engine.py change; feature-OFF byte-identity holds trivially (no code paths); no new
+locks, threads or stdout. The plan names no test module and REPORT says "Tests run: None" -
+consistent; I ran no tests and no GPU work either.
 
-## What the diff is
-
-Four `--no-ff` merge commits carrying the four P5 branches (verified: each is a real merge with the
-expected parents - `94e4008f28` engine-client, `cee47cd4a3` ranks, `9c635b9933` legacy-driver,
-`7879d9559b` drop-line-protocol; all four branch tips and the base are ancestors of HEAD,
-`git merge-base --is-ancestor` all OK; no history rewrite), plus three integration fixes
-(`a33c72d3dd`, `27d7949794`, `488d6b03a4`) and the report (`b70a4af776`). The branch content itself
-was reviewed on each branch and those reviews ride in the history (engine-client re-review
-`a8b29c9a0f` MERGE; ranks round 2 `c839a832e6` MERGE-WITH-NITS; legacy-driver `1aa11ef4a2`
-MERGE-WITH-NITS; drop-line `899e8bca18` MERGE-WITH-NITS). The new content this branch adds is the
-merge resolutions and the three fixes - reviewed line by line below.
+Why FIX-FIRST: the deliverable's fate table classifies a live production kernel as dead and
+unit 1 schedules it for deletion (F1). That file is the v1.1.8 decode path on the T4 gate host
+(mangonel, sm_75) and on any `SAGUARO_GLM_EXL3_DECODE=legacy` GPU; executing unit 1 as written
+breaks the CUDA link of `maya_kernels` and removes a live path the design's own G3 bar runs
+on. The rest of the design is well-grounded - every line count, the G3 preregistration, the
+KDA_GRAPH answer, the registry claims and the dead-closure greps re-verified (below) - but a
+unit plan that deletes live code cannot be carried into implementation.
 
 ## Findings
 
-### Blocking
+### F1 - major (blocking): `exl3_legacy.cu` is live; DESIGN §3.4 lists it dead and unit 1 deletes it
 
-None. No correctness bug found in the merge resolutions or the three fixes; no plan item missing;
-no test weakened (the three test-shape updates each track a deliberate, already-reviewed change and
-two of them strengthen - see "Tests" below).
+- DESIGN-p7-glm-kernels.md:171 (§3.4 table): "`exl3_legacy.cu` (1092) | nothing (uses exl3
+  internally; no caller)". DESIGN-p7-glm-kernels.md:270-271 (unit 1): "Deletes: the §3.4
+  dead closure - 16 files / 4090 lines...".
+- Reality: `src/kernels/cuda/exl3.cu:44-50` declares the headerless `maya::kernels::exl3::legacy`
+  API, `exl3.cu:53-58` defines the `EXL3_LEGACY` / `EXL3_LEGACY_MOE` dispatch macros, and six
+  production call sites dispatch through them: `exl3.cu:3110` (prepare), `:3115` (several_ok),
+  `:3120` (mv), `:3311` (moe_gate_up), `:3340` (moe_down), `:3352` (win_experts).
+  `use_legacy()` (`exl3.cu:2989-3009`) returns true on every NVIDIA GPU with compute capability
+  major < 8 - sm_75 T4 is mangonel, the G3 gate host - and on any GPU when
+  `SAGUARO_GLM_EXL3_DECODE=legacy`. `src/kernels/cuda/exl3_legacy.cu:34,894,900,902,1013,1038,1049`
+  implements the six symbols.
+- Consequence if unit 1 runs as written: the CUDA build of `maya_kernels` fails to link (six
+  unresolved `legacy::` references from exl3.cu), the live v1.1.8 decode path on the gate host
+  (and on DS4's pre-sm_80 cards - exl3.cu is shared with ds4/mm3 per DESIGN:147) is removed, and
+  the documented A/B switch breaks. This is exactly the regression class R5 and the per-file
+  fallback rule exist to prevent.
+- Why it was missed: DESIGN:41-44 says verification was "header-include grep ... plus a
+  function-name grep for the headerless `.cu`-only files" - exl3_legacy.cu is headerless and its
+  API is declared inside exl3.cu behind macros, so an include-grep finds nothing and the macro
+  call sites were not grepped. DESIGN:192-194 already tells the implementer to re-run the usage
+  grep before deleting, but the committed verdict is wrong and is what the implementation unit
+  will follow.
+- Fix: reclassify `exl3_legacy.cu` - merge it as a pair with `exl3.cu` (§3.3's exl3 "merges
+  as-is" at DESIGN:147 must keep the legacy dispatch intact) or let it stay in models/glm; the
+  dead closure shrinks to 15 files / 2998 lines; update §3.4's total and unit 1's delete list.
+  I re-ran the include and function-name greps over the other 15 files and found no live
+  production reference for any of them (references are only from the dead files themselves and
+  the parity harnesses, plus the four inert flags), so exl3_legacy.cu appears to be the single
+  misclassification - but the same macro-name grep should be re-run as part of the fix.
 
-### Nits / observations (non-blocking)
+### F2 - minor: the MoeWin "used only by DS4" claim is false - GLM itself calls it
 
-- O1 (disclosed, verified): the first three merges are the interrupted first attempt's commits.
-  They are real merge commits with correct parents and the full verification ran on the merged tree
-  per the plan's wording; the report discloses this and MERGE-STATUS.md records the attempt's
-  conflicts. No rewrite, no re-do owed.
-- O2 (disclosed, verified): merge 4's `REVIEW-RESULT.md` modify/delete conflict kept deleted per
-  house state (the base `3e8b7b5` has no REVIEW-RESULT.md - `git cat-file -e` rc 1; the int-14c
-  merges set that state). The review records are not lost: `899e8bca18` and the other branch
-  reviews are ancestors of HEAD and reachable. Matches the precedent the report names.
-- O3 (environmental, re-confirmed): the tools suite's `test_setup_ling.test_model_step_checks_the_sha256`
-  ZFS-mtime flake failed again in my run; `tools/test_setup_ling.py` and `tools/saguaro.py` are a
-  0-line diff vs base (verified), so it is not a merge regression. The design call stays the
-  manager's, as the report lists it.
-- O4 (carried, manager's scope call, per the branch reviews): ranks O1 - SCHED-6's prompt-read-slices
-  clause unwired; drop-line O2 - the field spellings (`resumed.paused_ms`, `bwait`) on a fresh
-  stable band; drop-line N1 - the C++ round trip still does not exercise kinds 71-73 (the Python
-  half does; `runtime/wire/tests/wire_gen_test.cpp` untouched in substance by this branch); the
-  legacy driver not yet wired into `serve/server.py` (verified: `grep legacy_driver serve/server.py`
-  empty - the driver is a standalone addition, existing behaviour untouched); the fate of
-  `saguaro/q1-p3-line-protocol`.
-- O5 (cosmetic): `.merge-rc` (the interrupted attempt's exit code) is left untracked beside
-  MERGE-STATUS.md; the plan names only MERGE-STATUS.md. Harmless; the manager may delete it.
+- DESIGN:105 (§3.1, glm_fast.cu row): "Its one cross-engine touchpoint is
+  `MoeWin`/`moe_win_group`/`moe_win_experts` ... used only by DS4 (src/ds4/ds4_model.cu:65,...)".
+- GLM calls the mechanism itself: `gf::moe_win_group` at src/core/glm_window.cu:800 and
+  src/core/glm_rows.cu:854; `gf::moe_win_experts` at glm_window.cu:858 and glm_rows.cu:890.
+  DS4 does use it too (src/ds4/ds4_model.cu:18116,18124,18657,18665,28402,28412; note :65 is a
+  header include, not a use). The verdict is unaffected - glm_fast.cu stays whole either way,
+  and GLM's own use strengthens that - but the rationale mischaracterizes a GLM decode
+  mechanism as a DS4-only add-on. Reword; no fate change.
 
-## Checks (the brief's list, each verified in this worktree)
+### F3 - nit: the inert-flag enumeration misses `--native-rope`
 
-- **Merge structure / generated files**: all six generator checks rc 0 on HEAD -
-  `tools/wire/gen.py --check` (49 messages, sha256:bbd006df6d2c... - matches the report; the merged
-  schema carries kinds 71/72/73 at `wire/schema.toml:1117-1152` and the `rank` field, 8 mentions),
-  `tools/check_env_ban.py`, `tools/gen_settings_doc.py --check`, `tools/gen_env_switch_table.py --check`,
-  `tools/wire/record_replay.py --check`, `tools/gen_tuning_table.py --check`. The merge-4 codec
-  conflicts were regenerated, not hand-merged (the --check green proves the codecs match the
-  auto-merged `wire/schema.toml`); `config/env_reads_allow.txt` was regenerated with
-  `check_env_ban.py --write` (`a33c72d3dd`: exactly the two new (file, env) pairs at
-  `config/env_reads_allow.txt:938` and the test_qfn_rank_sched pair, nothing removed);
-  `docs/SETTINGS.md` regenerated (`488d6b03a4`, `--check` green); the replay fixture re-recorded
-  with `tools/wire/record_replay.py` (`27d7949794`, `--check` green) - the documented fix for a
-  schema-hash move, the hello frames carrying PROTO/SCHEMA_HASH. `serve/env_switches.py` unchanged
-  and `--check` green.
-- **serve/qfn_engine.py**: not touched by any integration commit (`git log 9c635b9933..HEAD --no-merges`
-  over the fixes: empty); its diff vs base is exactly the branches' reviewed content. The generator
-  route stays inapplicable in this tree: `tools/saguaro/extract_qfn_engine.py` and `engines/qfn/serve`
-  absent (verified), the file self-declares the source at `serve/qfn_engine.py:4`.
-- **Feature OFF unchanged**: the branch reviews established it and the merges add nothing on the
-  live path - ranks' ordering gate off with all-default waiters and no rank key at 5/None/bool
-  (pinned by the branch's tests, which pass); engine-client's move is behaviour-identical for the
-  text path (re-review `a8b29c9a0f`); drop-line's schema is additive (kinds 71-73, no engine emits
-  them; `FE_PAUSE` off by default); the legacy driver is not imported by `serve/server.py` (verified
-  above), so today's engines run exactly as before. The one cross-branch behaviour change - the
-  schema hash - only affects wire-3 hello frames, and no engine speaks wire 3 in this tree.
-- **Locks / threads / stdout**: the three fixes add no lock, thread, print or I/O - they touch a
-  generated allow-list, two test files, a binary fixture, a settings schema entry, two tools tests,
-  a doc and one C++ test initializer. The branch-level lock safety (slot_cv a Condition over an
-  RLock, `_client_lock` class-level with a lock-free fast path, the daemon reader) was verified by
-  the branch reviews and their tests pass here.
-- **Tests really exercise the change**: `controller_test` (with the rank weights and
-  `split_by_rank` pins, `engines/qfn/src/spec/controller.cpp:57-65`) passes inside ctest (#74).
-  `window_plan_test` is not registered in this build's ctest, so I built it myself with the host
-  g++ (the branches' method: the test plus the four `strata_spec` sources) and ran it:
-  `window_plan_test: all passed`, including `rank_share` and `rank0_idle`
-  (`engines/qfn/tests/program/window_plan_test.cpp:233,256,309-310`). `wire_gen_test.cpp` is
-  compiled and run by `tools/test_wire_cpp_codec.py` (host compiler, `-Werror`), which passed in my
-  tools run - so the `Bgen{3, 64, std::nullopt, std::nullopt, {9, 8}}` initializer at
-  `runtime/wire/tests/wire_gen_test.cpp:173` matches the regenerated struct's field order
-  (`runtime/wire/wire_gen.hpp:132-137`: slot, max_new, rank, sampling, tokens) - a compile fix for
-  the deliberate `rank` field, round-trip bytes' shape unchanged.
-- **No test weakened** (the brief's FIX-FIRST trigger): the three test updates in `27d7949794` /
-  `488d6b03a4` each track a deliberate change one branch made: `serve/test_server.py:2666-2682`'s
-  expected entry dicts gain `"max_rank": None` (q1-p5-ranks made `key_entries` return it - the new
-  behaviour is pinned as new in `serve/test_rank_server.py`; the dicts are still exact-equality);
-  `serve/test_legacy_driver.py:138-150` replaces the `assertNotIn(paused/resumed, wire.BY_NAME)`
-  premise (dead once drop-line added kinds 71-73) with a stronger pin - BPAUSE/BRESUME/BWAIT lines
-  still map to nothing and the driver's whole emitted event vocabulary over every mappable legacy
-  line is asserted clear of the lifecycle names; `tools/test_settings_schema.py` /
-  `tools/test_cfg7_completeness.py:358` track the deliberate `rank_ceiling` schema addition
-  (`config/settings.toml:584`). No assertion was loosened; two are stronger.
-- **No secrets, no out-of-repo paths**: scanned every added line of the diff for key/secret
-  patterns and home-directory paths - empty. The only absolute path in play is the run instruction's
-  own `/opt/llm/saguaro/.venv/bin/python`. No SPEC/plan file is touched by the diff
-  (`git diff --name-only -- ref plans` empty).
-- **Tests re-run by me** (CPU only, one at a time, `TMPDIR=$PWD/scratch`, `CUDA_VISIBLE_DEVICES=`
-  empty; logs `scratch/review-*.log`): incremental build rc 0 (`ninja: no work to do` - the build
-  matches HEAD's C++ content); **ctest 89/89 passed**; **serve suite 2286 tests OK (skipped=24)** -
-  the plan's two known flaky tests (`test_load_crash...crash_page`, `test_starting...last_config`)
-  passed inside it, so the plan's once-rerun is not owed (it matched the coder's final run);
-  **tools suite 3361 tests, failures=5, errors=2, skipped=33** - exactly the documented pre-existing
-  set, re-triaged in my log: `test_glm_oracle` + `test_shards` (import errors, `ref/` absent),
-  `test_api_doc.test_no_unmapped_route_families`, `test_rename_upstream` x2,
-  `test_repo_tidy.test_no_task_files_tracked`, and the `test_setup_ling` ZFS-mtime flake (O3). None
-  is a regression of this integration. Plus `window_plan_test` built and run by hand (above).
+- DESIGN:180 (§3.4): `native_rope.cu` "Survives only on: nothing". DESIGN:271-273 (unit 1)
+  deletes "the four inert CLI flags".
+- `--native-rope` exists and is inert in the same pattern: field src/program/generate.cpp:122,
+  parsed at :6045, `o.native_rope` never read anywhere. It maps to the dead native_rope.cu, so
+  unit 1 should delete or record it with the other four (or say why it stays). Behaviorally
+  neutral either way; the enumeration is just incomplete.
+
+### F4 - nit: §1.1's bullet implies the `glmd_*` files are in `maya_kernels`
+
+- DESIGN:33-34: "src/kernels/cuda/ - the `maya_kernels` static lib: 7 `glm_*` files, 5 `glmd_*`
+  files (Ling's), ...". The `glmd_*` files live in that directory but are NOT in the
+  `maya_kernels` list (CMakeLists.txt:705-741); they compile into the saguaro-ling target
+  (CMakeLists.txt:1758 sources, :1773 link line). §3.5 states this correctly ("compiled into
+  ling's exe"); the §1.1 bullet should say the same so unit 2's CMake work is not confused.
+
+### F5 - nit (observation): the REPORT's info/exclude line numbers are not verifiable from inside this worktree
+
+- REPORT:5-6 cites "info/exclude:28 + the name entry at :1765". `.git` here is a file (linked
+  worktree) and the exclude lives in the main repo's gitdir outside the worktree, so the line
+  numbers cannot be checked without leaving the worktree (which this review forbids). The
+  mechanism itself is corroborated: this REPORT was force-added, and the cited precedents
+  3bcd9c2af7 / b07ca3e4cc / 012ed94f2c (plus b70a4af776) are all committed force-added
+  REPORT-*.md. Non-blocking.
+
+## What was verified and found correct
+
+- Diff scope: exactly the two named-path doc adds; `git diff --check` clean; no secrets; no
+  out-of-repo paths in the diff; no attribution lines in either commit; the worktree is clean
+  (scratch/gen_kernel_registry_p6.py exists but is ignored, matching REPORT:74).
+- Fate-table arithmetic: all 30 file line counts match `wc -l` exactly; the 16-file dead total
+  is exactly 4090 lines (2998 after the F1 fix).
+- The other 15 dead-closure files: header-include and function-name greps find references only
+  from the dead files themselves and the parity harnesses; the four listed flags
+  (generate.cpp:114-119, 6037-6042) are parsed but their `o.*` fields are never read;
+  verify_kernels' `gdn_*` exports (include/maya/kernels/verify_kernels.hpp:25-40) have no
+  callers in src/core, src/program or src/prefill; DS4's `moe_combine`
+  (src/ds4/ds4_kernels.cuh:508) has a different signature from shared_expert.hpp:98 (the
+  design's "local function" claim holds); s2_expert_grouped.cu does not call dequant_s2
+  (comments only, as DESIGN:193-194 says).
+- §1.1/§1.2 build and selection claims: maya_kernels list CMakeLists.txt:705-741; linked by
+  maya_engine (:868), maya-ds4 (:1042), saguaro-ling (:1773); NOT by maya-mm3 (:1253), maya-hy4
+  (:1278), saguaro-ik2 (:1550) - all three link only maya_kernels_cpu; MAYA_PREFILL_MMQ
+  :84-92; "THE QWEN DRIVER IS GONE." at src/program/generate.cpp:6239; the glm-pack path at
+  :6191-6194; MlaAttnPath + the three switches and arch defaults at src/core/glm_prefill.cu:176-182
+  and :236-240; `mla_decode_v70` declared include/maya/kernels/glm_batch.hpp:122, used
+  glm_fast.cu:6676; MoeWin struct include/maya/kernels/glm_fast.hpp:413-439, kernels
+  glm_fast.cu:7257/7294.
+- §1.3 registry claims: include/saguaro/config/ carries only tuning_table_generated.hpp
+  (kernel_registry_generated.hpp absent, as claimed); branch saguaro/q1-p6-kernel-registry exists
+  (local + remote); its tools/gen_kernel_registry.py is 601 lines and QFN-pinned (TS.load("qfn")
+  at :166, tuning/qfn.toml at :283), consistent with unit 1's "extend with a family parameter";
+  tools/tuning_schema.py is in-tree.
+- §4 G3 preregistration: g3.py `--g3-rounds` default 2 and `--g3-tolerance` default 0.05
+  (tools/gate/g3.py:22-23,67-68), round-robin alternation, and the COVERAGE map
+  (g3.py:48-60) matches §4.1's measured/not-yet lists exactly; every bench/test named in §4.3
+  exists - tests/hip/glm_attn_bench.cu, tests/hip/glm_prefill_attention.cpp,
+  tests/hip/prefill_fused_bench.cpp, tests/hip/prefill_mmq_parity.cpp,
+  tests/hip/prefill_fused_parity.cpp, tests/hip/glm_mv_bench.cu, tests/glm_prefill_probe.cpp,
+  tests/glm_mmq_glu_test.cu, tests/glm_mv_bench.cu, tests/glm_mv_nt_test.cu (`--bench` and
+  SAGUARO_GLM_MV_GENERIC verified at tests/glm_mv_nt_test.cu:5-6,224,288),
+  tests/glm_pack_graph_test.cpp, tests/glm_layer_graph_test.cu; docs/SPEEDS.md:8 carries the
+  17.3/364 T4 Maya-L cell and the :11 RX 9070 XT row has no GLM cell (the "baseline wholly new"
+  claim holds).
+- KDA_GRAPH answer: docs/DIVERGENCE.md:117-121 (item 15, the `SAGUARO_GLM_KDA_GRAPH=0` pin,
+  flat 14.8-16.5 tok/s on T4); `kda_graph_wanted()` at src/core/glm_fast_path.cu:8642-8655
+  (on in CUDA unless DEFER_CPU, off in HIP unless =1); `kda_graph_on` at
+  src/core/glm_fast_state.hpp:1109; the weak `glmf_launch_hook` at src/kernels/cuda/glm_fast.cu
+  :7453-7456 (line 12 is its cstring-include note); src/core/glm_layer_graphs.hpp present;
+  bench/results/2026-11-02-4gpu-4x128k/README.md:21 ran with MAYA_GLM_KDA_GRAPH=1; the #795
+  +8-9% figure is documented at docs/SETTINGS.md:85-86.
+- tuning/glm.toml: zero `[[row]]` entries (the two grep hits are comments; :606 says "No [[row]]
+  entries"); the class tree is identical to qfn.toml modulo the family name and QFN's rows -
+  "reads as-is" holds.
+- glmd_* scope: referenced only from src/ling (ling_model.cu, ling_kernels.cu);
+  ling_model.cu:17 includes glm_batch.hpp; `gb::` is an alias of maya::platform::give_back
+  (ling_model.cu:2771) - the namespace-collision claim holds.
+- ref anchors quoted accurately: ref/ARCH-saguaro.md:1098, :398-400, :997-1000;
+  ref/PLAN-migration.md:276, :284-289, :359.
+- A9 absence disclosed correctly: `plans/` does not exist in this worktree (confirmed); the
+  reconstruction-from-anchors posture and §6.1's caveat are the right handling.
 
 ## Plan conformance
 
-Every numbered item PLAN-int-p5b.md requires (the plan is one paragraph; its items are its clauses):
+The plan names no PLAN-UPDATE or RCA as binding. Its required items:
 
-| # | Item (PLAN-int-p5b.md) | Status |
-|---|------------------------|--------|
-| 1 | Merge the four branches (engine-client, ranks, legacy-driver, drop-line-protocol) as real merge commits, none skipped | done (`94e4008f28`, `cee47cd4a3`, `9c635b9933`, `7879d9559b`; parents and ancestry verified, O1) |
-| 2 | Generated files (wire codecs, serve/env_switches.py, config/env_reads_allow.txt) regenerated with their tools, never hand-merged | done (merge-4 conflicts regenerated via `tools/wire/gen.py`; `a33c72d3dd` env_reads_allow via `check_env_ban.py --write`; `27d7949794` replay fixture via `record_replay.py`; `488d6b03a4` docs/SETTINGS.md via `gen_settings_doc.py`; all six --check rc 0 re-verified on HEAD) |
-| 3 | Full CPU verification: build + ctest + serve + tools suites on the merged tree | done and re-verified by me (build rc 0, ctest 89/89, serve 2286 OK, tools 3361 with only the documented set; `window_plan_test` built and run by hand) |
-| 4 | Known flaky serve tests (test_load_crash...crash_page, test_starting...last_config) rerun once | done (conditional satisfied: both passed in the coder's final run and in my full re-run, so no rerun was owed) |
-| 5 | MERGE-STATUS.md untracked | done (`git status`: `?? MERGE-STATUS.md`, not committed; `.merge-rc` also left untracked, O5) |
+| # | PLAN item | Status |
+|---|---|---|
+| 1 | Each GLM kernel file -> shared-kernel merge, registry variant, or stays in models/glm, with why | done (128fcf88f5, DESIGN §3) - but the `exl3_legacy.cu` entry is factually wrong (F1): a live gate-host decode path classified dead |
+| 2 | Preregistered G3 per merged kernel: which bench, which shapes, the pass bar (no slower than today on T4 sm_75 and RDNA4), runnable as written by a later card batch | done (128fcf88f5, DESIGN §4) - verified against g3.py, SPEEDS.md and every named bench/test file |
+| 3 | The units in order (2 L), what each deletes, the KDA_GRAPH question (live GLM config pins SAGUARO_GLM_KDA_GRAPH=0) | done (128fcf88f5, DESIGN §5) - the KDA_GRAPH answer verified against DIVERGENCE.md item 15 and the code; unit 1's delete list inherits F1 |
+| 4 | Write DESIGN-p7-glm-kernels.md (committed) | done (128fcf88f5, named-path add) |
+| 5 | REPORT-p7-prep-glm-kernels.md: what was read, open questions (plan says "untracked") | done (b610987449) - committed rather than untracked, disclosed in the report itself (the task brief required committing; house precedent b70a4af776/3bcd9c2af7/b07ca3e4cc/012ed94f2c verified as force-added REPORT commits); both required sections present |
 
-No required item is missing or deferred by the coder. The report's disclosures (the interrupted
-attempt's first three merges, the force-added report past `info/exclude`, the REVIEW-RESULT.md
-deletion) are all accurate against the tree and carry house precedent; none is a skipped plan item.
+No item was skipped or handed back by the coder; the verdict is FIX-FIRST on F1's correctness
+defect, not on a conformance gap.
 
-## GPU work owed to the manager (none run here - no GPU, no engine, no nvidia-smi)
+## GPU work owed to the manager
 
-As the report lists them, verified against the diff: the merged tree's full CUDA build and HIP
-gfx906 build (this diff adds engine-side C++ - `generate.cpp`'s rank=N transport,
-`controller.cpp`'s `split_by_rank`, `window_plan.hpp`'s SCHED-6/8 - that has only had host-compiler
-and unit-level verification, mine included); the QFN engine's wire-3 paused/resumed/bwait emission
-(kinds 71-73) with its builds and the frame mode's live end-to-end; the rank key's landing on card
-and card-side rank behaviour under real load + `/metrics`; the migration's P5 exit items. The
-legacy driver owes nothing (its plan is CPU-only).
+Unchanged from REPORT's list (clean stamped baseline capture on mangonel + mortar under the live
+config - the RDNA4 GLM baseline is the hard prerequisite; CUDA + HIP builds of the reduced
+maya_kernels after the corrected unit 1; graph-seam parity tests under the KDA_GRAPH pin; the
+§4.3 G3 arms on both hosts with the per-file fallback rule). This review ran no GPU, no engine,
+no nvidia-smi. After the F1 fix the corrected unit 1 owes no additional card work - the
+deletion scope only shrinks.
 
-Rules checked: none touched (the diff changes no SPEC file); the rules the merged content implements
-are SCHED-4/5/6/7/8/10/11/12, DRAFT-2, OBS-3, ERR-12 (ref/SPEC-saguaro.md) and D-004/D-006/D-018/
-D-032/D-035 (ref/DECISIONS.md); the brief's plans/arch-next/SPEC-saguaro.md path is absent from this
-worktree; review_lint run on this file: OK.
+Rules checked: none touched (the diff adds DESIGN + REPORT only; no SPEC file changed); the rules
+the design's content implements/conforms to are BLD-4 and CFG-5 (ref/ARCH-saguaro.md:398-423,
+:997-1009), the P7 exit criteria and R5 per-file fallback (ref/PLAN-migration.md:276, :284-289,
+:359), PERF-8 stamped baselines and the G3 gate mechanics (tools/gate/g3.py); the brief's
+plans/arch-next/SPEC-saguaro.md path is absent from this worktree (no plans/ directory here);
+review_lint OK.
 
-REVIEW-RESULT.md the only file written and committed (named-path add); no code edited; no GPU, no
-engine, no nvidia-smi; no path outside the worktree (temp binaries and logs under scratch/,
-gitignored); no sub-agents; no questions asked; relative paths only; no cd .., no git stash, no
-git add -A; no attribution lines.
+Review hygiene: REVIEW-RESULT.md is the only file written and committed (named-path add); no code
+edited; no test modules run (the plan names none); no GPU, no engine, no nvidia-smi; no path
+outside the worktree; no sub-agents; no questions asked; relative paths only; no cd .., no git
+stash, no git add -A; no attribution lines.
