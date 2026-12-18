@@ -1,173 +1,138 @@
-# REVIEW-RESULT - int-14d (one 1.4 trunk: the six passed phase lines merged into int-p3d)
+# REVIEW-RESULT - mu-3-mac-pressure (MU-3: the Mac pressure samplers into PressureMonitor)
 
-MERGE-WITH-NITS
+FIX-FIRST
 
-Read-only review of `git diff 16db01c3afc789de9333b71beee67760b140a1d2..HEAD` (201 files, +42353/-4055:
-the six plan merges as separate merge commits off base `16db01c3af` (int-p3d), the two integration
-fixes `e9e97cd4cb` + `18c0355005`, and the report `9c3dbe3a49`) against PLAN-int-14d.md and
-REPORT-int-14d.md. Load-bearing claims re-verified in this worktree, not taken on the report's word:
-the merge chain and branch tips, the force_config withdrawal end to end, the engine known-set, both
-generated files against their tools, the server.py errors migration, the qfn_engine.py pump port,
-generate.cpp's qualifications, the overlay's feature-OFF gate, the run logs, and a CPU-only test
-pass (commands and scratch/ below). No GPU, no engine, no `nvidia-smi`; the GPU list is the report's
-section 6, owed to the manager.
+Read-only review of `git diff dc22ce06f7880da28aa3752859bd76b80ba3e1f0..HEAD` (5 commits, 7 files,
++884/-5) against PLAN-mu-3-mac-pressure.md and REPORT-mu-3-mac-pressure.md, and against the
+references the plan names as binding: ref/DESIGN-metal-unify.md 4 ("macOS pressure") + 6 (MU-3
+row), ref/PLAN-migration.md P3 item 19, ref/SPEC-saguaro.md MEM-9 / MEM-10 / MEM-11 / MEM-14.
+(Run brief's plans/arch-next/SPEC-saguaro.md is absent from this worktree; ref/SPEC-saguaro.md is
+the tree's SPEC and is what I checked.)
 
-## What the diff is
+Two things make this FIX-FIRST, not a nit class:
 
-Six phase lines merged onto int-p3d in the plan's order, each a merge commit, then two integration
-fixes the final serve + tools suites turned up (the house pattern). The plan's one design choice -
-force_config - is settled the other way from its tiebreaker and listed (finding 1). The base's own
-behaviour is otherwise kept: the merges keep both sides where two lines edited one file, and the two
-fixes realign pins and regenerate two generated files (never hand-edit).
+1. A correctness bug in the new decision path (F1 below): the 10 s normal hold can be skipped
+   entirely - the CLEAR posts on the first normal sample after a warn that lasted over 10 s, which
+   is the give-worked-and-pressure-persisted case, and exactly what item 19's card check
+   ("regrow after 10 s normal, no warn storm over 10 min") would catch on the Mac.
+2. A required item of the plan's binding reference (ref/PLAN-migration.md item 19: "Deletes
+   Window::pressure_tick and mem_pressure (W:3323-3380)") was deferred by the coder (F2). Per the
+   review brief's binding conformance rule, a deferred item is FIX-FIRST whatever the reason; the
+   reason is real (MU-2 is not merged, the Metal tree cannot be built here to verify a deletion)
+   but the sequencing call is the manager's, not the review's.
+
+## Findings by severity
+
+### HIGH
+
+**F1 - `beat_mac` computes `since_ms` before the return-to-normal reset: the first normal beat
+after a >10 s warn can post the CLEAR immediately, skipping the 10 s hold.**
+`runtime/mem/include/saguaro/mem/pressure.hpp:479` computes `since_ms` from `mac_t_`, then
+`pressure.hpp:481-482` resets `mac_was_ = 0, mac_t_ = now` ("the regrow's wait starts now"), and
+`pressure.hpp:485` passes the STALE `since_ms` into `mac_pressure_step`. The code this restates
+does the opposite order: `engines/qfn/metal/src/engine/window.cpp:3357` resets `press_t_ = t` and
+`:3359` computes `t - press_t_` (= 0) on the transition beat, so the original hold is measured from
+the return to normal; here the first normal beat measures from the LAST GIVE during the warn.
+The trigger is the common path, not an edge: when a give works (the share rises), every further
+warn beat is counted-suppressed (`mac_pressure.hpp:109`) and `mac_t_` is NOT advanced
+(`pressure.hpp:490-492` updates it only in the give branch), so after 10+ s of persistent warn the
+stale `since_ms` exceeds `hold_ms` and the first normal sample with `room > 0` posts the CLEAR with
+zero seconds of normal. Reproduced (CPU-only, scratch): `scratch/review_hold_repro.cpp` - warn 18%
+at t=1 s (give), warn 23% at t=4/7/10 s (counted, suppressed), normal 26% at t=13 s ->
+`mem.pressure_mac_clear` posts at t=13 s (log `seconds=12.0`, measured from enter, not from the
+return to normal); window.cpp's order regrows at ~t=24 s. This deviates from SPEC MEM-14 ("10 s
+normal plus the 1.3.4 hysteresis -> regrow"), DESIGN-metal-unify 4 ("CLEAR comes after 10 s
+normal") and beat_mac's own comment at `pressure.hpp:482`. The seat misses it because sequence A
+ends the warn 1 s after the last give (`runtime/mem/tests/mac_pressure_test.cpp:269-271, 296-297`),
+where stale and correct readings coincide. Fix: compute `since_ms` after the level==0 transition
+(or pass 0 on the transition beat), and add the test case: counted-suppressed warn lasting >10 s,
+then one normal sample - nothing posts, and the CLEAR comes only `hold_ms` of normal later.
+
+### MEDIUM
+
+**F2 - the plan's binding reference requires deleting `Window::pressure_tick` and `mem_pressure`;
+the coder deferred it.** ref/PLAN-migration.md:230-233 (item 19): "Deletes Window::pressure_tick
+and mem_pressure (W:3323-3380)"; ref/DESIGN-metal-unify.md:396's Deleted column says the same.
+REPORT §4.2 defers with reasons (the Metal tree cannot be built on this host; the replacement's
+other halves - MU-2's unified Evictables, the serve loop's `Where::unified` drain - are not merged,
+so deleting would break the Mac build unverifiably). The dependency argument is sound (item 19's
+own Deps are "MU-2, item 11", and MU-2 is not on this base), but per the review brief a required
+item deferred by the coder is FIX-FIRST whatever the reason given, and the call belongs to the
+manager: either the deletion moves to the MU-2/integration wiring explicitly (the report's open
+question 1) or the item stays open. Not silently passable.
+
+### NITS
+
+**N1 - `mac_pct_ = -1` pins the counted rule shut the other way.** If a give happens while `pct`
+is unreadable, `mac_pct_` records -1 (`pressure.hpp:490`), and every later readable warn sample has
+`pct > -1` -> counted-suppressed (`mac_pressure.hpp:109`) until `pct` is unreadable again. Same
+shape as window.cpp's `press_pct_` (faithful), and the report's open question 4 covers the floor
+pin but not this one; a Mac observation would settle whether `kern.memorystatus_level` is ever
+unreadable while the level sysctl answers. Non-blocking.
+
+**N2 - the report is committed with `git add -f` against the shared repo's info/exclude** (REPORT
+lines 7-10, disclosed, int-14d precedent cited). The manager keeps or drops the tracking; nothing
+in the diff depends on it.
+
+**N3 - the enter log line fires once per press** (`pressure.hpp:494-500`, gated on `!mac_pressed_`)
+where window.cpp logged every give; a re-enter after a CLEAR logs again, so the sequence stays
+visible. Cosmetic, arguably better; noted only.
+
+## What I verified (beyond reading the diff)
+
+- **Scope**: `git diff --stat dc22ce0..HEAD` = the 7 named files only. `serve/qfn_engine.py` and
+  every generated file untouched (the rule does not arise); `engines/qfn/metal/` untouched (the
+  deletion is deferred, F2); no conflict markers, no secrets, no out-of-repo paths in code (the one
+  `/opt` mention is the REPORT's prose about the host venv).
+- **Feature OFF unchanged**: `Samplers::mac` defaults to null and `beat_at` adds exactly one
+  `if (samplers_.mac)` call (`pressure.hpp:334`); `beat()`'s refactor to `beat_at(now)` keeps the
+  shared-mode guard and the device/host order (`pressure.hpp:320-335`); the added `Config::mac`
+  field is trailing with defaults. `pressure_test` re-run by me: 74 checks passed against the
+  changed header.
+- **Tests exercise the change**: `mac_pressure_test` re-run by me: 45 checks passed (the plan's
+  three recorded sequences, the pure table's grid, `mac_regrow_fits`, dedicated silence, null
+  sampler). The one test change in history, 416d6c4fb5, touches only mac_pressure.hpp comments
+  (7+/7-, no test file): no assertion weakened, no test turned from answered to refused. F1 shows
+  the seat's one blind spot (sequence A's warn ends 1 s after the last give).
+- **Locks / threads / stdout**: no new lock, no nested acquire, no new thread; `beat_mac` logs via
+  the existing `log_sink_` like the device/host beats - no stdout interleaving surface.
+- **Adapter shape**: Apple API calls only in `runtime/mem/platform/mac/mac_pressure.cpp`,
+  `__APPLE__`-gated, declared Apple-gated, CMake target APPLE-gated (`CMakeLists.txt:290-305`) -
+  the Linux build never compiles it; matches the plan's "thin adapter" rule. The six reads match
+  DESIGN 4's named readers plus `hw.memsize` / `iogpu.wired_limit_mb` (the report discloses the
+  two extras and why).
+- **CPU-only, the plan's named modules, one at a time**: `CUDA_VISIBLE_DEVICES=` empty and
+  `TMPDIR=$PWD/scratch` for every run; rebuilt and ran `mac_pressure_test` (45 passed) then
+  `pressure_test` (74 passed); logs `scratch/review_build_mac.log`,
+  `scratch/review_build_pressure.log`. No CUDA/HIP binary, no engine, no nvidia-smi.
+
+## GPU tests owed to the manager (none run here)
+
+- The Mac card check item 19 names, listed in REPORT §5.4/§6: `memory_pressure -S -l warn` 60 s
+  then `-l critical` 30 s during a 2-chat decode - give amounts (1.5 GB per warn, half the pool at
+  critical), heartbeats continue, **regrow after 10 s normal**, no warn storm over the next 10 min.
+  Needs a physical Mac; F1 must be fixed first or the "regrow after 10 s normal" leg fails.
+- The Mac build's checks REPORT §5.1-5.3 (adapter compile, the six reads, the engine wiring with
+  MU-2). Nothing on this host's Linux cards.
 
 ## Plan conformance
 
-Every numbered item the PLAN requires, each done (commit) or not. The six merges are the plan's
-numbered items; the binding clauses after them are listed too.
+| # | Item (source) | State |
+|---|---|---|
+| 1 | PressureMonitor gets a Mac sampler source: pressure level, footprint, wired limit (plan; DESIGN 4) | done - c52f0f498d (mac_pressure.hpp's MacUseFigures; pressure.hpp's Samplers::mac) |
+| 2 | The Metal tree's pressure_step settings become its config (plan; DESIGN 4) | done - c52f0f498d (MacPressureConfig = kPressureStep/kPressureHold/2 s window; pinned at mac_pressure_test.cpp:150-155) |
+| 3 | Feeds external_pressure / regrow like the Linux samplers (plan; DESIGN 4; MEM-9) | done - c52f0f498d (Where::unified asks; CLEAR -> Broker::regrow; orders pinned at mac_pressure_test.cpp:275-321) |
+| 4 | Pure logic, sampler interface, Mac adapter mechanical with Apple calls only there (plan) | done - c52f0f498d + 11faa3424e (adapter + APPLE-gated target) |
+| 5 | Decisions shared and unit-tested in ctest with recorded Mac-like sequences: rising, a game starting, falling -> regrow (plan) | done - 15245cff82 (45 checks; re-run passed at this review) - but see F1: the hold is not exercised past 1 s |
+| 6 | mu-5-mac-facts' mac_facts.hpp if merged, else plain inputs, said so (plan) | done - not merged on this base; inputs plain; disclosed REPORT §4.1 |
+| 7 | REPORT lists what the Mac build must check (plan) | done - 7230180c57 (REPORT §5) |
+| 8 | CPU host build + ctest, no card runs (plan) | done - REPORT §3; re-verified here |
+| 9 | REPORT-mu-3-mac-pressure.md committed (plan) | done - 7230180c57 |
+| 10 | ref/PLAN-migration.md item 19: "Deletes Window::pressure_tick and mem_pressure (W:3323-3380)" | missing - deferred by the coder (REPORT §4.2); binding rule: deferred is FIX-FIRST; to the manager (F2) |
+| 11 | item 19's card check (Mac, memory_pressure during a 2-chat decode) | not run here by design (needs a physical Mac; the plan says Metal cannot be built here); owed to the Mac gate, listed in REPORT §5.4/§6 - and blocked on F1 |
 
-| # | Plan item | Status | Where |
-|---|-----------|--------|-------|
-| 1 | Merge saguaro/q1-int-p5b (engine client, ranks, legacy driver, line protocol dropped) | done - `bba831f55a` | second parent `0befbe9e0d` = the branch tip; 10 conflicts kept both sides |
-| 2 | Merge saguaro/q1-int-p6b (kernel registry, exact verify) | done - `48b03c711c` | second parent `2197634ac4` = tip; metal/CMakeLists adjacency + REVIEW-RESULT |
-| 3 | Merge saguaro/q1-int-p9a (exec::choose, exec::Comm, comm_bench) | done - `523f4d71b2` | second parent `7846862b1a` = tip; CMakeLists both library sets |
-| 4 | Merge saguaro/q1-int-p11a (server split A + B) | done - `505e446c25` | second parent `8355faf279` = tip; server.py import union |
-| 5 | Merge saguaro/q1-p4-unit-4 (units 1-4 out of QFN main()) | done - `659b823289` | second parent `e21c0c1adb` = tip; generate.cpp 5 hunks + CMakeLists link union |
-| 6 | Merge saguaro/q1-ninja-tq-cuh-dup (build fix) | done - `27eaab4b99` | second parent `f918ad4fae` = tip; the overlay fix auto-merged, verified at the file |
-| - | Each a separate merge commit, in the plan's order | done | first-parent chain off `16db01c3af`; six two-parent merge commits, order verified |
-| - | Conflicts kept both sides; a design choice takes the later phase's side and is listed | done, with the one listed deviation (finding 1) | force_config kept the base's withdrawal, not p5b's side; listed at report 3.1 + open question 1 |
-| - | After each merge: build + ctest | done | scratch/ctest-m1..m6.log: 101/101, 101/101, 105/105, 105/105, 105/105, 105/105 |
-| - | After the last: serve + tools suites | done | serve run2 2367 OK/24 skip; tools run2 3449, 5F+2E = the documented set (below) |
-| - | The two Real* serve tests re-run alone if they are the only failures | done - clause unexercised as a failure; run alone on the final tree 2 OK (3.28 s), re-verified here | serve.test_load_crash.RealCrash + serve.test_starting.RealStart |
-| - | REPORT-int-14d.md untracked | done per the run brief (committed), disclosed | report open question 6; the run brief's "commit it" over the plan's note, int-p3d precedent |
+Rules checked: MEM-9, MEM-10, MEM-11, MEM-14, VER-6 (ref/SPEC-saguaro.md).
 
-No item is un-done. The two notes above (the force_config side, the report's tracking) are disclosed
-deviations with house precedent, not skipped work; neither is a test turned from answered to
-refused, and no assertion is weakened (the pin changes in the two fixes are extensions or the
-stronger form - verified below).
-
-## Findings
-
-### Blocking
-
-None. Every merge landed with both sides kept where the plan says, the one design choice is the
-disclosed force_config item (finding 1), no test was weakened, the generated files match their tools,
-and the CPU-only tests pass (the runs I did and the run logs I checked).
-
-### 1. force_config - the plan's tiebreaker settled the other way, disclosed (the manager confirms)
-
-The plan's tiebreaker: "if a conflict needs a design choice, take the later phase's side and list
-it." For force_config the coder took the BASE's side (withdrawal) instead of p5b's (live key), and
-listed it (report 3.1, open question 1). This is the one place the resolution departs from the
-tiebreaker's letter. I judge it correct, not a skip:
-
-- The plan's PRIMARY rule in the same clause is "Do not change behaviour while resolving." p5b's
-  side would restore a key the base withdrew (D-041, Ken 12-17 18:16 - four hours AFTER p5b's tip
-  `0befbe9e0d` at 14:18), actively undoing the base's current behaviour. The tiebreaker exists for
-  phase-vs-phase evolution, not to discard a human decision newer than every phase.
-- p5b carries zero functional dependency on the key: serve/server.py and engines/qfn's
-  settings_file.hpp have no force_config read on either side; only the schema/test layer named it.
-- The withdrawal is consistent end to end in the merged tree - I verified each leg:
-  tools/settings_schema.py:70 `REMOVED_KEYS = {"force_config"}`; the schema loads 48 top-level
-  entries with force_config out (load_schema); validate ignores it, resolve drops it,
-  removed_keys_found names it (tools/test_settings_schema.py:335-342, 413-416); the engine warns once
-  and ignores it (engines/qfn/include/strata/core/settings_file.hpp:128); kSettingsKeys excludes it
-  (settings_file.hpp:58-71, set-checked against the schema below); docs/SETTINGS.md renders no row;
-  cfg7's MECHANISM_SEEDS excludes it (tools/test_cfg7_completeness.py:431). The 45 test_settings_schema
-  tests and the 14 test_settings_load tests (including the withdrawal pin) pass here.
-
-Not FIX-FIRST: this is a resolved, listed design choice, not a required item left undone or a test
-turned refused. But it IS the one thing the manager should confirm - report open question 1 asks
-exactly this, and "say the word and the key comes back with p5b's side" is the coder's own offer.
-Verdict stands at MERGE-WITH-NITS on the reasoning above; if the manager prefers the tiebreaker's
-letter over the primary rule, this is the single item to revisit.
-
-### 2. Nits / observations (non-blocking)
-
-- N1 (report wording, substance correct): the docs/SETTINGS.md regeneration is described as "the
-  force_config row out, the one diff" (report 4.2, commit `18c0355005`), but the diff also ADDS the
-  `oom_priority` row (docs/SETTINGS.md). That addition is correct - oom_priority is a live key in the
-  merged schema (p3-foreign-pressure) that the p6-lineage-generated doc never carried - and the
-  regenerated file matches the schema (`gen_settings_doc.py --check` rc 0, verified here). The
-  description is just incomplete about the second row.
-- N2 (report figure, point-in-time accurate): report section 2 records "17 tests OK" for
-  tools/test_gen_tuning_table.py at merge 1. Verified: the file carries 17 test defs at `16db01c3af`,
-  `0befbe9e0d` and `bba831f55a`; it grows to 27 at merge 2 (`48b03c711c`) via p6-arch-rows' own
-  auto-merged content (commit `3cf2f925a5`, "gains 10 tests ... 27/27 pass"). The "17" was correct
-  when written; 27 tests pass here.
-- N3 (spec.lock, the merged branch's own mapping): the diff moves spec.lock's PLAT-3 from `pending:
-  P2` to the three p9a test files (choose_test.cpp, comm_test.cpp, fake_test.cpp). That is the p9a
-  branch's own rule-to-test mapping, merged clean and passed on its own line - not a change the merge
-  resolution made. Noted so the manager is not surprised by it; no action.
-- N4 (test_repo_tidy's 14 tracked records): the tools run-2 failure set includes
-  test_repo_tidy.test_no_task_files_tracked, which flags the 14 tracked task records the merged
-  branches carry (report open question 2). The house pattern has been to leave branch records tracked
-  for review; the manager's call. Not this merge's defect.
-
-## Verification I ran (CPU-only; logs under scratch/)
-
-- Merge chain: `git log --first-parent 16db01c3af..HEAD` shows the six merge commits in the plan's
-  order; each merge's second parent equals the named branch tip (`git rev-parse` for all six match:
-  p5b `0befbe9e0d`, p6b `2197634ac4`, p9a `7846862b1a`, p11a `8355faf279`, p4-unit-4 `e21c0c1adb`,
-  ninja-tq-cuh-dup `f918ad4fae`).
-- Engine known-set (fix 4.1): kSettingsKeys (settings_file.hpp:58-71) is set-equal to the schema's
-  48 top-level entries AND in settings.toml's `[settings.*]` file order (scripted check, exact). The
-  drift pin serve/test_settings_load.py:140 passes (14 tests OK here). settings_file.hpp compiles
-  clean under `g++ -std=c++20 -Wall -Wextra -fsyntax-only` (zero warnings).
-- generate.cpp (merge 5): `g++ -std=c++20 -fsyntax-only` over the metal_compat stub gate
-  (CUDART_VERSION 12060, STRATA_VERSION set) is rc 0, zero output - the strata::turbo / strata::sched
-  qualifications and the kept rank lines resolve (generate.cpp:17278, :7550-7551, :17499, :22389).
-- Generated files: `tools/gen_settings_doc.py --check` rc 0 (docs/SETTINGS.md matches the schema);
-  `tools/check_env_ban.py` rc 0 ("3118 reads, all in the allowlist (2266 pairs)"); the p4 moves' four
-  env reads are listed under their new paths (config/env_reads_allow.txt:884-887) and match the
-  getenv sites (group_policy.cpp:24-26, registry.cpp:24-25); the three stale generate.cpp entries are
-  dropped.
-- server.py errors migration (3.2): error_body is gone (one comment at :981); WaitExpired's
-  `code = "wait_expired"` (server.py:956) rides errors.from_exception's `.code` through `_BY_CODE` to
-  WAIT_EXPIRED / ERR-10 / 503 (errors.py:68, :125-135); the three WaitExpired handlers
-  (server.py:10352, :10888, :10989) keep ERR-10, the anthropic SSE keeps its own wire shape.
-  check_request carries both max_wait_s (:4613-4630) and rank (:4632-4647); both header methods
-  (:10536, :10544) and both /metrics row families present. Import union at :86-87 (admin, auth,
-  errors, expert_counters, ranks, vision_scale, gpu_map.nvml_pids) resolves - the serve suite imports
-  server.py clean.
-- qfn_engine.py pump port (3.3): _pause_line is BYTE-IDENTICAL to the base's (diffed); the pause
-  dispatch is ported into _pump_dispatch (:1454, PAUSE_LINES branch :1538, BT/BDONE-BRE/BRE pops,
-  BRA's pause_waiting pop); SLOT_LINES carries all eight lines (:714). heartbeat_due
-  (engine_client.py:333-338, HEARTBEAT_S 10.0) is behaviour-identical to the base's inline
-  `time.monotonic() - beat >= 10.0` (base :2140). The pump is the single reader thread's dispatch
-  (read_lines, engine_client.py:188); the pause dicts are single-writer with a defensive
-  retry-on-RuntimeError read (pause_view) - no new lock, no nested acquire.
-- Feature-OFF gate: the tq overlay runs only under `SAGUARO_MMQ_TQ_OVERLAY AND (CUDA OR HIP)`
-  (engines/qfn/CMakeLists.txt:2738); the CPU-only tree never enters it, so the feature-OFF path is
-  byte-unchanged. The fix itself is the one `_tq` collapse (strata_ggml_tq_overlay.cmake:29).
-- Secrets / paths: scanned every added line - no key/secret patterns (the api_key/bearer hits are the
-  config field, its docs and the auth code; "sag-key" is a test fixture). The only absolute paths are
-  the documented venv python, the repo's own /tmp/gpu-status card-box CLAIM convention
-  (release_gate.py:218), and the manager's MANAGER-COMPILE-CHECK.md note. No stray path.
-- Tests I ran here (one at a time, CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch): serve.test_settings_load
-  14 OK; the two Real* serve tests 2 OK (3.28 s); tools.test_settings_schema 45 OK;
-  tools.test_cfg7_completeness 15 OK; tools.test_gen_settings_doc 17 OK; tools.test_check_env_ban
-  11 OK; tools.test_gen_tuning_table 27 OK.
-- Run logs I checked against the report: baseline ctest 99/99 (the 11 "Not Run" in the first base run
-  are the EXCLUDE_FROM_ALL targets before the by-name build - disclosed); per-merge ctest 101/101,
-  101/101, 105/105, 105/105, 105/105, 105/105; final 105/105. Serve run1 2367/1F (the 4.1 gap,
-  test_engine_known_keys_pin_the_schema) / run2 2367 OK/24 skip. Tools run1 3449/13F+2E / run2
-  3449/5F+2E = 3409 ok, the documented set one for one (glm_oracle+shards ref/ importers, api_doc,
-  rename_upstream x2, repo_tidy's 14 records, the setup_ling ZFS-mtime flake - 0-line diff vs base).
-  The "FAIL: the on arm's mean KL" line in the tools log is a ds4_w4a8_kl stdout diagnostic, not a
-  unittest failure header (the run-2 count is 5F+2E).
-
-## Rules checked
-
-Rules checked: none touched. This is an integration/merge review; no SPEC rule's behaviour changed.
-(plans/arch-next/SPEC-saguaro.md is not in this worktree; the only rule-shaped change in the diff is
-spec.lock's PLAT-3 line, the p9a branch's own rule-to-test mapping - finding N3.)
-
-## GPU work owed to the manager (none run here)
-
-Carried from report section 6, unchanged by this review: the merged tree's CUDA + HIP gfx906 builds
-(the engine TUs - generate.cpp, the p5-ranks transport, the p4 moves, binding_selftest.cpp, fix 4.1's
-header - are host-compiler/unit-verified only here, generate.cpp not being in the CPU-only build);
-the top-level Ninja + `ninja -n saguaro-qfn` over the real tree (third_party/llama.cpp absent); the
-engine's CPU-only test seats on an engine build (settings_file_test, group_policy/registry/
-draft_glue/batch_groups, window_plan); and the card-side items the branch reports carry (rank
-behaviour under load, wire-3 pause frames end to end, the p3-pause-engine CB2 items).
+REVIEW-RESULT.md is the only file written and committed (named-path add; the F1 repro lives under
+scratch/, untracked). No code edited, no GPU, no engine, no nvidia-smi, no path outside the
+worktree, no sub-agents, relative paths only, no cd .., no stash, no add -A, no attribution lines.
