@@ -2166,10 +2166,12 @@ class StrataEngine:
                 #  generate_batched has released the ctl lock (REVIEW-RESULT F2)
                 self.slot_live[sl] = live
             conv = getattr(self, "_adm_conv", None)
-            if conv is not None:
-                self.slot_conv[sl] = conv           # PLAN-context-panel-held: from this prompt on, the slot
-                #  holds this conversation - a read that gives way here keeps its part under THIS
-                #  conversation's name, never the slot's previous holder's
+            self.slot_conv[sl] = conv               # PLAN-context-panel-held: from this prompt on, the slot
+            #  holds this conversation - a read that gives way here keeps its part under THIS
+            #  conversation's name, never the slot's previous holder's.  Unconditionally, as the base
+            #  stamped: an anonymous admission (conv None) stamps None over what the slot held before,
+            #  so holds_conversation (slot_conv read together with slot_held) never claims the slot
+            #  still holds the previous conversation (REVIEW-RESULT F3)
             self.slot_kept.pop(sl, None)
             self.slot_held[sl] = []                 # the admission overwrites what the slot held
             # (no drain of the slot's queue here: the queue's lines always end at a terminal line its

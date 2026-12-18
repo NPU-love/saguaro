@@ -99,10 +99,13 @@ class BplaceBooking(unittest.TestCase):
 
     def test_a_bplace_without_a_conv_names_only_the_row_mode_and_tier(self):
         e = driver(4)
+        e.slot_conv[1] = 9                                    # a previous conversation the slot held
         _, place, _ = run_control(e, ["BPLACE 1 new slot", "BQ 1 1"], conv=None)
         self.assertEqual(place, {"slot": 1, "mode": "new", "tier": "slot"})
         self.assertNotIn("conv", place)
-        self.assertIsNone(e.slot_conv[1])                     # no conversation to stamp on the slot
+        self.assertIsNone(e.slot_conv[1])                     # an anonymous admission stamps None over what the
+        #  slot held before, as the base stamped: the slot no longer holds conversation 9 - holds_conversation
+        #  (slot_conv read together with slot_held) would otherwise claim it still does (REVIEW-RESULT F3)
 
     def test_a_row_outside_the_batch_books_nothing(self):
         e = driver(2)
