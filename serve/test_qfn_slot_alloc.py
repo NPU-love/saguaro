@@ -6,10 +6,12 @@ The driver no longer picks a row.  pick_slot and its routing heuristics - the pi
 fallback, the held-prefix / edited-chat match, the next-pass keep - are gone with PLAN-p5-conv-identity item 5
 (D-003): placement is the engine's (conv_identity's decide(), generate.cpp's conv_place, answered on the wire by
 BPLACE), and what is left here is the driver's half of that contract - the slot_busy / slot_claims / slot_live /
-slot_conv mirror of the engine's word, booked from that one line.  These tests drive _control directly (the lines go
-on its queue, _send goes nowhere) and pin the booking down, including the early-exit case: a consumer can leave at
-its first token, before _control returns, and the placed row is already on the per-request live record for the
-finally to give the claim back (the local `slot` is assigned only after _control returns).
+slot_conv mirror of the engine's word, booked from that one line.  These tests drive _control (and, for the review's
+F1, _drain_control) directly (the lines go on its queue, _send goes nowhere) and pin the booking down, including the
+early-exit case: a consumer can leave at its first token, before _control returns, and the placed row is already on
+the per-request live record for the finally to give the claim back (the local `slot` is assigned only after _control
+returns) - or leave before the BPLACE is read at all, and the finally's drain books it (TheDrainBooksWhatControlReads;
+serve/test_slot_solo.py's LateBplace covers the whole window end to end).
 
     python -m unittest serve.test_qfn_slot_alloc -v
 """
@@ -129,6 +131,44 @@ class PlacedSlotRidesTheLiveRecord(unittest.TestCase):
         self.assertEqual(live["slot"], 2)                     # BPLACE already stamped the row - the finally can recover it
         self.assertTrue(e.slot_busy[2])                       # ...and the claim the finally must give back
         gen.close()                                           # the consumer left: the claim rides live["slot"] home
+
+
+class TheDrainBooksWhatControlReads(unittest.TestCase):
+    """REVIEW-RESULT p5-conv-identity F1: a consumer that leaves while _control is suspended on a heartbeat before
+    its BPLACE is read - the finally's _drain_control consumes the line (phase "admit", the row unknown).  The booking
+    rides the line whatever reads it: the drain books the placement exactly as _control's branch does, so the finally's
+    recovery hands the row back and _release_slot_when_done collects the orphan's slot lines (serve/test_slot_solo.py's
+    LateBplace covers the whole window end to end)."""
+
+    def test_the_drain_control_books_a_bplace_it_reads(self):
+        e = driver(4)
+        live = {"slot": None, "state": "reading"}
+        e._adm_conv, e._adm_live = 7, live
+        e._bplace = None
+        for ln in ["BPLACE 2 continue slot conv=7", "BQ 2 1", "BADM 2 1"]:
+            e.lines.put(ln)
+        line = e._drain_control("BADM")
+        self.assertTrue(line and line.startswith("BADM "), line)
+        self.assertEqual(e._bplace, {"slot": 2, "mode": "continue", "tier": "slot", "conv": 7})
+        self.assertEqual(live["slot"], 2)                      # the finally's recovery finds the row here
+        self.assertTrue(e.slot_busy[2])                        # ...and the claim it must give back
+        self.assertIn(2, e.slot_claims)
+        self.assertIs(e.slot_live[2], live)
+        self.assertEqual(e.slot_conv[2], 7)
+        self.assertEqual(e.slot_held[2], [])
+
+    def test_a_malformed_bplace_rides_the_drain_unbooked(self):
+        e = driver(4)
+        live = {"slot": None, "state": "reading"}
+        e._adm_conv, e._adm_live = 7, live
+        e._bplace = None
+        for ln in ["BPLACE oops", "BADM 0 1"]:
+            e.lines.put(ln)
+        line = e._drain_control("BADM")
+        self.assertTrue(line and line.startswith("BADM "), line)
+        self.assertIsNone(e._bplace)                           # not a placement: nothing is booked
+        self.assertIsNone(live["slot"])
+        self.assertFalse(any(e.slot_busy))
 
 
 if __name__ == "__main__":

@@ -2113,45 +2113,10 @@ class StrataEngine:
                     self._ctl_result = ("queued", True)
                     return
             elif line.startswith("BPLACE "):             # PLAN-p5-conv-identity item 5 (LIFE-I6): the engine placed
-                #  this request - the row, the mode, the tier and the conversation id.  The driver no longer picks
-                #  (D-003): the request's per-slot bookkeeping keys off this line, over what generate_batched
-                #  stashed before the send (_adm_live / _adm_conv); the reused tokens ride the lines that report
-                #  the read (RESUME, BRA's reused=, BDONE)
-                f = line.split()
-                try:
-                    sl, mode, tier = int(f[1]), f[2], f[3]
-                except (IndexError, ValueError):
-                    pass
-                else:
-                    place = {"slot": sl, "mode": mode, "tier": tier}
-                    if len(f) >= 5 and f[4].startswith("conv="):
-                        try:
-                            place["conv"] = int(f[4][5:])
-                        except ValueError:
-                            pass
-                    self._bplace = place
-                    if 0 <= sl < len(self.slot_busy):
-                        with self.slot_cv:
-                            self.slot_busy[sl] = True    # the engine's word: from this line the request owns the slot
-                            self.slot_claims.add(sl)
-                        live = getattr(self, "_adm_live", None)
-                        if live is not None:
-                            live["slot"] = sl
-                            self.slot_live[sl] = live
-                        conv = getattr(self, "_adm_conv", None)
-                        if conv is not None:
-                            self.slot_conv[sl] = conv    # PLAN-context-panel-held: from this prompt on, the slot
-                            #  holds this conversation - a read that gives way here keeps its part under THIS
-                            #  conversation's name, never the slot's previous holder's
-                        self.slot_kept.pop(sl, None)
-                        self.slot_held[sl] = []          # the admission overwrites what the slot held
-                        # (no drain of the slot's queue here: the queue's lines always end at a terminal line its
-                        #  consumer reads - BDONE, or BRA 0 - and a consumer that left early rides
-                        #  _release_slot_when_done, whose background wait collects the tail to that BDONE.  A drain
-                        #  at this line would race the pump and eat the PREVIOUS request's unread lines - the
-                        #  engine may place this request on the slot the moment its BDONE is out, before this
-                        #  driver thread has read it.)
-                        logctx.set_slot(sl)
+                #  this request - the booking rides _book_bplace_line, shared with _drain_control: a consumer that
+                #  left before this line was read rides the finally's drain, and the booking must not depend on
+                #  who read the line
+                self._book_bplace_line(line)
             elif line.startswith("YIELDED "):            # the read gave way (BYIELD): <slot> <tokens read>
                 f = line.split()
                 if len(f) >= 3 and f[1].lstrip("-").isdigit() and f[2].isdigit():
@@ -2164,6 +2129,52 @@ class StrataEngine:
         """The finish field of the DONE line the control lines read last (None: none since it was cleared)."""
         f = (getattr(self, "_last_done", None) or "").split()
         return f[5] if len(f) > 5 else None
+
+    def _book_bplace_line(self, line: str) -> None:
+        """PLAN-p5-conv-identity item 5 (LIFE-I6): book the engine's placement answer - `BPLACE <slot> <mode>
+        <tier> [conv=<id>]`, the row, the mode, the tier and the conversation id.  The driver no longer picks
+        (D-003): the request's per-slot bookkeeping keys off this line, over what generate_batched stashed
+        before the send (_adm_live / _adm_conv); the reused tokens ride the lines that report the read
+        (RESUME, BRA's reused=, BDONE).  Shared by _control (the request reads its own line) and
+        _drain_control (the consumer left early and the finally's drain reads the line this request's BGEN
+        earned): the booking must not depend on who read the line - a BPLACE the drain consumes still stamps
+        live["slot"] and claims the row, so generate_batched's finally recovers the slot from the live record,
+        rides the BADM-1 path, and _release_slot_when_done collects the placed slot's queue to its BDONE (the
+        orphan's lines never answer to the next request the engine places on that slot)."""
+        f = line.split()
+        try:
+            sl, mode, tier = int(f[1]), f[2], f[3]
+        except (IndexError, ValueError):
+            return                                  # not a placement: nothing is booked
+        place = {"slot": sl, "mode": mode, "tier": tier}
+        if len(f) >= 5 and f[4].startswith("conv="):
+            try:
+                place["conv"] = int(f[4][5:])
+            except ValueError:
+                pass
+        self._bplace = place
+        if 0 <= sl < len(self.slot_busy):
+            with self.slot_cv:
+                self.slot_busy[sl] = True           # the engine's word: from this line the request owns the slot
+                self.slot_claims.add(sl)
+            live = getattr(self, "_adm_live", None)
+            if live is not None:
+                live["slot"] = sl
+                self.slot_live[sl] = live
+            conv = getattr(self, "_adm_conv", None)
+            if conv is not None:
+                self.slot_conv[sl] = conv           # PLAN-context-panel-held: from this prompt on, the slot
+                #  holds this conversation - a read that gives way here keeps its part under THIS
+                #  conversation's name, never the slot's previous holder's
+            self.slot_kept.pop(sl, None)
+            self.slot_held[sl] = []                 # the admission overwrites what the slot held
+            # (no drain of the slot's queue here: the queue's lines always end at a terminal line its
+            #  consumer reads - BDONE, or BRA 0 - and a consumer that left early rides
+            #  _release_slot_when_done, whose background wait collects the tail to that BDONE.  A drain
+            #  at this line would race the pump and eat the PREVIOUS request's unread lines - the
+            #  engine may place this request on the slot the moment its BDONE is out, before this
+            #  driver thread has read it.)
+            logctx.set_slot(sl)
 
     def _drain_control(self, until: str, timeout: float = 300.0, born: int | None = None, collect: list | None = None):
         """After a consumer left early: read the control lines up to the next `until` line (DONE or BADM) so the next
@@ -2183,6 +2194,13 @@ class StrataEngine:
                 return None
             if collect is not None and line.startswith("T "):
                 collect.append(int(line[2:]))
+            if line.startswith("BPLACE "):          # the placement this request's BGEN earned, booked exactly as
+                #  _control would book it: the consumer that left before reading it (suspended on a heartbeat
+                #  yield; the window is wide with slot admission off - the BGEN waits behind the in-flight
+                #  old-way request) would otherwise leave the placed slot's queue stale - live["slot"] and the
+                #  claim ride the line here, the finally's recovery hands the row back, and the BADM-1 path's
+                #  _release_slot_when_done collects the orphan's lines to its BDONE
+                self._book_bplace_line(line)
             if line.startswith("DONE"):
                 self._parse_done(line)
             if line.startswith(until) or line.startswith("ERR"):
