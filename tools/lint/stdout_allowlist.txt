@@ -65,10 +65,11 @@ engines/qfn/src/core/session_save_reclaim_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/slot_give_guard_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/slot_sizing_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/sm75_series_test.cpp 1 expires:2027-06-14
-engines/qfn/src/core/spec_prob_test.cpp 11 expires:2027-06-14
+engines/qfn/src/core/spec_prob_test.cpp 14 expires:2027-06-14
 engines/qfn/src/core/take_back_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/turn_save_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/uma_cache_test.cpp 2 expires:2027-06-14
+engines/qfn/src/core/verify_method_test.cpp 5 expires:2027-06-16  # (legacy: not yet migrated; expires - then migrate it or renew the entry)
 engines/qfn/src/core/vmm_grow_ownership_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/vmm_grow_test.cpp 1 expires:2027-06-14
 engines/qfn/src/core/vram_giveway_test.cpp 1 expires:2027-06-14
@@ -120,6 +121,7 @@ engines/qfn/src/kernels/gr_parity.cpp 33 expires:2027-06-14
 engines/qfn/src/kernels/hc_persist_parity.cpp 6 expires:2027-06-14
 engines/qfn/src/kernels/iq_multi_parity.cpp 23 expires:2027-06-14
 engines/qfn/src/kernels/iq_parity.cpp 6 expires:2027-06-14
+engines/qfn/src/kernels/kernel_registry_test.cpp 5 expires:2027-06-14
 engines/qfn/src/kernels/kv_hybrid_parity.cpp 11 expires:2027-06-14
 engines/qfn/src/kernels/kv_q4_parity.cpp 18 expires:2027-06-14
 engines/qfn/src/kernels/kv_q8_parity.cpp 2 expires:2027-06-14

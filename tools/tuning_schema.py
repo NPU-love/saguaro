@@ -19,9 +19,10 @@ PLAN-p6-tuning-tomls.md's list, each carrying:
 
 This module loads a family file and reports every problem in it - the same contract as
 tools/settings_schema.py for the user settings: nothing is silently dropped, and the stop is the
-caller's (a resolver that loads these files must refuse on problems, P3/P6).  The equality of
-the values with today's compiled defaults is pinned by tools/test_tuning_tomls.py, which
-re-parses the cited C++; this module is the shape.
+caller's (a resolver that loads these files must refuse on problems, P3/P6).  The equality of the
+values with today's compiled defaults is pinned by tools/test_tuning_tomls.py, which compares
+each row with the runtime/tuning/<family>.toml row its arch names (PLAN-p6-arch-rows made those
+the compiled rows); this module is the shape.
 
 Needs Python 3.11+ (tomllib).  CPU only, no engine, no GPU:
 

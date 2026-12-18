@@ -10,6 +10,7 @@
 #include "strata/kernels/qsa_prompt_attn.hpp"
 #include "strata/core/coupled_draft.hpp"
 #include "strata/core/spec_prob.hpp"
+#include "strata/core/verify_method.hpp"   // the temperature table set_draft_sampling reads (the header it used without including)
 #include "strata/core/on_device.hpp"
 #include "strata/core/progress.hpp"
 
