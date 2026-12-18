@@ -79,8 +79,13 @@ the worktree; the test's `TempDir` resolves `$TMPDIR` itself and never touches t
   behaviour (below).
 - `ctest -R artifact_` - **2/2 passed**.
 - Clean under `-Wall -Wextra` (the `maya_warnings` target); no warnings.
-- The layering lint (`tools/lint/layering.py`, warn-only) shows **no new edge** from `runtime/artifact` (the one
-  `artifact -> runtime` edge is the engine's pre-existing `gguf_reader.hpp` -> `geometry.hpp`).
+- The layering lint (`tools/lint/layering.py`, warn-only) shows **no new edge** from `runtime/artifact` - with the
+  branch review's N2 correction: the reason is not that the lint classifies the new library and finds it clean,
+  but that it does not see it at all. Its `CPP_DIR_RULES` has no entry for `runtime/artifact/` (nor
+  `runtime/mem/`), so `cpp_layer()` returns None and those files are skipped entirely (`layering.py:268-269`).
+  The claim still holds - the one `artifact -> runtime` edge is the engine's pre-existing `gguf_reader.hpp` ->
+  `geometry.hpp`, outside the new code - but the lint's coverage gap is worth knowing: a follow-up could add a
+  `runtime/artifact/` rule.
 
 The parity test (`artifact_qfn_source_test`) is the plan's required proof - "QfnSource lists and reads the same
 bytes as the engine's current reader on a tiny fixture pack". It compiles the engine's own
