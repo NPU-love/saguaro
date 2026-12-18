@@ -106,6 +106,7 @@ class MetalSetupTests(unittest.TestCase):
         shard = self.root / "models" / "m-00001-of-00003.gguf"
         self.a.calibrate, self.a.models_dir = False, None
         with patch.object(maya, "choose_family", return_value="glm"), \
+             patch.object(maya, "os_prep_check"), \
              patch.object(maya, "choose_context", return_value=16384), \
              patch.object(maya, "choose_model", return_value=("yours", "m")), \
              patch.object(maya, "choose_draft", return_value="mtp"), \

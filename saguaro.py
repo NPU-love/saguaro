@@ -97,6 +97,7 @@ from setup import ask, fail, ok, run, say, step, warn  # noqa: E402
 from saguaro_version import RELEASE_TAG, installed_version, saguaro_version  # noqa: E402  the version text: the banner's and the
 #  dashboard's About, one function (saguaro_version); the VERSION line --bench's header and /health print (installed_version)
 import config_names as CN  # noqa: E402  the run configs' name family (saguaro-<model>.json; maya-<model>.json found too)
+import settings_schema  # noqa: E402  the user-settings schema and the old-form mapping (1.4 P6): the one line for old flags
 import data_folders as DF  # noqa: E402  the data folder beside the project: saguaro-data, else Saguaro-data, else
 #  Maya-data, else saguaro-data (the one rule; default_models_dir / models_folder, the Models page, qwen4_dayone)
 import maya_import as MI  # noqa: E402  --import-model: model files downloaded some other way, found by size + sha256
@@ -122,6 +123,9 @@ import build_stamp as BS  # noqa: E402  the engine build stamp (PLAN-build-stamp
 #  engine target is built from, compiled into it, written to build/<target>.stamp, and --update's clean-rebuild rule
 import stamp as ST  # noqa: E402  per-object freshness (PLAN-p1-bld5-freshness, SPEC BLD-5): the TU hashes, the
 #  link manifest beside an engine and verify - --update's object-by-object check on a stamp-current engine
+import os_prep as OP  # noqa: E402  OS preparation for dedicated mode (D-020, P11 item 5): the memlock limit and
+#  its limits.conf / unit-drop-in fixes (Linux), the lock-pages right and the VS clang component (D-021, Windows),
+#  the wired-memory limit (Mac) - pure verdicts, tools/test_os_prep.py's fake-OS tests
 
 WIN = S.WIN
 ME = "START-SAGUARO.bat" if WIN else "./saguaro.sh"      # how this is started, for the messages
@@ -1869,7 +1873,8 @@ def check_hip_pc(a, installed=False, text_only=True, family: str = "glm", gguf: 
                  f"install AMD's ROCm SDK into Saguaro's .venv: {cmdline(rocm_pip(g['arch'] for g in chosen))} - or set "
                  "ROCM_PATH to the root of a ROCm 7 for Windows")
         hipcc = next((p for p in (bindir / "hipcc.exe", root / "bin" / "hipcc.exe") if p.exists()), None)
-        if hipcc is not None and tool_version(str(hipcc)) < (7, 0):
+        hv = tool_version(str(hipcc)) if hipcc is not None else None
+        if hv is not None and hv < (7, 0):
             fail("Saguaro's HIP port requires ROCm 7 or newer")
     else:
         root = Path(os.environ.get("ROCM_PATH") or "/opt/rocm")
@@ -1887,7 +1892,8 @@ def check_hip_pc(a, installed=False, text_only=True, family: str = "glm", gguf: 
                 or not any(list((root / d).glob("libhipblas.so*"))
                            for d in ("lib", "lib64", *(q.relative_to(root) for q in (root / "lib").glob("*-linux-gnu"))))):
             fail("ROCm's HIP compiler and hipBLAS are required", "install ROCm 7, or set ROCM_PATH to its root")
-        if tool_version(str(root / "bin/hipcc")) < (7, 0):
+        hv = tool_version(str(root / "bin/hipcc"))
+        if hv < (7, 0):
             if os.environ.get("SAGUARO_HIP_ALLOW_ROCM6") != "1":
                 fail("Saguaro's HIP port requires ROCm 7 or newer",
                      "or set SAGUARO_HIP_ALLOW_ROCM6=1 to try a ROCm 6.x (untested, e.g. a distribution's packages)")
@@ -1902,7 +1908,8 @@ def check_hip_pc(a, installed=False, text_only=True, family: str = "glm", gguf: 
     split = f"{len(chosen)} GPUs (layer split)" if len(chosen) > 1 else "one GPU"
     ok(f"using {' + '.join(gpu_label(g) for g in chosen)}; HIP, {split}" +
        (", text only" if text_only else ""))
-    ok(f"ROCm: {root}; CPU: {cpu} ({'AVX-512' if avx512 else 'AVX2' if avx2 else 'no AVX2'})")
+    ok(f"ROCm: {root}" + (f", hipcc {hv[0]}.{hv[1]}" if hv else "") +
+       f"; CPU: {cpu} ({'AVX-512' if avx512 else 'AVX2' if avx2 else 'no AVX2'})")
     ok(f"RAM: {total:.0f} GB, {avail:.0f} GB available now")
     if any(hip_unified_memory(g) for g in chosen) and WIN:
         # Windows gives the APU's GPU a fixed carve-out, which it does not count as RAM: the engine sizes the pool
@@ -2205,9 +2212,11 @@ def find_nvcc(archs, given=None) -> tuple:
 
 
 def nvcc_candidates() -> list:
-    """Every place a CUDA toolkit's nvcc may be (some do not exist): PATH, CUDA_PATH, the default install folders."""
+    """Every place a CUDA toolkit's nvcc may be (some do not exist): PATH, CUDA_PATH, CUDA_HOME (the two env names
+    toolkits and installers set, either may point at a root without the other), the default install folders."""
     exe = "nvcc.exe" if WIN else "nvcc"
-    cands = [shutil.which("nvcc"), os.environ.get("CUDA_PATH") and str(Path(os.environ["CUDA_PATH"]) / "bin" / exe)]
+    cands = [shutil.which("nvcc"), os.environ.get("CUDA_PATH") and str(Path(os.environ["CUDA_PATH"]) / "bin" / exe),
+             os.environ.get("CUDA_HOME") and str(Path(os.environ["CUDA_HOME"]) / "bin" / exe)]
     if WIN:
         base = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA GPU Computing Toolkit" / "CUDA"
         return cands + [str(p / "bin" / exe) for p in sorted(base.glob("v*"))]
@@ -2236,6 +2245,20 @@ def toolkit_hint(archs) -> str:
         return "NVIDIA's cuda-toolkit-12-8 (or newer) package: https://developer.nvidia.com/cuda-downloads"
     return ("Ubuntu 24.04: sudo apt-get install -y nvidia-cuda-toolkit (CUDA 12.0), or NVIDIA's packages: "
             "https://developer.nvidia.com/cuda-downloads")
+
+
+def mixed_toolchain_note(archs) -> str | None:
+    """The line for a card set that mixes the two CUDA toolchain classes (D-014: two toolchains, the oldest card
+    decides): cards older than the CUDA 13 cut (sm below 75 - Pascal and Volta) beside newer ones.  The box needs
+    both toolchains - the 12.x one for the older cards (CUDA 13 cannot build for them) and the current one for the
+    newer - so the setup says so and names what it does with them: the newest CUDA 12.x found builds both classes
+    (nvcc_range's window for the set); with only a 13.x installed, the check's own problems line stops before any
+    build.  None when the set is one class."""
+    if not archs or min(archs) >= 75 or max(archs) < 75:
+        return None
+    return (f"mixed card set: the older cards (sm_{min(archs)}) need a CUDA 12.x toolkit - CUDA 13 dropped Pascal "
+            f"and Volta - and the newer ones (sm_{max(archs)}) run on the current one; the build uses the newest "
+            f"CUDA 12.x installed, which compiles both classes (the oldest card decides, D-014)")
 
 
 def cuda_arch_refusal(archs, nv_version) -> str | None:
@@ -2642,6 +2665,11 @@ def check_pc(a, family: str = "glm", gguf: bool = False, ds4_quant: str = "exl3"
                                                 "used, or pass one with --nvcc)"))
     else:
         ok(f"CUDA toolkit {nv[0]}.{nv[1]}: {nvcc}")
+    # (P11 item 3 / D-014: a box whose cards span both toolchain classes needs both - said here, before any build,
+    #  with what the setup does about it; the problems lines above already stop a box that cannot build at all)
+    mixed = mixed_toolchain_note(archs)
+    if mixed:
+        warn(mixed)
 
     drv = min(S.driver_major(g) for g in chosen)
     need_drv = 580 if nv and nv >= (13, 0) else 525
@@ -3042,6 +3070,16 @@ def setup_family(cfg: dict) -> str:
     its model is QFN's quant now, migrate_cyber_frost rewrites the config); ERNIE's config reads "ernie" (its server
     family stays "deepseek" - one engine, its card and files are not DeepSeek's)."""
     return "ernie" if Q.ernie_key(cfg) else "qwen4" if Q.qwen4_key(cfg) else config_family(cfg)
+
+
+def setup_prev_for(a, family: str, prev: dict) -> dict:
+    """The config of the setup before for `family`: `prev` when it is that family's, else the most recent config of
+    that family on this backend, else {} - the family's steps and the OS preparation's mode reading (os_prep_mode
+    takes the RAM budget from there) read the family being set up's answers, not whichever config was most recent."""
+    if setup_family(prev) == family:
+        return prev
+    return next((c for c in map(read_json, configs()) if setup_family(c) == family and
+                 c.get("backend", "cuda") == a.backend), {})
 
 
 # the models whose engine answers several requests at once (--parallel): GLM-5.3-Flash's, DeepSeek-V4.1-Flash's
@@ -8811,9 +8849,9 @@ def _set_up(a, prev: dict) -> Path | None:
     if intel and (family != "ik2" or ik2_small(a)):   # (the v1.1.90 Intel preview: Inkling 2 Mini only)
         fail(INTEL_MODELS_ONLY, "other models: an NVIDIA or AMD GPU (--backend cuda / --backend hip)")
     check_parallel(a, family)
-    if setup_family(prev) != family:
-        prev = next((c for c in map(read_json, configs()) if setup_family(c) == family and
-                     c.get("backend", "cuda") == a.backend), {})
+    prev = setup_prev_for(a, family, prev)
+    os_prep_check(a, prev)                        # (D-020: the OS prepares for dedicated mode before anything is
+                                                  #  built - the memlock / lock-pages / wired-limit room, or stop)
     if family == "deepseek":
         return set_up_ds4(a, prev)
     if family == "ernie":                              # (ERNIE-5.5-Flash on the same saguaro-ds4: its own steps)
@@ -11949,6 +11987,45 @@ def memlock_tier_warn(planned_gib) -> None:
          "(fewer experts close, slow answers). Raise it: systemd - LimitMEMLOCK=infinity in the unit's [Service] "
          "section, then systemctl daemon-reload and restart the service; a login shell - a "
          '"<user> - memlock unlimited" line in /etc/security/limits.conf, then log out and in')
+
+
+OS_PREP_NEED_GIB = OP.MIN_PIN_GIB   # (D-020: the OS preparation checks judge the OS's room to pin against the
+                                    #  smallest tier every plan must clear - qfn_fit's 8 GiB floor; the plan's own
+                                    #  tier stays memlock_tier_warn's, which knows its size)
+
+
+def os_prep_mode(a, prev: dict) -> str:
+    """Dedicated or shared for the OS preparation checks (D-020), by the RAM budget's rule (tools/ram_budget.py):
+    a config or the command line that picked a RAM budget is the shared mode; nothing picked - a big-RAM box,
+    never asked - runs dedicated, all of it pinned."""
+    if getattr(a, "ram_budget_gib", None) is not None:
+        return "shared"
+    if (prev.get("installer") or {}).get("ram_budget_gib") is not None:
+        return "shared"
+    return "dedicated"
+
+
+def os_prep_check(a, prev: dict, stop: bool = True) -> None:
+    """The OS preparation checks (tools/os_prep.py, D-020 + D-021) for this install: the OS's state read, judged
+    against the smallest pinned tier every plan must clear (OS_PREP_NEED_GIB) in the install's mode
+    (os_prep_mode), and said with the exact fix - the limits.conf line or the unit drop-in, the lock-pages right,
+    the VS clang component, the wired-memory limit.  A dedicated install with too little room to pin stops here
+    when `stop` (the start would not keep the pin - D-020: no silent fallback from a promise the box did not
+    keep); --check (stop=False) reports the same verdicts and goes on."""
+    mode = os_prep_mode(a, prev)
+    status, lines = OP.os_prep_status(mode, need_gib=OS_PREP_NEED_GIB)
+    if not lines:
+        return
+    if status == "refuse":
+        if not stop:
+            status = "warn"                       # (--check: the report says it; the run does not stop)
+        else:
+            for line in lines[:-1]:
+                say(f"  [X]  {line}")
+            fail(lines[-1])
+            return
+    for line in lines:
+        (warn if status == "warn" else ok)(line)
 
 
 def qfn_cpu_info() -> dict:
@@ -15986,6 +16063,10 @@ def main() -> int:
         say("Starting through ./saguaro.sh, which runs Saguaro with its own Python environment (.venv) ...")
         sys.stdout.flush()
         os.execve("/bin/sh", ["/bin/sh", str(HERE / "saguaro.sh"), *sys.argv[1:]], dict(os.environ, SAGUARO_SH="1"))
+    # (1.4 P6: an old flag still works - the one line names the settings key that replaces it
+    #  (config/settings.toml, docs/SETTINGS.md); the config's own keys get their line from the server)
+    if note := settings_schema.deprecation_note(sys.argv, None):
+        say(note)
     if len(a.config_paths) > 1 and not a.update:
         warn(f"--config repeats only with --update (the configs a supervisor names); this run uses the first: "
              f"{a.config_paths[0]}")                        # (L6: without --update the old single --config took the
@@ -16161,6 +16242,9 @@ def main() -> int:
             say(f"{ERNIE} {ERNIE_QUANTS[quant]} - about {ERNIE_MEMORY_GB[quant]:.0f} GB of VRAM + RAM hold it "
                 f"(this PC: {have:.0f} GB); a {rec} token context (its largest is 128K for now), the experts that do "
                 "not fit in VRAM read from RAM and the SSD (more RAM is faster)")
+        os_prep_check(a, setup_prev_for(a, fam, prev), stop=False)   # (D-020: the OS preparation verdicts --check
+                                                  #  reports too - the fix is said, the run goes on, nothing is
+                                                  #  changed; the mode reads the checked family's own config)
         if fam == "glm" and a.backend != "metal":
             for line in glm_fit_lines(pc["gpus"]):
                 say(line)

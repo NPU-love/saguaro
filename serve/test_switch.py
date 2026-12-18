@@ -32,7 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve import models as models_mod  # noqa: E402  (LAST_GOOD: the note a successful mock start records)
 from serve.server import LoadState, serve_loading  # noqa: E402
 from serve.test_dashboard import PAGE_STUBS, ROOT  # noqa: E402  (the Node stubs for the page's modules)
-from serve.test_starting import WRAPPER, free_port, req  # noqa: E402  (the mock-engine child wrapper)
+from serve.test_starting import LOADING, WRAPPER, free_port, req  # noqa: E402  (the mock-engine child wrapper;
+#  LOADING: the loading gate's one ERR-7 envelope of serve/errors.py, pinned here too - the review's F1)
 
 
 class StartingSwitch(unittest.TestCase):
@@ -67,7 +68,7 @@ class StartingSwitch(unittest.TestCase):
     def test_without_a_switch_the_listing_still_says_the_model_is_loading(self):
         self.open()
         s, hd, b = req(self.base, "GET", "/v1/models")
-        self.assertEqual((s, hd.get("Retry-After"), json.loads(b)), (503, "5", {"error": "the model is loading"}))
+        self.assertEqual((s, hd.get("Retry-After"), json.loads(b)), (503, "5", LOADING))
 
     def test_the_listing_respects_the_api_key_as_the_engine_routes_do(self):
         self.open(switching=True, api_key="sag-key")
@@ -81,20 +82,21 @@ class StartingSwitch(unittest.TestCase):
             t0 = time.time()
             s, hd, b = req(self.base, "POST", path, {"model": "anything", "messages": []})
             j = json.loads(b)
-            self.assertEqual((path, s, hd.get("Retry-After"), j["loading"]), (path, 503, "5", "glm-5.3-flash"))
+            self.assertEqual((path, s, hd.get("Retry-After"), j["error"]["loading"]),
+                             (path, 503, "5", "glm-5.3-flash"))
             self.assertIn("loading model glm-5.3-flash", j["error"]["message"])
             self.assertLess(time.time() - t0, 2)                       # (answered at once: requests may not queue)
 
     def test_a_plain_start_keeps_the_bare_loading_error_on_the_chat_routes(self):
         self.open()
         s, _, b = req(self.base, "POST", "/v1/chat/completions", {"model": "Switch Fake 9B", "messages": []})
-        self.assertEqual((s, json.loads(b)), (503, {"error": "the model is loading"}))
+        self.assertEqual((s, json.loads(b)), (503, LOADING))
 
     def test_the_page_and_the_other_routes_are_unchanged(self):
         self.open(switching=True)
         self.assertEqual(req(self.base, "GET", "/")[0], 200)            # (the page, on the port, as ever)
         self.assertEqual(req(self.base, "GET", "/metrics")[0], 503)     # (not a switch-listing route: as before)
-        self.assertEqual(json.loads(req(self.base, "GET", "/metrics")[2]), {"error": "the model is loading"})
+        self.assertEqual(json.loads(req(self.base, "GET", "/metrics")[2]), LOADING)
 
 
 class SwitchStart(unittest.TestCase):
@@ -153,7 +155,7 @@ class SwitchStart(unittest.TestCase):
                          (200, "Switch Fake 9B", "loading"))
         s, hd, b = req(base, "POST", "/v1/chat/completions",
                        {"model": "Switch Fake 9B", "messages": [{"role": "user", "content": "hi"}]})
-        self.assertEqual((s, hd.get("Retry-After"), json.loads(b)["loading"]),
+        self.assertEqual((s, hd.get("Retry-After"), json.loads(b)["error"]["loading"]),
                          (503, "5", "Switch Fake 9B"))            # (the chat API answers, and says what it waits for)
         self.wait_health(base, lambda c, b: c == 200)             # (the hand-over on the same port)
         s, _, b = req(base, "GET", "/v1/models")

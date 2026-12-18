@@ -560,3 +560,139 @@ class MapWhileLent(unittest.TestCase):
         self.assertEqual(p["weights"] + p["kv"] + p["pool"] + p["act"], 13634 * G)   # the engine as NVML lists it
         self.assertEqual(p["vision"], 1196 * G)
         self.assertLessEqual(sum(p.values()), 15360 * G)
+
+
+class ProductionWiring(unittest.TestCase):
+    """The seam __init__ actually starts (the p5-engine-client review's F1): the LendProtocol and
+    VramLinesFollowTheCards stubs above build the _VlenLines wrapping by hand; these drive the real wiring -
+    the real QfnEngine.__init__ over a fake line engine (the real text handshake up to READY, the real reader
+    thread started through the self._pump seam) - and its VLENT answers, the ERR answering one, and the VRAM
+    dev= lines (the start-up capture and the periodic follow) are diverted exactly as production diverts them:
+    never into a request's line stream."""
+
+    G = 1 << 20
+
+    class LineProc:
+        """A fake engine's process: the scripted lines on its stdout, then it answers what its stdin is written
+        (VLEND -> the VLENT line, VRECLAIM -> the VRECLAIMED line; `answers` overrides), until the test ends it
+        (EOF then, as a real engine's output closes).  The scripted lines and the answers are one stream: the
+        handshake reads up to READY, the reader takes the rest - one reader at a time, as in production."""
+
+        def __init__(self, lines, answers=None):
+            import queue
+            self.scripted = list(lines)
+            self.answers = answers if answers is not None else {
+                "VLEND": ["VLENT free_mib=1700 cache_mib=11008\n"],
+                "VRECLAIM": ["VRECLAIMED cache_mib=12544\n"]}
+            self.commands: queue.Queue = queue.Queue()
+            self.pid, self.returncode = 999999999, None
+            self._end = threading.Event()
+            outer = self
+
+            class In:
+                def __init__(self):
+                    self.written, self.buf = "", ""
+
+                def write(self, text):
+                    self.written += text
+                    self.buf += text
+                    while "\n" in self.buf:
+                        line, _, self.buf = self.buf.partition("\n")
+                        if line.strip():
+                            outer.commands.put(line.strip())
+
+                def flush(self):
+                    pass
+
+                def close(self):
+                    pass
+
+            self.stdin = In()
+
+            def out():
+                yield from self.scripted
+                while not self._end.is_set():
+                    try:
+                        cmd = self.commands.get(timeout=0.05)
+                    except queue.Empty:
+                        continue
+                    for answer in self.answers.get(cmd.split()[0], ()):
+                        yield answer
+
+            self.stdout = out()
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+        def ended(self):
+            self._end.set()
+
+    def engine(self, lines, answers=None):
+        """The real QfnEngine over the fake process: the real __init__ - the handshake up to READY, then the
+        reader thread through the _pump seam - with the start bounded so a failure cannot hang the suite."""
+        import io
+        import unittest.mock as mock
+        from serve import qfn_engine as QE
+        from serve.server import _qfn_engine_class
+
+        proc = self.LineProc(lines, answers)
+        with mock.patch.object(QE, "popen", return_value=proc), \
+                mock.patch.object(QE, "end_leftover_engines"), \
+                mock.patch.object(QE, "ENGINE_READY_S", 30.0), \
+                mock.patch.dict("os.environ", {"SAGUARO_KEEP_LEFTOVERS": "1"}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            eng = _qfn_engine_class()("fake/saguaro-qfn", ["--max-context", "4096"])
+        self.addCleanup(lambda: eng.pump.join(timeout=5) if eng.pump is not None else None)
+        self.addCleanup(proc.ended)                    # (LIFO: the end first, so the join has something to reach)
+        return eng, proc
+
+    def vram(self, kv, pool):
+        return (f"VRAM dev=0 pci=0000:01:00.0 total={15360 * self.G} free={100 * self.G} weights={4000 * self.G} "
+                f"kv={kv * self.G} kv_ram=0 act={200 * self.G} drafter=0 window=0 pool={pool * self.G} tail=0 "
+                f"borrow=0 vision=0 slots=1231 ctx=32768 layers=0-45\n")
+
+    def test_a_lend_answer_reaches_the_lend_and_no_request(self):
+        eng, proc = self.engine(["INFO vision_lend=1\n", "READY 4096 stop\n"])
+        self.assertEqual(eng.info.get("vision_lend"), 1)               # (the handshake's INFO fact)
+        out = eng.vision_lend(1536, timeout=10.0)
+        self.assertEqual(out, {"free_mib": 1700, "cache_mib": 11008})
+        self.assertIn("VLEND 1536", proc.stdin.written)
+        self.assertEqual(eng.lines.qsize(), 0)                         # the answer never reached a request's lines
+        out = eng.vision_reclaim(timeout=10.0)
+        self.assertEqual(out, {"cache_mib": 12544})
+        self.assertIn("VRECLAIM", proc.stdin.written)
+        self.assertEqual(eng.lines.qsize(), 0)
+
+    def test_an_err_vlend_is_the_command_s_own_refusal(self):
+        # (the review's F1(a): an ERR VLEND: answer is the lend command's own refusal, diverted to the lend queue -
+        # on the raw control queue it would raise engine_refusal against an in-flight request)
+        eng, proc = self.engine(["READY 4096 stop\n"],
+                                answers={"VLEND": ["ERR VLEND: no room on the card\n"]})
+        with self.assertRaises(ValueError):
+            eng.vision_lend(1536, timeout=10.0)
+        self.assertEqual(eng.lines.qsize(), 0)                         # the refusal never reached a request's lines
+
+    def test_the_start_up_vram_lines_become_the_monitor_s_map(self):
+        eng, proc = self.engine([self.vram(1000, 9000), "INFO vision_lend=1\n", "READY 4096 stop\n"])
+        self.assertEqual(len(eng.vram), 1)                             # (the handshake read it: the capture is done)
+        self.assertEqual(eng.vram[0]["dev"], 0)
+        self.assertEqual(eng.vram[0]["kv"], 1000 * self.G)
+        self.assertEqual(eng.vram[0].get("act_own"), 1)                # (the base's _ready_pump gave it these)
+        self.assertIsNotNone(eng.vram[0].get("at"))
+        self.assertEqual(eng.lines.qsize(), 0)
+
+    def test_a_periodic_vram_line_follows_the_cards(self):
+        eng, proc = self.engine([self.vram(1000, 9000), "READY 4096 stop\n", self.vram(1500, 8500)])
+        end = time.monotonic() + 10.0
+        while time.monotonic() < end and eng.vram[0].get("kv") != 1500 * self.G:
+            time.sleep(0.01)
+        self.assertEqual(eng.vram[0]["kv"], 1500 * self.G)             # the card's split moved: the follow answered
+        self.assertEqual(eng.vram[0]["pool"], 8500 * self.G)
+        self.assertIsNotNone(eng.vram[0].get("at"))
+        self.assertEqual(eng.lines.qsize(), 0)                         # (no request ever saw the VRAM line)

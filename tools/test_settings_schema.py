@@ -1,16 +1,22 @@
-"""tools/test_settings_schema.py - config/settings.toml and its validator (PLAN-p2a items 1-2; SPEC CFG-1).
+"""tools/test_settings_schema.py - config/settings.toml and its validator (PLAN-p2a items 1-2; SPEC CFG-1;
+PLAN-p6-settings-complete: the complete file).
 
-  * the schema: every key P3-P5 needs is seeded (memory_mode, ram_cap_mib, vram_cap_mib,
-    full_context_conversations, turbo, ignore_machine_profile), each with its type, default, range, the
-    rule id it serves and a one-line doc; the defaults keep 1.3.10 behaviour (shared, no caps,
-    every conversation guaranteed, Turbo off, profiles honoured); the env marker is false for every key -
-    a new setting goes to the schema, never to env (item 3's ban);
+  * the schema: COMPLETE (1.4 P6 item 1) - every user-facing knob the server and the setup take today
+    has its key (COMPLETE_KEYS, the plan's enumeration), the p2a seeds among them; each with its type,
+    default, range, the rule id it serves and a one-line doc, and the old flag / config key it replaces
+    (`replaces`); the defaults keep 1.3.10 behaviour (shared, no caps, every conversation guaranteed,
+    Turbo off, profiles honoured); the env marker is false for every key - a new setting goes to the
+    schema, never to env (item 3's ban);
   * the validator: unknown keys (at any depth), type errors, range errors and value errors, each
     reported with the key's path and the rule id; no key silently dropped - validate() reports every key
     it cannot accept and resolve() refuses; validate_config reads a model config's "settings" block.
     The withdrawn keys (REMOVED_KEYS - force_config, Ken 12-17 p3-force UPDATE 1, D-041) are the one
     exception: neither reported nor checked, dropped by resolve() - an old config naming one is
     otherwise ignored (UPDATE 1 item 5);
+  * the complete file's additions (1.4 P6): `replaces` (the old flag / config key a key replaces), `free`
+    tables (the user's own subtables - mcp_servers), union types (a value of any one scalar type), a
+    table's field without a default (an absent field stays absent); a top-level leaf still always carries
+    its default;
   * the CLI: a config with a bad settings block exits 1 naming the key and the rule, a good one 0.
 
 CPU only, no engine, no GPU: python -m unittest tools.test_settings_schema -v
@@ -35,17 +41,78 @@ from serve import turbo_live  # noqa: E402  the schema's turbo range pins today'
 
 RULE_ID = re.compile(r"^[A-Z]+-[0-9A-Za-z]+$")
 
-EXPECTED_DEFAULTS = {
-    "full_context_conversations": "parallel",
-    "ignore_machine_profile": False,
-    "memory_mode": "shared",
-    "oom_priority": "neutral",
-    "ram_cap_mib": 0,
-    "turbo": {"available": False, "level": {"drop": 0, "skip": "off"}},
-    "vram_cap_mib": [],
-}
+# The p2a seeds (the keys P3-P5 needed) - still all here, still at their 1.3.10-behaviour defaults,
+# oom_priority among them (p3-foreign-pressure item B); force_config is withdrawn (REMOVED_KEYS, D-041).
 SEED_KEYS = {"memory_mode", "oom_priority", "ram_cap_mib", "vram_cap_mib",
              "full_context_conversations", "turbo", "ignore_machine_profile"}
+# The complete file (1.4 P6 item 1): every user-facing knob the server and the setup take today - the
+# CLI flags of serve/server.py and saguaro.py, the config JSON keys - has its key (the plan's list; the
+# exclusions - actions, test/internal flags, the build toolchain, the install inputs, the env mechanism,
+# the install descriptors, the QFN engine's own keys, the Turbo toggle's record, the MCP server
+# descriptors' fields - are reasoned in config/settings.toml's header and REPORT-p6-settings-complete;
+# the gaps the CFG-7 completeness scan found - mcp, mtp, user_args, vram_elastic - and the exclusions
+# they reasoned are in PLAN-p6-cfg7-completeness's REPORT and tools/test_cfg7_completeness.py).
+COMPLETE_KEYS = {"aliases", "allow", "api_key", "backend", "cors_origins", "drafter", "drafting",
+                 "exit_on_fail", "fit_max_tokens", "full_context_conversations", "gpus",
+                 "host", "idle_unload_s", "ignore_machine_profile", "layer_split", "live_prices",
+                 "load_by_name", "loop_guard", "max_context", "mcp", "mcp_servers", "memory_mode",
+                 "mmap_experts", "model_management", "mtp", "oom_priority", "open_browser", "parallel",
+                 "pin_model", "port",
+                 "priority", "priority_idle_s", "ram_budget_gib", "ram_cap_mib", "rank_ceiling",
+                 "reasoning_effort",
+                 "sampling", "session_saves", "slot_save_path", "thinking_budget", "tokenizer", "turbo",
+                 "turn_log", "user_args", "vision", "vram_cap_mib", "vram_elastic", "vram_reserve_mib"}
+
+EXPECTED_DEFAULTS = {
+    "aliases": [],
+    "allow": [],
+    "api_key": "",
+    "backend": "cuda",
+    "cors_origins": [],
+    "drafter": "mtp",
+    "drafting": "auto",
+    "exit_on_fail": False,
+    "fit_max_tokens": False,
+    "full_context_conversations": "parallel",
+    "gpus": [0],
+    "host": "127.0.0.1",
+    "idle_unload_s": 0,
+    "ignore_machine_profile": False,
+    "layer_split": "auto",
+    "live_prices": False,
+    "load_by_name": False,
+    "loop_guard": True,
+    "max_context": 32768,
+    "mcp": {},
+    "mcp_servers": {},
+    "memory_mode": "shared",
+    "mmap_experts": "auto",
+    "model_management": True,
+    "mtp": True,
+    "oom_priority": "neutral",
+    "open_browser": True,
+    "parallel": 1,
+    "pin_model": False,
+    "port": 8080,
+    "priority": "normal",
+    "priority_idle_s": 5,
+    "ram_budget_gib": "auto",
+    "ram_cap_mib": 0,
+    "rank_ceiling": 5,
+    "reasoning_effort": "auto",
+    "sampling": {},
+    "session_saves": "on",
+    "slot_save_path": "",
+    "thinking_budget": "model",
+    "tokenizer": "",
+    "turbo": {"available": False, "level": {"drop": 0, "skip": "off"}},
+    "turn_log": False,
+    "user_args": [],
+    "vision": {},
+    "vram_cap_mib": [],
+    "vram_elastic": False,
+    "vram_reserve_mib": "auto",
+}
 
 
 def _scratch_root():
@@ -71,7 +138,13 @@ class SchemaFile(unittest.TestCase):
         self.assertTrue(SS.SCHEMA_PATH.is_file())
 
     def test_every_seed_key_is_there(self):
-        self.assertEqual(set(self.schema), SEED_KEYS)
+        # (the p2a seeds, kept: the keys P3-P5 need are all still seeded)
+        self.assertTrue(SEED_KEYS <= set(self.schema), f"missing seeds: {SEED_KEYS - set(self.schema)}")
+
+    def test_the_file_is_complete(self):
+        # (1.4 P6 item 1: every user-facing knob the server and the setup take today has its key - the
+        # plan's enumeration; a knob without a key, or a key dropped, fails here)
+        self.assertEqual(set(self.schema), COMPLETE_KEYS)
 
     def test_turbo_is_the_models_table(self):
         turbo = self.schema["turbo"]
@@ -81,13 +154,24 @@ class SchemaFile(unittest.TestCase):
 
     def test_every_entry_carries_its_fields(self):
         for path, entry in _walk(self.schema):
-            self.assertIn(entry["type"], SS.TYPES, path)
+            t = entry["type"]
+            if isinstance(t, list):
+                self.assertTrue(t, path)
+                for member in t:
+                    self.assertIn(member, SS.SCALARS, path)
+            else:
+                self.assertIn(t, SS.TYPES, path)
             self.assertTrue(entry["rule"].strip(), path)
             self.assertTrue(entry["doc"].strip(), path)
             self.assertNotIn("\n", entry["doc"], path)
             self.assertIsInstance(entry["env"], bool, path)
-            if entry["type"] != "table":
+            if "." not in path and t != "table":
+                # (a top-level leaf always resolves: the p2a pin.  A table's field may stay absent -
+                # sampling's fields, vision's files: an absent field stays absent, step 1's addition)
                 self.assertIn("default", entry, path)
+            for old in entry.get("replaces") or []:
+                self.assertIsInstance(old, str, path)
+                self.assertTrue(old.strip(), path)
 
     def test_the_rule_ids_are_spec_rules(self):
         for path, entry in _walk(self.schema):
@@ -146,6 +230,91 @@ class SchemaSelfCheck(unittest.TestCase):
         self.assertIn("min", self._refused(
             'schema = 1\n[settings.x]\ntype = "int"\nrule = "CTX-1"\ndoc = "d"\ndefault = 0\n'
             "min = 5\nmax = 1\n", "inverted"))
+
+
+class CompleteFileFields(unittest.TestCase):
+    """The entry additions 1.4 P6's complete file needs (PLAN-p6-settings-complete): `replaces`, `free`
+    tables, union types, a table field's optional default - each accepted when well formed, refused when
+    not.  Built on scratch schema files, not the real one."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="settings-schema-p6-", dir=_scratch_root()))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _refused(self, body):
+        p = self.dir / "schema.toml"
+        p.write_text("schema = 1\n" + body, encoding="utf-8")
+        with self.assertRaises(ValueError) as cm:
+            SS.load_schema(p)
+        return str(cm.exception)
+
+    def _load(self, body):
+        p = self.dir / "schema.toml"
+        p.write_text("schema = 1\n" + body, encoding="utf-8")
+        return SS.load_schema(p)
+
+    def test_replaces_is_a_list_of_old_forms(self):
+        schema = self._load('[settings.x]\ntype = "int"\nrule = "CTX-3"\ndoc = "d"\ndefault = 0\n'
+                            'replaces = ["--x", "x"]\n')
+        self.assertEqual(schema["x"]["replaces"], ["--x", "x"])
+        for bad in ('replaces = "--x"\n', "replaces = []\n", 'replaces = ["", "x"]\n', "replaces = [1]\n"):
+            self.assertIn("replaces", self._refused(
+                '[settings.x]\ntype = "int"\nrule = "CTX-3"\ndoc = "d"\ndefault = 0\n' + bad), bad)
+
+    def test_a_free_table_takes_the_users_own_subtables(self):
+        schema = self._load('[settings.mcp]\ntype = "table"\nrule = "CFG-1"\ndoc = "d"\nfree = true\n')
+        self.assertTrue(schema["mcp"]["free"])
+        self.assertEqual(schema["mcp"]["fields"], {})
+        # (any server name, Claude Desktop's shape: accepted as it is, never unknown; resolve keeps it)
+        self.assertEqual(SS.validate({"mcp": {"anything": {"command": "x"}, "url": "y"}}, schema), [])
+        self.assertEqual(SS.resolve({"mcp": {"a": {"command": "x"}}}, schema)["mcp"], {"a": {"command": "x"}})
+        self.assertEqual(SS.resolve({}, schema)["mcp"], {})
+        self.assertEqual(SS.validate({"mcp": "no"}, schema)[0].kind, "type")
+
+    def test_free_belongs_to_a_table_and_takes_no_entries(self):
+        self.assertIn("free", self._refused(
+            '[settings.x]\ntype = "int"\nrule = "CTX-3"\ndoc = "d"\ndefault = 0\nfree = true\n'))
+        self.assertIn("free", self._refused(
+            '[settings.t]\ntype = "table"\nrule = "CTX-1"\ndoc = "d"\nfree = true\n'
+            '[settings.t.x]\ntype = "bool"\nrule = "CTX-1"\ndoc = "d"\ndefault = false\n'))
+        self.assertIn("free", self._refused(
+            '[settings.t]\ntype = "table"\nrule = "CTX-1"\ndoc = "d"\nfree = "yes"\n'))
+
+    def test_a_union_type_takes_any_of_its_scalars(self):
+        schema = self._load('[settings.x]\ntype = ["int", "string"]\nrule = "CFG-1"\ndoc = "d"\n'
+                            'default = "auto"\nmin = 1\nmax = 100\n')
+        self.assertEqual(SS.validate({"x": 50}, schema), [])
+        self.assertEqual(SS.validate({"x": "high"}, schema), [])
+        self.assertEqual(SS.validate({"x": 1}, schema), [])
+        self.assertEqual(SS.validate({"x": 100}, schema), [])
+        problems = SS.validate({"x": 200}, schema)
+        self.assertEqual([(p.key, p.kind) for p in problems], [("x", "type")])
+        self.assertIn("int in [1, 100]", str(problems[0]))
+        self.assertEqual(SS.validate({"x": True}, schema)[0].kind, "type")   # (a bool is no int here)
+        self.assertEqual(SS.validate({"x": 1.5}, schema)[0].kind, "type")    # (nor a float)
+        self.assertEqual(SS.resolve({"x": "high"}, schema)["x"], "high")
+
+    def test_a_malformed_union_is_refused(self):
+        head = '[settings.x]\nrule = "CTX-1"\ndoc = "d"\n'
+        for bad in ('type = ["table"]\n', "type = []\n", 'type = ["int", "int"]\n', 'type = ["nope"]\n',
+                    'type = ["bool", "string"]\nmin = 1\ndefault = "x"\n',      # min belongs to a numeric member
+                    'type = ["int", "float"]\nchoices = ["a"]\ndefault = 1\n'):  # choices belong to a string
+            self.assertTrue(self._refused(head + bad), bad)
+
+    def test_a_tables_field_may_stay_absent(self):
+        # (sampling's fields, vision's files: an absent field stays absent - the caller's own default)
+        schema = self._load('[settings.t]\ntype = "table"\nrule = "CTX-1"\ndoc = "d"\n'
+                            '[settings.t.x]\ntype = "float"\nrule = "CTX-1"\ndoc = "d"\nmin = 0\n')
+        self.assertNotIn("default", schema["t"]["fields"]["x"])
+        self.assertEqual(SS.validate({"t": {}}, schema), [])
+        self.assertEqual(SS.validate({"t": {"x": -1}}, schema)[0].kind, "range")
+        self.assertEqual(SS.resolve({"t": {"x": 1.5}}, schema)["t"], {"x": 1.5})
+        self.assertEqual(SS.resolve({}, schema)["t"], {})
+
+    def test_a_top_level_leaf_still_carries_its_default(self):
+        # (the p2a pin, kept: an absent user setting resolves to a value)
+        self.assertIn("default", self._refused(
+            '[settings.x]\ntype = "int"\nrule = "CTX-1"\ndoc = "d"\n'))
 
 
 class Validate(unittest.TestCase):

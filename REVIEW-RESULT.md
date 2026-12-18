@@ -1,210 +1,155 @@
-VERDICT: MERGE-WITH-NITS
+# REVIEW-RESULT - int-p5b (P5 merge: engine client, ranks, legacy driver, wire-3 paused/resumed onto int-14c)
 
-# REVIEW-RESULT - int-p3d (P3 wave D integration: pause-engine + mem-thread-pregrow onto int-p3c)
+MERGE
 
-Read-only review of `git diff de328141d30e6fe4bd98ced403a13802562dfa59..HEAD` (13 files, +2668/-247)
-against PLAN-int-p3d.md and REPORT-int-p3d.md. First-parent chain verified: base `de328141` (int-p3c)
--> pause merge `7c045390c2` (tip `5b194aeeb2`) -> nit folds `24047fae9f` (M1), `39e262f943` (L1),
-`930f83fa1c` (N1) -> pregrow merge `404edc015d` (tip `be862213df`) -> nit fold `75b8fef0ef` (I7) ->
-report commit `734af32f4f`. Every commit the report cites exists. No attribution trailers
-(Co-Authored-By / Claude-Session / Assisted-by) anywhere in the range (verified over all commits, not
-just the first-parent chain). Working tree clean at review time.
+Read-only review of `git diff 3e8b7b5176960ff6710d7672a40cd6d36ea4d447..HEAD` (base int-14c, tip
+`b70a4af776`; 35 files, +4601/-271) against PLAN-int-p5b.md and REPORT-int-p5b.md. Every claim below
+I re-verified myself in this worktree (commands, logs under `scratch/`, gitignored); nothing taken on
+the report's word alone.
 
-## Verdict
+## What the diff is
 
-MERGE-WITH-NITS. Both branches merged in the plan's order, one merge each; the nits of both branch
-reviews are folded as separate commits; the re-scope (handler lands, call-site rewiring does not) is
-executed exactly as the plan says and verified at the merge's diff; the build, ctest, serve suite and
-tools suite the plan names were re-run by this review on the final tree and reproduce the report's
-figures exactly; feature-OFF is byte-identical by construction (0-line diffs on every engine TU and
-all of serve/, the new headers included by their tests only, CMake adds test targets under
-MAYA_BUILD_TESTS only); `serve/qfn_engine.py` and `engines/qfn/serve/server.py` are 0-line diffs from
-the base, so the generated-file rule is trivially satisfied and no generator run was owed. The
-findings are nits and one disclosed plan-vs-brief deviation for the manager's call; nothing blocks.
+Four `--no-ff` merge commits carrying the four P5 branches (verified: each is a real merge with the
+expected parents - `94e4008f28` engine-client, `cee47cd4a3` ranks, `9c635b9933` legacy-driver,
+`7879d9559b` drop-line-protocol; all four branch tips and the base are ancestors of HEAD,
+`git merge-base --is-ancestor` all OK; no history rewrite), plus three integration fixes
+(`a33c72d3dd`, `27d7949794`, `488d6b03a4`) and the report (`b70a4af776`). The branch content itself
+was reviewed on each branch and those reviews ride in the history (engine-client re-review
+`a8b29c9a0f` MERGE; ranks round 2 `c839a832e6` MERGE-WITH-NITS; legacy-driver `1aa11ef4a2`
+MERGE-WITH-NITS; drop-line `899e8bca18` MERGE-WITH-NITS). The new content this branch adds is the
+merge resolutions and the three fixes - reviewed line by line below.
 
-## Findings by severity
+## Findings
 
-**MEDIUM: none.** No correctness bug found. The load-bearing mechanisms were read line by line:
+### Blocking
 
-- `runtime/mem/include/saguaro/mem/mem_worker.hpp` - one mutex (`mu_`), never nested: the handler runs
-  OUTSIDE it (mem_worker.hpp:274-275), `post()` drops+counts on a full queue instead of blocking
-  (:193-206), `drain()` is non-blocking (:210-219), `stop()` sets the flag under the lock then joins,
-  and `run()`'s wait predicate (`stopping_ || !queue_.empty()`, :266) drains posted jobs before
-  exiting (:267-270) - the documented "stop() drains then joins" contract holds. One worker thread,
-  joined in `stop()`/dtor. No I/O in the worker or the gate, so no stdout interleaving hazard.
-- `runtime/mem/include/saguaro/mem/pregrow_wiring.hpp` - the PREFIX refusal (grain == 0, :100-107) is
-  the ARCH 2.3 safety rule enforced in production and pinned by a test the branch reviews
-  mutation-checked twice; member order (worker_ declared last, :130-132) plus the explicit
-  `~PregrowWiring() { worker_.stop(); }` (:72) guarantee the worker is stopped and joined before the
-  hook and the arena reference die. The handler calls `HostArena::ensure_ahead` while holding NO
-  worker lock, so no cross-lock nesting exists in this merge (the `g_host_mu -> mu_` order belongs to
-  the call-site landing, which is p3-pregrow-wiring's).
-- `engines/qfn/src/program/pause_path.hpp` - the M1 fold is right and matches the review's own
-  prescription: `run_boundary()` re-runs `pick_victim`/`deadlock_break` against the CURRENT table for
-  the grower that triggered the pick (`revalidate_pending()`, :391-409, with `Pending::grower`
-  :380-381) and drops the pending pick when it no longer fires (:258-262); `on_wait()`'s kHold arm
-  clears both `pending_` and `pending_break_` (:230-231), the re-fired break refreshes
-  `pending_break_` so the sched.deadlock_break line carries current sizes (:402-406), and the
-  ended-victim drop clears both (:253-257). The re-validation's semantics match displace.hpp's actual
-  contracts (pick_victim returns nullopt when the grower left the table; deadlock_break requires every
-  grower blocked - verified against runtime/sched/include/saguaro/sched/displace.hpp:87-101, :130+).
-  `resume_next()` picks the oldest paused record, gates on the room hook, restores into the SAME slot
-  (Q8), stamps the grace, and erases exactly the resumed record (:307-328); `rank_order`'s comparator
-  falls through the resumed_at tie to admission order then id - deterministic (:339-348). No locks, no
-  threads, hooks synchronous on the caller's thread.
+None. No correctness bug found in the merge resolutions or the three fixes; no plan item missing;
+no test weakened (the three test-shape updates each track a deliberate, already-reviewed change and
+two of them strengthen - see "Tests" below).
 
-**LOW / NITS (none blocking, no fold demanded of this run):**
+### Nits / observations (non-blocking)
 
-- **N1 (the manager's call, disclosed by the report as its open question 1): REPORT-int-p3d.md is
-  TRACKED although PLAN-int-p3d.md says "REPORT-int-p3d.md untracked."** The run followed the coder's
-  own run brief (write + commit, the int-p3b/p3c precedent) and committed it `git add -f`
-  (`734af32f4f`; shared exclude line 1787), disclosing the plan-vs-brief tension. The precedent is
-  real: REPORT-int-14b/p3a/p3b/p3c.md are all tracked (they are test_repo_tidy's flagged pre-existing
-  category - the flag list shifted by exactly one name, REPORT-int-p3d.md, as the report says). This
-  review reads the run brief as the manager's more specific, operative instruction for the run, and
-  the report's work as delivered and honest either way - so it is a disclosed deviation for the
-  manager to bless or reverse, not a skipped required item. If the manager wants the plan's letter,
-  dropping the file from the index is one commit.
-- **N2 (finisher's awareness, carried): a benign no-op chunk ensure reads as a refusal in the
-  Completion.** `pregrow_wiring.hpp:109-115`: `added == 0` (already a chunk past the watermark, or
-  dedicated mode) returns `ok=false`, which is indistinguishable from a real refusal to any consumer
-  of the completion. Documented in the code and pinned by mem_worker_test's shape; harmless under the
-  drain contract (the step's growth check reads the arena's state, never this figure) - but
-  p3-pregrow-wiring's wiring must not treat a chunk completion's `ok=false` as "retry". Not a defect
-  in this merge (nothing consumes completions yet; the glue is unwired by the plan's design).
-- **N3 (cosmetic, pre-existing): `engines/qfn/src/program/grow_path.hpp` still ends without a trailing
-  newline** (verified: the base `de328141` lacks it too; the +28 diff inherits it). The branch's I7
-  fold fixed the identical nit in `src/gpu/fake/compat/cuda_runtime.h` but not here; not worth a
-  commit of its own, noted for the finisher's pass.
+- O1 (disclosed, verified): the first three merges are the interrupted first attempt's commits.
+  They are real merge commits with correct parents and the full verification ran on the merged tree
+  per the plan's wording; the report discloses this and MERGE-STATUS.md records the attempt's
+  conflicts. No rewrite, no re-do owed.
+- O2 (disclosed, verified): merge 4's `REVIEW-RESULT.md` modify/delete conflict kept deleted per
+  house state (the base `3e8b7b5` has no REVIEW-RESULT.md - `git cat-file -e` rc 1; the int-14c
+  merges set that state). The review records are not lost: `899e8bca18` and the other branch
+  reviews are ancestors of HEAD and reachable. Matches the precedent the report names.
+- O3 (environmental, re-confirmed): the tools suite's `test_setup_ling.test_model_step_checks_the_sha256`
+  ZFS-mtime flake failed again in my run; `tools/test_setup_ling.py` and `tools/saguaro.py` are a
+  0-line diff vs base (verified), so it is not a merge regression. The design call stays the
+  manager's, as the report lists it.
+- O4 (carried, manager's scope call, per the branch reviews): ranks O1 - SCHED-6's prompt-read-slices
+  clause unwired; drop-line O2 - the field spellings (`resumed.paused_ms`, `bwait`) on a fresh
+  stable band; drop-line N1 - the C++ round trip still does not exercise kinds 71-73 (the Python
+  half does; `runtime/wire/tests/wire_gen_test.cpp` untouched in substance by this branch); the
+  legacy driver not yet wired into `serve/server.py` (verified: `grep legacy_driver serve/server.py`
+  empty - the driver is a standalone addition, existing behaviour untouched); the fate of
+  `saguaro/q1-p3-line-protocol`.
+- O5 (cosmetic): `.merge-rc` (the interrupted attempt's exit code) is left untracked beside
+  MERGE-STATUS.md; the plan names only MERGE-STATUS.md. Harmless; the manager may delete it.
 
-**INFO (carried from the report, verified consistent):**
+## Checks (the brief's list, each verified in this worktree)
 
-- The fake compat surface (`src/gpu/fake/compat/cuda_runtime.h` +157, `src/gpu/fake/gpu_fake.hpp` +3)
-  is kept although it exists to enable the call-site rewiring the plan routed out. Verified inert:
-  purely additive names, the fake's answers documented per name, the CUDA/HIP/Metal builds never see
-  the file, no fake test links the engine's TUs, and p3-pregrow-wiring (cut from the same tip) needs
-  it for its compile checks. The report's open question 2 stands for the manager; this review finds
-  the keep defensible.
-- The pregrow review's M1 (the call-site landing's disposition) is answered by PLAN-int-p3d's own
-  re-scope, executed by the merge's resolution: `git diff 404edc015d^1 404edc015d` is exactly the
-  handler's files (9 files, +1398/-8) - NO layer.cpp/layer.hpp, no engine TU; and the full-range diff
-  shows 0 lines on `engines/qfn/src/core/layer.cpp`, `engines/qfn/include/strata/core/layer.hpp`,
-  `generate.cpp`, `session.cpp`. int-p3c's host_arena() rework and foreign-pressure's set_pin_paused
-  stand untouched.
-- The interrupted predecessor's artifacts (MERGE-STATUS.md, .merge-rc) are gone from disk and the
-  index; their content is recorded in the report. The pause merge's one-line message was not amended -
-  correct (the history stands).
-- REVIEW-RESULT.md's departure from the tree at the pause merge (the int-p3c pattern had kept
-  --ours): the report's open question 3; the shared exclude's line 42 and the house rule support the
-  deletion, the branch review records live in git history (`5b194aeeb2`, `be862213df` - both verified
-  present). Manager's call either way.
-
-## What this review re-ran (CPU only, one at a time, logs under scratch/)
-
-Environment: `CUDA_VISIBLE_DEVICES=` and `TMPDIR=$PWD/scratch` for every run;
-`/opt/llm/saguaro/.venv/bin/python`; no GPU, no engine, no `nvidia-smi`, no CUDA/HIP binary.
-
-- **Build:** `ninja -C scratch/build` - rc 0, "no work to do": the coder's Release build is current
-  with HEAD (the report commit is docs-only), so the binaries tested below are the final tree's.
-- **ctest:** 99/99 passed, 0 failed (19.55 s) - reproduces the report's 99 (97 at int-p3c +
-  pause_path_test + mem_worker_test).
-- **Direct runs (the report's check counts, verified):** pause_path_test 86 checks, mem_worker_test
-  85 checks, grow_path_test 49 checks - all match REPORT-int-p3d.md to the digit, all rc 0.
-- **Serve suite:** `python -m unittest discover -s serve -p "test_*.py" -t .` - **Ran 2138 tests, OK
-  (skipped=24), rc 0** (1254 s; scratch/review-serve.log). Matches the report exactly; the two
-  plan-named load flakes (test_load_crash.RealCrash..., test_starting.RealStart...) did NOT fire, so
-  the plan's "re-run them alone" clause was again not exercised.
-- **Tools suite:** `python tools/run_tests.py` - **Ran 3188 tests, 3148 ok, 33 skipped, 5 failures +
-  2 errors, rc 1** (727 s; scratch/review-tools.log) - the documented set exactly: ERROR
-  test_glm_oracle + test_shards (the absent `ref/` importers), FAIL test_rename_upstream x2, FAIL
-  test_api_doc.test_no_unmapped_route_families, FAIL test_repo_tidy.test_no_task_files_tracked (the
-  pre-existing tracked-integration-report category, now six names incl. REPORT-int-p3d.md), FAIL
-  test_setup_ling.test_model_step_checks_the_sha256 (the documented ZFS-mtime flake - re-run in
-  isolation: 1 test, OK).
-- The four cheap checks the report ran (raw_alloc, check_env_ban, gen_tuning --check, gen_env_switch
-  --check) were NOT re-run here: the run brief limits this review to the plan's named test modules
-  (build, ctest, serve, tools), and the diff touches no env-read or generated table.
+- **Merge structure / generated files**: all six generator checks rc 0 on HEAD -
+  `tools/wire/gen.py --check` (49 messages, sha256:bbd006df6d2c... - matches the report; the merged
+  schema carries kinds 71/72/73 at `wire/schema.toml:1117-1152` and the `rank` field, 8 mentions),
+  `tools/check_env_ban.py`, `tools/gen_settings_doc.py --check`, `tools/gen_env_switch_table.py --check`,
+  `tools/wire/record_replay.py --check`, `tools/gen_tuning_table.py --check`. The merge-4 codec
+  conflicts were regenerated, not hand-merged (the --check green proves the codecs match the
+  auto-merged `wire/schema.toml`); `config/env_reads_allow.txt` was regenerated with
+  `check_env_ban.py --write` (`a33c72d3dd`: exactly the two new (file, env) pairs at
+  `config/env_reads_allow.txt:938` and the test_qfn_rank_sched pair, nothing removed);
+  `docs/SETTINGS.md` regenerated (`488d6b03a4`, `--check` green); the replay fixture re-recorded
+  with `tools/wire/record_replay.py` (`27d7949794`, `--check` green) - the documented fix for a
+  schema-hash move, the hello frames carrying PROTO/SCHEMA_HASH. `serve/env_switches.py` unchanged
+  and `--check` green.
+- **serve/qfn_engine.py**: not touched by any integration commit (`git log 9c635b9933..HEAD --no-merges`
+  over the fixes: empty); its diff vs base is exactly the branches' reviewed content. The generator
+  route stays inapplicable in this tree: `tools/saguaro/extract_qfn_engine.py` and `engines/qfn/serve`
+  absent (verified), the file self-declares the source at `serve/qfn_engine.py:4`.
+- **Feature OFF unchanged**: the branch reviews established it and the merges add nothing on the
+  live path - ranks' ordering gate off with all-default waiters and no rank key at 5/None/bool
+  (pinned by the branch's tests, which pass); engine-client's move is behaviour-identical for the
+  text path (re-review `a8b29c9a0f`); drop-line's schema is additive (kinds 71-73, no engine emits
+  them; `FE_PAUSE` off by default); the legacy driver is not imported by `serve/server.py` (verified
+  above), so today's engines run exactly as before. The one cross-branch behaviour change - the
+  schema hash - only affects wire-3 hello frames, and no engine speaks wire 3 in this tree.
+- **Locks / threads / stdout**: the three fixes add no lock, thread, print or I/O - they touch a
+  generated allow-list, two test files, a binary fixture, a settings schema entry, two tools tests,
+  a doc and one C++ test initializer. The branch-level lock safety (slot_cv a Condition over an
+  RLock, `_client_lock` class-level with a lock-free fast path, the daemon reader) was verified by
+  the branch reviews and their tests pass here.
+- **Tests really exercise the change**: `controller_test` (with the rank weights and
+  `split_by_rank` pins, `engines/qfn/src/spec/controller.cpp:57-65`) passes inside ctest (#74).
+  `window_plan_test` is not registered in this build's ctest, so I built it myself with the host
+  g++ (the branches' method: the test plus the four `strata_spec` sources) and ran it:
+  `window_plan_test: all passed`, including `rank_share` and `rank0_idle`
+  (`engines/qfn/tests/program/window_plan_test.cpp:233,256,309-310`). `wire_gen_test.cpp` is
+  compiled and run by `tools/test_wire_cpp_codec.py` (host compiler, `-Werror`), which passed in my
+  tools run - so the `Bgen{3, 64, std::nullopt, std::nullopt, {9, 8}}` initializer at
+  `runtime/wire/tests/wire_gen_test.cpp:173` matches the regenerated struct's field order
+  (`runtime/wire/wire_gen.hpp:132-137`: slot, max_new, rank, sampling, tokens) - a compile fix for
+  the deliberate `rank` field, round-trip bytes' shape unchanged.
+- **No test weakened** (the brief's FIX-FIRST trigger): the three test updates in `27d7949794` /
+  `488d6b03a4` each track a deliberate change one branch made: `serve/test_server.py:2666-2682`'s
+  expected entry dicts gain `"max_rank": None` (q1-p5-ranks made `key_entries` return it - the new
+  behaviour is pinned as new in `serve/test_rank_server.py`; the dicts are still exact-equality);
+  `serve/test_legacy_driver.py:138-150` replaces the `assertNotIn(paused/resumed, wire.BY_NAME)`
+  premise (dead once drop-line added kinds 71-73) with a stronger pin - BPAUSE/BRESUME/BWAIT lines
+  still map to nothing and the driver's whole emitted event vocabulary over every mappable legacy
+  line is asserted clear of the lifecycle names; `tools/test_settings_schema.py` /
+  `tools/test_cfg7_completeness.py:358` track the deliberate `rank_ceiling` schema addition
+  (`config/settings.toml:584`). No assertion was loosened; two are stronger.
+- **No secrets, no out-of-repo paths**: scanned every added line of the diff for key/secret
+  patterns and home-directory paths - empty. The only absolute path in play is the run instruction's
+  own `/opt/llm/saguaro/.venv/bin/python`. No SPEC/plan file is touched by the diff
+  (`git diff --name-only -- ref plans` empty).
+- **Tests re-run by me** (CPU only, one at a time, `TMPDIR=$PWD/scratch`, `CUDA_VISIBLE_DEVICES=`
+  empty; logs `scratch/review-*.log`): incremental build rc 0 (`ninja: no work to do` - the build
+  matches HEAD's C++ content); **ctest 89/89 passed**; **serve suite 2286 tests OK (skipped=24)** -
+  the plan's two known flaky tests (`test_load_crash...crash_page`, `test_starting...last_config`)
+  passed inside it, so the plan's once-rerun is not owed (it matched the coder's final run);
+  **tools suite 3361 tests, failures=5, errors=2, skipped=33** - exactly the documented pre-existing
+  set, re-triaged in my log: `test_glm_oracle` + `test_shards` (import errors, `ref/` absent),
+  `test_api_doc.test_no_unmapped_route_families`, `test_rename_upstream` x2,
+  `test_repo_tidy.test_no_task_files_tracked`, and the `test_setup_ling` ZFS-mtime flake (O3). None
+  is a regression of this integration. Plus `window_plan_test` built and run by hand (above).
 
 ## Plan conformance
 
-PLAN-int-p3d.md names no PLAN-UPDATE / AMENDMENT / RCA as binding (none exists in the tree or the
-history). Every requirement the plan states, item by item:
+Every numbered item PLAN-int-p5b.md requires (the plan is one paragraph; its items are its clauses):
 
-| # | PLAN requirement | Status |
-|---|------------------|--------|
-| 1 | Merge saguaro/q1-p3-pause-engine onto int-p3c, in order | done - merge `7c045390c2` (tip `5b194aeeb2`), first-parent, verified |
-| 2 | Merge saguaro/q1-p3-mem-thread-pregrow second | done - merge `404edc015d` (tip `be862213df`), verified |
-| 3 | Read each branch's REVIEW-RESULT.md; fold the nits in as separate commits | done - pause M1 `24047fae9f`, L1 `39e262f943`, N1 `930f83fa1c`; pregrow I7 `75b8fef0ef`; pregrow M1 answered by the plan's own re-scope (routed to p3-pregrow-wiring, executed by the merge resolution); I1-I6 + step_overhead are the branch review's own carried/INFO items requiring no action here (verified each disposition against the branch review record) |
-| 4 | Re-scope: the pregrow handler lands here, the call-site rewiring is p3-pregrow-wiring's (not in this merge) | done - verified: the merge vs its first parent carries only the handler's files; 0-line diffs on layer.cpp/layer.hpp/generate.cpp/session.cpp |
-| 5 | Build | done - `scratch/build` (Release) current with HEAD, rc 0; report: 210 steps, zero warnings |
-| 6 | ctest | done - re-run here: 99/99 |
-| 7 | Serve suite | done - re-run here: 2138 tests, 0F/0E/24S, rc 0 |
-| 8 | Tools suite | done - re-run here: 3188 tests, the documented pre-existing set + the setup_ling flake (green in isolation) |
-| 9 | The two named serve load flakes: if only those fail, re-run them alone and record it | done - they did not fire in this review's run or the report's; the clause was not exercised, recorded |
-| 10 | Remove task files from the tree | done - verified: no REVIEW-RESULT.md / FIX-REPORT.md / MERGE-STATUS.md / .merge-rc / REPORT-p3-mem-thread-pregrow.md tracked or on disk; only the REPORT-int-* house records are tracked (the pre-existing category) |
-| 11 | "REPORT-int-p3d.md untracked" | done with a disclosed deviation - the run's brief (write + commit, the int-p3b/p3c precedent) overrode the plan's letter; committed `git add -f` (`734af32f4f`), disclosed as the report's open question 1; nit N1, the manager's call |
+| # | Item (PLAN-int-p5b.md) | Status |
+|---|------------------------|--------|
+| 1 | Merge the four branches (engine-client, ranks, legacy-driver, drop-line-protocol) as real merge commits, none skipped | done (`94e4008f28`, `cee47cd4a3`, `9c635b9933`, `7879d9559b`; parents and ancestry verified, O1) |
+| 2 | Generated files (wire codecs, serve/env_switches.py, config/env_reads_allow.txt) regenerated with their tools, never hand-merged | done (merge-4 conflicts regenerated via `tools/wire/gen.py`; `a33c72d3dd` env_reads_allow via `check_env_ban.py --write`; `27d7949794` replay fixture via `record_replay.py`; `488d6b03a4` docs/SETTINGS.md via `gen_settings_doc.py`; all six --check rc 0 re-verified on HEAD) |
+| 3 | Full CPU verification: build + ctest + serve + tools suites on the merged tree | done and re-verified by me (build rc 0, ctest 89/89, serve 2286 OK, tools 3361 with only the documented set; `window_plan_test` built and run by hand) |
+| 4 | Known flaky serve tests (test_load_crash...crash_page, test_starting...last_config) rerun once | done (conditional satisfied: both passed in the coder's final run and in my full re-run, so no rerun was owed) |
+| 5 | MERGE-STATUS.md untracked | done (`git status`: `?? MERGE-STATUS.md`, not committed; `.merge-rc` also left untracked, O5) |
 
-No required item is unkept; nothing was passed over for a reason this review rejects. The one
-deviation (row 11) is a conflict between two manager-issued documents, resolved by the run toward the
-run brief and disclosed; the house precedent (four tracked integration reports) supports it.
+No required item is missing or deferred by the coder. The report's disclosures (the interrupted
+attempt's first three merges, the force-added report past `info/exclude`, the REVIEW-RESULT.md
+deletion) are all accurate against the tree and carry house precedent; none is a skipped plan item.
 
-## Checks the brief demands
+## GPU work owed to the manager (none run here - no GPU, no engine, no nvidia-smi)
 
-- **Correctness:** read line by line (see the verdict section); no bug found; N2's no-op-as-refusal
-  shape is the only semantic oddity and is documented + pinned.
-- **Feature OFF unchanged (byte-identical paths):** yes - 0-line diffs on generate.cpp, session.cpp,
-  layer.cpp, layer.hpp, all of serve/ (incl. qfn_engine.py); the new headers are included by their
-  tests only (grep-verified: grow_path.hpp <- grow_path_test + pause_path_test; mem_worker.hpp /
-  pregrow_wiring.hpp <- mem_worker_test; pause_path.hpp <- its test); CMake adds only test targets
-  under MAYA_BUILD_TESTS; grow_path.hpp's change is additive (one member, two accessors); host_arena.hpp
-  is comments-only; the fake compat header is seen by fake builds only.
-- **Locks / threads / stdout:** see the verdict section - one mutex never nested, handler outside it,
-  one worker thread joined in stop()/dtor with the PregrowWiring dtor ordering correct, no worker I/O,
-  pause-path lines synchronous through the caller's hooks. No interleaving hazard added.
-- **Generated file:** `serve/qfn_engine.py` 0-line diff from the base; `engines/qfn/serve/server.py`
-  0-line diff; no hand-edit, no generator run owed.
-- **Tests really exercise the change:** yes - pause_path_test (86 checks, 11 test functions incl. the
-  M1 re-validation pins and the L1 claim release/re-admit + forget-on-paused), mem_worker_test (85
-  checks: off-thread execution, completions, watermark/stall counting, drop-on-full, stop-drains, both
-  arena shapes on the worker, the VMM hook on the worker's thread, the PREFIX refusal, the INFO-facts
-  parser mirror), grow_path_test's +57-line glue pin (delegation, the one-gate identity, the stall
-  counter). All three ran green here; no existing test was weakened, deleted or flipped to a refusal
-  (the fold diffs are additions plus two strengthened checks in the both-finish test).
-- **No paths outside the repo, no secrets:** the diff's only absolute-path mentions are the report's
-  own environment line (the documented venv python) - verified by grep over the whole range.
-- **House mechanics:** one merge per branch in order; named-path adds; no attribution trailers
-  (verified over the full range); task files out of the tree; PLAN-int-p3d.md untracked/excluded
-  (shared exclude line 1786).
+As the report lists them, verified against the diff: the merged tree's full CUDA build and HIP
+gfx906 build (this diff adds engine-side C++ - `generate.cpp`'s rank=N transport,
+`controller.cpp`'s `split_by_rank`, `window_plan.hpp`'s SCHED-6/8 - that has only had host-compiler
+and unit-level verification, mine included); the QFN engine's wire-3 paused/resumed/bwait emission
+(kinds 71-73) with its builds and the frame mode's live end-to-end; the rank key's landing on card
+and card-side rank behaviour under real load + `/metrics`; the migration's P5 exit items. The
+legacy driver owes nothing (its plan is CPU-only).
 
-## Process notes for this review (disclosure)
+Rules checked: none touched (the diff changes no SPEC file); the rules the merged content implements
+are SCHED-4/5/6/7/8/10/11/12, DRAFT-2, OBS-3, ERR-12 (ref/SPEC-saguaro.md) and D-004/D-006/D-018/
+D-032/D-035 (ref/DECISIONS.md); the brief's plans/arch-next/SPEC-saguaro.md path is absent from this
+worktree; review_lint run on this file: OK.
 
-- One deviation: the isolated setup_ling flake re-run used a single `cd tools` (the module is not
-  importable as `tools.test_setup_ling` from the root - tools/ carries no `__init__.py`); the run
-  brief says never cd. No state or result impact, the run green; disclosed. (The report discloses the
-  coder's identical single deviation.)
-- Everything else: relative paths only; worktree-contained (no /tmp, no /opt/llm beyond the venv
-  python, no other /data/llm folder; ref/ and plans/ are absent here and were not sought); logs and
-  any temp output under scratch/ (scratch/review-serve.log, scratch/review-tools.log); the plan's
-  named modules run one at a time; no GPU, no engine, no nvidia-smi; no sub-agents; no questions
-  asked; REVIEW-RESULT.md the only file written (committed named-path with -f, the house way - the
-  file is on the shared exclude line 42); no code edited.
-
-## GPU work owed to the manager (none run here - listed, carried from REPORT-int-p3d.md)
-
-The plan's next step is the manager's card batch 2 (CB2) on the built tree (`scratch/build`, Release,
-current with HEAD; the report commit is docs-only). Carried from the report's GPU section: per branch
-- pause-engine (CB2 G4 pause/resume on cards; the two-equal-rank-growers FORCED-config both-finish on
-  cards; the engine builds with the wiring once it lands; Q8/Q18 on cards; the grow-path rewiring) and
-  pregrow (p3-pregrow-wiring's toolkit build - the first real link check of the call-site landing; the
-  real-backend worker run; CB2 G3 numbers, noting the glue's gate-attachment dependency; step_overhead
-  after the 0ea3c250f8 fold; grow_path_test's first card-box run; the finisher's checklist: the VMM
-  hook, the gate attachment, StepHostClock bracketing + emission, the tail-drain's supersession, the
-  six stale comments, the I4 stop()-from-handler rule, I6) - plus the integration run's full serve
-  suite on a card box, per int-p3a's list. The engine builds with the merged tree are the CB2
-  prerequisite; the engine TUs carry zero delta from int-p3c, so int-p3c's engine-build list stands.
-
-Rules checked: none touched - plans/arch-next/SPEC-saguaro.md and ref/ are absent from this worktree
-(verified), and the diff changes no rule-governed shipped behaviour (feature OFF is byte-identical;
-the wave's mechanism - PERF-9, OBS-3, LIFE-8/9, SCHED-9/9a, MEM-7, ARCH 2.x - lands unwired, its rule
-ids taken at face value from the branch reviews' records as the prior integration reviews did).
-tools/review_lint.py on this file: OK.
+REVIEW-RESULT.md the only file written and committed (named-path add); no code edited; no GPU, no
+engine, no nvidia-smi; no path outside the worktree (temp binaries and logs under scratch/,
+gitignored); no sub-agents; no questions asked; relative paths only; no cd .., no git stash, no
+git add -A; no attribution lines.

@@ -8,6 +8,7 @@
 // Pure: no GPU, no environment read.
 #pragma once
 
+#include "strata/spec/controller.hpp"
 #include "strata/spec/draft_policy.hpp"
 #include "strata/spec/suffix_drafter.hpp"
 
@@ -71,6 +72,8 @@ private:
 struct Slot {
     int slot = 0;                        ///< its number
     bool active = false;
+    int rank = spec::kRankDefault;       ///< its request's base rank 0-9 (P5 item 4, SCHED-6/8: the decode
+                                         ///< share and the idle-time rule; the default 5 = today's behaviour)
     int32_t x = 0;                       ///< the token it feeds, at position p
     int64_t p = 0;
     int64_t left = 0;                    ///< tokens to its max_new
@@ -96,17 +99,31 @@ struct Plan {
 };
 
 /// The window of `count` members (at most kMaxRows) while `active` conversations decode in all.  Every live member gets
-/// its token's row; prompt rows come next, in order; what is left is shared out one draft per member in turn.
+/// its token's row; prompt rows come next, in order; what is left is shared out by the rank weight (SCHED-6, P5 item 4:
+/// w(r) = 2^((r-5)/2) - and the one-per-member-in-turn round-robin this has always been while every member carries
+/// the same rank).  A rank-0 member's decode is paused while a rank >= 1 member decodes beside it (SCHED-8: rank 0
+/// runs in idle time only - the request that arrived is paused at the next window; its prompt read is not, admission
+/// having gated it already); it takes its rows back on a window where no rank >= 1 decodes beside it.
 inline Plan plan(const Limits& lim, int active, const Slot* members, int count, const spec::DraftPolicy& policy) {
     Plan P;
     const int max_rows = std::min(lim.rows, kMaxRows);
     count = std::min(count, kMaxRows);
     const bool on = drafting(lim, active);
+    int rank_hi = 0;                                        // SCHED-8: active members at a rank >= 1
+    for (int t = 0; t < count; ++t)
+        if (members[t].active && members[t].rank > spec::kRankMin) ++rank_hi;
     int32_t copied[kMaxRows][kMaxRows] = {};
     int want[kMaxRows] = {}, give[kMaxRows] = {}, live = 0;
+    bool paused[kMaxRows] = {};
     for (int t = 0; t < count; ++t) {
         const Slot& s = members[t];
         if (!s.active) continue;
+        // SCHED-8: a rank-0 member's decode is paused while any rank >= 1 decodes beside it - no rows, and it
+        // takes no window budget (it is not decoding).  Its prompt read (n_prompt > 0) is never paused.
+        if (s.rank == spec::kRankMin && s.n_prompt <= 0 && rank_hi > 0) {
+            paused[t] = true;
+            continue;
+        }
         ++live;
         if (s.n_prompt > 0) {
             want[t] = (int) std::clamp<int64_t>(std::min(s.n_prompt - 1, lim.max_context - s.p - 1), 0, kMaxRows);
@@ -137,19 +154,28 @@ inline Plan plan(const Limits& lim, int active, const Slot* members, int count, 
             give[t] = std::min(want[t], budget);
             budget -= give[t];
         }
-    for (bool more = true; budget > 0 && more;) {
-        more = false;
+    // SCHED-6 (P5 item 4): what is left splits by the rank weight w(r) = 2^((r-5)/2) - the split_by_rank of
+    // the controller, the round-robin this has always been while every member carries the same rank.
+    if (budget > 0) {
+        std::vector<int> wv, rv;
+        for (int t = 0; t < count; ++t)
+            if (members[t].active && members[t].n_prompt <= 0 && want[t] > 0) {
+                wv.push_back(want[t]);
+                rv.push_back(members[t].rank);
+            }
+        const std::vector<int> share = spec::split_by_rank(budget, wv, rv);
+        size_t i = 0;
         for (int t = 0; t < count && budget > 0; ++t)
-            if (give[t] < want[t] && members[t].n_prompt <= 0) {
-                ++give[t];
-                --budget;
-                more = true;
+            if (members[t].active && members[t].n_prompt <= 0 && want[t] > 0) {
+                give[t] += share[i];
+                budget -= share[i];
+                ++i;
             }
     }
     for (int t = 0; t < count; ++t) {
         const Slot& s = members[t];
         P.first[t] = -1;
-        if (!s.active || P.S >= max_rows) continue;
+        if (!s.active || paused[t] || P.S >= max_rows) continue;
         P.first[t] = P.S;
         P.n[t] = 1 + give[t];
         ++P.active;

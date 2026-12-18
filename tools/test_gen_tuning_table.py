@@ -226,9 +226,14 @@ class GeneratorTests(unittest.TestCase):
         # other files still name nothing of the table directly (they go through that header).  The scan
         # covers runtime/ and engines/qfn's one header now; everything else, the generator, this test
         # and the header itself is still pinned - no other check is weakened.
+        # The one named exception 1.4 P6 added: calibrate_driver/profile.py's current_tuning_abi seam
+        # reads the header for the kTuningAbi constant the generator deliberately mints nothing of today
+        # (it answers "pending", pinned by tools/test_calibrate_driver.py's Abi), so no tuning value is
+        # read anywhere - the table's values stay unwired until P3 does it on purpose.
         needle = b"tuning_table_generated"
         allowed = {GT.OUT.resolve(), (ROOT / "tools" / "gen_tuning_table.py").resolve(),
-                   Path(__file__).resolve()}
+                   Path(__file__).resolve(),
+                   (ROOT / "tools" / "calibrate_driver" / "profile.py").resolve()}
         p3_runtime_libs = ("runtime/mem", "runtime/conv", "runtime/sched")
         p3_engine_headers = ("engines/qfn/src/program/evict_conversations.hpp",)
 

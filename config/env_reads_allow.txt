@@ -936,6 +936,7 @@ serve/qfn_engine.py	SAGUARO_REQUEST_LINES
 serve/qfn_engine.py	SAGUARO_SHUTDOWN_S
 serve/qfn_engine.py	SAGUARO_START_RETRIES
 serve/qfn_engine.py	SAGUARO_SYCL_BIN
+serve/ranks.py	SAGUARO_PRIORITY_IDLE_S
 serve/response_schema.py	SAGUARO_SCHEMA_REFS
 serve/responses.py	SAGUARO_WAIT_EVENT_S
 serve/savings.py	SAGUARO_LIVE_PRICES
@@ -986,9 +987,11 @@ serve/test_loop_guard.py	SAGUARO_LOOP_GUARD_HESITATION
 serve/test_minimax_frontend.py	SAGUARO_MM3_TEMPLATE
 serve/test_paul_kv_180k.py	SAGUARO_KV_HOST_MIB
 serve/test_priority.py	SAGUARO_IK2_KEEP_READ
+serve/test_qfn_rank_sched.py	SAGUARO_PRIORITY_IDLE_S
 serve/test_security.py	SAGUARO_MAX_BODY_MIB
 serve/test_server.py	SAGUARO_DEBUG
 serve/test_server.py	SAGUARO_PRIORITY_IDLE_S
+serve/test_wire_fuzz.py	SAGUARO_WIRE_FUZZ_SECONDS
 serve/update.py	SAGUARO_UPDATE_CHECK
 setup.py	SAGUARO_BUILD_OUTPUT
 src/core/ablate_capture.hpp	SAGUARO_ABLATE_CAPTURE
@@ -2223,7 +2226,7 @@ src/program/generate.cpp	SAGUARO_GLM_VRAM_EVICT_LOG
 src/program/generate.cpp	SAGUARO_GLM_WARM_PROMPT
 src/program/generate.cpp	SAGUARO_WATCHDOG_S
 tools/_paths.py	SAGUARO_GGUF_PY
-tools/calibrate_glm.py	SAGUARO_GLM_USAGE
+tools/calibrate_driver/glm.py	SAGUARO_GLM_USAGE
 tools/canonical_xcheck.py	SAGUARO_SHARD1
 tools/card_tests/cardrun.py	SAGUARO_TEST_EXE
 tools/card_tests/test_port_batch.py	SAGUARO_ONE

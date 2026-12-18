@@ -19,6 +19,21 @@ D-041: over-allocation is reported, never forced) are not refused: validate() do
 resolve() drops them, so an old config naming one is otherwise ignored (UPDATE 1 item 5 - the engine's
 reader warns about it once at load, settings_file.hpp).
 
+Since 1.4 P6 (PLAN-p6-settings-complete) the file is COMPLETE - every user-facing knob the server and the
+setup take today (the CLI flags of serve/server.py and saguaro.py, the config JSON keys) has its key here,
+and each entry names the old flag / config key it replaces (`replaces`): the old form keeps working, is
+mapped to the key (deprecated_forms / deprecation_note below, wired into both entry points as the one
+start line), and the docs table (docs/SETTINGS.md, tools/gen_settings_doc.py) is generated from the file.
+Three entry additions came with that, each backwards compatible:
+  * `replaces` - the old flag ("--port") / config JSON key ("gpu") the key replaces (a non-empty list);
+  * `free = true` - a table whose subtables are the user's own (mcp_servers: any server name, Claude
+    Desktop's shape): its keys are accepted as they are, never reported unknown;
+  * `type` as a LIST of scalar types - a value of any one of them is valid (reasoning_effort: DeepSeek's
+    1..100 budget or a named effort; the vision entry's "gpu": true/false or a card number);
+and a table's FIELD may omit its `default` - an absent field stays absent (sampling's fields: a request
+leaves them out and decides; vision's files: the setup writes them).  A top-level key still always carries
+its default (the pin below): an absent user setting resolves to a value, as 1.3.10 behaviour.
+
 Needs Python 3.11+ (tomllib).  CPU only, no engine, no GPU:
 
     python3 tools/settings_schema.py <config.json> ...   # a config's settings block; exit 1 on problems
@@ -27,6 +42,7 @@ Needs Python 3.11+ (tomllib).  CPU only, no engine, no GPU:
     validate({"memory_mode": "dedicated"})                       # []
     validate_config(json.loads(Path(cfg).read_text()))           # the config's "settings" block
     resolve({"memory_mode": "dedicated"})                        # the effective settings, defaults filled
+    deprecation_note(sys.argv, cfg)                               # the ONE start line for old forms in use
 """
 from __future__ import annotations
 
@@ -41,9 +57,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = ROOT / "config" / "settings.toml"
 
 TYPES = ("bool", "int", "float", "string", "table", "array")
+SCALARS = ("bool", "int", "float", "string")
 ITEM_TYPES = ("bool", "int", "float", "string")
 # the fields a [settings.x] entry holds itself; any other key inside it is a subtable (a field of it)
-ENTRY_FIELDS = frozenset({"type", "default", "min", "max", "choices", "sentinel", "item_type", "env", "rule", "doc"})
+ENTRY_FIELDS = frozenset({"type", "default", "min", "max", "choices", "sentinel", "item_type", "env", "rule",
+                          "doc", "replaces", "free"})
 
 # Keys WITHDRAWN from the schema (Ken 12-17, p3-force UPDATE 1, D-041): force_config is gone -
 # over-allocation is reported, never forced.  A config still naming one is not refused (UPDATE 1 item 5):
@@ -103,15 +121,31 @@ def load_schema(path=None) -> dict:
     return {name: _entry(name, table, where) for name, table in sorted(root.items())}
 
 
-def _entry(name, table, where) -> dict:
-    """One [settings.x] (or deeper) entry: its own fields checked, its subtables parsed."""
+def _type_of(name, own, where):
+    """An entry's type: one of TYPES, or a list of scalar types (a union - any one of them is valid)."""
+    t = own.get("type")
+    if isinstance(t, list):
+        if (not t or not all(isinstance(m, str) and m in SCALARS for m in t)
+                or len(set(t)) != len(t)):
+            raise ValueError(f"{where}: settings key {name!r}: type {t!r} - a union must be a non-empty list "
+                             f"of distinct scalar types (one of {', '.join(SCALARS)})")
+        return t
+    if t not in TYPES:
+        raise ValueError(f"{where}: settings key {name!r}: type {t!r} (one of {', '.join(TYPES)}, "
+                         "or a list of scalar types)")
+    return t
+
+
+def _entry(name, table, where, top=True) -> dict:
+    """One [settings.x] (or deeper) entry: its own fields checked, its subtables parsed.  A top-level leaf
+    must carry its default (an absent user setting resolves to a value); a table's field may omit it (an
+    absent field stays absent - the caller's own default applies)."""
     if not isinstance(table, dict):
         raise ValueError(f"{where}: settings key {name!r}: expected a table")
     own = {k: v for k, v in table.items() if k in ENTRY_FIELDS}
     children = {k: v for k, v in table.items() if k not in ENTRY_FIELDS}
-    t = own.get("type")
-    if t not in TYPES:
-        raise ValueError(f"{where}: settings key {name!r}: type {t!r} (one of {', '.join(TYPES)})")
+    t = _type_of(name, own, where)
+    union = isinstance(t, list)
     rule, doc = own.get("rule"), own.get("doc")
     if not isinstance(rule, str) or not rule.strip():
         raise ValueError(f"{where}: settings key {name!r}: no rule id (the spec rule the key serves)")
@@ -120,7 +154,26 @@ def _entry(name, table, where) -> dict:
     env = own.get("env", False)
     if not isinstance(env, bool):
         raise ValueError(f"{where}: settings key {name!r}: env must be true or false")
+    replaces = own.get("replaces")
+    if replaces is not None and (not isinstance(replaces, list) or not replaces
+                                 or not all(isinstance(r, str) and r.strip() for r in replaces)):
+        raise ValueError(f"{where}: settings key {name!r}: replaces must be a non-empty list of the old "
+                         "flags / config keys it replaces (\"--port\", \"gpu\")")
+    free = own.get("free", False)
+    if not isinstance(free, bool):
+        raise ValueError(f"{where}: settings key {name!r}: free must be true or false")
     out = dict(own, env=env, fields={})
+    if free:
+        if union or t != "table":
+            raise ValueError(f"{where}: settings key {name!r}: free belongs to a table")
+        if children:
+            raise ValueError(f"{where}: settings key {name!r}: a free table's subtables are the user's own - "
+                             f"they are not schema entries; found {sorted(children)}")
+        if "default" in own:
+            raise ValueError(f"{where}: settings key {name!r}: a table has no default of its own "
+                             "(its default is assembled from its fields')")
+        out["free"] = True
+        return out
     if t == "table":
         if "default" in own:
             raise ValueError(f"{where}: settings key {name!r}: a table has no default of its own "
@@ -128,12 +181,12 @@ def _entry(name, table, where) -> dict:
         for sub, subtable in children.items():
             if not isinstance(subtable, dict):
                 raise ValueError(f"{where}: settings key {name!r}: subtable {sub!r} is not a table")
-            out["fields"][sub] = _entry(f"{name}.{sub}", subtable, where)
+            out["fields"][sub] = _entry(f"{name}.{sub}", subtable, where, top=False)
         return out
     if children:
         raise ValueError(f"{where}: settings key {name!r} (type {t}) takes no subtables; found "
                          f"{sorted(children)} - make it a table")
-    if "default" not in own:
+    if top and "default" not in own:
         raise ValueError(f"{where}: settings key {name!r}: no default (the value an absent key resolves to)")
     lo, hi = own.get("min"), own.get("max")
     for bound in (lo, hi):
@@ -141,13 +194,22 @@ def _entry(name, table, where) -> dict:
             raise ValueError(f"{where}: settings key {name!r}: min/max must be numbers")
     if isinstance(lo, (int, float)) and isinstance(hi, (int, float)) and hi < lo:
         raise ValueError(f"{where}: settings key {name!r}: max {hi} is below min {lo}")
+    members = t if union else (t,)
+    if union and (lo is not None or hi is not None) and not any(m in ("int", "float") for m in members):
+        raise ValueError(f"{where}: settings key {name!r}: min/max belong to an int or float")
     choices = own.get("choices")
-    if choices is not None and (not isinstance(choices, list) or not choices
-                                or not all(isinstance(c, str) for c in choices)):
-        raise ValueError(f"{where}: settings key {name!r}: choices must be a non-empty list of strings")
+    if choices is not None:
+        if not isinstance(choices, list) or not choices or not all(isinstance(c, str) for c in choices):
+            raise ValueError(f"{where}: settings key {name!r}: choices must be a non-empty list of strings")
+        if union and "string" not in members:
+            raise ValueError(f"{where}: settings key {name!r}: choices belong to a string")
     sentinel = own.get("sentinel")
     if sentinel is not None and not isinstance(sentinel, str):
         raise ValueError(f"{where}: settings key {name!r}: sentinel must be a string")
+    if union:
+        if "item_type" in own:
+            raise ValueError(f"{where}: settings key {name!r}: item_type belongs to an array")
+        return out
     if t == "array":
         if own.get("item_type") not in ITEM_TYPES:
             raise ValueError(f"{where}: settings key {name!r}: an array needs item_type "
@@ -197,13 +259,23 @@ def _check(path, spec, value, problems):
     if sentinel is not None and isinstance(value, str):
         if value == sentinel:
             return
+        expected = " or ".join(_member_desc(m, spec) for m in t) if isinstance(t, list) else t
         problems.append(Problem(path, "value", spec["rule"],
-                                f"expected {t} or the sentinel {sentinel!r}, got {value!r}"))
+                                f"expected {expected} or the sentinel {sentinel!r}, got {value!r}"))
+        return
+    if isinstance(t, list):
+        # a union: the value is valid when any one of the scalar types takes it (its range / choices with it)
+        if any(_matches(m, value, spec.get("min"), spec.get("max"), spec.get("choices")) for m in t):
+            return
+        expected = " or ".join(_member_desc(m, spec) for m in t)
+        problems.append(Problem(path, "type", spec["rule"], f"expected {expected}, got {_tn(value)}"))
         return
     if t == "table":
         if not isinstance(value, dict):
             problems.append(Problem(path, "type", spec["rule"], f"expected a table, got {_tn(value)}"))
             return
+        if spec.get("free"):
+            return                      # the subtables are the user's own (mcp_servers): never unknown, never checked
         for sub in sorted(value):
             field = spec["fields"].get(sub)
             if field is None:
@@ -222,6 +294,39 @@ def _check(path, spec, value, problems):
                     spec.get("choices"), spec["rule"], problems)
         return
     _scalar(path, value, t, spec.get("min"), spec.get("max"), spec.get("choices"), spec["rule"], problems)
+
+
+def _matches(member, value, lo, hi, choices) -> bool:
+    """One union member's check: the value is of that scalar type, within its range / among its choices."""
+    if member == "bool":
+        return isinstance(value, bool)
+    if member == "int":
+        if isinstance(value, bool) or not isinstance(value, int):
+            return False
+    elif member == "float":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+    elif member == "string":
+        if not isinstance(value, str):
+            return False
+        if choices is not None and value not in choices:
+            return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if lo is not None and value < lo:
+            return False
+        if hi is not None and value > hi:
+            return False
+    return True
+
+
+def _member_desc(member, spec) -> str:
+    """A union member as the error message words it: the type, with its range / choices when it carries any."""
+    lo, hi = spec.get("min"), spec.get("max")
+    if member in ("int", "float") and (lo is not None or hi is not None):
+        return f"{member} in [{-float('inf') if lo is None else lo}, {float('inf') if hi is None else hi}]"
+    if member == "string" and spec.get("choices") is not None:
+        return f"string in {spec['choices']}"
+    return member
 
 
 def _scalar(path, value, t, lo, hi, choices, rule, problems):
@@ -287,8 +392,8 @@ def _default(spec):
 
 
 def _merge(spec, value):
-    if spec["type"] != "table":
-        return value
+    if spec["type"] != "table" or spec.get("free"):
+        return value            # a free table's content is the user's own (mcp_servers): kept as it is
     out = {}
     for name, field in spec["fields"].items():
         if name in value:
@@ -304,6 +409,69 @@ def defaults(schema=None) -> dict:
     """The effective settings with nothing set: the schema's defaults - every key seeded here keeps
     1.3.10 behaviour (shared, no caps, every conversation guaranteed, Turbo off, profiles honoured)."""
     return resolve({}, schema)
+
+
+# ----------------------------------------------------------------------------------------- the mapping (1.4 P6)
+#
+# Every schema entry may name the old flag ("--port") / config JSON key ("gpu") it replaces (`replaces`).
+# The old form keeps working exactly as today - nothing here changes a value - and a start that uses one
+# says so in ONE line naming the settings key that replaces it (deprecation_note, wired into
+# serve/server.py's main() and saguaro.py's main()).  Migrating a config's old keys into its "settings"
+# block is the caller's (P6 item 10: the stock update migrates the live configs).
+
+def _walk(schema, prefix=""):
+    """Every entry of a schema as (dotted path, entry), parents before fields."""
+    for key, entry in schema.items():
+        yield f"{prefix}{key}", entry
+        yield from _walk(entry["fields"], f"{prefix}{key}.")
+
+
+def replaced_by(schema=None) -> dict:
+    """{old form: the settings key's dotted path}: every entry's `replaces` - a "--flag" CLI flag or a
+    config JSON key - mapped to the key that replaces it.  The mapping the deprecation note reads."""
+    schema = load_schema() if schema is None else schema
+    out = {}
+    for path, entry in _walk(schema):
+        for old in entry.get("replaces") or []:
+            out[old] = path
+    return out
+
+
+def deprecated_flags(argv=None, schema=None) -> list:
+    """The old CLI flags a command line uses, as [(flag, key)], sorted by the flag: a token equal to the
+    flag, or "--flag=value".  argv defaults to this process's (without the script name)."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    out = [(old, key) for old, key in sorted(replaced_by(schema).items())
+           if old.startswith("--") and any(tok == old or tok.startswith(old + "=") for tok in argv)]
+    return out
+
+
+def deprecated_keys(cfg=None, schema=None) -> list:
+    """The old config JSON keys a config carries, as [(key, settings path)], sorted by the old key.  A
+    config that is not a dict carries none."""
+    if not isinstance(cfg, dict):
+        return []
+    return [(old, key) for old, key in sorted(replaced_by(schema).items())
+            if not old.startswith("--") and old in cfg]
+
+
+def deprecated_forms(argv=None, cfg=None, schema=None) -> list:
+    """The old forms in use - flags and config keys together - as [(old, key)], flags first, each group
+    sorted."""
+    return deprecated_flags(argv, schema) + deprecated_keys(cfg, schema)
+
+
+def deprecation_note(argv=None, cfg=None, schema=None, flags=True) -> str | None:
+    """The ONE start line for the old forms a start uses (the plan's "a one-line deprecation note in the
+    log"): every old flag / config key and the settings key that replaces it.  None when there are none.
+    `flags=False` skips the command line (serve/server.py passes it when saguaro.py spawned the server
+    with --parent-pipe: the parent passes the flags, the user typed none).  Message only."""
+    used = (deprecated_flags(argv, schema) if flags else []) + deprecated_keys(cfg, schema)
+    if not used:
+        return None
+    pairs = "; ".join(f"{old} -> settings.{key}" for old, key in used)
+    return (f"[saguaro] {len(used)} old setting form{'s' if len(used) > 1 else ''} still working, replaced "
+            f"by the config's \"settings\" block (config/settings.toml, docs/SETTINGS.md): {pairs}")
 
 
 def validate_config(cfg, schema=None) -> list:

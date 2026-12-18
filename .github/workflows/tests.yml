@@ -103,6 +103,9 @@ jobs:
           c++ -std=c++20 -O2 -DNDEBUG -Wall -Wextra -Werror -pthread -DHY4_TP_HOST_ONLY tests/hy4_tp_summer_test.cpp src/hy4/hy4_tp.cpp -o "$RUNNER_TEMP/hy4_tp_summer_test"
           "$RUNNER_TEMP/hy4_tp_summer_test"
       - name: Server tests
+        # (the wire's bounded fuzz and the replay's Python half ride this discovery too:
+        #  serve/test_wire_fuzz.py, serve/test_wire_replay.py - PLAN-p5-fuzz-replay item 3; the
+        #  bounded fuzz run's 60 s budget is SAGUARO_WIRE_FUZZ_SECONDS, the long run stays a tool)
         # a hang prints every thread's stack (faulthandler, after 10 minutes, repeated) and ends the
         # step at 25 minutes instead of the job's 40 with nothing to read (1360 tests took ~14 min on 11-30)
         timeout-minutes: 25
@@ -115,6 +118,8 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -X faulthandler "$RUNNER_TEMP/run_server_tests.py" 2>&1 | tee "$RUNNER_TEMP/server-tests.log" | grep -vE "^\[maya\]" | cut -c1-300
           exit "${PIPESTATUS[0]}"
       - name: Installer and tools tests
+        # (the wire C++ fuzz target's bounded run and the replay's C++ half ride this discovery too:
+        #  tools/test_wire_cpp_fuzz.py, tools/test_wire_cpp_replay.py - host compiler only, CPU only)
         run: '"$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tools -p "test_*.py"'
 
   # The C++ test suite that needs no GPU: the top-level ctest's CPU registrations (CMakeLists.txt's host-code

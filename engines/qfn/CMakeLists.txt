@@ -1049,7 +1049,8 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
     src/core/session_log.cpp
     src/program/conv_chunks.cpp   # PLAN-p3-conv-owned-kv: the conversation's own K/V chunks (Ledger-charged, CUDA-free; the engine's slot binding uses it)
     src/program/overrides.cpp     # PLAN-p3-conv-owned-kv item 2: SAGUARO_OVERRIDE's gates (CFG-2/CFG-3), CUDA-free
-    src/program/slot_binding.cpp) # PLAN-p3-conv-owned-kv item 2: the K/V binding's verdict (PERF-7) + the binding override, CUDA-free
+    src/program/slot_binding.cpp  # PLAN-p3-conv-owned-kv item 2: the K/V binding's verdict (PERF-7) + the binding override, CUDA-free
+    ../../runtime/mem/src/binding_selftest.cpp)   # p3-binding-probe: the load-time binding probe the engine's load calls once per device (generate.cpp)
   target_include_directories(strata_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(strata_engine PUBLIC strata_core strata_kernels strata_kernels_cpu ${_strata_gpu_runtime_target})
   if(SAGUARO_BUILD_TESTS AND SAGUARO_ENABLE_CUDA AND NOT SAGUARO_HIP_GFX906)

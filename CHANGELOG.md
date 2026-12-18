@@ -19,6 +19,31 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
+### Saguaro 1.4 beta (unreleased)
+
+- **The setup checks the CUDA toolchain per card set before it builds (D-014).** From the detected cards it works
+  out which toolkit versions can build for them (Pascal and Volta need CUDA 12.x - CUDA 13 dropped them; Blackwell
+  needs 12.8 or newer), scans every toolkit root it knows (PATH, `CUDA_PATH` - and now `CUDA_HOME` too - and the
+  default install folders, not only PATH), and uses the newest that fits. With nothing that fits it stops before
+  any compile with one line: what the cards need and the install hint for the OS (Ubuntu's package or NVIDIA's).
+  A mixed box (a Tesla P40 beside newer cards) needs both toolchains and is now told so, before the build: the
+  newest CUDA 12.x found compiles both classes (the oldest card decides). The AMD check says the hipcc version it
+  gated on. `tools/test_toolchain_check.py` pins the check on fake cards and fake toolkit roots.
+- **New: the setup checks the OS's room to pin RAM before it builds anything** (the dedicated mode's promise, kept
+  or refused up front): on Linux the memory-lock limit (`ulimit -l`) - the systemd unit's `LimitMEMLOCK` when the
+  install runs under a unit, the shell's hard limit otherwise - against the smallest pinned tier every plan must
+  clear (8 GiB), and a short limit is said with the exact fix for its context: a `"<user> - memlock unlimited"`
+  line in `/etc/security/limits.conf` then log out and in, or a `/etc/systemd/system/<unit>.d/90-saguaro-memlock.conf`
+  drop-in with `LimitMEMLOCK=infinity` then `daemon-reload` and restart. On Windows the "Lock pages in memory"
+  right (`SeLockMemoryPrivilege`) with the secpol.msc / gpedit.msc user-rights fix; on a Mac the wired-memory
+  limit (`iogpu.wired_limit_mb`) read and reported against the plan's need with the `sysctl` fix. A dedicated
+  install with too little room to pin stops there with the numbers and the fix - no silent fallback from a promise
+  the box did not keep; a shared one warns and starts. `--check` reports the same verdicts without stopping.
+- **New (Windows): the setup says which clang-cl compiles the engine's C++** - Visual Studio's "Clang compiler for
+  Windows" component or a standalone LLVM (one compiler family for the engine's sources, MSVC only as nvcc's host
+  compiler) - and when neither is there, how to add the component (Visual Studio Installer › Modify › Individual
+  components › "Clang compiler for Windows").
+
 ### Saguaro 1.3.10 (2026-12-16)
 
 - **Fixed: a long conversation within `--max-context` could be refused for lack of VRAM** ("the GPU had no free
