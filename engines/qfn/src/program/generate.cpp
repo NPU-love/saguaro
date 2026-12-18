@@ -19001,7 +19001,18 @@ vs.d_skip_usage = gs.d_skip_usage;
             int r = slot_fit(b, need, false, quiet, 0);
             while (r == 1 && strata::core::qsa_host_pin_failed() && ram_reclaim) {   // RAM: idle conversations give theirs
                 const int q = ram_reclaim(b, false);
-                if (q == 2) { ram_short = true; return 2; }   // (no group starts until the pipeline drains)
+                // N1 (REVIEW-RESULT): this early return is a WAIT too - the pipeline must drain before a group
+                // starts - but it said no protocol line, so the server's 10 s heartbeat carried it no reason.
+                // Say BWAIT memory once, gated by bwait_mem and cleared on grow / slot_end exactly as step 1's
+                // shortfall wait below is, so every hold of this function carries the reason it is held.
+                if (q == 2) {
+                    ram_short = true;
+                    if (!sl.bwait_mem) {
+                        strata::platform::protocol_printf("BWAIT %d memory\n", b);
+                        sl.bwait_mem = true;
+                    }
+                    return 2;   // (no group starts until the pipeline drains)
+                }
                 if (q == 1) break;
                 r = slot_fit(b, need, false, quiet, 0);
             }
