@@ -1,5 +1,6 @@
 // include/strata/sched/group_policy.hpp - the batch-group policy that lived in generate.cpp's main() (P4 item 1's
-// third unit: the map's M10 - sched/'s first slice, R31's pure half).
+// third unit: the map's M10 - sched/'s first slice, R31's pure half; P4 item 1's fourth unit, PLAN-p4-unit-4:
+// R31's auto-resolution, resolve_groups_auto, joined it - the section below says which is which).
 //
 // Moved from engines/qfn/src/program/generate.cpp (PLAN-p4-unit-3; ref/ARCH-saguaro.md's sched/ unit: the ranks,
 // the admission, the StepPolicy): batch_groups_for (the Options -> batch_groups::Input adapter the --batch-groups /
@@ -44,5 +45,25 @@ strata::program::batch_groups::Result batch_groups_for(const GroupPolicy& st, bo
 /// group's worth per stage.  (--batch-mtp: n, as before.)  st.batch is clamped through and restored, as the
 /// moved lambda did to o.batch.
 int slots_in_windows(const GroupPolicy& st, int n);
+
+// P4 item 1's fourth unit (PLAN-p4-unit-4; the map's M10, R31's auto-resolution): resolve_groups_auto - the third
+// R31 lambda, the --batch-groups auto answer's write-back and its one saying - moved here with the explicit state
+// struct its [&] captures became.
+
+/// The explicit state for the moved --batch-groups auto resolution: the policy the answer comes from, the resolved
+/// --batch-mtp it reads, the Options fields it writes back or reads, and the said-once latch.  Built in main()
+/// where the lambda was - after the groups_said declaration, which GroupPolicy's earlier construction point cannot
+/// reach - so the references bind the same locals the [&] captured, seeing every later mutation, as the capture did.
+struct GroupsAutoState {
+    const GroupPolicy& policy;   ///< the GroupPolicy batch_groups_for runs over (built earlier in main())
+    const bool& batch_mtp;       ///< the resolved --batch-mtp the resolution reads
+    int& batch_groups;           ///< Options o.batch_groups: the auto's answer writes back to it
+    int& batch;                  ///< Options o.batch: the said lines' slot count (read, never written)
+    int& groups_said;            ///< the said-once latch (the second call, once the slots that fit are known, says nothing new)
+};
+
+/// --batch-groups auto's resolution and its one saying: the groups the policy resolves to, written back when the
+/// answer came from auto, and said to stderr once (the latch) - a serial arm's wording or the plain one.
+void resolve_groups_auto(const GroupsAutoState& st);
 
 }  // namespace strata::sched

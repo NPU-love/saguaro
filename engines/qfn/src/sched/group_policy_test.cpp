@@ -1,8 +1,10 @@
 // src/sched/group_policy_test.cpp - P4 item 1's third unit: the batch-group policy moved out of generate.cpp's
-// main() (include/strata/sched/group_policy.hpp - the map's R31 pure half: batch_groups_for, slots_in_windows).
+// main() (include/strata/sched/group_policy.hpp - the map's R31 pure half: batch_groups_for, slots_in_windows;
+// P4 item 1's fourth unit, PLAN-p4-unit-4: R31's auto-resolution, resolve_groups_auto, joined the file).
 // CPU only: no model, no GPU, no device.  The bodies moved with their capture reads going through the explicit
 // state struct, so the test pins the moved behaviour: the Input the policy builds (the two env reads that moved
-// with it, the mtp_on parameter, the adapt_async read), and the clamp's mutate-and-restore of st.batch.
+// with it, the mtp_on parameter, the adapt_async read), the clamp's mutate-and-restore of st.batch, and the
+// auto resolution's write-back and said-once latch (resolve_groups_auto).
 #include "strata/sched/group_policy.hpp"
 
 #include <cstdio>
@@ -157,6 +159,54 @@ int main() {
         GroupPolicy p = policy_of(c);
         check(slots_in_windows(p, 13) == 12, "the ask walks down to the nearest count the split's groups hold");
         check(c.batch == 13, "st.batch is restored to what it was asked with");
+    }
+    {   // resolve_groups_auto: a resolution that did not come from auto writes nothing (the moved lambda's early
+        // return - the default policy with no layer split: the 0.1.41 default does not fire)
+        Ctx c;
+        c.given = 7;   // what a --batch-groups number gave: untouched when the answer is not from auto
+        c.batch = 5;
+        GroupPolicy p = policy_of(c);
+        int said = 0;
+        GroupsAutoState st{p, c.mtp, c.given, c.batch, said};
+        resolve_groups_auto(st);
+        check(c.given == 7 && said == 0, "not from auto: batch_groups and the latch are untouched");
+        check(c.batch == 5, "the slot count is read, never written");
+    }
+    {   // resolve_groups_auto: the auto resolution - the 0.1.41 default on a two-GPU split with --adapt-async 1
+        // (the serial arm every build shares: the nv read is guarded, adapt_async answers it) - written back
+        // from 9 and latched; the second call, once the slots that fit are known, says nothing new
+        Ctx c;
+        c.batch = 4;
+        c.later = 1;
+        c.adapt = 1;
+        c.given = 9;
+        GroupPolicy p = policy_of(c);
+        int said = 0;
+        GroupsAutoState st{p, c.mtp, c.given, c.batch, said};
+        resolve_groups_auto(st);
+        check(c.given == 1 && said == 1, "from auto: one group (AdaptAsync) written back and latched");
+        resolve_groups_auto(st);
+        check(c.given == 1 && said == 1, "the second call with the same answer says nothing new");
+        check(c.batch == 4, "the slot count is read, never written");
+    }
+    {   // resolve_groups_auto: the latch re-says when the next auto answer differs - SAGUARO_BATCH_MTP_SERIAL=1
+        // between the calls turns the two-group pipeline into the serial answer (one group); every build shares
+        // it (the read is unguarded, and --batch-mtp on keeps the nv arm out on every build)
+        env_unset("SAGUARO_BATCH_MTP_SERIAL");
+        Ctx c;
+        c.batch = 4;
+        c.later = 1;
+        c.mtp = true;
+        c.given = 9;
+        GroupPolicy p = policy_of(c);
+        int said = 0;
+        GroupsAutoState st{p, c.mtp, c.given, c.batch, said};
+        resolve_groups_auto(st);
+        check(c.given == 2 && said == 2, "from auto, pipelined: two groups written back and latched");
+        env_put("SAGUARO_BATCH_MTP_SERIAL", "1");
+        resolve_groups_auto(st);
+        check(c.given == 1 && said == 1, "the next auto answer differs (serial): re-said, one group");
+        env_unset("SAGUARO_BATCH_MTP_SERIAL");
     }
     if (g_fail == 0) std::printf("group_policy_test: OK\n");
     return g_fail == 0 ? 0 : 1;

@@ -6972,25 +6972,12 @@ int main(int argc, char** argv) {
     // The default (0.1.41: a layer split with --batch pipelines one group per stage; --batch-groups 1 opts out) gives
     // way to --batch-mtp and --adapt-async 1, which need the serial windows: one group, said once.
     int groups_said = 0;
-    auto resolve_groups_auto = [&] {
-        const auto r = strata::sched::batch_groups_for(group_policy, batch_mtp);
-        if (!r.from_auto) return;
-        o.batch_groups = r.groups;
-        if (groups_said == r.groups) return;   // (the second call, once the slots that fit are known, says nothing new)
-        groups_said = r.groups;
-        if (r.serial == strata::program::batch_groups::Serial::TwoCardsSerialFaster)
-            std::fprintf(stderr, "saguaro generate: --batch-groups auto: 1 group of %d slot%s - %s; --batch-groups %d asks for the "
-                                 "pipelined groups\n", o.batch, o.batch == 1 ? "" : "s",
-                         strata::program::batch_groups::serial_what(r.serial), r.would_be);
-        else if (r.serial != strata::program::batch_groups::Serial::None)
-            std::fprintf(stderr, "saguaro generate: --batch-groups auto: 1 group of %d slot%s - %s does not run in pipelined "
-                                 "groups; --batch-groups %d would pipeline them and turn it off\n", o.batch,
-                         o.batch == 1 ? "" : "s", strata::program::batch_groups::serial_what(r.serial), r.would_be);
-        else
-            std::fprintf(stderr, "saguaro generate: --batch-groups auto: %d group%s of %d slot%s\n", r.groups,
-                         r.groups == 1 ? "" : "s", o.batch / r.groups, o.batch / r.groups == 1 ? "" : "s");
-    };
-    if (o.batch > 0) resolve_groups_auto();
+    // P4 item 1's fourth unit (PLAN-p4-unit-4; the map's M10, R31's auto-resolution): resolve_groups_auto moved to
+    // strata/sched/.  The struct is the explicit state the lambda's [&] captures became, built here - after the
+    // groups_said declaration (GroupPolicy is built earlier, before the latch exists, so the auto's state is its
+    // own struct); the references bind the same locals the capture had, seeing every later mutation.
+    const strata::sched::GroupsAutoState groups_auto{group_policy, batch_mtp, o.batch_groups, o.batch, groups_said};
+    if (o.batch > 0) strata::sched::resolve_groups_auto(groups_auto);
     if (o.batch > 0 && o.batch_groups > 1 && (stages.empty() || o.batch % o.batch_groups != 0)) {
         std::fprintf(stderr, "saguaro generate: WARNING: --batch-groups %d needs a layer split and to divide --batch %d; "
                              "one group\n", o.batch_groups, o.batch);
@@ -7210,7 +7197,7 @@ int main(int argc, char** argv) {
                 fit = n;
             }
             o.batch = fit;
-            resolve_groups_auto();   // (the slots that fit may not be the ones asked for)
+            strata::sched::resolve_groups_auto(groups_auto);   // (the slots that fit may not be the ones asked for)
             // the caches open after this: in VMM, so each can hand whole chunks to its card's slot budget
             if (elastic_give_env() && elastic_slots_mode() == 2) strata::core::ExpertCache::set_vmm(true);
             if (o.batch_groups > 1 && o.batch % o.batch_groups != 0) o.batch_groups = 1;

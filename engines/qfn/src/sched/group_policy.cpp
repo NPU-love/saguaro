@@ -8,6 +8,7 @@
 #include "strata/kernels/verify_kernels.hpp"   // kVerifyMaxT: the window's row cap the clamp reads
 
 #include <cstdlib>   // std::getenv (the two env reads that moved with batch_groups_for)
+#include <cstdio>    // std::fprintf/stderr (the said lines that moved with resolve_groups_auto)
 
 namespace strata::sched {
 
@@ -44,6 +45,25 @@ int slots_in_windows(const GroupPolicy& st, int n) {
     }
     st.batch = asked;
     return n;
+}
+
+void resolve_groups_auto(const GroupsAutoState& st) {
+    const auto r = batch_groups_for(st.policy, st.batch_mtp);
+    if (!r.from_auto) return;
+    st.batch_groups = r.groups;
+    if (st.groups_said == r.groups) return;   // (the second call, once the slots that fit are known, says nothing new)
+    st.groups_said = r.groups;
+    if (r.serial == strata::program::batch_groups::Serial::TwoCardsSerialFaster)
+        std::fprintf(stderr, "saguaro generate: --batch-groups auto: 1 group of %d slot%s - %s; --batch-groups %d asks for the "
+                             "pipelined groups\n", st.batch, st.batch == 1 ? "" : "s",
+                     strata::program::batch_groups::serial_what(r.serial), r.would_be);
+    else if (r.serial != strata::program::batch_groups::Serial::None)
+        std::fprintf(stderr, "saguaro generate: --batch-groups auto: 1 group of %d slot%s - %s does not run in pipelined "
+                             "groups; --batch-groups %d would pipeline them and turn it off\n", st.batch,
+                     st.batch == 1 ? "" : "s", strata::program::batch_groups::serial_what(r.serial), r.would_be);
+    else
+        std::fprintf(stderr, "saguaro generate: --batch-groups auto: %d group%s of %d slot%s\n", r.groups,
+                     r.groups == 1 ? "" : "s", st.batch / r.groups, st.batch / r.groups == 1 ? "" : "s");
 }
 
 }  // namespace strata::sched
