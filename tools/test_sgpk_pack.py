@@ -243,6 +243,19 @@ class SgpkRoundTrip(unittest.TestCase):
         self.assertEqual(SG.verify(self.gguf, self.pack, limit=2), 0)
         self.assertEqual(SG.info(self.pack), 0)
 
+    def test_verify_handles_noncontiguous_expert_layers(self):
+        """The manifest records the source's real expert-layer ids, which need not be contiguous (blk.0, blk.2,
+        ...): verify maps the directory's bodies through the manifest's layers list, so a pack this tool just
+        built does not fail itself (int-p8a review N3 - the old idx // per mapping looked for blk.1 and failed)."""
+        tensors = [("token_embd.weight", 0, [4, 6])]
+        for layer in (0, 2):
+            for role, dims in (("gate", [2, 3, 4]), ("up", [2, 3, 4]), ("down", [2, 4, 3])):
+                tensors.append(("blk.%d.ffn_%s_exps.weight" % (layer, role), 0, dims))
+        gguf = write_gguf(self.d / "sparse.gguf", tensors=tensors)
+        pack = self.d / "sparse.sgpk"
+        self.assertEqual(SG.build(gguf, pack), 0)
+        self.assertEqual(SG.verify(gguf, pack), 0)
+
     def test_reader_needs_no_zstd_program(self):
         """SGPK manifests are raw-block frames: the reader must parse them with the zstd program unavailable, just
         as the writer needed no decoder to write them.  (A .strata pack's compressed manifest still falls through

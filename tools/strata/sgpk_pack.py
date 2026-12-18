@@ -422,11 +422,16 @@ def verify(gguf, out, limit: int | None = None) -> int:
             # experts: every body's gate/up/down parts against the source slabs, and the directory's alignment
             entries = _dir_entries(secs, mm)
             per = man.get("num_experts_per_layer", 0)
+            man_layers = (man.get("experts") or {}).get("layers") or []
             n_e = n_eb = 0
             if entries:
                 s4 = secs[4][0]
                 for idx, ent in enumerate(entries):
-                    l, e = (idx // per, idx % per) if per else (0, idx)
+                    if per:
+                        l = man_layers[idx // per] if idx // per < len(man_layers) else idx // per
+                        e = idx % per
+                    else:
+                        l, e = 0, idx
                     if ent[5] % EXPERT_ALIGN:
                         print("  layer %d expert %d: body off %d is not %d B aligned" % (l, e, ent[5], EXPERT_ALIGN))
                         bad += 1
