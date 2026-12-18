@@ -42,7 +42,7 @@ small difference is the engine's.)
 | **Average** | **82.5** | **80.6** | **97.7%** |
 
 Maya-S keeps 97.9% on the same 2,000 questions ([MAYA-S.md](MAYA-S.md)). Questions and scoring as for Maya-S and
-Maya-M: lm-evaluation-harness style, the FP8 model in PyTorch, the quants through Project Maya's engine.
+Maya-M: lm-evaluation-harness style, the FP8 model in PyTorch, the quants through the engine.
 
 **Which one:**
 - **Maya-S24** on cards of 24 GB or less, where the speed matters most.

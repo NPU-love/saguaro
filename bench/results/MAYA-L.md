@@ -1,7 +1,7 @@
 # Maya-L - results
 
-Maya-L (156.3 GB, `Maya-L/` on [Hugging Face](https://huggingface.co/peasantsmith/GLM-5.3-Flash-Maya-GGUF)) is Project
-Maya's largest quant of GLM-5.3-Flash: one step up from Maya-M, made from Z.ai's FP8 release.
+Maya-L (156.3 GB, `Maya-L/` on [Hugging Face](https://huggingface.co/peasantsmith/GLM-5.3-Flash-Maya-GGUF)) is the
+largest quant of GLM-5.3-Flash: one step up from Maya-M, made from Z.ai's FP8 release.
 
 ## Against the FP8 model, token by token
 
@@ -33,7 +33,7 @@ Maya-M. Maya-S's row is its own release's measurement, with an earlier engine.
 
 The same 400 questions per task for every model, scored the way lm-evaluation-harness scores them (the answer with
 the highest log-likelihood; length-normalized where the choices differ in length) - the FP8 model run layer by layer
-in PyTorch, Maya-L through Project Maya's engine (Maya's scoring tools).
+in PyTorch, Maya-L through the engine's scoring tools.
 
 ## Long answers
 
@@ -43,6 +43,6 @@ were still planning at 14,000 tokens - the test runs at GLM's Max thinking level
 
 ## What it needs
 
-Maya-L is the largest of the four and the most demanding: like every Maya quant it runs with the experts
-spread over VRAM, RAM and the SSD, and it is fastest when VRAM and RAM together hold most of its 156 GB - what does
-not fit is read from the SSD while it answers. With less memory, Maya-M (116 GB) or Maya-S (96.5 GB) answer faster.
+Maya-L is the largest of the four and the most demanding: like the other quants in this family it runs with the
+experts spread over VRAM, RAM and the SSD, and it is fastest when VRAM and RAM together hold most of its 156 GB - what
+does not fit is read from the SSD while it answers. With less memory, Maya-M (116 GB) or Maya-S (96.5 GB) answer faster.

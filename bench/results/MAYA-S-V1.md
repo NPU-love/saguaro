@@ -34,7 +34,7 @@ expert kernels, about 1.5% per expert), not only the quantization.
 
 ## Loops
 
-Maya's loop test, 5 prompts (a three.js scene, a canvas animation, an explanation, a study plan in
+The loop test, 5 prompts (a three.js scene, a canvas animation, an explanation, a study plan in
 Portuguese, a proof) at temperature 1.0 and greedy, Max thinking (no effort line - the template's default), 6,000 new
 tokens: 10 of 10 answers without a repeated 64-token passage or a back-to-back repeat. None had closed its reasoning
 by 6,000 tokens at Max effort; the tails read as coherent planning (orbital mechanics for the scene, colour and
