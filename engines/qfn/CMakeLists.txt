@@ -847,6 +847,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
                           src/kernels/cuda/native_gr_norm.cu
                           src/kernels/cuda/native_moe.cu
     src/kernels/native_moe_host.cpp   # MU-11: native_moe.cu's host half, backend-neutral
+    src/kernels/native_gdn_host.cpp   # MU-11: native_gdn.cu's host half, backend-neutral
                           src/kernels/cuda/native_gdn.cu
                           src/kernels/cuda/native_gr_postops.cu
                           src/kernels/cuda/native_router.cu
