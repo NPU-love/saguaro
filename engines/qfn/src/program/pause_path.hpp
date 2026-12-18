@@ -35,6 +35,15 @@
 // config::kResumeGraceS (~30 s, D-032/rv-Q3) of decoding it may not be paused again - the grace
 // pick_victim reads through resumed_at.  Several paused: they resume in the order they paused
 // ("the paused ones resume in order", ARCH 5.4's termination argument).
+//
+// No token is sent twice across a pause (Q18, DET-4): the conversation's stream position
+// (`produced`) rides the row through the paused record and back, unchanged - the BSlot fields
+// (x, p, produced, draft, sampler state) never left engine memory, and the park/restore pair
+// carries the K/V, recurrent and drafter state (DRAFT-3).  The engine's sampler is a counter RNG
+// keyed (seed, request, position) (DET-4), so a seeded request draws the SAME token at the SAME
+// position across a pause to RAM: resume continues at `produced`, never re-sends it.  The glue
+// keeps the position whole (set_produced / produced_of read it from the live row or, while
+// paused, from the record) so the CPU test can pin exactly that.
 #pragma once
 
 #include "saguaro/sched/displace.hpp"   // saguaro::sched::pick_victim, deadlock_break, ConvState, DisplaceInput
@@ -77,6 +86,9 @@ struct PauseConv {
     int base_rank = saguaro::config::kDefaultRank;
     double admitted_at = 0.0;            // seconds; SCHED-9's tie-break reads it
     std::vector<std::uint64_t> held;     // bytes held, per device/host, fixed order
+    std::int64_t produced = 0;           // the stream position: tokens produced so far (Q18/DET-4:
+                                         // it rides the row through the pause unchanged, so the
+                                         // resume continues at it and no token is sent twice)
     bool growing = false;                // wants more memory (ARCH 5.4)
     bool blocked = false;                // its growth is blocked (the broker answered needs_pause)
 };
@@ -156,6 +168,23 @@ public:
     // growing = it wants more; blocked = the broker answered needs_pause for it).
     void set_growth(int conv, bool growing, bool blocked) {
         if (PauseConv* e = find_mut(conv)) { e->growing = growing; e->blocked = blocked; }
+    }
+
+    // The stream position mirror (Q18/DET-4): the engine updates it as tokens are produced (the
+    // BSlot's `produced` is the authority - it never leaves memory across a pause); the glue keeps
+    // it whole through the pause so the resume continues at the same position and no token is sent
+    // twice.  Unknown conversations are ignored, like set_growth.
+    void set_produced(int conv, std::int64_t produced) {
+        if (PauseConv* e = find_mut(conv)) e->produced = produced;
+    }
+
+    // The position of a running OR paused conversation (the paused record's copy while it is out of
+    // the active table); -1 when the path has never seen it.
+    std::int64_t produced_of(int conv) const {
+        if (const PauseConv* e = find(conv)) return e->produced;
+        for (const PausedRecord& p : paused_)
+            if (p.conv.id == conv) return p.conv.produced;
+        return -1;
     }
 
     // Drop a conversation for good (its turn ended - BDONE/BRE; a pause that ends here never counts
