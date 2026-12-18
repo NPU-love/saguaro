@@ -71,7 +71,7 @@ bool sample_file(const std::string& path, uint64_t& h, std::string& err) {
 }  // namespace
 
 bool files_identity(const std::vector<std::string>& paths, uint64_t& out, std::string& err) {
-    uint64_t h = fnv1a64((const uint8_t*) "saguaro-artifact-identity-v1", 26);
+    uint64_t h = fnv1a64((const uint8_t*) "saguaro-artifact-identity-v1", 28);
     fold_u64(h, paths.size());
     for (size_t i = 0; i < paths.size(); ++i) {
         fold_u64(h, i);
