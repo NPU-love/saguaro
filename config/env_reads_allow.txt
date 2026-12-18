@@ -935,6 +935,7 @@ serve/qfn_engine.py	SAGUARO_REQUEST_LINES
 serve/qfn_engine.py	SAGUARO_SHUTDOWN_S
 serve/qfn_engine.py	SAGUARO_START_RETRIES
 serve/qfn_engine.py	SAGUARO_SYCL_BIN
+serve/ranks.py	SAGUARO_PRIORITY_IDLE_S
 serve/response_schema.py	SAGUARO_SCHEMA_REFS
 serve/responses.py	SAGUARO_WAIT_EVENT_S
 serve/savings.py	SAGUARO_LIVE_PRICES
@@ -985,6 +986,7 @@ serve/test_loop_guard.py	SAGUARO_LOOP_GUARD_HESITATION
 serve/test_minimax_frontend.py	SAGUARO_MM3_TEMPLATE
 serve/test_paul_kv_180k.py	SAGUARO_KV_HOST_MIB
 serve/test_priority.py	SAGUARO_IK2_KEEP_READ
+serve/test_qfn_rank_sched.py	SAGUARO_PRIORITY_IDLE_S
 serve/test_security.py	SAGUARO_MAX_BODY_MIB
 serve/test_server.py	SAGUARO_DEBUG
 serve/test_server.py	SAGUARO_PRIORITY_IDLE_S
