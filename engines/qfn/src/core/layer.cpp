@@ -1289,7 +1289,13 @@ void host_make_room(uint64_t bytes) {
 // Item 2's adopted ranges (SAGUARO_KV_HOST_ARENA) ride the same ops: the engine's pool-owned array runs are
 // adopted (host_arena().adopt_range) and their registration moved off the step (qsa_host_arena_ensure below).
 saguaro::mem::HostArena& host_arena() {
-    if (g_arena_ptr == nullptr) {
+    // Thread-safe first-use init (the C++11 magic-static guarantee the base had, restored per the
+    // p3-memory-modes review's F2): the arena is made exactly once, whoever ensures first - a bare
+    // check-then-create would be a data race / double creation once p3-mem-thread-pregrow or
+    // p3-grow-path moves the first ensure off the main thread.  g_arena_ptr stays the handle
+    // host_arena_set_dedicated's already-exists check reads (the mode is fixed at first use).
+    static std::once_flag arena_once;
+    std::call_once(arena_once, [] {
         saguaro::mem::HostArenaOps ops;
         ops.alloc = [](size_t bytes, int node) -> void* {
             int n = node;
@@ -1308,7 +1314,7 @@ saguaro::mem::HostArena& host_arena() {
             cfg.ttm_limit_bytes = (size_t) g_arena_ttm_limit;
         }
         g_arena_ptr = new saguaro::mem::HostArena(&strata::mem_route::ledger(), std::move(ops), cfg);
-    }
+    });
     return *g_arena_ptr;
 }
 // p3-memory-modes (MEM-11, ARCH 5.6): put the process-wide HostArena in dedicated mode - every chunk
