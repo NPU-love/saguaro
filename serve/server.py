@@ -4025,12 +4025,18 @@ class RateSampler:
         return d
 
 
-def turn_fact(stat, slot=None, restore_ms=None) -> None:
+def turn_fact(stat, slot=None, restore_ms=None, mode=None, tier=None) -> None:
     """(a driver's hook) a fact for this request's turn record (serve/turn_record.py): the batch slot it was admitted
-    to, an engine-said K/V staging time (the longest kept).  Bookkeeping only - never fails the request."""
+    to, the engine's placement report for that turn (BPLACE's mode - continue / branch / new - and tier - slot / none,
+    PLAN-p5-conv-identity item 5), an engine-said K/V staging time (the longest kept).  Bookkeeping only - never
+    fails the request."""
     try:
         if slot is not None:
             stat.slot = int(slot)
+        if mode is not None:
+            stat.mode = str(mode)
+        if tier is not None:
+            stat.tier = str(tier)
         if restore_ms is not None and float(restore_ms) > (stat.restore_ms or 0):
             stat.restore_ms = float(restore_ms)
     except (TypeError, ValueError):
@@ -4096,6 +4102,8 @@ class RequestStat:
         self.engine_t0 = None                             # when the engine took it (the real read time starts here)
         self.engine_first = None                          # (the turn record's queue_ms: when the engine FIRST took it)
         self.slot = None                                  # (the turn record: the batch slot it was admitted to, if any)
+        self.mode, self.tier = None, None                 # (the turn record: BPLACE's mode - continue/branch/new - and
+        #  tier - slot/none - the engine's placement report for this turn; null for an engine that reports none)
         self.restore_ms = None                            # (the turn record: the engine's K/V staging time, if said)
         # who this request is in the Monitor's "Now": a stable id, the client it came from and when it queued
         self.id, self.api, self.queued_at = None, None, None
@@ -5720,7 +5728,8 @@ class Service:
             self.turns.add(turn_record.record(
                 time=arrived, end=end, source="server", model=self.model,
                 config=str(self.config_path) if getattr(self, "config_path", None) else None,
-                request=stat.id, conversation=getattr(conv, "id", None), slot=stat.slot, api=stat.api,
+                request=stat.id, conversation=getattr(conv, "id", None), slot=stat.slot,
+                mode=getattr(stat, "mode", None), tier=getattr(stat, "tier", None), api=stat.api,
                 prompt_tokens=len(ids), reused_tokens=reused, read_tokens=read_n, read_ms=read_ms,
                 queue_ms=turn_record.ms_between(arrived, took), restore_ms=stat.restore_ms,
                 first_token_ms=turn_record.ms_between(arrived, first),
@@ -12605,7 +12614,9 @@ def _qfn_engine_class():
                 start()                                  # (its BGEN is out: the engine's read starts now, not the slot wait)
             fact = getattr(self._tls, "on_turn", None)
             if fact is not None:
-                fact(slot=slot)                          # (the turn record's slot)
+                bp = getattr(self, "_bplace", None) or {}   # the engine's placement answer for this BGEN (D-003):
+                fact(slot=slot, mode=bp.get("mode"),        # the turn record's slot, mode and tier
+                     tier=bp.get("tier"))
             cb = getattr(self._tls, "on_read", None)
             if cb is None:
                 return (yield from super()._admission_wait(slot, cancel, live))

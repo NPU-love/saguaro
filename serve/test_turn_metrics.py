@@ -281,6 +281,8 @@ class QfnBatchDriver(unittest.TestCase):
         # in place), so the turn records the slot and the slot leg's figures - not the main context's DONE's
         r = self.run_turn([1, 2, 3, 4, 5])
         self.assertEqual(r["slot"], 0)
+        self.assertEqual((r["mode"], r["tier"]), ("new", "none"))   # BPLACE's placement report rides the turn record
+        #  (PLAN-p5-conv-identity item 5): the fake places a fresh conversation in an empty slot - mode new, tier none
         self.assertEqual((r["prompt_tokens"], r["generated_tokens"], r["finish"]), (5, 3, "stop"))
         self.assertEqual((r["drafts_offered"], r["drafts_accepted"]), (6, 5))   # the slot's own (BDONE), not the DONE's
         self.assertEqual(r["restore_ms"], 2.5)                                   # the BRA's staging time
