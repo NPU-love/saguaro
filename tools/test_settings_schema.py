@@ -39,11 +39,12 @@ EXPECTED_DEFAULTS = {
     "full_context_conversations": "parallel",
     "ignore_machine_profile": False,
     "memory_mode": "shared",
+    "oom_priority": "neutral",
     "ram_cap_mib": 0,
     "turbo": {"available": False, "level": {"drop": 0, "skip": "off"}},
     "vram_cap_mib": [],
 }
-SEED_KEYS = {"memory_mode", "ram_cap_mib", "vram_cap_mib",
+SEED_KEYS = {"memory_mode", "oom_priority", "ram_cap_mib", "vram_cap_mib",
              "full_context_conversations", "turbo", "ignore_machine_profile"}
 
 
