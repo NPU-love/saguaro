@@ -222,7 +222,7 @@ class MetricsTracker:
                 print(f"[saguaro] read-rate bookkeeping failed ({type(e).__name__}: {e}); the request goes on", flush=True)
 
     def _turn_record(self, stat, ids, n, finish, err, last, read_n, eng_read, end) -> None:
-        """(status_lock held) this turn's record into self.service.turns (serve/turn_record.py, schema 1): the server's own
+        """(status_lock held) this turn's record into self.turns (serve/turn_record.py, schema 1): the server's own
         clocks for the queue, first token and writing; the engine's own figures (its DONE / BDONE / BRA / RDONE) for
         what it reused, read and drafted.  Bookkeeping only: a fault here is said once and never fails the turn."""
         try:
