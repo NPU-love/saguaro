@@ -2317,9 +2317,16 @@ def keep_config_gpus(a, prev) -> None:
     """A setup again (--yes, no --gpu/--gpus named): the cards this install's config ran on, kept unless told
     otherwise - any size, the single-card install included.  The 1.3.6-rc1 gate's Paul box (plan
     qfn-ram-tier-overcommit part 3): a 2x Tesla P40 install on GPU 1 alone was re-picked to both cards by --yes
-    ("gpu": [1] -> [1, 0], + layer_split + parallel) because the keep only fired for a multi-card config."""
-    if not getattr(a, "gpu", None) and not getattr(a, "gpus", None) and (prev.get("gpu") or []):
-        a.gpus = ",".join(str(i) for i in prev["gpu"])
+    ("gpu": [1] -> [1, 0], + layer_split + parallel) because the keep only fired for a multi-card config.
+    A single card is kept as a.gpu (an int), several as a.gpus: the HIP check reads a lone card through a.gpu -
+    its --gpus branch is the split's, and "0" there failed "one GPU or two or more" with len(want) < 2 (the
+    1.3.11 hotfix, mortar's 9070 XT + iGPU box).  "--gpu 0" counts as given: the check is 'is None', not
+    truthiness - 0 is a card."""
+    if getattr(a, "gpu", None) is None and getattr(a, "gpus", None) is None and (prev.get("gpu") or []):
+        if len(prev["gpu"]) == 1:
+            a.gpu = int(prev["gpu"][0])
+        else:
+            a.gpus = ",".join(str(i) for i in prev["gpu"])
 
 
 def choose_gpus(a, found, min_cc: int = MIN_CC, family: str = "") -> list:
