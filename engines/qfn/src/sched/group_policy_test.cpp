@@ -1,13 +1,15 @@
 // src/sched/group_policy_test.cpp - P4 item 1's third unit: the batch-group policy moved out of generate.cpp's
 // main() (include/strata/sched/group_policy.hpp - the map's R31 pure half: batch_groups_for, slots_in_windows;
 // P4 item 1's fourth unit, PLAN-p4-unit-4: R31's auto-resolution, resolve_groups_auto, joined the file; P4 item
-// 1's fifth unit, PLAN-p4-unit-5: R38's prompt-path pool selector, prompt_pool_of, joined the file).
+// 1's fifth unit, PLAN-p4-unit-5: R38's prompt-path pool selector, prompt_pool_of, joined the file; P4 item 1's
+// sixth unit, PLAN-p4-unit-6: R61's quiet predicate, stage_quiet, joined the file).
 // CPU only: no model, no GPU, no device.  The bodies moved with their capture reads going through the explicit
 // state struct, so the test pins the moved behaviour: the Input the policy builds (the two env reads that moved
 // with it, the mtp_on parameter, the adapt_async read), the clamp's mutate-and-restore of st.batch, the
-// auto resolution's write-back and said-once latch (resolve_groups_auto), and the pool selector's two arms with
+// auto resolution's write-back and said-once latch (resolve_groups_auto), the pool selector's two arms with
 // the state's live view of the pushed stage pools (prompt_pool_of - the pools it builds are the CPU pool
-// library's, one unpinned worker each, SAGUARO_POOL_SPIN_US=0 so they park without the spin).
+// library's, one unpinned worker each, SAGUARO_POOL_SPIN_US=0 so they park without the spin), and the quiet
+// predicate's truth table with the state's live view of the flags and the group table (stage_quiet).
 #include "strata/sched/group_policy.hpp"
 
 #include "strata/kernels/cpu/pool.hpp"   // ExpertPool: the pool objects the prompt_pool_of arms build (the selector itself only points at them)
@@ -235,6 +237,23 @@ int main() {
                   "two pushes: stage 1's pool answers, stage 2 (== size) still falls back");
         }
         env_unset("SAGUARO_POOL_SPIN_US");
+    }
+    {   // stage_quiet: the moved quiet predicate (P4 item 1's sixth unit, PLAN-p4-unit-6; the map's R61) - the
+        // truth table: quiet only when neither flag stands, the stage is within the table, and no group is on it
+        bool conc = false, read = false;
+        std::vector<int> group{ -1, 0, -1 };
+        StageQuietState st{conc, read, group};
+        check(stage_quiet(st, 0) && !stage_quiet(st, 1) && stage_quiet(st, 2),
+              "neither flag stands, the stage is within the table, no group on it: quiet");
+        check(!stage_quiet(st, 3), "past the table's range: not quiet (the bounds arm)");
+        conc = true;
+        check(!stage_quiet(st, 0), "the conc_serving hold: not quiet - the reference sees the write, as the capture did");
+        conc = false;
+        read = true;
+        check(!stage_quiet(st, 0), "the prompt read: not quiet");
+        read = false;
+        group[1] = -1;
+        check(stage_quiet(st, 1), "the group table's own write seen through the reference: stage 1 quiet once its group clears");
     }
     if (g_fail == 0) std::printf("group_policy_test: OK\n");
     return g_fail == 0 ? 0 : 1;

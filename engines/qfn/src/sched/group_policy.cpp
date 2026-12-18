@@ -73,4 +73,11 @@ strata::kernels::cpu::ExpertPool* prompt_pool_of(const PromptPoolState& pools, s
     return st < pools.prompt_pool.size() ? pools.prompt_pool[st] : &pools.pool;
 }
 
+// P4 item 1's sixth unit (PLAN-p4-unit-6; the map's M10, R61's quiet predicate): the moved lambda's body with its
+// three capture reads (the two flags, the group table) going through the state struct (REPORT-p4-unit-6.md lists
+// every rewritten line).
+bool stage_quiet(const StageQuietState& st, size_t k) {
+    return !st.conc_serving && !st.in_prompt_read && k < st.stage_group.size() && st.stage_group[k] < 0;
+}
+
 }  // namespace strata::sched

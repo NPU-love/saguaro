@@ -1,7 +1,8 @@
 // include/strata/sched/group_policy.hpp - the batch-group policy that lived in generate.cpp's main() (P4 item 1's
 // third unit: the map's M10 - sched/'s first slice, R31's pure half; P4 item 1's fourth unit, PLAN-p4-unit-4:
 // R31's auto-resolution, resolve_groups_auto, joined it; P4 item 1's fifth unit, PLAN-p4-unit-5: R38's prompt-path
-// pool selector, prompt_pool_of, joined it - the sections below say which is which).
+// pool selector, prompt_pool_of, joined it; P4 item 1's sixth unit, PLAN-p4-unit-6: R61's quiet predicate,
+// stage_quiet_of, joined it - the sections below say which is which).
 //
 // Moved from engines/qfn/src/program/generate.cpp (PLAN-p4-unit-3; ref/ARCH-saguaro.md's sched/ unit: the ranks,
 // the admission, the StepPolicy): batch_groups_for (the Options -> batch_groups::Input adapter the --batch-groups /
@@ -89,5 +90,24 @@ struct PromptPoolState {
 /// they start), the engine's pool beyond it - SAGUARO_STAGE_SERVE's prompt paths take their stage's pool, the
 /// engine's pool is the shared fallback.  The moved body, verbatim modulo the two capture reads.
 strata::kernels::cpu::ExpertPool* prompt_pool_of(const PromptPoolState& pools, size_t st);
+
+// P4 item 1's sixth unit (PLAN-p4-unit-6; the map's M10, R61's quiet predicate): stage_quiet - the predicate the
+// pump hands slot_yarn / slot_grow_or_end as their quiet question, which generate.cpp's main() held as a [&]
+// lambda - moved here with the explicit state struct its captures became (the map's section 4).
+
+/// The explicit state for the moved quiet predicate: the three main() locals the [&] captured - the concurrent
+/// serve flag, the prompt-read flag and the per-stage group table.  Built in main() where the lambda was: the
+/// references bind the same locals the capture had, seeing every later write (the flags' writes in the admission
+/// and the solo paths, the table's writes in the pump), as the capture did.
+struct StageQuietState {
+    const bool& conc_serving;              ///< SAGUARO_PIPED_CONCURRENT: a prompt reads on a thread of its own while the slots decode
+    const bool& in_prompt_read;            ///< the slots decode between a prompt's chunks (the adaptive tier stands still then)
+    const std::vector<int>& stage_group;   ///< per-stage: the group decoding on it, -1 when none
+};
+
+/// Is stage k quiet - no window in flight (neither the concurrent serve nor a prompt read stands), the stage
+/// within the table's range, and no group on it: the pump's slot_yarn / slot_grow_or_end calls take it as their
+/// quiet question.  The moved body, verbatim modulo the three capture reads.
+bool stage_quiet(const StageQuietState& st, size_t k);
 
 }  // namespace strata::sched

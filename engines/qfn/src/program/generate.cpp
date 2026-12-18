@@ -19386,8 +19386,13 @@ vs.d_skip_usage = gs.d_skip_usage;
         // SAGUARO_ELASTIC_SLOTS: a card gives the slots room only while quiet (no window in flight, no prompt read beside),
         // and settles its slots' memory once after each window it finishes
         std::vector<uint8_t> eidle_due((size_t) n_pipe, 0);
+        // P4 item 1's sixth unit (PLAN-p4-unit-6; the map's M10, R61's quiet predicate): the stage_quiet lambda
+        // moved to strata/sched/ - the explicit state struct carries the three locals its [&] captured (the map's
+        // section 4); the references bind the same locals the capture had, seeing every later write (the flags' in
+        // the admission and solo paths, the table's in the pump), as the capture did.
+        const strata::sched::StageQuietState stage_quiet_state{conc_serving, in_prompt_read, stage_group};
         const std::function<bool(size_t)> stage_quiet = [&](size_t k) {
-            return !conc_serving && !in_prompt_read && k < stage_group.size() && stage_group[k] < 0;
+            return strata::sched::stage_quiet(stage_quiet_state, k);
         };
         // group gi's window found no VRAM on stage k: each request ends with `BDONE <slot> <n> vram` and the
         // slot drops its state (the stages before k may have run the window)
