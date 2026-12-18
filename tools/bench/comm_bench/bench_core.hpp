@@ -313,6 +313,11 @@ struct NcclGroup {
     double elapsed[2] = {0, 0};
     std::atomic<int> fail{0};   // 0 none, 1 set_device, 2 ncclCommInitRank, 3 the init timeout (the worker
                                 // threads' one channel back - a std::string here would race start()'s poll)
+    /// True when a worker was detached on a failure path: it may still be inside ncclCommInitRank (the very
+    /// case the detach exists for) and will touch this group - id, raw[], op, the atomics - and the backend
+    /// when it returns.  The caller must then leak the group AND the backend for the process's lifetime
+    /// instead of freeing them (REVIEW-RESULT F1: destroying them was the use-after-free).
+    bool workers_detached = false;
 
     NcclGroup() {
         ready[0].store(false);
@@ -341,8 +346,12 @@ struct NcclGroup {
                 if (fail.load() == 0) fail.store(3);
                 stop.store(true);
                 gen.fetch_add(1);
+                // Detach, and mark the group: a detached worker may still be inside ncclCommInitRank and
+                // will touch the group and the backend when it returns, so the caller leaks both instead
+                // of freeing them under it (REVIEW-RESULT F1).
                 for (int r = 0; r < 2; ++r)
                     if (workers[r].joinable()) workers[r].detach();
+                workers_detached = true;
                 e = fail_message();
                 return false;
             }
@@ -351,8 +360,15 @@ struct NcclGroup {
         if (fail.load() != 0) {
             stop.store(true);
             gen.fetch_add(1);
-            for (int r = 0; r < 2; ++r)
-                if (workers[r].joinable()) workers[r].join();
+            // Bounded join: the surviving rank can be blocked inside ncclCommInitRank waiting for a peer
+            // that failed before init, and that call has no deadline we control (REVIEW-RESULT F2 - the
+            // unbounded join hung the bench instead of reporting the failure).  A worker that does not
+            // finish in time is detached and the group leaked, exactly as on the timeout path.
+            const auto jdeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            for (int r = 0; r < 2; ++r) {
+                if (!workers[r].joinable()) continue;
+                if (!join_bounded(workers[r], jdeadline)) workers_detached = true;
+            }
             e = fail_message();
             return false;
         }
@@ -399,6 +415,27 @@ struct NcclGroup {
     }
 
 private:
+    /// Join `t` with a deadline.  join() itself cannot be interrupted, so the join runs on a joiner thread;
+    /// past the deadline the joiner is left detached (it completes the join when the worker eventually
+    /// returns) and false is returned - the caller must then leak the group, because the worker may still
+    /// be running and touching it (REVIEW-RESULT F2).  `t` is moved into the joiner either way.
+    bool join_bounded(std::thread& t, std::chrono::steady_clock::time_point deadline) {
+        const auto done = std::make_shared<std::atomic<bool>>(false);
+        std::thread joiner([th = std::move(t), done]() mutable {
+            th.join();
+            done->store(true, std::memory_order_release);
+        });
+        while (!done->load(std::memory_order_acquire)) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                joiner.detach();
+                return false;
+            }
+            std::this_thread::yield();
+        }
+        joiner.join();
+        return true;
+    }
+
     void worker(int r) {
         if (backend->set_device(devs[r]) != 0) {
             fail.store(1);
@@ -600,21 +637,22 @@ inline BenchResult run_bench(const Options& opts, std::string& err) {
         for (const SizeEntry& s : opts.extra) r.sizes.push_back(s);
     }
 
-    // The backend: --fake first (the plan's CPU flow), else the build's toolkit layer.
-    std::unique_ptr<Backend> backend;
+    // The backend: --fake first (the plan's CPU flow), else the build's toolkit layer.  A shared_ptr so an
+    // NCCL group whose workers were detached can outlive the run with it (below, REVIEW-RESULT F1).
+    std::shared_ptr<Backend> backend;
     FakeDevice fake_dev;
     if (opts.fake) {
         r.mode = "fake";
-        backend = std::make_unique<FakeBackend>(opts.fake_cards);
+        backend = std::make_shared<FakeBackend>(opts.fake_cards);
 #if defined(SAGUARO_EXEC_CUDA) && !defined(MAYA_USE_HIP)
     } else {
         r.mode = "cuda";
-        backend = std::make_unique<CudaBackend>();
+        backend = std::make_shared<CudaBackend>();
     }
 #elif (defined(SAGUARO_EXEC_HIP) || defined(MAYA_USE_HIP)) && !defined(SAGUARO_EXEC_CUDA)
     } else {
         r.mode = "hip";
-        backend = std::make_unique<HipBackend>();
+        backend = std::make_shared<HipBackend>();
     }
 #else
     } else {
@@ -680,6 +718,15 @@ inline BenchResult run_bench(const Options& opts, std::string& err) {
                 backend->enable_peer(b, a);
             }
 
+#if defined(SAGUARO_EXEC_NCCL)
+    // The groups whose workers start() detached on a failure path (a rank stuck inside ncclCommInitRank
+    // touches the group - id, raw[], op - and the backend when it returns).  Both are leaked for the
+    // process's lifetime instead of freed under them (REVIEW-RESULT F1's use-after-free); the bench has at
+    // most n*(n-1)/2 pairs, so the leak is bounded and intentional.
+    std::vector<std::unique_ptr<NcclGroup>> leaked_groups;
+    std::vector<std::shared_ptr<Backend>> leaked_backends;
+#endif
+
     const size_t chunk = 8ull << 20;   // the bounce ring's default slot (CommConfig's; MM3's staging shape)
     for (int a = 0; a < n; ++a) {
         for (int b = a + 1; b < n; ++b) {
@@ -713,7 +760,17 @@ inline BenchResult run_bench(const Options& opts, std::string& err) {
 #if defined(SAGUARO_EXEC_NCCL)
             std::unique_ptr<NcclGroup> group = std::make_unique<NcclGroup>();
             std::string gerr;
-            if (!group->start(*backend, a, b, gerr)) group.reset();
+            if (!group->start(*backend, a, b, gerr)) {
+                if (group->workers_detached) {
+                    // The old group.reset() here freed the group under the detached workers (REVIEW-RESULT
+                    // F1); the pair is measured without its nccl rows either way, but the group and the
+                    // backend stay alive for the workers that may still be inside ncclCommInitRank.
+                    leaked_groups.push_back(std::move(group));
+                    leaked_backends.push_back(backend);
+                } else {
+                    group.reset();
+                }
+            }
 #endif
 
             // The pair's Comms (the factory as exec::choose's pick would feed it).
