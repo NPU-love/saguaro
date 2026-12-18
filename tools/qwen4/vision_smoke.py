@@ -5,7 +5,7 @@ spare port, its log and saved conversations moved to the work folder, then OpenA
 here, one PASS / FAIL line each:
 
   digits      a picture of a big "42": "what number is written" -> 42
-  shape       a red circle: "what shape and colour" -> red + circle
+  shape       a red circle: colour and shape asked for separately -> red + circle
   describe    describe the red circle picture freely -> mentions red or circle, a sentence or more
   followup    the "42" conversation continued in text ("add 8 to it") -> 50 (the text position after the picture)
   text        a plain text question beside the pictures still answers (Paris)
@@ -115,11 +115,23 @@ def check_digits(port: int, ctx: dict):
     return "42" in a, repr(a)
 
 
+def shape_answer_ok(colour: str, shape: str) -> bool:
+    """The shape check's parsing, strict: the colour ask's answer names 'red' and the shape ask's answer names
+    'circle' (case-insensitive; a bare word or a sentence both pass, a wrong or missing fact fails)."""
+    return "red" in colour.lower() and "circle" in shape.lower()
+
+
 def check_shape(port: int, ctx: dict):
-    a = answer(chat(port, [with_picture(circle_png(), "What shape is in this picture, and what colour is it? "
-                                                      "Answer in a few words.")], max_tokens=64, **THINK_OFF))
-    low = a.lower()
-    return "red" in low and "circle" in low, repr(a)
+    # (the two facts in separate one-fact asks: a two-fact greedy answer sits on a near-tie between stopping after
+    # the first fact and adding the second - a fresh load answered 'circle' with the colour dropped in 2 of 3 loads,
+    # while 10 of 10 answers inside one load said 'circle red'; a one-fact ask has no second fact to drop)
+    colour = answer(chat(port, [with_picture(circle_png(), "What colour is in this picture? "
+                                                            "Answer with the colour only.")],
+                         max_tokens=64, **THINK_OFF))
+    shape = answer(chat(port, [with_picture(circle_png(), "What shape is in this picture? "
+                                                          "Answer with the shape only.")],
+                        max_tokens=64, **THINK_OFF))
+    return shape_answer_ok(colour, shape), f"colour {colour!r}; shape {shape!r}"
 
 
 def check_describe(port: int, ctx: dict):
