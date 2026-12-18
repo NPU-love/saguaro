@@ -1,155 +1,140 @@
-# REVIEW-RESULT - int-p5b (P5 merge: engine client, ranks, legacy driver, wire-3 paused/resumed onto int-14c)
+VERDICT: MERGE-WITH-NITS
 
-MERGE
+# REVIEW-RESULT — p11-server-split-b (serve/admin.py + serve/auth.py out of serve/server.py)
 
-Read-only review of `git diff 3e8b7b5176960ff6710d7672a40cd6d36ea4d447..HEAD` (base int-14c, tip
-`b70a4af776`; 35 files, +4601/-271) against PLAN-int-p5b.md and REPORT-int-p5b.md. Every claim below
-I re-verified myself in this worktree (commands, logs under `scratch/`, gitignored); nothing taken on
-the report's word alone.
+Reviewed `git diff 0befbe9e0d7daaf3f13a1dc551460d29534b091e..HEAD` (4 commits: 375ef74063 pin,
+53d6b8545f admin, 58f40cbe76 auth, 372c145790 report) against PLAN-p11-server-split-b.md,
+ref/ARCH-16-server-split.md and REPORT-p11-server-split-b.md. Read-only review: no code edited.
 
-## What the diff is
+## Verdict
 
-Four `--no-ff` merge commits carrying the four P5 branches (verified: each is a real merge with the
-expected parents - `94e4008f28` engine-client, `cee47cd4a3` ranks, `9c635b9933` legacy-driver,
-`7879d9559b` drop-line-protocol; all four branch tips and the base are ancestors of HEAD,
-`git merge-base --is-ancestor` all OK; no history rewrite), plus three integration fixes
-(`a33c72d3dd`, `27d7949794`, `488d6b03a4`) and the report (`b70a4af776`). The branch content itself
-was reviewed on each branch and those reviews ride in the history (engine-client re-review
-`a8b29c9a0f` MERGE; ranks round 2 `c839a832e6` MERGE-WITH-NITS; legacy-driver `1aa11ef4a2`
-MERGE-WITH-NITS; drop-line `899e8bca18` MERGE-WITH-NITS). The new content this branch adds is the
-merge resolutions and the three fixes - reviewed line by line below.
+**MERGE-WITH-NITS.** The split is faithful: a mechanical line-by-line comparison of both move commits
+(server.py deletions vs the new module's additions, normalised for `self.`→`svc.` and the `svc`-first
+thread/helper signatures) found every removed line accounted for, with only the intended signature
+changes. No correctness bug found. The auth pin (serve/test_route_auth.py) was verified by this review
+**before and after**: 8 OK on the extracted pre-move tree (commit 375ef74063's server.py, which is the
+base's) and 8 OK on HEAD, the pin file byte-identical between the two (0-line diff). The full serve suite
+on HEAD: **Ran 2294, OK, skipped=24, zero errors** (`scratch/review-serve-suite.log`) — stronger than the
+coder's per-commit runs, whose only 2 errors are the two flakes REPORT-int-p5b.md:106 documents as known
+(`test_load_crash…crash_page`, `test_starting…last_config`). Nits below; none blocks the merge.
 
 ## Findings
 
-### Blocking
+### High / medium
 
-None. No correctness bug found in the merge resolutions or the three fixes; no plan item missing;
-no test weakened (the three test-shape updates each track a deliberate, already-reviewed change and
-two of them strengthen - see "Tests" below).
+None. Specifically checked and clean:
 
-### Nits / observations (non-blocking)
+- **Move-only fidelity.** Every deleted server.py body reappears in serve/admin.py / serve/auth.py with
+  only `self.`→`svc.` and the `svc`-first signatures (serve/admin.py:49,143 thread spawns carry `svc`;
+  serve/admin.py:308 `switch_model(svc, then)` replaces `self.switch_model(then)`, which delegates back to
+  the same function — behaviour identical). Delegation signatures and defaults kept
+  (serve/server.py:5107 `delete_model`, 5068 `model_settings`, 4496 `_note_priority_cap`).
+- **Security behaviour identical.** `_authorized` (serve/server.py:9876) keeps the `_auth_key` reset, the
+  no-key-set pass and the ERR-3 refusal, now via `auth.check_key` (serve/auth.py:27 — same
+  Bearer/x-api-key parse, same constant-time compare, returns the winning entry); `_response_owner`
+  (serve/server.py:9889 → serve/auth.py:41) keeps "public"-with-no-key / sha256-of-presented-key,
+  including the empty-key hash;   `_mapi_gate` (serve/server.py:9461) keeps its structure, the membership
+  test is `auth.manage_local_only(ip)` over the same tuple (serve/auth.py:56); CSRF order (do_POST's
+  foreign-Origin after the key at serve/server.py:10267, do_DELETE's before it at serve/server.py:9988,
+  OPTIONS keyless) unchanged. No `auth` name shadowing left in make_handler (the old local `auth`
+  variables are gone; the only other local `auth`, serve/server.py:11572, is inside
+  `make_loading_handler`'s own method, which never references the module).
+- **Locks/threads/stdout.** `status_lock` is a plain `threading.Lock` (serve/server.py:4297) and is still
+  acquired singly; `_reload`'s fifo→status_lock order is unchanged (serve/admin.py:64-66); FairLock stays
+  (serve/server.py:447, per the plan). Every moved `print` keeps `flush=True` (16 in admin.py, 1 in
+  auth.py — continuation lines checked), so stdout line interleaving is unchanged. No new locks, no new
+  threads, no nested acquire.
+- **Generated file.** serve/qfn_engine.py: 0-line diff, not in any commit's file list; no other generated
+  file (wire/schema, docs/SETTINGS.md, tuning tables) touched — the diff is 5 files: the 2 new modules,
+  server.py, the new test, the report.
+- **No dead code owed.** After the moves server.py still uses `config_names` (serve/server.py:5055,12575),
+  `hashlib`/`hmac` (serve/server.py:152,11574), and still defines `key_entries` (9120), `parse_allow`
+  (9174), `priority_idle_seconds` (440), `PRIORITY_NAMES` (402) — the lazy reads at serve/admin.py:177,197
+  and serve/auth.py:64 resolve; no import cycle (serve/models.py:41 puts tools/ on the path before
+  admin.py:33's `import config_names`; serve/admin.py imports nothing from serve.server at module level).
+  No test or tool calls a moved private helper by its old name (only comments — N1).
+- **Tests really exercise the change.** serve/test_route_auth.py walks the served Handler over real HTTP
+  (MockEngine, 127.0.0.1:0) across 72 route rows × 3 walks; the route table was cross-checked against the
+  do_GET/do_POST/do_DELETE/do_OPTIONS blocks (serve/server.py:9864-10600) — every path the code answers
+  appears, and the rows that would reach `nvidia-smi` (/api/catalog, via `gpu_free_bytes`-style paths —
+  actually only called from `main()`, serve/server.py:12719) or side effects are pinned keyless-401-only
+  or excluded, so the test adds no card path. No existing test changed (the diff touches no test file
+  but the new one); no assertion weakened anywhere in the diff.
+- **Paths/secrets.** Nothing outside the repo (all paths ROOT-relative); no secrets in the diff.
 
-- O1 (disclosed, verified): the first three merges are the interrupted first attempt's commits.
-  They are real merge commits with correct parents and the full verification ran on the merged tree
-  per the plan's wording; the report discloses this and MERGE-STATUS.md records the attempt's
-  conflicts. No rewrite, no re-do owed.
-- O2 (disclosed, verified): merge 4's `REVIEW-RESULT.md` modify/delete conflict kept deleted per
-  house state (the base `3e8b7b5` has no REVIEW-RESULT.md - `git cat-file -e` rc 1; the int-14c
-  merges set that state). The review records are not lost: `899e8bca18` and the other branch
-  reviews are ancestors of HEAD and reachable. Matches the precedent the report names.
-- O3 (environmental, re-confirmed): the tools suite's `test_setup_ling.test_model_step_checks_the_sha256`
-  ZFS-mtime flake failed again in my run; `tools/test_setup_ling.py` and `tools/saguaro.py` are a
-  0-line diff vs base (verified), so it is not a merge regression. The design call stays the
-  manager's, as the report lists it.
-- O4 (carried, manager's scope call, per the branch reviews): ranks O1 - SCHED-6's prompt-read-slices
-  clause unwired; drop-line O2 - the field spellings (`resumed.paused_ms`, `bwait`) on a fresh
-  stable band; drop-line N1 - the C++ round trip still does not exercise kinds 71-73 (the Python
-  half does; `runtime/wire/tests/wire_gen_test.cpp` untouched in substance by this branch); the
-  legacy driver not yet wired into `serve/server.py` (verified: `grep legacy_driver serve/server.py`
-  empty - the driver is a standalone addition, existing behaviour untouched); the fate of
-  `saguaro/q1-p3-line-protocol`.
-- O5 (cosmetic): `.merge-rc` (the interrupted attempt's exit code) is left untracked beside
-  MERGE-STATUS.md; the plan names only MERGE-STATUS.md. Harmless; the manager may delete it.
+### Nits
 
-## Checks (the brief's list, each verified in this worktree)
+- **N1 — stale comment references to the old homes** (behaviour-accurate but name methods Service no
+  longer has): serve/server.py:12512 (`_restart_with()`), serve/models.py:626 and 838
+  (`server._save_context`), serve/test_dashboard.py:476 and 516 (`_restart_with`, `Service._restart_with`).
+  The functions live in serve/admin.py now. The report discloses only the test_dashboard ones. A later
+  cleanup commit can re-point them; not worth a commit here.
+- **N2 — the report's layering claim is slightly off.** REPORT says "layering one new warn-only edge
+  (serve/admin.py:33 -> config_names, the serve/model_api.py:13 pattern)"; the lint
+  (tools/lint/layering.py, re-run by this review: `scratch/review-layering.log`) reports edge *classes*
+  ("server -> tools: 19"), not per-file edges, and that class pre-dates the move (serve/server.py:209
+  already imported config_names). Warn-only, exit 0 — verified — but the claim overstates what the tool
+  shows.
+- **N3 — the once-rerun logs for the two suite flakes are not saved.** The report claims "18 OK + 24 OK"
+  after each per-commit suite; scratch/ holds the three suite logs (baseline 2286 + 2 errors, admin 2294
+  + 2, auth 2294 + 2 — the same two documented flakes, confirmed) but no rerun logs, and
+  scratch/route-auth-run1.log is the *failed* first pin run (the /api/tokens body shape, since fixed).
+  The end state is verified regardless: this review's HEAD suite run had zero errors.
+- **N4 — step 0's method deviates from the plan's letter.** The plan names the three-dot
+  `git diff int-p5b...saguaro/q1-<b>`; the coder used two-dot/unique-commit history because the merge
+  bases predate int-p5b (REPORT:36-38, disclosed). This review spot-verified the conclusion independently:
+  q1-p5-conv-identity and q1-p6-live-config-migrate have 0 commits touching serve/server.py; q1-p6-turbo's
+  3 commits touch only turbo regions (49e2213b3e's make_handler hunk adds `"available"` to
+  /api/turbo/options — confirmed at the hunk); the p3 commits 3740e7bba6/bb647e45e4 touch /health and the
+  wait deadline, with `_note_priority_cap` appearing only as a context line. "Nothing stays put" stands.
 
-- **Merge structure / generated files**: all six generator checks rc 0 on HEAD -
-  `tools/wire/gen.py --check` (49 messages, sha256:bbd006df6d2c... - matches the report; the merged
-  schema carries kinds 71/72/73 at `wire/schema.toml:1117-1152` and the `rank` field, 8 mentions),
-  `tools/check_env_ban.py`, `tools/gen_settings_doc.py --check`, `tools/gen_env_switch_table.py --check`,
-  `tools/wire/record_replay.py --check`, `tools/gen_tuning_table.py --check`. The merge-4 codec
-  conflicts were regenerated, not hand-merged (the --check green proves the codecs match the
-  auto-merged `wire/schema.toml`); `config/env_reads_allow.txt` was regenerated with
-  `check_env_ban.py --write` (`a33c72d3dd`: exactly the two new (file, env) pairs at
-  `config/env_reads_allow.txt:938` and the test_qfn_rank_sched pair, nothing removed);
-  `docs/SETTINGS.md` regenerated (`488d6b03a4`, `--check` green); the replay fixture re-recorded
-  with `tools/wire/record_replay.py` (`27d7949794`, `--check` green) - the documented fix for a
-  schema-hash move, the hello frames carrying PROTO/SCHEMA_HASH. `serve/env_switches.py` unchanged
-  and `--check` green.
-- **serve/qfn_engine.py**: not touched by any integration commit (`git log 9c635b9933..HEAD --no-merges`
-  over the fixes: empty); its diff vs base is exactly the branches' reviewed content. The generator
-  route stays inapplicable in this tree: `tools/saguaro/extract_qfn_engine.py` and `engines/qfn/serve`
-  absent (verified), the file self-declares the source at `serve/qfn_engine.py:4`.
-- **Feature OFF unchanged**: the branch reviews established it and the merges add nothing on the
-  live path - ranks' ordering gate off with all-default waiters and no rank key at 5/None/bool
-  (pinned by the branch's tests, which pass); engine-client's move is behaviour-identical for the
-  text path (re-review `a8b29c9a0f`); drop-line's schema is additive (kinds 71-73, no engine emits
-  them; `FE_PAUSE` off by default); the legacy driver is not imported by `serve/server.py` (verified
-  above), so today's engines run exactly as before. The one cross-branch behaviour change - the
-  schema hash - only affects wire-3 hello frames, and no engine speaks wire 3 in this tree.
-- **Locks / threads / stdout**: the three fixes add no lock, thread, print or I/O - they touch a
-  generated allow-list, two test files, a binary fixture, a settings schema entry, two tools tests,
-  a doc and one C++ test initializer. The branch-level lock safety (slot_cv a Condition over an
-  RLock, `_client_lock` class-level with a lock-free fast path, the daemon reader) was verified by
-  the branch reviews and their tests pass here.
-- **Tests really exercise the change**: `controller_test` (with the rank weights and
-  `split_by_rank` pins, `engines/qfn/src/spec/controller.cpp:57-65`) passes inside ctest (#74).
-  `window_plan_test` is not registered in this build's ctest, so I built it myself with the host
-  g++ (the branches' method: the test plus the four `strata_spec` sources) and ran it:
-  `window_plan_test: all passed`, including `rank_share` and `rank0_idle`
-  (`engines/qfn/tests/program/window_plan_test.cpp:233,256,309-310`). `wire_gen_test.cpp` is
-  compiled and run by `tools/test_wire_cpp_codec.py` (host compiler, `-Werror`), which passed in my
-  tools run - so the `Bgen{3, 64, std::nullopt, std::nullopt, {9, 8}}` initializer at
-  `runtime/wire/tests/wire_gen_test.cpp:173` matches the regenerated struct's field order
-  (`runtime/wire/wire_gen.hpp:132-137`: slot, max_new, rank, sampling, tokens) - a compile fix for
-  the deliberate `rank` field, round-trip bytes' shape unchanged.
-- **No test weakened** (the brief's FIX-FIRST trigger): the three test updates in `27d7949794` /
-  `488d6b03a4` each track a deliberate change one branch made: `serve/test_server.py:2666-2682`'s
-  expected entry dicts gain `"max_rank": None` (q1-p5-ranks made `key_entries` return it - the new
-  behaviour is pinned as new in `serve/test_rank_server.py`; the dicts are still exact-equality);
-  `serve/test_legacy_driver.py:138-150` replaces the `assertNotIn(paused/resumed, wire.BY_NAME)`
-  premise (dead once drop-line added kinds 71-73) with a stronger pin - BPAUSE/BRESUME/BWAIT lines
-  still map to nothing and the driver's whole emitted event vocabulary over every mappable legacy
-  line is asserted clear of the lifecycle names; `tools/test_settings_schema.py` /
-  `tools/test_cfg7_completeness.py:358` track the deliberate `rank_ceiling` schema addition
-  (`config/settings.toml:584`). No assertion was loosened; two are stronger.
-- **No secrets, no out-of-repo paths**: scanned every added line of the diff for key/secret
-  patterns and home-directory paths - empty. The only absolute path in play is the run instruction's
-  own `/opt/llm/saguaro/.venv/bin/python`. No SPEC/plan file is touched by the diff
-  (`git diff --name-only -- ref plans` empty).
-- **Tests re-run by me** (CPU only, one at a time, `TMPDIR=$PWD/scratch`, `CUDA_VISIBLE_DEVICES=`
-  empty; logs `scratch/review-*.log`): incremental build rc 0 (`ninja: no work to do` - the build
-  matches HEAD's C++ content); **ctest 89/89 passed**; **serve suite 2286 tests OK (skipped=24)** -
-  the plan's two known flaky tests (`test_load_crash...crash_page`, `test_starting...last_config`)
-  passed inside it, so the plan's once-rerun is not owed (it matched the coder's final run);
-  **tools suite 3361 tests, failures=5, errors=2, skipped=33** - exactly the documented pre-existing
-  set, re-triaged in my log: `test_glm_oracle` + `test_shards` (import errors, `ref/` absent),
-  `test_api_doc.test_no_unmapped_route_families`, `test_rename_upstream` x2,
-  `test_repo_tidy.test_no_task_files_tracked`, and the `test_setup_ling` ZFS-mtime flake (O3). None
-  is a regression of this integration. Plus `window_plan_test` built and run by hand (above).
+### Observations (for the manager, not this branch)
+
+- **O1 — `make_loading_handler`'s `_authorized`** (serve/server.py:11569) is the second inline copy of
+  the key check, outside `make_handler` — the plan scopes auth.py to "the key checks inside make_handler",
+  so keeping it is correct; REPORT's OQ1 offers `auth.check_key` as the follow-up. Left to whoever does
+  the http.py split.
+- **O2 — the plan's admin list is narrower than ARCH-16's admin row** (pulls, `set_turbo`/`turbo_info`,
+  `set_think_budget`, `set_priority_idle`, `report`, telemetry stay — REPORT's OQ3). This branch moved
+  exactly the plan's list; correct per the binding-conformance rule.
+- **O3 — the report is tracked, the plan says "untracked".** The coder force-added REPORT-p11-server-split-b.md
+  past the shared info/exclude, disclosing it as O1 (house precedent: REPORT-int-p5b.md and the branch
+  reports before it; the run instruction said commit the report). The artefact exists and is accurate;
+  noted, not a conformance failure.
 
 ## Plan conformance
 
-Every numbered item PLAN-int-p5b.md requires (the plan is one paragraph; its items are its clauses):
+| # | Plan item (PLAN-p11-server-split-b.md) | Status |
+|---|------------------------------------------|--------|
+| 1 | First, list which of the moved functions the active branches change (six named branches); anything an active branch edits stays put, said | done (REPORT:34-57 step-0 table; conclusion "nothing stays put"; spot-verified by this review — N4's method deviation disclosed) |
+| 2 | serve/admin.py: `set_context`, `set_port`, `network_info`/`set_allow`, `models_info`, `model_settings`, `switch_model`, the model delete path | done (53d6b8545f — all seven present incl. the private helpers `_restart_with`/`_reload`/`_save_context`, `_restart_on_port`/`_save_port`, `_delete_running`/`finish_delete`, serve/admin.py:36-345) |
+| 3 | serve/auth.py: the key checks inside `make_handler` as functions, `_note_priority_cap`; FairLock stays (P5 replaces it) | done (58f40cbe76 — `check_key`/`response_owner`/`manage_local_only`/`note_priority_cap`, serve/auth.py:27-69; FairLock stays serve/server.py:447; `make_loading_handler`'s own check correctly left, O1) |
+| 4 | Security behaviour identical: every route keeps exactly today's key/admin checks; add a test that walks the route table and asserts each route's auth requirement before and after | done (375ef74063 — serve/test_route_auth.py, 8 tests; verified by this review before: 8 OK on the extracted pre-move tree, after: 8 OK on HEAD, file byte-identical across both moves) |
+| 5 | Thin delegators on Service (part A's rule) | done (every moved Service method is a one-line `return admin.X(self, …)` / `auth.X(self, …)` — serve/server.py:4497,4932,4969,4981,4984,5050,5069,5105,5108,5111,9882,9890,9470) |
+| 6 | One move-only commit per module | done (53d6b8545f touches serve/admin.py + serve/server.py only; 58f40cbe76 touches serve/auth.py + serve/server.py only; per-commit stats verified) |
+| 7 | Cleanup separate | done (verified nothing owed: no dead import, no dead code — `config_names`/`hashlib`/`hmac`/`key_entries`/`parse_allow`/`priority_idle_seconds`/`PRIORITY_NAMES` all still live in server.py; N1's comments are the residue, disclosed in REPORT) |
+| 8 | Serve suite green after each commit | done (scratch/serve-baseline.log 2286+2 documented flakes, serve-suite-admin.log 2294+2, serve-suite-auth.log 2294+2 — the two flakes are the ones REPORT-int-p5b.md:106 documents; this review's HEAD run: Ran 2294, OK, skipped=24, 0 errors; N3's rerun-log gap noted) |
+| 9 | REPORT-p11-server-split-b.md | done (372c145790; the plan's word is "untracked" — the coder committed it per the run instruction and house precedent, disclosed as O1/O3 above; the report exists and matches the tree) |
 
-| # | Item (PLAN-int-p5b.md) | Status |
-|---|------------------------|--------|
-| 1 | Merge the four branches (engine-client, ranks, legacy-driver, drop-line-protocol) as real merge commits, none skipped | done (`94e4008f28`, `cee47cd4a3`, `9c635b9933`, `7879d9559b`; parents and ancestry verified, O1) |
-| 2 | Generated files (wire codecs, serve/env_switches.py, config/env_reads_allow.txt) regenerated with their tools, never hand-merged | done (merge-4 conflicts regenerated via `tools/wire/gen.py`; `a33c72d3dd` env_reads_allow via `check_env_ban.py --write`; `27d7949794` replay fixture via `record_replay.py`; `488d6b03a4` docs/SETTINGS.md via `gen_settings_doc.py`; all six --check rc 0 re-verified on HEAD) |
-| 3 | Full CPU verification: build + ctest + serve + tools suites on the merged tree | done and re-verified by me (build rc 0, ctest 89/89, serve 2286 OK, tools 3361 with only the documented set; `window_plan_test` built and run by hand) |
-| 4 | Known flaky serve tests (test_load_crash...crash_page, test_starting...last_config) rerun once | done (conditional satisfied: both passed in the coder's final run and in my full re-run, so no rerun was owed) |
-| 5 | MERGE-STATUS.md untracked | done (`git status`: `?? MERGE-STATUS.md`, not committed; `.merge-rc` also left untracked, O5) |
+No plan item is uncarried; nothing was left to a later step beyond what the plan itself scopes out (O2).
 
-No required item is missing or deferred by the coder. The report's disclosures (the interrupted
-attempt's first three merges, the force-added report past `info/exclude`, the REVIEW-RESULT.md
-deletion) are all accurate against the tree and carry house precedent; none is a skipped plan item.
+## Tests this review ran (CPU-only, one module at a time, `CUDA_VISIBLE_DEVICES=` empty, `TMPDIR=scratch`)
 
-## GPU work owed to the manager (none run here - no GPU, no engine, no nvidia-smi)
+- serve.test_route_auth — 8 OK on HEAD; 8 OK on the extracted pre-move tree (scratch/pin-base, since removed)
+- serve.test_dashboard — 102 OK; serve.test_models — 70 OK; serve.test_security — 6 OK
+- serve.test_priority — 101 OK; serve.test_errors — 24 OK; serve.test_response_jobs — 21 OK (1 skip)
+- Full serve suite on HEAD — Ran 2294, OK, skipped=24 (scratch/review-serve-suite.log); the coder's two
+  documented flakes did not reproduce
+- tools/lint/err_lint.py on the four touched Python files — clean; tools/lint/layering.py — warn-only,
+  exit 0 (scratch/review-layering.log); each commit's server.py compiles (py_compile at 375ef74/53d6b85/58f40cb)
+- No GPU, no engine, no `nvidia-smi`, no CUDA/HIP binary; nothing read, listed or written outside the worktree
 
-As the report lists them, verified against the diff: the merged tree's full CUDA build and HIP
-gfx906 build (this diff adds engine-side C++ - `generate.cpp`'s rank=N transport,
-`controller.cpp`'s `split_by_rank`, `window_plan.hpp`'s SCHED-6/8 - that has only had host-compiler
-and unit-level verification, mine included); the QFN engine's wire-3 paused/resumed/bwait emission
-(kinds 71-73) with its builds and the frame mode's live end-to-end; the rank key's landing on card
-and card-side rank behaviour under real load + `/metrics`; the migration's P5 exit items. The
-legacy driver owes nothing (its plan is CPU-only).
+## GPU tests owed to the manager
 
-Rules checked: none touched (the diff changes no SPEC file); the rules the merged content implements
-are SCHED-4/5/6/7/8/10/11/12, DRAFT-2, OBS-3, ERR-12 (ref/SPEC-saguaro.md) and D-004/D-006/D-018/
-D-032/D-035 (ref/DECISIONS.md); the brief's plans/arch-next/SPEC-saguaro.md path is absent from this
-worktree; review_lint run on this file: OK.
+**None from this diff** — the split is CPU-only Python (no engine source, no C++, no generated file, no
+card code); serve/qfn_engine.py has a 0-line diff and the extract rule was never engaged. The pre-existing
+GPU debts int-p5b lists ride unchanged. (Agrees with REPORT's "GPU work owed to the manager: none".)
 
-REVIEW-RESULT.md the only file written and committed (named-path add); no code edited; no GPU, no
-engine, no nvidia-smi; no path outside the worktree (temp binaries and logs under scratch/,
-gitignored); no sub-agents; no questions asked; relative paths only; no cd .., no git stash, no
-git add -A; no attribution lines.
+Rules checked: none touched — plans/arch-next/SPEC-saguaro.md is not in this worktree (no SPEC file is
+tracked), and the diff changes no SPEC rule's subject: no engine, wire, schema, docs or tuning-table
+input moved; the change is serve/-internal Python only.
