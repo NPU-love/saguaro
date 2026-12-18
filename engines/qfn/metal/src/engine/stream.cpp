@@ -3,7 +3,7 @@
 #include "strata/core/compiled_geo.hpp"
 
 #include "ref_quant.h"
-#include "arena_budget.h"
+#include "platform/mac_facts.hpp"   // MU-5: the arena-budget rule, moved here from engine/arena_budget.h (runtime/mem/platform/)
 #include "strata/core/expert_cache.hpp"
 
 #include <sys/sysctl.h>
@@ -40,7 +40,7 @@ bool ExpertStream::wanted(const gguf::File& f, const mtl::Context& cx) {
     if (e && std::string(e) == "0") return false;
     // auto: stream when the mapped weights (experts and dense) and ~12 GiB beside them (the prompt buffers, KV, the
     // draft layer, macOS) do not fit the resident footprint cap: the GPU working set, or on a big Mac the RAM less the
-    // 30% macOS and its file cache keep (arena_budget.h: footprint_cap).  M5 Max (115.4 GB working set, 96.2 GB cap):
+    // 30% macOS and its file cache keep (mac_facts.hpp: footprint_cap).  M5 Max (115.4 GB working set, 96.2 GB cap):
     // GSQ packs, IQ3_S and UD-Q4_K_XL stay resident, UD-Q5/Q6_K_XL stream; M4 32 GB (26.8 GB): every pack streams.
     uint64_t all = 0;
     for (const auto& kv : f.tensors)
@@ -48,7 +48,7 @@ bool ExpertStream::wanted(const gguf::File& f, const mtl::Context& cx) {
     uint64_t phys = 0;
     size_t len = sizeof phys;
     sysctlbyname("hw.memsize", &phys, &len, nullptr, 0);
-    return !resident_fits((double) phys, (double) cx.recommended_working_set(), (double) all, 12.0 * (1ull << 30));
+    return !saguaro::mem::resident_fits((double) phys, (double) cx.recommended_working_set(), (double) all, 12.0 * (1ull << 30));
 }
 
 ExpertStream::~ExpertStream() {
@@ -569,7 +569,7 @@ bool ExpertStream::make_arena(mtl::Context& cx, uint64_t budget, const std::stri
         size_t plen = sizeof phys;
         sysctlbyname("hw.memsize", &phys, &plen, nullptr, 0);
         const char* we = std::getenv("SAGUARO_METAL_WIRE_ARENA");
-        const bool want = we && *we ? std::atoi(we) != 0 : (double) phys >= kBigMac;
+        const bool want = we && *we ? std::atoi(we) != 0 : (double) phys >= saguaro::mem::kBigMac;
         if (want && !stopped) {
             const double tp = now_ms();
             uint64_t pinned = 0;
