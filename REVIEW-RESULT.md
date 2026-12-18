@@ -1,129 +1,158 @@
-# REVIEW-RESULT.md - int-p6a review (read-only; this file is the only one written)
+# REVIEW-RESULT.md - p6-live-config-migrate review (read-only; this file is the only one written)
 
 VERDICT: MERGE-WITH-NITS
 
-Review of `git diff 8136ddd99080d235aed6b12d7c31070089edbab7..HEAD` (44 commits: the five scripted merges of
-the reviewed P6 branches, then four fix commits `780e7cab31`/`2de085eb9d`/`a1d073cd2d`/`c26f1f8a60`, then the
-report `638d0956e5`; 44 files +11109/-1859) against PLAN-int-p6a.md and REPORT-int-p6a.md. Working tree clean
-at review start (only `.merge-rc` and `MERGE-STATUS.md` untracked, the report's O3). All runs CPU-only, inside
-the worktree, one at a time, `CUDA_VISIBLE_DEVICES=` and `TMPDIR=scratch/review`: the report's fix-relevant
-modules re-run here (serve.test_starting 24 OK, tools.test_check_env_ban 11 OK, tools.test_cfg7_completeness
-15 OK, tools.test_gen_tuning_table 17 OK, tools.test_rename_upstream 37 with only the two documented
-pre-existing failures, tools.test_settings_mapping 18 OK, tools.test_api_doc 4 with the one documented
-pre-existing failure), plus the two CLIs (`tools/check_env_ban.py` rc 0 - 3115 reads / 2262 pairs, the
-report's counts; `tools/saguaro/rename_env.py --check` CHECK OK with `STRATA_FLAGS [exception list,
-identifier]`, the precedent's shape). No GPU: no CUDA/HIP binary, no engine, no nvidia-smi; the P6 diff
-carries no GPU code (verified: `engines/`, `src/`, `include/`, `tests/`, `CMakeLists.txt`, `runtime/`,
-`bench/`, `serve/qfn_engine.py` all 0-line vs the base). No path outside the worktree read, listed or
-written; outputs under `scratch/` only.
+Review of `git diff 3a4977c09b385f100e6e3a71b7340fd1a3312718..HEAD` (5 commits: `067a995f49` the migration
+module + its tests, `502460018a` the do_update wiring, `f6b57ee273` the fixtures + pins, `a9ef9ca6a8` the gate
+check + the release_gate step, `2f7dcfaa93` the report; 25 files +2436/-15 including the report's own 257
+lines - the report's "24 files, +2179/-15" is the same diff minus the report) against
+PLAN-p6-live-config-migrate.md and REPORT-p6-live-config-migrate.md. All runs CPU-only, inside the worktree,
+one module at a time, the sanctioned venv's python: tools.test_migrate_live_config 24 OK,
+tools.test_check_production_configs 10 OK, tools.test_release_gate 156 OK, tools.test_update_cli 54 OK - the
+report's exact counts. No GPU: no CUDA/HIP test binary, no engine, no nvidia-smi; the diff carries no GPU code
+(verified: serve/, engines/, src/, include/, runtime/, bench/, CMakeLists.txt, tests/*.cpp all 0-line vs the
+base - the changed paths are docs/, saguaro.py, tools/, tests/fixtures/ only), so nothing is owed to the
+manager on cards. No path outside the worktree read, listed or written; scratch/ left as the coder left it.
 
 ## Verdict
 
-**MERGE-WITH-NITS.** Every plan item is carried (table below); the five merges are the plan's five at the
-plan's tips, p6-names-classify is not merged, the only conflict was resolved by the house agent-file rule and
-disclosed, the pre-existing set is listed not fixed, and no shipped behaviour changed: the whole diff's only
-runtime code is the one-line old-form deprecation note (serve/server.py:12737-12738, saguaro.py:15560-15563),
-additive and None when no old form is in use (pinned by tools/test_settings_mapping.py, 18 OK re-run here),
-so feature-OFF paths are byte-identical. No test weakened: the three pin adjustments keep their pins' meaning
-(verified individually below) and the test_starting fix changes no assertion. `serve/qfn_engine.py` 0-line
-diff - the generated-file rule is honored by non-touch. One nit (the report header's "three merge-induced
-breakages" vs its own four fixes) and the observations the report itself lists for the manager.
+**MERGE-WITH-NITS.** Every plan item is carried (table below); nothing missing, nothing deferred; no test
+weakened (test_release_gate's pins are grown - STEP_NAMES, the two RunHost reply sequences, the documented
+ProductionIsNeverTouched exception - and its assertions keep their meaning); the feature-OFF path is
+byte-identical (a config with no tuning-equal key is never rewritten: `changed()` False -> no write, no .bak,
+no new output, saguaro.py:4555-4561 - pinned by the override/keep-only/turbo tests and the 54-test do_update
+regression); `serve/qfn_engine.py` and every generated file untouched (the generated-file rule honored by
+non-touch); no locks, no threads, stdout single-threaded in do_update with the existing flushing ok()/say()
+(setup.py:43-58). One latent correctness bug in the settings-move mechanism - unreachable today (SETTINGS_HOME
+is empty), M1 below - plus two nits and the observations the report's own O-list carries, verified.
 
 ## Plan conformance
 
-PLAN-int-p6a.md's items, each against its commit(s):
+PLAN-p6-live-config-migrate.md's numbered items, each against its commit(s). The plan names no PLAN-UPDATE or
+RCA as binding (it points at ref/PLAN-migration.md P6 item 10 - verified present at ref/PLAN-migration.md:263
+with the same words - and at the int-p6a settings/tuning work already merged; the P6 exit criteria quoted there
+belong to the wider P6, and item 10's own ask is what this plan elaborates).
 
 | # | Plan item | Status |
 |---|-----------|--------|
-| 1 | Merge `saguaro/q1-p6-settings-complete` (passed review, tip `a8e63bb182`) | done - `ea9f955b54`, parents `8136ddd990` + `a8e63bb182` verified |
-| 2 | Merge `saguaro/q1-p6-cfg7-completeness` (tip `567070bc99`) | done - `5060036311`, parents verified |
-| 3 | Merge `saguaro/q1-doc-settings-toml` (tip `7c0b1482bd`) | done - `6f4847d61b`, parents verified |
-| 4 | Merge `saguaro/q1-p6-tuning-tomls` (tip `bafa68be2f`) | done - `72643e3f93`, parents verified |
-| 5 | Merge `saguaro/q1-p6-calibrate-driver` (tip `6485dd0d92`) | done - `f35f2fe5b5`, parents verified |
-| 6 | NOT merge `saguaro/q1-p6-names-classify` (deletions wait for Ken) | done - `78ceac1f6f` is not an ancestor of HEAD (`git merge-base --is-ancestor` says no) |
-| 7 | Conflicts: keep both sides' intent; a check failing also on int-14b is listed, not fixed | done - the combined diffs (`git show --cc`) are empty for merges 1/2/4/5 (clean merges); the one both-sides conflict, `REVIEW-RESULT.md` in merge 3, was resolved by the house agent-file deletion rule and disclosed (report O1); the pre-existing set is listed in REPORT §5 and not fixed - I re-checked the two re-run logs (`scratch/merge/serve-tests-rerun.log`: Ran 2065 OK skipped=24; `scratch/merge/tools-tests-rerun.log`: Ran 3277, failures=5 + errors=2 + skipped=33) and their seven failure/error records are exactly the base's documented set (REPORT-int-14b.md items 1-6; `test_api_doc`'s `POST /slots/` at serve/server.py:10447 re-verified) |
-| 8 | Agent's part: fix the merge-induced breakages the scripted merge left | done - four commits, one per breakage: `780e7cab31` (serve's page-answers vs the tee'd deprecation note - serve/test_starting.py:378-382 adds `SAGUARO_SERVER_LOG=0`, the existing terminal-only mechanism at serve/server.py:12727-12732; no assertion changed), `2de085eb9d` (env ban's two sites - config/env_reads_allow.txt:2225's one pair changed file, the moved read at tools/calibrate_driver/glm.py:259 verified byte-identical code; the plant at tools/test_cfg7_completeness.py:607 assembled apart, its assertion unchanged), `a1d073cd2d` (tuning pin's allowed set + one named file, tools/test_gen_tuning_table.py:216-224 - the seam reads no tuning value: `kTuningAbi` has 0 occurrences in the generator and the committed header, and tools/test_calibrate_driver.py's Abi test pins "pending"), `c26f1f8a60` (rename gate's false positive - tools/saguaro/rename_rules.py's EXC_TEXT entry, the `67e58852df` precedent verified in history) |
-| 9 | Confirm the five load flakes by alone re-runs | done - the merge run's logs carry exactly the five (2 serve RealStart/RealCrash timeouts + p40's ctrl-C trap + the two setup_tui ones); each module passes (re-verified here for test_starting), and the final full re-run logs show them passing under load |
-| 10 | `REPORT-int-p6a.md` untracked | done with a disclosed deviation - committed at `638d0956e5` (force-add past the shared info/exclude), disclosed as the report's O2 following the house precedent (REPORT-int-14b.md and int-p3a's are committed the same way) and the run brief's "until its report is committed"; the report exists, is complete, and maps every run to its commits |
+| 1 | The stock `./saguaro.sh --update` migrates every installed 1.3.x model config to the 1.4 form: env switches with a settings/tuning home move there or drop when equal to the tuning row's default; unknown ones kept AND reported; a dry run prints the diff; the real run keeps a .bak of each file | done - `067a995f49` (tools/migrate_live_config.py: `migrate` pure, the tuning loader over all seven family files, the ambiguity guard, drop-equal/keep-override/keep-unknown, the Turbo note kept, the CLI's default dry run printing the fates + the JSON diff, `--write` with the `.bak-<date>-pre-live-config` and the parse-both verify, idempotent), `502460018a` (saguaro.py:4552-4586: do_update runs it after the four 1.3.x moves and before the rebuild, every installed config through `configs()`/CN.list_configs - saguaro.py:983,4520-4530 - the sidecars out, one ok() line naming dropped/moved, one say() line reporting every kept key with its short_reason, the .bak at :4559). Two disclosed readings, both checked and accepted: the settings home table is EMPTY on purpose (OQ2 - config/settings.toml seeds no key from env, every entry `env = false` at :26-27,83-84; nothing reads a SAGUARO_* settings alias; the move mechanism is implemented and pinned synthetically, tools/test_migrate_live_config.py:156-184) and the dry run is the tool's CLI default, not a new `--update` flag (OQ4 - the plan's words "a dry run prints the diff; the real run keeps a .bak" are the tool's two modes, and `--update` is the real run; adding a dry variant of a checkout+rebuild is outside the ask) |
+| 2 | A gate check (tools/, called by release_gate) that FAILS when a production config still carries an override the tuning table already gives | done - `a9ef9ca6a8` (tools/check_production_configs.py: FAIL rc 1 on the equal-to-default keys naming key/row/fix, NOTE (never FAIL) on the differing ones - the migration keeps those, and failing them would make a correctly-migrated config un-passable, OQ5's reading; unknowns silent; `--install` through CN.list_configs; a folder absent or carrying no configs is clean), tools/release_gate.py:267 + 616-628 (the prod-configs step between report and served-smoke, the beta tree's `.venv/bin/python` over the production install's configs, read-only, from the candidate's tuning/*.toml, never prod-clear wrapped, absent on the win host), docs/RELEASE-CHECKS.md (step 3, the rest renumbered), tools/test_release_gate.py's ProdConfigsStep + the grown pins. The FAIL/NOTE line is the plan's own words ("an override the tuning table already GIVES" = the equal ones; a differing value is not what the table gives) - accepted, disclosed as OQ5) |
+| 3 | Fixtures: copies of the four production hosts' configs - mangonel's Qwen4 1M x16, mortar's HIP Qwen4 + GLM Turbo, Paul's 2x512K, the Mac's Metal UD-Q4_K_XL - each migrated, with the expected output checked in. No GPU | done - `f6b57ee273` (tests/fixtures/live_configs/: five fixtures - mortar carries two - each with its `.migrated.json` and `.report.txt`, README.md's provenance citing every figure's in-tree source; mangonel's verified verbatim against ref/saguaro-qwen4-35b-a3b-ud-q4_k_xl.json (content-identical; the ref copy uses 2-space indent, the fixture 1 - the test pins JSON equality, tools/test_migrate_live_config.py:277-285); the other four are reconstructions because the live configs live on the hosts, outside the worktree - the only four hosts' configs in the tree are mangonel's (ref/ carries no others, verified) - built the mem_planner way the folder's README discloses, OQ7; pinned by the Fixtures class: each input migrates to exactly its checked-in output + report, validates against the settings schema, with the fates per fixture; CPU-only) |
+| - | "REPORT-p6-live-config-migrate.md untracked: every key moved/dropped/kept per fixture" (the plan's closing clause, unnumbered) | done with a disclosed deviation - `2f7dcfaa93` (the report committed, force-added past the shared info/exclude that names it, the house way - REPORT-int-p6a's O2 and the precedents it names; the int-p6a review's own record at the base was committed the same way). The substance is carried in full: §3 restates every fixture's fates and the five checked-in `.report.txt` files are the enumeration (mangonel 1 drop + 49 keeps - I re-derived the diff: exactly `SAGUARO_MMQ_DIRECT=1` out; mortar-qwen4-hip 9 keeps, 0 drops - input and migrated identical, verified; mortar-glm-turbo 9 keeps + the note, 0 changes - identical, verified; paul 11 keeps, mac 3 keeps - identical, verified) |
 
-No item is absent, and none the coder deferred: the pre-existing failures listed not fixed are the plan's own
-rule (item 7), not a deferral of plan work.
+No item is absent, and none the coder deferred: the nine open questions are disclosed readings and hand-offs
+(OQ1 the report's commit, OQ2 the empty settings home, OQ3 the Turbo level to item 8, OQ4 no `--update`
+dry-run flag, OQ5 the FAIL/NOTE line, OQ6 the release ordering, OQ7 the reconstructions' assumptions, OQ8 the
+setup's T4_ENV still writing the one redundant key, OQ9 the union tuning home), each with its reason - none is
+a plan item skipped.
 
-Rules checked: CFG-1, CFG-2, CFG-5, CFG-6, D-001, D-005, D-024, D-027, VER-6, R24 (the rule ids the merged
-branches' plans/reports cite; `plans/arch-next/SPEC-saguaro.md` and `ref/SPEC-saguaro.md` are absent from this
-worktree, as the p6-tuning-tomls review recorded - the ids are taken from the in-tree plans and the merged
-branches' own reviews).
+Rules checked: CFG-1, CFG-4, CFG-5, CTX-7, DET-6/D-034, D-005, D-024, VER-6, R24 (ids from ref/SPEC-saguaro.md
+and ref/DECISIONS.md - the brief's `plans/arch-next/SPEC-saguaro.md` is absent from this worktree, as the base's
+int-p6a review recorded; D-005 is this item's own rule: "expiring registered overrides (none in production)";
+CFG-1: the migrated configs validate against the settings schema, pinned per fixture; CFG-4/CFG-5: the tuning
+rows are the compiled defaults' source - the migration reads them, never re-derives, and CFG-4's arch-scoped
+resolution is what OQ9's union reading narrows, below; CTX-7 as the tree's own settings.toml:26-27,83-84 cites
+it for the env=false policy; DET-6/D-034: the Turbo note kept, the level item 8's; D-029/D-037's stamp and
+clean-rebuild rules untouched - the migration sits beside them in do_update's loop, changes no build path;
+VER-6/R24: this review's two conformance pieces).
 
 ## Findings (by severity)
 
-None blocking. Nothing in the diff is a correctness bug, a weakened test, a behaviour change with the feature
-off, a generated-file violation, a lock/thread/stdout hazard, an out-of-repo path or a secret.
+**M1 (medium, latent - a correctness bug in the settings-move mechanism; unreachable today; must not ship the
+day SETTINGS_HOME seeds).** tools/migrate_live_config.py:232 rebuilds the settings block from the ORIGINAL
+config on every move (`block = copy.deepcopy(cfg.get("settings")) ...`) and :241 replaces `new["settings"]`
+with it, so a config moving TWO OR MORE env keys to settings keeps only the LAST moved value (plus whatever the
+original settings block carried) - every earlier move's value is silently lost. Reproduced here with a
+two-entry synthetic table: env `{SAGUARO_A: 1, SAGUARO_B: 2}` moving to `one.a` and `two.b` gives
+`settings = {"keep": "x", "two": {"b": 2}}` - `one.a` gone. Worse, `_verify` (:294-311) checks only that the
+moved keys are gone from env, the kept keys stand and the rest is untouched - it never checks the settings
+block's contents - so a `--write` run would persist the loss and report success. Unreachable in this tree:
+SETTINGS_HOME is empty (:86), the move branch cannot fire, and the single-move test (:156-170) is the only
+pinned path. The fix is small (build the block once on the first move and reuse it; add a multi-move test;
+extend `_verify` to pin the moved values in the settings block) and changes no behaviour today - but
+PLAN-p6-names-classify (item 5) must not seed SETTINGS_HOME over it, or a production config with two moved
+keys loses values on the stock `--update` with nothing but the .bak to recover. Not FIX-FIRST for THIS plan (no
+item missing, no shipped behaviour changes - the lint's and VER-6's FIX-FIRST triggers are plan items and
+weakened tests, neither present) - the manager should route the fix to this plan's owner or to item 5's, before
+any seeding.
 
 Nits:
 
-- N1 - REPORT-int-p6a.md's header (lines 4-5) says "three merge-induced breakages fixed" while its own section
-  3 carries four fixes, one per breakage (3.1-3.4), and the merge run's logs confirm four (serve's
-  page-answers FAIL, plus the tools run's `test_the_tree_passes_today`, `test_nothing_reads_the_header_yet`
-  and `test_env_check_does_not_see_the_test_module_fixture` - the other merge-run failures are the five
-  flakes and the pre-existing set). A wording slip in the report only; the substance is right.
+- N1 - the do_update wiring itself (saguaro.py:4552-4586) is not exercised by any in-tree test:
+  tools/test_update_cli.py's fake configs carry no env block (:83 - `{"exe", "gpu", "model_name"}`), so the
+  `if live:` branch - the .bak at :4559, the ok()/say() lines at :4570-4586 - never runs in the suite (the 54
+  OK are the regression: do_update unbroken with the wiring in). The migration's logic is pinned at unit level
+  (24 tests, the CLI included) and the coder simulated the block's line shapes in scratch/sim_do_update.py
+  (untracked, disclosed §4), but one test_update_cli case - a fake install whose config carries an env block
+  with a tuning-equal key, pinning the drop, the .bak and the report lines - would close the gap. The plan does
+  not ask for it; a nit, not a missing item.
+- N2 - tools/migrate_live_config.py:217-218's comment says "the --update path renames the old prefixes before
+  this runs (migrate_env_names / migrate_engine_env_names)", but do_update runs only migrate_engine_env_names
+  (saguaro.py:4548); migrate_env_names (the MAYA_/STRATA_ rename) runs in server_command (saguaro.py:7163),
+  not in do_update. Harmless - such keys find no home under either candidate spelling and are kept and reported
+  as unknowns - but the comment overstates what runs beside the migration.
 
 Observations for the manager (the report's own O-list, verified and left as it stands):
 
-- O1 - the scripted merge took `REVIEW-RESULT.md` out of the tree at merge 3 (`6f4847d61b`'s combined diff
-  shows the deletion; merges 1-2 replaced it with the merged branches' own records). The int-14b review's
-  record survives only in history (`8136ddd990`). Restoring it would add a root `REVIEW-*.md` to repo_tidy's
-  already-failing list - the manager's call.
-- O3 - `MERGE-STATUS.md` and `.merge-rc` left untracked (the scripted merge's working files; int-p3a's run
-  left them the same way).
-- O4 - the p6-settings-complete review's F1 rides on: `config/settings.toml`'s enumeration does not cover the
-  QFN engine's hand-set config keys (the `drafting` read at serve/qfn_engine.py:4063 and the `mtp` handling
-  at :4074-4077 - the report's cite ":4063/4076" lands inside those blocks); dormant in this tree, a real gap
-  against the branch's completeness claim, fix needs a schema decision.
-- GPU work owed to the manager (report §8, none new): the full CUDA build and the HIP gfx906 build on the
-  merged tree, the route-allocs CPU test binaries under `TAB`/`--wrap`, the on-card Ledger table, the
-  reconcile run's exact sources, and the engine's `settings_file_test` under its ctest seat - all unchanged
-  from `8136ddd990` (this tree's engine sources are byte-identical to the base's). None run here.
+- OQ4/OQ5's readings (the dry run as the tool's CLI default; the gate's FAIL-on-equal / NOTE-on-differ line)
+  are the plan's own words read narrowly and disclosed - accepted, with the widening points named (one list in
+  check_production_configs.check_config, :44-66).
+- OQ8 - tools/qfn_fit.py's T4_ENV still writes `SAGUARO_MMQ_DIRECT=1`, so a fresh T4 setup re-arms the gate's
+  FAIL on that box until the next `--update` clears it; the plan does not ask for the setup change, and the
+  test pins it. Worth a follow-up ticket with the manager's.
+- OQ9 - the union tuning home: a key equal to ANOTHER arch's row default drops even when the machine's own arch
+  row lacks it (verified: 25 of the 42 names live in exactly one row - e.g. SAGUARO_MMQ_DIRECT is sm_75's
+  alone, nv_defaults.cpp:37-55 - so an sm_86 box's config carrying it with value 1 would drop, and the sm_86
+  engine would not inject it back; CFG-4's resolution order is arch-scoped, the union is not). The configs
+  carry no GPU-arch field (verified over the fixtures - `backend` at most), so the union is the only in-tree
+  option without new infrastructure; the drop is reported by name and the .bak kept, and configs in practice
+  carry their own machine's table (mangonel the proof). Disclosed; the arch-scoped resolver is P3's / P6
+  items 3/6's. Same shape on the gate side: check_config would FAIL such a key on a non-sm_75 box - the fix
+  line's "run --update" is still the way out, but the manager should know the FAIL is union-wide.
+- OQ6 - the release ordering (production takes the 1.4 `--update` before the full gate passes prod-configs) is
+  real and by design; scheduling is the manager's.
+- OQ7 - the four reconstructed fixtures: every figure cited to an in-tree source in the folder's README.md
+  (checked: the mem_planner figures, gpu_reserve_mib's batches, qfn_fit's env sets, the Metal writer's env);
+  the live copies replace them when the manager's read-only copies land, and the test fails by design on any
+  tuning/*.toml growth - verified the pin is live (TheTuningTable's 42-name count, :59-68).
+- OQ3 - the Turbo note's keep-and-report is pinned (mortar-glm-turbo fixture + the test at :287-295); item 8's
+  migration will need the note's level reading - disclosed.
 
 ## What I checked, beyond the plan's items
 
-- **The merges are the reviewed tips.** Each merge's second parent is the branch tip the plan names, the
-  branch content is intact in the result (the merge-vs-parent2 diffs touch only the dropped agent files -
-  `REPORT-*.md`/`FIX-REPORT.md`/`REVIEW-RESULT.md` - plus the first-parent side's own files), and the
-  combined diffs of merges 1/2/4/5 are empty: no evil merges, no silent conflict resolutions.
-- **Feature OFF unchanged.** The diff's only runtime code is the deprecation note (serve/server.py:12737,
-  saguaro.py:15560); `deprecation_note` returns None when no old form is in use, pinned by
-  tools/test_settings_mapping.py (18 OK re-run here). The three real configs carry no old form (the
-  p6-settings-complete and p6-cfg7 reviews verified; none of their `replaces` forms is present). No other
-  runtime file moved: the fix commits touch one test file, one generated allowlist and one exception list.
-- **Generated files.** `serve/qfn_engine.py` 0-line diff vs the base (the report's "the generator route is
-  absent by design" verified: `3b064de7d9` made it the source). `config/env_reads_allow.txt` changed via the
-  documented `--write` regeneration - the diff is exactly one pair changing file, and the CLI re-run here
-  reports the same 3115/2262 counts. `docs/SETTINGS.md`'s generated section is pinned by
-  tools/test_gen_settings_doc.py (run green on the branch reviews; unchanged since).
-- **The four fixes keep their pins' meaning.** 3.1: the test still pins /health tracking the engine log's
-  line (the assertion is untouched; only the server's own tee is suppressed - the note itself is pinned by
-  test_settings_mapping). 3.2: the planted-read test still asserts the gap (`gaps == [("serve/server.py",
-  "SAGUARO_PLANTED_READ")]`, tools/test_cfg7_completeness.py:609) - only the fixture literal is assembled
-  apart, the house pattern. 3.3: the pin still fails on any file but the generator, this test, the header and
-  the one named file - and the named file reads no tuning value (verified: `kTuningAbi` 0 occurrences in
-  tools/gen_tuning_table.py and include/saguaro/config/tuning_table_generated.hpp; the Abi test pins
-  "pending" with the with-a-value and OSError paths). 3.4: `rename_env --check` is CHECK OK with 0
-  renameable uses and the entry reports `[exception list, identifier]`; the exception is the same mechanism
-  and shape as the `67e58852df` precedent (verified in history).
-- **Tests really exercise the change.** The re-run of the five fix-relevant modules is green (counts above);
-  the tools re-run log's seven failure/error records match the base's documented set one for one, so nothing
-  merge-induced remains unfixed and nothing pre-existing was fixed away.
-- **Locks/threads/stdout.** No new lock, no thread, no handler change anywhere in the diff; the note is one
-  `print(..., flush=True)` on the main thread under the existing StampedStdout/tee (serve/server.py:12724-
-  12738), the branch review's stdout analysis stands.
-- **Hygiene.** No paths outside the repo and no secrets in the diff (scanned); scratch/ is gitignored
-  (.gitignore:22); every commit is single-author with no Co-Authored-By/Claude-Session/Assisted-by lines
-  (grep over the range: 0).
+- **Correctness of the classification.** The tuning loader reads `[[row]]`/`[row.values]` exactly as the seven
+  family files carry them (verified by re-parsing: 7 rows, 42 names, all qfn.toml, one default each, the eight
+  off_switches not row values - the pin at tools/test_migrate_live_config.py:75-87 holds); the equality is
+  word-for-word-or-numeric against the TOML ints the config's env carries as strings (the comparison and its
+  tests, :104-112); the ambiguity guard keeps a name several rows give differently (:89-101, synthetic
+  two-row table). The drop's safety argument verified at the source: the engines inject the same tables
+  themselves with `setenv(..., 0)` - "the user's setting wins" (nv_defaults.cpp:117-119,
+  arch_defaults.cpp:128-130) - so an equal-valued config key changes nothing when it goes.
+- **Feature OFF byte-identical.** The migration has no off switch; the invariant that matters is that a config
+  the tuning table says nothing about is never rewritten: `changed()` is drop/move only (:269-272), do_update
+  writes only on reader/one/bare/floor/live (saguaro.py:4556), and the keep-only paths return the SAME dict
+  (migrate_live_config.py:264-265) - pinned by the override test, the no-env test, the turbo-note test and the
+  four 0-drop fixtures. The 54-test do_update regression passes with the wiring in.
+- **Locks/threads/stdout.** No new lock, no thread, no handler anywhere in the diff; do_update is single-
+  threaded and its ok()/say() flush (setup.py:43-58, the existing pattern); the gate's step is one generated
+  bash script (bash -n clean per the suite), no interleaving surface.
+- **Generated files.** serve/qfn_engine.py and every generated artifact 0-line vs the base (verified by the
+  diff's path list); no generator ran, none needed - the migration reads tuning/*.toml (hand-edited sources,
+  not generated) and writes only configs.
+- **Tests really exercise the change.** The four modules re-run green with the report's exact counts (above);
+  the fixture pins are live (they fail on any tuning growth, by design - the 42-name pin); the gate-step pins
+  carry the position, the script, the win host's absence and the ProductionIsNeverTouched exception with its
+  citation (tools/test_release_gate.py:980-1011); the one gap is N1's do_update-level case.
+- **Hygiene.** No secrets (scanned; the hits are "tokenizer" paths inside config fixtures); no out-of-repo
+  paths in the new code (the fixtures' /opt/llm strings are config text, never executed - the folder's README
+  says so; release_gate's PRODUCTION constant is the base's, :164, named by this plan and documented in the
+  pin's exception); scratch/ gitignored (.gitignore:22); every commit single-author, no Co-Authored-By /
+  Claude-Session / Assisted-by lines (grep over the range: 0); named-path commits, no `git add -A` in the log.
 
 ## House-rule compliance of this review
 
-REVIEW-RESULT.md the only file written and committed (force-added past the shared info/exclude that names it,
-line 42, the house way); no code edited; no GPU, no engine, no nvidia-smi; no path outside the worktree read,
-listed or written (the one allowed absolute path: /opt/llm/saguaro/.venv/bin/python); the report's named test
-modules run one at a time; no sub-agents; no questions asked; relative paths only; no cd, no cd .., no git
-stash, no pkill -f/pgrep -f, no git add -A; no attribution lines.
+REVIEW-RESULT.md the only file written (replacing the base's int-p6a review record, which survives in history
+at `3a4977c09b`) and the only file committed, by name; no code edited; no GPU, no engine, no nvidia-smi; no
+path outside the worktree read, listed or written (the one absolute path used: /opt/llm/saguaro/.venv/bin/python,
+the sanctioned venv's); the four test modules run one at a time; no sub-agents; no questions asked; relative
+paths only; no cd, no cd .., no git stash, no pkill -f/pgrep -f, no `git add -A`; no attribution lines.
