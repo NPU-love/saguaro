@@ -56,16 +56,19 @@ Each host, in order:
    config whose source changed; a new install is set up with `--yes --no-start` so the gate owns the server's
    lifecycle), and its `maya-setup.log` / `build-engine.log` carry no stop or error line,
 2. `./saguaro.sh --report`,
-3. `served_smoke` - answer / stream / thinking / tool / parallel / drafting (`tools/qwen4/served_smoke.py --config`
+3. the production configs clean (`tools/check_production_configs.py --install` the production install - the
+   1.4 P6 item 10 gate check, read-only: no production config carries an override the tuning table already
+   gives; a FAIL names the keys - the stock `--update` on production migrates them),
+4. `served_smoke` - answer / stream / thinking / tool / parallel / drafting (`tools/qwen4/served_smoke.py --config`
    the install's own run config) against the beta install's own server, on its own port (never production's),
-4. the CLI: `./saguaro.sh monitor --once`,
-5. the web page, headless - `tools/page_check.py` against the install's own server: the chat, Models, Monitor
+5. the CLI: `./saguaro.sh monitor --once`,
+6. the web page, headless - `tools/page_check.py` against the install's own server: the chat, Models, Monitor
    and Settings views load in headless chromium and any console error or failed request fails the step (the
    first line is named). A host with no browser (the Mac) prints SKIP and passes - the browser check runs
    before any server start, so such a host never pays for a model load; open its page by hand there.
-6. a restart with saves - the server comes back and the saved (picture) conversation does
+7. a restart with saves - the server comes back and the saved (picture) conversation does
    (`tools/qwen4/vision_smoke.py --config <the run config> --saves`),
-7. the configured context proved (`tools/qwen4/long_ctx_check.py`; the plan gate-longctx, the 12-15 RCA's item
+8. the configured context proved (`tools/qwen4/long_ctx_check.py`; the plan gate-longctx, the 12-15 RCA's item
    D - `ref/RCA-paul-164k-20261215.md`; per engine since the plan p0-gm-per-engine item 1), once per
    production engine the install carries - QFN/Qwen4, DS4, GLM (`tools/config_names.py`'s engine plan, each
    engine named in the output; `--config` narrows to one) - on the install's own config per engine: one
@@ -79,9 +82,9 @@ Each host, in order:
    fails the step. Each engine run prints the impossible-config check's skip line (a config CTX-3 rejects must
    be refused at load with numbers and run under `force_config` labelled FORCED - until the planner and
    `force_config` land, the plan p0-gm-per-engine item 1 names the skip),
-8. for the engines that changed, a short load run (`--load`: `tools/parity_load.py --steady-s 120`, SKIP where the
+9. for the engines that changed, a short load run (`--load`: `tools/parity_load.py --steady-s 120`, SKIP where the
    tree has no such tool),
-9. the soak - for rc tags by default (`--soak` forces it on any ref, `--no-soak` skips it; `--soak-min N`,
+10. the soak - for rc tags by default (`--soak` forces it on any ref, `--no-soak` skips it; `--soak-min N`,
    15-30, default 20): the install's own server, then `tools/qwen4/ckpt_reuse_bench.py` in a loop for N
    minutes - the host's slot count + 2 conversations at once (overloaded on purpose), 12K-token system
    prompts, 1.5K tool results, 5-40 s gaps, 8 turns, 1024-token answers - plus the long answer (the

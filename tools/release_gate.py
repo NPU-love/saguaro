@@ -25,6 +25,10 @@ Each host, in order (each step's exit code is its verdict; a FAIL stops the host
   update        the stock install/update: clone when missing, fetch, checkout <ref>, ./saguaro.sh --yes --no-start
   build-log     the build/setup logs carry no stop ([X]) or error line
   report        ./saguaro.sh --report writes saguaro-report.txt
+  prod-configs  tools/check_production_configs.py --install the production install (1.4 P6 item 10's gate
+                check): no production config carries an override the tuning table already gives - read-only,
+                the beta tree's tuning/*.toml over the production install's configs; a FAIL names the keys
+                (the stock --update on production migrates them).  The win host has none of this
   served-smoke  tools/qwen4/served_smoke.py - answer / stream / thinking / tool / parallel / drafting - against
                 the beta install's own server.py (--root is the install), on the gate's own port (--port, never
                 production's)
@@ -260,6 +264,7 @@ def steps_for(host: str, ref: str, a) -> list:
     steps = [("update", _step_update(ref, beta)),
              ("build-log", _step_build_log(beta)),
              ("report", _step_report(beta)),
+             ("prod-configs", _step_prod_configs(beta)),
              ("served-smoke", _step_served_smoke(beta, a)),
              ("monitor", _step_monitor(beta, a)),
              ("page", _step_page(beta, a)),
@@ -605,6 +610,20 @@ def _step_report(beta: str) -> str:
 cd "$BETA" || exit 1
 ./saguaro.sh --report || exit 1
 test -f saguaro-report.txt || {{ echo "saguaro-report.txt was not written"; exit 1; }}
+"""
+
+
+def _step_prod_configs(beta: str) -> str:
+    """The P6 item 10 gate check (ref/PLAN-migration.md P6: "no overrides in production configs (gate
+    check)"): tools/check_production_configs.py --install over the PRODUCTION install's configs - read-only
+    (the gate's production access that reads, like the in-flight /metrics wait and Paul's config's port),
+    run from the beta install's own tree so the tuning/*.toml checked against is the candidate's.  A FAIL
+    means a production config still carries an override the tuning table already gives: the stock --update
+    on production migrates them (1.4 P6 item 10), or the keys come out by hand.  The win host has no
+    production install and no step here."""
+    return f"""BETA={beta}
+cd "$BETA" || exit 1
+.venv/bin/python tools/check_production_configs.py --install {PRODUCTION}
 """
 
 

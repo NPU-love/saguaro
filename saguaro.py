@@ -100,6 +100,7 @@ import config_names as CN  # noqa: E402  the run configs' name family (saguaro-<
 import settings_schema  # noqa: E402  the user-settings schema and the old-form mapping (1.4 P6): the one line for old flags
 import turbo_registry  # noqa: E402  the Turbo registry (PLAN-p6-turbo): the lossy modes, the model's availability
                   #  and level, and the stock update's migration of a model's live Turbo into its config
+import migrate_live_config  # noqa: E402  the live-config migration (1.4 P6 item 10): the stock update's per-config env migration
 import data_folders as DF  # noqa: E402  the data folder beside the project: saguaro-data, else Saguaro-data, else
 #  Maya-data, else saguaro-data (the one rule; default_models_dir / models_folder, the Models page, qwen4_dayone)
 import maya_import as MI  # noqa: E402  --import-model: model files downloaded some other way, found by size + sha256
@@ -4549,7 +4550,17 @@ def do_update(a) -> int:
         floor = migrate_qwen4_spec_min_p(cfg, p)       # (Qwen4's draft floor 0.7 -> 0.5: the old setup default's config)
         turbo = turbo_registry.migrate_turbo_config(cfg, cfg_path=p)   # (PLAN-p6-turbo: the model's live Turbo
                                                        #  level - today's sidecar - declared in the config)
-        if reader or one or bare or floor or turbo:
+        # (1.4 P6 item 10, the live-config migration: the env switches the tuning table already gives are
+        #  dropped - the engines inject the same values themselves, setenv(..., 0) - and every key left is
+        #  kept AND reported; the config's old copy is kept beside it.  tools/migrate_live_config.py owns
+        #  the rules; tools/check_production_configs.py is the gate that fails a config still carrying one)
+        live_cfg, live_changes = migrate_live_config.migrate(cfg)
+        live = migrate_live_config.changed(live_changes)
+        if live:
+            cfg = live_cfg
+        if reader or one or bare or floor or turbo or live:
+            if live:
+                shutil.copy2(p, p.with_name(p.name + f".bak-{time.strftime('%Y-%m-%d')}-pre-live-config"))
             p.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
             if bare:
                 ok(f"{p.name}: its engine settings are named SAGUARO_DS4_* / SAGUARO_HY4_* now")
@@ -4563,6 +4574,23 @@ def do_update(a) -> int:
             if turbo:
                 ok(f"{p.name}: Turbo is available for this model at {turbo_registry.label(turbo_registry.level_of(cfg))} "
                    "(the config's settings.turbo says so now; the sidecar beside it is kept)")
+            if live:
+                dropped = [c for c in live_changes if c.action == "drop"]
+                moved = [c for c in live_changes if c.action == "move"]
+                kept = [c for c in live_changes if c.action == "keep"]
+                parts = []
+                if dropped:
+                    parts.append("the tuning table already gives " +
+                                 ", ".join(f"{c.key}={c.value}" for c in dropped))
+                if moved:
+                    parts.append("moved to the config's settings block: " +
+                                 ", ".join(f"{c.key} -> {c.short_reason()}" for c in moved))
+                ok(f"{p.name}: {'; '.join(parts)} - out of the config's env (the engines set the same values "
+                   "themselves; a switch you set is kept whatever it is, so nothing here changes an answer; "
+                   "the config's old copy is kept beside it)")
+                if kept:
+                    say(f"{p.name}: {len(kept)} env key(s) kept, reported: " +
+                        "; ".join(f"{c.key}={c.value} ({c.short_reason()})" for c in kept))
         select_build_backend(cfg.get("backend", "cuda"))              # (H1: on a HIP / Metal / Intel install the
                                                                         #  stamp and the engines live in that
                                                                         #  backend's build folder: every snapshot,
