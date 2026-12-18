@@ -435,8 +435,9 @@ export function TurboMenu({open, close, anchor}) {   // (exported for serve/test
         onClick=${() => pick("skip", s.id)}/>`)}`}` : null}
   <//>`;
 }
-function TurboChip({menu, setMenu, btn}) {
+export function TurboChip({menu, setMenu, btn}) {   // (exported for serve/test_dashboard.py: it walks the chip)
   if (S.turboLive === undefined) return null;   // (no live Turbo in this engine - Inkling 2, Hy4-Flash - or an older server)
+  if (S.turboAvail === false) return null;      // (PLAN-p6-turbo: this model's config does not make Turbo available - no bolt)
   const tb = turboOf(S.current), badge = turboBadge(tb);
   return html`<span class="anchor">
     <button type="button" ref=${btn} class=${`think-chip turbo-chip${tb ? " is-on" : ""}${menu ? " is-open" : ""}`}
