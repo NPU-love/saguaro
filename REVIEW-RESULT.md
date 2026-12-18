@@ -1,210 +1,182 @@
 VERDICT: MERGE-WITH-NITS
 
-# REVIEW-RESULT - int-p3d (P3 wave D integration: pause-engine + mem-thread-pregrow onto int-p3c)
+# REVIEW-RESULT - attr-docs (job A2 of the Maya attribution plan)
 
-Read-only review of `git diff de328141d30e6fe4bd98ced403a13802562dfa59..HEAD` (13 files, +2668/-247)
-against PLAN-int-p3d.md and REPORT-int-p3d.md. First-parent chain verified: base `de328141` (int-p3c)
--> pause merge `7c045390c2` (tip `5b194aeeb2`) -> nit folds `24047fae9f` (M1), `39e262f943` (L1),
-`930f83fa1c` (N1) -> pregrow merge `404edc015d` (tip `be862213df`) -> nit fold `75b8fef0ef` (I7) ->
-report commit `734af32f4f`. Every commit the report cites exists. No attribution trailers
-(Co-Authored-By / Claude-Session / Assisted-by) anywhere in the range (verified over all commits, not
-just the first-parent chain). Working tree clean at review time.
+Read-only review of `git diff 16db01c3afc789de9333b71beee67760b140a1d2..HEAD` (19 files, +229/-297:
+five content commits e01d866e3a, 51fd5a47ac, 2380e4fe59, e4674bd0ee, c2e9c12d3f + report commit
+a90a0be230) against PLAN-attr-docs.md, REPORT-attr-docs.md, ref/PLAN-maya-attribution.md's A2 row and
+ref/DECISIONS-ken-maya-attribution.md (Q1-Q13). Every checkable claim re-verified first-hand; the
+coder's suite logs (scratch/tools_suite.log, scratch/serve_suite.log) checked against the documented
+baseline. Working tree clean at review time. Verdict MERGE-WITH-NITS: no correctness bug - the change
+is docs-only (docs/*.md, the six bench/results/MAYA-*.md, one deleted doc, the card draft, the seed
+README, the report); no code, no generated file, no test touched; behaviour cannot change; the credit
+prose is out of the job's file set and every remaining Maya line there is an id, a build name, a metric
+name, the pinned log name or another job's quoted comment, as the report classifies. The nits are
+disclosure gaps in the report, not tree defects.
 
-## Verdict
+## What was verified (first-hand)
 
-MERGE-WITH-NITS. Both branches merged in the plan's order, one merge each; the nits of both branch
-reviews are folded as separate commits; the re-scope (handler lands, call-site rewiring does not) is
-executed exactly as the plan says and verified at the merge's diff; the build, ctest, serve suite and
-tools suite the plan names were re-run by this review on the final tree and reproduce the report's
-figures exactly; feature-OFF is byte-identical by construction (0-line diffs on every engine TU and
-all of serve/, the new headers included by their tests only, CMake adds test targets under
-MAYA_BUILD_TESTS only); `serve/qfn_engine.py` and `engines/qfn/serve/server.py` are 0-line diffs from
-the base, so the generated-file rule is trivially satisfied and no generator run was owed. The
-findings are nits and one disclosed plan-vs-brief deviation for the manager's call; nothing blocks.
+1. **Diff scope and commit hygiene.** `git diff --stat` = exactly the 18 paths REPORT-attr-docs.md:51-54
+   lists plus the report; per-commit `--name-status` shows named-path commits only (no stray file, never
+   `git add -A`); no Co-Authored-By / Claude-Session / Assisted-by trailers over the range (grep rc 1);
+   the branch has no upstream and no remote ref (nothing pushed). docs/BENCHMARKS.md + docs/DGX_SPARK.md
+   appear in two commits each (job 1 prose, job 3 dead-row sentence) - disclosed, consistent.
+2. **Generated files / code.** `git diff --quiet 16db01c3..HEAD -- serve/qfn_engine.py` rc 0 (untouched);
+   no code file of any kind in the diff, so the generated-file rule, the feature-OFF byte-identity rule,
+   the locks/threads/stdout rules are all vacuously satisfied - nothing to nest, nothing to interleave.
+3. **Credit prose gone from the job's file set.** `git grep -i -E 'project maya|peasant smith|
+   buymeacoffee|\bmw00\b'` and `git grep -P "Maya's|by Maya|maya\.py|peasantsmith(?!/)"` over docs/*.md
+   minus the excluded/A2b/history sets, the six bench MAYA pages, MODEL_CARD.md, the seed README and the
+   issue template: **zero hits** - the report's claim (REPORT-attr-docs.md:68-70) holds. Every remaining
+   in-scope Maya line eyeballed and classified: MAYA_*/maya targets/include\/maya paths/maya:: (AMD_RDNA4,
+   METAL, AMD_EXPERT_KERNELS, GLM5-FLASH, HY4_PP, EXL3_*, ds4-skip-unpicked - A9/A11), quant ids (GLM_MMQ_CORRECTNESS:27,
+   S3-9070:12, MI50_VALIDATION, the bench pages), `maya:` metrics (RESPONSES.md:272, ds4-draft-timing - A10),
+   the `STRATA_`/`MAYA_` env-key sentence (RESPONSES.md:246 - A9/A10), maya-setup.log (TESTING.md:55 - A3),
+   the verbatim code-comment quote (S3-9070-CPU-LANE.md:16 - A4). Matches Q2/Q5/Q13 and the A3/A4/A9/A10/A11
+   ownership the plan's job table assigns.
+4. **Counts.** Per-file before->after spot-checked exactly against the report's table (REPORT-attr-docs.md:71-76):
+   BENCHMARKS 118->9, MI50_VALIDATION 39->32, LING 13->11, MAYA-S 9->7, DGX_SPARK 7->6, MODEL_CARD 7->5,
+   seed README 4->3, AMD_UPSTREAM 3->2, UPSTREAM 20->0 (`git grep -c -i -E 'maya|peasant|mw00'` at base and HEAD).
+5. **Q6 (docs/UPSTREAM.md).** Deleted: 88 lines at base, the intake guide naming mw00/project-maya (git show).
+   No in-scope file linked it at base (git grep at 16db01c3af). HIP_PEER_PREFILL.md:48's two LostVector/project-maya
+   URLs are now plain "upstream PR #15 / #35 / #38"; no upstream-repo URL remains anywhere in the job's file set
+   (the remaining project-maya/mw00 hits repo-wide are all in A1's files - README/NOTICE/FUNDING/CHANGELOG -
+   the excluded docs, A2b's list, code comments for A4, or user-data paths that must keep reading
+   ~/.config/project-maya - saguaro.py:6835-6836, src/core/expert_source.cpp:1375-1376; all disclosed).
+   Strata-before-Maya: no in-scope line names both projects (git grep rc 1); AMD_UPSTREAM.md:3 names Strata
+   only, v1.0.4's sha 70e0746 kept (Q5). The report's link list has one gap - finding N1.
+6. **Q7 (BENCHMARKS).** The whole "Reported by users" section went; every deleted row's Release column is a
+   v1.0.x/v1.1.x Maya release (or "before v1.0.30/v1.1.17" with an old-tracker issue) - the section's own
+   line said as much. "Measured on Saguaro" keeps every row (docs/BENCHMARKS.md:24-53; the community rows
+   there are Saguaro 1.2.x/1.3.x, :34-42); the new intro (:5-7) describes only what remains. **Branch-contact
+   check re-run first-hand**: all ten named colliding branches (saguaro/q1-docs-speeds-refresh, q1-int-1312c,
+   q1-int-14d, q1-int-p8a, q1-p11-server-split-e/-f, q1-p4-unit-7, q1-int-p11b, q1-int-p6c,
+   q1-doc-p6-settings-guide) plus q1-gh-speed-reports show **0** commits touching docs/BENCHMARKS.md not
+   already in HEAD; a full sweep of all 1575 local branches shows the only ones carrying unmerged
+   BENCHMARKS commits are the dead dev-era set the report names (batch129*, mp5-metal-yarn, p126b-readme,
+   u92*, test/p125-card*). The binding clause's "check - then handle now" reading is sound.
+7. **Link integrity after the deletions.** No file links the deleted section or its anchors (`git grep
+   'reported-by-users'` rc 1); the #how-fast-is-it and #measured-on-saguaro anchors survive (page title +
+   kept section), so the two excluded docs citing deleted rows (docs/SETUP.md:11 #212/#214/#479/#504,
+   docs/DGX_SPARK_BUILD.md:97,104 the 16.5 tok/s row) still resolve - disclosed as open question 3
+   (REPORT-attr-docs.md:153-158) for their owners (docs-speeds-refresh / A2b). DGX_SPARK.md:186-187's
+   rewritten sentence states the earlier measurement without the dead link (numbers kept; see N3).
+8. **The stale-command fix.** MI50_VALIDATION.md:162-163's `python maya.py` commands are now
+   `./saguaro.sh --backend hip --config ... --bench/--report` - the launcher form matches the repo's
+   usage (AMD_SAGUARO/DGX_SPARK); the file is saguaro.py since the rename. Accurate.
+9. **LING.md:118's "from Hugging Face"** is factual: tools/ling/download.json:14-23's vision entry
+   downloads Ling-3.2-air-mmproj-BF16.gguf from a HF repo (vision/ folder at a pinned revision) by size +
+   sha256; the repo id stays in the data file (Q2/Q4 - download.json is data, and Q2's per-model
+   replacement list is A3's owed report, disclosed at REPORT-attr-docs.md:100-104).
+10. **The card and the seed README.** MODEL_CARD.md loses `quantized_by: peasantsmith` and the
+    `project-maya` tag (Q4); license/base_model/quant id/tool paths kept. data/hy4-hot-seed/README.txt
+    keeps v1.1.75 and the Maya-XS/M/S/L data-file ids, drops the owner name (Q2/Q5).
+11. **The untouched ISSUE_TEMPLATE is right, not skipped.** .github/ISSUE_TEMPLATE/test-report.md:26's one
+    Maya hit is `maya-setup.log`, pinned by tools/test_docs_testing.py:39,52 (run alone here: 4 tests OK)
+    and owned by A3 per the plan's own A3 row ("maya-setup.log -> saguaro-setup.log (+ docs that name it)"
+    and the inventory's d-table). Touching it in A2 would have broken a pin for a rename that is not A2's.
+12. **Tests.** The coder's logs cover the final content state (content commits 12:51-13:02; tools log
+    finished 13:21, serve log 13:43, report commit 13:52 - the only later addition is the report itself).
+    tools: Ran 3188 in 706.4s, 5F+2E+33S - the documented pre-existing set exactly (the int-p3d record at
+    16db01c3af names the same seven: glm_oracle+shards importers, rename_upstream x2, api_doc, repo_tidy,
+    setup_ling). Verified in the log: the two rename_upstream failures flag only stale STRATA names in
+    files this job never touched (docs/design/arch14/D-handshake.md, include/maya/*, runtime/*,
+    engines/qfn/tests/prefill/*, tools/card_tests/*, tools/host_mem.py, docs/SETTINGS.md, ...) and
+    case-sensitive "UPSTREAM" appears 0 times in the log; test_rename_upstream.py:191 uses the
+    docs/UPSTREAM.md path as a plain string (skip-list assertion, no existence check), and
+    tools/saguaro/rename_rules.py:388-389's entries are strings - the deletion breaks nothing there, as
+    claimed. repo_tidy: the suite log shows the seven pre-existing names; re-run here on HEAD it flags
+    exactly those seven plus REPORT-attr-docs.md (scratch/review-attr-docs/repo_tidy_alone.log) - the
+    disclosed Q12 shift, open question 9 verified. serve: Ran 2138 in 1023.3s, OK (skipped=24), zero
+    FAIL/ERROR lines - the documented baseline exactly. The two importers' errors are the documented
+    ref/-absent modules (tools/test_glm_oracle.py:29 `from glm import Glm5Next` - ref/ exists in this
+    worktree but holds only the two attribution papers, no glm.py; same category as the base record).
+    ctest not run: no build tree exists in this worktree (ls build* -> nothing) and the diff has zero
+    code delta; the plan's own A1 precedent ("no build needed (no code change)", ref/PLAN-maya-attribution.md:318)
+    applies - disclosed at REPORT-attr-docs.md:110-112. Accepted.
+13. **No secrets, no outside-repo paths.** The full diff scanned for key/token/password/private-key/
+    Bearer patterns: none. Added lines carry no absolute host paths (the only `/opt` string in context is
+    MI50's pre-existing /opt/rocm line; the report's own /opt/llm/saguaro/.venv/bin/python mention is the
+    documented venv python). No paths outside the repo were read or written by the job (the exclude file
+    was consulted only through git check-ignore, which prints its rules - same as the house record).
 
-## Findings by severity
+## Findings
 
-**MEDIUM: none.** No correctness bug found. The load-bearing mechanisms were read line by line:
+**N1 (LOW, disclosure - to the manager).** REPORT-attr-docs.md:148-152 (open question 2) lists where links
+to the deleted docs/UPSTREAM.md remain, but the list is incomplete: **src/ds4/ds4_gguf.cu:1355** ("taken
+OPT-IN (docs/UPSTREAM.md section 6...)") and **tools/card_tests/ds4_w4a8_kl.sh:8** ("docs/UPSTREAM.md
+section 6...") also cite it. Both are comments in files A2 correctly did not touch (src/ is A4/P7's set;
+card_tests is A4's tools half), so nothing in the tree is wrong - but the manager's handoff should carry
+these two with the ROADMAP-*/DIVERGENCE/legacy-names/rename-tools entries. (For completeness:
+docs/triage/TRIAGE-upstream-prs-20261124.md:4,210 cites `ref/UPSTREAM.md`, a different path that was never
+in the repo - triage history, out of scope.)
 
-- `runtime/mem/include/saguaro/mem/mem_worker.hpp` - one mutex (`mu_`), never nested: the handler runs
-  OUTSIDE it (mem_worker.hpp:274-275), `post()` drops+counts on a full queue instead of blocking
-  (:193-206), `drain()` is non-blocking (:210-219), `stop()` sets the flag under the lock then joins,
-  and `run()`'s wait predicate (`stopping_ || !queue_.empty()`, :266) drains posted jobs before
-  exiting (:267-270) - the documented "stop() drains then joins" contract holds. One worker thread,
-  joined in `stop()`/dtor. No I/O in the worker or the gate, so no stdout interleaving hazard.
-- `runtime/mem/include/saguaro/mem/pregrow_wiring.hpp` - the PREFIX refusal (grain == 0, :100-107) is
-  the ARCH 2.3 safety rule enforced in production and pinned by a test the branch reviews
-  mutation-checked twice; member order (worker_ declared last, :130-132) plus the explicit
-  `~PregrowWiring() { worker_.stop(); }` (:72) guarantee the worker is stopped and joined before the
-  hook and the arena reference die. The handler calls `HostArena::ensure_ahead` while holding NO
-  worker lock, so no cross-lock nesting exists in this merge (the `g_host_mu -> mu_` order belongs to
-  the call-site landing, which is p3-pregrow-wiring's).
-- `engines/qfn/src/program/pause_path.hpp` - the M1 fold is right and matches the review's own
-  prescription: `run_boundary()` re-runs `pick_victim`/`deadlock_break` against the CURRENT table for
-  the grower that triggered the pick (`revalidate_pending()`, :391-409, with `Pending::grower`
-  :380-381) and drops the pending pick when it no longer fires (:258-262); `on_wait()`'s kHold arm
-  clears both `pending_` and `pending_break_` (:230-231), the re-fired break refreshes
-  `pending_break_` so the sched.deadlock_break line carries current sizes (:402-406), and the
-  ended-victim drop clears both (:253-257). The re-validation's semantics match displace.hpp's actual
-  contracts (pick_victim returns nullopt when the grower left the table; deadlock_break requires every
-  grower blocked - verified against runtime/sched/include/saguaro/sched/displace.hpp:87-101, :130+).
-  `resume_next()` picks the oldest paused record, gates on the room hook, restores into the SAME slot
-  (Q8), stamps the grace, and erases exactly the resumed record (:307-328); `rank_order`'s comparator
-  falls through the resumed_at tie to admission order then id - deterministic (:339-348). No locks, no
-  threads, hooks synchronous on the caller's thread.
+**N2 (INFO, report inaccuracy - pre-existing, unrelated to the diff).** REPORT-attr-docs.md:131-132 claims
+the setup_ling sha256 failure is "the documented ZFS-mtime flake; re-run alone ... : OK (scratch, 1 test,
+rc 0)". That does not reproduce on this pool: the test fails **deterministically** in isolation here -
+5/5 runs (whole file and single-test; scratch/review-attr-docs/setup_ling_sha256_alone.log). The failure
+itself is the documented pre-existing set (the int-p3d record names the same test) and cannot come from
+this diff (saguaro.py and tools/ are untouched). Mechanism, for the record: sha256_checked's VERIFIED
+cache (saguaro.py:5272-5279) skips re-hashing when (size, mtime_ns) are unchanged; on ZFS the mtime_ns
+can fail to advance between two same-size writes, so a corrupted same-size file passes the check
+(tools/test_setup_ling.py:303-311 expects the SystemExit). What the records call a flake is deterministic
+here - a pre-existing soundness gap in the verified-cache key, out of A2's scope (A3/A10 territory), but
+the manager should know it is no longer intermittent on this pool.
 
-**LOW / NITS (none blocking, no fold demanded of this run):**
+**N3 (INFO, editorial).** docs/DGX_SPARK.md:186-187: the rewritten sentence keeps the numbers (16.5 /
+~730 tok/s) but drops the community reporter's credit (@ericoh88) along with the deleted v1.1.15 row. The
+MIT floor is about Maya/Strata, not community credits; whoever re-points that measurement (A2b /
+docs-speeds-refresh, per open question 3) may want to restore the attribution.
 
-- **N1 (the manager's call, disclosed by the report as its open question 1): REPORT-int-p3d.md is
-  TRACKED although PLAN-int-p3d.md says "REPORT-int-p3d.md untracked."** The run followed the coder's
-  own run brief (write + commit, the int-p3b/p3c precedent) and committed it `git add -f`
-  (`734af32f4f`; shared exclude line 1787), disclosing the plan-vs-brief tension. The precedent is
-  real: REPORT-int-14b/p3a/p3b/p3c.md are all tracked (they are test_repo_tidy's flagged pre-existing
-  category - the flag list shifted by exactly one name, REPORT-int-p3d.md, as the report says). This
-  review reads the run brief as the manager's more specific, operative instruction for the run, and
-  the report's work as delivered and honest either way - so it is a disclosed deviation for the
-  manager to bless or reverse, not a skipped required item. If the manager wants the plan's letter,
-  dropping the file from the index is one commit.
-- **N2 (finisher's awareness, carried): a benign no-op chunk ensure reads as a refusal in the
-  Completion.** `pregrow_wiring.hpp:109-115`: `added == 0` (already a chunk past the watermark, or
-  dedicated mode) returns `ok=false`, which is indistinguishable from a real refusal to any consumer
-  of the completion. Documented in the code and pinned by mem_worker_test's shape; harmless under the
-  drain contract (the step's growth check reads the arena's state, never this figure) - but
-  p3-pregrow-wiring's wiring must not treat a chunk completion's `ok=false` as "retry". Not a defect
-  in this merge (nothing consumes completions yet; the glue is unwired by the plan's design).
-- **N3 (cosmetic, pre-existing): `engines/qfn/src/program/grow_path.hpp` still ends without a trailing
-  newline** (verified: the base `de328141` lacks it too; the +28 diff inherits it). The branch's I7
-  fold fixed the identical nit in `src/gpu/fake/compat/cuda_runtime.h` but not here; not worth a
-  commit of its own, noted for the finisher's pass.
+**N4 (INFO, report inaccuracy - no impact).** REPORT-attr-docs.md:48-49 says the report was "committed
+with -f: REPORT-attr-docs.md is on the shared exclude". `git check-ignore` now shows the file is **not**
+ignored (the exclude lists PLAN-attr-docs.md and ref/ only, as the report also says), so the -f was at
+worst unnecessary. The report is tracked either way, and the only consequence - repo_tidy's list growing
+to eight names - is disclosed (open question 9) and verified live.
 
-**INFO (carried from the report, verified consistent):**
-
-- The fake compat surface (`src/gpu/fake/compat/cuda_runtime.h` +157, `src/gpu/fake/gpu_fake.hpp` +3)
-  is kept although it exists to enable the call-site rewiring the plan routed out. Verified inert:
-  purely additive names, the fake's answers documented per name, the CUDA/HIP/Metal builds never see
-  the file, no fake test links the engine's TUs, and p3-pregrow-wiring (cut from the same tip) needs
-  it for its compile checks. The report's open question 2 stands for the manager; this review finds
-  the keep defensible.
-- The pregrow review's M1 (the call-site landing's disposition) is answered by PLAN-int-p3d's own
-  re-scope, executed by the merge's resolution: `git diff 404edc015d^1 404edc015d` is exactly the
-  handler's files (9 files, +1398/-8) - NO layer.cpp/layer.hpp, no engine TU; and the full-range diff
-  shows 0 lines on `engines/qfn/src/core/layer.cpp`, `engines/qfn/include/strata/core/layer.hpp`,
-  `generate.cpp`, `session.cpp`. int-p3c's host_arena() rework and foreign-pressure's set_pin_paused
-  stand untouched.
-- The interrupted predecessor's artifacts (MERGE-STATUS.md, .merge-rc) are gone from disk and the
-  index; their content is recorded in the report. The pause merge's one-line message was not amended -
-  correct (the history stands).
-- REVIEW-RESULT.md's departure from the tree at the pause merge (the int-p3c pattern had kept
-  --ours): the report's open question 3; the shared exclude's line 42 and the house rule support the
-  deletion, the branch review records live in git history (`5b194aeeb2`, `be862213df` - both verified
-  present). Manager's call either way.
-
-## What this review re-ran (CPU only, one at a time, logs under scratch/)
-
-Environment: `CUDA_VISIBLE_DEVICES=` and `TMPDIR=$PWD/scratch` for every run;
-`/opt/llm/saguaro/.venv/bin/python`; no GPU, no engine, no `nvidia-smi`, no CUDA/HIP binary.
-
-- **Build:** `ninja -C scratch/build` - rc 0, "no work to do": the coder's Release build is current
-  with HEAD (the report commit is docs-only), so the binaries tested below are the final tree's.
-- **ctest:** 99/99 passed, 0 failed (19.55 s) - reproduces the report's 99 (97 at int-p3c +
-  pause_path_test + mem_worker_test).
-- **Direct runs (the report's check counts, verified):** pause_path_test 86 checks, mem_worker_test
-  85 checks, grow_path_test 49 checks - all match REPORT-int-p3d.md to the digit, all rc 0.
-- **Serve suite:** `python -m unittest discover -s serve -p "test_*.py" -t .` - **Ran 2138 tests, OK
-  (skipped=24), rc 0** (1254 s; scratch/review-serve.log). Matches the report exactly; the two
-  plan-named load flakes (test_load_crash.RealCrash..., test_starting.RealStart...) did NOT fire, so
-  the plan's "re-run them alone" clause was again not exercised.
-- **Tools suite:** `python tools/run_tests.py` - **Ran 3188 tests, 3148 ok, 33 skipped, 5 failures +
-  2 errors, rc 1** (727 s; scratch/review-tools.log) - the documented set exactly: ERROR
-  test_glm_oracle + test_shards (the absent `ref/` importers), FAIL test_rename_upstream x2, FAIL
-  test_api_doc.test_no_unmapped_route_families, FAIL test_repo_tidy.test_no_task_files_tracked (the
-  pre-existing tracked-integration-report category, now six names incl. REPORT-int-p3d.md), FAIL
-  test_setup_ling.test_model_step_checks_the_sha256 (the documented ZFS-mtime flake - re-run in
-  isolation: 1 test, OK).
-- The four cheap checks the report ran (raw_alloc, check_env_ban, gen_tuning --check, gen_env_switch
-  --check) were NOT re-run here: the run brief limits this review to the plan's named test modules
-  (build, ctest, serve, tools), and the diff touches no env-read or generated table.
+**INFO (scripted clause).** PLAN-attr-docs.md:12-13 asks for "scripted where mechanical (a
+tools/saguaro/rename_*.py-style script with --check)". The coder's position (REPORT-attr-docs.md:56-60):
+the edits are prose judgment calls, not a rule-table rename (those jobs are A6/A9/A11), and the mechanical
+part - the verification sweep - exists as scratch/attr_docs_check.py with --check/--counts (untracked
+scratch, per house convention). The conditional is met as disclosed; the manager may waive the clause or
+ask for the sweep script to be committed. No tree impact either way.
 
 ## Plan conformance
 
-PLAN-int-p3d.md names no PLAN-UPDATE / AMENDMENT / RCA as binding (none exists in the tree or the
-history). Every requirement the plan states, item by item:
+| # | Required item (source) | Status |
+|---|---|---|
+| 1 | Base int-p3d; job A2 exactly per ref/PLAN-maya-attribution.md's job table - its NOW file set, its collides-with list untouched (done: e01d866e3a, 51fd5a47ac, 2380e4fe59, e4674bd0ee, c2e9c12d3f; the diff is exactly the A2 NOW set - verified path by path) |
+| 2 | Ken's answers Q1-Q13 applied where they bind A2 - Q2 ids stay/owner prose goes, Q4 bits+size not owner, Q5 version+sha kept, Q6 UPSTREAM.md gone + no upstream URLs in scope, Q7 BENCHMARKS rows gone, Q12 task papers untouched, Q13 big renames not done here (done - all re-verified; Q1/Q3/Q8-Q11 are other jobs') |
+| 3 | MIT minimum within A2: LICENSE, LICENSES/, NOTICE.md, CONTRIBUTING.md untouched, no copyright or permission text altered, no authorship claimed, Strata before Maya wherever both are named (done - no in-scope line names both; the LICENSES/THIRD-PARTY half is A1's, disclosed as open question 1) |
+| 4 | Do not touch LICENSE, LICENSES/, NOTICE.md, CONTRIBUTING.md or another A-job's files (done - 18 paths + report; excluded docs, A2b list, history sets and all A-job files verified untouched) |
+| 5 | Quant ids Maya-L/M/S/XS/S24/S-v2 stay as ids; only owner prose stripped; quants described by bits/size (done - grep sweep: 0 credit-prose patterns, ids kept everywhere incl. the bench pages, MI50, MODEL_CARD, seed README) |
+| 6 | Commit messages plain, no attribution lines, named paths only, no push (done - six commits verified: name-status clean, trailer grep rc 1, no upstream/remote ref) |
+| 7 | Docs only, the NOW file set; A2b's files wait for int-14e + int-1312c + int-p6c (done - SETTINGS/FEATURES/TUNING/USING/WINDOWS/RELEASE-CHECKS untouched) |
+| 8 | Q6: delete docs/UPSTREAM.md and drop links to it (done - file deleted, no in-scope link existed; every remaining link sits in another job's file; the report's handoff list omits two code-comment citations - N1) |
+| 9 | Q7: delete BENCHMARKS rows measured on Maya releases, with the branch-contact check the binding asked for (done - whole section gone, every deleted row a Maya release; the check re-run first-hand over all named branches + a full 1575-branch sweep; handling-now reading of the binding clause sound) |
+| 10 | Scripted where mechanical, with --check (done as disclosed - prose is not a mechanical rename; the --check/--counts sweep exists and was used; untracked scratch - INFO above, manager's call) |
+| 11 | The CPU suites the plan names stay green at their documented pre-existing set (done - tools 3188/3148/33/5F+2E and serve 2138 OK/24S both verified against the logs and the base record; ctest inapplicable: no build tree, zero code delta, the plan's A1 precedent; the setup_ling alone-re-run claim does not reproduce - N2, pre-existing and unrelated to the diff) |
+| 12 | REPORT-attr-docs.md: counts before/after, what was left and why (done - counts spot-checked exactly per file; the kept-line classification eyeballed and confirmed) |
+| 13 | One review per job (ref plan's "Each job" clause) (done - this document) |
 
-| # | PLAN requirement | Status |
-|---|------------------|--------|
-| 1 | Merge saguaro/q1-p3-pause-engine onto int-p3c, in order | done - merge `7c045390c2` (tip `5b194aeeb2`), first-parent, verified |
-| 2 | Merge saguaro/q1-p3-mem-thread-pregrow second | done - merge `404edc015d` (tip `be862213df`), verified |
-| 3 | Read each branch's REVIEW-RESULT.md; fold the nits in as separate commits | done - pause M1 `24047fae9f`, L1 `39e262f943`, N1 `930f83fa1c`; pregrow I7 `75b8fef0ef`; pregrow M1 answered by the plan's own re-scope (routed to p3-pregrow-wiring, executed by the merge resolution); I1-I6 + step_overhead are the branch review's own carried/INFO items requiring no action here (verified each disposition against the branch review record) |
-| 4 | Re-scope: the pregrow handler lands here, the call-site rewiring is p3-pregrow-wiring's (not in this merge) | done - verified: the merge vs its first parent carries only the handler's files; 0-line diffs on layer.cpp/layer.hpp/generate.cpp/session.cpp |
-| 5 | Build | done - `scratch/build` (Release) current with HEAD, rc 0; report: 210 steps, zero warnings |
-| 6 | ctest | done - re-run here: 99/99 |
-| 7 | Serve suite | done - re-run here: 2138 tests, 0F/0E/24S, rc 0 |
-| 8 | Tools suite | done - re-run here: 3188 tests, the documented pre-existing set + the setup_ling flake (green in isolation) |
-| 9 | The two named serve load flakes: if only those fail, re-run them alone and record it | done - they did not fire in this review's run or the report's; the clause was not exercised, recorded |
-| 10 | Remove task files from the tree | done - verified: no REVIEW-RESULT.md / FIX-REPORT.md / MERGE-STATUS.md / .merge-rc / REPORT-p3-mem-thread-pregrow.md tracked or on disk; only the REPORT-int-* house records are tracked (the pre-existing category) |
-| 11 | "REPORT-int-p3d.md untracked" | done with a disclosed deviation - the run's brief (write + commit, the int-p3b/p3c precedent) overrode the plan's letter; committed `git add -f` (`734af32f4f`), disclosed as the report's open question 1; nit N1, the manager's call |
+Rules checked: none touched (plans/arch-next/SPEC-saguaro.md absent from this worktree - there is no
+plans/ directory at all; the change is docs-only and no SPEC rule governs it. The binding sources actually
+applied are PLAN-attr-docs.md, ref/PLAN-maya-attribution.md's A2 row + per-job clause, and
+ref/DECISIONS-ken-maya-attribution.md Q2/Q4/Q5/Q6/Q7/Q12/Q13, each listed above).
 
-No required item is unkept; nothing was passed over for a reason this review rejects. The one
-deviation (row 11) is a conflict between two manager-issued documents, resolved by the run toward the
-run brief and disclosed; the house precedent (four tracked integration reports) supports it.
+## GPU work owed to the manager
 
-## Checks the brief demands
+**None.** A2 changes no code (docs + one deleted doc + two text/data files + the card draft); nothing was
+built, no engine ran, no card work is needed or owed (the plan's order section: "No card time: no job
+changes engine behaviour"; the report discloses the same at REPORT-attr-docs.md:137-139). This review ran
+CPU-only too: two single-module tools runs (test_repo_tidy, test_setup_ling's sha256 test) plus log
+verification; logs under scratch/review-attr-docs/; no GPU, no engine, no nvidia-smi, nothing built.
 
-- **Correctness:** read line by line (see the verdict section); no bug found; N2's no-op-as-refusal
-  shape is the only semantic oddity and is documented + pinned.
-- **Feature OFF unchanged (byte-identical paths):** yes - 0-line diffs on generate.cpp, session.cpp,
-  layer.cpp, layer.hpp, all of serve/ (incl. qfn_engine.py); the new headers are included by their
-  tests only (grep-verified: grow_path.hpp <- grow_path_test + pause_path_test; mem_worker.hpp /
-  pregrow_wiring.hpp <- mem_worker_test; pause_path.hpp <- its test); CMake adds only test targets
-  under MAYA_BUILD_TESTS; grow_path.hpp's change is additive (one member, two accessors); host_arena.hpp
-  is comments-only; the fake compat header is seen by fake builds only.
-- **Locks / threads / stdout:** see the verdict section - one mutex never nested, handler outside it,
-  one worker thread joined in stop()/dtor with the PregrowWiring dtor ordering correct, no worker I/O,
-  pause-path lines synchronous through the caller's hooks. No interleaving hazard added.
-- **Generated file:** `serve/qfn_engine.py` 0-line diff from the base; `engines/qfn/serve/server.py`
-  0-line diff; no hand-edit, no generator run owed.
-- **Tests really exercise the change:** yes - pause_path_test (86 checks, 11 test functions incl. the
-  M1 re-validation pins and the L1 claim release/re-admit + forget-on-paused), mem_worker_test (85
-  checks: off-thread execution, completions, watermark/stall counting, drop-on-full, stop-drains, both
-  arena shapes on the worker, the VMM hook on the worker's thread, the PREFIX refusal, the INFO-facts
-  parser mirror), grow_path_test's +57-line glue pin (delegation, the one-gate identity, the stall
-  counter). All three ran green here; no existing test was weakened, deleted or flipped to a refusal
-  (the fold diffs are additions plus two strengthened checks in the both-finish test).
-- **No paths outside the repo, no secrets:** the diff's only absolute-path mentions are the report's
-  own environment line (the documented venv python) - verified by grep over the whole range.
-- **House mechanics:** one merge per branch in order; named-path adds; no attribution trailers
-  (verified over the full range); task files out of the tree; PLAN-int-p3d.md untracked/excluded
-  (shared exclude line 1786).
+## Review process
 
-## Process notes for this review (disclosure)
-
-- One deviation: the isolated setup_ling flake re-run used a single `cd tools` (the module is not
-  importable as `tools.test_setup_ling` from the root - tools/ carries no `__init__.py`); the run
-  brief says never cd. No state or result impact, the run green; disclosed. (The report discloses the
-  coder's identical single deviation.)
-- Everything else: relative paths only; worktree-contained (no /tmp, no /opt/llm beyond the venv
-  python, no other /data/llm folder; ref/ and plans/ are absent here and were not sought); logs and
-  any temp output under scratch/ (scratch/review-serve.log, scratch/review-tools.log); the plan's
-  named modules run one at a time; no GPU, no engine, no nvidia-smi; no sub-agents; no questions
-  asked; REVIEW-RESULT.md the only file written (committed named-path with -f, the house way - the
-  file is on the shared exclude line 42); no code edited.
-
-## GPU work owed to the manager (none run here - listed, carried from REPORT-int-p3d.md)
-
-The plan's next step is the manager's card batch 2 (CB2) on the built tree (`scratch/build`, Release,
-current with HEAD; the report commit is docs-only). Carried from the report's GPU section: per branch
-- pause-engine (CB2 G4 pause/resume on cards; the two-equal-rank-growers FORCED-config both-finish on
-  cards; the engine builds with the wiring once it lands; Q8/Q18 on cards; the grow-path rewiring) and
-  pregrow (p3-pregrow-wiring's toolkit build - the first real link check of the call-site landing; the
-  real-backend worker run; CB2 G3 numbers, noting the glue's gate-attachment dependency; step_overhead
-  after the 0ea3c250f8 fold; grow_path_test's first card-box run; the finisher's checklist: the VMM
-  hook, the gate attachment, StepHostClock bracketing + emission, the tail-drain's supersession, the
-  six stale comments, the I4 stop()-from-handler rule, I6) - plus the integration run's full serve
-  suite on a card box, per int-p3a's list. The engine builds with the merged tree are the CB2
-  prerequisite; the engine TUs carry zero delta from int-p3c, so int-p3c's engine-build list stands.
-
-Rules checked: none touched - plans/arch-next/SPEC-saguaro.md and ref/ are absent from this worktree
-(verified), and the diff changes no rule-governed shipped behaviour (feature OFF is byte-identical;
-the wave's mechanism - PERF-9, OBS-3, LIFE-8/9, SCHED-9/9a, MEM-7, ARCH 2.x - lands unwired, its rule
-ids taken at face value from the branch reviews' records as the prior integration reviews did).
-tools/review_lint.py on this file: OK.
+REVIEW-RESULT.md the only file written and committed (named-path add, never `git add -A`); no code edited;
+read-only review of the range plus the two single-module test runs above (one at a time,
+CUDA_VISIBLE_DEVICES= and TMPDIR=$PWD/scratch, the documented /opt/llm/saguaro/.venv/bin/python); relative
+paths only; worktree-contained (the shared exclude consulted only through git check-ignore); no cd, no
+git stash, no pkill -f/pgrep -f; no sub-agents; no questions asked; no Co-Authored-By / Claude-Session /
+Assisted-by lines; tools/review_lint.py run on this file before committing.
