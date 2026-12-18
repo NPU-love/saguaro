@@ -6,7 +6,8 @@ list), ref/SPEC-saguaro.md (the rules each unit must meet), src/ds4 as it is tod
 ds4_model.cu 29,816, ds4_elastic.hpp, ds4_slots.hpp, ds4_store.hpp, ds4_ep.hpp, ds4_borrow.hpp, ds4_reader_pin.hpp,
 ds4_ernie_rx.{h,cu}, the ERNIE branches of ds4_model.cu/ds4_kernels.cu), docs/ERNIE55.md, docs/SETTINGS.md,
 tuning/ds4.toml, config/settings.toml, runtime/mem + runtime/wire (what the runtime has today), serve/ (the P5
-landings), tools/release_gate.py (the GM step), and the full SAGUARO_DS4_* inventory (389 names the engine reads;
+landings), tools/release_gate.py (the GM step), and the full SAGUARO_DS4_* inventory (394 names the runtime reads -
+389 from the engine's own sources, 3 through the kernel libraries it links, 2 through the serve stack;
 scratch/ds4_switches_all.txt).
 
 State of the runtime in this tree (matters for every unit below):
@@ -206,8 +207,19 @@ engine each - DS4 + ERNIE share the row; the units are the row's commits, each m
 
 ## 3. The SAGUARO_DS4_* switches: tuning row / capability / deleted
 
-The engine reads 389 distinct SAGUARO_DS4_* names (both read shapes; scratch/ds4_switches_all.txt; the tools/ and
-docs carry ~44 more for setup/calibration - those move with their tools). Every name lands in exactly one verdict
+The runtime reads 394 distinct SAGUARO_DS4_* names: 389 from the engine's own sources (both read shapes;
+scratch/ds4_switches_all.txt), 3 through the kernel libraries the engine links (EXL3_MV1/EXL3_NT -
+src/kernels/cuda/exl3.cu:2784-2798, in maya_kernels, EXL3_NT per-device and EXL3_MV1 default-on under HIP with the
+=0 rollback; IQ1M_PDEP - src/kernels/cpu/iq_avx2.cpp:428, in maya_kernels_cpu; maya-ds4 links both,
+CMakeLists.txt:1042), and 2 through the serve stack (KEEP_THINKING - serve/frontend.py:359-362 + server.py:11418;
+RESTORE_TURNS - server.py:1605-1608). The tree carries 16 more mentions outside those: 14 setup/docs/test names
+(DRAFTER in tools/ds4/download_gguf.json + docs/SETTINGS.md:1142; HELPER_RECENT_FILLS/NEED/WIN documented but not
+read; BENCH_EXPERTS/BENCH_TOKENS/ATTN_TEST_EXTREME in tests/; PARK_GB in tools/card_tests/park_beside.sh;
+IQ2V/IQ3V/IQ4V/IQ_Q4X/Q4XV/IQ_TC_RM in the src/hy4/ds4 CPU-lane copies - a library the ds4 engine does not link)
+and 2 parse artifacts (server.py:3732's SAGUARO_DS4_X placeholder, test_turbo.py's RESIDENT_* glob). The 14 move
+with their tools: setup's become config keys (CFG-1), the docs lines are rewritten with the units, the test names
+die with the tests, the hy4-lane names belong to the Hy4/Ling/IK2 port rows (the A9 2.3 lane merge). Every
+runtime-read name (394) lands in exactly one verdict
 below. The rule set: **tuning row** = a value the runtime reads from the compiled per-family table (CFG-2/4; the
 row's home is tuning/ds4.toml, resolved by P6's resolver); **capability** = a kernel/hardware feature selection
 declared per CFG-5 class (never inherited; the per-class rows live in tuning/ds4.toml's class tree); **deleted** =
@@ -215,7 +227,7 @@ the env name goes, its mechanism becoming a runtime-owned constant, a config key
 with the code that instrumented it. Per-name rows are recorded in names.csv at P6 item 5 (Ken reviews
 behaviour-changing deletions, CFG-3); this design fixes the rules and classifies every name now.
 
-### 3a. The runtime-behaviour switches - one verdict each (121 names)
+### 3a. The runtime-behaviour switches - one verdict each (123 names)
 
 | Switch | Verdict | Where it goes |
 |---|---|---|
@@ -275,6 +287,8 @@ behaviour-changing deletions, CFG-3); this design fixes the rules and classifies
 | VISION_LEND / VISION_ROOM / VISION_RESIDENT | deleted | the vision loan + planner peak (5.8; D-031; U1 sizes it) |
 | VISION_F16 | tuning row | the tower's compute-precision row (capability-classed) |
 | RESTORE_POINTS | tuning row | the marks cap; restore points are conversation state (LIFE) |
+| KEEP_THINKING | deleted | the serve stack reads it (serve/frontend.py:359-362, server.py:11418): an earlier turn's reasoning stays in later turns' prompts - the prompt-build policy becomes a config key (CFG-1); the serve side migrates under P5/P6 |
+| RESTORE_TURNS | deleted | the serve stack reads it (server.py:1605-1608): how many earlier turn starts a restore keeps - the restore policy becomes conversation state / a config key (LIFE; PERS) |
 | RESTORE_TAIL / RESTORE_TAIL_AUTO / RESTORE_KEEP_EARLY | deleted | the store's restore policy (PERS-1) |
 | REWIND / REWIND_AT | deleted | the rewind re-read is a model-path debug; dies with the code |
 | ERNIE_RX / ERNIE_RX_DEVICE / ERNIE_RX_MIB | deleted | the helper lane is a plan/topology fact + planner sizing (E2; open question Q2) |
@@ -299,16 +313,17 @@ behaviour-changing deletions, CFG-3); this design fixes the rules and classifies
 | RAM store sizing (2): STORE_GB STORE_POLICY | deleted | the planner's RAM-tier sizing (U1); the policy is Residency's row |
 | Misc policy (13): LAYER_MAJOR MX_TIER PIN_BY_NEED PIN_GB PIN_LAST PIN_OVERLAP PIN_ROOM_GB PIN_THREADS PLACE_DEBUG PLACE_UNIFORM PREFILL_FUSED PREFILL_STATS RING_MB | tuning row (PLACE_DEBUG deleted; PREFILL_STATS -> OBS event) | the pin/prefill/ring policy rows (Residency + ReadPipeline); PLACE_DEBUG is debug |
 | Arch-defaults + tensor-core picks (16): ATTN_GH ATTN_MMA ATTN_SLAB_MB ATTN_V7 ATTN_V7_T4 ATTN_WMMA CHUNK_GFX11 GFX12_DEFAULTS HIP_ATTN_SWIZZLE INDEX_TC INDEX_TC_GFX12 INDEX_TC_SM75 MXFP4_WMMA_FP8 NO_TC SM61_DEFAULTS SM75_DEFAULTS | capability (+ tuning row) | kernel selection by declared capability (CFG-5: mma_f16, wmma_gfx11/12, tcgen05...); the SM61/SM75/GFX12 default families become class rows (P6 item 6: arch_defaults/nv_defaults become rows; exact-cc matching goes) |
-| Kernel / quant / path picks (58): ACT_COPY CHUNK CHUNK_MIN COMBINE_ROWS DECODE_TRIM DENSE_REQ DENSE_REQ_MATCH EXL3_DIRECT_SWAPS EXL3_PACKED_HOST EXPERT_MMQ EXPERT_MMQ_MIN HC_FUSE HC_MIX_SPLIT HC_MSN HC_STREAM HEAD_COLS IQ1S_ROWS IQ1_PDEP IQ512 IQ_AHEAD IQ_AVX2 IQ_GATHER IQ_OWN IQ_PERSIST IQ_Q8K IQ_RP KV_ONE LAST_WINDOW LT LT_STORE MK_SPLIT MMQ_IDS_PAD MOE_TOKEN MULTI_ATTN MV_PACK MV_ROWS NO_LIGHT PATH_PICK PICK_MAX PROMPT_EG_AHEAD PROMPT_F16 PROMPT_PICK PROMPT_SKIP PROMPT_WARM Q6K_MMV Q8_BATCH Q8_ROWS ROUTER_BF16 ROUTER_ROWS ROUTER_RW ROUTER_T ROUTE_FUSE ROUTE_WARP SFX_SKIP SKIP_UNPICKED SKIP_UNPICKED_ROWS W16_MB ZERO_COPY_COMBINE | capability or tuning row (per name in names.csv) | the CFG-2/5 rule: a kernel pick is a capability-classed row; a path/window policy is a tuning row; the per-model kernel copies move onto `saguaro_kernel_variants`/templates (P7 exit; BLD-4) |
+| Kernel / quant / path picks (61): ACT_COPY CHUNK CHUNK_MIN COMBINE_ROWS DECODE_TRIM DENSE_REQ DENSE_REQ_MATCH EXL3_DIRECT_SWAPS EXL3_MV1 EXL3_NT EXL3_PACKED_HOST EXPERT_MMQ EXPERT_MMQ_MIN HC_FUSE HC_MIX_SPLIT HC_MSN HC_STREAM HEAD_COLS IQ1M_PDEP IQ1S_ROWS IQ1_PDEP IQ512 IQ_AHEAD IQ_AVX2 IQ_GATHER IQ_OWN IQ_PERSIST IQ_Q8K IQ_RP KV_ONE LAST_WINDOW LT LT_STORE MK_SPLIT MMQ_IDS_PAD MOE_TOKEN MULTI_ATTN MV_PACK MV_ROWS NO_LIGHT PATH_PICK PICK_MAX PROMPT_EG_AHEAD PROMPT_F16 PROMPT_PICK PROMPT_SKIP PROMPT_WARM Q6K_MMV Q8_BATCH Q8_ROWS ROUTER_BF16 ROUTER_ROWS ROUTER_RW ROUTER_T ROUTE_FUSE ROUTE_WARP SFX_SKIP SKIP_UNPICKED SKIP_UNPICKED_ROWS W16_MB ZERO_COPY_COMBINE | capability or tuning row (per name in names.csv) | the CFG-2/5 rule: a kernel pick is a capability-classed row; a path/window policy is a tuning row; the per-model kernel copies move onto `saguaro_kernel_variants`/templates (P7 exit; BLD-4). EXL3_MV1/EXL3_NT/IQ1M_PDEP are read through the kernel libraries the engine links (exl3.cu:2784-2798 - EXL3_NT per-device, EXL3_MV1 default-on under HIP with the =0 rollback; iq_avx2.cpp:428 - the IQ1M CPU PDEP pick): capability rows, and they move with the A9 lane/kernel merge, not the engine's env sweep |
 | Debug / diagnostics / bench (37): BENCH_REPEAT DBG_BIND_FILE DBG_GIVEWAY_AT DBG_READ_PAUSE DBG_TAKE_AT DBG_TAKE_HOLD DBG_TAKE_MB DBG_TAKE_NO_READ DEBUG_DROP_BEFORE_REQ DUMP_H DUMP_L DUMP_LAST DUMP_R DUMP_Y FAULT_RC_FILL INDEX_CHECK IQ_VERBOSE LOGPROBS_CHECK LT_VERBOSE MARKS_DUMP MARKS_INSIDE MC_COUNTS PICK_LOG PROF PROFILE PROFILE_PROMPT PROF_T PROMPT_F16_CHECK Q8_CHECK ROUND_LOG ROUTER_CHECK ROUTE_TRACE RUN_TRACE SELF_ANSWER SERVE_DUMP TEST_PIN_FAIL TOPK_CHECK | deleted | the instrumentation dies with the code it instruments; the check semantics become runtime self-tests and /metrics (OBS-3); a near-miss worth keeping is a registered override with an expiry until 1.5 (CFG-3), then deleted unless retried |
 
-Counts: 3a = 121 names, 3b = 268 names (copy 18 + prefetch 25 + engram 9 + comm 20 + stream 24 + lane 13 + flow 12
-+ helper 6 + load 15 + store 2 + misc 13 + arch 16 + kernel 58 + debug 37 = 268; 121 + 268 = 389, pinned by
-scratch/coverage.py: every engine name appears in this design, and the 3b families cover the remaining 268 exactly
-once - DBG_TAKE_HOLD and PROMPT_SKIP are named in 3a rows as cross-references but their verdicts live in their 3b
-families). The ~44 tools/docs-only names (SAGUARO_DS4_DRAFTER in setup, ELASTIC_* in
-docs/ERNIE55.md, the calibrate_ds4* knobs) move with their tools: setup's become config keys (CFG-1), the
-calibration knobs join P6 item 4's calibrate driver, the docs lines are rewritten with the units.
+Counts: 3a = 123 names, 3b = 271 names (copy 18 + prefetch 25 + engram 9 + comm 20 + stream 24 + lane 13 + flow 12
++ helper 6 + load 15 + store 2 + misc 13 + arch 16 + kernel 61 + debug 37 = 271; 123 + 271 = 394, pinned by
+scratch/coverage.py: every name the runtime reads appears in this design, and the 3b families cover the remaining
+271 exactly once - DBG_TAKE_HOLD and PROMPT_SKIP are named in 3a rows as cross-references but their verdicts live
+in their 3b families). The 16 tree-wide mentions outside the runtime's 394 (the 14 setup/docs/test names and the 2
+parse artifacts, listed in this section's intro) move with their tools: setup's become config keys (CFG-1), the docs
+lines are rewritten with the units, the test names die with the tests, the hy4-lane names belong to the Hy4/Ling/IK2
+port rows.
 
 ---
 
