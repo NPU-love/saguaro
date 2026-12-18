@@ -30,6 +30,8 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/platform/numa.hpp"
 #include "strata/platform/protocol_out.hpp"   // (PLAN-p1-stdout-swap: the protocol fd - stdout carries only protocol lines)
 #include "strata/program/turbo_skip.hpp"
+#include "strata/turbo/registry.hpp"   // (P4 item 1's second unit: the turbo registry - the map's R12 - moved to strata/turbo/)
+#include "strata/sched/group_policy.hpp"   // (P4 item 1's third unit: the batch-group policy - the map's R31 pure half - moved to strata/sched/)
 #include "strata/core/arch_defaults.hpp"
 #include "strata/core/nv_defaults.hpp"
 #include "strata/core/pcie_fast_link.hpp"
@@ -172,6 +174,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/program/read_progress.hpp"
 #include "strata/program/tier_stats.hpp"
 #include "strata/program/slot_grid.hpp"
+#include "strata/spec/draft_glue.hpp"
 #include "strata/spec/draft_policy.hpp"
 #include "strata/spec/draft_source.hpp"
 #include "strata/spec/suffix_copy.hpp"
@@ -281,22 +284,6 @@ std::string vram_free_note() {
     std::snprintf(buf, sizeof buf, " (%llu MiB of %llu MiB VRAM free on this GPU)", (unsigned long long) (free_b >> 20),
                   (unsigned long long) (total_b >> 20));
     return buf;
-}
-
-// The DFlash2 drafter's "could not be set up, the MTP drafts instead" line, given the load/bind/prepare error: the
-// Flash-Next pack's VRAM figures, or the Qwen4 pack's (smaller - RadixArk's 405 MiB as Q4_0, 222 MiB with the Q4_0
-// selector, the K/V ring 21 MiB, the block buffers scaling with the smaller widths).  geo::kQwen4 is set at load
-// (select_geometry_for_file), before any drafter loads.  Printed with "%s", so the percent signs are literal.
-std::string df2_vram_note(const std::string& e) {
-    return "saguaro generate: --draft dflash2: " + e + ". " +
-        (strata::geo::kQwen4
-            ? "The Qwen4 DFlash2 drafter is smaller than Flash-Next's (the pack 0.4 GiB as Q4_0 or 0.22 GiB with the Q4_0 "
-              "selector, its K/V ring 0.02 GiB, and the block buffers scale with the smaller widths); the Flash-Next "
-              "--vram-reserve-mib 1900 advice is conservative here - a smaller reserve, or a smaller --max-context, usually keeps it. "
-              "The MTP drafts instead.\n"
-            : "It needs about 1.2 GiB of VRAM in all (the pack 0.76 GiB, buffers and K/V ring 0.25 GiB, a draft head 0.2 GiB); "
-              "--vram-reserve-mib 1900 keeps it (the expert cache gives up about 2.5% of its experts to the CPU), or a smaller "
-              "--max-context. The MTP drafts instead.\n");
 }
 
 // SAGUARO_ELASTIC_SLOTS (read once; off by default): the --batch slot sessions keep only their sequence state and borrow
@@ -1554,117 +1541,6 @@ void usage() {
                  "                       tier's swaps advance between verify windows instead of a window waiting for a\n"
                  "                       whole round (the arena: copy-in only).  Not bit-exact run to run.  0 (default)\n"
                  "                       = the blocking tier.\n");
-}
-
-// --lookup-chain: the context's last tokens for the draft sources (at most 64), the MTP's pending drafts last
-int chain_tail(const strata::spec::SuffixDrafter& sfx, const int32_t* pending, int n_pending, std::vector<int32_t>& tail) {
-    const std::vector<int32_t>& h = sfx.history();
-    const int keep = std::max(0, std::min((int) h.size(), 64 - n_pending));
-    tail.assign(h.end() - keep, h.end());
-    tail.insert(tail.end(), pending, pending + n_pending);
-    return (int) tail.size();
-}
-
-// --lookup-chain: the registered extra draft sources (strata/spec/draft_source.hpp) see the committed context too
-void extra_sources_reset() {
-    for (auto& src : strata::spec::extra_draft_sources()) src->reset();
-}
-void extra_sources_append(const int32_t* t, size_t n) {
-    for (auto& src : strata::spec::extra_draft_sources()) src->append(t, n);
-}
-
-// PLAN-turbo-live: the per-request lossy options on the request line: `turbo_drop=N` (the reply's decode windows route
-// with the top-k minus N experts, renormalised: SessionState::turbo_drop, native_router.hpp) and `turbo_skip=ssd|ram`
-// (a pick the row's tier leaves out is its top-1 at weight 0 like a dropped one: ram = anything not resident in VRAM,
-// ssd = anything in neither VRAM nor the RAM tier; the row's top-1 always stays).  Absent = off: the request is exact.
-struct Turbo {
-    int drop = 0;     // 0 = off, else 1..9 (the router's k is 10)
-    int skip = 0;     // the wire value: 0 off, 1 ssd, 2 ram (strata/program/turbo_skip.hpp; the kernel bar is turbo_skip_of's)
-    bool off() const { return drop == 0 && skip == 0; }
-};
-void turbo_key(Turbo& t, const std::string& key, const char* val) {
-    if (key == "turbo_drop") t.drop = std::clamp(std::atoi(val), 0, 9);
-    else if (key == "turbo_skip") t.skip = strata::program::turbo_skip::wire_of(val);
-}
-/// SAGUARO_ROUTE_PRIOR / SAGUARO_ROUTE_RESIDENT re-pick the top-10 after the router, which would undo a Turbo cut.
-bool turbo_repick_on() {
-    static const bool repick = [] {
-        if (strata::program::repeatable()) return false;   // bl33 --repeatable: the router's top-10 stands, never re-picked
-        const char* a = std::getenv("SAGUARO_ROUTE_PRIOR");
-        const char* b = std::getenv("SAGUARO_ROUTE_RESIDENT");
-        return (a && std::atof(a) > 0.0) || (b && std::atof(b) > 0.0);
-    }();
-    return repick;
-}
-/// The drop a request's reply routes with (0 with a re-pick on: said once).
-int turbo_drop_of(const Turbo& t) {
-    if (t.drop > 0 && strata::program::repeatable()) {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo drop is off under --repeatable (the run is exact)\n");
-        said = true;
-        return 0;
-    }
-    if (t.drop > 0 && turbo_repick_on()) {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo drop is off beside SAGUARO_ROUTE_PRIOR / SAGUARO_ROUTE_RESIDENT\n");
-        said = true;
-        return 0;
-    }
-    return t.drop;
-}
-/// Set once the engine runs with the device residency table the skip reads (main, after the cache's table).
-bool g_turbo_res = false;
-/// What the RAM LAYOUT says about skip=ssd (main, once the expert source is settled): 0 = no reliable RAM-tier
-/// fact (plain mmap / page cache: said once, the request runs exact), 1 = the engine holds every expert in RAM
-/// (a no-op, said once), 2 = the resident RAM mode: the compact copy is the tier's fact, mirrored on the device.
-int g_turbo_ssd = 0;
-/// Is anything asking the kernels to skip right now, and could their skipped-pick counts still sit in the device
-/// usage table?  fold_skip_usage reads them at every adaptive round; with turbo idle there is nothing to read,
-/// and a synchronising D2H per round (that waits on the legacy stream) must not touch a skipping-off engine
-/// (REVIEW-RESULT finding 5).  g_turbo_skip_live: requests routing with a skip bar (a lost decrement only keeps
-/// the fold running as it did before the gate); g_turbo_skip_dirty: set when one starts, cleared by the fold
-/// that drains the table once none is live.
-std::atomic<int64_t> g_turbo_skip_live{0};
-std::atomic<bool> g_turbo_skip_dirty{false};
-/// The kernel bar a request's reply routes with (strata/program/turbo_skip.hpp: 1 = the wire's ram, 2 = the wire's
-/// ssd - the wire value does NOT ride to the kernels untranslated): off beside a re-pick or without the residency
-/// table; ssd only where the layout mirrors the RAM tier.  Each refusal said once, and the request runs exact.
-int turbo_skip_of(const Turbo& t) {
-    namespace ts = strata::program::turbo_skip;
-    if (t.skip != 0 && strata::program::repeatable()) {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo skip is off under --repeatable (skipping reads the device's "
-                                        "usage table; the run is exact)\n");
-        said = true;
-        return 0;
-    }
-    switch (ts::refusal(t.skip, turbo_repick_on(), g_turbo_res, g_turbo_ssd)) {
-    case 1: {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo skip is off beside SAGUARO_ROUTE_PRIOR / SAGUARO_ROUTE_RESIDENT\n");
-        said = true;
-        return 0;
-    }
-    case 2: {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo skip needs the device residency table (the expert cache "
-                                        "with its profile): this engine runs the request exact\n");
-        said = true;
-        return 0;
-    }
-    case 3: {
-        static bool said = false;
-        if (!said) std::fprintf(stderr, "saguaro serve: turbo skip=ssd: %s - the request runs exact\n",
-                                g_turbo_ssd == 1 ? "this engine holds every expert in RAM, so nothing is read from SSD "
-                                                   "(the tier is a no-op)"
-                                                 : "this layout has no reliable RAM-tier fact (plain mmap / page cache): "
-                                                   "the engine will not guess");
-        said = true;
-        return 0;
-    }
-    default:
-        return ts::bar_of(t.skip);
-    }
 }
 
 bool parse_i64_list(const char* s, std::vector<int64_t>& out, std::string& err) {
@@ -7584,22 +7460,6 @@ int main(int argc, char** argv) {
         const char* v = std::getenv("SAGUARO_PIPED_MTP_MAX");
         return v != nullptr && v[0] != '\0' ? std::atoi(v) : 2;
     }();
-    auto batch_groups_for = [&](bool mtp_on) {
-        strata::program::batch_groups::Input bin;
-        bin.set = o.batch_groups_set;
-        bin.auto_given = o.batch_groups_auto;
-        bin.given = o.batch_groups;
-        bin.batch = o.batch;
-        bin.later_stages = (int) stages.size();
-        bin.batch_mtp = mtp_on;
-        bin.adapt_async = o.adapt_async != 0;
-        { const char* ms = std::getenv("SAGUARO_BATCH_MTP_SERIAL"); bin.mtp_serial = ms != nullptr && ms[0] != '\0' && ms[0] != '0'; }
-#if !defined(SAGUARO_USE_HIP)
-        { const char* nv = std::getenv("SAGUARO_BATCH_GROUPS_NV_SERIAL"); bin.nv_serial_faster = nv == nullptr || nv[0] != '0'; }   // PROPOSED 0.2.1 default (NVIDIA, 2 cards)
-#endif
-        bin.piped_mtp = piped_mtp_env;
-        return strata::program::batch_groups::resolve(bin);
-    };
     const char* batch_mtp_env = std::getenv("SAGUARO_BATCH_MTP");
     bool batch_mtp = o.batch_mtp || (batch_mtp_env != nullptr && batch_mtp_env[0] != '\0' && batch_mtp_env[0] != '0');
     // SAGUARO_PIPED_MTP=1: the pipelined slot groups run --batch-mtp's drafts (it implies --batch-mtp on a layer split)
@@ -7608,6 +7468,12 @@ int main(int argc, char** argv) {
     // the solo loop's MTP gave it, so the move to --batch 1 does not trade drafting away.  (--serve: the slots are
     // a serve path; a one-shot run with neither asks for nothing and hears nothing.)
     if (o.batch >= 1 && o.serve) batch_mtp = true;   // the slots draft wherever the gate below lets them
+    // P4 item 1's third unit (PLAN-p4-unit-3; the map's M10, sched/'s first slice): the batch-group resolution
+    // (batch_groups_for, slots_in_windows - R31's pure half) moved to strata/sched/.  The struct is the explicit
+    // state the moved lambdas' [&] captures became: Options and the stages are this file's types, so it carries
+    // the fields by reference - the same locals, the same order, the same live reads the capture had.
+    strata::sched::GroupPolicy group_policy{o.batch_groups_set, o.batch_groups_auto, o.batch_groups, o.batch,
+                                             o.adapt_async, (int) stages.size(), piped_mtp_env, batch_mtp};
     if (batch_mtp) {
         // (--pipeline-windows is already off with --batch slots)
         const char* why = o.batch < 1 ? "it needs --batch 1 or more" : o.mtp.empty() ? "it needs --mtp"
@@ -7615,8 +7481,8 @@ int main(int argc, char** argv) {
                         ? "it needs each stage of a layer split on its own GPU"
                         : !o.serve ? "it needs --serve" : nullptr;
         // the groups it would run with (the default gives way to it: one group; a number or auto given pipelines)
-        if (why == nullptr && !stages.empty() && batch_groups_for(true).groups > 1 && !piped_mtp_env)
-            why = batch_groups_for(true).mtp_dropped
+        if (why == nullptr && !stages.empty() && strata::sched::batch_groups_for(group_policy, true).groups > 1 && !piped_mtp_env)
+            why = strata::sched::batch_groups_for(group_policy, true).mtp_dropped
                 ? "a layer split with --batch pipelines the slots in groups by default and the pipelined groups run no slot "
                   "drafts (4 streams on 2 GPUs: 25-30% faster than the serial MTP windows); --batch-groups 1 or "
                   "SAGUARO_BATCH_MTP_SERIAL=1 keeps --batch-mtp with serial windows (fewer streams, or when prompts arrive "
@@ -7630,23 +7496,6 @@ int main(int argc, char** argv) {
             batch_mtp = false;
         }
     }
-    // The most slots, up to n, whose windows hold at most kVerifyMaxT rows each: n itself up to that, more only as
-    // pipelined groups on a layer split - the groups as resolved below (a number given, auto, or the default's one
-    // group for --adapt-async 1), dividing the slots, each at most kVerifyMaxT, all at most one group's worth per
-    // stage.  (--batch-mtp: n, as before.)
-    auto slots_in_windows = [&](int n) {
-        const int cap = strata::kernels::kVerifyMaxT;
-        if (batch_mtp || n <= cap) return n;
-        const int asked = o.batch;
-        for (; n > cap; --n) {
-            o.batch = n;
-            const int gr = batch_groups_for(batch_mtp).groups;
-            if (!stages.empty() && gr > 1 && n % gr == 0 && n / gr <= cap && n <= cap * ((int) stages.size() + 1))
-                break;
-        }
-        o.batch = asked;
-        return n;
-    };
     std::vector<std::vector<std::unique_ptr<strata::core::SessionState>>> bslot_ss;
     if (o.batch != 0) {
         const int cap = strata::kernels::kVerifyMaxT;
@@ -7673,7 +7522,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "saguaro generate: WARNING: --batch %d is off: %s\n", o.batch, off);
             o.batch = 0;
         } else if (o.batch > cap && !batch_mtp) {
-            const int n = slots_in_windows(o.batch);
+            const int n = strata::sched::slots_in_windows(group_policy, o.batch);
             if (n < o.batch) {
                 std::fprintf(stderr, "saguaro generate: WARNING: --batch %d: a batch window holds at most %d rows, so %d "
                                      "slots\n", o.batch, cap, n);
@@ -7694,25 +7543,12 @@ int main(int argc, char** argv) {
     // The default (0.1.41: a layer split with --batch pipelines one group per stage; --batch-groups 1 opts out) gives
     // way to --batch-mtp and --adapt-async 1, which need the serial windows: one group, said once.
     int groups_said = 0;
-    auto resolve_groups_auto = [&] {
-        const auto r = batch_groups_for(batch_mtp);
-        if (!r.from_auto) return;
-        o.batch_groups = r.groups;
-        if (groups_said == r.groups) return;   // (the second call, once the slots that fit are known, says nothing new)
-        groups_said = r.groups;
-        if (r.serial == strata::program::batch_groups::Serial::TwoCardsSerialFaster)
-            std::fprintf(stderr, "saguaro generate: --batch-groups auto: 1 group of %d slot%s - %s; --batch-groups %d asks for the "
-                                 "pipelined groups\n", o.batch, o.batch == 1 ? "" : "s",
-                         strata::program::batch_groups::serial_what(r.serial), r.would_be);
-        else if (r.serial != strata::program::batch_groups::Serial::None)
-            std::fprintf(stderr, "saguaro generate: --batch-groups auto: 1 group of %d slot%s - %s does not run in pipelined "
-                                 "groups; --batch-groups %d would pipeline them and turn it off\n", o.batch,
-                         o.batch == 1 ? "" : "s", strata::program::batch_groups::serial_what(r.serial), r.would_be);
-        else
-            std::fprintf(stderr, "saguaro generate: --batch-groups auto: %d group%s of %d slot%s\n", r.groups,
-                         r.groups == 1 ? "" : "s", o.batch / r.groups, o.batch / r.groups == 1 ? "" : "s");
-    };
-    if (o.batch > 0) resolve_groups_auto();
+    // P4 item 1's fourth unit (PLAN-p4-unit-4; the map's M10, R31's auto-resolution): resolve_groups_auto moved to
+    // strata/sched/.  The struct is the explicit state the lambda's [&] captures became, built here - after the
+    // groups_said declaration (GroupPolicy is built earlier, before the latch exists, so the auto's state is its
+    // own struct); the references bind the same locals the capture had, seeing every later mutation.
+    const strata::sched::GroupsAutoState groups_auto{group_policy, batch_mtp, o.batch_groups, o.batch, groups_said};
+    if (o.batch > 0) strata::sched::resolve_groups_auto(groups_auto);
     if (o.batch > 0 && o.batch_groups > 1 && (stages.empty() || o.batch % o.batch_groups != 0)) {
         std::fprintf(stderr, "saguaro generate: WARNING: --batch-groups %d needs a layer split and to divide --batch %d; "
                              "one group\n", o.batch_groups, o.batch);
@@ -7923,7 +7759,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
         } else {
-            const int n = slots_in_windows(fit);   // (the slots that fit are held to kVerifyMaxT rows per group too)
+            const int n = strata::sched::slots_in_windows(group_policy, fit);   // (the slots that fit are held to kVerifyMaxT rows per group too)
             if (n < fit) {
                 std::fprintf(stderr, "saguaro generate: WARNING: --batch: %d slot sessions fit, and a batch window holds "
                                      "at most %d rows, so %d slots\n", fit, (int) strata::kernels::kVerifyMaxT, n);
@@ -7932,7 +7768,7 @@ int main(int argc, char** argv) {
                 fit = n;
             }
             o.batch = fit;
-            resolve_groups_auto();   // (the slots that fit may not be the ones asked for)
+            strata::sched::resolve_groups_auto(groups_auto);   // (the slots that fit may not be the ones asked for)
             // the caches open after this: in VMM, so each can hand whole chunks to its card's slot budget
             if (elastic_give_env() && elastic_slots_mode() == 2) strata::core::ExpertCache::set_vmm(true);
             if (o.batch_groups > 1 && o.batch % o.batch_groups != 0) o.batch_groups = 1;
@@ -8140,7 +7976,7 @@ int main(int argc, char** argv) {
 #endif
                     }
                 } else {
-                    std::fprintf(stderr, "%s", df2_vram_note(err).c_str());
+                    std::fprintf(stderr, "%s", strata::spec::df2_vram_note(err).c_str());
                 }
             } else {
                 std::fprintf(stderr, "saguaro generate: --draft dflash2 is off: %s; the MTP drafts instead\n", why);
@@ -12967,10 +12803,10 @@ int main(int argc, char** argv) {
         // table.  ssd adds the RAM tier: the arena holds the whole model in RAM (nothing is read from SSD: a no-op),
         // the resident RAM mode's compact copy IS the tier's fact (mirrored onto every card, and re-uploaded
         // whenever the copy moved), and a plain mmap / page-cache layout has no reliable RAM-tier fact to route on.
-        g_turbo_res = thits.d_res != nullptr;
+        strata::turbo::g_turbo_res = thits.d_res != nullptr;
         std::vector<int32_t> host_ram;
         int32_t* d_ram = nullptr;
-        if (g_turbo_res && srcp != &arena_src && src.complement_ready()) {
+        if (strata::turbo::g_turbo_res && srcp != &arena_src && src.complement_ready()) {
             int64_t outside = 0;
             for (int64_t l = 0; l < g.n_layers; ++l)
                 for (int64_t e = 0; e < g.n_expert; ++e) {
@@ -12980,7 +12816,7 @@ int main(int argc, char** argv) {
                     outside += !held && !src.has_resident(l, e);
                 }
             if (outside == 0 && std::getenv("SAGUARO_RAM_ADAPT") == nullptr)
-                g_turbo_ssd = 1;   // the copy holds exactly what the GPU does not, and nothing else moves it
+                strata::turbo::g_turbo_ssd = 1;   // the copy holds exactly what the GPU does not, and nothing else moves it
             else if (strata::mem_route::routed_cudaMalloc((void**) &d_ram, host_res.size() * sizeof(int32_t)) == cudaSuccess) {
                 host_ram.assign(host_res.size(), -1);
                 for (int64_t l = 0; l < g.n_layers; ++l)
@@ -12998,7 +12834,7 @@ int main(int argc, char** argv) {
                                                       cudaMemcpyHostToDevice);
                     if (r == cudaSuccess) r = e1;
                 }
-                if (r == cudaSuccess) g_turbo_ssd = 2;
+                if (r == cudaSuccess) strata::turbo::g_turbo_ssd = 2;
                 else {
                     std::fprintf(stderr, "saguaro serve: the RAM-tier mirror for turbo skip=ssd could not be staged: "
                                          "skip=ssd runs exact\n");
@@ -13006,8 +12842,8 @@ int main(int argc, char** argv) {
                     d_ram = nullptr;
                 }
             } else host_ram.clear();
-        } else if (g_turbo_res && srcp == &arena_src)
-            g_turbo_ssd = 1;   // every expert byte is in the arena
+        } else if (strata::turbo::g_turbo_res && srcp == &arena_src)
+            strata::turbo::g_turbo_ssd = 1;   // every expert byte is in the arena
         vh.d_ram = d_ram;
         int64_t ram_ver = -1;
         bool ram_mirror_said = false;
@@ -13016,7 +12852,7 @@ int main(int argc, char** argv) {
             // windows: the exchange commits and the RAM-adaptive rounds); the version check keeps that free.
             // The mirror is not the window's business: a failed copy is said once and leaves the bar routing
             // on the last table (as it already does one window deep on the pipelined paths); no request fails
-            if (g_turbo_ssd != 2) return cudaSuccess;
+            if (strata::turbo::g_turbo_ssd != 2) return cudaSuccess;
             const int64_t v = src.exchanges() + src.ram_adapts();
             if (v == ram_ver) return cudaSuccess;
             for (int64_t l = 0; l < g.n_layers; ++l)
@@ -13044,7 +12880,7 @@ int main(int argc, char** argv) {
         // this device table (native_router.hpp's TurboRoute::skip_usage), and the adaptive tier folds it into its
         // own usage once a round, so hot skipped experts are brought in outside the skipping request's path.
         float* d_skip_usage = nullptr;
-        if (g_turbo_res && o.adapt_every > 0 && o.adapt_swaps > 0 &&
+        if (strata::turbo::g_turbo_res && o.adapt_every > 0 && o.adapt_swaps > 0 &&
             strata::mem_route::routed_cudaMalloc((void**) &d_skip_usage, (size_t) (g.n_layers * g.n_expert) * sizeof(float)) == cudaSuccess) {
             if (cudaMemset(d_skip_usage, 0, (size_t) (g.n_layers * g.n_expert) * sizeof(float)) != cudaSuccess)
                 d_skip_usage = nullptr;
@@ -13066,8 +12902,8 @@ int main(int argc, char** argv) {
             // fix 5: nothing has routed with skip and nothing may still sit in the table: the zero read (a
             // synchronising D2H, per stage, on the legacy default stream) is new cost a turbo-off engine
             // should not pay per adaptive round
-            if (g_turbo_skip_live.load(std::memory_order_relaxed) == 0 &&
-                !g_turbo_skip_dirty.exchange(false, std::memory_order_relaxed)) return;
+            if (strata::turbo::g_turbo_skip_live.load(std::memory_order_relaxed) == 0 &&
+                !strata::turbo::g_turbo_skip_dirty.exchange(false, std::memory_order_relaxed)) return;
             std::vector<float> back(drive.d.usage.size());
             const strata::core::OnDevice on0(ver.device());
             if (cudaMemcpy(back.data(), d_skip_usage, back.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess)
@@ -17439,7 +17275,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // as in the multi loops, they are shared with the other slots decoding meanwhile) and its own MTP drafts
             int64_t cache0 = 0, look0 = 0, draft_acc = 0, draft_off = 0;
             // PLAN-turbo-live: the request line's lossy options for this slot's request (off = exact)
-            Turbo turbo;
+            strata::turbo::Turbo turbo;
             // P5 item 4 (SCHED-4/6/8): the request's rank 0-9 (the rank=N key; the default 5): the decode
             // windows' plan reads it - the SCHED-6 share and the SCHED-8 idle-time pause (window_plan.hpp)
             int rank = strata::spec::kRankDefault;
@@ -17473,11 +17309,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                 char& live = slot_skip_live[(size_t) b];
                 if (skip != 0 && !live) {
                     live = 1;
-                    g_turbo_skip_dirty.store(true, std::memory_order_relaxed);
-                    g_turbo_skip_live.fetch_add(1, std::memory_order_relaxed);
+                    strata::turbo::g_turbo_skip_dirty.store(true, std::memory_order_relaxed);
+                    strata::turbo::g_turbo_skip_live.fetch_add(1, std::memory_order_relaxed);
                 } else if (skip == 0 && live) {
                     live = 0;
-                    g_turbo_skip_live.fetch_sub(1, std::memory_order_relaxed);
+                    strata::turbo::g_turbo_skip_live.fetch_sub(1, std::memory_order_relaxed);
                 }
             }
             (void) ram_upload();   // PLAN-turbo-live: the slot's rows may route with skip=ssd: the mirror first
@@ -17509,7 +17345,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                           (long long) sl.draft_acc, (long long) sl.draft_off);
             // PLAN-turbo-live: one line per request with skip or drop on, on its BDONE (like the solo request's)
             {
-                const int d = turbo_drop_of(sl.turbo), s = turbo_skip_of(sl.turbo);
+                const int d = strata::turbo::turbo_drop_of(sl.turbo), s = strata::turbo::turbo_skip_of(sl.turbo);
                 if (d != 0 || s != 0) {
                     unsigned long long c3[3];
                     turbo_take(b + 1, c3);
@@ -20094,7 +19930,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             // read: the slot decodes from here as one admitted through the prompt path would
             sl.lane = false;
-            slot_turbo(b, turbo_drop_of(sl.turbo), turbo_skip_of(sl.turbo));
+            slot_turbo(b, strata::turbo::turbo_drop_of(sl.turbo), strata::turbo::turbo_skip_of(sl.turbo));
             sl.lane_ids.clear();
             sl.lane_ids.shrink_to_fit();
             sl.adm_read_ms = ms;
@@ -21688,7 +21524,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::vector<uint64_t> img_keys;
             strata::kernels::SamplerParams sp;
             std::vector<int64_t> ids;
-            Turbo turbo;
+            strata::turbo::Turbo turbo;
             int rank = strata::spec::kRankDefault;   // P5 item 4 (SCHED-4): the request's rank 0-9 (rank=N key;
                                                      // absent = the default 5, outside 0-9 reads as the default)
         };
@@ -21722,7 +21558,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     r.rank = (v >= strata::spec::kRankMin && v <= strata::spec::kRankMax) ? v
                                                                                           : strata::spec::kRankDefault;
                 }
-                else if (key == "turbo_drop" || key == "turbo_skip") turbo_key(r.turbo, key, val);
+                else if (key == "turbo_drop" || key == "turbo_skip") strata::turbo::turbo_key(r.turbo, key, val);
                 else if (key == "temperature") temperature = fv;
                 else if (key == "top_p") top_p = fv;
                 else if (key == "top_k") top_k = std::atoi(val);
@@ -22559,7 +22395,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 sl.lane_resume = j.resume;
                 sl.lane_t0 = sl.t0 - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(j.read_ms));
             }
-            slot_turbo(j.r.slot, sl.lane ? 0 : turbo_drop_of(sl.turbo), sl.lane ? 0 : turbo_skip_of(sl.turbo));   // (a prompt reads exact)
+            slot_turbo(j.r.slot, sl.lane ? 0 : strata::turbo::turbo_drop_of(sl.turbo), sl.lane ? 0 : strata::turbo::turbo_skip_of(sl.turbo));   // (a prompt reads exact)
         };
         // BGENI's prepare (PLAN-solo-loop-removal step 2): read the embeddings file and build this read's (t, h, w)
         // per cell and its pictures' keys, as the main context's GENI builds them for itself - the job's own rows
@@ -26317,7 +26153,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // in prompt order.  With them the conversation cache matches a picture by its key and grid, not by its
             // embedding floats, so a picture encoded again with other bits still matches.  Absent: the embeddings' hash.
             std::vector<uint64_t> req_img_keys;
-            Turbo req_turbo;   // PLAN-turbo-live: this request's lossy options (off: the request is exact)
+            strata::turbo::Turbo req_turbo;   // PLAN-turbo-live: this request's lossy options (off: the request is exact)
             bool req_pcie_set = false;   // the request names its own share (the measured one holds meanwhile)
             if (endp != nullptr) {   // GENI takes the same keys (#75: image requests were always greedy); its
                                      // embedding file path is the first token without an =
@@ -26357,7 +26193,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         req_rank = (v >= strata::spec::kRankMin && v <= strata::spec::kRankMax) ? v
                                                                                                  : strata::spec::kRankDefault;
                     }
-                    else if (key == "turbo_drop" || key == "turbo_skip") turbo_key(req_turbo, key, tok.c_str() + eq + 1);
+                    else if (key == "turbo_drop" || key == "turbo_skip") strata::turbo::turbo_key(req_turbo, key, tok.c_str() + eq + 1);
                     else if (key == "img_keys") {
                         req_img_keys.clear();
                         const char* q = tok.c_str() + eq + 1;
@@ -29360,8 +29196,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                 for (int64_t t : ids) sfx.append((int32_t) t);
             }
             if (o.lookup_chain > 0) {
-                extra_sources_reset();
-                for (int64_t t : ids) { const int32_t t32 = (int32_t) t; extra_sources_append(&t32, 1); }
+                strata::spec::extra_sources_reset();
+                for (int64_t t : ids) { const int32_t t32 = (int32_t) t; strata::spec::extra_sources_append(&t32, 1); }
             }
             bool first_window = true;
             // burst-b1: set when the window just verified was wider than the MTP drafter stages (its graphs are
@@ -29422,7 +29258,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             } solo_turbo;
             solo_turbo.sx.push_back(&ss);
             for (auto& st : stages) solo_turbo.sx.push_back(&st->ss);
-            const int solo_drop = turbo_drop_of(req_turbo), solo_skip = turbo_skip_of(req_turbo);
+            const int solo_drop = strata::turbo::turbo_drop_of(req_turbo), solo_skip = strata::turbo::turbo_skip_of(req_turbo);
             for (auto* u : solo_turbo.sx) { u->turbo_drop = solo_drop; u->turbo_skip = solo_skip; }
             (void) ram_upload();   // PLAN-turbo-live: the reply's windows may route with skip=ssd: the mirror first
             if (solo_drop != 0 || solo_skip != 0) { unsigned long long z3[3]; turbo_take(0, z3); }   // the request's own counters
@@ -29430,8 +29266,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             bool solo_skip_live = false;
             if (solo_skip != 0) {
                 solo_skip_live = true;
-                g_turbo_skip_dirty.store(true, std::memory_order_relaxed);
-                g_turbo_skip_live.fetch_add(1, std::memory_order_relaxed);
+                strata::turbo::g_turbo_skip_dirty.store(true, std::memory_order_relaxed);
+                strata::turbo::g_turbo_skip_live.fetch_add(1, std::memory_order_relaxed);
             }
             if (cancelled) finish = nf_hit ? "nonfinite" : read_vram ? "vram" : "cancel";
             // PLAN-solo-loop-removal step 4: the solo decode loop is gone - the batch windows decode every
@@ -29490,7 +29326,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 int chain_n = 0, cm = 0;
                 if (o.lookup_chain > 0 && !first_window && !from_sfx && T < S) {
                     int csrc = -1;
-                    const int nt = chain_tail(sfx, drafts.data(), T - 1, ctail);
+                    const int nt = strata::spec::chain_tail(sfx, drafts.data(), T - 1, ctail);
                     chain_n = strata::spec::propose_from_sources(lookup_src, ctail.data(), nt, T - 1,
                                                                  std::min(o.lookup_chain, S - T), o.lookup_chain_min,
                                                                  cbuf.data(), &cm, &csrc);
@@ -29781,7 +29617,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     strata::core::progress_beat();
                     ++produced_n;
                     if (sfx_on) sfx.append(outv[(size_t) i]);
-                    if (o.lookup_chain > 0) extra_sources_append(&outv[(size_t) i], 1);
+                    if (o.lookup_chain > 0) strata::spec::extra_sources_append(&outv[(size_t) i], 1);
                     eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outv[(size_t) i]) != o.eos_ids.end();
                 }
                 // The solo (parallel 1) engine's tier card: the batch path prints its STAT line from its windows; a
@@ -30305,7 +30141,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     sl.max_new = admit_max_new;
                     sl.turbo = req_turbo;
                     sl.rank = req_rank;   // P5 item 4 (SCHED-4): the request's rank rides into its decode windows
-                    slot_turbo(admit_slot, turbo_drop_of(sl.turbo), turbo_skip_of(sl.turbo));
+                    slot_turbo(admit_slot, strata::turbo::turbo_drop_of(sl.turbo), strata::turbo::turbo_skip_of(sl.turbo));
                     sl.t0 = Clock::now();
                     sl.ids = live;
                     // (PLAN-slot-takeover-stall: with the handoff off this thread the drafter's first proposal
@@ -30591,7 +30427,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             if (solo_skip_live) {   // fix 5: this request no longer routes with a skip bar
                 solo_skip_live = false;
-                g_turbo_skip_live.fetch_sub(1, std::memory_order_relaxed);
+                strata::turbo::g_turbo_skip_live.fetch_sub(1, std::memory_order_relaxed);
             }
             stage_pool_note();
             kmem_note();   // (HMEM: the solo session's host copies may have grown for this request)
@@ -31403,11 +31239,11 @@ vs.d_skip_usage = gs.d_skip_usage;
             use_df2 = false;
         }
         if (use_df2 && !df2.bind(wt, &native_head, o.mtp_draft_vocab.empty() ? o.mtp + "/draft_vocab.bin" : o.mtp_draft_vocab, err)) {
-            std::fprintf(stderr, "%s", df2_vram_note(err).c_str());
+            std::fprintf(stderr, "%s", strata::spec::df2_vram_note(err).c_str());
             use_df2 = false;
         }
         if (use_df2 && !df2.prepare(ver.tap_dev(), err)) {
-            std::fprintf(stderr, "%s", df2_vram_note(err).c_str());
+            std::fprintf(stderr, "%s", strata::spec::df2_vram_note(err).c_str());
             use_df2 = false;
         }
         if (use_df2) std::fprintf(stderr, "saguaro generate: DFlash2 drafter on (%s, graphs captured in %.0f ms), the MTP layer stays as the fallback\n", o.draft_model.c_str(), df2.ms_capture);
@@ -31760,9 +31596,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             for (int64_t t : produced) sfx.append((int32_t) t);
         }
         if (o.lookup_chain > 0) {
-            extra_sources_reset();
-            for (int64_t t : o.tokens) { const int32_t t32 = (int32_t) t; extra_sources_append(&t32, 1); }
-            for (int64_t t : produced) { const int32_t t32 = (int32_t) t; extra_sources_append(&t32, 1); }
+            strata::spec::extra_sources_reset();
+            for (int64_t t : o.tokens) { const int32_t t32 = (int32_t) t; strata::spec::extra_sources_append(&t32, 1); }
+            for (int64_t t : produced) { const int32_t t32 = (int32_t) t; strata::spec::extra_sources_append(&t32, 1); }
         }
         const double pool_ms0 = drive.cpu_ms;
         const int64_t misses0 = drive.d.multi_misses, entries0 = drive.d.multi_entries;
@@ -31969,7 +31805,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             int chain_n = 0, cm = 0;
             if (o.lookup_chain > 0 && use_mtp && !first_window && !from_sfx && T < room) {
                 int csrc = -1;
-                const int nt = chain_tail(sfx, drafts.data(), T - 1, ctail);
+                const int nt = strata::spec::chain_tail(sfx, drafts.data(), T - 1, ctail);
                 chain_n = strata::spec::propose_from_sources(lookup_src, ctail.data(), nt, T - 1,
                                                              std::min(o.lookup_chain, room - T), o.lookup_chain_min,
                                                              cbuf.data(), &cm, &csrc);
@@ -32098,7 +31934,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             for (int i = 0; i <= a && (int64_t) produced.size() < max_new && !eos; ++i) {
                 produced.push_back(outv[(size_t) i]);
                 if (sfx_on) sfx.append(outv[(size_t) i]);
-                if (o.lookup_chain > 0) extra_sources_append(&outv[(size_t) i], 1);
+                if (o.lookup_chain > 0) strata::spec::extra_sources_append(&outv[(size_t) i], 1);
                 eos = o.stop_eos && std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outv[(size_t) i]) != o.eos_ids.end();
                 if (!follow.empty()) { follow_differ += fdiff[(size_t) i]; ++follow_emitted; }
             }
