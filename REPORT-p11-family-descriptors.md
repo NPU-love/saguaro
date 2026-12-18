@@ -142,10 +142,17 @@ against the fake), which is p3-setup-validity's own territory and unchanged here
 
 ## Open questions
 
-- **Q1 - the sixth fit model.** The plan says six; the setup carried five (`tools/*_fit.py`, all dissolved
-  and deleted). The sixth fit-model-shaped module is `engines/qfn/strata_control/gpu_fit.py` (Strata's
-  control-plane fit, read by `gpu_roles.py`). Left in place: deleting it breaks the control plane, and its
-  removal is A9 strata_control cleanup. Confirm that reading, or name the module you meant.
+- **Q1 - the sixth fit model - CLOSED by decision (the review-fix run; the record is FIX-REPORT.md).** The
+  plan says six; the setup carried five (`tools/*_fit.py`, all dissolved and deleted). The sixth
+  fit-model-shaped module is `engines/qfn/strata_control/gpu_fit.py` (Strata's control-plane fit, read by
+  `gpu_roles.py`). Decision: the plan's "six" does not include it - item 2 scopes itself to the setup's fit
+  models ("keeping the user-visible setup questions and outputs the same"; "their tests" = test_qfn_fit's
+  and test_ling_fit's, both deleted), nothing in the setup reads gpu_fit.py (zero references in saguaro.py
+  and setup.py), and it is the engine tree's control-plane card picker (gpu_roles.py:19 reads it;
+  serve/qfn_engine.py:37 imports gpu_roles for the live server): deleting it here would break the running
+  QFN control plane - plainly outside a setup-descriptor item. Its own test was already pruned earlier
+  (f5ec61040b, engines/qfn/tests/terminal/test_gpu_fit.py); if the A9 strata_control cleanup ever removes
+  the module, it goes together with the gpu_roles.py dependency. Item 2 is done as landed.
 - **Q2 - the Qwen4 flow's plan check.** `set_up_qwen4` writes its config without an engine `--plan` check
   (today's behavior, pinned by its golden transcript; its tests' fake engine cannot answer `--plan`). The
   seam is ready - the descriptor says `planner: True` and `setup_plan_check` takes the engine's path - but
@@ -184,4 +191,5 @@ against the fake), which is p3-setup-validity's own territory and unchanged here
   test_family_descriptors,test_ik2_kv_start,test_models_doc,test_ram_budget,test_setup_all_gpus,
   test_setup_engine_env,test_setup_find_models,test_setup_hy4,test_setup_ik2,test_setup_intel,
   test_setup_ling,test_setup_memlock,test_setup_qwen4}.py`
-- commits: 49c16c9041 (step 1), 9cf6358d87 (step 2), 76d9ad522d (step 3), this report
+- commits: 49c16c9041 (step 1), 9cf6358d87 (step 2), 76d9ad522d (step 3), this report, the review-fix run's
+  Q1 close (the next commit; its full record is FIX-REPORT.md)
