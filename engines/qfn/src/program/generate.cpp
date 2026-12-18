@@ -18857,9 +18857,11 @@ vs.d_skip_usage = gs.d_skip_usage;
         // section 9's open question 2): the per-card slot budgets' total in cells.  A wrong figure errs safe -
         // too small: every step past the claim asks the Broker, which checks the free bytes first; too large:
         // the fit's own backing check is the authority - and CB2 confirms it on cards.  The host target is
-        // open with it (the host's free figure has no engine API yet): the device targets below + the
-        // ram_reclaim loop (kept - the plan names only the drop loop and the expert-first give) cover the
-        // RAM-short admission as today.
+        // wired with it (REVIEW-RESULT round 3 F2, plan item 2's "per card and host"): one GrowTarget on
+        // Where::host_pinned for the claim's bytes the slot's host copies do not already pin, and the
+        // Broker's free-bytes source answers the host with the RAM the box can give
+        // (available_host_bytes).  The kept ram_reclaim loop (the plan names only the drop loop and the
+        // expert-first give) still covers the RAM-short admission as today.
         const int64_t kv_cell_bytes =
             (int64_t) (strata::core::qsa_kv_bytes_per_cell(g) * (uint64_t) std::max<int64_t>(0, g.n_qsa_layers()));
         int64_t grow_pool_cells = 0;
@@ -18873,9 +18875,18 @@ vs.d_skip_usage = gs.d_skip_usage;
             grow_pool_cells = pool_bytes / kv_cell_bytes;
         }
         saguaro::conv::ClaimBook grow_claims(grow_pool_cells, std::max<int64_t>(1, kv_cell_bytes), "qfn");
-        // The Broker's free-bytes source: the card's slot budget's free - the engine's live figure.  The host
-        // answers 0 with the host target open above (the walk then gives through the host-side ranks only).
+        // The Broker's free-bytes source: the card's slot budget's free - the engine's live figure - and,
+        // for the host (REVIEW-RESULT round 3 F2, plan item 2's "per card and host"), the RAM the box can
+        // give: available_host_bytes() (MemAvailable under the cgroup limits and the operator's cap,
+        // conversation_memory.hpp - the engine's host free figure).  An unknown RAM reading answers
+        // UINT64_MAX: the host walk is then a no-op (granted, nothing given) - today's path - rather than
+        // reading "zero free" and dropping RAM copies on a box whose RAM cannot be measured.  Anything
+        // else non-device answers 0 (the walk then gives through the host-side ranks only).
         saguaro::mem::Broker grow_broker([](saguaro::mem::Where where, int dev) -> uint64_t {
+            if (where == saguaro::mem::Where::host_pinned) {
+                const std::optional<uint64_t> av = strata::core::available_host_bytes();
+                return av ? *av : std::numeric_limits<uint64_t>::max();
+            }
             if (where != saguaro::mem::Where::device) return 0;
             uint64_t bt = 0, bf = 0;
             strata::core::qsa_slot_budget(dev, bt, bf);
@@ -19033,7 +19044,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (slot_takeover_on) give_parallel(b, upto + 1);
             // p3-grow-path step 2 (PLAN item 2): the admission runs through the claim book and the give-way
             // Broker.  The conversation is claimed (MEM-6: min(max_context, prompt + min(max_new,
-            // answer_reserve))), then the Broker is grown for the claim's bytes per card - it walks free ->
+            // answer_reserve))), then the Broker is grown for the claim's bytes per card AND host (F2) - it
+            // walks free ->
             // the compiled table's ranks 1..7 (MEM-7, D-002) through the registered Evictables (the
             // conversations' ranks 1/3/6, the PLE rows + page cache 2/4, the expert VRAM cache 7 down to the
             // working minimum - paul-kv-giveway-164k: an admission gives the cache to its working minimum,
@@ -19056,6 +19068,26 @@ vs.d_skip_usage = gs.d_skip_usage;
                         (int64_t) strata::core::session_slot_backed(u), 0);
                 if (want > 0) grow_targets.push_back({saguaro::mem::Where::device, eslot_dev(k), (size_t) want});
             }
+            // ... and the host (F2): one GrowTarget on Where::host_pinned for the claim's bytes the slot's
+            // host copies do not already pin - a stage whose host copy is pinned whole (session_host_backed_cells
+            // < 0: its RAM is committed, nothing more to pin) asks nothing; an elastic one asks the claim's
+            // bytes less what it pins now (session_host_backed).  The Broker walks the host through the
+            // table: rank (1) saved_ram_copies gives the parked RAM copies (coldest-clean, the unsaved
+            // written first - LIFE-11), and ranks 2/4 (page cache, PLE rows) join when the load region has
+            // set their figures; the device-only holders answer 0 for the host (ExpertVramEvictable
+            // filters to device/unified), and the free-bytes source above checks the box's RAM first - a
+            // healthy box is granted with nothing given, so the happy path is unchanged.
+            int64_t host_want = 0;
+            for (size_t k = 0; k < bslot_ss.size(); ++k) {
+                const strata::core::SessionState& u = *bslot_ss[k][(size_t) b];
+                if (strata::core::session_host_backed_cells(u) < 0) continue;
+                const int64_t lack = (int64_t) claim * std::max<int64_t>(1, kv_cell_bytes) -
+                                     (int64_t) strata::core::session_host_backed(u);
+                host_want += std::max<int64_t>(lack, 0);
+            }
+            if (host_want > 0)
+                grow_targets.push_back({saguaro::mem::Where::host_pinned, saguaro::mem::kNoDevice,
+                                        (size_t) host_want});
             grow_park_skip.clear();
             grow_park_skip.push_back(b);
             if (keep >= 0) grow_park_skip.push_back(keep);   // (P125v: the keep slot's conversation is not parked)
