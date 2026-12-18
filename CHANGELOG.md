@@ -19,7 +19,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
-### Saguaro 1.3.11 (unreleased)
+### Saguaro 1.3.11 (2026-12-18)
 
 - **AMD: the engine no longer opens the integrated chip it cannot run on.** An automatic start shows the engine only the
   devices this build has code for (`HIP_VISIBLE_DEVICES`): a Ryzen 9800X3D's display Radeon (gfx1036) beside a 9070 XT no
@@ -152,7 +152,7 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   capture, held strong for the park that follows the turn (Malloc Large: 0.29 GB at load, 11.8 GB over the long-ctx
   step) - after the park, the parked slot's capture is given back too, nothing adopting it once the slot holds
   nothing. Measured, M2 Max 32 GB (Qwen4-35B-A3B UD-Q4_K_XL streamed, --parallel 2, --max-context 262144):
-  long_ctx_check PASS 6/6 (grow-ctx 1714 s, rc4 1811 s), K/V 12.1 -> 5.1 GB at grow-ctx's start where 1.3.10 kept
+  long_ctx_check PASS 6/6 (grow-ctx 1714 s, against 1811 s on 1.3.10), K/V 12.1 -> 5.1 GB at grow-ctx's start where 1.3.10 kept
   the idle 204K slot, served-smoke and restart-saves PASS 6/6, lone chat's throughput unchanged (40.2 / 44.8 tok/s
   against v1.3.10's 41.3 / 45.2). Metal only - the CUDA/HIP paths are unchanged; arena_budget_test carries the new
   give-way and take-cap arithmetic on the M2 Max numbers.
