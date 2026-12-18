@@ -2654,16 +2654,25 @@ def check_pc(a, family: str = "glm", gguf: bool = False, ds4_quant: str = "exl3"
                                 if nv and nv < (13, 2) else "2026 works with CUDA 13.2 and newer") + ")"))
         else:
             ok(f"C++ compiler: Visual Studio Build Tools ({vcvars})")
-        if family in ("qfn", "qwen4"):
-            # (saguaro-qfn's C++ is compiled by clang-cl on Windows - cl alone fails on generate.cpp's nested
-            #  generic lambdas; nvcc's host code stays Visual Studio's cl above)
-            clang_cl = find_clang_cl()
-            if clang_cl is None:
-                problems.append(("the C++ compiler for saguaro-qfn's sources (clang-cl, from LLVM) is not installed - "
-                                 "MSVC's cl alone does not compile them", LLVM_GET))
-            else:
-                ok(f"C++ compiler for the engine's C++: clang-cl ({clang_cl}); CUDA's host code stays "
-                   "Visual Studio's cl")
+        # (D-021: clang-cl compiles ALL the engines' C++ on Windows - every family's compile_engine line names it
+        #  for C and C++, nvcc's host code stays Visual Studio's cl above.  The component check is the plan's:
+        #  vswhere -requires VC.Llvm.Clang finds Visual Studio's 'C++ Clang tools for Windows' clang-cl first
+        #  (find_clang_cl's order), standalone LLVM and PATH behind it; the component missing is said with the
+        #  exact step to add it, and neither present stops the setup with both steps.)
+        vs_clang = find_vs_clang_cl()
+        clang_cl = find_clang_cl()
+        if clang_cl is None:
+            problems.append(("the C++ compiler for the engines' sources (clang-cl) is not installed - MSVC's cl "
+                             "alone does not compile them (engines/qfn's generate.cpp's nested generic lambdas)",
+                             VS_CLANG_GET))
+        elif vs_clang is None:
+            ok(f"C++ compiler for the engines' C++: clang-cl ({clang_cl}); CUDA's host code stays Visual Studio's cl")
+            say("  Visual Studio's 'C++ Clang tools for Windows' component is not installed - standalone LLVM's "
+                "clang-cl compiles the engines' C++ instead, which works; to add the component: " +
+                VS_CLANG_COMPONENT_STEP)
+        else:
+            ok(f"C++ compiler for the engines' C++: clang-cl ({clang_cl}, Visual Studio's 'C++ Clang tools for "
+               "Windows'); CUDA's host code stays Visual Studio's cl")
     elif a.host_compiler:
         if shutil.which(a.host_compiler) is None:
             problems.append((f"--host-compiler {a.host_compiler} is not installed",
@@ -3369,14 +3378,47 @@ def toolkit_root_defs(nvcc) -> list:
 LLVM_GET = ("winget install -e --id LLVM.LLVM (or LLVM's own installer: "
             "https://github.com/llvm/llvm-project/releases - the LLVM core install), then run this again")
 
+VS_CLANG_COMPONENT = "Microsoft.VisualStudio.Component.VC.Llvm.Clang"
+VS_CLANG_COMPONENT_STEP = ("Visual Studio Installer > Modify > the install's Individual components > search 'Clang' "
+                           "> tick 'C++ Clang tools for Windows' (the component " + VS_CLANG_COMPONENT + ") > Modify")
+VS_CLANG_GET = VS_CLANG_COMPONENT_STEP + " - or standalone LLVM instead: " + LLVM_GET
+
+
+def find_vs_clang_cl():
+    """The clang-cl of Visual Studio's 'C++ Clang tools for Windows' component - D-021's own source (the component
+    the setup checks; its clang-cl is the one tied to the installed MSVC toolset's headers) - or None: vswhere
+    (the Visual Studio Installer's copy, else the standalone one on PATH - setup.find_vcvars's rule) with
+    -requires VS_CLANG_COMPONENT (Microsoft.VisualStudio.Component.VC.Llvm.Clang), then VC\\Tools\\Llvm\\x64\\bin
+    \\clang-cl.exe under the installation it names.  No vswhere, no instance with the component, no such file, or
+    a probe that will not run: None - find_clang_cl falls through to standalone LLVM and PATH, and check_pc says
+    how to add the component."""
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / \
+        "Microsoft Visual Studio/Installer/vswhere.exe"
+    if not vswhere.is_file():
+        located = shutil.which("vswhere.exe")
+        if not located:
+            return None
+        vswhere = Path(located)
+    p = S.out([str(vswhere), "-latest", "-prerelease", "-products", "*", "-requires",
+               VS_CLANG_COMPONENT, "-property", "installationPath"]).strip()
+    if not p:
+        return None
+    cand = Path(p) / "VC" / "Tools" / "Llvm" / "x64" / "bin" / "clang-cl.exe"
+    return str(cand) if cand.is_file() else None
+
 
 def find_clang_cl():
-    """The clang-cl a Windows build's C++ is compiled by (LLVM's MSVC-compatible driver - cl alone fails on
-    generate.cpp's nested generic lambdas, so the .cpp files go to clang-cl while nvcc's host code stays cl in
-    Visual Studio's vcvars64 environment), or None: LLVM's folder under the 64-bit Program Files first, then
-    PATH.  The key is ProgramW6432, not ProgramFiles (review N1): under a 32-bit (WoW64) Python ProgramFiles
-    names 'Program Files (x86)' and a 64-bit LLVM under 'C:\\Program Files' would be missed; ProgramW6432 is
-    the 64-bit one on any Windows bitness, and on a 32-bit Windows it is unset, so ProgramFiles takes over."""
+    """The clang-cl a Windows build's engines' C++ is compiled by (D-021: ALL of it - every family's configure
+    line names clang-cl for C and C++ while nvcc's host code stays cl in Visual Studio's vcvars64 environment;
+    cl alone fails on generate.cpp's nested generic lambdas), or None.  Order: Visual Studio's 'C++ Clang tools
+    for Windows' component first (find_vs_clang_cl - the component D-021 names, so a PC with it and no standalone
+    LLVM still builds), then LLVM's folder under the 64-bit Program Files, then PATH.  The Program Files key is
+    ProgramW6432, not ProgramFiles (review N1): under a 32-bit (WoW64) Python ProgramFiles names 'Program Files
+    (x86)' and a 64-bit LLVM under 'C:\\Program Files' would be missed; ProgramW6432 is the 64-bit one on any
+    Windows bitness, and on a 32-bit Windows it is unset, so ProgramFiles takes over."""
+    vs = find_vs_clang_cl()
+    if vs:
+        return vs
     pf = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles", r"C:\Program Files")
     p = Path(pf) / "LLVM" / "bin" / "clang-cl.exe"
     if p.is_file():
@@ -3487,16 +3529,18 @@ def compile_engine(archs, gpu_ids, nvcc, host_compiler, llama: Path, src: str, s
     if S.ARM and S.arm_cpu_arch():
         conf.append(f"-DGGML_CPU_ARM_ARCH={S.arm_cpu_arch()}")
     conf += host_compiler_defs(host_compiler)
-    if WIN and target == QFN_TARGET:
-        # (the first working Windows build of saguaro-qfn, 12-08: the engine's C++ by clang-cl - cl alone fails on
-        #  generate.cpp's nested generic lambdas - while nvcc's host code stays cl in the vcvars64 environment, so
-        #  no -DCMAKE_CUDA_HOST_COMPILER here; since P1.3 the top CMakeLists shares one cache with engines/qfn
-        #  (its add_subdirectory sub-build, not an ExternalProject) and re-applies the two compilers to it through
-        #  _qfn_extra on Windows - and engines/qfn's CMakeLists gives clang-cl the /arch: feature flags)
+    if WIN:
+        # (D-021: clang-cl compiles ALL the engines' C++ on Windows - every target's line here names it for C and
+        #  C++, while nvcc's host code stays cl in the vcvars64 environment, so no -DCMAKE_CUDA_HOST_COMPILER;
+        #  the first working Windows build of saguaro-qfn, 12-08, made the split stock - cl alone fails on
+        #  generate.cpp's nested generic lambdas, and the other families' C++ joins it under D-021's one compiler
+        #  family.  Since P1.3 the top CMakeLists shares one cache with engines/qfn (its add_subdirectory
+        #  sub-build, not an ExternalProject) and re-applies the two compilers to it through _qfn_extra on
+        #  Windows - and the top CMakeLists and engines/qfn's both give clang-cl the /arch: feature flags)
         clang_cl = find_clang_cl()
         if clang_cl is None:
-            fail("saguaro-qfn's C++ is compiled by clang-cl (LLVM) on Windows, and clang-cl is not installed",
-                 LLVM_GET)
+            fail("the engines' C++ is compiled by clang-cl on Windows (D-021), and clang-cl is not installed",
+                 VS_CLANG_GET)
         conf += [f"-DCMAKE_C_COMPILER={clang_cl}", f"-DCMAKE_CXX_COMPILER={clang_cl}"]
     # The engine build stamp (PLAN-build-stamp-1310 item 1): this tree + these options hashed, compiled into the
     # engine (-DSAGUARO_BUILD_STAMP, printed on its first load line) and written to build/<target>.stamp once the

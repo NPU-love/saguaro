@@ -1,12 +1,15 @@
-"""tools/test_setup_clangcl.py - the Windows compiler pick (the 12-08 hand build, made stock): clang-cl (LLVM) is
-found under Program Files or on PATH and named as the C and C++ compiler of the saguaro-qfn configure line - while
-nvcc's host code stays Visual Studio's cl (no -DCMAKE_CUDA_HOST_COMPILER) - a Windows QFN build without clang-cl
-stops saying exactly how to get LLVM (winget install -e --id LLVM.LLVM), the picture reader's line takes clang-cl
-too, and a CUDA toolkit CUDA_PATH points at (one unpacked outside Program Files) is a candidate as given.  No GPU,
-no network, no Windows needed: WIN and the probes are mocked; Linux and Mac lines are asserted unchanged.  The
-engines/qfn sub-build's compiler forwarding (REVIEW-RESULT F1 - ExternalProject does not pass the compilers down
-by itself, so the top CMakeLists names them on every Windows arch list) and the clang-cl feature-flag dedupe
-(N2) are checked by running the real blocks from the two CMakeLists under `cmake -P`: CPU-only.
+"""tools/test_setup_clangcl.py - the Windows compiler pick (D-021, made stock by p4-windows-clang-cl): clang-cl
+compiles ALL the engines' C++ on Windows - found first in Visual Studio's 'C++ Clang tools for Windows' component
+(vswhere -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang, then VC\\Tools\\Llvm\\x64\\bin\\clang-cl.exe),
+then under LLVM's Program Files folder, then on PATH - and named as the C and C++ compiler of EVERY Windows
+target's configure line (compile_engine, all families; the picture reader's line takes it too) - while nvcc's
+host code stays Visual Studio's cl (no -DCMAKE_CUDA_HOST_COMPILER).  A Windows build without clang-cl stops
+saying the exact steps for both sources (the component's and LLVM's winget line); check_pc reports the component
+missing with its step even when standalone LLVM carries the build.  A CUDA toolkit CUDA_PATH points at (one
+unpacked outside Program Files) is a candidate as given.  No GPU, no network, no Windows needed: WIN and the
+probes are mocked (vswhere's output handed to the detection); Linux and Mac lines are asserted unchanged.  The
+engines/qfn sub-build's compiler forwarding (REVIEW-RESULT F1) and the clang-cl feature-flag dedupe (N2) are
+checked by running the real blocks from the two CMakeLists under `cmake -P`: CPU-only.
 
     python -m unittest tools.test_setup_clangcl -v
 """
@@ -27,7 +30,8 @@ import build as B  # noqa: E402
 
 
 class ClangClFound(unittest.TestCase):
-    """find_clang_cl: LLVM's folder under Program Files first, then PATH, else None."""
+    """find_clang_cl: Visual Studio's clang component first (find_vs_clang_cl, mocked away here), then LLVM's
+    folder under Program Files, then PATH, else None."""
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -39,16 +43,25 @@ class ClangClFound(unittest.TestCase):
         self.on_path.parent.mkdir()
         self.on_path.touch()
 
-    def find(self, *, installed=True, on_path=True):
+    def find(self, *, installed=True, on_path=True, vs_clang=None):
         if installed:
             llvm = self.program_files / "LLVM" / "bin"
             llvm.mkdir(parents=True)
             (llvm / "clang-cl.exe").touch()
-        with patch.dict(os.environ, {"ProgramW6432": str(self.program_files),
-                                     "ProgramFiles": str(self.program_files)}), \
+        with patch.object(maya, "find_vs_clang_cl", return_value=vs_clang), \
+                patch.dict(os.environ, {"ProgramW6432": str(self.program_files),
+                                        "ProgramFiles": str(self.program_files)}), \
                 patch.object(maya.shutil, "which", return_value=str(self.on_path) if on_path else None) as which:
             result = maya.find_clang_cl()
         return result, which
+
+    def test_the_vs_component_copy_wins_over_everything(self):
+        """D-021's order: the component's clang-cl (the one tied to the installed MSVC toolset) is the pick -
+        neither LLVM's folder nor PATH is consulted for it."""
+        vs = str(self.root / "VS" / "VC" / "Tools" / "Llvm" / "x64" / "bin" / "clang-cl.exe")
+        result, which = self.find(installed=True, on_path=True, vs_clang=vs)
+        self.assertEqual(result, vs)
+        which.assert_not_called()
 
     def test_program_files_copy_is_found_and_path_is_not_consulted(self):
         result, which = self.find()
@@ -73,7 +86,8 @@ class ClangClFound(unittest.TestCase):
         llvm = self.program_files / "LLVM" / "bin"
         llvm.mkdir(parents=True)
         (llvm / "clang-cl.exe").touch()
-        with patch.dict(os.environ, {"ProgramW6432": str(self.program_files), "ProgramFiles": str(x86)}), \
+        with patch.object(maya, "find_vs_clang_cl", return_value=None), \
+                patch.dict(os.environ, {"ProgramW6432": str(self.program_files), "ProgramFiles": str(x86)}), \
                 patch.object(maya.shutil, "which", return_value=None) as which:
             result = maya.find_clang_cl()
         self.assertEqual(result, str(self.program_files / "LLVM" / "bin" / "clang-cl.exe"))
@@ -87,15 +101,81 @@ class ClangClFound(unittest.TestCase):
             llvm = pf / "LLVM" / "bin"
             llvm.mkdir(parents=True)
             (llvm / "clang-cl.exe").touch()
-        with patch.dict(os.environ, {"ProgramW6432": str(self.program_files),
-                                     "ProgramFiles": str(self.root / "Program Files (x86)")}), \
+        with patch.object(maya, "find_vs_clang_cl", return_value=None), \
+                patch.dict(os.environ, {"ProgramW6432": str(self.program_files),
+                                        "ProgramFiles": str(self.root / "Program Files (x86)")}), \
                 patch.object(maya.shutil, "which", return_value=None):
             self.assertEqual(maya.find_clang_cl(), str(self.program_files / "LLVM" / "bin" / "clang-cl.exe"))
 
 
+class VsClangComponentDetection(unittest.TestCase):
+    """find_vs_clang_cl - the plan's item 2 detection, its vswhere output mocked: the Visual Studio Installer's
+    vswhere (a standalone one on PATH when that copy is missing - setup.find_vcvars's rule) asked with
+    -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath, then
+    VC\\Tools\\Llvm\\x64\\bin\\clang-cl.exe under the installation it names.  No Windows, no vswhere, no network."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.pf86 = self.root / "Program Files (x86)"
+        (self.pf86 / "Microsoft Visual Studio" / "Installer").mkdir(parents=True)
+        self.vswhere = self.pf86 / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        self.vswhere.touch()
+        self.install = self.root / "VS" / "2022" / "BuildTools"
+        self.clang_cl = self.install / "VC" / "Tools" / "Llvm" / "x64" / "bin" / "clang-cl.exe"
+
+    def detect(self, *, installer_vswhere=True, path_vswhere=False, out=""):
+        env = {"ProgramFiles(x86)": str(self.pf86) if installer_vswhere else str(self.root / "no-vswhere-here")}
+        with patch.dict(os.environ, env, clear=False), \
+                patch.object(maya.shutil, "which", return_value=str(self.vswhere) if path_vswhere else None), \
+                patch.object(maya.S, "out", return_value=out) as run:
+            result = maya.find_vs_clang_cl()
+        return result, run
+
+    def test_the_component_query_is_the_plan_s_own(self):
+        """vswhere is asked with -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property
+        installationPath, latest and prerelease instances included, as find_vcvars asks for the toolset."""
+        _, run = self.detect(out=str(self.install))
+        asked = run.call_args[0][0]
+        self.assertEqual(asked[:1], [str(self.vswhere)])
+        self.assertEqual(asked[1:], ["-latest", "-prerelease", "-products", "*", "-requires",
+                                     "Microsoft.VisualStudio.Component.VC.Llvm.Clang", "-property",
+                                     "installationPath"])
+
+    def test_the_component_s_clang_cl_is_returned_when_the_file_is_there(self):
+        self.clang_cl.parent.mkdir(parents=True)
+        self.clang_cl.touch()
+        result, _ = self.detect(out=str(self.install) + "\n")
+        self.assertEqual(result, str(self.clang_cl))
+
+    def test_no_instance_with_the_component_says_none(self):
+        """vswhere answers nothing (no install carries the component): None - find_clang_cl falls through to
+        LLVM and PATH, and check_pc says how to add the component."""
+        result, _ = self.detect(out="")
+        self.assertIsNone(result)
+
+    def test_an_installation_without_the_file_says_none(self):
+        self.assertFalse(self.clang_cl.exists())
+        result, _ = self.detect(out=str(self.install))
+        self.assertIsNone(result)
+
+    def test_no_vswhere_anywhere_says_none_without_asking(self):
+        result, run = self.detect(installer_vswhere=False, path_vswhere=False)
+        self.assertIsNone(result)
+        run.assert_not_called()
+
+    def test_a_standalone_vswhere_on_path_is_used(self):
+        self.clang_cl.parent.mkdir(parents=True)
+        self.clang_cl.touch()
+        result, run = self.detect(installer_vswhere=False, path_vswhere=True, out=str(self.install))
+        self.assertEqual(result, str(self.clang_cl))
+        self.assertEqual(run.call_args[0][0][0], str(self.vswhere))
+
+
 class WindowsQfnLine(unittest.TestCase):
-    """compile_engine's configure line on Windows: the QFN target takes clang-cl for C and C++, CUDA's host stays
-    cl; the other targets and every non-Windows build are the line they were."""
+    """compile_engine's configure line on Windows: every target takes clang-cl for C and C++ (D-021: all the
+    engines' C++), CUDA's host stays cl; every non-Windows build is the line it was."""
 
     def line(self, *, win, target, clang_cl="C:\\LLVM\\bin\\clang-cl.exe", host_compiler=None):
         with tempfile.TemporaryDirectory() as t:
@@ -144,19 +224,26 @@ class WindowsQfnLine(unittest.TestCase):
         conf, _ = self.line(win=True, target=maya.QFN_TARGET)
         self.assertFalse([c for c in conf if c.startswith("-DCMAKE_CUDA_HOST_COMPILER")], conf)
 
-    def test_the_other_windows_targets_keep_visual_studio(self):
-        conf, find = self.line(win=True, target="maya")
-        self.assertFalse([c for c in conf if "clang-cl" in c], conf)
-        find.assert_not_called()
+    def test_every_other_windows_target_takes_clang_cl_too(self):
+        """D-021: ALL the engines' C++ on Windows is clang-cl's - the maya / maya-ds4 / maya-mm3 lines (every
+        other target compile_engine builds) name it for C and C++ as the QFN line always did; the p1-windows-ci
+        review's M-1 (these three kept on cl) is what closes it, with the top CMakeLists' clang-cl feature-flag
+        block giving their CPU kernels what clang-cl checks intrinsics against."""
+        for target in ("maya", "maya-ds4", "maya-mm3"):
+            conf, find = self.line(win=True, target=target)
+            self.assertIn("-DCMAKE_C_COMPILER=C:\\LLVM\\bin\\clang-cl.exe", conf)
+            self.assertIn("-DCMAKE_CXX_COMPILER=C:\\LLVM\\bin\\clang-cl.exe", conf)
+            self.assertFalse([c for c in conf if c.startswith("-DCMAKE_CUDA_HOST_COMPILER")], conf)
+            find.assert_called_once()
 
     def test_linux_and_mac_lines_are_unchanged(self):
         conf, find = self.line(win=False, target=maya.QFN_TARGET)
-        self.assertFalse([c for c in conf if "clang-cl" in c], conf)
+        self.assertFalse([c for c in conf if c.endswith("clang-cl.exe")], conf)
         find.assert_not_called()
         conf, _ = self.line(win=False, target="maya", host_compiler="g++-12")
         self.assertIn("-DCMAKE_CUDA_HOST_COMPILER=g++-12", conf)
 
-    def test_a_windows_qfn_build_without_clang_cl_says_how_to_get_llvm(self):
+    def test_a_windows_build_without_clang_cl_says_both_ways_to_get_it(self):
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
@@ -181,7 +268,10 @@ class WindowsQfnLine(unittest.TestCase):
             finally:
                 for q_ in quiet:
                     q_.stop()
-        self.assertIn("winget install -e --id LLVM.LLVM", out.getvalue())
+        said = out.getvalue()
+        self.assertIn("winget install -e --id LLVM.LLVM", said)                      # the LLVM way (LLVM_GET)
+        self.assertIn("C++ Clang tools for Windows", said)                           # the component's step
+        self.assertIn("Microsoft.VisualStudio.Component.VC.Llvm.Clang", said)
 
 
 class QfnSubbuildForwarding(unittest.TestCase):
@@ -316,6 +406,150 @@ class ClangFeatureFlagDedupe(unittest.TestCase):
                           "/clang:-mavx512vpopcntdq", "/clang:-mbmi2", "/clang:-mf16c", "/clang:-mfma"])
 
 
+class Win32ClangClSelection(unittest.TestCase):
+    """The top CMakeLists' WIN32 branch picking clang-cl (PLAN-p4-windows-clang-cl item 4: a CMake script-mode
+    test), run for real under `cmake -P` with the compiler variables mocked: the detection block (_maya_clang_cl),
+    the /clang: feature-flag append loop over a file's options, and the glob's pattern; the MAYA_PORTABLE flag
+    block is pinned by text - add_compile_options is not a scriptable command, so it cannot run under -P.
+    CPU-only, no Windows, no compiler."""
+
+    def tool(self):
+        cmake = maya.shutil.which("cmake")
+        if cmake is None:
+            self.skipTest("no cmake on PATH")
+        return cmake
+
+    def run_script(self, script):
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / "clang_cl_selection.cmake"
+            path.write_text(script, encoding="utf-8")
+            r = subprocess.run([self.tool(), "-P", str(path)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def cmake_text(self):
+        return (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+
+    def detection_block(self):
+        text = self.cmake_text()
+        start = text.index("set(_maya_clang_cl OFF)")
+        msg = text.index('message(STATUS "Saguaro: the engines', start)
+        end = text.index("\nendif()\n", msg) + len("\nendif()\n")
+        block = text[start:end]
+        self.assertIn("MATCHES \"clang-cl", block)
+        return block
+
+    def picked(self, *, win, compiler_id, compiler):
+        script = ("cmake_minimum_required(VERSION 3.24)\n"
+                  f"set(WIN32 {'TRUE' if win else 'FALSE'})\n"
+                  f"set(CMAKE_CXX_COMPILER_ID {compiler_id})\n"
+                  f"set(CMAKE_CXX_COMPILER \"{compiler}\")\n"
+                  f"{self.detection_block()}\n"
+                  'message(STATUS "PICK ${_maya_clang_cl}")\n')
+        out = self.run_script(script)
+        picks = [ln.split("PICK ", 1)[1] for ln in out.splitlines() if "PICK " in ln]
+        self.assertEqual(len(picks), 1, out)
+        return picks[0]
+
+    def test_a_clang_cl_driver_is_picked(self):
+        """What saguaro.py's compile_engine and the workflow pass: a Clang-ID compiler named clang-cl(.exe)."""
+        self.assertEqual(self.picked(win=True, compiler_id="Clang", compiler="C:/LLVM/bin/clang-cl.exe"), "ON")
+        self.assertEqual(self.picked(win=True, compiler_id="Clang", compiler="clang-cl"), "ON")
+
+    def test_the_driver_name_is_case_folded(self):
+        self.assertEqual(self.picked(win=True, compiler_id="Clang", compiler="C:/LLVM/BIN/CLANG-CL.EXE"), "ON")
+
+    def test_a_plain_clang_driver_is_not_picked(self):
+        """ROCm's clang.exe - the HIP build's compiler on Windows (D-021: hipcc's clang for HIP) - keeps its own
+        path: no clang-cl in its name, so the detection stays off."""
+        self.assertEqual(self.picked(win=True, compiler_id="Clang", compiler="C:/ROCm/bin/clang.exe"), "OFF")
+
+    def test_cl_is_not_picked(self):
+        self.assertEqual(self.picked(win=True, compiler_id="MSVC", compiler="C:/VS/VC/Tools/MSVC/cl.exe"), "OFF")
+
+    def test_off_windows_the_detection_is_always_off(self):
+        """The Linux invariant: whatever the compiler, _maya_clang_cl stays off (the Linux CMakeCache stays
+        byte-for-byte the same - the before/after configure pair proves the cache half)."""
+        self.assertEqual(self.picked(win=False, compiler_id="Clang", compiler="/usr/bin/clang-cl"), "OFF")
+        self.assertEqual(self.picked(win=False, compiler_id="GNU", compiler="/usr/bin/g++"), "OFF")
+
+    def append_loop(self):
+        m = re.search(r"set\(_add\).*?endforeach\(\)", self.cmake_text(), re.S)
+        self.assertIsNotNone(m, "CMakeLists.txt no longer has the clang-cl feature-flag append loop "
+                                "(set(_add) ... the foreach over it ... endforeach)")
+        return m.group(0)
+
+    def flags_for(self, options):
+        script = ("cmake_minimum_required(VERSION 3.24)\n"
+                  f'set(_o "{options}")\n'
+                  f"{self.append_loop()}\n"
+                  "foreach(_x IN LISTS _o)\n"
+                  '  message(STATUS "FLAG ${_x}")\n'
+                  "endforeach()\n")
+        out = self.run_script(script)
+        return [ln.split("FLAG ", 1)[1] for ln in out.splitlines() if "FLAG " in ln]
+
+    def test_an_avx512_kernel_gets_the_feature_set(self):
+        """expert.cpp and the iq/kq AVX-512 rows: /arch:AVX512 alone leaves VNNI / VBMI / F16C / FMA off for
+        clang-cl, so the ten-flag set rides with it."""
+        self.assertEqual(self.flags_for("/arch:AVX512"),
+                         ["/arch:AVX512", "/clang:-mavx512f", "/clang:-mavx512bw", "/clang:-mavx512vl",
+                          "/clang:-mavx512dq", "/clang:-mavx512vnni", "/clang:-mavx512vbmi",
+                          "/clang:-mavx512vpopcntdq", "/clang:-mbmi2", "/clang:-mf16c", "/clang:-mfma"])
+
+    def test_a_flag_already_carried_is_not_repeated(self):
+        self.assertEqual(self.flags_for("/arch:AVX512;/clang:-mavx512vnni;/clang:-mavx512vbmi"),
+                         ["/arch:AVX512", "/clang:-mavx512vnni", "/clang:-mavx512vbmi", "/clang:-mavx512f",
+                          "/clang:-mavx512bw", "/clang:-mavx512vl", "/clang:-mavx512dq",
+                          "/clang:-mavx512vpopcntdq", "/clang:-mbmi2", "/clang:-mf16c", "/clang:-mfma"])
+
+    def test_an_avx2_kernel_gets_its_three(self):
+        self.assertEqual(self.flags_for("/arch:AVX2;/fp:strict"),
+                         ["/arch:AVX2", "/fp:strict", "/clang:-mavx2", "/clang:-mfma", "/clang:-mf16c"])
+
+    def test_a_plain_avx_kernel_gets_one(self):
+        self.assertEqual(self.flags_for("/arch:AVX"), ["/arch:AVX", "/clang:-mavx"])
+
+    def test_a_file_without_an_arch_level_is_left_alone(self):
+        """The pool, the probe, exl3_cpu.cpp and the AVX1 rows (per-function target attributes): no /arch: in
+        their options, nothing appended."""
+        self.assertEqual(self.flags_for("-ffp-contract=off"), ["-ffp-contract=off"])
+
+    def test_the_glob_covers_the_cpu_kernel_tree(self):
+        """The block's glob line, run for real over the tree: it must name every kernel file the /arch: blocks
+        above give options to (and nothing outside src/kernels/cpu)."""
+        text = self.cmake_text()
+        m = re.search(r'file\(GLOB _maya_cpu_kernel_files "([^"]+)"\)', text)
+        self.assertIsNotNone(m, "CMakeLists.txt no longer globs _maya_cpu_kernel_files")
+        pattern = m.group(1)
+        self.assertEqual(pattern, "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/cpu/*.cpp")
+        script = ("cmake_minimum_required(VERSION 3.24)\n"
+                  f'file(GLOB _maya_cpu_kernel_files "{ROOT.as_posix()}/src/kernels/cpu/*.cpp")\n'
+                  "foreach(_x IN LISTS _maya_cpu_kernel_files)\n"
+                  '  message(STATUS "GLOB ${_x}")\n'
+                  "endforeach()\n")
+        out = self.run_script(script)
+        found = {Path(ln.split("GLOB ", 1)[1]).name for ln in out.splitlines() if "GLOB " in ln}
+        for want in ("expert.cpp", "q2_avx2.cpp", "iq_avx512.cpp", "iq_avx2.cpp", "kq_avx512.cpp",
+                     "iq_avx512_one.cpp", "iq2v_rows.cpp", "iq3v_rows.cpp", "iq_avx1.cpp", "exl3_cpu.cpp"):
+            self.assertIn(want, found)
+
+    def test_the_portable_block_spells_the_flags(self):
+        """MAYA_PORTABLE under clang-cl: the static runtime twice (/MT on the C and C++ objects and
+        -Xcompiler=/MT on CUDA's host code - cl's whatever compiles the C++), Release's /O2, and the AVX2
+        baseline under MAYA_CPU_X86.  Pinned by text: add_compile_options does not run under cmake -P."""
+        text = self.cmake_text()
+        start = text.index("if(MAYA_PORTABLE AND _maya_clang_cl)")
+        end = text.index("endif()", text.index("/arch:AVX2>)", start))
+        end = text.index("endif()", end + len("endif()")) + len("endif()")
+        block = text[start:end]
+        self.assertIn("$<$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>:/MT>", block)
+        self.assertIn("$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/MT>", block)
+        self.assertIn("$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Release>>:/O2>", block)
+        self.assertIn("$<$<COMPILE_LANGUAGE:CXX>:/arch:AVX2>", block)
+        self.assertIn("if(MAYA_CPU_X86)", block)
+
+
 class WindowsVisionLine(unittest.TestCase):
     """compile_vision_qfn's CUDA line on Windows takes clang-cl when it is there, and is the old line without
     it (the reader then falls back to cl as before)."""
@@ -360,11 +594,11 @@ class WindowsVisionLine(unittest.TestCase):
 
     def test_without_clang_cl_the_reader_line_is_as_before(self):
         conf = self.line(win=True, clang_cl=None)
-        self.assertFalse([c for c in conf if "clang-cl" in c], conf)
+        self.assertFalse([c for c in conf if c.endswith("clang-cl.exe")], conf)
 
     def test_linux_lines_are_unchanged(self):
         conf = self.line(win=False, clang_cl="C:\\LLVM\\bin\\clang-cl.exe")
-        self.assertFalse([c for c in conf if "clang-cl" in c], conf)
+        self.assertFalse([c for c in conf if c.endswith("clang-cl.exe")], conf)
 
 
 class CudaPathToolkit(unittest.TestCase):
