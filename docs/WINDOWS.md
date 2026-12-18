@@ -26,9 +26,13 @@ built or run on a Windows PC ([below](#qwen4-qwen38-flash-next-and-hy4-flash-on-
      https://docs.nvidia.com/cuda/cuda-installation-guide-microsoft-windows/index.html), 13.1 and every 12.x stop
      at VS 2022); with a CUDA 12.x toolkit, 2026 alone does not satisfy the installer's check;
      2022 can be installed alongside it.
-   - [LLVM](https://llvm.org/builds/) - `winget install -e --id LLVM.LLVM`: saguaro-qfn's C++ sources are compiled
-     by LLVM's **clang-cl** on Windows (MSVC's cl alone does not compile `engines/qfn`'s generate.cpp), while the
-     CUDA host code stays Visual Studio's cl. The setup finds clang-cl under `C:\Program Files\LLVM` or on PATH.
+   - **clang-cl** for the engines' C++ (D-021): every engine's C++ on Windows - `saguaro-qfn`, `saguaro-glm`,
+     `saguaro-ds4`, `saguaro-mm3` and the picture reader - is compiled by clang-cl (MSVC's cl alone does not
+     compile `engines/qfn`'s generate.cpp), while the CUDA host code stays Visual Studio's cl. The setup finds it
+     first in Visual Studio's **'C++ Clang tools for Windows'** component (the installer's *Modify > Individual
+     components* adds it), then under `C:\Program Files\LLVM`, then on PATH; with none of the three, install
+     [LLVM](https://llvm.org/builds/) - `winget install -e --id LLVM.LLVM` - or add the component, and run the
+     setup again.
    - **64-bit Python 3.10+**, for example `winget install -e --id Python.Python.3.12 --scope user`.
    - [Git for Windows](https://git-scm.com/download/win) to clone and update the repository, or download and extract
      its source zip instead.
@@ -42,9 +46,9 @@ built or run on a Windows PC ([below](#qwen4-qwen38-flash-next-and-hy4-flash-on-
    .\START-SAGUARO.bat --check
    ```
 
-   `--check` reports the GPUs, toolkit, compiler, RAM and page file without downloading the model or building the
-   engine. Saguaro finds Visual Studio's compiler environment and LLVM's clang-cl itself; a Developer Command
-   Prompt is not needed.
+    `--check` reports the GPUs, toolkit, compiler, RAM and page file without downloading the model or building the
+    engine. Saguaro finds Visual Studio's compiler environment and clang-cl itself (Visual Studio's 'C++ Clang
+    tools for Windows' component, LLVM under Program Files, or PATH); a Developer Command Prompt is not needed.
 3. Start the setup, putting the model on an NVMe SSD with enough [free space](SETUP.md#what-you-need) for the chosen model.
    Change the drive and folder to suit your PC:
 
