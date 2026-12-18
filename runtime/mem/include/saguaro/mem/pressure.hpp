@@ -5,8 +5,9 @@
 // process uses the MEM-7 table (one mechanism)"): this file is the SENSING and DECIDING half - the
 // foreign-use samples and the asks; the Broker (broker.hpp) is the GIVING half, and the serve loop
 // carries the asks from one to the other. The pressure thread NEVER touches the device: it samples
-// through the injected readers below (the runtime's are card-use queries and /proc reads; the CPU
-// test's are fakes), decides, and POSTS a PressureRequest to the serve loop's queue - the give runs
+// through the injected readers below (the runtime's are card-use queries, /proc reads and, on the
+// Mac, macOS's pressure level - MU-3, mac_pressure.hpp; the CPU test's are fakes), decides, and
+// POSTS a PressureRequest to the serve loop's queue - the give runs
 // on the serve thread at a quiet point, through Broker::external_pressure (ranks 1..7, never a
 // refusal), and the regrow (K/V first, then experts, D-008) through Broker::regrow when the memory
 // is back.
@@ -56,6 +57,7 @@
 // gpu::fake foreign process - no /proc, no card), and the thread is a 1 Hz wrapper over beat().
 #pragma once
 
+#include "saguaro/mem/mac_pressure.hpp"
 #include "saguaro/mem/types.hpp"
 
 #include <algorithm>
@@ -254,16 +256,25 @@ public:
         uint64_t host_step_bytes = 256ull << 20;
         double host_clear_after_s = 30.0;    // the calm that takes the host back (bl31's kCalmStageSeconds)
         double interval_s = 1.0;             // the beat (the 1 Hz monitor's pattern)
+        // The Mac's pressure settings (MU-3, MEM-14): the Metal tree's pressure_step settings
+        // (arena_budget.h's kPressureStep / kPressureHold / the 2 s same-level window), which
+        // became this config (DESIGN-metal-unify 4). The measured reason the hysteresis exists
+        // (M2 Max: timer-only grow-back produced warn storms, window.cpp:3347-3351) stays in
+        // mac_pressure.hpp's mac_pressure_step comment.
+        MacPressureConfig mac;
     };
 
     // The injected samplers - the monitor never touches the device itself (the plan's rule): the
     // runtime's device sampler is a card-use QUERY (cudaMemGetInfo's total-free and the Ledger's
-    // device view); the host sampler is /proc reads and the engine's MemAvailable reader; the CPU
+    // device view); the host sampler is /proc reads and the engine's MemAvailable reader; the
+    // Mac's is the memory guard's available plus macOS's pressure level (MU-3: the thin adapter
+    // runtime/mem/platform/mac/mac_pressure.cpp - the Apple API calls live ONLY there); the CPU
     // test's are fakes (gpu::fake's foreign process is the game-pressure case).
     struct Samplers {
         std::function<DeviceUseFigures(int)> device;    // per card; null: that card is not sampled
         std::function<uint64_t(int)> card_total;        // per card; null: the card's total is unknown (no device ask)
         std::function<HostUseFigures()> host;           // null: host sampling off
+        std::function<MacUseFigures()> mac;             // null: Mac sampling off (MU-3)
     };
 
     PressureMonitor(Config cfg, Samplers samplers, std::function<void(const PressureRequest&)> post)
@@ -306,9 +317,13 @@ public:
     // nothing whatever the samplers say, so the dedicated silence is an invariant of beat(), not only
     // of the thread that never runs (REVIEW N2: the dedicated test's "beat posts nothing" then pins
     // the mode, not a vacuous sampler).
-    void beat() {
+    void beat() { beat_at(std::chrono::steady_clock::now()); }
+
+    // The beat at an injected time - the CPU test's clock (the recorded Mac-like sequences run the
+    // 10 s hold and the 2 s same-level window without waiting for them); the thread's beat() is
+    // this at steady_clock::now().
+    void beat_at(const std::chrono::steady_clock::time_point& now) {
         if (!cfg_.shared_mode) return;
-        const auto now = std::chrono::steady_clock::now();
         for (int dev = 0; dev < cfg_.devices; ++dev) {
             if (!samplers_.device) break;
             const DeviceUseFigures f = samplers_.device(dev);
@@ -316,6 +331,7 @@ public:
             beat_device(dev, f, total, now);
         }
         if (samplers_.host) beat_host(samplers_.host(), now);
+        if (samplers_.mac) beat_mac(samplers_.mac(), now);
     }
 
     // ---- the state the log and /metrics name --------------------------------------------------------
@@ -341,6 +357,9 @@ public:
         if (!host_pressed_ || host_since_.time_since_epoch().count() == 0) return 0.0;
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - host_since_).count();
     }
+    // The Mac's press state (MU-3): pressed while bytes have been given back and the CLEAR has not
+    // posted (the log and /metrics name it like the device and host presses).
+    bool mac_pressed() const { return mac_pressed_; }
 
     // One structured log line per event, the house logger's shape (MEM-7's one-line-per-give rule's
     // sibling): the test swaps the sink to capture.
@@ -444,6 +463,58 @@ private:
         return b;
     }
 
+    // The Mac beat (MU-3, MEM-14): macOS's pressure level is the foreign-pressure signal on unified
+    // memory (a game starting IS a warn/critical - there is no second process's card use to read).
+    // The state is window.cpp's pressure_tick's, restated (W:3352-3380, the code this replaces on
+    // the Mac): was / since (the level last acted on and the time of that action or the return to
+    // normal), the warn floor (the share when warn first came) and pct_gave (the share at the last
+    // give - the counted rule's figure). `given` is what the monitor has POSTED since the last
+    // CLEAR (its own decision figure; the serve loop's actual give runs through
+    // Broker::external_pressure(Where::unified, 0, want) at a quiet point). The CLEAR (want 0) is
+    // the regrow: Broker::regrow() - K/V first, then experts (D-008) - and the regrow's bound
+    // (mac_regrow_fits against the planner's cap) is the offer side's, like today's grow_back's
+    // fits lambda (W:3368-3370).
+    void beat_mac(const MacUseFigures& f, const std::chrono::steady_clock::time_point& now) {
+        if (!f.valid) return;   // unknown is neither pressure nor clear: the state stands
+        const double since_ms = std::chrono::duration<double, std::milli>(now - mac_t_).count();
+        if (f.level == 0 && mac_was_ != 0) {
+            mac_was_ = 0;
+            mac_t_ = now;   // back to normal: the regrow's wait starts now
+        }
+        if (f.level > 0 && mac_was_ == 0 && f.pct >= 0) mac_floor_ = f.pct;
+        const MacPressureStep st = mac_pressure_step(f.level, mac_was_, since_ms, f.pool_used, mac_given_,
+                                                      static_cast<double>(f.phys), f.pct, mac_pct_, mac_floor_,
+                                                      cfg_.mac);
+        if (st.give > 0) {
+            mac_given_ += st.give;
+            mac_pct_ = f.pct;
+            mac_was_ = f.level;
+            mac_t_ = now;
+            if (!mac_pressed_) {
+                mac_pressed_ = true;
+                mac_since_ = now;
+                log("mem.pressure_mac_enter{level=" + std::string(f.level == 2 ? "critical" : "warn") +
+                    ",pct=" + (f.pct >= 0 ? std::to_string(static_cast<long long>(f.pct)) : std::string("unknown")) +
+                    ",footprint=" + std::to_string(f.footprint) + ",wired_limit=" + std::to_string(f.wired_limit) +
+                    ",want=" + std::to_string(st.give) + "}");
+            }
+            log("mem.pressure_mac_give{level=" + std::string(f.level == 2 ? "critical" : "warn") +
+                ",bytes=" + std::to_string(st.give) + ",pool_used=" + std::to_string(f.pool_used) +
+                ",given_total=" + std::to_string(mac_given_) + "}");
+            if (post_) post_(PressureRequest{Where::unified, 0, static_cast<size_t>(st.give), false});
+            return;
+        }
+        if (st.grow > 0) {
+            log("mem.pressure_mac_clear{seconds=" +
+                fmt_secs(std::chrono::duration<double>(now - mac_since_).count()) + ",given=" +
+                std::to_string(mac_given_) + ",room=" + std::to_string(st.grow) + "}");
+            mac_t_ = now;   // the next look cfg_.mac.hold_ms later (window.cpp:3372's pattern)
+            mac_given_ = 0;
+            mac_pressed_ = false;
+            if (post_) post_(PressureRequest{Where::unified, 0, 0, false});   // the CLEAR: Broker::regrow()
+        }
+    }
+
     void log(std::string_view line) const {
         if (log_sink_) {
             log_sink_(line);
@@ -461,6 +532,15 @@ private:
     bool host_pressed_ = false;
     std::chrono::steady_clock::time_point host_since_{};
     std::chrono::steady_clock::time_point host_calm_since_{};
+    // The Mac's state (beat_mac's; the pressure_tick figures, W:236-239's press_was_ / press_t_ /
+    // press_pct_ / press_floor_ and the stream's given_bytes, restated as the monitor's own)
+    bool mac_pressed_ = false;
+    int mac_was_ = 0;
+    uint64_t mac_given_ = 0;
+    double mac_pct_ = -1;
+    double mac_floor_ = -1;
+    std::chrono::steady_clock::time_point mac_t_{};
+    std::chrono::steady_clock::time_point mac_since_{};
     std::thread thread_;
     std::atomic<bool> stop_flag_{false};
     std::mutex mu_;
