@@ -427,7 +427,7 @@ class UpdateOnAFakeInstall(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             for p in inst.patches([]):
                 stack.enter_context(p)
-            stack.enter_context(patch.object(SG, "say", side_effect=says.append))
+            stack.enter_context(patch.object(SG, "say", side_effect=lambda *a: says.append(" ".join(map(str, a)))))
             stack.enter_context(patch.object(SG, "ok", side_effect=oks.append))
             stack.enter_context(patch.object(SG, "warn", side_effect=warns.append))
             rc = SG.do_update(inst.args())
@@ -445,7 +445,7 @@ class UpdateOnAFakeInstall(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             for p in inst.patches([]):
                 stack.enter_context(p)
-            stack.enter_context(patch.object(SG, "say", side_effect=says2.append))
+            stack.enter_context(patch.object(SG, "say", side_effect=lambda *a: says2.append(" ".join(map(str, a)))))
             stack.enter_context(patch.object(SG, "ok", side_effect=oks2.append))
             stack.enter_context(patch.object(SG, "warn", side_effect=warns.append))
             rc = SG.do_update(inst.args())
@@ -628,9 +628,10 @@ class UpdateWithAnEngineInUse(unittest.TestCase):
     """(H: the stock update path on Windows - START-SAGUARO.bat --update: a running engine .exe cannot be
     replaced in place there, though it can be renamed, so --update moves the one from before aside
     (<exe>.update-running), builds the new engine at the config's path, and the running process keeps its file
-    until the supervisor restarts it.  Mocked: WIN on and the in-use probe - Linux cannot lock a file the way
-    Windows locks a running .exe; every file move, copy and rename is the real one.  The busy set names what a
-    process holds: the engine's file under its own name AND under the aside it was moved to.)"""
+    until the supervisor restarts it.  Mocked: WIN on, the in-use probe and find_clang_cl - Linux cannot lock a
+    file the way Windows locks a running .exe, and D-021 (every Windows target's C++ compiled by clang-cl) has no
+    LLVM to find in a simulated Windows install; every file move, copy and rename is the real one.  The busy set
+    names what a process holds: the engine's file under its own name AND under the aside it was moved to.)"""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -642,13 +643,17 @@ class UpdateWithAnEngineInUse(unittest.TestCase):
 
     def run_win(self, inst, busy, built, win=True, **over):
         """do_update with WIN pinned to `win` (always patched: the tools suite also runs on a Windows runner, where
-        the off case must still mean Linux semantics) and the probe answering from `busy`."""
+        the off case must still mean Linux semantics), the probe answering from `busy`, and find_clang_cl a
+        stand-in (D-021: every Windows target's compile names clang-cl; the path is only recorded in the
+        configure line - the fake build never runs it)."""
         import contextlib
         warns, oks = [], []
         with contextlib.ExitStack() as stack:
             for pth in inst.patches(built, **{k: v for k, v in over.items() if k in ("fail", "src")}):
                 stack.enter_context(pth)
             stack.enter_context(patch.object(SG, "WIN", win))
+            stack.enter_context(patch.object(SG, "find_clang_cl",
+                                             return_value=r"C:\Program Files\LLVM\bin\clang-cl.exe"))
             stack.enter_context(patch.object(SG, "file_in_use", side_effect=lambda q: str(q) in busy))
             stack.enter_context(patch.object(SG, "say"))
             stack.enter_context(patch.object(SG, "ok", side_effect=oks.append))
