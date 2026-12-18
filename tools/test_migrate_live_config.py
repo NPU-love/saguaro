@@ -15,6 +15,11 @@ configs"; ARCH 4's layer 4).
     keep-only migration does not change the config (changed() False);
   * the real table over the real live config (ref/saguaro-qwen4-35b-a3b-ud-q4_k_xl.json, mangonel's):
     exactly one drop - SAGUARO_MMQ_DIRECT=1, the sm_75 row's own value - and 49 keeps;
+  * the five checked-in fixtures (tests/fixtures/live_configs/, the plan's item 3: mangonel's Qwen4 1M
+    x16 - the real config verbatim - mortar's HIP Qwen4, mortar's GLM with Turbo on, Paul's 2x512K, the
+    Mac's Metal UD-Q4_K_XL): the migration over each input gives exactly the checked-in .migrated.json
+    and the checked-in .report.txt, the migrated configs validate against the settings schema, and the
+    fates per fixture are the ones its provenance (the folder's README.md) reasons to;
   * the CLI: the dry run prints the fates and the diff and writes nothing; --write rewrites, keeps
     <config>.bak-<date>-pre-live-config identical to the file before, verifies the rewrite, and a second
     run has nothing to do (idempotent).
@@ -225,6 +230,63 @@ class TheRealLiveConfig(unittest.TestCase):
                 self.assertEqual(new["env"][key], value)
         for section in ("exe", "args", "cwd", "tokenizer", "model_name", "gpu", "sampling"):
             self.assertEqual(new[section], cfg[section])
+
+
+FIXTURES = ROOT / "tests" / "fixtures" / "live_configs"
+# (name: the fates the fixture's provenance - the folder's README.md - reasons to: drops, keeps)
+FIXTURE_FATES = {
+    "mangonel-qwen4-1m-x16": (1, 49),      # the real config: MMQ_DIRECT=1 is the sm_75 row's own value
+    "mortar-qwen4-hip": (0, 9),            # base + GENERIC: no tuning row value among them
+    "mortar-glm-turbo": (0, 9),            # the HIP env + Turbo's 3 levers + the note: item 8's home is not here
+    "paul-qwen4-2x512k": (0, 11),          # base + GENERIC + PASCAL_ENV: the engine injects the sm_61 row
+    "mac-qwen4-metal": (0, 3),             # the Metal keys: no arch-default row for Metal
+}
+
+
+class Fixtures(unittest.TestCase):
+    """The plan's item 3: each production fixture migrated, with the expected output checked in."""
+
+    def test_every_fixture_migrates_to_its_checked_in_output_and_report(self):
+        import settings_schema as SS
+        schema = SS.load_schema()
+        for name in sorted(FIXTURE_FATES):
+            with self.subTest(name):
+                cfg = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+                expected = json.loads((FIXTURES / f"{name}.migrated.json").read_text(encoding="utf-8"))
+                report = (FIXTURES / f"{name}.report.txt").read_text(encoding="utf-8")
+                new, changes = MC.migrate(cfg)
+                self.assertEqual(new, expected)
+                self.assertEqual(MC.render_report(name, changes) + "\n", report)
+                self.assertEqual(SS.validate_config(new, schema), [])
+                drops = sum(1 for c in changes if c.action == "drop")
+                keeps = sum(1 for c in changes if c.action == "keep")
+                self.assertEqual((drops, keeps), FIXTURE_FATES[name], name)
+
+    def test_mangonels_fixture_is_the_real_config_and_loses_only_mmq_direct(self):
+        cfg = json.loads((FIXTURES / "mangonel-qwen4-1m-x16.json").read_text(encoding="utf-8"))
+        ref = json.loads(REF_CONFIG.read_text(encoding="utf-8"))
+        self.assertEqual(cfg, ref)                                    # (the copy, verbatim)
+        new, changes = MC.migrate(cfg)
+        dropped = [c.key for c in changes if c.action == "drop"]
+        self.assertEqual(dropped, ["SAGUARO_MMQ_DIRECT"])
+        self.assertNotIn("SAGUARO_MMQ_DIRECT", new["env"])
+        self.assertEqual(len(new["env"]), len(cfg["env"]) - 1)
+
+    def test_the_glm_turbo_fixture_changes_nothing_and_reports_the_note(self):
+        cfg = json.loads((FIXTURES / "mortar-glm-turbo.json").read_text(encoding="utf-8"))
+        new, changes = MC.migrate(cfg)
+        self.assertEqual(new, cfg)                                    # (nothing dropped or moved)
+        self.assertFalse(MC.changed(changes))
+        notes = [c for c in changes if c.key == "turbo"]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("item 8", notes[0].reason)
+        self.assertEqual(new["turbo"], cfg["turbo"])                  # (the button's undo record stands)
+
+    def test_the_fixtures_cover_the_plans_four_hosts(self):
+        # (the plan's item 3: mangonel's Qwen4 1M x16, mortar's HIP Qwen4 + GLM Turbo, Paul's 2x512K,
+        #  the Mac's Metal UD-Q4_K_XL - five files: mortar carries two configs)
+        names = sorted(p.stem for p in FIXTURES.glob("*.json") if not p.name.endswith(".migrated.json"))
+        self.assertEqual(names, sorted(FIXTURE_FATES))
 
 
 class TheCli(unittest.TestCase):
