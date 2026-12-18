@@ -20,9 +20,12 @@
 //                     dissolved between pick and boundary does not park, a later kHold clears the
 //                     pending pick, a grower that left the table drops it - the next on_wait
 //                     re-decides;
+//   * forget         - a paused conversation whose turn ends is forgotten for good: it never
+//                     counts a BRESUME (the serve side's rule);
 //   * and the pinned SCHED-9a shape: two equal-rank growers into a FORCED-style tight pool BOTH
-//     finish - the break pauses the newer, the older runs to its end, the paused one resumes at
-//     the front of its rank and finishes too (ARCH 5.4's termination argument, through the glue).
+//     finish - the break pauses the newer (its claim released with the pause, LIFE-8), the older
+//     runs to its end, the paused one is re-admitted at the resume (LIFE-9), resumes at the front
+//     of its rank and finishes too (ARCH 5.4's termination argument, through the glue).
 #include "pause_path.hpp"   // engines/qfn/src/program/pause_path.hpp - the mechanism under test
 #include "grow_path.hpp"    // engines/qfn/src/program/grow_path.hpp - the grow path it tails
 
@@ -378,9 +381,33 @@ static void test_boundary_revalidates_the_pick() {
           "revalidate-c: V stands");
 }
 
+// ---- int-p3d (L1): forget() on a PAUSED conversation - it leaves for good, never counts a BRESUME ---
+static void test_forget_a_paused_conversation() {
+    Harness h;
+    h.path.track(h.conv(0, 1, kDefaultRank, 10.0, {15}));
+    h.path.track(h.conv(3, 2, /*rank=*/2, 5.0, {1000}));
+    h.path.set_growth(1, true, true);
+    check(h.path.on_wait(1) == WaitAction::kPauseRequested && h.path.run_boundary(),
+          "forget: the victim pauses");
+    check(h.path.is_paused(2) && h.path.produced_of(2) == 0,
+          "forget: it is paused - the position mirror rides the record (Q18)");
+    // The turn ends while paused (BDONE/BRE - the serve side pops its record on the same lines;
+    // qfn_engine.py's rule): forget() drops it for good - the paused record, the table row and the
+    // grace stamp all go, and a pause that ends here never counts a BRESUME.
+    h.path.forget(2);
+    check(!h.path.is_paused(2) && h.path.paused().empty() && h.path.find(2) == nullptr,
+          "forget: the paused conversation leaves for good (record, table, grace)");
+    check(h.path.produced_of(2) == -1, "forget: the position mirror goes with it");
+    h.room_bytes = 1000;
+    check(!h.path.resume_next(), "forget: nothing to resume");
+    check(h.lines.size() == 1 && h.lines[0].rfind("BPAUSE 3 ", 0) == 0,
+          "forget: the pause's BPAUSE stands; no BRESUME for a conversation that ended paused");
+}
+
 // ---- the pinned SCHED-9a shape (CB2 G4): two equal-rank growers into a tight (FORCED-style) pool BOTH
-// finish - the break pauses the newer, the older runs to its end, the paused one resumes at the front
-// of its rank and finishes too (ARCH 5.4's termination argument, through the real glue). --------------
+// finish - the break pauses the newer (its claim released with the pause, LIFE-8), the older runs to
+// its end, the paused one is re-admitted at the resume (LIFE-9), resumes at the front of its rank and
+// finishes too (ARCH 5.4's termination argument, through the real glue). ----------------------------
 static void test_two_equal_rank_growers_both_finish() {
     // The memory: a tight pool (the FORCED shape - the guarantee does not cover both answers).
     // ClaimBook predicts (pool_cells 50); the Broker's free-bytes view is the authority.  A and B
@@ -409,6 +436,13 @@ static void test_two_equal_rank_growers_both_finish() {
     check(h.path.on_wait(1) == WaitAction::kPauseRequested, "both finish: the deadlock break fires");
     check(h.path.run_boundary(), "both finish: the break runs at the boundary");
     check(h.path.is_paused(2), "both finish: the newer grower (B) is the one paused");
+    // LIFE-8's pause-time claim release (int-p3d, L1): a PAUSED conversation's claim leaves with
+    // the row ("Release on IDLE or PAUSED", claims.hpp) - the engine's wiring does it with the
+    // pause; the test models it, so the both-finish shape is the real one and B does not hold a
+    // claim it is not running with.
+    claims.release(2);
+    check(!claims.admitted(2) && claims.charged_cells() == 15,
+          "both finish: LIFE-8 - B's claim left with the pause (only A's 15 cells stay charged)");
     free_now += 40;   // (the engine's ledger: B's window left VRAM - its bytes are back)
 
     // A grows: the claim wants 40 more bytes (to max_context 55), the broker has them -> backed.
@@ -429,6 +463,15 @@ static void test_two_equal_rank_growers_both_finish() {
     const std::vector<int> order = h.path.rank_order(kDefaultRank);
     check(order.size() == 1 && order[0] == 2, "both finish: B is at the front of its rank (LIFE-9)");
 
+    // LIFE-9's re-admission (int-p3d, L1): B comes back through the admission a saved conversation
+    // takes - the claim re-books (charged once, MEM-6: a re-admit replaces, never doubles) and the
+    // broker backs the admission's target; the engine's wiring does it with the restore, the test
+    // models it so B resumes WITH a claim, as the real resume shape is.
+    check(glue.admit(2, 10, 5, 55, {{saguaro::mem::Where::device, 0, 15}}) == GrowDecision::kBacked,
+          "both finish: LIFE-9 - B re-admitted at the resume (the claim re-books, the target backs)");
+    check(claims.admitted(2) && claims.charged_cells() == 15,
+          "both finish: B's claim is back in the book (15 cells, charged once)");
+
     // B grows and finishes too: BOTH FINISHED (SCHED-9a's pinned property, D-030).
     check(glue.grow(2, /*pos=*/15, saguaro::mem::Where::device, 0) == GrowDecision::kBacked,
           "both finish: B's growth is served after the resume");
@@ -446,6 +489,7 @@ int main() {
     test_room_gate();
     test_park_refused_keeps_slot();
     test_boundary_revalidates_the_pick();
+    test_forget_a_paused_conversation();
     test_two_equal_rank_growers_both_finish();
     std::printf("pause_path_test: %d checks passed\n", checks);
     return 0;
