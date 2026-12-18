@@ -18332,8 +18332,11 @@ vs.d_skip_usage = gs.d_skip_usage;
             const double s = v != nullptr ? std::atof(v) : 0.0;
             return s > 0.0 ? s : 0.0;
         }();
-        bool gw_press = false;   // (eidle_tick reads it: the table gave all it can - kept slots park sooner,
-                                 // their slot VRAM going to the budget where the next round gives it too)
+        // The press flags are the PER-CARD state ORed over the cards (REVIEW M1/N4): pressure is per-card, so
+        // one card's clear resets that card's press and only the OR drops the bars - a second card still
+        // exhausted keeps them down.  foreign_pressure_step owns both and recomputes them (fp_recompute).
+        bool gw_press = false;   // (eidle_tick reads it: some card's table gave all it can - kept slots park
+                                 // sooner, their slot VRAM going to the budget where the next round gives it too)
         // The Broker group: ONE per card (ExpertVramEvictable answers on the Where, not the dev, so each card's
         // evictable stands in its own broker and a card's ask never reaches another card's cache), the free-bytes
         // source the card's real free figure (the Broker's regrow room), and the card's expert cache (MEM-7 rank
@@ -18392,12 +18395,27 @@ vs.d_skip_usage = gs.d_skip_usage;
         // itself - the samplers below are queries: cudaMemGetInfo, the Ledger's views, /proc reads).
         std::mutex fp_mu;
         std::deque<saguaro::mem::PressureRequest> fp_q;
-        std::atomic<bool> fp_active{false};        // a card's table is exhausted: decode waits (slot_grow_or_end), never ends
+        // REVIEW M1/N4: the press state is PER-CARD (the qe4 code this replaced recomputed its flag every
+        // round; one global flag that nothing resets degraded the engine for its whole life after one
+        // exhaustion, and one card's clear misattributed another card's pause).  `pressed` stands while the
+        // card's table gave all it can (the game wins there); the clear resets it; fp_active / gw_press are
+        // the OR over the cards (slot_grow_or_end and eidle_tick read the ORs, never a single card's).
+        struct FpDevState {
+            bool pressed = false;
+            uint64_t paused_bytes = 0;   // bytes wanted and not given on this card (the pause's size, for /metrics)
+            Clock::time_point since{};   // this card's pause start (the resume line's seconds)
+        };
+        std::vector<FpDevState> fp_dev(gv_parts);
+        std::atomic<bool> fp_active{false};        // fp_dev ORed over cards: decode waits (slot_grow_or_end), never ends
         std::atomic<bool> fp_host_active{false};   // the host give order is running (item A)
-        std::atomic<uint64_t> fp_paused_bytes{0};  // bytes wanted and not given (the pause's size, for /metrics)
         std::atomic<uint64_t> fp_host_want{0};     // the host's standing want (the pause's size, for /metrics)
-        Clock::time_point fp_pause_since{};        // the device pause's start (the resume line's seconds)
         Clock::time_point fp_host_since{};         // the host pause's start
+        auto fp_recompute = [&] {                  // the per-card state ORed into the two flags the loop reads
+            bool any = false;
+            for (const FpDevState& s : fp_dev) any = any || s.pressed;
+            fp_active.store(any, std::memory_order_relaxed);
+            gw_press = any;
+        };
         saguaro::mem::PressureMonitor::Config fpc;
         fpc.shared_mode = fp_shared;
         fpc.devices = (int) gv_parts;
@@ -18562,7 +18580,11 @@ vs.d_skip_usage = gs.d_skip_usage;
         // wait (BWAIT game - SCHED-11; BPAUSE cause game arrives with p3-pause-engine's call), and fp_active
         // makes a growing slot's failed allocation WAIT (slot_grow_or_end), never end the answer (the plan's
         // item 3; MEM-9 / D-038).  A clear (want == 0): the card is ours again - Broker::regrow(): K/V first,
-        // then experts (D-008) - and the pause's seconds are said (MEM-9: cause, bytes and length in the logs).
+        // then experts (D-008) - the card's press resets with it (REVIEW M1: the qe4 code recomputed it every
+        // round; a flag nothing resets keeps the elastic bar down for the process's life) - and the pause's
+        // seconds are said (MEM-9: cause, bytes and length in the logs).  Asks queued BEFORE a clear are
+        // stale (REVIEW N3): the clear's regrow takes their bytes straight back, so the drain runs the batch
+        // from its first clear and drops the asks before it (the table would give, then give back: churn).
         auto foreign_pressure_step = [&](size_t k) {
             if (k >= pbrokers.size()) return;
             std::vector<saguaro::mem::PressureRequest> reqs;
@@ -18578,10 +18600,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
             }
             if (reqs.empty()) return;
+            size_t run_from = 0;
+            for (size_t i = 0; i < reqs.size(); ++i)
+                if (reqs[i].want == 0) { run_from = i; break; }   // (N3: the asks before the first clear are stale)
             const strata::core::OnDevice on(eslot_dev(k));
             size_t short_by = 0;
             bool cleared = false;
-            for (const auto& r : reqs) {
+            for (size_t i = run_from; i < reqs.size(); ++i) {
+                const saguaro::mem::PressureRequest& r = reqs[i];
                 if (r.want == 0) {
                     cleared = true;
                     continue;
@@ -18591,20 +18617,25 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             if (cleared) {
                 pbrokers[k]->regrow();   // (K/V first, then experts - D-008; the card's cache maps its holes back)
-                if (fp_active.exchange(false)) {
-                    const double paused_s = std::chrono::duration<double>(Clock::now() - fp_pause_since).count();
+                if (fp_dev[k].pressed) {   // (M1: THIS card's press stands no more - the reset the qe4 code did every round)
+                    fp_dev[k].pressed = false;
+                    fp_recompute();        // (N4: the ORs follow the cards - another card's press keeps them up)
+                    const double paused_s = std::chrono::duration<double>(Clock::now() - fp_dev[k].since).count();
                     std::fprintf(stderr, "saguaro serve: sched.resume{cause=game,paused_ms=%.0f,note=the card is ours "
                                          "again: the regrow is K/V first, then experts}\n",
                                  paused_s * 1000.0);
-                    strata::platform::protocol_printf("INFO foreign_pressure=0 fp_paused_bytes=%llu\n",
-                                                      (unsigned long long) fp_paused_bytes.exchange(0));
+                    strata::platform::protocol_printf("INFO foreign_pressure=%d fp_paused_bytes=%llu\n",
+                                                      fp_active.load(std::memory_order_relaxed) ? 1 : 0,
+                                                      (unsigned long long) fp_dev[k].paused_bytes);
+                    fp_dev[k].paused_bytes = 0;
                 }
             }
             if (short_by == 0) return;
             // the table gave all it can on this card: the game wins (MEM-9)
-            gw_press = true;
-            if (!fp_active.exchange(true)) fp_pause_since = Clock::now();
-            fp_paused_bytes.fetch_add(short_by);
+            if (!fp_dev[k].pressed) fp_dev[k].since = Clock::now();
+            fp_dev[k].pressed = true;
+            fp_dev[k].paused_bytes += short_by;
+            fp_recompute();
             for (size_t b = 0; b < bs.size(); ++b)
                 if (bs[b].active)
                     strata::platform::protocol_printf("BWAIT %zu %s\n", b, saguaro::mem::kWaitReasonGame);
@@ -18612,6 +18643,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                                  "all it can: the conversations wait (BWAIT game) and decode waits too (fp_active)}\n",
                          eslot_dev(k), short_by);
             std::fflush(stderr);
+            // REVIEW M2: /metrics carries the pause WHILE it stands - the INFO keys are the engine section's
+            // carriers (serve/server.py folds engine.info in): foreign_pressure=1 from the first exhausted
+            // settle, with the card's accumulated bytes and the standing seconds refreshed each settle until
+            // the clear's foreign_pressure line (the resume's fp_paused_bytes then says the pause's size).
+            const double press_s = std::chrono::duration<double>(Clock::now() - fp_dev[k].since).count();
+            strata::platform::protocol_printf("INFO foreign_pressure=1 fp_paused_bytes=%llu fp_pause_s=%.1f\n",
+                                              (unsigned long long) fp_dev[k].paused_bytes, press_s);
         };
         // VLEND / VRECLAIM pending work (PLAN-qfn-vision-lend review 1): the commands only set this state and go back
         // to the command loop; every settle of card 0 (and the idle tick) runs one step toward it on a quiet CUDA0,
@@ -24351,7 +24389,15 @@ vs.d_skip_usage = gs.d_skip_usage;
                     }
                 }
             }
-            for (const auto& r : reqs) {
+            if (reqs.empty()) return;
+            // REVIEW N3 (the device drain's rule, same shape): asks queued BEFORE the clear are stale - the
+            // take-back below reverses what they gave, so running them first is churn; the drain runs the
+            // batch from its first clear.
+            size_t run_from = 0;
+            for (size_t i = 0; i < reqs.size(); ++i)
+                if (reqs[i].want == 0) { run_from = i; break; }
+            for (size_t i = run_from; i < reqs.size(); ++i) {
+                const saguaro::mem::PressureRequest& r = reqs[i];
                 if (r.want == 0) {
                     // the pressure ended: the take-back (the plan's "Take back when the pressure ends")
                     hbroker->regrow();                       // (1) reversed: the tier grows back, rate-limited
