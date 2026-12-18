@@ -58,6 +58,14 @@ stayed, above); the code splits by what is family-specific:
   file, checked by name count). No dead code otherwise: the AST/word-count pass over the moved names found
   no other orphan.
 
+The two pattern citations above - part B's lazy `from serve.server import PRIORITY_NAMES` and part A's
+`from serve.vision.elastic import VisionLifecycle` - name files on the parallel parts A/B branches: this
+branch forked at int-p5b before A/B merged, so they were not in this tree and the review flagged them
+unverifiable here (N3).  They resolve in the integrated tree, int-p11b merging parts A + B + C together:
+serve/auth.py:64 carries the lazy PRIORITY_NAMES read - the same `# (it stays serve/server.py's; lazy: it
+imports this module)` shape count_tokens' ENGINE_VISION read uses at serve/families/__init__.py:91 - and
+serve/vision/elastic.py:12 carries VisionLifecycle, so both citations check out on the merged tree.
+
 Verbatim check (the move-only proof): each of the nine bodies extracted from the base
 (340182bf92:serve/server.py, the commit before the first move) and diffed against the new module -
 byte-identical apart from `def <name>(self,` -> `def <fn>(svc,`, `self.` -> `svc.`, and count_tokens' one
