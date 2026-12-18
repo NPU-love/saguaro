@@ -535,11 +535,27 @@ inline std::string json_escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
     for (char c : s) {
+        const auto u = static_cast<unsigned char>(c);
         if (c == '"' || c == '\\') {
             out.push_back('\\');
             out.push_back(c);
-        } else if (c == '\n') {
-            out += "\\n";
+        } else if (u < 0x20) {
+            // every JSON control character, not just \n: a --size ID can carry any byte, and a raw
+            // control character writes JSON python's json.load rejects while the bench exits 0 (O12).
+            switch (c) {
+                case '\b': out += "\\b"; break;
+                case '\f': out += "\\f"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                default: {
+                    static const char* hex = "0123456789abcdef";
+                    out += "\\u00";
+                    out.push_back(hex[(u >> 4) & 0xF]);
+                    out.push_back(hex[u & 0xF]);
+                    break;
+                }
+            }
         } else {
             out.push_back(c);
         }

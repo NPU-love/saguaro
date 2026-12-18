@@ -260,6 +260,11 @@ void test_json() {
     // the escape: a quote in a note / name survives the round trip
     CHECK(json_escape("a\"b\\c\nd") == "a\\\"b\\\\c\\nd");
     CHECK(json_escape("") == "");
+    // every control character < 0x20 is escaped, not just \n (O12): the named five plus \u00XX for the
+    // rest, so a --size ID carrying a raw control character still writes JSON python accepts
+    CHECK(json_escape("a\rb\t\bd\fc") == "a\\rb\\t\\bd\\fc");
+    CHECK(json_escape(std::string("a\0b", 3)) == "a\\u0000b");
+    CHECK(json_escape("\x01\x1f\x7f") == "\\u0001\\u001f\x7f");   // 0x7f is not a JSON control char: left raw
     // the row serializer escapes every string field, not just the note (a --size ID with a quote or a
     // backslash is command-line-controlled: REVIEW-RESULT F3) and a long ID is not truncated
     BenchResult tr;
@@ -288,6 +293,13 @@ void test_json() {
     tr.rows.push_back(long_w);
     const std::string lj = to_json(tr, Options());
     CHECK(lj.find("\"size\": \"" + std::string(2000, 'x') + "\"") != std::string::npos);
+    // the row path escapes control characters too (O12): a \r in the ID writes \r, not a raw byte
+    Row ctrl_w = w;
+    ctrl_w.size = std::string("a\rb", 3);
+    tr.rows.clear();
+    tr.rows.push_back(ctrl_w);
+    const std::string cj = to_json(tr, Options());
+    CHECK(cj.find("\"size\": \"a\\rb\"") != std::string::npos);
 }
 
 void test_cpu_build_refusal() {
