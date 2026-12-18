@@ -2328,6 +2328,20 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(host_arena_test PRIVATE maya_gpu_fake maya_warnings)
   add_test(NAME host_arena_test COMMAND host_arena_test)
   set_tests_properties(host_arena_test PROPERTIES TIMEOUT 120)
+  # p3-foreign-pressure step 4 (PLAN-migration P3 item 11; MEM-9, MEM-11, SCHED-11; D-008, D-038): the
+  # pressure path's CPU test on gpu::fake - the fake foreign process (grab_vram / release_vram) is the
+  # game-pressure case the plan names.  The pure decisions (the foreign figure, qe4's shrink restated on
+  # the card-use figure, the answered rule, the host bars with the pinned bytes counted, item A's
+  # compiled host give order), the monitor posting a PressureRequest off the fake card and the serve
+  # loop's drain running it through Broker::external_pressure (give order) / regrow (K/V first then
+  # experts), the exhaustion the "game" heartbeat reason names, nothing in dedicated mode, and item A
+  # step 3 (HostArena::set_pin_paused keeps NEW K/V host chunks pageable).  No GPU, no CUDA (the
+  # host_arena_test / gpu_fake_test pattern); the top `include` matches broker_test's.
+  add_executable(pressure_test runtime/mem/tests/pressure_test.cpp)
+  target_include_directories(pressure_test PRIVATE runtime/mem/include src/gpu/fake ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(pressure_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME pressure_test COMMAND pressure_test)
+  set_tests_properties(pressure_test PROPERTIES TIMEOUT 120)
   # The planner's CLI and table test.  The planner library itself (maya_mem_planner -
   # runtime/mem/include/saguaro/mem/planner.hpp, namespace saguaro::mem) is defined above, out of this guard,
   # per PLAN-int-14b step 3 / ref/P3-BREAKDOWN.md Q3: the planner moved out of src/mem and is no longer

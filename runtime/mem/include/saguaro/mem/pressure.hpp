@@ -109,16 +109,20 @@ inline uint64_t foreign_device_bytes(const DeviceUseFigures& f) {
 // The bytes the table should give back on one card this round (MEM-9's "give back everything
 // evictable", in the bounded rounds QEngine proved on mortar: at most `step_bytes` a round, the
 // serve loop's quiet settles carrying the rest). The card keeps `reserve` bytes free - the engine's
-// own working slack (its VRAM floor, the driver's paging line) - and the ask is the shortfall past
-// it, but ONLY while a foreign process is on the card: our own use growing into the reserve is the
-// planner's business, not the give-way's. 0 when the card is ours (no foreign bytes) or the reserve
-// stands.
+// own working slack (its VRAM floor, the driver's paging line; generate.cpp sets it to the qe4
+// trigger, SAGUARO_VRAM_GIVEWAY_MIB) - and the ask is how far a foreign process has taken the free
+// bytes UNDER that reserve (reserve - free), capped by the step, but ONLY while a foreign process is
+// on the card: our own use growing into the reserve is the planner's business, not the give-way's.
+// 0 when the card is ours (no foreign bytes) or the reserve stands (free at or above the reserve).
+// This is qe4's vram_giveway::shrink_ask restated on the card-use figure (free = total - card_used);
+// the give-way tops the card back up toward the reserve, the game winning the bytes it took.
 inline uint64_t device_pressure_want(const DeviceUseFigures& f, uint64_t card_total, uint64_t reserve,
                                      uint64_t step_bytes) {
     if (!f.valid || card_total == 0) return 0;
-    if (foreign_device_bytes(f) == 0) return 0;
-    if (f.card_used + reserve >= card_total) return 0;   // the reserve stands (f.card_used <= card_total - reserve)
-    const uint64_t shortfall = card_total - reserve - f.card_used;
+    if (foreign_device_bytes(f) == 0) return 0;   // the card is ours: the planner's business, not the give-way's
+    const uint64_t free_bytes = card_total > f.card_used ? card_total - f.card_used : 0;
+    if (free_bytes >= reserve) return 0;          // the reserve stands: free is at or above the card's free reserve
+    const uint64_t shortfall = reserve - free_bytes;   // how far under the reserve the foreign process has taken it
     return step_bytes > 0 ? std::min(step_bytes, shortfall) : shortfall;
 }
 
