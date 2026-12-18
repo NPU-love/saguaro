@@ -40,8 +40,6 @@ namespace {
 
 constexpr int THREADS = 256;
 constexpr int WARPS = THREADS / 32;
-bool fp32_activations = false;
-bool native_mmvf = false;
 
 /// The bf16 conversions live in `strata/kernels/bf16_bits.hpp`, and this file used to carry its own copies.
 /// Two files with a private copy of a conversion whose failure mode is silent wrong bits is one too many -
@@ -346,50 +344,6 @@ __global__ void gr_write_kernel(const float* __restrict__ R, const float* __rest
 
 }  // namespace
 
-void gr_set_fp32_activations(bool enabled) { fp32_activations = enabled; }
-void gr_set_native_mmvf(bool enabled) { native_mmvf = enabled; }
-bool gr_native_mmvf_enabled() { return native_mmvf; }
-
-size_t gr_workspace_init(const GrShapes& s, void* base, GrWorkspace& out) {
-    const size_t hc_dim = (size_t) s.hc * (size_t) s.n_embd;
-    // ONE table, indexed by the same `k` that assigns the pointers below.  The first version of this function
-    // sized three locals named `xn`, `xq`, `lq` in a DIFFERENT order from the pointer assignments - `xq` got
-    // hc_lr*2 while `lq` got hc_dim*4 - so for the real geometry xq was given 640 bytes where it needed
-    // 20,480 and every region overlapped its neighbour.
-    //
-    // What that looked like is worth recording: `inject` came out ~20% wrong, and rewriting its reduction
-    // from block-wide to warp-wide produced BYTE-IDENTICAL wrong answers.  Two different reductions agreeing
-    // exactly is not a coincidence to investigate - it means the reduction is not where the bug is, and the
-    // inputs are.  Chasing the reduction instead cost most of a round.
-    const size_t sz[5] = {
-        hc_dim * sizeof(float),                // 0: xn
-        hc_dim * sizeof(uint16_t),             // 1: xq
-        (size_t) s.hc_lr * sizeof(uint16_t),   // 2: lq
-        hc_dim * sizeof(float),                // 3: gated
-        (size_t) s.hc_lr * sizeof(float),        // 4: lo (FP32 activation experiment)
-    };
-    size_t al[5], bytes = 0;
-    for (int k = 0; k < 5; ++k) {
-        al[k] = (sz[k] + 15) & ~(size_t) 15;
-        bytes += al[k];
-    }
-    out.bytes = bytes;
-    if (base != nullptr) {
-        unsigned char* p = (unsigned char*) base;
-        void* ptr[5];
-        for (int k = 0; k < 5; ++k) {
-            ptr[k] = p;
-            p += al[k];
-        }
-        out.xn = (float*) ptr[0];
-        out.xq = (uint16_t*) ptr[1];
-        out.lq = (uint16_t*) ptr[2];
-        out.gated = (float*) ptr[3];
-        out.lo = (float*) ptr[4];
-    }
-    return bytes;
-}
-
 void gr_read(const float* R, const float* w_norm, const uint16_t* w_down, const uint16_t* w_up,
              const uint16_t* w_inject, float eps, const GrShapes& s, const GrWorkspace& ws, float* mixed,
              float* inject, void* stream) {
@@ -408,8 +362,8 @@ void gr_read(const float* R, const float* w_norm, const uint16_t* w_down, const 
     cudaStream_t st = (cudaStream_t) stream;
 
     // One setting selects every projection in this call. Captured graphs retain these kernel variants.
-    const bool use_native = native_mmvf;
-    const bool use_fp32 = fp32_activations || use_native;
+    const bool use_native = gr_native_mmvf_enabled();
+    const bool use_fp32 = gr_fp32_activations_enabled() || use_native;
     const bool fused_gm = hc <= 4;   // gr_gate_mean_kernel's shared array holds hc <= 4 streams
     if (use_native) {
         if ((hc_dim & 1) != 0 || (hc_lr & 1) != 0)
@@ -476,7 +430,7 @@ void gr_read_multi(const float* R, const float* w_norm, const uint16_t* w_down, 
                    float* xn_multi, float* lo_multi, float* gated_multi, float* mixed, float* inject,
                    int n_tok, void* stream) {
     if (n_tok <= 0 || s.n_embd <= 0 || s.hc <= 0 || s.hc_lr <= 0) return;
-    if (!no_multi_gr() && native_mmvf && n_tok > 1 && xn_multi != nullptr && lo_multi != nullptr && gated_multi != nullptr) {
+    if (!no_multi_gr() && gr_native_mmvf_enabled() && n_tok > 1 && xn_multi != nullptr && lo_multi != nullptr && gated_multi != nullptr) {
         const int n_embd = (int) s.n_embd, hc = (int) s.hc, hc_lr = (int) s.hc_lr;
         const int hc_dim = (int) (s.hc * s.n_embd);
         if ((hc_dim & 1) != 0 || (hc_lr & 1) != 0)
@@ -514,7 +468,7 @@ void gr_write(const float* R, const float* block_out, const float* inject, const
     if (s.n_embd <= 0 || s.hc <= 0) return;
     const long long n = (long long) s.hc * s.n_embd;
     const int blocks = (int) ((n + THREADS - 1) / THREADS);
-    if (native_mmvf)
+    if (gr_native_mmvf_enabled())
         native_gr_post(R, block_out, inject, R_out, (int) s.n_embd, (int) s.hc, stream);
     else
         gr_write_kernel<<<blocks, THREADS, (size_t) s.hc * sizeof(float), (cudaStream_t) stream>>>(
@@ -531,7 +485,7 @@ void gr_write(const float* R, const float* block_out, const float* inject, const
 void gr_write_multi(const float* R, const float* block_out, const float* inject, const GrShapes& s, float* R_out,
                     int n_tok, void* stream) {
     if (n_tok <= 0 || s.n_embd <= 0 || s.hc <= 0) return;
-    if (!no_multi_gr() && native_mmvf && n_tok > 1) {
+    if (!no_multi_gr() && gr_native_mmvf_enabled() && n_tok > 1) {
         native_gr_post_multi(R, block_out, inject, R_out, (int) s.n_embd, (int) s.hc, n_tok, stream);
         if (stream == nullptr) {
             const cudaError_t e = cudaDeviceSynchronize();

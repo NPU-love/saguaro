@@ -39,6 +39,8 @@ void gr_set_fp32_activations(bool enabled);
 void gr_set_native_mmvf(bool enabled);
 /// Whether gr_write currently uses the native write (native_gr_post).
 bool gr_native_mmvf_enabled();
+/// Whether gr_read currently selects FP32 activations (gr_set_fp32_activations).
+bool gr_fp32_activations_enabled();
 
 /// Geometry of the hyper-connection.  The real model: n_embd = 2560, hc = 4, hc_lr = 320.
 struct GrShapes {
