@@ -21,7 +21,12 @@ What is pinned, per PLAN item 2's four refusals and item 3's two asks:
   * --dry-run prints every check with its verdict and writes nothing;
   * the entry refuses the gate P0 has not landed (GM) with where it lands; G0-G4 are folded in under P1
     (test_gate_fold.py pins their inputs, pass rules and JSON) and refuse on their own missing inputs;
-  * the tree stamp placeholder's TODO names build-stamp-1310 (PLAN item 2's parenthetical).
+  * the tree stamp placeholder's TODO names build-stamp-1310 (PLAN item 2's parenthetical);
+  * PLAN-p2-mac-gate (PLAN-migration P2 item 10): the mac host entry - what it runs on Metal (the QFN Metal
+    engine, IQ3_XXS, the production config shape 2 x 512K at parallel 2), the handoff (the Mac runs it locally
+    and posts the result file; no ssh), every GATES row listed applies-or-N/A with its reason (N/A: G0's
+    eq-compare method is the CUDA build's, G2's row is E1/HIP's), a bar for every applying row, and run_gate
+    refusing an N/A row on mac with the entry's reason while the applying rows reach the GS checks.
 
     /opt/llm/saguaro/.venv/bin/python tools/gate/test_gate_run.py    (or python3; stdlib only)"""
 from __future__ import annotations
@@ -587,6 +592,89 @@ class GateTest(unittest.TestCase):
             else:
                 os.environ["SAGUARO_TEST_EXE"] = old
         self.assertEqual(G.resolve_build_dir({"exe": "saguaro-qfn"}, None), ROOT / "build")
+
+    # ---------------------------------------------------------------- PLAN-p2-mac-gate: the mac host entry
+    # (PLAN-migration P2 item 10: the Mac in the gate set for QFN from this phase.  The entry is data; these pin
+    # its shape, its handoff, its gate rows with reasons, its bars - and that run_gate enforces an N/A row.)
+    def test_mac_host_entry_what(self):
+        e = G.host_entry("mac")
+        self.assertIsNotNone(e)
+        self.assertEqual(e["vendor"], "apple")
+        what = e["what"]
+        self.assertEqual(what["engine"], "qfn")                    # the QFN Metal engine
+        self.assertEqual(what["engine_path"], "engines/qfn/metal")
+        self.assertEqual(what["exe"], "build-metal/qfn/saguaro-qfn")
+        self.assertEqual(what["backend"], "metal")
+        self.assertEqual(what["quant"], "UD-IQ3_XXS")              # IQ3_XXS, the plan's quant
+        cfg = what["config"]
+        self.assertEqual(cfg["max_context"], 524288)               # 512K
+        self.assertEqual(cfg["parallel"], 2)                       # parallel 2
+        self.assertEqual(cfg["guarantee"], "2 x 512K")             # the production config shape
+
+    def test_mac_handoff_is_local_with_no_ssh(self):
+        h = G.host_entry("mac")["handoff"]
+        self.assertFalse(h["ssh"])                                 # no ssh: the manager never reaches in
+        self.assertIn("locally", h["how"])                         # the Mac runs it locally
+        self.assertIn("posts the result file", h["how"])           # and posts the result file back
+        self.assertIn("gate-", h["result"])                        # the posted file is the run's result JSON
+        self.assertIn("mac", h["result"])
+
+    def test_mac_gates_every_row_listed_with_a_verdict_and_a_reason(self):
+        gates = G.host_entry("mac")["gates"]
+        self.assertEqual(set(gates), set(G.GATES))                 # nothing left unlisted
+        for name, row in gates.items():
+            self.assertIn(row[0], ("applies", "na"), name)
+            self.assertTrue(row[1].strip(), name)                  # every row carries its reason
+
+    def test_mac_na_rows_are_g0_and_g2_and_name_their_reasons(self):
+        gates = G.host_entry("mac")["gates"]
+        na = {n for n, (v, _r) in gates.items() if v == "na"}
+        self.assertEqual(na, {"G0", "G2"})
+        self.assertIn(".nv_fatbin", gates["G0"][1])                # G0's method is the CUDA build's
+        self.assertIn("cuobjdump", gates["G0"][1])
+        self.assertIn("E1", gates["G2"][1])                        # G2's row applies to E1 engines / HIP QFN
+        self.assertIn("parity", gates["G2"][1])                    # the Metal engine's own suite judges it
+
+    def test_mac_bars_for_every_applying_gate(self):
+        e = G.host_entry("mac")
+        for name, (verdict, _reason) in e["gates"].items():
+            if verdict == "applies":
+                self.assertIn(name, e["bars"], name)
+                self.assertTrue(e["bars"][name].strip(), name)
+
+    def test_mac_entry_consistent_with_the_vendor_and_card_tables(self):
+        e = G.host_entry("mac")
+        self.assertEqual(G.HOST_VENDORS["mac"], e["vendor"])
+        self.assertEqual(G.HOST_CARDS["mac"], 1)
+
+    def test_host_entry_of_an_unlisted_host_is_none(self):
+        self.assertIsNone(G.host_entry("somebox"))
+        self.assertIsNone(G.host_entry("mangonel"))                # the card boxes' facts live in the harness
+
+    def test_run_gate_refuses_an_na_row_on_the_entrys_host(self):
+        # G0 and G2 are N/A on the Mac per the entry: the refusal names the gate, the host and the reason - and
+        # carries the fix (the file's refusal convention)
+        for gate in ("G0", "G2"):
+            ok, lines = G.run_gate(gate, "mac", self.make_config())
+            self.assertFalse(ok, (gate, lines))
+            self.assertTrue(any(l.startswith(f"REFUSE [{gate}]") and "N/A" in l and "mac" in l for l in lines),
+                            (gate, lines))
+            self.assertTrue(any(l.startswith(f"REFUSE [{gate}]") and "fix:" in l for l in lines), (gate, lines))
+            self.assertIn("cuobjdump" if gate == "G0" else "E1", lines[0])
+
+    def test_run_gate_applies_rows_on_mac_reach_the_gs_checks(self):
+        # the host entry's refusal is its N/A rows only: GS on mac runs its checks - the clock check skips with
+        # its note (one Apple device, not a multi-card NVIDIA host) and the run passes on a clean build
+        self.write_build(marker=self.tree, stamp=self.tree)
+        self.status.write_text(f"CLAIM {G.claim_tag('mac')}: gate run 2026-12-16\n")
+        ok, lines = G.run_gate("GS", "mac", self.make_config(), out=WORK / "out-mac", build_dir=str(self.build),
+                               status_path=self.status, tree=self.tree)
+        self.assertTrue(ok, lines)
+        self.assertTrue(any(l.startswith("PASS: GS on mac") for l in lines))
+        self.assertTrue(any("not NVIDIA" in l for l in lines))     # the clock note, not a locked-clocks claim
+
+    def test_mac_ci_row_names_the_metal_build(self):
+        self.assertIn("macos.yml", G.host_entry("mac")["ci"])
 
 
 if __name__ == "__main__":

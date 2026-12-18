@@ -29,6 +29,14 @@ cards another run claims or whose clocks move under the measurement:
 P1 folds G0-G4 under this entry (PLAN-migration P1 item 14, ARCH 15.1): each gate is a module beside this one
 (tools/gate/g0.py ... g4.py) with its inputs, its pass rule (a pure function over recorded sample results) and
 its machine-readable result; the GS checks above run BEFORE any of them measures (ARCH 15.1's all-gates row).
+
+P2 (PLAN-p2-mac-gate, PLAN-migration P2 item 10: "the Mac in the gate set for QFN from this phase") adds the
+host table below: HOSTS carries the `mac` entry - what the Mac's gate run is (the QFN Metal engine, IQ3_XXS, the
+production config shape 2 x 512K at parallel 2), how the manager hands it to the Mac session (the Mac runs the
+entry locally and posts the result file back; no ssh - docs/RELEASE-CHECKS.md: "The Mac runs its own gate
+locally: unchanged"), which gate rows apply on Metal and which are N/A with the reason (run_gate refuses an N/A
+row on the host whose entry says so, naming the reason), and the pass bars.  DATA ONLY - nothing in the table
+runs; the card boxes' own facts stay where the card harness keeps them.
 The gate modules CALL the tools that measure today (p40_repeatability.py + its report, ds4_w4a8_kl.sh /
 p100_kl.py, maya_golden.bench_command over maya_bench's interleaved --compare, the card_tests behaviour scripts)
 - nothing is copied, nothing they measure changes.  GM's steps are tools/release_gate.py's until P0 item 3 wires
@@ -81,6 +89,109 @@ PENDING_WHY = {
 # would fall to the "host is unknown" note though its vendor is known - paul is the single P40 ("idle only").
 HOST_VENDORS = {"mangonel": "nvidia", "p40": "nvidia", "paul": "nvidia", "mortar": "amd", "mac": "apple"}
 HOST_CARDS = {"mangonel": 4, "p40": 1, "paul": 1, "mortar": 1, "mac": 1}
+
+# ------------------------------------------------------------------------------------------------ the host entries
+# The gate host table (PLAN-p2-mac-gate, PLAN-migration P2 item 10 + its hosts row: "the Mac (QFN Metal, gated
+# with QFN from P2, ARCH 17.1)"): what each host's gate run carries, as DATA - nothing here runs (the
+# bench/card-138/ports.py pattern: the strings are what the manager reads and what run_gate checks its refusals
+# against).  The card boxes' own facts (their claims, ports, production protocol) live where the card harness
+# keeps them (bench/card-138/ports.py's HOSTS, tools/release_gate.py, docs/RELEASE-CHECKS.md); this table is what
+# the ENTRY needs to hand a host its run - and from P2 the Mac is in QFN's gate set: the manager hands the gate
+# to the Mac session, the Mac runs it locally and posts the result file back (no ssh - the manager never reaches
+# into the Mac).  run_gate reads an entry's gates row and refuses a gate the entry says is N/A on that host, with
+# the entry's reason; the rest is for the manager and the Mac session to read.
+HOSTS = {
+    "mac": {
+        "vendor": "apple",
+        "box": "Apple M2 Max, 32 GB unified memory (Metal; the one Apple device is the box's single 'card')",
+        # what the Mac's gate run is: the QFN Metal engine on the production config shape this plan names
+        "what": {
+            "engine": "qfn",                        # QFN's Metal engine - the same saguaro-qfn the setup builds
+            "engine_path": "engines/qfn/metal",
+            "exe": "build-metal/qfn/saguaro-qfn",
+            "backend": "metal",
+            "model": "Qwen4-35B-A3B",
+            "quant": "UD-IQ3_XXS",                  # every expert resident on 32 GB; pictures on (vision-qfn +
+                                                    # mmproj); MTP drafting (--mtp, the model file's MTP block)
+            "config": {
+                "max_context": 524288,              # 512K per conversation
+                "parallel": 2,                      # the setup's default "answers at once" (docs/METAL.md)
+                "guarantee": "2 x 512K",            # the production shape: G = 2 conversations x 512K guaranteed
+                "note": "the shape this plan names (PLAN-p2-mac-gate).  DECISIONS-ken-p3 Q15 has the manager "
+                        "check the Mac's live config first (2 x 1M was asked 12-16), so the live config decides "
+                        "what a run names - the entry's shape is the plan's, not a measurement of the box",
+            },
+        },
+        # how the manager hands the gate to the Mac session: local run, result posted back, no ssh
+        "handoff": {
+            "ssh": False,
+            "how": "the manager hands the gate command and the config to the Mac session; the Mac runs "
+                   "tools/gate/run.py locally on its own box - the box's own card log (/tmp/gpu-status) carries "
+                   "the run's CLAIM line, as on every host - and posts the result file back to the manager",
+            "result": "the result JSON the run writes under --out (the entry's default scratch/gate): "
+                      "gate-<GATE>-mac-<config-sha256-16>.json - that file is what the Mac session posts; the "
+                      "manager reads it and never the box",
+        },
+        # which gate rows apply on Metal, and which are N/A with the reason (run_gate refuses an "na" row on
+        # this host, quoting the reason).  Every row of GATES carries a verdict; nothing is left unlisted.
+        "gates": {
+            "GS": ("applies", "every card gate, from P0 (PLAN's gates row, ARCH 15.1); on the Mac the clock-lock "
+                             "check skips with its note - one Apple device, not a multi-card NVIDIA host"),
+            "G0": ("na", "the eq-compare method names the CUDA build's sections (.text/.rodata/.nv_fatbin) and "
+                         "cuobjdump's kernel list (tools/gate/g0.py); a Metal build is Mach-O with MSL compiled "
+                         "at run time - it has neither; pure moves are gated with G0 on the CUDA host"),
+            "G1": ("applies", "the Mac is gated with QFN from P2 (PLAN's hosts row, ARCH 17.1): E0's rule - same "
+                              "binary + config + placement + batch shape -> identical tokens - is the engine's "
+                              "own and does not depend on the backend; the fixed prompt set runs on the Mac's "
+                              "production config (the picture prompt via vision-qfn, the batch shape at "
+                              "parallel 2), and from P2 the ledger's per-card table is equal too (the Metal "
+                              "backend lands under metal_compat, P2 item 1)"),
+            "G2": ("na", "the row applies to E1 engines, HIP QFN and any math change; QFN on Metal is none of "
+                         "those - the Metal engine is judged by its own parity suite "
+                         "(engines/qfn/metal/tests: expert_parity, prompt_parity, sample_parity, token_chain); a "
+                         "math change anywhere re-instates the row (its own clause)"),
+            "G3": ("applies", "anything that can move speed (PERF-1); the Mac's PERF-3 row is the M2 Max row "
+                              "(SPEC's PERF-3 table; docs/SPEEDS.md's M2 Max figures)"),
+            "G4": ("applies", "the behaviour steps run on the Mac's production config: save->restart->restore "
+                              "(the Mac's disk-save path for snapshots over a 16th of the RAM), exit within "
+                              "budget, 1M smoke (Qwen4's native 1M, elastic YaRN), pictures (vision-qfn), "
+                              "drafting (MTP), give-way to apps (the macOS memory-pressure path, "
+                              "SAGUARO_METAL_PRESSURE), ranks (from P5), Turbo per chat (from P6); "
+                              "mortar-pressure is the 9070 XT's step, not the Mac's"),
+            "GM": ("applies", "every phase (VER-4, PLAN's GM row): 200K + the configured max_context + restores "
+                              "+ two long at once (the production shape's parallel 2) + the impossible config "
+                              "rejected; the 1M conversation restores from the per-release saved file "
+                              "(<beta>/longctx-session-qfn, tools/qwen4/prepare_long_session.py built it once "
+                              "per release per host); reconcile from task_vm_info.phys_footprint - unified "
+                              "memory, never RSS + Metal (MEM-3)"),
+        },
+        # the pass bars of the rows that apply (the pure rules live in the gate modules; these are what they
+        # judge against on this host)
+        "bars": {
+            "GS": "every check passes: this tree's stamp, the clean-build marker, an ungated config, the claim, "
+                  "the clock note",
+            "G1": "every (arm, prompt) cell identical across its runs and the fixed prompt set covered "
+                  "(tools/gate/g1.py's rule); from P2 the ledger's per-card table equal",
+            "G3": "no arm slower than the baseline beyond same-build noise - PERF-1's ~3-5 %, read as 5 % "
+                  "(tools/gate/g3.py's tolerance); against the previous release on the same box, clean stamped "
+                  "builds only (PERF-8); reference row: docs/SPEEDS.md's M2 Max UD-IQ3_XXS figures (62.0 tok/s "
+                  "lone, 64.5 total two at once, 619/635 tok/s 2K/8K read - v1.3.2, re-measure clean)",
+            "G4": "every step's exit code 0 (tools/gate/g4.py's rule)",
+            "GM": "no refusal, no truncation, the impossible config rejected (VER-4); reconcile within 64 MiB "
+                  "per card and 256 MiB host - the gate FAILS above on the Mac (P2's exit: Linux and the Mac "
+                  "fail, only Windows warns)",
+        },
+        "ci": "the Metal build is in CI on every commit (.github/workflows/macos.yml: the qfn-metal job builds "
+              "and links engines/qfn/metal, the metal job runs maya-metal's tests) - not a Mac-session run",
+    },
+}
+
+
+def host_entry(host: str) -> dict | None:
+    """The gate host table's entry for `host`, or None when the table has none (the card boxes' facts live in
+    the card harness - bench/card-138/ports.py's HOSTS and docs/RELEASE-CHECKS.md).  run_gate reads an entry's
+    gates row to refuse a gate the entry says is N/A on that host; nothing else here runs."""
+    return HOSTS.get(host)
 
 
 # ------------------------------------------------------------------------------------------------ the tree stamp
@@ -425,6 +536,13 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
     mod = GATE_MODULES.get(gate)
     if mod is None and gate in PENDING_WHY:
         return False, [f"REFUSE: gate {gate} is not landed yet - {PENDING_WHY[gate]}"]
+    entry = host_entry(host)
+    if entry:
+        row = (entry.get("gates") or {}).get(gate)
+        if row and row[0] == "na":
+            return False, [f"REFUSE [{gate}]: the {host} host entry says {gate} is N/A on this host - {row[1]}; "
+                           f"fix: run {gate} on a host its row applies to (the {host} entry's 'gates' row names "
+                           f"where it runs)"]
     cfg = load_config(cfg_path)
     bdir = resolve_build_dir(cfg, build_dir)
     eng = engine or engine_of(cfg)
@@ -526,7 +644,8 @@ def main(argv: list) -> int:
                                              "under tools/gate/g0.py ... g4.py (GM until P0 item 3)")
     ap.add_argument("--gate", required=True, choices=GATES, help="the card gate to run")
     ap.add_argument("--host", required=True, help="the card box (mangonel, mortar, p40, mac, ...) - the claim "
-                    "tag and the clock-lock check's facts")
+                    "tag and the clock-lock check's facts; a host in the table above (HOSTS) also has its gate "
+                    "rows enforced - an N/A row refuses with the entry's reason")
     ap.add_argument("--config", required=True, help="the run config JSON (only read)")
     ap.add_argument("--engine", default=None, help="the engine's name (default: the config's family - the name "
                     "the build-dir marker/stamp files and the gate modules use)")
