@@ -152,8 +152,10 @@ edits are elsewhere in the function (step 0), so the moves' delegator edits do n
   two RemoteDisconnected errors were that one row).
 - **Commit B:** `serve.test_route_auth` **8 OK** (the pin, untouched by the move), `serve.test_dashboard`
   **102 OK** (the context-reload and dashboard routes), `serve.test_models` **70 OK** (the delete
-  path, `model_settings`, `finish_delete`); `err_lint` clean; layering one new warn-only edge
-  (`serve/admin.py:33 -> config_names`, the `serve/model_api.py:13` pattern — warn-only, exit 0);
+  path, `model_settings`, `finish_delete`); `err_lint` clean; layering warn-only, exit 0 — the
+  `serve/admin.py:33` config_names import (the `serve/model_api.py:13` pattern) lands in the
+  pre-existing `server -> tools` edge class; the lint counts edge classes, not per-file edges
+  (int-p11a fold, review nit N2);
   full serve suite — **Ran 2294, errors=2, skipped=24** (`scratch/serve-suite-admin.log`), the same
   two flakes, once-rerun **18 OK** + **24 OK**. Green.
 - **Commit C:** `serve.test_route_auth` **8 OK** (untouched), `serve.test_security` **6 OK** (the
@@ -166,7 +168,9 @@ edits are elsewhere in the function (step 0), so the moves' delegator edits do n
   either move (the moves change no test's imports or expectations — every test reaches the moved
   code through the Service methods / the routes, which keep their signatures and behaviour).
 - The lints the house runs on serve/ changes: `err_lint` clean on all three files after each commit;
-  `layering` warn-only with the one disclosed edge; `stdout_lint` scans C/C++ only (the moved
+  `layering` warn-only, exit 0, no new edge class (`serve/admin.py`'s config_names import lands in the
+  pre-existing `server -> tools` class — the lint counts classes, not per-file edges; int-p11a fold,
+  review nit N2); `stdout_lint` scans C/C++ only (the moved
   Python `print(..., flush=True)` calls are untouched and stay flushed).
 
 ## GPU work owed to the manager
