@@ -181,8 +181,8 @@ CLI flags.
 | `native_bf16.cu` (186) | inert CLI flags `--native-bf16` / `--native-bf16-extra` (generate.cpp:114-115,6037-6038 - parsed, never consumed) |
 | `s2_gemv_fast.cu` (153) | nothing |
 | `bf16_gemv.cu` (141) | bf16_gemv_parity.cpp; its only consumers (native_bf16, shared_expert) are dead |
-| `native_router.cu` (127) | nothing |
-| `native_rope.cu` (97) | nothing |
+| `native_router.cu` (127) | inert CLI flag `--native-router` (generate.cpp:124,6047 - parsed, never consumed) |
+| `native_rope.cu` (97) | inert CLI flag `--native-rope` (generate.cpp:122,396,6045 - parsed, never consumed; maps to this file) |
 | `s2_gemv_q8.cu` (96) | s2_gemv_q8_parity.cpp; only consumer (shared_expert) is dead |
 | `s2_gemv_quads.cu` (93) | nothing |
 | `rope.cu` (95) | rope_parity.cpp (GLM's RoPE lives inline in the family files, not here) |
@@ -192,7 +192,10 @@ CLI flags.
 
 Total: **15 files, 2998 lines** (4090 minus the 1092-line `exl3_legacy.cu`, reclassified to §3.3), plus their exclusive parity harnesses (bf16_gemv, dequant_s2,
 rope, s2_gemv, s2_gemv_q8, s_gemv, s_gemv_q8k, shared_expert), their `maya_kernels` CMake entries
-(CMakeLists.txt:705-741), and the four inert CLI flags. The flags are shipped surface: deleting them
+(CMakeLists.txt:705-741), and the six inert CLI flags (`--native-bf16`, `--native-bf16-extra`,
+`--native-moe-combine`, `--native-flash-attn-short`, `--native-rope`, `--native-router` - each parsed at
+generate.cpp:6037-6047 with its `o.*` field never read; the first revision of this table listed four and
+missed `--native-rope` and `--native-router`, review F3). The flags are shipped surface: deleting them
 is behaviorally neutral (they do nothing today) but must be recorded in docs + REPORT; if the
 manager prefers them kept as no-ops, the files stay and the deletion shrinks (§6). Before deleting,
 the implementer re-runs the usage grep (the s2 family in particular must not orphan the live
@@ -274,8 +277,9 @@ merge lands:
 
 **Deletes**: the §3.4 dead closure - 15 files / 2998 lines (`exl3_legacy.cu` is NOT in this list - it is live,
 §3.3), their 8 exclusive parity harnesses,
-their `maya_kernels` CMake entries (CMakeLists.txt:705-741), and the four inert CLI flags
-(`--native-bf16`, `--native-bf16-extra`, `--native-moe-combine`, `--native-flash-attn-short`;
+their `maya_kernels` CMake entries (CMakeLists.txt:705-741), and the six inert CLI flags
+(`--native-bf16`, `--native-bf16-extra`, `--native-moe-combine`, `--native-flash-attn-short`,
+`--native-rope`, `--native-router`;
 recorded in docs + REPORT as shipped-surface removals, behaviorally neutral).
 
 **Adds** (no launch-path change - the registry is inert until the port wires `pick()`):
