@@ -29,7 +29,7 @@ class VisionLifecycle:
         conversation decodes, the engine takes the VRAM command between requests).  If the cache cannot shrink (an
         engine that neither lends nor has --vram-elastic), the encoder starts anyway, as a resident one would."""
         from serve.server import LendTimeout
-        
+
         v = self.service.vision
         if not getattr(v, "elastic", False) or v.alive():
             return
