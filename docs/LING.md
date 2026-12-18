@@ -26,8 +26,8 @@ alesha-pro contributed (PR #1224).
 | AMD on Windows, Mac; several AMD GPUs; older AMD GPUs | not yet: the setup says so in one line and stops |
 
 On AMD the engine is the same program built with ROCm (HIP), as the other models' AMD engines are. Run on an RX 9070 XT
-(gfx1201, 16 GB: Maya-S at 32K read a 2K prompt at ~1800 tok/s and wrote 37.5 tok/s, CHANGELOG 1.2.8) and, by Maya's
-team, on a Gorgon Halo (Radeon 8065S, gfx1151, Ubuntu, ROCm 7.14); Radeon RX 7000 cards build the same engine but
+(gfx1201, 16 GB: Maya-S at 32K read a 2K prompt at ~1800 tok/s and wrote 37.5 tok/s, CHANGELOG 1.2.8) and, upstream,
+on a Gorgon Halo (Radeon 8065S, gfx1151, Ubuntu, ROCm 7.14); Radeon RX 7000 cards build the same engine but
 have not been run here yet. On an APU the GPU's share is the PC's memory less max(8 GB, 10%) for the system
 (and no more than Linux lets the GPU take: `ttm.pages_limit`, see [AMD_SAGUARO.md](AMD_SAGUARO.md)).
 
@@ -53,7 +53,7 @@ Any other GGUF of the model (one file, or a split set by its first shard):
 ./saguaro.sh --setup --model ling-3.2-air --model-dir <folder with the .gguf>
 ```
 
-A Maya size gets its own config (`saguaro-ling-3.2-air-maya-s.json`), a file of your own `saguaro-ling-3.2-air.json`
+A quant size gets its own config (`saguaro-ling-3.2-air-maya-s.json`), a file of your own `saguaro-ling-3.2-air.json`
 (configs from before 1.2.2, `maya-ling-*.json`, are still found).
 Running the setup again keeps what you set by hand in the config (engine flags such as `--cpu-threads` or
 `--reserve-gb`, the port, the API key, your variables) and leaves a `.bak` of the config before.
@@ -107,7 +107,7 @@ Nothing here is a fixed number for one machine: the setup reads the PC, and the 
   penalties. Written into the config at every setup; a value you change on the Settings page is followed.
 - **Chat template**: inclusionAI's `chat_template.jinja`, the official text (`tools/ling/chat_template.jinja` adds a
   licence line above it). A `chat_template.jinja` you put in the model's folder is used instead.
-- **Thinking**: the template has one switch, on by default. Maya offers Off and High; Off is really off (the
+- **Thinking**: the template has one switch, on by default. It offers Off and High; Off is really off (the
   template's "detailed thinking off").
 - **Tool calls**: in the template's own format (`<tools>` signatures in the system turn, `<tool_call>` blocks in
   the answer), read back by the server into the API's tool-call form.
@@ -115,8 +115,8 @@ Nothing here is a fixed number for one machine: the setup reads the PC, and the 
 
 ## 6. Pictures
 
-Pictures work: the setup downloads the model's vision file (`Ling-3.2-air-mmproj-BF16.gguf`, 0.9 GB, from Maya's
-repo, pinned by size and sha256) beside the model and turns pictures on. An `mmproj` GGUF of Ling-3.2-air already
+Pictures work: the setup downloads the model's vision file (`Ling-3.2-air-mmproj-BF16.gguf`, 0.9 GB, from Hugging Face,
+pinned by size and sha256) beside the model and turns pictures on. An `mmproj` GGUF of Ling-3.2-air already
 beside the model is used as it is. No VRAM is kept for it: the engine borrows room only while a picture is read.
 `--no-vision` leaves pictures off (nothing is downloaded).
 

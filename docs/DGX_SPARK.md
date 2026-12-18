@@ -166,7 +166,7 @@ setup installs drafts with DFlash2, which takes the decode to 21.1 tokens/s
 ([Drafting and several requests](#drafting-dflash2-and-several-requests-at-once)):
 
 ```
-Project Maya v1.1.26 benchmark, 2026-10-24 11:36
+v1.1.26 benchmark, 2026-10-24 11:36
 GPUs: NVIDIA GB10 120 GB; RAM 120 GB; CPU ARM (CPU part 0xd87)
 setup: maya-maya-s-v2-iq2_xxs.json, context 131072, GPUs [0]
 decode (writing the answer): mean 16.8 tokens/s over 3 answers of 256 tokens (greedy, thinking off)

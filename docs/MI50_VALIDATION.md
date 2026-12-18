@@ -2,9 +2,9 @@
 
 ## Status
 
-This change adds HIP source-build support for AMD Instinct MI50 (`gfx906`). It does not change Maya's installer. Build commands below assume a fresh source checkout and an existing ROCm installation that supplies `gfx906` rocBLAS/Tensile libraries. The necessary rocBLAS/Tensile support is supplied separately; this change does not rebuild or redistribute it.
+This change adds HIP source-build support for AMD Instinct MI50 (`gfx906`). It does not change the installer. Build commands below assume a fresh source checkout and an existing ROCm installation that supplies `gfx906` rocBLAS/Tensile libraries. The necessary rocBLAS/Tensile support is supplied separately; this change does not rebuild or redistribute it.
 
-The patch is based on Project Maya `10e69a0eb11541004abb24f9fa47147e9002326f` (v1.1.50). Upstream v1.1.50 already includes `gfx906` CMake target registration and `__builtin_amdgcn_sdot4` (via PR #505 `097adc1`) and `defined(__gfx906__)` Wave64 `ds_swizzle` + `quad_perm` attention reductions and `hip_fast_signs` (via PR #529 `9690e37`). Its pinned GGML source is `ggml-org/llama.cpp` commit `3cf03257f219afbe7334045ff7c6a06ac68c627d`; all 1,376 tracked regular files in the GGML subtree matched the pinned tree exactly.
+The patch is based on upstream `10e69a0eb11541004abb24f9fa47147e9002326f` (v1.1.50). Upstream v1.1.50 already includes `gfx906` CMake target registration and `__builtin_amdgcn_sdot4` (via PR #505 `097adc1`) and `defined(__gfx906__)` Wave64 `ds_swizzle` + `quad_perm` attention reductions and `hip_fast_signs` (via PR #529 `9690e37`). Its pinned GGML source is `ggml-org/llama.cpp` commit `3cf03257f219afbe7334045ff7c6a06ac68c627d`; all 1,376 tracked regular files in the GGML subtree matched the pinned tree exactly.
 
 ## Validated model configurations
 
@@ -108,7 +108,7 @@ A fused-prefill check printed `SKIP` on the R9700 run because that target is com
 
 ## Model packs and run settings
 
-The existing native packs were prepared with upstream `iq_pack.py --compat-bf16`, using standard nearest-even BF16 rounding. Maya-M uses IQ2_S; Maya-L uses IQ3_S. The shipped `data/expert-profile-glm.bin` matches the upstream profile data by hash. The performance rows below are for GLM-5.3-Flash Maya models. DeepSeek-V4.1 Maya-S is a distinct model and has no result in this validation.
+The existing native packs were prepared with upstream `iq_pack.py --compat-bf16`, using standard nearest-even BF16 rounding. Maya-M uses IQ2_S; Maya-L uses IQ3_S. The shipped `data/expert-profile-glm.bin` matches the upstream profile data by hash. The performance rows below are for the GLM-5.3-Flash quants (Maya-M, Maya-L). DeepSeek-V4.1 Maya-S is a distinct model and has no result in this validation.
 
 The recorded control and candidate configuration used the same meaningful engine settings:
 
@@ -137,7 +137,7 @@ service defaults: temperature 1.0, top_p 0.95, reasoning effort high
 validation requests override: temperature 0, reasoning effort none, max_tokens 3072
 ```
 
-Processes were pinned to Socket 0 (CPU 0-31,64-95; NUMA memory node 0) using Linux host OS `numactl --cpunodebind=0 --membind=0` / `taskset -c 0-31,64-95`. (Note: NUMA node and CPU affinity are host OS process launcher controls, not Maya engine variables). Libraries resolved through `/opt/rocm/lib` and `/opt/rocm-7.2.0/lib`. Path-specific values for model files, executable, slot directory, logs, and tokenizer are intentionally omitted. Those paths do not affect the documented settings and are machine-local.
+Processes were pinned to Socket 0 (CPU 0-31,64-95; NUMA memory node 0) using Linux host OS `numactl --cpunodebind=0 --membind=0` / `taskset -c 0-31,64-95`. (Note: NUMA node and CPU affinity are host OS process launcher controls, not engine variables). Libraries resolved through `/opt/rocm/lib` and `/opt/rocm-7.2.0/lib`. Path-specific values for model files, executable, slot directory, logs, and tokenizer are intentionally omitted. Those paths do not affect the documented settings and are machine-local.
 
 Recorded SHA-256 identifiers (metadata hashes identify the existing packs; full expert shards were not rehashed):
 
@@ -155,12 +155,12 @@ expert-profile-glm.bin: 53b03a13482b6fedc599d149be2d69f88c38d9edc4611a740da46314
 
 ## Upstream benchmark protocol and results
 
-Use Maya's standard benchmark while the server is stopped, then capture a report:
+Use the standard benchmark while the server is stopped, then capture a report:
 
 ```sh
 ln -s build-gfx906 build-hip  # fresh checkout only; do not replace an existing build
-python maya.py --backend hip --config /path/to/mi50-config.json --bench
-python maya.py --backend hip --config /path/to/mi50-config.json --report
+./saguaro.sh --backend hip --config /path/to/mi50-config.json --bench
+./saguaro.sh --backend hip --config /path/to/mi50-config.json --report
 ```
 
 The standard comparison uses greedy decoding, thinking off, three answers capped at 256 tokens, and a short warm-up; prefill is measured at 2,048 and 8,192 prompt tokens using the standard benchmark corpus (SHA-256: `66b02705575a889091f4accf20b8650568a015557c0d6ec9cfc1618ba445d3e0`). Full execution timing numbers are documented in the PR thread; all benchmark passes completed without engine errors or crashes.
@@ -234,6 +234,6 @@ benchmark corpus manifest SHA-256: 70fc3af400dda4c270b1742153999480efe6c91ce8f8b
 ## Limits
 
 - A mixed wave32/wave64 fat binary has not been validated.
-- NVIDIA hardware validation remains with Maya's maintainers.
+- NVIDIA hardware validation remains with upstream's maintainers.
 
 No production binary or configuration was promoted without passing all qualification gates; displaced services were restored with healthy endpoints and no retained benchmark lease.
