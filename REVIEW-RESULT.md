@@ -1,165 +1,236 @@
 VERDICT: MERGE-WITH-NITS
 
-# REVIEW-RESULT - p3-mem-thread-pregrow (sixth review, the fifth fix pass's record)
+# REVIEW-RESULT - p3-pregrow-wiring (the rewiring review)
 
-Read-only review of `git diff 5520717704..HEAD` (14 files, +2139/-406) against
-PLAN-p3-mem-thread-pregrow.md (incl. the MANAGER DECISION of 12-18), REPORT-p3-mem-thread-pregrow.md and
-FIX-REPORT.md (99a1a0eb43), with every load-bearing claim re-verified first-hand at this HEAD, CPU only
-(no GPU binary, no engine, no nvidia-smi; relative paths only; the plan's named modules run one at a time).
+Read-only review of `git diff be862213df2ab2f42e7740fe83e78f70cdd91fea..HEAD` (4 commits `c0af512455`,
+`55d0c2a7d8`, `b3c4499c43`, `08a3f592b4`; 5 files, +144/-40) against PLAN-p3-pregrow-wiring.md and
+REPORT-p3-pregrow-wiring.md, with every load-bearing claim re-verified first-hand at this HEAD, CPU only
+(no GPU binary, no engine, no nvidia-smi; relative paths only; scratch/ for every log; the plan's named
+module run one at a time).
 
-Since the fifth review (b700fd969e) the branch has three commits: `285322aecb` (the fake's compat surface
-completed, so the engine's growth-path TUs compile-check cpu-only), `dded2cf010` (item 3's call sites
-LANDED - the pieces tail of `qsa_host_arena_ensure` posts the safe-shape arena-ensure jobs onto the mem
-worker, refusal falls back to the inline ensure) and `99a1a0eb43` (this pass's FIX-REPORT). The fifth
-review's FIX-FIRST driver (item 3 not landed) is answered by landing, not by deferral; the manager's
-12-18 decision (PLAN:17-20) had re-scoped item 3 to the PregrowWiring handler + pin + tests and routed the
-call-site moves to a follow-up (p3-pregrow-wiring) - see M1 for the one scope question that raises, which
-is the manager's call, not a coder defect.
+The rewiring the plan's sentence names is done and verified: one PregrowWiring instantiated at serve
+setup with the engine's host_arena() and its VMM map hook, the step's gate attached, the growth site's
+safe-shape posting kept as landed, the PREFIX shape untouched, the growth boundary bracketed with
+StepHostClock and emitted on an INFO line, the feature OFF by default with the OFF path behaviour- and
+byte-identical. No FIX-FIRST driver: every plan item is done, no test file is in the diff (nothing
+weakened, nothing turned from answered to refused), no generated file changed, no outside-repo path or
+secret in the diff. The findings below are all INFO/NIT-class and mostly the report's own disclosed open
+questions, carried to the manager.
 
 ## What this review re-verified itself (not carried on trust)
 
-- **The landing (dded2cf010) touches only `engines/qfn/src/core/layer.cpp` (+32/-1) and
-  `engines/qfn/include/strata/core/layer.hpp` (+18/-1)** (`git diff --stat`): `pregrow_wiring()`
-  (layer.cpp:1316-1319) is a function-local static - a magic static over the leaked `host_arena()`
-  (layer.cpp:1287-1304, `new`, never deleted, so the reference cannot dangle) with a NULL VMM hook -
-  called from exactly ONE place, the pieces tail (layer.cpp:1428; whole-tree grep). The tail posts each
-  piece's safe-shape job (`grain = kHostPiece` = `kSplitCopyBytes` = 2 MiB > 0, layer.cpp:737,
-  split_copy.hpp:15) via `post_arena_ensure_range` and, on a refused post, runs the identical inline
-  `ensure_ahead` with the same arguments (layer.cpp:1432-1433) - refusal behaviour is today's exactly.
-  The tail then drains the worker's completions in bounded batches (layer.cpp:1435-1438; the backlog is
-  bounded by what was posted since the last tail, so the loop cannot spin unboundedly).
-- **The PREFIX shape is untouched**: the prefix branch (layer.cpp:1339-1417) is 0 lines in the diff, and
-  the handler refuses a `grain == 0` range job as well (pregrow_wiring.hpp:100-107), so a mis-posted
-  PREFIX job can never run on the worker (pinned by the wiring's 22 checks, mutation-checked in the
-  fifth review; the test files are unchanged in this pass).
-- **Sole caller chain re-grepped**: generate.cpp:18932 (`slot_admit_fit`'s tail) ->
-  session.cpp:217-223 (`session_host_arena_ensure`) -> layer.cpp:1333 (`qsa_host_arena_ensure`) - all
-  serve-loop thread, so the serve loop is the only poster and the only drainer, per MemWorker's rule.
-  `fork()` appears only in test TUs (grep over engines/qfn/src), never on the serve path, so there is no
-  fork-after-post hazard.
-- **Feature-OFF byte-identical**: `host_arena_on()` false -> early return (layer.cpp:1335) before the
-  tail -> `pregrow_wiring()` never called -> the static is never constructed -> no thread. `serve/`,
-  `engines/qfn/src/program/generate.cpp`, `engines/qfn/src/core/session.cpp` are 0-line diffs across the
-  whole range; the only engine TUs that changed in this pass are layer.cpp/layer.hpp, and the behaviour
-  change is reachable only with the arena feature ON and a pieces-mode pool.
-- **The -fsyntax-only claim reproduced independently** (the command recorded at FIX-REPORT:182-184):
-  generate.cpp, layer.cpp AND session.cpp all pass `g++ -std=c++20 -fsyntax-only` with the fake's include
-  path, `-DSTRATA_VERSION="0.0.0"`, at rc 0 with 0 errors (logs under scratch/rev_r8/). The rewiring is
-  compile-verified; it is NOT link-verified and NOT run (no toolkit here - which finds only g++/cmake/ninja).
-- **The fake's compat additions (285322aecb) are purely additive and inert**: new names mirroring the
-  metal_compat header's numbering/shapes; the one special case added to an existing function
-  (`cudaDeviceGetAttribute` answering attr 91, src/gpu/fake/compat/cuda_runtime.h:100-107) keys a name no
-  existing fake consumer could have used before (91 was not in the enum at the base); no fake test links
-  the engine's TUs. All fake-dependent targets rebuild clean at this HEAD (maya_gpu_fake, gpu_fake_test,
-  both expert-cache tests, grow_path_test, host_arena_test, mem_worker_test - rc 0; built only, not run,
-  per the plan's Run-ONLY list).
-- **Locks / threads / stdout**: one mutex (`mu_`), never nested - `post()` is non-blocking and drops +
-  counts on a full queue (mem_worker.hpp:193-207), the handler runs OUTSIDE the mutex
-  (mem_worker.hpp:274-278), `drain()` is non-blocking (:210-218), `stop()` releases before join (:221-230).
-  The only lock order the landing adds is g_host_mu (held by the tail) -> mu_ (post/drain), one-way: the
-  worker's handler takes only the arena's own mutex, never g_host_mu or mu_, so no cycle. The handler
-  runs `HostArena::ensure_ahead` under the arena's mutex - the same mutex the inline path always took, so
-  no new lock order against the Ledger either. One thread per worker, joined in `stop()`/dtor;
-  `~PregrowWiring` drains then joins (pregrow_wiring.hpp:72), `worker_` declared last so it is stopped
-  before the arena reference and hook die (pregrow_wiring.hpp:128-132). No I/O anywhere in the four types
-  (`StepHostClock::info_facts` builds strings only, mem_worker.hpp:436-451), so no stdout interleaving.
-- **The plan-named test module**: `ctest --test-dir scratch/build -R "^mem_worker_test$"` 1/1 passed;
-  the binary run 5 more times back to back - "85 checks passed" every time, 0 failures (the threading
-  assertions are not flaky). `grow_path_test` and `host_arena_test` rebuilt clean (not run, per the
-  Run-ONLY list). `step_overhead` remains unsatisfiable on this branch (`tests/perf/` absent - the plan
-  assumed `0ea3c250f8` folded; disclosed in the report, a plan/tree mismatch, carried as INFO below).
-- **No test weakened**: both test files are pure additions over the base (grow_path_test.cpp +57/-0,
-  mem_worker_test.cpp +533/-0) and are UNCHANGED in this pass (the three new commits touch no test file).
-  No test turned from answered to refused; the one refusal in the diff (the handler's PREFIX-shape
-  refusal) is the plan's own ARCH 2.3 safety rule enforced in production and pinned by a new test.
-- **Generated files / serve**: `serve/qfn_engine.py` and `serve/server.py` are 0-line diffs across the
-  whole range (no hand-edit of the generated file, no generator run owed); the INFO-facts mechanism the
-  report claims reaches `/metrics` by name was re-checked at mem_worker.hpp:436-451 against
-  serve/server.py's parser (:1886-1891) and spread (:7026). No secrets and no outside-repo paths in the
-  diff. `git status` clean before and after this review (scratch/ only).
-- The plan's reference section still points at `arch-next/` paths this worktree lacks (SPEC/ARCH live
-  under `ref/`); references, not binding PLAN-UPDATEs - carried as INFO (I6), as in the fifth review.
+- **The wiring's shape**: `pregrow_wiring()`'s construction line (engines/qfn/src/core/layer.cpp:1336)
+  now passes `&qsa_pregrow_vmm` (layer.cpp:1323) in place of the base's null hook; the hook refuses
+  every job (`return -1`), which is behaviourally identical to the null hook's refusal
+  (runtime/mem/include/saguaro/mem/pregrow_wiring.hpp:120-122: null -> refused, negative -> ok=false).
+  The refusal reasoning rests on a re-grepped fact: `qsa_kv_elastic_grow` has exactly one production
+  call site (engines/qfn/src/program/generate.cpp:11466; definition layer.cpp:1819), the serve loop's -
+  the worker may never call it (unlocked `g_pools` walk, device sync, device memset; the comment at
+  layer.cpp:1312-1322 states this).
+- **The instantiation + gate attachment** (engines/qfn/src/program/generate.cpp:18854, :18869-18875):
+  `pregrow_wired = strata::core::host_arena_on()`; the claim book + broker + GrowPath glue are built
+  beside the slots (generate.cpp:18862-18868), and gated on the switch the wiring is taken and
+  `pregrow_glue.pregrow().set_worker(&pw.worker())` attaches the gate (generate.cpp:18874). The glue is
+  inert until p3-grow-path's live wiring (nothing calls admit()/grow() - whole-file grep); ClaimBook's
+  construction is throw-free at these options: "qfn" is in the compiled table
+  (include/saguaro/config/tuning_table_generated.hpp:58) and both figures are clamped
+  (generate.cpp:18862-18865; claims.hpp:67-74's throws need pool_cells < 0 or bytes_per_cell <= 0).
+- **The step boundary** (generate.cpp:18983-18997): clock begin -> bounded-batch drain -> the arena
+  ensures -> idle settle -> clock end -> one INFO line via `protocol_printf`. The drain is the sole
+  consumption site now: qsa_host_arena_ensure's tail drain is removed (the pieces tail is
+  layer.cpp:1452-1458, post + inline fallback, no drain), and the sole caller chain is re-grepped:
+  generate.cpp:18991 (slot_admit_fit's tail) -> session.cpp:217-223 (session_host_arena_ensure) ->
+  layer.cpp:1354 (qsa_host_arena_ensure) - all serve-loop thread, so the serve loop is the only poster
+  and the only drainer (MemWorker's rule) and the backlog stays bounded by what was posted since the
+  last boundary. No early return sits between begin (generate.cpp:18983) and end (:18994).
+- **The posting half kept as landed** (the base's `dded2cf010`): the tail posts each piece's safe-shape
+  job with grain = kHostPiece = kSplitCopyBytes = 2 MiB > 0 (layer.cpp:737,
+  engines/qfn/include/strata/kernels/split_copy.hpp:15), so the handler's safe path runs, never its
+  grain-0 refusal; a refused post falls back to the identical inline ensure (layer.cpp:1456-1457) -
+  today's behaviour exactly.
+- **The PREFIX shape is untouched**: the prefix branch (layer.cpp:1360-1438) is 0 code lines in the
+  diff (only comments around it); it stays on the caller's thread under the pool's gate with the device
+  quiet (layer.cpp:1387-1392), and the handler refuses a grain-0 range job as well
+  (pregrow_wiring.hpp:100-107).
+- **Feature OFF byte-identical**: `host_arena_on()` false -> (a) serve setup skips the wiring
+  (generate.cpp:18869) so the magic static is never constructed - no thread; (b) qsa_host_arena_ensure
+  early-returns at layer.cpp:1356 before the tail - no post, no drain; (c) the boundary's begin/drain/
+  end/INFO are all gated on `pregrow_wired` (generate.cpp:18983, :18984, :18993) - none runs. The glue
+  objects are constructed but inert: ClaimBook is pure bookkeeping (claims.hpp:65-74), Broker holds a
+  lambda (runtime/mem/include/saguaro/mem/broker.hpp:70), GrowPath holds references + a null-worker
+  PregrowGate (engines/qfn/src/program/grow_path.hpp:95-96, :187), StepHostClock is POD
+  (mem_worker.hpp:397-465) - no thread, no I/O, no device touch, no behaviour change on any path.
+- **Locks / threads / stdout**: MemWorker's one mutex `mu_` is never nested - post() is non-blocking
+  and drops+counts on a full queue (mem_worker.hpp:193-206), drain() is non-blocking (:210-219), the
+  handler runs OUTSIDE the mutex (:274-275), stop() releases before join (:223-231). The new boundary
+  drain (generate.cpp:18984-18989) takes `mu_` with NO engine lock held - the lock order the tail's old
+  drain had (g_host_mu -> mu_, layer.cpp:1357 under the post at :1456) is simplified, one-way as
+  before: the worker's handler takes only the arena's own mutex, never g_host_mu or mu_, so no cycle
+  and no non-reentrant acquire. Lifetime: `~PregrowWiring` drains then joins (pregrow_wiring.hpp:72),
+  `worker_` declared last so it is stopped before the hook and the arena reference die
+  (pregrow_wiring.hpp:128-132); the wiring is a function-local static over the leaked host_arena()
+  (the base review's record), so the reference cannot dangle and the join happens at exit, after the
+  serve loop has ended. The gate holds a `MemWorker*` into the static; the glue (and the gate) dies
+  with the serve scope, before the wiring - no use-after-free. stdout: the INFO line goes through
+  protocol_printf -> protocol_write, one write(2) per line on the dup'd fd
+  (engines/qfn/include/strata/platform/protocol_out.hpp:109-124) - lines cannot interleave; the worker
+  does no I/O anywhere (the handler is memory-only; `StepHostClock::info_facts` builds strings only,
+  mem_worker.hpp:436-452), so no worker-thread stdout.
+- **The server contract, re-checked at this HEAD**: the engine prints `INFO k=v ...` with the SPEC
+  metric names (saguaro_step_host_seconds_decode / saguaro_step_host_seconds_prefill /
+  saguaro_grow_stall_total - mem_worker.hpp:441, :447); serve/server.py parses any `INFO ` line's
+  k=v pairs (serve/server.py:1886-1891) and spreads the info keys into the engine section of /metrics
+  verbatim (serve/server.py:7026) - no server change, as the plan asked.
+- **The CMakeLists crossing**: `runtime/conv/include` added to the strata target's PRIVATE includes
+  (engines/qfn/CMakeLists.txt:1321, inside the CUDA/HIP block beside the tree's other crossings; the
+  includes are generate.cpp:76-77); `runtime/mem/include` is already on the tree's directory scope
+  (engines/qfn/CMakeLists.txt:41). Header-only - nothing to link; the first configure that exercises
+  the line is the manager's CUDA build.
+- **Generated files / serve / tests untouched**: `serve/qfn_engine.py`, `serve/server.py`,
+  `engines/qfn/src/core/session.cpp`, `engines/qfn/src/program/grow_path.hpp` and all of `runtime/`
+  are 0-line diffs across the range (`git diff --stat` over those paths: empty) - no hand-edit of the
+  generated file, no generator run owed, and no test file changed (nothing weakened, no test turned
+  from answered to refused). No outside-repo path or secret in the diff (grep over the whole diff:
+  none).
+- **The -fsyntax-only claim reproduced independently**: generate.cpp, layer.cpp AND session.cpp all
+  pass `g++ -std=c++20 -fsyntax-only` with the fake's include paths + `-Iruntime/conv/include` +
+  `-DSTRATA_VERSION="0.0.0"` at rc 0, 0 errors (logs scratch/rev/{generate,layer,session}.err, all 0
+  bytes). This is parse + type verification, NOT link verification and NOT a run - this tree has no
+  nvcc/hipcc/clang++ (the CUDA build is owed to the manager; REPORT:144-164 lists the exact commands).
+- **The plan-named test module**: `ctest --test-dir scratch/build -R "^mem_worker_test$"` 1/1 passed
+  (the CPU fake build, MAYA_ENABLE_CUDA=OFF, was already up to date at this HEAD - ninja "no work to
+  do"); the binary run directly: "mem_worker_test: 85 checks passed", rc 0. The wiring the engine now
+  instantiates is the one those 85 checks pin (the 22 wiring checks + the PREFIX-refusal pin the
+  reviews mutation-checked twice). The engine's own TUs are not linked by any CPU test - the rewiring
+  is compile-verified only; the first real link check is the manager's (N5 below).
+- **REPORT untracked, as the plan's deliverable line says**: `git check-ignore` confirms
+  REPORT-p3-pregrow-wiring.md (and the PLAN) are covered by the repo's info/exclude; `git status`
+  clean before and after this review (scratch/ only).
+- **The six stale comments are now true** (the base review's I3 / the report's step 4): layer.cpp's
+  host_arena_on comment (layer.cpp:1263-1271), layer.cpp's qsa_host_arena_ensure doc (layer.cpp:1339-
+  1353) + the tail's rule comment (layer.cpp:1441-1451), layer.hpp's host_arena() and
+  qsa_host_arena_ensure docs (engines/qfn/include/strata/core/layer.hpp:476-516), session.hpp's
+  session_host_arena_ensure doc (engines/qfn/include/strata/core/session.hpp:145-150), generate.cpp's
+  growth-site comment (generate.cpp:18964-18982) - each states the landed state, re-read at this HEAD.
+- **The plan's "item 2" reading** (the report's PLAN-reading paragraph, REPORT:12-19): the base
+  REVIEW-RESULT's owed-list item 2 is the toolkit build, not the rewiring; the rewiring is that
+  review's item 7 (the finisher's checklist: the VMM hook at the construction line, the gate
+  attachment, StepHostClock bracketing + emission, the tail-drain's supersession, the six comments,
+  the I4 rule). The plan's own sentence describes the rewiring exactly and this run did exactly that
+  sentence - the reference ambiguity is carried as N4, not a coder defect. The finisher's checklist's
+  I4 rule (no stop()-from-handler; a new caller must run on the serve loop and drain at its step
+  boundary) is recorded in the tail's comment (layer.cpp:1450-1451).
 
 ## Findings, by severity
 
-### M1 (the manager's single call - the landing exceeded the 12-18 re-scope's routing)
+### N1 (the manager's design call - the VMM hook refuses today; disclosed, not a defect)
 
-The manager's decision (PLAN:17-20) re-scoped item 3 for this branch to "the PregrowWiring handler, its
-safety pin and tests (all landed and verified)" and routed "moving the two call sites ... [as] a separate
-follow-up, p3-pregrow-wiring, whose CUDA build the manager runs". The coder did not stop at the
-re-scoped half: `285322aecb` made the engine's growth-path TUs compile-check cpu-only and `dded2cf010`
-landed the call sites HERE, on this branch, compile-verified but not link-verified and not run (no
-toolkit exists here; the FIX-REPORT records this honestly, FIX-REPORT:100-104, and poses the disposition
-to the manager: accept the landing, or route it to the follow-up). This is NOT a FIX-FIRST driver, for
-three reasons: (a) the manager's decision says "Do not FIX-FIRST on item 3 again", and item 3's
-re-scoped requirement (handler + pin + tests) is fully landed and pinned (59c914aa71); (b) the landing
-is additive, behaviour-preserving on every refusal path, and every safety fact above re-verifies;
-(c) the brief's FIX-FIRST trigger is a required item missing or deferred, and nothing is missing or
-deferred - item 3 is over-delivered, not under. What remains is the manager's scope call: accept
-`dded2cf010` on this branch (then p3-pregrow-wiring becomes redundant or reduces to the VMM hook + gate
-attachment), or move the landing to the follow-up where the manager runs the CUDA build. The coder has
-done everything a coder pass can do here; no further coder action is demanded.
+The hook (layer.cpp:1323) refuses every back/unback/remap job until the engine has a worker-safe VMM
+map act (the elastic pool's grow/shrink walk `g_pools` unlocked, end in a device sync + memset -
+layer.cpp:1312-1322). This is behaviourally identical to the base's null hook (both refuse), it is the
+finisher's checklist's "the VMM hook at pregrow_wiring()'s construction line" answered with the honest
+state of the tree, and the plan's sentence ("with the engine's host_arena() and its VMM map hook")
+does not require the hook to perform a map that cannot exist worker-safe yet. Refused jobs are refused,
+not lost (pregrow_wiring.hpp:32-34's contract). PLAN-p3-conv-owned-kv's conversation windows are the
+hook's landing place (the report's open question 1). If the manager wants the hook to act today, a
+worker-safe map act must land first - a design call, not a wiring one.
 
-### INFO (carried, none blocking)
+### N2 (inherited - the glue is inert)
 
-- **I1** - gate/clock counters non-atomic (mem_worker.hpp:362-368, :460-464 per FIX-REPORT): the
-  documented single-serve-loop design; the fifth review said no action and the landing adds no hot-path
-  counter access (the tail's post/drain take mu_ inside MemWorker). Correctly not actioned.
-- **I2** - `grow_path.hpp` still unwired into generate.cpp (inherited from p3-grow-path, accepted in its
-  review): the gate's live attachment and the StepHostClock bracketing + emission remain the finisher's.
-  The tail's drain (layer.cpp:1435-1438) is recorded by the coder as this pass's stopgap for the
-  completion backlog until the glue's step-boundary drain takes consumption over.
-- **I3** - stale comments deliberately left (layer.cpp:1324-1325, generate.cpp:18928-18929 and the four
-  others listed in REPORT open question 2): with the pieces tail now posted, "p3-mem-thread-pregrow moves
-  it to the mem thread" is partly true; the finisher writes the final wording with the glue.
-- **I4** - `stop()`-from-handler would self-join: re-verified no caller in the tree (whole-tree grep: the
-  test's shutdown check + the wiring's dtor/wrapper only, nothing from a handler). Observation carried.
-- **I5** - literal Prometheus text-format rows for `saguaro_step_host_seconds` / `saguaro_grow_stall_total`
-  are owed only if the Monitor wants them as such; `/metrics` is met by name (the INFO facts emit under
-  the SPEC's own keys and the server spreads them verbatim).
-- **I6** - the plan's reference section points at `arch-next/` paths this worktree lacks (SPEC/ARCH under
-  `ref/`; `arch-next/p3/P3-BREAKDOWN.md` and REPORT-p3-host-arena.md absent): plan/tree mismatch, same
-  class as step_overhead, recorded for the manager with the M1 disposition.
-- **I7 (new, trivial)** - `src/gpu/fake/compat/cuda_runtime.h` still ends without a trailing newline
-  (pre-existing style; the diff inherits it). Cosmetic.
-- **step_overhead** - the plan's Run-ONLY list names it; `tests/perf/` does not exist on this branch (the
-  plan assumed `0ea3c250f8` folded via int-p3c). Unsatisfiable here, disclosed, not a coder omission; it
-  becomes runnable only after the fold. Carried, as in the five prior reviews.
+Nothing in production calls `GrowPath::admit()`/`grow()` (p3-grow-path's own unwired-glue class, the
+base review's I2): the gate attachment (generate.cpp:18874) is ready, but the gate never posts until
+the live wiring lands, so `saguaro_grow_stall_total` stays 0 and the back jobs never flow. Disclosed
+(the report's open question 4); the attachment is the plan's requirement and is done.
+
+### N3 (disclosed - the boundary placement and the step-class taxonomy)
+
+The plan says "bracket the steps ... at the step boundary"; this tree's engine has no single
+decode-step function, so the boundary landed at the growth site the plan itself names (slot_admit_fit's
+tail - the one production path that posts arena-ensure jobs). The prefill class stays 0.0 until the
+reader's step is bracketed (the report's open questions 2/3). Both are disclosed; the bracket +
+emission the plan requires are done, under the SPEC's own metric names.
+
+### N4 (INFO - the plan's "item 2" reference is ambiguous)
+
+The plan's "Read its REVIEW-RESULT.md ('GPU / toolkit work owed to the manager', item 2)" names the
+base review's owed-list item 2, which is the toolkit build - not a rewiring. The plan's own sentence
+(the binding part) describes the rewiring exactly, and the report's reading paragraph (REPORT:12-19)
+records the interpretation and executes it. A plan-text ambiguity for the manager's record, not a
+coder defect: every element of the sentence is done (see the conformance table).
+
+### N5 (carried - no link/run verification of the engine TUs is possible here)
+
+The CPU tests pin the runtime mechanism (mem_worker_test's 85 checks) but do not link the engine's
+TUs; the rewiring is verified by -fsyntax-only only (reproduced, rc 0, 0 errors). The CUDA build is
+the first real link check and is owed to the manager with the exact commands (REPORT:149-156); the
+engines/qfn CMakeLists crossing (engines/qfn/CMakeLists.txt:1321) is exercised by that configure. No
+toolkit exists in this tree (which finds only g++/cmake/ninja) - a tree constraint, carried from the
+five prior reviews, honestly disclosed.
+
+### N6 (carried - the SPEC/ARCH docs are absent from this worktree)
+
+`ref/` and `plans/` do not exist in this tree (`git ls-files`: 0 files under either) - the base
+review's I6. The SPEC rule ids (PERF-9, OBS-3) and ARCH rules (2.1-2.4) are cited from the report's
+and the base review's records, not re-readable here; the metric names and the INFO mechanism were
+re-checked against the code and serve/server.py instead (above).
+
+### N7 (trivial)
+
+`info_facts` ends with a trailing space before the "\n" (mem_worker.hpp:444 + generate.cpp:18995) -
+the server's parser splits on whitespace (serve/server.py:1889), harmless. The INFO line's frequency
+is one per growth boundary (admission/grow events, bounded by conversations); the report's open
+question 5 offers a one-line throttle if the Monitor wants it. The step-host-seconds keys arrive as
+string values in the server's info dict (serve/server.py:1891's int-if-digit rule) - the base review
+already accepted this mechanism ("met by name"); carried, not new.
 
 ## GPU / toolkit work owed to the manager (listed, none run here)
 
-1. The M1 disposition: accept `dded2cf010` on this branch, or route it to p3-pregrow-wiring.
-2. The toolkit build (CUDA/HIP) - the first real link check of the rewiring (this tree has no
-   nvcc/hipcc/clang++).
-3. The real-backend worker run: pieces-mode registration observed off the step, the refusal fallback,
-   the tail's drain.
-4. CB2 G3 numbers (`grow_stall` 0, step host seconds) - noting its dependency on the glue's gate
-   attachment (I2).
-5. `step_overhead` after the `0ea3c250f8` fold.
-6. `grow_path_test`'s first run + the M1/N1/wiring pins re-run with the finisher's wiring.
-7. The finisher's checklist: the VMM hook at `pregrow_wiring()`'s construction line (layer.cpp:1317's
-   null hook), the gate attachment, StepHostClock bracketing + emission, the tail-drain's supersession,
-   the six comments (I3), the I4 rule, I6.
+1. The CUDA/HIP toolkit build (REPORT:149-156's exact commands) - the first real link check of the
+   rewiring and the first configure of the engines/qfn CMakeLists crossing.
+2. The real-backend worker run with the feature ON (SAGUARO_KV_HOST_ARENA=1): pieces-mode registration
+   observed off the step, the refusal fallback, the step-boundary drain, the worker's thread starting
+   at serve setup and joining at exit (REPORT:170-172).
+3. The INFO line's arrival at /metrics (the three metric names; no server change expected - the
+   parser/spread re-checked here at serve/server.py:1886-1891/:7026).
+4. CB2 G3 numbers (grow_stall 0, step host seconds) - collectable at the growth boundary now; the
+   prefill class stays 0 until the reader's step is bracketed (N3).
+5. `grow_path_test`'s first run + the pins re-run (rebuilt clean on the base, not run here - the plan
+   names mem_worker_test only).
+6. `step_overhead` after the `0ea3c250f8` fold (tests/perf absent on this branch - carried from the
+   prior reports, a plan/tree mismatch).
+7. N1's disposition: accept the refusing hook as the honest state, or route a worker-safe VMM map act
+   (PLAN-p3-conv-owned-kv) to the hook.
 
 ## Plan conformance
 
-| Item | Requirement (PLAN-p3-mem-thread-pregrow.md) | Status |
+| Item | Requirement (PLAN-p3-pregrow-wiring.md, the binding sentence) | Status |
 | --- | --- | --- |
-| 1 | `mem_worker.hpp`: one thread, job queue (back/unback/remap/arena ensure_ahead), completions to the serve loop, never touches a stream the step uses | done (`065fb58f4a`; metric-name rename `e2f3cf8b5c`) - `Job` carries no stream at all, the structural form of the requirement |
-| 2 | the step's growth check: per-row watermark compare, post instead of stall, `saguaro_grow_stall_total` + `saguaro_step_host_seconds` per step class as INFO facts | done at the glue layer (`eef15d03ba`, `872323269c`, `e2f3cf8b5c`): `PregrowGate` + `GrowPath::growth()` + `StepHostClock::info_facts` under the SPEC names; the live attachment is the inherited unwired-glue class (I2), the same state p3-grow-path's review accepted |
-| 3 | HostArena's `ensure_ahead()` and the VMM maps of growth move onto this thread - RE-SCOPED 12-18 to the PregrowWiring handler + safety pin + tests, call-site moves routed to follow-up p3-pregrow-wiring | done - the re-scoped half landed and pinned (`59c914aa71`, 22 checks, mutation-checked); the coder additionally landed the call sites on this branch (`285322aecb` + `dded2cf010`, compile-verified, refusal-fallback behaviour-preserving, all facts re-verified above) - the scope question is M1, the manager's single call, per the manager's own "Do not FIX-FIRST on item 3 again" |
-| 4 | CPU tests on gpu::fake (jobs off the caller's thread, stall counted only on watermark crossing, shutdown drains); run ONLY those + step_overhead | done (`01dc426ebc`, `872323269c`, `59c914aa71`; 85 checks, re-run here ctest 1/1 + 5 direct runs 0 failures); the step_overhead run is unsatisfiable on this branch (`tests/perf/` absent - plan assumed `0ea3c250f8` folded; plan/tree mismatch, disclosed, carried as INFO) |
-| 5 | REPORT with "Rules checked" (PERF-9, OBS-3) + CB2 G3 | done (REPORT-p3-mem-thread-pregrow.md "Rules checked" section; FIX-REPORT.md; CB2 G3 stated as not measurable here, numbers owed to the manager's real-host run) |
+| 1 | instantiate one PregrowWiring (main()/session state) with the engine's host_arena() and its VMM map hook | done (`c0af512455` the hook at the construction line, layer.cpp:1323/:1336; `55d0c2a7d8` the instantiation at serve setup, generate.cpp:18854/:18873 - N1 the hook's refusal is the manager's design call, disclosed) |
+| 2 | attach the gate (GrowPath::pregrow().set_worker(&worker)) | done (`55d0c2a7d8`, generate.cpp:18874; the glue inert until p3-grow-path's live wiring - N2, inherited I2) |
+| 3 | generate.cpp's inline session_host_arena_ensure at the growth site posts the safe-shape arena-ensure jobs instead (wait path kept for refusals) | done (landed on the base by `dded2cf010`, kept as landed: layer.cpp:1452-1458 posts each piece's grain-2-MiB job, a refused post falls back to the identical inline ensure - today's behaviour exactly; the plan's reading paragraph, REPORT:12-19) |
+| 4 | layer.cpp's PREFIX shape stays on the caller's thread under the pool gate | done (unchanged: the prefix branch layer.cpp:1360-1438 is 0 code lines in the diff; the handler refuses a grain-0 job as well, pregrow_wiring.hpp:100-107) |
+| 5 | bracket the steps with StepHostClock and emit its info_facts on the INFO line at the step boundary | done (`b3c4499c43`, generate.cpp:18983-18997 at the growth boundary slot_admit_fit's tail - the plan's own named site; the SPEC metric names; N3 the placement/taxonomy disclosure) |
+| 6 | feature OFF by default (the switch the handler already has) | done (`host_arena_on()` exported, layer.cpp:1272 + layer.hpp:475; every new path gated - generate.cpp:18854/:18869/:18983/:18984/:18993, layer.cpp:1356; OFF is byte-identical, re-verified above) |
+| 7 | CPU build + ctest + the plan's CPU tests | done (the CPU fake build up to date at this HEAD; `ctest -R "^mem_worker_test$"` 1/1 + "85 checks passed" re-run here; the three engine TUs -fsyntax-only rc 0 reproduced, scratch/rev/) |
+| 8 | the CUDA build's exact cmake command listed in REPORT (the manager runs it) | done (REPORT:149-156; N5 the first real link check owed) |
+| 9 | REPORT-p3-pregrow-wiring.md untracked | done (git check-ignore: covered by the repo's info/exclude; git status clean) |
 
-No PLAN-UPDATE / AMENDMENT / RCA is named by the plan or present in the worktree; the manager's 12-18
-decision in the plan text is the only amendment-class instruction and is honoured (item 3 is not
-FIX-FIRST-ed again).
+No PLAN-UPDATE / RCA is named by the plan or present in the worktree. The finisher's checklist (the
+base review's owed-list item 7, which the plan's sentence describes): the VMM hook done (item 1), the
+gate attachment done (item 2), StepHostClock bracketing + emission done (item 5), the tail-drain's
+supersession done (`08a3f592b4`, layer.cpp:1452-1458 no longer drains; generate.cpp:18984-18989 takes
+the consumption over), the six comments done (re-read at this HEAD, above), the I4 rule recorded
+(layer.cpp:1450-1451), I6 carried (N6).
 
 ## Rules checked
 
-PERF-9, OBS-3 (ref/SPEC-saguaro.md:221, :205); VER-6 for this review's own format (ref/SPEC-saguaro.md:293);
-ARCH 2.1/2.2/2.3/2.4/5.5/5.6 (ref/ARCH-saguaro.md). tools/review_lint.py run on this file: OK.
+PERF-9, OBS-3 (SPEC-saguaro.md - the docs are absent from this worktree, N6; the ids are carried from
+the report's and the base review's records, and the metric names + the INFO mechanism were re-checked
+against the code and serve/server.py:1886-1891/:7026); ARCH 2.1/2.2/2.3/2.4 (the worker's no-stream
+rule, the post rule, the PREFIX-on-the-caller rule, the budget table - all re-verified against
+mem_worker.hpp / pregrow_wiring.hpp / layer.cpp above); VER-6 for this review's own format.
 
-Process: REVIEW-RESULT.md the only file written and committed (named-path add, never `git add -A`); no code
-edited; no GPU/engine/nvidia-smi; relative paths only; scratch/ for the runs (git status clean after); no
-sub-agents; no questions asked; no Co-Authored-By / Claude-Session / Assisted-by lines.
+Process: REVIEW-RESULT.md the only file written and committed (named-path add, never `git add -A`); no
+code edited, no test run beyond the plan-named module; no GPU/engine/nvidia-smi; relative paths only;
+scratch/ for every log (git status clean after); no sub-agents; no questions asked; no Co-Authored-By
+/ Claude-Session / Assisted-by lines.
