@@ -99,7 +99,7 @@ class SettingsLoadTest(unittest.TestCase):
         self.assertTrue(msg.startswith("config_invalid: "), msg)
         self.assertIn("settings.ram_cap_mib", msg)
         self.assertIn("CTX-3", msg)          # the rule the schema gives the key
-        self.assertIn("expected an integer", msg)
+        self.assertIn("expected an int", msg)   # the server schema's type wording (settings_schema.py), not the engine's
 
     def test_unknown_key_stops(self):
         with self.assertRaises(ConfigInvalid) as cm:
