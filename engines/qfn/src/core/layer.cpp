@@ -822,9 +822,15 @@ uint64_t host_cap() {
 // AHEAD of need (the ensure at slot_admit_fit's tail, off the step), and the growth path skips the
 // registration when the arena already holds it, so cudaHostRegister never runs on the step path (PERF-9,
 // ARCH 2.4).  Off (default): today's per-grow registration, byte for byte - the manager's CB1 G3 rows
-// A/B the flag; p3-mem-thread-pregrow moves the ensure to the mem thread.
+// A/B the flag; p3-mem-thread-pregrow moves the ensure to the mem thread.  p3-memory-modes (MEM-11):
+// dedicated mode rides the arena too - host_arena_set_dedicated's flag (below) makes the arena on:
+// ARCH 5.6's "in dedicated mode it is all at load".
+bool g_arena_dedicated = false;    // (p3-memory-modes: the settings read sets it before the arena's first use)
+uint64_t g_arena_ttm_limit = 0;    // (p3-memory-modes: the ROCm TTM pages_limit, CTX-3a)
+saguaro::mem::HostArena* g_arena_ptr = nullptr;   // (the arena, made at first use - leaked on purpose, like the Ledger)
 bool host_arena_on() {
     static const bool on = [] {
+        if (g_arena_dedicated) return true;   // (p3-memory-modes: dedicated mode's all-at-load registration)
         const char* v = std::getenv("SAGUARO_KV_HOST_ARENA");
         return v != nullptr && v[0] == '1';
     }();
@@ -1283,7 +1289,13 @@ void host_make_room(uint64_t bytes) {
 // Item 2's adopted ranges (SAGUARO_KV_HOST_ARENA) ride the same ops: the engine's pool-owned array runs are
 // adopted (host_arena().adopt_range) and their registration moved off the step (qsa_host_arena_ensure below).
 saguaro::mem::HostArena& host_arena() {
-    static saguaro::mem::HostArena* arena = [] {
+    // Thread-safe first-use init (the C++11 magic-static guarantee the base had, restored per the
+    // p3-memory-modes review's F2): the arena is made exactly once, whoever ensures first - a bare
+    // check-then-create would be a data race / double creation once p3-mem-thread-pregrow or
+    // p3-grow-path moves the first ensure off the main thread.  g_arena_ptr stays the handle
+    // host_arena_set_dedicated's already-exists check reads (the mode is fixed at first use).
+    static std::once_flag arena_once;
+    std::call_once(arena_once, [] {
         saguaro::mem::HostArenaOps ops;
         ops.alloc = [](size_t bytes, int node) -> void* {
             int n = node;
@@ -1296,10 +1308,27 @@ saguaro::mem::HostArena& host_arena() {
             return strata::mem_route::routed_cudaHostRegister(p, bytes, cudaHostRegisterPortable | cudaHostRegisterMapped) == cudaSuccess;
         };
         ops.unreg = [](void* p) { return strata::mem_route::routed_cudaHostUnregister(p) == cudaSuccess; };   // (review N4: the ROUTED unregister - the route's Record stays balanced against ops.reg)
-        saguaro::mem::HostArenaConfig cfg;   // shared mode, 1 GiB chunks; p3-memory-modes sets dedicated + the TTM limit
-        return new saguaro::mem::HostArena(&strata::mem_route::ledger(), std::move(ops), cfg);
-    }();
-    return *arena;
+        saguaro::mem::HostArenaConfig cfg;
+        if (g_arena_dedicated) {   // (p3-memory-modes, MEM-11 / ARCH 5.6: dedicated registers every chunk at load - ensure_all - and nothing is ever registered again; the TTM limit is CTX-3a's)
+            cfg.mode = saguaro::mem::HostArenaMode::dedicated;
+            cfg.ttm_limit_bytes = (size_t) g_arena_ttm_limit;
+        }
+        g_arena_ptr = new saguaro::mem::HostArena(&strata::mem_route::ledger(), std::move(ops), cfg);
+    });
+    return *g_arena_ptr;
+}
+// p3-memory-modes (MEM-11, ARCH 5.6): put the process-wide HostArena in dedicated mode - every chunk
+// registers at load (the dedicated block's ensure_all) and nothing is ever registered again
+// (ensure_ahead refuses, review N5), the elastic pools' adoption registers whole ranges (adopt_range's
+// dedicated arm).  Called at load, BEFORE the arena's first use (the settings read - generate.cpp);
+// false when the arena already exists (the mode is fixed at first use - the caller says so and keeps
+// shared mode's lazy registration).  ttm_limit_bytes: the ROCm TTM pages_limit (CTX-3a) - past the
+// cap a chunk stays pageable and stages through the bounce ring, logged once (ARCH 5.6).
+bool host_arena_set_dedicated(uint64_t ttm_limit_bytes) {
+    if (g_arena_ptr != nullptr) return false;
+    g_arena_dedicated = true;
+    g_arena_ttm_limit = ttm_limit_bytes;
+    return true;
 }
 // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): the arena's registration for one state's elastic host
 // copy, OFF the step.  Keep the arena's adopted ranges registered up to the bytes the copy's next

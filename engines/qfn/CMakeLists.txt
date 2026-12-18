@@ -39,6 +39,12 @@ endif()
 # Ledger, it does not allocate through it (P3's DeviceArena does); the Metal build already compiles the
 # backend for its own target (metal/CMakeLists.txt).
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/mem/include)
+# p3-memory-modes (1.4 P3 item 8; MEM-11, ARCH 5.7): the platform lock library's headers
+# (runtime/platform/include/saguaro/platform/lock.hpp) - the engine's dedicated load locks the
+# guarantee through it (generate.cpp's dedicated step). Directory scope on purpose, like the mem
+# includes above; the source itself is compiled into the targets that need it (the `strata` target
+# below, the Metal build's host sources - one source per tree's link, the backend_cuda.cpp shape).
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/platform/include)
 
 # windows.h defines min/max macros that break std::min/std::max wherever it is included before <algorithm>;
 # some headers set NOMINMAX themselves, but the include order cannot be relied on - set it for every target.
@@ -563,6 +569,18 @@ if(SAGUARO_BUILD_TESTS)
   add_executable(load_plan_test src/core/load_plan_test.cpp)
   target_include_directories(load_plan_test PRIVATE include)
   add_test(NAME load_plan_test COMMAND load_plan_test)
+  # p3-memory-modes (1.4 P3 item 8; MEM-11, MEM-9 off in dedicated, D-008; UPDATE D-041): the memory
+  # modes' glue - the mode parse, the dedicated load's byte plan over the real planner, the pin's
+  # verdict (D-041: a failed pin continues shared, loudly - there is no force_config), the
+  # pin-failed and dedicated lines, and the retag-only own give-way (Ledger::retag moves a committed
+  # chunk's owner; nothing is unpinned; the HostArena's sub-allocation retag rides the same rule)
+  # (header-only + the fake backend, CPU; the runtime/mem include directory is already on this tree's
+  # path, p2-route-allocs - no GPU, no model; the lock library's own test is the top lock_test)
+  find_package(Threads REQUIRED)
+  add_executable(memory_modes_test src/core/memory_modes_test.cpp)
+  target_include_directories(memory_modes_test PRIVATE include)
+  target_link_libraries(memory_modes_test PRIVATE Threads::Threads)
+  add_test(NAME memory_modes_test COMMAND memory_modes_test)
   # BasinKV (ported from PolyStrata, src/basinkv/): the host-side config, window partitioning, footprint
   # estimate and WHT sign generation (CPU; the pool's GPU tests - basinkv_test below - are the card's)
   add_executable(basinkv_host_test src/basinkv/basinkv_host_test.cpp src/basinkv/basinkv.cpp)
@@ -1296,7 +1314,8 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   target_include_directories(dflash2_attn_bench PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(dflash2_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
 
-  add_executable(strata src/program/generate.cpp src/program/evict_experts.cpp src/program/evict_conversations.cpp)
+  add_executable(strata src/program/generate.cpp src/program/evict_experts.cpp src/program/evict_conversations.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/platform/src/lock.cpp)   # p3-memory-modes (MEM-11): the platform lock library's one source, compiled into the engine (the backend_cuda.cpp shape - one source per tree's link)
   set_target_properties(strata PROPERTIES OUTPUT_NAME saguaro-qfn)   # the program's name (the target keeps its old one)
   strata_utf8_manifest(strata)
   target_include_directories(strata PRIVATE ${_strata_gpu_include_directories})

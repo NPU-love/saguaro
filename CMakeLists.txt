@@ -287,6 +287,24 @@ add_library(maya_mem_planner INTERFACE)
 target_include_directories(maya_mem_planner INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/mem/include)
 target_link_libraries(maya_mem_planner INTERFACE maya_warnings)
 
+# ---- saguaro_platform_lock ---------------------------------------------------
+# p3-memory-modes (1.4 P3 item 8; ref/ARCH-saguaro.md 5.7 "Host locking per OS"; ref/SPEC-saguaro.md
+# MEM-11, ERR-12; ref/DECISIONS.md D-008, D-020): the platform lock library -
+# runtime/platform/include/saguaro/platform/lock.hpp + runtime/platform/src/lock.cpp.  Defined OUT
+# of the MAYA_BUILD_TESTS guard so P3's load links it without tests (the maya_mem_planner pattern):
+# Linux mlock of 2 MiB-aligned arenas then DMA registration via the Ledger backend, ROCm
+# hipHostMalloc within TTM (a lock counted only when VmPin shows it), Windows
+# SetProcessWorkingSetSizeEx + VirtualLock (compile-only off Windows), macOS the wired-limit check
+# (the Metal heaps are P10 - the load line says so).  The pin check reads /proc/self/status's
+# VmLck / VmPin and RLIMIT_MEMLOCK - the fix line's numbers (D-020's stop with the numbers and
+# the fix).  The CPU unit test (runtime/platform/tests/lock_test.cpp, below) runs it against fake
+# /proc/self/status and fake rlimits - no GPU, no root, no real lock.
+add_library(saguaro_platform_lock STATIC runtime/platform/src/lock.cpp)
+target_include_directories(saguaro_platform_lock PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/runtime/platform/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/runtime/mem/include)
+target_link_libraries(saguaro_platform_lock PUBLIC maya_warnings)
+
 # ---- saguaro_conv_claims --------------------------------------------------
 # P3 item 1 (PLAN-p3-claims-lib): the conversation claim book (SPEC MEM-6, CTX-1, CTX-2, SCHED-3;
 # ARCH 5.4; D-001) - runtime/conv/include/saguaro/conv/claims.hpp, namespace saguaro::conv.
@@ -330,6 +348,16 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_ledger_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_ledger_test PRIVATE maya_warnings Threads::Threads)
   add_test(NAME mem_ledger_test COMMAND mem_ledger_test)
+  # p3-memory-modes (1.4 P3 item 8; MEM-11, ARCH 5.7 "Host locking per OS", D-020): the platform
+  # lock library's CPU test - lock success, the partial-lock stop's numbers and fix (the plan's fake
+  # seams: a fake /proc/self/status file and a fake rlimit reader), the ROCm VmPin rule (a lock
+  # counts only when VmPin shows it), the Windows / macOS arms' checks and lines, the status
+  # parser, the lock arena's refusal and release order, and the ROCm pinned-alloc shape (runtime/
+  # platform/tests/lock_test.cpp; no GPU, no CUDA, no root - the real-mlock arm skips itself when
+  # the box's RLIMIT_MEMLOCK is under 2 MiB)
+  add_executable(lock_test runtime/platform/tests/lock_test.cpp)
+  target_link_libraries(lock_test PRIVATE saguaro_platform_lock maya_warnings)
+  add_test(NAME lock_test COMMAND lock_test)
   # p2-overheads: the named overheads measured at load (MEM-3, D-007, PLAN-migration P2 item 2): the
   # OverheadMeter's begin/end free-memory-delta windows over the fake backend - the whole measurement path
   # on CPU (runtime/mem/tests/overheads_test.cpp; no GPU, no CUDA)
