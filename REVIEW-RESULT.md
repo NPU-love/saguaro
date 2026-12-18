@@ -1,118 +1,132 @@
-# REVIEW-RESULT.md - review of git diff 02cdfa7147..HEAD (int-1311e) against PLAN-int-1311e.md / REPORT-int-1311e.md
+# REVIEW-RESULT.md - review of saguaro/q1-check-non-linux-links (PLAN/REPORT-check-non-linux-links)
 
-VERDICT: MERGE-WITH-NITS
+**Verdict: MERGE-WITH-NITS**
 
-The diff is one commit (24db349ea2) adding REPORT-int-1311e.md and nothing else - no code, test, doc or build
-file changed in this run. Every material claim in the report was re-verified first-hand below. The two nits are
-report-wording inaccuracies; neither affects the tree. Nothing blocking.
-
-## What the diff is
-
-- `git diff --stat 02cdfa7147..HEAD`: REPORT-int-1311e.md +154, the only file. `git status`: MERGE-STATUS.md and
-  .merge-rc untracked, as the plan asks.
-- The plan's merge (saguaro/q1-hip-hide-igpu, 8422aebebd) is indeed already in the base:
-  `git merge-base --is-ancestor 8422aebebd 02cdfa7147` -> yes, and MERGE-STATUS.md itself records
-  "already-in saguaro/q1-hip-hide-igpu". The merge is a no-op; the coder was right not to make one.
-- The merge's content is sound (reviewed here since the plan required it): `pick_hip_devices`
-  (serve/qfn_engine.py:4541) now hides chips the build has no code for even when device 0 is already a good
-  card (:4552-4559); the early-outs at :4567-4575 leave every non-HIP / no-probe / named-card start untouched,
-  so feature-OFF behaviour is byte-unchanged (this run's diff is report-only anyway). CMakeLists.txt's stock HIP
-  BUILD_COMMAND gains `strata-device` (the probe the automatic choice runs). serve/test_pick_hip_devices.py's 8
-  tests really exercise the change - e.g. test_igpu_without_code_behind_the_card_is_hidden pins ([0], None),
-  which the pre-merge code would have answered (None, None). I re-ran the module: 8/8 ok.
-- No generated-file issue: this run edited no code, and serve/qfn_engine.py's change is the branch's own commit.
-  The generator rule is moot here - engines/qfn/serve/server.py and tools/saguaro/extract_qfn_engine.py are
-  absent from this tree (verified).
-- No locks, threads or stdout-interleaving surface added by this run (no code). The merge's one print change
-  (serve/qfn_engine.py:4589) is a single flushed line.
-- No paths outside the repo, no secrets in the diff (the report names only the permitted
-  /opt/llm/saguaro/.venv/bin/python). Commit 24db349ea2 carries no Co-Authored-By / Claude-Session /
-  Assisted-by trailer (the commit body mentions those names only to state they are absent).
-
-## Verification runs (mine, CPU-only, one at a time; the plan's named modules)
-
-- `serve.test_pick_hip_devices` - Ran 8 tests, OK.
-- `serve.test_load_crash` - Ran 18 tests, OK, including RealCrash.test_a_direct_start_stands_with_the_crash_page
-  (the plan's first named flaky test).
-- `serve.test_starting.RealStart.test_a_failed_load_stands_with_the_error_and_offers_the_last_config` - ok
-  (the plan's second named flaky test). Both agree with the coder's rerun note (report section 3).
-
-## The report's verification claims, checked against its logs (scratch/int1311e/, scratch/merge/)
-
-- configure rc 0 (configure.log), ninja 206/206 (build.log), the 11 EXCLUDE_FROM_ALL tests 23/23
-  (build-excl.log), ctest 86/86 with the scripted merge's 11 "Not Run" names matching one for one
-  (ctest.log vs scratch/merge/ctest.log), serve 2068 OK skipped=24 (serve-tests.log; the 8
-  test_pick_hip_devices lines and both flaky tests' "ok" found in it), tools 3008 with failures=5 errors=2
-  (tools-tests.log).
-- The tools 5+2 are a strict subset of the scripted merge's 9+2 (diffed the two logs; the four that did not
-  reproduce are exactly the flaky ones the report names - test_p40_sweep_disk ctrl-C trap, test_setup_ling
-  sha256, two test_setup_tui). Since MERGE-STATUS.md shows the scripted merge ran on the base with the branch
-  already in, the base's own failures are identical - "none a merge artifact" is proven, not just argued.
-- The pre-existing-cause traces spot-check: eb2dfd09fc (the /slots/ route, serve/server.py:10511, no
-  docs/USING.md row) and df7ac3d323 are ancestors of the base; ref/ is absent (the two ERROR tests' sole
-  cause); test_no_task_files_tracked flags the disclosed pre-existing task-file pattern.
-
-## Plan conformance (PLAN-int-1311e.md - every requirement, done or missing)
-
-1. Merge saguaro/q1-hip-hide-igpu (8422aebebd) onto int-1311d - DONE: the branch tip is already an ancestor of
-   the base (verified), nothing missing; recorded in commit 24db349ea2 and report section 1.
-2. The CHANGELOG bullet kept in the 1.3.11 section with the others - DONE: CHANGELOG.md:24, the first bullet of
-   the section; the diff of the file against the branch tip is insertions-only (later int-1311 work added the
-   others above/below it - see N1 on the report's wording).
-3. Full CPU verification - configure + build (ninja) + ctest - DONE, CPU-only (logs above; the 11 tests the
-   scripted merge left unbuilt were built and passed). The "stock CUDA 13.1 sm_75 flags" parenthetical was not
-   used - a disclosed deviation, see O1; I judge it acceptable, not a missing item: all five named steps
-   (configure, build, ctest, serve suite, tools suite) ran, and the plan's own frame is "the full CPU
-   verification".
-4. The serve suite - DONE: 2068 tests, OK (skipped=24).
-5. The tools suite - DONE: ran; the 5+2 failures classified with evidence and reported, not fixed - which is
-   what the plan prescribes ("any other failure ... otherwise report it"); none is a merge artifact (proved
-   above).
-6. The known-flaky serve tests: rerun once, note - DONE: both passed in the full run and on explicit rerun;
-   I reran both independently (above).
-7. MERGE-STATUS.md untracked - DONE (git status; .merge-rc likewise, disclosed in report section 5).
-8. The report committed - DONE: 24db349ea2.
-9. GPU work left to the manager, listed in the report - DONE: report section 6 (7 items, including this
-   merge's AMD-box check and the GPU ctest registrations).
-
-No required item is missing or silently deferred; no test changed from answered to refused; no assertion
-weakened (this run changed no test at all).
+Diff reviewed: `git diff c4ab8f5ee2179a25824c7b5fa68f0440cdf4d3e0..HEAD` - 3 files: tools/check_non_linux.py
+(+568/-26, phase 2 added), tools/test_check_non_linux.py (new, 390 lines), REPORT-check-non-linux-links.md (new,
+178 lines). Commits: 54335ca0a6 (the check), 0e5f0117bf (the tests), f1e96e6f19 (the ambiguous-leaf refinement),
+eb042825da (the report). No code defect found; the nits below are report-accuracy, plus the manager's list.
 
 ## Findings by severity
 
-Blocking: none.
+### Medium - none.
 
-N1 (Nit, report wording - REPORT-int-1311e.md:16-17): section 1 says "all four files the branch touches are in
-the tree and byte-identical to the branch tip", but the cited diff covers only three paths and CHANGELOG.md is
-not byte-identical - it carries +107 insertions from the later int-1311 work (insertions-only, the merge's own
-bullet intact at CHANGELOG.md:24). The plan's requirement is met; the sentence overstates. No action owed.
+### Low (report accuracy - no code or test impact)
 
-N2 (Nit, commit wording - 24db349ea2's message): "force-added by named path past the shared info/exclude" -
-`git check-ignore` matches no ignore rule for REPORT-int-1311e.md in this worktree, and the shared exclude file
-lives outside the worktree so it cannot be checked here. The outcome is what the plan wants (the report
-tracked, MERGE-STATUS.md and .merge-rc untracked); the mechanism claim is unverifiable at worst, unnecessary at
-best. No action owed.
+1. **REPORT-check-non-linux-links.md:51-54, claim (a) does not reproduce.** The report says "an -O0 verify.o
+   references router_p40_on, sample_tokens_spec and argmax_rows_scratch_bytes; the -O2 one references none of
+   them". Re-measured on this box with the tool's own flags: the -O0 and -O2 Mac-world objects of verify.cpp
+   (reviewer's fresh compile, scratch/cnl-review/verify-O0.o / verify-O2.o; also the coder's saved pair
+   scratch/cnl/verify.o / verify_O2.o) differ in exactly ONE strata::kernels reference - gdn_conv_ab_multi, which
+   is claim (b), the constant-folded case, verified true. The three names in claim (a) are referenced by neither
+   object: they stand after the unconditional `return` in Verifier::init (engines/qfn/src/core/verify.cpp:865-869,
+   init spans :843-1367; the calls at :1134 and :1312), and this GCC drops code after an unconditional return
+   even at -O0 (synthetic proof: scratch/cnl-review/deadcode.cpp - objdump of the -O0 object shows the call after
+   `return` is not emitted). The design conclusion is unaffected - -O2 is the level the Mac build uses
+   (CMAKE_BUILD_TYPE=Release, engines/qfn/CMakeLists.txt:85-87) and claim (b) alone justifies the compiled caller
+   set - but the report's sentence should read "(a) ... the early return makes everything after it dead in the
+   Mac world at any -O level" or name the right object pair.
+2. **REPORT-check-non-linux-links.md:98, "37 host sources at -O2".** The host set is 45 sources
+   (host_sources_full on this tree) - 42 compile at -O2 plus generate.cpp (43 objects; the three named skips:
+   core/mtp.cpp and kernels/cpu/native_expert.cpp for ggml, kernels/cpu/pool.cpp's neither-branch platform
+   header; counted from the tool's own run output and the 43 *-metal-o2.o under scratch/check-non-linux/defs/).
+   Runtime aside only; no verdict depends on the count.
 
-O1 (Observation for the manager - the disclosed CUDA-flags deviation, REPORT-int-1311e.md:48-64 and :141-143):
-the plan's build parenthetical "(ninja, the stock CUDA 13.1 sm_75 flags)" was executed CPU-only. The coder's
-three reasons hold and I verified their premises: the merge adds no GPU code (no .cu in 8422aebebd; the
-CMakeLists change is in the MAYA_ENABLE_HIP branch), a CUDA configure would register the GPU parity tests this
-run's standing rule forbids running (so the plan's ctest item could not run as written on a no-GPU box), and
-the project's own cpu-ctest recipe is deliberately toolkit-free. The real gates (CUDA 12.x build, the AMD-box
-hip-hide-igpu check) are listed for the manager in report section 6. If the manager wants a whole-tree CUDA
-13.1 sm_75 compile pass anyway, report section 7's open question 3 states how.
+### Manager's list (observations, some already in REPORT §6 - all verified true by the reviewer)
 
-## Rules checked
+- **gdn_conv_ab_multi and a -O0 Mac build** (REPORT:147-152, verified): no Metal source defines it (grepped
+  engines/qfn/metal/src/ and stubs.cpp - nothing); verify.cpp:1895 calls it behind fuse_convab_on()
+  (verify.cpp:427-435, false off SAGUARO_USE_HIP); the -O0 Mac-world verify.o references it, the -O2 one does
+  not. A -O0 Mac build would fail to link on it. The check reflects the Release build and so does not flag it -
+  correct per this plan's scope, but the risk is real and unnamed in the tree.
+- **Gate runtime** (REPORT:153-155): phase 2 adds ~3 minutes to the gate's pre-check on this box (generate.cpp
+  dominates). Phase 1's 62 objects plus phase 2's 44 compile jobs all ran clean here.
+- **Stale gate comment** (REPORT:156-159, verified): tools/release_gate.py:127 still says the check "SKIPs - exit
+  0 - on a box with no C++ compiler"; with phase 2 that is now true of phase 1 and of phase 2's Metal side only -
+  on a compiler-less box phase 2's textual sides still verdict and can exit 1 (an intentional improvement, but the
+  comment predates it and the behavior change is real: a compiler-less host that always passed the pre-check can
+  now be refused). The textual side is clean on this tree (verified, below); noted, not a defect.
+- **No GPU tests exist for this change and none are needed**: the check is compile + nm + c++filt + text on the
+  host CPU. Nothing was run on a GPU in this review either (no engine build, no nvidia-smi, no CUDA/HIP binary).
 
-Rules checked: none touched (plans/arch-next/SPEC-saguaro.md and tools/review_lint.py are absent from this
-worktree and from its full history - `git log --all -- plans/arch-next/SPEC-saguaro.md` is empty; this diff
-base..HEAD is report-only and adds no env/flag/protocol/config/wire surface).
+## Plan conformance (binding)
 
-## Review conduct
+PLAN-check-non-linux-links.md names no numbered items and no PLAN-UPDATE / RCA as binding; its requirements, as
+written:
 
-Read-only: REVIEW-RESULT.md is the only file written and it is left uncommitted per this brief's "read-only,
-write REVIEW-RESULT.md only" (the reviewer commits nothing). No code edited. No GPU, no engine, no nvidia-smi;
-no CUDA/HIP configured. Only the plan's named test modules ran, one at a time (serve.test_pick_hip_devices,
-serve.test_load_crash, serve.test_starting's one named test), CPU-only. Relative paths only; nothing outside
-the worktree read, listed or written; scratch under scratch/review/. No cd, no git stash, no pkill -f/pgrep -f;
-no sub-agents; no questions asked.
+1. **Find why the gate's stubs step passed on rc2 (read the tool: what it compiles/scans, what it never checks)** -
+   DONE (54335ca0a6 docstring; REPORT §1). Verified: the phase-1 comparison takes nm --defined-only --extern-only
+   T/D/B/R per world (defined_strata_symbols, tools/check_non_linux.py:129) - an undefined reference is invisible
+   to it by construction; the plan's hypothesis ("syntax-checks but never resolves symbols") was close, and the
+   report corrects it (the tool compiles; it never resolves references against a backend's source set).
+2. **Add a check that fails on rc2 and passes on HEAD** - DONE (54335ca0a6, refined f1e96e6f19). Re-run by the
+   reviewer, not just trusted: `python3 tools/check_non_linux.py scratch/rc2 --defs-only` -> exit 1, FAIL naming
+   exactly the four (log scratch/cnl-review/rc2_defs.txt); `python3 tools/check_non_linux.py` (full tool, both
+   phases - the gate's own invocation) on HEAD -> exit 0, 0 FAIL lines (log scratch/cnl-review/head_full.txt).
+3. **Scope: every function declared in engines/qfn/include/strata/kernels/*.hpp that shared code calls must have a
+   definition reachable in EACH backend's source set (CUDA, HIP, Metal; the Metal GLOB is engines/qfn/metal/src/**)** -
+   DONE: backend_definition_gaps (tools/check_non_linux.py:550) - 633 declared leaves; Metal defs = metal/src/**
+   (rglob over SOURCE_EXTS, the plan's GLOB - a superset of the build's src/engine/*.cpp glob, metal/CMakeLists.txt:123,
+   so no false gap) + the whole SAGUARO_METAL_HOST_SOURCES set + program/generate.cpp (the strata executable,
+   metal/CMakeLists.txt:142) + inline defs of include/strata/**; CUDA/HIP side textual over engines/qfn/src + inline
+   headers, HIP covered by the same .cu sources (engines/qfn/CMakeLists.txt:90-91 comment, verified). The caller set
+   on the Metal side is compiled (the plan's first choice), so what it checks is the link's reference set, not the
+   source's.
+4. **Symbol-level static check; nm on a host-only object build where possible, else a parser; runs on Linux with no
+   Apple toolchain** -    DONE: nm --undefined-only over -O2 Mac-approximation-world objects for the Metal side
+   (undef_kernel_symbols, tools/check_non_linux.py:455; qualified-name resolution incl. the ambiguous
+   block_bytes leaf, f1e96e6f19); parser where no toolkit exists (CUDA/HIP - "where possible" does not hold there,
+   the plan's parser path). Ran on this Linux box; no Apple toolchain; __APPLE__ deliberately not defined on glibc
+   headers (the chimera argument is sound and the seven-source measurement is in the report).
+5. **Prove it: rc2 FAILs naming the 4 symbols, HEAD PASSes** - DONE and re-proven by the reviewer (item 2). The
+   four names/lines match the report exactly: hc_p40_forget (native_dense.cpp:269), hc_p40_pack (:546),
+   native_q8_0_sm60_pack_exact (:636), router_plan_p40 (verify.cpp:2412, inside its try block); declarations at
+   fused_gr.hpp:85-86, native_router.hpp:56, native_mmvq.hpp:120; CUDA-only bodies at fused_gr.cu:2350/2373,
+   native_router.cu:378, native_mmvq.cu:2360 - all verified against the trees (scratch/rc2 = rc2 archive; HEAD).
+   rc3's fix is the whole rc2..rc3 diff but VERSION: engines/qfn/metal/src/engine/stubs_1311.cpp defines all four
+   (verified; picked up by the engine glob).
+6. **Tests in tools/** - DONE: tools/test_check_non_linux.py, 15 tests. Reviewer re-ran
+   `TMPDIR=$PWD/scratch/tmp python3 -m unittest tools.test_check_non_linux` -> 15 OK in 6.5s (TMPDIR kept the
+   fixture tempdirs inside the worktree). The end-to-end fixture exercises the real change (rc2 shape fails both
+   sides with the exact gap set; rc3 shape passes; f_dead/f_folded prove the reference set is the link's; the moved
+   source set / ghost source are FAILs; phase 1's refactor is guarded by its own two fixtures).
+7. **"REPORT-check-non-linux-links.md untracked"** - DEVIATION, disclosed, not FIX-FIRST: the coder committed the
+   report (eb042825da) per the task message ("write and commit"), contradicting the plan's trailing note, and said
+   so in REPORT §7. The report exists, is complete, and the commit follows the house pattern (the int-1311e report
+   was committed the same way - git log 24db349ea2; the chain's own prior review ruled this exact deviation - the
+   report commit against the plan's "untracked" line - "substance met, untracking belongs to the rc final commit -
+   not FIX-FIRST" (3f0bdc9dc1's int-1311d review commit message). Treated as the task message overriding the plan
+   note, per that precedent; flagged here for the manager to confirm. Nothing is missing or deferred.
+
+No test was changed from answered to refused/fails; no assertion was weakened (the test module is new; phase 1's
+behavior is preserved - host_includes' qfn derivation is byte-identical for phase 1's platform/ and core/ set
+(tools/check_non_linux.py:181-191 vs the old path.parent.parent.parent), its fixtures pass, and the reviewer's
+full HEAD run reproduces phase 1's "31 of 32, 1 skipped").
+
+## Other checks (brief's list)
+
+- **Correctness**: no bug found. Scrutinized: the brace-frame scanner's keyword/`{` handling (try/else/do/catch,
+  lambda, extern "C" - the last opens an empty-path namespace frame; harmless here: such names never carry the
+  strata::kernels mangled prefix), declarator_kind's 400-char window, the &NAME reference pass, resolve_kernel_symbol
+  (members and deeper namespaces refused; template args and [abi:] stripped - all unit-tested), per-source exception
+  capture (check_one / compile_metal_one both catch SystemExit and Exception - a worker failure is that source's
+  verdict, never the run's), host_sources_full's SystemExit on a moved set (tested), object-name collisions (phase
+  2 stems carry the full relative path; phase 1's stem-based names have no duplicate basenames on this tree - 32
+  and 45 sources checked). py_compile clean on both files.
+- **Feature OFF / unchanged paths**: no feature flag; release_gate.py untouched (its pre-check at :2127-2135 runs
+  the tool and refuses on non-zero exit - phase 2's verdicts flow through it). The only behavior change outside the
+  new phase is the compiler-less-box case (manager's list above).
+- **Locks / threads / stdout**: no locks exist (nothing nested, nothing non-reentrant); ThreadPoolExecutor workers
+  (phase 1 check_one, phase 2 compile_metal_one) never print and share no mutable state (unique object paths per
+  source); all printing happens on the main thread over completed results - no interleaving.
+- **Generated file**: serve/qfn_engine.py untouched (diff touches only the three files above); no generator run
+  needed.
+- **Paths / secrets**: the tool writes only under <repo>/scratch/check-non-linux/ (objects, stubs copy) - inside the
+  repo argument; no absolute path is hardcoded in the diff (compiler diagnostics echo the input paths, which are
+  inside the tree); no secrets (grep over the diff).
+- **Review hygiene**: reviewer ran only the plan's test module, one at a time; CPU-only (g++ compiles of fixture
+  and verify.cpp, nm, c++filt); no GPU anything; relative paths only; temp/output under scratch/ (scratch/cnl-review/,
+  scratch/tmp/ via TMPDIR); worktree clean afterwards (scratch/ ignored).
+
+Rules checked: none touched (the diff touches only tools/ dev-check code and the report; plans/arch-next/SPEC-saguaro.md
+and tools/review_lint.py are not present in this worktree, so no SPEC rule ids apply).
