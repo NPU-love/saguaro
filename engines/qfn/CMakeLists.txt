@@ -2071,7 +2071,7 @@ endif()
 #     features, and the fallback exists for tests, exactly as P2.S3 specifies.
 # Plan v0.3 P6: speculation components that need no GPU.
 add_library(strata_spec STATIC src/spec/suffix_drafter.cpp src/spec/controller.cpp src/spec/draft_policy.cpp
-            src/spec/draft_source.cpp)
+            src/spec/draft_source.cpp src/spec/draft_glue.cpp)
 target_include_directories(strata_spec PUBLIC include)
 if(SAGUARO_BUILD_TESTS)
   add_executable(arch_defaults_test src/core/arch_defaults_test.cpp src/core/arch_defaults.cpp)
@@ -2118,6 +2118,11 @@ if(SAGUARO_BUILD_TESTS)
     target_link_libraries(draft_policy_test PRIVATE strata_spec)
     add_test(NAME draft_policy_test COMMAND draft_policy_test)
   endif()
+  # P4 item 1's first unit (PLAN-p4-unit-1; the map's M8 slice): the drafting glue moved out of generate.cpp's file
+  # scope (R04's df2_vram_note, R11's chain_tail / extra_sources_*).  CPU only: no model, no GPU.
+  add_executable(draft_glue_test src/spec/draft_glue_test.cpp)
+  target_link_libraries(draft_glue_test PRIVATE strata_spec)
+  add_test(NAME draft_glue_test COMMAND draft_glue_test)
   add_executable(window_plan_test tests/program/window_plan_test.cpp)
   target_link_libraries(window_plan_test PRIVATE strata_spec)
   add_test(NAME window_plan_test COMMAND window_plan_test)

@@ -157,6 +157,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/program/read_progress.hpp"
 #include "strata/program/tier_stats.hpp"
 #include "strata/program/slot_grid.hpp"
+#include "strata/spec/draft_glue.hpp"
 #include "strata/spec/draft_policy.hpp"
 #include "strata/spec/draft_source.hpp"
 #include "strata/spec/suffix_copy.hpp"
@@ -265,22 +266,6 @@ std::string vram_free_note() {
     std::snprintf(buf, sizeof buf, " (%llu MiB of %llu MiB VRAM free on this GPU)", (unsigned long long) (free_b >> 20),
                   (unsigned long long) (total_b >> 20));
     return buf;
-}
-
-// The DFlash2 drafter's "could not be set up, the MTP drafts instead" line, given the load/bind/prepare error: the
-// Flash-Next pack's VRAM figures, or the Qwen4 pack's (smaller - RadixArk's 405 MiB as Q4_0, 222 MiB with the Q4_0
-// selector, the K/V ring 21 MiB, the block buffers scaling with the smaller widths).  geo::kQwen4 is set at load
-// (select_geometry_for_file), before any drafter loads.  Printed with "%s", so the percent signs are literal.
-std::string df2_vram_note(const std::string& e) {
-    return "saguaro generate: --draft dflash2: " + e + ". " +
-        (strata::geo::kQwen4
-            ? "The Qwen4 DFlash2 drafter is smaller than Flash-Next's (the pack 0.4 GiB as Q4_0 or 0.22 GiB with the Q4_0 "
-              "selector, its K/V ring 0.02 GiB, and the block buffers scale with the smaller widths); the Flash-Next "
-              "--vram-reserve-mib 1900 advice is conservative here - a smaller reserve, or a smaller --max-context, usually keeps it. "
-              "The MTP drafts instead.\n"
-            : "It needs about 1.2 GiB of VRAM in all (the pack 0.76 GiB, buffers and K/V ring 0.25 GiB, a draft head 0.2 GiB); "
-              "--vram-reserve-mib 1900 keeps it (the expert cache gives up about 2.5% of its experts to the CPU), or a smaller "
-              "--max-context. The MTP drafts instead.\n");
 }
 
 // SAGUARO_ELASTIC_SLOTS (read once; off by default): the --batch slot sessions keep only their sequence state and borrow
@@ -1503,23 +1488,6 @@ void usage() {
                  "                       tier's swaps advance between verify windows instead of a window waiting for a\n"
                  "                       whole round (the arena: copy-in only).  Not bit-exact run to run.  0 (default)\n"
                  "                       = the blocking tier.\n");
-}
-
-// --lookup-chain: the context's last tokens for the draft sources (at most 64), the MTP's pending drafts last
-int chain_tail(const strata::spec::SuffixDrafter& sfx, const int32_t* pending, int n_pending, std::vector<int32_t>& tail) {
-    const std::vector<int32_t>& h = sfx.history();
-    const int keep = std::max(0, std::min((int) h.size(), 64 - n_pending));
-    tail.assign(h.end() - keep, h.end());
-    tail.insert(tail.end(), pending, pending + n_pending);
-    return (int) tail.size();
-}
-
-// --lookup-chain: the registered extra draft sources (strata/spec/draft_source.hpp) see the committed context too
-void extra_sources_reset() {
-    for (auto& src : strata::spec::extra_draft_sources()) src->reset();
-}
-void extra_sources_append(const int32_t* t, size_t n) {
-    for (auto& src : strata::spec::extra_draft_sources()) src->append(t, n);
 }
 
 // PLAN-turbo-live: the per-request lossy options on the request line: `turbo_drop=N` (the reply's decode windows route
@@ -7569,7 +7537,7 @@ int main(int argc, char** argv) {
 #endif
                     }
                 } else {
-                    std::fprintf(stderr, "%s", df2_vram_note(err).c_str());
+                    std::fprintf(stderr, "%s", strata::spec::df2_vram_note(err).c_str());
                 }
             } else {
                 std::fprintf(stderr, "saguaro generate: --draft dflash2 is off: %s; the MTP drafts instead\n", why);
@@ -28330,8 +28298,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                 for (int64_t t : ids) sfx.append((int32_t) t);
             }
             if (o.lookup_chain > 0) {
-                extra_sources_reset();
-                for (int64_t t : ids) { const int32_t t32 = (int32_t) t; extra_sources_append(&t32, 1); }
+                strata::spec::extra_sources_reset();
+                for (int64_t t : ids) { const int32_t t32 = (int32_t) t; strata::spec::extra_sources_append(&t32, 1); }
             }
             bool first_window = true;
             // burst-b1: set when the window just verified was wider than the MTP drafter stages (its graphs are
@@ -28460,7 +28428,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 int chain_n = 0, cm = 0;
                 if (o.lookup_chain > 0 && !first_window && !from_sfx && T < S) {
                     int csrc = -1;
-                    const int nt = chain_tail(sfx, drafts.data(), T - 1, ctail);
+                    const int nt = strata::spec::chain_tail(sfx, drafts.data(), T - 1, ctail);
                     chain_n = strata::spec::propose_from_sources(lookup_src, ctail.data(), nt, T - 1,
                                                                  std::min(o.lookup_chain, S - T), o.lookup_chain_min,
                                                                  cbuf.data(), &cm, &csrc);
@@ -28750,7 +28718,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     strata::core::progress_beat();
                     ++produced_n;
                     if (sfx_on) sfx.append(outv[(size_t) i]);
-                    if (o.lookup_chain > 0) extra_sources_append(&outv[(size_t) i], 1);
+                    if (o.lookup_chain > 0) strata::spec::extra_sources_append(&outv[(size_t) i], 1);
                     eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outv[(size_t) i]) != o.eos_ids.end();
                 }
                 // The solo (parallel 1) engine's tier card: the batch path prints its STAT line from its windows; a
@@ -30368,11 +30336,11 @@ vs.d_skip_usage = gs.d_skip_usage;
             use_df2 = false;
         }
         if (use_df2 && !df2.bind(wt, &native_head, o.mtp_draft_vocab.empty() ? o.mtp + "/draft_vocab.bin" : o.mtp_draft_vocab, err)) {
-            std::fprintf(stderr, "%s", df2_vram_note(err).c_str());
+            std::fprintf(stderr, "%s", strata::spec::df2_vram_note(err).c_str());
             use_df2 = false;
         }
         if (use_df2 && !df2.prepare(ver.tap_dev(), err)) {
-            std::fprintf(stderr, "%s", df2_vram_note(err).c_str());
+            std::fprintf(stderr, "%s", strata::spec::df2_vram_note(err).c_str());
             use_df2 = false;
         }
         if (use_df2) std::fprintf(stderr, "saguaro generate: DFlash2 drafter on (%s, graphs captured in %.0f ms), the MTP layer stays as the fallback\n", o.draft_model.c_str(), df2.ms_capture);
@@ -30725,9 +30693,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             for (int64_t t : produced) sfx.append((int32_t) t);
         }
         if (o.lookup_chain > 0) {
-            extra_sources_reset();
-            for (int64_t t : o.tokens) { const int32_t t32 = (int32_t) t; extra_sources_append(&t32, 1); }
-            for (int64_t t : produced) { const int32_t t32 = (int32_t) t; extra_sources_append(&t32, 1); }
+            strata::spec::extra_sources_reset();
+            for (int64_t t : o.tokens) { const int32_t t32 = (int32_t) t; strata::spec::extra_sources_append(&t32, 1); }
+            for (int64_t t : produced) { const int32_t t32 = (int32_t) t; strata::spec::extra_sources_append(&t32, 1); }
         }
         const double pool_ms0 = drive.cpu_ms;
         const int64_t misses0 = drive.d.multi_misses, entries0 = drive.d.multi_entries;
@@ -30934,7 +30902,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             int chain_n = 0, cm = 0;
             if (o.lookup_chain > 0 && use_mtp && !first_window && !from_sfx && T < room) {
                 int csrc = -1;
-                const int nt = chain_tail(sfx, drafts.data(), T - 1, ctail);
+                const int nt = strata::spec::chain_tail(sfx, drafts.data(), T - 1, ctail);
                 chain_n = strata::spec::propose_from_sources(lookup_src, ctail.data(), nt, T - 1,
                                                              std::min(o.lookup_chain, room - T), o.lookup_chain_min,
                                                              cbuf.data(), &cm, &csrc);
@@ -31063,7 +31031,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             for (int i = 0; i <= a && (int64_t) produced.size() < max_new && !eos; ++i) {
                 produced.push_back(outv[(size_t) i]);
                 if (sfx_on) sfx.append(outv[(size_t) i]);
-                if (o.lookup_chain > 0) extra_sources_append(&outv[(size_t) i], 1);
+                if (o.lookup_chain > 0) strata::spec::extra_sources_append(&outv[(size_t) i], 1);
                 eos = o.stop_eos && std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outv[(size_t) i]) != o.eos_ids.end();
                 if (!follow.empty()) { follow_differ += fdiff[(size_t) i]; ++follow_emitted; }
             }

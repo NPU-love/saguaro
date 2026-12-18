@@ -121,6 +121,7 @@ set(SAGUARO_METAL_HOST_SOURCES
   ${S}/platform/numa.cpp ${S}/platform/numa_cpus.cpp ${S}/core/park_numa.cpp     # session log, NUMA placement and the
   # X3 park-NUMA hooks (generate.cpp calls park_numa_enable/on unconditionally; all three are no-ops off Linux)
   ${S}/spec/suffix_drafter.cpp ${S}/spec/controller.cpp ${S}/spec/draft_policy.cpp ${S}/spec/draft_source.cpp
+  ${S}/spec/draft_glue.cpp   # P4 item 1: the drafting glue moved out of generate.cpp (strata/spec/draft_glue.hpp)
   ${S}/kernels/cpu/pool.cpp ${S}/kernels/cpu/expert_layout.cpp ${S}/kernels/cpu/native_expert.cpp
   ${S}/kernels/cpu/hadamard.cpp ${S}/kernels/cpu/tq_cpu.cpp)   # Gyro: the Hadamard rotation, the scalar trellis rows
 set_source_files_properties(${S}/core/device.cu ${S}/core/pinned.cu PROPERTIES LANGUAGE CXX)
