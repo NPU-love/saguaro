@@ -37,7 +37,7 @@ import sys
 TYPES = {0: ("F32", 1, 4), 1: ("F16", 1, 2), 8: ("Q8_0", 32, 34), 30: ("BF16", 1, 2), 39: ("MXFP4", 32, 17),
          67: ("MXFP8", 32, 33),          # ggml type -> (name, values a block, bytes a block); 67: unsloth's fork
          43: ("MXFP8", 32, 33),          # unsloth's GGUFs from 2026-10-19 on (upstream's 43 is F8_E4M3: Gguf._type43)
-         # the low-bit expert types (the Maya quants' experts; the engine's ds4_iq kernels)
+         # the low-bit expert types (the quants' experts; the engine's ds4_iq kernels)
          10: ("Q2_K", 256, 84), 11: ("Q3_K", 256, 110), 12: ("Q4_K", 256, 144), 13: ("Q5_K", 256, 176),
          14: ("Q6_K", 256, 210), 16: ("IQ2_XXS", 256, 66), 17: ("IQ2_XS", 256, 74), 18: ("IQ3_XXS", 256, 98),
          19: ("IQ1_S", 256, 50), 20: ("IQ4_NL", 32, 18), 21: ("IQ3_S", 256, 110), 22: ("IQ2_S", 256, 82),
@@ -514,7 +514,7 @@ def main() -> int:
             for k, v in g.kv.items():
                 if ".engram." in k or ".ple." in k or k.endswith(".embedding_length_per_layer_input"):
                     # (the tables' own hash parameters: a quant's that differ would read other rows - the set's win,
-                    #  e.g. Maya's Q6_K tables under another quant)
+                    #  e.g. the Q6_K tables under another quant)
                     if k in kv and kv[k] != v and ".engram." in k:
                         print("Engram %s: the tables' own (%s) over the quant's" % (k.split(".engram.", 1)[1],
                                                                                 str(v)[:60]))

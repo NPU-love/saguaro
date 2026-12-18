@@ -873,8 +873,8 @@ IK2_DIR = "saguaro-ik2"                            # (in the model's folder: tok
 IK2_MODEL_NAME = "inkling-2-mini"
 IK2_PROFILE = ROOT / "data" / "expert-profile-ik2mini.bin"   # (the offload path's starting VRAM tier: SAGUARO_IK2_WARM)
 # Ling-3.2-air (inclusionAI's Ling-3.2-air: 512 experts a layer, 8 a token) on its own engine, build/saguaro-ling
-# (build-hip/ on AMD, like every other family: select_build_backend re-reads LING_EXE for the backend) - upstream Maya
-# v1.1.84's: GGUF quants (tools/ling/download.json, a size's files pinned to the repo's
+# (build-hip/ on AMD, like every other family: select_build_backend re-reads LING_EXE for the backend) - (upstream
+# v1.1.84): GGUF quants (tools/ling/download.json, a size's files pinned to the repo's
 # commit) read in place (--gguf, the file or its first shard); NVIDIA sm_61+ on Linux and Windows (L3: Pascal is second
 # class - the Tesla P40 / GTX 10 take the engine's FP32 / DP4A kernels, V100 / RTX 20 and newer, the Tesla T4 among
 # them, the tensor-core ones), one GPU or several (the layers split), or one AMD RDNA 3 / 3.5 / 4 GPU under Linux
@@ -10758,7 +10758,7 @@ def mm3_models() -> tuple:
 
 
 def mm3_gguf_entry(quant: str) -> dict:
-    """Project Maya's GGUF quant of MiniMax (download_gguf.json) as a MODELS entry (offer_download's form): its shards and the
+    """GGUF quant of MiniMax (download_gguf.json) as a MODELS entry (offer_download's form): its shards and the
     dense layers' indexers file, their sizes and sha256 (empty until published), the repo's folder (the tier's:
     Maya-XS), the VRAM + RAM that hold it (memory_gb), and "earlier_names": the names its files had before, in the same
     order."""
@@ -10845,7 +10845,7 @@ def mm3_dir(a, models: Path, prev: dict, quant: str = "exl3") -> Path:
 
 
 def mm3_gguf_model_step(a, d: Path, quant: str) -> list | None:
-    """Project Maya's GGUF quant's files in d (downloaded once published, when they are not there): the files, or None when
+    """GGUF quant's files in d (downloaded once published, when they are not there): the files, or None when
     nothing was downloaded.  Before it is published: the files already in d (--model-dir), by their sizes.  Files
     under the names they had before (the manifest's "was": made before the naming scheme), whole, are used as they
     are."""
@@ -14233,7 +14233,7 @@ def ik2_man(small: bool = False) -> dict:
 
 def ik2_vision_model(small: bool = False) -> dict | None:
     """The model's vision tower as offer_download reads it (the manifest's "vision": the mmproj of the model's tower
-    from Maya's own repo - unsloth's conversion byte for byte), or None when the manifest names none - or, for
+    from the repo - unsloth's conversion byte for byte), or None when the manifest names none - or, for
     Inkling-2-Small, until its "ready" says the image encoder reads its tower (its repo and files are the small
     table's own: the top one is Mini's BF16 tower, a different file of a different repo)."""
     man = ik2_man(small).get("vision") or {}
@@ -14377,7 +14377,7 @@ def ik2_vision_step(a, pc: dict, meta: dict, llama: Path, d: Path) -> dict | Non
 
 def ik2_drafter_model(amd: bool = False, name: str | None = None) -> dict | None:
     """The model's drafter as offer_download's form (tools/ik2/download.json's "drafter": Inkling-2-Mini's own drafter
-    from Maya's own repo at a pinned revision), or None when the manifest names none.  One file of the manifest's two
+    from the repo at a pinned revision), or None when the manifest names none.  One file of the manifest's two
     forms of it: `name`, else the one the setup fetches - the GGUF (Q8_0, unsloth's conversion: the engine's fastest
     drafting path, "default"; on AMD the manifest's "amd" - the GGUF too, measured there as well)."""
     man = read_json(IK2_MANIFEST).get("drafter") or {}
@@ -14429,7 +14429,7 @@ def ik2_default_drafting(pc: dict, lay: dict) -> str:
 def ik2_drafter_step(a, d: Path, vram: float, ctx: int, kv: str, experts_gib: float = IK2F.EXPERTS_GIB,
                      hip: bool = False, default: str = "auto") -> Path | None:
     """The drafter beside the GGUF (in d) - the form this PC's engine drafts with best (ik2_drafter_model), downloaded
-    from Maya's repo when it is not there (an earlier setup's mtp.safetensors stays on the disk, and is what
+    from the repo when it is not there (an earlier setup's mtp.safetensors stays on the disk, and is what
     the engine drafts with where the GGUF was not downloaded) - sha256-checked, or None: drafting off
     (--drafting off), its room does not fit beside the model at this context (ik2_fit.draft_fits: not downloaded, the
     engine would leave it out), or not downloaded - the engine then drafts with the prompt lookup alone."""

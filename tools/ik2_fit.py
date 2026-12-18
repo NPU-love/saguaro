@@ -1,7 +1,7 @@
 """tools/ik2_fit.py - Inkling 2 Mini on saguaro-ik2: what fits on a PC's cards, for the setup (saguaro.py) and the
 Models page (serve/models.py, serve/model_pull.py) alike.  Nothing here touches a GPU.
 
-saguaro-ik2 (upstream Maya v1.1.74's engine) keeps every expert in VRAM where they fit (the resident token path);
+saguaro-ik2 (upstream v1.1.74's engine) keeps every expert in VRAM where they fit (the resident token path);
 where they do not - a card under 24 GB with unsloth's UD-Q4_K_XL, or a context past what one holds - it takes the
 offload path: a tier of the most-used experts in VRAM, the others in pinned RAM, fetched by the GPU (or computed by
 the CPU lane) as tokens pick them.  Two NVIDIA cards: the first alone where it holds every expert, else the split -

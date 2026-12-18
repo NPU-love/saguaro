@@ -147,7 +147,7 @@ class Table(unittest.TestCase):
         self.assertEqual(LINGF.listed(), ["Ling-3.2-air-Maya-S", "Ling-3.2-air-Maya-M", "Ling-3.2-air-Maya-L"])
 
     def test_vision_pinned(self):
-        """The pictures: the mmproj from Maya's own repo (vision/ at the table's commit), by size and sha256."""
+        """The pictures: the mmproj from the repo (vision/ at the table's commit), by size and sha256."""
         m = maya.ling_vision_model()
         rev = LINGF.download_manifest()["revision"]
         self.assertEqual((m["repo"], m["revision"], m["folder"]), ("peasantsmith/Ling-3.2-air-Maya-GGUF", rev, "vision"))
@@ -352,7 +352,7 @@ class Steps(unittest.TestCase):
         return man, body
 
     def test_vision_fresh_downloads_from_our_repo(self):
-        """Nothing on the disk: the vision file from Maya's repo, the pinned commit, folder vision/, beside the model;
+        """Nothing on the disk: the vision file from the repo, the pinned commit, folder vision/, beside the model;
         sha256-checked; --mmproj names it.  A declined download: text only."""
         d = self.root / "m"
         d.mkdir()

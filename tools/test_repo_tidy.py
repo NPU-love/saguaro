@@ -1,5 +1,5 @@
 """tools/test_repo_tidy.py - no agent task files in the product tree: task reports (REPORT-/REVIEW-/PLAN-/FIX-REPORT/CARD-)
-and scratch/ stay on the task branches.  ref/ is upstream Project Maya's own reference code and stays.
+and scratch/ stay on the task branches.  ref/ is upstream's own reference code and stays.
 
     python -m unittest tools.test_repo_tidy -v
 """
