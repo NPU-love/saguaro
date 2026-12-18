@@ -2549,7 +2549,7 @@ int calibrate_prefill(mm3::Model& m, std::vector<int> ids, const std::string& ou
 
 int usage() {
     std::fprintf(stderr,
-                 "usage: maya-mm3 --pack DIR --ids IDS|@FILE [--gen N] [--dump-logits FILE --last N] [--gpus LIST]\n"
+                 "usage: saguaro-mm3 --pack DIR --ids IDS|@FILE [--gen N] [--dump-logits FILE --last N] [--gpus LIST]\n"
                  "                [--max-context N] [--chunk N] [--staging N] [--resident-cap N] [--reserve-gb X]\n"
                  "                [--vision on|off] [--vision-gpu I] [--images FILE] [--layer-split auto|L,L,...]\n"
                  "                [--tp 1|2|4] [--cache-gb X] [--kv-cache F|K,V (bf16 int8 fp8 fp4; default int8)]\n"
@@ -2561,7 +2561,7 @@ int usage() {
                  "                [--serve [--parallel N (1-8: conversations at once)]] [--parallel N --rows-check G]\n"
                  "                [--ablate DIRECTION.gguf [--ablate-layer N] [--ablate-scale F]\n"
                  "                 [--ablate-default on|off]]   (--serve: GEN ablate=0|1 per request)\n"
-                 "       maya-mm3 --pack DIR --encode-image FILE.rgb --size WxH --dump-image OUT [--gpus N]\n");
+                 "       saguaro-mm3 --pack DIR --encode-image FILE.rgb --size WxH --dump-image OUT [--gpus N]\n");
     return 2;
 }
 

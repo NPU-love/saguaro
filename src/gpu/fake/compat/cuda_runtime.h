@@ -228,7 +228,7 @@ inline cudaError_t cudaGetDeviceProperties(cudaDeviceProp* p, int d) {
     if (e != cudaSuccess) return e;
     if (d < 0 || d >= n) return cudaErrorInvalidValue;
     *p = cudaDeviceProp{};
-    std::snprintf(p->name, sizeof p->name, "maya fake GPU %d", d);
+    std::snprintf(p->name, sizeof p->name, "saguaro fake GPU %d", d);
     const ::maya::gpu::fake::Config& cfg = ::maya::gpu::fake::config();
     p->totalGlobalMem = cfg.vram_bytes;
     p->integrated = cfg.integrated ? 1 : 0;

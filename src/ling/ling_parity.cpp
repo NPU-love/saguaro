@@ -389,7 +389,7 @@ bool bench_lane_verify(int n_calls) {
                            kIQ3_S, kIQ3_XXS, kIQ2_S, kIQ2_XS, kIQ2_XXS, kIQ1_S, kIQ1_M};
     bool all_ok = true;
     constexpr int K = 512, R = 256;
-    std::printf("maya-ling --bench-lane: verifying %zu shipped formats x %d random calls vs ggml-cpu\n",
+    std::printf("saguaro-ling --bench-lane: verifying %zu shipped formats x %d random calls vs ggml-cpu\n",
                 sizeof(formats) / sizeof(formats[0]), n_calls);
     for (int t : formats) {
         const ggml_type gt = (ggml_type) t;

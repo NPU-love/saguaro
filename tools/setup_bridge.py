@@ -1,7 +1,7 @@
 """The setup's side of its screen (tools/setup_tui.py): setup.UI while the screen runs.  setup.py's output functions
 hand a Bridge what they would print, ask and run; it queues all of it for the screen in order, runs the commands with
 their output on the screen as it comes, and keeps what the terminal gets when the screen closes (summary) and
-maya-setup.log.  Nothing here draws: the screen reads `events`, and answers questions through their Future.
+saguaro-setup.log.  Nothing here draws: the screen reads `events`, and answers questions through their Future.
 LoadWatch reads how far Saguaro's start is from its engine log, for the dashboard's loading box (setup_dash.py).
 """
 from __future__ import annotations

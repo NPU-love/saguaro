@@ -1167,10 +1167,10 @@ def intel_verdict(gpus) -> tuple:
     if ok:
         return ok, None
     if arc:
-        return [], (f"{arc[0]['name']} has {arc[0]['vram_gb']:.0f} GB of memory: Maya's Intel engine needs a discrete "
+        return [], (f"{arc[0]['name']} has {arc[0]['vram_gb']:.0f} GB of memory: Saguaro's Intel engine needs a discrete "
                     f"Arc card with {INTEL_MIN_VRAM_GB:.0f} GB or more")
     if gpus:
-        return [], (f"{gpus[0]['name']} is the processor's integrated GPU: not supported. Maya's Intel engine runs on "
+        return [], (f"{gpus[0]['name']} is the processor's integrated GPU: not supported. Saguaro's Intel engine runs on "
                     "discrete Arc cards (A-series and B-series); an NVIDIA or AMD GPU works too "
                     "(--backend cuda / --backend hip)")
     return [], "no Intel GPU found"

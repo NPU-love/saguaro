@@ -578,15 +578,15 @@ git fetch origin --tags
 
 
 def _step_build_log(beta: str) -> str:
-    """The build log clean: the setup's whole output (maya-setup.log) carries no stop marker ([X]), and the compile
+    """The build log clean: the setup's whole output (saguaro-setup.log) carries no stop marker ([X]), and the compile
     logs (build-engine.log, build-vision.log - rewritten by every compile step) no error line.  A missing log is
     clean: nothing was compiled this run."""
     return f"""BETA={beta}
 cd "$BETA" || exit 1
 rc=0
-if [ -f maya-setup.log ] && grep -q '\\[X\\]' maya-setup.log; then
-  echo "maya-setup.log: the setup stopped:"
-  grep -n '\\[X\\]' maya-setup.log | tail -3
+if [ -f saguaro-setup.log ] && grep -q '\\[X\\]' saguaro-setup.log; then
+  echo "saguaro-setup.log: the setup stopped:"
+  grep -n '\\[X\\]' saguaro-setup.log | tail -3
   rc=1
 fi
 for lg in build-engine.log build-vision.log; do
@@ -1514,7 +1514,7 @@ exit 0
 
 
 def _step_build_log_win(beta: str) -> str:
-    """The build log clean - and warning-free: the setup's whole output (maya-setup.log, when the TUI wrote it)
+    """The build log clean - and warning-free: the setup's whole output (saguaro-setup.log, when the TUI wrote it)
     carries no stop marker ([X]), and the compile logs (build-engine.log, build-vision.log - rewritten by every
     compile step) no error line and no compiler warning line either.  The Windows builds have never been gated,
     and the plan names the build log's warnings: MSVC's "warning Cxxxx" and clang's / nvcc's "warning: " fail the
@@ -1523,10 +1523,10 @@ def _step_build_log_win(beta: str) -> str:
     return (f"BETA={_psq(beta)}\n"
             + "Set-Location $BETA\n"
             + """$rc = 0
-if (Test-Path "maya-setup.log") {
-  $stopped = @(Select-String -Path "maya-setup.log" -Pattern '\\[X\\]')
+if (Test-Path "saguaro-setup.log") {
+  $stopped = @(Select-String -Path "saguaro-setup.log" -Pattern '\\[X\\]')
   if ($stopped.Count -gt 0) {
-    Write-Output "maya-setup.log: the setup stopped:"
+    Write-Output "saguaro-setup.log: the setup stopped:"
     $stopped | Select-Object -Last 3 | ForEach-Object { Write-Output $_.Line }
     $rc = 1
   }

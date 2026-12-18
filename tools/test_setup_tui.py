@@ -151,7 +151,7 @@ class PlainSetup(unittest.TestCase):
 class Screen(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.log = Path(self.dir.name) / "maya-setup.log"
+        self.log = Path(self.dir.name) / "saguaro-setup.log"
 
     def tearDown(self):
         S.UI = None

@@ -7,7 +7,7 @@ comes with Saguaro in third_party/wheels, and saguaro.py puts it into .venv from
 The setup is the same code as without the screen: it runs in a thread of its own, and setup.py's output functions
 (say, step, ok, warn, fail, ask, run, progress) hand everything to a Bridge (setup_bridge.py) instead of printing it
 (setup.UI).  When the screen closes the terminal gets the steps with their results - and when the setup ended early,
-that step's messages and the end of its output - and maya-setup.log keeps all of it.
+that step's messages and the end of its output - and saguaro-setup.log keeps all of it.
 """
 from __future__ import annotations
 

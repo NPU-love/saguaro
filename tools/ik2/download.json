@@ -1,5 +1,5 @@
 {
- "_": "Inkling-2-Mini (thinkingmachines/Inkling-2-Mini, 26B: 24 layers, layers 6..17 run three times) on saguaro-ik2 (src/ik2, docs/INKLING2-MINI.md; the engine: docs/INKLING2.md): unsloth's UD-Q4_K_XL GGUF at the repo's top - Unsloth's looped layout (general.architecture inkling2: inkling2.num_loops, inkling2.loop.core_start), which saguaro-ik2 reads; the files in Mainline_Support/ (inkling2_loop, llama.cpp master's) are not offered. Experts of layers 0-19 NVFP4 (their original bits), layers 20-23 and the dense weights Q8_0. The drafter: \"drafter\" below (the model's own, from Maya's repo; drafting auto where it runs - NVIDIA sm_80+ holding every expert, AMD; off on Volta / Turing, the offload path and two GPUs). The file pinned by revision, size and sha256: the setup checks them.",
+ "_": "Inkling-2-Mini (thinkingmachines/Inkling-2-Mini, 26B: 24 layers, layers 6..17 run three times) on saguaro-ik2 (src/ik2, docs/INKLING2-MINI.md; the engine: docs/INKLING2.md): unsloth's UD-Q4_K_XL GGUF at the repo's top - Unsloth's looped layout (general.architecture inkling2: inkling2.num_loops, inkling2.loop.core_start), which saguaro-ik2 reads; the files in Mainline_Support/ (inkling2_loop, llama.cpp master's) are not offered. Experts of layers 0-19 NVFP4 (their original bits), layers 20-23 and the dense weights Q8_0. The drafter: \"drafter\" below (the model's own; drafting auto where it runs - NVIDIA sm_80+ holding every expert, AMD; off on Volta / Turing, the offload path and two GPUs). The file pinned by revision, size and sha256: the setup checks them.",
  "name": "Inkling-2-Mini-UD-Q4_K_XL",
  "repo": "unsloth/Inkling-2-Mini-GGUF",
  "revision": "ae9327c5fbc7333116ba32eee78bb5d2bbefae4f",
@@ -15,10 +15,13 @@
  },
  "gguf": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
  "vision": {
-  "_": "The pictures: the model's vision tower (llama.cpp's inkling2v projector, BF16) from Maya's own repo - unsloth's conversion byte for byte (their mmproj-BF16.gguf, the same size and sha256; a copy of it already on the disk is used as it is), read by the image encoder vision-glm (tools/vision/inkling2v_patch.py) when a picture arrives; not with --no-vision.",
-  "repo": "peasantsmith/Inkling-2-Mini-Maya-GGUF",
-  "revision": "7ab64bac7090c9f77df551ac0fac98119494a2a5",
-  "folder": "vision",
+  "_": "The pictures: the model's vision tower (llama.cpp's inkling2v projector, BF16) from unsloth's repo (their mmproj-BF16.gguf, kept here under its earlier name: \"hub_names\"; a copy under either name already on the disk is used as it is), read by the image encoder vision-glm (tools/vision/inkling2v_patch.py) when a picture arrives; not with --no-vision.",
+  "repo": "unsloth/Inkling-2-Mini-GGUF",
+  "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+  "folder": "",
+  "hub_names": {
+   "mmproj-Inkling-2-Mini-BF16.gguf": "mmproj-BF16.gguf"
+  },
   "files": {
    "mmproj-Inkling-2-Mini-BF16.gguf": [
     641805760,
@@ -30,10 +33,19 @@
   ]
  },
  "drafter": {
-  "_": "Drafting: Inkling-2-Mini's own drafter (a DSpark-style draft model; Apache 2.0) from Maya's own repo at a pinned revision, in its two forms, the same drafter in each: unsloth's GGUF of it (llama.cpp's dflash architecture, Q8_0 matrices - their dspark-Inkling-2-Mini-Q8_0.gguf byte for byte), which saguaro-ik2 reads on its fastest drafting path (\"default\" and \"amd\": what the setup fetches, on NVIDIA and on AMD - measured on both), and thinkingmachines' mtp.safetensors (BF16, byte for byte), which earlier setups fetched. A whole copy of the GGUF already beside the model (the same size and sha256) is not downloaded again; an earlier setup's mtp.safetensors stays on the disk beside the GGUF the setup then fetches. Read by saguaro-ik2 --draft; not with --drafting off. With --drafting auto the engine measures once on the PC whether it (or the prompt lookup) makes answers faster.",
-  "repo": "peasantsmith/Inkling-2-Mini-Maya-GGUF",
-  "revision": "37027719327de5f574684b525ad88fe50c4ff222",
-  "folder": "drafter",
+  "_": "Drafting: Inkling-2-Mini's own drafter (a DSpark-style draft model; Apache 2.0) at a pinned revision, in its two forms, the same drafter in each: unsloth's GGUF of it (llama.cpp's dflash architecture, Q8_0 matrices - on the Hub now as dspark-Inkling-2-Mini-Q8_0_Old.gguf, kept here under its earlier name: \"hub_names\"), which saguaro-ik2 reads on its fastest drafting path (\"default\" and \"amd\": what the setup fetches, on NVIDIA and on AMD - measured on both), and thinkingmachines' mtp.safetensors (BF16, from their repo: \"sources\"), which earlier setups fetched. A whole copy of the GGUF already beside the model (the same size and sha256) is not downloaded again; an earlier setup's mtp.safetensors stays on the disk beside the GGUF the setup then fetches. Read by saguaro-ik2 --draft; not with --drafting off. With --drafting auto the engine measures once on the PC whether it (or the prompt lookup) makes answers faster.",
+  "repo": "unsloth/Inkling-2-Mini-GGUF",
+  "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+  "folder": "",
+  "hub_names": {
+   "dspark-Inkling-2-Mini-Q8_0.gguf": "dspark-Inkling-2-Mini-Q8_0_Old.gguf"
+  },
+  "sources": {
+   "mtp.safetensors": [
+    "thinkingmachines/Inkling-2-Mini",
+    "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c"
+   ]
+  },
   "license": "Apache 2.0",
   "files": {
    "dspark-Inkling-2-Mini-Q8_0.gguf": [
