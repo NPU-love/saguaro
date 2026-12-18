@@ -11890,7 +11890,7 @@ def _qfn_engine_class():
             return True
 
         # (set_context: the driver's own - it rewrites --max-context in the spawn command and the shared
-        #  _restart_with() starts the engine again with it, as it does for the other engines)
+        #  _restart_with() (serve/admin.py) starts the engine again with it, as it does for the other engines)
 
         def stop(self, timeout: float = 60.0):
             pass   # (each request stops its own slot - BSTOP - when its consumer goes; no engine-wide STOP)
