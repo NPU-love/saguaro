@@ -84,6 +84,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
 from serve import ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
+from serve.gpu_map import nvml_pids  # noqa: E402  (P11 server split: moved to gpu_map.py)
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -211,6 +212,7 @@ import maya_quants  # noqa: E402  (tools/) the quants' names users see (the mode
 import settings_schema  # noqa: E402  (tools/) the user-settings schema and the old-form mapping (1.4 P6)
 from saguaro_version import installed_version  # noqa: E402  the one place the VERSION line is read
 from serve.vision.elastic import VisionLifecycle  # noqa: E402  (P11 server split: vision encoder lifecycle)
+from serve.metrics import MetricsTracker  # noqa: E402  (P11 server split: metrics and rate tracking)
 
 SAGUARO_VERSION = installed_version(ROOT)     # Saguaro's release: /health, the dashboard's About and the report print
                                               #  this; asked in saguaro_version.py, never a stale or upstream string
@@ -265,22 +267,6 @@ def wait_gpu_release(pid: int, timeout: float = 60.0):
             return
         time.sleep(0.5)
     print(f"[saguaro] the GPUs still list the old engine after {timeout:.0f} s; starting anyway", flush=True)
-
-
-def nvml_pids(pid: int | None, listed: set) -> set:
-    """The pids NVML may list a process the server started under (the GPU map): its own - or, when NVML lists
-    processes but not that one, also those of every process it started in turn: an engine run through a launcher (a
-    script that does not exec it, `nsys launch`, a debugger) holds its GPU memory in a child of the process the server
-    started.  psutil finds them (setup installs it); without it, the pid alone."""
-    if pid is None:
-        return set()
-    if pid in listed or not listed:
-        return {pid}
-    try:
-        import psutil
-        return {pid} | {c.pid for c in psutil.Process(pid).children(recursive=True)}
-    except Exception:  # noqa: BLE001 - no psutil, or the process has just ended: the pid alone
-        return {pid}
 
 
 # the dashboard's Context size range (serve/models.py: the Models page's Engine settings offer the same one)
@@ -4329,6 +4315,7 @@ class Service:
         self._vision_enc = threading.Lock()              # the encode region of an elastic encoder that runs beside
         #                                                  the batch slots (VLEND): one encode, and the idle stop sees it
         self.vision_lifecycle = VisionLifecycle(self)    # P11 server split: vision encoder lifecycle methods
+        self.metrics_tracker = MetricsTracker(self)      # P11 server split: metrics and rate tracking methods
         self.updater = Updater(SAGUARO_VERSION)             # About > Updates: a newer release, and updating to it
         # The ids that end an answer server-side.  A string that is not a special token in this vocabulary
         # (GLM-5.3 has no <|im_end|>) encodes to its TEXT pieces, whose ids occur inside ordinary answers -
@@ -6648,16 +6635,7 @@ class Service:
     def _gpu_map(self, cards):
         """What fills each GPU (serve/gpu_map.py): the engine's VRAM lines and NVML's cards, with the engine's and the
         vision encoder's processes told apart from other programs; None for an engine without VRAM lines."""
-        report = getattr(self.engine, "vram", None)
-        if not report:
-            return None
-        proc = getattr(self.engine, "proc", None)
-        v = self.vision
-        vproc = getattr(v, "proc", None) if v is not None else None
-        lent = v is not None and getattr(v, "lend", None) is not None and (vproc is not None or getattr(v, "owed", False))
-        listed = {pid for c in cards or [] for pid in c.get("procs") or {}}
-        return gpu_map.view(report, cards, nvml_pids(proc.pid if proc is not None else None, listed),
-                            nvml_pids(vproc.pid if vproc is not None else None, listed), lent, now=time.monotonic())
+        return self.metrics_tracker._gpu_map(cards)
 
     # the GLM engine's live STAT values (StrataEngine._parse_stat) exported as gauges: key -> help
     PROM_STAT = {"tok_s": "Decode rate over the running request, tokens/s",

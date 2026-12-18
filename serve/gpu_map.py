@@ -150,3 +150,19 @@ def view(report: list[dict], cards: list[dict] | None, engine_pid, vision_pid=No
                     "split_age": (max(0.0, round(now - r["at"], 1)) if now is not None and r.get("at") is not None
                                   else None)})
     return out
+
+
+def nvml_pids(pid: int | None, listed: set) -> set:
+    """The pids NVML may list a process the server started under (the GPU map): its own - or, when NVML lists
+    processes but not that one, also those of every process it started in turn: an engine run through a launcher (a
+    script that does not exec it, `nsys launch`, a debugger) holds its GPU memory in a child of the process the server
+    started.  psutil finds them (setup installs it); without it, the pid alone."""
+    if pid is None:
+        return set()
+    if pid in listed or not listed:
+        return {pid}
+    try:
+        import psutil
+        return {pid} | {c.pid for c in psutil.Process(pid).children(recursive=True)}
+    except Exception:  # noqa: BLE001 - no psutil, or the process has just ended: the pid alone
+        return {pid}
