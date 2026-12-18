@@ -106,6 +106,57 @@ struct Completion {
     uint64_t seq = 0;
 };
 
+// ---- the growth's memory work, and the one shape that must NOT run here ------------------------------
+//
+// ARCH 2.3 decides what runs off the step: "Mapping new memory (pre-grow, VMM map into unused VA)
+// needs no quiet point", while work that FREES memory a kernel may still touch waits only for the
+// stream sets that can touch it.  So of the four job kinds, two are the growth's own memory work and
+// run here; the other two are the broker's releases, which the engine posts only once the quiet
+// point has arrived.
+//
+//   * arena_ensure - HostArena::ensure_ahead (ARCH 5.6): the DMA registration put ahead of need.
+//     The arena's own mutex guards its chunk table, so the worker may run it while the step
+//     sub-allocates - which is the whole point of the arena.
+//   * back - the VMM map of a growth (ARCH 5.5): mapping new memory into unused VA needs no quiet
+//     point (ARCH 2.3), so the map runs here and the step keeps only its compare.  PregrowGate
+//     posts these; the engine does not build them by hand.
+//
+// What must NOT run here: the arena's ensure has two shapes (host_arena.hpp) and only one is safe on
+// the worker.  PIECES (grain > 0) registers piece by piece and touches no standing registration, so
+// no alias moves.  PREFIX (grain == 0) CYCLES a standing registration to a superset, which can MOVE
+// the device aliases the kernels hold - that needs the device quiet and the pool's gate, so it stays
+// on the caller's thread (the engine's qsa_host_arena_ensure runs it).  Posting a prefix-shaped
+// ensure to the worker would race the kernels' aliases.  The builders below are therefore only the
+// safe shapes, and `grain` is what tells them apart: a caller that passes 0 is asking for the cycle.
+//
+// The engine's one-liners for the shapes that ARE safe here.
+
+// The chunk shape: keep `node` registered one chunk past its pre-grow watermark (ARCH 5.6).  The
+// worker's handler calls HostArena::ensure_ahead(node, backed_bytes).
+inline Job arena_ensure_chunk_job(int node, size_t backed_bytes, ConvId conv = kNoConv) {
+    Job j;
+    j.kind = JobKind::arena_ensure;
+    j.conv = conv;
+    j.where = Where::host_pinned;
+    j.node = node;
+    j.bytes = backed_bytes;
+    return j;
+}
+
+// The range shape, PIECES mode only (grain > 0): bring the adopted range's registration up to
+// `bytes` piece by piece.  The worker's handler calls HostArena::ensure_ahead(ptr, bytes, grain).
+// grain == 0 is the PREFIX shape and must not be posted here (see above).
+inline Job arena_ensure_range_job(void* ptr, size_t bytes, size_t grain, ConvId conv = kNoConv) {
+    Job j;
+    j.kind = JobKind::arena_ensure;
+    j.conv = conv;
+    j.where = Where::host_pinned;
+    j.ptr = ptr;
+    j.bytes = bytes;
+    j.grain = grain;
+    return j;
+}
+
 // ---- the worker -------------------------------------------------------------------------------------
 
 // The `mem` thread: one worker, a bounded job queue, and a completion queue the serve loop drains.
