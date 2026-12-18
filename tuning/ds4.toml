@@ -609,7 +609,7 @@ simdgroup_mm = false
 arch = "sm_61"
 class = "nv.c61"
 off_switch = "SAGUARO_DS4_SM61_DEFAULTS"
-source = "src/ds4/ds4_arch_defaults.cpp:35-49"
+source = "src/ds4/ds4_arch_defaults.cpp:55-57"
 note = "Empty today: no tensor-core switch exists on sm_61 (the indexer's int8 TC needs sm_75+ / gfx11+, the sparse attention's v7 needs 7.x); only the launch-fusion family is a candidate, unmeasured per arch (ds4_arch_defaults.cpp:36-47)."
 values = {}   # empty today, as the cited source is empty
 
@@ -617,7 +617,7 @@ values = {}   # empty today, as the cited source is empty
 arch = "sm_75"
 class = "nv.c75"
 off_switch = "SAGUARO_DS4_SM75_DEFAULTS"
-source = "src/ds4/ds4_arch_defaults.cpp:50-61"
+source = "src/ds4/ds4_arch_defaults.cpp:58-61"
 note = 'Empty today; the candidates and their classes are listed for the card load to settle (ds4_arch_defaults.cpp:51-58).'
 values = {}   # empty today, as the cited source is empty
 
@@ -625,7 +625,7 @@ values = {}   # empty today, as the cited source is empty
 arch = "gfx1200/gfx1201"
 class = "amd.rdna4"
 off_switch = "SAGUARO_DS4_GFX12_DEFAULTS"
-source = "src/ds4/ds4_arch_defaults.cpp:65-78"
+source = "src/ds4/ds4_arch_defaults.cpp:67-77"
 note = "Empty today: SAGUARO_DS4_ATTN_WMMA and the indexer's TC are already on by default on gfx11 / gfx12 in ds4_kernels.cu (ds4_arch_defaults.cpp:68-74)."
 values = {}   # empty today, as the cited source is empty
 
