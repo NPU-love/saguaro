@@ -1,169 +1,216 @@
-# FIX-REPORT.md - p5-engine-client review fixes
+# FIX-REPORT.md - p5-conv-identity review fixes
 
-The fixes for `REVIEW-RESULT.md` (verdict **FIX-FIRST**) against `PLAN-p5-engine-client.md`.
-The review found one blocking finding (**F1**) - the EngineClient move bypassed the shared
-server's two `QfnEngine` hooks, so the vision lend / VRAM follow broke in production - and two
-non-blocking nits (**N1**, **N2**).  All three are fixed; the four observations (**O1**-**O4**)
-are disclosures the review itself accepted, so nothing in the code changes for them (below).
-CPU only: no GPU code built or run, no engine, no `nvidia-smi` - the cards served other work,
-by rule.  No engine-side change (serve/ + this report only).
+The fixes for `REVIEW-RESULT.md` (verdict **FIX-FIRST**) against `PLAN-p5-conv-identity.md`.
+The review found one blocking correctness regression (**F1**: a consumer that leaves before its
+BPLACE is read leaves the placed slot's queue stale - a silent output-corruption path the base did
+not have), two lower behaviour regressions (**F2**, **F3**), three nits (**F4**, **F5**, **F6**)
+and three Info items.  **Every finding is addressed**: F1-F6 are fixed (each in its own commit),
+the three Info items need no change (verified below, with the reasons).  CPU only throughout: no
+GPU code built or run, no engine, no `nvidia-smi` - the cards served other work, by rule.  The GPU
+work owed to the manager is listed at the end (the review's own list, unchanged: these fixes are
+driver-side only - the engine's intake side is untouched).
 
-Base: `718bbbdb75` (the review's `REVIEW-RESULT.md` commit).  Diff `718bbbdb75..HEAD`:
-5 files, +272 / -29.
+Base: `3b3f7a5ef8` (the review's `REVIEW-RESULT.md` commit).  Diff `3b3f7a5ef8..HEAD` (this report
+excluded): 6 files, +238 / -55.
 
 | commit | finding | what |
 |---|---|---|
-| `5b00a7f533` | **F1** (blocking) | the two `QfnEngine` hooks restored + the production-wiring test |
-| `85f8ebd019` | **N1** | the text-mode handshake unit-tested directly |
-| `025b313c2d` | **N2** | the `_client()` creation window closed |
+| `f4d2f3038d` | **F1** (the FIX-FIRST) | the BPLACE booking shared by `_control` and `_drain_control` + the two tests |
+| `de5772f20d` | **F2** | the turn record's mode/tier ride the per-request live record, not the shared `_bplace` |
+| `cba00a5791` | **F3** | an anonymous admission stamps the slot's conversation None over what it held, as the base did |
+| `ae905fc75e` | **F4** | the send path's slot takes the range guard the booking side already has |
+| `54e3af9ddd` | **F5** | test_lone_in_main's fake places by `decide()`'s LRU answer, not its first-free policy |
+| `0b62a8ef71` | **F6** | the report's vestigial list gains `_park_slot` / `SLOT_PARK_S` |
 | (this report) | - | committed past the shared exclude, the house way |
 
-## F1 (blocking) - the move bypassed the shared server's two QfnEngine hooks
+---
 
-**The finding.**  The base started the reader through a dynamically-dispatched seam the shared
-server overrides, and read the handshake through `self._ready_pump`, which `QfnEngine` overrides
-to capture the engine's `VRAM dev=` lines.  The move called the client directly
-(`self._client().open(...)` and `self.client.wait_ready(...)`), so neither override ever ran:
-the `VLENT` / `VRECLAIMED` / `ERR VLEND:` / `ERR VRECLAIM:` answers were no longer diverted to
-`vlen_lines` (every vision lend timed out, and an `ERR VLEND:` landed on the control queue as an
-`engine_refusal` against an in-flight request), and the periodic `VRAM dev=` lines no longer
-reached `_vram_follow` (the Monitor's GPU map went stale, the start-up capture lost).  The serve
-suite stayed green only because its tests build the `_VlenLines` wrapping by hand and bypass the
-broken seam.  The dead hook also referenced the deleted `QE.StrataEngine._ready_pump`
-(server.py:12514) - an `AttributeError` waiting for any caller.
+## F1 (medium, the blocker) - fixed
 
-**What changed** - the move kept a move (same behaviour, the seam restored), following the
-review's fix direction:
+**The finding.**  The new flow sends BGEN slot-less and learns the row only from BPLACE, which
+`_control`'s BPLACE branch reads and books.  A consumer that left while `_control` was suspended on
+a heartbeat yield before BPLACE arrived (phase "admit", the row unknown; the realistic window is
+slot admission off, where a BGEN waits behind the in-flight old-way request) had its BPLACE later
+consumed **unprocessed** by the finally's `_drain_control` (no BPLACE branch there): `live["slot"]`
+stayed None, the early-exit recovery was a no-op, `slot` stayed None, and the finally's
+`if slot is not None:` block - the only thing that would drain the queue - was skipped.  The orphan
+ran to completion on the placed slot, its BRP/BRA/BT/BDONE lines piled up in `slot_q[sl]` unread,
+and the next request the engine placed there answered with the orphan's tokens - a silent
+corruption cascade.  The base never allowed it (it knew the slot before the send: the pre-send
+drain plus `_release_slot_when_done` riding the known slot collected the orphan's lines to its
+BDONE in every early-exit case).
 
-- **Reader start** (`serve/qfn_engine.py:1371`): `__init__` starts the reader through
-  `self._pump` again - `self.pump = threading.Thread(target=self._pump, daemon=True)` - the
-  dynamically-dispatched seam the base used.  `serve/server.py`'s `QfnEngine._pump` override now
-  runs: it wraps `self.lines` in `_VlenLines` before `super()._pump()` reaches the client's
-  `read_lines`, so the lend answers and the `VRAM dev=` follow are diverted as in production.
-  `self.pump` is the reader thread `close()` joins, as before.  (The review's first option: a
-  thread target on `self._pump`.)
-- **Handshake** (`serve/engine_client.py:97,125`, `serve/qfn_engine.py:1180,1406`,
-  `serve/server.py:12509`): `EngineClient.wait_ready` gains an `on_line` hook - every line the
-  handshake forwards, after the session-note filter, before the INFO facts and READY.  QE's
-  `__init__` passes `on_line=self._ready_line`; `StrataEngine._ready_line` is the seam (a no-op in
-  the base).  `serve/server.py`'s `QfnEngine._ready_pump` - the dead method that referenced the
-  deleted `QE.StrataEngine._ready_pump` - is **rewired** to a `_ready_line` override that captures
-  the start-up `VRAM dev=` lines into `self.vram` exactly as the base's `_ready_pump` took them
-  (same `gpu_map.parse`, same `act_own` / `at` fields).  This is the review's second option
-  (rewire to the client's `wait_ready`); the deleted static method is **not** restored, because its
-  body now lives in `EngineClient._ready_reader` and restoring it would duplicate the reader loop -
-  rewiring keeps the move a move, and removes the dangling `QE.StrataEngine._ready_pump` reference
-  with it (no code path references it any more; only docstring history remains).
-- **The production-wiring test** (`serve/test_vision_elastic.py`, `ProductionWiring`, +136 lines):
-  the review's third requirement - a test that drives the seam `__init__` actually starts.  It runs
-  the **real** `QfnEngine.__init__` over a fake line engine (the real text handshake up to READY,
-  the real reader thread through the `_pump` seam, the fake engine answering `VLEND` / `VRECLAIM`
-  on its stdin), and asserts the `VLENT` answer, the `ERR VLEND:` refusal and the `VRAM dev=` lines
-  (start-up capture and periodic follow) are diverted and never reach a request's line stream.
-  These four tests **fail on the pre-fix code** (verified: the lend times out / raises, the `ERR`
-  lands on the control queue, the VRAM capture is lost) - the seam the suite's hand-built stubs
-  bypassed is now driven for real.
+**What changed** (the review's fix direction, taken):
 
-## N1 (nit) - the text-mode handshake had no direct unit test
+- `serve/qfn_engine.py:2133` - the BPLACE branch's body is extracted into
+  `_book_bplace_line(line)` (the booking verbatim: parse, `_bplace`, the claim under `slot_cv`,
+  `live["slot"]` / `slot_live`, `slot_conv`, `slot_kept` / `slot_held`, `logctx.set_slot`).
+  `_control`'s BPLACE branch (qfn_engine.py:2115-2119) calls it, as does `_drain_control`
+  (qfn_engine.py:2203-2209, new branch).  A BPLACE the drain consumes now still stamps
+  `  live["slot"]` and claims the row, the existing recovery (qfn_engine.py:2834-2836) sets `slot`,
+  the BADM-1 path sets phase "slot", and `_release_slot_when_done`'s wait collects the orphan's
+  lines to its BDONE (BSTOP is a no-op on a finished request; a read still running stops at its
+  BRA 0 / BDONE and the wait collects either way).
+- The shared `_bplace` write the drain performs cannot race a concurrent request's send-side
+  reset: the finally's drain runs while the request still holds the ctl lock (it releases it only
+  after, qfn_engine.py:2847-2848), and every send resets `_bplace` under that same lock.
 
-**The finding.**  `wait_ready` / `_ready_reader` (`serve/engine_client.py:97-147`), the most
-behaviour-critical half of the move, had no unit test in the new module (the handshake tests were
-frame-mode only); it was exercised only through the serve suite's `__init__` paths.
+**Tests** (the review's suggested shape, both verified to fail on the pre-fix source):
 
-**What changed** (`serve/test_engine_client.py`, `TextHandshake`, +75 lines): five tests driving
-`wait_ready` over a fake line engine - READY's context and capability words, the INFO facts before
-READY, a session note shown and kept but never parsed as an answer, the `on_line` hook (the F1b
-seam the shared server's start-up VRAM capture rides) seeing every forwarded line up to READY, a
-still-loading engine timing out rather than hanging, and output that closes before READY being an
-`eof`.  The module docstring names the new coverage.  Test-only; no source changed.
+- `serve/test_qfn_slot_alloc.py` `TheDrainBooksWhatControlReads` - the drain books what `_control`
+  would book (`_bplace`, `live["slot"]`, the claim, `slot_live`, `slot_conv`, `slot_held`), and a
+  malformed BPLACE rides the drain unbooked.
+- `serve/test_slot_solo.py` `LateBplace` - end to end: a fake that answers the first BGEN's BPLACE
+  only after 1.0 s (the driver's heartbeat shortened to 0.2 s - `EngineClient.HEARTBEAT_S`,
+  restored in cleanup - so the consumer leaves on its first heartbeat, mid-admission), then the
+  second request on the same slot asserting **its own tokens** `[11, 12, 13]` - never the orphan's
+  `[901, 902, 903]` - and an empty slot queue.  On the pre-fix source it fails exactly where the
+  review describes (the orphan's lines left unread in the slot's queue); 3/3 stable on the fix.
 
-## N2 (nit) - the _client() creation window could hand two threads two clients
+## F2 (low, race, metrics-only) - fixed
 
-**The finding.**  `_client()` (`serve/qfn_engine.py:1368-1379`) could hand two threads two
-different `EngineClient`s for the same proc inside the creation window (both see `c is None` or the
-proc swap), each with its own `wlock` - two write locks on one stdin where the base had one
-engine-wide lock.  The review noted the window is narrow and the old code's own proc-swap race is
-equivalent in shape, and that "a lock around the swap, or creating only in `__init__`, would close
-it."
+**The finding.**  `QfnEngine._admission_wait`'s override fed the turn record's mode/tier from
+`getattr(self, "_bplace", None)` - and it runs after `generate_batched` released the ctl lock (the
+queued phase releases it before `_admission_wait`), outside the admission-window serialisation the
+`_bplace` / `_adm_live` / `_adm_conv` trio relies on.  A concurrent request can reset `_bplace` and
+answer its own BPLACE before this request's `on_turn` reads it: a mislabelled metrics record.
 
-**What changed** (`serve/qfn_engine.py:1381-1399`): the creation/swap now runs under a
-class-level `_client_lock` with a **lock-free fast path** (the common case - this process already
-has its client - never takes the lock).  The guard is held only for the cheap `EngineClient`
-construction, which takes no other lock, so engines never queue behind each other and there is no
-lock-order cycle.  It is class-level rather than made in `__init__` so test-built engines
-(`object.__new__`, no `__init__` - `test_read_heartbeat`'s `pump_engine` and the like, which call
-`_client()` through `_pump`) get it too; a lock made in `__init__` would not exist on them.
+**What changed**:
 
-**Verified** with a concurrency check (scratch, not committed): 8 threads past a barrier calling
-`_client()` on a fresh engine, with `EngineClient`'s construction stalled to widen the window - the
-pre-fix code handed out more than one client in **50/50** trials, the fixed code in **0/50**; and
-16 threads x 200 trials at the natural width hand out one client and one write lock every time.
+- `serve/qfn_engine.py:2163-2167` - `_book_bplace_line` stamps `live["mode"]` / `live["tier"]` onto
+  the per-request live record beside `live["slot"]` (the review's fix, verbatim).
+- `serve/server.py:12615-12621` - the override reads them from there: `fact(slot=slot,
+  mode=live.get("mode"), tier=live.get("tier"))`.
+- The send-side reads of `_bplace` (the `ask()` closure, the `None` check, the slot assignment)
+  stay: they run under the ctl lock, before its release, where no concurrent send can reset it.
 
-## Observations O1-O4 - not changed, and why
+**Tests**: `serve/test_qfn_slot_alloc.py` pins the stamping on both booking paths (the `_control`
+branch's and the drain's); `serve.test_turn_metrics` 14 OK - the record still carries BPLACE's
+mode/tier (`test_solo_turn` asserts `("new", "none")` through the real Service).  No test of the
+race itself: the window is nanoseconds and the consequence was metrics-only; the fix removes the
+shared read outright, which the existing record assertions pin.
 
-These are the review's own disclosures (it accepted each); none is a code finding, so nothing
-changes for them.  Recorded here so the report maps every item the review raised:
+## F3 (low, behaviour change vs the base) - fixed
 
-- **O1** (the plan's `ref/SPEC-saguaro.md WIRE-*` reference is stale - the rules are ERR-12 and
-  D-006): a stale reference in `PLAN-p5-engine-client.md`, not the coder's fault and not code.  The
-  report and code already cite the right rules (ERR-12, `ref/SPEC-saguaro.md:183`; D-006,
-  `ref/ARCH-saguaro.md:98-104`).  No change.
-- **O2** (the report was committed where the plan says "untracked"): disclosed and accepted by the
-  review (the run instruction says commit it; the house precedent and the previous review's identical
-  acceptance cover it).  This report follows the same house way (committed past the shared exclude).
-  No code change.
-- **O3** (the generator route - edit `engines/qfn/serve/server.py`, run
-  `tools/saguaro/extract_qfn_engine.py` - is inapplicable in this tree): disclosed and verified by
-  the review (`tools/saguaro/extract_qfn_engine.py` and `engines/qfn/serve` were deleted at ancestor
-  `3b064de7d9`; `serve/qfn_engine.py:3` declares itself the source).  Direct edit of
-  `serve/qfn_engine.py` is the only route here, as every P5 wave-A review accepted.  No change.
-- **O4** (`paused` / `resumed` are not in `wire/schema.toml` yet): item 1 (wire-schema) owns the
-  schema; they arrive with the engine-side pause work (`PLAN-migration` item 10).  `EngineClient`
-  dispatches by name, so they ride the stream when the schema gains them - the client-side
-  requirement is met and the `bidle` stand-in is tested.  Adding schema messages now would breach
-  "No engine-side change".  No change.
+**The finding.**  The BPLACE branch stamped `slot_conv` only when the request carried a
+conversation id; the base stamped unconditionally (base qfn_engine.py:2537).  An anonymous request
+admitted on a slot that previously held conversation X left X stamped, and when the anonymous
+request's BDONE stamped `slot_held` with its own tokens, `holds_conversation(X)` returned True -
+the Monitor's Context panel claimed X was still held when the slot no longer held it.
 
-## Tests run and their results (CPU only, one module at a time)
+**What changed**: `serve/qfn_engine.py:2168-2174` - `_book_bplace_line` stamps
+`self.slot_conv[sl] = conv` unconditionally (conv None for an anonymous request), as the base did.
 
-No GPU code was built or run, no engine, no `nvidia-smi` - the cards served other work, by rule.
+**Tests**: `test_a_bplace_without_a_conv_names_only_the_row_mode_and_tier` pinned the miss (it
+asserted `slot_conv[1] is None` on a fresh driver where the slot was never stamped) - the review
+said so; it now stamps a previous conversation on the slot first, so the test pins the overwrite.
 
-- **The plan's module** - `serve.test_engine_client`: **31 OK** (the review's 26 + the 5 new
-  `TextHandshake`; the timeout case run three times to check it is not flaky).
-- **The production-wiring test** - `serve.test_vision_elastic`: **29 OK** (the review's 25 + the 4
-  new `ProductionWiring`).  The four new tests were also run against the pre-fix code and fail
-  there, as they must.
-- **The review's spot-checks** (the plan's "the serve suite stays green" requirement), each alone:
-  `serve.test_read_heartbeat` 19, `serve.test_priority` 101, `serve.test_starting` 24,
-  `serve.test_stop` 21 (1 skip), `serve.test_restart_recovery` 7, `serve.test_shutdown_inflight` 4,
-  `serve.test_qfn_control_cancel` 2, `serve.test_errors` 24 - all OK, matching the review's counts.
-  The lifecycle modules (`test_read_heartbeat`, `test_restart_recovery`, `test_shutdown_inflight`,
-  `test_stop`) were re-run after the N2 change as well, all OK.
-- No existing test was weakened or flipped; the new tests are additive.
+## F4 (nit, robustness) - fixed
 
-## GPU work owed to the manager (not run here, by rule)
+**The finding.**  `slot = self._bplace["slot"]` took the engine's row as given: the booking side
+guards with `0 <= sl < len(self.slot_busy)`, the use side did not - an out-of-range slot would
+IndexError the request thread instead of a clean EngineDied.
 
-- **None from these fixes.**  They are serve-side Python only (the QE driver, the EngineClient
-  handshake hook, the shared server's hook, the tests); no engine-side change was made, so there is
-  no GPU code to build and no engine to run.  No GPU code was built or run, no engine, no
-  `nvidia-smi`.
-- The **p5-handshake branch's engine-side CUDA + HIP builds** of `runtime/wire`'s C++
-  (`handshake.cpp`, `wire_gen.cpp`), noted "owed with P5 item 3" in `REPORT-int-p5a.md:89`, remain
-  owed to the manager if still wanted - that code is untouched here and these fixes made no
-  engine-side change, so there is nothing new to build on that account.
-- An **end-to-end of EngineClient's frame mode against a live wire-3 engine** is card-side and is
-  future work, not owed now: no engine speaks wire 3 yet (`wire/schema.toml`'s own note), so the
-  frame mode has no live peer to test against until the engine side carries it.  The unit tests
-  drive it over the wire-3 fake instead.
+**What changed**: `serve/qfn_engine.py:2670-2678` - the use side takes the same range guard: an
+out-of-range row ends the request with EngineDied (the finally's drain still reads the admission's
+control lines to its BADM, leaving the channel clean; nothing was booked, so nothing is given
+back).  Defence in depth - the engine cannot emit such a line (it places only its own rows, and
+conv_place's disambiguation keeps the old form's slot honoured).
 
-## Rules checked
+**Why no test**: the review scopes this as defence-in-depth; the booking side's guard is pinned by
+`test_a_row_outside_the_batch_books_nothing`, and the use-side guard would need a fake engine
+emitting an impossible line.  Disclosed, not tested.
 
-- No GPU, no engine, no `nvidia-smi`; every test CPU-only (fakes, no cards).  GPU code: none built.
-- Worktree containment: relative paths only; no path outside the worktree read, listed or written;
-  temp files and command output under `scratch/` (`scratch/fixbak/`, `scratch/n2_check.py`,
-  `scratch/n2_check_wide.py`, `scratch/base_qfn_engine.py`, untracked).
-- Named-path commits (`git add <file>`), never `git add -A`; no `git stash`; no `pkill -f` /
-  `pgrep -f`; no sub-agents; no questions asked (unattended); no `cd` / `cd ..`.
-- `serve/qfn_engine.py` edited directly (the generator route is inapplicable in this tree, O3);
-  `serve/engine_client.py` and `serve/server.py` are the sources for their halves.
-- Only the plan's test modules and the review's spot-checks run, one at a time; no test weakened.
-- No Co-Authored-By / Claude-Session / Assisted-by lines.
+## F5 (nit, test fidelity) - fixed
+
+**The finding.**  `test_lone_in_main`'s rewritten assertion pinned the fake's first-free policy,
+not `decide()`'s answer: the real `decide()` answers slot 1 in that scenario (the prompt matches no
+held start - `held_prefix` 0, `edited_prefix` below the bar - so the LRU step takes the slot
+released earlier, b's), the same slot the base's `pick_slot` picked, which is why the old
+expectation said 1.
+
+**What changed** (the review's first option - the fake mirrors `decide()`'s rules, as test_slot_solo's
+does for the held-prefix case): `serve/test_lone_in_main.py`'s fake gains the LRU's order -
+`last_used` per slot, 0 until first use, stamped when a request ends (the engine's `slot_used`,
+which generate.cpp's conv_place reads for decide()); placement takes the free slot with the oldest
+last use, ties the first in natural order (decide()'s walk replaces only on a strictly smaller
+`used`, as `min()` does).  The held streams stay unmodelled: the tests' prompts hold nothing the
+fake's slots serve, so decide() looks at no held stream in these scenarios and the LRU step decides
+- the same answer the real engine gives (the review verified this rule-by-rule).  The expectation
+returns to the base's pin: `["BGEN 0 1", "BGEN 1 2", "BGEN 1 1"]`.  The module's other pins are
+unchanged under the LRU fake (a fresh engine's ties take the first free row, as before; the
+cancelled request's successor takes the never-used row, which the real engine's empty-before-held
+step agrees on).
+
+## F6 (nit, disclosure) - fixed
+
+**The finding.**  `_park_slot` / `SLOT_PARK_S` are caller-less since the switch (the ERR BGEN path
+no longer parks - the engine places; there is no slot to park) and were not in the report's
+vestigial list.  Verified: the only occurrences are their own definition and its internals.
+
+**What changed**: `REPORT-p5-conv-identity.md` deviation 3 - one sentence adding
+`_park_slot` / `SLOT_PARK_S` to the disclosed list (the review asked for the disclosure, not a
+removal: pre-existing code, dead since this plan's switch, no behaviour - the same category as the
+items already listed).
+
+## Info items - no change, with the reasons
+
+- **The report's commit-table typo (`feff647d0` vs `ffeff647d0`)**: verified - the report already
+  carries the correct 10-char `ffeff647d0` in both places (the table and the step-1 section); the
+  9-char string is a substring of it.  No typo exists in the file; nothing to fix.
+- **Plan item 4's reused-count comparison vs the `.txt` fixture replay**: no change - the review
+  verified the premise itself (the fixture records each admission's reused count without its
+  prompt, so neither the old nor the new match can be recomputed from it, and the old driver-side
+  matcher is deleted by this plan): REPORT deviation 2 stands, and the review flags the literal
+  replay (which would need a new recording with prompts) for the manager to judge.  The item is met
+  in substance (conv_identity_test's old-vs-new `reused` comparison over the plan's fixtures).
+- **The generated-file rule** (serve/qfn_engine.py changed only via source + generator): the
+  mandated route does not exist in this worktree - `engines/qfn/serve/server.py` and
+  `tools/saguaro/extract_qfn_engine.py` are not in the tree (verified), and serve/qfn_engine.py
+  declares itself the source (line 3: "This file is the source: edit it directly"); the review's
+  own Info confirms it has always been edited directly.  The generated artefacts of this change are
+  the wire codecs (serve/wire/wire_gen.py, runtime/wire/wire_gen.{hpp,cpp}, docs/WIRE.md from
+  wire/schema.toml via tools/wire/gen.py) - **untouched by these fixes** (no wire change; the review
+  verified them in sync: `gen.py --check` green, 47 messages).  Disclosed.
+
+## Tests run (CPU only, one module at a time)
+
+- engines/qfn conv_identity_test, host `g++ -std=c++17 -Wall -Wextra -Werror`: **64 checks passed**
+  (the plan's engine unit test; no engine code changed by these fixes - re-run to confirm).
+- `serve.test_qfn_slot_alloc`: **8 OK** (6 existing + the 2 new drain tests).
+- `serve.test_slot_solo`: **4 OK** (3 existing + LateBplace; 3/3 stable).
+- `serve.test_turn_metrics`: **14 OK** (the F2 path through the real Service).
+- `serve.test_lone_in_main`: **8 OK** (the F5 fake; 3/3 stable).
+
+Both new F1 tests were checked against the pre-fix source first (the booking removed from the
+drain): they fail exactly where the review describes and pass on the fix.  No GPU code was built or
+run as a GPU binary, no engine, no `nvidia-smi`; temp files under `scratch/` (gitignored).
+
+## GPU work owed to the manager (not run here, by rule - the review's list, unchanged)
+
+These fixes are driver-side only (serve/qfn_engine.py, serve/server.py, the serve tests, the
+report); the engine's intake side - conv_place, the BPLACE answer, the engine-log placement line -
+is untouched, so the review's list stands as it is:
+
+1. The engine's **CUDA + HIP build** of generate.cpp (conv_place, the BPLACE answer, the
+   engine-log placement line), conv_identity.hpp and the regenerated runtime/wire C++: built here
+   was the host compiler over the pure-decision test only (conv_identity_test).  The card build is
+   owed.
+2. The **on-card run of a real BGEN intake** - the engine placing requests, answering BPLACE,
+   writing "saguaro conv:" - the fakes model the intake and conv_identity_test pins the decision;
+   nothing card-side was exercised.  (F1's fix changes driver-side code only; the intake side is
+   unaffected.)
+3. The **frame mode's live wire-3 end-to-end** - bplace / conv / gt are in the schema and the
+   engine's intake writes BPLACE, but no engine speaks wire 3 yet (future work, as step 2 recorded
+   it).
+
+## Rules kept
+
+- Worktree containment: relative paths only; no path outside the worktree read, listed or written
+  (the one exception the run allows: the venv's interpreter for Python); temp files and command
+  output under `scratch/`.
+- No GPU: no CUDA/HIP test binary, no engine, no `nvidia-smi`; the C++ test above is the host
+  compiler over pure-decision code.
+- Named-path commits (`git add <file>`), never `git add -A`; one commit per finding; no `git
+  stash`; no `pkill -f` / `pgrep -f`; no sub-agents; no questions asked (unattended); no `cd` /
+  `cd ..`; no Co-Authored-By / Claude-Session / Assisted-by lines.
