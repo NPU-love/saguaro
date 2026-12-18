@@ -2663,8 +2663,10 @@ class KeyPriority(unittest.TestCase):
         from serve.server import key_entries, PRIORITY_HIGH, PRIORITY_LOW
         e = key_entries([{"key": "ag", "priority": "low", "max_priority": "low", "name": "agents"},
                          {"key": "dev", "priority": "high", "name": "me"}])
-        self.assertEqual(e[0], {"key": "ag", "priority": PRIORITY_LOW, "max_priority": PRIORITY_LOW, "name": "agents"})
-        self.assertEqual(e[1], {"key": "dev", "priority": PRIORITY_HIGH, "max_priority": None, "name": "me"})
+        self.assertEqual(e[0], {"key": "ag", "priority": PRIORITY_LOW, "max_priority": PRIORITY_LOW,
+                                "max_rank": None, "name": "agents"})
+        self.assertEqual(e[1], {"key": "dev", "priority": PRIORITY_HIGH, "max_priority": None,
+                                "max_rank": None, "name": "me"})
         one = key_entries([{"key": "x", "name": "solo"}])[0]        # only a name: no priority, no ceiling
         self.assertEqual((one["priority"], one["max_priority"], one["name"]), (None, None, "solo"))
         self.assertEqual(key_entries([{"key": "cap", "max_priority": "low"}])[0]["max_priority"], PRIORITY_LOW)
@@ -2675,9 +2677,9 @@ class KeyPriority(unittest.TestCase):
         self.assertEqual(key_list("k1, k2"), ["k1", "k2"])          # llama.cpp's comma form
         self.assertEqual(key_list(["a,b"]), ["a,b"])                # a list in the config: a key with a comma in it
         self.assertEqual(key_list(""), [])
-        self.assertEqual(key_entries("k1,k2"),                      # a plain key: no priority, no ceiling, no name
-                         [{"key": "k1", "priority": None, "max_priority": None, "name": None},
-                          {"key": "k2", "priority": None, "max_priority": None, "name": None}])
+        self.assertEqual(key_entries("k1,k2"),                      # a plain key: no priority, no ceiling, no rank, no name
+                         [{"key": "k1", "priority": None, "max_priority": None, "max_rank": None, "name": None},
+                          {"key": "k2", "priority": None, "max_priority": None, "max_rank": None, "name": None}])
         # an object entry contributes just its key to the plain key list
         self.assertEqual(key_list([{"key": "ag", "priority": "low", "name": "agents"}, "plain"]), ["ag", "plain"])
 

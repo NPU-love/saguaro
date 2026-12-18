@@ -136,11 +136,18 @@ class MapLine(unittest.TestCase):
         self.assertEqual(LD.map_line("T 42"), ("token", {"req": 0, "tokens": [42], "flags": 0}))
 
     def test_paused_and_resumed_are_absent(self):
-        # (P3's interim BPAUSE lines are QFN's; a legacy engine has no paused / resumed lifecycle at all)
+        # (P3's interim BPAUSE lines are QFN's; a legacy engine has no paused / resumed lifecycle at all.
+        #  Since P5 item 10 the schema names paused / resumed / bwait as wire-3 frames, but no legacy line
+        #  maps to any of them - the driver's event vocabulary stays clear of the lifecycle.)
         self.assertIsNone(LD.map_line("BPAUSE 1 oom 512"))
         self.assertIsNone(LD.map_line("BRESUME 1 512"))
-        self.assertNotIn("paused", wire.BY_NAME)
-        self.assertNotIn("resumed", wire.BY_NAME)
+        self.assertIsNone(LD.map_line("BWAIT 1 2 deadlock_break"))
+        emitted = {ev[0] for ev in (LD.map_line(line) for line in
+                   ("T 42", "DONE 3 12 1.5 6.0 stop 0 0 0 3 7", "ERR no room", "PP 5 20 12.5",
+                    "RESUME 7 128", "RHB rid=0", "STAT tok_s=1", "INFO engine=fake", "BIDLE 2",
+                    "LP 7 -0.25 8:0.1", "BPAUSE 1 oom 512", "BRESUME 1 512", "BWAIT 1 2 deadlock_break"))
+                   if ev}
+        self.assertFalse(emitted & {"paused", "resumed", "bwait"})
 
     def test_a_line_the_schema_does_not_name_is_nothing(self):
         self.assertIsNone(LD.map_line("LP 7 -0.25 8:0.1 9:-0.5"))     # (logprobs: no wire-3 message; on_line's)
