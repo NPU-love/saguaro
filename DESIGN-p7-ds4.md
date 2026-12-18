@@ -6,9 +6,9 @@ list), ref/SPEC-saguaro.md (the rules each unit must meet), src/ds4 as it is tod
 ds4_model.cu 29,816, ds4_elastic.hpp, ds4_slots.hpp, ds4_store.hpp, ds4_ep.hpp, ds4_borrow.hpp, ds4_reader_pin.hpp,
 ds4_ernie_rx.{h,cu}, the ERNIE branches of ds4_model.cu/ds4_kernels.cu), docs/ERNIE55.md, docs/SETTINGS.md,
 tuning/ds4.toml, config/settings.toml, runtime/mem + runtime/wire (what the runtime has today), serve/ (the P5
-landings), tools/release_gate.py (the GM step), and the full SAGUARO_DS4_* inventory (394 names the runtime reads -
-389 from the engine's own sources, 3 through the kernel libraries it links, 2 through the serve stack;
-scratch/ds4_switches_all.txt).
+landings), tools/release_gate.py (the GM step), and the full SAGUARO_DS4_* inventory (416 names the runtime reads -
+410 from the engine's own sources, every read shape, 3 through the kernel libraries it links, 3 through the serve
+stack - plus HIP_VMM, a configure-time definition; scratch/ds4_switches_all.txt, 417 names).
 
 State of the runtime in this tree (matters for every unit below):
 - landed: `runtime/mem` (ledger, planner library, binding + self-test, reconcile, load overheads - P2/P2a),
@@ -207,27 +207,46 @@ engine each - DS4 + ERNIE share the row; the units are the row's commits, each m
 
 ## 3. The SAGUARO_DS4_* switches: tuning row / capability / deleted
 
-The runtime reads 394 distinct SAGUARO_DS4_* names: 389 from the engine's own sources (both read shapes;
-scratch/ds4_switches_all.txt), 3 through the kernel libraries the engine links (EXL3_MV1/EXL3_NT -
-src/kernels/cuda/exl3.cu:2784-2798, in maya_kernels, EXL3_NT per-device and EXL3_MV1 default-on under HIP with the
-=0 rollback; IQ1M_PDEP - src/kernels/cpu/iq_avx2.cpp:428, in maya_kernels_cpu; maya-ds4 links both,
-CMakeLists.txt:1042), and 2 through the serve stack (KEEP_THINKING - serve/frontend.py:359-362 + server.py:11418;
-RESTORE_TURNS - server.py:1605-1608). The tree carries 16 more mentions outside those: 14 setup/docs/test names
-(DRAFTER in tools/ds4/download_gguf.json + docs/SETTINGS.md:1142; HELPER_RECENT_FILLS/NEED/WIN documented but not
-read; BENCH_EXPERTS/BENCH_TOKENS/ATTN_TEST_EXTREME in tests/; PARK_GB in tools/card_tests/park_beside.sh;
-IQ2V/IQ3V/IQ4V/IQ_Q4X/Q4XV/IQ_TC_RM in the src/hy4/ds4 CPU-lane copies - a library the ds4 engine does not link)
-and 2 parse artifacts (server.py:3732's SAGUARO_DS4_X placeholder, test_turbo.py's RESIDENT_* glob). The 14 move
-with their tools: setup's become config keys (CFG-1), the docs lines are rewritten with the units, the test names
-die with the tests, the hy4-lane names belong to the Hy4/Ling/IK2 port rows (the A9 2.3 lane merge). Every
-runtime-read name (394) lands in exactly one verdict
-below. The rule set: **tuning row** = a value the runtime reads from the compiled per-family table (CFG-2/4; the
+The runtime reads 416 distinct SAGUARO_DS4_* names (scratch/ds4_switches_all.txt): 410 from the engine's own
+sources - every read shape: the full-prefix and direct `saguaro_env("DS4_...")` literals, the wrappers that take
+a full or a short literal (the `env` alias, `cs_env` - the one that prepends the prefix itself,
+ds4_model.cu:2649-2651 - `store_env`, `q8_env`, the `envi`/`el_env_mb` lambdas, the
+`env_f`/`env_tri`/`env_num`/`env_count`/`env_on`/`one_gpu_or` family), and the
+three dynamic shapes (SLOT_RAM_GB read through a variable, ds4_main.cpp:1069; NO_HUGEPAGES read in an array loop,
+ds4_os.hpp:570-571; HELPER_RECENT_NEED/_WIN/_FILLS read in the helper Knob loop, ds4_model.cu:17554-17559, guarded
+at :17497-17499 - the trio this design's first pass misfiled as docs-only); 3 through the kernel libraries the
+engine links (EXL3_MV1/EXL3_NT - src/kernels/cuda/exl3.cu:2784-2798, in maya_kernels, EXL3_NT per-device and
+EXL3_MV1 default-on under HIP with the =0 rollback; IQ1M_PDEP - src/kernels/cpu/iq_avx2.cpp:428, in
+maya_kernels_cpu; maya-ds4 links both, CMakeLists.txt:1042), and 3 through the serve stack (KEEP_THINKING -
+serve/frontend.py:359-362 + server.py:11418; RESTORE_TURNS - server.py:1605-1608; RESTORE_TAIL -
+server.py:1593-1601 reads RESTORE_POINTS + RESTORE_TAIL, the engine mentioning the name only in comments -
+ds4_main.cpp:709, ds4_marks.hpp:73). Plus SAGUARO_DS4_HIP_VMM: a configure-time compile definition, never read at
+runtime - set at CMakeLists.txt:1094, consumed only through `#elif defined` (ds4_elastic.hpp:343); it carries a
+verdict in the comm family below but is not one of the 416. The tree carries 432 distinct full-prefix strings
+(`git grep -ohE 'SAGUARO_DS4_[A-Z0-9_]+'` over tracked files, this document included): 414 of the inventory's 417
+(three - ELASTIC_HYST_MB, ELASTIC_TAKE_STEP_MB, PREFETCH_LOG - carry no full-prefix literal, only the short form
+through a wrapper) and 18 outside: 11 setup/docs/test names (DRAFTER in tools/ds4/download_gguf.json +
+docs/SETTINGS.md:1142; BENCH_EXPERTS/BENCH_TOKENS/ATTN_TEST_EXTREME in tests/; PARK_GB in
+tools/card_tests/park_beside.sh; IQ2V/IQ3V/IQ4V/IQ_Q4X/Q4XV/IQ_TC_RM in the src/hy4/ds4 CPU-lane copies - a
+library the ds4 engine does not link), EXL3_NT2 (docs-only, docs/SETTINGS.md), and 6 parse artifacts
+(server.py:3732's SAGUARO_DS4_X placeholder, serve/test_turbo.py:25's RESIDENT_* glob, and the
+DBG_TAKE_/DISK_SKIP_/ELASTIC_/STORE_ family-prefix globs in CHANGELOG.md:612, docs/SETTINGS.md:1259 and this
+document's deletion lists). The 11 + EXL3_NT2 move with their tools: setup's become config keys (CFG-1), the docs
+lines are rewritten with the units, the test names die with the tests, the hy4-lane names belong to the Hy4/Ling/IK2
+port rows (the A9 2.3 lane merge). The serve stack also touches four names the engine reads itself - RESTORE_POINTS
+and RESTORE_TAIL (server.py:1593-1601 + the SERVER_ENV list :11424), STREAM_WIN and LAND for the #1120 warning
+(server.py:11446-11457) - and qfn_engine.py sets SLOT_KEEP/SLOT_GB/SLOT_DIR when it spawns the engine
+(serve/qfn_engine.py:4635-4639; that file is generated, so a port change there goes through its source + the
+generator per the house rule - neither the generator nor engines/qfn/serve is in this tree). Every name the
+inventory holds (417) lands in exactly one verdict below. The rule set: **tuning row** = a value the runtime reads
+from the compiled per-family table (CFG-2/4; the
 row's home is tuning/ds4.toml, resolved by P6's resolver); **capability** = a kernel/hardware feature selection
 declared per CFG-5 class (never inherited; the per-class rows live in tuning/ds4.toml's class tree); **deleted** =
 the env name goes, its mechanism becoming a runtime-owned constant, a config key, a ModelSpec/plan fact, or dying
 with the code that instrumented it. Per-name rows are recorded in names.csv at P6 item 5 (Ken reviews
 behaviour-changing deletions, CFG-3); this design fixes the rules and classifies every name now.
 
-### 3a. The runtime-behaviour switches - one verdict each (123 names)
+### 3a. The runtime-behaviour switches - one verdict each (127 names)
 
 | Switch | Verdict | Where it goes |
 |---|---|---|
@@ -238,6 +257,8 @@ behaviour-changing deletions, CFG-3); this design fixes the rules and classifies
 | ELASTIC_HOLD_S | tuning row | folds into `recent_s` (MEM-7; D-027; tuning/ds4.toml:29-30 carries 120.0) |
 | ELASTIC_TAKE | deleted | the mechanism becomes Residency Evictable rank 7 (U3); on where the plan says |
 | ELASTIC_KEEP | deleted | debug hold (DBG_TAKE_HOLD family) |
+| ELASTIC_HYST_MB | deleted | the surplus give-back hysteresis (128 MB, ds4_model.cu:12073) becomes a compiled constant of the Broker::settle quiet-point give-back (piece 5; U2) |
+| ELASTIC_TAKE_STEP_MB | deleted | the take step (64 MB, ds4_model.cu:12062) dies with el_take's env as the take becomes Residency's quiet-point release (piece 6; U3) |
 | CHECK_ELASTIC | deleted | the pool audit becomes the ledger's reconcile/audit (MEM-3) |
 | CHECK_LEND | deleted | becomes a runtime loan self-test |
 | CHECK_READER | deleted | the KV-hash check becomes a test; the stall log -> OBS events |
@@ -251,7 +272,7 @@ behaviour-changing deletions, CFG-3); this design fixes the rules and classifies
 | TP_BORROW | deleted | the TP-group loan under the exec plan's groups (U3/P9) |
 | NUMA_STAGE | deleted | HostArena `staging` owner in must(h,node) (U1); on where >= 2 nodes |
 | NUMA_BALANCE | deleted | the lane/node policy is the runtime's (ARCH 2.5; CTX-3a) |
-| SLOT_DIR | deleted | conv::Store: `var/<model>/sessions` (PERS-1; ARCH 10:841 names ds4_main.cpp:1647) |
+| SLOT_DIR | deleted | conv::Store: `var/<model>/sessions` (PERS-1; ARCH 10:841 names ds4_main.cpp:1647). The serve stack sets it (and SLOT_KEEP/SLOT_GB) when it spawns the engine - serve/qfn_engine.py:4635-4639; that file is generated, so the deletion migrates the setter through its source + the generator (the house rule) |
 | SLOT_KEEP / SLOT_DAYS / SLOT_GB / SLOT_CAP / SLOT_MIN / SLOT_RAM_GB | deleted | the park policy + cap rule + planner sizing (PERS-3; U4) |
 | SLOT_BG | deleted | the store's writer thread (PERS-1) |
 | SLOT_ID_ENGINE | deleted | continuation identity is the engine's record (LIFE-I5; U2) |
@@ -261,7 +282,7 @@ behaviour-changing deletions, CFG-3); this design fixes the rules and classifies
 | RAM_MARGIN_GB / RAM_SKIP_W / RESIDENT_SKIP_W / RESIDENT_TOPK | tuning row | Residency policy rows (U3) |
 | REQUIRE_ALL_RAM | deleted | load strictness -> the planner's validity (CTX-3) |
 | HOST_FREE | deleted | the `pressure` thread + reconcile (MEM-9, MEM-3) |
-| APU_DEDICATED_GB / COMMIT_CAP_GB | deleted | unified/Windows capacity -> the planner's capacity model (5.2; CTX-3a) |
+| APU_DEDICATED_GB / COMMIT_CAP_GB / UMA_FREE / UMA_HEADROOM_GIB | deleted | unified/Windows/integrated-GPU capacity -> the planner's capacity model (5.2; CTX-3a; UMA: ds4_model.cu:148-154, docs/SETTINGS.md:1959-1960) |
 | READER / READER_MIN / READER_PIECE_TOKENS / READ_HELP / READ_HELP_MIB / READ_HELP_RING / READ_HELP_SHARE | deleted | the ReadPipeline (ARCH 2.1; SCHED-12); the piece/help policy becomes ReadPipeline tuning rows; help sizing joins must(d) scratch.read (U4) |
 | READ_HELP_CHECK | deleted | becomes a test |
 | READER_PIN | deleted | the reader thread's NUMA placement is the runtime's (2.1) |
@@ -286,10 +307,10 @@ behaviour-changing deletions, CFG-3); this design fixes the rules and classifies
 | SPEC_Q / SPEC_WASTE | tuning row | the spec-window policy rows |
 | VISION_LEND / VISION_ROOM / VISION_RESIDENT | deleted | the vision loan + planner peak (5.8; D-031; U1 sizes it) |
 | VISION_F16 | tuning row | the tower's compute-precision row (capability-classed) |
-| RESTORE_POINTS | tuning row | the marks cap; restore points are conversation state (LIFE) |
+| RESTORE_POINTS | tuning row | the marks cap; restore points are conversation state (LIFE); the serve stack reads it too (server.py:1593-1601, 11424) |
 | KEEP_THINKING | deleted | the serve stack reads it (serve/frontend.py:359-362, server.py:11418): an earlier turn's reasoning stays in later turns' prompts - the prompt-build policy becomes a config key (CFG-1); the serve side migrates under P5/P6 |
 | RESTORE_TURNS | deleted | the serve stack reads it (server.py:1605-1608): how many earlier turn starts a restore keeps - the restore policy becomes conversation state / a config key (LIFE; PERS) |
-| RESTORE_TAIL / RESTORE_TAIL_AUTO / RESTORE_KEEP_EARLY | deleted | the store's restore policy (PERS-1) |
+| RESTORE_TAIL / RESTORE_TAIL_AUTO / RESTORE_KEEP_EARLY | deleted | the store's restore policy (PERS-1). RESTORE_TAIL's reader is the serve stack (server.py:1593-1601; the engine mentions it only in comments - ds4_main.cpp:709, ds4_marks.hpp:73), so the deletion migrates that reader, not engine code |
 | REWIND / REWIND_AT | deleted | the rewind re-read is a model-path debug; dies with the code |
 | ERNIE_RX / ERNIE_RX_DEVICE / ERNIE_RX_MIB | deleted | the helper lane is a plan/topology fact + planner sizing (E2; open question Q2) |
 | ERNIE_CHUNKS / ERNIE_HEAD_Q8 | tuning row | ERNIE family rows (the Q8 head is a DET-1-class documented trade) |
@@ -297,33 +318,35 @@ behaviour-changing deletions, CFG-3); this design fixes the rules and classifies
 | WATCHDOG_S | deleted | LIFE-16's restart policy + heartbeats (OBS) |
 | TIMER_MS / SETTLE_MS / SERVICE_DEEP_MS / SERVICE_DEEP_S / SERVICE_IDLE_MS | deleted | the step loop's timing is the runtime's (ARCH 2.2); the idle policy is `idle_grace_s`/SCHED-8's row |
 
-### 3b. The remaining families - grouped verdicts (268 names; every name in exactly one row)
+### 3b. The remaining families - grouped verdicts (290 names; every name in exactly one row)
 
 | Family (names) | Verdict | Rule |
 |---|---|---|
 | Copy tier (18): COPY_ALL COPY_DIRECT COPY_DROP_CACHE COPY_FAIR COPY_GB COPY_HUGETLB COPY_IDLE COPY_INTERLEAVE COPY_LOCAL COPY_NUMA COPY_PART COPY_PART_MIN COPY_PIN COPY_PIN_RO COPY_SWAP COPY_SWAP_EVERY COPY_SWAP_MARGIN COPY_THP | tuning row | the copy tier is Residency's Evictable (rank 5/7); its sizing/eviction/pinning policy becomes Residency tuning rows (U3); the PIN/THP/hugepage host shapes join the lock path (5.7) |
-| Expert prefetch + heat (25): AHEAD AHEAD_EXTRA AHEAD_ORDER CACHE_BONUS CACHE_DECAY CACHE_INFLIGHT CACHE_MARGIN CACHE_THREADS ENGRAM_CACHE_MB ENGRAM_PREFETCH ENGRAM_PREFETCH_CHUNKS ENGRAM_RAM ENGRAM_THREADS HELPER_RECENT IQ_PF_ALL LAYER_CACHE_MB MX_PF PF_ALL PREFETCH PREFETCH_RECENT READAHEAD_MB RECENT RECENT_FILLS RECENT_NEED RECENT_WIN | tuning row | Residency heat/prefetch policy rows (ARCH 2.1 residency thread); the recent-pick lead (PREFETCH_RECENT) is a Residency rule, its window a row; ENGRAM_* sizes the Engram cache (planner + row) |
+| Expert prefetch + heat (32): AHEAD AHEAD_EXTRA AHEAD_ORDER CACHE_BONUS CACHE_DECAY CACHE_INFLIGHT CACHE_MARGIN CACHE_THREADS ENGRAM_CACHE_MB ENGRAM_PREFETCH ENGRAM_PREFETCH_CHUNKS ENGRAM_RAM ENGRAM_THREADS HELPER_RECENT HELPER_RECENT_FILLS HELPER_RECENT_NEED HELPER_RECENT_WIN IQ_PF_ALL LAYER_CACHE_MB MX_PF PF_ALL PREFETCH PREFETCH_LOG PREFETCH_MAX PREFETCH_RANK PREFETCH_RECENT PREFETCH_SLOTS READAHEAD_MB RECENT RECENT_FILLS RECENT_NEED RECENT_WIN | tuning row | Residency heat/prefetch policy rows (ARCH 2.1 residency thread); the recent-pick lead (PREFETCH_RECENT) is a Residency rule, its window a row; the prefetch ring's sizing/logging (PREFETCH_SLOTS/MAX/RANK/LOG, ds4_model.cu:15572-15575) joins the same rows; HELPER_RECENT_* sizes the helper's recent slots (ds4_model.cu:17554-17559); ENGRAM_* sizes the Engram cache (planner + row) |
 | Engram module (9): EG_CHECK EG_DEDUP EG_DIRECT EG_LATE EG_PROFILE EG_RANDOM EG_SHARE EG_SORT_MODE EG_ZONE_KB | tuning row (EG_CHECK/EG_PROFILE/EG_RANDOM: deleted) | the Engram retrieval cache's policy rows; the check/profile/random knobs are debug |
-| All-reduce / peer comm (20): AR2 AR2_DECODE AR_BACK_DMA AR_DMA AR_F16 AR_HOST AR_HOST_PIECES AR_HOST_PIN AR_HOST_STATS AR_HOST_THREADS AR_OVERLAP AR_P2P AR_P2P_LOG AR_ZC AR_ZC_BLOCKS HIP_PEER_AR HIP_VMM PEER_AR_PROBE_MS PEER_AR_TIMEOUT_S PEER_VMM | deleted (at P9's per-engine step) | `exec::Comm` implementations (ARCH 6:699-708: NcclComm/RcclComm/PeerComm/HostBounceComm) chosen per link; the shapes become Topology facts; HIP_VMM/PEER_VMM feed mem/'s backend probe; AR_HOST_STATS is debug (deleted now) |
+| All-reduce / peer comm (20): AR2 AR2_DECODE AR_BACK_DMA AR_DMA AR_F16 AR_HOST AR_HOST_PIECES AR_HOST_PIN AR_HOST_STATS AR_HOST_THREADS AR_OVERLAP AR_P2P AR_P2P_LOG AR_ZC AR_ZC_BLOCKS HIP_PEER_AR HIP_VMM PEER_AR_PROBE_MS PEER_AR_TIMEOUT_S PEER_VMM | deleted (at P9's per-engine step) | `exec::Comm` implementations (ARCH 6:699-708: NcclComm/RcclComm/PeerComm/HostBounceComm) chosen per link; the shapes become Topology facts; HIP_VMM/PEER_VMM feed mem/'s backend probe (HIP_VMM is the configure-time definition - CMakeLists.txt:1094, ds4_elastic.hpp:343 - not a runtime read, the verdict covers it either way); AR_HOST_STATS is debug (deleted now) |
 | Streams / graphs / pipelining internals (24): ASYNC_T FIN_FOLD GRAPHS GRAPHS_DEBUG GRAPHS_FUSE GRAPHS_MAX_WIN PDL PUB_FOLD STREAM STREAM_DIRECT STREAM_FORCE STREAM_PRIO STREAM_SHARED STREAM_SLOTS STREAM_THREADS STREAM_TOKEN_AB STREAM_WIN STREAM_ZC STREAM_ZC_ALL STREAM_ZC_NOWAIT SYNC WIN_SUBMIT XFER_WAIT1 X_EARLY | tuning row (GRAPHS_DEBUG deleted; PDL: capability) | the expert-stream pipeline's policy rows until P9 replaces the flow; graph caching becomes the runtime's per-stream-set cache (ARCH 2.1:181); PDL is a capability (programmatic dependent launch); the zero-copy/stream shapes are mem/ backend facts |
 | CPU lane (13): CPU_FLOW CPU_FLOW_CHECK CPU_LANE CPU_LANE_CPUS CPU_PREPARE_ROWS CPU_STATS LANE_CAL LANE_CHECK LANE_FREE LANE_JOBS LANE_LPT LANE_PARITY_SCALAR LANE_SPIN_US | tuning row (CPU_FLOW_CHECK/LANE_CHECK/LANE_CAL/LANE_PARITY_SCALAR/CPU_STATS: deleted) | the lane pool becomes `cpu-lane[w]` (ARCH 2.1:171) with two-priority queues (2.5); its placement/work-steal policy is a tuning row; the check/calibration knobs are debug/tests |
 | Expert flow (12): FLOW FLOW_AR_DMA FLOW_BUFFERED FLOW_DIRECT FLOW_DOWN_PART FLOW_DOWN_SHARE FLOW_HELPER FLOW_HELPER_CHECK FLOW_HELPER_FAIL FLOW_PUMP_WAIT FLOW_STATS FLOW_TP | tuning row (FLOW_HELPER_CHECK/FLOW_HELPER_FAIL/FLOW_STATS: deleted) | the flow is the expert-streaming policy until P9's exec plan; its shapes become plan facts then; the helper-flow shape moves with E2 |
 | Helper GPU (6; ERNIE_RX/ERNIE_RX_DEVICE/ERNIE_RX_MIB are in 3a): HELPER HELPER_EXL3 HELPER_GB HELPER_SHARED (capability/topology facts) + HELPER_CHECK HELPER_FAIL (deleted, debug) | deleted | the helper lane is a plan/topology fact (E2; open question Q2) |
 | Load-time policy (15): INPLACE_TRIM_GB INPLACE_TRIM_MS LAND LATE_FILE LATE_MB LOAD_DROP_CACHE LOAD_INTERLEAVE LOAD_THREADS MODULE_WARM MODULE_WARM_MB MODULE_WARM_SKIP NO_HUGEPAGES WARM_CAP_GB WARM_GB WARM_MIN | deleted | load becomes the planner's (named overheads MEM-3, D-007): the warm/trim/late/in-place knobs are load heuristics the plan replaces; NO_HUGEPAGES joins the lock path (5.7) |
-| RAM store sizing (2): STORE_GB STORE_POLICY | deleted | the planner's RAM-tier sizing (U1); the policy is Residency's row |
+| RAM store, --ssd-cache (13): STORE_GB STORE_POLICY STORE_AHEAD STORE_FLOOR_GB STORE_FLOW STORE_GROW_GB STORE_PRELOAD STORE_PUT STORE_ROOM_GB STORE_SPARE STORE_SPLIT STORE_THREADS STORE_UNBUFFERED | deleted | the planner's RAM-tier sizing (U1); the policy is Residency's row (the sizing/policy knobs read through store_env, ds4_model.cu:9822-9903) |
 | Misc policy (13): LAYER_MAJOR MX_TIER PIN_BY_NEED PIN_GB PIN_LAST PIN_OVERLAP PIN_ROOM_GB PIN_THREADS PLACE_DEBUG PLACE_UNIFORM PREFILL_FUSED PREFILL_STATS RING_MB | tuning row (PLACE_DEBUG deleted; PREFILL_STATS -> OBS event) | the pin/prefill/ring policy rows (Residency + ReadPipeline); PLACE_DEBUG is debug |
 | Arch-defaults + tensor-core picks (16): ATTN_GH ATTN_MMA ATTN_SLAB_MB ATTN_V7 ATTN_V7_T4 ATTN_WMMA CHUNK_GFX11 GFX12_DEFAULTS HIP_ATTN_SWIZZLE INDEX_TC INDEX_TC_GFX12 INDEX_TC_SM75 MXFP4_WMMA_FP8 NO_TC SM61_DEFAULTS SM75_DEFAULTS | capability (+ tuning row) | kernel selection by declared capability (CFG-5: mma_f16, wmma_gfx11/12, tcgen05...); the SM61/SM75/GFX12 default families become class rows (P6 item 6: arch_defaults/nv_defaults become rows; exact-cc matching goes) |
-| Kernel / quant / path picks (61): ACT_COPY CHUNK CHUNK_MIN COMBINE_ROWS DECODE_TRIM DENSE_REQ DENSE_REQ_MATCH EXL3_DIRECT_SWAPS EXL3_MV1 EXL3_NT EXL3_PACKED_HOST EXPERT_MMQ EXPERT_MMQ_MIN HC_FUSE HC_MIX_SPLIT HC_MSN HC_STREAM HEAD_COLS IQ1M_PDEP IQ1S_ROWS IQ1_PDEP IQ512 IQ_AHEAD IQ_AVX2 IQ_GATHER IQ_OWN IQ_PERSIST IQ_Q8K IQ_RP KV_ONE LAST_WINDOW LT LT_STORE MK_SPLIT MMQ_IDS_PAD MOE_TOKEN MULTI_ATTN MV_PACK MV_ROWS NO_LIGHT PATH_PICK PICK_MAX PROMPT_EG_AHEAD PROMPT_F16 PROMPT_PICK PROMPT_SKIP PROMPT_WARM Q6K_MMV Q8_BATCH Q8_ROWS ROUTER_BF16 ROUTER_ROWS ROUTER_RW ROUTER_T ROUTE_FUSE ROUTE_WARP SFX_SKIP SKIP_UNPICKED SKIP_UNPICKED_ROWS W16_MB ZERO_COPY_COMBINE | capability or tuning row (per name in names.csv) | the CFG-2/5 rule: a kernel pick is a capability-classed row; a path/window policy is a tuning row; the per-model kernel copies move onto `saguaro_kernel_variants`/templates (P7 exit; BLD-4). EXL3_MV1/EXL3_NT/IQ1M_PDEP are read through the kernel libraries the engine links (exl3.cu:2784-2798 - EXL3_NT per-device, EXL3_MV1 default-on under HIP with the =0 rollback; iq_avx2.cpp:428 - the IQ1M CPU PDEP pick): capability rows, and they move with the A9 lane/kernel merge, not the engine's env sweep |
+| Kernel / quant / path picks (62): ACT_COPY CHUNK CHUNK_MIN COMBINE_ROWS DECODE_TRIM DENSE_REQ DENSE_REQ_MATCH EXL3_DIRECT_SWAPS EXL3_MV1 EXL3_NT EXL3_PACKED_HOST EXPERT_MMQ EXPERT_MMQ_MIN HC_FUSE HC_MIX_SPLIT HC_MSN HC_STREAM HEAD_COLS IQ1M_PDEP IQ1S_ROWS IQ1_PDEP IQ512 IQ_AHEAD IQ_AVX2 IQ_GATHER IQ_OWN IQ_PERSIST IQ_Q8K IQ_RP KV_ONE LAST_WINDOW LT LT_STORE MK_SPLIT MMQ_IDS_PAD MOE_TOKEN MULTI_ATTN MV_PACK MV_ROWS NO_LIGHT PATH_PICK PICK_MAX PROMPT_EG_AHEAD PROMPT_F16 PROMPT_PICK PROMPT_SKIP PROMPT_WARM Q6K_MMV Q8_BATCH Q8_ROWS Q8_SHARE ROUTER_BF16 ROUTER_ROWS ROUTER_RW ROUTER_T ROUTE_FUSE ROUTE_WARP SFX_SKIP SKIP_UNPICKED SKIP_UNPICKED_ROWS W16_MB ZERO_COPY_COMBINE | capability or tuning row (per name in names.csv) | the CFG-2/5 rule: a kernel pick is a capability-classed row; a path/window policy is a tuning row; the per-model kernel copies move onto `saguaro_kernel_variants`/templates (P7 exit; BLD-4). Q8_SHARE (the Q8 rounding-sharing pick, read via q8_env, ds4_gguf.cu:1477) joins Q8_BATCH/Q8_ROWS. EXL3_MV1/EXL3_NT/IQ1M_PDEP are read through the kernel libraries the engine links (exl3.cu:2784-2798 - EXL3_NT per-device, EXL3_MV1 default-on under HIP with the =0 rollback; iq_avx2.cpp:428 - the IQ1M CPU PDEP pick): capability rows, and they move with the A9 lane/kernel merge, not the engine's env sweep |
 | Debug / diagnostics / bench (37): BENCH_REPEAT DBG_BIND_FILE DBG_GIVEWAY_AT DBG_READ_PAUSE DBG_TAKE_AT DBG_TAKE_HOLD DBG_TAKE_MB DBG_TAKE_NO_READ DEBUG_DROP_BEFORE_REQ DUMP_H DUMP_L DUMP_LAST DUMP_R DUMP_Y FAULT_RC_FILL INDEX_CHECK IQ_VERBOSE LOGPROBS_CHECK LT_VERBOSE MARKS_DUMP MARKS_INSIDE MC_COUNTS PICK_LOG PROF PROFILE PROFILE_PROMPT PROF_T PROMPT_F16_CHECK Q8_CHECK ROUND_LOG ROUTER_CHECK ROUTE_TRACE RUN_TRACE SELF_ANSWER SERVE_DUMP TEST_PIN_FAIL TOPK_CHECK | deleted | the instrumentation dies with the code it instruments; the check semantics become runtime self-tests and /metrics (OBS-3); a near-miss worth keeping is a registered override with an expiry until 1.5 (CFG-3), then deleted unless retried |
 
-Counts: 3a = 123 names, 3b = 271 names (copy 18 + prefetch 25 + engram 9 + comm 20 + stream 24 + lane 13 + flow 12
-+ helper 6 + load 15 + store 2 + misc 13 + arch 16 + kernel 61 + debug 37 = 271; 123 + 271 = 394, pinned by
-scratch/coverage.py: every name the runtime reads appears in this design, and the 3b families cover the remaining
-271 exactly once - DBG_TAKE_HOLD and PROMPT_SKIP are named in 3a rows as cross-references but their verdicts live
-in their 3b families). The 16 tree-wide mentions outside the runtime's 394 (the 14 setup/docs/test names and the 2
-parse artifacts, listed in this section's intro) move with their tools: setup's become config keys (CFG-1), the docs
-lines are rewritten with the units, the test names die with the tests, the hy4-lane names belong to the Hy4/Ling/IK2
-port rows.
+Counts: 3a = 127 names, 3b = 290 names (copy 18 + prefetch 32 + engram 9 + comm 20 + stream 24 + lane 13 + flow 12
++ helper 6 + load 15 + store 13 + misc 13 + arch 16 + kernel 62 + debug 37 = 290; 127 + 290 = 417 = the 416
+runtime-read names + HIP_VMM, the configure-time definition whose verdict lives in the comm row), pinned by
+scratch/coverage.py: every name the engine reads (every read shape - the extractor's
+scratch/engine_reads_all.txt) is in the inventory, every inventory name appears in this design, and the 3a + 3b
+tables give every inventory name exactly one verdict - DBG_TAKE_HOLD and PROMPT_SKIP are named in 3a rows as
+cross-references but their verdicts live in their 3b families). The 18 tree-wide full-prefix strings outside the
+inventory (the 11 setup/docs/test names, EXL3_NT2 and the 6 parse artifacts, listed in this section's intro) move
+with their tools: setup's become config keys (CFG-1), the docs lines are rewritten with the units, the test names
+die with the tests, the hy4-lane names belong to the Hy4/Ling/IK2 port rows.
 
 ---
 
