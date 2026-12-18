@@ -16681,6 +16681,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             int64_t cache0 = 0, look0 = 0, draft_acc = 0, draft_off = 0;
             // PLAN-turbo-live: the request line's lossy options for this slot's request (off = exact)
             Turbo turbo;
+            // P5 item 4 (SCHED-4/6/8): the request's rank 0-9 (the rank=N key; the default 5): the decode
+            // windows' plan reads it - the SCHED-6 share and the SCHED-8 idle-time pause (window_plan.hpp)
+            int rank = strata::spec::kRankDefault;
         };
         std::vector<BSlot> bs((size_t) std::max(o.batch, 0));
         // fix 5: the slots routing with a skip bar (g_turbo_skip_live's per-slot truth).  Per-slot set/clear:
@@ -16885,6 +16888,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             strata::program::window_plan::Slot m;
             m.slot = b;
             m.active = sl.active;
+            m.rank = sl.rank;   // P5 item 4 (SCHED-6/8): the decode windows' share and idle-time rule
             if (!sl.active) return m;
             m.x = sl.x;
             m.p = sl.p;
@@ -20756,6 +20760,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             strata::kernels::SamplerParams sp;
             std::vector<int64_t> ids;
             Turbo turbo;
+            int rank = strata::spec::kRankDefault;   // P5 item 4 (SCHED-4): the request's rank 0-9 (rank=N key;
+                                                     // absent = the default 5, outside 0-9 reads as the default)
         };
         auto adm_parse = [&](const std::string& l, AdmReq& r) -> bool {
             r.img = l.rfind("BGENI ", 0) == 0;
@@ -20782,6 +20788,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (key == "logit_bias" || key == "pin" || key.rfind("loop_", 0) == 0) r.main_only = true;
                 else if (key == "ckpt") r.ckpt = std::atoi(val) != 0;
                 else if (key == "cont") { if (std::atoi(val) != 0) r.ckpt = false; }   // (no checkpoint: see req_cont)
+                else if (key == "rank") {   // P5 item 4 (SCHED-4): the request's rank 0-9, for the slot's decode
+                    const int v = std::atoi(val);   // windows' plan (window_plan: the SCHED-6 share, the SCHED-8 pause)
+                    r.rank = (v >= strata::spec::kRankMin && v <= strata::spec::kRankMax) ? v
+                                                                                          : strata::spec::kRankDefault;
+                }
                 else if (key == "turbo_drop" || key == "turbo_skip") turbo_key(r.turbo, key, val);
                 else if (key == "temperature") temperature = fv;
                 else if (key == "top_p") top_p = fv;
@@ -21603,6 +21614,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.ids.assign(ids.begin(), ids.begin() + j.read_end);
             sl.max_new = j.r.max_new;
             sl.turbo = j.r.turbo;
+            sl.rank = j.r.rank;   // P5 item 4 (SCHED-4): the request's rank rides into its decode windows
             sl.t0 = Clock::now();
             sl.cvec = cvec_cached;
             if (sl.lane) {
@@ -22653,6 +22665,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             sl.ids.assign(sl.lane_ids.begin(), sl.lane_ids.begin() + resume);
             sl.max_new = r.max_new;
             sl.turbo = r.turbo;
+            sl.rank = r.rank;   // P5 item 4 (SCHED-4): the request's rank rides into its decode windows
             slot_turbo(b, 0, 0);   // (its prompt is read through the windows: exact; the drop starts with its reply)
             sl.t0 = Clock::now();
             sl.cvec = cvec_cached;
@@ -25299,6 +25312,12 @@ vs.d_skip_usage = gs.d_skip_usage;
             double req_pcie_frac = o.pcie_frac, req_spec_min_p = o.spec_min_p;
             double req_pipe = -1.0;   // --prefill-pipe for this request (setup's calibration of a layer split)
             int req_aux_cpus = -1;   // aux_cpus=0|1: --aux-cpus for this request (-1 = the start-up value)
+            // P5 item 4 (SCHED-4/6/8): rank=N - the request's rank 0-9 on the wire-3 request frame's text line
+            // (serve/qfn_engine.py's sampling_keys writes it for a rank other than the default 5).  The slot's
+            // rank rides the decode windows' plan (window_plan: the SCHED-6 share and the SCHED-8 idle-time
+            // pause).  Absent = the default 5; a value outside 0-9 reads as the default (the server refuses a
+            // bad rank with a 400 before the line is ever sent).
+            int req_rank = strata::spec::kRankDefault;
             // #2228: img_keys=<hex>,<hex>,... (GENI): each picture's key from the server (its normalized bytes' hash),
             // in prompt order.  With them the conversation cache matches a picture by its key and grid, not by its
             // embedding floats, so a picture encoded again with other bits still matches.  Absent: the embeddings' hash.
@@ -25338,6 +25357,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                     else if (key == "spec_min_p") req_spec_min_p = std::clamp((double) fv, 0.0, 1.0);
                     else if (key == "pipe") req_pipe = std::max(0.0, (double) fv);
                     else if (key == "aux_cpus") req_aux_cpus = std::atoi(tok.c_str() + eq + 1) != 0 ? 1 : 0;
+                    else if (key == "rank") {
+                        const int v = std::atoi(tok.c_str() + eq + 1);
+                        req_rank = (v >= strata::spec::kRankMin && v <= strata::spec::kRankMax) ? v
+                                                                                                 : strata::spec::kRankDefault;
+                    }
                     else if (key == "turbo_drop" || key == "turbo_skip") turbo_key(req_turbo, key, tok.c_str() + eq + 1);
                     else if (key == "img_keys") {
                         req_img_keys.clear();
@@ -29273,6 +29297,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     sl.produced = 1;
                     sl.max_new = admit_max_new;
                     sl.turbo = req_turbo;
+                    sl.rank = req_rank;   // P5 item 4 (SCHED-4): the request's rank rides into its decode windows
                     slot_turbo(admit_slot, turbo_drop_of(sl.turbo), turbo_skip_of(sl.turbo));
                     sl.t0 = Clock::now();
                     sl.ids = live;

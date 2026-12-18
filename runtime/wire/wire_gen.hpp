@@ -24,7 +24,7 @@ namespace saguaro::wire {
 /// The schema's protocol version and content hash (sha256 of wire/schema.toml): both sides check them
 /// at the handshake; a mismatch stops the load with both values (ERR-12).
 inline constexpr int proto = 3;
-inline constexpr const char* schema_hash = "sha256:2c352d6316485185cef1a5e32516a462c8f667919e990a1c8e3408123fe42731";
+inline constexpr const char* schema_hash = "sha256:8ffeb6f613563607ae502cd775b5c136a239626a524ffcc4672326022b7757e7";
 inline constexpr const char* schema_name = "saguaro-wire";
 
 /// The largest frame the decoders accept (a length over it, or a frame shorter than its length, fails).
@@ -104,20 +104,22 @@ struct HelloAck {
     static constexpr const char* msg_name = "hello_ack";
 };
 
-/// A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).
+/// A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5.
 /// Today's line:  GEN <max_new> [k=v ...] <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25246's GEN parse: the optional sampling keys sit between max_new and the ids)
 struct Gen {
     int64_t max_new;
+    std::optional<int32_t> rank;
     std::optional<Kv> sampling;
     std::vector<int32_t> tokens;
     static constexpr uint8_t msg_kind = 20;
     static constexpr const char* msg_name = "gen";
 };
 
-/// A picture request: the embeddings' file path plus the prompt tokens.
+/// A picture request: the embeddings' file path plus the prompt tokens.  rank rides the k=v table as `rank=N`; absent = the default 5.
 /// Today's line:  GENI <max_new> [k=v ...] <file> <id,id,...>  (server.py:2590-2594, qfn_engine.py:3095; generate.cpp:25293's GENI parse: the same keys, and the file is the first token without an '=')
 struct Geni {
     int64_t max_new;
+    std::optional<int32_t> rank;
     std::string file;
     std::optional<Kv> sampling;
     std::vector<int32_t> tokens;
@@ -125,22 +127,24 @@ struct Geni {
     static constexpr const char* msg_name = "geni";
 };
 
-/// A request admitted into batch slot <slot>: its prompt is read and decoded in that slot.
+/// A request admitted into batch slot <slot>: its prompt is read and decoded in that slot.  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5.
 /// Today's line:  BGEN <slot> <max_new> [k=v ...] <id,id,...>  (qfn_engine.py:2505/2518; generate.cpp:24796)
 struct Bgen {
     int32_t slot;
     int64_t max_new;
+    std::optional<int32_t> rank;
     std::optional<Kv> sampling;
     std::vector<int32_t> tokens;
     static constexpr uint8_t msg_kind = 22;
     static constexpr const char* msg_name = "bgen";
 };
 
-/// A picture request admitted into batch slot <slot>.
+/// A picture request admitted into batch slot <slot>.  rank rides the k=v table as `rank=N`; absent = the default 5.
 /// Today's line:  BGENI <slot> <max_new> [k=v ...] <embeddings file> <id,id,...>  (qfn_engine.py:2505)
 struct Bgeni {
     int32_t slot;
     int64_t max_new;
+    std::optional<int32_t> rank;
     std::string file;
     std::optional<Kv> sampling;
     std::vector<int32_t> tokens;

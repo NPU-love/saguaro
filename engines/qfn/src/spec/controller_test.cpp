@@ -69,6 +69,35 @@ int main() {
         }
         std::printf("  p=%.2f: %s k=%d, %.1f tok/s\n", p, name(ch.source), ch.k, 1000 * ch.tokens_per_ms);
     }
+    {   // SCHED-6's decode share weights: w(r) = 2^((r-5)/2) - the same formula as serve/ranks.py's
+        // share_weight (pinned there by serve/test_qfn_rank_sched.py), by BASE rank
+        check(rank_share_weight(5) == 1.0, "w(5) = 1");
+        check(rank_share_weight(9) == 4.0, "w(9) = 4");
+        check(rank_share_weight(1) == 0.25, "w(1) = 0.25");
+        check(rank_share_weight(0) == std::pow(2.0, -2.5), "w(0) = 2^-2.5");
+        check(rank_share_weight(-1) == 1.0 && rank_share_weight(10) == 1.0, "out of range reads as the default");
+    }
+    {   // every member at one rank (the feature-neutral case): the split is the round-robin the window's plan
+        // always gave, row for row - byte-identical when every request is rank 5
+        const std::vector<int> five = {5, 5, 5, 5};
+        check((split_by_rank(4, {2, 1, 2}, five) == std::vector<int>{2, 1, 1}), "one rank: the round-robin's own order");
+        check((split_by_rank(5, {3, 3}, five) == std::vector<int>{3, 2}), "one rank: the caps and the leftover");
+        check((split_by_rank(3, {0, 2}, five) == std::vector<int>{0, 2}), "a want of 0 takes no row");
+        check((split_by_rank(5, {3, 3, 3}, five) == std::vector<int>{2, 2, 1}), "one rank: rows short, shared in turn");
+        check((split_by_rank(5, {2, 2}, five) == std::vector<int>{2, 2}), "a budget past every want: nobody overfills");
+        check((split_by_rank(0, {2, 2}, five) == std::vector<int>{0, 0}), "no budget: no rows");
+    }
+    {   // SCHED-6 under contention: the leftover splits by w(r), capped at the wants
+        auto gave = [](int budget, const std::vector<int>& want, const std::vector<int>& rank) {
+            return split_by_rank(budget, want, rank);
+        };
+        check((gave(17, {100, 100}, {9, 1}) == std::vector<int>{16, 1}), "rank 9 over rank 1: 16 to 1");
+        check((gave(20, {100, 100, 100}, {9, 5, 1}) == std::vector<int>{15, 4, 1}), "rank 9/5/1: the weights' own split");
+        const std::vector<int> g = gave(7, {1, 3, 3}, {0, 9, 5});   // rank 0's want caps it at 1
+        check(g[0] == 1 && g[1] + g[2] == 6 && g[1] >= g[2], "the caps hold and the leftover follows the weights");
+        check((gave(9, {2, 2}, {9, 1}) == std::vector<int>{2, 2}), "a budget past every want: nobody overfills");
+        check((gave(3, {}, {}) == std::vector<int>{}), "no members: no rows");
+    }
     std::printf("controller tests: %s\n", g_fail ? "FAILED" : "OK");
     return g_fail ? 1 : 0;
 }

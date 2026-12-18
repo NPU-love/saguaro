@@ -1,7 +1,7 @@
 # WIRE - the engine<->server message schema
 
 GENERATED - do not edit by hand:  python3 tools/wire/gen.py   (--check verifies it against wire/schema.toml) (from `wire/schema.toml`, saguaro-wire proto 3,
-`sha256:2c352d6316485185cef1a5e32516a462c8f667919e990a1c8e3408123fe42731` - the handshake compares proto and hash on both sides; a mismatch stops
+`sha256:8ffeb6f613563607ae502cd775b5c136a239626a524ffcc4672326022b7757e7` - the handshake compares proto and hash on both sides; a mismatch stops
 the load with both values (ERR-12)).
 
 One engine process per loaded model, driven by the server over a private pipe pair, framed
@@ -126,44 +126,48 @@ Stage 2 of the startup handshake (D-006): the server answers with the proto and 
 
 ### `gen` (kind 20)
 
-A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).
+A solo request: read the prompt, make max_new tokens.  sampling = the optional key table (temperature, top_p, top_k, min_p, penalty_*, seed, cvec, ckpt, cont, pin, img_keys, turbo_*, ...; absent key = default).  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5.
 
 | field | type | |
 |---|---|---|
 | `max_new` | i64 |  |
+| `rank` | i32 | optional |
 | `sampling` | kv | optional |
 | `tokens` | tokens |  |
 
 ### `geni` (kind 21)
 
-A picture request: the embeddings' file path plus the prompt tokens.
+A picture request: the embeddings' file path plus the prompt tokens.  rank rides the k=v table as `rank=N`; absent = the default 5.
 
 | field | type | |
 |---|---|---|
 | `max_new` | i64 |  |
+| `rank` | i32 | optional |
 | `file` | str |  |
 | `sampling` | kv | optional |
 | `tokens` | tokens |  |
 
 ### `bgen` (kind 22)
 
-A request admitted into batch slot <slot>: its prompt is read and decoded in that slot.
+A request admitted into batch slot <slot>: its prompt is read and decoded in that slot.  rank = the request's rank 0-9 (P5 item 4, SCHED-4): in the text line it rides the k=v table as `rank=N`; absent = the default 5.
 
 | field | type | |
 |---|---|---|
 | `slot` | i32 |  |
 | `max_new` | i64 |  |
+| `rank` | i32 | optional |
 | `sampling` | kv | optional |
 | `tokens` | tokens |  |
 
 ### `bgeni` (kind 23)
 
-A picture request admitted into batch slot <slot>.
+A picture request admitted into batch slot <slot>.  rank rides the k=v table as `rank=N`; absent = the default 5.
 
 | field | type | |
 |---|---|---|
 | `slot` | i32 |  |
 | `max_new` | i64 |  |
+| `rank` | i32 | optional |
 | `file` | str |  |
 | `sampling` | kv | optional |
 | `tokens` | tokens |  |

@@ -39,6 +39,7 @@ from serve import logit_bias as bias_api  # noqa: E402
 from serve.engine_stats import EngineLog, EngineStats  # noqa: E402
 from serve import logctx  # noqa: E402
 from serve import lifeline  # noqa: E402
+from serve import ranks  # noqa: E402
 from serve import turbo_live  # noqa: E402
 from serve.engine_client import EngineClient, EngineGone  # noqa: E402  (P5 item 3: the connection's owner)
 def popen(what: str, args: list, role: str = "engine", **kw):
@@ -1360,6 +1361,10 @@ class StrataEngine:
             self.wait_lens: list[list[int]] = []        # ... their prompt lengths (a long read gives way to short ones)
             self.ctl_epoch = 0                          # how often the control lines were taken
             self.ctl = threading.Lock()                 # one admission or solo request on the control lines at a time
+            # P5 item 4 (SCHED-8): when the last rank >= 1 request ended (monotonic) - the rank-0 idle rule's
+            # clock.  0.0: nothing has ended yet, so the box counts as idle (a rank-0 request may run on a fresh
+            # server with nothing else around).  Kept across a restart with the rest of the admission state.
+            self._last_rank_end = 0.0
         self.gen = self.__dict__.get("gen", 0) + 1      # which engine process this is (a request notes its own)
         self._ctl_erred = False                         # #1059: the control lines ended on an ERR
         self._yielded = None                            # (slot, tokens read): the last request on them gave way
@@ -2017,6 +2022,14 @@ class StrataEngine:
             pn = prefix.get("tokens")
             if isinstance(pn, int) and not isinstance(pn, bool) and pn > 0:
                 keys += f" pin={pn}"
+        # P5 item 4 (SCHED-4): the request's rank - the wire-3 request frame's "rank" field (wire/schema.toml's
+        # gen/geni/bgen/bgeni), in the text line riding the k=v table.  Absent = the default 5, and a rank-5
+        # request sends nothing: today's lines stay byte-identical while every request is rank 5 (the engine
+        # skips unknown keys, generate.cpp's GEN parse, so a rank the engine does not read yet changes nothing).
+        rk = sampling.get("_rank")
+        if isinstance(rk, int) and not isinstance(rk, bool) and ranks.RANK_MIN <= rk <= ranks.RANK_MAX \
+                and rk != ranks.RANK_DEFAULT:
+            keys += f" rank={rk}"
         return (keys + turbo_live.turbo_keys(sampling) + StrataEngine.projection_key(sampling) +
                 bias_api.engine_key(sampling.get("logit_bias")))
 
@@ -2315,12 +2328,15 @@ class StrataEngine:
 
     YIELDS_MAX = 2   # #656: how often one request's prompt read gives way to a shorter waiting one
 
-    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, new: bool = False):
+    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, new: bool = False, rank=None):
         """Waits for the control lines (one prompt read at a time), yielding None heartbeats; False when cancelled.
         `after_epoch`: a request whose read gave way lets the requests waiting then go first.
-        `new`: the request's first admission (SAGUARO_ADMIT_SHORT_FIRST orders only these)."""
-        entry = [plen, time.monotonic(), new, cancel]   # (length, arrival, ordered: SAGUARO_ADMIT_SHORT_FIRST,
-                                                        #  whose request: the room-wait bound's elders)
+        `new`: the request's first admission (SAGUARO_ADMIT_SHORT_FIRST orders only these).
+        `rank` (P5 item 4, SCHED-5/8): the request's rank 0-9 or None (the default 5) - the waiters order by
+        their EFFECTIVE rank when any carries one other than the default, and rank 0 waits for idle time."""
+        entry = [plen, time.monotonic(), new, cancel, rank]   # (length, arrival, ordered: SAGUARO_ADMIT_SHORT_FIRST,
+                                                        #  whose request: the room-wait bound's elders, the
+                                                        #  request's rank: the admission order's key)
         with self.slot_cv:
             self.waiting += 1
             self.wait_lens.append(entry)
@@ -2344,14 +2360,37 @@ class StrataEngine:
                         behind = now_behind
                     turn = (not behind
                             and (after_epoch is None or self.ctl_epoch > after_epoch or self.waiting <= 1))
-                    if turn and new and ADMIT_SHORT_FIRST > 0:
+                    if turn and new and (ADMIT_SHORT_FIRST > 0 or self._rank_ordering()):
                         turn = self._admit_next() is entry
+                    if turn and rank == ranks.RANK_MIN:
+                        # SCHED-8: rank 0 runs in idle time only - admitted when no rank >= 1 request is active
+                        # (a slot busy) or queued (a waiter of rank >= 1), and idle_grace_s
+                        # (SAGUARO_PRIORITY_IDLE_S) has passed since the last rank >= 1 request ended.  Held,
+                        # never refused: it waits here for idle time like any waiter.
+                        turn = ranks.rank0_may_run(
+                            [(e[4] if len(e) > 4 else None) for e in self.wait_lens if e is not entry],
+                            any(self.slot_busy), time.monotonic() - self._last_rank_end)
                 left = deadline - time.monotonic() if deadline is not None else 0.5
                 if turn and left > 0 and self.ctl.acquire(timeout=min(0.5, left)):
-                    if new and ADMIT_SHORT_FIRST > 0:
-                        with self.slot_cv:              # a shorter one came while this one waited in acquire()
+                    if new and (ADMIT_SHORT_FIRST > 0 or self._rank_ordering()):
+                        with self.slot_cv:              # a higher-ranked one came while this one waited in acquire()
                             first = self._admit_next() is entry
                         if not first:
+                            self.ctl.release()
+                            with self.slot_cv:
+                                self.slot_cv.notify_all()
+                            continue
+                    if rank == ranks.RANK_MIN:
+                        # SCHED-8's recheck after the acquire (the ordering recheck's rank-0 counterpart): a
+                        # rank >= 1 request that started while this one waited in acquire() holds the lines -
+                        # give them back and wait for idle time again.  The first admission AND a re-admission
+                        # (#656's give-way re-queues here): the gate-to-acquire window is closed for either, so
+                        # a rank >= 1 starting in it never finds a rank-0 one on the lines.
+                        with self.slot_cv:
+                            may = ranks.rank0_may_run(
+                                [(e[4] if len(e) > 4 else None) for e in self.wait_lens if e is not entry],
+                                any(self.slot_busy), time.monotonic() - self._last_rank_end)
+                        if not may:
                             self.ctl.release()
                             with self.slot_cv:
                                 self.slot_cv.notify_all()
@@ -2383,12 +2422,27 @@ class StrataEngine:
             self.slot_cv.notify_all()
         return True
 
+    def _rank_ordering(self):
+        """P5 item 4 (SCHED-5): whether rank ordering is in play for the current waiters - some waiter carries an
+        explicit rank other than the default 5 (serve/ranks.ordering_active).  The lock is taken here (the callers
+        hold slot_cv or not; slot_cv is a Condition over an RLock, so nesting is safe).  All default (or no rank
+        at all): the plain order stands - the feature is neutral when every request is rank 5."""
+        with self.slot_cv:
+            return ranks.ordering_active([(e[4] if len(e) > 4 else None) for e in self.wait_lens])
+
     def _admit_next(self):
-        """SAGUARO_ADMIT_SHORT_FIRST=<tokens> (the caller holds slot_cv): the new request that takes the control lines
-        next - one whose prompt is at most that long (it reads little) before a longer one, in arrival order within
-        each; a longer one that has waited SAGUARO_ADMIT_MAX_WAIT_S counts as short (it is never held back for good).
-        Off (unset or 0): whoever gets the lock first, as before.  Only the order changes, never what is read."""
+        """Who takes the control lines next (the caller holds slot_cv).  P5 item 4 (SCHED-5, D-032): when some
+        waiter carries an explicit rank other than the default 5, the highest EFFECTIVE rank first - aged +1 per
+        60 s of waiting, capped at base + 3 and at 9, rank 0 never ages - FIFO within a rank; admission order
+        only, a request once admitted is at its BASE rank.  Otherwise SAGUARO_ADMIT_SHORT_FIRST=<tokens>: the new
+        request whose prompt is at most that long (it reads little) before a longer one, in arrival order within
+        each; a longer one that has waited SAGUARO_ADMIT_MAX_WAIT_S counts as short (it is never held back for
+        good).  Off (unset or 0) and no ranks in play: whoever gets the lock first, as before.  Only the order
+        changes, never what is read."""
         now = time.monotonic()
+        if ranks.ordering_active([(e[4] if len(e) > 4 else None) for e in self.wait_lens]):
+            return min(self.wait_lens,
+                       key=lambda e: (-ranks.effective_rank(e[4] if len(e) > 4 else None, now - e[1]), e[1]))
         ordered = [e for e in self.wait_lens if len(e) > 2 and e[2]]
         if not ordered:
             return None
@@ -2424,11 +2478,15 @@ class StrataEngine:
         self.progress_new = self.progress_read_ms = self.read_done = None   # (per-request read stats, per request)
         born = self.gen                                 # the engine process this request is sent to
         keys = self.sampling_keys(sampling or {})
+        rank = sampling.get("_rank") if isinstance(sampling, dict) else None   # (P5 item 4, SCHED-4: the
+        if not (isinstance(rank, int) and not isinstance(rank, bool)             #  request's rank, or None
+               and ranks.RANK_MIN <= rank <= ranks.RANK_MAX):                    #  = the default 5)
+            rank = None
         out: list[int] = []
         pending: list[int] = []
         prompt, left = list(ids), int(max_new)
         reused0 = None      # the first read's reused tokens: a continued leg's count includes this request's own output
-        ok = yield from self._take_control(cancel, len(prompt), new=True)
+        ok = yield from self._take_control(cancel, len(prompt), new=True, rank=rank)
         if not ok:
             return
         holding, born = True, self.gen                  # (the engine it now has the control lines of)
@@ -2447,7 +2505,7 @@ class StrataEngine:
                           # admission a slot could not hold waits for room and tries a slot again (PLAN-solo-loop-removal
                           # step 4: the main context's solo leg is gone with the engine's decode loop)
                 if not holding:
-                    ok = yield from self._take_control(cancel, len(prompt))
+                    ok = yield from self._take_control(cancel, len(prompt), rank=rank)
                     if not ok:
                         return
                     holding, born = True, self.gen                  # (the engine it now has the control lines of)
@@ -2504,7 +2562,7 @@ class StrataEngine:
                             if cancel.is_set():
                                 return
                             if not holding:
-                                ok = yield from self._take_control(cancel, len(prompt))
+                                ok = yield from self._take_control(cancel, len(prompt), rank=rank)
                                 if not ok:
                                     return
                                 holding, born = True, self.gen
@@ -2516,7 +2574,7 @@ class StrataEngine:
                         holding = False
                         with self.slot_cv:
                             epoch = self.ctl_epoch
-                        ok = yield from self._take_control(cancel, len(prompt), after_epoch=epoch)
+                        ok = yield from self._take_control(cancel, len(prompt), after_epoch=epoch, rank=rank)
                         if not ok:
                             return
                         holding, born = True, self.gen                  # (the engine it now has the control lines of)
@@ -2729,6 +2787,11 @@ class StrataEngine:
         finally:
             # a consumer that left early (or an error): keep the engine and this server in step
             btrace("finally phase", phase, "slot", slot, "holding", holding)
+            # P5 item 4 (SCHED-8): whatever ended it, this request's end is when the rank >= 1 traffic stopped -
+            # the rank-0 idle rule's clock (a rank-0 waiter counts its grace from here; None counts as the
+            # default 5, which is rank >= 1).
+            if rank != ranks.RANK_MIN:
+                self._last_rank_end = time.monotonic()
             # SAGUARO_BATCH_WRAP_SPILL: a next pass follows (a budget's wrap-up): collect what the engine ran past the stop
             spill = [] if BATCH_WRAP_SPILL and getattr(self._next_pass, "on", False) else None
             try:

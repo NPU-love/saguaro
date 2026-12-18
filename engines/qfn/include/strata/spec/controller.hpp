@@ -16,11 +16,38 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <vector>
 
 namespace strata::spec {
 
 inline constexpr int K_MAX = 8;
+
+// SCHED-6 (P5 item 4, ref/DECISIONS.md D-018): the decode share's ranks.  Higher = more precedence, the
+// default 5, the ceiling's default 5; the share weight below is by BASE rank (aging - SCHED-5 - is admission
+// order only).  The same 0-9 as serve/ranks.py's RANK_MIN/RANK_MAX/RANK_DEFAULT.
+inline constexpr int kRankMin = 0;
+inline constexpr int kRankMax = 9;
+inline constexpr int kRankDefault = 5;
+
+/// SCHED-6 / D-018: the decode share weight w(r) = 2^((r-5)/2) by base rank - rank 5 = 1, rank 9 = 4,
+/// rank 1 = 0.25, rank 0 = 2^-2.5.  Out of range reads as the default.  The weights live here, in the
+/// compiled policy, not a user setting (D-018) - the same formula as serve/ranks.py's share_weight, pinned
+/// to it by controller_test.
+inline double rank_share_weight(int rank) {
+    if (rank < kRankMin || rank > kRankMax) rank = kRankDefault;
+    return std::pow(2.0, (rank - kRankDefault) / 2.0);
+}
+
+/// SCHED-6: the draft rows the window's leftover `budget` hands each member when the window cannot serve every
+/// member's `want` at full width: the budget splits by the rank weight w(r) = 2^((r-5)/2), each member capped
+/// at its want and whatever the caps leave over going to the members that still want more.  `want[t]` is the
+/// member's want (<= 0: it takes no row, as in the round-robin), `rank[t]` its base rank (out of range: the
+/// default).  When every eligible member carries the same weight - every request at one rank, the
+/// feature-neutral case - the split is the one-per-member-in-turn round-robin the window's plan always gave,
+/// row for row (PLAN-p5-ranks item 2: byte-identical when every request is rank 5).
+std::vector<int> split_by_rank(int budget, const std::vector<int>& want, const std::vector<int>& rank);
 
 struct CostModel {
     double dense_ms = 11.0;                                  // one-token dense pass (plan P3 target)

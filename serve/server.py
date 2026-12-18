@@ -83,7 +83,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve import ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, savings, turbo_live, turn_record  # noqa: E402
+from serve import ds4_vision, errors, expert_counters, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -1395,6 +1395,19 @@ def priority_setting(cfg: dict | None):
         return priority_level(v)
     except ValueError as e:
         raise SystemExit(f"[saguaro] config priority: {e}")
+
+
+def rank_ceiling_setting(cfg: dict | None):
+    """The run config's "rank_ceiling" (P5 item 4, SCHED-4 / D-035): the principal ceiling - the highest rank a
+    request on this server may run at when its key names no ceiling of its own ("max_rank").  None: the default
+    5 (D-018/D-035: the ceiling with no principal, behind llama-swap); a bad value refuses to start the server."""
+    v = (cfg or {}).get("rank_ceiling")
+    if v is None:
+        return None
+    try:
+        return ranks.parse_rank(v, "rank_ceiling")
+    except ValueError as e:
+        raise SystemExit(f"[saguaro] config {e}")
 
 
 def request_priority(sampling) -> int:
@@ -4053,6 +4066,10 @@ class RequestStat:
         # R122: its queue priority's name (the Monitor's small tag: high / low, normal shows nothing) and
         # whether it gave its place up for a request of a higher priority and waits for the engine again
         self.priority, self.paused_for_priority = None, False
+        # P5 item 4 (SCHED-4): the request's effective rank 0-9 - what Service.check_request put in the
+        # request's "_rank" (the body's "rank" / the X-Saguaro-Rank header, under the principal's ceiling).
+        # The per-rank expert counters (SCHED-7) read it; None: a caller that never went through it
+        self.rank = None
         self.key_name = None       # (1.2.5: the name of the API key that authenticated this request - what the
         #  Monitor shows beside its priority instead of the key; None: the server has no key, or it has no name)
         self.prio, self.fifo_prio = PRIORITY_NORMAL, PRIORITY_NORMAL    # (task f1: the level its step-aside
@@ -4193,8 +4210,12 @@ class Service:
         self.sampling_defaults = dict(sampling_defaults or {})   # the run config's `sampling` block
         self.default_effort = None                    # the run config's `reasoning_effort`: a request without one
         self.priority_default = None                  # the run config's `priority` (R122): None = normal
+        self.rank_ceiling = ranks.CEILING_DEFAULT     # P5 item 4 (SCHED-4): the principal ceiling a request's rank
+        #  is capped at - the run config's `rank_ceiling`, else a key's own `max_rank`; the default 5 (D-018/D-035)
         self._cap_said = set()                        # (1.2.5: the keys already logged for capping a request's
         #  priority - one line per key, not one per request)
+        self._rank_cap_said = set()                   # (P5 item 4: the same, for a request held to its rank
+        #  ceiling - its own set, so a key capped on one never hides the other's line)
         self.shared = {}                              # the web app's Chat settings for every client (POST /settings)
         self.shared_path = None                       # where they are kept between starts (next to the config)
         self.turbo_default = None                     # the model's live Turbo (PLAN-turbo-live): {"drop","skip"} or None
@@ -4246,8 +4267,9 @@ class Service:
                        #  of several chats at once is not one answer's or one read's speed - mangonel's peaks were)
                        "peak_decode_engine": None, "peak_prefill_engine": None}
         # P5 item 8 (SCHED-7 / OBS-3): the per-rank expert ledger - VRAM expert hits, misses and bytes moved per rank,
-        # monotonic for the server's life.  Until P5 item 4 gives requests a rank, every request counts under rank 5
-        # (the ceiling's default); /metrics carries the table ("expert_ranks") and the sum across the ranks
+        # monotonic for the server's life.  P5 item 4 gives every request its rank (RequestStat.rank), so each
+        # request counts under its own; one that never went through check_request counts under rank 5 (the
+        # ceiling's default).  /metrics carries the table ("expert_ranks") and the sum across the ranks
         # ("expert_totals"), and /metrics/prometheus the per-rank counter series.
         self.expert_counters = expert_counters.ExpertCounters()
         # every prompt read as its own INTERVAL [stat, t_start, t_end, tokens, steps] (the drivers' read hooks fill
@@ -4410,6 +4432,24 @@ class Service:
             self._note_priority_cap(req.get("_key_label"), level, cap)
             level = cap
         req["_priority"] = level
+        # P5 item 4 (SCHED-4, D-035): the request's rank 0-9.  The body's "rank", else the X-Saguaro-Rank header
+        # the handler passed in (the body wins), else the default 5.  The principal's ceiling - the key's own
+        # "max_rank", else the run config's "rank_ceiling", else 5 - caps it: a client may LOWER its rank (an
+        # agent being polite, D-018), never raise it above the ceiling; a higher ask is clamped and logged (one
+        # line per key, as the priority cap's).  A bad value of either is the 400.  The effective rank rides the
+        # wire-3 request frame (the gen/geni/bgen/bgeni messages' optional "rank" field) once the wire carries it,
+        # and the engine's admission and the per-rank expert counters read it from here.
+        want, where = req.get("rank"), "rank"
+        if want is None and req.get("_rank_header") is not None:
+            want, where = req.get("_rank_header"), "X-Saguaro-Rank header"
+        ceiling = req.get("_key_max_rank")
+        if ceiling is None:
+            ceiling = self.rank_ceiling
+        rank = ranks.RANK_DEFAULT if want is None else ranks.parse_rank(want, where)
+        if rank > ceiling:
+            self._note_rank_cap(req.get("_key_label"), rank, ceiling)
+            rank = ceiling
+        req["_rank"] = rank
         # PLAN-p124s: the model's live Turbo (control panel, sidecar) is the web app's own chats' setting only - an
         # API request (_api is the handler's own marker, never the client's word) runs exact unless its OWN `turbo`
         # field asks; one of the app's chats that says off keeps off - it overrides the panel's setting for itself
@@ -4462,6 +4502,19 @@ class Service:
             return
         self._cap_said.add(label)
         print(f"[saguaro] key '{label}': {what} {PRIORITY_NAMES[asked]} asked, {PRIORITY_NAMES[cap]} allowed",
+              flush=True)
+
+    def _note_rank_cap(self, label, asked, ceiling):
+        """A request held to its principal's rank ceiling (P5 item 4, SCHED-4 / D-035): one line for the whole run
+        per key (and one for the keyless - the server's own ceiling), naming the rank asked and the one kept -
+        never the key itself (`label` is the key's name, or a short hash when it has none, as the priority
+        cap's is).  Its own once-per-label set: a key capped on its priority never hides the rank's line."""
+        mark = label if label is not None else ""
+        if mark in self._rank_cap_said:
+            return
+        self._rank_cap_said.add(mark)
+        print(f"[saguaro] rank {asked} asked, kept to the ceiling {ceiling}"
+              + (f" for key '{label}'" if label is not None else " (no key: the server's rank ceiling)"),
               flush=True)
 
     def capabilities(self) -> dict:
@@ -6700,8 +6753,8 @@ class Service:
                 "mem": mem_ledger.section(getattr(self.engine, "info", None)),   # (P2 item 5: the ledger per owner;
                 #  None until the engine reports - every build before the ledger's says nothing)
                 # P5 item 8 (SCHED-7 / OBS-3): the per-rank expert ledger - hits / misses / bytes per rank (monotonic),
-                # and the sum across the ranks (the per-rank table adds up to it).  Every request counts under rank 5
-                # until P5 item 4 gives requests theirs.
+                # and the sum across the ranks (the per-rank table adds up to it).  Each request counts under its own
+                # rank (P5 item 4); one with no rank counts under rank 5.
                 "expert_ranks": self.expert_counters.snapshot(),
                 "expert_totals": self.expert_counters.totals(),
                 "context": self._engine_context(convs),   # (the engine's Context panel: PLAN-context-panel)
@@ -6843,7 +6896,7 @@ class Service:
             out += "".join(f"{sample} {value}\n" for sample, value in mem_rows)
         # P5 item 8 (SCHED-7 / OBS-3): the per-rank expert counters - hits, misses and bytes moved per rank, monotonic.
         # One HELP/TYPE block per figure, then one sample per rank that has a count (saguaro_expert_*_total{rank}).
-        # Absent until a request has been counted (rank 5 until P5 item 4 gives requests theirs).
+        # Absent until a request has been counted (each under its own rank since P5 item 4; rank 5 when it has none).
         expert_rows = self.expert_counters.ledger_rows()
         if expert_rows:
             for figure, idx, help_text in (("hits", 1, "VRAM expert cache hits per rank since server start"),
@@ -8089,6 +8142,8 @@ class Service:
         stat.turbo = turbo_live.turbo_of(sampling)      # (the Monitor's Turbo badge shows its options)
         stat.id, stat.api = next(self._req_ids), (sampling or {}).get("_api")
         stat.key_name = (sampling or {}).get("_key_name")   # (1.2.5: the key's name beside its priority in the Monitor)
+        stat.rank = (sampling or {}).get("_rank")           # (P5 item 4: the request's rank - the per-rank
+        #  expert counters count it; a caller that never went through check_request leaves it None = the default 5)
         prio = request_priority(sampling)               # (R122: its place in the FIFO and the preemption rule)
         stat.cid = (sampling or {}).get("_cid")
         stat.prompt_tokens, stat.max_tokens, stat.queued_at = len(ids), max_new, my_started
@@ -8695,9 +8750,10 @@ class Service:
                     book = (len(ids), last.get("reused") or 0, n)
                     t["prompt_ms"] += last.get("prompt_ms") or 0.0
                     t["decode_ms"] += last.get("decode_ms") or 0.0
-                    # P5 item 8 (SCHED-7): this request's expert hits / misses / bytes into the per-rank ledger.  No
-                    # request carries a rank until P5 item 4, so stat.rank is absent and it counts under rank 5 (the
-                    # default); once item 4 gives requests theirs, the same line counts each under its own rank.
+                    # P5 item 8 (SCHED-7): this request's expert hits / misses / bytes into the per-rank ledger.
+                    # P5 item 4 gives every request its rank (stat.rank, from the request's "_rank": the body's
+                    # "rank" / the X-Saguaro-Rank header under the principal's ceiling), so each counts under its
+                    # own rank; a caller that never went through check_request leaves it None = the default 5.
                     self.expert_counters.record_request(last, rank=getattr(stat, "rank", None))
                     fresh = getattr(self.engine, "last", None)
                     if fresh is not None and fresh is not before:      # the engine's clock for THIS request
@@ -9343,10 +9399,13 @@ def key_entries(value) -> list[dict]:
     1.2.5 a list's entries may also be objects that give a key its own queue priority:
     {"key": "...", "priority": "low", "max_priority": "low", "name": "agents"} - `priority` the level its
     requests run at when it names none, `max_priority` a ceiling it cannot be asked past, `name` what the logs
-    and the Monitor call it (never the key).  Every entry comes back as {"key", "priority", "max_priority",
-    "name"}: the two priorities are queue LEVELS (priority_level) or None, the name a label or None.  A plain
-    key (a string, or one half of a "k1,k2") carries none of the three - it behaves exactly as it always did.
-    A bad "priority" / "max_priority" is a ValueError naming the key (the caller makes it a startup error)."""
+    and the Monitor call it (never the key).  Since P5 item 4 an entry may also carry `max_rank`: the key's
+    principal ceiling - the highest rank (0-9) its requests may run at (D-035), the run config's "rank_ceiling"
+    when it names none.  Every entry comes back as {"key", "priority", "max_priority", "max_rank", "name"}: the
+    two priorities are queue LEVELS (priority_level) or None, the rank ceiling a rank (parse_rank) or None, the
+    name a label or None.  A plain key (a string, or one half of a "k1,k2") carries none of them - it behaves
+    exactly as it always did.  A bad "priority" / "max_priority" / "max_rank" is a ValueError naming the key
+    (the caller makes it a startup error)."""
     if not value:
         return []
     items = [value] if isinstance(value, dict) else (value if isinstance(value, (list, tuple))
@@ -9357,7 +9416,7 @@ def key_entries(value) -> list[dict]:
             k = str(item.get("key", "")).strip()
             if not k:
                 continue
-            ent = {"key": k, "priority": None, "max_priority": None, "name": None}
+            ent = {"key": k, "priority": None, "max_priority": None, "max_rank": None, "name": None}
             for field in ("priority", "max_priority"):
                 v = item.get(field)
                 if v is not None:
@@ -9365,12 +9424,19 @@ def key_entries(value) -> list[dict]:
                         ent[field] = priority_level(v)
                     except ValueError as e:
                         raise ValueError(f"api_key {k!r}: {e}") from None
+            mr = item.get("max_rank")
+            if mr is not None:
+                try:
+                    ent["max_rank"] = ranks.parse_rank(mr, f"api_key {k!r}: max_rank")
+                except ValueError as e:
+                    raise ValueError(f"api_key {k!r}: {e}") from None
             nm = item.get("name")
             if isinstance(nm, str) and nm.strip():
                 ent["name"] = nm.strip()
             entries.append(ent)
         elif str(item).strip():
-            entries.append({"key": str(item).strip(), "priority": None, "max_priority": None, "name": None})
+            entries.append({"key": str(item).strip(), "priority": None, "max_priority": None,
+                            "max_rank": None, "name": None})
     return entries
 
 
@@ -9966,6 +10032,7 @@ def make_handler(svc: Service):
             oreq = svc.with_shared(oreq, "openai")
             oreq["_api"] = "openai"
             self._priority_header(oreq)
+            self._rank_header(oreq)                             # (P5 item 4: the X-Saguaro-Rank header + the key's ceiling)
             self._client_meta(oreq)                              # (PLAN-conv-titles: the client's identity fields)
             svc.check_request(oreq)
             messages, tools, kw = openai_to_messages(oreq, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False))
@@ -10857,6 +10924,19 @@ def make_handler(svc: Service):
                 # what the cap log calls the key: its name, or a short hash of it when it has none - never the key
                 req["_key_label"] = self._key_prio_cap()[1]
 
+        def _rank_header(self, req: dict):
+            """The X-Saguaro-Rank header onto the request (P5 item 4, SCHED-4 / D-035): Service.check_request reads
+            it together with the body's own "rank" - the body wins - and a bad value of either is the 400.  And
+            the key that authenticated this request: its rank ceiling ("max_rank", P5 item 4), which check_request
+            applies under the body and the header - `_rank_header` is the server's own field, like
+            `_priority_header`.  A client may lower its rank with either, never raise it above the ceiling."""
+            h = self.headers.get("X-Saguaro-Rank")
+            if h is not None:
+                req["_rank_header"] = h
+            e = getattr(self, "_auth_key", None)
+            if e and e.get("max_rank") is not None:
+                req["_key_max_rank"] = e["max_rank"]
+
         def _client_meta(self, req: dict):
             """PLAN-conv-titles step 1: the client's identity fields - the session headers and the body's
             prompt_cache_key / user / metadata.* (client_identity) - onto the request as `_client_meta`, the
@@ -11042,6 +11122,7 @@ def make_handler(svc: Service):
             sampling["_responses"] = True
             sampling["_cid"] = "resp-" + uuid.uuid4().hex[:24]   # (R122: the live state can name this request)
             self._priority_header(sampling)
+            self._rank_header(sampling)                          # (P5 item 4: the X-Saguaro-Rank header + the key's ceiling)
             # (PLAN-conv-titles: the client's identity fields - read off the request as sent: normalize_request
             #  drops prompt_cache_key / metadata, and the headers are the handler's)
             sampling["_client_meta"] = client_identity(self.headers, req)
@@ -11121,6 +11202,7 @@ def make_handler(svc: Service):
             req = svc.with_shared(req, "openai")
             req["_api"] = "web" if req.get("strata_resume") is True else "openai"   # the Monitor's request table
             self._priority_header(req)
+            self._rank_header(req)                               # (P5 item 4: the X-Saguaro-Rank header + the key's ceiling)
             self._client_meta(req)                              # (PLAN-conv-titles: the client's identity fields)
             svc.check_request(req)                             # a bad sampling field or logit_bias: a 400, now
             messages, tools, kw = openai_to_messages(req, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False))
@@ -11239,6 +11321,7 @@ def make_handler(svc: Service):
             req = svc.with_shared(req, "anthropic")
             req["_api"] = "anthropic"
             self._priority_header(req)
+            self._rank_header(req)                               # (P5 item 4: the X-Saguaro-Rank header + the key's ceiling)
             self._client_meta(req)                              # (PLAN-conv-titles: the client's identity fields)
             svc.check_request(req)                             # a bad sampling field: a 400, now
             messages, tools, kw = anthropic_to_messages(req, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False))
@@ -13032,6 +13115,11 @@ def main() -> int:
     svc.priority_default = priority_setting(cfg)        # (R122: "priority": the level a request without one runs at)
     if svc.priority_default is not None:
         print(f"[saguaro] request priority when a request names none: {PRIORITY_NAMES[svc.priority_default]}",
+              flush=True)
+    rank_ceiling = rank_ceiling_setting(cfg)            # (P5 item 4, SCHED-4: "rank_ceiling" - the principal's
+    if rank_ceiling is not None:                        #  ceiling a request's rank is capped at; None = the 5)
+        svc.rank_ceiling = rank_ceiling
+        print(f"[saguaro] rank ceiling: {rank_ceiling} (a request may lower its rank, never raise it past this)",
               flush=True)
     svc.api_key = api_key
     try:
