@@ -84,7 +84,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
 from serve import ds4_vision, errors, expert_counters, families, file_cache, gpu_map, hy4_vision, logctx, loop_guard, mem_ledger, mm3_vision, model_api, model_pull, models, ranks, savings, turbo_live, turn_record  # noqa: E402
-from serve.families import qwen4  # noqa: E402  (serve/families/qwen4.py: Qwen4's segment-by-segment tokenizing)
+from serve.families import qwen, qwen4  # noqa: E402  (serve/families/: the Qwen family's think close, Qwen4's segment tokenizing)
 import build_stamp  # noqa: E402  tools/build_stamp.py: the engine build stamp /health shows (PLAN-build-stamp-1310)
 
 ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision)   # the engines that run their vision tower themselves
@@ -7414,35 +7414,7 @@ class Service:
         return pp[:2] if isinstance(pp, (tuple, list)) and len(pp) >= 2 else None
 
     def _closed_as_rendered(self, ids, produced, think_end):
-        """Upstream 92b457276: when the SERVER closes the thinking, the tokens the engine goes on from are written the way
-        a Qwen3.x template renders that turn in the next request's history - `<think>\\n` + reasoning.strip() +
-        `\\n</think>\\n\\n` - in the tokenizer's own ids, not a bare close after the last token (which read back
-        differently and cost the whole answer again).  What the client got is unchanged.  None: as before."""
-        if not getattr(self.template, "qwen", False) or not produced:
-            return None
-        tok = self.tok
-        nl, open_ = tok.encode("\n"), tok.encode("<think>", parse_special=True)
-        compact = getattr(self.template, "qwen4", False)   # (Qwen4: <think> + reasoning.strip() + </think>, no newlines)
-        if compact:
-            if len(open_) != 1 or not ids or ids[-1] != open_[0]:
-                return None
-        elif len(nl) != 1 or len(open_) != 1 or len(ids) < 2 or list(ids[-2:]) != [open_[0], nl[0]]:
-            return None
-        if any(t in set(self.stop_ids) | {think_end, open_[0]} for t in produced):
-            return None
-        try:
-            text = b"".join(tok.token_bytes(t) for t in produced).decode("utf-8")
-        except (UnicodeDecodeError, AttributeError, KeyError, IndexError):
-            return None
-        body = text.strip()
-        if not body:
-            return None
-        if compact:
-            return tok.encode(body) + [think_end]
-        canon = tok.encode("\n" + body + "\n")   # (the chunk between <think> and </think> in the next render)
-        if not canon or canon[0] != nl[0]:
-            return None
-        return canon[1:] + [think_end] + tok.encode("\n\n")
+        return qwen.closed_as_rendered(self, ids, produced, think_end)   # (serve/families/qwen.py)
 
     def _loop_guard_on(self, sampling) -> bool:
         """The loop guard for this request: its own "loop_guard" when it sends one, else the server's."""
