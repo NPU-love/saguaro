@@ -71,7 +71,7 @@ inline bool give_was_answered(uint64_t claimed, uint64_t avail_before, uint64_t 
 inline uint64_t tier_take_back_bytes(uint64_t tier_live_bytes, uint64_t tier_target_bytes, const park::Memory& mem,
                                      const park::Limits& lim, const Limits& gl) {
     if (gl.regrow_bytes == 0 || tier_target_bytes <= tier_live_bytes) return 0;
-    if (!mem.available || park::swap_high(mem, lim) || park::psi_high(mem, lim)) return 0;
+    if (!mem.available || mem.swapping_out || park::swap_high(mem, lim) || park::psi_high(mem, lim)) return 0;
     if (park::pressure_need(mem, lim) > 0 || park::severe(mem, lim)) return 0;
     const uint64_t step = std::min(gl.regrow_bytes, tier_target_bytes - tier_live_bytes);
     if (*mem.available <= lim.free_bytes + step) return 0;

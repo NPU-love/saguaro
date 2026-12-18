@@ -92,6 +92,7 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #include "strata/core/slot_give_guard.hpp"
 #include "evict_experts.hpp"   // p3-evict-experts (MEM-7 rank 7/5): the expert give-way as saguaro::mem::Evictables - give_body / take_back's mechanism, moved out of main()
 #include "saguaro/mem/broker.hpp"    // p3-foreign-pressure (MEM-9): the serve loop's Broker - external_pressure / regrow over the compiled table
+#include "saguaro/mem/host_signals.hpp"  // rocm-pressure-swap: pswpout + amdgpu GTT readers for the `pressure` thread
 #include "saguaro/mem/pressure.hpp"  // p3-foreign-pressure: the `pressure` thread (ARCH 2.1) - foreign-use samples, posts PressureRequests
 #include "strata/core/layer.hpp"
 #include "strata/core/layout.hpp"
@@ -3427,6 +3428,10 @@ void probe_host_facts(saguaro::mem::MachineFacts& facts) {
         }
     }
     facts.ttm_pinned_limit_bytes = probe_ttm_pinned_limit();
+#if defined(SAGUARO_USE_HIP) || defined(SAGUARO_HIP_GFX906) || defined(__HIPCC__)
+    // rocm-pressure-swap: the plan's pinned line keeps the margin shared mode leaves the other programs' GTT
+    if (facts.ttm_pinned_limit_bytes > 0) facts.ttm_margin_bytes = saguaro::mem::ttm_margin_bytes(facts.ttm_pinned_limit_bytes);
+#endif
 #endif
 }
 
@@ -18727,6 +18732,10 @@ vs.d_skip_usage = gs.d_skip_usage;
         std::atomic<bool> fp_host_active{false};   // the host give order is running (item A)
         std::atomic<uint64_t> fp_host_want{0};     // the host's standing want (the pause's size, for /metrics)
         Clock::time_point fp_host_since{};         // the host pause's start
+        // rocm-pressure-swap (serve thread only): the kernel is pushing pages out (the last host ask's cause), and
+        // what the host give order asks the parked conversations for after the tier - park_tick folds both in
+        bool fp_host_swapping = false;
+        uint64_t fp_park_need = 0;
         auto fp_recompute = [&] {                  // the per-card state ORed into the two flags the loop reads
             bool any = false;
             for (const FpDevState& s : fp_dev) any = any || s.pressed;
@@ -18740,6 +18749,16 @@ vs.d_skip_usage = gs.d_skip_usage;
         fpc.step_bytes = gw_lim.step_bytes;
         fpc.host_floor = saguaro::mem::kHostFloorBytes;
         fpc.host_step_bytes = gb_lim.step_bytes > 0 ? gb_lim.step_bytes : (256ull << 20);
+        // rocm-pressure-swap: the kernel pushing pages out is pressure on its own (mortar CB2: the desktop went
+        // to swap while MemAvailable ROSE) - fpc's defaults: 64 MiB within 10 s.  On ROCm the TTM-backed total
+        // within the margin (a 16th of the limit, at least 2 GiB) of TTM's global limit is pressure too, and the
+        // TTM gate stops new hipHostMalloc K/V copies short of it.  No env knob (CFG-2: a new setting goes to
+        // config/settings.toml; the defaults are the rule until one is asked for).
+#if defined(__linux__) && (defined(SAGUARO_USE_HIP) || defined(SAGUARO_HIP_GFX906) || defined(__HIPCC__))
+        const uint64_t fp_ttm_limit = probe_ttm_pinned_limit();   // pages_limit x the page size (0: unknown)
+#else
+        const uint64_t fp_ttm_limit = 0;   // TTM binds our pinned host memory on ROCm only
+#endif
         saguaro::mem::PressureMonitor::Samplers fps;
         // The card figures: the whole card's use (the driver's total - free) minus our own (the Ledger's device
         // view - every routed allocation recorded, mem_route.hpp; P2 item 3's exact per-process sources - NVML
@@ -18777,6 +18796,23 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             for (const auto& v : strata::mem_route::ledger().table().views)
                 if (v.where == saguaro::mem::Where::host_pinned) { f.own_pinned = v.backed; break; }
+#if defined(__linux__)
+            f.swap_out_total = saguaro::mem::read_swap_out_bytes();   // rocm-pressure-swap: pswpout, bytes
+            if (fp_ttm_limit > 0) {
+                // amdgpu's GTT figure counts every TT placement, our hipHostRegister'd (userptr) ranges too,
+                // which TTM's page limit does not; take our registered share back out (the Ledger's pinned
+                // total less the route's TTM-counted bytes) - the rest is the TTM-backed estimate.
+                if (const auto gtt = saguaro::mem::read_amdgpu_gtt()) {
+                    const uint64_t own_ttm = strata::mem_route::ttm_host_bytes();
+                    const uint64_t own_reg = f.own_pinned > own_ttm ? f.own_pinned - own_ttm : 0;
+                    f.ttm_limit = fp_ttm_limit;
+                    f.ttm_used = gtt->used > own_reg ? gtt->used - own_reg : 0;
+                    strata::mem_route::ttm_gate_update(fp_ttm_limit, *f.ttm_used,
+                                                       fpc.ttm_margin_bytes ? fpc.ttm_margin_bytes
+                                                                            : saguaro::mem::ttm_margin_bytes(fp_ttm_limit));
+                }
+            }
+#endif
             return f;
         };
         saguaro::mem::PressureMonitor fmonitor(fpc, fps, [&](const saguaro::mem::PressureRequest& r) {
@@ -18788,10 +18824,18 @@ vs.d_skip_usage = gs.d_skip_usage;
                 fmonitor.start();
                 strata::platform::protocol_printf("INFO foreign_pressure=0 fp_host=0\n");
                 std::fprintf(stderr, "saguaro serve: foreign pressure (MEM-9): shared mode - the `pressure` thread watches "
-                                     "each card (use minus ours) and the host (PSI / MemAvailable, our pinned bytes counted); "
+                                     "each card (use minus ours) and the host (PSI / MemAvailable, our pinned bytes counted; "
+                                     "the kernel's swap-out, %llu MiB within %.0f s%s); "
                                      "a foreign process taking memory gives back through the table (the expert caches, rank 7, "
                                      "first), the game wins when it is exhausted (BWAIT game; decode waits, never ends), and "
-                                     "the regrow is K/V first, then experts (D-008)\n");
+                                     "the regrow is K/V first, then experts (D-008)\n",
+                             (unsigned long long) (fpc.swap_out_bar_bytes >> 20), fpc.swap_out_window_s,
+                             fp_ttm_limit > 0
+                                 ? ("; TTM-backed bytes within " +
+                                    std::to_string((fpc.ttm_margin_bytes ? fpc.ttm_margin_bytes
+                                                                         : saguaro::mem::ttm_margin_bytes(fp_ttm_limit)) >> 20) +
+                                    " MiB of the " + std::to_string(fp_ttm_limit >> 20) + " MiB TTM limit").c_str()
+                                 : "");
             } else {
                 // MEM-11 / ARCH 5.7: dedicated never starts the `pressure` thread - foreign give-back is off.
                 std::fprintf(stderr, "saguaro serve: foreign give-back off: dedicated mode (MEM-11)\n");
@@ -24827,8 +24871,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const saguaro::mem::PressureRequest& r = reqs[i];
                 if (r.want == 0) {
                     // the pressure ended: the take-back (the plan's "Take back when the pressure ends")
-                    hbroker->regrow();                       // (1) reversed: the tier grows back, rate-limited
+                    // rocm-pressure-swap: after a swap-out storm the tier does NOT grow back at the clear (all at
+                    // once it would push the same pages out again): park_tick's take-back regrows it, 4 GiB a
+                    // round, only while the swap stands still and the step leaves the free floor standing
+                    if (!fp_host_swapping) hbroker->regrow();  // (1) reversed: the tier grows back, rate-limited
                     strata::core::qsa_set_host_unpin(false); // (3) reversed: new K/V host copies pin again
+                    fp_host_swapping = false;
+                    fp_park_need = 0;
                     if (fp_host_active.exchange(false)) {
                         const double paused_s =
                             std::chrono::duration<double>(Clock::now() - fp_host_since).count();
@@ -24845,6 +24894,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     strata::platform::protocol_printf("INFO fp_host=1\n");
                 }
                 fp_host_want.store(r.want);
+                fp_host_swapping = r.cause == saguaro::mem::HostCause::swap_out;
                 size_t want = r.want;
                 // (1) the expert RAM tier gives way - the table's rank 5 through the Broker
                 const size_t gave1 = hbroker->external_pressure(saguaro::mem::Where::host_pinned,
@@ -24857,6 +24907,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                     want -= gave1;
                 }
                 if (want == 0) continue;
+                // (2a) rocm-pressure-swap: the parked conversations in RAM answer the rest - park_tick's plan
+                // releases them in its own order (written ones first; an unwritten one is written, never dropped)
+                fp_park_need += want;
                 // (2) idle conversations park to disk (the session dir holds them); at most two a tick - the
                 // captures device-sync, and the monitor re-asks every second while the pressure stands
                 if (sdir != nullptr || conversations.enabled()) {
@@ -24947,6 +25000,10 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (tier_movable) src.resident_expert_stats(tier_experts, tier_live);
             mem.own_pinned = (srcp == &arena_src ? arena_src.pinned_arena_bytes() : tier_live) +
                              strata::core::qsa_kv_host_bytes();
+            // rocm-pressure-swap: the `pressure` thread's swap-out signal and the host give order's ask (step 2a)
+            mem.swapping_out = fp_host_swapping;
+            mem.extra_need = fp_park_need;
+            fp_park_need = 0;
             {
                 std::ifstream psi("/proc/pressure/memory");
                 if (psi) mem.psi_some10 = pk::psi_some10(psi);

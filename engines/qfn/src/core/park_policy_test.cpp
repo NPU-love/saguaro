@@ -263,6 +263,36 @@ int main() {
         std::istringstream none("full avg10=1.00\n"), bad("some total=5\n");
         check(!psi_some10(none) && !psi_some10(bad), "PSI: a file without the figure is unknown");
     }
+    {   // rocm-pressure-swap: the swap-out signal and the host give order's ask
+        Limits l;
+        l.free_bytes = 11743ull << 20;   // mortar's floor (91.7 GiB / 8)
+        Memory m;
+        m.available = 52 * G;            // CB2: 52.3 GB available while 13 GB went to swap
+        m.own_pinned = 25 * G;
+        check(pressure_need(m, l) == 0, "a roomy host with no other signal: no pressure");
+        m.swapping_out = true;
+        check(pressure_need(m, l) == 0, "swapping out alone does not invent a floor shortfall (the monitor asks the bytes)");
+        m.extra_need = 3 * G;
+        check(pressure_need(m, l) == 3 * G, "the host give order's ask reaches the parks as pressure");
+        const std::vector<Entry> es{entry(1, 2, true), entry(2, 2, false), entry(3, 2, true)};
+        Limits keep = l;
+        keep.keep_unsaved = true;
+        check(said(plan(es, 6 * G, 21 * G, 0, m, keep, true, false)) == "1d:pressure 3d:pressure ",
+              "the ask releases written entries first, oldest first; the unwritten one stays (it was covered)");
+        m.extra_need = 5 * G;
+        check(said(plan(es, 6 * G, 21 * G, 0, m, keep, true, false)) == "1d:pressure 3d:pressure 2q:pressure ",
+              "a bigger ask writes the unwritten one (keep_unsaved: written, never dropped unsaved)");
+        // the credit: off while swapping out (its premise - nobody's pages are pushed out - just failed)
+        Memory tight;
+        tight.available = 8 * G;
+        tight.own_pinned = 25 * G;
+        check(pressure_need(tight, l) == 0, "8 GiB free, 25 GiB of our pinned credited: calm by the credit");
+        tight.swapping_out = true;
+        check(pressure_need(tight, l) > 0, "the same host swapping out: the credit is off and the floor asks");
+        Memory unknown;
+        unknown.extra_need = 1 * G;
+        check(pressure_need(unknown, l) == 1 * G, "no RAM reading: the give order's ask still stands");
+    }
     std::printf("park_policy_test: %d checks passed\n", checks);
     return 0;
 }

@@ -41,9 +41,12 @@
 
 #include "gpu_fake.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -496,6 +499,145 @@ int main() {
         monitor.beat();
         check(posted.size() == 1 && posted[0].want == 0, "the calm posts the take-back clear");
         check(!monitor.host_pressed(), "the host's press is over");
+    }
+
+    // ---- rocm-pressure-swap: swap-out and TTM as host pressure ---------------------------------------
+    {   // the window over a cumulative counter
+        SwapOutWindow w(10.0);
+        check(w.push(0.0, 100 * G) == 0 && w.last_delta() == 0, "the first sample counts nothing");
+        check(w.push(1.0, 100 * G + 32 * M) == 32 * M && w.last_delta() == 32 * M, "one beat's swap-out");
+        check(w.push(2.0, 100 * G + 96 * M) == 96 * M && w.last_delta() == 64 * M, "the window sums the beats");
+        check(w.push(13.0, 100 * G + 96 * M) == 0 && w.last_delta() == 0,
+              "a window with nothing new counts nothing (older beats fall out)");
+        check(w.push(14.0, 10 * G) == 0, "a counter that went backwards (reset) starts over");
+        check(w.push(15.0, 10 * G + 8 * M) == 8 * M, "and counts again from the reset");
+    }
+    {   // the TTM line
+        check(ttm_margin_bytes(46 * G) == 46 * G / 16 && ttm_margin_bytes(8 * G) == 2 * G,
+              "the margin: a 16th of the limit, at least 2 GiB");
+        HostUseFigures f;
+        f.ttm_limit = 46 * G;
+        f.ttm_used = 40 * G;
+        check(ttm_short_by(f, 4 * G) == 0, "40 of 46 GiB with a 4 GiB margin: the line stands");
+        f.ttm_used = 44 * G;
+        check(ttm_short_by(f, 4 * G) == 2 * G, "44 of 46 GiB: 2 GiB past the line");
+        check(ttm_admit(46 * G, 40 * G, 2 * G, 4 * G), "a 2 GiB hipHostMalloc that ends on the line is admitted");
+        check(!ttm_admit(46 * G, 40 * G, 2 * G + 1, 4 * G), "one byte more is not");
+        check(!ttm_admit(46 * G, 43 * G, 0, 4 * G), "past the line nothing more is admitted");
+        check(ttm_admit(std::nullopt, 45 * G, 8 * G, 4 * G) && ttm_admit(46 * G, std::nullopt, 8 * G, 4 * G),
+              "an unknown limit or use admits (the driver's own limit still binds)");
+    }
+    {   // the cause, its order, and each cause's ask
+        HostBars bars;   // floor 2 GiB, swap-out 64 MiB, TTM margin auto
+        HostUseFigures f;
+        f.available = 52 * G;
+        f.psi_some10 = 0.5;
+        f.swap_out_total = 30 * G;
+        check(host_pressure_cause(f, bars, 0) == HostCause::none, "roomy and still: no cause");
+        check(host_pressure_cause(f, bars, 63 * M) == HostCause::none, "under the swap-out bar: dust, no cause");
+        check(host_pressure_cause(f, bars, 64 * M) == HostCause::swap_out,
+              "the kernel pushing 64 MiB out in the window is pressure with 52 GB 'available' (mortar CB2)");
+        HostUseFigures no_counter = f;
+        no_counter.swap_out_total.reset();
+        check(host_pressure_cause(no_counter, bars, 1 * G) == HostCause::none, "no counter: the swap-out bar cannot fire");
+        HostBars off = bars;
+        off.swap_out_bar = 0;
+        check(host_pressure_cause(f, off, 1 * G) == HostCause::none, "a zero bar: the signal is off");
+        HostUseFigures ttm = f;
+        ttm.ttm_limit = 46 * G;
+        ttm.ttm_used = 44 * G;
+        check(host_pressure_cause(ttm, bars, 1 * G) == HostCause::ttm, "past the TTM line outranks the swap-out");
+        HostUseFigures low = ttm;
+        low.available = 1 * G;
+        check(host_pressure_cause(low, bars, 1 * G) == HostCause::floor, "under the floor outranks everything");
+        HostUseFigures stall = f;
+        stall.psi_some10 = 12.0;
+        check(host_pressure_cause(stall, bars, 0) == HostCause::psi, "PSI alone still presses");
+        // the asks
+        check(host_pressure_want(f, bars, HostCause::swap_out, 300 * M, 8 * G) == 300 * M,
+              "a swap-out round asks what was pushed out since the last beat");
+        check(host_pressure_want(f, bars, HostCause::swap_out, 0, 8 * G) == 0,
+              "no NEW swap-out this beat: nothing asked (the window would ask the same bytes ten times)");
+        check(host_pressure_want(f, bars, HostCause::swap_out, 13 * G, 8 * G) == 8 * G, "capped by the step");
+        check(host_pressure_want(ttm, bars, HostCause::ttm, 0, 8 * G) == 44 * G - (46 * G - 46 * G / 16),
+              "a TTM round asks how far past the line the total stands");
+        check(host_pressure_want(stall, bars, HostCause::psi, 0, 256 * M) == 256 * M, "PSI asks the step (N1)");
+    }
+    {   // the monitor end to end on mortar CB2's shape: swap 12 -> 25.9 GB while MemAvailable ROSE 38.7 -> 52.3 GB
+        std::vector<PressureRequest> posted;
+        std::vector<std::string> lines;
+        PressureMonitor::Config cfg;
+        cfg.shared_mode = true;
+        cfg.devices = 0;
+        cfg.host_step_bytes = 8 * G;
+        cfg.host_clear_after_s = 0.0;   // (the beat cannot wait 30 s: the calm clears at once)
+        PressureMonitor::Samplers samplers;
+        uint64_t avail = 38700 * M, swapped = 12 * G;
+        samplers.host = [&] {
+            HostUseFigures f;
+            f.available = avail;
+            f.psi_some10 = 1.5;          // the run's PSI never reached the bar
+            f.swap_out_total = swapped;
+            return f;
+        };
+        PressureMonitor monitor(cfg, samplers, [&](const PressureRequest& r) { posted.push_back(r); });
+        monitor.set_log_sink([&](std::string_view l) { lines.emplace_back(l); });
+        monitor.beat();
+        check(posted.empty() && !monitor.host_pressed(), "the first beat only seeds the counter");
+        // the old bars: a beat later the swap has moved 1.5 GB and the box reads roomier than before
+        swapped += 1536 * M;
+        avail += 1536 * M;
+        HostUseFigures probe;
+        probe.available = avail;
+        probe.psi_some10 = 1.5;
+        check(!host_under_pressure(probe), "the floor/PSI bars alone stay calm through it (the defect)");
+        monitor.beat();
+        check(monitor.host_pressed() && monitor.host_cause() == HostCause::swap_out, "the swap-out presses the host");
+        check(posted.size() == 1 && posted[0].host && posted[0].want == 1536 * M &&
+                  posted[0].cause == HostCause::swap_out,
+              "the round asks the 1.5 GB the kernel pushed out, cause swap_out - the give order runs");
+        check(!lines.empty() && lines.back().find("cause=swap_out") != std::string::npos,
+              "the enter line names the cause");
+        // a beat with no NEW swap-out inside the window: still pressed, nothing new asked
+        posted.clear();
+        monitor.beat();
+        check(monitor.host_pressed() && posted.empty(), "still within the window: pressed, nothing asked twice");
+        // the window passes with nothing new (a real 10 s window: the test's beats are microseconds apart,
+        // so the clear is modelled by a monitor whose window is shorter than the gap below)
+        PressureMonitor::Config cfg2 = cfg;
+        cfg2.swap_out_window_s = 1e-6;
+        PressureMonitor m2(cfg2, samplers, [&](const PressureRequest& r) { posted.push_back(r); });
+        m2.set_log_sink([](std::string_view) {});
+        m2.beat();
+        swapped += 512 * M;
+        m2.beat();
+        check(m2.host_pressed(), "the short-window monitor presses on the new 512 MiB");
+        posted.clear();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        m2.beat();
+        check(!m2.host_pressed() && posted.size() == 1 && posted[0].want == 0,
+              "no swap-out inside the window: calm, the clear posts the take-back");
+    }
+    {   // ROCm: the TTM total past the line presses the host and asks the overshoot
+        std::vector<PressureRequest> posted;
+        PressureMonitor::Config cfg;
+        cfg.shared_mode = true;
+        cfg.devices = 0;
+        cfg.host_step_bytes = 8 * G;
+        cfg.ttm_margin_bytes = 4 * G;
+        PressureMonitor::Samplers samplers;
+        samplers.host = [] {
+            HostUseFigures f;
+            f.available = 40 * G;
+            f.ttm_limit = 46 * G;
+            f.ttm_used = 43 * G;   // 1 GiB past 46 - 4
+            return f;
+        };
+        PressureMonitor monitor(cfg, samplers, [&](const PressureRequest& r) { posted.push_back(r); });
+        monitor.set_log_sink([](std::string_view) {});
+        monitor.beat();
+        check(monitor.host_cause() == HostCause::ttm && posted.size() == 1 && posted[0].want == 1 * G,
+              "TTM 43 of 46 GiB with a 4 GiB margin: pressed (cause ttm), asks the 1 GiB overshoot");
     }
 
     // ---- item A step 3: HostArena::set_pin_paused keeps NEW K/V host chunks pageable ----------------

@@ -86,6 +86,16 @@ struct Memory {
     // own load is what put it there, and no release drains it - so it does not void the credit (see swap_high).
     // Nullopt (no counter, or the first sample): the level decides alone, exactly as P124x wrote it.
     std::optional<uint64_t> swap_recent;
+    // rocm-pressure-swap: the `pressure` thread (saguaro/mem/pressure.hpp) says the kernel is pushing pages
+    // out NOW (pswpout over its window) - on mortar's CB2 run the desktop went to swap while MemAvailable
+    // ROSE, so no floor here could see it. While it stands the own_pinned credit is off (its premise, that
+    // our pages stay resident and nobody else's are pushed out, is what the kernel just disproved) and the
+    // expert tier takes nothing back (giveback::tier_take_back_bytes).
+    bool swapping_out = false;
+    // rocm-pressure-swap: bytes the host give order (MEM-9 item A, generate.cpp's foreign_host_tick) asks the
+    // parked conversations for after the expert tier gave what it could - folded into pressure_need, so
+    // plan() releases them in its own order (written ones first, never unsaved).
+    uint64_t extra_need = 0;
 };
 
 struct Entry {
@@ -161,13 +171,13 @@ inline uint64_t default_free_floor(uint64_t total) {
 }
 
 inline uint64_t pressure_need(const Memory& m, const Limits& l) {
-    if (l.free_bytes == 0 || !m.available) return 0;
-    const bool credit_off = severe(m, l) || swap_high(m, l);
+    if (l.free_bytes == 0 || !m.available) return m.extra_need;
+    const bool credit_off = severe(m, l) || swap_high(m, l) || m.swapping_out;
     const uint64_t avail = credit_off
         ? *m.available
         : (*m.available > UINT64_MAX - m.own_pinned ? UINT64_MAX : *m.available + m.own_pinned);
-    if (avail >= l.free_bytes) return 0;
-    return l.free_bytes - avail + l.free_bytes / 8;
+    if (avail >= l.free_bytes) return m.extra_need;
+    return std::max(m.extra_need, l.free_bytes - avail + l.free_bytes / 8);
 }
 inline bool psi_high(const Memory& m, const Limits& l) { return l.psi > 0.0 && m.psi_some10 && *m.psi_some10 > l.psi; }
 

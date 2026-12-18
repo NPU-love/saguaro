@@ -89,6 +89,9 @@ struct MachineFacts {
     uint64_t cgroup_limit_bytes = 0;           // 0 = no limit visible
     std::vector<uint64_t> node_bytes;          // per-node MemTotal share; empty = one node of ram_bytes
     uint64_t ttm_pinned_limit_bytes = 0;       // ROCm's pages_limit (CTX-3a); 0 = not ROCm / unknown
+    // rocm-pressure-swap: the margin kept free under the TTM limit (pressure.hpp's ttm_margin_bytes: the
+    // desktop's own GTT growth lands in it without a swap); 0 = none (the plain limit, as before)
+    uint64_t ttm_margin_bytes = 0;
     std::optional<MetalFacts> metal;           // present = Apple unified: the one pool, counted once
 };
 
@@ -332,8 +335,14 @@ inline PlanResult core(const MachineFacts& facts, const ModelDemand& demand, con
     }
 
     // ---- the pinned capacity (CTX-3a): on ROCm at most the TTM pages_limit
-    r.host_pinned_capacity =
-        facts.ttm_pinned_limit_bytes ? std::min(r.host_capacity, facts.ttm_pinned_limit_bytes) : r.host_capacity;
+    //      (less the margin shared mode keeps for the other programs' GTT - rocm-pressure-swap)
+    {
+        const uint64_t ttm_line = facts.ttm_pinned_limit_bytes > facts.ttm_margin_bytes
+                                      ? facts.ttm_pinned_limit_bytes - facts.ttm_margin_bytes
+                                      : 0;
+        r.host_pinned_capacity =
+            facts.ttm_pinned_limit_bytes ? std::min(r.host_capacity, ttm_line) : r.host_capacity;
+    }
 
     // ---- the per-card lines: must = the weights' share (+ the vision loan on card 0, D-031), guar = the window
     const auto must_split = planner_detail::even_split(demand.weights_must_bytes, n_devices);
@@ -681,7 +690,8 @@ inline std::string to_string(const PlanResult& r) {
             s << "  node " << nl.id << "             pinned K/V " << gib(nl.guarantee) << ", have " << gib(nl.capacity)
               << (nl.ok ? "  ok" : "  SHORT " + gib(nl.need - nl.have)) << "\n";
         s << "  pinned total         " << gib(r.pinned_need) << " vs " << gib(r.host_pinned_capacity)
-          << (r.pinned_need <= r.host_pinned_capacity ? "  ok" : "  SHORT") << "  (ROCm: at most the TTM limit)\n";
+          << (r.pinned_need <= r.host_pinned_capacity ? "  ok" : "  SHORT")
+          << "  (ROCm: at most the TTM limit less its margin)\n";
     }
     s << "  VERDICT: " << (r.valid ? "valid" : "invalid");
     if (!r.valid) {

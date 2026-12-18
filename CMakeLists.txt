@@ -2420,6 +2420,11 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(pressure_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
   add_test(NAME pressure_test COMMAND pressure_test)
   set_tests_properties(pressure_test PROPERTIES TIMEOUT 120)
+  # rocm-pressure-swap: the host readers (pswpout, amdgpu GTT) on a fake tree - pure, no GPU.
+  add_executable(host_signals_test runtime/mem/tests/host_signals_test.cpp)
+  target_include_directories(host_signals_test PRIVATE runtime/mem/include)
+  target_link_libraries(host_signals_test PRIVATE maya_warnings)
+  add_test(NAME host_signals_test COMMAND host_signals_test)
   # p3-mem-thread-pregrow (1.4 P3 item 7; ref/ARCH-saguaro.md 2.1's `mem` thread + 2.2's step loop +
   # 5.6's host arena, ref/SPEC-saguaro.md PERF-9/OBS-3): the mem worker's CPU test on gpu::fake -
   # jobs run off the caller's thread, completions come back, the pregrow watermark posts instead of
