@@ -1,128 +1,138 @@
-VERDICT: MERGE-WITH-NITS
+# REVIEW-RESULT - int-p9a (the P9 branches merged onto int-14c)
 
-int-p6b review: read-only review of `git diff 3a4977c09b..HEAD` (the P6 wave-B integration on int-p6a: the two
-merges + the completion merge, the three nit folds, the two integration fixes, the task-file removal, the report)
-against PLAN-int-p6b.md and REPORT-int-p6b.md. No blocking finding. The merge is faithful and complete: HEAD
-carries both branch tips whole - the kernel-registry tip-vs-HEAD diff is exactly the exact-verify content + the
-nit folds + the two fixes + the task-file removals, and the exact-verify tip-vs-HEAD diff is exactly the
-kernel-registry/arch-rows content + the folds/fixes - every differing file accounted for, nothing stray. The
-scripted merge's partial first merge (7db95f2464 took the branch's arch-rows merge 3ff273dbb8 instead of the
-reviewed tip cbe2a44b0c) is repaired by the completion merge 862753b4b1 and disclosed (report O1); the tree is
-correct now (verified per file). Generated files clean: serve/qfn_engine.py 0-line vs the base (4679 lines,
-never edited; the generator route engines/qfn/serve/server.py + tools/saguaro/extract_qfn_engine.py absent by
-the 3b064de7d9 record, confirmed); kernel_registry_generated.hpp, arch_rows_generated.hpp, env_switches.py and
-env_reads_allow.txt all re-verified as generator output (gen_kernel_registry --check, gen_tuning_table --check,
-gen_env_switch_table --check all rc 0; check_env_ban rc 0, 2260 pairs). Feature-OFF byte-identical: the registry
-is inert (the only includer of kernel_registry_generated.hpp is its own test, engines/qfn/src/kernels/
-kernel_registry_test.cpp:15); the temperature table's activation set equals the replaced gate's at the default
-by hand and by pin - the old gate was !sampler_greedy_request(sp) && temperature >= spec_min_temp() with the
-base's default 0.0f (base spec_prob.hpp:67-73), the new one reads the same floor the sampler's greedy test uses
-(engines/qfn/include/strata/kernels/sampler.hpp:40,49-50: temp > FLT_MIN implies temp >= 0; NaN/subnormal greedy
-both sides), pinned over a flag x temperature grid by verify_method_test.cpp:171-186. Locks clean: the one new
-lock is log_fallback_once's (kernel_registry_generated.hpp:568-577) - one function-static mutex, a single
-lock_guard, no nested acquire, the key built before the lock, the stderr line serialized under it. Stdout clean:
-stdout_lint ok (278 allowlisted files / 1871 writes - the report's numbers exactly); the two exact-verify test
-files enter via the lint's own --update (tools/lint/stdout_allowlist.txt:68 spec_prob_test 11->14, :72
-verify_method_test +5) beside the branch's kernel_registry_test entry (:124); the one changed engine print is a
-single stderr fprintf (mtp.cpp:839). Tests exercise the change: tools.test_kernel_registry (24) pins pick/class/
-fallback/once-logger with a second implementation, kernel_registry_test pins the compiled pick against the
-engine's own lookups, verify_method_test pins the table + the fixture's greedy token-identity, and the merge
-repair's row pins (values, off_switch, class against the runtime rows; the ds4 slice pins kept) re-run 28 OK.
-No test weakened by the integration: the repair's line-range relaxation is the branch's own, adjudicated by the
-branch review cbe2a44b0c (N3, flagged for the manager - see O-c below); the allowlist change is the lint's
-regeneration, no entry dropped. No out-of-repo paths, no secrets, no attribution trailers (diff scanned; the
-only outside paths are the report's toolchain prose - nvcc, the venv python); named-path commits throughout.
+MERGE-WITH-NITS
 
-Re-run here, CPU-only, one at a time, logs under scratch/: the lints and module pins (stdout_lint ok,
-layering rc 0 - 7 edge classes / 106 sites, identical to the report's baseline; no_include_source ok - 1590
-sources; check_hip_compat rc 0; check_pre75 ok - 174 CUDA sources; gen_env_switch_table --check rc 0;
-tools.test_kernel_registry 24 OK; tools.test_tuning_tomls 28 OK - the four scripted merge-FAILs gone;
-tools.test_gen_tuning_table 27 OK; check_env_ban rc 0). The plan's build: the CUDA build dir
-(scratch/int-p6b/qfn-cuda, nvcc 13.1 V13.1.115, arch 120, SAGUARO_ENABLE_CUDA=ON) - incremental make -j8 at
-HEAD 100% rc 0 (nothing to rebuild since the coder's build; no POST_BUILD steps - grep; no device queries at
-configure; compilation only, no GPU touched). The plan's ctests: the engine's CPU-only ctest with the 168
-GPU-block tests excluded by name - 128/131 passed, the SAME three failures (pool_tasks_test timeout,
-pool_cores_test, ggml_tq_overlay) and the SAME four host skips (expert_multi_test, native_hadamard_test,
-tq_cpu_parity, tq_cpu_parity_avx2) as the coder's log, one for one; the exclusion verified independently
-(gpu_tests.py re-run reproduces the 168 names exactly; every GPU-block test registered in this configure is
-covered by the exclusion regex - the HIP-only names are not registered here; the native_expert_parity foreach
-families covered); all seven merged-code modules pass (kernel_registry_test, verify_method_test, spec_prob_test
-13.1s, coupled_draft_test, arch_defaults_test, nv_defaults_test, arch_kernel_map_test); the three failures run
-0-line-identical-to-base code (src/platform, src/kernels/cpu, the overlay's cmake - verified; the only cmake/
-diff is the inert kernel_targets_generated.cmake). The top-level (SAGUARO_QFN=OFF): build "no work to do" rc 0;
-ctest 83/94 + the same 11 "Not Run" as the coder's. The plan's suites: serve 2065 tests OK (skipped=24) - the
-documented load-flake pair PASSED this run, confirming the environmental diagnosis (the coder's errors=2 pair is
-the manager's own MERGE-STATUS note; the pair's code 0-line vs base); tools 3312 tests, ran twice: 6F+2E then
-5F+2E+33sk - the documented pre-existing set (the two ref/ ERRORs, api_doc's POST /slots/, the two rename
-residues, repo_tidy flagging ['REPORT-int-p6b.md', 'docs/REVIEW-LINT.md'] - exactly the house pattern the report
-predicts) plus the int-p6a §5.6 ZFS-mtime flake pair firing on this host (see O-a); the "mean KL" line is the
-ds4_w4a8_kl parse's own simulated verdict, as documented. The report's claims were re-checked one by one and
-every one I could re-run holds.
+Read-only review of `git diff 3e8b7b5176960ff6710d7672a40cd6d36ea4d447..HEAD` (17 files: the report's 16 +
+REPORT-int-p9a.md itself; 3930 insertions, 1 deletion - the spec.lock pin rewrite) against PLAN-int-p9a.md and
+REPORT-int-p9a.md. No blocking finding: the three merges are clean two-parent commits landing the reviewed tips
+in the plan's order, the merged content is byte-identical to the branch tips (below), the tree is purely
+additive over int-14c, every claim in the report that I could re-check re-checks out (including a fresh
+CPU-only build + ctest pass run by me), and the four new tests really exercise the change. Three observations
+(O1-O3), none blocking, all for the manager's awareness.
 
-## Findings (no blocking; one nit, then observations for the manager)
+## What I verified myself (relative paths, CPU-only, one test module at a time)
 
-- **N1 (nit) - the folded N2's boundary behaviour is not pinned by a committed test.** The N2 fix
-  (4c2f9f6201: metal_token_whole at kernel_registry_generated.hpp:502, the classify_metal guard at :522, the
-  Python mirror the same rule) changes behaviour only for inputs that do not exist today; the committed pin
-  (tools/test_kernel_registry.py:217-222, test_metal) covers M1/M2/M4 Pro only - the M10/XM1/M1x -> unknown
-  path was verified by the scratch TU + mirror script the commit message and report §2 disclose, not by a test
-  in the tree. Suggest adding ("Apple M10", "") to test_metal when the wiring lands (the manager's on-card list
-  already carries the pick-table check). Non-blocking: today's behaviour is pinned and green (24 OK re-run),
-  the changed path is unreachable for every current part, and the branch review asked for exactly this guard.
-- **O-a (observation) - the ZFS-mtime flake pair is live on this host.** This review's tools runs failed
-  test_setup_ling.Steps.test_model_step_checks_the_sha256 (tools/test_setup_ling.py:302 - both full runs AND
-  alone) and test_setup_hy4.Steps.test_files_in_place_are_checked_not_downloaded (tools/test_setup_hy4.py:382 -
-  run 1; run 2 and alone pass). The worktree is on ZFS (df), the mechanism is the one int-p6a §5.6 documents
-  (sha256_checked's (size, mtime_ns) book; two same-size writes in one mtime tick), and both files plus the
-  code under test are 0-line vs the base - an environment artifact, not a regression. The report's flake
-  enumeration (p40_sweep_disk x1, setup_tui x2) is one run's sample; the flake set varies run to run (this
-  review saw 6F then 5F against the coder's 7F), and the report's "exactly the documented pre-existing set"
-  holds because the int-p6a §5 list it names carries the pair as item 6. Left for the manager as int-p6a left
-  it; a tmpfs TMPDIR or an fs-aware fix belongs to the setup tools' owner.
-- **O-b (observation) - the report's O2 is stale at review time.** int-p6c's tip (4031d716ad) now contains the
-  completion merge 862753b4b1 (merge-base --is-ancestor verified) - the "int-p6c sits on the partial state"
-  concern (true when written: b4159118e3's first parent is e5d68e603c) has since been resolved by the p6c
-  work. Recorded so the manager does not chase it.
-- **O-c (observation) - the merge repair's citation relaxation stands, as the branch review adjudicated.** The
-  repair (59c810f912, arrived with the completion merge) replaced the line-range citation assertion with a
-  path-only check (tools/test_tuning_tomls.py, test_citation_names_the_lookup_source) because the cited ranges
-  name the lines the values were moved FROM - unsatisfiable since the arch-rows merge. The branch review
-  cbe2a44b0c examined the repair and passed it with this as its N3 manager-flag (remediation suggested: pin the
-  runtime rows' ranges); the integration did not touch the repair, and every value assertion is kept or
-  strengthened (the row values/off_switch/class now equal the runtime rows one by one; the ds4 slice pins kept;
-  the scan needle's lookbehind scoped, re-run old-vs-new by the branch review). Recorded for the manager
-  (report O5); not a finding against this integration.
-- **O-d (observation) - check_hip_compat prints a SyntaxWarning from <string>:1** (rc 0; the tool is 0-line vs
-  the base) - pre-existing noise, noted only so the next run does not mistake it for new.
+- **The merges, in the plan's order, land the reviewed tips.** 82e5805e58 (parents 3e8b7b5176 + ad62410272),
+  2581832566 (82e5805e58 + 531dda67a9), af4c6e2af8 (2581832566 + 4198c39749); `git merge-base --is-ancestor`
+  rc 0 for all three tips. The branches stack (exec-comm's base is exec-choose's tip, comm-bench's is
+  exec-comm's - verified by the merge-bases), so the ordered merges carry everything.
+- **No evil merge.** `git diff 4198c39749..HEAD` shows NO change under runtime/exec/ or
+  tools/bench/comm_bench/: the merged library, tests and bench are byte-identical to the reviewed comm-bench
+  tip (which stacks the other two branches' content). The only branch-tip files not in HEAD are the task files
+  (FIX-REPORT.md, REPORT-p9-*.md, REVIEW-RESULT.md - the house agent-file rule, the plan's "remove task files
+  from the tree"), and HEAD's other content is int-14c's own (serve/, wire/, tuning/, ...), kept by the merges.
+- **Feature OFF unchanged / byte-identical paths.** The CMakeLists.txt diff is 89 purely additive lines
+  (CMakeLists.txt:290-352 the two INTERFACE libs + the comm_bench target with MAYA_COMM_BENCH_CUDA/HIP/NCCL
+  all `option(... OFF)`; :2368-2393 the four test entries under MAYA_BUILD_TESTS). No CMakeLists under
+  engines/, src/, serve/, tests/ or tools/ links maya_exec_choose or maya_exec_comm (grep rc 1), so no existing
+  build path changes; comm_bench is a new executable. `find_package(Threads REQUIRED)` is the only new
+  top-level configure statement (CMakeLists.txt:322) and configure succeeds (the coder's log, rc 0).
+  serve/, engines/ and every existing test file: untouched - the 17-file name-only listing confirms it.
+- **Generated files.** serve/qfn_engine.py, engines/qfn/serve/server.py, tools/saguaro/extract_qfn_engine.py:
+  0-line diff (not in the name-only listing) - no extractor run owed. tools/gen_env_switch_table.py --check
+  rc 0 re-run here (and a plain run wrote serve/env_switches.py byte-identical - git status clean).
+- **Locks / threads / stdout.** No mutex or lock in any new file (grep rc 1): the bench's concurrency is
+  atomics-only (bench_core.hpp:308-315), the workers never print (every printf in bench_core.hpp is at :623-639,
+  the single-threaded report path), the init-timeout path detaches and marks (bench_core.hpp:344-356), the
+  fail path joins bounded at 60 s and detaches on overrun (:363-371, join_bounded :422-437), and the detached
+  case leaks the group AND the backend in never-freed heap vectors (bench_core.hpp:748-749, 786-792) - the N1
+  fix reads sound and matches its review. The exec headers are header-only and pure (no threads, no I/O).
+- **Tests that really exercise the change, re-run here:** exec_choose_test 1744 checks OK rc 0,
+  exec_comm_test 157 checks OK rc 0, comm_bench_fake_test 561 checks OK rc 0 (the 557->561 growth matches the
+  O12 fix), `ctest -R comm_bench` 2/2 (16.76 s), full `ctest` **100/100 passed** rc 0 (73.84 s,
+  scratch/review-ctest-full.log) on the current build (ninja "no work to do" - the tree is what was built).
+  The counts match REPORT-int-p9a.md exactly. The tests pin the change: the five topologies, the rule rows,
+  the pick agreement, the bounce chunking, the JSON keys, the size table against the engine code it cites
+  (sizes.hpp; I re-checked three citations line-exact - program/generate.cpp:4161, src/ds4/ds4_model.cu:28222,
+  src/ds4/ds4_kernels.cuh:22 - all accurate).
+- **The manager's compile check is in the tree and is the manager's.** MANAGER-COMPILE-CHECK.md is
+  byte-identical to the branch's d478940e6a version; it records rc 0 for all three sm_75 configurations at
+  386dfe5561 - the branch's standing FIX-FIRST ground is closed by the manager's own record, as the plan says.
+  nvcc/hipcc absent here (command -v both rc 1, re-verified), so the plan's fallback (the CPU fake_test) is
+  the path this box can take, and the report takes it.
+- **No test weakened.** The only existing file touched is spec.lock:114 - PLAT-3's line goes from
+  `pending: P2` to the pin's three new test files, a strengthening (the VER-1-legal pending shrink the
+  exec-choose review set precedent for); no answered test became a refusal; the pin is not verifiable by
+  trace.py here (ref/ is not in this checkout - pre-existing, the branch reviews recorded the same).
+- **The suite logs match the report.** scratch/merge/serve-tests.log ends `Ran 2158 tests in 1106.610s,
+  FAILED (errors=2, skipped=24)` and tools-tests.log `Ran 3361 tests in 817.059s, FAILED (failures=8,
+  errors=2, skipped=33)` - the report's figures line-for-line; the repo_tidy failure it quotes names exactly
+  the three older files (tools-tests.log:2052); the six rerun-*.log flake re-runs all end OK; the five
+  lint/generated-file logs carry the claimed results. I did NOT re-run the two python suites (the diff
+  contains no python file, so neither can regress from this change; the logs are the record) - noted for
+  completeness.
+- **No paths outside the repo, no secrets.** The diff's only absolute paths are inside MANAGER-COMPILE-CHECK.md
+  (the manager's own record of the manager's own box) and code comments citing repo-relative engine files; no
+  credential-shaped string anywhere in the added lines.
+- **Commits are named-path, no attribution lines.** d73da7c373 (the report) and the three merges touch only
+  the files the report names; no Co-Authored-By / Claude-Session / Assisted-by trailers in the range.
+
+## Findings by severity
+
+No finding of high or medium severity. None of low severity either - three observations:
+
+- **O1 - the report's "no nits to fold" covers only one of the three branches; the other two's final reviews
+  each recorded three nits, none of which the reviews owed folding.** REPORT-int-p9a.md:27-28 cites re-review 6
+  (comm-bench, 4198c39749: no finding of any severity) but not the final reviews of the other two branches:
+  ad62410272's REVIEW-RESULT N1-N3 and 531dda67a9's REVIEW-RESULT N1-N3. Each of those six was adjudicated by
+  its own reviewer as not owed at merge time - choose N2 (peer-tier cost charges the 0.45 share when no expert
+  moves, choose.hpp:374-377) says "not owed now"; comm N1 (collectives reachable only through the Nvlink kind,
+  comm_impl.hpp:298-300 + comm.hpp:137) says "a flag for the manager and item 3 rather than a conformance
+  failure"; the rest are report-tracking/cosmetic - so the plan's "fold any nits in as separate commits" has
+  nothing to fold under those adjudications, and I read the row as done (below). The manager should carry the
+  two substantive ones forward: comm N1 MUST be answered when P9 item 3 wires a TP all-reduce through a Comm
+  (make_comm builds NcclComm only for Nvlink, so on mangonel/Paul the pick has no collective), and choose N2 is
+  a one-liner when item 2/3 next touches choose.hpp.
+- **O2 - committing REPORT-int-p9a.md makes it the fourth file test_repo_tidy flags.** The report's open
+  question 1 (REPORT-int-p9a.md:105-106) says repo_tidy "then still fails on the three older tracked task
+  files" - after d73da7c373 the test's pattern (tools/test_repo_tidy.py:12 matches REPORT-*.md) also flags
+  REPORT-int-p9a.md itself, so the failure is four files, not three. Same house pattern as the previous jobs
+  (REPORT-int-14b/14c committed past the shared info/exclude, which names REPORT-*.md), disclosed, and the
+  plan's own "REPORT-int-p9a.md untracked" is that exclude - this run's instructions required the report be
+  committed, which is what happened. The manager's policy call (report open question 2) covers the lot; the
+  wording of O2's count is the only inaccuracy.
+- **O3 - MERGE-STATUS.md and .merge-rc left untracked in the tree** (REPORT-int-p9a.md:113-114, disclosed;
+  the int-14c precedent). git status shows exactly these two untracked - the tree is otherwise clean. Fine as
+  disclosed; the manager may want them dropped like the task files.
 
 ## Plan conformance
 
-PLAN-int-p6b.md is prose; every clause it carries, in its order. No PLAN-UPDATE or RCA is named by it.
+PLAN-int-p9a.md (prose; its items enumerated as the reviews of this plan's family do). The plan names no
+PLAN-UPDATE or RCA as binding (none exists in the tree or the range).
 
-| # | Plan clause | Status |
-|---|-------------|--------|
-| 1 | Base: int-p6a | done - 7db95f2464's first parent is 3a4977c09b, the base's tip |
-| 2 | Merge saguaro/q1-p6-kernel-registry (the reviewed tip cbe2a44b0c) | done - the scripted 7db95f2464 took the branch's arch-rows merge 3ff273dbb8 instead (partial, disclosed report O1); the completion merge 862753b4b1 merged the tip clean; HEAD carries the branch tip whole (verified: the tip-vs-HEAD diff is the exact-verify content + the folds/fixes/removals only) |
-| 3 | Merge saguaro/q1-p6-exact-verify (9432360618) | done - e5d68e603c's second parent is 9432360618 |
-| 4 | Merge in order: kernel-registry, then exact-verify | done - 7db95f2464 then e5d68e603c; the completion re-merge 862753b4b1 is the disclosed repair of the partial first merge, not a reorder |
-| 5 | Read both branches' REVIEW-RESULT.md, fold the nits in as separate commits | done - bc261e1d05 (kreg N1, the fallback line's op guard - generator both sides + header regenerated, --check OK), 4c2f9f6201 (kreg N2, the Metal token boundary), 56f00ca504 (ev N2, the EOF newline); ev N1 recorded not folded (the branch's report left the tree with the scripted merge's agent-file handling; the correction lives in report §2/O7); kreg N3 flagged for the manager per the branch review's own classification (the remediation is a design call - O-c above); kreg N4/N5 + ev N3-N5 disclosures recorded (§2) |
-| 6 | Resolve conflicts keeping both; the registry is the newer structure, exact-verify's selection goes through it | done - no conflict arose (the two branches' CMakeLists hunks disjoint, both sides verified in the merged file; test_tuning_tomls took the branch side cleanly - HEAD's copy is byte-identical to the branch tip's); the two selection mechanisms are disjoint (the registry inert until the wiring lands, the table routed through sampler.hpp's one greedy test), so the guidance needed no exercise - report §1, re-verified |
-| 7 | Build (CUDA build dir, -j as the host allows) | done - the coder's build (nvcc 13.1, arch 120, make -j12) reached 100% after d6fc61ad75 (the mtp.cpp:13 include the first full engine compile exposed - the branch's single-TU test targets and the scripted SAGUARO_QFN=OFF build had hidden it); this review's re-run at HEAD: incremental build rc 0, no POST_BUILD, no device queries |
-| 8 | ctest | done - the engine's CPU-only ctest 128/131 with the 168 GPU-block tests excluded by name (exclusion completeness independently verified - every registered GPU-block test covered); the three failures + four skips identical to the coder's log, all environmental and 0-line vs base; the top-level 83/94 + the same 11 Not-Run |
-| 9 | The serve suite | done - this review's re-run 2065 tests OK (skipped=24); the coder's errors=2 are the documented load-flake pair (the manager's MERGE-STATUS note; 0-line vs base; both pass in this review's run) |
-| 10 | The tools suite | done - this review's two re-runs 3312 tests: the documented pre-existing set + the ZFS-mtime flake pair on this host (O-a); the four test_tuning_tomls merge-FAILs gone with the completion merge (28 OK re-run); the count 3312 matches (the scripted 3287 + the completion merge's new modules) |
-| 11 | Remove task files (REPORT-/REVIEW-/PLAN-*.md) from the tree | done - 811f6efc1a git-rm'd the four tracked files (named paths, never add -A); docs/REVIEW-LINT.md stays (the regex false positive - int-14b item 5's doc-vs-regex design call, disclosed); the untracked working files (PLAN-int-p6b.md, MERGE-STATUS.md, .merge-rc) stay per the O3 precedent; REPORT-int-p6b.md is committed against the plan's "untracked" note - disclosed report O4, the house way (the int-14b/int-p6a/int-p3a precedents the int-p6a review accepted), and this run's brief requires the report committed |
-| 12 | REPORT-int-p6b.md: merges, conflicts and how resolved, nits applied, test runs | done - 5a6e7091ad; its claims re-verified here one by one (the commit map, the counts, the test results, the file claims - every one holds) |
+| # | PLAN item | status |
+|---|---|---|
+| 1 | merge saguaro/q1-p9-exec-choose (reviewed tip ad62410272) | done - merge 82e5805e58, tip an ancestor of HEAD, content identical to the tip |
+| 2 | merge saguaro/q1-p9-exec-comm (tip 531dda67a9) | done - merge 2581832566, tip an ancestor, content identical |
+| 3 | merge saguaro/q1-p9-comm-bench (tip 4198c39749), its sm_75 compile check run by the manager (MANAGER-COMPILE-CHECK.md on its branch) | done - merge af4c6e2af8; MANAGER-COMPILE-CHECK.md in the tree, byte-identical to the manager's d478940e6a record, closing the branch's standing ground |
+| 4 | fold any nits in as separate commits | done - nothing owed to fold under the reviewers' own adjudications of the six recorded nits (see O1 for the two the manager should carry into item 3; the report's justification line under-covers, O1) |
+| 5 | resolve conflicts against int-14c keeping both | done - no content conflicts arose; verified both sides kept: the branch content is byte-identical to the tips and int-14c's own content (serve/, wire/, tuning/, the CMakeLists context) is intact (the 4198c39749..HEAD diff shows only the task files and int-14c's content) |
+| 6 | build incl. the comm_bench target, -DMAYA_COMM_BENCH_CUDA=ON if CMake finds the CUDA toolkit, otherwise the CPU fake_test | done - no nvcc/hipcc on this box (rc 1, re-verified), so the plan's fallback path: configure rc 0 with all three options OFF, ninja 248/248, comm_bench + comm_bench_fake_test built (build current, "no work to do", re-verified here); the CUDA compile side is the manager's, per the plan's own parenthetical |
+| 7 | ctest | done - re-run here: 100/100 passed rc 0 (scratch/review-ctest-full.log); the report's 100/100-twice claim matches its logs |
+| 8 | serve suite | done - the report ran it (2158 tests, the 2 documented flaky errors both OK on alone re-runs, logs verified against the report's figures); not re-run by me - the diff contains no python file |
+| 9 | tools suite | done - the report ran it (3361 tests, the documented pre-existing set + 4 load flakes all OK alone, logs verified); not re-run by me, same reason |
+| 10 | remove task files from the tree | done - no branch task file tracked (git ls-files: no REPORT-p9-*/REVIEW-RESULT/FIX-REPORT match); the house rule verified per merge; MERGE-STATUS.md/.merge-rc untracked as disclosed (O3) |
+| 11 | REPORT-int-p9a.md untracked | done as this run's instructions require - committed (d73da7c373, force-added past the shared info/exclude that names REPORT-*.md, the house way REPORT-int-14b/14c set), disclosed in the report's open question 1; the plan's "untracked" is that exclude; see O2 for the repo_tidy count |
+| 12 | P9 item 3 (switching engines) NOT in this job - needs comm_bench's card numbers first | done - not done, correctly; the report lists it under the GPU work owed to the manager (REPORT-int-p9a.md:97-98) |
 
-Rules checked: DRAFT-1, CFG-5 (ids as cited in-tree - engines/qfn/include/strata/core/verify_method.hpp:12,
-include/saguaro/config/kernel_registry_generated.hpp:2; plans/arch-next/SPEC-saguaro.md absent from this
-worktree, as both branch reviews noted) + the brief's own checks: the generated-file rule (serve/qfn_engine.py
-0-line), locks/threads/stdout, feature-OFF byte-identity, tests exercising the change, no out-of-repo paths,
-no secrets, plan conformance.
+No item absent, none left to a later round by the coder, no test changed from answered to refused, no weakened
+assertion (spec.lock:114's pin is a strengthening).
 
-REVIEW-RESULT.md the only file written and committed (force-added past the shared info/exclude line 42, the
-house way); no code edited; no GPU, no engine, no nvidia-smi (the CUDA build compiles only; the ctest excluded
-the 168 GPU-block tests by name, verified; the suites ran with CUDA_VISIBLE_DEVICES=); no path outside the
-worktree (git check-ignore answers from inside it, the disclosed git-side read); relative paths only; scratch/
-for every temp and log; no cd, no git stash; the plan-named suites and triage modules one at a time; no
-sub-agents; no questions asked; no attribution lines; review_lint OK.
+## GPU work owed to the manager (none run here - no GPU binary, no engine, no nvidia-smi)
+
+1. comm_bench's real card runs: mangonel's NCCL run, mortar's one-card no-op, Paul's bounce - the card numbers
+   P9 item 3 needs (the bench binary is built here; only the cards are missing).
+2. The toolkit builds of comm_bench where the toolkits exist: -DMAYA_COMM_BENCH_CUDA=ON (the sm_75 compile side
+   is already covered by MANAGER-COMPILE-CHECK.md), -DMAYA_COMM_BENCH_HIP=ON, -DMAYA_COMM_BENCH_NCCL=ON
+   (NCCL 2.29.7 on mangonel per that record).
+3. The pack-derived sizes run (with the card runs; keep --size IDs printable-ASCII-adjacent per the O12 fix).
+4. P9 item 3 itself - the engine switches - after the card numbers land, answering comm N1 (O1) in the wiring.
+
+Rules checked: PLAT-3, PLAT-5, VER-1, VER-3, ARCH 6 (SPEC-saguaro.md absent from this worktree - ref/ is not in
+the checkout; rule ids cited from spec.lock and the branch reviews' precedent, as those reviews did).
+
+REVIEW-RESULT.md the only file written and committed (force-added past the shared info/exclude line 42 that
+names it, the house way); no code edited; no GPU, no engine, no nvidia-smi; no path outside the worktree read,
+listed or written (the venv python only as interpreter); scratch files under scratch/; relative paths only; no
+cd, no git stash, no git add -A; the plan's test modules run one at a time; no sub-agents; no questions asked;
+no attribution lines.
