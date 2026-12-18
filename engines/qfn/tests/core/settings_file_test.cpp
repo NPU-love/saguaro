@@ -71,7 +71,7 @@ int main() {
 
     // the known set: config/settings.toml's top-level entries and nothing else (a test in
     // serve/test_settings_load.py pins the set against the schema file itself)
-    for (const char* k : {"force_config", "memory_mode", "ram_cap_mib", "vram_cap_mib",
+    for (const char* k : {"force_config", "memory_mode", "oom_priority", "ram_cap_mib", "vram_cap_mib",
                           "full_context_conversations", "ignore_machine_profile", "turbo"})
         CHECK(settings_key_known(k));
     CHECK(!settings_key_known("force"));
@@ -86,6 +86,7 @@ int main() {
             "settings": {
                 "force_config": true,
                 "memory_mode": "dedicated",
+                "oom_priority": "engine_last",
                 "ram_cap_mib": 16384,
                 "vram_cap_mib": [8192, 0, 4096],
                 "full_context_conversations": 2,
@@ -95,6 +96,7 @@ int main() {
         })", s);
         CHECK(s.force_config);
         CHECK(s.memory_mode == "dedicated");
+        CHECK(s.oom_priority == "engine_last");
         CHECK(s.ram_cap_mib == 16384);
         CHECK(s.vram_cap_mib.size() == 3 && s.vram_cap_mib[0] == 8192 && s.vram_cap_mib[1] == 0 &&
               s.vram_cap_mib[2] == 4096);
@@ -107,6 +109,7 @@ int main() {
         Settings s;
         accepts(R"({"parallel": 4})", s);
         CHECK(!s.force_config && s.memory_mode == "shared" && s.ram_cap_mib == 0 && s.vram_cap_mib.empty());
+        CHECK(s.oom_priority == "neutral");   // MEM-9: today's posture is the default
         CHECK(s.full_context_conversations == 4);
         accepts(R"({"settings": {}})", s = Settings{});
         CHECK(s.full_context_conversations == 1);          // no "parallel" in the config: the one conversation
@@ -146,6 +149,8 @@ int main() {
     refuses(R"({"settings": {"force_config": 1}})", "settings.force_config");
     refuses(R"({"settings": {"memory_mode": 5}})", "settings.memory_mode");
     refuses(R"({"settings": {"memory_mode": "other"}})", "settings.memory_mode");
+    refuses(R"({"settings": {"oom_priority": 5}})", "settings.oom_priority");
+    refuses(R"({"settings": {"oom_priority": "engine-middle"}})", "settings.oom_priority");
     refuses(R"({"settings": {"ram_cap_mib": -1}})", "settings.ram_cap_mib");
     refuses(R"({"settings": {"ram_cap_mib": 1.5}})", "settings.ram_cap_mib");
     refuses(R"({"settings": {"ram_cap_mib": "4"}})", "settings.ram_cap_mib");

@@ -37,6 +37,14 @@ env = false
 rule = "MEM-11"
 doc = "shared (default): the box runs other things and memory is given back under pressure (MEM-9); dedicated: only the LLM runs here and the guarantee is locked at load."
 
+[settings.oom_priority]
+type = "string"
+choices = ["engine_first", "neutral", "engine_last"]
+default = "neutral"
+env = false
+rule = "MEM-9"
+doc = "Which process the OOM killer takes first when the host runs out of memory: engine_first (+500 - the engine yields so the desktop/game survives and the server restarts it, MEM-9's game wins; the shared/gaming PC's answer), neutral (0, today's posture), engine_last (-500 - a dedicated LLM server protects the engine). Linux only; elsewhere the key is accepted and logged as not applicable. Lowering below 0 needs CAP_SYS_RESOURCE - the log says so when it is not permitted."
+
 [settings.ram_cap_mib]
 type = "int"
 min = 0

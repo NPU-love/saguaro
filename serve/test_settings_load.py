@@ -73,9 +73,10 @@ class SettingsLoadTest(unittest.TestCase):
         self.assertEqual(args[:1], ["--settings-file"])
 
     def test_every_seeded_key_is_valid(self):
-        # one value per key from config/settings.toml, all seven at once: the server accepts what the engine knows
-        cfg = {"settings": {"force_config": True, "memory_mode": "dedicated", "ram_cap_mib": 16384,
-                            "vram_cap_mib": [8192, 0], "full_context_conversations": "parallel",
+        # one value per key from config/settings.toml, all eight at once: the server accepts what the engine knows
+        cfg = {"settings": {"force_config": True, "memory_mode": "dedicated", "oom_priority": "engine_first",
+                            "ram_cap_mib": 16384, "vram_cap_mib": [8192, 0],
+                            "full_context_conversations": "parallel",
                             "ignore_machine_profile": False, "turbo": {"available": True}}}
         self.assertEqual(self.args_for(cfg)[:1], ["--settings-file"])
 

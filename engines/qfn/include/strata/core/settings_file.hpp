@@ -12,7 +12,7 @@
 // An unknown or invalid key stops the engine (CFG-1: an unknown or invalid key stops the load, ERR-12) -
 // the same stop the server's validation makes before the spawn, so a standalone run refuses what the
 // server refuses.  The known keys are config/settings.toml's top-level entries (p2a, kSettingsKeys): the
-// five the struct maps are read into it; ignore_machine_profile and turbo are recognised and
+// six the struct maps are read into it; ignore_machine_profile and turbo are recognised and
 // type-checked with their consumers landing later (CFG-6, DET-6), so a config the schema accepts never
 // stops here on a key the schema knows.  A test pins the set against the schema file
 // (serve/test_settings_load.py).
@@ -36,6 +36,7 @@ namespace strata::core {
 struct Settings {
     bool force_config = false;              ///< CTX-7: accept a config the plan rejects, labelled FORCED; config-file only
     std::string memory_mode = "shared";     ///< MEM-11: "shared" | "dedicated"
+    std::string oom_priority = "neutral";   ///< MEM-9: "engine_first" | "neutral" | "engine_last" - the engine's /proc/self/oom_score_adj posture (Linux; the consumer lands with p3-foreign-pressure)
     int64_t ram_cap_mib = 0;                ///< CTX-3: host RAM cap in MiB; 0 = no cap, as 1.3.10
     std::vector<int64_t> vram_cap_mib;      ///< MEM-10: per-GPU VRAM caps in MiB; 0 or absent = no cap, as 1.3.10
     int64_t full_context_conversations = 1; ///< CTX-3: G, the guarantee's conversation count; the "parallel"
@@ -44,12 +45,12 @@ struct Settings {
                                             ///< --batch 1 default, qfn_engine.py's parallel_args)
 };
 
-/// The keys the engine knows: config/settings.toml's top-level entries (p2a).  The five Settings maps are
+/// The keys the engine knows: config/settings.toml's top-level entries (p2a).  The six Settings maps are
 /// read into the struct; the rest are recognised, so a config the schema accepts never stops here on a
 /// key the schema knows - their consumers land later (ignore_machine_profile: CFG-6, turbo: DET-6).
 inline constexpr const char* kSettingsKeys[] = {
-    "force_config", "memory_mode", "ram_cap_mib", "vram_cap_mib", "full_context_conversations",
-    "ignore_machine_profile", "turbo",
+    "force_config", "memory_mode", "oom_priority", "ram_cap_mib", "vram_cap_mib",
+    "full_context_conversations", "ignore_machine_profile", "turbo",
 };
 
 inline bool settings_key_known(const std::string& key) {
@@ -127,6 +128,17 @@ inline bool load_settings_file(const std::string& path, Settings& out, std::stri
                 return false;
             }
             s.memory_mode = value.s;
+        } else if (key == "oom_priority") {
+            if (value.t != strata_fmt::JVal::STR) {
+                error = "settings.oom_priority: expected a string";
+                return false;
+            }
+            if (value.s != "engine_first" && value.s != "neutral" && value.s != "engine_last") {
+                error = "settings.oom_priority: expected \"engine_first\", \"neutral\" or \"engine_last\", got \"" +
+                        value.s + "\"";
+                return false;
+            }
+            s.oom_priority = value.s;
         } else if (key == "ram_cap_mib") {
             if (value.t != strata_fmt::JVal::NUM || !value.is_int || value.inum < 0) {
                 error = "settings.ram_cap_mib: expected an integer of at least 0";

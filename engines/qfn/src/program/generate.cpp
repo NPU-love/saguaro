@@ -4048,6 +4048,60 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "saguaro generate: %s\n", settings_error.c_str());
             return 2;
         }
+        // p3-foreign-pressure item B (MEM-9): the engine's OOM posture is a SETTING, not a fixed choice.
+        // The config's oom_priority maps to /proc/self/oom_score_adj - which process the OOM killer takes
+        // first when the host runs out of memory.  engine_first (+500): the engine yields so the desktop/
+        // game survives and the server restarts it (MEM-9's game wins - the shared/gaming PC's answer, the
+        // conversations returning from their saved sessions); neutral (0): today's posture; engine_last
+        // (-500): a dedicated LLM server protects the engine.  Linux only - elsewhere the key is accepted
+        // and logged as not applicable.  Lowering below 0 needs CAP_SYS_RESOURCE: the kernel refuses the
+        // write and the log says so (the engine runs at the posture it got).  --plan is a dry run (no engine
+        // starts), so the posture is not touched there.
+        if (!o.plan_only) {
+#if defined(__linux__)
+            int adj = 0;
+            if (o.settings.oom_priority == "engine_first")
+                adj = 500;
+            else if (o.settings.oom_priority == "engine_last")
+                adj = -500;
+            std::FILE* f = std::fopen("/proc/self/oom_score_adj", "w");
+            if (f == nullptr) {
+                std::fprintf(stderr, "saguaro generate: oom_priority=%s: cannot open /proc/self/oom_score_adj - not applied\n",
+                             o.settings.oom_priority.c_str());
+            } else {
+                const bool wrote = std::fprintf(f, "%d\n", adj) >= 0;
+                std::fclose(f);
+                if (!wrote) {
+                    std::fprintf(stderr, "saguaro generate: oom_priority=%s: cannot write /proc/self/oom_score_adj - not applied\n",
+                                 o.settings.oom_priority.c_str());
+                } else if (adj < 0) {
+                    // lowering below 0 needs CAP_SYS_RESOURCE: read it back to see whether the kernel took it
+                    int got = 1 << 30;
+                    std::FILE* r = std::fopen("/proc/self/oom_score_adj", "r");
+                    if (r != nullptr) {
+                        if (std::fscanf(r, "%d", &got) != 1) got = 1 << 30;
+                        std::fclose(r);
+                    }
+                    if (got != adj)
+                        std::fprintf(stderr, "saguaro generate: oom_priority=engine_last: asked oom_score_adj=%d, the "
+                                             "kernel kept %d - lowering below 0 needs CAP_SYS_RESOURCE (the unit's "
+                                             "capability set); running at %d\n",
+                                     adj, got, got);
+                    else
+                        std::fprintf(stderr, "saguaro generate: oom_priority=engine_last: oom_score_adj=%d (the engine is "
+                                             "OOM-killed last - a dedicated server's choice)\n",
+                                     adj);
+                } else {
+                    std::fprintf(stderr, "saguaro generate: oom_priority=%s: oom_score_adj=%d\n",
+                                 o.settings.oom_priority.c_str(), adj);
+                }
+            }
+#else
+            std::fprintf(stderr, "saguaro generate: oom_priority=%s: not applicable on this platform (Linux only) - "
+                                 "accepted, the engine runs at the platform's default OOM posture\n",
+                         o.settings.oom_priority.c_str());
+#endif
+        }
     }
     // p3-plan-at-load (step 3; CTX-8, D-033): `--plan --settings-file <config> [--json]` - the planner on the
     // machine's real facts and the config's demand, without weights and without GPU kernels (the device facts
