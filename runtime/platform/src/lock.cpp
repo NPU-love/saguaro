@@ -197,7 +197,16 @@ std::string pin_failure_line(const PinVerdict& v, uint64_t memlock_limit, const 
     switch (v.os) {
         case LockOs::linux_mlock: {
             std::string s = v.failing + " " + have + " of " + want + " GiB: ";
-            if (memlock_limit == ~(uint64_t) 0) {
+            if (v.failing == "VmPin") {
+                // Review F4: the pages locked but never became pinned bytes - the DMA registration
+                // (cudaHostRegister) refused them, or the driver's pinned-memory ceiling bound
+                // (ROCm: the TTM limit).  RLIMIT_MEMLOCK gates the mlock, so it is NOT the culprit
+                // here - the line must not point at the RAM or the memory cap for this arm.
+                s += "the locked pages never became pinned bytes - the DMA registration refused "
+                     "them (cudaHostRegister, or the driver's pinned-memory ceiling: ROCm's TTM "
+                     "limit); LimitMEMLOCK is not the binding figure - check the driver and "
+                     "dmesg, or run ./saguaro.sh --setup";
+            } else if (memlock_limit == ~(uint64_t) 0) {
                 s += "the lock was refused with LimitMEMLOCK unlimited - what stopped it is the "
                      "cgroup's memory cap or the box's RAM; check the cgroup (memory.max) and the "
                      "free RAM, or run ./saguaro.sh --setup";

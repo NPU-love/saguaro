@@ -256,6 +256,17 @@ int main() {
         const std::string enough = pin_failure_line(v, 100 * GI);
         check(enough.find("enough for the ask") != std::string::npos,
               "a limit over the ask says the RAM stopped it, not the limit");
+        // the review's F4: a VmPin short with a sufficient rlimit is the DMA registration's
+        // refusal, not the RAM's - the line must not point at the memory cap for that arm.
+        PinFigures reg_refused = fig;
+        reg_refused.vmlck_bytes = want;   // the mlock holds (VmLck at the ask)
+        reg_refused.vmpin_bytes = 0;      // the registration refused every page (VmPin empty)
+        const PinVerdict vr2 = pin_check(want, reg_refused, false, LockOs::linux_mlock);
+        check(vr2.failing == "VmPin", "the registration refusal fails on VmPin");
+        const std::string reg_line = pin_failure_line(vr2, 100 * GI);
+        check(reg_line.find("registration") != std::string::npos &&
+                  reg_line.find("memory.max") == std::string::npos,
+              "a VmPin short under a sufficient limit names the registration, not the RAM / the cgroup");
         PinFigures pin_short = fig;
         pin_short.vmpin_bytes = 0;
         const PinVerdict vr = pin_check(want, pin_short, true, LockOs::linux_mlock);

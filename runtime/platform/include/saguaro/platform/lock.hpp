@@ -126,9 +126,11 @@ PinVerdict pin_check(uint64_t want_bytes, const PinFigures& figures, bool rocm, 
 //   VmLck 12.0 of 96.4 GiB: LimitMEMLOCK is 8 MiB in saguaro.service; run ./saguaro.sh --setup
 //   or set LimitMEMLOCK=infinity
 // `memlock_limit` is the reader's answer (the fix names it); `unit` names the systemd unit the
-// limit lives in.  A limit that is already unlimited points at what else can stop an mlock (the
-// cgroup's memory cap, the box's RAM); the other platforms get their own fix (the privilege grant,
-// the wired-limit sysctl).
+// limit lives in.  A VmPin short points at the DMA registration's refusal / the driver's
+// pinned-memory ceiling, not at the limit (the review's F4: RLIMIT_MEMLOCK gates the mlock, so it
+// is not the culprit for that arm).  A limit that is already unlimited points at what else can
+// stop an mlock (the cgroup's memory cap, the box's RAM); the other platforms get their own fix
+// (the privilege grant, the wired-limit sysctl).
 std::string pin_failure_line(const PinVerdict& v, uint64_t memlock_limit,
                              const char* unit = "saguaro.service");
 
