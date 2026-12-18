@@ -382,6 +382,35 @@ class UpdateOnAFakeInstall(unittest.TestCase):
             rc, _, _ = self.update_said(FakeInstall(self.tmp / "again", models=("glm",)))
         self.assertEqual((rc, len(execs)), (0, 1))                   # (once: the new version's run does not again)
 
+    def test_a_models_live_turbo_is_declared_in_its_config(self):
+        """(PLAN-p6-turbo item 2: a model that ran Turbo from the sidecar beside its config - mortar's GLM Maya-L
+        at drop 3 - has that level folded into the config by --update, so the model says for itself that Turbo
+        is available and at what level (SPEC DET-6).  The sidecar is kept: it is still the page's own default.)"""
+        inst = FakeInstall(self.tmp / "prod", models=("glm",))
+        side = inst.root / "saguaro-glm.turbo.json"
+        side.write_text(json.dumps({"drop": 3, "skip": "off"}), encoding="utf-8")
+        rc, warns, oks = self.update_said(inst)
+        self.assertEqual((rc, warns), (0, []))
+        cfg = json.loads(inst.configs["glm"].read_text())
+        self.assertEqual(cfg["settings"]["turbo"], {"available": True, "level": {"drop": 3, "skip": "off"}})
+        self.assertTrue(any("Turbo is available" in x for x in oks), oks)
+        self.assertEqual(json.loads(side.read_text()), {"drop": 3, "skip": "off"})   # (the sidecar is kept)
+        before = inst.configs["glm"].read_text()
+        rc, warns, oks = self.update_said(inst)                              # (and again: idempotent)
+        self.assertEqual((rc, inst.configs["glm"].read_text()), (0, before))
+
+    def test_a_model_with_no_live_turbo_is_left_alone(self):
+        """(no sidecar, or one that says off: nothing says the config makes Turbo available - the button stays
+        hidden and --update writes nothing.)"""
+        for live in (None, {"drop": 0, "skip": "off"}):
+            with self.subTest(live=live):
+                inst = FakeInstall(self.tmp / f"prod-{live}", models=("glm",))
+                if live is not None:
+                    (inst.root / "saguaro-glm.turbo.json").write_text(json.dumps(live), encoding="utf-8")
+                before = inst.configs["glm"].read_text()
+                rc, warns, _ = self.update_said(inst)
+                self.assertEqual((rc, inst.configs["glm"].read_text()), (0, before))
+
     @staticmethod
     def update_said(inst):
         import contextlib
