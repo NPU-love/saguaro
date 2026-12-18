@@ -2044,6 +2044,62 @@ console.log(JSON.stringify({
         self.assertEqual(got["synth"], [True] * len(got["synth"]), [x for x in got["synth"] if not x])
         self.assertEqual(got["mg"], [True] * len(got["mg"]), [x for x in got["mg"] if not x])
 
+    def test_a_reading_row_shows_its_staging_and_the_new_tokens(self):
+        # (was pinned as text over monitor.js in serve/test_read_heartbeat.py's EngineSideContract; P1 item 7:
+        # the page's half of the U5 read heartbeat, run - the Now card's row for a reading chat says
+        # "staging · done / new" from the row's read_stage/read_done/read_new (the figures the page really
+        # renders), live.read_states feeds the Prefill slot - a mostly-staging read shows "–" even with a
+        # prefill_tok_s to show - and the old "cached · reading" sentence is gone from what the page draws.
+        # The review's F4: the first cut read the fixture's read_states length (tautological); the row's
+        # rendered figures and the Prefill slot's consumption are what is asserted now.)
+        got = self.node("""
+const mo = await import(web + "/monitor.js");
+const {compact} = await import(web + "/lib.js");
+const {html, render} = await import(web + "/preact.js");
+document.createElementNS = (ns, t) => el;
+document.createTextNode = (s) => ({nodeType: 3, nodeValue: s, data: s});
+const esc = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+const renderAll = (v) => { if (v == null || typeof v === "boolean") return "";
+  if (Array.isArray(v)) return v.map(renderAll).join("");
+  if (typeof v !== "object") return esc(v);
+  if (typeof v.type === "function") return renderAll(v.type(v.props));
+  const at = Object.entries(v.props).filter(([k, x]) => k !== "children" && !k.startsWith("on") && x != null && x !== false)
+    .map(([k, x]) => ` ${k}="${esc(x)}"`).join("");
+  return `<${v.type}${at}>${renderAll(v.props.children)}</${v.type}>`; };
+const m = {live: {
+  chats: [
+    {id: 1, conv: 3, state: "reading", read_stage: "stage", read_done: 1200, read_new: 5600,
+     prompt_tokens: 7000, elapsed_s: 3},
+    {id: 2, conv: 4, state: "writing", generated: 10, max_tokens: 200, elapsed_s: 4, tok_s: 30}],
+  conversations: [
+    {id: 3, api: "web", words: "staging read", turns: 1, context_used: 7000, priority: "normal"},
+    {id: 4, api: "web", words: "writing chat", turns: 1, context_used: 900, priority: "normal"}],
+  read_states: [{stage: "stage", done: 1200, new: 5600, reused: 90000}],
+  writing: 1, reading_n: 1, queued: 0, prefill_tok_s: 4321},
+ requests: [], requests_kept: 0,
+ totals: {since: 1, requests: 1, prompt_tokens: 7000, reused: 0, output_tokens: 10,
+          prompt_ms: 1000, decode_ms: 1000, read_s: 1, decode_s: 1},
+ loop_guard: {}, engine: {}, hardware: {gpus: []}, hardware_static: {},
+ context: {capacity: {tokens: 1048576, slots: 8, kind: "positional", max_context: 1048576}}};
+let page = "";
+const cap = () => { st.S.conn = "ok"; st.S.metrics = m; page = renderAll(mo.MonitorPage()); return null; };
+render(html`<${cap}/>`, el);
+console.log(JSON.stringify({
+  staging: page.includes("staging · "),
+  rowDone: page.includes("staging · " + compact(1200)),
+  rowNew: page.includes(" / " + compact(5600)),
+  prefillSlot: (() => { const at = page.indexOf("Prefill · tok/s");
+    return at >= 0 && page.slice(at, at + 140).includes('<span class="slot">–</span>'); })(),
+  oldSentence: page.includes("cached · reading"),
+  badge: page.includes(">Reading<")}));""")
+        self.assertTrue(got["staging"], "the reading row's meta no longer says 'staging · '")
+        self.assertTrue(got["rowDone"], "the reading row no longer renders its read's done figure")
+        self.assertTrue(got["rowNew"], "the reading row no longer renders its read's new figure")
+        self.assertTrue(got["prefillSlot"],
+                        "the Prefill slot no longer shows '–' for a mostly-staging read (live.read_states feeds it)")
+        self.assertFalse(got["oldSentence"], "the old 'cached · reading' sentence is back in the page")
+        self.assertTrue(got["badge"])
+
     def test_the_conversation_priority_control_is_three_way_and_set_here(self):
         # task f1 (ADDENDUM 4): the Conversations P column is a control - the fixed badge, and beside it the
         # H / N / L choices (in the DOM whatever their CSS state: hover/focus/tap shows them), the row's level

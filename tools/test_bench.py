@@ -7,15 +7,178 @@ speak the same GEN / rid / BGEN lines the real engines do, serve/server.py's --e
     python -m unittest tools.test_bench -v
 """
 from pathlib import Path
+import contextlib
 import json
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import saguaro as maya  # noqa: E402
 import maya_bench as MB  # noqa: E402
+
+
+# ------------------------------------------------------------------------------------------------ the bench pipeline
+# saguaro.py's two --bench orchestrators (bench(), bench_compare()) are RUN below over fakes - P1 item 7: every
+# call that would build a checkout, start an engine, take a GPU lock or probe a card is a fake, and every real
+# subprocess / os.system call is barred, so a mock the list misses fails loudly here instead of probing this box
+# (the list itself is checked against the code, not memory: scratch/check_bench_calls.py lists every call inside
+# bench() / bench_compare() by ast).  What runs for real is the orchestrators' own wiring - the throwaway
+# conversation folders, this build's one command builder, the round order, the start fingerprint, the result lines.
+
+def _barred(*a, **k):
+    raise AssertionError("the bench-pipeline harness barred a real subprocess / os.system call "
+                         "(a card or build probe in disguise)")
+
+
+@contextlib.contextmanager
+def _no_subprocess():
+    with patch("subprocess.run", side_effect=_barred), \
+            patch("subprocess.Popen", side_effect=_barred), \
+            patch("os.system", side_effect=_barred):
+        yield
+
+
+def _bench_info_lines():
+    """The engine's own load INFO line both A/B sides say (what MB.engine_start_fingerprint reads)."""
+    return ["saguaro qfn: expert_slots=2443 batch_slots=2"]
+
+
+def _fake_session():
+    """One fake MB.run_session result: every field the orchestrators read off a session."""
+    return {"tokens": {"prompt 2K #1": [117, 250, 7]}, "engine_lines": _bench_info_lines(),
+            "answers": [{"produced": 256, "d_acc": 0, "d_off": 0}], "reused": False, "turns": [],
+            "phases": {"load": 1.0, "warm-up": 2.0, "decode": 3.0, "prompts": 4.0, "stop": 0.5}}
+
+
+def _fake_summary():
+    """One fake MB.summarize result: the shapes bench_text / record_line / compare_line read."""
+    return {"decode": (10.0, 9.0, 11.0), "prompt": {2048: (100.0, 90.0, 110.0)},
+            "answers": [{"produced": 256, "d_acc": 0, "d_off": 0}], "short": 0}
+
+
+def _qfn_cfg(root):
+    """A QFN config under `root` with its engine file and tokenizer present - the shape a plain --bench and a
+    --bench --compare both start from (the config's own --session-dir is what the throwaway copy redirects)."""
+    exe = root / "build-hip" / "qfn" / "saguaro-qfn"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_text("")
+    (root / "tokenizer").mkdir(parents=True, exist_ok=True)
+    (root / "tokenizer" / "vocab.json").write_text("{}")
+    return {"exe": str(exe), "backend": "cuda", "gpu": [0], "cwd": str(root), "tokenizer": str(root / "tokenizer"),
+            "args": ["--pack", str(root / "pack"), "--max-context", "65536",
+                     "--session-dir", str(root / "pack" / "var" / "sessions")],
+            "installer": {"family": "qfn"}}
+
+
+def _fake_tokenizer_module():
+    """sys.modules' strata_tokenizer for the harness: 20000 ids of "doc" - long enough for the real
+    MB.plan_prompts to cut its 2K / 8K slices - and a decode that answers."""
+    mod = types.ModuleType("strata_tokenizer")
+
+    class _Tok:
+        def encode(self, text, parse_special=False):
+            return list(range(20000))
+
+        def decode(self, ids):
+            return "answer"
+
+    mod.Tokenizer = type("Tokenizer", (), {"from_dir": staticmethod(lambda d: _Tok())})
+    return mod
+
+
+def _recording_builder(recorded):
+    """maya.bench_start_command's stand-in: the REAL one runs (it is pure argument / path building over the
+    config - the tests above run it as it is) and every call is recorded with the state of the session folder
+    its config's --session-dir points at, taken WHILE the run stands (the folders go with it).  serve.qfn_engine's
+    card-class cache is seeded ("other", what an unknown card answers) so the builder's drafting suggestion never
+    asks this box's cards."""
+    from serve import qfn_engine as QE
+    real = maya.bench_start_command
+
+    def builder(cfg, tok=None):
+        cmd, env = real(cfg, tok)
+        a = [str(x) for x in cfg.get("args") or []]
+        folder = Path(a[a.index("--session-dir") + 1]) if "--session-dir" in a[:-1] else None
+        state = ((folder.is_dir(), sorted(p.name for p in folder.iterdir()))
+                 if folder is not None and folder.is_dir() else None)
+        recorded.append((cfg, cmd, env, folder, state))
+        return cmd, env
+
+    return builder, QE
+
+
+def _run_real_bench_compare(root, other, rounds=2):
+    """Runs the REAL maya.bench_compare (saguaro.py's A/B orchestrator) over a temp this-build root and a temp
+    other-build root.  Faked: MB.other_root (the other checkout's git worktree + cmake build), MB.LearnedState,
+    MB.run_session (the engine session), MB.summarize, MB.commit_of (git), maya.installed_version and the SV
+    argument's child_env.  Barred: MB.start_command - the OTHER build's own builder, what the 11-30 mortar fault
+    ran - MB.machine_quiet and every real subprocess / os.system call.  Wrapped (real underneath):
+    maya.bench_start_command.  Returns (recorded, runs, run_session): recorded is one (cfg, cmd, env, folder,
+    folder_state) per session start, folder_state the (existed, names) the session folder showed at its start."""
+    recorded = []
+    builder, QE = _recording_builder(recorded)
+    cfg = _qfn_cfg(root)
+    cfg_file = root / "cfg.json"
+    cfg_file.write_text(json.dumps(cfg))
+    base = {"machine": "testbox", "gpus": "?", "driver": "?", "model": "qfn ?", "date": "2026-12-16"}
+    with _no_subprocess(), \
+            patch.object(maya, "ROOT", root), \
+            patch.object(QE, "_CARD_CLASS", ["other"]), \
+            patch.object(maya, "bench_start_command", builder), \
+            patch.object(maya, "installed_version", return_value="1.2.5"), \
+            patch.object(MB, "other_root", return_value=other), \
+            patch.object(MB, "start_command", side_effect=_barred), \
+            patch.object(MB, "machine_quiet", side_effect=_barred), \
+            patch.object(MB, "LearnedState", MagicMock()), \
+            patch.object(MB, "run_session", side_effect=lambda *a, **k: _fake_session()) as run_session, \
+            patch.object(MB, "summarize", side_effect=lambda rs, pr: _fake_summary()), \
+            patch.object(MB, "commit_of", return_value="deadcode1"):
+        lines, records, runs = maya.bench_compare(
+            cfg, cfg_file, "50582ac95", rounds,
+            lambda c, cmd, env, tag: (cmd, env, c.get("cwd") or str(root), root / f"saguaro-bench{tag}.log"),
+            [[1, 2]], {2048: [[3, 4]]}, [5], base, "9.9.9", 65536, [], "?", 1.0, 0.0,
+            types.SimpleNamespace(child_env=lambda c: {}), tok=None)
+    return recorded, runs, run_session
+
+
+def _run_real_plain_bench(root):
+    """Runs the REAL maya.bench (saguaro.py's --bench orchestrator) as a plain run (no --compare, no
+    --bench-parallel) over a temp root.  Faked: the health probe (urlopen answers OSError - no server running),
+    the tokenizer (sys.modules' strata_tokenizer), select_build_backend, S.gpus() (a fake card), the quiet check
+    (MB.wait_quiet - the card probe - answered "quiet"), the GPU locks (MB.take_locks / release_locks, and the
+    asked flags), MB.run_session, MB.summarize, MB.commit_of (git).  Barred: MB.machine_quiet, MB.start_command,
+    S.amd_gpus() / S.intel_gpus() (the backend is cuda) and every real subprocess / os.system call.  Wrapped
+    (real underneath): maya.bench_start_command.  Returns (recorded, ret)."""
+    recorded = []
+    builder, QE = _recording_builder(recorded)
+    cfg = _qfn_cfg(root)
+    cfg_file = root / "cfg.json"
+    cfg_file.write_text(json.dumps(cfg))
+    with _no_subprocess(), \
+            patch.object(maya, "ROOT", root), \
+            patch.object(maya, "select_build_backend"), \
+            patch("urllib.request.urlopen", side_effect=OSError("no server on the harness's port")), \
+            patch.dict(sys.modules, {"strata_tokenizer": _fake_tokenizer_module()}), \
+            patch.object(QE, "_CARD_CLASS", ["other"]), \
+            patch.object(maya.S, "gpus", return_value=[{"index": 0, "name": "Fake Card", "driver": "999.0"}]), \
+            patch.object(maya.S, "amd_gpus", side_effect=_barred), \
+            patch.object(maya.S, "intel_gpus", side_effect=_barred), \
+            patch.object(maya, "bench_start_command", builder), \
+            patch.object(MB, "machine_quiet", side_effect=_barred), \
+            patch.object(MB, "wait_quiet", return_value=[]), \
+            patch.object(MB, "take_locks", return_value=[]), \
+            patch.object(MB, "release_locks"), \
+            patch.object(MB, "lock_ok_asked", return_value=False), \
+            patch.object(MB, "anyway_asked", return_value=False), \
+            patch.object(MB, "start_command", side_effect=_barred), \
+            patch.object(MB, "run_session", side_effect=lambda *a, **k: _fake_session()), \
+            patch.object(MB, "summarize", side_effect=lambda rs, pr: _fake_summary()), \
+            patch.object(MB, "commit_of", return_value="deadcode1"):
+        ret = maya.bench(cfg_file, "9.9.9", parallel=False)
+    return recorded, ret
 
 
 class ExeForTarget(unittest.TestCase):
@@ -974,10 +1137,18 @@ class EngineStartMatchesServer(unittest.TestCase):
                     self.assertEqual(sorted(set(bench) - set(served)), [], f"{exe} images={images}")
 
     def test_bench_start_command_reads_the_servers_environment_function(self):
-        import inspect
-        src = inspect.getsource(MB.start_command)
-        self.assertIn("SV.engine_environment", src)
-        self.assertIn("SV.engine_args", src)
+        # (was an inspect.getsource pin over maya_bench.start_command; P1 item 7: it runs - the real
+        # start_command, whose subprocess imports THIS build's serve.server: its command and environment
+        # must be exactly what the server's own engine_args / engine_environment produce.)
+        import serve.server as SV
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as d:
+            cfg_file = Path(d) / "m.json"
+            c = {"exe": "maya-ds4", "gpu": [0], "args": []}
+            cfg_file.write_text(json.dumps(c))
+            cmd, env = MB.start_command(root, c, cfg_file)
+            self.assertEqual(cmd, [c["exe"], "--serve"] + SV.engine_args(c))
+            self.assertEqual(env, SV.engine_environment(c, cfg_file.resolve().with_name("vision-memory.json")))
 
 
 class CompareBuildDir(unittest.TestCase):
@@ -1102,10 +1273,30 @@ class OneCommandPerSide(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--batch") + 1], "2")                 # (... and it is the config's batch)
 
     def test_compare_uses_this_builds_builder_not_the_others(self):
-        import inspect
-        src = inspect.getsource(maya.bench_compare)
-        self.assertIn("bench_start_command(c, tok)", src)                         # (side_start: one builder, the
-        self.assertNotIn("MB.start_command(other", src)                           #  per-round conversation copy in c)
+        # (was an inspect.getsource pin over maya.bench_compare; P1 item 7: it runs - the real bench_compare,
+        # every build/start/probe call faked and every real subprocess barred: all four A/B sessions' commands
+        # come from THIS build's one builder - the other build's own MB.start_command is barred and never runs -
+        # both sides get the same command but for the mapped exe and the session's own folder, and each command
+        # carries that folder.)
+        with tempfile.TemporaryDirectory() as d:
+            root, other = Path(d) / "here", Path(d) / "there"
+            root.mkdir(), other.mkdir()
+            (other / "build-hip" / "qfn").mkdir(parents=True)
+            (other / "build-hip" / "qfn" / "saguaro-qfn").write_text("")
+            recorded, runs, run_session = _run_real_bench_compare(root, other, rounds=2)
+            this_exe = str(root / "build-hip" / "qfn" / "saguaro-qfn")
+            other_exe = str(other / "build-hip" / "qfn" / "saguaro-qfn")
+            self.assertEqual(sorted(cmd[0] for _cfg, cmd, _env, _f, _s in recorded),
+                             sorted([this_exe, this_exe, other_exe, other_exe]))   # (2 rounds x 2 sides, the mapped exe)
+            shaped = set()
+            for _cfg, cmd, _env, folder, _state in recorded:
+                rest = list(cmd[1:])                                              # (one builder: the same arguments
+                i = rest.index("--session-dir")                                   #  but for the exe and the session's
+                self.assertEqual(rest[i + 1], str(folder))                        #  own throwaway folder)
+                del rest[i:i + 2]
+                shaped.add(tuple(rest))
+            self.assertEqual(len(shaped), 1)
+            self.assertEqual(run_session.call_count, 4)                            # (one session per side per round)
 
     def test_fingerprint_reads_the_info_numbers(self):
         fp = MB.engine_start_fingerprint(["INFO engine=0 batch_slots=2 slot_cache=1",
@@ -1164,11 +1355,51 @@ class PlainBenchKeptConversations(unittest.TestCase):
             self.assertEqual(c["env"]["SAGUARO_DS4_SLOT_DIR"], str(Path(d) / MB.BENCH_CONV_DIR))
 
     def test_the_plain_bench_wires_it_and_removes_the_folder(self):
-        import inspect
-        src = inspect.getsource(maya.bench)
-        self.assertIn("MB.bench_session_conversations", src)               # (the session starts from the
-        self.assertIn("bench_start_command(bcfg", src)                     #  throwaway config, ...)
-        self.assertIn("shutil.rmtree(ROOT / MB.BENCH_CONV_DIR", src)       # (and the folder goes with the run)
+        # (was an inspect.getsource pin over maya.bench; P1 item 7: it runs - the real bench() as a plain run,
+        # every build/start/probe call faked and every real subprocess barred: the session's command comes from
+        # this build's one builder over the throwaway config - the folder exists and is empty while the run
+        # stands, and the command itself carries it - and the folder goes with the run.)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            recorded, ret = _run_real_plain_bench(root)
+            self.assertEqual(ret, 0)
+            self.assertEqual(len(recorded), 1)                        # (the one session)
+            _cfg, cmd, _env, folder, state = recorded[0]
+            self.assertEqual(folder, root / MB.BENCH_CONV_DIR)        # (the throwaway folder the session starts in)
+            self.assertEqual(state, (True, []))                       # (fresh and empty while the run stands)
+            self.assertEqual(cmd[cmd.index("--session-dir") + 1], str(folder))   # (the command carries it)
+            self.assertFalse(folder.exists())                         # (the folder goes with the run)
+            self.assertTrue((root / "saguaro-bench.txt").exists())    # (the run completed and wrote its report)
+            self.assertTrue((root / MB.RESULTS_FILE).exists())
+
+
+class CompareFreshSessions(unittest.TestCase):
+    """12-01 release sweep defect 1's guarantee for --compare, run: every session of an A/B starts with its OWN
+    fresh, empty throwaway conversation folder - the fixed bench prompts are never read back as the round before
+    kept, one side's slots never answer the other's - and the folders go with the run.  (Row 47's source-text pin
+    over maya.bench_compare - tools/test_maya_bench_compare.py's test_compare_gives_every_session_a_fresh_folder -
+    is deleted with this test in place; P1 item 7 runs what the pin's substrings stood in for.)"""
+
+    def test_every_compare_session_gets_its_own_fresh_folder_and_they_go_with_the_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, other = Path(d) / "here", Path(d) / "there"
+            root.mkdir(), other.mkdir()
+            (other / "build-hip" / "qfn").mkdir(parents=True)
+            (other / "build-hip" / "qfn" / "saguaro-qfn").write_text("")
+            recorded, runs, run_session = _run_real_bench_compare(root, other, rounds=2)
+            conv = root / ".bench-builds" / "conversations"
+            folders = [folder for _cfg, _cmd, _env, folder, _state in recorded]
+            self.assertEqual(len(recorded), 4)                                   # (2 rounds x 2 sides)
+            self.assertEqual(len(set(folders)), 4)                                # (its own per session: none shared, none reused)
+            self.assertEqual({folder.parent for folder in folders}, {conv})
+            self.assertEqual({folder.name for folder in folders},
+                             {"r1-this", "r1-other", "r2-this", "r2-other"})
+            self.assertTrue(all(state == (True, [])                               # (fresh and empty at every start)
+                                for _cfg, _cmd, _env, _folder, state in recorded))
+            self.assertFalse(conv.exists())                                       # (the folders go with the run)
+            self.assertEqual((len(runs["this"]), len(runs["other"])), (2, 2))
+            self.assertEqual(run_session.call_count, 4)                           # (no fixed per-side start: one
+            #  session per round per side, each from its own side_start - the pin's "no runs[side].append(MB.run_session(here")
 
 
 if __name__ == "__main__":

@@ -15,7 +15,6 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
-import saguaro as maya  # noqa: E402
 import maya_bench as MB  # noqa: E402
 
 
@@ -69,12 +68,10 @@ class KeptConversations(unittest.TestCase):
         self.assertEqual(cfg["args"], ["--session-dir", "/m/s"])          # (a deep copy: the bench's own cfg stays)
         self.assertEqual(cfg["env"]["SAGUARO_DS4_SLOT_DIR"], "/m/slots")
 
-    def test_compare_gives_every_session_a_fresh_folder(self):
-        import inspect
-        src = inspect.getsource(maya.bench_compare)
-        self.assertIn("MB.throwaway_conversations", src)
-        self.assertIn("shutil.rmtree(conv", src)                          # (the folders go with the run)
-        self.assertNotIn("runs[side].append(MB.run_session(here", src)    # (no fixed per-side start any more)
+    # (test_compare_gives_every_session_a_fresh_folder - a getsource pin over maya.bench_compare - is deleted
+    #  here: its behaviour test exists and runs in tools/test_bench.py (CompareFreshSessions), which drives the
+    #  real bench_compare over fakes - every session's own fresh folder, the folders gone with the run.
+    #  P1 item 3: deleted only because the behaviour test is there.)
 
 
 class OtherBuildCmake(unittest.TestCase):

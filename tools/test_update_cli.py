@@ -1112,12 +1112,84 @@ class ServerStaleWarning(unittest.TestCase):
         (self.tmp / "build-hip" / "MAYA-BUILD.json").write_text(json.dumps({"src": "gone"}), encoding="utf-8")
         self.assertIsNotNone(self.note(None, backend="hip"))         # (HIP's stamp lives in build-hip/)
 
-    def test_server_py_prints_it_under_a_supervisor_and_says_it_in_health(self):
-        src = (ROOT / "serve" / "server.py").read_text(encoding="utf-8")
-        self.assertIn("engine_stale_note", src)                      # (the one function the note comes from)
-        self.assertIn("svc.engine_stale = engine_stale_note(ROOT, cfg)", src)
-        self.assertIn("ENGINE STALE", src)                           # (the loud line, under a supervisor only)
-        self.assertIn('"engine_stale": svc.engine_stale', src)       # (/health carries it to the dashboard)
+    def test_the_started_server_prints_it_under_a_supervisor_and_says_it_in_health(self):
+        # (was a pin over serve/server.py's text - the four wiring strings; P1 item 7: it runs - the real server
+        #  starts (the mock engine, no GPU) over a stale build stamp under a supervisor (SAGUARO_SUPERVISOR):
+        #  its start log carries the loud ENGINE STALE line, and the loaded /health answers with the note -
+        #  the wiring from engine_stale_note(ROOT, cfg) into both, end to end.  The stamp fixture lives in
+        #  build/ (gitignored) and goes away with the test - this worktree builds nothing.)
+        import socket
+        import time
+        import urllib.error
+        import urllib.request
+        build = ROOT / "build"
+        stamp = build / "MAYA-BUILD.json"
+        made_dir = not build.is_dir()
+        had_stamp = stamp.is_file()
+        saved = stamp.read_text(encoding="utf-8") if had_stamp else None
+        stale = "0123456789abcdef"                       # (a stamp the folder's source is not at)
+        scratch = ROOT / "scratch"
+        scratch.mkdir(exist_ok=True)
+        proc = log = None
+        try:
+            build.mkdir(exist_ok=True)
+            stamp.write_text(json.dumps({"src": stale}), encoding="utf-8")
+            with tempfile.TemporaryDirectory(dir=scratch) as d:
+                cfg = Path(d) / "stale-cfg.json"
+                cfg.write_text(json.dumps({"exe": str(build / "saguaro-mock"), "backend": "cuda"}),
+                               encoding="utf-8")
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", 0))
+                    port = s.getsockname()[1]
+                env = dict(os.environ, SAGUARO_SUPERVISOR="llama-swap")
+                log = tempfile.NamedTemporaryFile(dir=scratch, prefix="stale-server-", suffix=".log", delete=False)
+                proc = subprocess.Popen([sys.executable, "-m", "serve.server", "--engine", "mock",
+                                         "--config", str(cfg), "--port", str(port)],
+                                        cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, env=env)
+                log.close()
+                base = f"http://127.0.0.1:{port}"
+                health = None
+                deadline = time.time() + 60.0
+                while time.time() < deadline:
+                    if proc.poll() is not None:
+                        raise RuntimeError("the mock server died: " + Path(log.name).read_text()[-2000:])
+                    try:
+                        with urllib.request.urlopen(base + "/health", timeout=2) as r:
+                            if r.status == 200:
+                                health = json.loads(r.read().decode("utf-8"))
+                                break
+                    except urllib.error.HTTPError as e:   # (503 while loading: the port answers, the model does not)
+                        if e.code != 503:
+                            raise
+                    except OSError:
+                        pass
+                    time.sleep(0.3)
+                self.assertIsNotNone(health, "the mock server never answered /health with 200")
+                said = Path(log.name).read_text(encoding="utf-8")
+                self.assertIn("ENGINE STALE", said, "the supervised start no longer prints the loud line")
+                self.assertIn(stale, said)
+                note = health.get("engine_stale")
+                self.assertIsNotNone(note, "/health no longer carries engine_stale")
+                self.assertIn(stale, note)                # (the build's stamp: the fixture's, not the folder's)
+                self.assertIn("--update", note)           # (the fix the note names)
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            if log is not None:
+                Path(log.name).unlink(missing_ok=True)
+            if had_stamp:
+                stamp.write_text(saved, encoding="utf-8")
+            elif stamp.is_file():
+                stamp.unlink(missing_ok=True)
+            if made_dir:
+                try:
+                    build.rmdir()
+                except OSError:
+                    pass
 
 
 if __name__ == "__main__":

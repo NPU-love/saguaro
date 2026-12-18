@@ -3,8 +3,8 @@ parser on fixed chromium logs (both formats it writes - the new 'CONSOLE:1', the
 and chromium's own WARNING lines, which are not console messages), the decision on fixed inputs (the shell, the
 loading screen, a console error on either, nothing drawn, the class names that sit INSIDE .start but are not it, and
 W2's view markers - a shell that drew without its page's own view is a FAIL, chat-head is not the chat view,
-mon__scroll is not the Monitor, and the PAGES table is pinned to the root classes serve/web really writes and to
-the hash routes serve/web/app.js routes them by), and the real check against a local
+mon__scroll is not the Monitor, and the PAGES table is pinned to the root classes serve/web's views really render
+and to the hash routes the real app.js route() lands them by), and the real check against a local
 `python -m serve.server --engine mock` on a free port, which loads the chat and the #models, #monitor and
 #settings pages - run only when this PC has a chromium (skipped otherwise, the tool's own SKIP case).
 
@@ -12,6 +12,8 @@ the hash routes serve/web/app.js routes them by), and the real check against a l
 """
 from __future__ import annotations
 
+import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,6 +56,69 @@ DOM_MODELS = '<!doctype html><html><body><div id="app"><div class="shell"><main 
              '<div class="mon__scroll"><div class="mdl__page mdl-add"></div></div></main></div></div></body></html>'
 DOM_SETTINGS = '<!doctype html><html><body><div id="app"><div class="shell"><main class="chat"></main>' \
                '<div class="dialog-scrim"><div class="dialog settings" role="dialog"></div></div></div></div></body></html>'
+
+# the Node harness for the page tests: the stubs the app's modules need off a browser (serve/test_dashboard.py's
+# PageLogic harness, plus getElementById/history and a window-listener collector - the app's route() is a
+# hashchange listener a test fires itself), and the body that renders each PAGES entry's view component with the
+# real preact and drives the real app.js route() over the PAGES addresses.  The markup and the routed state come
+# back as one JSON line; process.exit beats the post-commit effect timers, which belong to the live page (the
+# chromium RealPage test below), not to the first paint this test reads.
+NODE_PAGE_STUBS = """
+const noop = () => {};
+const el = new Proxy({}, {get: (t, k) => (k in t ? t[k] : k === "dataset" || k === "style" ? (t[k] = {})
+  : k === "classList" ? (t[k] = {add: noop, remove: noop, toggle: noop}) : noop)});
+Object.defineProperty(globalThis, "navigator", {value: {platform: "linux", userAgent: "node"}, configurable: true, writable: true});
+globalThis.matchMedia = () => ({matches: false, addEventListener: noop, addListener: noop});
+globalThis.localStorage = {getItem: () => null, setItem: noop, removeItem: noop};
+const docL = {};
+globalThis.document = {documentElement: el, body: el, head: el, hidden: true, activeElement: null,
+                       addEventListener: (k, f) => { (docL[k] = docL[k] || []).push(f); },
+                       removeEventListener: (k, f) => { const a = docL[k] || [], i = a.indexOf(f); if (i >= 0) a.splice(i, 1); },
+                       querySelector: () => null, createElement: () => el, getElementById: () => el,
+                       createElementNS: (ns, t) => el,
+                       createTextNode: (s) => ({nodeType: 3, nodeValue: s, data: s}),
+                       contains: () => false};
+globalThis.window = globalThis;
+const winL = {};                                                    // (the app's window listeners: a test fires them)
+globalThis.addEventListener = (k, f) => { (winL[k] = winL[k] || []).push(f); };
+globalThis.location = {href: "http://x/", hash: "", search: "", pathname: "/"};
+globalThis.history = {replaceState: noop};
+const web = process.argv[2];
+const {html, render} = await import(web + "/preact.js");
+const st = await import(web + "/state.js");
+"""
+
+NODE_BODY = """
+const pages = PAGES_JSON;
+const esc = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+const renderAll = (v) => { if (v == null || typeof v === "boolean") return "";
+  if (Array.isArray(v)) return v.map(renderAll).join("");
+  if (typeof v !== "object") return esc(v);
+  if (typeof v.type === "function") return renderAll(v.type(v.props));
+  const at = Object.entries(v.props).filter(([k, x]) => k !== "children" && !k.startsWith("on") && x != null && x !== false)
+    .map(([k, x]) => ` ${k}="${esc(x)}"`).join("");
+  return `<${v.type}${at}>${renderAll(v.props.children)}</${v.type}>`; };
+st.S.current = {id: 1, title: "", messages: [], system: "", thinking: null, thinkingFor: null};
+st.S.metrics = null;
+const pagesOut = {};
+for (const p of pages) {
+  const mod = await import(web + "/" + p.file);
+  const cap = () => { pagesOut[p.name] = renderAll(mod[p.comp]()); return null; };   // (hooks run inside)
+  render(html`<${cap}/>`, el);
+}
+const app = await import(web + "/app.js");
+const fire = () => { for (const f of (winL.hashchange || []).slice()) f(); };
+const routed = {};
+for (const p of pages) {
+  st.S.view = "monitor"; st.S.settings = null;      // (start on another view: every route has to move the app)
+  location.hash = p.frag;
+  fire();
+  routed[p.name] = [st.S.view, st.S.settings];
+}
+const {writeSync} = await import("node:fs");
+writeSync(1, JSON.stringify({pages: pagesOut, routed: routed}) + "\\n");
+process.exit(0);
+"""
 
 
 class Parser(unittest.TestCase):
@@ -144,27 +209,36 @@ class ViewMarker(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn("Settings view", reason)
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_pages_match_the_app(self):
-        # the page addresses and the markers the check asks for, against what serve/web writes today: a renamed
-        # root class or a changed hash route must trip here, not turn the check green over a page it no longer reads
-        want = {"chat": ("", "chat", "chat-view.js", 'class=${`chat'),
-                "Models": ("#models", "mdl", "models.js", 'class="mon mdl"'),
-                "Monitor": ("#monitor", "mon", "monitor.js", 'class="mon"'),
-                "Settings": ("#settings", "settings", "settings.js", 'class="dialog settings"')}
+        # (was a pin over serve/web/*.js's and app.js's text - the root-class markers and route()'s hash strings;
+        # P1 item 7: it runs - each PAGES entry's view component renders under Node (the real module, the real
+        # preact) and the check tool's own view_drawn says the page drew its view, and the real app.js route()
+        # is driven over the PAGES addresses: each one lands the app on the view the table says.  A renamed root
+        # class or a changed hash route trips here, not in a source grep - and the CI runners have no chromium to
+        # fail the real load on, which is what the chromium RealPage test below covers where a browser exists.)
+        want = {"chat": ("", "chat", "chat-view.js", "ChatPage", ["chat", None]),
+                "Models": ("#models", "mdl", "models.js", "ModelsPage", ["models", None]),
+                "Monitor": ("#monitor", "mon", "monitor.js", "MonitorPage", ["monitor", None]),
+                "Settings": ("#settings", "settings", "settings.js", "SettingsDialog", ["monitor", "general"])}
         self.assertEqual({n for n, _, _ in PC.PAGES}, set(want))
+        pages_js = json.dumps([{"name": n, "frag": want[n][0], "file": want[n][2], "comp": want[n][3]}
+                               for n, _, _ in PC.PAGES])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "t.mjs"
+            p.write_text(NODE_PAGE_STUBS + NODE_BODY.replace("PAGES_JSON", pages_js), encoding="utf-8")
+            r = subprocess.run(["node", str(p), (ROOT / "serve" / "web").resolve().as_uri()],
+                               capture_output=True, encoding="utf-8", timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        got = json.loads(r.stdout.strip().splitlines()[-1])
         for name, frag, view in PC.PAGES:
-            w_frag, w_view, file, marker = want[name]
+            w_frag, w_view, _file, _comp, want_routed = want[name]
             self.assertEqual((frag, view), (w_frag, w_view))
-            self.assertIn(marker, (ROOT / "serve" / "web" / file).read_text(encoding="utf-8"),
-                          f"serve/web/{file} no longer writes the {name} view's root class {view}")
-        # and the hash routes themselves: serve/web/app.js route() is where the PAGES addresses come from, so a
-        # renamed route trips here too - the CI runners have no chromium to fail the real load on
-        app = (ROOT / "serve" / "web" / "app.js").read_text(encoding="utf-8")
-        body = app[app.index("function route()"):]
-        body = body[:body.index("\n}") + 2]
-        for _name, frag, _view in PC.PAGES:
-            self.assertIn("!h" if not frag else f'h === "{frag[1:]}"', body,
-                          f"serve/web/app.js no longer routes the {frag or 'chat (no hash)'} page")
+            with self.subTest(page=name):
+                self.assertTrue(PC.view_drawn(got["pages"][name], view),
+                                f"serve/web/{_file}'s {name} view no longer draws its root class {view}")
+                self.assertEqual(got["routed"][name], want_routed,
+                                 f"serve/web/app.js no longer routes {frag or 'the chat (no hash)'} to {want_routed}")
 
 
 @unittest.skipUnless(PC.find_browser(), "no chromium on this PC (the tool's own SKIP case)")
