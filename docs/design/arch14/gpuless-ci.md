@@ -20,7 +20,7 @@ kernels/cpu,program}`, `serve/`, `tools/`).
 | `.github/workflows/tests.yml:111-128` (qfn-hip-compile) | builds `saguaro-qfn` + every test target for gfx1201 in the ROCm 7.1 image (`tools/qfn/build_hip.sh`, which passes `-DSAGUARO_BUILD_TESTS=ON`, `tools/qfn/build_hip.sh:17`); runs no test | no (compile only) | manual `workflow_dispatch` |
 | `.github/workflows/windows.yml:19-101` | builds `saguaro-qfn` + `saguaro-hy4` for sm_75 with `-DMAYA_BUILD_TESTS=OFF` (:77), runs both `--help` (:87-91), then the tools/ suite (:95-101, `continue-on-error`: "It has never run on Windows: it gates once a green run here proves it does", :92-94) | no | `windows-latest`, push to main/saguaro/dev |
 | `.github/workflows/macos.yml:18-119` (metal job) | builds `maya-metal` + its tests, runs the CPU ctest subset (:85-87: `metal_sampler_test`, `metal_model_test_cpu`); the GPU subset (:91-96, :109-116) only when the hosted runner happens to have an Apple7 Metal device | CPU part no; GPU part uses the hosted runner's GPU | `macos-latest`, every push + PR |
-| `.github/workflows/macos.yml:127-180` (qfn-metal job) | builds `engines/qfn/metal` (engine + every glob-built test program) and runs the one no-GPU unit test `arena_budget_test` directly (:178-180) | no | `macos-latest`, every push + PR |
+| `.github/workflows/macos.yml:127-179` (qfn-metal job) | builds `engines/qfn/metal` (engine + every glob-built test program); since MU-5 (1.4 P3 item 17) it runs no test directly - the folder's one no-GPU unit test (`arena_budget_test`) moved with the policy it tests to `runtime/mem/tests/mac_facts_test.cpp`, in the top-level ctest suite | no | `macos-latest`, every push + PR |
 | maintainers' boxes (no CI) | the engine parity tests on Tesla V100s before a merge (`CONTRIBUTING.md:58-61`); the HIP ctest run on an AMD card (`tools/qfn/build_hip.sh:7-8`); `tools/ci/check.sh` + `tools/ci/t1.py` (the T1 quick check on a GPU box); `tools/card_tests/` card checks; the release hardware round (`docs/TESTING.md`) | yes | maintainer hardware |
 
 No workflow ever configures the top-level project with `MAYA_BUILD_TESTS=ON` or runs its ctest, and no
@@ -151,7 +151,7 @@ Also in `engines/qfn`:
 | file:line | what | engines | GPU-free today? | suggested 1.4 handling |
 |---|---|---|---|---|
 | `cmake/metal_backend.cmake:130-156` (inside the `MAYA_ENABLE_METAL` build, which returns at `CMakeLists.txt:222-225`) | `metal_sampler_test:135` (CPU: sampler vs its reference), `metal_model_test_cpu:146` (GLM gates on ggml-cpu, `SAGUARO_METAL_CPU=1`), `metal_model_test:144`, `metal_model_test_evict:147`, `metal_model_window:152`, `metal_model_big_slice:154`, `metal_serve_test:140`, `metal_allocator_free_blocks:128`, big-fixture gen (`:158-`) | maya-metal | the two CPU ones yes — macos.yml runs exactly them (`.github/workflows/macos.yml:85-87`); the rest need the hosted runner's Metal device and run only when it reports Apple7 (`macos.yml:91-96`) | keep the CPU subset in CI; the rest is Mac-hardware territory |
-| `engines/qfn/metal/CMakeLists.txt:43-49` (glob) + `:69-70` | every `tests/*.cpp` is built; only `runtime_hello` is registered with ctest. `arena_budget_test` is the no-GPU unit test macos.yml runs directly (`macos.yml:175-180`); the other ~25 programs (`dense_mm_parity`, `expert_parity`, `fuse_parity`, `gdn_*`, `gemv_parity`, `gr*_parity`, `mma_parity`, `moe_mm_parity`, `pair_parity`, `prompt_*`, `qsa_*`, `route_parity`, `sample_parity`, `wrap_split_test`, …) run MSL through `mtl_rt` | saguaro-qfn (Metal) | `arena_budget_test` yes; the parity herd no (Metal GPU; "contributor-Mac territory", `macos.yml:175-177`) | manager/Mac |
+| `engines/qfn/metal/CMakeLists.txt:43-49` (glob) + `:69-70` | every `tests/*.cpp` is built; only `runtime_hello` is registered with ctest. The folder's one no-GPU unit test (`arena_budget_test`) moved with the policy it tests to `runtime/mem/tests/mac_facts_test.cpp` (MU-5, 1.4 P3 item 17 - the top-level ctest seat); the other ~25 programs (`dense_mm_parity`, `expert_parity`, `fuse_parity`, `gdn_*`, `gemv_parity`, `gr*_parity`, `mma_parity`, `moe_mm_parity`, `pair_parity`, `prompt_*`, `qsa_*`, `route_parity`, `sample_parity`, `wrap_split_test`, …) run MSL through `mtl_rt` | saguaro-qfn (Metal) | the moved `mac_facts_test` yes (top-level ctest, Linux); the parity herd no (Metal GPU; "contributor-Mac territory") | manager/Mac |
 | `src/ik2/metal/CMakeLists.txt:40-48` | `ik2_metal_kernels_test`, `ik2_metal_draft_test` — own macOS project (`cmake -S src/ik2/metal`), "both need a Metal GPU" (`:38-39`); no workflow builds it | saguaro-ik2-metal | no | Mac-hardware territory; 1.4 should decide whether a third standalone Metal project survives |
 
 ### 2.6 `src/*/*_test*` files and where they are wired
@@ -198,7 +198,8 @@ sources ARE wired — see 2.3.)
   `ds4_copy_cache_windows_test`, `pool_affinity_test`'s WIN32 variant); `engines/qfn`'s suite is
   Linux-only by design (`CMakeLists.txt:2574-2577`). `ds4_engram_reader_test`/`direct_file_async_test`
   are UNIX-only; the x86 intrinsics tests run on x86_64 Windows runners.
-- **macOS:** `macos.yml` as today (Metal CPU subset + `arena_budget_test` + the build-only jobs). A
+- **macOS:** `macos.yml` as today (Metal CPU subset + the build-only jobs; since MU-5 the qfn-metal job runs no test
+  directly - the arena-policy unit test moved to the top-level ctest suite). A
   plain CPU-only top-level ctest build on macOS is unproven (nothing exercises it); `engines/qfn`'s
   suite is Linux-only.
 
@@ -236,7 +237,8 @@ sources ARE wired — see 2.3.)
   parity (when configured). Runbook: `CONTRIBUTING.md:58-61` (V100s before merge).
 - `engines/qfn` GPU block (`:519-1653`, 131) + CUDA/HIP prefill (`:2278-2325`, `:2408-2425`) +
   `native_expert_parity_*` (`:2458-2513`). Runbook: `tools/qfn/build_hip.sh:7-8` (ctest on the HIP card).
-- Metal: everything in 2.5 beyond `metal_sampler_test`/`metal_model_test_cpu`/`arena_budget_test`.
+- Metal: everything in 2.5 beyond `metal_sampler_test`/`metal_model_test_cpu` (`arena_budget_test` is no longer
+  Metal-territory: it moved to `runtime/mem/tests/mac_facts_test.cpp`, the top-level ctest suite, by MU-5).
 - `dequant_bf16_test` (both projects) — needs the 38 GB model shards.
 - `tools/ci/` T1, `tools/card_tests/` checks, `tools/accuracy/` card half, nightly GPU runs, and the 18
   orphan `tests/` programs of 2.7.
