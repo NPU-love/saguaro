@@ -53,7 +53,7 @@
 #include <cstdint>
 #include <string>
 
-namespace saguaro::mem { class HostArena; }   // p3-host-arena: the process-wide HostArena (host_arena() below)
+namespace saguaro::mem { class HostArena; class PregrowWiring; }   // p3-host-arena: the process-wide HostArena (host_arena() below); p3-mem-thread-pregrow: the engine's PregrowWiring (pregrow_wiring() below)
 
 namespace strata::core {
 
@@ -481,6 +481,22 @@ bool qsa_slots_grow_fresh(const QsaState& st, int64_t cells);
 /// ahead of need (ensure_ahead's range shapes, run off the step by qsa_host_arena_ensure below), and the
 /// growth path skips the registration when is_backed says the arena already holds it.
 saguaro::mem::HostArena& host_arena();
+/// p3-mem-thread-pregrow (1.4 P3 item 7; ref/ARCH-saguaro.md 2.1's `mem` row + 2.3 + 5.6, ref/SPEC-saguaro.md
+/// PERF-9): the engine's ONE PregrowWiring - the `mem` worker thread's handler over host_arena()
+/// (runtime/mem's mem_worker.hpp + pregrow_wiring.hpp: one thread, a bounded job queue, completions posted
+/// back; a Job carries no stream, so the worker structurally cannot touch one).  qsa_host_arena_ensure's
+/// pieces tail posts the SAFE-shape (grain > 0) arena-ensure jobs through it - the worker runs
+/// HostArena::ensure_ahead off the step, under the arena's own mutex, while the step sub-allocates; a
+/// refused post (queue full, worker stopped) falls back to the inline ensure, today's behaviour exactly.
+/// The PREFIX shape (grain == 0) never posts: a cycle can MOVE the device aliases the kernels hold and
+/// needs the pool's gate with the device quiet, so it stays on the caller's thread (ARCH 2.3; the wiring's
+/// handler refuses a grain-0 range job as well, so a mis-posted PREFIX job can never race the kernels'
+/// aliases).  The VMM hook is null until the engine hands the wiring its maps: back/unback/remap jobs are
+/// then refused, not lost (the step's growth waits at the next compare, counted) - the wiring is
+/// arena-only until then, as pregrow_wiring.hpp's own contract says.  Built on first use and joined at
+/// exit (~PregrowWiring drains, then joins) - the host_arena() pattern; the serve loop is the only poster
+/// and the only drainer (qsa_host_arena_ensure's tail runs on it and drains its own backlog).
+saguaro::mem::PregrowWiring& pregrow_wiring();
 /// p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the arena's registration for one state's elastic
 /// host copy, OFF the step - keep the arena's adopted ranges registered up to the bytes the copy's next
 /// growth step needs (the plan's watermark), so qsa_host_grow's is_backed check finds the pages already

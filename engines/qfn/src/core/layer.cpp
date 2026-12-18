@@ -2,6 +2,7 @@
 // src/core/layer.cpp - the GDN layer, composed.  See the header for the operation order and its traps.
 #include "strata/core/mem_route.hpp"
 #include "saguaro/mem/host_arena.hpp"   // p3-host-arena: the elastic host K/V's pre-registered chunks (host_arena())
+#include "saguaro/mem/pregrow_wiring.hpp"   // p3-mem-thread-pregrow item 3: the mem worker's handler over the arena (pregrow_wiring())
 #include "strata/kernels/verify_kernels.hpp"
 #include "strata/core/capture_lock.hpp"
 #include "strata/core/route_window.hpp"
@@ -1301,6 +1302,21 @@ saguaro::mem::HostArena& host_arena() {
     }();
     return *arena;
 }
+
+// ---- p3-mem-thread-pregrow (1.4 P3 item 7) ----------------------------------------------------------------
+// The engine's ONE PregrowWiring: the `mem` worker thread over the process-wide arena (the plan: "HostArena's
+// ensure_ahead() and the VMM maps of growth move onto this thread").  qsa_host_arena_ensure's pieces tail posts
+// the safe-shape ensures through it; the PREFIX shape never posts (the handler refuses grain == 0 as well as the
+// builders documenting it: a cycle can move the device aliases and needs the pool's gate with the device quiet -
+// ARCH 2.3 - so it stays on the caller's thread).  The VMM hook is null until the engine hands the wiring its
+// maps: back/unback/remap jobs are then refused, not lost (the step's growth waits at the next compare, counted)
+// - the wiring is arena-only until then, as pregrow_wiring.hpp's own contract says.  A function-local static like
+// host_arena()'s: built on first use (every caller holds the pool's gate, which serialises construction), and
+// ~PregrowWiring drains and joins the worker at exit - after the serve loop has ended, so nothing posts again.
+saguaro::mem::PregrowWiring& pregrow_wiring() {
+    static saguaro::mem::PregrowWiring pw(host_arena(), {});   // null VMM hook: arena-only until the engine's maps land
+    return pw;
+}
 // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): the arena's registration for one state's elastic host
 // copy, OFF the step.  Keep the arena's adopted ranges registered up to the bytes the copy's next
 // growth step will need (the plan's watermark - the same arithmetic qsa_host_grow will run), so the
@@ -1401,11 +1417,25 @@ void qsa_host_arena_ensure(const QsaState& st, int64_t cells) {
     }
     // pieces mode: the coverage grows piece by piece (disjoint registrations; no standing alias
     // moves), so no gate and no sync - the arena's pieces join the pool's own from the front.
+    // p3-mem-thread-pregrow item 3: THIS is the safe shape, and it moves onto the mem worker's thread -
+    // the post; the worker runs HostArena::ensure_ahead under the arena's own mutex while the step
+    // sub-allocates.  A refused post (queue full, worker stopped) falls back to the inline ensure -
+    // today's behaviour exactly - so the step never waits and never loses the registration.  The serve
+    // loop is the only poster and the only drainer (MemWorker's rule), and this tail runs on it: the
+    // posted jobs' completions are informational here (the fallback is synchronous), and draining at
+    // the tail keeps the worker's completion queue from growing until the finisher's step-boundary
+    // drain (the glue's wiring) takes the consumption over.
+    saguaro::mem::PregrowWiring& pw = pregrow_wiring();
     for (size_t i = 0; i < p.per.size(); ++i) {
         const int64_t want = host_pieces(p, i, pages);
         if (want <= p.pinned[i]) continue;
-        (void) host_arena().ensure_ahead(p.base + p.off[i], (uint64_t) want * kHostPiece, kHostPiece);
+        if (!pw.post_arena_ensure_range(p.base + p.off[i], (uint64_t) want * kHostPiece, kHostPiece))
+            (void) host_arena().ensure_ahead(p.base + p.off[i], (uint64_t) want * kHostPiece, kHostPiece);
     }
+    saguaro::mem::Completion done[16];
+    const size_t cap = sizeof done / sizeof done[0];
+    while (pw.drain(done, cap) == cap) {
+    }   // a full batch: take the next until one comes up short (the backlog is bounded by what was posted)
 }
 // P125z2 Part 2: the launch sites' cheap backed check.  TRUE: a host write up to (exclusive) `end_cell` lands
 // inside what every array's registration covers now (or the copy is pinned whole: always covered).  FALSE: the
