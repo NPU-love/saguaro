@@ -116,6 +116,20 @@ class GateTest(unittest.TestCase):
         self.assertEqual(sum(1 for l in lines if l.startswith("  SKIP  ")), 4)
         for name in ("clean build", "config", "gpu claim", "clock lock"):
             self.assertTrue(any(l.startswith("  SKIP  ") and f"[{name}]" in l for l in lines), name)
+        # N6 (p3-force review): the skip list keeps the checks' normal order - with a health named,
+        # "forced engine" sits between config and gpu claim, not appended after the four
+        real = G.tree_stamp
+        G.tree_stamp = lambda: (_ for _ in ()).throw(RuntimeError("not a git repository"))
+        try:
+            checks, refusals, _, tree = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
+                                                    status_path=self.status, tree=None, health={})
+        finally:
+            G.tree_stamp = real
+        self.assertIsNone(tree)
+        self.assertEqual([n for n, _, _ in checks],
+                         ["tree stamp", "clean build", "config", "forced engine", "gpu claim", "clock lock"])
+        self.assertTrue(all(not ok for _, ok, _ in checks))
+        self.assertEqual([n for n, _ in refusals], ["tree stamp"])   # the skips are rows, not refusals
 
     # ---------------------------------------------------------------- refusal 1: clean build + stamp (PERF-8)
     def test_clean_marker_missing_refuses(self):

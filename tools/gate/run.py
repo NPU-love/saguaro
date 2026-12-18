@@ -327,11 +327,14 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
                 f"(build-stamp-1310's stamp replaces this when it merges)")
             # N6 (REVIEW-RESULT): the remaining checks are listed as skipped (not run - the build's stamp cannot
             # be compared without the tree), so --dry-run still prints every check, PLAN item 3's contract.
-            for name in ("clean build", "config", "gpu claim", "clock lock"):
-                checks.append((name, False, f"skipped: the tree stamp cannot be computed, so {name} does not run"))
+            # The skip list keeps the checks' normal order (N6, p3-force review): with a health named,
+            # "forced engine" sits between config and gpu claim here too, not appended after the four.
+            skipped = ["clean build", "config"]
             if health is not None:
-                checks.append(("forced engine", False,
-                               "skipped: the tree stamp cannot be computed, so forced engine does not run"))
+                skipped.append("forced engine")
+            skipped += ["gpu claim", "clock lock"]
+            for name in skipped:
+                checks.append((name, False, f"skipped: the tree stamp cannot be computed, so {name} does not run"))
             return checks, refusals, notes, None
     add("tree stamp", True, tree[:12])
     why = clean_build_refusal(cfg, build_dir, tree, engine)
