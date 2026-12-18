@@ -51,8 +51,11 @@ run rules keep everything in-tree, so the fixtures are built the way `tests/fixt
     `tools/hip/`).  The config name the setup writes is `saguaro-l-hip.json` (`glm_config_stem` +
     `BACKEND_SUFFIX`, via `config_names.locate`).  The migration changes NOTHING here and reports all 9
     keys: no GLM tuning row exists yet (`tuning/glm.toml`'s rows are empty as of today), the Turbo levers
-    have no home until P6 item 8's registry lands (`settings.turbo`, D-034), and the note itself is the
-    live button's undo record - rewriting it now would break `turbo_disable`.  The `since` timestamp and
+    have no home in the tuning table (P6 item 8's registry landed in this tree and scopes the button's
+    engine settings out - they are the model's start, not a per-request level - so the levers stay
+    homeless and kept), and the note itself is the live button's undo record - item 8's 1.4 declaration
+    (`settings.turbo {available, level}`, D-034) is written by the registry's own migration
+    (`migrate_turbo_config`) beside this one, and rewriting the note here would break `turbo_disable`.  The `since` timestamp and
     the pack folder's name are the fixture's own (the live note's exact text is not in the tree).
 
   * **paul-qwen4-2x512k** - RECONSTRUCTION of Paul's Qwen4 config (the plan's "Paul's 2x512K"): Tesla

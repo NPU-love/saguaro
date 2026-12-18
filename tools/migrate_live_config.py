@@ -36,11 +36,14 @@ ambiguous: kept and reported, never dropped (today none is - the 42 names of tun
 value each across all seven family files; the other six families' rows are empty as of today).
 
 The Turbo note (the 1.3.x page button's record - serve/models.py's turbo_enable writes the config's
-"turbo", turbo_on / turbo_info / turbo_disable read it) is kept and reported untouched: the 1.4 form is
-settings.turbo {available, level} (D-034: "mortar GLM Maya-L: drop 3"), but the registry that reads it is
-P6 item 8, not merged in this tree - removing or rewriting the note now would break the live button's undo
-and the engine still reads the lever env the note records.  The fixture tests/fixtures/live_configs/
-mortar-glm-turbo.json pins the keep-and-report.
+"turbo", turbo_on / turbo_info / turbo_disable read it) is kept and reported untouched.  The 1.4 form is
+settings.turbo {available, level} (D-034: "mortar GLM Maya-L: drop 3") - P6 item 8's registry IS in this
+tree now (tools/turbo_registry.py; the migration's KNOWN_SETTINGS below records the key), and --update
+writes the declaration with the registry's own migration (migrate_turbo_config) running beside this one;
+this migration never writes or rewrites it.  The note stays because it is the live button's undo record
+(turbo_disable reads it) and the engine still reads the lever env the note records - the note records the
+levers, not a drop count, and the level's derivation is the registry's.  The fixture
+tests/fixtures/live_configs/mortar-glm-turbo.json pins the keep-and-report.
 
 A dry run (the default) prints every key's fate and the JSON diff; --write rewrites each changed config,
 keeping the old copy as <config>.bak-<date>-pre-live-config (the migrate_qwen4_spec_min_p /
@@ -84,6 +87,19 @@ BAK_SUFFIX = "pre-live-config"          # <config>.bak-<date>-pre-live-config (t
 # the env key out.  A moved key's runtime reader is P3's; until then the schema is the record (and the
 # validator, tools/settings_schema.py, checks the block).
 SETTINGS_HOME: dict[str, str] = {}
+
+# The 1.4 config keys this migration KNOWS about beyond the env block's homes, as {settings key: what it
+# is}.  P6 item 8's Turbo declaration - settings.turbo {available, level} (D-034: "mortar GLM Maya-L:
+# drop 3") - landed in this tree with the Turbo registry (tools/turbo_registry.py): the stock update
+# writes the declaration with the registry's own migration (migrate_turbo_config) running beside this
+# one, and the registry's reads (available / level_of / resolve) are its runtime.  This migration never
+# writes or rewrites a known declaration: a config carrying one has had its Turbo migrated, and the 1.3.x
+# note beside it stays as the page button's undo record (serve/models.py's turbo_disable reads it).  The
+# table is the migration's record of the 1.4 form's keys - item 5's classification seeds SETTINGS_HOME,
+# not this, and a known key here is never dropped or moved on a guess.
+KNOWN_SETTINGS: dict[str, str] = {
+    "turbo": "settings.turbo {available, level} - item 8's declaration (D-034), read by tools/turbo_registry.py",
+}
 
 
 class Change(NamedTuple):
@@ -203,8 +219,9 @@ def migrate(cfg: dict, defaults: dict | None = None) -> tuple[dict, list]:
     """The config migrated to the 1.4 form, and every key's fate as [Change] in the config's own order.
     Pure - no file IO, nothing printed.  The returned config is a new dict when a key is dropped or moved
     (the original is untouched); the same dict when nothing changed.  A config without an "env" block has
-    nothing to migrate; the "turbo" note, when one is there, is reported kept (P6 item 8's registry is not
-    in this tree - the module docstring's Turbo paragraph)."""
+    nothing to migrate; the "turbo" note, when one is there, is reported kept (item 8's registry is in this
+    tree and writes settings.turbo with its own migration beside this one - the module docstring's Turbo
+    paragraph)."""
     defaults = tuning_defaults() if defaults is None else defaults
     changes: list[Change] = []
     env = cfg.get("env")
@@ -259,8 +276,10 @@ def migrate(cfg: dict, defaults: dict | None = None) -> tuple[dict, list]:
         changes.append(Change("keep", name, text, why))
     if isinstance(cfg.get("turbo"), dict):
         changes.append(Change("keep", "turbo", "",
-                              "the 1.3.x Turbo note: P6 item 8's registry (settings.turbo, D-034) is not in "
-                              "this tree - the note and its applied env stay, untouched"))
+                              "the 1.3.x Turbo note stays as the button's undo record (turbo_disable reads "
+                              "it) - item 8's registry is in this tree and writes settings.turbo "
+                              "{available, level} with its own migration beside this one; the note and its "
+                              "applied env stay, untouched"))
     if new is None:
         return cfg, changes
     return new, changes

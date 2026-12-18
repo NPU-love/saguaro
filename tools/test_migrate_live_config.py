@@ -11,7 +11,9 @@ configs"; ARCH 4's layer 4).
     stays, an unknown switch stays and is reported, a SETTINGS_HOME entry moves (the value coerced to its
     JSON shape, the settings block made, the env key out, the original config never touched - migrate is
     pure), a move into a non-table stays and is reported;
-  * the Turbo note: kept and reported untouched (P6 item 8's registry is not in this tree), and a
+  * the Turbo note: kept and reported untouched (item 8's registry is in this tree and writes
+    settings.turbo {available, level} with its own migration beside this one - the declaration passes
+    through this migration untouched, KNOWN_SETTINGS is the record of the 1.4 key), and a
     keep-only migration does not change the config (changed() False);
   * the real table over the real live config (ref/saguaro-qwen4-35b-a3b-ud-q4_k_xl.json, mangonel's):
     exactly one drop - SAGUARO_MMQ_DIRECT=1, the sm_75 row's own value - and 49 keeps;
@@ -194,6 +196,25 @@ class TheRules(unittest.TestCase):
         self.assertEqual(new["turbo"], note)
         self.assertFalse(MC.changed([changes[1]]))          # (a note alone changes nothing)
 
+    def test_a_migrated_turbo_declaration_passes_through_untouched(self):
+        # (P6 item 8 landed: the registry's own migration writes settings.turbo {available, level} beside
+        #  this one in --update - KNOWN_SETTINGS is the migration's record of the 1.4 key, a config
+        #  carrying the declaration migrates with it untouched, and the note stays as the undo record)
+        import settings_schema as SS
+        declaration = {"available": True, "level": {"drop": 3, "skip": "off"}}
+        note = {"since": "2026-12-14 10:00:00", "before": {}, "args": [], "env": {}, "parallel": None,
+                "applied": {"args": [], "env": {}}}
+        cfg = {"exe": "x", "env": {"SAGUARO_TUNE_ON": "1"},
+               "settings": {"turbo": declaration}, "turbo": note}
+        new, changes = MC.migrate(cfg, SYNTH)
+        self.assertEqual([c.action for c in changes], ["drop", "keep"])
+        self.assertEqual(new["settings"]["turbo"], declaration)           # (the declaration passes through)
+        self.assertEqual(new["turbo"], note)                               # (the undo record stands)
+        self.assertIn("item 8", changes[1].reason)
+        self.assertIn("turbo", MC.KNOWN_SETTINGS)
+        self.assertIn("settings.turbo", MC.KNOWN_SETTINGS["turbo"])
+        self.assertEqual(SS.validate_config(new, SS.load_schema()), [])    # (the 1.4 form validates)
+
     def test_a_config_without_an_env_block_has_nothing_to_do(self):
         cfg = {"exe": "x"}
         new, changes = MC.migrate(cfg, SYNTH)
@@ -249,7 +270,9 @@ FIXTURES = ROOT / "tests" / "fixtures" / "live_configs"
 FIXTURE_FATES = {
     "mangonel-qwen4-1m-x16": (1, 49),      # the real config: MMQ_DIRECT=1 is the sm_75 row's own value
     "mortar-qwen4-hip": (0, 9),            # base + GENERIC: no tuning row value among them
-    "mortar-glm-turbo": (0, 9),            # the HIP env + Turbo's 3 levers + the note: item 8's home is not here
+    "mortar-glm-turbo": (0, 9),            # the HIP env + Turbo's 3 levers + the note: the note stays as
+                                           # the button's undo record; item 8's declaration is written by
+                                           # the registry's own migration (KNOWN_SETTINGS records the key)
     "paul-qwen4-2x512k": (0, 11),          # base + GENERIC + PASCAL_ENV: the engine injects the sm_61 row
     "mac-qwen4-metal": (0, 3),             # the Metal keys: no arch-default row for Metal
 }
