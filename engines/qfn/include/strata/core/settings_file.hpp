@@ -14,11 +14,13 @@
 // server refuses.  The ONE exception: force_config is WITHDRAWN (Ken 12-17, p3-force UPDATE 1, D-041:
 // over-allocation is reported, never forced) - a config that still names it gets ONE warning on stderr
 // and is otherwise ignored (UPDATE 1 item 5); every other unknown key still stops.  The known keys are
-// config/settings.toml's top-level entries (p2a, kSettingsKeys): the five the struct maps are read into
-// it; ignore_machine_profile and turbo are recognised and
-// type-checked with their consumers landing later (CFG-6, DET-6), so a config the schema accepts never
-// stops here on a key the schema knows.  A test pins the set against the schema file
-// (serve/test_settings_load.py).
+// config/settings.toml's top-level entries (kSettingsKeys, the file's order) - since 1.4 P6 the COMPLETE
+// file's (PLAN-p6-settings-complete): the five the struct maps are read into it; ignore_machine_profile
+// and turbo are recognised and type-checked with their consumers landing later (CFG-6, DET-6); the rest
+// are the server's and the setup's knobs (host, port, sampling, ...) - the server and the setup turn
+// them, their shapes are the server's validation's before the spawn, and the engine recognises them and
+// leaves them to their consumers, so a config the schema accepts never stops here on a key the schema
+// knows.  A test pins the set against the schema file (serve/test_settings_load.py).
 //
 // The values are read and held; nothing consumes them yet - the P3 jobs after this one do (the plan at
 // load and its over-allocation report, the memory modes).  Header-only, pure file reading - no GPU (the
@@ -56,6 +58,16 @@ struct Settings {
 inline constexpr const char* kSettingsKeys[] = {
     "memory_mode", "oom_priority", "ram_cap_mib", "vram_cap_mib",
     "full_context_conversations", "ignore_machine_profile", "turbo",
+    // the complete file's (1.4 P6, PLAN-p6-settings-complete) - config/settings.toml's order: the
+    // server's and the setup's knobs, recognised here and left to their consumers (the engine reads
+    // none of them; the server validates every one before the spawn)
+    "max_context", "parallel", "gpus", "backend", "layer_split", "user_args", "drafter", "drafting",
+    "mtp", "vision", "session_saves", "idle_unload_s", "slot_save_path", "ram_budget_gib",
+    "vram_reserve_mib", "vram_elastic", "mmap_experts", "host", "port", "allow", "api_key",
+    "cors_origins", "open_browser", "tokenizer", "exit_on_fail", "mcp_servers", "mcp",
+    "model_management", "load_by_name", "pin_model", "fit_max_tokens", "loop_guard", "priority",
+    "priority_idle_s", "rank_ceiling", "turn_log", "sampling", "reasoning_effort", "thinking_budget",
+    "aliases", "live_prices",
 };
 
 inline bool settings_key_known(const std::string& key) {

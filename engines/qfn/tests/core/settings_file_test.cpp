@@ -71,11 +71,15 @@ int main() {
     dir = std::filesystem::temp_directory_path() / "strata_settings_file_test";
     std::filesystem::create_directories(dir);
 
-    // the known set: config/settings.toml's top-level entries and nothing else (a test in
-    // serve/test_settings_load.py pins the set against the schema file itself); force_config is NOT in
-    // it - the key is withdrawn (UPDATE 1, D-041), warned about and ignored, never known
+    // the known set: config/settings.toml's top-level entries and nothing else - since 1.4 P6 the
+    // COMPLETE file's (a test in serve/test_settings_load.py pins the set against the schema file
+    // itself): the engine's mapped and recognised keys, and the server's and the setup's knobs among
+    // them (host, port, sampling, ... - the engine recognises them and leaves them to their consumers);
+    // force_config is NOT in it - the key is withdrawn (UPDATE 1, D-041), warned about and ignored,
+    // never known
     for (const char* k : {"memory_mode", "oom_priority", "ram_cap_mib", "vram_cap_mib",
-                          "full_context_conversations", "ignore_machine_profile", "turbo"})
+                          "full_context_conversations", "ignore_machine_profile", "turbo",
+                          "host", "port", "sampling", "vision", "max_context"})
         CHECK(settings_key_known(k));
     CHECK(!settings_key_known("force_config"));
     CHECK(!settings_key_known("force"));
