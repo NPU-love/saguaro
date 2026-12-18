@@ -1313,6 +1313,12 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   # compiled give-way table's ids and recent_s from the top tree's include/ (the same crossing the table's
   # three runtime libraries make; Q19 pins every file that names the table directly)
   target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
+  # p3-pregrow-wiring: generate.cpp includes grow_path.hpp (p3-grow-path's glue), which reads the claim book's
+  # header (runtime/conv/include/saguaro/conv/claims.hpp) - the same crossing the runtime libraries' tests make
+  # (the root CMakeLists' saguaro_conv_claims); header-only, nothing to link (the glue is pure bookkeeping,
+  # ARCH 0's library rule).  runtime/mem/include (grow_path.hpp's mem_worker.hpp) is already on this tree's
+  # directory scope above.
+  target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/conv/include")
   target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec ${_strata_gpu_runtime_target})
   if(WIN32 AND SAGUARO_ENABLE_HIP)
     # 0.2.1.2: the ROCm math libraries live in <package>\rocm\bin, which is on PATH only when the launcher starts the engine; load them on first

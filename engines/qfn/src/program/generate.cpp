@@ -73,6 +73,8 @@ bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 #endif
 #include "overrides.hpp"   // PLAN-p3-conv-owned-kv item 2: SAGUARO_OVERRIDE's gates (CFG-2/CFG-3) - the one sanctioned read of the name
 #include "slot_binding.hpp"   // PLAN-p3-conv-owned-kv item 2: the K/V binding's verdict (PERF-7) + the binding=copy|remap override
+#include "grow_path.hpp"   // p3-pregrow-wiring: p3-grow-path's glue (GrowPath + the claim book + the broker) - the serve setup attaches the step's gate to the mem worker through it
+#include "saguaro/mem/pregrow_wiring.hpp"   // p3-pregrow-wiring: the engine's ONE PregrowWiring's full type (the gate attaches to its worker; the step boundary drains it)
 #include "strata/core/coupled_draft.hpp"
 #include "strata/core/expert_source.hpp"
 #include "strata/core/foresight_swap.hpp"
@@ -18835,6 +18837,42 @@ vs.d_skip_usage = gs.d_skip_usage;
             }
             return s;
         };
+        // ---- p3-pregrow-wiring (PLAN-p3-pregrow-wiring: p3-mem-thread-pregrow's landing, wired) ------------
+        // The engine's ONE PregrowWiring (layer.cpp's pregrow_wiring()) is built HERE, at serve setup - the
+        // wiring's first use moves from the first growth to serve start - when the arena feature is on
+        // (SAGUARO_KV_HOST_ARENA=1; host_arena_on() is the switch the handler has: OFF by default, and off
+        // means no thread, no drain, no bracket, no INFO line - today's behaviour byte for byte).  The step's
+        // gate (GrowPath's PregrowGate, p3-grow-path's glue) attaches to the wiring's worker here, so the
+        // growth check posts back jobs through it the moment p3-grow-path's live wiring lands (REVIEW-RESULT
+        // I2 - the glue's own remainder); until then the glue is inert bookkeeping: its gate compares and
+        // counts, and posts nothing (a null worker is the gate's documented pre-attachment state).  The step's
+        // host clock (ARCH 2.4's budget table: the drain, the boundary checks, the growth check, the pre-grow
+        // post) brackets slot_admit_fit's growth boundary below, and its info_facts ride an INFO line there
+        // (OBS-3/PERF-9: the server folds INFO facts into /metrics - serve/server.py, no server change).  The
+        // serve loop stays the only poster and the only drainer (MemWorker's rule): the drain runs at the same
+        // boundary the posts do.
+        const bool pregrow_wired = strata::core::host_arena_on();
+        saguaro::mem::StepHostClock pregrow_clock;
+        // The claim book + the broker + the glue beside the slots (grow_path.hpp's "one instance beside the
+        // slots").  Inert until p3-grow-path's live wiring lands: nothing calls admit()/grow() on it yet, and
+        // the Broker's free-bytes hook answers 0 (the Ledger's view is what the live wiring hands it -
+        // broker.hpp's own note).  The clamped figures keep the construction throw-free whatever the options
+        // (ClaimBook throws on pool_cells < 0, bytes_per_cell <= 0 or an unknown family; "qfn" is in the
+        // compiled table, include/saguaro/config/tuning_table_generated.hpp).
+        const int64_t pregrow_pool_cells = std::max<int64_t>(o.max_context, 1);
+        const int64_t pregrow_cell_bytes =
+                std::max<int64_t>((int64_t) (strata::core::qsa_kv_bytes_per_cell(g) *
+                                             (uint64_t) std::max<int64_t>(0, g.n_qsa_layers())), 1);
+        saguaro::conv::ClaimBook pregrow_claims(pregrow_pool_cells, pregrow_cell_bytes, "qfn");
+        saguaro::mem::Broker pregrow_broker([](saguaro::mem::Where, int) { return (uint64_t) 0; });
+        strata::program::GrowPath pregrow_glue(pregrow_claims, pregrow_broker);
+        if (pregrow_wired) {
+            // The wiring's first use: the mem worker's thread starts here and lives for the whole serve
+            // (~PregrowWiring drains and joins at exit, after the serve loop has ended), and the step's gate
+            // attaches to it.
+            saguaro::mem::PregrowWiring& pw = strata::core::pregrow_wiring();
+            pregrow_glue.pregrow().set_worker(&pw.worker());
+        }
         auto slot_admit_fit = [&](int b, int64_t upto, std::string& e, int keep = -1) -> bool {
             BatchStallPhase _stp(stall_watch, "admission's slot fit");   // PLAN-no-hard-stalls: phase marker
             if (!efit_on) return true;   // (P124e: elastic VRAM ring OR elastic host copies - the slots' memory follows
