@@ -2417,6 +2417,21 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(gpu_fake_test PRIVATE maya_gpu_fake maya_warnings)
   add_test(NAME gpu_fake_test COMMAND gpu_fake_test)
   set_tests_properties(gpu_fake_test PROPERTIES TIMEOUT 120)
+  # MU-4 (1.4 P3 item 16; DESIGN-metal-unify's MU-4 row, Ken 12-18): gpu::fake's unified-memory mode - the
+  # "as a Mac" device the L1 scenario tests run on Linux.  One pool shared by the device and the host
+  # allocations, capacity from the MetalFacts-style input (the planner's unified_capacity rule); the
+  # footprint cap enforced as a ceiling; over-allocation reported, never refused (D-041).  The test also
+  # runs the REAL Ledger over the fake's one pool - the mem:: backend (runtime/mem/src/backend_cuda.cpp,
+  # the one source of the CUDA/HIP/Metal builds, ARCH 14) compiled against the fake's compat shim, the
+  # metal_compat pattern - and the planner over the same facts (the UnifiedFacts mirror pinned field for
+  # field).  No GPU, no CUDA toolkit, no Metal code, no SAGUARO_* env knobs.
+  add_executable(gpu_fake_unified_test
+    tests/gpu_fake_unified_test.cpp runtime/mem/src/backend_cuda.cpp)
+  target_include_directories(gpu_fake_unified_test PRIVATE
+    src/gpu/fake/compat src/gpu/fake runtime/mem/include engines/qfn/include)
+  target_link_libraries(gpu_fake_unified_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME gpu_fake_unified_test COMMAND gpu_fake_unified_test)
+  set_tests_properties(gpu_fake_unified_test PROPERTIES TIMEOUT 120)
   # p3-step-overhead (1.4 P3 item 7; SPEC PERF-9, ref/ARCH-saguaro.md 2.2 + 2.4, ref/P3-BREAKDOWN.md):
   # the hot-path budget's CI micro-benchmark - the P3 per-step library calls (the claim/growth
   # comparison, the broker's anything-queued flag, the displacement check, the pre-grow watermark,
