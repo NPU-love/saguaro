@@ -181,7 +181,7 @@ MODEL_NAME = "glm-5.3-flash"
 SAMPLING, EFFORT = Q.MODEL_DEFAULTS["glm"]        # GLM's own sampling (its generation_config) and level (Max) -
 #                                                    the dashboard's and the API's defaults for requests that set none
 HF = "https://huggingface.co/{repo}/resolve/{revision}/{path}"
-# The models the installer can download: Project Maya's own quants, made from Z.ai's FP8 release (their model card
+# The models the installer can download: quants, made from Z.ai's FP8 release (their model card
 # has the measurements against it).
 # Another glm5-next GGUF can be used with --gguf-dir.  "folder": the files' folder in the repo ("" =
 # its top).  "file": the names on Hugging Face, with the quant label its file list groups (and adds up) them by -
@@ -632,7 +632,7 @@ DS4_MIN_CC = 61                                    # 1.2.8 (P3): Pascal on again
 # the OS page cache, from the SSD, so it runs whatever the memory; Volta or newer, and Pascal 6.1 since
 # 1.2.8 (P3).  The DSpark drafter and the vision
 # tower, which the GGUFs leave out, come from DeepSeek's own checkpoint (download_gguf.json's "drafter" and "vision").
-# Project Maya's own quants of it (download_gguf.json's "maya": Maya-S, the experts in 2-3 bits; Maya-M once published) are
+# quants of it (download_gguf.json's "maya": Maya-S, the experts in 2-3 bits; Maya-M once published) are
 # each one GGUF split with everything in it, the two Engram tables in Q6_K (made from DeepSeek's released weights).
 # Files of an earlier layout are used as they are when a folder holds them whole (ds4_earlier): v1.1.16's Maya-S (4
 # shards + unsloth's MXFP8 shard of the Engram tables in <...-GGUF>/Engram), unsloth's GGUFs before their re-shard.
@@ -845,7 +845,7 @@ def qfn_vision_exe(hip: bool) -> Path:
     own program (engines/qfn/tools/vision/CMakeLists.txt names it so)."""
     return QFN_VBUILD / "bin" / (("vision-qfn-hip" if hip else "vision-qfn") + (".exe" if WIN else ""))
 # Hy4-Flash (Tencent's Hy4-flash, a 512-expert MoE with an n-gram table) on its own engine, build/saguaro-hy4:
-# Project Maya's GGUF quants (tools/hy4/download.json - a size's trunk, the n-gram table every size shares and the
+# GGUF quants (tools/hy4/download.json - a size's trunk, the n-gram table every size shares and the
 # vision tower's mmproj), packed by tools/hy4/pack_gguf.py.  NVIDIA on Linux; measured on 4x Tesla T4 (hy4_fit.py)
 HY4 = Q.MODEL["hy4"]                               # "Hy4-Flash" (its id: the installer record, --model)
 HY4_SHOWN = Q.SHOWN["hy4"]
@@ -859,7 +859,7 @@ HY4_QUANTS = {k: Q.full_name("hy4", k) for f, k, _, _ in Q.QUANTS if f == "hy4"}
 HY4_DEFAULT_QUANT = "maya-s"                       # (the size measured on 4x T4)
 HY4_MODEL_NAME = "hy4-flash"
 # Inkling 2 Mini (thinkingmachines' Inkling-2-Mini, 26B, a looped MoE) on its own engine, build/saguaro-ik2 (upstream
-# Maya v1.1.74's): unsloth's UD-Q4_K_XL GGUF read in place (tools/ik2/download.json) with the model's own chat template;
+# (upstream v1.1.74)): unsloth's UD-Q4_K_XL GGUF read in place (tools/ik2/download.json) with the model's own chat template;
 # Linux, one or two NVIDIA cards from V100 / Tesla T4 on with 8 GB or more (the experts a card does not hold stay in
 # RAM: the offload path), or one AMD RDNA 3 / 3.5 / 4 GPU of 12 GB or more (the same: ik2_fit.py)
 IK2 = Q.MODEL["ik2"]                               # "Inkling-2-Mini"
@@ -874,7 +874,7 @@ IK2_MODEL_NAME = "inkling-2-mini"
 IK2_PROFILE = ROOT / "data" / "expert-profile-ik2mini.bin"   # (the offload path's starting VRAM tier: SAGUARO_IK2_WARM)
 # Ling-3.2-air (inclusionAI's Ling-3.2-air: 512 experts a layer, 8 a token) on its own engine, build/saguaro-ling
 # (build-hip/ on AMD, like every other family: select_build_backend re-reads LING_EXE for the backend) - upstream Maya
-# v1.1.84's: Project Maya's GGUF quants (tools/ling/download.json, a size's files pinned to the repo's
+# v1.1.84's: GGUF quants (tools/ling/download.json, a size's files pinned to the repo's
 # commit) read in place (--gguf, the file or its first shard); NVIDIA sm_61+ on Linux and Windows (L3: Pascal is second
 # class - the Tesla P40 / GTX 10 take the engine's FP32 / DP4A kernels, V100 / RTX 20 and newer, the Tesla T4 among
 # them, the tensor-core ones), one GPU or several (the layers split), or one AMD RDNA 3 / 3.5 / 4 GPU under Linux
@@ -8909,7 +8909,7 @@ def ds4_manifest(model: str = DS4) -> dict:
 
 
 def ds4_maya_published(quant: str) -> bool:
-    """Whether Project Maya's quant of DeepSeek has its files in download_gguf.json (they are listed once uploaded)."""
+    """Whether quant of DeepSeek has its files in download_gguf.json (they are listed once uploaded)."""
     q = ((read_json(DS4_GGUF_MANIFEST).get("maya") or {}).get("quants") or {}).get(DS4_QUANTS[quant]) or {}
     return bool(q.get("files"))
 
@@ -9569,7 +9569,7 @@ def ds4_abl_engram_step(a, d: Path, models: Path) -> Path | None:
 
 
 def ds4_shared_tables(quant: str, d: Path, models: Path, m: dict) -> dict | None:
-    """One copy of the Q6_K n-gram (Engram) tables for unsloth's UD-IQ3_S and Project Maya's quants, whichever is on the disk
+    """One copy of the Q6_K n-gram (Engram) tables for unsloth's UD-IQ3_S and quants, whichever is on the disk
     first (download_gguf.json: unsloth's table shard holds the same bytes as Saguaro's pair of shards, compared in full;
     "tables_as_maya").  Only when the other side's files are whole, by size AND sha256 (never assumed): a UD quant is
     then set up without its table shard (the Saguaro pair is read), a Saguaro quant without its pair (unsloth's shard is
@@ -10776,7 +10776,7 @@ def mm3_gguf_entry(quant: str) -> dict:
 
 
 def mm3_gguf_published(quant: str) -> bool:
-    """Whether Project Maya's quant has been uploaded: download_gguf.json names the commit and every file's sha256."""
+    """Whether quant has been uploaded: download_gguf.json names the commit and every file's sha256."""
     m = mm3_gguf_entry(quant)
     return bool(m["revision"]) and all(m["sha256"].values())
 
@@ -14351,7 +14351,7 @@ def ik2_vision_step(a, pc: dict, meta: dict, llama: Path, d: Path) -> dict | Non
     for n in m["files"]:
         f = d / n
         if file_incomplete(m, f):
-            # (before Maya's own repo the tower came as unsloth's mmproj-BF16.gguf - the same bytes: a copy of it on
+            # (before the repo the tower came as unsloth's mmproj-BF16.gguf - the same bytes: a copy of it on
             #  the disk whose size and sha256 match is kept under its name, not downloaded again)
             old = next((d / o for o in legacy if (d / o).is_file() and (d / o).stat().st_size == m["files"][n]
                         and sha256_checked(d / o, m["sha256"][n])), None)
@@ -15369,7 +15369,7 @@ def set_up_ling(a, prev: dict) -> Path | None:
 
 def ling_vision_model() -> dict | None:
     """The model's vision file as offer_download's form (tools/ling/download.json's "vision": the mmproj of
-    Ling-3.2-air's tower from Maya's own repo, by size and sha256), or None when the table names none."""
+    Ling-3.2-air's tower from the repo, by size and sha256), or None when the table names none."""
     man = read_json(LING_MANIFEST).get("vision") or {}
     if not man.get("files") or not man.get("repo") or not man.get("revision"):
         return None
