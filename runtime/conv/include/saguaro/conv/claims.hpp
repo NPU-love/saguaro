@@ -123,6 +123,30 @@ class ClaimBook {
     return GrowResult{GrowOutcome::kNeedsRoom, e.claim_cells, need * bytes_per_cell_};
   }
 
+  // Book a growth the give-way broker has just backed (the book-after-grant API, M1).  grow() answers
+  // kNeedsRoom WITHOUT moving the claim (its pool check is a prediction; the Broker is the authority on
+  // the bytes); when the Broker grants them, the claim grows by answer_reserve capped at max_context -
+  // exactly the step grow() would have booked had the pool shown room - so claim_of()/charged_cells()/
+  // free_cells() stay true and kAtMaxContext stays reachable.  Without this a conversation that hit
+  // kNeedsRoom never grew: its claim, charged_cells and free_cells went stale forever and the glue's
+  // kAtMaxContext became unreachable for it (the broker's free-bytes guard and the engine's own length
+  // verdict masked it at runtime, but the bookkeeping - and every other conversation's admission maths
+  // reading free_cells - was wrong).  The pool capacity was the Broker's call - it granted - so this
+  // does not re-check pool_cells.  Idempotent at max_context (books nothing); throws on an unadmitted
+  // conversation, like grow().
+  Cells book_grant(ConvId conv) {
+    const auto it = entries_.find(conv);
+    if (it == entries_.end()) {
+      throw std::logic_error("saguaro::conv::ClaimBook::book_grant: conversation not admitted");
+    }
+    Entry& e = it->second;
+    if (e.claim_cells >= e.max_context) return e.claim_cells;
+    const Cells target = std::min(e.max_context, e.claim_cells + reserve_);
+    charged_cells_ += target - e.claim_cells;
+    e.claim_cells = target;
+    return e.claim_cells;
+  }
+
   // Release on IDLE or PAUSED (SCHED-3: a conversation keeps its row from admission to IDLE or
   // PAUSED; the claim leaves with the row's owner): the claim's cells return to the pool in full.
   // Idempotent - releasing a conversation the book does not hold is a no-op.

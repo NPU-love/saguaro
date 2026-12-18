@@ -1,120 +1,218 @@
-VERDICT: MERGE-WITH-NITS
+VERDICT: FIX-FIRST
 
-# REVIEW-RESULT int-p3b - the P3 wave B integration onto int-p3a
+# REVIEW-RESULT p3-grow-path (re-review after the fix round) - admission and growth through ClaimBook + Broker; memory never ends an answer
 
-Scope: `git diff bcd95ddcbc54..HEAD` - 49 files, +6783/-382: the seven `--no-ff` merges in the plan's order
-(`c95cb61fd7`, `d51afe01be`, `47f4f0bdd7`, `d095696df0`, `b1065a54d9`, `70a4d2b17a`, `12d7c4893b`), the four
-integration fixes (`ff6e30ab4d`, `3d3a7b04c1`, `3fede9aaf0`, `07e6a49b67`) and REPORT-int-p3b.md (`aa1d1aff25`),
-reviewed against PLAN-int-p3b.md and REPORT-int-p3b.md. Each branch's own diff passed its own branch review; this
-review covers the integration itself - merge fidelity, the conflict resolutions, the four fixes, and the tree-level
-invariants the review brief names. No blocking findings, no major findings; the nits below are all disclosed by the
-report itself and none needs action on this tree.
+Scope: `git diff 90e6c055921b4fa4e485f9c1a789ec3f406d2f1b..HEAD` on `saguaro/q1-p3-grow-path` - 8 files, +1301/-122.
+Code: `engines/qfn/src/program/generate.cpp` (+50/-7, the slot-fit region: step 1 + N1), `engines/qfn/src/program/
+grow_path.hpp` (new, the glue + M1's book-after-grant), `engines/qfn/tests/core/grow_path_test.cpp` (new, the glue's
+CPU test + M1/N2's additions), `runtime/conv/include/saguaro/conv/claims.hpp` (+24, M1's `book_grant`), `CMakeLists.txt`
+(+15, the test seat). Docs: `REPORT-p3-grow-path.md`, `FIX-REPORT.md` (the fix round's record), this `REVIEW-RESULT.md`.
+Reviewed against PLAN-p3-grow-path.md and REPORT-p3-grow-path.md, **including the fix round that followed the prior
+review** (`aedddf33d0`): M1 `de94731668`, N1 `0f8b6d75a0`, N2 `d35c01770d`, N3 `fe2ed44f8b`, FIX-REPORT `5520717704`.
+Read-only: this file is the only thing written; no code, test or config edited; nothing else committed.
 
-## Findings (by severity)
+The verdict is FIX-FIRST on the binding conformance rule alone (REVIEW-BRIEF §"Plan conformance"; SPEC VER-6): the
+PLAN's numbered steps 2, 3 and 4 - the `generate.cpp` rewiring that runs admission and growth through ClaimBook +
+Broker - are required items the coder explicitly deferred (REPORT section 1's own table; FIX-REPORT F1 "NOT landed").
+A required item missing or deferred is FIX-FIRST whatever the reason given. The deferral reasons are honest and
+code-supported (REPORT section 5; FIX-REPORT F1: the rewiring cannot be compiled CPU-only in this environment and it
+rewrites the tested give paths that make Paul's 164K/180K reads land), and REPORT section 7 is a sound finisher plan -
+but the plan's core is not landed, so this cannot be a merge verdict. The manager's call: land the wiring here (it
+needs a GPU toolkit to verify) or re-scope the plan explicitly. The delivered work is sound: every fix in the round is
+correct (verified below, file:line), I found no new blocking or major code defect, and the plan's test module re-runs
+clean (37 checks). CB2 (the plan's exit) cannot run until the wiring lands.
 
-Blocking: none. Major: none.
+## The fix round - each prior finding verified
 
-- **N1 (plan wording vs the run brief, disclosed).** The plan says "REPORT-int-p3b.md untracked"; the run committed
-  it with `-f` (`aa1d1aff25`) because the run brief named it - the report's own open question 1, with the int-p3a
-  report tracked the same way. The manager decides; the knock-on is that `test_repo_tidy` lists one more file of
-  its own kind.
-- **N2 (the base's review record is out of the tree, disclosed).** REVIEW-RESULT.md (int-p3a's own review) was
-  dropped by `d51afe01be` and kept as a deletion by the five later merges - consistent with the house clause
-  (agent working files stay out of the tree); the record lives in git history. This file re-establishes the record
-  for wave B. The report's open question 2.
-- **N3 (the ratification copy is out of the tree, disclosed).** `PLAN-p3-conv-owned-kv.md` went out with the other
-  agent files because `test_repo_tidy` names `PLAN-*`; the MANAGER RATIFICATION the plan's conv-owned-kv clause
-  points at lives in the branch's history (`834ae6ce5c`) and its branch review. Whether the queue copy is tracked
-  somewhere is the manager's call - the report's open question 3.
-- **N4 (script artifacts, disclosed).** `MERGE-STATUS.md` and `.merge-rc` remain untracked working files, not
-  product - the report's open question 6.
-- **N5 (verification split, disclosed).** The suite runs (ctest 93/93, the 13 engine CPU tests, serve 2133, tools
-  3186, each failure accounted item by item in the report) are the coder's record; PLAN-int-p3b names no test
-  modules, so this review re-ran no test module. What this review re-ran itself is listed under Verification, all
-  CPU-only.
+- **M1 (the prior review's MEDIUM, latent in the unwired glue) - FIXED, correct (`de94731668`).** The prior finding:
+  `GrowPath::grow`'s `kNeedsRoom` path asked the broker and returned `kBacked` but never booked the grown claim, so
+  `charged_cells()`/`free_cells()` went stale forever and `kAtMaxContext` became unreachable for that conversation. The
+  fix lands the review's first option: `ClaimBook::book_grant` (runtime/conv/include/saguaro/conv/claims.hpp:137-148)
+  grows the claim by `answer_reserve` capped at `max_context` - exactly the step `grow()` would have booked - charging
+  `charged_cells_`; idempotent at max_context; throws on an unadmitted conversation like `grow()`. `GrowPath::grow` now
+  books on a granted outcome and only then (engines/qfn/src/program/grow_path.hpp:120-128: a `wait_vision`/`needs_pause`
+  books nothing, the claim stays put until the bytes are really there). Verified consistent end to end: the broker
+  returns `granted` only when it freed the full `need_bytes` (runtime/mem/include/saguaro/mem/broker.hpp:104-106,
+  `given >= missing`), and `book_grant` books the same increment `grow()` computed (`target - claim_cells`,
+  claims.hpp:116 vs :144) - no double-booking (`grow()` does not book on `kNeedsRoom`, claims.hpp:123, untouched), no
+  stale claim. `grow()` itself is unchanged, so claims_test's "a needs_room step does not move the claim" pin stands
+  (verified by reading; claims_test is not a plan-named module, so I did not re-run it). The prior review's gap - "the
+  glue test does not pin post-grant claim state" - is filled: `test_claim_growth_books_after_grant`
+  (grow_path_test.cpp:254-281) pins `claim_of` growing to max_context, `charged_cells` reflecting the booking, and
+  `kAtMaxContext` reachable on the next step. By design and documented (claims.hpp:126-136): `book_grant` does not
+  re-check `pool_cells`, so `charged_cells_` can exceed `pool_cells_` (`free_cells()` negative) - the broker is the
+  authority on the bytes; `pool_cells` itself is the live figure the plan leaves open (REPORT open question 2), which
+  the finisher must resolve. Not a defect; the dependency is recorded.
+- **N1 (the prior review's nit) - FIXED, correct (`0f8b6d75a0`).** The prior finding: `slot_grow_or_end`'s `q == 2`
+  early return (the pipeline-drain wait) held the slot without saying BWAIT, so the 10 s heartbeat carried it no
+  reason. The fix emits `BWAIT <slot> memory` there too, gated by `sl.bwait_mem` and cleared on grow / `slot_end`
+  exactly as the shortfall wait (generate.cpp:19008-19015 vs :19034-19037) - both holds of the function now say the
+  same line once per wait. The two `slot_fit(b, need, false, quiet, 0)` calls the edit does not touch are intact
+  (generate.cpp:19001, :19017), so the one source pin over the function (serve/test_paul_kv_giveway.py:267, "slot_grow_or_end
+  (x2)") still resolves. The reason word "memory" is apt (the arm is inside `qsa_host_pin_failed()` - RAM short, an idle
+  conversation would give once the pipeline drains). No lifecycle change (still `return 2`).
+- **N2 (the prior review's nit, test attribution) - FIXED, correct (`d35c01770d`).** The prior finding: REPORT section 4
+  credited the glue test with pinning "cost breaks ties inside a rank only," but its checks (rank-only order log,
+  `releases()` counts) could not tell cheap-before-dear apart. The fix makes the attribution true: `FakeEvictable` counts
+  the bytes it gave (`released_bytes`, additive - grow_path_test.cpp:67,76,84) and `test_cost_tiebreak_inside_rank` pins
+  the order by those bytes (cheap==100 && dear==50: grow_path_test.cpp:161-162). Verified meaningful: the broker takes
+  the cheapest cost first inside a rank (`stable_sort` by `cost_per_byte`, broker.hpp:229-232), and my fresh run's
+  `mem.give` log shows the rank-3 gives as bytes=100 then bytes=50 - cheap first. A strengthening; no check removed.
+- **N3 (the prior review's nit, report mechanics) - FIXED, with one residual mis-statement (`fe2ed44f8b`).** The prior
+  finding: REPORT sections 1/11 said REPORT-*.md is on the repo's info/exclude and was committed with `-f`. The fix
+  corrects both places: the report is a normal tracked file, not gitignored in this worktree (verified: `git check-ignore
+  REPORT-p3-grow-path.md` rc 1, `git ls-files` tracks it, `8279981fd8` added it normally). Residual (trivial): the
+  corrected header's parenthetical and the N3/FIX-REPORT commit messages still say "a linked worktree's effective
+  exclude lists FIX-REPORT.md" - but `git check-ignore -v FIX-REPORT.md` is rc 1 (not ignored) and `git ls-files` tracks
+  it, so that clause does not bear out in this tree either. It is a git-mechanics aside in a report parenthetical and
+  commit messages, not code, and does not touch the N3 target (REPORT-*.md's own status, now correct). Noted for
+  accuracy; no action needed.
 
-## Verification (this review - CPU-only, worktree-contained; stubs and logs under scratch/review-intp3b/)
+## Findings still open (by severity)
 
-- **Ancestry and order:** all seven branch tips are ancestors of HEAD; the first-parent merge order matches the
-  plan's order exactly (plan-at-load, evict-experts, evict-conversations, evict-ple-pagecache, host-arena,
-  setup-validity, conv-owned-kv).
-- **Merge-tree parity, all 7 merges (the report's central claim, independently reproduced):** for every merge, a
-  fresh `git merge-tree --write-tree` of the two parents compared against the merge commit's tree - the only
-  differences are the resolved conflict files and the dropped agent files, nothing else. The clean merges differ
-  only by the dropped agent files.
-- **Conflict resolutions read, both intents kept in each:** `engines/qfn/CMakeLists.txt` (strata = generate +
-  `evict_experts.cpp` + `evict_conversations.cpp`; both include-crossing comment blocks kept);
-  `engines/qfn/metal/CMakeLists.txt` (both include lines - plan-at-load's `src/engine` and the branch's
-  `../../include`); top-level `CMakeLists.txt` (both test seats, evict_experts_test first then host_arena_test);
-  `engines/qfn/src/program/generate.cpp` (both include sets kept; the `--plan` block first - its early
-  `return r.valid ? 0 : 1` untouched - then the SAGUARO_OVERRIDE start block, still after the settings-file read
-  and before the fd-1 swap, so a `--plan` run never reaches the start lines and a load keeps the branch's own
-  ordering).
-- **No conflict marker survives anywhere** (`git grep -E '^(<{7} |>{7} )'` rc 1).
-- **`serve/qfn_engine.py`: 0-line diff from the base** - the generated engine file is untouched, as the brief
-  requires (the generator route is absent from this tree by design).
-- **The generated/registered files, by the tools' own scans:** `serve/env_switches.py` +2 names vs the base
-  (`SAGUARO_METAL_KEEP_FREE_GB` from the branch's own regeneration `97be6ac70f`; `SAGUARO_KV_HOST_ARENA` from fix
-  2 - exactly the one name its message claims, re-checked); `config/env_reads_allow.txt` +3/-0 (the three new
-  reads, nothing removed); `tools/test_repeatable_switches.py` +3, all three inside the NEUTRAL set (lines 324,
-  361, 418 within the set opening at :97), no REVIEW entry invented. Re-run here: `tools/check_env_ban.py` rc 0,
-  `tools/gen_env_switch_table.py --check` rc 0, `tools/gen_tuning_table.py --check` rc 0, `tools/lint/raw_alloc.py`
-  rc 0.
-- **The three pin updates (`3fede9aaf0`) verified against the source, not the report:** the pinned strings exist
-  verbatim - `const int j = strata::program::idle_vram_pick(cc, keep, admit_slot, admit_give);` at
-  `engines/qfn/src/program/generate.cpp:24963` and `while (freeable() < need && *lo_ > floor)` at
-  `engines/qfn/src/program/evict_experts.cpp:129`. Each pin now guards the mechanism where the branch moved it; no
-  assertion was dropped or weakened (the diff is the call site, the comment and the one added source file).
-- **conv-owned-kv's arm CLOSED by construction, re-verified:** `ConvChunks` is referenced only by its own
-  `conv_chunks.cpp`/`.hpp` and its test; zero external `bind`/`unbind` callers; the `.bind(` hits in the tree are
-  the mtp draft-head bindings (generate.cpp :8307/:13134/:30401/:30798) and mm3's, unrelated to the K/V binding.
-  Item 2's mechanism-only delivery, per its PLAN's ratification, holds on the merged tree.
-- **The merged generate.cpp syntax-checked rc 0** (`g++ -std=c++20 -fsyntax-only -DSTRATA_VERSION -DCUDART_VERSION`
-  against a CPU stub `cuda_runtime.h` under `scratch/review-intp3b/stub`, `-Iengines/qfn/include -Isrc -Iinclude
-  -Iruntime/mem/include`): the two branches' include sets do not collide and both start blocks co-parse. (The
-  engine's real CUDA/HIP/Metal builds are the manager's - GPU.)
-- **Secrets / outside-repo paths, full diff scanned:** the only hits are the report's own environment lines (the
-  venv python - the documented exception); no keys, no outside paths in any code or test file.
-- **Agent working files:** the only tracked REPORT files are int-14b, int-p3a and int-p3b; no branch
-  REPORT/FIX-REPORT/PLAN file is in the tree (the merge-tree parity check shows each one dropped at its merge).
-- **Behaviour with the feature OFF:** the merge-tree parity above is the integration's guarantee - the merged tree
-  is the union of the branches' reviewed diffs plus the named resolutions and dropped files, and each branch's own
-  review carried its OFF-path byte-identity. The four fixes touch no runtime behaviour: two regenerate config/
-  tables by the tools' own `--write`/generator routes, one classifies three reads in a test's own list, and the
-  pin commit changes three test files only.
+Blocking:
 
-## Tests
+- **F1 (plan conformance - the FIX-FIRST driver; carried, NOT landed).** PLAN steps 2, 3 and 4 are missing (deferred by
+  the coder, REPORT sections 1 and 5; FIX-REPORT F1 "NOT landed"): step 2 - `slot_admit_fit` still carries the
+  expert-first `slot_fit(b, upto + 1, true, all_quiet, 0)` give (generate.cpp:18853), the drop loop (:18854-18884) and
+  the `ram_reclaim` loop (:18892-18896) instead of the broker's order (D-002/Q7); step 3 - no `ClaimBook::grow` at the
+  step boundaries, `slot_fit` keeps its give logic; step 4 - the claim-per-admission log line does not exist (the
+  broker's `mem.give` line per give is pre-existing from p3-broker-lib and unwired - confirmed live only in the glue
+  test's output). Verified directly: generate.cpp carries zero references to `ClaimBook`/`Broker`/`GrowPath` (grep -c
+  = 0) and does not include `grow_path.hpp` (only grow_path_test.cpp does), so the glue is unwired and has no runtime
+  effect. What landed is step 1 (`e08d7e9453`, +N1), the glue foundation + its test (`48007cdf32`, +M1/N2), and the
+  report (`8279981fd8`, +N3). Per the review brief and VER-6 this is FIX-FIRST whatever the reason given; the reasons
+  are recorded above and in REPORT section 5, and REPORT section 7 / FIX-REPORT are a concrete, sound plan for the
+  finisher. The manager decides: complete the wiring here, or re-scope. Q7's "say so in the report" is done (REPORT
+  section 10) and must be repeated by the finisher.
 
-PLAN-int-p3b names no test modules, so none was re-run here (the run instruction permits only plan-named ones).
-The coder's suite record stands as the run's verification: cmake configure rc 0, CPU build rc 0 (196 targets),
-ctest 93/93, the 13 engine CPU tests at every branch report's counts, the serve/tools suites with every failure
-accounted (the pre-existing set, the documented flakes green in isolation, the one fixed classification). The
-serve shutdown-timeout errors and the tools load flakes are listed not fixed, per the plan's own clause - the
-right call, the code under test carrying no wave B line.
+Major: none in the delivered code. (The prior review's M1 was the only major/medium; it is fixed and verified above.)
 
-## GPU work owed to the manager
+Low / nits:
 
-Carried by REPORT-int-p3b.md's list (the engine's CUDA + HIP gfx906 + Metal builds with the merged wiring - the
-stacked include crossings and the three-source strata target are only compiled there - then the per-branch card
-work and the integration serve suite on a card box). This review ran no GPU, no engine, no `nvidia-smi`.
+- **M2 (LOW, scope observation on step 1 - carried, still present, accurately recorded as NOT fixed).** Two paths
+  outside step 1's `slot_grow_or_end` scope still end a RUNNING answer `vram` for memory: the YaRN-move failure
+  (`slot_end(b, "vram", true)`, generate.cpp:19298, under SAGUARO_YARN_ELASTIC) and `end_slots_vram` when a window
+  finds no VRAM on its stage (`slot_end(b, "vram", false)`, generate.cpp:19973, lambda :19963, called :20241). FIX-REPORT
+  records M2 as NOT fixed and frames it as the manager's scope decision (the same class of untestable engine rewiring as
+  F1; outside the plan's step-1/Q13 scope, which names `slot_grow_or_end`). That framing is accurate - it is not a
+  plan-conformance miss (no numbered item names these paths) - but the plan's title "memory never ends an answer" is not
+  yet true engine-wide, and the Q13 503-after-output class can still occur through these two. For the manager, not this
+  job; a later P3 job should decide.
+- **N4 (LOW, log volume, step 1 - new).** The memory-shortfall wait logs "waits at N tokens" to stderr on EVERY settle
+  a slot stays short (generate.cpp:19041), ungated by `bwait_mem` - unlike the `BWAIT` protocol line the server reads,
+  which is correctly once-per-wait (:19034-19037). Step 1 turned the old once-only "ends at" log into a per-settle one,
+  so a slot that waits through many settles under sustained pressure accumulates stderr lines. This is diagnostic
+  stderr (not the protocol pipe; no line interleaving - each is a whole `fprintf` line), and the `BWAIT` the
+  server/heartbeat consumes is gated, so it is not blocking and is consistent with the codebase's verbose stderr style
+  (`kmem_note`, `slot_mem_note`); the manager may want to gate it or accept it. (The `q == 2` arm N1 touched has no
+  such stderr line - only the gated BWAIT.)
+- **N3-residual (NIT - see the fix-round section above).** The "exclude lists FIX-REPORT.md" clause in the corrected
+  report header and the N3/FIX-REPORT commit messages is contradicted by `git check-ignore -v` (rc 1). Trivial,
+  git-mechanics only, no action needed.
+
+## What I verified (CPU only, read-only review)
+
+* **The full diff, read line by line** (code files above), including the fix round. Step 1 + N1's correctness:
+  `BSlot::bwait_mem`'s lifecycle is sound - set once per wait (generate.cpp:19012 q==2, :19036 shortfall, both gated by
+  `if (!sl.bwait_mem)`), cleared when the wait is served (:19020, `r == 0`) and when the turn ends (`slot_end`,
+  :18971); a slot is re-activated only after it is inactive, and every ending goes through `slot_end` (:18945 "Every
+  ending of a slot"), and the admission failure paths reset the whole struct (`sl = BSlot{}`, e.g. :20548), so a stale
+  flag cannot leak into a new request (the prior review verified the four admission paths; N1 does not change the
+  flag's lifecycle). The single caller (pump, generate.cpp:20175) treats `return 2` as held exactly as the busy-card
+  wait. The `length` end for max_context alone is untouched (the verdict's own `sl.p + 2 > o.max_context`). M1's
+  `book_grant` is additive and consistent with `grow()`'s increment (verified above against broker.hpp's granted
+  semantics).
+* **The BWAIT line's other side exists and closes**: `BWAIT <slot> memory` matches the QE parser and its documented
+  reasons (serve/qfn_engine.py:712-717, `SLOT_LINES`/`PAUSE_LINES`; `_pause_line` :1918-1962 parses `BWAIT <slot>
+  <reason>`, records `pause_waiting`, feeds `last_pause`/the 10 s heartbeat, and de-dups on an unchanged reason at
+  :1957-1959 - consistent with the engine's once-per-wait gate), and QE clears `pause_waiting` on BT/BDONE/BRE/BRA
+  (serve/qfn_engine.py:1504, 1511-1522) - the wait's lifecycle is closed server-side. `serve/qfn_engine.py` and
+  `serve/server.py`: 0-line diff (verified) - the generated file was not touched, so the source+generator rule is not
+  engaged; the BWAIT side is p3-line-protocol's, already present.
+* **Behaviour with the feature OFF is unchanged**: there is no feature flag and none is needed - the glue is unwired
+  (generate.cpp has 0 ClaimBook/Broker/GrowPath references; `grow_path.hpp` is included only by its test), so it has
+  zero runtime effect. Step 1's changes fire only on the memory-shortfall path that used to END the slot (the intended
+  Q13/CTX-1 fix); the backed path (`if (backed) return 0`, :18998) and the busy-card wait (`if (r == 2) return 2`,
+  :19025) are byte-identical in behaviour (the only addition on the backed path is the harmless same-thread flag clear
+  at :19020). N1 adds a line only to the q==2 memory hold. No other behaviour changes.
+* **Locks / threads / stdout**: no new locks - the glue (grow_path.hpp) and `book_grant` (claims.hpp) are pure
+  bookkeeping; the BWAIT line (step 1 and N1's new emission) goes through `protocol_printf` -> `protocol_write`, a
+  plain lock-free `write(2)` per line (include/maya/platform/protocol_out.hpp:7-13, 88-124: "the writers are plain
+  write(2) calls and need no lock"); `bwait_mem` is touched only on the serve-loop thread (the single
+  `slot_grow_or_end` caller is the pump, :20175); the stderr log lines use `fprintf(stderr)` as before. No interleaving
+  hazard added.
+* **Tests really exercise the change; no test weakened**: the fix round only ADDED code - `ClaimBook::book_grant`
+  (additive, `grow()` untouched), `FakeEvictable::released_bytes` + a new tie-break check (grow_path_test.cpp:161-162),
+  and `test_claim_growth_books_after_grant` (grow_path_test.cpp:254-281). No test was changed from "answered" to
+  "refused/fails" and no assertion weakened (the brief's second FIX-FIRST driver does not apply). The one existing
+  source pin over the edited function (serve/test_paul_kv_giveway.py:267) still resolves (generate.cpp:19001, :19017,
+  both intact). No engine_lines host test covers the changed region: no `tools/` file anchors `slot_grow_or_end`/
+  `BWAIT`/`bwait_mem`, and `test_batch_admit_fallback.py` (engine_lines-based) anchors the admission classification +
+  the BADM printf (both present, grep -c 1 each), not the changed region - so the plan's "engine_lines host tests that
+  cover these lines" set is empty and none was run beyond `grow_path_test` (consistent with REPORT sections 4/6 and
+  FIX-REPORT). And no test pinned the old `ram`/`vram`/`length` end of `slot_grow_or_end` (the prior review's
+  independent search stands), so step 5's "update any test" clause is vacuously satisfied.
+* **The plan's test module, re-run one at a time (CPU only)**: `grow_path_test` - built fresh
+  `g++ -std=c++20 -Wall -Wextra -Werror` (rc 0, zero warnings), run rc 0: **"37 checks passed"** (31 at the prior
+  review, +5 M1's book-after-grant, +1 N2's byte pin), equal to FIX-REPORT's count. The run's
+  `mem.give{from_owner,bytes,for_conv,rank}` lines confirm one line per give, the table's rank order 1->3->5->7
+  whatever the registration order (plan step 4's broker half; MEM-7/D-002), and N2's rank-3 byte split (100 cheap then
+  50 dear). Logs under scratch/review-p3-grow-path/ (gitignored).
+* **generate.cpp syntax**: not re-compiled here (it is not a plan-named test module, and the repo has no CPU build of
+  it). The prior review's and the N1 commit's `g++ -fsyntax-only` over the gpu::fake stub stand: 81 errors, every one a
+  missing-CUDA-symbol stub gap or the STRATA_VERSION macro, none in the edited regions; N1's edit is inside the
+  already-checked region and reuses the existing `protocol_printf`. The full CUDA/HIP/Metal toolkit build is the
+  manager's (REPORT section 8).
+* **No secrets, no paths outside the repo**: the code diff carries no absolute path outside the worktree and no
+  credential; the only diff line matching a path/secret pattern is a report bullet ASSERTING the scan is clean. The
+  report's hostnames (mangonel, mortar, Paul, the Mac) are the manager's card hosts, house style. Temp files and build
+  logs are under scratch/ (gitignored, verified).
+* **GPU work owed to the manager** (REPORT section 8 + FIX-REPORT, carried per the brief): the engine's CUDA + HIP
+  gfx906 + Metal builds of generate.cpp with step 1 + N1 (and, when the wiring lands, steps 2-4); CB2 - GM on every
+  host (the BWAIT/heartbeat path end to end), G1 (normal load + short conversation - the happy path unchanged), and G3's
+  resume / lone-chat-after-a-neighbour / decode-during-a-65K-read arms with Q7's order-change numbers
+  (`saguaro_return_after_give_total`, resume TTFT) - all blocked on the wiring landing; the live Q13 proof (a
+  conversation that grows into a full card WAITS and is answered, never ended ram/vram/length with tokens out);
+  `pin_budget_test` and the GPU-toolkit ctest seats unchanged from the base. None run here; I ran no CUDA/HIP binary,
+  no engine, no nvidia-smi.
 
 ## Plan conformance
 
-| PLAN-int-p3b item | status |
-|---|---|
-| Base: int-p3a (`bcd95ddcbc`) | done - every merge sits on the int-p3a line; the base diff is the wave's union |
-| Merge the seven wave B branches, one `--no-ff` each, in the plan's order | done - `c95cb61fd7`, `d51afe01be`, `47f4f0bdd7`, `d095696df0`, `b1065a54d9`, `70a4d2b17a`, `12d7c4893b`; order and ancestry re-verified above |
-| On a conflict keep both intents | done - the three conflicted files' resolutions read and verified; the merge-tree parity check reproduces the report's claim for all 7 merges |
-| p3-conv-owned-kv delivers item 2's mechanism only (its PLAN's MANAGER RATIFICATION) | done - the start block registers and gates only; bind/unbind have zero callers outside the library and its test; the arm stays CLOSED (verified above) |
-| A check failing also on int-p3a is listed, not fixed | done - the report lists the pre-existing set item by item (the tools' 5+2, the serve shutdown flakes, the ZFS-mtime flake, repo_tidy's tracked-file flags); none of the four fixes changes a check's behaviour - generated files by their own routes, the classification list, and the three pins following the branches' reviewed rewirings |
-| REPORT-int-p3b.md untracked | done under the run brief's own override, disclosed (N1): the report exists, is committed with `-f` per the brief that named it, and the deviation is the report's open question 1 for the manager |
+PLAN-p3-grow-path.md's numbered items, each done (commit) or missing. The plan names no PLAN-UPDATE or RCA as binding;
+its references (ref/SPEC-saguaro.md CTX-1/CTX-2/MEM-5/MEM-6/MEM-7/SCHED-3, ref/ARCH-saguaro.md 2.2/5.3/5.4,
+ref/DECISIONS.md D-001/D-002, ref/P3-BREAKDOWN.md Q7/Q13, the six branch REPORTs) are checked against below. (The
+plan's "arch-next/" paths are stale - the documents live under ref/ in this worktree, verified present.)
 
-Rules checked: VER-6 (this review's own conformance - the table above and this line); the merged branches' runtime rule ids (CTX-3a, MEM-1, MEM-6, MEM-7, MEM-11, PERF-7, PERF-9, CFG-2, CFG-3, SCHED-3, LIFE-I1, LIFE-I2, ARCH 2.4/5.5/5.6) are carried by their own branch reviews, which this integration takes as reviewed - the merge adds no runtime behaviour beyond the named resolutions and the four fixes; ref/SPEC-saguaro.md and plans/arch-next are absent from this worktree, so VER-6 is read against the tool's own text and the branch reviews' records.
+| # | item | state |
+|---|------|-------|
+| 1 | FIRST COMMIT (Q13, live CTX-1): `slot_grow_or_end` never ends a decoding slot `ram`/`vram`/`length` for memory - emits `BWAIT <slot> memory` (protocol writer) and retries at the next settle; `length` stays for max_context alone (CTX-2) | done - `e08d7e9453`, strengthened by N1 `0f8b6d75a0` (the q==2 hold says BWAIT too). Verified above: the BWAIT emission (generate.cpp:19034-19037, :19008-19015), the flag lifecycle, the untouched max_context verdicts; the Q13 503-after-output route through `slot_grow_or_end` is closed (M2 records two routes it is not) |
+| 2 | Admission: `slot_admit_fit` via `ClaimBook::admit` -> `Broker::grow` for the claim's bytes per card and host; the broker walks free -> ranks 1..7; the drop loop + the expert-first `slot_fit(..., 0)` give replaced by the broker's order (D-002; Q7: say so in the report); `needs_pause` -> BWAIT and retry; `wait_vision` -> BWAIT vision | missing (deferred) - only the glue library landed (`48007cdf32`: GrowPath::admit + the decision mapping + its test); `slot_admit_fit` is untouched - the expert-first give (generate.cpp:18853), the drop loop (:18854-18884) and the ram_reclaim loop (:18892-18896) are still there, and no broker call runs in the engine (F1). Q7's "say so in the report" is done (REPORT section 10) and must be repeated by the finisher |
+| 3 | Growth: `ClaimBook::grow` at each step boundary; inside the claim nothing waits; beyond it the same broker call; `slot_fit` keeps only the backing call the broker's releases feed | missing (deferred) - the glue's `grow()` exists (grow_path.hpp:115-130, + M1's book-after-grant) but is unwired; `slot_fit` and the engine's growth path are unchanged and keep their give logic (F1). M1 (now fixed) was the design gap the finisher resolves while doing this |
+| 4 | Log: one `mem.give` line per give (broker), the claim per admission; no Monitor change | missing (deferred) - the broker's `mem.give` line per give exists (pre-existing, p3-broker-lib; confirmed live only in the glue test's output) but is not wired into the engine, and the claim-per-admission line does not exist (REPORT section 1; FIX-REPORT §7 item 6). The no-Monitor-change half is kept (OBS-1: no Monitor/web file in the diff) |
+| 5 | Tests: a CPU test of the glue with fake evictables (order, wait instead of end, claim growth); update any test that pinned an `ram`/`vram` end of a running answer to pin the wait instead (CTX-1/D-001, a strengthening); run ONLY those + the tools/engine_lines.py host tests that cover these lines | done - `48007cdf32`, strengthened by M1 `de94731668` (book-after-grant) + N2 `d35c01770d` (cost tie-break pinned by bytes): `grow_path_test` (37 checks, re-run rc 0 above) pins order (ranks 1..7 whatever the registration order and costs), wait-instead-of-end (kWaitMemory/kWaitVision, the only end kAtMaxContext), claim growth (inside the claim the broker is not asked; beyond it the broker is asked and the grant is booked; at max the `length` end). The "update any test" clause is vacuously satisfied - no test pinned the old end (verified). The run clause is kept: I ran only the plan's module, one at a time, and verified no engine_lines host test covers the changed lines |
+| 6 | REPORT-p3-grow-path.md with "Rules checked" + the CB2 steps (GM on every host; G1; G3 incl. resume and lone chat after a neighbour, decode during a 65K read) | done - `8279981fd8` (+N3 `fe2ed44f8b`): the report carries a Rules-checked section (section 10) and the CB2 steps listed for the manager (section 8). The CB2 steps are GPU work the manager owes once the wiring lands - they cannot run on this tree because steps 2-4 are missing (F1); the report's own rows say so |
 
-## Run compliance
+Conformance summary: items 1, 5, 6 done; items 2, 3, 4 missing (deferred by the coder, with reasons and a finisher's
+plan on record - REPORT section 5/7, FIX-REPORT F1) - hence FIX-FIRST (VER-6: a required item missing or deferred makes
+the verdict FIX-FIRST, never MERGE / MERGE-WITH-NITS). No test was changed from answered to refused and no assertion
+weakened (the fix round only added code), so that FIX-FIRST clause does not additionally apply; the manager takes this
+forward on the missing-items rule alone.
 
-REVIEW-RESULT.md the only file written and committed (named-path add, never `git add -A`); `MERGE-STATUS.md`,
-`.merge-rc` and everything else left exactly as found. No code edited, no engine touched, no GPU, no
-`nvidia-smi`; relative paths only, nothing outside the worktree; every stub and log under `scratch/`; no test
-module run (none plan-named); no sub-agents; no questions asked; no `cd`, no `cd ..`, no `git stash`, no
-`pkill -f`/`pgrep -f`; no Co-Authored-By / Claude-Session / Assisted-by lines.
+Rules checked: CTX-1, CTX-2, MEM-5, MEM-6, MEM-7, SCHED-3, OBS-1, VER-6 (ref/SPEC-saguaro.md); D-001, D-002
+(ref/DECISIONS.md); Q7, Q13 (ref/P3-BREAKDOWN.md) - the review checked the diff against each: CTX-1/Q13 (step 1's wait
+closes the named route through `slot_grow_or_end`; M2 records the two routes it does not), CTX-2 (the max_context
+verdicts untouched), MEM-5 (the glue maps wait_vision to kWaitVision), MEM-6 (the claim maths and the inside-the-claim
+no-wait pinned by the test; M1 keeps the booked claim true after a broker grant), MEM-7/D-002 (the table's order walked,
+the rank read from config, one log line per give, the cost tie-break inside a rank now pinned by bytes), SCHED-3 (the
+glue's admit never refuses), OBS-1 (no Monitor/web change), VER-6 (this table + the rules line).
+
+## Run-brief conformance
+
+Read-only review: REVIEW-RESULT.md is the only file written; no code, test or config edited; the prior review record it
+replaces lives in git history at `aedddf33d0`. Committed with a named-path add (never `git add -A`); no Co-Authored-By /
+Claude-Session / Assisted-by lines. CPU only: no GPU, no CUDA/HIP test binary, no engine started, no nvidia-smi; the GPU
+work owed to the manager is listed above (carried from REPORT section 8 + FIX-REPORT). Stayed inside the worktree,
+relative paths only; no cd / cd .., no git stash; all build/log artifacts under scratch/review-p3-grow-path/
+(gitignored, verified). Ran only the plan's test module (`grow_path_test`), one at a time. No sub-agents; no questions
+asked.

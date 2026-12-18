@@ -17093,6 +17093,15 @@ vs.d_skip_usage = gs.d_skip_usage;
         // ---- --batch: the slots of the batch windows
         struct BSlot {
             bool active = false, stop = false;
+            // p3-grow-path (Q13 / CTX-1, the live bug its first commit fixes): the slot's next window would need
+            // memory the pool cannot back right now, so it WAITS - `BWAIT <slot> memory` said ONCE on the protocol
+            // lines (the server's heartbeat carries the reason; serve/qfn_engine.py's _pause_line records it and the
+            // pump routes it to the request) - instead of ending `ram`/`vram`/`length` (a running answer is never
+            // ended for memory; `length` stays for max_context alone, CTX-2).  The caller holds the slot (slot_grow_or_end
+            // returns 2, the busy card's own wait) and retries at the next settle.  The flag keeps the line from
+            // flooding the pipe while the slot is held and retried every settle; it clears when the slot grows (the
+            // wait is served) and when its turn ends (slot_end).  The pause that ends the wait for good is p3-pause-engine's.
+            bool bwait_mem = false;
             int32_t x = 0;                 ///< the token the next window feeds (not yet in the slot's state)
             std::array<int32_t, strata::kernels::kVerifyMaxT> draft{}; ///< the slot's next MTP proposal
             bool draft_ready = false;
@@ -18927,9 +18936,11 @@ vs.d_skip_usage = gs.d_skip_usage;
             kmem_note();
             return true;
         };
-        // a decoding slot whose next window would need memory the budget does not have ends there (`length`); its state
-        // is whole (no window of it is in flight), so it stays a cache
-        // 0: backed; 2: wait for a busy card (the caller tries again later); 1: it ended
+        // a decoding slot whose next window would need memory the budget does not have WAITS there (p3-grow-path
+        // step 1, Q13 / CTX-1): it says `BWAIT <slot> memory` once and the caller holds it, retrying at the next
+        // settle - a running answer is never ended `ram`/`vram`/`length` for memory (`length` stays for max_context
+        // alone, CTX-2).  Its state is whole (no window of it is in flight).
+        // 0: backed; 2: wait - a busy card, or memory the give-way has not freed yet (the caller tries again later)
         bool ram_short = false;   // a slot waits for RAM an idle conversation can give once nothing is in flight
         // Every ending of a slot: its state, and the line its request is waiting for.  A slot still reading its prompt
         // (the lane) is waited for on the control lines (DONE + BADM) or at its admission (BRA), never at a BDONE.
@@ -18957,6 +18968,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 bdone_say(b, fin, ms);
             }
             sl.active = sl.lane = sl.lane_ctl = sl.lane_tail = false;
+            sl.bwait_mem = false;   // (p3-grow-path: the slot's turn ends, so any memory wait with it - QE clears the slot's BWAIT on its BDONE too)
             sl.lane_ids.clear();
             // a picture slot stays a cache too (its saves carry `imgs`; the reuse paths still refuse it by tokens alone)
             sl.cached = keep && o.prompt_cache > 0 && !sl.tainted;
@@ -18989,26 +19001,48 @@ vs.d_skip_usage = gs.d_skip_usage;
             int r = slot_fit(b, need, false, quiet, 0);
             while (r == 1 && strata::core::qsa_host_pin_failed() && ram_reclaim) {   // RAM: idle conversations give theirs
                 const int q = ram_reclaim(b, false);
-                if (q == 2) { ram_short = true; return 2; }   // (no group starts until the pipeline drains)
+                // N1 (REVIEW-RESULT): this early return is a WAIT too - the pipeline must drain before a group
+                // starts - but it said no protocol line, so the server's 10 s heartbeat carried it no reason.
+                // Say BWAIT memory once, gated by bwait_mem and cleared on grow / slot_end exactly as step 1's
+                // shortfall wait below is, so every hold of this function carries the reason it is held.
+                if (q == 2) {
+                    ram_short = true;
+                    if (!sl.bwait_mem) {
+                        strata::platform::protocol_printf("BWAIT %d memory\n", b);
+                        sl.bwait_mem = true;
+                    }
+                    return 2;   // (no group starts until the pipeline drains)
+                }
                 if (q == 1) break;
                 r = slot_fit(b, need, false, quiet, 0);
             }
             if (r == 0) {
+                sl.bwait_mem = false;   // (the wait is served: the slot grew; a later shortfall says BWAIT again)
                 std::fprintf(stderr, "saguaro batch: elastic slot %d grows at %lld cells: %s\n", b, (long long) need,
                              slot_mem_note(b).c_str());
                 return 0;
             }
             if (r == 2) return 2;
             strata::core::device_fatal_if_sticky("elastic slot grow");   // P125z: not a refusal if the context is dead
+            // p3-grow-path step 1 (Q13, the live CTX-1 bug): a memory shortfall NEVER ends a running answer.  The
+            // slot WAITS - one `BWAIT <slot> memory` on the protocol lines (said once per wait: a held slot is
+            // retried every settle, and the line must not flood the pipe) - and the caller holds it (return 2, the
+            // busy card's own wait) and retries at the next settle, while the give-way that would free the bytes
+            // runs through the Broker (step 2's slot_admit_fit / the settle's broker call).  `length` stays for
+            // max_context alone (CTX-2: the verdict's own end, pm_verdict / fl_verdict) - never for memory.  The
+            // pause that ends the wait for good (a lower-rank pause, the deadlock break) is p3-pause-engine's.
+            if (!sl.bwait_mem) {
+                strata::platform::protocol_printf("BWAIT %d memory\n", b);
+                sl.bwait_mem = true;
+            }
             const bool ram = strata::core::qsa_host_pin_failed();
-            // P124e (round 6, manager card): a device-state (VRAM) refusal ends the slot as `vram`, not as RAM or length
+            // P124e (round 6, manager card): which memory ran out - kept for the line below, never an end word now
             const bool vram = !ram && strata::core::qsa_dev_pin_failed();
-            std::fprintf(stderr, "saguaro batch: elastic slot %d ends at %lld tokens: %s\n", b, (long long) sl.p,
+            std::fprintf(stderr, "saguaro batch: elastic slot %d waits at %lld tokens: %s\n", b, (long long) sl.p,
                          ram ? "no RAM is left to pin its context, and no idle conversation is left to give it (SAGUARO_KV_HOST_ELASTIC)"
                              : vram ? "no VRAM is left for its context, and the card's expert cache has given all it can (SAGUARO_KV_VRAM_ELASTIC)"
                                     : "the slot budget has no room to grow (SAGUARO_ELASTIC_SLOTS_MIB)");
-            slot_end(b, ram ? "ram" : vram ? "vram" : "length", true);
-            return 1;
+            return 2;
         };
         auto copy_to_slot = [&](int b, const std::vector<int32_t>& ids, std::string& e) -> bool {
             BatchStallPhase _stp(stall_watch, "copy a conversation into a slot");   // PLAN-no-hard-stalls: phase marker
