@@ -29,6 +29,37 @@
 
 namespace saguaro::mem {
 
+// The Ledger's mutex, with a test hook (p3-step-overhead item 2; SPEC PERF-9: the hot path "takes no
+// ledger lock ... in steady state"; ARCH 2.1/2.4).  Built with -DSAGUARO_MEM_LEDGER_TEST_HOOKS=1
+// every acquisition of the mutex is counted, so a test can prove the count did not move across a
+// run (tests/perf/step_overhead.cpp); the counter is a relaxed atomic, only read by the hook's own
+// tests.  OFF by default: a production build keeps std::mutex and pays nothing for the hook.
+#ifdef SAGUARO_MEM_LEDGER_TEST_HOOKS
+class LedgerMutex {
+public:
+    void lock() {
+        locks().fetch_add(1, std::memory_order_relaxed);
+        mu_.lock();
+    }
+    bool try_lock() {
+        locks().fetch_add(1, std::memory_order_relaxed);
+        return mu_.try_lock();
+    }
+    void unlock() { mu_.unlock(); }
+
+    static std::atomic<uint64_t>& locks() {
+        static std::atomic<uint64_t> n{0};
+        return n;
+    }
+    static void reset_lock_count() { locks().store(0, std::memory_order_relaxed); }
+
+private:
+    std::mutex mu_;
+};
+#else
+using LedgerMutex = std::mutex;
+#endif
+
 inline bool owner_valid(Owner owner) {
     return static_cast<size_t>(owner) < static_cast<size_t>(Owner::kOwnerCount);
 }
@@ -524,7 +555,7 @@ private:
     }
 
     Backend& backend_;
-    mutable std::mutex mu_;
+    mutable LedgerMutex mu_;
 
     std::atomic<uint64_t> cur_[static_cast<size_t>(Owner::kOwnerCount)][kSlots] = {};
     std::atomic<uint64_t> peak_[static_cast<size_t>(Owner::kOwnerCount)][kSlots] = {};
