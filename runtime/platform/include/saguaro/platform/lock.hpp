@@ -195,7 +195,9 @@ bool rocm_lock_ops(LockOps& ops, saguaro::mem::Backend& backend, size_t ttm_limi
 // shared on the loud line (UPDATE D-041); nothing is silently given back or retried.
 // release_all() unlocks, unregisters and frees
 // everything held (the teardown; the engine holds the guarantee for the process's lifetime - its
-// arena outlives every block, like the process Ledger).
+// arena outlives every block, like the process Ledger).  The arena has NO internal locking: the
+// load is single-threaded by contract (the review's F3) - a multi-threaded caller must serialise
+// lock()/lock_range()/release_all() around it.
 class LockArena {
 public:
     explicit LockArena(LockOps ops) : ops_(std::move(ops)) {}

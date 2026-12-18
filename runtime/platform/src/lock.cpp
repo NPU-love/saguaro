@@ -245,6 +245,9 @@ struct AlignedMap {
     void* aligned = nullptr;
 };
 
+// The side map is NOT synchronised: the library's contract is load-time, single-threaded use
+// (the LockArena is a load-time object - ARCH 2.4's rule); a future multi-threaded caller must
+// serialise alloc/free/lock around it (the review's F3).
 std::vector<AlignedMap>& aligned_maps() {
     static std::vector<AlignedMap> m;
     return m;
@@ -287,6 +290,8 @@ namespace {
 // pin check (the locked working set) reports the shortfall.  The working-set ceiling grows with
 // the locks: the min working set is what stays resident, the max stays unbounded so the trimmer
 // never takes the locked pages out from under VirtualLock.
+// NOT synchronised, like aligned_maps()' side map: load-time, single-threaded use by contract;
+// a future multi-threaded caller must serialise (the review's F3).
 uint64_t& windows_locked_total() {
     static uint64_t total = 0;
     return total;
