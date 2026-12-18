@@ -426,3 +426,151 @@ S-22) - they are **not** in this P7 port's scope.
   (IK2-2) only if the runtime libraries are built first; IK2's expert tier is already tier-shaped, which
   keeps IK2-2 smaller than it looks. If `exec::Comm` (P9) or `sched` (P3/P4) is not ready, the unit overruns
   - flag to the manager (R13).
+
+---
+
+## Ling - Ling-3.2-air (family `ling`, binary `saguaro-ling`)
+
+Ling-3.2-air (bailingmoe3, llama.cpp) on 1..N GPUs. Layer split with verified peer copies; adaptive
+per-expert VRAM / RAM / NVMe-SSD tiers; a GPU PCIe fetch (CUDA-graphable); an AVX2 / AVX1 CPU lane (the
+hy4 ds4 lane: `iq_avx1_kern.inc` where AVX2 is absent) with a GPU-parity mode; double-buffered batched
+prefill; an FP16 / INT8 MLA latent KV cache to 262K; persistent restore points; vision; and a blk.42 MTP +
+lookup drafter (`src/ling/ling_model.hpp:1-8`). It runs several conversations at once (`--parallel`, L9, on
+the elastic context cache, one GPU for now - `serve/models.py:17-19`). Context to 262K trained
+(`serve/models.py:77`), extrapolated to 1M on the elastic YaRN (`serve/models.py:80-82`). E1
+(`SPEC-saguaro.md:151`). The plan puts Ling **last** (`ref/PLAN-migration.md:282`, `ARCH-saguaro.md:1102`):
+by then the shared CPU-lane rows (Hy4-1) and every runtime library the other three ports depend on are built,
+so Ling is the smallest port (L, 8-12 h) and the cleanest.
+
+### Ling.1 Runtime-relevant pieces -> 1.4 owner, file:line
+
+| Piece | Today (file:line) | 1.4 owner |
+|---|---|---|
+| Device + pinned + registered allocations (18 `cudaMalloc`, 9 `cudaHostAlloc`, 4 `cudaHostRegister`, 2 `cuMemCreate`) across `ling_model.cu` / `ling_kernels.cu` | raw calls, no owner tags | `mem::Ledger` (owner-tagged); raw-alloc allowlist entry removed at P7 (MEM-1) |
+| Elastic K/V: a context-wide address range per MLA layer (the latent + rotated-k_pe row regions and the drafter pair), backed with physical granules as the conversation grows; one whole span a conversation under `--parallel` (`src/ling/ling_elastic.hpp:1-12`; `Model::kv_reserve_gpu` / `elastic::reserve_span_multi` `ling_model.cu:335-345`, `n_conv = parallel` `ling_model.cu:337`; `SAGUARO_LING_ELASTIC`/`_ELASTIC_KV`) | hand-rolled VMM reservation + per-granule backing | `mem::DeviceArena` (VMM rows, 5.5) + `mem::HostArena` (the host tier) - P3; `reserve_span_multi` is the claim-span layout (MEM-6) |
+| Give-way expert pool + elastic YaRN (`src/ling/ling_vmm.hpp:1-12`; `SAGUARO_LING_GIVE_BACK`, `SAGUARO_LING_YARN_ELASTIC`) | hand-rolled give-way + YaRN | `mem::Broker` give-way table (MEM-7) for the pool; the YaRN extension a `ModelSpec`/tuning field (CTX-4) |
+| MLA latent KV cache: FP16 / INT8, the latent + rotated-k_pe rows, to 262K (`src/ling/ling_model.hpp:5-6`; `--kv f16|q8`) | per-layout caches + rings | conversation-owned `StatePart`s, `kv_resident` + host tier (5.5/5.6); `--kv` a quant-row field |
+| KV reuse: a long prompt's expanded MLA keys/values kept between its chunks (`src/ling/ling_kv_reuse.hpp:1-12`) | engine's own per-prompt store | the ReadPipeline's chunk scratch / a planned owner (5.6, SCHED-12) |
+| Expert tiers: adaptive per-expert VRAM / RAM / NVMe-SSD tiers, the GPU PCIe fetch (CUDA-graphable) (`src/ling/ling_model.hpp:2-3,49-50,89`; the NVMe O_DIRECT I/O `src/ling/ling_sys.hpp`) | engine's own tiers + fetch | `experts::Residency` (VRAM cache, RAM tier, file tier; `Evictable` rank 5/7) - P3; the NVMe O_DIRECT a `platform/` direct-I/O owner |
+| CPU lane: the hy4 ds4 lane (`hy4::Lane`, `ling_model.cu:1324,2108`) with the AVX1 fallback (`iq_avx1_kern.inc` where AVX2 is absent) and a GPU-parity mode; `src/ling/ds4_gguf_cpu.hpp:1-8` redirects the include to `src/hy4/ds4`'s copy; `ling_ds4_compat.cu` adapts the one `mv_heads` symbol | engine's lane on the shared copy | `exec::` CPU lane (`CpuLanePlan`, two-priority queue 2.5); the rows are Hy4-1's merged set; the parity mode a residency/lane policy |
+| Saves + restore points: the validated, model-keyed, size-capped `.lingrp` v2 points + the one deepest-prefix rule (`src/ling/ling_restore.hpp:1-8`), the `restore_dir` folder + the background writer (`ling_main.cu:1139-1218`, `SAGUARO_LING_RESTORE_BG`, the shared `session_cap`/`bg_writer`) | engine's own restore-point folder (already on shared `session_cap`/`bg_writer`/`exit_save`) | `conv::Store` (SessionDir, park policy, cap rule PERS-3; 10); `restore_dir` -> `session_dir`; the `.lingrp` layout -> the declared `StatePart`s (A9 2.4) |
+| Conversation pick: which idle conversation a request binds, and whether its state continues the prompt (`src/ling/ling_conv_pick.hpp:1-12`, PLAN-l9 step 5) | engine's own reuse rule | `conv::PrefixIndex` continuation identity (LIFE-I5, SCHED-3); `pick` deleted (D-003) |
+| Caps: `--parallel` (L9, conversations on the elastic context cache, one GPU for now), the prefill block (`ling_moe_plan.hpp`), `--prefill-chunk` | engine's fixed sizes | `sched::Scheduler` rows = `parallel` (SCHED-3); the MoE tile a `StepShape`/scratch field |
+| Vision: the in-engine tower (`src/ling/ling_vision.cu`, `--vision`) | engine-internal | `vision::Tower`, planned peak in `must(d)` (9, MEM-13) - P3 |
+| Drafting: the blk.42 MTP block + lookup (`src/ling/ling_drafting.hpp:1-8`, `--drafting auto|on|mtp|none`) | engine-internal | `spec::Drafter` (MTP model-provided; lookup runtime-provided), its rows declared `StatePart`s (DRAFT-3) - P4/P8 |
+| Sampler: the serve loop's sampling (`ling_main.cu`) | engine's own | `sample::Sampler` + `Verify` (A9 2.6) - P8 |
+| Pack: the GGUF read directly (`ds4_gguf_cpu.hpp`, the IQ tables) | GGUF-native | `artifact::Source` (`GgufSource` + a sidecar index, 11) - P8 |
+| Fit: `tools/ling_fit.py` + the Ling defaults in `serve/models.py:17-19` | Python fit / defaults | the planner `--plan` (`ModelSpec.describe`, A9 2.9) - P11 (dependency) |
+
+### Ling.2 Units in dependency order (L, 8-12 h)
+
+**Ling-1 (L) - Ling onto the runtime (the last port).** Route allocations through `mem::Ledger`. The elastic
+K/V reservation (`ling_elastic.hpp`, `ling_vmm.hpp`, `kv_reserve_gpu`/`reserve_span_multi`) becomes
+`mem::DeviceArena` + `mem::HostArena`, with `reserve_span_multi`'s per-conversation span the claim layout
+(MEM-6); the give-way expert pool becomes a `mem::Broker` give-way (MEM-7). The MLA latent KV (FP16/INT8)
+becomes declared `StatePart`s with a `kv_resident` window and a host tier; the KV reuse store becomes the
+ReadPipeline's chunk scratch. The `.lingrp` restore points + `restore_dir` + the background writer
+(`ling_restore.hpp`, `ling_main.cu:1139-1218`) become `conv::Store` (already on the shared
+`session_cap`/`bg_writer`/`exit_save`, so this is close); `restore_dir` -> `session_dir`. `--parallel` (L9)
+becomes scheduler rows + claims, and `ling_conv_pick.hpp`'s pick becomes `conv::PrefixIndex` continuation
+identity (LIFE-I5). The expert tiers (VRAM/RAM/NVMe) + the GPU PCIe fetch become `experts::Residency` (the
+NVMe O_DIRECT a `platform/` direct-I/O owner). The CPU lane (the hy4 ds4 lane + `iq_avx1`) becomes the
+`exec::` CPU lane on Hy4-1's merged rows, the GPU-parity mode a lane/residency policy. The MTP + lookup
+drafter becomes a `spec::Drafter` with declared `StatePart`s; the vision tower's peak is planned in `must(d)`;
+the sampler becomes `sample::Sampler`; the pack reads through `artifact::Source` (`GgufSource`). Load runs
+the planner's validity and `--plan`.
+*Gate:* GM (VER-4) + G2 (KL, E1 - the AVX1 lane parity included) + G3 (the layer-split / CPU-lane / PCIe-fetch
+decode rows, clock-locked) + G4 (save -> restart -> restore, the 1M smoke on the elastic YaRN, drafting,
+pictures) + GS.
+*Deletes:* `ling_vmm.hpp`/`ling_elastic.hpp` as the mechanism (-> `DeviceArena`/`HostArena`/`Broker`); the
+`.lingrp` save + `restore_dir` as the mechanism (-> `conv::Store`); `ling_conv_pick.hpp`'s pick (->
+`PrefixIndex`, D-003); the per-engine save (A9 2.4); `SAGUARO_LING_ELASTIC`/`_ELASTIC_KV`/`_GIVE_BACK`/
+`_HIP_VMM`/`_RESTORE_BG` as env (mechanism -> owner); the memory-refusal paths (MEM-9).
+*Depends on:* Hy4-1 (the merged CPU-lane rows - Ling links the same copy); every runtime library the other
+three ports depend on (`mem::DeviceArena`/`HostArena`/`Broker`, `conv::Store`, `sched`, `experts::Residency`,
+`spec`, `sample`, `artifact`) - which is why Ling is last.
+
+### Ling.3 `SAGUARO_LING_*` switches: tuning row / capability / deleted
+
+Ling carries the fewest switches of the four - **7** distinct `SAGUARO_LING_*` names in `src/ling` (the
+others are CLI flags or the shared `session_cap`/`bg_writer` settings). `tuning/ling.toml` carries the class
+tree and policy, no `[[row]]` values yet.
+
+| Class | Switches | Why |
+|---|---|---|
+| **Tuning row** | `READ_PIECE` (the read piece / chunk size), `YARN_ELASTIC` (the elastic YaRN extension) | a value per (arch/class, family): `READ_PIECE` a ReadPipeline chunk field (SCHED-12), `YARN_ELASTIC` a `ModelSpec`/tuning field for the context extension (CTX-4) |
+| **Capability** | (none of the 7; Ling's kernel choice - the AVX2/AVX1 lane, the MLA quant - is compile-time / a quant-row field, `tuning/ling.toml`) | - |
+| **Deleted - mechanism replaced by an owner** | `ELASTIC`, `ELASTIC_KV` (-> `mem::DeviceArena`/`HostArena`), `GIVE_BACK` (-> `mem::Broker` give-way, MEM-7), `HIP_VMM` (-> `mem::DeviceArena`, the HIP path), `RESTORE_BG` (-> `conv::Store`'s writer - already the shared `bg_writer`) | the env named a hand-rolled mechanism the 1.4 owner now owns; behaviour stays, switch goes (CFG-2). `HIP_VMM` is the configure-time HIP VMM check (`SAGUARO_LING_HIP_VMM`, `ling_vmm.hpp:6-8`) -> the arena's backend probe |
+
+### Ling.4 Risks - runtime pieces not built yet
+
+Ling is last, so most of its dependencies should be built by its turn; the risks are the ones that gate the
+whole P7 tail:
+
+- **Everything rides on the other ports landing first.** Ling-1 wires into `mem::DeviceArena`/`HostArena`/
+  `Broker` (P3), `conv::Store` (P3/P4), `sched` (P3/P4), `experts::Residency` (P3), `spec`/`sample`/
+  `artifact` (P4/P8). If any is late, Ling-1 (the single L unit) overruns or slips. Ling has no second unit
+  to split the slip across.
+- **The CPU-lane merge is a hard prerequisite (Hy4-1).** Ling links `src/hy4/ds4`'s rows through
+  `src/ling/ds4_gguf_cpu.hpp` and runs the AVX1 fallback (`iq_avx1_kern.inc`); the merged rows must hold
+  bit-parity for Ling's GPU-parity mode too. If Hy4-1 has not landed, Ling's lane is the diverged copy.
+- **`exec::` CPU lane + the two-priority queue (P3/P4, 2.5).** Ling's lane-parity mode and the decode/read
+  arbitration need the `exec::` CPU lane; not built as a library.
+- **`mem::DeviceArena` with the per-conversation span (P3).** Ling's `reserve_span_multi` (one span a
+  conversation, `ling_elastic.hpp:5-12`) is the claim-span layout MEM-6 wants; the arena must carry it.
+- **The NVMe expert tier (P3 + `platform/`).** Ling's NVMe-SSD tier and O_DIRECT I/O need `experts::Residency`
+  and a `platform/` direct-I/O owner; the O_DIRECT fallback is Linux-only (a Windows path is a PLAT-7 item).
+- **Width vs the row.** One L unit (8-12 h) is the smallest of the four and credible only because Ling is
+  last and solo-free of TP (one GPU for now, layer split with peer copies - no `exec::Comm` TP dependency
+  like MM3/Hy4/IK2 carry). That is the real saving; if the runtime libraries are not all built, it overruns.
+
+---
+
+## Cross-engine notes
+
+- **The CPU-lane merge (Hy4-1) is the shared prerequisite.** `src/hy4/ds4/` is linked by Hy4 (`hy4_lane.cpp`),
+  Ling (`src/ling/ds4_gguf_cpu.hpp`) and IK2 (`CMakeLists.txt:1540-1542`). Hy4-1 must land before IK2-2 and
+  Ling-1's lane halves, and its G2 bit-parity + CPU parity tests cover all three consumers. This is the one
+  piece of work that is not per-engine.
+- **One store for four save implementations (A9 2.4).** MM3 (`SlotStore` + park pool), Hy4 (conv2 +
+  `BgWriter`), IK2 (conv table + `session_cap`/`bg_writer`) and Ling (`.lingrp` + `bg_writer`) each have an
+  engine save; `ARCH-saguaro.md:841` counts "seven save implementations and four `SAGUARO_*_SLOT_DIR` env
+  names". IK2 and Ling are already on the shared `session_cap`/`bg_writer`/`exit_save` and are closest to
+  `conv::Store`; MM3 and Hy4 carry their own park/folder logic. The four `SAGUARO_*_SLOT_DIR` names
+  (`MM3_SLOT_DIR`, `HY4_SLOT_DIR`, `IK2_SLOT_DIR`, and Ling's `restore_dir`) all become the `session_dir`
+  setting.
+- **Three hand-rolled TPs, one plan (P9).** MM3 (`TpEngine`), Hy4 (`Crew`/`Summer`) and IK2 (`--tp`/`EP`)
+  each hand-roll a host-sum / pinned-partial TP; all three become `exec::Plan` + `exec::Comm` (P9). Ling has
+  no TP (one GPU for now). The TP G3 is the gate for each (ARCH 6).
+- **Scheduler rows: three multi, one solo.** MM3, IK2 and Ling run several conversations (`--parallel`);
+  Hy4 is solo. All four's row/claim handling becomes `sched::Scheduler` rows (SCHED-3); IK2's `kParMax` is
+  the only fixed cap that goes.
+- **Order within this prep.** The plan lists MM3, Hy4, IK2, Ling (`ref/PLAN-migration.md:279-282`) and puts
+  Ling last. The dependency-aware order is: MM3-1, MM3-2 (independent of the lane merge); **Hy4-1** (the lane
+  merge - pull it early, IK2-2 and Ling-1 depend on it); Hy4-2; IK2-1, IK2-2; Ling-1. Each engine ships as
+  its own release (1.4.4 .. 1.4.10, one engine each, `ref/PLAN-migration.md:92`).
+- **The per-engine exit is identical** (`ref/PLAN-migration.md:284-290`): the parity matrix row (A2 R1-R19)
+  no cell worse; G2, G3, G4, GM, GS; a Windows (clang-cl) build; the raw-allocation allowlist entry removed;
+  the per-model kernel copies on `saguaro_kernel_variants` or templates; the Windows support level in docs
+  (D-015). The four engines' `src/<engine>` kernel copies (e.g. `mm3_exl3.hpp`'s "maya-mm3's own copy of
+  include/maya/kernels/exl3.hpp", `mm3_link.cuh`, the `ik2_rdna*.inc`) are the per-model kernel copies that
+  move to `saguaro_kernel_variants` / templates at each port.
+
+## GPU / card tests owed to the manager (none run here - design only)
+
+This is a design-only task: no code changed, nothing built, no GPU, no engine, no `nvidia-smi`. The card work
+below is **owed to the manager** when these ports are implemented, not done here:
+
+- **G2 (KL)** for MM3, Hy4, IK2 and Ling - all E1 (`SPEC-saguaro.md:151`), KL <= 1.5x the base-vs-base floor,
+  on the card hosts (mangonel T4, mortar 9070 XT, Paul P40).
+- **G3 (speed)** the PERF-3 rows per engine: decode 1/2/4 conversations, 8K/32K reads, TTFT under load, the
+  long-context step; the layer-split, TP/EP and CPU-lane arms, clock-locked, interleaved, 2 loads per arm
+  (`PERF-6`/`PERF-8`, clean stamped builds).
+- **G4 (feature)** save -> restart -> restore (including MM3's TP <-> layer-split cross-restore and Ling's
+  `.lingrp`/YaRN 1M smoke), the exit budget, pictures, drafting, give-way, ranks, Turbo per chat.
+- **GM (VER-4)** the memory step per engine on each host's production config (200K + max_context + restores +
+  two long + the impossible config; the 1M from the per-release saved file).
+- **GS** the stamp / clean-build gate on every card number.
+- **AVX1 parity** for the Hy4 CPU lane on mangonel's E5-2660 v2 (AVX1, no AVX2) - a CPU-host test, but on the
+  card host, bit-identical vs AVX2/GPU and at parity speed.
+- **Windows (clang-cl) builds** for each engine (PLAT-7, D-015/D-021), and the Windows support level in docs.
