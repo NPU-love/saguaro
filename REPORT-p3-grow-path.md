@@ -1,9 +1,13 @@
 # REPORT-p3-grow-path - 1.4 P3 items 1-3: admission and growth through ClaimBook + Broker; memory never ends an answer
 
-Base: int-p3b. CPU only. Branch `saguaro/q1-p3-grow-path`. This report is a normal tracked file: it is NOT gitignored
-in this worktree (`git check-ignore` reports it unignored) and commit `8279981fd8` added it by name.  (REVIEW-RESULT
-N3: an earlier header said REPORT-*.md rode the repo's info/exclude and that this was committed with `-f` - a linked
-worktree's effective exclude lists FIX-REPORT.md but no REPORT-*.md, so that wording did not bear out; corrected here.)
+Base: int-p3b. CPU only. Branch `saguaro/q1-p3-grow-path`. This report is a normal tracked file and commit
+`8279981fd8` added it by name.  (REVIEW-RESULT N3 + N3-residual: an earlier header said REPORT-*.md rode the repo's
+info/exclude and that this was committed with `-f`; the first correction then said the exclude lists FIX-REPORT.md but
+no REPORT-*.md.  Both wordings were wrong.  The verified mechanics: the repo's info/exclude - the COMMON git dir's,
+which a linked worktree reads too - lists `FIX-REPORT.md`, `REPORT-*.md` AND the specific `REPORT-p3-grow-path.md`;
+but FIX-REPORT.md and this report are both already TRACKED, and ignore rules do not apply to tracked files, so
+`git check-ignore` (without `--no-index`) reports them unignored - rc 1 - while `git check-ignore --no-index` shows
+the pattern matches.  Nothing was force-added; both are ordinary tracked files.)
 
 ## 1. What this run delivered, and what it did not
 
