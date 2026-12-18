@@ -198,3 +198,110 @@ in `names.csv`, CFG-3.)
   `src/mm3`). The estimate is credible only if the runtime libraries (ledger, planner, store, scheduler,
   experts, exec) are all built and tested first and MM3-1/MM3-2 are wiring, not building. If a library is
   missing, the unit overruns - flag to the manager rather than absorb it (R13).
+---
+
+## Hy4 - Hy4-Flash (family `hy4`, binary `maya-hy4`)
+
+Tencent's Hy4-flash (a GGUF set) on NVIDIA (CUDA) and AMD (HIP, Linux). A hybrid: sliding-window and indexed
+layers, an Engram n-gram table kept in the model's file, an MTP block and a DFly2 drafter. It runs **one
+conversation at a time** (its `READY` carries no `multi=` - `serve/models.py:11-13` "no parallel"); its
+"parallel" is `--tp` (tensor parallel) or the layer split, both model-parallel. Context to 1M
+(`serve/models.py:71`), tested to 131K (`serve/models.py:83`). E1 (`SPEC-saguaro.md:151`). Its characteristic
+P7 work is the CPU-lane copy merge (A9 2.3) and AVX1 parity.
+
+### Hy4.1 Runtime-relevant pieces -> 1.4 owner, file:line
+
+| Piece | Today (file:line) | 1.4 owner |
+|---|---|---|
+| Device + pinned + registered allocations (48 `cudaMalloc`, 45 `cudaHostAlloc`, 19 `cudaHostRegister`, 2 `hipMalloc`) across `hy4_model.cu` / `hy4_tp.cpp` / `hy4_lane.cpp` | raw calls, no owner tags | `mem::Ledger` (owner-tagged); raw-alloc allowlist entry removed at P7 (MEM-1) |
+| Elastic K/V: the indexed layers' streamed host rows in a granule arena, `cudaHostRegister`ed a pin-step at a time (`src/hy4/hy4_elastic.hpp`; `hy4_model.cu:32-33,304-338`, `SAGUARO_HY4_KV_HOST_ELASTIC/_STEP`); the whole-context VRAM rows backed by CUDA VMM only where written (`hy4_model.cu:46,351-352`, `SAGUARO_HY4_KV_VRAM_ELASTIC`) | hand-rolled granule arena + driver VMM (`maya/core/granule_arena.hpp`, the GLM P125g pattern) | `mem::HostArena` (pinned host rows) + `mem::DeviceArena` (VMM VRAM rows) (5.5/5.6) - P3; registration off the step path (PERF-9) |
+| KV spill: the indexed layers' cache rows past what RAM holds, on a drive (`src/hy4/hy4_spill.hpp`, `Options::kv_spill`, `SAGUARO_HY4_KV_SPILL_*`) | engine's own spill file | `experts::`/`conv::` tiering - the K/V host tier's file level (5.6); the spill sizing a tuning row |
+| K/V rows: the indexed layers' latent cache (F16 or q8), the indexer's pooled keys (F32) and value/gate rings, the sliding-window layers' latent rows in a ring (`src/hy4/hy4_model.hpp:3-8`; `--kv auto|f16|q8`, `--kv-resident`) | per-layout caches + rings (`src/hy4/hy4_ring.hpp`) | conversation-owned `StatePart`s (kv, indexer, rings), `kv_resident` + host tier (5.5/5.6); `--kv` a quant-row field |
+| Tensor parallel: `Crew` (a thread a member) and `Summer` (the host sums the members' partials in member order from pinned memory) (`src/hy4/hy4_tp.hpp:1-12`; `hy4_tp.cpp:39,116,230-319`) | hand-rolled host-sum / pinned-partial TP | `exec::Plan` (`tp` `StagePlan`) + `exec::Comm` (all_reduce / host bounce) (6) - P9 |
+| Layer split: the trunk's 42 layers over the GPUs by memory (`hy4_model.cu`, `hy4_plan.hpp`) | hand-rolled | `exec::Plan` (`StagePlan` layer_split) - P9 |
+| CPU lane: the routed experts not in VRAM, computed on the CPU from the model's file (`src/hy4/hy4_lane.hpp` `Lane` - a physical core each, NUMA-node pinned, `parallel_for`; `hy4_lane.cpp`, 1,067 lines) on the **DS4 CPU rows copy** `src/hy4/ds4/` (`ds4_iq_cpu.cpp`, `ds4_gguf_cpu.cpp`) with Hy4's clamped SwiGLU | engine's own lane on a diverged copy of DS4's rows | `exec::` CPU lane (`CpuLanePlan`, `cpu-lane` thread 2.1, two-priority queue 2.5); the rows merge into the shared `src/kernels/cpu` rows (A9 2.3) |
+| The CPU-lane copy itself: `src/hy4/ds4/ds4_iq_cpu.cpp` has diverged from `src/ds4/ds4_iq_cpu.cpp` (924 diff lines) - it adds the IQ2s / IQ4_XS rows (`maya/kernels/cpu/iq2v_rows.hpp`, `iq3v_rows.hpp`) and Hy4's swigluoai; `src/ling` and `src/ik2` link the same copy (`src/ling/ds4_gguf_cpu.hpp:1-8`, `CMakeLists.txt:1540-1542`) | a per-engine fork of the shared rows | the shared `src/kernels/cpu` rows (`iq2v_rows.cpp`, `iq3v_rows.cpp`, `native_expert.cpp`, `iq_avx1.cpp`) - one row set, the activation a parameter (A9 2.3) |
+| Saves: the conv2 file (`src/hy4/hy4_conv.hpp` - `Model::state_save/state_load`, the folder `SAGUARO_HY4_SLOT_DIR` `hy4_main.cpp:1258`), written off the serve thread by the shared `BgWriter` (`hy4_main.cpp:772-788`, `include/maya/program/bg_writer.hpp`); restore points (`src/hy4/hy4_snap.hpp`, `--snap-every`) | engine's own slot folder + the shared background writer | `conv::Store` (SessionDir writer/preload, park policy, cap rule; 10, PERS); `SAGUARO_HY4_SLOT_DIR` -> `session_dir`; the conv2 layout -> the declared `StatePart`s (A9 2.4) |
+| Routed experts: in VRAM (a gate/up/down blob each) or on the CPU lane from the file; `--vram-experts` the share kept; `HY4_LEND` carves the idle prompt arena to hold more experts, `HY4_HOT` swaps a layer's experts, `HY4_FETCH` has the GPU fetch over the bus (`src/hy4/hy4_lend.hpp`, `hy4_main.cpp:10-14`) | hand-rolled VRAM cache + lend + hot-swap + fetch | `experts::Residency` (VRAM cache, RAM tier, file tier; `Evictable` rank 5/7); the lend becomes a `mem` loan (5.8/MEM-12) |
+| Caps: the rings (`src/hy4/hy4_ring.hpp` - a position's row in slot `position % rows`), `--kv-resident`, `--vram-experts`, `k::kMaxWin` | engine's fixed ring/window sizes | the `StatePart` layout + `sched` rows (solo here); the ring a declared state part |
+| Vision: the in-engine tower (`src/hy4/hy4_vision.cu`, `--vision`) | engine-internal | `vision::Tower`, planned peak in `must(d)` (9, MEM-13) - P3 |
+| Drafting: the MTP block and the DFly2 drafter (`--drafting auto|mtp|dfly2|none`, `--mtp`, `--dfly2`; `hy4_main.cpp:41-55`) | engine-internal | `spec::Drafter` (model-provided), its rows declared `StatePart`s (DRAFT-3) - P4/P8 |
+| Sampler: the serve loop's sampling (`hy4_main.cpp`) | engine's own | `sample::Sampler` + `Verify` (A9 2.6) - P8 |
+| Pack: the GGUF set + `hy4.txt` + `engram.bin` (`src/hy4/hy4_pack.hpp`, `HYE1`) | engine's own reader | `artifact::Source` (`Hy4Source` adapter, 11) - P8 |
+| Fit: `tools/hy4_fit.py` + the Hy4 defaults in `serve/models.py:11-13` | Python fit / defaults | the planner `--plan` (`ModelSpec.describe`, A9 2.9) - P11 (dependency) |
+
+### Hy4.2 Units in dependency order (L + M, 11-19 h)
+
+**Hy4-1 (L) - the CPU-lane copy merge (A9 2.3).** Converge the diverged `src/hy4/ds4/` copy back into the
+shared CPU rows: `src/hy4/ds4/ds4_iq_cpu.cpp` (924 diff lines from `src/ds4/ds4_iq_cpu.cpp`) folds its IQ2s /
+IQ4_XS rows and Hy4's clamped SwiGLU into the shared `src/kernels/cpu` row set (`iq2v_rows.cpp`,
+`iq3v_rows.cpp`, `native_expert.cpp`), with the activation (DS4's clamped swiglu vs Hy4's swigluoai vs
+MiniMax's) a parameter of the row call rather than a fork of the file. The three consumers - Hy4
+(`hy4_lane.cpp`), Ling (`src/ling/ds4_gguf_cpu.hpp` redirects its include to this copy) and IK2
+(`CMakeLists.txt:1540-1542` links `hy4::Lane` + `src/hy4/ds4`'s rows) - then link the one row set. The AVX1
+(`iq_avx1.cpp` / `iq_avx1_kern.inc`), AVX2 and AVX512 paths all stay.
+*Gate:* G2 (bit-parity KL vs the reference - the rows are "the same numbers bit for bit",
+`src/hy4/ds4/ds4_iq_cpu.cpp:1`) + the CPU parity tests (`src/kernels/cpu/native_rows_exact_test.cpp`,
+`expert_parity.cpp`) + G3 (the CPU-lane decode row, the lane is on the decode path).
+*Deletes:* the diverged `src/hy4/ds4/ds4_iq_cpu.cpp` / `ds4_iq.cu` / `ds4_lt.cu` forks (their unique rows move
+into the shared set); the per-engine include redirect in `src/ling/ds4_gguf_cpu.hpp` (one header, no folder
+trick); the duplicated row arithmetic across `src/ds4` and `src/hy4/ds4` (A9 2.3).
+*Depends on:* nothing new in the runtime (this is a models/ + kernels/ merge); it is the prerequisite for
+Hy4-2's lane parity and for IK2-2 / Ling-1's lane.
+
+**Hy4-2 (M) - AVX1 parity, and Hy4 onto the memory runtime.** Prove the merged lane runs **bit-identical on
+an AVX1-only host** (mangonel's E5-2660 v2, Ivy Bridge - no AVX2; `ARCH-saguaro.md:216`) and at parity speed
+(the AVX1 path `iq_avx1.cpp` must not silently fall to a slower or different-rouding scalar path); fix what
+the parity check finds. Then wire Hy4 onto the runtime: route allocations through `mem::Ledger`; the elastic
+K/V's granule arena + `cudaHostRegister`-on-grow (`hy4_model.cu:304-338`) become `mem::HostArena`, the
+whole-context VRAM rows' VMM become `mem::DeviceArena`; the conv2 save (`hy4_conv.hpp`, `SAGUARO_HY4_SLOT_DIR`)
+becomes `conv::Store` (the shared `BgWriter` is already the store's writer shape); the TP `Crew`/`Summer`
+(`hy4_tp.cpp`) become `exec::Plan` + `exec::Comm`; the routed experts + lend/hot/fetch become
+`experts::Residency` (the lend a `mem` loan).
+*Gate:* G2 (KL - AVX1 vs AVX2 vs the GPU, the E1 floor) + G3 (the CPU-lane decode on an AVX1 host, clock-
+locked) + GM (VER-4) + GS.
+*Deletes:* `SAGUARO_HY4_SLOT_DIR` (-> `session_dir`); the hand-rolled granule-arena elastic K/V
+(`hy4_elastic.hpp` as the mechanism; the arithmetic may stay pure under `HostArena`); the `Crew`/`Summer`
+host-sum TP machinery (-> `exec::Comm`); `SAGUARO_HY4_KV_VRAM_ELASTIC`/`HIP_VMM` as env (-> `DeviceArena`);
+the per-engine save (A9 2.4).
+*Depends on:* Hy4-1 (the merged lane); `mem::HostArena`/`DeviceArena` (P3); `conv::Store` (P3/P4);
+`exec::Plan`/`Comm` (P9 - see Hy4.4); `experts::Residency` (P3).
+
+### Hy4.3 `SAGUARO_HY4_*` switches: tuning row / capability / deleted
+
+Same rule as MM3.3. Hy4 carries the largest switch set of the four (~170 distinct `SAGUARO_HY4_*` names in
+`src/hy4`); the groups below cover every family, the per-name rows are P6 item 5's `names.csv`.
+`tuning/hy4.toml` carries the class tree and policy, no `[[row]]` values yet.
+
+| Class | Switch families | Why |
+|---|---|---|
+| **Tuning row** | `ATTN_SPLIT`/`ATTN_WIDE`-shaped `ATTN_*` (`ATTN_PAD8`, `ATTN_SUB`, `ATTN_HB`, `ATTN_FORK`), `GEMV56`, `GEMV_AHEAD`, `GROUP_PAR2`, `HC_ROWS`, `HC_SPLIT`, `RMS_AHEAD`, `RMS_SPLIT`, `MV_HEADS`, `ROW_TOP_HOST`, `SOFTMAX_WARP`, `ROUTER_SORT`, `ROUTER_WARP`, `PF_ATTN_EARLY`, `PF_BLOCKS`, `PF_SMALL`, `PREFETCH`, `PUB_BLOCKS`, `PULL_BLOCKS`, `RING_SLACK`, `PP`, `PP_KEEP_MB`, `HOST_STAGE`, `STAGE_MB`, `FAT_ROWS`, `NARROW`, `LAT16`, `TOP1_ONE`, `WCACHE`, `WIN_SUBMIT`, `CREW_PIN`, `CREW_SPIN_MS`, `TP_NO_STAGGER`, `TP_ONE_BLOCK`, `TP_PART_NODES`, `TP_HEAD_UNITS`, `SPARSE_FRAC`, `DENSE_MAX`, `ENGRAM_EPS`, `ENGRAM_SCALES`, `KV_SPILL_MIN_MBS`, `KV_SPILL_RES`, `KV_SPILL_SLOTS`, `LANE_NT`, `LANE_WARM`, `Q4X_GB`, `MTP_Q4K` | kernel shape / pipeline / thread / budget values: exact choices per class (CFG-4/5). The TP-shape ones (`TP_*` that are sizes, not on/off) become `exec::Plan`/`Comm` tuning fields; the spill/stage/lane ones become `HostArena`/`exec` lane fields |
+| **Capability** | `ATTN_WMMA`, `ATTN_WMMA_G`, `ATTN_TC`, `ATTN_FLASH`, `IX_WMMA`, `Q8_FUSE`, `Q4X` (the quant-row kernels), the `SOFTMAX_WARP`/`ROUTER_WARP` warp-level paths where they need a specific WMMA/MMA generation | kernel variants chosen by what the card has (WMMA gfx11/gfx12, MMA, tensor cores, FP8), declared per class, never inherited (CFG-5). `ATTN_OLD`/`GEMV_OLD`/`SPLIT_OLD` are the pre-existing variants a capability row selects, not switches |
+| **Deleted - mechanism replaced by an owner** | `KV_HOST_ELASTIC`/`KV_HOST_STEP`/`KV_GROW`/`KV_MORE` (-> `HostArena`), `KV_VRAM_ELASTIC`/`HIP_VMM` (-> `DeviceArena`), `SAVE` (-> `conv::Store`), `SLOT_DIR`/`SLOT_DAYS`/`SLOT_GB`/`SLOT_MIN`/`SLOT_BG_GB` (-> `session_dir` + PERS-3), `LEND`/`LEND_ASYNC`/`LEND_MTP`/`LEND_NOSTAGE`/`LEND_THREADS`/`WLEND` (-> `mem` loan + `experts::Residency`), `HOT`/`HOT_LEARN`/`HOT_MARGIN`/`HOT_SWAPS`/`HOT_FILE`/`HOT_HORIZON` (-> `experts::Residency`), `FETCH`/`FETCH_LANE_FILE` (-> the expert tiers + ReadPipeline), `PEER`/`TP_*` on/off (-> `exec::Comm`), `VISION_LEND` (-> `mem` loan), `RAM_HEADROOM_GB` (-> planner), `PSTREAM*` (-> the expert stream) | the env named a hand-rolled mechanism the 1.4 owner now owns; behaviour stays, switch goes (CFG-2) |
+| **Deleted - experiment / diagnostic / benchmark** | `BENCH_GAP_US`, `BENCH_Q4X`, `BENCH_THREADS`, `DUMP`, `DFLY_DUMP`, `DFLY_DUMP_ROUND`, `EG_DUMP`, `EG_RANDOM`, `LOGIT_HASH`, `IX_CHECK`, `TP_CHECK`, `TP_PROF`, `DRAFT_PROF`, `DRAFT_MEASURE`, `FETCH_MEASURE`, `FETCH_PROF`, `HOT_LOG`, `LEND_LOG`, `PFX_LOG`, `SPARSE_STAT`, `MEASURE`, `MEASURE_IDS`, `MEASURE_S`, `Q4X_MEASURE`, `Q4X_PROBE`, `ROUTE_MEASURE`, `INJECT`, `INJECT_FROM`, `EG_*` (the expert-gather experiments), `SAGUARO_HY4_APU_DEDICATED_GB` (a test) | profiling / dump / measure / inject switches become obs/log topics (OBS-2) or die as experiments (CFG-3, expire at 1.5) |
+
+(Behaviour-changing deletions Ken reviews: `KV_HOST_ELASTIC`, `KV_VRAM_ELASTIC`, `LEND*`, `HOT*`, `FETCH`,
+`VISION_LEND`, `SAVE` - CFG-3.)
+
+### Hy4.4 Risks - runtime pieces not built yet
+
+- **The CPU-lane merge touches three engines (Hy4-1).** `src/hy4/ds4/` is linked by Hy4, Ling
+  (`src/ling/ds4_gguf_cpu.hpp`) and IK2 (`CMakeLists.txt:1540-1542`). Merging the rows changes the object
+  code all three share; the G2 bit-parity and the CPU parity tests must hold for each consumer, and a slower
+  merged row stays a risk to all three P7 ports (R5's shape, across engines). This is why Hy4 is "CPU-lane
+  copy merge" first and the runtime wiring second.
+- **AVX1 parity (Hy4-2).** mangonel's E5-2660 v2 is AVX1 (`ARCH-saguaro.md:216`); the merged row must run
+  bit-identical there. If the shared rows only carry AVX2/AVX512 paths, the AVX1 fallback
+  (`iq_avx1.cpp`/`iq_avx1_kern.inc`) must be completed and proven - a real risk the merge could expose.
+- **`exec::Plan` / `exec::Comm` (P9).** Hy4's TP (`Crew`/`Summer`, host-sum from pinned memory) needs the
+  one plan and the collectives; today it is hand-rolled and `exec::Comm` does not exist. As with MM3, the TP
+  G3 is the gate and the host-bounce `Comm` must match the hand-rolled speed (ARCH 6).
+- **`mem::HostArena` / `DeviceArena` (P3).** Hy4's elastic K/V (granule arena + `cudaHostRegister`-on-grow,
+  VMM VRAM rows) needs these; `runtime/mem` has only the observe-only Ledger and the Planner today.
+- **`conv::Store` (P3/P4).** Hy4's conv2 save needs the store; the shared `BgWriter`
+  (`include/maya/program/bg_writer.hpp`) is the writer shape but the store is not built.
+- **`experts::Residency` (P3).** Hy4's lend/hot/fetch expert machinery needs it; not built.
+- **Width vs the row.** L + M (11-19 h) fits the merge (Hy4-1) and the parity + wiring (Hy4-2) only if the
+  runtime libraries are built first; Hy4 is solo (no multi-conversation scheduler work), which keeps the
+  wiring smaller than MM3's or IK2's. If `exec::Comm` (P9) is not ready, Hy4-2's TP half overruns - the lane
+  merge and parity (Hy4-1, Hy4-2's first half) can still ship, the TP plan waits for P9.
