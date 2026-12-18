@@ -380,6 +380,23 @@ if(MAYA_COMM_BENCH_NCCL)
   target_link_libraries(comm_bench PRIVATE ${NCCL_LIBRARY})
 endif()
 
+# ---- saguaro_artifact --------------------------------------------------------
+# The artifact leaf (PLAN-migration P8 item 3, ref/ARCH-saguaro.md section 11): artifact::Source, the one
+# artifact reader, and its first adapters - GgufSource (over the engine's multi-shard GGUF reader) and
+# QfnSource (over the QFN pack folder the engine reads today).  A leaf utility like runtime/mem: defined out
+# of the MAYA_BUILD_TESTS guard so P3's load links it without tests.  The engines' own readers stay as they
+# are until each engine's switch-over job (P8 item 3 switches nothing); the parity test in
+# runtime/artifact/tests/ pins QfnSource's bytes against the engine's current reader.  GgufSource's adapter
+# is the only piece that sees the engine's headers (strata/artifact/gguf_reader.hpp), and it sees them
+# behind a pimpl in its .cpp, so the PUBLIC include path stays free of engines/qfn.
+add_library(saguaro_artifact STATIC runtime/artifact/src/source.cpp runtime/artifact/src/gguf_source.cpp
+                                                       runtime/artifact/src/qfn_source.cpp)
+target_include_directories(saguaro_artifact PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime/artifact/include)
+# GgufSource wraps the engine's GGUF reader (strata/artifact/gguf_reader.hpp) behind a pimpl, so only this
+# library's own translation units see engines/qfn - the PUBLIC include path stays free of it.
+target_include_directories(saguaro_artifact PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engines/qfn/include)
+target_link_libraries(saguaro_artifact PUBLIC maya_warnings)
+
 if(MAYA_BUILD_TESTS)
   add_executable(exl3_hip_scalar_policy_test tests/exl3_hip_scalar_policy_test.cpp)
   add_test(NAME exl3_hip_scalar_policy_test COMMAND exl3_hip_scalar_policy_test)
@@ -484,6 +501,32 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_binding_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_binding_test PRIVATE maya_warnings)
   add_test(NAME mem_binding_test COMMAND mem_binding_test)
+
+  # p8-artifact-source: the artifact::Source interface + GgufSource (the engine's multi-shard GGUF reader
+  # wrapped, not rewritten) + the open() sniff + files_identity, on tiny synthetic GGUF fixtures
+  # (runtime/artifact/tests/source_test.cpp; no GPU, no CUDA, no engine, no model files)
+  add_executable(artifact_source_test runtime/artifact/tests/source_test.cpp)
+  target_include_directories(artifact_source_test PRIVATE runtime/artifact/include)
+  target_link_libraries(artifact_source_test PRIVATE saguaro_artifact maya_warnings)
+  add_test(NAME artifact_source_test COMMAND artifact_source_test)
+  # the fixtures go under $TMPDIR (the suite runs with TMPDIR=scratch); run from the source root so that
+  # resolves to <root>/scratch whatever the build dir is (the glm_layer_parity / mem_planner_test precedent)
+  set_tests_properties(artifact_source_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  # p8-artifact-source step 4: QfnSource's parity proof - the engine's OWN reader (engines/qfn's weights.cpp,
+  # compiled unmodified against the gpu::fake shim - the gpu_fake_expert_cache pattern: src/gpu/fake/compat
+  # first on the include path) and QfnSource over the SAME tiny fixture pack, proving they list the same
+  # tensors and read the same bytes.  No GPU, no CUDA toolkit, no engine binary, no model files.
+  add_executable(artifact_qfn_source_test
+    runtime/artifact/tests/qfn_source_test.cpp
+    engines/qfn/src/core/weights.cpp
+    engines/qfn/src/platform/memory.cpp)
+  target_include_directories(artifact_qfn_source_test PRIVATE
+    src/gpu/fake/compat src/gpu/fake engines/qfn/include runtime/mem/include)
+  target_link_libraries(artifact_qfn_source_test PRIVATE
+    saguaro_artifact maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME artifact_qfn_source_test COMMAND artifact_qfn_source_test)
+  set_tests_properties(artifact_qfn_source_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                         TIMEOUT 120)
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)
