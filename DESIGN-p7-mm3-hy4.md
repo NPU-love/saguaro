@@ -305,3 +305,124 @@ Same rule as MM3.3. Hy4 carries the largest switch set of the four (~170 distinc
   runtime libraries are built first; Hy4 is solo (no multi-conversation scheduler work), which keeps the
   wiring smaller than MM3's or IK2's. If `exec::Comm` (P9) is not ready, Hy4-2's TP half overruns - the lane
   merge and parity (Hy4-1, Hy4-2's first half) can still ship, the TP plan waits for P9.
+
+---
+
+## IK2 - Inkling-2 (family `ik2`, binary `saguaro-ik2`)
+
+Inkling-2 (thinkingmachines/Inkling-2-Small, 594B / ~17B active) on one or two GPUs, from an `inkling2` GGUF
+(llama.cpp PR #32187's layout). The dense weights (attention, router, head) are decoded once to FP16 in VRAM
+(router F32) with cuBLAS FP16 GEMMs; the attention is a fused `mma.sync` kernel and a `wgmma` one on Hopper
+(sm_90a); the KV cache is FP16 (or FP8 E4M3 / INT4 via `SAGUARO_IK2_KV`). The routed experts are the GGUF's
+own, **all in pinned host memory** (~323 GiB for UD-Q4_K_XL) with a VRAM cache (`--cache-gb`) and a
+scan-resistant eviction; a missing expert is computed on the CPU (AVX-512, `SAGUARO_IK2_CPU=1`) when that is
+sooner than its copy. Two GPUs: `SAGUARO_IK2_EP=1` deals each layer's experts to both (expert parallel), else
+the layers split; `--tp N` also exists. It runs several conversations at once (`--parallel`, capped at
+`kParMax = 8`). Context to 262K (`serve/models.py:75`), tested to 131K (`serve/models.py:83`). E1
+(`SPEC-saguaro.md:151`). Its characteristic P7 work is "`kParMax` gone"; the SYCL target is already deleted
+(P1 item 2, D-016 - see IK2.4). Its Metal sources (`src/ik2/metal`) stay on 1.3.x code through 1.4 until P10
+(`ARCH-saguaro.md:1103,1124-1126`, S-22).
+
+### IK2.1 Runtime-relevant pieces -> 1.4 owner, file:line
+
+| Piece | Today (file:line) | 1.4 owner |
+|---|---|---|
+| Device + pinned + registered allocations (27 `cudaMalloc`, 109 `cudaHostAlloc`, 16 `cudaHostRegister`, 5 `cuMemCreate`) across `ik2_main.cu` / `ik2_off.cu` / `ik2_lane.cpp`; the experts all in pinned host RAM (`ik2_main.cu:9-11`) | raw calls, no owner tags | `mem::Ledger` (owner-tagged); raw-alloc allowlist entry removed at P7 (MEM-1) |
+| **`kParMax = 8`** (`ik2_main.cu:8639`) and the `--parallel` clamp to it (`ik2_main.cu:12210`); the fixed `[kParMax]` step buffers `emb_h`/`pos_h`/`cand_h`/`lp_msg` (`ik2_main.cu:8774-8788`); the `par_step` row bound (`ik2_main.cu:9013`); the row-fit arithmetic (`ik2_main.cu:15655`); the per-row arrays (`ik2_main.cu:16469`) | a compile-time 8-row cap | `sched::Scheduler` rows = `parallel` (SCHED-3); the cap and the fixed buffers go, the rows and their state are scheduler-managed - **the row's "kParMax gone"** |
+| Elastic K/V: the global layers' K/V as an address range with physical VRAM behind a growing prefix, committed in position order between passes, each fresh span memset at commit (`src/ik2/ik2_vmm.hpp`; `ik2_main.cu:40`; HIP via `SAGUARO_IK2_HIP_VMM`) | hand-rolled driver VMM (the `mm3_vmm.hpp` pattern) | `mem::DeviceArena` (VMM rows, 5.5) - P3 |
+| K/V cache: FP16 `[kv_cap][KV*D]` (or FP8 E4M3 `kc8`/`vc8`, or INT4 `kc4`/`vc4`), host-streamed when `kv_host` (`ik2_main.cu:345-349,362,388`; `SAGUARO_IK2_KV=f16|fp8|q4`, `--kv-streaming`, `--kv-resident`) | per-layout caches + host streaming | conversation-owned `StatePart`s, `kv_resident` + host tier (5.5/5.6); `--kv` a quant-row field |
+| Expert cache + offload tier: `ExpertCache` (`ik2_main.cu:1460`), the VRAM tier's order (picks / layers / looped; `src/ik2/ik2_tier.hpp`), the scan-resistant eviction, the load-time warm (`SAGUARO_IK2_WARM`, the profile `SAGUARO_IK2_POP_OUT` writes) (`ik2_main.cu:9-11`) | engine's own cache + tier + eviction | `experts::Residency` (VRAM cache, RAM tier, file tier; `Evictable` rank 5/7; per-rank counters SCHED-7) - P3 |
+| CPU lane: lane-parity mode - a visit's missing experts computed on the CPU in `ik2_exact.h`'s arithmetic on **Hy4's lane threads** (`src/ik2/ik2_lane.hpp:1-8`, `hy4::Lane`) and the `src/hy4/ds4` rows (`CMakeLists.txt:1540-1542`); `SAGUARO_IK2_CPU=1`'s AVX-512 path (`src/ik2/ik2_cpu.cpp`) | engine's lane on Hy4's threads + the shared copy | `exec::` CPU lane (`CpuLanePlan`, two-priority queue 2.5); the rows are Hy4-1's merged set |
+| Tensor parallel / expert parallel: `--tp N` (`tp_n`/`tp_m` members, `ik2_main.cu:278-279,381-387`); `SAGUARO_IK2_EP=1` expert parallel over two GPUs (`ik2_main.cu:437-450`); the peer hand-off through host memory (`SAGUARO_IK2_PEER_DIRECT_SIGNAL`, `ik2_kernels.cuh:246`) | hand-rolled TP/EP + peer copies | `exec::Plan` (`tp`/`ep` `StagePlan`s) + `exec::Comm` (all_to_all for EP, peer/host-bounce) (6) - P9 |
+| Saves: the parked conversations + folder (`src/ik2/ik2_convs.hpp` - `conv-<hash>.ik2c`, `SAGUARO_IK2_SLOT_DIR`, the background writer `SAGUARO_IK2_SLOT_BG` on the shared `BgWriter`, the keep budget `SAGUARO_IK2_KEEP`/`_GB`, `slot_cap` via the shared `session_cap::cap_setting`, `SAGUARO_IK2_SLOT_MIN`) | engine's own conv table + folder (already on shared `session_cap`/`bg_writer`/`exit_save`) | `conv::Store` (SessionDir, park policy, cap rule PERS-3; 10); `SAGUARO_IK2_SLOT_DIR` -> `session_dir` (A9 2.4) |
+| Caps: `--parallel` (rows, the `kParMax` cap), `--cache-gb` (the VRAM expert cache), `--threads` (the CPU-lane workers), `--max-context` | engine's fixed sizes | `sched` rows (parallel); `experts::Residency` sizing (`--cache-gb` a planner/tuning input); `exec` lane workers (`--threads`) |
+| Drafting: the drafter + its room (`ik2::draft::Drafter`, `src/ik2/ik2_draft.cu`/`.hpp`, `ik2_main.cu:666`; lookup; `--drafting auto|dspark|none`) | engine-internal | `spec::Drafter` (model-provided), its room declared `StatePart`s (DRAFT-3) - P4/P8 |
+| Sampler: the serve loop's sampling + speculative residual (`ik2_main.cu`) | engine's own | `sample::Sampler` + `Verify` (A9 2.6) - P8 |
+| Pack: the GGUF read directly (`ik2_iq_tables.h`, the IQ tables) | GGUF-native | `artifact::Source` (`GgufSource` + a sidecar index, 11) - P8 |
+| Fit: `tools/ik2_fit.py` + the IK2 defaults in `serve/models.py:14-16` | Python fit / defaults | the planner `--plan` (`ModelSpec.describe`, A9 2.9) - P11 (dependency) |
+
+### IK2.2 Units in dependency order (L + M, 11-19 h)
+
+**IK2-1 (L) - `kParMax` gone: rows, admission and memory onto the runtime.** Delete `kParMax = 8`
+(`ik2_main.cu:8639`) and the `--parallel` clamp (`ik2_main.cu:12210`); the row count comes from the
+`sched::Scheduler`'s `parallel` (SCHED-3), rows never rotated. The fixed `[kParMax]` step buffers
+(`ik2_main.cu:8774-8788`), the `par_step` bound (`ik2_main.cu:9013`) and the row-fit arithmetic
+(`ik2_main.cu:15655`) become scheduler-managed per-row state. K/V growth becomes a claim grown by
+`answer_reserve` (MEM-6) with the elastic VMM (`ik2_vmm.hpp`) behind `mem::DeviceArena`; the relief / refusal
+paths go (a grow waits or pauses, never refuses - MEM-9). Load runs the planner's validity and `--plan`;
+allocations route through `mem::Ledger` (the raw-alloc allowlist entry removed).
+*Gate:* GM (VER-4) + G4 (several conversations at once, the multi-conversation behaviour the cap guarded) +
+G2 (KL, E1).
+*Deletes:* `kParMax` and every fixed `[kParMax]` buffer / bound / fit (`ik2_main.cu:8639,8774-8788,9013,12210,15655,16469`);
+the `--parallel` clamp; the memory-refusal paths; `SAGUARO_IK2_KV_VRAM_MB`/`HEADROOM_MB`/`MARGIN`/`RESERVE_MB`/
+`ROOM*_MB` as env (-> planner headroom, 5.2); `SAGUARO_IK2_ARCH` (-> runtime detection, PLAT-4).
+*Depends on:* `mem::Ledger`/`Planner` (P2, built); `mem::DeviceArena` (P3); `mem::Broker`/claims (P3);
+`sched::Scheduler` rows + claims (P3/P4).
+
+**IK2-2 (M) - expert residency, TP/EP, K/V and saves onto the runtime.** The routed experts (`ExpertCache`,
+`ik2_main.cu:1460`) and the offload tier (`ik2_tier.hpp`) become `experts::Residency` (VRAM cache `--cache-gb`,
+the pinned-host RAM tier, the file tier; `Evictable` rank 5/7; the scan-resistant eviction and the warm a
+residency policy; per-rank counters SCHED-7). `--tp`/`SAGUARO_IK2_EP` become `exec::Plan`s (`tp`/`ep`
+`StagePlan`s) with `exec::Comm` (all_to_all for EP, the peer hand-off a peer/host-bounce `Comm`). The elastic
+K/V (`ik2_vmm.hpp`) is fully `mem::DeviceArena`. The CPU lane (`ik2_lane.cpp`, lane parity) becomes the
+`exec::` CPU lane on Hy4-1's merged rows. The conv table + folder (`ik2_convs.hpp`) become `conv::Store` (it
+is already on the shared `session_cap`/`bg_writer`/`exit_save`, so this is the closest of the four to the
+store). The drafter (`ik2_draft.cu`) becomes a `spec::Drafter` with declared `StatePart`s.
+*Gate:* G3 (the expert-cache / lane-parity / TP-EP decode rows, clock-locked) + G4 (save -> restart ->
+restore, drafting) + GM + G2.
+*Deletes:* `ik2_vmm.hpp` as the mechanism (-> `DeviceArena`); the `ExpertCache` + tier + eviction as the
+mechanism (-> `experts::Residency`); the hand-rolled TP/EP + peer copies (-> `exec::Plan`/`Comm`);
+`SAGUARO_IK2_SLOT_DIR` (-> `session_dir`); `SAGUARO_IK2_CPU`/`LANE`/`OFF`/`EP`/`TP`/`BORROW`/`LEND*`/`HOT*`
+as env (mechanism -> owner); the per-engine save (A9 2.4).
+*Depends on:* Hy4-1 (the merged CPU-lane rows); `experts::Residency` (P3); `exec::Plan`/`Comm` (P9 - see
+IK2.4); `mem::DeviceArena` (P3); `conv::Store` (P3/P4); `spec::Drafter` (P4/P8).
+
+### IK2.3 `SAGUARO_IK2_*` switches: tuning row / capability / deleted
+
+Same rule as MM3.3. IK2 carries the largest switch set of the four (~230 distinct `SAGUARO_IK2_*` names in
+`src/ik2`); the groups below cover every family, the per-name rows are P6 item 5's `names.csv`.
+`tuning/ik2.toml` carries the class tree and policy, no `[[row]]` values yet. The `SAGUARO_IK2_METAL_*`
+switches belong to `src/ik2/metal`, which stays on 1.3.x code through 1.4 until P10 (`ARCH-saguaro.md:1103`,
+S-22) - they are **not** in this P7 port's scope.
+
+| Class | Switch families | Why |
+|---|---|---|
+| **Tuning row** | `ATTN_ROWS`, `ATTN_SHARE`, `ATTN_TOKS`, `BLOCK_*` (`BLOCK_FUSE`, `BLOCK_SPLIT`, `BLOCK_WARM`, `BLOCK_EXACT`), `COMPACT_WORK`, `GROUP`, `GRP`, `COLS`, `COLS_AHEAD`, `COLS_R`, `COLS_T`, `DEPTH`, `GATE_TOKS`, `GHOST_MULT`, `AHEAD`, `AHEAD_HOST`, `COLS_AHEAD`, `OVERLAP`, `PART`, `PART_BLOCKS`, `PART_WIN`, `PFX`, `PFX_SHORT`, `PFX_STAGE`, `PFX_WIN`, `SPLIT`, `SPLIT_FETCH`, `SPLIT_PIN`, `RELB`, `RELB_ROWS`, `TWO`, `UP_MS`, `WIN_PICKS`, `RECENT_PCT`, `TIER_CACHE_MIN`, `TIER_MIN`, `RG_SLOTS`, `TAIL_SLOTS`, `Q6_COLS`, `Q6_ONE`, `Q8COLS_R`, `KEEP_EST`, `SLOT_MIN`, `LANE_ROWS`, `LANE_THREADS`, `LANE_TUNE`, `DRAFT_WIDTH`, `DRAFT_TOKENS`, `DRAFT_ROUNDS`, `DRAFT_GATE`, `DRAFT_TIE`, `DRAFT_CTX`, `DRAFT_DECAY`, `DRAFT_POS_DECAY`, `DRAFT_COUPLE`, `DRAFT_COUPLE_T`, `DRAFT_CONF`, `DRAFT_ADAPT`, `DRAFT_BACKOFF`, `DRAFT_FOLD`, `DRAFT_SHORTLIST`, `DRAFT_PROBE`, `DRAFT_PROBE_W`, `DRAFT_BF16_COLS`, `DRAFT_Q8COLS`, `DRAFT_HEAD_TILES`, `DRAFT_TILES`, `DRAFT_KV`, `DRAFT_SOURCES`, `DRAFT_START`, `DRAFT_TRUST`, `DRAFT_SNAP`, `DRAFT_SNAP_RINGS`, `DRAFT_POLICY`, `DRAFT_REST`, `DRAFT_GPU`, `DRAFT_LEARN`, `DRAFT_ATTN`, `DRAFT_GRAPH`, `DRAFT_FORCE`, `DRAFT_FILE`, `DRAFT_IDS` | kernel shape / block / draft-policy / tier-size values: exact choices per class (CFG-4/5). The draft-policy fields are the `spec::Controller`'s tuning (DRAFT-2); the tier sizes become `experts::Residency` fields |
+| **Capability** | `ATTN_MMA`, `WGMMA`, `MMA_LAUNCH`, `V70_LAUNCH`, `EXPERT_MMA`, `EXPERT_MMA_SPLIT`, `EXPERT_MMA_SPLIT_DOWN`, `FLASH`, `FLASH_TURING`, `FLASH_TV`, the `PASCAL*`/`PA70*` (sm_60/61/70) and `RDNA*`/`XE_*` (AMD/Intel) arch paths, `IQ_FAST`, `Q8_FUSE`, the `SAGUARO_IK2_PASCAL` build gate | kernel variants chosen by what the card has (MMA/WGMMA generations, FP8, the quant formats, the arch-specific `a` paths), declared per class, never inherited (CFG-5). The `PASCAL*`/`RDNA*`/`XE_*` are the class-specific kernel families CFG-5's `arch_specific` classes carry |
+| **Deleted - mechanism replaced by an owner** | `KV`/`KV_START`/`KV_STREAM`/`KV_VRAM_MB` (-> `StatePart` + `DeviceArena`), `HIP_VMM` (-> `DeviceArena`), `EP`/`EP_SPLIT`/`TP`/`PEER`/`PEER_DIRECT_SIGNAL`/`TWO`/`TWO_GRAPH` (-> `exec::Plan`/`Comm`), `CPU`/`CPU_LAZY`/`LANE`/`LANE_NUMA`/`LANE_LOG`/`LANE_TUNE_LOG`/`OFF`/`OFF_DYNAMIC` (-> `exec` lane + `experts::Residency`), `BORROW`/`LEND`/`LEND_LOG`/`LEND_ROOM`/`LEND_WAIT`/`WLEND`/`WLEND_CHECK` (-> `mem` loan), `HOT`/`HOT_FILE`/`HOT_HORIZON`/`HOT_LOG`/`HOT_MIN_MS`/`HOT_POOL`/`HOT_PRIOR`/`HOT_SWAPS`/`HFETCH`/`FETCH` (-> `experts::Residency`), `SLOT_DIR`/`SLOT_BG`/`SLOT_DAYS`/`SLOT_GB`/`KEEP`/`KEEP_GB`/`KEEP_READ`/`SNAPS`/`SNAP_MSG` (-> `conv::Store` + PERS-3), `PIN_ALL`/`PIN_CAP_GB`/`PIN_CHUNK_MB`/`PIN_ROOM_MB`/`HOST`/`HOST_STAGE`/`STAGE`/`RELEASE_HOST`/`NUMA`/`LANE_NUMA`/`POOL_MODE`/`ALLOC`/`ALLOC_THREADS` (-> `HostArena`/`Ledger`), `RECENT` (-> `recent_s`, D-027), `FORCE` (-> `force_config`, CTX-7), `RAM_GB`/`VRAM_GB`/`VRAM_GB1`/`VRAM_GB2`/`HEADROOM_MB`/`MARGIN`/`RESERVE_MB`/`ROOM1_MB`/`ROOM_MB`/`SLOT_GB` (-> planner, 5.2), `NO_STRATA`/`STRATA` (-> `artifact::Source`), `SUP`, `WATCHDOG_S` (-> the runtime's LIFE-16 / config) | the env named a hand-rolled mechanism the 1.4 owner now owns; behaviour stays, switch goes (CFG-2) |
+| **Deleted - experiment / diagnostic** | `PROF`, `STATS`, `TRACE`, `EVENTS`, `SPEC_PROF`, `VRAM_TRACE`, `WINDOW_CHECK`, `VERIFY_CHECK`, `BLOCK_CHECK`, `IX_CHECK`, `TP_CHECK`, `DRAFT_MEASURE`, `DRAFT_PROF`, `FETCH_PROF`, `POP_OUT`, `HOT_LOG`, `LEND_LOG`, `PFX_LOG`, `LANE_LOG`, `LANE_TUNE_LOG`, `SAGUARO_IK2_UNSUPPORTED`, `CALIB`, `MAX_FREQ`, `WARM` (the measure variants) | profiling / dump / check switches become obs/log topics (OBS-2) or die as experiments (CFG-3, expire at 1.5). `POP_OUT` (the warm-profile writer) becomes a `experts::Residency` calibration input |
+
+(Behaviour-changing deletions Ken reviews: `EP`/`TP`/`PEER`, `CPU`/`LANE`/`OFF`, `BORROW`/`LEND*`, `HOT*`,
+`KV_STREAM`, `FORCE`, `SLOT_*` - CFG-3.)
+
+### IK2.4 Risks - runtime pieces not built yet
+
+- **`kParMax` gone needs the scheduler (P3/P4).** Deleting the 8-row cap and its fixed buffers only works
+  once `sched::Scheduler` owns rows and claims (SCHED-3, MEM-6); today the cap is the admission bound. Until
+  P3/P4, IK2 either keeps `kParMax` (off the runtime) or the port is blocked. This is the row's headline, so
+  it is the gating dependency.
+- **`exec::Plan` / `exec::Comm` (P9).** IK2's TP/EP (`--tp`, `SAGUARO_IK2_EP`, the peer hand-off) needs the
+  one plan and the collectives (all_to_all for EP); today hand-rolled, `exec::Comm` not built. The EP G3 is
+  the gate (ARCH 6: a engine's peer code is replaced only when its P9 step's G3 is at least today's).
+- **`experts::Residency` (P3).** IK2's expert cache + tier + scan-resistant eviction + warm is the closest
+  of the four to a residency already (it has a tier, `ik2_tier.hpp`), but `experts::Residency` is not built;
+  the ~323 GiB pinned-host RAM tier and the per-rank counters (SCHED-7) depend on it.
+- **`mem::DeviceArena` (P3).** IK2's elastic VMM K/V (`ik2_vmm.hpp`) needs it; `runtime/mem` has only the
+  observe-only Ledger and the Planner. The HIP VMM path (`SAGUARO_IK2_HIP_VMM`) must map onto the same arena.
+- **`conv::Store` (P3/P4).** IK2's conv table is already on the shared `session_cap`/`bg_writer`/`exit_save`
+  (`ik2_convs.hpp`), so it is the closest to the store - but the store itself is not built.
+- **The CPU-lane merge is a prerequisite (Hy4-1).** IK2's lane-parity mode links `hy4::Lane` +
+  `src/hy4/ds4`'s rows (`CMakeLists.txt:1540-1542`); the merged rows (Hy4-1) must hold bit-parity for IK2
+  too, or IK2-2's lane half overruns.
+- **SYCL is already gone (not a risk, a note).** The SYCL `maya-ik2` target and its private CPU-lane copy
+  were deleted in P1 item 2 (D-016, `ARCH-saguaro.md:1101`); the `MAYA_USE_SYCL` hooks in the shared sources
+  (19 occurrences in `src/ik2`) are kept as the port seam (D-016 "keep the door open"). `ARCH-saguaro.md:1101`
+  lists "SYCL target deleted" under IK2, but that work is done - the P7 IK2 units above do not redo it. The
+  dead `#ifdef MAYA_USE_SYCL` branches stay (the seam); removing them is not a P7 item.
+- **Metal is out of scope (P10).** `src/ik2/metal` and the `SAGUARO_IK2_METAL_*` switches stay on 1.3.x code
+  through 1.4 (S-22, `ARCH-saguaro.md:1124-1126`); P10 moves them onto `gpu::`/`mem::` Metal. The release
+  notes say so.
+- **Width vs the row.** L + M (11-19 h) fits `kParMax`-gone (IK2-1) and the residency/TP-EP/store wiring
+  (IK2-2) only if the runtime libraries are built first; IK2's expert tier is already tier-shaped, which
+  keeps IK2-2 smaller than it looks. If `exec::Comm` (P9) or `sched` (P3/P4) is not ready, the unit overruns
+  - flag to the manager (R13).
