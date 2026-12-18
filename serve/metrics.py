@@ -487,7 +487,7 @@ class MetricsTracker:
     def metrics(self, all_requests=False) -> dict:
         """GET /metrics: what the Monitor tab shows - the engine's facts, what it is doing, the last requests, and
         the hardware (with a minute of history per series)."""
-        from serve.server import SAGUARO_VERSION, speculation_modes
+        from serve.server import SAGUARO_VERSION, prio_rate, speculation_modes
         rate = self._tok_s()                            # (first: a live rate above the peak is the peak in `totals`)
         pre_rate = self._prefill_tok_s()                # (the same for the read: 0.0 while nothing reads)
         with self.service.status_lock:
@@ -495,7 +495,11 @@ class MetricsTracker:
             reading_n = sum(1 for r in self.service.running if r.at_engine and r.first_token is None)
             read_s, decode_s = self.service._wall_seconds()     # (the totals line divides by these, not by summed prompt_ms)
             hist = list(self.service.history)
-            totals = dict(self.service.totals, read_s=read_s, decode_s=decode_s)
+            totals = dict(self.service.totals, read_s=read_s, decode_s=decode_s,
+                          # P4 step 4: the same tallies by queue level (written / read tok/s, read time, waits), so
+                          # the 8-agent test can split the night's tally by priority (GET /metrics totals.by_priority)
+                          by_priority={k: prio_rate(v)
+                                       for k, v in getattr(self.service, "prio_stats", {}).items()})
             guard = dict(self.service.loop_guard_counts, on=bool(self.service.loop_guard))   # (what the loop guard did since start)
             active = self.service.active
             writing = len(self.service.current_requests)        # (of the active ones, those past their prompt)

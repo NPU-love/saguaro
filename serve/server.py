@@ -408,6 +408,41 @@ def priority_level(value, field="priority") -> int:
     raise ValueError(f'{field}: "high", "normal" or "low"')
 
 
+# P4 step 1: a model id may carry the queue level instead of the request body, for the agents that cannot set a
+# request field (opencode's provider config, an OpenAI-compatible client pointed at a model id): "glm:high",
+# "glm:normal", "glm:low" (case-insensitive).  A ":latest" tag is NOT this - the model matcher takes that off - so
+# only a trailing priority word is read, and "glm:latest" / a bare id keep their name untouched.
+_MODEL_PRIORITY_SUFFIX = {":high": PRIORITY_HIGH, ":normal": PRIORITY_NORMAL, ":low": PRIORITY_LOW}
+
+
+def model_priority_suffix(name):
+    """("<model>", level) when `name` ends with ":high" / ":normal" / ":low" (any case), the level the model id asks
+    for; ("", level) if the id was only the suffix; (name, None) otherwise.  ":latest" is left for the matcher."""
+    s = str(name or "")
+    low = s.lower()
+    for suf, lvl in _MODEL_PRIORITY_SUFFIX.items():
+        if low.endswith(suf):
+            return s[:len(s) - len(suf)], lvl
+    return s, None
+
+
+def apply_model_priority(req):
+    """Take a "glm:high" / ":normal" / ":low" suffix off the request's model id: rewrite req["model"] to the bare
+    name (so the loaded model still matches it) and stash req["_priority_model"], which Service.check_request reads
+    under the body and the X-Saguaro-Priority header but above the key's and the config's default.  Idempotent (a
+    model id already stripped keeps its level); returns the level it found, or None."""
+    if not isinstance(req, dict):
+        return None
+    if req.get("_priority_model") is not None:
+        return req["_priority_model"]
+    base, lvl = model_priority_suffix(req.get("model"))
+    if lvl is None:
+        return None
+    req["model"] = base
+    req["_priority_model"] = lvl
+    return lvl
+
+
 _ENV_S: dict = {}      # name -> (the raw env string, what it parsed to): see _env_seconds
 
 
@@ -439,6 +474,76 @@ def priority_idle_seconds() -> float:
     when nothing normal or high runs or waits AND none finished in the last this many seconds (0 = no grace):
     a person's follow-up a few seconds after an answer finds the model where they left it."""
     return _env_seconds("SAGUARO_PRIORITY_IDLE_S", 5.0)   # (30 until 1.2.4, 5 through 1.2.5; P125j's 0 is reverted (round 4): a low read steps aside at its next LAYER only where the read is kept - a batch read is cut only where its leg keeps it (Service._sliced: keeps_stopped_read, and for --batch only with pauses_batch_read - the P125m layer pause on the old-school leg - or keeps_stopped_batch_read - G10's slot keep on the slot-admit leg; an engine saying neither word drops a cut read, so that read still runs on) and the engine arms the pause only where it captures it - so the grace is again what keeps a follow-up's wait short on an engine that cannot pause; set 0 by hand where the cut read works)
+
+
+def priority_reads_on(env=None) -> bool:
+    """SAGUARO_PRIORITY_READS (default OFF): priority-aware prompt reads in QFN.  While any high request is decoding
+    or reading, a lower-priority prompt read runs only in the gaps - smaller chunks and a decode share that protects
+    the high rows (include/strata/program/priority_reads.hpp::decide) - and is paused, keeping what it read, when a
+    high request arrives; normal vs low keeps today's rule (a low read steps aside for a normal one).  Off by
+    default the reads are scheduled exactly as before.  The engine reads the same name (serve passes it down); the
+    flag is what makes the whole feature opt-in.  SHIP STATE (review F2): until the live-loop call site lands in
+    the engine (the card-box follow-up - generate.cpp's read piece, the BGEN per-request level), decide() has no
+    caller outside its CPU test, so this flag today arms only the per-priority INFO tally line; on or off, the
+    reads schedule as before.  Whether to merge this gated-but-un-wired state or wait for the wired follow-up is
+    the owner's explicit call (report open question 1), not a silent one."""
+    v = (os.environ if env is None else env).get("SAGUARO_PRIORITY_READS")
+    return str(v or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+# P4 step 4: per-priority metrics, so the 8-agent test can split the night's tally (written / read tokens, tok/s,
+# read time, queue waits) by queue level.  One bucket per level, read off its SUMS (tokens / seconds), never an
+# average of per-request rates; exposed at GET /metrics as totals.by_priority and logged as a one-line INFO.
+def prio_bucket() -> dict:
+    """One level's running metrics: requests, its output tokens and decode time (-> decode tok/s), its prompt read
+    and read time (-> read tok/s), and its queue waits."""
+    return {"requests": 0, "output_tokens": 0, "decode_ms": 0.0,
+            "read_tokens": 0, "read_ms": 0.0, "wait_ms": 0.0, "waits": 0}
+
+
+def prio_note(b: dict, out_tokens, decode_ms, read_tokens, read_ms, wait_ms=None) -> None:
+    """Book one finished request into its level's bucket `b`.  None figures count as zero; a None `wait_ms` is not a
+    wait (not counted)."""
+    b["requests"] += 1
+    b["output_tokens"] += out_tokens or 0
+    b["decode_ms"] += decode_ms or 0.0
+    b["read_tokens"] += read_tokens or 0
+    b["read_ms"] += read_ms or 0.0
+    if wait_ms is not None:
+        b["waits"] += 1
+        b["wait_ms"] += wait_ms
+
+
+def prio_rate(b: dict) -> dict:
+    """The bucket with its tok/s added (None where there is no time to divide by)."""
+    out = dict(b)
+    out["decode_tok_s"] = round(b["output_tokens"] / (b["decode_ms"] / 1000.0), 1) if b["decode_ms"] > 0 else None
+    out["read_tok_s"] = round(b["read_tokens"] / (b["read_ms"] / 1000.0), 1) if b["read_ms"] > 0 else None
+    out["wait_ms_mean"] = round(b["wait_ms"] / b["waits"], 0) if b["waits"] else None
+    return out
+
+
+def queue_wait_ms(stat) -> "float | None":
+    """The queue wait P4 step 4 books (review F1): from the request's ENTRY into the FIFO (`queued_at`) to the
+    engine TAKING it (`started`, stamped where it left the queue) - the wait the 8-agent priority split needs.
+    NOT `engine_t0`: that is the read LEG's start, set on the first read step and re-based on every resumed leg -
+    booking against it measures the take-to-read-start time (~0 ms, None on engines without the read-start hook)
+    and grows with the read's pauses, not with the queue."""
+    if stat.started and stat.queued_at and stat.started > stat.queued_at:
+        return (stat.started - stat.queued_at) * 1000.0
+    return None
+
+
+def prio_log(by: dict) -> str:
+    """One INFO line splitting the running tally by priority, for the 8-agent test to read out of the log."""
+    parts = []
+    for name in ("high", "normal", "low"):
+        r = prio_rate(by.get(name) or prio_bucket())
+        parts.append(f"{name}: {r['requests']} req "
+                     f"{('%.1f tok/s' % r['decode_tok_s']) if r['decode_tok_s'] is not None else '-'} dec "
+                     f"{r['read_tokens']} read{(' in %.0f ms' % r['read_ms']) if r['read_ms'] else ''}"
+                     f"{(' (wait %.0f ms mean)' % r['wait_ms_mean']) if r['wait_ms_mean'] else ''}")
+    return "priority tally - " + "  |  ".join(parts)
 
 
 class FairLock:
@@ -4469,6 +4574,11 @@ class Service:
         # ceiling's default).  /metrics carries the table ("expert_ranks") and the sum across the ranks
         # ("expert_totals"), and /metrics/prometheus the per-rank counter series.
         self.expert_counters = expert_counters.ExpertCounters()
+        # P4 step 4: the same tallies split by queue level (high / normal / low) - written and read tok/s, read time
+        # and waits, so the 8-agent test can split the night's tally by priority.  Updated on every finished
+        # request (the done hook) and reported at GET /metrics as totals.by_priority.
+        self.prio_stats = {name: prio_bucket() for name in PRIORITY_NAMES.values()}
+        self._prio_log_t = 0.0       # the last time the per-priority INFO tally line was written (throttle)
         # every prompt read as its own INTERVAL [stat, t_start, t_end, tokens, steps] (the drivers' read hooks fill
         # it): the window's count = in-progress reads' steps inside it + finished reads' tokens spread over their
         # overlap with it - a top-up lands ACROSS the read it belongs to, not in the window it happens to end in.
@@ -4623,16 +4733,20 @@ class Service:
         older one would answer as if it had none."""
         check_request_sampling(req)
         # R122: the queue priority.  The body's "priority" ("high" | "normal" | "low", anything else a 400),
-        # else the X-Saguaro-Priority header the handler passed in (the body wins), else the key that authenticated
+        # else the X-Saguaro-Priority header the handler passed in (the body wins), else a "glm:high" model id (P4:
+        # apply_model_priority took the suffix off and left _priority_model), else the key that authenticated
         # the request and its own "priority" (1.2.5), else the run config's "priority", else normal.  Last the key's
         # "max_priority" caps whatever that came to (a capped request logs one line per key).  OpenAI's
         # "service_tier" is NOT this: it names a billing tier and is refused where the dialect checks it
         # (/v1/responses), it never steps another client's request aside.
+        apply_model_priority(req)           # (P4: a "glm:high" id carries its level on the model name; idempotent)
         want, where = req.get("priority"), "priority"
         if want is None and req.get("_priority_header") is not None:
             want, where = req.get("_priority_header"), "X-Saguaro-Priority header"
         if want is not None:
             level = priority_level(want, where)
+        elif req.get("_priority_model") is not None:
+            level = req["_priority_model"]      # (P4: a "glm:high" model id, off the id by apply_model_priority)
         elif req.get("_key_priority") is not None:
             level = req["_key_priority"]        # (the key's own default, a level the handler stamped in)
         else:
@@ -4746,6 +4860,15 @@ class Service:
         print(f"[saguaro] rank {asked} asked, kept to the ceiling {ceiling}"
               + (f" for key '{label}'" if label is not None else " (no key: the server's rank ceiling)"),
               flush=True)
+
+    def _note_prio(self, level: int, out_tokens, decode_ms, read_tokens, read_ms, wait_ms=None) -> None:
+        """P4 step 4: book a finished request into its queue level's tally (written/decode tok/s, read tok/s and read
+        time, and its queue wait), so the 8-agent test can split the night's tally by priority.  `level` is the
+        request's effective queue level (serve.request_priority, which carries the model-id suffix too); a level
+        outside the three (a caller that never resolved one) is booked as normal."""
+        name = PRIORITY_NAMES.get(level, "normal")
+        prio_note(self.prio_stats.setdefault(name, prio_bucket()),
+                  out_tokens, decode_ms, read_tokens, read_ms, wait_ms)
 
     def capabilities(self) -> dict:
         """What this engine does, for the web app and clients (the same keys for every engine): logprobs (how many
@@ -8346,6 +8469,14 @@ class Service:
                     # "rank" / the X-Saguaro-Rank header under the principal's ceiling), so each counts under its
                     # own rank; a caller that never went through check_request leaves it None = the default 5.
                     self.expert_counters.record_request(last, rank=getattr(stat, "rank", None))
+                    # P4 step 4: the same figures by queue level - the request's effective level (request_priority
+                    # carries a "glm:high" model id too), its decode ms and read tokens over the read's own time, and
+                    # its queue wait (from the request's start to the engine taking it).
+                    _p_read_ms = eng_read[1] if eng_read and eng_read[1] > 0 else (last.get("prompt_ms") or 0.0)
+                    _p_wait = queue_wait_ms(stat)     # (F1: the FIFO's entry-to-take span; engine_t0 is the read
+                    #  leg's clock - re-based on every resumed leg - and my_started is already the take)
+                    self._note_prio(request_priority(sampling), n, last.get("decode_ms"), read_n,
+                                    _p_read_ms, _p_wait)
                     fresh = getattr(self.engine, "last", None)
                     if fresh is not None and fresh is not before:      # the engine's clock for THIS request
                         timings = request_timings(len(ids), n, last)
@@ -8361,8 +8492,12 @@ class Service:
                     rate = last["generated"] / (last["decode_ms"] / 1000) if n and last.get("generated") and \
                         last.get("decode_ms") else (n - 1) / (now - ft) if ft and n > 1 and now > ft else 0.0
                     hit_msg = f", expert cache {hit_rate*100:.1f}% hit" if hit_rate is not None else ""
+                    _p_name = PRIORITY_NAMES[request_priority(sampling)]
                     print(f"[saguaro] done: {n} tokens in {el:.0f} s ({rate:.1f} tok/s) "
-                          f"({finish}, cancel={cancel.is_set()}){hit_msg}", flush=True)
+                          f"({finish}, cancel={cancel.is_set()}){hit_msg} prio={_p_name}", flush=True)
+                    if priority_reads_on() and now - self._prio_log_t >= 30.0:   # (P4: the tally split by priority,
+                        print(f"[saguaro] {prio_log(self.prio_stats)}", flush=True)   #  at most one line per 30 s)
+                        self._prio_log_t = now
                     if os.environ.get("SAGUARO_DEBUG") and raw_ids:
                         print(f"[saguaro] raw: {self.tok.decode(raw_ids)!r}", flush=True)
                     if stat.conv is not None:
@@ -10340,6 +10475,8 @@ def make_handler(svc: Service):
                            "the model is reloading with a new context size; try again in a minute")
                     self._err(errors.MODEL_LOADING, why, retry_after=30)
                     return
+                if path in ("/v1/chat/completions", "/v1/responses", "/v1/messages"):
+                    apply_model_priority(req)                # (P4: strip a "glm:high" suffix so the model still matches)
                 if path in ("/v1/chat/completions", "/v1/responses", "/v1/messages") and not self._model_gate(req, path):
                     return                                 # (F11: the answer went out - a switch started, or the
                                                            #  refusal named the loaded model and said why)

@@ -43,6 +43,29 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
   Windows" component or a standalone LLVM (one compiler family for the engine's sources, MSVC only as nvcc's host
   compiler) - and when neither is there, how to add the component (Visual Studio Installer › Modify › Individual
   components › "Clang compiler for Windows").
+- **Priority-aware prompt reads (P4 step 1, `SAGUARO_PRIORITY_READS=1`, default off):** a request can now be told to
+   run at the `high` queue level on its **model id** (`"<model>:high"` / `:normal` / `:low`, case-insensitive), for
+   the agents that cannot set a request field - the level sits under the body's `priority` and the
+   `X-Saguaro-Priority` header but above the key's and the config's default, and a key's `max_priority` still caps
+   it.  The three levels and the per-key map were already there (R122 / 1.2.5); this is the model-id path plus the
+   scheduling it feeds.
+- **Priority-aware prompt reads in QFN (P4 step 2, same flag):** while any high request is decoding or reading, a
+   lower-priority prompt read runs only in the gaps - a smaller chunk and a decode share that keeps the high rows'
+   window - and is paused, keeping the part it has read, the moment a high request arrives; normal vs low keeps
+   today's rule (the FIFO's).  The decision is the new header-only `priority_reads.hpp` (pure: no GPU, clock or
+   environment), CPU-tested by `priority_reads_test` (registered by construction with the other header-only tests);
+   `SAGUARO_PRIORITY_READS` reaches the engine through the inherited environment.  The live-loop call site lands
+   with the card-box follow-up (the decision unit is CPU-tested, nothing calls it yet), so until then the flag
+   arms the per-priority metrics and the reads still schedule as before.
+- **A minimum share so low reads never starve (P4 step 3, same flag):** while a high stays active a low prompt read
+   still advances by at least `SAGUARO_PRIORITY_LOW_MIN_SHARE` (default 0.25) of a full chunk every turn it runs - a
+   floor on its gap chunk, never below one token - so a high that keeps the cards slows a low read but never freezes
+   it.  0 turns the floor off (a low read takes the plain gap scale); it applies to low only, a normal read keeps the
+   plain gap scale.  `priority_reads_test` pins the floor, its one-token minimum and its off switch.
+- **Per-priority metrics (P4 step 4):** the server books every finished request into a per-level tally - written and
+   read **tok/s** (off the sums), **read time**, and **queue waits** - reported at `GET /metrics` as
+   `totals.by_priority`, tagged on each `done:` log line (`prio=high`), and summarised in one throttled INFO line
+   while `SAGUARO_PRIORITY_READS=1` is on, so the 8-agent test can split the night's tally by priority.
 
 ### Saguaro 1.3.11 (2026-12-18)
 
