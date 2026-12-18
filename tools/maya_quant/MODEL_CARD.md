@@ -3,13 +3,11 @@ license: mit
 base_model: zai-org/GLM-5.3-Flash
 base_model_relation: quantized
 pipeline_tag: text-generation
-quantized_by: peasantsmith
 tags:
   - gguf
   - imatrix
   - mixture-of-experts
   - glm
-  - project-maya
 ---
 
 <!-- Draft for the Hugging Face repository of Maya-S. The numbers marked TBD come from tools/maya_quant/eval_v1.sh
