@@ -12,11 +12,18 @@ wraps) - under the cheap-nit bar with the fix direction noted "for a later round
 - The two cheap nits the review recorded with a fix direction - **O12 and O13 - are both FIXED here**, one
   commit each (1f5e290f90, 386dfe5561), each with additive test coverage and a re-run reproducer. The review's
   recorded fix directions are followed exactly; no test was weakened, no existing behaviour changed.
-- The sole FIX-FIRST finding - the **CUDA 13.1 sm_75 compile check - is NOT FIXABLE HERE and stays owed to the
-  manager** (premises re-verified a seventh time below; the disclosed stub stand-in re-run rc 0 all four
-  configurations, including the CUDA+NCCL path my O12/O13 changes touch). This run's instruction forbids any
-  path outside the worktree, and the only toolkit path the tree names (`/usr/local/cuda-13.1/bin/nvcc`) is
-  outside it; `nvcc`/`hipcc` are absent from this box's PATH and from the worktree.
+- The sole FIX-FIRST finding - the **CUDA 13.1 sm_75 compile check** - was not fixable by the coder here
+  (`nvcc`/`hipcc` are absent from this box's PATH and from the worktree, and this run's instruction forbids
+  invoking the only toolkit path the tree names, `/usr/local/cuda-13.1/bin/nvcc`, which is outside it), so it
+  was deferred to the manager with the exact command and the disclosed stub `-fsyntax-only -Werror` stand-in
+  (premises re-verified a seventh time; the stub re-run rc 0 all four configurations). **UPDATE - RESOLVED:**
+  the manager has since run the check on mangonel at 386dfe5561 and recorded it in `MANAGER-COMPILE-CHECK.md`
+  (committed verbatim as d478940e6a): **rc 0, no output (no warnings), in all three configurations** - REPORT
+  item 1 exactly (`-arch=sm_75 -std=c++20 -DSAGUARO_EXEC_CUDA -Xcompiler -Wall,-Wextra`), the same as CUDA
+  (`-x cu`), and with NCCL (`-x cu -DSAGUARO_EXEC_NCCL`, NCCL 2.29.7). This closes the standing FIX-FIRST
+  ground (re-reviews 1-5). The manager's file notes the card numbers (REPORT items 2-4: mangonel/mortar/Paul)
+  are card tests, not review items. The coder could not run it (no nvcc in the worktree); the manager's nvcc
+  check is the authoritative one the plan's item 10 required.
 - No other finding exists (the review's findings section is "None new"); the prior findings N1, F1-F4 stand
   fixed and were re-verified by the review this round, so nothing is owed on them.
 
@@ -27,9 +34,14 @@ module run one at a time; no sub-agents; no `cd ..`, no `git stash`, no `git add
 `serve/qfn_engine.py`, `engines/qfn/serve/server.py` and `tools/saguaro/extract_qfn_engine.py` untouched
 (0-line diff vs the base - no generated file changed, so no extractor run is owed).
 
-## The FIX-FIRST finding - the deferred compile check
+## The FIX-FIRST finding - the deferred compile check (RESOLVED by the manager)
 
-### The required "compile check CUDA 13.1 sm_75" - NOT FIXABLE HERE, owed to the manager (unchanged)
+### The required "compile check CUDA 13.1 sm_75" - the coder deferred it (no nvcc in the worktree); the manager has now run it
+
+**Resolution (after this report was first written):** the manager ran the check on mangonel at 386dfe5561 and
+recorded it in `MANAGER-COMPILE-CHECK.md` (committed verbatim as d478940e6a) - rc 0, no output, in all three
+configurations (REPORT item 1 exactly; as `-x cu`; with NCCL 2.29.7). The standing FIX-FIRST ground is closed.
+The rest of this section records why the coder could not run it and what the worktree-side verification is.
 
 What the review found (REVIEW-RESULT.md, the one FIX-FIRST ground): the plan's required compile check is still
 deferred by the coder (REPORT deviation 1; the prior FIX-REPORTs' "NOT FIXABLE HERE, owed to the manager"), and
@@ -68,8 +80,8 @@ What was done instead - the maximum the worktree allows:
   src/, include/, tests/ only, so tools/bench/ is outside it, as disclosed in prior rounds).
 - Re-ran the plan's CPU test module after each fix (below): `comm_bench_fake_test` "561 checks OK" rc 0.
 - The exact command for the manager is REPORT-p9-comm-bench.md "GPU work owed to the manager" item 1, quoted
-  below. Until the manager runs it (or waives it in writing), the stub check above remains the disclosed
-  stand-in.
+  below; the manager has since run it (MANAGER-COMPILE-CHECK.md), so the stub check above was the disclosed
+  stand-in only until that run - the manager's nvcc check is now the authoritative one.
 
 ## The cheap nits - O12 and O13 - both FIXED this round
 
@@ -182,11 +194,14 @@ manager's), the full-tree build and full ctest (only the plan's named module, pe
 fresh re-runs at the base (trace.py --check rc 2 - pre-existing O4; the CLI refusals rc 2; `--list-sizes` at
 both dims; the one-card no-op; every engine citation re-checked line-exact) stand and were not duplicated.
 
-## GPU work owed to the manager (listed per the brief; none of it run here)
+## GPU work (item 1 DONE by the manager; items 2-5 are card tests, not review items)
 
-1. **The CUDA 13.1 sm_75 compile check** - the standing and only FIX-FIRST item; run REPORT item 1's command,
-   or waive it in writing. This round's O12/O13 changes are inside `comm_bench.cpp` / `bench_core.hpp`, both of
-   which the stub CUDA+NCCL configuration above compiled clean (rc 0), so the sm_75 check covers them unchanged:
+1. **The CUDA 13.1 sm_75 compile check** - DONE by the manager (was the standing and only FIX-FIRST item). The
+   manager ran REPORT item 1's command on mangonel at 386dfe5561 and recorded it in `MANAGER-COMPILE-CHECK.md`
+   (d478940e6a): **rc 0, no output, in all three configurations** - REPORT item 1 exactly, as `-x cu`, and with
+   NCCL (`-x cu -DSAGUARO_EXEC_NCCL`, NCCL 2.29.7). The coder could not run it (nvcc/hipcc absent from the
+   worktree; the only named toolkit path is outside it and invocation is forbidden). For the record, the command
+   the manager ran (REPORT item 1):
    ```
    printf '#include "bench_core.hpp"\nint main() { return 0; }\n' > scratch/cb_cuda_check.cpp
    /usr/local/cuda-13.1/bin/nvcc -arch=sm_75 -std=c++20 -DSAGUARO_EXEC_CUDA \
@@ -194,7 +209,9 @@ both dims; the one-card no-op; every engine citation re-checked line-exact) stan
        -Xcompiler -Wall,-Wextra -c scratch/cb_cuda_check.cpp -o scratch/cb_cuda_check.o
    ```
    (with NCCL, add `-DSAGUARO_EXEC_NCCL -I <nccl's include dir>` - the N1 path compiles under that flag, as the
-   stub CUDA+NCCL configuration above demonstrated with the host compiler.)
+   stub CUDA+NCCL configuration above demonstrated with the host compiler and the manager's mangonel run has
+   now confirmed with the real toolkit.) The card numbers below (items 2-4) are card tests, not review items,
+   per the manager's file; they remain available to the manager but are not owed for the review.
 2. **mangonel (4 x T4), NCCL on** - REPORT item 2. The sequencing gate is cleared: N1 is fixed (e9efc04647)
    and the stub configurations re-run rc 0. This build is where the failure paths first really compile and run
    (O9); a pair NCCL will not form on a 4 x T4 box is the expected scenario, and the keep-alive holds for it
@@ -215,20 +232,25 @@ both dims; the one-card no-op; every engine citation re-checked line-exact) stan
 |---|---|
 | 1f5e290f90 | O12 fix - `json_escape` (bench_core.hpp) escapes every control character < 0x20 (the named five + `\u00XX`), 0x7f left raw; fake_test.cpp pins it additively (557 -> 561 checks); the O12 reproducer round-trips through python `json.load` |
 | 386dfe5561 | O13 fix - `parse_int` (comm_bench.cpp) range-checks against INT_MIN/INT_MAX before the cast for `--fake-cards`/`--iters`/`--warmup`; out-of-int-range values now refused at the CLI (rc 2) instead of wrapping and aborting; `parse_long` unchanged for the size_t-valued options |
-| (this one) | FIX-REPORT.md - re-review 5's finding-by-finding record. No code commit: the sole FIX-FIRST item (the plan's required CUDA 13.1 sm_75 compile check) cannot be closed from inside this worktree - nvcc/hipcc absent (rc 1, a seventh re-verification), no toolkit inside, outside-worktree invocation forbidden - and the review itself routes it to the manager to run or waive; the two cheap nits (O12, O13) are fixed above |
+| ba09c6eb8b | FIX-REPORT.md - re-review 5's finding-by-finding record (the two cheap nits fixed; the compile check deferred to the manager with the exact command) |
+| d478940e6a | MANAGER-COMPILE-CHECK.md - the manager's CUDA 13.1 sm_75 compile-check record, committed verbatim (not authored here): rc 0, no output, all three configurations at 386dfe5561; closes the standing FIX-FIRST ground |
+| (this one) | FIX-REPORT.md - update recording the manager's resolution of the sole FIX-FIRST finding (the compile check, now DONE by the manager); no code changed in this update |
 
 No test was weakened or changed; no existing behaviour changed beyond the two nit fixes; the O12/O13 commits
 touch only the three bench files (bench_core.hpp, comm_bench.cpp, fake_test.cpp). The PLAT-3 pin (spec.lock)
 and fake_test.cpp:1's `@rule` tag are untouched - the O12 test additions are additive within the existing
 `test_json`, so the pin's form is unchanged. The diff against the reviewed base is unchanged from d83f98b7f5
-apart from these three files and this report: no engine, no runtime code, no generated file - no extractor run
-owed.
+apart from the three bench files, this report, and the manager's `MANAGER-COMPILE-CHECK.md` (committed verbatim,
+not authored here): no engine, no runtime code, no generated file - no extractor run owed.
 
 ## Compliance
 
-FIX-REPORT.md is the only file written and committed this report; the O12/O13 fixes were committed separately
-before it. No GPU, no engine, no `nvidia-smi`; no path outside the worktree read, listed or written (the venv
-Python interpreter is the one permitted exception, and only as the interpreter); relative paths only; scratch
-under `scratch/`; the plan's test module run one at a time; no sub-agents; no questions asked; no `cd ..`, no
-`git stash`, no `git add -A`; no attribution lines. `serve/qfn_engine.py`, `engines/qfn/serve/server.py` and
-`tools/saguaro/extract_qfn_engine.py` are untouched (0-line diff).
+FIX-REPORT.md is written and committed here; the O12/O13 fixes were committed separately before it, and the
+manager's `MANAGER-COMPILE-CHECK.md` was committed verbatim (d478940e6a - the manager's own record, not authored
+here; the compile check it records was run by the manager on mangonel, not by this run). No GPU binary, engine
+or `nvidia-smi` was run here; no path outside the worktree was read, listed or written (the venv Python
+interpreter is the one permitted exception, and only as the interpreter; the `/usr/local/cuda-13.1` and
+`/data/llm/nccl` paths appear only inside the manager's record, which this run did not invoke); relative paths
+only; scratch under `scratch/`; the plan's test module run one at a time; no sub-agents; no questions asked; no
+`cd ..`, no `git stash`, no `git add -A`; no attribution lines. `serve/qfn_engine.py`,
+`engines/qfn/serve/server.py` and `tools/saguaro/extract_qfn_engine.py` are untouched (0-line diff).
