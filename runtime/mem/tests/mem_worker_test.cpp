@@ -368,9 +368,12 @@ int main() {
         const ParsedFacts fresh = parse_info_facts(clock.info_facts());
         check(fresh.dropped == 0, "facts: no token is dropped by the server's parser (none lacks '=')");
         check(fresh.kv.size() == 2, "facts: a fresh clock emits exactly the two step-class facts");
-        check(fresh.kv.size() == 2 && fresh.kv[0].first == "step_host_decode_s" &&
-                      fresh.kv[1].first == "step_host_prefill_s",
-              "facts: the keys are step_host_decode_s and step_host_prefill_s");
+        // The keys carry the SPEC metric names (PERF-9: "/metrics reports saguaro_step_host_seconds
+        // and saguaro_grow_stall_total"): the server spreads the info keys into /metrics verbatim, so
+        // the contract is met by NAME, not only by value (the review's INFO-1).
+        check(fresh.kv.size() == 2 && fresh.kv[0].first == "saguaro_step_host_seconds_decode" &&
+                      fresh.kv[1].first == "saguaro_step_host_seconds_prefill",
+              "facts: the keys are the SPEC names, per step class (saguaro_step_host_seconds_*)");
         double dsec = 0.0, psec = 0.0;
         check(fresh.kv.size() == 2 && parses_as_double(fresh.kv[0].second, &dsec) &&
                       parses_as_double(fresh.kv[1].second, &psec) &&
@@ -381,11 +384,11 @@ int main() {
         // digits) is how /metrics gets a number rather than a string for it.
         const ParsedFacts with_gate = parse_info_facts(clock.info_facts(&gate));
         check(with_gate.dropped == 0, "facts: the gate's fact survives the parser too");
-        check(with_gate.kv.size() == 3 && with_gate.kv[2].first == "grow_stall_total",
-              "facts: the third key is grow_stall_total");
+        check(with_gate.kv.size() == 3 && with_gate.kv[2].first == "saguaro_grow_stall_total",
+              "facts: the third key is saguaro_grow_stall_total (the SPEC name, PERF-9)");
         check(with_gate.kv.size() == 3 && all_digits(with_gate.kv[2].second) &&
                       with_gate.kv[2].second == std::to_string(gate.grow_stall_total()),
-              "facts: grow_stall_total carries the gate's counter, all digits (the parser's int path)");
+              "facts: saguaro_grow_stall_total carries the gate's counter, all digits (the parser's int path)");
 
         // The seconds facts track the bracketed steps: two decode steps and one prefill step of real
         // (spun) duration; an end() without a begin() is a no-op and counts nothing.

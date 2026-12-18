@@ -426,18 +426,25 @@ public:
     // The INFO facts the engine prints for them (OBS-3: "step time and the step's host overhead";
     // the server folds INFO facts into /metrics' engine section, so no server or Monitor change is
     // needed for the figures to arrive).  One key per class, plus the stall total when a gate is
-    // handed in.
+    // handed in.  The keys CARRY THE SPEC METRIC NAMES (PERF-9: "/metrics reports
+    // saguaro_step_host_seconds and saguaro_grow_stall_total"; ARCH 2.4: "The engine reports
+    // saguaro_step_host_seconds per step class"): the server spreads the info keys into /metrics
+    // verbatim (serve/server.py:7026), so the facts arrive under the contract's own names -
+    // saguaro_step_host_seconds_decode / saguaro_step_host_seconds_prefill (the flat INFO fact
+    // channel cannot carry a Prometheus label, so the step class rides as a key suffix) and
+    // saguaro_grow_stall_total - and not only under the right values.
     std::string info_facts(const PregrowGate* gate = nullptr) const {
         std::string out;
         char buf[128];
         for (int c = 0; c < static_cast<int>(StepClass::kStepClassCount); ++c) {
             const StepClass cls = static_cast<StepClass>(c);
-            std::snprintf(buf, sizeof(buf), "step_host_%s_s=%.9f", step_class_name(cls), seconds(cls));
+            std::snprintf(buf, sizeof(buf), "saguaro_step_host_seconds_%s=%.9f", step_class_name(cls),
+                          seconds(cls));
             out += buf;
             out += " ";
         }
         if (gate != nullptr) {
-            std::snprintf(buf, sizeof(buf), "grow_stall_total=%llu",
+            std::snprintf(buf, sizeof(buf), "saguaro_grow_stall_total=%llu",
                           static_cast<unsigned long long>(gate->grow_stall_total()));
             out += buf;
         }

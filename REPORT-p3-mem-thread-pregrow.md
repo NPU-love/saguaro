@@ -35,7 +35,9 @@ namespace `saguaro::mem`), matching the `runtime/mem` include-only style of its 
   actually wait.
 - `StepClass { decode, prefill }` + `step_class_name()`, and `StepHostClock` with
   `begin / end / seconds / steps / mean_seconds` and `info_facts(const PregrowGate*)`, which emits
-  `step_host_decode_s`, `step_host_prefill_s` and `grow_stall_total` as INFO `k=v` facts.
+  `saguaro_step_host_seconds_decode`, `saguaro_step_host_seconds_prefill` and
+  `saguaro_grow_stall_total` as INFO `k=v` facts (the SPEC metric names, PERF-9 - review fix INFO-1;
+  at step 1's commit these were `step_host_decode_s` / `step_host_prefill_s` / `grow_stall_total`).
 
 Verified with `g++ -std=c++20 -Wall -Wextra -Werror` (four defects found and fixed while writing:
 a `done_`/`done` name collision, two unhandled enumerators in switches, an enum used as an array
@@ -138,16 +140,18 @@ step", and "`/metrics` reports `saguaro_step_host_seconds` and `saguaro_grow_sta
 - *At most 0.2 us per row* - **not measured here.** This is a CPU-only worktree with no engine; the
   budget is a CI micro-benchmark obligation and is owed to whoever runs it. The gate's own cost is a
   compare plus, on the rare crossing, one non-blocking `post()`.
-- *`/metrics` reports both names* - **the facts are exported, the rows are owed.** See below.
+- *`/metrics` reports both names* - **met by name** (review fix INFO-1): the INFO facts emit under
+  the SPEC metric names and the server spreads them into `/metrics` verbatim. See below.
 
 **OBS-3** (`ref/SPEC-saguaro.md:205`, `/metrics` coverage, incl. "step time and the step's host
-overhead (PERF-9)"): `StepHostClock::info_facts()` emits `step_host_decode_s`,
-`step_host_prefill_s` and `grow_stall_total` as INFO `k=v` facts. `serve/server.py:1886-1891`
-parses any `INFO k=v` into `self.info`, and `serve/server.py:7026` spreads all info keys into the
-`/metrics` engine section - so **the facts reach `/metrics` with no server change**, which is also
-what the plan asked for ("INFO facts -> /metrics; no Monitor change"). The explicit Prometheus text
-**rows** under the `saguaro_*` names are a follow-up (below); no server test module is named by the
-plan, and `serve/` was deliberately left untouched.
+overhead (PERF-9)"): `StepHostClock::info_facts()` emits `saguaro_step_host_seconds_decode`,
+`saguaro_step_host_seconds_prefill` and `saguaro_grow_stall_total` as INFO `k=v` facts (the SPEC
+metric names - review fix INFO-1). `serve/server.py:1886-1891` parses any `INFO k=v` into
+`self.info`, and `serve/server.py:7026` spreads all info keys into the `/metrics` engine section -
+so **the facts reach `/metrics` with no server change**, which is also what the plan asked for
+("INFO facts -> /metrics; no Monitor change"). The `/metrics` contract is therefore met **by name**
+(the keys are the SPEC's own), not only by value; no server test module is named by the plan, and
+`serve/` was deliberately left untouched.
 
 **CB2 G3** (`grow_stall` 0, step host seconds): **not measurable in this worktree.** G3 is
 `tools/maya_bench.py` + `needle_bench.py` running the real engine on real hosts; this is a CPU-only
@@ -175,8 +179,12 @@ tree with no engine and no GPU. What can be stated:
    without moving the calls would make the comments wrong in the other direction.
 3. **`grow_path.hpp` is still unwired into `generate.cpp`** (inherited from p3-grow-path, accepted
    in its review), so step 2's gate is not yet on any live path.
-4. **Prometheus text rows** for `saguaro_step_host_seconds` / `saguaro_grow_stall_total` are owed;
-   the INFO facts already reach `/metrics`.
+4. ~~**Prometheus text rows** for `saguaro_step_host_seconds` / `saguaro_grow_stall_total` are
+   owed~~ - **answered by review fix INFO-1**: the INFO facts now emit under the SPEC metric names
+   (`saguaro_step_host_seconds_decode` / `saguaro_step_host_seconds_prefill` /
+   `saguaro_grow_stall_total`), and the server spreads the info keys into `/metrics` verbatim, so
+   the contract is met by name. What remains owed is only the literal Prometheus **text-format**
+   rows if the Monitor ever wants them as such (no consumer reads these keys in this tree today).
 5. **"Step class" is not defined anywhere in the repo** - there is no `StepShape` in this tree. It
    was defined here as `decode` / `prefill`, derived from ARCH 2.1's `mem` row. If the intended
    taxonomy is different (e.g. per-batch-shape, or prefill-vs-decode-vs-vision), `StepClass` needs
