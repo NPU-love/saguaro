@@ -5,18 +5,20 @@ tools/card_tests/cardrun.py the way ARCH 15.1's table names (the test copy, its 
 cardrun refuses writes into the install).
 
 P0 lands GS, the stamp gate (ARCH 14.1/15.1): the refusals run BEFORE any measurement, so a card number can never
-come from a build that is not clean or not of this tree, a config the gate must never run (forced, Turbo), or a
-box whose cards another run claims or whose clocks move under the measurement:
+come from a build that is not clean or not of this tree, a config the gate must never run (Turbo), or a box whose
+cards another run claims or whose clocks move under the measurement:
 
   1. the clean-build marker and the tree stamp (PERF-8, D-028, BLD-2/3): the build is not from a clean build dir
      when `build/<engine>.clean` - the file the clean build writes after `ninja -t clean` / a fresh dir, holding
      the tree stamp, that any incremental build deletes - is missing, or its stamp is not the checked-out tree's.
      The tree stamp is build-stamp-1310's (D-029, D-037) once that plan merges; until then a git-tree hash
      placeholder stands in (tree_stamp's TODO names it).
-  2. the config (VER-4, CTX-7): a config with force_config on (its "settings" block, or the top level) or
-     Turbo on - the release gate never runs a FORCED or Turbo config.  When the caller names the RUNNING
-     engine's /health (gs_checks' health), the forced read is the engine's own: a config edited after the
-     load leaves the engine FORCED and the file check cannot see it (forced_health_refusal).
+  2. the config (VER-4): a config with Turbo on - the release gate never runs a Turbo config.  (force_config is
+     withdrawn - Ken 12-17, p3-force UPDATE 1, D-041: over-allocation is reported, never forced; the gate has no
+     force_config handling any more.)  When the caller names the RUNNING engine's /health (gs_checks' health),
+     the gate never tests an unguaranteed setup: /health's overallocated / pin_failed are the engine's own
+     (overallocated_health_refusal) - a config edited after the load leaves the engine over-allocated and the
+     file check cannot see it.
   3. the GPU claim (the card protocol, PERF-8): no CLAIM line for THIS run in the host's card log
      (/tmp/gpu-status - the file tools/release_gate.py, tools/ik2/claim.sh and tools/ik2/bench.py use): the run
      must have claimed the cards it is about to measure on.
@@ -143,37 +145,38 @@ def clean_build_refusal(cfg: dict, build_dir: Path, tree: str, engine: str | Non
 
 
 def config_refusal(cfg: dict) -> str:
-    """VER-4 / CTX-7: the gate never runs a FORCED or Turbo config.  force_config is the config key CTX-7 names
-    (CTX-7: it lands with P3): it lives in the config's "settings" block (config/settings.toml; the server
-    validates that block before the engine spawns - serve/server.py's qfn_settings_args), and the top level is
-    read too (the P0 shape - a config that never grew the block); Turbo on is the config's "turbo" note
-    (serve/models.py's turbo_on: a dict is on).  A config edited AFTER a load is the running engine's story,
-    not the file's - that is forced_health_refusal's."""
-    settings = cfg.get("settings")
-    forced = bool(cfg.get("force_config")) or \
-        (isinstance(settings, dict) and bool(settings.get("force_config")))
-    if forced:
-        return ("the config has force_config: true - a forced load, which the release gate never runs (VER-4, "
-                "CTX-7); fix: take force_config out, or gate a config CTX-3 accepts")
+    """VER-4: the gate never runs a Turbo config.  Turbo on is the config's "turbo" note
+    (serve/models.py's turbo_on: a dict is on).  force_config is withdrawn (Ken 12-17, p3-force UPDATE 1,
+    D-041: over-allocation is reported, never forced) - the gate has no force_config handling: a config that
+    still names it is the settings code's warning-and-ignore case (settings_file.hpp, tools/settings_schema.py),
+    not the gate's.  A config edited AFTER a load is the running engine's story, not the file's - that is
+    overallocated_health_refusal's."""
     if isinstance(cfg.get("turbo"), dict):
         return ("the config has Turbo on (its \"turbo\" note) - the gate never runs Turbo (VER-4); fix: switch "
                 "Turbo off for the model (serve/models.py's turbo_disable) before gating")
     return ""
 
 
-def forced_health_refusal(health) -> str:
-    """VER-4 / CTX-7: the gate never runs a FORCED engine - read from the RUNNING engine's /health, not the
-    config file: a config edited after the load (force_config taken out while the server ran) leaves the
-    running engine FORCED, and the file check above cannot see it (serve/server.py's /health carries
-    forced: true from the engine's INFO forced= fact).  `health` is the parsed /health JSON body, or None
-    when nothing is running (the check then does not run - the config check covers the file)."""
+def overallocated_health_refusal(health) -> str:
+    """VER-4 / p3-force UPDATE 1 (Ken 12-17, D-041): the gate never tests an unguaranteed setup - read from
+    the RUNNING engine's /health, not the config file: a config edited after the load leaves the engine
+    over-allocated (or with a failed dedicated pin) and the file check cannot see it (serve/server.py's /health
+    carries overallocated: true / pin_failed: true from the engine's INFO facts).  `health` is the parsed /health
+    JSON body, or None when nothing is running (the check then does not run - the config check covers the file)."""
     if not isinstance(health, dict):
         return ""
-    if health.get("forced"):
-        return ("the running engine is FORCED (its /health says forced: true) - the release gate never runs a "
-                "forced config (VER-4, CTX-7): the config was likely edited after the load, so the file check "
-                "above cannot see it; fix: stop the engine, take force_config out (or gate a config CTX-3 "
-                "accepts) and start it again before gating")
+    if health.get("overallocated"):
+        return ("the running engine's /health says overallocated: true - the load ran an over-allocated plan "
+                "and the gate never tests an unguaranteed setup (VER-4, p3-force UPDATE 1): the config was "
+                "likely edited after the load, so the file check above cannot see it; fix: stop the engine, "
+                "lower --max-context, the conversations at once (full_context_conversations / parallel) or the "
+                "caps to make the guarantee real, and start it again before gating")
+    if health.get("pin_failed"):
+        return ("the running engine's /health says pin_failed: true - a dedicated pin failed at load and the "
+                "gate never tests an unguaranteed setup (VER-4, p3-force UPDATE 1; D-020: the load continues "
+                "shared): fix: prepare the OS for the dedicated promise (LimitMEMLOCK=infinity on Linux, the "
+                "lock-pages privilege on Windows, iogpu.wired_limit_mb on the Mac - D-020) or run memory_mode "
+                "shared, and start the engine again before gating")
     return ""
 
 
@@ -304,9 +307,9 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
     status_path None means the host's card log, STATUS_FILE (tests pass a fake).  claim_tag_override lets a
     caller that holds the cards itself (tools/release_gate.py's claim block writes "CLAIM release-gate: ...")
     name the tag its CLAIM line carries.  health is the RUNNING engine's parsed /health JSON when a server is
-    up (the caller that starts one reads it and passes it): the forced-engine check then runs against the
-    engine's own word, not the file's (a config edited after the load - CTX-7).  None: the check does not run
-    (the config check above covers the file)."""
+    up (the caller that starts one reads it and passes it): the over-allocated-engine check then runs against
+    the engine's own word, not the file's (a config edited after the load - UPDATE 1).  None: the check does
+    not run (the config check above covers the file)."""
     status_path = Path(status_path or STATUS_FILE)
     tag = claim_tag_override or claim_tag(host, gate)
     checks, refusals, notes = [], [], []
@@ -328,10 +331,10 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
             # N6 (REVIEW-RESULT): the remaining checks are listed as skipped (not run - the build's stamp cannot
             # be compared without the tree), so --dry-run still prints every check, PLAN item 3's contract.
             # The skip list keeps the checks' normal order (N6, p3-force review): with a health named,
-            # "forced engine" sits between config and gpu claim here too, not appended after the four.
+            # "over-allocated engine" sits between config and gpu claim here too, not appended after the four.
             skipped = ["clean build", "config"]
             if health is not None:
-                skipped.append("forced engine")
+                skipped.append("over-allocated engine")
             skipped += ["gpu claim", "clock lock"]
             for name in skipped:
                 checks.append((name, False, f"skipped: the tree stamp cannot be computed, so {name} does not run"))
@@ -341,12 +344,14 @@ def gs_checks(cfg: dict, host: str, *, build_dir: Path, status_path: Path | None
     add("clean build", not why, why or
         f"{Path(build_dir) / (engine_of(cfg, engine) + '.clean')} present, stamp matches the tree")
     why = config_refusal(cfg)
-    add("config", not why, why or "no force_config, no Turbo")
+    add("config", not why, why or "no Turbo")
     if health is not None:
-        # p3-force (CTX-7, VER-4): the RUNNING engine's own word - a config edited after the load leaves the
-        # engine FORCED and the file check cannot see it (the server's /health carries forced: true).
-        why = forced_health_refusal(health)
-        add("forced engine", not why, why or "the running engine's /health says not forced")
+        # p3-force UPDATE 1 (Ken 12-17, D-041; VER-4): the RUNNING engine's own word - a config edited after
+        # the load leaves the engine over-allocated (or pin-failed) and the file check cannot see it (the
+        # server's /health carries overallocated: true / pin_failed: true).
+        why = overallocated_health_refusal(health)
+        add("over-allocated engine", not why,
+            why or "the running engine's /health says the setup is guaranteed")
     why = claim_refusal(status_path, tag)
     add("gpu claim", not why, why or f"the {tag} line is in {status_path}")
     why, note = clocks_refusal(cfg, host, clocks_run)
@@ -412,9 +417,9 @@ def run_gate(gate: str, host: str, cfg_path: Path, *, out: Path | None = None, b
     engine overrides the config's family for the engine naming.  status_path None means the host's card log,
     STATUS_FILE (tests pass a fake).  claim_tag_override lets a caller that holds the cards itself
     (release_gate.py's claim block) name the tag its CLAIM line carries.  health is the RUNNING engine's parsed
-    /health JSON when a server is up (the caller that starts one reads it and passes it): the forced-engine
-    check then runs against the engine's own word - a config edited after the load leaves the engine FORCED
-    and the file check cannot see it (CTX-7, VER-4); None: the check does not run."""
+    /health JSON when a server is up (the caller that starts one reads it and passes it): the over-allocated-
+    engine check then runs against the engine's own word - a config edited after the load leaves the engine
+    over-allocated and the file check cannot see it (UPDATE 1, VER-4); None: the check does not run."""
     if gate not in GATES:
         return False, [f"REFUSE: unknown gate {gate!r} - the entry knows {', '.join(GATES)} (ARCH 15.1)"]
     mod = GATE_MODULES.get(gate)

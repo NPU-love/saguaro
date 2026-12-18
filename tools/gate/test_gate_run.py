@@ -9,9 +9,11 @@ placeholder's own (a git rev-parse of the checkout - CPU-only, in-repo) or a lit
 What is pinned, per PLAN item 2's four refusals and item 3's two asks:
   * the clean-build marker / stamp file missing, disagreeing, or of another tree each refuse, and the refusal
     names the fix (rebuild clean / rebuild from this tree);
-  * force_config (top level or the config's "settings" block) and Turbo on refuse; a plain config passes;
-    p3-force (CTX-7, VER-4): the RUNNING engine's /health is read too - a forced engine refuses even over a
-    clean config file (the config-edited-after-the-load case), and the check runs only when a health is named;
+  * Turbo on refuses; a plain config passes - and a config still naming force_config passes too (the setting
+    is withdrawn, Ken 12-17 p3-force UPDATE 1 D-041: the gate has no force_config handling);
+    p3-force UPDATE 1 (VER-4): the RUNNING engine's /health is read too - an over-allocated or pin-failed
+    engine refuses even over a clean config file (the config-edited-after-the-load case), and the check runs
+    only when a health is named;
   * a missing card log, and a log with another run's CLAIM, refuse; this run's CLAIM line passes;
   * clocks unlocked, or the status unreadable, refuse on a multi-card NVIDIA host; locked passes; AMD and
     single-card hosts skip with a note (PERF-6's own exception);
@@ -117,7 +119,7 @@ class GateTest(unittest.TestCase):
         for name in ("clean build", "config", "gpu claim", "clock lock"):
             self.assertTrue(any(l.startswith("  SKIP  ") and f"[{name}]" in l for l in lines), name)
         # N6 (p3-force review): the skip list keeps the checks' normal order - with a health named,
-        # "forced engine" sits between config and gpu claim, not appended after the four
+        # "over-allocated engine" sits between config and gpu claim, not appended after the four
         real = G.tree_stamp
         G.tree_stamp = lambda: (_ for _ in ()).throw(RuntimeError("not a git repository"))
         try:
@@ -127,7 +129,7 @@ class GateTest(unittest.TestCase):
             G.tree_stamp = real
         self.assertIsNone(tree)
         self.assertEqual([n for n, _, _ in checks],
-                         ["tree stamp", "clean build", "config", "forced engine", "gpu claim", "clock lock"])
+                         ["tree stamp", "clean build", "config", "over-allocated engine", "gpu claim", "clock lock"])
         self.assertTrue(all(not ok for _, ok, _ in checks))
         self.assertEqual([n for n, _ in refusals], ["tree stamp"])   # the skips are rows, not refusals
 
@@ -169,34 +171,32 @@ class GateTest(unittest.TestCase):
         self.write_build(marker=self.tree, stamp=self.tree, engine="deepseek")
         self.assertEqual(G.clean_build_refusal({"exe": "bin/maya-ds4"}, self.build, self.tree), "")
 
-    # ---------------------------------------------------------------- refusal 2: the config (VER-4, CTX-7)
-    def test_force_config_refuses(self):
-        why = G.config_refusal(fake_cfg(force_config=True))
-        self.assertIn("force_config", why)
-        self.assertIn("fix:", why)
-
-    def test_force_config_in_the_settings_block_refuses(self):
-        """p3-force (CTX-7): force_config lives in the config's "settings" block (config/settings.toml's shape;
-        the server validates that block before the engine spawns) - the check reads the block, and the top
-        level too (the P0 shape)."""
-        why = G.config_refusal(fake_cfg(settings={"force_config": True}))
-        self.assertIn("force_config", why)
-        self.assertIn("fix:", why)
+    # ---------------------------------------------------------------- refusal 2: the config (VER-4)
+    def test_a_config_naming_force_config_passes(self):
+        """p3-force UPDATE 1 (Ken 12-17, D-041): force_config is withdrawn - the gate has no force_config
+        handling any more.  An old config still naming it (top level or the "settings" block) is the settings
+        code's warning-and-ignore case, not the gate's: the config check passes it."""
+        self.assertEqual(G.config_refusal(fake_cfg(force_config=True)), "")
+        self.assertEqual(G.config_refusal(fake_cfg(settings={"force_config": True})), "")
         self.assertEqual(G.config_refusal(fake_cfg(settings={"force_config": False})), "")
         self.assertEqual(G.config_refusal(fake_cfg(settings={})), "")
         self.assertEqual(G.config_refusal(fake_cfg(settings=None)), "")
 
-    def test_forced_health_refuses_the_engine_the_file_cannot_see(self):
-        """p3-force (CTX-7, VER-4): the RUNNING engine's /health says forced - a config edited after the load
-        leaves the engine FORCED and the file check above cannot see it.  Absent / false / nothing running:
-        no refusal."""
-        why = G.forced_health_refusal({"forced": True})
-        self.assertIn("FORCED", why)
+    def test_overallocated_health_refuses_the_engine_the_file_cannot_see(self):
+        """p3-force UPDATE 1 (Ken 12-17, D-041; VER-4): the RUNNING engine's /health says overallocated or
+        pin_failed - a config edited after the load leaves the engine unguaranteed and the file check above
+        cannot see it.  Absent / false / nothing running: no refusal."""
+        why = G.overallocated_health_refusal({"overallocated": True})
+        self.assertIn("overallocated", why)
         self.assertIn("fix:", why)
-        self.assertEqual(G.forced_health_refusal({"forced": False}), "")
-        self.assertEqual(G.forced_health_refusal({}), "")          # the server omits the key unless forced
-        self.assertEqual(G.forced_health_refusal(None), "")        # nothing running: the check does not run
-        self.assertEqual(G.forced_health_refusal("not a dict"), "")
+        why = G.overallocated_health_refusal({"pin_failed": True})
+        self.assertIn("pin_failed", why)
+        self.assertIn("fix:", why)
+        self.assertEqual(G.overallocated_health_refusal({"overallocated": False}), "")
+        self.assertEqual(G.overallocated_health_refusal({"pin_failed": False}), "")
+        self.assertEqual(G.overallocated_health_refusal({}), "")          # the server omits the keys unless set
+        self.assertEqual(G.overallocated_health_refusal(None), "")        # nothing running: the check does not run
+        self.assertEqual(G.overallocated_health_refusal("not a dict"), "")
 
     def test_turbo_on_refuses(self):
         why = G.config_refusal(fake_cfg(turbo={"since": "2026-12-15", "drop": 3}))
@@ -205,7 +205,7 @@ class GateTest(unittest.TestCase):
 
     def test_plain_config_passes(self):
         self.assertEqual(G.config_refusal(fake_cfg()), "")
-        self.assertEqual(G.config_refusal(fake_cfg(force_config=False, turbo=None)), "")
+        self.assertEqual(G.config_refusal(fake_cfg(turbo=None)), "")
 
     # ---------------------------------------------------------------- refusal 3: the GPU claim
     def test_claim_file_missing_refuses(self):
@@ -326,10 +326,9 @@ class GateTest(unittest.TestCase):
         self.write_build(marker=None, stamp=None)
         refusals = [
             G.clean_build_refusal(fake_cfg(), self.build, self.tree),
-            G.config_refusal(fake_cfg(force_config=True)),
-            G.config_refusal(fake_cfg(settings={"force_config": True})),
             G.config_refusal(fake_cfg(turbo={})),
-            G.forced_health_refusal({"forced": True}),
+            G.overallocated_health_refusal({"overallocated": True}),
+            G.overallocated_health_refusal({"pin_failed": True}),
             G.claim_refusal(self.status, "gate-GS-x"),
             G.clocks_refusal(fake_cfg(), "mangonel", unlocked)[0],
             G.clocks_refusal(fake_cfg(), "mangonel", lambda: (None, "gone"))[0],
@@ -355,16 +354,16 @@ class GateTest(unittest.TestCase):
     def test_gs_checks_keep_going_past_a_refusal(self):
         self.write_build(marker=self.tree, stamp=self.tree)
         self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
-        checks, refusals, _, _ = G.gs_checks(fake_cfg(force_config=True), "mangonel", build_dir=self.build,
+        checks, refusals, _, _ = G.gs_checks(fake_cfg(turbo={}), "mangonel", build_dir=self.build,
                                              status_path=self.status, tree=self.tree, clocks_run=locked_ok)
         self.assertEqual([n for n, ok, _ in checks if not ok], ["config"])
         self.assertEqual([n for n, _ in refusals], ["config"])
-
-    # ------------------------------------------------- p3-force (CTX-7, VER-4): the running engine's /health
-    def test_forced_engine_check_runs_only_with_a_health(self):
+    # ------------------------------------------------- p3-force UPDATE 1 (Ken 12-17, VER-4): the running engine's /health
+    def test_overallocated_engine_check_runs_only_with_a_health(self):
         """The check reads the RUNNING engine's /health - it runs when the caller names one (a config edited
-        after the load leaves the engine FORCED and the file check cannot see it), and does not run when
-        nothing is running (the config check covers the file; the five-check list stays the five-check list)."""
+        after the load leaves the engine over-allocated and the file check cannot see it), and does not run
+        when nothing is running (the config check covers the file; the five-check list stays the five-check
+        list)."""
         self.write_build(marker=self.tree, stamp=self.tree)
         self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
         # nothing running: the check does not run - the order and the count stand as they were
@@ -373,35 +372,41 @@ class GateTest(unittest.TestCase):
         self.assertEqual([n for n, _, _ in checks],
                          ["tree stamp", "clean build", "config", "gpu claim", "clock lock"])
         self.assertEqual(refusals, [])
-        # a running engine that says not forced: the check runs and passes
+        # a running engine that says the setup is guaranteed: the check runs and passes
         checks, refusals, notes, _ = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
                                                  status_path=self.status, tree=self.tree, clocks_run=locked_ok,
                                                  health={})
         self.assertEqual([n for n, _, _ in checks],
-                         ["tree stamp", "clean build", "config", "forced engine", "gpu claim", "clock lock"])
+                         ["tree stamp", "clean build", "config", "over-allocated engine", "gpu claim", "clock lock"])
         self.assertEqual(refusals, [])
-        self.assertTrue(any(n.startswith("forced engine:") for n in notes))
-        # a running engine that says FORCED: the gate refuses it even though the config file is clean
+        self.assertTrue(any(n.startswith("over-allocated engine:") for n in notes))
+        # a running engine that says overallocated: the gate refuses it even though the config file is clean
         checks, refusals, _, _ = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
                                              status_path=self.status, tree=self.tree, clocks_run=locked_ok,
-                                             health={"forced": True})
-        self.assertEqual([n for n, ok, _ in checks if not ok], ["forced engine"])
-        self.assertEqual([n for n, _ in refusals], ["forced engine"])
+                                             health={"overallocated": True})
+        self.assertEqual([n for n, ok, _ in checks if not ok], ["over-allocated engine"])
+        self.assertEqual([n for n, _ in refusals], ["over-allocated engine"])
         self.assertIn("fix:", refusals[0][1])
+        # ... and so one that says pin_failed (UPDATE 1's second fact)
+        checks, refusals, _, _ = G.gs_checks(fake_cfg(), "mangonel", build_dir=self.build,
+                                             status_path=self.status, tree=self.tree, clocks_run=locked_ok,
+                                             health={"pin_failed": True})
+        self.assertEqual([n for n, ok, _ in checks if not ok], ["over-allocated engine"])
+        self.assertIn("pin_failed", refusals[0][1])
 
-    def test_run_gate_refuses_a_forced_engine_over_a_clean_config(self):
-        """The entry, end to end with a fake health: a clean config but a FORCED running engine refuses
-        (VER-4, CTX-7 - the gate never runs forced), before any measurement."""
+    def test_run_gate_refuses_an_overallocated_engine_over_a_clean_config(self):
+        """The entry, end to end with a fake health: a clean config but an over-allocated running engine
+        refuses (UPDATE 1, VER-4 - the gate never tests an unguaranteed setup), before any measurement."""
         self.write_build(marker=self.tree, stamp=self.tree)
         self.status.write_text(f"CLAIM {G.claim_tag('mangonel')}: x\n")
         ok, lines = G.run_gate("GS", "mangonel", self.make_config(), build_dir=str(self.build),
                                status_path=self.status, tree=self.tree, clocks_run=locked_ok,
-                               health={"forced": True})
+                               health={"overallocated": True})
         self.assertFalse(ok)
-        self.assertTrue(any(l.startswith("REFUSE [forced engine]:") and "fix:" in l for l in lines))
+        self.assertTrue(any(l.startswith("REFUSE [over-allocated engine]:") and "fix:" in l for l in lines))
         ok, lines = G.run_gate("GS", "mangonel", self.make_config(), build_dir=str(self.build),
                                status_path=self.status, tree=self.tree, clocks_run=locked_ok,
-                               health={"forced": False})
+                               health={"overallocated": False})
         self.assertTrue(ok)
 
     def make_config(self, **over) -> Path:
