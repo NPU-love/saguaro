@@ -7196,25 +7196,31 @@ class Service:
             out += ("# HELP saguaro_mem_bytes Bytes the engine's memory ledger holds for an owner on a device "
                     "(the load line's table, in bytes)\n# TYPE saguaro_mem_bytes gauge\n")
             out += "".join(f"{sample} {value}\n" for sample, value in mem_rows)
-        # p3-force (CTX-7, OBS-3): the engine's FORCED facts - force_config accepted a plan the machine does not
-        # hold (the load line says FORCED with the guarantee, the configured context and the shortfall; the load
-        # goes on shared).  saguaro_forced 1, and one sample per short line under
-        # saguaro_forced_shortfall_bytes{where} - the engine's INFO forced_short_<where>_bytes= facts, the where
-        # in the label.  Absent while the engine says nothing (every build before p3-force's, or a load that has
-        # not planned yet).  The web UI shows nothing extra (OBS-1): the facts ride the existing endpoints.
+        # p3-force UPDATE 1 (Ken 12-17, D-041; OBS-3): the engine's over-allocation facts - an over-allocated
+        # plan or a failed dedicated pin LOADS (the load line says OVER-ALLOCATED: / PIN FAILED: ... running
+        # shared) and reports.  saguaro_overallocated 1, one sample per short line under
+        # saguaro_overallocation_shortfall_bytes{where} - the engine's INFO overallocation_short_<where>_bytes=
+        # facts, the where in the label - and saguaro_pin_failed 1.  Absent while the engine says nothing
+        # (every build before UPDATE 1's, or a load that has not planned yet).  The web UI shows nothing extra
+        # (OBS-1): the facts ride the existing endpoints.
         einfo = getattr(self.engine, "info", None) or {}
-        if einfo.get("forced"):
-            out += ("# HELP saguaro_forced 1 when the load runs a forced config (force_config: true accepted a "
-                    "plan the machine does not hold; the load goes on shared, labelled FORCED)\n"
-                    "# TYPE saguaro_forced gauge\nsaguaro_forced 1\n")
-            out += ("# HELP saguaro_forced_shortfall_bytes The forced plan's shortfall per line (device, node, "
-                    "host, unified pool), in bytes\n# TYPE saguaro_forced_shortfall_bytes gauge\n")
+        if einfo.get("over_allocated"):
+            out += ("# HELP saguaro_overallocated 1 when the load ran an over-allocated plan (the configured "
+                    "context does not fit the machine; the load warned with the numbers and went on)\n"
+                    "# TYPE saguaro_overallocated gauge\nsaguaro_overallocated 1\n")
+            out += ("# HELP saguaro_overallocation_shortfall_bytes The over-allocated plan's shortfall per "
+                    "line (device, node, host, unified pool), in bytes\n"
+                    "# TYPE saguaro_overallocation_shortfall_bytes gauge\n")
             for k in sorted(einfo):
-                if k.startswith("forced_short_") and k.endswith("_bytes"):
+                if k.startswith("overallocation_short_") and k.endswith("_bytes"):
                     v = einfo[k]
                     if isinstance(v, (int, float)) and not isinstance(v, bool):
-                        where = k[len("forced_short_"):-len("_bytes")]
-                        out += f'saguaro_forced_shortfall_bytes{{where="{where}"}} {v}\n'
+                        where = k[len("overallocation_short_"):-len("_bytes")]
+                        out += f'saguaro_overallocation_shortfall_bytes{{where="{where}"}} {v}\n'
+        if einfo.get("pin_failed"):
+            out += ("# HELP saguaro_pin_failed 1 when a dedicated pin failed at load (the load continues "
+                    "shared, never dedicated - D-020/D-041)\n"
+                    "# TYPE saguaro_pin_failed gauge\nsaguaro_pin_failed 1\n")
         # P3 interim line protocol (ARCH 1.2, PLAN-p3-line-protocol item 5): the engine's BPAUSE/BRESUME/BWAIT
         # lines - the seconds and the bytes paused per cause (MEM-9: a pause's cause, bytes and length go to the
         # logs and /metrics; OBS-1 keeps the Monitor page itself clean).  The QE's pause_view(): the seconds
@@ -10739,18 +10745,15 @@ def make_handler(svc: Service):
                 #  read from build/<target>.stamp beside it; None when there is none to show)
                 eng_stamp = engine_build_stamp(exe=getattr(getattr(svc, "engine", None), "spawn", (None,))[0],
                                                config_path=svc.config_path)
-                # p3-plan-at-load (Ken 12-16, ref/DECISIONS-ken-p3.md): the engine's over_allocated flag - the
-                #  load-time plan's verdict on the configured context (INFO over_allocated= at load: 0 the
-                #  context is guaranteed, 1 over-allocated - the load warned with the numbers and went on; the
-                #  shortfall rides in /metrics, among the engine's facts).  Absent until the engine says it
-                #  (an older engine's, or a load that has not planned yet)
+                # p3-plan-at-load (Ken 12-16) + p3-force UPDATE 1 (Ken 12-17, D-041): the engine's
+                #  over-allocation facts - overallocated: true when the load ran an over-allocated plan (INFO
+                #  over_allocated=1 at load: the load warned with the numbers and went on; the shortfall rides
+                #  in /metrics, among the engine's facts), pin_failed: true when a dedicated pin failed (the
+                #  load continues shared, never dedicated).  Absent until the engine says it (an older
+                #  engine's, or a load that has not planned yet) - tools/gate/run.py reads them to refuse an
+                #  unguaranteed engine even if the config was edited after the load.
                 over_alloc = (getattr(svc.engine, "info", None) or {}).get("over_allocated")
-                # p3-force (CTX-7): the engine's FORCED flag - forced: true when the load ran a forced config
-                # (INFO forced= at load; the load line says FORCED with the guarantee, the configured context
-                # and the shortfall, and the load goes on shared).  Absent when the engine says nothing (an
-                # older engine's, or a load that has not planned yet) - tools/gate/run.py reads it to refuse a
-                # forced engine even if the config was edited after the load.
-                forced = (getattr(svc.engine, "info", None) or {}).get("forced")
+                pin_failed = (getattr(svc.engine, "info", None) or {}).get("pin_failed")
                 self._json(200, {"status": "updating" if svc.updater.busy() else
                                             "reloading" if svc.reloading() else "ok",
                                   "max_context": svc.engine.max_context, "model": svc.model,
@@ -10761,8 +10764,8 @@ def make_handler(svc: Service):
                                   "images": svc.vision is not None, "api_key": bool(svc.api_key), "defaults": rec,
                                   "version": SAGUARO_VERSION, "mcp_tools": bool(svc.mcp), "unloaded": svc.unloaded,
                                   "engine_stamp": eng_stamp,
-                                  **({"over_allocated": over_alloc} if over_alloc is not None else {}),
-                                  **({"forced": True} if forced else {}),
+                                  **({"overallocated": True} if over_alloc else {}),
+                                  **({"pin_failed": True} if pin_failed else {}),
                                   **({"thinking_levels": levels} if levels else {}),
                                   # the web chat sends past answers' thinking back (a Qwen3.x template keeps it)
                                   "history_thinking": bool(getattr(svc.template, "keeps_thinking", False)),
@@ -12768,8 +12771,9 @@ def supervisor_name() -> str | None:
 def qfn_settings_args(cfg: dict, config_path) -> list[str]:
     """P3 (CFG-1, ERR-12): the config's "settings" block, validated before the QFN engine spawns.  A problem stops
     the load as ConfigInvalid - the key, the rule and the message of every problem, shown where a failed load is
-    shown today (no new Monitor row).  The engine gets the config's PATH, never the values (CTX-7: force_config is
-    config-file only, and a path on argv is not the value): --settings-file <absolute path of the model config>,
+    shown today (no new Monitor row).  The engine gets the config's PATH, never the values (the settings are
+    config-file only - CFG-1 - and a path on argv is not the value; force_config is withdrawn - Ken 12-17,
+    UPDATE 1, D-041): --settings-file <absolute path of the model config>,
     and the engine reads only the "settings" block itself (engines/qfn/include/strata/core/settings_file.hpp).
     A config without the block is valid (every 1.3.10 config passes) and still carries the flag - the engine's
     reader defaults the block, so the feature-off path is the behaviour it has always had."""
@@ -12789,7 +12793,7 @@ def start_qfn(cfg: dict, tok, config_path, vmem_file: Path | None = None):
     server's engine interface, and its picture encoder (vision-qfn: the same ENC protocol as vision-glm) resident, or
     elastic - not started until a picture arrives (the vision section's "elastic": true).  config_path is the model
     config's path: its "settings" block is validated before anything spawns (CFG-1, ERR-12), and its absolute path is
-    what the engine gets (--settings-file; CTX-7: the path, never the values).  vmem_file is the
+    what the engine gets (--settings-file; the path, never the values).  vmem_file is the
     vision-memory.json beside the run config (P3 item 10: the planned loan rides to the engine as --vision-loan-mib)."""
     from serve import qfn_engine as QE
     if not cfg:

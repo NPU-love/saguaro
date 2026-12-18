@@ -939,12 +939,14 @@ class PrometheusMetrics(unittest.TestCase):
             httpd.server_close()
 
 
-class ForcedFacts(unittest.TestCase):
-    """p3-force (CTX-7, OBS-3): the engine's FORCED INFO facts (INFO forced= at load) - /metrics exports
-    saguaro_forced 1 and one saguaro_forced_shortfall_bytes{where} sample per short line, /health says
-    forced: true.  The web UI shows nothing extra (OBS-1): no new page row, the facts ride the existing
-    endpoints.  Absent while the engine says nothing (an older engine's, or a load that has not planned
-    yet) - tools/gate/run.py reads /health's forced to refuse a forced engine."""
+class OverAllocationFacts(unittest.TestCase):
+    """p3-force UPDATE 1 (Ken 12-17, D-041; OBS-3): the engine's over-allocation INFO facts (INFO
+    over_allocated=/pin_failed= at load) - /metrics exports saguaro_overallocated 1, one
+    saguaro_overallocation_shortfall_bytes{where} sample per short line and saguaro_pin_failed 1 when a
+    dedicated pin failed; /health says overallocated: true / pin_failed: true.  The web UI shows nothing
+    extra (OBS-1): no new page row, the facts ride the existing endpoints.  Absent while the engine says
+    nothing (an older engine's, or a load that has not planned yet) - tools/gate/run.py reads /health's
+    overallocated/pin_failed to refuse an unguaranteed engine."""
 
     def _serve(self, info):
         tok = ByteTokenizer()
@@ -954,23 +956,25 @@ class ForcedFacts(unittest.TestCase):
         httpd = serve(svc, port=0)
         return httpd, f"http://127.0.0.1:{httpd.server_address[1]}"
 
-    def test_metrics_and_health_carry_the_forced_facts(self):
-        httpd, base = self._serve({"forced": 1, "over_allocated": 1,
-                                   "forced_guaranteed_g": 2, "forced_guaranteed_context": 816708,
-                                   "forced_short_host_bytes": 6306782827,
-                                   "forced_short_device_0_bytes": 123})
+    def test_metrics_and_health_carry_the_over_allocation_facts(self):
+        httpd, base = self._serve({"over_allocated": 1, "pin_failed": 1,
+                                   "overallocation_short_host_bytes": 6306782827,
+                                   "overallocation_short_device_0_bytes": 123})
         try:
             with urllib.request.urlopen(base + "/metrics/prometheus", timeout=30) as r:
                 text = r.read().decode()
-            self.assertIn("# TYPE saguaro_forced gauge", text)
-            self.assertIn("saguaro_forced 1\n", text)
-            self.assertIn("# TYPE saguaro_forced_shortfall_bytes gauge", text)
-            self.assertIn('saguaro_forced_shortfall_bytes{where="host"} 6306782827', text)
-            self.assertIn('saguaro_forced_shortfall_bytes{where="device_0"} 123', text)
+            self.assertIn("# TYPE saguaro_overallocated gauge", text)
+            self.assertIn("saguaro_overallocated 1\n", text)
+            self.assertIn("# TYPE saguaro_overallocation_shortfall_bytes gauge", text)
+            self.assertIn('saguaro_overallocation_shortfall_bytes{where="host"} 6306782827', text)
+            self.assertIn('saguaro_overallocation_shortfall_bytes{where="device_0"} 123', text)
+            self.assertIn("# TYPE saguaro_pin_failed gauge", text)
+            self.assertIn("saguaro_pin_failed 1\n", text)
             with urllib.request.urlopen(base + "/health", timeout=30) as r:
                 health = json.loads(r.read())
-            self.assertTrue(health["forced"])
-            self.assertEqual(health["over_allocated"], 1)
+            self.assertTrue(health["overallocated"])
+            self.assertTrue(health["pin_failed"])
+            self.assertNotIn("over_allocated", health)   # (the key UPDATE 1 renamed)
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -980,25 +984,43 @@ class ForcedFacts(unittest.TestCase):
         try:
             with urllib.request.urlopen(base + "/metrics/prometheus", timeout=30) as r:
                 text = r.read().decode()
-            self.assertNotIn("saguaro_forced", text)
+            self.assertNotIn("saguaro_overallocated", text)
+            self.assertNotIn("saguaro_pin_failed", text)
             with urllib.request.urlopen(base + "/health", timeout=30) as r:
                 health = json.loads(r.read())
-            self.assertNotIn("forced", health)
+            self.assertNotIn("overallocated", health)
+            self.assertNotIn("pin_failed", health)
         finally:
             httpd.shutdown()
             httpd.server_close()
 
-    def test_a_plain_load_says_over_allocated_not_forced(self):
-        # (the warn-and-go path of p3-plan-at-load stays its own flag: over-allocated is not forced)
-        httpd, base = self._serve({"over_allocated": 1})
+    def test_a_guaranteed_load_says_nothing(self):
+        # (the valid load's INFO over_allocated=0 is the engine's "nothing to report": no metrics, no /health key)
+        httpd, base = self._serve({"over_allocated": 0})
         try:
             with urllib.request.urlopen(base + "/metrics/prometheus", timeout=30) as r:
                 text = r.read().decode()
-            self.assertNotIn("saguaro_forced", text)
+            self.assertNotIn("saguaro_overallocated", text)
             with urllib.request.urlopen(base + "/health", timeout=30) as r:
                 health = json.loads(r.read())
-            self.assertNotIn("forced", health)
-            self.assertEqual(health["over_allocated"], 1)
+            self.assertNotIn("overallocated", health)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_a_failed_pin_alone_is_its_own_flag(self):
+        # (UPDATE 1's two facts are their own: a failed dedicated pin without an over-allocated plan flags
+        # pin_failed only)
+        httpd, base = self._serve({"pin_failed": 1})
+        try:
+            with urllib.request.urlopen(base + "/metrics/prometheus", timeout=30) as r:
+                text = r.read().decode()
+            self.assertIn("saguaro_pin_failed 1\n", text)
+            self.assertNotIn("saguaro_overallocated", text)
+            with urllib.request.urlopen(base + "/health", timeout=30) as r:
+                health = json.loads(r.read())
+            self.assertTrue(health["pin_failed"])
+            self.assertNotIn("overallocated", health)
         finally:
             httpd.shutdown()
             httpd.server_close()
