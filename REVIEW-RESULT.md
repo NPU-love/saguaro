@@ -1,187 +1,175 @@
-VERDICT: MERGE-WITH-NITS
+VERDICT: FIX-FIRST
 
-# REVIEW-RESULT.md - review of `git diff ad62410272..HEAD` (p9-exec-comm) against PLAN-p9-exec-comm.md / REPORT-p9-exec-comm.md
+# REVIEW-RESULT.md - p9-comm-bench review
 
-Read-only review: 3 commits - 914eaf2258 (the library), d6a5b7078f (the tests + spec.lock's pin), aed2f29911
-(the report) - +1247/-1 over 7 files. I edited no code and committed only this file (tracked since
-ad62410272; the shared info/exclude names REVIEW-RESULT.md at line 42 but excludes do not apply to tracked
-files, so a plain add - `git check-ignore` rc 1 without --no-index). No GPU, no engine, no `nvidia-smi`; no
-path outside the worktree; relative paths only; the plan's test module run one at a time; tools run:
-`tools/check_hip_compat.py` and `tools/spec/trace.py --check` (the plan's gates), `tools/review_lint.py`
-(the brief's gate on this review); scratch logs under `scratch/`.
+Reviewed `git diff 531dda67a956c012d6073f77fca33bb06a109f49..HEAD` (4 commits: 84505ac67e the bench,
+683cfd9160 the CPU test + wiring, 9f71f38d61 the toolkit-path fixes, 9a9a3a65c4 the report) against
+PLAN-p9-comm-bench.md and REPORT-p9-comm-bench.md. Every claim below marked "re-verified" was re-run or
+re-checked in this worktree, CPU-only: no GPU binary of any kind was run, no engine, no `nvidia-smi`; builds
+and temp output under `scratch/` (scratch/review-build).
 
-## What I re-ran (CPU-only)
-
-`ninja -C scratch/build exec_comm_test` after touching the three headers + the test: rc 0, zero warning
-lines (scratch/review_build.log) - clean under maya_warnings through the `maya_exec_comm` ->
-`maya_exec_choose` chain (CMakeLists.txt:310-312). `./scratch/build/exec_comm_test`: **157 checks OK**,
-rc 0 - the report's figure reproduced exactly. `ctest -R ^exec_comm_test$`: 1/1, rc 0. Standalone
-`g++ -std=c++17 -Wall -Wextra -Werror -I runtime/exec/include` on the test: rc 0, the binary 157 checks OK.
-`python3 tools/check_hip_compat.py .`: rc 0 (the plan's HIP check). `python3 tools/spec/trace.py --check`:
-rc 0, "ok (129 DECIDED rules covered or pending)" - the report's figure reproduced. Not re-run, disclosed:
-the nvcc 13.1 sm_75 compile check - running nvcc reads the toolkit's headers under /usr/local/cuda-13.1,
-outside this run's worktree containment; the coder ran it (rc 0, REPORT-p9-exec-comm.md:94 + deviation 5)
-and the manager's card-side box can re-verify. The full-tree build and full ctest likewise not run (only
-the plan's named module).
-
-## Findings by severity
-
-**Blocking: none.** I read all four new files line by line; the correctness holds:
-
-- `bounce_plan`'s arithmetic (comm_impl.hpp:197-204) is right on every shape the test pins (exact
-  multiples, the tail, sub-chunk, 0 bytes, the 0 chunk size): `chunks = ceil(bytes/chunk)`,
-  `tail = bytes - (chunks-1)*chunk`; a 0 chunk size yields 0 chunks, so `move` refuses (comm_impl.hpp:253)
-  rather than loops.
-- HostBounceComm's ring: chunk i rides `slots_[i % slots_.size()]` (comm_impl.hpp:257) and both of a
-  chunk's copies go on the caller's one stream in order, D2H then H2D (:260-261), so stream ordering alone
-  keeps a slot from being rewritten before its H2D lands - correct even at depth 1; the depth-2 ring is
-  shaped for the 2-stream pipelining the report's O1 defers. The host side carries device id -1 on both
-  legs (:260-261), and the real layers only read the device ids on the peer-copy leg (device_api.hpp:82,
-  125 - the async copies take a direction, not devices), so -1 is inert where it matters.
-- The constructor's failure path (comm_impl.hpp:216-225): breaks at the first failed pin, unpins every
-  non-null slot, clears; an invalid Comm answers false on every verb (the gates at :238, :242); the
-  destructor unpins each slot once (test :369-377).
-- `make_comm` (comm_impl.hpp:294-311): None -> NullComm; Nvlink without a backend -> nullptr; Peer with
-  `can_access_peer` -> PeerComm, else falls through to HostBounce - the plan's one sentence made literal
-  (:301-308); HostBounce without a device layer -> nullptr. Refusing is the caller's (PLAT-5), as the
-  report says.
-- PeerComm gates on `can_access_peer` at construction (comm_impl.hpp:165-166) and refuses a wrong peer or
-  a disabled pair without queueing a copy (:171, :176); 0 bytes is a no-op true (:172, :177).
-- `pick_comm` (comm.hpp:135-140): `a == b` -> None; NVLink matrix before P2P matrix before bounce - one
-  step up from choose.hpp's `handoff_comm` (choose.hpp:156-164, which knows only P2P/bounce); `pair_bw`
-  (choose.hpp:61-69) reads 0 for absent or out-of-range ids, so an unmeasured pair degrades to
-  HostBounce exactly as the chooser's own hand-off does.
-- NcclComm's in-place all-reduce passes send == recv (comm_impl.hpp:141), which NCCL allows; DType carries
-  NCCL's own numbering (comm.hpp:35-46) so the backend casts straight through for RCCL too; the real
-  backend's element counts guard `per == 0` and non-multiples (comm_impl.hpp:67-70).
-- device_api.hpp's flag guards are mutually exclusive (CUDA under `SAGUARO_EXEC_CUDA && !MAYA_USE_HIP`,
-  :28; HIP under `(SAGUARO_EXEC_HIP || MAYA_USE_HIP) && !SAGUARO_EXEC_CUDA`, :30) and `device_api()`
-  answers nullptr CPU-only (:151-159) - the path the test compiles. Toolkit headers at global scope
-  (:26-32) match the report's `::cudaLaunchKernel` forwarder note.
-
-Nits (non-blocking):
-
-- **N1 - collectives are reachable only through the Nvlink kind, but the plan's topology facts say NCCL
-  engages P2P within a pair.** `make_comm` builds NcclComm only for `CommKind::Nvlink`
-  (comm_impl.hpp:298-300) and `pick_comm` answers Nvlink only where the facts' NVLink matrix shows the
-  pair (comm.hpp:137) - so on mangonel (4x T4, no NVLink) and Paul the pick is Peer/HostBounce, whose
-  collectives answer false (the defaults, comm.hpp:82-98; pinned at comm_test.cpp:289-290), and there is
-  no next option to escalate a false to for all_reduce/all_gather. The plan's own topology note
-  (PLAN-p9-exec-comm.md:5-6, "NCCL engages P2P within a pair") describes mangonel's TP collectives riding
-  NCCL over the pair's P2P link, and item 3's engine wiring will hit this the moment it routes a TP
-  all-reduce through a Comm. Nothing in this item's text requires the mapping (the three implementations
-  exist, the picker picks per pair, no engine switches here) and the report's O1-O4 do not list it, so
-  this is a flag for the manager and item 3 rather than a conformance failure: either `make_comm` builds
-  NcclComm for the Peer kind too (NCCL over P2P), or item 3's call sites special-case the collectives to
-  NCCL regardless of the per-pair kind.
-- **N2 - NcclComm's 0-byte verbs answer false where every other Comm answers true.** `count_of(0, dt)`
-  is 0 (comm_impl.hpp:67-70), so each backend call returns -1 (e.g. :72-73) and a 0-byte
-  all_reduce/all_gather/send/recv escalates as "not this link's op"; PeerComm, HostBounceComm and NullComm
-  treat 0 bytes as a no-op true (comm_impl.hpp:172, 177, 251; comm.hpp:125-128; pinned for the first two
-  at comm_test.cpp:291, :343). The edge is unreachable in practice and unpinned by the test; an early
-  `bytes == 0` true would make the four implementations agree.
-- **N3 - the report is committed although the plan's last line says "REPORT-p9-exec-comm.md untracked"**
-  (PLAN-p9-exec-comm.md:12 vs commit aed2f29911). Same situation as the choose review's N1, verified
-  here: the shared info/exclude names REPORT-*.md (line 28) and REPORT-p9-exec-comm.md explicitly (line
-  1693), so the force-add was required; disclosed in the report's deviation 4 (REPORT-p9-exec-comm.md:142-145);
-  the house pattern (REPORT-p9-exec-choose f34a685b6d, REPORT-p11-os-prep, REPORT-p5-fuzz-replay). Nothing
-  is absent or deferred - over-delivering direction; the manager should simply know.
-
-Checked and clean (with file:line):
-
-- **Feature OFF unchanged / byte-identical paths:** the diff is purely additive - 3 new headers, 1 new
-  test, 2 CMakeLists hunks, 1 spec.lock line (the -1 is the pin's rewrite). No existing target links
-  `maya_exec_comm`: grep of every CMakeLists under engines/, src/, serve/, tests/ - no match; the only
-  references are the definition (CMakeLists.txt:310-312) and the test's link (:2321), and an INTERFACE
-  target compiles nothing, so a `MAYA_BUILD_TESTS=OFF` build gains no object code. `serve/qfn_engine.py`,
-  `engines/qfn/serve/server.py`, `tools/saguaro/extract_qfn_engine.py`: 0-line diff (absent from
-  `git diff --stat`) - the generator rule is not engaged. No engine includes the new headers (grep of
-  engines/ src/ serve/ tests/ tools/ for comm.hpp / comm_impl.hpp / device_api.hpp: rc 1).
-- **No engine switched** (item 2's first sentence): verified as above - `maya_exec_comm`'s only consumer
-  is `exec_comm_test` (CMakeLists.txt:2321).
-- **The choose-side interfaces are unchanged** (the plan's "change them only with a note in the report"
-  not triggered): choose.hpp / facts.hpp / plan.hpp / rules.hpp / choose_test.cpp all 0-line diff; the
-  report's deviation 3 says the same.
-- **Locks / threads / stdout:** no locks, no threads, no I/O in the library - header-only; the
-  function-local statics (device_api.hpp:97-100, :140-143; comm_impl.hpp:122-125) are C++11 thread-safe
-  inits; the test's only stdout write is its single summary line (comm_test.cpp:424), failures go to
-  stderr (:27). No interleaving surface.
-- **Tests exercise the change:** the 157 checks cover every CPU-reachable path - `dtype_bytes` all ten
-  values (comm_test.cpp:183-189); `pick_comm` on all five topologies incl. both directions and `a == b`
-  (:192-219); agreement with `choose()`'s within/handoff on mangonel, the V100 box, mortar and Paul's
-  peer-tier expert moves (:221-251); `bounce_plan`'s five shapes (:253-267); PeerComm's recorded copy
-  (devices, offset, stream), the wrong peer, the collectives false, 0 bytes (:269-293); the Peer ->
-  bounce fallback (:295-302); the bounce end to end - the D2H-then-H2D sequence, slot rotation 0/1/0,
-  device id -1, the tail's length, recv the other way (:304-345); the mid-bounce refusal stopping at the
-  failed copy and the unpinnable ring false on every verb (:347-366); the destructor's unpin count
-  (:368-377); NcclComm's in-place all-reduce, group handle, dtype, send/recv on the group dtype, the
-  error code (:379-404); the factory's refusals and NullComm (:406-421). The five topologies are the
-  plan's facts: mangonel 2+2 P2P-within-pair (:130-137), mortar one card (:139-144), Paul no-P2P
-  (:146-151), the fake V100 NVLink box (:153-162), the fake 8-card box (:164-175).
-- **No test weakened (VER-3):** choose_test.cpp untouched; the only test change is the new module;
-  spec.lock:114's PLAT-3 pin gains comm_test.cpp - a strengthening, the pending list untouched;
-  `trace.py --check` rc 0 (re-run). No "answered" -> "refused/fails" flip anywhere in the diff.
-- **No paths outside the repo, no secrets:** grep of the diff for /data, /tmp, /opt, http, token, secret,
-  password - the only match is the report's prose "EP token exchange" (REPORT-p9-exec-comm.md:133); no
-  credentials or host paths in code, CMake or spec.lock. The report's one disclosed outside-worktree
-  touch is the CUDA toolkit's headers through nvcc for the plan's compile check (deviation 5,
-  REPORT-p9-exec-comm.md:146-148) - the plan names that check; I did not repeat it here (containment),
-  and it is listed under GPU work owed.
-- **Commit hygiene:** the three commits each touch only their named files (`git show --stat`: 914eaf2258
-  = 3 headers + CMakeLists +12; d6a5b7078f = the test + CMakeLists +8 + spec.lock 1 line; aed2f29911 =
-  the report only); no `git add -A` residue; no Co-Authored-By / Claude-Session / Assisted-by trailers
-  (git log trailer grep rc 1).
-- **Report figures verified:** 157 checks (reproduced); the line counts (wc -l 141/312/160/428 - the
-  diff's +1 per file is the missing trailing newline, the house style for this library: choose.hpp's last
-  byte is likewise not one); "129 DECIDED rules" (trace rc 0); check_hip_compat's scan scope
-  (tools/check_hip_compat.py:108 scans src/include/tests - the report's disclosure that runtime/ is
-  outside it, REPORT-p9-exec-comm.md:120-121, is accurate); the exclude lines 28 / 1693 / 42 (verified in
-  the common git dir's info/exclude).
-- **PLAT-1 / sm_70 kept:** nothing gates on compute capability; the test's `card()` fills cc 7.5/6.1 as
-  facts only (comm_test.cpp:118-127); the CUDA compile check targets sm_75 as the plan names.
+Why FIX-FIRST and not MERGE / MERGE-WITH-NITS: the plan's required "compile check CUDA 13.1 sm_75" was not
+run by the coder - it is deferred to the manager (REPORT deviation 1; "GPU work owed to the manager" item 1).
+Per this review's binding plan-conformance rule, a required item deferred by the coder is FIX-FIRST whatever
+the reason given - and the reason here is real (nvcc is absent from this box's PATH - re-verified:
+`command -v nvcc` rc 1 - and the toolkit lives outside the worktree), so the fix path is the manager running
+REPORT item 1's command, or waiving it in writing. Independently of that rule there are three code findings:
+two failure-path bugs (F1 use-after-free, F2 unbounded join hang) in the NCCL block the manager's NCCL card
+build compiles and runs, and one reproducible JSON-escaping bug (F3) on the CPU-testable path. The
+CPU-verifiable core - the size table and its citations, the pair rule, the row set, the two verifications,
+the table/JSON shape, the `--fake` flow, the refusals - is sound, and the test pins are strengthened, not
+weakened.
 
 ## Plan conformance
 
-| # | Item (PLAN-p9-exec-comm.md) | Status |
+PLAN-p9-comm-bench.md is one paragraph; its requirements are listed below as items 1-11. The plan names
+ref/PLAN-migration.md P9 item 3 ("each engine switched only where its G3 is at least today's",
+ref/PLAN-migration.md:305) as the binding context; no PLAN-UPDATE or RCA file exists for this change (checked).
+
+| # | Plan item | Status |
 |---|---|---|
-| base | Built on p9-exec-choose's interfaces, changed only with a note in the report | done - base is ad62410272 (the choose review tip); choose.hpp / facts.hpp / plan.hpp / rules.hpp / choose_test.cpp 0-line diff, so no note was owed (the report's deviation 3 says the same) |
-| read | ref/PLAN-migration.md P9 items 1-3, ref/ARCH-saguaro.md (exec::Comm / Comm / all-reduce / peer) | done - P9 at ref/PLAN-migration.md:302-307 (item 2 = "exec::Comm implementations: NCCL/RCCL, peer, host bounce"); ARCH 6's Comm sketch at ref/ARCH-saguaro.md:699-715; the plan's topology facts (mangonel 2+2, mortar one card, Paul no-P2P) are the test's fake topologies (comm_test.cpp:130-175) |
-| 1a | exec::Comm interface: all-reduce, all-gather, send/recv of a buffer between two cards, on a stream | done (914eaf2258) - comm.hpp:74-118 (Stream/Buffer aliases :29-30, DType in NCCL's numbering :35-46, the four verbs with "not mine" false defaults, NullComm :122-129 for the one-card case). ARCH 6's all_to_all is not in the plan's verb list and did not land - disclosed, deviation 1 (REPORT-p9-exec-comm.md:131-135) |
-| 1b | three implementations: NCCL (CUDA) / RCCL (HIP) behind their build flags | done - the NcclBackend vtable + NcclApiBackend under SAGUARO_EXEC_NCCL, one backend serving NCCL and RCCL alike (comm_impl.hpp:52-127); NcclComm :134-157. The backend's compile needs <nccl.h>, absent from this box - disclosed, on the manager's list below |
-| 1c | cudaMemcpyPeerAsync/hipMemcpyPeerAsync where cudaDeviceCanAccessPeer says yes | done - device_api.hpp:82, :125 (the peer copies), :68-71, :111-114 (the probe); PeerComm gated at construction (comm_impl.hpp:165-166); the factory's Peer -> bounce fallback where the probe says no (:301-304) |
-| 1d | host bounce through pinned staging otherwise | done - HostBounceComm's pinned ring + bounce_plan chunking (comm_impl.hpp:191-273); host_pin/host_unpin through the device layer (device_api.hpp:53-55, :87-90, :130-133); the 8 MiB / 2-deep defaults shaped on MM3's staging (comm_impl.hpp:285-287) |
-| 1e | exec::choose picks one per card pair | done - pick_comm() (comm.hpp:135-140), the chooser's link order one step up; choose.hpp untouched (its StagePlan already carries within/handoff); pinned to agree with choose()'s answers on all five topologies (comm_test.cpp:221-251). Disclosed as landing in pick_comm(), deviation 3 |
-| 2a | no engine switches to it here (item 3 does, only where measured at least today's) | done - verified: nothing links maya_exec_comm except exec_comm_test (CMakeLists.txt:2321); no engines/src/serve/tests file includes the headers (grep rc 1) |
-| 2b | CPU tests with a fake device layer (choice per topology, the bounce path's chunking) | done (d6a5b7078f) - comm_test.cpp: the plan's five topologies as fake facts over FakeDevice/FakeNccl, 157 checks, re-run by me (ctest 1/1, standalone -Werror rc 0) |
-| 2c | compile checks for CUDA 13.1 sm_75 and HIP (check_hip_compat) | done - check_hip_compat.py rc 0 (re-run by me); the nvcc 13.1.115 sm_75 compile rc 0 per the report's table (:94) + deviation 5 - I did not re-run nvcc (it reads /usr/local/cuda-13.1's headers, outside this run's containment); on the manager's list below |
-| report | REPORT-p9-exec-comm.md | done (aed2f29911, committed) - what changed / tests + results / GPU owed / deviations / open questions / rules all present; see N3 for the committed-vs-"untracked" note |
+| 1 | Build tools/bench/comm_bench - C++ target, CUDA + HIP builds | done (84505ac67e): CMakeLists.txt:314-350 - `comm_bench` target, `MAYA_COMM_BENCH_CUDA` / `_HIP` / `_NCCL` flags, CUDA+HIP together FATAL_ERROR as `MAYA_ENABLE_CUDA`/`_HIP` are |
+| 2 | For each card pair, time all-reduce / all-gather / send-recv | done (84505ac67e): bench_core.hpp:676-900 pair loop; ops loop 763-816; NCCL/RCCL collectives via the two-rank group 765-808; send/recv through PeerComm/HostBounceComm 809-815 |
+| 3 | At the engines' real message sizes - read from the engines' code and listed | done (84505ac67e): sizes.hpp:41-68, five classes each carrying its file:line. All 13 cited engine file:lines re-checked against the sources; one cites the wrong file for a correct figure (F4) |
+| 4 | Through each exec::Comm implementation | done (84505ac67e + 9f71f38d61): NCCL/RCCL rows (NcclGroup, bench_core.hpp:283-466) and PeerComm/HostBounceComm via `make_comm` (717-719); signatures checked against runtime/exec/include/saguaro/exec/comm_impl.hpp (NcclComm ctor 134-155, Comm verbs comm.hpp:100-117, make_comm 294-312) |
+| 5 | AND through the engine's current path where it can be called standalone | done (84505ac67e): `engine/peer-copy` (bench_core.hpp:821-841, the ik2_main.cu:3793 / peer_experts.cpp shape) and `engine/ds4-host-ar` through the engine's own `ar_host_sum` (844-885; prototype re-statement at bench_core.hpp:48-50 matches src/ds4/ds4_kernels.cuh:649 and the definition at src/ds4/ds4_host_ar.cpp:66); both verified to land before timing, `ok` carries the verification |
+| 6 | Print a table + JSON (median of 200, warm-up 20) | done with a bug (84505ac67e): defaults bench_core.hpp:82-83 (200/20), print_table/to_json 523-582; the row serializer escapes only `note` - a `--size` ID with a quote yields invalid JSON (F3, reproduced here) |
+| 7 | A --fake mode runs the whole flow on the CPU fake device for tests | done (84505ac67e): FakeBackend/FakeDevice bench_core.hpp:137-184, wired at 598-600 |
+| 8 | Card runs are the manager's (mangonel / mortar / Paul) | done within the coder's scope - the plan itself assigns the runs to the manager; exact commands in REPORT "GPU work owed to the manager" items 2-4 (re-read, commands match the CMake flags) |
+| 9 | CPU tests for --fake | done (683cfd9160): tools/bench/comm_bench/fake_test.cpp + the ctest entries (CMakeLists.txt:2362-2372). Re-verified here: 550 checks OK rc 0; ctest -R comm_bench 2/2 passed |
+| 10 | Compile check CUDA 13.1 sm_75 + check_hip_compat | check_hip_compat done (re-verified rc 0; its scan covers src/, include/, tests/ only - tools/check_hip_compat.py:108 - so tools/bench/ is outside, as the report discloses). The CUDA 13.1 sm_75 compile check was not run: deferred by the coder (REPORT deviation 1), nvcc absent from this box (re-verified rc 1), listed as manager's owed work item 1 with the exact command; the worktree-side stub `-fsyntax-only -Werror` check (4 configs) is the disclosed stand-in and caught 2 of the 3 fixes in 9f71f38d61. Under this review's binding rule the deferred required item makes the verdict FIX-FIRST, whatever the reason given |
+| 11 | REPORT-p9-comm-bench.md with the exact card run commands | done (9a9a3a65c4): commands listed. Tracking status: the plan's word was "untracked"; the coder committed it past the shared info/exclude (REPORT deviation 4, disclosed, per the run instruction to write and commit it). A disclosed deviation from the plan's wording, not a missing item |
+| - | Binding context: ref/PLAN-migration.md P9 item 3 (engine switch only where G3 >= today's) | scope honoured: the diff touches no engine and no runtime code (7 files: CMakeLists.txt, spec.lock, REPORT, 4 new files under tools/bench/comm_bench/); serve/qfn_engine.py 0-line diff (verified - not in the diff); no generated file changed, so no extractor run is owed. The bench is the decision input; the switching decision is the card runs' |
 
-The plan names no PLAN-UPDATE or RCA as binding (it names ref/PLAN-migration.md P9 and ref/ARCH-saguaro.md
-as reads - both checked above). Nothing the plan requires is absent or postponed by the coder; the five
-disclosed deviations are each either the plan's own wording (1a's verb list, 1e's landing), the house
-pattern (the report's tracking status), or a disclosed environment touch (the toolkit's paths).
+No test was changed from "answered" to "refused/fails" and no assertion was weakened: the only existing file
+the diff touches is spec.lock (one line, PLAT-3's pin gains tools/bench/comm_bench/fake_test.cpp - a
+strengthening; the pending list is untouched, spec.lock:114), and the tag `// @rule PLAT-3` is at
+fake_test.cpp:1 in the same form as the pin's other entries.
 
-## GPU work owed to the manager
+## Findings (by severity, file:line)
 
-- **The NCCL/RCCL backend's compile:** SAGUARO_EXEC_NCCL needs <nccl.h>, which this box's CUDA 13.1 does
-  not carry (the report checked); a mangonel build with NCCL, or mortar's with RCCL, is the check
-  (REPORT-p9-exec-comm.md:115-118).
-- **The HIP build of the device layer:** no hipcc here; check_hip_compat passes but scans src/include/
-  tests only (verified :108 - runtime/ outside its scan), so the HIP-side guarantee is by construction
-  until a mortar gfx build defines the flag (REPORT-p9-exec-comm.md:119-123).
-- **The nvcc sm_75 compile re-verification,** if the manager wants it off the coder's box: the command the
-  report's table names (REPORT-p9-exec-comm.md:94).
-- **On-card runs** (item 3's gates, listed for the record): mangonel's NCCL/peer/bounce timings per pair,
-  the bounce's measured bandwidth into LinkFacts::host_gbs (until then kHostBounceDefaultGbs = 15.75
-  stands in, choose.hpp:42), Paul's host bounce (REPORT-p9-exec-comm.md:124-127).
-- None of it blocks the merge: the change is a CPU-only library and its test; no engine switched, so no
-  card-side behaviour changes with the feature off.
+### High - NCCL group failure paths (GPU-only code; compiled by the manager's NCCL builds, REPORT items 2-3; not compilable or testable in this worktree - verified by close read)
 
-Rules checked: PLAT-3 (N-way and topology-aware - one factory, the five topologies as five fake inputs to
-it; @rule PLAT-3 on comm_test.cpp:1; spec.lock:114's pin extended), PLAT-5 (refuse only what cannot run -
-make_comm's nullptr refusals live in the caller, comm_impl.hpp:294-311), VER-1 (the pin names the test),
-VER-3 (the pin strengthened, no assertion weakened, no answered-to-refused flip), PLAT-1 respected by
-omission (nothing reads a compute capability); VER-6 discharged by this review's conformance table and
-this line; the SPEC lives at ref/SPEC-saguaro.md in this worktree (the brief's plans/arch-next/ path does
-not exist here - the same substitution the p9-exec-choose review noted); ARCH 6 (ref/ARCH-saguaro.md:699-715)
-and PLAN-migration P9 item 2 (ref/PLAN-migration.md:304) checked as the plan names them.
+- **F1. Use-after-free on the NCCL init-timeout path.** bench_core.hpp:340-348: on the 60 s timeout,
+  `start()` detaches both worker threads and returns false; the caller (bench_core.hpp:708) then destroys
+  the group (`group.reset()` -> ~NcclGroup -> shutdown(), bench_core.hpp:362-366 - a detached thread is not
+  joinable, so nothing waits for it). The detached workers keep touching the freed NcclGroup: the op loop
+  polls `stop`/`gen` and reads `op`, `comms[r]`, `streams[r]` (bench_core.hpp:423-443), and - the very case
+  the detach exists for - a worker blocked inside `ncclCommInitRank(&raw[r], 2, id, r)` (bench_core.hpp:410)
+  reads the freed `id` and writes the freed `raw[r]` when it returns, then cleans up through the freed
+  `backend` pointer (435-443). The path that is supposed to "release the run instead of hanging the other"
+  (bench_core.hpp:335-336) instead corrupts memory.
+- **F2. Unbounded join on the NCCL init-failure path.** bench_core.hpp:351-357: on fail=1 (set_device,
+  403-409) or fail=2 (an init error, 410-416), the surviving rank can be blocked inside `ncclCommInitRank`
+  waiting for a peer that never arrives; the branch `join()`s both workers with no bound - the 60 s limit
+  covers only the ready poll (337-350), not the join. The bench hangs (for NCCL's internal retry duration or
+  indefinitely, per the NCCL version) instead of reporting the promised "a pair NCCL will not form is
+  measured without it" (bench_core.hpp:703-704). Suggested direction for F1+F2: on the timeout path keep the
+  group alive as long as detached workers may touch it (an intentional process-lifetime leak, or a bounded
+  join with a fallback), and bound the fail-path join the same way. Verify by the same close-read + stub
+  `-fsyntax-only` method that caught the three bugs 9f71f38d61 fixed; the mangonel NCCL compile is where
+  these paths first really build.
+
+### Medium - CPU-testable path
+
+- **F3. The JSON row serializer does not escape the row's string fields.** bench_core.hpp:550-554: `pick`,
+  `size`, `impl`, `op` go in through raw `%s`; only `note` passes `json_escape` (554). `w.size` is
+  command-line-controlled (`--size ID=BYTES`, comm_bench.cpp:58-71), so an ID containing `"` or `\` yields
+  invalid JSON. Reproduced here: `comm_bench --fake --iters 1 --warmup 1 --fake-cards 2 --size 'a"b=1024'
+  --json scratch/review-fake.json` writes `"size": "a"b"` and python's `json.load` fails on the row; the
+  devices/sizes sections escape correctly (bench_core.hpp:534, 541-542). fake_test.cpp:261 tests
+  `json_escape` in isolation, not the row path - which is why the report's "the escape's round trip" claim
+  did not catch it. Also `char buf[512]` (548): a long ID is truncated mid-string by snprintf - memory-safe,
+  but the output is invalid JSON either way. Fix: escape the row's string fields (and build the row without
+  the fixed buffer). The manager's pack-derived sizes arrive exactly through this flag (REPORT item 5).
+
+### Low
+
+- **F4. One citation names the wrong file (the figure is right).** sizes.hpp:33-34 and the qfn-handoff
+  source string (sizes.hpp:46) cite "chunk = 2048 tokens (prefill.cpp:4175)" for "a split keeps ...
+  2048-token chunks, priced into the split search" - that text is at engines/qfn/src/program/generate.cpp:4161
+  and the 2048 default chunk at generate.cpp:4175 (`own_chunk = ... ? 2048 : o.prefill_chunk`);
+  prefill.cpp:4175 is issuer code. The figure itself stands (the split's own-buffer default is a 2048-token
+  chunk; the hand-off allocation `chunk * D * 4`, prefill.cpp:1709, uses the runtime chunk the auto scan can
+  vary - the size's note covers the split-search pricing). Every other citation re-checked correct:
+  prefill.cpp:1709/161/427, compiled_geo.hpp:35 (kHC = 4) and select()'s kN = 2048 for Qwen4
+  (compiled_geo.hpp:54), ds4_model.cu:18596/18608/28222/28453, ds4_kernels.cuh:22/634/649,
+  ds4_host_ar.cpp:66, ik2_main.cu:3793, peer_experts.cpp:56.
+
+### Observations (not findings)
+
+- O1. The `pick` column is informational: `p2p_gbs` filled with a placeholder 10.0 where can_access_peer
+  says yes, no NVLink or host_gbs figure (bench_core.hpp:635-650) - disclosed (REPORT deviation 7);
+  `pick_comm` reads > 0 only (comm.hpp:135-141, verified), and the implementations are measured whatever the
+  pick says.
+- O2. PeerComm/HostBounceComm's single-pointer unified addressing vs the engines' one-allocation-per-card
+  shape: disclosed and measured both ways (bench_core.hpp:15-19; REPORT open question 1); the DeviceApi copy
+  contract documents the same-pointer assumption (device_api.hpp:47-50). The card runs decide.
+- O3. `--warmup 0` / `--iters 0` are refused at the CLI (parse_long requires > 0, comm_bench.cpp:48-56)
+  though `Options` expresses warmup 0 (fake_test.cpp:212 uses it). Trivial; noted so the manager is not
+  surprised.
+- O4. tools/spec/trace.py --check exits 2 - ref/SPEC-saguaro.md missing. Pre-existing and independent: the
+  file has never existed in any git ref (re-verified: `git log --all -- ref/SPEC-saguaro.md` is empty) and
+  trace.py exits before reading spec.lock. The pin/tag consistency is verified by inspection instead
+  (spec.lock:114 vs fake_test.cpp:1, the same form as the entries beside it).
+- O5. Behaviour with the feature OFF is unchanged: the diff is additive (two new executables, one new ctest
+  pair, one spec.lock pin file); no runtime/engine code is touched; serve/qfn_engine.py has a 0-line diff;
+  no generated file changed. `comm_bench` builds unconditionally but is a new target - nothing existing
+  changes.
+- O6. The report discloses one path outside the repo read: git's shared exclude file (`core.excludesFile`)
+  grepped once to confirm the report's tracking status (REPORT compliance note). Disclosed; git config, not
+  repo content.
+- O7. Locks/threads/stdout: no mutexes anywhere (atomics only) - the brief's nested-acquire check passes
+  trivially; worker threads never print (the table prints once, single-threaded, at the end) - no
+  interleaving. The NcclGroup atomics' ordering is sound on the happy path (op writes -> gen release bump ->
+  worker acquire load -> enqueued release -> driver acquire wait, bench_core.hpp:385-398, 423-434), and the
+  gather buffers are freed only after `event_ms` has synchronised the stream (393-397 with 799-806) - no
+  UAF there.
+- O8. The bench links the engine's own CPU half (src/ds4/ds4_host_ar.cpp - pure CPU, verified: only
+  cstddef/cstdint/cstring/immintrin includes), so the engine/ds4-host-ar row measures the engine's real sum,
+  not a copy of it.
+
+## Verifications re-run here (CPU-only, one at a time)
+
+| What | Result |
+|---|---|
+| cmake configure scratch/review-build -DMAYA_BUILD_TESTS=ON | rc 0 |
+| comm_bench + comm_bench_fake_test build | rc 0, no warnings |
+| comm_bench_fake_test (the plan's CPU test module) | "550 checks OK", rc 0 - matches the report |
+| ctest -R comm_bench (both entries) | 2/2 passed (5.65 s + 12.60 s) - matches the report |
+| tools/check_hip_compat.py | rc 0 (the SyntaxWarning is pre-existing; the script is untouched by this diff) |
+| tools/spec/trace.py --check | rc 2 - ref/SPEC-saguaro.md missing (pre-existing, O4) |
+| CLI: --list-sizes / --size bad / --bogus | rc 0 / rc 2 / rc 2 - the five sizes and figures match sizes.hpp; matches the report |
+| JSON round trip | **F3 found here** - not in the report; the report's claim tested json_escape in isolation |
+| `command -v nvcc` | absent (rc 1) - corroborates deviation 1's premise; the CUDA 13.1 sm_75 check cannot run on this box |
+| Citation spot-checks | all 13 cited engine file:lines checked; one wrong file (F4) |
+| Commit hygiene | 4 commits, no Co-Authored-By / Claude-Session / Assisted-by trailers (`git log --format=%(trailers)` empty) |
+
+Not run, by this review's constraint: any GPU binary, the engine, nvidia-smi, the real toolkit's compile.
+The full-tree build and full ctest were not run (only the plan's named module, per the brief).
+
+## GPU work owed to the manager (listed per this review's brief; none of it run here)
+
+1. **The CUDA 13.1 sm_75 compile check** - REPORT "GPU work owed" item 1's command. This is the binding plan
+   item behind the FIX-FIRST verdict; run it, or waive it in writing. Note F3 is in the always-compiled path
+   and should be fixed first (it is CPU-verifiable - F3's reproducer above is the check); F1/F2 compile under
+   `-DSAGUARO_EXEC_NCCL`, which item 2's command enables.
+2. **mangonel (4 x T4), NCCL on** - REPORT item 2. **Do not run before F1/F2 are fixed**: those builds
+   compile the NCCL group, and a pair NCCL will not form on the box - the exact scenario the failure paths
+   exist for - hangs the bench (F2) or corrupts memory (F1) instead of reporting "nccl rows missing".
+3. **mortar (single card, HIP no-op)** - REPORT item 3. No NCCL flag needed, so F1/F2 are not compiled; the
+   one-card no-op is tested on the CPU flow (fake_test.cpp:184-203).
+4. **Paul (P40 + 1080 host bounce)** - REPORT item 4. No NCCL flag; F1/F2 not compiled.
+5. **The pack-derived sizes** - REPORT item 5: `--size hy4-tp=<bytes>` and the like. Until F3 is fixed, keep
+   `"` and `\` out of the IDs (the default IDs are safe).
+6. After any F1/F2 rework: re-run the stub `-fsyntax-only -Werror` configurations (the method that caught
+   the three bugs 9f71f38d61 fixed) plus the mangonel compile.
+
+Rules checked: PLAT-3 (fake_test.cpp:1's `@rule` tag and spec.lock:114's pin - extended, pending list
+untouched), PLAT-5 (the bench reports and refuses, never guesses - the CPU-build refusal
+bench_core.hpp:611-617 is tested at fake_test.cpp:265-273; the CLI refusals re-verified rc 2; the pick
+column's placeholders are labelled), VER-1/VER-3 (the pin strengthened per spec.lock's header format; the
+`@rule` tag present in the pinned form), ARCH 6 (ref/ARCH-saguaro.md:707 "Metal: single device, no Comm" -
+the one-card no-op is implemented at bench_core.hpp:630-633 and tested; the collectives are NCCL/RCCL's and
+the point-to-point links draw no collective rows - tested at fake_test.cpp:168-178). ref/SPEC-saguaro.md is
+absent from this worktree (pre-existing, O4), so the rule ids are cited from spec.lock and ARCH-saguaro.md.
