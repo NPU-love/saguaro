@@ -1,193 +1,189 @@
 VERDICT: MERGE-WITH-NITS
 
-# REVIEW-RESULT - p4-unit-4
+# REVIEW-RESULT - p4-unit-5
 
-Reviewed `git diff 763461417dcb41c14596773cac1414d4ad005c6b..HEAD` (2 commits: `3447e0182f` the move,
-`f182240726` the report; 5 files, +379/-23) against PLAN-p4-unit-4.md and REPORT-p4-unit-4.md. CPU only - no GPU
-binary, engine or nvidia-smi run; the manager-owed GPU list is confirmed below, not run.
+Reviewed `git diff e21c0c1adbab6fb262542ad549431e0f953f0c09..HEAD` (2 commits: `4185c9968f` the move,
+`86b7c80da9` the report; 6 files, +301/-12 - the 5 code files +78/-12 and REPORT-p4-unit-5.md) against
+PLAN-p4-unit-5.md and REPORT-p4-unit-5.md. CPU only - no GPU binary, engine or nvidia-smi run; the
+manager-owed GPU list is confirmed below, not run.
 
-The move is sound. `resolve_groups_auto` (R31's auto-resolution - the third R31 lambda) left main() verbatim
-modulo exactly the disclosed capture-read rewrites (re-diffed here mechanically: clean), the `GroupsAutoState`
-reference struct is provably equivalent to the `[&]` capture (the lifetime answer p4-unit-3's open question 2
-needed: the auto's state is its OWN struct built where the lambda was, after the `groups_said` declaration -
-GroupPolicy untouched at its earlier construction point, main()'s declaration order unchanged by one line),
+The move is sound. `prompt_pool_of` (the map's R38 first anchor - the layer split's prompt-path pool choice,
+main()'s `[&]` lambda) left main() verbatim modulo exactly the disclosed capture-read rewrites (re-diffed here
+mechanically with the report's own script: clean; the base line re-extracted from e21c0c1adb:11777 and compared
+by hand: identical text), the `PromptPoolState` struct is built at the lambda's exact position so every scope that
+saw the lambda sees the struct (the 6 call sites are the same statements in the same positions with the same
+conditions - only the callee's qualification changed; the base had exactly those 6 call sites, verified),
 behaviour is unchanged on every path (there is no feature switch - the moved code is the always-on path), and the
-three new test arms really exercise the moved code (every expectation traced against `resolve`'s logic). No
-correctness bug found. The five findings are all disclosed by the report or are observations on branch state
-since the report; none blocks the merge.
+5 new test arms really exercise the moved code (the fallback arm and the live-reference arm both traced against
+the moved body; the ExpertPool cores constructor's "one unpinned worker each" claim verified against pool.cpp's
+code). No correctness bug found. The five findings: one report-accuracy correction (N1 - the conflict table
+understates pre-existing conflicts on three branches; the move's own merge-safety conclusion holds, re-verified
+here), and four disclosed items or observations on branch state. None blocks the merge.
 
-## Findings (by severity - all nits/observations, none blocking)
+## Findings (by severity)
 
-**N1 - unit choice: sched/ (M10) taken, not sample/ (M9), the map's lower-collision unit (disclosed deviation,
-reviewed and accepted).** PLAN-p4-unit-4.md:4-5 scopes "sample/ or sched/ per the map" and names "the next unit
-the split map rates lowest-collision". The report (REPORT section 1) took sched/ because sample/ has no movable
-slice: every one of its regions is device-coupled and would fail the plan's own binding "behaviour identical
-(build, ctest, the launch-order check p4-unit-1 used)". Spot-checked here at the base file (scratch/review/
-base_generate.cpp, from 763461417d): the anchors exist where the report says (R34 - `run_head` :9785,
-`put_input` :9811, `res_put` :10184 returning `cudaError_t`; R48 - `vram_line` :15904, `mtp_on` :15948,
-`slot_state` :15957, `sample` :16012; R60 - `stage_verifier` :18741, `fl_verdict` :18976, `pm_verdict` :19056,
-`pm_collect` :19290; R88 - `routed_cudaMalloc` + `cudaGetLastError` inside 7634-7681), and device-name counts
-over each region's range are non-zero (26 / 10 / 14 over R34 9785-10300, R48 15904-16100, R60 18741-19400 -
-the report's 35/15/17 use a wider pattern; same conclusion: all device-coupled). Both candidates are
-plan-named; the report's choice is the only one satisfying all of the plan's binding requirements, exactly the
-choice p4-unit-3's review accepted at its N4, with the same justification. The per-branch re-rating at the
-seven tips is documented (REPORT section 1.1) and its core claims re-verified here (see Verification).
+**N1 - REPORT section 6's conflict table is wrong on 3 of the 7 rows: engines/qfn/CMakeLists.txt (one of the 5
+files this move touched) conflicts against p3-mem-thread-pregrow, p3-pause-engine and int-p3c, and the
+whole-tree conflict lists for those rows are incomplete (report-accuracy correction, not a move defect -
+re-simulated here, all pre-existing, none touching this move's hunks).** REPORT section 6 claims "all 5 files
+this move touched merge CLEAN against all 7 tips - zero conflict blocks in any of them" and lists REVIEW-RESULT.md
+alone as the whole-tree conflict for those three rows. Re-simulated here at the branches' current tips (which
+match the report's exactly - be862213df / 5b194aeeb2 / de328141d3; git 2.47.3, `git merge-tree --write-tree`,
+same merge-base 8136ddd990 as at e21c0c1adb): the pregrow and pause-engine rows conflict on CMakeLists.txt
+(top), engines/qfn/CMakeLists.txt, serve/server.py, tools/test_gen_tuning_table.py and REVIEW-RESULT.md; the
+int-p3c row additionally on config/settings.toml, tools/settings_schema.py and tools/test_settings_schema.py -
+so engines/qfn/CMakeLists.txt is NOT clean against those three branches. Two mitigating facts, both verified
+first-hand here: (a) every one of those conflicts is pre-existing - the identical conflict set appears at
+e21c0c1adb (the p4-unit-4 tip) WITHOUT this move, so this move neither adds nor resolves any conflict; (b) the
+conflict hunks miss this move's lines - in the merged engines/qfn/CMakeLists.txt the conflict blocks sit at
+~1032/~1307 (pregrow; the strata_engine source list and the strata target's link line) and ~1050/~1326 (int-p3c),
+while this move's test-seat change lands at ~2223-2227 and merges cleanly (the int-p3c merged tree carries
+`target_link_libraries(group_policy_test PRIVATE strata_kernels_cpu)` at 2227 with 0 markers; its merged
+generate.cpp is 32,278 lines, 0 markers, the 6 qualified call sites present, the old lambda gone - the report's
+own sanity numbers re-verified). The other four rows re-simulated clean-match: p6-kernel-registry (REVIEW-RESULT.md
++ engines/qfn/metal/CMakeLists.txt, both pre-existing as the report says), p5-conv-identity, p6-turbo,
+p6-exact-verify (REVIEW-RESULT.md alone each). The move's merge-safety conclusion therefore holds; the section 6
+table must be read as superseded by this correction, and the manager should expect the listed pre-existing
+conflicts when merging pregrow / pause-engine / int-p3c (they exist with or without this unit). Zero added lines
+mentioning prompt_pool_of / PromptPoolState / prompt_pool_state across all 7 branches' diffs - re-verified, 0 for
+each.
 
-**N2 - the report is committed, the plan said "untracked" (nit, house precedent).** Commit `f182240726` adds
-REPORT-p4-unit-4.md (278 lines, the only file in it). The plan's note said untracked; the report discloses the
-deviation (REPORT section 7 item 6) with the house precedent: REPORT-p4-unit-1/2/3.md are all tracked,
-force-added past the same shared info/exclude (the `REPORT-p4-unit-4.md` entry at line 1783 re-verified here via
-git's own `check-ignore --no-index` resolution; unit-1's at 1725, as its report claims). All three required
-content pieces are present and re-verified (regions moved + lines: REPORT section 2 table; expected conflicts
-per branch: section 6, all five simulations re-run here - see Verification). The tracking status is the only
-deviation; nothing required is absent.
+**N2 - the report is committed, the plan said "untracked" (nit, house precedent, disclosed).** Commit
+`86b7c80da9` adds REPORT-p4-unit-5.md (223 lines, the only file in it). The plan's note said untracked; the
+report discloses the deviation (REPORT section 7 item 1) with the house precedent: REPORT-p4-unit-1/2/3/4.md are
+all tracked, force-added past the shared info/exclude (unit-4's review accepted the same at its N2). All three
+required content pieces are present (regions moved + lines: sections 1-2; expected conflicts per branch: section
+6 - see N1 for the correction). The tracking status is the only deviation; nothing required is absent.
 
-**N3 - p5-conv-identity's tip moved after the report was written (observation, conflict table unchanged).**
-The report (section 1.1/6) measured the branch at `8bb967ed0e`; its current tip is `8760c5dcab` ("the driver
-follows the engine's placement...", landed after the report commit). The new commit touches 21 files - serve/,
-wire/, docs/, models/ only: NOT generate.cpp, not the header, not the library, not the test, not any CMake
-file. REPORT section 6's row for p5-conv-identity (clean, rc 0) therefore still holds at the new tip - the
-merge simulation re-run here at `8760c5dcab` is clean (rc 0, zero conflict markers) - and the branch's N1 carry
-(unqualified `Turbo tb;` / `turbo_key(...)`, ~13,800 lines from this move) stands as disclosed. The report was
-exact at report time (the p4-unit-2 review's N1 was the same class); noted for the manager so the next unit's
-per-branch table is measured at fresh tips.
+**N3 - unit choice: sched/ (M10) taken, not sample/ (M9), the map's lower-collision unit (disclosed deviation,
+reviewed and accepted).** PLAN-p4-unit-5.md:4-7 scopes "sample/ or sched/ per the map" and names "the next unit
+the split map rates lowest-collision". The report (section 1) took sched/ because sample/ has no movable slice.
+Re-verified here first-hand at the base file (scratch/review/base_generate.cpp, from e21c0c1adb): the device-line
+counts over each region's range are exactly the report's (R34 9700-10370: 38, R48 15760-16131: 23, R60
+18732-19340: 13, R88 7634-7699: 8 - every region device-coupled, failing the plan's own binding "behaviour
+identical (build, ctest, the launch-order check p4-unit-1 used)"), and the anchors sit where the report says at
+the post-move coordinates (vram_line 15895, mtp_on 15939, stage_verifier 18732, routed_cudaMalloc 7639,
+graphs_stale 9720, run_head 9772 - each confirmed by grep in the HEAD file; the four below the move point carry
+the move's net +4 lines, the three above carry none, exactly as the report's map-offset arithmetic says). The
+map's rows cited check out against the scratch copy (R38 :200 - prompt_pool_of 11922 / init_prompt_paths 11923 /
+own_fits 11963; M9 :328; M10 :329). Both candidates are plan-named; the report's choice is the only one
+satisfying all of the plan's binding requirements, exactly the choice p4-unit-3's review accepted (its N4) and
+p4-unit-4's review confirmed (its N1).
 
 **N4 - the three sched files' missing EOF newlines preserved as-is (nit, pre-existing, next cleanup).**
 group_policy.hpp / group_policy.cpp / group_policy_test.cpp all end without a trailing newline - pre-existing
-from p4-unit-3's commits (the no-newline markers sit on unchanged context lines in this diff, verified), and
-adding one would be an out-of-scope change. Disclosed (REPORT section 7 item 5); the p6-exact-verify review's
-analogous nit is the house flag. A next-cleanup item.
+from p4-unit-3's commits (the no-newline markers sit on unchanged context in this diff, verified), and adding one
+would be an out-of-scope change. Disclosed (REPORT section 7 item 6); the p4-unit-4 review's N4 is the house
+flag. A next-cleanup item.
 
-**N5 - the 4-line block comment (base generate.cpp:6970-6973) stayed in generate.cpp (disclosed, accepted).**
-REPORT section 2.1 / open question 3: unlike p4-unit-3's doc comment (which sat above the lambda and moved),
-this one sits above the STAYING `int groups_said = 0;` (generate.cpp:6974) and documents the latch + block
-whose contract is visible at the call sites; the moved function's contract is documented in the header
-(group_policy.hpp:49-66). The new 4-line pointer comment (:6975-6978) bridges main() to the moved code. The
-placement is the right call for the verbatim standard; nothing owed.
+**N5 - p5-conv-identity's tip moved again during the unit (observation, confirmed at the new tip, not a defect).**
+The report (section 6/7 item 7) measured the branch at 3b3f7a5ef8 after it moved from 80e7e48b9a (docs only).
+Re-simulated here at 3b3f7a5ef8 (the current tip): REVIEW-RESULT.md is the only conflict - the row holds at the
+new tip - and the branch's N1 Turbo-carry stands as disclosed. Noted for the manager so the next unit's per-branch
+table is measured at fresh tips (the p4-unit-4 review's N3 pattern, now twice).
 
-## Verification performed by this review (CPU only, plan-named tests, one at a time)
+## Verification (everything re-run first-hand, CPU only, one at a time)
 
-- **Verbatim re-check (own script, scratch/review/verbatim_check.py):** the base lambda extracted from
-  763461417d (generate.cpp:6975-6992) plus exactly the disclosed rewrites - the `batch_groups_for` call
-  de-qualified + `st.policy`/`st.batch_mtp`, `o.batch_groups` x1 write, `groups_said` x2 (latch read + write),
-  `o.batch` x6 reads (two per said branch; the script's 7th `o.batch` substring hit is the `o.batch_groups`
-  write) - re-indented -4, equals the new body (group_policy.cpp:50-67) byte-for-byte: **clean, 16 body lines +
-  signature/brace = the reported 18**. The base had exactly two call sites (:6993, :7213) - verified - and both
-  are rewritten in place with the same statements, conditions and comment (diff reviewed hunk by hunk:
-  generate.cpp +7/-20 = the 4-line pointer comment + the struct construction + the 2 call lines, nothing
-  else; 31,278 -> 31,265 lines, counted).
-- **State-struct equivalence:** aggregate-init order matches the declaration order (group_policy.hpp:56-62:
-  policy, batch_mtp, batch_groups, batch, groups_said vs generate.cpp:6979's initializer - the same order).
-  The struct is built AFTER the `groups_said` declaration (:6974) - the lifetime answer to p4-unit-3's open
-  question 2: the auto's state is its own struct, GroupPolicy stays at its earlier construction point
-  (:6904-6905, needed by the validation block at :6913 before the latch exists), main()'s declaration order
-  unchanged. `batch_mtp` (local `bool`, :6893) rides as `const bool&` - the only writes are :6893/:6895/:6899/
-  :6925, all before the construction point (grep-verified), so the reference sees every mutation exactly as the
-  capture did. No reassignment of `o` (local `Options`, :3288) or `group_policy` between the construction point
-  and the second call site (range scan :6979-7213: none); the `o.batch`/`o.batch_groups` writes in range (4:
-  the carve's `o.batch = 0` / `o.batch = fit` / the post-call `o.batch_groups = 1` and one more) are seen
-  through the references live, as the capture saw them. All referenced locals outlive both call sites (main()'s
-  scope) - no lifetime hazard, no static-init-order issue (runtime local, no statics).
-- **Build:** fresh CPU-only configure (scratch/review/build, tests=ON; no nvcc/hipcc on this host - verified)
-  rc 0 + full build **rc 0, 325/325 steps, zero warnings** - the report's numbers, one for one. group_policy.cpp
-  compiled (it is in the build log; libstrata_sched.a + group_policy_test built). generate.cpp is NOT in this
-  build (0 log mentions - the CPU-only build has no strata target), so the syntax gate is its only compile
-  coverage on this host, as in p4-unit-1/2/3: the report's command re-run here (`-std=c++20 -fsyntax-only`,
-  the metal_compat stub + `CUDART_VERSION 12060`): **rc 0, zero output**.
-- **ctest re-run (full, -j4):** **129/131** - `group_policy_test` #52 OK, `batch_groups_test` #85 OK (the pure
-  `resolve` library the moved code calls), `registry_test` #51 / `draft_glue_test` #50 OK; the 2 failures are
-  `pool_tasks_test` (Timeout) + `pool_cores_test` (Failed) - this host's known env pair, one for one with the
-  report's baseline; 4 GPU-gated skips (expert_multi_test, native_hadamard_test, tq_cpu_parity, tq_cpu_parity_avx2),
-  not run. `group_policy_test` alone: **rc 0**, with exactly the three stderr said-lines the report describes
-  (AdaptAsync wording, plain 2-groups wording, BatchMtp wording - the new arms' outputs).
-- **Test quality:** all 3 new arms traced against `resolve`'s logic (batch_groups.hpp:51-68) - arm 1
-  (group_policy_test.cpp:163-174): `defaulted` false (`later_stages` 0) -> `from_auto` false -> early return,
-  write-back and latch untouched, `batch` read-never-written - expectations correct; arm 2 (:175-191):
-  `defaulted` true, `would_be = auto_groups(1, 4) = 2`, the TwoCardsSerialFaster arm is excluded by
-  `!in.adapt_async` on every build (HIP: `nv_serial_faster` never read -> false; non-HIP: true but adapt=1
-  excludes it) -> AdaptAsync, groups 1, written back + latched, second call says nothing new - expectations
-  correct and build-invariant as claimed; arm 3 (:192-210): `mtp` true excludes the nv arm via `!in.batch_mtp`
-  on every build, first call pipelines 2 groups (`mtp_dropped` true), `SAGUARO_BATCH_MTP_SERIAL=1` between the
-  calls -> BatchMtp, 1 group, re-said (the latch's differ path) - expectations correct. Env state is clean: both
-  env names unset at main's start (:54-55), arm 3 unsets/puts/unsets around itself. 23 of 24 source checks
-  compile on this non-HIP build (the `#else` guard arm's one excluded) - the report's count exact. **No test
-  weakened:** the change is additive (+3 arms, +7 checks), the suite count is unchanged at 131, every prior arm
-  byte-identical, nothing answered -> refused.
-- **CMake / no-new-files:** no CMake file in the diff (verified); `strata_sched` (CMakeLists.txt:2085-2092,
-  its `${_strata_gpu_runtime_target}` link) and the `group_policy_test` seat (:2150-2155) are p4-unit-3's; the
-  move commit adds no new file (all 4 files are modifications - the smaller conflict surface than unit-3's
-  move, as claimed). `group_policy.cpp`'s new `#include <cstdio>` is the moved body's `std::fprintf`/`stderr`.
-- **Merge simulations re-run here at the branches' CURRENT tips:** generate.cpp clean (`git merge-file` rc 0,
-  zero conflict blocks) against all five branches that touch it - int-p3c (merge-base 8136ddd990, as the report
-  says), p3-mem-thread-pregrow (be862213df), p3-pause-engine (5b194aeeb2), p5-conv-identity (8760c5dcab - see
-  N3), p6-exact-verify (9432360618). The merged int-p3c output sanity-checked: both qualified call sites
-  present, the struct construction present, the old lambda gone (0 matches). p6-kernel-registry / p6-turbo: no
-  overlap with any file this move touched (the kr "generate" grep hit is the substring in
-  `kernel_targets_generated.cmake`). The report's section 1.2 claim re-verified: **zero added lines mentioning
-  `resolve_groups_auto`/`groups_said`** across all five generate.cpp-touching branches' diffs.
-- **Map citations:** the scratch/p4/P4-SPLIT-MAP.md copy is byte-identical to
-  `saguaro/q1-p4-split-map:docs/dev/P4-SPLIT-MAP.md` (branch tip ff9a1f0e84); the R31 row (:184: 7014-7200,
-  P3 column "-", `batch_groups_for`/`slots_in_windows`/`slot_drop`/`bslot_ss`) and M10's row (:329: R31 named
-  first; the call-sites-move-now / grow-waits-for-Wave-4 note) back the report's unit choice; R31 is now
-  three-quarters spent as the report says (the pure half + the auto-resolution have a home; `slot_drop`/
-  `bslot_ss` and the main()-flow blocks remain).
-- **No source-text pins / env-ban surface:** grep rc 1 for `resolve_groups_auto`/`GroupsAutoState`/`groups_said`
-  over serve/ tools/ tests/ engines/qfn/tests/ runtime/ (re-verified); the moved names exist in exactly the
-  four moved files. No env read moved - the two `getenv` reads are inside `batch_groups_for`
-  (group_policy.cpp:24/:26), untouched from p4-unit-3 - so `tools/test_repeatable_switches.py`'s recursive SRC
-  scan surface is unchanged, as the report claims (hand-check, not a plan-named module, not run).
-- **Launch-order check:** no launch-trace test exists in this tree (re-verified: 0 matches over tests/,
-  engines/qfn/tests/, serve/, tools/), as p4-unit-1/2/3 found. The report's three substitute arms hold: the
-  moved body is `batch_groups_for` (the pure adapter) + the latch's two early returns + three `fprintf(stderr)`
-  branches - zero cuda/device/kernel/clock names (read + diffed); the 2 reference lines are the same statements
-  with the same conditions (diff reviewed); no compile flag, kernel source or CMake input changed at all - G0's
-  premise at its strongest. The card-side G0 confirmation is the manager's.
-- **Brief checks:** no locks, no threads added; the stderr writes are the moved statements at the moved call
-  path (single-threaded main() up to that point - no interleaving change); behaviour with the feature off is
-  unchanged by construction (no feature switch exists - the moved code is the always-on path, bodies verbatim);
-  serve/qfn_engine.py and engines/qfn/serve/server.py 0-line diffs (the extract tool not owed), no generated
-  file in the diff; no paths outside the repo in the code diff (0 hits) and no secrets; commit hygiene clean -
-  2 commits, named-path adds only (4 files + 1 file, no `git add -A` footprint), no Co-Authored-By/
-  Claude-Session/Assisted-by trailers (grep rc 1 over both commit bodies); no stash, no `pkill -f`/`pgrep -f`.
-  The one outside path in the run was git's own `check-ignore`/`git-common-dir` resolution of the exclude line
-  (a linked worktree - `.git` is a gitdir file; disclosed in REPORT section 8), as in the prior units.
+- Verbatim: `python3 scratch/p4/check_verbatim_ppo.py` re-run rc 0 "clean"; the base lambda re-extracted from
+  e21c0c1adb:11777 and compared by hand against the moved body (group_policy.cpp:72-74): identical modulo the
+  4 disclosed rewrites (signature + 3 capture reads + re-indent).
+- Call sites: the base file has exactly 6 call sites (11791/11800/18846/18847/20767/20768) + the lambda
+  definition + one comment mention; the HEAD file has exactly the 6 qualified calls (11795/11804/18850/18851/
+  20771/20772), same statements, same conditions, same positions (diff read hunk by hunk); nothing else in
+  generate.cpp changed (+11/-7: the 4-line pointer comment + the struct construction at 11781 + the 6 call
+  lines).
+- Struct binding/lifetime: `const strata::sched::PromptPoolState prompt_pool_state{prompt_pool, pool}` built at
+  the lambda's exact position (11781); aggregate-init order matches the struct's declaration order
+  (group_policy.hpp:83-85: prompt_pool then pool); `prompt_pool` declared one line above (11776) and its later
+  push_backs are seen through the reference as the capture saw them; `pool` is main()'s 8309 declaration - an awk
+  scan of 8290-11790 finds no other `ExpertPool pool` declaration (no shadow); the struct's scope is the lambda's
+  former scope (all 6 call sites were inside it at the base, including the two `[&]` lambdas at 18850/20771).
+- Types: the forward declaration `namespace strata::kernels::cpu { class ExpertPool; }` (group_policy.hpp:25)
+  matches pool.hpp:183's `class ExpertPool` (class, not struct - no MSVC C4099 class/struct mismatch) and is
+  prefill.hpp:30's exact shape; the explicit return type `strata::kernels::cpu::ExpertPool*` equals the lambda's
+  deduced type; the struct's `const std::vector<...>&` binds main()'s non-const vector legally; `.cpp` needs no
+  new include (address-of and operator[] over an incomplete type - verified by the build).
+- CMake: strata_kernels_cpu is defined at CMakeLists.txt:2368 (below the test seat at :2154) - the forward target
+  name resolves at generate time; `cmake --build scratch/build-p4u5-new` re-run: "ninja: no work to do" (the
+  fresh build dir is current with HEAD); the only CMake change in the diff is the one PRIVATE link line on the
+  test executable (engine library, kernel targets, file lists, flags all untouched).
+- Tests re-run (the plan-named checks, one at a time): `group_policy_test` alone rc 0 "OK" with exactly the
+  three stderr said-lines the report describes and nothing from the new arms; `ctest -j4` on the fresh dir
+  **129/131** - the 2 failures the report's known host-env pair one for one (pool_tasks_test #101 Timeout
+  180.15 s, pool_cores_test #118), the 4 GPU-gated skips #112/#114/#115/#116; the neighbours
+  `ctest -R 'group_policy_test|batch_groups_test|registry_test|draft_glue_test'` 4/4 (#50-52, #85).
+- generate.cpp syntax check re-run (the metal_compat stub + CUDART_VERSION 12060 - p4-unit-1/2/3/4's method,
+  scratch/p4/stub): rc 0, zero output - the only compile gate for this TU on this host (the strata target is
+  GPU-gated).
+- Test quality: the 5 new checks traced against the moved body - every expectation correct (empty list: any index
+  answers the engine's pool; the live-reference arm: before the push the engine answers, one push and stage 0
+  answers while stage 1 falls back, two pushes and stage 1 answers while stage 2 == size falls back - the exact
+  semantics of the moved ternary); check count verified (30 `check(` occurrences - 1 definition = 29 in source,
+  the #else HIP arm's 1 excluded on this non-HIP build = 28 compiled - the report's counts exact; +5 over
+  unit-4's 24); the arms' env state clean (SAGUARO_POOL_SPIN_US set before the pools construct - the knob is read
+  at construction, pool.cpp:929 - and unset after; the two batch names untouched); the ExpertPool cores
+  constructor's behaviour verified against pool.cpp:926-935/954-967 (empty cores -> n_ = max(1, 0) = 1 worker,
+  pin requested but core -1 -> unpinned - "one unpinned worker each" exact; destructors join). No test weakened:
+  additive +5 checks, the ctest suite's count unchanged at 131, nothing answered -> refused.
+- Launch-order check: no launch-trace test exists in this tree (re-verified: grep over tests/, engines/qfn/tests/,
+  serve/, tools/ -> 0 matches, rc 1 - as p4-unit-1/2/3/4 re-verified). The report's three substitute arms hold:
+  the moved body is one ternary (a size_t compare, a vector index, an address-of) with zero cuda names; the 6
+  reference lines are the same statements with the same conditions; no compile flag, kernel source or
+  kernel-target input changed (the only CMake change is the test's PRIVATE link of an existing library - G0's
+  premise holds; the card-side confirmation is the manager's).
+- Pins: no source text in serve/, tools/, tests/, engines/qfn/tests/, runtime/ names prompt_pool_of /
+  PromptPoolState / prompt_pool_state (grep rc 1 - re-verified). tools/test_repeatable_switches.py's surface:
+  the test's new `env_put("SAGUARO_POOL_SPIN_US", "0")` adds no new switch name (already read under
+  engines/qfn/src by pool.cpp:755/929 - verified; already classified NEUTRAL in the tool). No env read moved with
+  the code (prompt_pool_of reads none), so the env-ban surface is unchanged.
+- Generated files: serve/qfn_engine.py and engines/qfn/serve/server.py 0-line diffs (neither is in the diff's
+  6 files); no generated file in the diff; tools/saguaro/extract_qfn_engine.py not owed.
+- Paths/secrets: no out-of-repo paths and no secrets in the code diff (all 5 files read in full).
+- Commit hygiene: 2 commits; `4185c9968f` adds exactly the 5 changed code files, `86b7c80da9` adds exactly
+  REPORT-p4-unit-5.md; no git add -A footprint; no Co-Authored-By / Claude-Session / Assisted-by lines (grep over
+  both commits' bodies: 0); no stash.
+- Branch state: all 7 branch tips match the report's section 6 exactly; merge simulations re-run for all 7 (the
+  corrections are N1).
 
 ## GPU work owed to the manager (confirmed listed in REPORT section 5, none run here)
 
-1. The `strata` target's real builds with the moved file: CUDA (nvcc), HIP (hipcc - the arm exercising the
-   `strata_sched` -> `strata_hip_runtime` link; the moved function carries no `#if` and no env read, so its
-   view is build-invariant), Metal (macOS - compile-unverified on this host; the file list is UNCHANGED this
-   move, group_policy.cpp is already on the Metal host list from p4-unit-3), the gfx906-HIP-compat arm,
-   Windows clang-cl (`resolve_groups_auto` is plain C++20 + cstdio; the new test arms use the file's existing
-   `_WIN32`-guarded `_putenv_s`/`setenv` pair).
-2. G0 (build-identical: `.text`/`.rodata` + kernel list equal) on the CUDA and HIP arms - this move changes no
-   CMake file at all, so every kernel TU's inputs are byte-identical by construction; G1 not owed (no behaviour
-   path changed) unless the manager wants the belt-and-braces run.
-3. `group_policy_test` on a HIP build (its `#else` guard arm; the 7 new arms are build-invariant by design).
-4. The pre-existing host-env failures (pool_tasks_test timeout, pool_cores_test) are this container's
-   NUMA/CPU-pool environment, shown pre-move by the coder and re-confirmed here; a card host should see them
-   green or not at all.
+1. The `strata` target's real builds with the moved file: CUDA (nvcc), HIP (hipcc), Metal (macOS - the file list
+   is UNCHANGED this move, group_policy.cpp already on the Metal host list from p4-unit-3), the gfx906-HIP-compat
+   arm, Windows clang-cl (prompt_pool_of is plain C++20, no intrinsics; the new test arms use the file's
+   existing `_WIN32`-guarded `_putenv_s`/`setenv` pair and the ExpertPool cores constructor, which the Windows CI
+   already builds for pool_tasks_test/pool_cores_test).
+2. G0 on the CUDA/HIP arms (G1 not owed - no numerics, no kernel change).
+3. group_policy_test on a HIP build: the 5 new arms are build-invariant (no `#if`, no env read in the moved code;
+   the ExpertPool cores constructor is the same library code on every build) - only the pre-existing #else guard
+   arm's one check is build-dependent, unchanged from p4-unit-3/4.
+4. The host-env pair's card-side status (pool_tasks_test Timeout + pool_cores_test - this host's known pair, one
+   for one across p4-unit-3/4/5's baselines and post-moves, re-confirmed here).
 
 ## Plan conformance
 
-PLAN-p4-unit-4.md carries no numbered items (one paragraph); its requirements are the rows below. No
-PLAN-UPDATE or RCA file is named by the plan.
+PLAN-p4-unit-5.md's numbered requirements (the plan names no PLAN-UPDATE / RCA, so none is binding beyond it):
 
-| # | Requirement (PLAN-p4-unit-4.md) | Status |
+| # | PLAN item | status |
 |---|---|---|
-| 1 | Base: p4-unit-3 | done - `3447e0182f`'s parent is `763461417d`, p4-unit-3's reviewed tip (the report names it) |
-| 2 | Read REPORT-p4-unit-3.md and REVIEW-RESULT.md on the p4-unit-3 branch (what moved, nits) and REPORT-p4-split-map.md | done - the report builds on unit-3's open question 2 (the lifetime answer, section 2.2), its section 6 (the N1 carry, re-disclosed) and its review's N4 (the sample/ strike, section 1); the map + its report were read via `git show` (the branch is not in this history - REPORT open question 4) and the scratch/p4/ copies are byte-identical to the branch's, re-verified here |
-| 3 | Take the next unit the split map rates lowest-collision against the seven named branches - sample/ or sched/ per the map | done with a disclosed deviation (finding N1) - sched/ (M10) R31's auto-resolution taken; sample/ (M9) is the lower-collision unit but has no device-free slice (spot-verified above), so moving it would break the plan's binding behaviour-identical + launch-order requirement; both are plan-named candidates and the p4-unit-3 review accepted the same choice at its N4 |
-| 4 | Move it the same way: a verbatim move commit (explicit state struct for the captured locals), separate from any cleanup | done - `3447e0182f` (4 files, no new files, no CMake change): verbatim clean under mechanical diff + the explicit `GroupsAutoState` state struct; no cleanup commit was needed (the move forced none) and none is mixed in |
-| 5 | Behaviour identical (build, ctest, the launch-order check p4-unit-1 used) | done - fresh build rc 0 (325/325, zero warnings) + ctest 129/131 (the pre-existing env pair only) + syntax gate rc 0, all re-run here; the launch-order check: no launch-trace test exists (re-verified 0 matches), the report's three substitute arms hold (above) |
-| 6 | REPORT-p4-unit-4.md untracked: regions moved, lines, expected conflicts per active branch | done with a disclosed deviation (finding N2) - committed as `f182240726` per house precedent (unit-1/2/3 reports tracked past the same info/exclude; the line-1783 entry verified via git's own check-ignore resolution); all three content pieces present (REPORT sections 2 and 6) and their claims re-verified |
+| 1 | Read REPORT-p4-unit-4.md + REVIEW-RESULT.md on the p4-unit-4 branch, and REPORT-p4-split-map.md | done - REVIEW-RESULT.md at e21c0c1adb is the unit-4 review (verified: its VERDICT line); REPORT-p4-unit-4.md present in the worktree; the split-map report read via git show (the branch is not in this history - disclosed, REPORT section 7 item 5; scratch copies match the map's rows cited) |
+| 2 | Take the next unit the split map rates lowest-collision against the active branches - sample/ or sched/ per the map | done - with the disclosed deviation N3: sched/ (M10) taken, sample/ (M9) struck (no device-free movable slice - re-verified first-hand here, counts and anchors exact; both candidates are plan-named; the unit-3/unit-4 review precedent). Not a skip: a unit WAS moved this unit |
+| 3 | Move it the same way: a verbatim move commit (explicit state struct for the captured locals), separate from any cleanup | done - commit 4185c9968f: the PromptPoolState struct for the lambda's two captures, the body verbatim (re-diffed clean here), no cleanup mixed in (the only non-move text is the pointer comment + the disclosed call-site qualifications) |
+| 4 | Behaviour identical (build, ctest, the launch-order check p4-unit-1 used) | done - build re-run (fresh dir current with HEAD, "no work to do"), ctest re-run 129/131 the same set one for one, generate.cpp syntax check rc 0; the launch-order check does not exist in this tree (re-verified, 0 matches - as four prior units found) and the report's three substitute arms hold (section above) |
+| 5 | REPORT-p4-unit-5.md: regions moved, lines, expected conflicts per active branch | done - all three pieces present; the conflict table's "clean" claims are corrected by N1 (the conflicts are pre-existing and miss the move's hunks; the move's merge-safety conclusion holds, re-simulated here at all 7 tips); the plan's "untracked" note vs the committed status is the disclosed deviation N2 (house way) |
 
-No required item is absent or put off by the coder; the two deviations are disclosed in the report with precedent
-and justification, and both were re-verified above. No test weakened (group_policy_test is additive, +7 checks;
-the suite count is unchanged at 131; nothing answered -> refused).
+No required item is absent; the two deviations (rows 2 and 5) are both disclosed by the report with justification
+and house precedent, and both were re-verified first-hand here. No test changed from answered to refused/fails;
+no assertion weakened (additive +5 checks, suite count unchanged at 131).
 
-Rules checked: none touched (plans/arch-next/SPEC-saguaro.md is absent from this worktree and from git history;
-the move touches no spec rule - the env-ban surface is unchanged, no env read moved, and no flag/protocol/
-config/wire surface; the p4-split-map re-review's precedent line).
+Rules checked: none touched (plans/arch-next/SPEC-saguaro.md is absent from this worktree and from the entire git
+history - verified with git log --all; the move touches no spec rule: no env read moved, no GPU, no numerics, no
+public API change; tools/review_lint.py present, run on this file: OK).
 
-This file is the only one written; nothing else edited or committed.
+## This review's own run
+
+REVIEW-RESULT.md the only file written and committed (named-path add - the file is tracked from the p4-unit-3
+review commit; never git add -A); no code edited; no GPU, no engine, no nvidia-smi; no path outside the worktree
+(git's own check-ignore/common-dir resolution excepted); relative paths only; no cd, no git stash, no pkill -f /
+pgrep -f; the plan's named checks run one at a time, outputs under scratch/review/ and scratch/review-mt-kr.txt
+(both under scratch/, untracked); no sub-agents; no questions asked; no Co-Authored-By / Claude-Session /
+Assisted-by lines.
