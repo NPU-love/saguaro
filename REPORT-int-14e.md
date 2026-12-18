@@ -31,9 +31,9 @@ Every brief branch checked with `git merge-base --is-ancestor saguaro/q1-<name> 
 - **p2-concurrency-above-8 (the stopped merge, MERGE_HEAD = saguaro/q1-p2-concurrency-above-8):** saguaro.py -
   HEAD's side kept (its check_parallel already carried the branch's change patch-equivalently, through int-p11b's
   move) plus the branch's `return` after the one-at-a-time `fail(...)`; serve/test_models.py - ours (HEAD's
-  RamBudget class, which the branch's tests also pass on); the staged REPORT-p2-concurrency-above-8.md resolved
-  as the house's task-file rule (deleted).
-- **p2-mac-gate / p2-planner-report:** task files only (REVIEW-RESULT/FIX-REPORT deleted, the house rule).
+  RamBudget class, which the branch's tests also pass on); the staged REPORT-p2-concurrency-above-8.md kept (the
+  branch REPORTs these merges carried stay tracked, as int-14d's did - test_repo_tidy's known category).
+- **p2-mac-gate / p2-planner-report:** task files only (REVIEW-RESULT/FIX-REPORT deleted, the house rule; the branch REPORTs kept).
 - **p3-grow-path:** engines/qfn/CMakeLists.txt (the strata executable gains src/program/evict_ple_cache.cpp + the
   runtime/conv include, HEAD's link list kept), engines/qfn/metal/CMakeLists.txt (evict_experts + evict_ple_cache,
   both include dirs), generate.cpp (union of HEAD's slot_backed_cells and the branch's ClaimBook/Broker/evictables;
@@ -44,7 +44,7 @@ Every brief branch checked with `git merge-base --is-ancestor saguaro/q1-<name> 
   (`post_arena_ensure_range` else `ensure_ahead`) were re-applied by hand; HEAD's anon-namespace host_arena_on
   removed and the branch's exported one honours `g_arena_dedicated`. generate.cpp: the branch's own inert
   pregrow_claims/broker/glue dropped for HEAD's grow_glue (`grow_glue.pregrow().set_worker(&pw.worker())`).
-- **p3-conformance-review:** read-only review records; task files deleted.
+- **p3-conformance-review:** read-only review records; REVIEW-RESULT deleted, its REPORT kept.
 - **p5-conv-identity:** wire/schema.toml - both notes kept; bgen/bgeni take the slot-less line + an optional slot;
   **bplace renumbered 71 -> 74** (int-14d already holds paused=71, resumed=72, bwait=73); codecs regenerated
   (`tools/wire/gen.py --check` OK, 50 messages); wire_gen_test's Bgen initialiser; generate.cpp's BGEN placement
