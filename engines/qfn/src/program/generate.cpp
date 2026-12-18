@@ -18964,11 +18964,37 @@ vs.d_skip_usage = gs.d_skip_usage;
             // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA): the arena's registration runs off the step HERE -
             // the slot is backed a step ahead now (the loop above), so the arena pre-registers what the next
             // growth step needs and the decode path's qsa_host_grow finds the pages already pinned
-            // (cudaHostRegister never on the step path, PERF-9).  p3-mem-thread-pregrow moves this to the mem
-            // thread; the solo session's copies keep today's on-step growth until then (the plan's "until then").
+            // (cudaHostRegister never on the step path, PERF-9).  p3-mem-thread-pregrow's landing moved the
+            // pieces-mode ensure onto the mem worker's thread (qsa_host_arena_ensure's tail posts it; a
+            // refused post falls back to the inline ensure - today's behaviour exactly); the PREFIX shape
+            // stays on this thread under the pool's gate (ARCH 2.3).  p3-pregrow-wiring wires the step around
+            // it, gated on host_arena_on() (OFF by default - off, none of the following runs):
+            //   * the worker's completions drain HERE - the serve loop is the only drainer (MemWorker's
+            //     rule), and this is where the serve loop already is; this supersedes
+            //     qsa_host_arena_ensure's tail drain (its stopgap until this drain took consumption over);
+            //   * the step's host clock brackets this boundary's host work (ARCH 2.4's budget table: the
+            //     drain, the boundary checks, the growth check, the pre-grow post - the model's time stays
+            //     out of it);
+            //   * the clock's info_facts ride an INFO line at the boundary (OBS-3/PERF-9:
+            //     saguaro_step_host_seconds_decode / saguaro_step_host_seconds_prefill /
+            //     saguaro_grow_stall_total - the server folds INFO facts into /metrics verbatim, no server
+            //     change; the prefill class stays 0 until the reader's step is bracketed - the report's
+            //     open question).
+            if (pregrow_wired) pregrow_clock.begin(saguaro::mem::StepClass::decode);
+            if (pregrow_wired) {   // the step-boundary drain: take the worker's completions where the loop is
+                saguaro::mem::PregrowWiring& pw = strata::core::pregrow_wiring();
+                saguaro::mem::Completion done[16];
+                const size_t cap = sizeof done / sizeof done[0];
+                while (pw.drain(done, cap) == cap) {}
+            }
             for (size_t k = 0; k < bslot_ss.size(); ++k)
                 strata::core::session_host_arena_ensure(*bslot_ss[k][(size_t) b], upto + eslot_step);
             for (size_t k = 0; k < bslot_ss.size(); ++k) elastic_idle(k, true, b);
+            if (pregrow_wired) {
+                pregrow_clock.end(saguaro::mem::StepClass::decode);
+                strata::platform::protocol_printf("INFO %s\n",
+                                                  pregrow_clock.info_facts(&pregrow_glue.pregrow()).c_str());
+            }
             std::fprintf(stderr, "saguaro batch: elastic slot %d holds %lld cells: %s\n", b, (long long) upto,
                          slot_mem_note(b).c_str());
             kmem_note();
