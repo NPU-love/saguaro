@@ -144,14 +144,17 @@ export function TurboButton() {
 
 S.turboLive = undefined;   // until loaded: null = exact (off); {"drop": N, "skip": "off"|"ssd"|"ram"}; still undefined = an older server has none
 S.turboSkip = true;        // PLAN-p5: does this engine apply skip at all (only a QFN whose engine does not report it says false)
+S.turboAvail = true;       // PLAN-p6-turbo (SPEC DET-6): does this model's config make Turbo available - false hides the
+                           // chat's bolt and these rows, and a request that asks anyway is refused by the server
 
 export async function loadTurboLive() {
   if (unloaded()) return;               // (behind llama-swap it would load the model)
   try {
     const t = await api("api/turbo/options");
     S.turboSkip = t.turbo_skip !== false;   // (an older server carries no field: shown, the default)
+    S.turboAvail = t.available !== false;   // (PLAN-p6-turbo: an older server carries no field either - shown)
     S.turboLive = t.supported === false ? undefined : t.turbo || null;   // (Inkling 2: none, as an older server)
-  } catch (e) { S.turboLive = undefined; S.turboSkip = true; }   // (an older server: no live Turbo)
+  } catch (e) { S.turboLive = undefined; S.turboSkip = true; S.turboAvail = true; }   // (an older server: no live Turbo)
   emit();
 }
 
@@ -174,6 +177,7 @@ export async function setTurboLive(next) {   // {"drop","skip"} (parts that stay
 
 export function TurboLive() {
   if (S.turboLive === undefined) return null;   // older server: no live Turbo
+  if (S.turboAvail === false) return null;      // (PLAN-p6-turbo: this model's config does not make Turbo available)
   const t = S.turboLive || {drop: 0, skip: "off"};
   const set = (v) => {                           // (both off = no model default: requests run exact)
     const n = {drop: t.drop || 0, skip: t.skip || "off", ...v};

@@ -98,6 +98,8 @@ from saguaro_version import RELEASE_TAG, installed_version, saguaro_version  # n
 #  dashboard's About, one function (saguaro_version); the VERSION line --bench's header and /health print (installed_version)
 import config_names as CN  # noqa: E402  the run configs' name family (saguaro-<model>.json; maya-<model>.json found too)
 import settings_schema  # noqa: E402  the user-settings schema and the old-form mapping (1.4 P6): the one line for old flags
+import turbo_registry  # noqa: E402  the Turbo registry (PLAN-p6-turbo): the lossy modes, the model's availability
+                  #  and level, and the stock update's migration of a model's live Turbo into its config
 import data_folders as DF  # noqa: E402  the data folder beside the project: saguaro-data, else Saguaro-data, else
 #  Maya-data, else saguaro-data (the one rule; default_models_dir / models_folder, the Models page, qwen4_dayone)
 import maya_import as MI  # noqa: E402  --import-model: model files downloaded some other way, found by size + sha256
@@ -4545,7 +4547,9 @@ def do_update(a) -> int:
         reader, one = migrate_qwen4_mac_vision(cfg), migrate_qwen4_engine(cfg)
         bare = migrate_engine_env_names(cfg)
         floor = migrate_qwen4_spec_min_p(cfg, p)       # (Qwen4's draft floor 0.7 -> 0.5: the old setup default's config)
-        if reader or one or bare or floor:
+        turbo = turbo_registry.migrate_turbo_config(cfg, cfg_path=p)   # (PLAN-p6-turbo: the model's live Turbo
+                                                       #  level - today's sidecar - declared in the config)
+        if reader or one or bare or floor or turbo:
             p.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
             if bare:
                 ok(f"{p.name}: its engine settings are named SAGUARO_DS4_* / SAGUARO_HY4_* now")
@@ -4556,6 +4560,9 @@ def do_update(a) -> int:
             if floor:
                 ok(f"{p.name}: Qwen4's draft floor (--spec-min-p) moved 0.7 -> 0.5, measured +3.7% with a third fewer "
                    "wasted drafts (the config's old copy is kept beside it)")
+            if turbo:
+                ok(f"{p.name}: Turbo is available for this model at {turbo_registry.label(turbo_registry.level_of(cfg))} "
+                   "(the config's settings.turbo says so now; the sidecar beside it is kept)")
         select_build_backend(cfg.get("backend", "cuda"))              # (H1: on a HIP / Metal / Intel install the
                                                                         #  stamp and the engines live in that
                                                                         #  backend's build folder: every snapshot,

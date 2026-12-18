@@ -76,8 +76,8 @@ class Turns(unittest.TestCase):
         self.httpd.shutdown()
         self.httpd.server_close()
 
-    def post(self, messages):
-        body = json.dumps({"messages": messages}).encode()
+    def post(self, messages, **extra):
+        body = json.dumps({"messages": messages, **extra}).encode()
         r = urllib.request.Request(self.base + "/v1/chat/completions", data=body,
                                    headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(r, timeout=30) as resp:
@@ -176,6 +176,43 @@ class Turns(unittest.TestCase):
         self.assertEqual(len(self.convs()["conversations"]), 1)
         self.svc.conv_idle_s = -1.0                     # (what 2 h of quiet does to a row)
         self.assertEqual(self.convs()["conversations"], [])
+
+    # PLAN-p6-turbo item 4 (SPEC DET-6, LIFE-I5): the row is tagged with the mode it was made in, and only a row
+    # of the same mode is continued - a Turbo chat's prefix is never picked up by an exact one, nor the reverse.
+    # The row's id is what the engine's session holds (PLAN-context-panel-held), so the two modes never share
+    # the K/V, the prefix or the saved context behind one either.
+
+    def test_a_turbo_turn_is_not_continued_by_an_exact_one(self):
+        msgs = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "count the stars"}]
+        self.post(msgs, turbo={"drop": 3, "skip": "off"})
+        convs = self.convs()["conversations"]
+        self.assertEqual((len(convs), convs[0]["mode"], convs[0]["turns"]), (1, "turbo", 1))
+        msgs += [{"role": "assistant", "content": "Many."}, {"role": "user", "content": "and the moons"}]
+        self.post(msgs)                                       # (the same prompt, exact)
+        convs = self.convs()["conversations"]
+        self.assertEqual(len(convs), 2, f"an exact turn must not continue a Turbo row: {convs}")
+        self.assertEqual(sorted(c["mode"] for c in convs), ["exact", "turbo"])
+        self.assertEqual([c["turns"] for c in convs], [1, 1])  # (the Turbo row kept its one turn)
+
+    def test_an_exact_turn_is_not_continued_by_a_turbo_one(self):
+        """... and the reverse: the exact cache is never picked up by a Turbo chat."""
+        msgs = [{"role": "user", "content": "count the stars"}]
+        self.post(msgs)
+        self.assertEqual([c["mode"] for c in self.convs()["conversations"]], ["exact"])
+        msgs += [{"role": "assistant", "content": "Many."}, {"role": "user", "content": "and the moons"}]
+        self.post(msgs, turbo={"drop": 2})
+        convs = self.convs()["conversations"]
+        self.assertEqual(len(convs), 2, f"a Turbo turn must not continue an exact row: {convs}")
+        self.assertEqual(sorted(c["mode"] for c in convs), ["exact", "turbo"])
+
+    def test_turns_of_one_mode_stay_one_row(self):
+        """The tag costs nothing where the mode does not change: three Turbo turns are one row."""
+        msgs = [{"role": "user", "content": "count the stars"}]
+        for i in range(3):
+            self.post(msgs, turbo={"drop": 1 + i, "skip": "off" if i else "ssd"})
+            msgs += [{"role": "assistant", "content": f"Many {i}."}, {"role": "user", "content": f"and {i}"}]
+        convs = self.convs()["conversations"]
+        self.assertEqual((len(convs), convs[0]["turns"], convs[0]["mode"]), (1, 3, "turbo"))
 
 
 class Rows(unittest.TestCase):

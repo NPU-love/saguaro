@@ -11,7 +11,7 @@ import {addFiles, cancelEdit, chatView, ctxMeter, editMessage, focusInput, newCh
 import {markdown, onCodeClick, patchHtml, streamingMarkdown} from "./md.js";
 import {ChatMenuItems, openSettings, setSide, showView, status, usd} from "./sidebar.js";
 import {MS, loadModels} from "./models.js";
-import {CODING_IDEAS, THREE_SCENE_PROMPT, TURBO_DROPS, TURBO_DROP_HINT, TURBO_SKIPS, turboBadge, turboChoose, turboToggle} from "./turbo-core.js";
+import {CODING_IDEAS, THREE_SCENE_PROMPT, TURBO_DROPS, TURBO_DROP_HINT, TURBO_SKIPS, turboBadge, turboChoose, turboMark, turboToggle} from "./turbo-core.js";
 import {Gauge, Icon, Menu, MenuLabel, MenuItem, MenuSep, ModelLogo, useDismiss} from "./ui.js";
 
 // ------------------------------------------------------------------ the header
@@ -266,7 +266,7 @@ class Answer extends Component {
     if (!this.base) return;
     const streaming = !!S.busy && S.busy.msg === m;
     const sig = [m.text.length, (m.reasoning || "").length, (m.tools || []).map((t) => `${t.state}${t.open ? 1 : 0}${t.result != null ? 1 : 0}`).join(),
-                 m.error, m.meta, m.stopped, streaming, last, !!S.busy, P.show].join("|");
+                 m.error, m.meta, m.stopped, streaming, last, !!S.busy, P.show, turboMark(m)].join("|");
     if (!force && sig === this.sig) return;
     this.sig = sig;
     const det = this.det;
@@ -296,6 +296,12 @@ class Answer extends Component {
     }
     body.classList.toggle("is-streaming", streaming && !!m.text);
     const acts = this.acts;
+    // (PLAN-p6-turbo item 3: an answer made in Turbo carries its label - the level and what was bent - so a
+    //  lossy answer is never mistaken for an exact one; an exact one carries nothing)
+    const mark = acts.querySelector(".answer__turbo");
+    const label = turboMark(m);
+    mark.hidden = !label;
+    if (mark.textContent !== label) mark.textContent = label;
     // (a stop stays in sight; the numbers go behind the info button, a line each)
     acts.querySelector(".answer__meta").textContent = !streaming && m.stopped ? "Stopped" : "";
     const lines = streaming ? [] : (m.meta || "").split(" · ").filter(Boolean).map((t) => t[0].toUpperCase() + t.slice(1));
@@ -322,7 +328,8 @@ class Answer extends Component {
           <button type="button" class="icon-btn icon-btn--sm" data-a="info" ref=${(e) => { this.infoBtn = e; }} hidden aria-label="About this answer"
             title="Tokens and speed" aria-haspopup="dialog" aria-expanded="false" onClick=${() => this.info(this.pop.hidden)}><${Icon} name="info" sm/></button>
           <div class="answer__pop" role="dialog" aria-label="About this answer" hidden ref=${(e) => { this.pop = e; }}></div></span>
-        <span class="answer__meta"></span></div>
+        <span class="answer__meta"></span>
+        <span class="answer__turbo" hidden aria-label="This answer was made in Turbo"></span></div>
     </article>`;
   }
 }
@@ -428,8 +435,9 @@ export function TurboMenu({open, close, anchor}) {   // (exported for serve/test
         onClick=${() => pick("skip", s.id)}/>`)}`}` : null}
   <//>`;
 }
-function TurboChip({menu, setMenu, btn}) {
+export function TurboChip({menu, setMenu, btn}) {   // (exported for serve/test_dashboard.py: it walks the chip)
   if (S.turboLive === undefined) return null;   // (no live Turbo in this engine - Inkling 2, Hy4-Flash - or an older server)
+  if (S.turboAvail === false) return null;      // (PLAN-p6-turbo: this model's config does not make Turbo available - no bolt)
   const tb = turboOf(S.current), badge = turboBadge(tb);
   return html`<span class="anchor">
     <button type="button" ref=${btn} class=${`think-chip turbo-chip${tb ? " is-on" : ""}${menu ? " is-open" : ""}`}

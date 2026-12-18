@@ -526,6 +526,28 @@ The button never touches the live half, and no `SAGUARO_*TURBO*` environment var
 skips it says through the rows named above, and what a request skips through its keys. The Skip choice only
 shows where the engine applies it (a QFN from before its skip build says so and the page hides it).
 
+### What the model's config says about Turbo
+
+Turbo is one mode with a registry behind it (`tools/turbo_registry.py`: every lossy feature, the config key
+its level lives under, its range, the words shown for it). The model's config says whether Turbo is available
+for it and at what level:
+
+```json
+"settings": {"turbo": {"available": true, "level": {"drop": 3, "skip": "off"}}}
+```
+
+`available` false or absent means no button on the page and a request asking for Turbo is refused (a 400
+naming this key); the panel cannot store a level either. Where it is true the config's level is the ceiling a
+request runs at - a request asking for less gets what it asked for, one asking for more gets the config's.
+`./saguaro.sh --update` writes this block for an install whose model ran Turbo from the sidecar above (its
+level, `available: true`), keeping the sidecar; a config that already says `available` is never touched again.
+
+A reply made in Turbo carries the label: `saguaro_turbo` on the answer (`{"label": "Turbo · -3 experts",
+"features": ["drop=3"]}`) on `/v1/chat/completions` and `/v1/responses`, and the same words beside the answer
+on the page, kept with the message. An exact reply carries neither - its answer is byte for byte what it was.
+And the two never share a cache: a conversation the server continues is tagged with the mode it was made in,
+so a Turbo chat's prefix, K/V and saved context are never picked up by an exact chat, nor the reverse.
+
 ## The expert pool's size
 
 What each GPU's VRAM holds besides the model's dense weights, its context state and the drafter goes to experts (the
