@@ -95,6 +95,7 @@ public:
         if (out()) end();
         id_ = broker_.lend(loan_words(dev, bytes));
         dev_ = dev;
+        bytes_ = bytes;
         return id_;
     }
 
@@ -113,6 +114,11 @@ public:
     // A loan is out (in flight): not reclaimable, and its bytes are not the lender's to give - grow()
     // never counts or gives them (the MEM-5 exception is this rule's named case).
     bool out() const { return id_ != kNoLoan && broker_.loan_in_flight(id_); }
+
+    // The bytes the last VLEND asked the loan to carry (0: no VLEND yet) - the VOVER line's loan_mib.
+    // The loan's state is not the question: the server sends VOVER after the encode, so it can arrive
+    // after the VRECLAIM reclaimed the loan (the bytes the encode overran are the last lend's).
+    size_t loan_bytes() const { return bytes_; }
 
     // The K/V growth asking for bytes: the Broker's answer (MEM-5, MEM-7) - granted, wait_vision
     // (the loan holds what is missing: the growth waits for the encode to finish, seconds,
@@ -137,6 +143,7 @@ private:
     Broker& broker_;
     LoanId id_ = kNoLoan;
     int dev_ = saguaro::mem::kNoDevice;
+    size_t bytes_ = 0;
     uint64_t wait_vision_total_ = 0;
 };
 

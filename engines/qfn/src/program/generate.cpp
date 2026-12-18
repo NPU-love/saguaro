@@ -16183,6 +16183,13 @@ vs.d_skip_usage = gs.d_skip_usage;
             // both (vlen_consume) and the step answers from wherever it runs.
             std::atomic<int> vlen_cmd{0};
             std::atomic<int64_t> vlen_extra_b{0};
+            // p3-vision-loan-engine step 2 (MEM-13, P3-BREAKDOWN Q12): "VOVER <mib>" - the server's one interim
+            // line for an encode that used more than its loan.  vover_cmd: 0 none, 1 a VOVER; vover_b: the excess
+            // bytes.  Fire-and-forget like the lend / reclaim (the reader only sets atomics; ARCH 2.1, 5.3): no
+            // answer line - the server never reads one - and the serve thread's settles consume it (vover_consume)
+            // and absorb the excess through the give-way table.
+            std::atomic<int> vover_cmd{0};
+            std::atomic<int64_t> vover_b{0};
             // F10: the folder whose files the reader pre-reads for a returning request, and the switch for it.  The
             // serve loop sets both once the folder exists - under mu, so the reader never sees prefetch on with sdir
             // null.  The reader copies sdir under mu and submits off that copy (never main's locals: see above).
@@ -16247,6 +16254,26 @@ vs.d_skip_usage = gs.d_skip_usage;
                     std::fprintf(stderr, "saguaro serve: %s read by the stdin reader\n", l.c_str());
                     std::fflush(stderr);
                     { std::lock_guard<std::mutex> lk(st->mu); st->cv.notify_all(); }   // (wake an idle serve loop)
+                    continue;
+                }
+                // p3-vision-loan-engine step 2 (MEM-13, P3-BREAKDOWN Q12): "VOVER <mib>" - the server's one interim
+                // line for an encode that used more than its loan.  Recognised here like the lend / reclaim (the reader
+                // only sets atomics; ARCH 2.1, 5.3) and fire-and-forget: no answer line, the server never reads one,
+                // so a malformed line is dropped with a note, never answered (an ERR would pollute the protocol
+                // stream).  The serve thread's settles consume it (vover_consume) and absorb the excess through the
+                // give-way table; the encode is never stopped for it (D-026).
+                if (l.rfind("VOVER", 0) == 0) {
+                    int64_t excess = 0;
+                    if (strata::program::vlen_loan::parse_vover(l, excess)) {
+                        st->vover_b.store(excess, std::memory_order_relaxed);
+                        st->vover_cmd.store(1, std::memory_order_release);
+                        std::fprintf(stderr, "saguaro serve: %s read by the stdin reader\n", l.c_str());
+                        std::fflush(stderr);
+                        { std::lock_guard<std::mutex> lk(st->mu); st->cv.notify_all(); }   // (wake an idle serve loop)
+                    } else {
+                        std::fprintf(stderr, "saguaro serve: %s dropped (malformed VOVER; no answer line)\n", l.c_str());
+                        std::fflush(stderr);
+                    }
                     continue;
                 }
                 // F10: a text request's file is queued on the folder's reader pool here, so several returning
@@ -18460,6 +18487,24 @@ vs.d_skip_usage = gs.d_skip_usage;
                 strata::platform::protocol_printf("VRECLAIMED cache_mib=%lld\n", (long long) (gv[0].cache->mapped_bytes() >> 20));
             }
         };
+        // p3-vision-loan-engine step 2 (MEM-13, P3-BREAKDOWN Q12): absorb one VOVER's excess - through the
+        // give-way table in order (the Broker's external_pressure, MEM-9's one mechanism, like foreign
+        // pressure; the encode is never stopped for it, D-026) - and say the one vision.loan_overrun line
+        // (the engine's half of the record; the server logs its own full line - proc, loan, used,
+        // picture_wh - it owns the encoder's telemetry, and the Broker's mem.give lines are the gives it
+        // names beside this one).  Fire-and-forget: no answer line (the server never reads one).
+        auto vover_absorb = [&](int64_t excess_b) {
+            const size_t excess = (size_t) std::max<int64_t>(excess_b, 0);
+            const size_t absorbed = vloan.vover(saguaro::mem::Where::device, eslot_dev(0), excess);
+            std::fprintf(stderr, "%s\n",
+                         strata::program::vlen_loan::vover_line(excess_b, absorbed, vloan.loan_bytes()).c_str());
+            std::fflush(stderr);
+        };
+        // a VOVER the stdin reader took off stdin: its excess, absorbed here
+        auto vover_consume = [&]() {
+            if (!in_shared->vover_cmd.exchange(0, std::memory_order_acq_rel)) return;
+            vover_absorb(in_shared->vover_b.load(std::memory_order_relaxed));
+        };
         auto floor_of = [&](size_t k) -> int64_t {   // bytes
             const strata::core::Verifier& vk = k == 0 ? ver : stages[k - 1]->ver;
             const size_t lim = vk.batch_graph_limit(), held = vk.batch_layouts();
@@ -20122,6 +20167,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             bool vlen_hold = false;
             {
                 vlen_consume();   // (review 4: a lend the stdin reader took is pending state before this tick decides)
+                vover_consume();   // (p3-vision-loan-engine step 2: a VOVER the reader took is absorbed here)
                 strata::program::vlen_pause::In pin;
                 pin.pending = vlen_pending || vlen_reclaim_pending;
                 pin.armed = vlen_pause_armed;
@@ -23899,6 +23945,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (!pump_ok) return false;
                 br_tick();
                 vlen_consume();   // review 4: a lend the reader took while these reads ran is pending state here
+                vover_consume();   // (p3-vision-loan-engine step 2: a VOVER the reader took is absorbed here)
                 // review 4 point 2: reads beside the slots reach a settle at their next piece boundary; if a pending
                 // step has waited here past 0.5 s (the run is not yielding to it), say so once
                 if (vlen_pending || vlen_reclaim_pending) {
@@ -24791,6 +24838,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             BatchStallPhase _stp(stall_watch, "elastic idle tick");   // PLAN-no-hard-stalls: phase marker
             if (!strata::program::vlen_pause::idle_ticks(eidle_on, give_on)) return true;
             vlen_consume();   // review 4: a lend the stdin reader took is pending here too (the idle path runs the step)
+            vover_consume();   // (p3-vision-loan-engine step 2: a VOVER the reader took is absorbed here)
             if ((vlen_pending || vlen_reclaim_pending) && !conc_serving && !in_prompt_read && !share_live &&
                 cy_held_n == 0 && !adm_active && !pipe_inflight() && !batch_on())
                 for (size_t k = 0; k < bslot_ss.size(); ++k) elastic_idle(k, true, -1);   // (CUDA0 quiet: step now)
@@ -25130,6 +25178,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             strata::core::device_fatal_if_sticky("the start of the request");
             line_drain_ms = 0.0;
             vlen_consume();   // review 4: a lend / reclaim the stdin reader took off stdin is pending state from here
+            vover_consume();   // (p3-vision-loan-engine step 2: a VOVER the reader took is absorbed here)
             // PLAN-slot-takeover-stall: the takeover beat - a take-in whose restore is done lands here (its BADM,
             // the slot active), the queued ones start up to the budget - so a handoff never waits behind this
             // pass's line handling and the batch keeps decoding through it.
@@ -25278,6 +25327,15 @@ vs.d_skip_usage = gs.d_skip_usage;
             if (line.rfind("VLEND", 0) == 0 || line.rfind("VRECLAIM", 0) == 0) {
                 vlen_consume();
                 vlen_tick();   // (a stray line: step it once here too; the settles finish a pending step)
+                continue;
+            }
+            // p3-vision-loan-engine step 2 (MEM-13): a stray VOVER line that somehow got past the reader - the
+            // reader recognises it like the lend / reclaim, so this is the defensive case only.  Any VOVER the
+            // reader took is absorbed first (vover_consume), then the stray line's own excess (vover_absorb).
+            if (line.rfind("VOVER", 0) == 0) {
+                vover_consume();
+                int64_t excess = 0;
+                if (strata::program::vlen_loan::parse_vover(line, excess)) vover_absorb(excess);
                 continue;
             }
 
@@ -27886,6 +27944,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         bool pend_said = false;           // (the "a read cannot settle in 0.5 s" line is said once)
                         while (!done.load(std::memory_order_acquire)) {
                             vlen_consume();   // review 4: take a lend the reader read now (this loop owns stdin meanwhile)
+                            vover_consume();   // (p3-vision-loan-engine step 2: a VOVER the reader took is absorbed here)
                             // PLAN-no-hard-stalls: the read is the operation that can hold the loop while it runs -
                             // if no window can run beside it (a slot held out for its backing, a group waiting), the
                             // gap grows and this line names the read, not the next wrapped operation to exit after
