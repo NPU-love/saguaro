@@ -19114,18 +19114,16 @@ vs.d_skip_usage = gs.d_skip_usage;
                          grow_claims.family().c_str(), (long long) grow_claims.reserve(),
                          (long long) std::max<int64_t>(1, kv_cell_bytes));
             // kWaitMemory / kWaitVision (needs_pause / wait_vision): the table is exhausted, or an in-flight
-            // vision loan holds the rest (MEM-5's exception) - say BWAIT once (the server's heartbeat carries
-            // the reason) and run the fit as the fallback: the interim retry until p3-pause-engine adds the
-            // pause (REPORT-p3-grow-path section 9.1), so the admission is never worse off than today.  The
-            // fit keeps only the backing call (F3): the expert cache's give to the working minimum ran
+            // vision loan holds the rest (MEM-5's exception) - run the fit as the fallback first, and say
+            // BWAIT once (the server's heartbeat carries the reason) only if the fallback did NOT serve it:
+            // an admission the fallback satisfies never says a wait the server then has to clear (the
+            // round-3 nit: the BWAIT used to ride before the fallback, a brief misleading
+            // heartbeat on a served-by-fallback admission).  The interim retry until p3-pause-engine adds
+            // the pause (REPORT-p3-grow-path section 9.1), so the admission is never worse off than today.
+            // The fit keeps only the backing call (F3): the expert cache's give to the working minimum ran
             // through the table's rank-7 seat above - the Broker's releases fed the budget.  kAtMaxContext
             // cannot land here (GrowPath::admit maps only the Broker's outcomes); a claim at max_context
             // ends `length` through the verdict's own check (CTX-2).
-            if (gd != strata::program::GrowDecision::kBacked && !bs[(size_t) b].bwait_mem) {
-                strata::platform::protocol_printf("BWAIT %d %s\n", b,
-                    gd == strata::program::GrowDecision::kWaitVision ? "vision" : "memory");
-                bs[(size_t) b].bwait_mem = true;
-            }
             bool ok = slot_fit(b, upto + 1, true, all_quiet) == 0;
             if (ok) bs[(size_t) b].bwait_mem = false;   // (the wait is served)
             // (the drop loop is gone - p3-grow-path step 2: the table's ranks (3)/(6) park the idle slots'
@@ -19143,6 +19141,14 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const int q = ram_reclaim(b, true);
                 if (q != 0) break;
                 ok = slot_fit(b, upto + 1, true, all_quiet) == 0;
+            }
+            // (the nit above: the wait is said HERE, after the fallback - the fit and the RAM reclamation -
+            //  has failed; a served admission says nothing, and a held one says its reason once, gated by
+            //  bwait_mem and cleared when the wait is served or the slot ends, as everywhere.)
+            if (!ok && gd != strata::program::GrowDecision::kBacked && !bs[(size_t) b].bwait_mem) {
+                strata::platform::protocol_printf("BWAIT %d %s\n", b,
+                    gd == strata::program::GrowDecision::kWaitVision ? "vision" : "memory");
+                bs[(size_t) b].bwait_mem = true;
             }
             // a trimmed slot's K/V map may name page slots given back: it starts over before anything reads it (the copy
             // after this, or a pad row when the admission fails)
