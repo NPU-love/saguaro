@@ -1,7 +1,9 @@
 # REPORT-p3-grow-path - 1.4 P3 items 1-3: admission and growth through ClaimBook + Broker; memory never ends an answer
 
-Base: int-p3b. CPU only. Branch `saguaro/q1-p3-grow-path`. This report is committed with `-f` (REPORT-*.md is on the
-repo's info/exclude; the plan and the run brief name it - the house way, as int-p3a/int-p3b's reports were).
+Base: int-p3b. CPU only. Branch `saguaro/q1-p3-grow-path`. This report is a normal tracked file: it is NOT gitignored
+in this worktree (`git check-ignore` reports it unignored) and commit `8279981fd8` added it by name.  (REVIEW-RESULT
+N3: an earlier header said REPORT-*.md rode the repo's info/exclude and that this was committed with `-f` - a linked
+worktree's effective exclude lists FIX-REPORT.md but no REPORT-*.md, so that wording did not bear out; corrected here.)
 
 ## 1. What this run delivered, and what it did not
 
@@ -293,4 +295,5 @@ files and command output under `scratch/`.  Ran only the plan's test modules, on
 `generate.cpp` syntax check is a compile check, not a test module).  Did not edit `serve/qfn_engine.py` (untouched).
 No sub-agents.  No questions asked (the open questions are recorded, section 9).  No `cd`/`cd ..`, no `git stash`.
 Committed after each step, named paths only (never `git add -A`); no Co-Authored-By / Claude-Session / Assisted-by
-lines.  The report is committed with `-f` (REPORT-*.md is gitignored; the plan and the run brief name it).
+lines.  The report is a normal tracked file, not gitignored in this worktree (REVIEW-RESULT N3 corrects an earlier line
+that said REPORT-*.md is gitignored and committed with `-f`; see the header).
