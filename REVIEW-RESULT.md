@@ -1,155 +1,155 @@
-# REVIEW-RESULT - int-p5b (P5 merge: engine client, ranks, legacy driver, wire-3 paused/resumed onto int-14c)
+# REVIEW-RESULT - p11-server-split-d (P11 item 1, part D: serve/queues.py + serve/driver/ out of serve/server.py)
 
-MERGE
+MERGE-WITH-NITS
 
-Read-only review of `git diff 3e8b7b5176960ff6710d7672a40cd6d36ea4d447..HEAD` (base int-14c, tip
-`b70a4af776`; 35 files, +4601/-271) against PLAN-int-p5b.md and REPORT-int-p5b.md. Every claim below
-I re-verified myself in this worktree (commands, logs under `scratch/`, gitignored); nothing taken on
-the report's word alone.
+Read-only review of `git diff 0befbe9e0d7daaf3f13a1dc551460d29534b091e..HEAD` (base int-p5b; 3 commits:
+a6287e5c90 queues move, 43e24ef997 driver move, 914cac4908 the report; 4 files, +517/-190) against
+PLAN-p11-server-split-d.md and REPORT-p11-server-split-d.md. Every load-bearing claim re-verified in this
+worktree myself (commands and logs under scratch/, gitignored); the two report inaccuracies below are the
+reason this is not a bare MERGE - the code is sound, the report's record needs the corrections N1/N2 before
+the manager plans the merges from it. No GPU, no engine, no nvidia-smi, no CUDA/HIP binary built or run
+anywhere in this review; CPU-only.
 
 ## What the diff is
 
-Four `--no-ff` merge commits carrying the four P5 branches (verified: each is a real merge with the
-expected parents - `94e4008f28` engine-client, `cee47cd4a3` ranks, `9c635b9933` legacy-driver,
-`7879d9559b` drop-line-protocol; all four branch tips and the base are ancestors of HEAD,
-`git merge-base --is-ancestor` all OK; no history rewrite), plus three integration fixes
-(`a33c72d3dd`, `27d7949794`, `488d6b03a4`) and the report (`b70a4af776`). The branch content itself
-was reviewed on each branch and those reviews ride in the history (engine-client re-review
-`a8b29c9a0f` MERGE; ranks round 2 `c839a832e6` MERGE-WITH-NITS; legacy-driver `1aa11ef4a2`
-MERGE-WITH-NITS; drop-line `899e8bca18` MERGE-WITH-NITS). The new content this branch adds is the
-merge resolutions and the three fixes - reviewed line by line below.
+A move-only split of two Service lines out of serve/server.py, per ref/ARCH-16-server-split.md:10-11.
+serve/queues.py (the plan's serve/queue.py line - see D1/N4 below): `start_queue_watch`,
+`set_conv_priority`, `_progress`, `_turn` (serve/queues.py:29-186). serve/driver/__init__.py (the engine
+lifecycle half of the driver line): `close_for_restart`, `_engine_ready`, `unload`, `idle_limit`,
+`start_idle_unload`, `_restart_busy`, `_restart_into`, `_restart_for_models` (serve/driver/__init__.py:32-139).
+Twelve one-line delegators in serve/server.py keep the Service surface; `_queue_wait`, `ensure_engine`,
+`_restart_with`, `_restart_on_port` stay (an active branch edits each - the plan's rule), plus
+`_reload`/`_save_context`/`reloading` and the module-level `_restart_after_answer` (not this line's; the
+report's O4 reading is right - ARCH-16's two `_restart_*` ranges, ref/ARCH-16-server-split.md:10, are
+Service-class ranges and serve/server.py:11589 sits outside the class).
 
 ## Findings
 
 ### Blocking
 
-None. No correctness bug found in the merge resolutions or the three fixes; no plan item missing;
-no test weakened (the three test-shape updates each track a deliberate, already-reviewed change and
-two of them strengthen - see "Tests" below).
+None. No correctness bug: all twelve moved bodies are byte-identical to the base modulo the mechanical
+`self` -> `svc` + dedent (my line-by-line AST comparison, scratch/verbatim.py, all twelve VERBATIM); the
+lazy imports are the only lines the move adds; locks, threads and prints are untouched (bodies verbatim);
+the delegators pass every argument positionally in signature order and `_turn`'s delegator correctly drops
+`@contextlib.contextmanager` and returns the module's context manager (both call sites,
+serve/server.py:7019 and :7997, use `with`); the lazy reads resolve (QUEUE_TICK_S/QUEUE_WEDGED_S/
+QUEUE_WARN_S serve/server.py:337-339, PRIORITY_NAMES :403, priority_level :406, wait_gpu_release :235);
+no circular import (serve/driver imports serve.models + serve.update, neither imports serve.server;
+serve/queues imports stdlib only; `import serve.server, serve.queues, serve.driver` with
+CUDA_VISIBLE_DEVICES empty: OK); the lazy imports all run at function top before any lock is held, so no
+non-reentrant lock is nested and no lock is held across an import; the moved bodies reach other Service
+methods only through `svc`, so every test patch holds (test_exit_save.py:474,480 instance `svc.unload`;
+test_models.py:877,897 instance `svc.close_for_restart`; test_model_api.py:173 class `Service.unload`,
+:184 class `Service._restart_into`; test_switch_who.py:51; test_wrong_model.py:211). The only caller of a
+moved method outside serve/server.py is serve/update.py:344 `svc.close_for_restart()` - through the
+delegator, unchanged. No test file touched, no assertion weakened (the diff is 4 files, none a test); the
+suite really exercises the move (test_server.py:3094-3112 and test_response_jobs.py:105-134 drive `unload`
+and the idle path directly; test_priority.py and test_load_progress.py drive the queue four). No secrets,
+no out-of-repo paths. Generated file: serve/qfn_engine.py 0-line diff, and the generator route is
+inapplicable in this tree - engines/qfn/serve/server.py and tools/saguaro/extract_qfn_engine.py are absent
+(ls fails), the file self-declares "This file is the source: edit it directly" (serve/qfn_engine.py:3);
+nothing was hand-edited. Commits: named paths only (each code commit touches exactly its module +
+server.py; the report commit touches only the report); no Co-Authored-By / Claude-Session / Assisted-by
+lines in any of the three messages. Feature-OFF behaviour: there is no feature flag - the move is
+unconditional and behaviour-preserving by construction (verbatim bodies + thin delegators); the suite
+counts match the int-p5b baseline exactly (2286 ran, skipped=24).
 
-### Nits / observations (non-blocking)
+### Nits / observations (non-blocking; N1 and N2 are report-record corrections the manager should carry)
 
-- O1 (disclosed, verified): the first three merges are the interrupted first attempt's commits.
-  They are real merge commits with correct parents and the full verification ran on the merged tree
-  per the plan's wording; the report discloses this and MERGE-STATUS.md records the attempt's
-  conflicts. No rewrite, no re-do owed.
-- O2 (disclosed, verified): merge 4's `REVIEW-RESULT.md` modify/delete conflict kept deleted per
-  house state (the base `3e8b7b5` has no REVIEW-RESULT.md - `git cat-file -e` rc 1; the int-14c
-  merges set that state). The review records are not lost: `899e8bca18` and the other branch
-  reviews are ancestors of HEAD and reachable. Matches the precedent the report names.
-- O3 (environmental, re-confirmed): the tools suite's `test_setup_ling.test_model_step_checks_the_sha256`
-  ZFS-mtime flake failed again in my run; `tools/test_setup_ling.py` and `tools/saguaro.py` are a
-  0-line diff vs base (verified), so it is not a merge regression. The design call stays the
-  manager's, as the report lists it.
-- O4 (carried, manager's scope call, per the branch reviews): ranks O1 - SCHED-6's prompt-read-slices
-  clause unwired; drop-line O2 - the field spellings (`resumed.paused_ms`, `bwait`) on a fresh
-  stable band; drop-line N1 - the C++ round trip still does not exercise kinds 71-73 (the Python
-  half does; `runtime/wire/tests/wire_gen_test.cpp` untouched in substance by this branch); the
-  legacy driver not yet wired into `serve/server.py` (verified: `grep legacy_driver serve/server.py`
-  empty - the driver is a standalone addition, existing behaviour untouched); the fate of
-  `saguaro/q1-p3-line-protocol`.
-- O5 (cosmetic): `.merge-rc` (the interrupted attempt's exit code) is left untracked beside
-  MERGE-STATUS.md; the plan names only MERGE-STATUS.md. Harmless; the manager may delete it.
-
-## Checks (the brief's list, each verified in this worktree)
-
-- **Merge structure / generated files**: all six generator checks rc 0 on HEAD -
-  `tools/wire/gen.py --check` (49 messages, sha256:bbd006df6d2c... - matches the report; the merged
-  schema carries kinds 71/72/73 at `wire/schema.toml:1117-1152` and the `rank` field, 8 mentions),
-  `tools/check_env_ban.py`, `tools/gen_settings_doc.py --check`, `tools/gen_env_switch_table.py --check`,
-  `tools/wire/record_replay.py --check`, `tools/gen_tuning_table.py --check`. The merge-4 codec
-  conflicts were regenerated, not hand-merged (the --check green proves the codecs match the
-  auto-merged `wire/schema.toml`); `config/env_reads_allow.txt` was regenerated with
-  `check_env_ban.py --write` (`a33c72d3dd`: exactly the two new (file, env) pairs at
-  `config/env_reads_allow.txt:938` and the test_qfn_rank_sched pair, nothing removed);
-  `docs/SETTINGS.md` regenerated (`488d6b03a4`, `--check` green); the replay fixture re-recorded
-  with `tools/wire/record_replay.py` (`27d7949794`, `--check` green) - the documented fix for a
-  schema-hash move, the hello frames carrying PROTO/SCHEMA_HASH. `serve/env_switches.py` unchanged
-  and `--check` green.
-- **serve/qfn_engine.py**: not touched by any integration commit (`git log 9c635b9933..HEAD --no-merges`
-  over the fixes: empty); its diff vs base is exactly the branches' reviewed content. The generator
-  route stays inapplicable in this tree: `tools/saguaro/extract_qfn_engine.py` and `engines/qfn/serve`
-  absent (verified), the file self-declares the source at `serve/qfn_engine.py:4`.
-- **Feature OFF unchanged**: the branch reviews established it and the merges add nothing on the
-  live path - ranks' ordering gate off with all-default waiters and no rank key at 5/None/bool
-  (pinned by the branch's tests, which pass); engine-client's move is behaviour-identical for the
-  text path (re-review `a8b29c9a0f`); drop-line's schema is additive (kinds 71-73, no engine emits
-  them; `FE_PAUSE` off by default); the legacy driver is not imported by `serve/server.py` (verified
-  above), so today's engines run exactly as before. The one cross-branch behaviour change - the
-  schema hash - only affects wire-3 hello frames, and no engine speaks wire 3 in this tree.
-- **Locks / threads / stdout**: the three fixes add no lock, thread, print or I/O - they touch a
-  generated allow-list, two test files, a binary fixture, a settings schema entry, two tools tests,
-  a doc and one C++ test initializer. The branch-level lock safety (slot_cv a Condition over an
-  RLock, `_client_lock` class-level with a lock-free fast path, the daemon reader) was verified by
-  the branch reviews and their tests pass here.
-- **Tests really exercise the change**: `controller_test` (with the rank weights and
-  `split_by_rank` pins, `engines/qfn/src/spec/controller.cpp:57-65`) passes inside ctest (#74).
-  `window_plan_test` is not registered in this build's ctest, so I built it myself with the host
-  g++ (the branches' method: the test plus the four `strata_spec` sources) and ran it:
-  `window_plan_test: all passed`, including `rank_share` and `rank0_idle`
-  (`engines/qfn/tests/program/window_plan_test.cpp:233,256,309-310`). `wire_gen_test.cpp` is
-  compiled and run by `tools/test_wire_cpp_codec.py` (host compiler, `-Werror`), which passed in my
-  tools run - so the `Bgen{3, 64, std::nullopt, std::nullopt, {9, 8}}` initializer at
-  `runtime/wire/tests/wire_gen_test.cpp:173` matches the regenerated struct's field order
-  (`runtime/wire/wire_gen.hpp:132-137`: slot, max_new, rank, sampling, tokens) - a compile fix for
-  the deliberate `rank` field, round-trip bytes' shape unchanged.
-- **No test weakened** (the brief's FIX-FIRST trigger): the three test updates in `27d7949794` /
-  `488d6b03a4` each track a deliberate change one branch made: `serve/test_server.py:2666-2682`'s
-  expected entry dicts gain `"max_rank": None` (q1-p5-ranks made `key_entries` return it - the new
-  behaviour is pinned as new in `serve/test_rank_server.py`; the dicts are still exact-equality);
-  `serve/test_legacy_driver.py:138-150` replaces the `assertNotIn(paused/resumed, wire.BY_NAME)`
-  premise (dead once drop-line added kinds 71-73) with a stronger pin - BPAUSE/BRESUME/BWAIT lines
-  still map to nothing and the driver's whole emitted event vocabulary over every mappable legacy
-  line is asserted clear of the lifecycle names; `tools/test_settings_schema.py` /
-  `tools/test_cfg7_completeness.py:358` track the deliberate `rank_ceiling` schema addition
-  (`config/settings.toml:584`). No assertion was loosened; two are stronger.
-- **No secrets, no out-of-repo paths**: scanned every added line of the diff for key/secret
-  patterns and home-directory paths - empty. The only absolute path in play is the run instruction's
-  own `/opt/llm/saguaro/.venv/bin/python`. No SPEC/plan file is touched by the diff
-  (`git diff --name-only -- ref plans` empty).
-- **Tests re-run by me** (CPU only, one at a time, `TMPDIR=$PWD/scratch`, `CUDA_VISIBLE_DEVICES=`
-  empty; logs `scratch/review-*.log`): incremental build rc 0 (`ninja: no work to do` - the build
-  matches HEAD's C++ content); **ctest 89/89 passed**; **serve suite 2286 tests OK (skipped=24)** -
-  the plan's two known flaky tests (`test_load_crash...crash_page`, `test_starting...last_config`)
-  passed inside it, so the plan's once-rerun is not owed (it matched the coder's final run);
-  **tools suite 3361 tests, failures=5, errors=2, skipped=33** - exactly the documented pre-existing
-  set, re-triaged in my log: `test_glm_oracle` + `test_shards` (import errors, `ref/` absent),
-  `test_api_doc.test_no_unmapped_route_families`, `test_rename_upstream` x2,
-  `test_repo_tidy.test_no_task_files_tracked`, and the `test_setup_ling` ZFS-mtime flake (O3). None
-  is a regression of this integration. Plus `window_plan_test` built and run by hand (above).
+- **N1 - the report's step-0 row for p5-conv-identity is factually wrong (REPORT-p11-server-split-d.md:18).**
+  It says "ZERO - the branch never touches serve/server.py (its commits are the wire schema, the codecs,
+  conv_identity.hpp, generate.cpp and their tests)". The branch does touch serve/server.py: commits
+  80e7e48b9a (2026-12-18 06:02) and de5772f20d (08:21 - seven minutes before the report commit 914cac4908,
+  so the report was stale as written) edit `turn_fact` (serve/server.py:4043), `RequestStat.__init__` (:4055),
+  `_turn_record` (:5661) and `_admission_wait` (:12504) - BPLACE's mode/tier riding the request's live
+  record. None of the four is a function on the two lines, so the step-0 conclusion stands (nothing stays
+  because of it; my hunk map of the branch's diff against serve/server.py confirms no moved or stayed
+  function is touched) and a read-only merge-tree check (true base a8b29c9a0f) shows part D adds no new
+  conflict with that branch: 33 conflict markers with or without part D - all pre-existing between
+  p5-conv-identity and the int-p5b line itself, p5-conv-identity's own integration business. But the
+  manager must not plan from "p5-conv-identity never touches server.py".
+- **N2 - the report's O3 claim that split-c "merges clean" is wrong at the import line
+  (REPORT-p11-server-split-d.md:155).** split-c's first hunk edits the same `from serve import ...` line
+  (serve/server.py:86; adds `families` plus a `from serve.families import qwen, qwen4` line) exactly where
+  this branch adds `driver` and `from serve import queues as srv_queue` (serve/server.py:86-87). Read-only
+  merge-tree (base 0befbe9e, both true merge-bases): part D + split-c = exactly one conflict, that line -
+  the trivial union O3 does disclose for int-p11a (merge-tree also confirms: part D + int-p11a = 1, the
+  import line; part D + int-p3d = 29 markers, identical with and without part D, all pre-existing). The
+  function-body regions are indeed disjoint - I mapped split-c's hunks (4531-4568, 7250-7314, 7490-7524,
+  7592-7613) against every moved and stayed function: none is touched - so "verified per changed line"
+  holds for the bodies and fails for the import line. One trivial union conflict, same shape as int-p11a's.
+- **N3 - trivial precedent misattribution (REPORT-p11-server-split-d.md:82).** "serve/families/count_tokens'
+  lazy ENGINE_VISION read": count_tokens.py exists in neither this tree nor saguaro/q1-p11-server-split-c;
+  the lazy read meant is serve/families/__init__.py:91 on split-c (`from serve.server import ENGINE_VISION`
+  - "(it stays serve/server.py's; lazy: it imports this module)"). The pattern is real; the file is not.
+- **N4 - D1 (the rename) accepted, with the record note.** serve/queues.py instead of the plan's
+  serve/queue.py is technically forced: a serve/queue.py shadows the stdlib `queue` for every process with
+  serve/ on sys.path - server.py's own `import queue` (serve/server.py:63) would bind to it and `queue.Queue`
+  dies in exactly the script-run processes the two subprocess-spawning test modules use (the coder's second
+  suite run demonstrated the failure mode: 33 failures + 3 errors, all test_legacy_driver + test_stop). The
+  rename follows part A's gpu_map.py precedent and the plan's binding green-suite gate outranks its filename
+  note; it is disclosed (D1) and recorded in the module docstring (serve/queues.py:4-8). Carried action for
+  the manager: ref/ARCH-16-server-split.md:11's serve/queue.py line and any later part's plan text should
+  read serve/queues.py (the report's O1) - and the same trap applies to any future serve/ module named after
+  a stdlib module.
+- **Observation - my full-suite run hit the documented flaky pair; the plan's own rule covers it.** The
+  final tree's suite: Ran 2286 in 1286.7 s, errors=2, skipped=24 - the two errors are exactly the plan's
+  two load-flaky real-subprocess tests (serve/test_load_crash.RealCrash.
+  test_a_direct_start_stands_with_the_crash_page, serve/test_starting.RealStart.
+  test_a_failed_load_stands_with_the_error_and_offers_the_last_config; both `subprocess.TimeoutExpired ...
+  timed out after 15 seconds` on the wrapper). They are the only failures, so per the plan I re-ran them
+  alone, one at a time: test_load_crash Ran 18 OK (3.8 s), test_starting Ran 24 OK (25.1 s). The gate is
+  satisfied under the plan's rule; the coder's two final runs had them pass outright (their record, my run
+  is a different draw of a documented environmental flake). The intermediate commit a6287e5c90's green run
+  is taken on the report's word (its delta is a subset of the final tree, which passes; D3 discloses the
+  two failed runs that gated never-committed states).
 
 ## Plan conformance
 
-Every numbered item PLAN-int-p5b.md requires (the plan is one paragraph; its items are its clauses):
+| # | PLAN item | Status |
+|---|---|---|
+| P1 | Base: int-p5b | done - HEAD = 0befbe9e0d + a6287e5c90 + 43e24ef997 + 914cac4908 (verified) |
+| P2 | Read ref/ARCH-16-server-split.md | done - the report works from its serve/queue.py + serve/driver/ lines (ref/ARCH-16-server-split.md:10-11, verified present and quoted) |
+| P3 | Touch only the two lines: serve/queue.py (`_turn`, `_queue_wait`, `_progress`, `start_queue_watch`, `set_conv_priority`) and serve/driver/ (`ensure_engine`, `_engine_ready`, `close_for_restart`, `unload`, the idle unload, the `_restart_*` group) | done - diff is serve/server.py + serve/queues.py + serve/driver/__init__.py + the report only; no other module touched; D1's rename (serve/queues.py) accepted, N4 |
+| P4 | First, list which of the two lines' functions the active branches change; one an active branch edits stays put (say which) | done - the table (REPORT:16-21) covers all four branches; the four stays verified by my own hunk maps: `ensure_engine` (serve/server.py:4644) + `_queue_wait` (:7256) stay for int-p3d (its MEM-9 `_check_card_room` call and SCHED-11 `WaitExpired` hunks confirmed at merge-base 8136ddd990), `_restart_with` (:4904) + `_restart_on_port` (:5030) stay for int-p11a (body deletions confirmed; its hunks near `unload` and `_restart_busy` are context-only, confirmed); one factual error in the p5-conv-identity row - N1 - the decisions themselves all correct |
+| P5 | Rules as part A: thin delegators on Service | done - twelve one-line `return <module>.<fn>(self, ...)` delegators, def line + docstring kept (verified in the diff) |
+| P6 | One move-only commit per module | done - a6287e5c90 (serve/queues.py + server.py only), 43e24ef997 (serve/driver/__init__.py + server.py only), git show --stat verified |
+| P7 | Cleanup separate | done (N/A) - no cleanup commit; the report discloses nothing to clean (AST scan; the four flagged names pre-existing or externally used); spot-checked: RESTART_EXIT, contextlib, the stdlib queue import, models.SWITCH_FILE all still used in serve/server.py, no import left unused, both new files end with a newline |
+| P8 | Serve suite green after each commit; the 2 load-flaky real-subprocess tests re-run alone if they are the only failures | done - the coder's runs 3-4 gate both commits (2286 OK skipped=24 each, on the report's word, D3 discloses the two failed intermediate runs); my own full run on the final tree: 2286 ran, the only 2 errors the documented flaky pair, both pass on the plan's alone re-runs (Observation above) |
+| P9 | REPORT-p11-server-split-d.md untracked | done via disclosed deviation D2 - committed (914cac4908, force-added past the shared info/exclude that names REPORT-*.md, verified) because the run instruction says commit it; tracking status only, no code effect |
 
-| # | Item (PLAN-int-p5b.md) | Status |
-|---|------------------------|--------|
-| 1 | Merge the four branches (engine-client, ranks, legacy-driver, drop-line-protocol) as real merge commits, none skipped | done (`94e4008f28`, `cee47cd4a3`, `9c635b9933`, `7879d9559b`; parents and ancestry verified, O1) |
-| 2 | Generated files (wire codecs, serve/env_switches.py, config/env_reads_allow.txt) regenerated with their tools, never hand-merged | done (merge-4 conflicts regenerated via `tools/wire/gen.py`; `a33c72d3dd` env_reads_allow via `check_env_ban.py --write`; `27d7949794` replay fixture via `record_replay.py`; `488d6b03a4` docs/SETTINGS.md via `gen_settings_doc.py`; all six --check rc 0 re-verified on HEAD) |
-| 3 | Full CPU verification: build + ctest + serve + tools suites on the merged tree | done and re-verified by me (build rc 0, ctest 89/89, serve 2286 OK, tools 3361 with only the documented set; `window_plan_test` built and run by hand) |
-| 4 | Known flaky serve tests (test_load_crash...crash_page, test_starting...last_config) rerun once | done (conditional satisfied: both passed in the coder's final run and in my full re-run, so no rerun was owed) |
-| 5 | MERGE-STATUS.md untracked | done (`git status`: `?? MERGE-STATUS.md`, not committed; `.merge-rc` also left untracked, O5) |
+Nothing left behind by the coder, nothing parked for later; D1/D2/D3 all disclosed in the report. No test
+changed from answered to refused/fails and no assertion weakened anywhere in the diff.
 
-No required item is missing or deferred by the coder. The report's disclosures (the interrupted
-attempt's first three merges, the force-added report past `info/exclude`, the REVIEW-RESULT.md
-deletion) are all accurate against the tree and carry house precedent; none is a skipped plan item.
+## Tests run by me (CPU-only, one at a time, TMPDIR=scratch, CUDA_VISIBLE_DEVICES empty)
 
-## GPU work owed to the manager (none run here - no GPU, no engine, no nvidia-smi)
+- Serve suite (the plan's named gate), final tree: `python -m unittest discover -s serve -p "test_*.py" -t .`
+  - Ran 2286 in 1286.7 s, errors=2, skipped=24 (scratch/serve-suite-review.log); the 2 errors are the
+    documented flaky pair, Observation above.
+- serve.test_load_crash alone: Ran 18, OK. serve.test_starting alone: Ran 24, OK (the plan's re-run rule).
+- tools/lint/err_lint.py rc 0; tools/lint/layering.py rc 0 - 7 edge classes, 106 sites, identical to the
+  report's claim (scratch/layering-review.log).
+- Import check (serve.server + serve.queues + serve.driver, CUDA_VISIBLE_DEVICES empty): OK; the stdlib
+  `queue` intact for script runs; all twelve delegators present on Service.
+- Read-only merge checks: git merge-tree per active branch with each true merge-base, with and without
+  part D (N1/N2 above). No test module beyond the plan's suite + the two allowed alone re-runs was run.
 
-As the report lists them, verified against the diff: the merged tree's full CUDA build and HIP
-gfx906 build (this diff adds engine-side C++ - `generate.cpp`'s rank=N transport,
-`controller.cpp`'s `split_by_rank`, `window_plan.hpp`'s SCHED-6/8 - that has only had host-compiler
-and unit-level verification, mine included); the QFN engine's wire-3 paused/resumed/bwait emission
-(kinds 71-73) with its builds and the frame mode's live end-to-end; the rank key's landing on card
-and card-side rank behaviour under real load + `/metrics`; the migration's P5 exit items. The
-legacy driver owes nothing (its plan is CPU-only).
+## GPU owed to the manager
 
-Rules checked: none touched (the diff changes no SPEC file); the rules the merged content implements
-are SCHED-4/5/6/7/8/10/11/12, DRAFT-2, OBS-3, ERR-12 (ref/SPEC-saguaro.md) and D-004/D-006/D-018/
-D-032/D-035 (ref/DECISIONS.md); the brief's plans/arch-next/SPEC-saguaro.md path is absent from this
-worktree; review_lint run on this file: OK.
+None new from this diff: a CPU-only Python move - no engine-side code, no CUDA/HIP binary, no nvidia-smi
+in the diff or in any run I did. The int-p5b review's list stands unchanged (REVIEW-RESULT.md at 0befbe9e0d:
+the merged tree's CUDA + HIP gfx906 builds, the wire-3 paused/resumed/bwait emission with its builds and
+the frame mode's live end-to-end, the rank key's landing on card + card-side rank behaviour + /metrics,
+the migration's P5 exit items); part D touches serve/ only and changes none of them. The EngineClient-into-
+server wiring serve/driver/ will eventually carry is engine-side, GPU-side, future work (the report's
+reading, agreed).
 
-REVIEW-RESULT.md the only file written and committed (named-path add); no code edited; no GPU, no
-engine, no nvidia-smi; no path outside the worktree (temp binaries and logs under scratch/,
-gitignored); no sub-agents; no questions asked; relative paths only; no cd .., no git stash, no
-git add -A; no attribution lines.
+Rules checked: none touched - the diff is serve/server.py + the two new serve/ modules + the report; no
+SPEC file is touched by it, and plans/arch-next/SPEC-saguaro.md is absent from this worktree (as at the
+int-p5b review, whose REVIEW-RESULT.md records the same); no generated file touched (serve/qfn_engine.py
+0-line diff, the extract rule inapplicable here - N/A above); tools/review_lint.py run on this file: OK.
+
+REVIEW-RESULT.md the only file written (and committed, named-path add - the int-p5b house pattern); no
+code edited; no GPU, no engine, no nvidia-smi; no path outside the worktree (temp files under scratch/);
+no sub-agents; no questions asked; relative paths only (the venv interpreter the one allowed exception);
+no cd, no git stash, no git add -A; no attribution lines.
