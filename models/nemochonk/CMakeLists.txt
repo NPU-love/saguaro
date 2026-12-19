@@ -5,11 +5,12 @@ target_link_libraries(nemochonk_ref INTERFACE maya_artifact)
 target_compile_definitions(nemochonk_ref INTERFACE NEMOCHONK_FIXTURE_DIR="${PROJECT_BINARY_DIR}/nemochonk-fixtures")
 
 # N0.5: the DSA library.  kernels/dsa.hpp holds the arithmetic (inline, host and device alike), kernels/dsa.cpp
-# the host side; kernels/dsa.cu - the device kernels over the same inline core - joins the one target only with a
-# backend on, so a tree with no toolkit builds the family and its CPU test unchanged.
+# the host side; kernels/dsa.cu (the kernels over that same core) and kernels/dsa_launch.cu (the one file that
+# spells the launch syntax) join the one target only with a backend on, so a tree with no toolkit builds the
+# family, its CPU test and the device test unchanged.
 set(NEMOCHONK_DSA_SOURCES kernels/dsa.cpp)
 if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
-  list(APPEND NEMOCHONK_DSA_SOURCES kernels/dsa.cu)
+  list(APPEND NEMOCHONK_DSA_SOURCES kernels/dsa.cu kernels/dsa_launch.cu)
 endif()
 add_library(nemochonk_kernels STATIC ${NEMOCHONK_DSA_SOURCES})
 target_include_directories(nemochonk_kernels PUBLIC ${PROJECT_SOURCE_DIR}/models)
@@ -35,4 +36,6 @@ if(MAYA_BUILD_TESTS)
   else()
     message(WARNING "nemochonk: python3 not found - nemochonk_fixtures, nemochonk_ref_test and nemochonk_dsa_test are NOT registered")
   endif()
+  # N0.5: the device kernels' bodies on the CPU (their own subdirectory: it compiles kernels/dsa.cu as C++)
+  add_subdirectory(tests/device)
 endif()
