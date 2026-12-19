@@ -27,10 +27,26 @@ target_compile_options(ik2_mtl_rt PRIVATE -fobjc-arc)
 target_compile_definitions(ik2_mtl_rt PRIVATE SAGUARO_GGML_COMMON_DEFAULT="" SAGUARO_METAL_KERNELS_DEFAULT="")
 target_link_libraries(ik2_mtl_rt PUBLIC "-framework Metal" "-framework Foundation")
 
+# PLAN-p8 item 5 (the IK2 half): the shared artifact reader (runtime/artifact) - artifact::Source + GgufSource
+# over the strata GGUF reader, what the engine's model container (model_file.hpp) reads the GGUF through now that
+# gguf_ik2.hpp is frozen at tests/ref/.  This is a standalone project, so the top-level CMake's saguaro_artifact
+# target is not visible here and the library's sources are compiled here instead: the same three, the same two
+# include seats (PUBLIC the artifact headers, PRIVATE engines/qfn/include for gguf_source.cpp's pimpl over
+# strata/artifact/gguf_reader.hpp).  maya_warnings is a top-level target and is not linked here; the sources are
+# -Wall -Wextra clean anyway (the top-level build pins that).
+add_library(ik2_artifact STATIC
+  ${SAGUARO_ROOT}/runtime/artifact/src/source.cpp
+  ${SAGUARO_ROOT}/runtime/artifact/src/gguf_source.cpp
+  ${SAGUARO_ROOT}/runtime/artifact/src/qfn_source.cpp)
+target_include_directories(ik2_artifact PUBLIC ${SAGUARO_ROOT}/runtime/artifact/include)
+target_include_directories(ik2_artifact PRIVATE ${SAGUARO_ROOT}/engines/qfn/include)
+
 add_library(ik2_metal_ops INTERFACE)
 target_include_directories(ik2_metal_ops INTERFACE ${CMAKE_CURRENT_SOURCE_DIR} ${SAGUARO_ROOT}/tests)
 target_compile_definitions(ik2_metal_ops INTERFACE IK2_METAL_KERNELS_DEFAULT="${CMAKE_CURRENT_SOURCE_DIR}/kernels")
-target_link_libraries(ik2_metal_ops INTERFACE ik2_mtl_rt)
+# ik2_artifact rides along: every consumer of the ops face includes the engine header, whose model container
+# (model_file.hpp) reads the GGUF through GgufSource now (PLAN-p8 item 5), as ik2_mtl_rt already does for Metal.
+target_link_libraries(ik2_metal_ops INTERFACE ik2_mtl_rt ik2_artifact)
 
 add_executable(saguaro-ik2-metal ik2_metal_main.cpp ${SAGUARO_ROOT}/src/spec/suffix_drafter.cpp)
 target_include_directories(saguaro-ik2-metal PRIVATE ${SAGUARO_ROOT}/include)

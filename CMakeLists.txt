@@ -781,8 +781,12 @@ if(MAYA_BUILD_TESTS)
     set_tests_properties(ik2_gguf_parity_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   endif()
   # the Metal engine's host end to end on the CPU ops: a synthetic inkling2_loop GGUF - sliding and full layers,
-  # the looped core, NVFP4 and Q8_0 experts - loaded, prompted and decoded (src/ik2/metal/ik2_metal_engine.hpp; no GPU)
+  # the looped core, NVFP4 and Q8_0 experts - loaded, prompted and decoded (src/ik2/metal/ik2_metal_engine.hpp; no GPU).
+  # p8-metal-gguf-readers step 2b: the engine reads its GGUF through the shared artifact reader now (its model
+  # container src/ik2/metal/model_file.hpp over GgufSource), so this links saguaro_artifact (its PUBLIC maya_warnings
+  # brings -Wall -Wextra); the synthetic model still writes with tests/gguf_synth.hpp's writer.
   add_executable(ik2_metal_engine_test tests/ik2_metal_engine_test.cpp)
+  target_link_libraries(ik2_metal_engine_test PRIVATE saguaro_artifact m)
   add_test(NAME ik2_metal_engine_test COMMAND ik2_metal_engine_test)
   # saguaro-hy4's HY4_EG_POPULATE: a mapping's pages walked (src/mm3/mm3_os.hpp; no GPU)
   add_executable(hy4_populate_test tests/hy4_populate_test.cpp)

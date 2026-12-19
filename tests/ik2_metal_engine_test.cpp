@@ -25,7 +25,7 @@ void expect(bool ok, const char* what) {
 
 ik2::metal::Engine::Out run_once(const std::string& path) {
     std::string err;
-    ik2::gguf::File f;
+    ik2::metal::ModelFile f;
     if (!f.open(path, err)) { std::printf("open: %s\n", err.c_str()); ++g_fail; return {}; }
     ik2::metal::Ik2Config c;
     if (!ik2::metal::parse_config(f, c, err)) { std::printf("config: %s\n", err.c_str()); ++g_fail; return {}; }
