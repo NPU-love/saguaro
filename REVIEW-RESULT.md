@@ -1,173 +1,193 @@
-# REVIEW-RESULT - int-14d (one 1.4 trunk: the six passed phase lines merged into int-p3d)
+VERDICT: MERGE-WITH-NITS
 
-MERGE-WITH-NITS
+# REVIEW-RESULT - p8-metal-gguf-readers (1.4 P8 item 5: the Metal GGUF readers onto the artifact reader)
 
-Read-only review of `git diff 16db01c3afc789de9333b71beee67760b140a1d2..HEAD` (201 files, +42353/-4055:
-the six plan merges as separate merge commits off base `16db01c3af` (int-p3d), the two integration
-fixes `e9e97cd4cb` + `18c0355005`, and the report `9c3dbe3a49`) against PLAN-int-14d.md and
-REPORT-int-14d.md. Load-bearing claims re-verified in this worktree, not taken on the report's word:
-the merge chain and branch tips, the force_config withdrawal end to end, the engine known-set, both
-generated files against their tools, the server.py errors migration, the qfn_engine.py pump port,
-generate.cpp's qualifications, the overlay's feature-OFF gate, the run logs, and a CPU-only test
-pass (commands and scratch/ below). No GPU, no engine, no `nvidia-smi`; the GPU list is the report's
-section 6, owed to the manager.
+Read-only review of `git diff dc22ce06f7880da28aa3752859bd76b80ba3e1f0..HEAD` (HEAD `a494b995d6`) against
+PLAN-p8-metal-gguf-readers.md and REPORT-p8-metal-gguf-readers.md. Load-bearing claims re-verified by me, not taken on
+the report's word: clean CPU configure + build of all six plan-named targets (rc 0, no warnings under `-Wall -Wextra`),
+all six re-run one at a time (counts match the report exactly), the strata-vs-ref block-geometry agreement checked
+programmatically for every type the old parser handled (0 mismatches), the switched IK2 drafter/spec chain
+`-fsyntax-only` clean, the frozen parsers confirmed banner-only and out of every production build, and the base merge
+confirmed clean. No blocking finding. One judgment call for the manager to confirm (J1), four nits, three observations.
 
-## What the diff is
+## Scope
 
-Six phase lines merged onto int-p3d in the plan's order, each a merge commit, then two integration
-fixes the final serve + tools suites turned up (the house pattern). The plan's one design choice -
-force_config - is settled the other way from its tiebreaker and listed (finding 1). The base's own
-behaviour is otherwise kept: the merges keep both sides where two lines edited one file, and the two
-fixes realign pins and regenerate two generated files (never hand-edit).
+The range carries two bodies of work:
+
+1. **The p8-artifact-source base**, merged in by `2d60d79ca1` per the plan's first item (the `runtime/artifact/` leaf -
+   `artifact::Source`, `GgufSource`, `QfnSource`, `file_map.hpp`, their tests, and that task's report). That branch was
+   reviewed and passed MERGE-WITH-NITS on its own (`d5717ca662`, nits N1/N2/N3 disclosed there). I did not re-litigate
+   it; I re-verified here only that the merge is clean and its tests still pass. Its N1 (read/map range-check against the
+   caller's `TensorRef.bytes`) does not reach the Metal path: neither Metal engine calls `GgufSource::read`/`map` - both
+   wrap the whole-file mapping and address tensors by offset (QM `window.cpp:749` `cx_->wrap(f_.map, f_.map_bytes, span)`;
+   IK2 `model_file.hpp:88` `data_of`), so the forged/stale-ref scenario N1 describes cannot arise from these call sites.
+2. **This task's eight step commits + report** (`a01ed4f3fb` .. `12d5eaebae`, `a494b995d6`): the Metal GGUF readers moved
+   onto the shared reader. This is what my conformance table and findings below are about.
+
+The plan names no PLAN-UPDATE or RCA as binding; it points at `ref/PLAN-migration.md` P8 item 5 ("Metal GGUF readers onto
+the artifact reader: QM's gguf_lite.* and IK2's gguf_ik2.hpp (S x2)"), `ref/REPORT-p8-artifact-source.md` and
+`ref/ARCH-saguaro.md` as reading. The binding items are therefore the plan's own, itemised below.
+
+## J1 - the one judgment call: "then delete the old parser" was carried out as "freeze it" (disclosed; forced by the plan)
+
+The plan (PLAN-p8-metal-gguf-readers.md:8-9) requires, in sequence: "add a Linux ctest that loads a small GGUF fixture
+through both the old parser (compiled on Linux - it is plain C++) and the new reader and compares every field, **then
+delete the old parser**." The coder did not erase the old parsers; it `git mv`'d them to `tests/ref/` with a FROZEN
+REFERENCE banner (`tests/ref/gguf_lite.{h,cpp}`, `tests/ref/gguf_ik2.hpp`), kept them unmodified, and put them in no
+production build. This is disclosed (REPORT "Design decisions" + open question 2).
+
+I judge the item **done**, not skipped, for a reason that is structural rather than a matter of the coder's discretion:
+the two clauses of the plan cannot both hold literally. The required parity ctest **compiles the old parser** (that is the
+whole point of a parity proof - `CMakeLists.txt:539` compiles `tests/ref/gguf_lite.cpp`; `tests/ik2_gguf_parity_test.cpp:27`
+and `tests/ik2_gguf_ik2_test.cpp:7` include `ref/gguf_ik2.hpp`). Erasing the old parser outright would make the plan's own
+required ctest unbuildable. The only reading that satisfies both clauses is "remove the old parser from the product, keep
+a test-only copy for the proof" - which is exactly what was done. I verified the removal from the product is real:
+
+- Nothing under `engines/` or `src/` (production) includes the frozen copies or the synth writer that pulls them in
+  (grep over `src/ engines/ include/` for `gguf_lite` / `gguf_ik2` / `gguf_synth` as an `#include`: zero hits).
+- No production CMake target compiles them: `mtl_rt` dropped `gguf_lite.cpp` (`engines/qfn/metal/CMakeLists.txt:46-48`),
+  `ik2_metal_ops`/`ik2_artifact` never listed `gguf_ik2.hpp`; the only targets that compile the frozen copies are the three
+  test targets (`metal_gguf_lite_parity_test`, `ik2_gguf_parity_test`, `ik2_gguf_ik2_test`).
+- The frozen copies are banner-only additions - no code line changed (diff of old vs new path: zero deletion lines), so the
+  proof runs against the genuine old parser, not a rewritten one.
+
+So the plan's goal - the engines parse through the shared reader and the old parsing code is dead in the product - is met
+and verified. A stricter manager who wants the literal "erase" would have to also retire the parity ctests (or have them
+vendor their own copy of the old parser inline, which is the same thing `tests/ref/` already is); I do not read the plan as
+asking for that, and a FIX-FIRST here would demand an outcome that contradicts the plan's own parity requirement. **Flagged
+for confirmation, not a defect.**
 
 ## Plan conformance
 
-Every numbered item the PLAN requires, each done (commit) or not. The six merges are the plan's
-numbered items; the binding clauses after them are listed too.
+| # | Plan requirement | Status | Evidence |
+|---|---|---|---|
+| 1 | Base int-14d with `saguaro/q1-p8-artifact-source` merged in; ancestor check; say so if merged | done | `git merge-base --is-ancestor saguaro/q1-p8-artifact-source HEAD` passes; merge `2d60d79ca1` (parents `dc22ce06` int-14d + `d5717ca662` branch tip); REPORT:4-6 says so |
+| 2 | Read `ref/PLAN-migration.md` P8 item 5, `ref/REPORT-p8-artifact-source.md`, `ref/ARCH-saguaro.md` | done | reading task; the report and the change track P8 item 5's "QM's gguf_lite.* and IK2's gguf_ik2.hpp (S x2)" |
+| 3 | Replace QM's `gguf_lite.*` with the shared `artifact::Source` / `GgufSource` | done | `engines/qfn/metal/src/engine/model_file.hpp` over `GgufSource`; call sites `window.cpp` / `stream.{h,cpp}` / `prompt_chain.inc` / four Metal tests switched (`2fee216218`); parser frozen (`ea01bf8b78`) |
+| 4 | Replace IK2's `gguf_ik2.hpp` with the shared reader | done | `src/ik2/metal/model_file.hpp` over `GgufSource`; engine / drafter / `main` + two macOS tests + `ik2_metal_engine_test` switched (`128d487ffe`); parser frozen (`12d5eaebae`) |
+| 5 | Two parts, one commit series each (S x2) | done | QM = steps 1 / 1b / 1c-i / 1c-ii / 1d; IK2 = steps 2a / 2b / 2c; eight step commits, each named-path |
+| 6 | A Linux ctest: old parser (compiled on Linux) vs the new reader, comparing every field | done | `tests/metal_gguf_lite_parity_test.cpp` (148 checks) + `tests/ik2_gguf_parity_test.cpp` (150 checks); both ctest-registered (#17, #62); re-run by me, both OK |
+| 7 | Then delete the old parser | done (freeze; see J1) | frozen at `tests/ref/`, banner-only, in no production build (verified above) |
+| 8 | Keep the Metal call sites mechanical; list in the REPORT what the Mac build must check | done | call sites are a pure type rename (`gguf::File`->`ModelFile`, `gguf::Tensor`->`ModelTensor`); REPORT "What the Mac build must check" lists both engines |
+| 9 | CPU host build + ctest; no card runs | done | I re-ran clean: configure rc 0, build rc 0, six targets, CPU only, no GPU/Metal/engine/nvidia-smi |
+| 10 | REPORT-p8-metal-gguf-readers.md | done | `a494b995d6` (force-added past the shared `info/exclude`, disclosed REPORT:10-14) |
+| 11 | Named paths, plain commit messages, no attribution lines, no push | done | nine commits each touch only their expected files; no `Co-Authored-By`/`Claude-Session`/`Assisted-by` in any; branch has no upstream tracking (consistent with no push; I contacted no remote) |
 
-| # | Plan item | Status | Where |
-|---|-----------|--------|-------|
-| 1 | Merge saguaro/q1-int-p5b (engine client, ranks, legacy driver, line protocol dropped) | done - `bba831f55a` | second parent `0befbe9e0d` = the branch tip; 10 conflicts kept both sides |
-| 2 | Merge saguaro/q1-int-p6b (kernel registry, exact verify) | done - `48b03c711c` | second parent `2197634ac4` = tip; metal/CMakeLists adjacency + REVIEW-RESULT |
-| 3 | Merge saguaro/q1-int-p9a (exec::choose, exec::Comm, comm_bench) | done - `523f4d71b2` | second parent `7846862b1a` = tip; CMakeLists both library sets |
-| 4 | Merge saguaro/q1-int-p11a (server split A + B) | done - `505e446c25` | second parent `8355faf279` = tip; server.py import union |
-| 5 | Merge saguaro/q1-p4-unit-4 (units 1-4 out of QFN main()) | done - `659b823289` | second parent `e21c0c1adb` = tip; generate.cpp 5 hunks + CMakeLists link union |
-| 6 | Merge saguaro/q1-ninja-tq-cuh-dup (build fix) | done - `27eaab4b99` | second parent `f918ad4fae` = tip; the overlay fix auto-merged, verified at the file |
-| - | Each a separate merge commit, in the plan's order | done | first-parent chain off `16db01c3af`; six two-parent merge commits, order verified |
-| - | Conflicts kept both sides; a design choice takes the later phase's side and is listed | done, with the one listed deviation (finding 1) | force_config kept the base's withdrawal, not p5b's side; listed at report 3.1 + open question 1 |
-| - | After each merge: build + ctest | done | scratch/ctest-m1..m6.log: 101/101, 101/101, 105/105, 105/105, 105/105, 105/105 |
-| - | After the last: serve + tools suites | done | serve run2 2367 OK/24 skip; tools run2 3449, 5F+2E = the documented set (below) |
-| - | The two Real* serve tests re-run alone if they are the only failures | done - clause unexercised as a failure; run alone on the final tree 2 OK (3.28 s), re-verified here | serve.test_load_crash.RealCrash + serve.test_starting.RealStart |
-| - | REPORT-int-14d.md untracked | done per the run brief (committed), disclosed | report open question 6; the run brief's "commit it" over the plan's note, int-p3d precedent |
-
-No item is un-done. The two notes above (the force_config side, the report's tracking) are disclosed
-deviations with house precedent, not skipped work; neither is a test turned from answered to
-refused, and no assertion is weakened (the pin changes in the two fixes are extensions or the
-stronger form - verified below).
+Nothing on the table is unaddressed; J1 is the single interpretive call and it is disclosed and forced.
 
 ## Findings
 
-### Blocking
+### Blocking (FIX-FIRST)
 
-None. Every merge landed with both sides kept where the plan says, the one design choice is the
-disclosed force_config item (finding 1), no test was weakened, the generated files match their tools,
-and the CPU-only tests pass (the runs I did and the run logs I checked).
+None. No correctness bug reaches a model the engines can actually load; no required plan item is unaddressed; no test is
+weakened.
 
-### 1. force_config - the plan's tiebreaker settled the other way, disclosed (the manager confirms)
+### Nits (non-blocking)
 
-The plan's tiebreaker: "if a conflict needs a design choice, take the later phase's side and list
-it." For force_config the coder took the BASE's side (withdrawal) instead of p5b's (live key), and
-listed it (report 3.1, open question 1). This is the one place the resolution departs from the
-tiebreaker's letter. I judge it correct, not a skip:
+- **N1 - the IK2 parity test pins `GgufSource`, not the `ModelFile` container directly; the container comment overstates
+  it.** `src/ik2/metal/model_file.hpp:17` says "tests/ik2_gguf_parity_test.cpp pins this [the container] against the frozen
+  gguf_ik2". The test (`tests/ik2_gguf_parity_test.cpp`) opens `ik2::gguf::File` and `GgufSource` only - it never constructs
+  `ik2::metal::ModelFile`. The QM side is tighter (`tests/metal_gguf_lite_parity_test.cpp:325-358` opens `ModelFile` and
+  compares it field-for-field against `gguf_lite`). IK2's `ModelFile` is still covered - it is a mechanical relist of
+  `GgufSource` (`t.off = r.offset`, `t.bytes = r.bytes`, `data_of`/`mapped_offset` are `data_start_ + off` arithmetic that
+  the parity test's `mapped_offset == map().file_offset` check pins transitively), and `tests/ik2_metal_engine_test.cpp`
+  exercises it end to end (open -> parse_config -> load -> forward -> decode, determinism/finiteness/in-range tokens, 8
+  checks OK). So this is a comment-accuracy nit and a proof-strength asymmetry, not a coverage hole. Suggest rewording
+  `model_file.hpp:17` to "pins the reader the container is fed by" or adding a `ModelFile` section to the IK2 parity test.
+- **N2 - REPORT disclosed-delta #2's "bytes = 0" is imprecise for eight types.** REPORT:128 (QM) and REPORT:137 (IK2) say a
+  tensor of an unknown block geometry "lists with `bytes = 0`". That is true only for types **neither** reader knows. For the
+  eight types strata knows but `ref::` does not - {3 Q4_1, 9 Q8_1, 10 Q2_K, 24 I8, 29 IQ1_M, 39 MXFP4, 40 NVFP4, 143 PTQ1_0}
+  - the new reader lists the **correct** byte count (my geometry check: strata `block_geometry` returns true with the right
+  geometry for all eight), while the old QM parser `exit(2)`'d on them (`ref_quant.cpp:55-56`). No code impact (the old
+  parser aborted on these, so no loadable model carried them; the IK2 engine reads NVFP4 and both parsers agree on it -
+  `gguf_ik2.hpp:53` 64/36 == strata case 40), but the delta wording should say "correct geometry, or `bytes = 0` only for
+  types neither reader knows".
+- **N3 - two malformed-GGUF edge differences are not in the REPORT's disclosed-delta list.** (a) Duplicate metadata keys:
+  strata keeps the **first** (`gguf_reader.hpp:472` `meta_.emplace`), both old parsers kept the **last**
+  (`gguf_lite.cpp:83,91`; `gguf_ik2.hpp:117` `meta[key] =`). (b) `general.alignment` sanity: strata defaults 0 to 32 and
+  accepts any non-zero value (`gguf_reader.hpp:491-493`), `gguf_ik2` refused 0 and anything over 2^20 (`gguf_ik2.hpp:149`).
+  Both are malformed-file-only (llama.cpp writes unique keys and a sane alignment); real models are unaffected, and strata's
+  handling is the one already in production for the QFN GGUF path. Informational - worth a line in the report's deltas.
+- **N4 - the base merge's `REVIEW-RESULT.md` resolution is not disclosed in the merge message.** `2d60d79ca1`'s message says
+  "No conflict expected: the branch touches only runtime/artifact/ and CMakeLists.txt". `CMakeLists.txt` was indeed the only
+  combined-diff file, but `REVIEW-RESULT.md` was also changed on both sides (base int-14b -> int-14d on parent 1, ->
+  p8-artifact-source on parent 2) and the merge kept parent 1's (int-14d) side. Harmless - that file is the current-review
+  carrier, the p8-artifact-source review is preserved in history at `d5717ca662`, and this review overwrites it anyway -
+  but the "no conflict expected" line undersells it. Cosmetic.
 
-- The plan's PRIMARY rule in the same clause is "Do not change behaviour while resolving." p5b's
-  side would restore a key the base withdrew (D-041, Ken 12-17 18:16 - four hours AFTER p5b's tip
-  `0befbe9e0d` at 14:18), actively undoing the base's current behaviour. The tiebreaker exists for
-  phase-vs-phase evolution, not to discard a human decision newer than every phase.
-- p5b carries zero functional dependency on the key: serve/server.py and engines/qfn's
-  settings_file.hpp have no force_config read on either side; only the schema/test layer named it.
-- The withdrawal is consistent end to end in the merged tree - I verified each leg:
-  tools/settings_schema.py:70 `REMOVED_KEYS = {"force_config"}`; the schema loads 48 top-level
-  entries with force_config out (load_schema); validate ignores it, resolve drops it,
-  removed_keys_found names it (tools/test_settings_schema.py:335-342, 413-416); the engine warns once
-  and ignores it (engines/qfn/include/strata/core/settings_file.hpp:128); kSettingsKeys excludes it
-  (settings_file.hpp:58-71, set-checked against the schema below); docs/SETTINGS.md renders no row;
-  cfg7's MECHANISM_SEEDS excludes it (tools/test_cfg7_completeness.py:431). The 45 test_settings_schema
-  tests and the 14 test_settings_load tests (including the withdrawal pin) pass here.
+### Observations for the manager
 
-Not FIX-FIRST: this is a resolved, listed design choice, not a required item left undone or a test
-turned refused. But it IS the one thing the manager should confirm - report open question 1 asks
-exactly this, and "say the word and the key comes back with p5b's side" is the coder's own offer.
-Verdict stands at MERGE-WITH-NITS on the reasoning above; if the manager prefers the tiebreaker's
-letter over the primary rule, this is the single item to revisit.
+- **O1 - GPU / Mac work is owed to the manager and was not run here (per the plan: "You cannot build Metal here").** Both
+  Metal projects are `if(NOT APPLE) FATAL_ERROR`, so the QM/IK2 **call sites** (`window.cpp`, `stream`, `prompt_chain.inc`,
+  the four QM Metal test programs; the IK2 engine / drafter / `main` and the two macOS tests) are not compiled on this box.
+  What I could verify on Linux I did: the QM `ModelFile` container is pinned by the 148-check parity test; the IK2
+  `ModelFile` + drafter + spec chain are `-fsyntax-only` clean under `-Wall -Wextra` (I re-ran: rc 0, no warnings); the
+  byte-geometry agreement is programmatically verified. The report's "What the Mac build must check" section (REPORT:144-160)
+  lists the rest (mtl_artifact/ik2_artifact compile+link, the one-buffer wrap addressing tensors at the file-relative
+  offsets, the CPU-vs-Metal parity on card). No card was run; none was owed by this CPU-only task.
+- **O2 - the IK2 engine's pre-existing host threads are untouched and safe with the new mapping.** `ik2_metal_engine.hpp`
+  spawns threads in two places (a `parallel_for`-style helper at :206-210 and the per-slot K picks at :313-326); neither is
+  in the diff (the engine change is a pure type rename). The new `ModelFile` mapping is read-only (`FileMap` mmaps
+  `PROT_READ`, `file_map.hpp:85`), `open()` is single-threaded, and the artifact library adds no lock and no thread
+  (grep over `runtime/artifact/src` + `include`: zero `mutex`/`thread`). Concurrent reads of a read-only mapping are safe,
+  so the switch introduces no race and no stdout-interleaving surface.
+- **O3 - the six plan-named tests are the full CPU seat for this change; I ran exactly those, one at a time.** Counts match
+  the report: `artifact_source_test` 114, `artifact_qfn_source_test` 118, `metal_gguf_lite_parity_test` 148,
+  `ik2_gguf_parity_test` 150, `ik2_gguf_ik2_test` 12/0, `ik2_metal_engine_test` 8/0 - all rc 0. I did not run the wider
+  ctest suite (the brief limits me to the plan's named modules).
 
-### 2. Nits / observations (non-blocking)
+## What I verified (file:line)
 
-- N1 (report wording, substance correct): the docs/SETTINGS.md regeneration is described as "the
-  force_config row out, the one diff" (report 4.2, commit `18c0355005`), but the diff also ADDS the
-  `oom_priority` row (docs/SETTINGS.md). That addition is correct - oom_priority is a live key in the
-  merged schema (p3-foreign-pressure) that the p6-lineage-generated doc never carried - and the
-  regenerated file matches the schema (`gen_settings_doc.py --check` rc 0, verified here). The
-  description is just incomplete about the second row.
-- N2 (report figure, point-in-time accurate): report section 2 records "17 tests OK" for
-  tools/test_gen_tuning_table.py at merge 1. Verified: the file carries 17 test defs at `16db01c3af`,
-  `0befbe9e0d` and `bba831f55a`; it grows to 27 at merge 2 (`48b03c711c`) via p6-arch-rows' own
-  auto-merged content (commit `3cf2f925a5`, "gains 10 tests ... 27/27 pass"). The "17" was correct
-  when written; 27 tests pass here.
-- N3 (spec.lock, the merged branch's own mapping): the diff moves spec.lock's PLAT-3 from `pending:
-  P2` to the three p9a test files (choose_test.cpp, comm_test.cpp, fake_test.cpp). That is the p9a
-  branch's own rule-to-test mapping, merged clean and passed on its own line - not a change the merge
-  resolution made. Noted so the manager is not surprised by it; no action.
-- N4 (test_repo_tidy's 14 tracked records): the tools run-2 failure set includes
-  test_repo_tidy.test_no_task_files_tracked, which flags the 14 tracked task records the merged
-  branches carry (report open question 2). The house pattern has been to leave branch records tracked
-  for review; the manager's call. Not this merge's defect.
-
-## Verification I ran (CPU-only; logs under scratch/)
-
-- Merge chain: `git log --first-parent 16db01c3af..HEAD` shows the six merge commits in the plan's
-  order; each merge's second parent equals the named branch tip (`git rev-parse` for all six match:
-  p5b `0befbe9e0d`, p6b `2197634ac4`, p9a `7846862b1a`, p11a `8355faf279`, p4-unit-4 `e21c0c1adb`,
-  ninja-tq-cuh-dup `f918ad4fae`).
-- Engine known-set (fix 4.1): kSettingsKeys (settings_file.hpp:58-71) is set-equal to the schema's
-  48 top-level entries AND in settings.toml's `[settings.*]` file order (scripted check, exact). The
-  drift pin serve/test_settings_load.py:140 passes (14 tests OK here). settings_file.hpp compiles
-  clean under `g++ -std=c++20 -Wall -Wextra -fsyntax-only` (zero warnings).
-- generate.cpp (merge 5): `g++ -std=c++20 -fsyntax-only` over the metal_compat stub gate
-  (CUDART_VERSION 12060, STRATA_VERSION set) is rc 0, zero output - the strata::turbo / strata::sched
-  qualifications and the kept rank lines resolve (generate.cpp:17278, :7550-7551, :17499, :22389).
-- Generated files: `tools/gen_settings_doc.py --check` rc 0 (docs/SETTINGS.md matches the schema);
-  `tools/check_env_ban.py` rc 0 ("3118 reads, all in the allowlist (2266 pairs)"); the p4 moves' four
-  env reads are listed under their new paths (config/env_reads_allow.txt:884-887) and match the
-  getenv sites (group_policy.cpp:24-26, registry.cpp:24-25); the three stale generate.cpp entries are
-  dropped.
-- server.py errors migration (3.2): error_body is gone (one comment at :981); WaitExpired's
-  `code = "wait_expired"` (server.py:956) rides errors.from_exception's `.code` through `_BY_CODE` to
-  WAIT_EXPIRED / ERR-10 / 503 (errors.py:68, :125-135); the three WaitExpired handlers
-  (server.py:10352, :10888, :10989) keep ERR-10, the anthropic SSE keeps its own wire shape.
-  check_request carries both max_wait_s (:4613-4630) and rank (:4632-4647); both header methods
-  (:10536, :10544) and both /metrics row families present. Import union at :86-87 (admin, auth,
-  errors, expert_counters, ranks, vision_scale, gpu_map.nvml_pids) resolves - the serve suite imports
-  server.py clean.
-- qfn_engine.py pump port (3.3): _pause_line is BYTE-IDENTICAL to the base's (diffed); the pause
-  dispatch is ported into _pump_dispatch (:1454, PAUSE_LINES branch :1538, BT/BDONE-BRE/BRE pops,
-  BRA's pause_waiting pop); SLOT_LINES carries all eight lines (:714). heartbeat_due
-  (engine_client.py:333-338, HEARTBEAT_S 10.0) is behaviour-identical to the base's inline
-  `time.monotonic() - beat >= 10.0` (base :2140). The pump is the single reader thread's dispatch
-  (read_lines, engine_client.py:188); the pause dicts are single-writer with a defensive
-  retry-on-RuntimeError read (pause_view) - no new lock, no nested acquire.
-- Feature-OFF gate: the tq overlay runs only under `SAGUARO_MMQ_TQ_OVERLAY AND (CUDA OR HIP)`
-  (engines/qfn/CMakeLists.txt:2738); the CPU-only tree never enters it, so the feature-OFF path is
-  byte-unchanged. The fix itself is the one `_tq` collapse (strata_ggml_tq_overlay.cmake:29).
-- Secrets / paths: scanned every added line - no key/secret patterns (the api_key/bearer hits are the
-  config field, its docs and the auth code; "sag-key" is a test fixture). The only absolute paths are
-  the documented venv python, the repo's own /tmp/gpu-status card-box CLAIM convention
-  (release_gate.py:218), and the manager's MANAGER-COMPILE-CHECK.md note. No stray path.
-- Tests I ran here (one at a time, CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch): serve.test_settings_load
-  14 OK; the two Real* serve tests 2 OK (3.28 s); tools.test_settings_schema 45 OK;
-  tools.test_cfg7_completeness 15 OK; tools.test_gen_settings_doc 17 OK; tools.test_check_env_ban
-  11 OK; tools.test_gen_tuning_table 27 OK.
-- Run logs I checked against the report: baseline ctest 99/99 (the 11 "Not Run" in the first base run
-  are the EXCLUDE_FROM_ALL targets before the by-name build - disclosed); per-merge ctest 101/101,
-  101/101, 105/105, 105/105, 105/105, 105/105; final 105/105. Serve run1 2367/1F (the 4.1 gap,
-  test_engine_known_keys_pin_the_schema) / run2 2367 OK/24 skip. Tools run1 3449/13F+2E / run2
-  3449/5F+2E = 3409 ok, the documented set one for one (glm_oracle+shards ref/ importers, api_doc,
-  rename_upstream x2, repo_tidy's 14 records, the setup_ling ZFS-mtime flake - 0-line diff vs base).
-  The "FAIL: the on arm's mean KL" line in the tools log is a ds4_w4a8_kl stdout diagnostic, not a
-  unittest failure header (the run-2 count is 5F+2E).
+- **Byte-geometry parity is not fixture-only.** The QM parity fixture spans six types
+  (`tests/metal_gguf_lite_parity_test.cpp:223-230`), but the engines can load more. I compiled `ref::block_elems` /
+  `ref::block_bytes` against strata's `block_geometry` (`gguf_reader.hpp:134`) for every type id and compared: **22 types
+  the old parser handled, 0 mismatches**; the 8 strata-superset types are the ones the old parser `exit(2)`'d on (N2). So
+  `ModelTensor.bytes` (strata) always equals the `ref::row_bytes` the engine also calls (e.g. `window.cpp:1435`), and the
+  two never disagree on a loadable type.
+- **Offsets keep each old parser's convention.** QM file-relative (`model_file.hpp:90` `t.offset = sm.data_start +
+  r.offset`, as `gguf_lite.cpp:109`), IK2 data-relative (`src/ik2/metal/model_file.hpp:149` `t.off = r.offset`, as
+  `gguf_ik2.hpp:72`). The parity tests pin both (`metal_gguf_lite_parity_test.cpp:277` `o->offset == sm.data_start +
+  r->offset`; `ik2_gguf_parity_test.cpp:271,280` `o->off == r->offset` and `mapped_offset == map().file_offset`).
+- **Mapping byte counts preserved.** QM `map_bytes` page-rounded (`model_file.hpp:82-83`, as `gguf_lite.cpp:70-71`), IK2
+  `mapped_bytes()` exact file size (`src/ik2/metal/model_file.hpp:90`, as `gguf_ik2.hpp:170`). `FileMap` mmaps the exact
+  size on POSIX (`file_map.hpp:85`); the kernel rounds the address space to pages, so the engine's wrap length
+  (`window.cpp:749`) addresses the same region as before. (`gguf_lite` used `MAP_SHARED`, `FileMap` uses `MAP_PRIVATE`;
+  for a read-only mapping of a file these are indistinguishable.)
+- **Sign-aware metadata.** `MetaValue::num()` sign-extends the signed kinds (`gguf_source.hpp:53-62`), matching
+  `gguf_lite`'s `scalar_num` (`gguf_lite.cpp:51-56`) and `gguf_ik2`'s `rd_val` (`gguf_ik2.hpp:212-219`); pinned with a
+  negative i32/i8, a u64 and an f64 in both parity tests and in `source_test.cpp`'s `test_metadata_and_shards`.
+- **No weakened test.** The only edits to existing tests are include retargets to the frozen copies
+  (`tests/ik2_gguf_ik2_test.cpp:1-7`, `tests/gguf_synth.hpp:5`) and the `gguf::File`->`ModelFile` type in
+  `tests/ik2_metal_engine_test.cpp:28`; no assertion changed. The new tests are additive. (VER-3: no spec-locked test
+  weakened.)
+- **Generated files untouched.** `serve/qfn_engine.py`, `engines/qfn/serve/server.py` and the codec/settings generators are
+  not in the diff (no `serve/` or `.py` path in `git diff --name-only`).
+- **No paths outside the repo, no secrets.** The test temp dirs resolve `$TMPDIR` against the cwd and never the system
+  `/tmp` (`metal_gguf_lite_parity_test.cpp:64-89`, `ik2_gguf_parity_test.cpp:61-86`); no absolute-path literal in any new
+  source (grep over the artifact + model_file + parity files: zero); no secret/token strings.
+- **Clean merge, nothing dropped.** The merge's combined diff is `CMakeLists.txt` only (the both-sides file); every
+  deletion in the whole range is an expected rename or comment (top-level CMakeLists: 1 comment line; the engine CMakeLists
+  lines are the `mtl_rt`/link-list replacements). int-14d's targets (`saguaro_platform_lock`, `maya_exec_*`, `comm_bench`)
+  are all still present and the tree configures.
+- **Commits clean.** Nine commits, each named-path (each touches only the files its message names), no attribution lines,
+  plain messages; the base-merge ancestor check passes.
 
 ## Rules checked
 
-Rules checked: none touched. This is an integration/merge review; no SPEC rule's behaviour changed.
-(plans/arch-next/SPEC-saguaro.md is not in this worktree; the only rule-shaped change in the diff is
-spec.lock's PLAT-3 line, the p9a branch's own rule-to-test mapping - finding N3.)
+VER-6 (plan conformance table above + this line), VER-3 (no spec-locked / DECIDED-rule test weakened - existing tests keep
+their assertions, only includes retargeted; new tests additive), R24 (no required plan item skipped - all eleven done; J1 is
+a disclosed, plan-forced interpretation, not a skip). The brief's `plans/arch-next/SPEC-saguaro.md` is absent from this
+worktree (as is `ref/SPEC-saguaro.md`); the ids are from the tree's SPEC-saguaro.md recovered from git history
+(`dda06010ee`, read into `scratch/` only). Generated files untouched (BLD-1 not exercised - nothing generated is in the
+diff). No DECIDED rule's runtime behaviour changes: the change is internal to two macOS-only engines' model loading plus a
+new leaf library and tests.
 
-## GPU work owed to the manager (none run here)
+## Process
 
-Carried from report section 6, unchanged by this review: the merged tree's CUDA + HIP gfx906 builds
-(the engine TUs - generate.cpp, the p5-ranks transport, the p4 moves, binding_selftest.cpp, fix 4.1's
-header - are host-compiler/unit-verified only here, generate.cpp not being in the CPU-only build);
-the top-level Ninja + `ninja -n saguaro-qfn` over the real tree (third_party/llama.cpp absent); the
-engine's CPU-only test seats on an engine build (settings_file_test, group_policy/registry/
-draft_glue/batch_groups, window_plan); and the card-side items the branch reports carry (rank
-behaviour under load, wire-3 pause frames end to end, the p3-pause-engine CB2 items).
+REVIEW-RESULT.md is the only file written and committed (it is ignore-listed at the shared `info/exclude:42` but tracked at
+HEAD, so a plain named-path add stages it; the prior int-14d content it replaces is preserved in history at `dc22ce06`). No
+code edited; `serve/qfn_engine.py` untouched. No GPU, no Metal, no engine binary, no `nvidia-smi`, no model files; the six
+plan-named test modules run one at a time, CPU only, `TMPDIR=scratch` (fixtures inside the worktree); my scratch artefacts
+(`scratch/build-review/`, `scratch/review_geom_compare*`, `scratch/review_ik2_syntax*`, logs) are under `scratch/` (ignored)
+and were not committed. No path outside the worktree; relative paths only; no `cd ..`, no `git stash`, no `git add -A`; no
+sub-agents; no questions asked; no attribution lines.
