@@ -16,6 +16,19 @@ AVX1 CPUs). GitHub: [ksanislo/saguaro](https://github.com/ksanislo/saguaro).
 The 1.4 prereleases: the 1.4 rework, with no intended change in how a model answers. Test releases for the gates
 on every host, not release candidates.
 
+**Fixed/changed since beta.9**
+- On a machine with little RAM, the end of a memory-pressure episode no longer pushes the engine back under its RAM floor. On beta.8 the Paul test host's engine ended this way during a long conversation: the expert RAM cache grew back all at once, with no reserve. It now grows back in the background, in steps that keep the reserve and the room the guaranteed context needs. On a small machine it may stay trimmed (the experts are then read from the SSD).
+- The load's guaranteed host context now counts the second conversation image a turn save keeps, and a `SAGUARO_KV_HOST_MIB` cap: when the cap is what limits the context, a line says so. When the host RAM, not the card, is the limit, the card's warning now says the host RAM is the limit.
+- The log line after every answer counts the turn saves still waiting to be written and the PLE rows as their own entries, so they are no longer lumped into "other".
+- The turn-save failure line "the file is not at the commit this turn continues" no longer appears. The Mac beta.8 gate logged it once per 20-minute soak. When a conversation was parked to disk under memory pressure, its save record kept the old commit, so the next turn save was refused and written whole. The record now follows the file.
+- Conversations in a batch slot no longer wait on an empty copy-stream sync when no expert was copied for that step (same tokens).
+- Memory refusals (out of VRAM / out of RAM / GPU busy) are reported only as the last resort. The engine's wait-and-pause for memory reaches the request as the engine's own words, and 1.3.11's bounded refusal stays for the case where nothing can make room.
+- GLM: a failed expert-shard read is retried twice before the engine stops, and the stop names the error. A failing close of the vision encoder or an MCP server no longer ends the server's shutdown early.
+- Mac: the expert arena's give-back and grow-back under macOS memory pressure are now driven by the engine's memory monitor (the beta.8 stopgap is gone). Every Metal allocation is recorded with its owner, and the Monitor's "What fills the GPU" reads those records.
+- Mac: the load report says "GPU" and "unified memory" instead of "CUDA0" and "VRAM". The plan's "guaranteed at load" sentence gives way to the Metal engine's own context check, so the two no longer contradict each other.
+- Mac setup: a wired-memory limit that reads 0 (macOS's default) is treated as unset, so `--setup --model ik2` is no longer refused without `--ram-budget-gib`. Setup also finds a model already in the models folder under its own name (for example `Inkling-2-Mini-UD-Q4_K_XL`, or a Qwen4 quant laid out flat) and reads it there instead of offering the download again.
+- The release gate's restart-saves step reads 1.4's prompt-reuse line, so it no longer prints "?".
+
 **Fixed since beta.8**
 - An update no longer stops on a config whose full context is larger than the machine's RAM while every card holds its share: it warns with the numbers (what is short and the context the machine holds) and goes on, as the load does.
 
