@@ -3576,9 +3576,9 @@ std::string Window::footprint_parts(double foot) const {
 
 // metal-ctx-check-1311 (PLAN-metal-ctx-check-1311): the load-time context check's and the HMEM/KMEM gauges'
 // figures.  The K/V at the configured context is the window's own load line's figure (add_slots: slots x
-// max_cells x kv_cell_bytes); `held`/`per_slot` are the K/V buffer bytes the window holds now - the Ledger's
-// kv and drafter rows counted per slot, the drafting slots' drafter sets attributed to the slot that drafts -
-// and `available`/`keep`
+// max_cells x kv_cell_bytes); `held`/`per_slot` are the K/V buffer bytes the window holds now - the same buffers
+// the Ledger's kv and drafter rows count, per slot, the drafting slots' drafter sets attributed to the slot that
+// drafts - and `available`/`keep`
 // are the memory guard's own: mac_avail_now (mac_facts.hpp's arena_avail) less its floor (arena_keep +
 // arena_ple_reserve, kv_room's rule).  known: the reading succeeded (mac_avail_now's 0 is its failure).
 void Window::ctx_figures(CtxFigures& f) const {
