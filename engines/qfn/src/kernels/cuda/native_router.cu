@@ -26,6 +26,7 @@
 #include "resident_plan_body.cuh"
 #include "s26_tsum.cuh"
 #include "strata/core/kernel_geo.hpp"
+#include "strata/core/kernel_settings.hpp"   // settings-1311-env-to-toml: router_p40 / router_p40_dry (were SAGUARO_ROUTER_P40 / _DRY)
 #include <cuda_runtime.h>
 #include <atomic>
 #include <cfloat>
@@ -385,8 +386,11 @@ bool router_plan_p40(const float* x, const uint16_t* w, float* logits, int32_t* 
     if (n_tok < 1 || n_tok > 8 || done == nullptr || reinterpret_cast<std::uintptr_t>(x) % 16 != 0 ||
         (w_gate != nullptr && (scratch == nullptr || gate == nullptr || reinterpret_cast<std::uintptr_t>(w_gate) % 4 != 0))) return false;
     const ResidentPlanArgs pa{res_layer, n_expert, cache_base, slot_off, blob, plan, capx, nullptr, 0u, plan_err};
-    static const int nw = [] { const char* v = std::getenv("SAGUARO_ROUTER_P40"); return v != nullptr && std::atoi(v) == 8 ? 8 : 16; }();   // warps a block (8: 33 blocks)
-    static const bool want_dry = [] { const char* v = std::getenv("SAGUARO_ROUTER_P40_DRY"); return v == nullptr || v[0] != '0'; }();
+    // settings-1311-env-to-toml: the setting router_p40 (was SAGUARO_ROUTER_P40): 16 warps a block by
+    // default (16 blocks), 8 - eight (33 blocks), 0 - the path off (router_p40_on refuses it below)
+    const int r_p40 = (int) ::strata::core::kernel_switches().router_p40;
+    const int nw = r_p40 == 8 ? 8 : 16;   // warps a block (8: 33 blocks)
+    const bool want_dry = ::strata::core::kernel_switches().router_p40_dry;
     const unsigned dry = scratch != nullptr && (want_dry || w_gate != nullptr) ? 1u : 0u;
     auto go = [&](auto tc) {
         constexpr int T = decltype(tc)::value;
@@ -412,7 +416,7 @@ bool router_p40_on() {
 #if defined(__HIPCC__)
     return false;
 #else
-    static const bool off = [] { const char* v = std::getenv("SAGUARO_ROUTER_P40"); return v != nullptr && v[0] == '0'; }();
+    static const bool off = ::strata::core::kernel_switches().router_p40 == 0;   // settings-1311-env-to-toml: was SAGUARO_ROUTER_P40=0
     int dev = 0, major = 0;
     return !off && cudaGetDevice(&dev) == cudaSuccess &&
            cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess && major == 6;

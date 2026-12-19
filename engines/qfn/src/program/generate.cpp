@@ -9521,11 +9521,11 @@ int main(int argc, char** argv) {
         // #9449: the cap is unconditional now - one slot per (layer, expert) pair, a loaded profile's
         // pairs when there is one (cap_auto_cache_slots in expert_cache.hpp); it used to apply only with a profile.
         slots = strata::core::cap_auto_cache_slots(slots, profile.size(), g.n_layers, g.n_expert);
-        // PR #19's second copies (SAGUARO_HC_P40 / SAGUARO_QKV_PACKED, packed by NativeDense::load above): free_b
+        // PR #19's second copies (hc_p40 / qkv_packed, packed by NativeDense::load above): free_b
         // above already lost them, so `slots` below the cap means they shrank this cache under every expert - the
         // experts that fall out are read from elsewhere and the text can change with their rounding.  The default
         // is kept only when the cache still reaches its cap with them; otherwise they are given back and the
-        // cache is sized as if they had never been packed (=1 on either switch forces them; an explicit
+        // cache is sized as if they had never been packed ("on" on either setting forces them; an explicit
         // --expert-cache N is the operator's own sizing and keeps them as loaded).
         if (native_dense.second_copy_default() && native_dense.second_copy_bytes() > 0) {
             const int64_t cap = strata::core::cap_auto_cache_slots(std::numeric_limits<int64_t>::max(),
@@ -9537,12 +9537,13 @@ int main(int argc, char** argv) {
                 if (cudaMemGetInfo(&free_b2, &total_b2) == cudaSuccess) free_b = free_b2;
                 slots = ((int64_t) free_b - reserve) / blob;
                 slots = strata::core::cap_auto_cache_slots(slots, profile.size(), g.n_layers, g.n_expert);
-                std::fprintf(stderr, "saguaro generate: SAGUARO_HC_P40 / SAGUARO_QKV_PACKED off by default: their %llu MiB "
+                std::fprintf(stderr, "saguaro generate: hc_p40 / qkv_packed off by default: their %llu MiB "
                                      "of packed second copies would leave the expert cache below every expert (%lld of %lld "
                                      "slots); the experts that fall out of the cache are read elsewhere and the text can "
-                                     "change - SAGUARO_HC_P40=1 / SAGUARO_QKV_PACKED=1 forces them on\n",
+                                     "change - hc_p40 = \"on\" / qkv_packed = \"on\" forces them on\n",
                              (unsigned long long) (freed >> 20), (long long) slots, (long long) cap);
             }
+        }
         }
 #if defined(SAGUARO_GPU_METAL)
         // Metal: the decode window reads its experts from its own arena (metal/src/engine/window.cpp), and the device copies the shared host
@@ -10122,17 +10123,17 @@ int main(int argc, char** argv) {
         // PR #19's second copies on this card (st.dense's load above): kept only when the cache still reaches
         // every profiled pair with them - `sized` below the profile means they shrank it (the experts that fall
         // out are read from elsewhere and the text can change with their rounding).  Given back and the cache
-        // re-filled otherwise; =1 on either switch forces them.  (No profile: no cache on this card, nothing to
+        // re-filled otherwise; "on" on either setting forces them.  (No profile: no cache on this card, nothing to
         // shrink - the copies stay as loaded.)
         if (st.dense.second_copy_default() && st.dense.second_copy_bytes() > 0 &&
             (int64_t) sized.size() < (int64_t) st.profile.size()) {
             const uint64_t freed = st.dense.second_copy_bytes();
             st.dense.release_second_copies();
             fill_sized(room + (int64_t) freed);
-            std::fprintf(stderr, "saguaro generate: layer split, CUDA%d: SAGUARO_HC_P40 / SAGUARO_QKV_PACKED off by "
+            std::fprintf(stderr, "saguaro generate: layer split, CUDA%d: hc_p40 / qkv_packed off by "
                                  "default: their %llu MiB of packed second copies would leave this card's expert cache "
                                  "below every profiled pair (%zu of %zu slots); the experts that fall out of the cache "
-                                 "are read elsewhere and the text can change - SAGUARO_HC_P40=1 / SAGUARO_QKV_PACKED=1 "
+                                 "are read elsewhere and the text can change - hc_p40 = \"on\" / qkv_packed = \"on\" "
                                  "forces them on\n",
                          st.dev, (unsigned long long) (freed >> 20), sized.size(), st.profile.size());
         }

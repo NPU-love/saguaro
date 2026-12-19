@@ -393,7 +393,7 @@ int main(int argc, char** argv) {
         }
         // the unaligned-base fallback (this arm only): zero blobs, the first group's base +1 - the kernel's
         // byte-at-a-time copy - against the same run aligned: the same bits, and nothing but zeros written.
-        // Q4_K, not Q5_K / Q6_K: with SAGUARO_P40_EXPERT on (its default) a P40 routes the Q5_K / Q6_K gate/up
+        // Q4_K, not Q5_K / Q6_K: with p40_expert on (its default) a P40 routes the Q5_K / Q6_K gate/up
         // calls to the p40 kernels, which have no unaligned-base fallback and fault on the misaligned uint4
         // loads, so the fallback is only reachable through a type p40_expert_launch declines - the check then
         // holds on every card and under either switch setting, as it did before PR #25.

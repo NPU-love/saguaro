@@ -1,6 +1,7 @@
 // src/kernels/cuda/fused_gr.cu - see include/strata/kernels/fused_gr.hpp.
 #define SAGUARO_KGEO_TU 1   // compiled once per shape: see core/kernel_geo.hpp
 #include "strata/core/mem_route.hpp"
+#include "strata/core/kernel_settings.hpp"   // settings-1311-env-to-toml: hc_p40 (was SAGUARO_HC_P40)
 #include "strata/core/kernel_geo.hpp"
 #include "strata/core/emulate.hpp"
 #include "strata/core/sm75_series.hpp"
@@ -2355,7 +2356,7 @@ void* hc_p40_pack(const void* q8, int rows, bool up) {
 #else
     if constexpr (!kHcP40Shape) return nullptr;
     else {
-        static const bool off = [] { const char* v = std::getenv("SAGUARO_HC_P40"); return v != nullptr && v[0] == '0'; }();
+        static const bool off = ::strata::core::kernel_switches().hc_p40 == "off";   // settings-1311-env-to-toml: was SAGUARO_HC_P40=0
         int dev = 0, major = 0;
         if (off || q8 == nullptr || (up ? rows != D : rows != LR && rows != LR + HC) || cudaGetDevice(&dev) != cudaSuccess ||
             cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess || major != 6 ||

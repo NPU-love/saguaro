@@ -98,6 +98,9 @@ REVIEW: dict[str, str] = {
 # is in neither list fails test_every_switch_read_is_classified; a switch this list still names but the tree no longer
 # reads fails test_neutral_has_nothing_stale (rename or delete it here in the same change).
 NEUTRAL: frozenset[str] = frozenset({
+    # (the nine SAGUARO_*_P40 / P40_* / HC_P40 / QKV_PACKED neutrals left with the reads:
+    # settings-1311-env-to-toml converted them to the config's "settings" block - the P40 family's
+    # keys - and the env switch table no longer carries them)
     "SAGUARO_DF2_HEAD_Q4",
     "SAGUARO_DMTP_FULL_WINDOW",
     "SAGUARO_DMTP_NOGRAPH",
@@ -129,7 +132,6 @@ NEUTRAL: frozenset[str] = frozenset({
        "SAGUARO_ATTN_DAILY",
     "SAGUARO_ATTN_LANECELL",
     "SAGUARO_ATTN_MERGE_V2",
-    "SAGUARO_ATTN_P40",
        "SAGUARO_ATTN_PRE75",
     "SAGUARO_ATTN_V3",
     "SAGUARO_AUX_CPUS",
@@ -263,7 +265,6 @@ NEUTRAL: frozenset[str] = frozenset({
     "SAGUARO_HANDOFF_PIPE",
     "SAGUARO_HANDOFF_PIPE_WORKER",
        "SAGUARO_HCD_EXACT",
-    "SAGUARO_HC_P40",
     "SAGUARO_HC_PERSIST",
     "SAGUARO_HC_Q8",
     "SAGUARO_HC_REQ8",
@@ -421,8 +422,6 @@ NEUTRAL: frozenset[str] = frozenset({
     "SAGUARO_OVERRIDE",
        "SAGUARO_OWNED_PRICE",
     "SAGUARO_P2P_HANDOFF",
-    "SAGUARO_P40_EXPERT",
-    "SAGUARO_P40_SHGATE",
     "SAGUARO_PARALLEL_LOAD",
        "SAGUARO_PARALLEL_LOAD_BENCH",
     "SAGUARO_PARALLEL_LOAD_REGISTER",
@@ -568,7 +567,6 @@ NEUTRAL: frozenset[str] = frozenset({
     "SAGUARO_QFUSE",
     "SAGUARO_QFUSE_HC",
        "SAGUARO_QFUSE_HC_LOCAL",
-    "SAGUARO_QKV_PACKED",
     "SAGUARO_QIL",
     "SAGUARO_QSA_CLUSTER",
     "SAGUARO_QSA_DUMP",
@@ -613,8 +611,6 @@ NEUTRAL: frozenset[str] = frozenset({
     "SAGUARO_ROPE_TABLE",
     "SAGUARO_ROPE_TABLE_LAZY",
     "SAGUARO_ROUTER_BLOCK",
-    "SAGUARO_ROUTER_P40",
-    "SAGUARO_ROUTER_P40_DRY",
        "SAGUARO_ROUTE_PER_TOKEN",
     "SAGUARO_ROUTE_PROJ_PER_TOKEN",
     "SAGUARO_ROUTE_RESIDENT_RANKS",
@@ -624,7 +620,6 @@ NEUTRAL: frozenset[str] = frozenset({
        "SAGUARO_S2_SWIGLU_Q8",
     "SAGUARO_SCORES_HALVE",
     "SAGUARO_SCORES_MULTI",
-    "SAGUARO_SCORES_P40",
        "SAGUARO_SCORES_THREAD",
        "SAGUARO_SCORES_THREAD_BR",
     "SAGUARO_SCORES_THREAD_TRACE",
@@ -733,7 +728,6 @@ NEUTRAL: frozenset[str] = frozenset({
     "SAGUARO_TOPK_ACTIVE_ANY",
        "SAGUARO_TOPK_CAPACITY_GUARD",
     "SAGUARO_TOPK_OLD",
-    "SAGUARO_TOPK_P40",
     "SAGUARO_TOPK_REG_MIN_BLOCKS",
        "SAGUARO_TOPK_SAMPLE",
     "SAGUARO_TOPK_SPLIT",

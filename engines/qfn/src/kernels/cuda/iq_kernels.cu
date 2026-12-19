@@ -6,6 +6,7 @@
 // included unchanged.
 #define SAGUARO_KGEO_TU 1   // compiled once per shape: see core/kernel_geo.hpp
 #include "strata/core/mem_route.hpp"
+#include "strata/core/kernel_settings.hpp"   // settings-1311-env-to-toml: expert_p40.cuh's p40_expert_on reads the store (global scope: the .cuh files below are included inside namespaces)
 #include "strata/core/kernel_geo.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/core/sm75_series.hpp"

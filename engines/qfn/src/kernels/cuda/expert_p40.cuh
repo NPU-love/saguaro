@@ -267,9 +267,9 @@ __global__ void __launch_bounds__(NW * 32) p40_gu_q6_kernel(const unsigned long 
 // false: not this shape or type (sm61_grp_kernel takes it).  gy: the launch's group rows, 8 for a one-row window (an expert has one entry there)
 inline bool p40_expert_on() {
     static const bool on = [] {
-        const char* v = std::getenv("SAGUARO_P40_EXPERT");
-        const bool yes = v == nullptr || v[0] != '0';
-        if (yes) std::fprintf(stderr, "saguaro p40-expert: the grouped expert kernel's Qwen4 Q5_K / Q6_K gate / up and Q6_K down on the fewer-waits register kernels where the sm_61 and shape guards allow (SAGUARO_P40_EXPERT=0 off)\n");
+        // settings-1311-env-to-toml: the p40_expert setting (was SAGUARO_P40_EXPERT)
+        const bool yes = ::strata::core::kernel_switches().p40_expert;
+        if (yes) std::fprintf(stderr, "saguaro p40-expert: the grouped expert kernel's Qwen4 Q5_K / Q6_K gate / up and Q6_K down on the fewer-waits register kernels where the sm_61 and shape guards allow (the p40_expert setting off turns it off)\n");
         return yes;
     }();
     return on;
