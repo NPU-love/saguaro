@@ -151,7 +151,8 @@ inline double arena_shrink(const ArenaMem& m, double planned, double available_n
     return std::min(planned, arena_budget(now));
 }
 
-/// Shared-machine mode (1.3.4): what macOS's memory pressure asks of the streamed arena (Window::pressure_tick acts).
+/// Shared-machine mode (1.3.4): what macOS's memory pressure asks of the streamed arena (PressureMonitor's Mac sampler
+/// acts on it - runtime/mem's mac_pressure.hpp restates this table; Window::pressure_tick is gone, item 19).
 /// level / was: 0 normal, 1 warn, 2 critical (was: the level last acted on); since_ms: since that action or the return
 /// to normal; pct: macOS's own share of the RAM available now (kern.memorystatus_level, %), pct_gave: it at the last
 /// give-back; floor: it when macOS last said warn (< 0: not yet).

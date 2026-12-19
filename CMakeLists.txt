@@ -345,6 +345,23 @@ add_library(maya_mem_planner INTERFACE)
 target_include_directories(maya_mem_planner INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/runtime/mem/include)
 target_link_libraries(maya_mem_planner INTERFACE maya_warnings)
 
+# ---- saguaro_mem_mac_pressure ------------------------------------------------
+# 1.4 P3 item 19 / MU-3 (ref/DESIGN-metal-unify.md 4's "macOS pressure", 6's MU-3 row; ref/SPEC-saguaro.md
+# MEM-9, MEM-14): PressureMonitor's Mac sampler - the thin adapter
+# (runtime/mem/platform/mac/mac_pressure.cpp), and nothing but the Apple API calls
+# (kern.memorystatus_vm_pressure_level, kern.memorystatus_level, hw.memsize, task_vm_info.phys_footprint,
+# iogpu.wired_limit_mb, vm.swapusage).  Every decision is the pure header (saguaro/mem/mac_pressure.hpp),
+# driven on Linux by mac_pressure_test's recorded Mac-like samples; the adapter is macOS-only, so the
+# target exists only under APPLE - the Linux build never compiles it and the Mac build verifies it
+# (REPORT-mu-3-mac-pressure.md lists the checks).  MU-5's mac_facts.hpp is not merged into this base,
+# so the sampler's inputs stay plain (MU-5 deduplicates this copy with mac_memory.hpp later).
+if(APPLE)
+  add_library(saguaro_mem_mac_pressure STATIC runtime/mem/platform/mac/mac_pressure.cpp)
+  target_include_directories(saguaro_mem_mac_pressure PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/mem/include)
+  target_link_libraries(saguaro_mem_mac_pressure PUBLIC maya_warnings)
+endif()
+
 # ---- saguaro_platform_lock ---------------------------------------------------
 # p3-memory-modes (1.4 P3 item 8; ref/ARCH-saguaro.md 5.7 "Host locking per OS"; ref/SPEC-saguaro.md
 # MEM-11, ERR-12; ref/DECISIONS.md D-008, D-020): the platform lock library -
@@ -2630,6 +2647,21 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(pressure_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
   add_test(NAME pressure_test COMMAND pressure_test)
   set_tests_properties(pressure_test PROPERTIES TIMEOUT 120)
+  # 1.4 P3 item 19 / MU-3 (ref/DESIGN-metal-unify.md 4's "macOS pressure", 6's MU-3 row; ref/SPEC-saguaro.md
+  # MEM-9, MEM-14): the Mac pressure path's CPU test - the pure decision table (arena_budget.h's
+  # pressure_step / pressure_regrow_fits restated: warn 1.5 GB, critical half the pool in use, the 2 s
+  # same-level window, the share-rising counted rule, the 10 s hold and the hysteresis regrow room) and
+  # the monitor's Mac beat over RECORDED Mac-like sample sequences (pressure rising, a game starting,
+  # pressure falling -> regrow), posted as Where::unified asks that the drain runs through
+  # Broker::external_pressure (give order) / regrow (K/V first then experts).  No Apple API, no Mac, no
+  # GPU: the sampler is a script; the adapter (saguaro_mem_mac_pressure, APPLE-gated above) is the
+  # Mac build's check, listed in REPORT-mu-3-mac-pressure.md.  The top `include` matches broker_test's
+  # (evictable.hpp reads the compiled give-way table).
+  add_executable(mac_pressure_test runtime/mem/tests/mac_pressure_test.cpp)
+  target_include_directories(mac_pressure_test PRIVATE runtime/mem/include ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(mac_pressure_test PRIVATE maya_warnings Threads::Threads)
+  add_test(NAME mac_pressure_test COMMAND mac_pressure_test)
+  set_tests_properties(mac_pressure_test PROPERTIES TIMEOUT 120)
   # p3-mem-thread-pregrow (1.4 P3 item 7; ref/ARCH-saguaro.md 2.1's `mem` thread + 2.2's step loop +
   # 5.6's host arena, ref/SPEC-saguaro.md PERF-9/OBS-3): the mem worker's CPU test on gpu::fake -
   # jobs run off the caller's thread, completions come back, the pregrow watermark posts instead of
