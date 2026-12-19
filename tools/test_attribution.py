@@ -4,9 +4,11 @@ person's name or as the HF owner `peasantsmith`), `mw00` or `buymeacoffee`, outs
 LICENSES/THIRD-PARTY (the MIT floor - the one place the required copyright lines live, job A1), the HF repo-id form
 `peasantsmith/...` (the download data - the quant files' published source, Q2/Q4), CHANGELOG.md's released sections
 (history, left alone per (e)/Q1), docs/release-notes-* and docs/design/ (history and internal design records, left
-alone per (e)), the rename tools (they must spell the old names: tools/saguaro/rename_*.py and their test), and this
-module itself (it must spell the patterns it guards).  The quant ids Maya-L/M/S/XS/S24/S-v2 stay as ids (Q2): no
-pattern matches them, so they never trip the lint - only owner prose around them does.
+alone per (e)), the rename tools (they must spell the old names: tools/saguaro/rename_*.py and their test), the
+task papers (Q12: the root-level REPORT-*, REVIEW-RESULT, ROADMAP-*, DESIGN-*, INT-*-LIST records - not edited, not
+shipped, out of the 1.4.0 import), and this module itself (it must spell the patterns it guards).  The quant ids
+Maya-L/M/S/XS/S24/S-v2 stay as ids (Q2): no pattern matches them, so they never trip the lint - only owner prose
+around them does.
 
 Warn-only for now: the scan reports its findings and passes - ENFORCE flips at P7's end, when A1-A4 have landed and
 the tree is clean.  Until then the findings are what the attribution jobs (A1-A4) still owe; the report is in
@@ -42,7 +44,8 @@ CHANGELOG_RELEASED = re.compile(rb"^### Saguaro ", re.MULTILINE)   # (the first 
 
 def allowed_path(rel):
     """the plan's allowlisted paths: the required notice, the history papers, the rename tools (which must spell the
-    old names), and this module (which must spell the patterns)"""
+    old names), the task papers (Q12: not edited, not shipped, out of the 1.4.0 import), and this module (which must
+    spell the patterns it guards)"""
     if rel in ("LICENSES/THIRD-PARTY", "tools/test_rename_upstream.py", SELF):
         return True
     if fnmatch(rel, "docs/release-notes-*.md"):
@@ -51,7 +54,18 @@ def allowed_path(rel):
         return True
     if fnmatch(rel, "tools/saguaro/rename_*.py"):
         return True
+    if is_task_paper(rel):
+        return True
     return False
+
+
+def is_task_paper(rel):
+    """Q12's task papers - the root-level task records (REPORT-*, REVIEW-RESULT, ROADMAP-*, DESIGN-*, INT-*-LIST):
+    not edited, not product, and the 1.4.0 import commit excludes every one of them, so the guard watches the
+    product, not the papers about it"""
+    return ("/" not in rel and (fnmatch(rel, "REPORT-*.md") or rel == "REVIEW-RESULT.md"
+                                or fnmatch(rel, "ROADMAP-*.md") or fnmatch(rel, "DESIGN-*.md")
+                                or fnmatch(rel, "INT-*-LIST.md")))
 
 
 def flagged(rel, lineno, line, changelog_released_from=None):
@@ -140,6 +154,13 @@ class Allowlist(unittest.TestCase):
                     "tools/saguaro/rename_rules.py", "tools/saguaro/rename_internal_maya.py",
                     "tools/test_rename_upstream.py", SELF):
             self.assertEqual([], flagged(rel, 3, b"built on Project Maya (mw00)"), rel)
+
+    def test_task_papers_are_allowed_root_level_only(self):
+        for rel in ("REPORT-attr-lint.md", "REPORT-int-p3d.md", "REVIEW-RESULT.md", "ROADMAP-q36.md",
+                    "DESIGN-qwen4-dflash2.md", "INT-136-LIST.md"):
+            self.assertEqual([], flagged(rel, 3, b"built on Project Maya (mw00)"), rel)
+        self.assertTrue(flagged("bench/results/REPORT-x.md", 1, b"built on Project Maya"))   # (not a root paper)
+        self.assertTrue(flagged("docs/REPORT-x.md", 1, b"built on Project Maya"))
 
     def test_repo_ids_stay_data(self):
         self.assertEqual([], flagged("saguaro.py", 1, b'"repo": "peasantsmith/GLM-5.3-Flash-Maya-GGUF"'))
