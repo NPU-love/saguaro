@@ -321,6 +321,11 @@ private:
                             const char* what, const std::vector<ConversationCheckpoint>* chain = nullptr,
                             const std::shared_ptr<const SavedConversation>& from = nullptr,
                             const SessionLogStats* log = nullptr);
+    // turn-save-commit-miss: a whole write moved the conversation's appending file on (a parked image extending
+    // it, a turn save's own file): the tracks naming it take the file's new commit and the tokens it now holds,
+    // so the conversation's next delta turn save continues from where the file stands instead of being refused
+    // "the file is not at the commit this turn continues".  Under mu_.
+    void note_tracks_moved_locked(const std::string& path, uint64_t commit, int64_t tokens);
     void writer_loop();
     void preload_loop();
     // F10: one reader-pool thread: takes the oldest queued FetchJob and runs fetch_run on it, settling the job
