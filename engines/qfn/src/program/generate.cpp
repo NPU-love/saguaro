@@ -26100,8 +26100,19 @@ vs.d_skip_usage = gs.d_skip_usage;
             // bytes were never coming, and the parks alone cannot fix a host that holds the tier's RAM pinned.
             uint64_t tier_gave = 0;
             int64_t tier_gave_n = 0;
-            if (tier_movable && (pressed || hard) && gb_fake < 2 && !conc_serving && !in_prompt_read && !share_live &&
-                cy_held_n == 0 && !adm_active && !pipe_inflight()) {
+            // paul-oom-followups item 2: a prompt read (or an admission's) runs beside the serve loop's beat -
+            // the reader thread sets in_prompt_read/adm_active while park_tick beats - and Paul's run-3 floor
+            // crossing happened mid-read, where the tick's quiet-engine guard left the tier unanswerable while
+            // the grow's own give-way (host_make_room -> host_relief) was the only one that could move.  Let the
+            // tier give then too, but only while the host is under D-019's reserve (a read with RAM to spare
+            // keeps the quiet rule), and only the tier's unregistered bytes: the read path may be mid-DMA on the
+            // registration's device alias, so the unpin step stays out - the same limit the grow's give works
+            // under (relieve_ram's allow_unpin false, expert_source.cpp:3560).
+            const bool read_live = in_prompt_read || adm_active;
+            const bool under_reserve = reading && reading->available > 0 &&
+                                       reading->available < strata::core::host_grow::reserve_bytes(reading->limit);
+            if (tier_movable && (pressed || hard) && gb_fake < 2 && !conc_serving && !share_live &&
+                cy_held_n == 0 && !pipe_inflight() && (!read_live || under_reserve)) {
                 // PLAN-repin-off-batch: the give-way wins over the growth - a re-pin round in flight stops at
                 // its next expert (the bytes it has landed stay; the trims it has not read are this call's)
                 src.take_back_cancel();
@@ -26110,8 +26121,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                     left = park_lim.severe_bytes > *mem.available ? park_lim.severe_bytes - *mem.available : 1;
                 for (; left > 0;) {
                     int64_t kn = 0;
+                    // the read-time give never unpins the registration (read_live: the card may read through it)
                     const uint64_t got = src.relieve_ram_floor(std::min(left, gb_lim.step_bytes), gb_lim.floor_bytes,
-                                                               &kn, true);
+                                                               &kn, !read_live);
                     if (got == 0) break;   // the floor is reached, or this backing cannot unpin: no more this tick
                     tier_gave += got;
                     tier_gave_n += kn;
@@ -26122,9 +26134,10 @@ vs.d_skip_usage = gs.d_skip_usage;
                     if (mem.swap_used && *mem.swap_used > 0)
                         std::snprintf(sw2, sizeof sw2, ", %.1f GiB in swap", (double) *mem.swap_used / 1073741824.0);
                      std::fprintf(stderr, "saguaro serve: expert RAM tier gives back %.2f GiB (coldest %lld experts) "
-                                          "for RAM pressure (%.1f GiB free%s): %.2f of its %.2f GiB left, the parked "
+                                          "for RAM pressure%s (%.1f GiB free%s): %.2f of its %.2f GiB left, the parked "
                                           "conversations keep their room\n", (double) tier_gave / 1073741824.0,
-                                 (long long) tier_gave_n, free_gib, sw2,
+                                 (long long) tier_gave_n, read_live ? ", mid-read under the host reserve" : "",
+                                 free_gib, sw2,
                                  (double) (tier_live > tier_gave ? tier_live - tier_gave : 0) / 1073741824.0,
                                  (double) src.tier_target_bytes() / 1073741824.0);
                      gb_claimed = mem.available ? tier_gave : 0;   // P125y c3: the next tick measures this claim

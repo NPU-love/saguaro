@@ -460,6 +460,22 @@ class EngineSourcePins(unittest.TestCase):
         self.assertIn("~RamReclaimScope() { f = nullptr; v = nullptr; }", self.src)
         self.assertIn("ram_reclaim_scope{ram_reclaim, vram_reclaim};", self.src)
 
+    def test_the_tier_gives_during_a_read_only_under_the_reserve(self):
+        """paul-oom-followups item 2: the pressure tick's expert-tier give keeps its quiet-engine rule EXCEPT
+        while a prompt read (or an admission) is live and the host is under D-019's reserve - then it gives, and
+        never unpins the registration (the read may be mid-DMA on its device alias; the grow's own give works
+        under the same limit, relieve_ram's allow_unpin false).  Paul's run-3 floor crossing happened mid-read,
+        where the tick's !in_prompt_read && !adm_active guard left the tier unanswerable."""
+        self.assertIn("const bool read_live = in_prompt_read || adm_active;", self.src)
+        self.assertIn("reading->available < strata::core::host_grow::reserve_bytes(reading->limit)", self.src)
+        # the gate: quiet as before, or reading under the reserve - the other quiet guards stay
+        self.assertIn("cy_held_n == 0 && !pipe_inflight() && (!read_live || under_reserve))", self.src)
+        self.assertNotIn("gb_fake < 2 && !conc_serving && !in_prompt_read", self.src)
+        # the give itself: the read-time form never unpins (the quiet form still may)
+        self.assertIn("&kn, !read_live);", self.src)
+        # and the give's line says when it ran mid-read
+        self.assertIn("mid-read under the host reserve", self.src)
+
 
 if __name__ == "__main__":
     unittest.main()
