@@ -155,7 +155,11 @@ add_library(strata_metal_host STATIC ${SAGUARO_METAL_HOST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/mem/src/binding_selftest.cpp)
 # ${SAGUARO_ROOT}/../include: the repo root's include/, for the generated per-arch rows header
 # (saguaro/config/arch_rows_generated.hpp) that core/arch_defaults.cpp reads (PLAN-p6-arch-rows, P6 item 6)
+# runtime/sample/include: since p8-one-sampler the shared host sources read the one sampler's headers
+# (strata/kernels/sampler.hpp aliases saguaro::sample; the Mac sampling's host_sampler.hpp reads its rng) -
+# the CUDA tree gives the same path directory-wide (engines/qfn/CMakeLists.txt), the Mac build names it here
 target_include_directories(strata_metal_host PUBLIC ${SAGUARO_ROOT}/include ${SAGUARO_ROOT}/../../include ${S}/core ${SAGUARO_ROOT}/third_party/ggml
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/sample/include
                            ${SAGUARO_GGML_DIR}/ggml/include ${SAGUARO_GGML_DIR}/ggml/src ${SAGUARO_GGML_DIR}/ggml/src/ggml-cpu)
 target_compile_definitions(strata_metal_host PUBLIC SAGUARO_NATIVE_EXPERTS=1 STRATA_VERSION="0.1.48-metal")
 target_compile_options(strata_metal_host PRIVATE -Wno-unused-parameter -Wno-deprecated-declarations)
