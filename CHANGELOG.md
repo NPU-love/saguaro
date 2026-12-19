@@ -16,6 +16,13 @@ AVX1 CPUs). GitHub: [ksanislo/saguaro](https://github.com/ksanislo/saguaro).
 The 1.4 prereleases: the 1.4 rework, with no intended change in how a model answers. Test releases for the gates
 on every host, not release candidates.
 
+**Fixed since beta.7**
+- On a machine with little RAM the engine is no longer killed by the kernel when a long conversation grows: at load it prints the context the machine's RAM can really hold and keeps to it (on a test host with a 1M-token config, beta.6 was killed by the out-of-memory killer during a long conversation while its load lines promised the whole 1M). Memory a parked or dropped conversation frees now really goes back to the system, and a log line after every answer says where the engine's RAM is.
+- The Mac gives memory back to macOS under memory pressure again (and takes it back when the pressure ends), as 1.3.11 did: in the Mac soak the first turn's median time fell from 802 s on beta.7 to 64 s.
+- On the Mac the Qwen engine honours temperature, repetition penalties and logit bias again instead of always picking the most likely token.
+- The update's context check (`--plan`) works for Qwen4 configs: it no longer stops on "block_count = 40, the kernels are compiled for 48", so the update checks the Qwen4 config instead of skipping it.
+- The peer-tier choice the setup records (`no_peer`) and the speculative-pipeline and P40 tuning switches from 1.3.11 are settings in settings.toml now, not environment variables; an explicit `no_peer = false` stays false.
+
 **Fixed since beta.6**
 - The Mac engine builds again: the shared sampler headers were not on the Metal build's include path.
 
