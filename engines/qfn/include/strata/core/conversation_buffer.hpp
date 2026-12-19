@@ -11,11 +11,43 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <type_traits>
 #include <utility>
 #include <vector>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 namespace strata::core {
+
+// paul-oom-140b6 round 2: the buffer's large blocks come straight from the kernel (mmap) and go straight back
+// (munmap).  Through malloc, glibc's dynamic mmap threshold (it rises to the size of each mmapped chunk freed,
+// up to 32 MiB on 64-bit) puts later 16 MiB segments in its heaps, and free() keeps those pages: the Paul gate of
+// 12-18 trimmed "3.75 GiB of idle blocks" at 23:59:22 and `available` stayed 3.89 GiB (1.88 GiB at 23:42:00.000:
+// 8.46 -> 8.41).  The cut-over is glibc's own default M_MMAP_THRESHOLD (128 KiB): what glibc would map before its
+// threshold moves is mapped here always.  Non-Linux: the allocator, as before.
+inline constexpr size_t kBigBlockBytes = 128u << 10;
+inline void* big_block_alloc(size_t n) {
+#if defined(__linux__)
+    if (n >= kBigBlockBytes) {
+        void* p = ::mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) throw std::bad_alloc();
+        return p;
+    }
+#endif
+    return std::allocator<uint8_t>().allocate(n);
+}
+inline void big_block_free(void* p, size_t n) {
+    if (p == nullptr) return;
+#if defined(__linux__)
+    if (n >= kBigBlockBytes) {
+        ::munmap(p, n);
+        return;
+    }
+#endif
+    std::allocator<uint8_t>().deallocate(static_cast<uint8_t*>(p), n);
+}
 
 // The pool of whole 16 MiB snapshot segments (used by ConversationBuffer's allocator below, read-stall 11-19):
 // parks and drops no longer hand these blocks back to the allocator every switch - the pages stay mapped and the
@@ -110,7 +142,7 @@ inline size_t parked_block_pool_trim(size_t keep_bytes) {
             P.held -= ParkedBlockPool::block;
         }
     }
-    for (void* p : out) std::allocator<uint8_t>().deallocate(static_cast<uint8_t*>(p), ParkedBlockPool::block);
+    for (void* p : out) big_block_free(p, ParkedBlockPool::block);   // (munmap: the pages really go back)
     return out.size() * ParkedBlockPool::block;
 }
 inline size_t parked_block_pool_held() {
@@ -321,7 +353,7 @@ private:
         T* allocate(size_t n) {
             if (n * sizeof(T) == segment_bytes && parked_block_pool_cap() > 0)
                 if (void* p = parked_block_pool_take()) return static_cast<T*>(p);
-            void* fresh = std::allocator<T>::allocate(n);
+            void* fresh = big_block_alloc(n * sizeof(T));
             // (X3, SAGUARO_PARK_NUMA: a block fresh from the allocator gets its placement set now - its pages
             //  are untouched, and the park's copy thread writes them first on this node)
             const ParkNumaHooks* h = park_numa_hooks();
@@ -332,7 +364,7 @@ private:
         }
         void deallocate(T* p, size_t n) {
             if (n * sizeof(T) != segment_bytes || !parked_block_pool_give(p))
-                std::allocator<T>::deallocate(p, n);
+                big_block_free(p, n * sizeof(T));
         }
     };
     using Segment = std::vector<uint8_t, DefaultInit<uint8_t>>;

@@ -349,6 +349,14 @@ if(SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(kv_ctx_guarantee_test src/core/kv_ctx_guarantee_test.cpp)
   target_include_directories(kv_ctx_guarantee_test PRIVATE include)
   add_test(NAME kv_ctx_guarantee_test COMMAND kv_ctx_guarantee_test)
+  # paul-oom-140b6: the K/V host-copy grow's reserve (D-019), the expert RAM tier's registered share beside the
+  # K/V growth, and the host's guaranteed context (header-only, CPU)
+  add_executable(host_grow_room_test src/core/host_grow_room_test.cpp)
+  target_include_directories(host_grow_room_test PRIVATE include)
+  add_test(NAME host_grow_room_test COMMAND host_grow_room_test)
+  add_executable(park_pool_rss_test src/core/park_pool_rss_test.cpp)
+  target_include_directories(park_pool_rss_test PRIVATE include)
+  add_test(NAME park_pool_rss_test COMMAND park_pool_rss_test)
   # docs/design/kv-vram-elastic.md: the elastic resident window's grow/shrink bookkeeping - start/step/floor/
   # ceiling, the whole-step grow target, the chunk counts, the over-carve, the giveway band's asks, the tail
   # shrink target and the coldness order (header-only, CPU; the slot_sizing_test / kv_host_growth_test pattern)

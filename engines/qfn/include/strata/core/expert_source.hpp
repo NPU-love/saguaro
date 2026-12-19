@@ -291,6 +291,11 @@ public:
     /// a grace window for CPU readers that latched a trimmed blob before its offset was trimmed; the caller must
     /// have the devices quiet, and the engine holds it as a slow path (a K/V pin that RAM refused).
     virtual uint64_t relieve_ram(uint64_t bytes) { (void) bytes; return 0; }
+    /// paul-oom-140b6: the bytes relieve_ram could hand back now - what a K/V grow's give-way really frees (the
+    /// GPU-registered share never counts: the grow path cannot unregister it).  The host guarantee at load reads it.
+    virtual uint64_t relievable_ram_bytes() const { return 0; }
+    /// paul-oom-140b6 round 2: the expert RAM tier's resident bytes now (the host RAM ledger line; 0: no tier)
+    virtual uint64_t resident_ram_bytes() const { return 0; }
     /// Whether the verify window may give the GPU a PCIe share of this layer's misses at all (each expert is still
     /// checked with `pinned`).  The arena answers per layer through its expert 0; the resident RAM mode's compact
     /// copy has no expert 0 when the GPU cache holds it, so it answers for the whole copy.
@@ -926,6 +931,13 @@ public:
     /// P124e: give the resident complement's coldest experts back to the OS (madvise, and their working-set lock
     /// undone) so a growing conversation's K/V can be pinned; reads of a trimmed expert go back to the files.
     uint64_t relieve_ram(uint64_t bytes) override;
+    uint64_t relievable_ram_bytes() const override;
+    uint64_t resident_ram_bytes() const override {
+        int64_t n = 0;
+        uint64_t b = 0;
+        resident_expert_stats(n, b);
+        return b;
+    }
     /// P125y: relieve_ram with the give-way order's knobs.  The copy never drops under `floor_live_bytes` of held
     /// experts (its resident_expert_stats figure - a configurable floor beside the GPU-registered prefix), and
     /// `experts_given`, when set, counts the trimmed experts.  `allow_unpin` is the serve tick's, with the engine

@@ -1,0 +1,153 @@
+// paul-oom-140b6: include/strata/core/host_grow_room.hpp - the reserve a K/V host-copy grow may not pin into,
+// the expert RAM tier's GPU-registered share, and the host's guaranteed context, on the 1.4.0-beta.6 Paul
+// gate's own numbers (ref-paul-oom-140b6/server.log).  A fake tier reproduces the "gave 0.00 GiB back"
+// condition: relieve_ram gives only the bytes outside the registered prefix (expert_source.cpp,
+// relieve_ram_floor's give(complement_pin_limit_) with allow_unpin false).
+#include "strata/core/host_grow_room.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+
+using namespace strata::core::host_grow;
+
+namespace {
+int checks = 0;
+void check(bool ok, const char* label) {
+    ++checks;
+    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", label); std::exit(1); }
+}
+constexpr uint64_t GI = 1ull << 30;
+constexpr uint64_t MI = 1ull << 20;
+uint64_t gib(double g) { return (uint64_t) (g * (double) GI); }
+
+// The tier as the K/V grow's relief sees it: `resident` bytes, the hottest `registered` of them GPU-registered.
+// give() is relieve_ram_floor(bytes, 0, nullptr, /*allow_unpin=*/false): only the unregistered tail goes.
+struct FakeTier {
+    uint64_t resident, registered, given = 0;
+    uint64_t giveable() const { return resident - registered - given; }
+    uint64_t give(uint64_t ask) {
+        const uint64_t g = std::min(ask, giveable());
+        given += g;
+        return g;
+    }
+};
+
+// The pre-fix registration share (generate.cpp, P124e): max(gib * 0.5, gib - max_context x 15.4 KiB - 2.0).
+double old_register_gib(double budget_gib, double max_context) {
+    const double kv_gib = max_context * 15.4 * 1024.0 / (double) GI;
+    return std::max(budget_gib * 0.5, budget_gib - kv_gib - 2.0);
+}
+}  // namespace
+
+int main() {
+    // Paul (P40, 31.25 GiB RAM, --resident-budget-gib 8, --max-context 1048576).  The log's facts:
+    //   "the expert RAM tier registers its hottest 4.0 of 8.0 GiB"; "resident 5.69 GiB, pinned 4.00 GiB";
+    //   "22.69 GiB of pinned K/V for the sessions at that context"; "host RAM plan: ... 18.49 GiB available".
+    const uint64_t mem_total = gib(31.25);
+    const uint64_t reserve = reserve_bytes(mem_total);
+    check(reserve == 4 * GI, "D-019: max(4 GiB, 10 %) of 31.25 GiB is the 4 GiB floor");
+    check(reserve_bytes(gib(96)) == gib(9.6), "D-019: mortar's 96 GiB keeps 10 % (9.6 GiB)");
+
+    {   // 1. the 0-give condition, reproduced with the pre-fix registration
+        const double reg = old_register_gib(8.0, 1048576.0);
+        check(reg == 4.0, "the old formula registers half the budget whatever the K/V needs (4.0 of 8.0)");
+        FakeTier t{gib(5.69), gib(reg)};
+        // the log: "gave 1.69 GiB back (2.35 asked)", then "gave 0.00 GiB back (0.70 asked)" ... "(6.48 asked)"
+        const uint64_t first = t.give(gib(2.35));
+        check(first == gib(5.69) - gib(4.0), "first ask: only the 1.69 GiB outside the registration goes");
+        check(t.give(gib(0.70)) == 0 && t.give(gib(6.48)) == 0, "every later ask: 0.00 back - the tier is at its "
+                                                                 "registered floor, not empty");
+    }
+    {   // 2. the fix: the registration fits beside the K/V growth to --max-context and the reserve
+        const uint64_t avail = gib(18.49), reserved = gib(22.69), backed = gib(0.77);
+        const uint64_t cap = tier_register_cap(8 * GI, avail, reserved - backed, reserve);
+        check(cap == 0, "Paul: 18.49 GiB cannot hold 21.92 GiB of K/V growth + 4 GiB: register nothing");
+        FakeTier t{gib(5.69), cap};
+        check(t.give(gib(2.35)) == gib(2.35) && t.give(gib(6.48)) == gib(5.69) - gib(2.35),
+              "with nothing registered every tier byte gives way to the growing copy");
+        // a big box keeps its registration: 90 GiB available, 11 GiB of growth, 9.6 GiB reserve -> the whole budget
+        check(tier_register_cap(8 * GI, gib(90), gib(11), gib(9.6)) == 8 * GI, "a roomy box registers the budget");
+        // in between: what the growth and the reserve leave
+        check(tier_register_cap(8 * GI, gib(20), gib(14), 4 * GI) == 2 * GI, "the registration is what is left");
+        check(tier_register_cap(8 * GI, std::nullopt, 0, 4 * GI) == 0, "unknown RAM: register nothing");
+    }
+    {   // 3. the grow gate: the last grows before the kill would have been refused, the early ones pass
+        const uint64_t step = gib(0.03);
+        // "the host copy grows by 0.03 GiB with 3.55 GiB of RAM available" - 30 s later the OOM killer
+        const Verdict late = judge(gib(3.55), step, reserve);
+        check(!late.fits && late.short_by == step + reserve - gib(3.55), "3.55 GiB left: refused, short by 0.48 GiB");
+        check(judge(gib(10.02), step, reserve).fits, "10.02 GiB left (the run's first grows): fits");
+        check(judge(gib(4.03), step, reserve).fits && !judge(gib(4.02), step, reserve).fits,
+              "the line is exactly the reserve plus the step");
+        check(judge(std::nullopt, step, reserve).fits, "no RAM reading: not judged (as before)");
+        check(ask(gib(3.55), step, reserve) == step + reserve - gib(3.55), "the ask is the shortfall under the reserve");
+        check(ask(gib(10), step, reserve) == 0, "no ask while the reserve stands");
+    }
+    {   // 4. the guarantee at load: what the tier really frees for a grow, not its resident size
+        const uint64_t ctx = 1048576, reserved = gib(22.69), backed = gib(0.80);
+        const uint64_t avail = 12388458496ull;   // mem.pressure_host_enter{...available=12388458496} at the load's end
+        const uint64_t old_cells = guaranteed_cells(avail, gib(1.69), backed, reserved, ctx, reserve);
+        const uint64_t new_cells = guaranteed_cells(avail, gib(5.69), backed, reserved, ctx, reserve);
+        check(old_cells < new_cells, "registering nothing lets the guarantee count the whole tier");
+        // (11.54 + 1.69 + 0.80 - 4) GiB / (22.69 GiB / 1M) = 463K cells - below the 612,866 the card line printed
+        check(old_cells > 450000 && old_cells < 470000, "pre-fix tier: the host held ~463K, not 612,866");
+        check(guaranteed_cells(avail, gib(5.69), backed, reserved, ctx, reserve) <= ctx, "capped at the context");
+        check(guaranteed_cells(gib(2), 0, 0, reserved, ctx, reserve) == 0, "under the reserve: nothing guaranteed");
+        check(guaranteed_cells(std::nullopt, 0, 0, reserved, ctx, reserve) == ctx, "unknown RAM: not judged");
+        check(guaranteed_cells(avail, 0, 0, 0, ctx, reserve) == ctx, "no streamed copy: not judged");
+        std::printf("Paul host guarantee: %llu cells with the old registration, %llu with the fix (card line 612866)\n",
+                    (unsigned long long) old_cells, (unsigned long long) new_cells);
+    }
+    {   // 5. round 2 (ref-run2/server.log, the gate on the round-1 branch): the guarantee that printed 652,338 and
+        //    failed at 368,175, the park pool's give that freed nothing, and the take-back into the K/V's room
+        const uint64_t ctx = 1048576, reserved = gib(22.69), one = gib(11.345);   // the solo session's reservation
+        const uint64_t avail = gib(11.65), tier = gib(5.69), backed = gib(0.77);
+        const uint64_t r1 = guaranteed_cells(avail, tier, backed, reserved, ctx, reserve);
+        // "host RAM: the guaranteed context is 652338 ... 11.65 GiB available + 5.69 GiB ... + 0.77 GiB ... 22.7 KiB"
+        check(r1 > 650000 && r1 < 655000, "round 1's formula: 652K, the line the gate printed");
+        const uint64_t r2 = guaranteed_cells(avail, tier, backed, reserved, ctx, reserve, one);
+        check(r2 < r1 && r2 > 400000 && r2 < 470000, "with one turn's host image a cell: ~435K");
+        check(per_cell_bytes(reserved, one, ctx) == (reserved + ctx - 1) / ctx + (one + ctx - 1) / ctx,
+              "per cell = every holder's copy + one image");
+        check(guaranteed_cells(avail, tier, backed, reserved, ctx, reserve, 0) == r1, "no image: round 1's number");
+        // the 23:59:22 holders, in the fixed arithmetic: the live copy at 360K cells + its image + the reserve
+        // must fit what the guarantee stood on - at the printed guarantee it does, by construction
+        const uint64_t need = r2 * per_cell_bytes(reserved, one, ctx);
+        check(need <= avail + tier + backed - reserve, "the guarantee's bytes fit the room it was computed from");
+
+        // measured_give: "the park pool gives 1.88 GiB" at 23:42:00.000, then 8.46 -> 8.41 GiB available
+        check(measured_give(gib(8.46), gib(8.41), gib(1.88)) == 0, "a pool trim the host never saw counts 0");
+        check(measured_give(gib(4.23), gib(8.23), gib(1.72)) == gib(1.72), "a real give counts, capped at the claim");
+        check(measured_give(gib(3.0), gib(3.5), gib(1.0)) == gib(0.5), "a partial give counts what came");
+        check(measured_give(std::nullopt, gib(3.5), gib(1.0)) == gib(1.0), "no reading: the claim");
+        // the 0-give condition with a fake pool + tier: the ask is 1.57 GiB (8.46 GiB available, 10 GiB asked for)
+        {
+            FakeTier t{gib(5.69), 0};
+            const uint64_t want = gib(1.57);
+            // round 1: the pool's claimed 1.88 GiB covered the ask -> the tier was asked for nothing
+            const uint64_t claimed = gib(1.88);
+            const uint64_t r1_tier = claimed >= want ? 0 : t.give(want - claimed);
+            check(r1_tier == 0, "round 1: a phantom pool give leaves the tier unasked (the 0.00 GiB lines)");
+            const uint64_t real = measured_give(gib(8.46), gib(8.41), claimed);
+            const uint64_t r2_tier = real >= want ? 0 : t.give(want - real);
+            check(r2_tier == want, "round 2: the tier is asked for what the pool did not really free");
+        }
+
+        // take_back_cap: "takes back 14.42 GiB ... the RAM tier is 5.67 of its 5.69 GiB again (2.5 GiB free)"
+        // at 23:53:38 with the copy at 241,664 cells (2.97 GiB pinned)
+        const uint64_t need_at = r2 * per_cell_bytes(reserved, one, ctx);
+        const uint64_t left = kv_need_left(need_at, gib(2.97));
+        check(take_back_cap(gib(5.69), gib(0.0), gib(8.2), left, reserve) == 0,
+              "8.2 GiB free, the copy 2.97 GiB: the K/V's room to the guarantee leaves the tier nothing to take back");
+        check(take_back_cap(gib(5.69), 0, gib(20), gib(4), reserve) == gib(5.69), "plenty free: the whole step");
+        check(take_back_cap(gib(5.69), gib(1), gib(10), gib(4), reserve) == gib(2),
+              "10 free + 1 held - 4 K/V - 4 reserve = 3 GiB the tier may hold: 2 more");
+        check(take_back_cap(gib(1), 0, std::nullopt, 0, reserve) == 0, "unknown RAM: nothing taken back");
+        check(kv_need_left(gib(1), gib(2)) == 0, "past the guarantee: nothing left to keep");
+        std::printf("Paul host guarantee round 2: %llu cells (round 1 printed %llu; the gate refused at 368175)\n",
+                    (unsigned long long) r2, (unsigned long long) r1);
+    }
+    (void) MI;
+    std::printf("host_grow_room_test: %d checks passed\n", checks);
+    return 0;
+}
