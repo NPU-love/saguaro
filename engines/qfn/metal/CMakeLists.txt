@@ -176,7 +176,12 @@ add_executable(strata ${S}/program/generate.cpp ${S}/program/evict_conversations
   # engine (the CUDA / HIP tree seats it in the strata target the same way).  On macOS its mlock path
   # is empty (ARCH 17.1: the wired-limit check is the whole of dedicated there) and the load line says
   # the Metal heaps lock at P10.
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/platform/src/lock.cpp)
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/platform/src/lock.cpp
+  # MU-2 (PLAN-mu-2-mac-drain): MU-3's Mac pressure sampler (the thin adapter - the Apple API calls
+  # live only there), compiled into the engine the way the top tree seats it as saguaro_mem_mac_pressure
+  # (this project cannot see that target): generate.cpp's fmonitor sets Samplers::mac to it and the
+  # arena's unified drain acts on its asks.  __APPLE__-gated inside; the Mac build is its check.
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/mem/platform/mac/mac_pressure.cpp)
 # P3 (p3-engine-settings): --settings-file's reader (strata/core/settings_file.hpp) takes the top tree's
 # JSON reader (src/strata_fmt/sf_json.h) the way the engine takes Saguaro's shared hip_compat layer: the
 # include path crosses the trees ("strata_fmt/sf_json.h")

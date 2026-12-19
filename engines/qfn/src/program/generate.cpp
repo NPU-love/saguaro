@@ -4,10 +4,16 @@
 #include <sys/mman.h>
 #include <string>
 #include "../../metal/src/engine/ctx_check.h"   // metal-ctx-check-1311: the load-time context check's pure arithmetic
+#include "saguaro/mem/mac_pressure_mac.hpp"   // MU-2: the Mac pressure sampler's declaration (MU-3's adapter; __APPLE__-gated inside, empty elsewhere)
 namespace strata::metal_engine {
 bool window_vram_parts(uint64_t& weights, uint64_t& kv, uint64_t& pool, uint64_t& prompt);
 bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 bool window_ctx_figures(CtxFigures& f);   // metal-ctx-check-1311: the window's unified-memory figures
+// MU-2 (PLAN-mu-2-mac-drain): the arena's seams the unified drain acts through (window.cpp)
+uint64_t window_arena_give(uint64_t want);   // the arena gives back (give_way by_size); the bytes freed
+uint64_t window_arena_grow(uint64_t room);   // the arena grows back within room (pressure_regrow_fits bounds it)
+uint64_t window_unified_used();              // the engine's unified-pool bytes in use (the Mac sampler's pool_used)
+uint64_t window_unified_free();              // the room under the footprint cap (the unified Broker's free bytes, D-046)
 }
 namespace strata::core { struct SessionState; }
 namespace strata::metal_engine {   // 1.3.11: an idle conversation's K/V gives way (window.cpp)
@@ -109,6 +115,7 @@ void window_kv_take(const strata::core::SessionState* ss, int64_t cells);
 #include "saguaro/mem/broker.hpp"    // p3-foreign-pressure (MEM-9): the serve loop's Broker - external_pressure / regrow over the compiled table
 #include "saguaro/mem/host_signals.hpp"  // rocm-pressure-swap: pswpout + amdgpu GTT readers for the `pressure` thread
 #include "saguaro/mem/pressure.hpp"  // p3-foreign-pressure: the `pressure` thread (ARCH 2.1) - foreign-use samples, posts PressureRequests
+#include "saguaro/mem/unified_drain.hpp"  // MU-2 (PLAN-mu-2-mac-drain): the arena as the table's rank-7 Evictable on unified + the gated drain
 #include "strata/core/layer.hpp"
 #include "strata/core/layout.hpp"
 #include "strata/core/session.hpp"
@@ -18715,6 +18722,43 @@ vs.d_skip_usage = gs.d_skip_usage;
                 });
             hbroker->add(ram_ev.get());
         }
+#if defined(SAGUARO_GPU_METAL)
+        // MU-2 (PLAN-mu-2-mac-drain): the Metal arena drains the pressure thread's unified asks. macOS's
+        // pressure level is the foreign-pressure signal on unified memory (MU-3's Mac sampler - wired
+        // below into fmonitor's Samplers::mac - posts Where::unified asks); the arena is the table's
+        // rank-7 Evictable on the unified pool (DESIGN-metal-unify 6's MU-2 row): a give runs through
+        // Broker::external_pressure(Where::unified, 0, want) at a quiet point (park_tick's pace, the
+        // serve thread - never inside a step) and the CLEAR through Broker::regrow() (K/V first, then
+        // experts - D-008). The Broker's free bytes are judged against the engine's footprint cap, not
+        // macOS's available-now (D-046: the arena fills to the footprint cap). The two gates the Mac's
+        // 12-19 interim measurement added live in UnifiedGiveDrain: a give is skipped while the
+        // available share is high (the level lags its own count - the arena wore 16.1 -> 9.3 GB on
+        // warns at 46% available) and stops after a give that freed nothing until the pressure clears
+        // (hysteresis). The stopgap pressure_tick (beta.8's restore) is deleted with this wiring.
+        std::unique_ptr<saguaro::mem::UnifiedArenaEvictable> uarena_ev;
+        std::unique_ptr<saguaro::mem::Broker> ubroker;
+        std::unique_ptr<saguaro::mem::UnifiedGiveDrain> udrain;
+        {
+            saguaro::mem::UnifiedArenaEvictable::Ops aops;
+            aops.give = [](size_t want) { return strata::metal_engine::window_arena_give((uint64_t) want); };
+            aops.grow = [](size_t room) { strata::metal_engine::window_arena_grow((uint64_t) room); };
+            aops.mapped = [] { return (size_t) strata::metal_engine::window_unified_used(); };
+            uarena_ev = std::make_unique<saguaro::mem::UnifiedArenaEvictable>(std::move(aops));
+            ubroker = std::make_unique<saguaro::mem::Broker>(
+                [](saguaro::mem::Where w, int) -> uint64_t {
+                    if (w != saguaro::mem::Where::unified) return 0;
+                    return strata::metal_engine::window_unified_free();
+                });
+            ubroker->add(uarena_ev.get());
+            saguaro::mem::UnifiedGiveDrain::Ops dop;
+            dop.give = [ub = ubroker.get()](size_t want) {
+                return ub->external_pressure(saguaro::mem::Where::unified, 0, want);
+            };
+            dop.regrow = [ub = ubroker.get()] { ub->regrow(); };
+            dop.pct = [] { return static_cast<double>(strata::platform::mac_pressure_state().pct); };
+            udrain = std::make_unique<saguaro::mem::UnifiedGiveDrain>(std::move(dop));
+        }
+#endif
         // The request queue: the pressure thread posts, the serve loop drains (the settle for the cards,
         // foreign_host_tick for the host) - the mutex+deque shape the stdin reader uses (ARCH 2.1: the pressure
         // thread posts to sched; it never touches the Broker, which is the serve thread's, and never the device
@@ -18819,6 +18863,15 @@ vs.d_skip_usage = gs.d_skip_usage;
 #endif
             return f;
         };
+#if defined(SAGUARO_GPU_METAL) && defined(__APPLE__)
+        // MU-2: the Mac sampler (MU-3's Samplers::mac slot - the engine never set it until now): macOS's
+        // pressure level is the unified pool's foreign-pressure signal (there is no second process's card
+        // use to read); pool_used is the arena's bytes in use - the critical give's basis, the Metal
+        // side's figure (the stopgap pressure_tick read the same one, window.cpp's st_->arena_used_bytes).
+        fps.mac = [](void) -> saguaro::mem::MacUseFigures {
+            return saguaro::mem::mac_sample_pressure((uint64_t) strata::metal_engine::window_unified_used());
+        };
+#endif
         saguaro::mem::PressureMonitor fmonitor(fpc, fps, [&](const saguaro::mem::PressureRequest& r) {
             std::lock_guard<std::mutex> lk(fp_mu);
             fp_q.push_back(r);
@@ -18985,7 +19038,9 @@ vs.d_skip_usage = gs.d_skip_usage;
             {
                 std::lock_guard<std::mutex> lk(fp_mu);
                 for (size_t i = 0; i < fp_q.size();) {
-                    if (!fp_q[i].host && fp_q[i].dev == (int) k) {
+                    // MU-2: the unified asks (Where::unified, dev 0) are NOT a card's - foreign_unified_tick
+                    // drains them; without this the card-0 drain would run them as device asks
+                    if (!fp_q[i].host && fp_q[i].where != saguaro::mem::Where::unified && fp_q[i].dev == (int) k) {
                         reqs.push_back(fp_q[i]);
                         fp_q.erase(fp_q.begin() + (long) i);
                     } else {
@@ -25754,6 +25809,35 @@ vs.d_skip_usage = gs.d_skip_usage;
                 }
             }
         };
+#if defined(SAGUARO_GPU_METAL)
+        // MU-2 (PLAN-mu-2-mac-drain): the unified pool's drain - park_tick's pace (about once a second,
+        // with or without the conversation cache, on the serve thread between steps: the stopgap
+        // pressure_tick's quiet point), the same stale-before-clear rule as the card drains (REVIEW N3:
+        // asks queued BEFORE the clear are dropped - the regrow would take their bytes straight back).
+        // UnifiedGiveDrain's gates decide what actually runs (skip while the available share is high;
+        // stop after a give that freed nothing until the clear).
+        auto foreign_unified_tick = [&]() {
+            if (udrain == nullptr) return;
+            std::vector<saguaro::mem::PressureRequest> reqs;
+            {
+                std::lock_guard<std::mutex> lk(fp_mu);
+                for (size_t i = 0; i < fp_q.size();) {
+                    if (fp_q[i].where == saguaro::mem::Where::unified && !fp_q[i].host) {
+                        reqs.push_back(fp_q[i]);
+                        fp_q.erase(fp_q.begin() + (long) i);
+                    } else {
+                        ++i;
+                    }
+                }
+            }
+            if (reqs.empty()) return;
+            size_t run_from = 0;
+            for (size_t i = 0; i < reqs.size(); ++i)
+                if (reqs[i].want == 0) { run_from = i; break; }
+            for (size_t i = run_from; i < reqs.size(); ++i)
+                (void) udrain->run(reqs[i]);
+        };
+#endif
         auto park_tick = [&]() {
             BatchStallPhase _stp(stall_watch, "park tick");   // PLAN-no-hard-stalls: phase marker
             if (park_busy) return;
@@ -25784,6 +25868,9 @@ vs.d_skip_usage = gs.d_skip_usage;
                 ckpt_usage.hour_at = at;
             }
             foreign_host_tick();   // p3-foreign-pressure item A: the host-RAM give order runs with or without the conversation cache
+#if defined(SAGUARO_GPU_METAL)
+            foreign_unified_tick();   // MU-2: the unified asks (macOS pressure -> the arena's give / regrow) at the same pace
+#endif
             if (!conversations.enabled()) return;
             namespace pk = strata::core::park;
             namespace gb = strata::core::giveback;
