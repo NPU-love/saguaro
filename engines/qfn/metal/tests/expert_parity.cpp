@@ -18,7 +18,10 @@
 // a different random routing per rep; GB/s = bytes of the distinct experts the kernel must read / GPU time.
 #include "mtl_rt.h"
 #include "ref_quant.h"
-#include "gguf_lite.h"
+#include "engine/model_file.hpp"
+
+using strata::metal_engine::ModelFile;
+using strata::metal_engine::ModelTensor;   // PLAN-p8 item 5: the engine model container (was gguf::File / gguf::Tensor)
 // Gyro: the engine's CPU Hadamard rotation (the reference of the Metal one) and hadamard.txt's parser
 #include "../../src/kernels/cpu/hadamard.cpp"
 
@@ -251,8 +254,8 @@ int main(int argc, char** argv) {
     (void)cfg_gu_set;
     (void)cfg_dn_set;
     if (dn == ref::IQ4_NL && cdn.L == 8 && !cfg_dn_set) cdn = {4, 2, 4};
-    gguf::File gf;
-    const gguf::Tensor *tg_ = nullptr, *tu_ = nullptr, *td_ = nullptr;
+    ModelFile gf;
+    const ModelTensor *tg_ = nullptr, *tu_ = nullptr, *td_ = nullptr;
     if (!gguf_path.empty()) {   // real experts: the types come from the file
         std::string err;
         if (!gf.open(gguf_path, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
@@ -296,9 +299,9 @@ int main(int argc, char** argv) {
         // lut[(x >> 10) & 2047]; weights = fp16 values * d.  Compared bit for bit with ref::dequant on the real tensors.
         extern const uint16_t* tq_lut_for_test();
         long blocks = 0, bad = 0;
-        const gguf::Tensor* ts[3] = {tg_, tu_, td_};
+        const ModelTensor* ts[3] = {tg_, tu_, td_};
         if (!tg_) { std::fprintf(stderr, "--decode-check needs --gguf\n"); return 2; }
-        for (const gguf::Tensor* t : ts) {
+        for (const ModelTensor* t : ts) {
             const int ty = t->type, K = ty == ref::TQ2_T ? 8 : ty == ref::TQK6 ? 6 : 7, bb = ref::block_bytes(ty);
             const uint8_t* base = (const uint8_t*)gf.map + t->offset;
             const size_t nb = t->bytes / bb;

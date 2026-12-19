@@ -34,7 +34,7 @@ int env_int(const char* n, int d) {
 }
 }  // namespace
 
-bool ExpertStream::wanted(const gguf::File& f, const mtl::Context& cx) {
+bool ExpertStream::wanted(const ModelFile& f, const mtl::Context& cx) {
     const char* e = std::getenv("SAGUARO_METAL_STREAM");
     if (e && std::string(e) == "1") return true;
     if (e && std::string(e) == "0") return false;
@@ -62,7 +62,7 @@ ExpertStream::~ExpertStream() {
     if (fd_ >= 0) ::close(fd_);
 }
 
-bool ExpertStream::open(const gguf::File& f, std::string& err) {
+bool ExpertStream::open(const ModelFile& f, std::string& err) {
     fd_ = ::open(f.path.c_str(), O_RDONLY);
     if (fd_ < 0) { err = "metal stream: cannot open " + f.path; return false; }
     fcntl(fd_, F_NOCACHE, 1);
@@ -70,9 +70,9 @@ bool ExpertStream::open(const gguf::File& f, std::string& err) {
     lay_.resize(NL);
     for (int l = 0; l < NL; ++l) {
         const std::string b = "blk." + std::to_string(l) + ".";
-        const gguf::Tensor* g = f.find(b + "ffn_gate_exps.weight");
-        const gguf::Tensor* u = f.find(b + "ffn_up_exps.weight");
-        const gguf::Tensor* d = f.find(b + "ffn_down_exps.weight");
+        const ModelTensor* g = f.find(b + "ffn_gate_exps.weight");
+        const ModelTensor* u = f.find(b + "ffn_up_exps.weight");
+        const ModelTensor* d = f.find(b + "ffn_down_exps.weight");
         if (!g || !u || !d) { err = "metal stream: layer " + std::to_string(l) + " has no routed experts"; return false; }
         lay_[(size_t) l] = {g->offset, g->bytes / NE, u->offset, u->bytes / NE, d->offset, d->bytes / NE, -1};
     }
@@ -180,13 +180,13 @@ bool ExpertStream::read(void* dst, uint64_t len, uint64_t off) const {
     return true;
 }
 
-bool ExpertStream::load_dense(gguf::File& f, mtl::Context& cx, const std::vector<std::string>& skip, mtl::Buffer& out,
+bool ExpertStream::load_dense(ModelFile& f, mtl::Context& cx, const std::vector<std::string>& skip, mtl::Buffer& out,
                               std::string& err) {
     const double t0 = now_ms();
-    std::vector<gguf::Tensor*> ts;
+    std::vector<ModelTensor*> ts;
     uint64_t tot = 0;
     for (auto& kv : f.tensors) {
-        gguf::Tensor& t = kv.second;
+        ModelTensor& t = kv.second;
         if (t.name.find("_exps") != std::string::npos) continue;
         // the n-gram table is read by the host from the SSD, a few rows at a time (src/ngram/ple_reader.cpp).  It is its own shard in
         // the ISTA / Unsloth files; in agentionai's Gyro files it is the first 28.8 GB of the one file, and must not be read in here

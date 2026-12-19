@@ -68,14 +68,85 @@ struct TempDir {
 
 struct Kv {
     std::string key;
-    uint32_t type = 8;   // GGUF value type: 8 string, 2 u16, 5 i32, 6 f32
+    uint32_t type = 8;   // GGUF value type number (0 u8 .. 12 f64; 9 is an array)
     std::string s;
-    uint64_t u = 0;
-    float f = 0;
+    uint64_t u = 0;      // integer payload (signed kinds stored sign-extended by the helpers below)
+    double f = 0;        // float payload (f32 or f64 per `type`)
+    uint32_t elem = 0;   // arrays: the element type number
+    std::vector<Kv> items;   // arrays: the elements (key unused)
 };
-inline Kv kv_str(const std::string& k, const std::string& v) { return Kv{k, 8, v, 0, 0}; }
-inline Kv kv_u16(const std::string& k, uint64_t v) { return Kv{k, 2, "", v, 0}; }
-inline Kv kv_i32(const std::string& k, uint64_t v) { return Kv{k, 5, "", v, 0}; }
+inline Kv kv_str(const std::string& k, const std::string& v) { return Kv{k, 8, v, 0, 0, 0, {}}; }
+inline Kv kv_u16(const std::string& k, uint64_t v) { return Kv{k, 2, "", v, 0, 0, {}}; }
+inline Kv kv_i32(const std::string& k, uint64_t v) { return Kv{k, 5, "", v, 0, 0, {}}; }
+inline Kv kv_i8(const std::string& k, int64_t v) { return Kv{k, 1, "", (uint64_t) v, 0, 0, {}}; }
+inline Kv kv_bool(const std::string& k, bool v) { return Kv{k, 7, "", (uint64_t) (v ? 1 : 0), 0, 0, {}}; }
+inline Kv kv_u64(const std::string& k, uint64_t v) { return Kv{k, 10, "", v, 0, 0, {}}; }
+inline Kv kv_i64(const std::string& k, int64_t v) { return Kv{k, 11, "", (uint64_t) v, 0, 0, {}}; }
+inline Kv kv_f32(const std::string& k, double v) { return Kv{k, 6, "", 0, v, 0, {}}; }
+inline Kv kv_f64(const std::string& k, double v) { return Kv{k, 12, "", 0, v, 0, {}}; }
+inline Kv kv_array_i32(const std::string& k, const std::vector<int64_t>& vals) {
+    Kv a;
+    a.key = k;
+    a.type = 9;
+    a.elem = 5;
+    for (int64_t x : vals) {
+        Kv it;
+        it.type = 5;
+        it.u = (uint64_t) x;
+        a.items.push_back(it);
+    }
+    return a;
+}
+inline Kv kv_array_str(const std::string& k, const std::vector<std::string>& vals) {
+    Kv a;
+    a.key = k;
+    a.type = 9;
+    a.elem = 8;
+    for (const std::string& s : vals) {
+        Kv it;
+        it.type = 8;
+        it.s = s;
+        a.items.push_back(it);
+    }
+    return a;
+}
+
+// Append one metadata VALUE's PAYLOAD (no type number) to `b`.  A top-level value's type number is written
+// by append_value below; an array's elements carry no type of their own - the array's single element type
+// governs all of them - so array elements are written with this too.  Arrays recurse into their elements.
+inline void append_payload(std::vector<uint8_t>& b, const Kv& k) {
+    auto put = [&](const void* p, size_t n) { b.insert(b.end(), (const uint8_t*) p, (const uint8_t*) p + n); };
+    auto put32 = [&](uint32_t v) { put(&v, 4); };
+    auto put64 = [&](uint64_t v) { put(&v, 8); };
+    auto puts = [&](const std::string& s) { put64(s.size()); put(s.data(), s.size()); };
+    switch (k.type) {
+        case 0: { uint8_t v = (uint8_t) k.u; put(&v, 1); break; }
+        case 1: { int8_t v = (int8_t) k.u; put(&v, 1); break; }
+        case 2: { uint16_t v = (uint16_t) k.u; put(&v, 2); break; }
+        case 3: { int16_t v = (int16_t) k.u; put(&v, 2); break; }
+        case 4: { uint32_t v = (uint32_t) k.u; put(&v, 4); break; }
+        case 5: { int32_t v = (int32_t) k.u; put(&v, 4); break; }
+        case 6: { float v = (float) k.f; put(&v, 4); break; }
+        case 7: { uint8_t v = k.u ? 1 : 0; put(&v, 1); break; }
+        case 8: puts(k.s); break;
+        case 10: put64(k.u); break;
+        case 11: { int64_t v = (int64_t) k.u; put(&v, 8); break; }
+        case 12: put(&k.f, 8); break;
+        case 9: {  // array: element type, true count, then each element's payload (no per-element type)
+            put32(k.elem);
+            put64(k.items.size());
+            for (const Kv& it : k.items) append_payload(b, it);
+            break;
+        }
+        default: throw std::runtime_error("fixture: unsupported metadata type");
+    }
+}
+
+// Append one top-level metadata value: its type number, then its payload.
+inline void append_value(std::vector<uint8_t>& b, const Kv& k) {
+    b.insert(b.end(), (const uint8_t*) &k.type, (const uint8_t*) &k.type + sizeof(k.type));
+    append_payload(b, k);
+}
 
 struct Tensor {
     std::string name;
@@ -113,12 +184,7 @@ inline Written write_gguf(const fs::path& path, const std::vector<Kv>& kv, const
     put64(kv.size());
     for (const auto& k : kv) {
         puts(k.key);
-        put32(k.type);
-        if (k.type == 8) puts(k.s);
-        else if (k.type == 2) { const uint16_t v = (uint16_t) k.u; put(&v, 2); }
-        else if (k.type == 5) { const int32_t v = (int32_t) k.u; put(&v, 4); }
-        else if (k.type == 6) put(&k.f, 4);
-        else throw std::runtime_error("fixture: unsupported metadata type");
+        append_value(b, k);
     }
     Written w;
     std::vector<uint64_t> bytes;
@@ -269,6 +335,144 @@ void test_split(const fs::path& dir) {
     check(!err.empty(), "the missing-shard error says so");
 }
 
+// ---- GgufSource metadata + shard accessors (PLAN-p8 item 5: the Metal readers' GGUF needs)
+
+void test_metadata_and_shards(const fs::path& dir) {
+    std::fprintf(stderr, "metadata + shards:\n");
+    const std::vector<Tensor> ts = {{"blk.0.w", {32}, 0, 3}};   // one F32 tensor so data_start > 0
+    const std::vector<Kv> kv = {
+        kv_str("general.architecture", "test"),
+        kv_i8("m.i8", -5),
+        kv_u16("m.u16", 7),
+        kv_i32("m.i32", (uint64_t) (int64_t) -123456),
+        kv_f32("m.f32", 2.5),
+        kv_bool("m.bool", true),
+        kv_u64("m.u64", 1234567890123ULL),
+        kv_i64("m.i64", -987654321),
+        kv_f64("m.f64", 3.14159265358979),
+        kv_array_i32("m.arr", {1, -2, 3}),
+        kv_array_str("m.strs", {"alpha", "beta"}),
+    };
+    const Written w = write_gguf(dir / "meta.gguf", kv, ts);
+
+    std::string err;
+    auto src = GgufSource::create(dir / "meta.gguf", err);
+    check(src != nullptr, "create succeeds");
+    if (!src) return;
+
+    // every kind round-trips through metadata() with the payload the writer put in
+    const auto& md = src->metadata();
+    check(md.count("general.architecture") == 1, "metadata lists the string key");
+    {
+        const MetaValue* v = src->meta("general.architecture");
+        check(v != nullptr && v->kind == MetaValue::STRING, "string kind");
+        check(v && v->s == "test", "string payload");
+        check(v && !v->is_num() && !v->is_array(), "a string is neither num nor array");
+    }
+    {
+        const MetaValue* v = src->meta("m.i8");
+        check(v && v->kind == MetaValue::I8 && v->is_num(), "i8 kind / is_num");
+        check(v && v->num() == -5.0, "i8 num() is sign-aware (-5)");
+    }
+    {
+        const MetaValue* v = src->meta("m.u16");
+        check(v && v->kind == MetaValue::U16 && v->as_u64() == 7 && v->num() == 7.0, "u16 payload");
+    }
+    {
+        const MetaValue* v = src->meta("m.i32");
+        check(v && v->kind == MetaValue::I32 && v->num() == -123456.0, "i32 num() is sign-aware");
+    }
+    {
+        const MetaValue* v = src->meta("m.f32");
+        check(v && v->kind == MetaValue::F32 && v->num() == 2.5, "f32 payload");
+    }
+    {
+        const MetaValue* v = src->meta("m.bool");
+        check(v && v->kind == MetaValue::BOOL && v->as_u64() == 1 && v->num() == 1.0, "bool payload");
+    }
+    {
+        const MetaValue* v = src->meta("m.u64");
+        check(v && v->kind == MetaValue::U64 && v->as_u64() == 1234567890123ULL, "u64 payload");
+    }
+    {
+        const MetaValue* v = src->meta("m.i64");
+        check(v && v->kind == MetaValue::I64 && v->num() == -987654321.0, "i64 num() is sign-aware");
+    }
+    {
+        const MetaValue* v = src->meta("m.f64");
+        check(v && v->kind == MetaValue::F64 && v->num() == 3.14159265358979, "f64 payload");
+    }
+    {
+        const MetaValue* v = src->meta("m.arr");
+        check(v && v->kind == MetaValue::ARRAY && v->is_array() && !v->is_num(), "array kind / is_array");
+        check(v && v->elem == MetaValue::I32, "array element kind");
+        check(v && v->count == 3 && v->items.size() == 3, "array true count and the sample");
+        check(v && v->items.size() == 3 && v->items[0].num() == 1.0 && v->items[1].num() == -2.0 &&
+                  v->items[2].num() == 3.0,
+              "array items, sign-aware inside");
+    }
+    {
+        const MetaValue* v = src->meta("m.strs");
+        check(v && v->kind == MetaValue::ARRAY && v->elem == MetaValue::STRING && v->count == 2, "string array");
+        check(v && v->items.size() == 2 && v->items[0].s == "alpha" && v->items[1].s == "beta", "string array items");
+    }
+    check(src->meta("no.such.key") == nullptr, "meta() misses an unknown key");
+    check(md.size() == kv.size(), "metadata() holds every written key");
+
+    // the single shard: whole mapping, data start, and consistency with the per-tensor map()
+    check(src->shard_count() == 1, "one shard");
+    check(src->shard_path(0) == (dir / "meta.gguf").string(), "shard_path(0) is the file");
+    ShardMapping sm;
+    check(src->map_shard(0, sm), "map_shard(0) succeeds");
+    check(sm.base != nullptr, "shard base is mapped");
+    check(sm.bytes == w.size && sm.file_bytes == w.size, "shard bytes / file_bytes are the file size");
+    check(sm.data_start == w.data_start, "shard data_start is the header's end");
+    const std::vector<TensorRef> refs = src->tensors();
+    check(!refs.empty(), "the fixture has a tensor");
+    if (!refs.empty()) {
+        MappedView mv;
+        check(src->map(refs[0], mv), "per-tensor map succeeds");
+        check(sm.data_start + refs[0].offset == mv.file_offset, "data_start + offset == map().file_offset");
+    }
+    // out-of-range shard index refuses and sets error()
+    check(src->shard_path(1).empty(), "shard_path(1) is empty");
+    check(!src->error().empty(), "a bad shard_path sets error()");
+    ShardMapping bad;
+    check(!src->map_shard(1, bad), "map_shard(1) refuses");
+    check(!src->error().empty(), "a bad map_shard sets error()");
+
+    // a split model: two shards, metadata from shard 0, each shard mappable
+    const Tensor a0{"blk.0.a", {64}, 0, 10}, a1{"blk.0.b", {32}, 1, 11};
+    const Tensor a2{"blk.1.a", {64}, 0, 12}, a3{"blk.1.b", {32}, 1, 13};
+    const std::vector<Kv> head = {kv_str("general.architecture", "test"), kv_u16("split.no", 0),
+                                  kv_u16("split.count", 2), kv_i32("split.tensors.count", 4)};
+    const std::vector<Kv> tail = {kv_u16("split.no", 1), kv_u16("split.count", 2),
+                                  kv_i32("split.tensors.count", 4)};
+    const Written w0 = write_gguf(dir / "split-m-00001-of-00002.gguf", head, {a0, a1});
+    write_gguf(dir / "split-m-00002-of-00002.gguf", tail, {a2, a3});
+    auto sp = GgufSource::create(dir / "split-m-00001-of-00002.gguf", err);
+    check(sp != nullptr, "split create succeeds");
+    if (!sp) return;
+    check(sp->shard_count() == 2, "two shards");
+    check(sp->shard_path(0) == (dir / "split-m-00001-of-00002.gguf").string(), "shard 0 path");
+    check(sp->shard_path(1) == (dir / "split-m-00002-of-00002.gguf").string(), "shard 1 path");
+    const MetaValue* arch = sp->meta("general.architecture");
+    check(arch != nullptr && arch->s == "test", "metadata comes from shard 0");
+    const MetaValue* sno = sp->meta("split.no");
+    check(sno != nullptr && sno->as_u64() == 0, "split.no is shard 0's (0)");
+    ShardMapping s0, s1;
+    check(sp->map_shard(0, s0), "map_shard(0) of the split");
+    check(sp->map_shard(1, s1), "map_shard(1) of the split");
+    check(s0.base != nullptr && s1.base != nullptr, "both shards map");
+    check(s0.file_bytes == w0.size, "shard 0 file_bytes");
+    check(s0.data_start + sp->tensors()[0].offset == [&] {
+              MappedView mv;
+              sp->map(sp->tensors()[0], mv);
+              return mv.file_offset;
+          }(),
+          "split shard-0 data_start + offset == map().file_offset");
+}
+
 // ---- the open() factory's sniff
 
 void test_open_sniff(const fs::path& dir) {
@@ -344,6 +548,7 @@ int main() {
         TempDir dir;
         test_single_shard(dir.path);
         test_split(dir.path);
+        test_metadata_and_shards(dir.path);
         test_open_sniff(dir.path);
         test_files_identity(dir.path);
     } catch (const std::exception& e) {

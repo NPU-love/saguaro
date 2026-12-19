@@ -6,7 +6,10 @@
 //   token_chain <shard-1.gguf> [--ntok N] [--ctx P] [--reps R] [--skip-qsa] [--only CLASS]
 //
 // Left out: the PLE path (one table row and two small projections at one layer) and the MTP draft.
-#include "gguf_lite.h"
+#include "engine/model_file.hpp"
+
+using strata::metal_engine::ModelFile;
+using strata::metal_engine::ModelTensor;   // PLAN-p8 item 5: the engine model container (was gguf::File / gguf::Tensor)
 #include "mtl_rt.h"
 #include "ref_quant.h"
 
@@ -81,7 +84,7 @@ int main(int argc, char** argv) {
         else if (a == "--only") only = argv[++i];
         else if (a == "--skip") skip = argv[++i];
     }
-    gguf::File f;
+    ModelFile f;
     std::string err;
     if (!f.open(argv[1], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
     mtl::Context cx;
@@ -96,8 +99,8 @@ int main(int argc, char** argv) {
         std::printf("file touched in %.1f s\n", mtl::now_s() - t0);
     }
     mtl::Buffer W = cx.wrap(f.map, f.map_bytes);
-    auto T = [&](const std::string& name) -> const gguf::Tensor& {
-        const gguf::Tensor* t = f.find(name);
+    auto T = [&](const std::string& name) -> const ModelTensor& {
+        const ModelTensor* t = f.find(name);
         if (!t) { std::fprintf(stderr, "missing tensor %s\n", name.c_str()); std::exit(2); }
         return *t;
     };
@@ -205,7 +208,7 @@ int main(int argc, char** argv) {
         pending.clear();
     };
     // ---- GEMV by tensor, with a tile from the measured table
-    auto gemv2 = [&](const gguf::Tensor& t, const Act& x, const mtl::Buffer& y, size_t y_stride, const std::string& c,
+    auto gemv2 = [&](const ModelTensor& t, const Act& x, const mtl::Buffer& y, size_t y_stride, const std::string& c,
                      int ty_override = -1) {
         const int n_in = (int)t.shape[0], n_out = t.shape.size() > 1 ? (int)t.shape[1] : 1;
         const int ty = ty_override >= 0 ? ty_override : t.type;
@@ -259,7 +262,7 @@ int main(int argc, char** argv) {
     if (hc_mode == "q8" || hc_mode == "q8_3") {
         size_t tot = 0;
         for (const auto& kv : f.tensors) {
-            const gguf::Tensor& t = kv.second;
+            const ModelTensor& t = kv.second;
             if (t.type != ref::BF16 || t.name.find("hc_") == std::string::npos || t.name.find("_norm") != std::string::npos) continue;
             uint64_t ne = 1;
             for (uint64_t d : t.shape) ne *= d;
@@ -270,7 +273,7 @@ int main(int argc, char** argv) {
         const double t0 = mtl::now_s();
         std::vector<float> tmp;
         for (const auto& kv : q8off) {
-            const gguf::Tensor& t = *f.find(kv.first);
+            const ModelTensor& t = *f.find(kv.first);
             uint64_t ne = 1;
             for (uint64_t d : t.shape) ne *= d;
             tmp.resize(ne);
@@ -283,10 +286,10 @@ int main(int argc, char** argv) {
     auto gr_read = [&](const std::string& pre, bool apply, const Act& out, bool final_) {
         if (hc_mode != "3" && hc_mode != "q8_3") {
             const bool q8 = hc_mode == "q8";
-            const gguf::Tensor& tn = T(pre + "_norm.weight");
-            const gguf::Tensor& tdn = T(pre + "_down.weight");
-            const gguf::Tensor& tup = T(pre + "_up.weight");
-            const gguf::Tensor& tin = final_ ? tdn : T(pre + "_inject.weight");
+            const ModelTensor& tn = T(pre + "_norm.weight");
+            const ModelTensor& tdn = T(pre + "_down.weight");
+            const ModelTensor& tup = T(pre + "_up.weight");
+            const ModelTensor& tin = final_ ? tdn : T(pre + "_inject.weight");
             const int tt = std::min(ntok, 3);
             const std::string dn = std::string("gr_down3_") + (q8 ? "8_" : "30_") + std::to_string(tt) + "_2";
             const std::string up = std::string("gr_up3_") + (q8 ? "8" : "30");
@@ -318,10 +321,10 @@ int main(int argc, char** argv) {
             push(u, "hc", q8 ? tup.bytes * 34.0 / 64.0 : (double)tup.bytes);
             return;
         }
-        const gguf::Tensor& tn = T(pre + "_norm.weight");
-        const gguf::Tensor& tdn = T(pre + "_down.weight");
-        const gguf::Tensor& tup = T(pre + "_up.weight");
-        const gguf::Tensor& tin = final_ ? tdn : T(pre + "_inject.weight");
+        const ModelTensor& tn = T(pre + "_norm.weight");
+        const ModelTensor& tdn = T(pre + "_down.weight");
+        const ModelTensor& tup = T(pre + "_up.weight");
+        const ModelTensor& tin = final_ ? tdn : T(pre + "_inject.weight");
         GrArgs a{N, HC, LR, (uint32_t)ntok, apply ? 1u : 0u, 1e-6f};
         const bool q83 = hc_mode == "q8_3";
         const mtl::Buffer& WB = q83 ? Q8 : W;
@@ -369,7 +372,7 @@ int main(int argc, char** argv) {
             const bool fin = nx == "output_hc";
             for (const std::string& part : fin ? std::vector<std::string>{"_down", "_up"}
                                                : std::vector<std::string>{"_down", "_inject", "_up"}) {
-                const gguf::Tensor& tt = T(nx + part + ".weight");
+                const ModelTensor& tt = T(nx + part + ".weight");
                 if (q83) {
                     uint64_t ne = 1;
                     for (uint64_t dd : tt.shape) ne *= dd;
@@ -404,7 +407,7 @@ int main(int argc, char** argv) {
             nb = true;
             if (albe) {
                 // ssm_alpha + ssm_beta in one dispatch (gemv_cat; bitwise the two GEMVs)
-                const gguf::Tensor &ta = T(b + "ssm_alpha.weight"), &tb = T(b + "ssm_beta.weight");
+                const ModelTensor &ta = T(b + "ssm_alpha.weight"), &tb = T(b + "ssm_beta.weight");
                 const std::string fn = "gemvc_" + std::to_string(ta.type) + "_32_1_4";
                 mtl::Dispatch d;
                 d.p = Pn(lib, fn, fn + "#" + std::to_string(ntok), mtl::Constants().i(0, ntok));
@@ -501,7 +504,7 @@ int main(int argc, char** argv) {
         const bool pair = fuse && std::getenv("CHAIN_PAIR");   // measured slower (+0.11 ms): opt-in
         if (pair) {
             // the shared expert's gate + up + SwiGLU in one dispatch, h raw into XH's raw plane
-            const gguf::Tensor &tgs = T(b + "ffn_gate_shexp.weight"), &tus = T(b + "ffn_up_shexp.weight");
+            const ModelTensor &tgs = T(b + "ffn_gate_shexp.weight"), &tus = T(b + "ffn_up_shexp.weight");
             const std::string fn = "gemv_pair_" + std::to_string(tgs.type) + "_" + std::to_string(tus.type);
             mtl::Dispatch d;
             d.p = Pn(lib, fn, fn + "#" + std::to_string(ntok), mtl::Constants().i(0, ntok));
@@ -523,7 +526,7 @@ int main(int argc, char** argv) {
         gemv2(T(b + "ffn_gate_inp_shexp.weight"), XF, sg, 1, "shared");
         {
             MoeArgs a{};
-            const gguf::Tensor &tg_ = T(b + "ffn_gate_exps.weight"), &tu = T(b + "ffn_up_exps.weight"),
+            const ModelTensor &tg_ = T(b + "ffn_gate_exps.weight"), &tu = T(b + "ffn_up_exps.weight"),
                                &td = T(b + "ffn_down_exps.weight");
             a.gate_off = tg_.offset;
             a.up_off = tu.offset;
@@ -546,7 +549,7 @@ int main(int argc, char** argv) {
             a.gx_dn = N / (ds_ * (32 / dl) * dr);
             if (routef) {
                 // the router GEMV + moe_route in one dispatch (router_route; bitwise), concurrent with the shared GEMVs
-                const gguf::Tensor& tr = T(b + "ffn_gate_inp.weight");
+                const ModelTensor& tr = T(b + "ffn_gate_inp.weight");
                 mtl::Dispatch r;
                 r.p = Pn(lib, "router_route_30", "router_route#" + std::to_string(ntok), mtl::Constants().i(0, ntok));
                 GemvArgs ga{(uint32_t)N, 512, (uint32_t)ntok, (uint32_t)ref::row_bytes(tr.type, N), (uint32_t)N, 512};
@@ -590,7 +593,7 @@ int main(int argc, char** argv) {
             push(g, "experts", 10.0 * ntok * 2 * a.gu_stride);
             nb = true;
             {
-                const gguf::Tensor& tds = T(b + "ffn_down_shexp.weight");
+                const ModelTensor& tds = T(b + "ffn_down_shexp.weight");
                 // with --fuse h is raw: a Q2_0 down reads it through the raw-activation decoder (type 142)
                 gemv2(tds, XH, ysh, N, "shared", pair && tds.type == ref::Q2_0 ? 142 : -1);
             }

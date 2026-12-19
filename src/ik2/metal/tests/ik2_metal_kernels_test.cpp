@@ -290,7 +290,7 @@ void engine(mtl::Context& ctx) {
     ik2_synth::write_model(path, err);
     if (!err.empty()) { std::printf("FAIL synth: %s\n", err.c_str()); ++g_fail; return; }
     auto run = [&](bool gpu, int n_prompt, int chunk = 1) {
-        gguf::File f;
+        metal::ModelFile f;
         metal::Ik2Config c;
         if (!f.open(path, err) || !metal::parse_config(f, c, err)) { std::printf("FAIL open: %s\n", err.c_str()); ++g_fail; return metal::Engine::Out{}; }
         metal::CpuOps co;

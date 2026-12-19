@@ -111,7 +111,7 @@ bool Window::pc_chunk(const int64_t* tokens, int nT, int64_t pos0, std::string& 
     strata::core::SessionState& ss = *s_->ss;
     const double th0 = now_ms();
     // ---- the rows: the embedding into every stream; the PLE table rows
-    const gguf::Tensor& te = T("token_embd.weight");
+    const ModelTensor& te = T("token_embd.weight");
     const size_t rb = ref::row_bytes(te.type, N);
     mrope_sync(pos0, nT);
     for (int t = 0; t < nT; ++t) {
@@ -157,7 +157,7 @@ bool Window::pc_chunk(const int64_t* tokens, int nT, int64_t pos0, std::string& 
         PcGemmArgs g{M, Nn, K, 0};
         D(P_(b.lib, fn), {mtl::Arg::B(A), mtl::Arg::B(B), mtl::Arg::B(Y), mtl::Arg::V(g)}, (Nn + tn - 1) / tn, (M + tm - 1) / tm, 128);
     };
-    auto dq = [&](const gguf::Tensor& t, const mtl::Buffer& out, size_t out_off = 0, uint32_t perm = 0) {
+    auto dq = [&](const ModelTensor& t, const mtl::Buffer& out, size_t out_off = 0, uint32_t perm = 0) {
         const int n_in = (int) t.shape[0], n_out = t.shape.size() > 1 ? (int) t.shape[1] : 1;
         PcDqArgs a{(uint32_t) n_in, (uint32_t) n_out, (uint32_t) ref::row_bytes(t.type, n_in), perm};
         D(P_(b.lib, "dq_f16_" + std::to_string(t.type)), {mtl::Arg::B(W_, t.offset), mtl::Arg::B(out, out_off), mtl::Arg::V(a)},
@@ -169,7 +169,7 @@ bool Window::pc_chunk(const int64_t* tokens, int nT, int64_t pos0, std::string& 
     };
     int cur_inj = 0;
     auto hc_read = [&](const std::string& pre, bool apply) {
-        const gguf::Tensor &tn = T(pre + "_norm.weight"), &tdn = T(pre + "_down.weight"), &tin = T(pre + "_inject.weight"),
+        const ModelTensor &tn = T(pre + "_norm.weight"), &tdn = T(pre + "_down.weight"), &tin = T(pre + "_inject.weight"),
                            &tup = T(pre + "_up.weight");
         dq(tdn, b.WD);
         dq(tin, b.WD, (size_t) 2 * LR * HC * N);
@@ -270,7 +270,7 @@ bool Window::pc_chunk(const int64_t* tokens, int nT, int64_t pos0, std::string& 
         }
         // ---- MoE
         hc_read(bl + "hc_ffn", true);
-        const gguf::Tensor &eg = T(bl + "ffn_gate_exps.weight"), &eu = T(bl + "ffn_up_exps.weight"), &ed = T(bl + "ffn_down_exps.weight");
+        const ModelTensor &eg = T(bl + "ffn_gate_exps.weight"), &eu = T(bl + "ffn_up_exps.weight"), &ed = T(bl + "ffn_down_exps.weight");
         dq(T(bl + "ffn_gate_inp.weight"), b.Wr);
         dq(T(bl + "ffn_gate_inp_shexp.weight"), b.Wsg);
         dq(T(bl + "ffn_gate_shexp.weight"), b.Wshg);

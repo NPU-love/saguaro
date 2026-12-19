@@ -18,7 +18,10 @@
 // HC read and the LM head on the LAST row only (the decode kernels: gr_norm / gr_down / gr_up, GEMV, argmax).
 // Left out: the PLE path and the MTP draft.
 #include "coop_probe.h"
-#include "gguf_lite.h"
+#include "engine/model_file.hpp"
+
+using strata::metal_engine::ModelFile;
+using strata::metal_engine::ModelTensor;   // PLAN-p8 item 5: the engine model container (was gguf::File / gguf::Tensor)
 #include "mtl_rt.h"
 #include "ref_quant.h"
 
@@ -75,7 +78,7 @@ int main(int argc, char** argv) {
         else if (a == "--skip") skip = argv[++i];
     }
     const int PMAX = *std::max_element(prompts.begin(), prompts.end());
-    gguf::File f;
+    ModelFile f;
     std::string err;
     if (!f.open(argv[1], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
     mtl::Context cx;
@@ -89,8 +92,8 @@ int main(int argc, char** argv) {
         std::printf("file touched in %.1f s\n", mtl::now_s() - t0);
     }
     mtl::Buffer W = cx.wrap(f.map, f.map_bytes);
-    auto T_ = [&](const std::string& name) -> const gguf::Tensor& {
-        const gguf::Tensor* t = f.find(name);
+    auto T_ = [&](const std::string& name) -> const ModelTensor& {
+        const ModelTensor* t = f.find(name);
         if (!t) { std::fprintf(stderr, "missing tensor %s\n", name.c_str()); std::exit(2); }
         return *t;
     };
@@ -194,7 +197,7 @@ int main(int argc, char** argv) {
     // embeddings of random token ids (the real rows)
     std::vector<float> E(MT * N);
     {
-        const gguf::Tensor& te = T_("token_embd.weight");
+        const ModelTensor& te = T_("token_embd.weight");
         const size_t rb = ref::row_bytes(te.type, N);
         ref::Rng r(17);
         for (size_t t = 0; t < MT; ++t) {
@@ -234,7 +237,7 @@ int main(int argc, char** argv) {
         D(P(lib, fn), {mtl::Arg::B(A), mtl::Arg::B(B), mtl::Arg::B(Y), mtl::Arg::V(g)}, (Nn + tn - 1) / tn, (M + tm - 1) / tm,
           128, c);
     };
-    auto dq = [&](const gguf::Tensor& t, const mtl::Buffer& out, size_t out_off = 0, uint32_t perm = 0) {
+    auto dq = [&](const ModelTensor& t, const mtl::Buffer& out, size_t out_off = 0, uint32_t perm = 0) {
         const int n_in = (int)t.shape[0], n_out = t.shape.size() > 1 ? (int)t.shape[1] : 1;
         DqArgs a{(uint32_t)n_in, (uint32_t)n_out, (uint32_t)ref::row_bytes(t.type, n_in), perm};
         D(P(lib, "dq_f16_" + std::to_string(t.type)), {mtl::Arg::B(W, t.offset), mtl::Arg::B(out, out_off), mtl::Arg::V(a)},
@@ -247,7 +250,7 @@ int main(int argc, char** argv) {
     int cur_inj = 0;
     // the HC read of T rows: mixed (fp32) and mixh (fp16)
     auto hc_read = [&](const std::string& pre, bool apply, int T) {
-        const gguf::Tensor &tn = T_(pre + "_norm.weight"), &tdn = T_(pre + "_down.weight"), &tin = T_(pre + "_inject.weight"),
+        const ModelTensor &tn = T_(pre + "_norm.weight"), &tdn = T_(pre + "_down.weight"), &tin = T_(pre + "_inject.weight"),
                            &tup = T_(pre + "_up.weight");
         dq(tdn, WD);
         dq(tin, WD, (size_t)2 * LR * HC * N);
@@ -288,7 +291,7 @@ int main(int argc, char** argv) {
             const std::string b = "blk." + std::to_string(l) + ".";
             hc_read(b + "hc_attn", l > 0, T);
             if (l % 4 != 3) {
-                const gguf::Tensor &tq = T_(b + "attn_qkv.weight"), &tz = T_(b + "attn_gate.weight"),
+                const ModelTensor &tq = T_(b + "attn_qkv.weight"), &tz = T_(b + "attn_gate.weight"),
                                    &ta = T_(b + "ssm_alpha.weight"), &tb = T_(b + "ssm_beta.weight"), &to = T_(b + "ssm_out.weight");
                 dq(tq, Wqkv);
                 dq(tz, Wz);
@@ -331,7 +334,7 @@ int main(int argc, char** argv) {
                 gemm(ygh, Wout, bo, T, N, 6144, "gdn proj");
                 ++gi;
             } else {
-                const gguf::Tensor &tq = T_(b + "attn_q.weight"), &tk = T_(b + "attn_k.weight"), &tv = T_(b + "attn_v.weight"),
+                const ModelTensor &tq = T_(b + "attn_q.weight"), &tk = T_(b + "attn_k.weight"), &tv = T_(b + "attn_v.weight"),
                                    &tiq = T_(b + "indexer.q_proj.weight"), &tik = T_(b + "indexer.k_proj.weight"),
                                    &to = T_(b + "attn_output.weight");
                 dq(tq, Wq);
@@ -398,7 +401,7 @@ int main(int argc, char** argv) {
         moe:
             // ---- MoE
             hc_read(b + "hc_ffn", true, T);
-            const gguf::Tensor &tr = T_(b + "ffn_gate_inp.weight"), &tsg = T_(b + "ffn_gate_inp_shexp.weight"),
+            const ModelTensor &tr = T_(b + "ffn_gate_inp.weight"), &tsg = T_(b + "ffn_gate_inp_shexp.weight"),
                                &tg_ = T_(b + "ffn_gate_shexp.weight"), &tu_ = T_(b + "ffn_up_shexp.weight"),
                                &td_ = T_(b + "ffn_down_shexp.weight"), &eg = T_(b + "ffn_gate_exps.weight"),
                                &eu = T_(b + "ffn_up_exps.weight"), &ed = T_(b + "ffn_down_exps.weight");
@@ -466,7 +469,7 @@ int main(int argc, char** argv) {
         if (head) {
             // the final read of the last row (decode kernels, 1 token) and the LM head
             const size_t lr = (size_t)T - 1;
-            const gguf::Tensor &tn = T_("output_hc_norm.weight"), &tdn = T_("output_hc_down.weight"), &tup = T_("output_hc_up.weight");
+            const ModelTensor &tn = T_("output_hc_norm.weight"), &tdn = T_("output_hc_down.weight"), &tup = T_("output_hc_up.weight");
             GrArgs a{N, HC, LR, 1, 1, 1e-6f};
             D(P(lib, "gr_norm"), {mtl::Arg::B(R, lr * HC * N * 4), mtl::Arg::B(bo, lr * N * 4), mtl::Arg::B(inj[cur_inj], lr * HC * 4),
                                   mtl::Arg::B(W, tn.offset), mtl::Arg::B(xn1), mtl::Arg::V(a)}, HC, 1, 256, "head");
@@ -475,7 +478,7 @@ int main(int argc, char** argv) {
                mtl::Arg::V(a)}, LR + HC, 1, 256, "head");
             D(P(lib, "gr_up", mtl::Constants().i(1, 1), "gr_up#1"),
               {mtl::Arg::B(W, tup.offset), mtl::Arg::B(lo1), mtl::Arg::B(xn1), mtl::Arg::B(X1), mtl::Arg::V(a)}, N / 16, 1, 256, "head");
-            const gguf::Tensor& to = T_("output.weight");
+            const ModelTensor& to = T_("output.weight");
             GemvArgs ga{N, NV, 1, (uint32_t)ref::row_bytes(to.type, N), N, NV};
             const std::string fn = "gemv_" + std::to_string(to.type) + "_16_1_4_1";
             const int xk = to.type == ref::Q4_K || to.type == ref::Q5_K ? 2 : (to.type == ref::Q6_K || to.type == ref::Q3_K) ? 3 : 0;

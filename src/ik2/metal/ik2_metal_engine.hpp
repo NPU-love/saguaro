@@ -11,7 +11,7 @@
 // (tests/ik2_metal_engine_test.cpp, a synthetic GGUF: the whole pipeline end to end).
 #pragma once
 
-#include "gguf_ik2.hpp"
+#include "model_file.hpp"
 #include "ik2_metal_ref.hpp"
 
 #include <cmath>
@@ -39,14 +39,14 @@ struct Ik2Config {
 };
 
 // master (inkling2_loop) keys under both layouts, as ik2_main.cu:11500 reads them
-inline bool parse_config(const gguf::File& f, Ik2Config& c, std::string& err) {
-    const gguf::Value* arch = f.get("general.architecture");
+inline bool parse_config(const ModelFile& f, Ik2Config& c, std::string& err) {
+    const ModelValue* arch = f.get("general.architecture");
     const bool ml = arch && arch->str == "inkling2_loop";
     if (!arch) { err = "no general.architecture"; return false; }
     if (!ml && arch->str != "inkling2") { err = "architecture is not inkling2 / inkling2_loop: " + arch->str; return false; }
     const std::string a = ml ? "inkling2_loop." : "inkling2.";
     auto key = [&](const char* k1, const char* k2 = nullptr) -> double {
-        const gguf::Value* v = f.get(a + k1);
+        const ModelValue* v = f.get(a + k1);
         if (!v && k2) v = f.get(a + k2);
         return v ? (v->is_array() ? (v->items.empty() ? 0.0 : v->items[0].num) : v->num) : 0.0 / 0.0;
     };
@@ -84,7 +84,7 @@ inline bool parse_config(const gguf::File& f, Ik2Config& c, std::string& err) {
         v = key("loop.core_end", "loop.end");     if (!req(v, "loop.core_end")) return false; c.core1 = (int) v;
         v = key("loop.gate_rank");                if (!req(v, "loop.gate_rank")) return false; c.rank = (int) v;
         if (ml) {
-            const gguf::Value* var = f.get(a + "loop.varying");
+            const ModelValue* var = f.get(a + "loop.varying");
             if (var && var->num != 0) { err = "the looped core varies from pass to pass: not read"; return false; }
             c.n_visit += (c.n_pass - 1) * (c.core1 - c.core0);
         }
@@ -96,7 +96,7 @@ inline bool parse_config(const gguf::File& f, Ik2Config& c, std::string& err) {
     const int n_core = c.core1 - c.core0;
     c.n_layer = c.n_visit - (c.n_pass - 1) * n_core;
     {   // the sliding pattern: master writes a layer's, PR #32187 a visit's
-        const gguf::Value* sp = f.get(a + "attention.sliding_window_pattern");
+        const ModelValue* sp = f.get(a + "attention.sliding_window_pattern");
         if (!sp || !sp->is_array()) { err = "no sliding_window_pattern array"; return false; }
         const bool by_layer = ml && (int) sp->items.size() == c.n_layer;
         if (!by_layer && (int) sp->items.size() != c.n_visit) { err = "sliding_window_pattern length"; return false; }
@@ -411,7 +411,7 @@ constexpr int kRecSets = 4; // recorded forwards kept: trim_to() goes back into 
 class Engine {
 public:
     // ctx: the --max-context (full layers' cache rows); chunk: the most tokens one forward() takes (a prompt pass)
-    bool load(gguf::File& f, const Ik2Config& c, int ctx, Ops& ops, std::string& err, int chunk = 1);
+    bool load(ModelFile& f, const Ik2Config& c, int ctx, Ops& ops, std::string& err, int chunk = 1);
     // T tokens at positions pos() .. pos() + T - 1 through every visit (T <= chunk); the state moves on by T.
     // rec (T <= kWin): a verify window - the convs' inputs kept for rollback() and the final hidden of every row
     void forward(const int* ids, int T, bool rec = false);
@@ -515,34 +515,34 @@ inline Buf put_f16(Ops& ops, const std::vector<float>& v) {
 }
 
 // a whole F32 tensor from the mapping (a small weight, host vector)
-inline std::vector<float> host_f32(const gguf::File& f, const std::string& name, size_t n, std::string& err,
+inline std::vector<float> host_f32(const ModelFile& f, const std::string& name, size_t n, std::string& err,
                                    bool opt = false) {
-    const gguf::Tensor* ti = f.info(name);
+    const ModelTensor* ti = f.info(name);
     if (!ti) {
         if (opt) return {};
         err = "no tensor " + name;
         return {};
     }
-    if ((ti->type != gguf::kF32 && ti->type != gguf::kF16 && ti->type != gguf::kBF16) || ti->elements() != n) {
+    if ((ti->type != kF32 && ti->type != kF16 && ti->type != kBF16) || ti->elements() != n) {
         err = "tensor " + name + ": not " + std::to_string(n) + " F32 / F16 / BF16";
         return {};
     }
     std::vector<float> v(n);
     const uint8_t* d = f.data_of(*ti);
-    if (ti->type == gguf::kF32) std::memcpy(v.data(), d, n * 4);
+    if (ti->type == kF32) std::memcpy(v.data(), d, n * 4);
     else
         for (size_t i = 0; i < n; ++i) {   // (the sinks and the dynamic conv taps are BF16 in unsloth's files)
             uint16_t h;
             std::memcpy(&h, d + 2 * i, 2);
-            v[i] = ti->type == gguf::kF16 ? mref::h2f(h) : mref::bits_to_float((uint32_t) h << 16);
+            v[i] = ti->type == kF16 ? mref::h2f(h) : mref::bits_to_float((uint32_t) h << 16);
         }
     return v;
 }
 
 // block-quantized tensor bytes in the mapping
-inline const uint8_t* map_tensor(const gguf::File& f, const std::string& name, int& type, std::string& err,
+inline const uint8_t* map_tensor(const ModelFile& f, const std::string& name, int& type, std::string& err,
                                  bool opt = false) {
-    const gguf::Tensor* ti = f.info(name);
+    const ModelTensor* ti = f.info(name);
     if (!ti) {
         if (opt) return nullptr;
         err = "no tensor " + name;
@@ -552,7 +552,7 @@ inline const uint8_t* map_tensor(const gguf::File& f, const std::string& name, i
     return f.data_of(*ti);
 }
 
-inline bool Engine::load(gguf::File& f, const Ik2Config& c, int ctx, Ops& ops, std::string& err, int chunk) {
+inline bool Engine::load(ModelFile& f, const Ik2Config& c, int ctx, Ops& ops, std::string& err, int chunk) {
     c_ = c, ops_ = &ops, ctx_ = ctx, chunk_ = std::max(1, chunk), pos_ = 0;
     const size_t C = (size_t) c.C, HD = (size_t) c.H * c.D, KD = (size_t) c.KV * c.D, HR = (size_t) c.H * c.d_rel;
     HD_ = (int) HD;
@@ -574,7 +574,7 @@ inline bool Engine::load(gguf::File& f, const Ik2Config& c, int ctx, Ops& ops, s
     outw_ = map_tensor(f, "output.weight", tyoutw_, err);
     if (!outw_) return false;
     {
-        const gguf::Tensor* ti = f.info("output.weight");
+        const ModelTensor* ti = f.info("output.weight");
         c_.n_rows = (int) (ti->elements() / C);
         // (the head computes the real rows only: the padding rows past the unpadded vocab are never a token)
         if (c_.n_vocab > 0 && c_.n_vocab < c_.n_rows) c_.n_rows = c_.n_vocab;
@@ -592,7 +592,7 @@ inline bool Engine::load(gguf::File& f, const Ik2Config& c, int ctx, Ops& ops, s
     out_res_score_ = put_f32(ops, f32("output_res_query.weight", C));
     if (!err.empty()) return false;
     const int n_core = c.core1 - c.core0;
-    const gguf::Value* arch = f.get("general.architecture");
+    const ModelValue* arch = f.get("general.architecture");
     const bool ml = arch && arch->str == "inkling2_loop";
     std::vector<float> lp_all, lp_q, lp_kv;   // (PR #32187's layout: the core's message queries, [2 n_core][C] each)
     if (c.n_pass > 1 && !ml) {
@@ -619,7 +619,7 @@ inline bool Engine::load(gguf::File& f, const Ik2Config& c, int ctx, Ops& ops, s
         Ly.rel_proj = put_f32(ops, f32(b + "attn_rel_bias.weight", (size_t) ext * c.d_rel));
         Ly.ffn_res_score = put_f32(ops, f32(b + "ffn_res_query.weight", C));
         if (l > 0) {
-            const gguf::Tensor* ti = f.info(b + "attn_res_query.weight");
+            const ModelTensor* ti = f.info(b + "attn_res_query.weight");
             if (!ti) { err = "no " + b + "attn_res_query.weight"; return false; }
             Ly.n_res_q = (int) (ti->elements() / C);
             if (Ly.n_res_q < 1 || Ly.n_res_q > 3) { err = "attn_res_query rows"; return false; }
@@ -651,7 +651,7 @@ inline bool Engine::load(gguf::File& f, const Ik2Config& c, int ctx, Ops& ops, s
         if (!err.empty()) return false;
         // the experts: gate_up [E][2F][C] (gate's rows first) and down [E][C][F], per-expert .scale
         {
-            const gguf::Tensor* ti = f.info(b + "ffn_gate_up_exps.weight");
+            const ModelTensor* ti = f.info(b + "ffn_gate_up_exps.weight");
             if (!ti) { err = "no " + b + "ffn_gate_up_exps.weight"; return false; }
             if (ti->elements() != (uint64_t) c.E * 2 * c.F * C) { err = b + "ffn_gate_up_exps: shape"; return false; }
             Ly.tygu = ti->type;
@@ -661,10 +661,10 @@ inline bool Engine::load(gguf::File& f, const Ik2Config& c, int ctx, Ops& ops, s
             if (Ly.gu_rb == 0) { err = b + "ffn_gate_up_exps: type not decoded"; return false; }
             std::vector<float> gs = f32(b + "ffn_gate_up_exps.scale", (size_t) c.E, true);
             if (!err.empty()) return false;
-            if (gs.empty() && Ly.tygu == gguf::kNVFP4) { err = b + "ffn_gate_up_exps: NVFP4 without .scale"; return false; }
+            if (gs.empty() && Ly.tygu == kNVFP4) { err = b + "ffn_gate_up_exps: NVFP4 without .scale"; return false; }
             if (gs.empty()) gs.assign((size_t) c.E, 1.0f);
             Ly.gu_scale = put_f32(ops, gs);
-            const gguf::Tensor* td = f.info(b + "ffn_down_exps.weight");
+            const ModelTensor* td = f.info(b + "ffn_down_exps.weight");
             if (!td) { err = "no " + b + "ffn_down_exps.weight"; return false; }
             if (td->elements() != (uint64_t) c.E * C * c.F) { err = b + "ffn_down_exps: shape"; return false; }
             Ly.tydn = td->type;
@@ -673,7 +673,7 @@ inline bool Engine::load(gguf::File& f, const Ik2Config& c, int ctx, Ops& ops, s
             if (mref::row_bytes(Ly.tydn, (int) c.F) == 0) { err = b + "ffn_down_exps: type not decoded"; return false; }
             std::vector<float> ds = f32(b + "ffn_down_exps.scale", (size_t) c.E, true);
             if (!err.empty()) return false;
-            if (ds.empty() && Ly.tydn == gguf::kNVFP4) { err = b + "ffn_down_exps: NVFP4 without .scale"; return false; }
+            if (ds.empty() && Ly.tydn == kNVFP4) { err = b + "ffn_down_exps: NVFP4 without .scale"; return false; }
             if (ds.empty()) ds.assign((size_t) c.E, 1.0f);
             Ly.dn_scale = put_f32(ops, ds);
         }

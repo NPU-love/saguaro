@@ -605,6 +605,7 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_binding_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_binding_test PRIVATE maya_warnings)
   add_test(NAME mem_binding_test COMMAND mem_binding_test)
+
   # p8-artifact-source: the artifact::Source interface + GgufSource (the engine's multi-shard GGUF reader
   # wrapped, not rewritten) + the open() sniff + files_identity, on tiny synthetic GGUF fixtures
   # (runtime/artifact/tests/source_test.cpp; no GPU, no CUDA, no engine, no model files)
@@ -645,6 +646,26 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(sample_accept_test PRIVATE engines/qfn/include)
   target_link_libraries(sample_accept_test PRIVATE maya_sample)
   add_test(NAME sample_accept_test COMMAND sample_accept_test)
+  if(NOT WIN32)   # gguf_lite.cpp / ref_quant.cpp map with mmap (POSIX); the Windows build sets MAYA_BUILD_TESTS=OFF
+    # p8-metal-gguf-readers step 1b/1d: the QM parity proof - the Metal tree's OWN GGUF reader, kept frozen at
+    # tests/ref/gguf_lite.cpp after step 1d moved it out of engines/qfn/metal/src (it is the old parser the
+    # engine switched off, compiled here on Linux beside the REAL ref:: block geometry it uses for tensor byte
+    # counts), and the shared GgufSource over the SAME tiny synthetic GGUF, proving they list the same tensors
+    # (names, shapes, types, byte counts, file offsets) and the same metadata, and that the engine's model
+    # container (model_file.hpp) reproduces the old parser's view.  No GPU, no Metal, no model files.
+    add_executable(metal_gguf_lite_parity_test
+      tests/metal_gguf_lite_parity_test.cpp
+      tests/ref/gguf_lite.cpp
+      engines/qfn/metal/src/ref_quant.cpp)
+    target_include_directories(metal_gguf_lite_parity_test PRIVATE
+      tests/ref engines/qfn/metal/src engines/qfn/include)
+    # the ggml block-geometry headers ref_quant.cpp transcribes from: SYSTEM, so their own warnings stay out
+    # of a -Wall -Wextra (maya_warnings) build
+    target_include_directories(metal_gguf_lite_parity_test SYSTEM PRIVATE engines/qfn/third_party/ggml)
+    target_link_libraries(metal_gguf_lite_parity_test PRIVATE saguaro_artifact maya_warnings m)
+    add_test(NAME metal_gguf_lite_parity_test COMMAND metal_gguf_lite_parity_test)
+    set_tests_properties(metal_gguf_lite_parity_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  endif()
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)
@@ -866,9 +887,25 @@ if(MAYA_BUILD_TESTS)
   # (src/ik2/metal/gguf_ik2.hpp + tests/gguf_synth.hpp; no GPU)
   add_executable(ik2_gguf_ik2_test tests/ik2_gguf_ik2_test.cpp)
   add_test(NAME ik2_gguf_ik2_test COMMAND ik2_gguf_ik2_test)
+  # p8-metal-gguf-readers step 2a: the IK2 parity proof - the Metal engine's OWN GGUF reader (gguf_ik2.hpp,
+  # header-only plain C++, frozen at tests/ref/ in step 2c) against the shared GgufSource over the SAME tiny
+  # synthetic GGUF: the same tensors (names, shapes, types, data-relative offsets, byte counts, payload bytes)
+  # and the same metadata - every kind gguf_ik2's rd_val reads (value types 0..9: the small ints, u32, f32,
+  # bool, string, and arrays of both), which is the superset GgufSource adds (u64 / i64 / f64) disclosed in the
+  # REPORT.  gguf_ik2 maps with mmap (POSIX), so NOT WIN32.  No GPU, no Metal, no model files.
+  if(NOT WIN32)
+    add_executable(ik2_gguf_parity_test tests/ik2_gguf_parity_test.cpp)
+    target_link_libraries(ik2_gguf_parity_test PRIVATE saguaro_artifact maya_warnings m)
+    add_test(NAME ik2_gguf_parity_test COMMAND ik2_gguf_parity_test)
+    set_tests_properties(ik2_gguf_parity_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  endif()
   # the Metal engine's host end to end on the CPU ops: a synthetic inkling2_loop GGUF - sliding and full layers,
-  # the looped core, NVFP4 and Q8_0 experts - loaded, prompted and decoded (src/ik2/metal/ik2_metal_engine.hpp; no GPU)
+  # the looped core, NVFP4 and Q8_0 experts - loaded, prompted and decoded (src/ik2/metal/ik2_metal_engine.hpp; no GPU).
+  # p8-metal-gguf-readers step 2b: the engine reads its GGUF through the shared artifact reader now (its model
+  # container src/ik2/metal/model_file.hpp over GgufSource), so this links saguaro_artifact (its PUBLIC maya_warnings
+  # brings -Wall -Wextra); the synthetic model still writes with tests/gguf_synth.hpp's writer.
   add_executable(ik2_metal_engine_test tests/ik2_metal_engine_test.cpp)
+  target_link_libraries(ik2_metal_engine_test PRIVATE saguaro_artifact m)
   add_test(NAME ik2_metal_engine_test COMMAND ik2_metal_engine_test)
   # saguaro-hy4's HY4_EG_POPULATE: a mapping's pages walked (src/mm3/mm3_os.hpp; no GPU)
   add_executable(hy4_populate_test tests/hy4_populate_test.cpp)

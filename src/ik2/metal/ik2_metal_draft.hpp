@@ -34,13 +34,13 @@ public:
               const std::function<void(const void*, size_t, size_t)>& wrap) {
         ops_ = &ops, eng_ = &eng;
         if (!f_.open(path, err)) return false;
-        const gguf::Value* arch = f_.get("general.architecture");
+        const ModelValue* arch = f_.get("general.architecture");
         if (!arch || arch->str != "dflash" || !f_.info("dspark_hidden_out.weight")) {
             err = "the drafter GGUF is not Inkling 2's DSpark (dflash with dspark_hidden_out)";
             return false;
         }
         const Ik2Config& c = eng.config();
-        auto num = [&](const char* k) { const gguf::Value* v = f_.get(k); return v ? v->num : -1.0; };
+        auto num = [&](const char* k) { const ModelValue* v = f_.get(k); return v ? v->num : -1.0; };
         if (num("dflash.embedding_length") != c.C || num("dflash.block_count") != 3 || num("dflash.block_size") != kBlock ||
             num("dflash.attention.head_count") != H_ || num("dflash.attention.head_count_kv") != KV_ ||
             num("dflash.feed_forward_length") != F_) {
@@ -55,8 +55,8 @@ public:
         cap_ = std::min(ctx, std::max(dc ? std::atoi(dc) : ctx, 2048));
         auto vec = [&](const std::string& n, size_t len) { return put_f32(ops, host_f32(f_, n, len, err)); };
         auto mat = [&](const std::string& n) -> const uint8_t* {
-            const gguf::Tensor* t = f_.info(n);
-            if (!t || t->type != gguf::kQ8_0) { if (err.empty()) err = "drafter: " + n + " is not Q8_0"; return nullptr; }
+            const ModelTensor* t = f_.info(n);
+            if (!t || t->type != kQ8_0) { if (err.empty()) err = "drafter: " + n + " is not Q8_0"; return nullptr; }
             return f_.data_of(*t);
         };
         {   // the taps' mix of each layer and of the Markov head: softmax over a row of fuse [4][4]
@@ -93,11 +93,11 @@ public:
         rnn_b_ = vec("joint_proj.bias", 3 * R_);
         std::vector<float> mask = host_f32(f_, "mask_embd.weight", C, err), hb = host_f32(f_, "dspark_hidden_out.bias", C, err);
         if (!err.empty()) return false;
-        const gguf::Tensor* tw1 = f_.info("markov_w1.weight");
-        const gguf::Tensor* tj = f_.info("joint_proj.weight");
-        const gguf::Tensor* tho = f_.info("dspark_hidden_out.weight");
-        if (!tw1 || tw1->type != gguf::kBF16 || tw1->elements() < (uint64_t) V_ * R_ || !tj || tj->type != gguf::kBF16 ||
-            tj->elements() != (uint64_t) 3 * R_ * (2 * R_ + 2 * C_) || !tho || tho->type != gguf::kBF16 ||
+        const ModelTensor* tw1 = f_.info("markov_w1.weight");
+        const ModelTensor* tj = f_.info("joint_proj.weight");
+        const ModelTensor* tho = f_.info("dspark_hidden_out.weight");
+        if (!tw1 || tw1->type != kBF16 || tw1->elements() < (uint64_t) V_ * R_ || !tj || tj->type != kBF16 ||
+            tj->elements() != (uint64_t) 3 * R_ * (2 * R_ + 2 * C_) || !tho || tho->type != kBF16 ||
             tho->elements() != (uint64_t) C_ * R_) {
             err = "drafter: markov_w1 / joint_proj / dspark_hidden_out not BF16 of the expected shapes";
             return false;
@@ -176,8 +176,8 @@ public:
                 const int n = std::min(kMix, m - a);
                 ops.mix_rms(Buf::sub(taps, (size_t) (r0 + a) * C_ * 4), 4, tap_stride, n, C_,
                             Buf::sub(alpha_, li * 16), l.dflare, eps_, mix_);
-                ops.mv_blocks_fast(gguf::kQ8_0, Q(l.wkc), KD, C_, mix_, k_, n);
-                ops.mv_blocks_fast(gguf::kQ8_0, Q(l.wvc), KD, C_, mix_, v_, n);
+                ops.mv_blocks_fast(kQ8_0, Q(l.wkc), KD, C_, mix_, k_, n);
+                ops.mv_blocks_fast(kQ8_0, Q(l.wvc), KD, C_, mix_, v_, n);
                 ops.rms(k_, l.k_norm_ctx, n * KV_, 128, eps_, k_);
                 ops.rope_neox(k_, n, KV_, pos0 + a, theta_);
                 ops.store_f16(k_, n, KD, l.cap, pos0 + a, l.kc);
@@ -207,10 +207,10 @@ public:
             attn(l, P);
             ops.add(x_, res_, res_, TC);
             ops.rms(res_, l.post_norm, kBlock, C_, eps_, h_);
-            ops.mv_blocks_fast(gguf::kQ8_0, Q(l.wg), F_, C_, h_, g_, kBlock);
-            ops.mv_blocks_fast(gguf::kQ8_0, Q(l.wu), F_, C_, h_, u_, kBlock);
+            ops.mv_blocks_fast(kQ8_0, Q(l.wg), F_, C_, h_, g_, kBlock);
+            ops.mv_blocks_fast(kQ8_0, Q(l.wu), F_, C_, h_, u_, kBlock);
             ops.silu_mul(g_, u_, a_, (size_t) kBlock * F_);
-            ops.mv_blocks_fast(gguf::kQ8_0, Q(l.wd), C_, F_, a_, x_, kBlock);
+            ops.mv_blocks_fast(kQ8_0, Q(l.wd), C_, F_, a_, x_, kBlock);
         }
         ops.add(x_, res_, res_, TC);
         ops.rms(res_, norm_, kBlock, C_, eps_, h_);
@@ -247,19 +247,19 @@ private:
     void attn(Layer& l, int P) {
         Ops& ops = *ops_;
         const int HD = H_ * 128, KD = KV_ * 128;
-        ops.mv_blocks_fast(gguf::kQ8_0, Q(l.wq), HD, C_, h_, q_, kBlock);
-        ops.mv_blocks_fast(gguf::kQ8_0, Q(l.wk), KD, C_, h_, k_, kBlock);
-        ops.mv_blocks_fast(gguf::kQ8_0, Q(l.wv), KD, C_, h_, v_, kBlock);
+        ops.mv_blocks_fast(kQ8_0, Q(l.wq), HD, C_, h_, q_, kBlock);
+        ops.mv_blocks_fast(kQ8_0, Q(l.wk), KD, C_, h_, k_, kBlock);
+        ops.mv_blocks_fast(kQ8_0, Q(l.wv), KD, C_, h_, v_, kBlock);
         ops.rms(q_, l.q_norm, kBlock * H_, 128, eps_, q_);
         ops.rms(k_, l.k_norm, kBlock * KV_, 128, eps_, k_);
         ops.rope_neox(q_, kBlock, H_, P, theta_);
         ops.rope_neox(k_, kBlock, KV_, P, theta_);
         const int k_lo = l.local ? std::max(0, P - 1023) : std::max(0, P - l.cap);
         ops.draft_attn(q_, l.kc, l.vc, l.cap, k_lo, P, k_, v_, kBlock, H_, KV_, 1.0f / std::sqrt(128.0f), o_);
-        ops.mv_blocks_fast(gguf::kQ8_0, Q(l.wo), C_, HD, o_, x_, kBlock);
+        ops.mv_blocks_fast(kQ8_0, Q(l.wo), C_, HD, o_, x_, kBlock);
     }
 
-    gguf::File f_;
+    ModelFile f_;
     Ops* ops_ = nullptr;
     Engine* eng_ = nullptr;
     int C_ = 2304, H_ = 24, KV_ = 8, F_ = 9216, R_ = 256, V_ = 0, ld_ = 0, ctx_ = 0, cap_ = 0;

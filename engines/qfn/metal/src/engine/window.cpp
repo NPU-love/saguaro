@@ -11,7 +11,7 @@
 // First version (MAC-PLAN Phase 3 start): windows of one token (no MTP drafts yet: --mtp-max-t 1), greedy.  The PLE
 // block's projections run on the GPU; its norms, gate and conv (10240 values) on the CPU between two command buffers
 // (layer 0 | layers 1..47 + head).
-#include "gguf_lite.h"
+#include "model_file.hpp"
 #include "mtl_rt.h"
 #include "resource_path.h"
 #include "ref_quant.h"
@@ -283,8 +283,8 @@ public:
                 const std::function<bool(const float*, int64_t, int64_t, std::string&)>& on_chunk, std::string& err);
 
 private:
-    const gguf::Tensor& T(const std::string& name) const {
-        const gguf::Tensor* t = f_.find(name);
+    const ModelTensor& T(const std::string& name) const {
+        const ModelTensor* t = f_.find(name);
         if (!t) { std::fprintf(stderr, "strata metal: the model has no tensor %s\n", name.c_str()); std::exit(2); }
         return *t;
     }
@@ -322,7 +322,7 @@ private:
         ds.push_back(std::move(d));
     }
     std::map<const mtl::Pipeline*, std::string> pkey_of_;
-    void gemv(std::vector<mtl::Dispatch>& ds, const gguf::Tensor& t, const Act& x, const mtl::Buffer& y, size_t y_stride,
+    void gemv(std::vector<mtl::Dispatch>& ds, const ModelTensor& t, const Act& x, const mtl::Buffer& y, size_t y_stride,
               int ntok, size_t y_off = 0, const mtl::Buffer* wb = nullptr);
     void xprep(std::vector<mtl::Dispatch>& ds, const mtl::Buffer& x, const Act& out, int n);
     void gr_read(std::vector<mtl::Dispatch>& ds, const std::string& pre, bool apply, const Act& out, bool final_, int ntok);
@@ -347,9 +347,9 @@ private:
     void mtp_pick(std::vector<mtl::Dispatch>& ds, int j, bool embed);
     void gr_read_m(std::vector<mtl::Dispatch>& ds, const std::string& pre, mtl::Buffer& Rb, const mtl::Buffer& bo,
                    const mtl::Buffer& inj_in, const mtl::Buffer& inj_out, bool apply, const Act& out, bool final_, int ntok);
-    const gguf::Tensor& TM(const std::string& name) const {
+    const ModelTensor& TM(const std::string& name) const {
         auto it = mtt_.find(name);
-        const gguf::Tensor* x = it != mtt_.end() ? &it->second : fm_.find(name);
+        const ModelTensor* x = it != mtt_.end() ? &it->second : fm_.find(name);
         if (!x) { std::fprintf(stderr, "strata metal: the MTP model has no tensor %s\n", name.c_str()); std::exit(2); }
         return *x;
     }
@@ -386,7 +386,7 @@ private:
             if (slots_[i].get() == x) return (int) i;
         return -1;
     }
-    gguf::File f_;
+    ModelFile f_;
     std::unique_ptr<mtl::Context> cx_;
     mtl::Buffer W_;
     // a model wrapped in chunks (mtl::Context::wrap): the routed experts are bound at the layer's first expert tensor,
@@ -540,14 +540,14 @@ private:
     // MTP
     bool mtp_on_ = false;
     int lmtp_ = -1;
-    gguf::File fm_;
+    ModelFile fm_;
     mtl::Buffer Wm_, Wme_, mnorm_, mR_, memb_, men_, me2_, mhn_, mh2_, midx_, mbo_, minj_[2], mqids_, mlm_;
     std::map<std::string, size_t> mnorm_off_;
     // a GGUF's NextN block (Qwen4-35B-A3B's blk.40: the model file's own, or an MTP GGUF) as the draft layer, its
     // tensors under the drafter's names; llama.cpp's qwen4exp MTP graph: norms as stored, the hidden norm per stream
     bool mtp_nextn_ = false;
-    std::map<std::string, gguf::Tensor> mtt_;
-    bool mtp_nextn_tensors(const gguf::File& F, std::string& err);
+    std::map<std::string, ModelTensor> mtt_;
+    bool mtp_nextn_tensors(const ModelFile& F, std::string& err);
     // the draft layer's K/V and indexer state, one set per slot (kMaxSlots entries, mtp_load allocates them all): a
     // batch slot's drafts read and write their own beside the others'.  The context-sized ones (mkq_ / mvq_ / mksc_ /
     // mvsc_ / mpooled_) are lazily backed and kv_resize takes each to its own slot's capacity as its conversation
@@ -555,14 +555,14 @@ private:
     std::vector<mtl::Buffer> mkq_, mvq_, mksc_, mvsc_, mtail_, mdead_, mpooled_;
     // the draft head over a token subset (data/draft_vocab.bin, as the CUDA drafter): its rows gathered from the head
     mtl::Buffer mhead_;
-    gguf::Tensor mhead_t_;
+    ModelTensor mhead_t_;
     std::vector<int32_t> dvocab_;
     // the draft layer's BF16 matrices in Q8_0 (half the bytes a draft step reads; drafts only: the verify window
     // decides every token).  SAGUARO_METAL_MTP_Q8=0 keeps BF16.
     mtl::Buffer mq8_;
-    std::map<std::string, gguf::Tensor> mq8t_;
+    std::map<std::string, ModelTensor> mq8t_;
     const mtl::Buffer& MB(const std::string& name) const { return mq8t_.count(name) ? mq8_ : Wm_; }
-    const gguf::Tensor& TQ(const std::string& name) const {
+    const ModelTensor& TQ(const std::string& name) const {
         auto it = mq8t_.find(name);
         return it != mq8t_.end() ? it->second : TM(name);
     }
@@ -630,7 +630,7 @@ long repack_pid_running(const std::string& model_file) {
 namespace {
 // Qwen4's merged tensors as row views of the GGUF (WeightTable::add_merged_views' rules): attn_qkv_gate = qkv | gate,
 // ssm_beta_alpha = beta | alpha, hc_*_down_inject = down | inject.  A file without them is left as it is.
-bool add_merged_views(gguf::File& f, std::string& err) {
+bool add_merged_views(ModelFile& f, std::string& err) {
     struct Rule { const char* merged; const char* first; const char* second; };
     static const Rule rules[] = {{".attn_qkv_gate.weight", "attn_qkv.weight", "attn_gate.weight"},
                                  {".ssm_beta_alpha.weight", "ssm_beta.weight", "ssm_alpha.weight"},
@@ -643,17 +643,17 @@ bool add_merged_views(gguf::File& f, std::string& err) {
                 if (name.size() > std::strlen(r.merged) && name.compare(name.size() - std::strlen(r.merged), std::string::npos, r.merged) == 0)
                     found.emplace_back(name, &r);
     for (const auto& [name, rule] : found) {
-        const gguf::Tensor p = f.tensors.at(name);
+        const ModelTensor p = f.tensors.at(name);
         const std::string pre = name.substr(0, name.size() - std::strlen(rule->merged) + 1);   // "blk.N."
         const uint64_t ne1 = p.shape.size() == 2 ? p.shape[1] : 0;
         uint64_t rows0 = 0;
         if (std::strcmp(rule->first, "attn_qkv.weight") == 0) {
-            const gguf::Tensor* c = f.find(pre + "ssm_conv1d.weight");
+            const ModelTensor* c = f.find(pre + "ssm_conv1d.weight");
             rows0 = c && c->shape.size() == 2 ? c->shape[1] : 0;
         } else if (std::strcmp(rule->first, "ssm_beta.weight") == 0) {
             rows0 = ne1 % 2 == 0 ? ne1 / 2 : 0;
         } else {
-            const gguf::Tensor* u = f.find(pre + (std::strstr(rule->merged, "hc_attn_") ? "hc_attn_up.weight" : "hc_ffn_up.weight"));
+            const ModelTensor* u = f.find(pre + (std::strstr(rule->merged, "hc_attn_") ? "hc_attn_up.weight" : "hc_ffn_up.weight"));
             rows0 = u ? u->shape[0] : 0;
         }
         if (ne1 == 0 || rows0 == 0 || rows0 >= ne1 || p.bytes % ne1 != 0) {
@@ -662,7 +662,7 @@ bool add_merged_views(gguf::File& f, std::string& err) {
         }
         const uint64_t row = p.bytes / ne1;
         for (int half = 0; half < 2; ++half) {
-            gguf::Tensor v = p;
+            ModelTensor v = p;
             v.name = pre + (half ? rule->second : rule->first);
             const uint64_t r0 = half ? rows0 : 0, n = half ? ne1 - rows0 : rows0;
             v.shape = {p.shape[0], n};
@@ -733,7 +733,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
     } else {
         {   // read ahead the weights, not the n-gram table: in a Gyro file it is 28.8 GB in the middle of the one file, read by the host from
             // the SSD a few rows at a time (src/ngram/ple_reader.cpp), and must not fill the page cache
-            const gguf::Tensor* ple = f_.find("per_layer_token_embd.weight");
+            const ModelTensor* ple = f_.find("per_layer_token_embd.weight");
             if (ple == nullptr) {
                 madvise(f_.map, f_.map_bytes, MADV_WILLNEED);
             } else {
@@ -751,7 +751,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
             if (kv.first != "per_layer_token_embd.weight") span = std::max<size_t>(span, kv.second.bytes);
         for (int l = 0; l <= NL; ++l) {   // (blk.<NL>: an in-file MTP block's experts, bound as one range by the drafter)
             const std::string b = "blk." + std::to_string(l) + ".";
-            const gguf::Tensor *g = f_.find(b + "ffn_gate_exps.weight"), *u = f_.find(b + "ffn_up_exps.weight"),
+            const ModelTensor *g = f_.find(b + "ffn_gate_exps.weight"), *u = f_.find(b + "ffn_up_exps.weight"),
                                *d = f_.find(b + "ffn_down_exps.weight");
             if (!g || !u || !d) continue;
             const uint64_t lo = std::min({g->offset, u->offset, d->offset});
@@ -762,7 +762,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
         if (W_.handle == nullptr) { err = "metal window: cannot wrap " + shard1 + " as a Metal buffer"; return false; }
     }
     n_vocab_ = (int64_t) T("output.weight").shape[1];
-    if (const gguf::Tensor* e0 = f_.find("blk.0.ffn_gate_exps.weight")) gyro_dense_ = e0->type >= 144;
+    if (const ModelTensor* e0 = f_.find("blk.0.ffn_gate_exps.weight")) gyro_dense_ = e0->type >= 144;
     lib_ = kcompile({"quant.metal", "units.metal", "moe.metal", "gemv.metal", "router.metal", "gr.metal", "gr2.metal",
                          "glue.metal"});
     rcounter_ = cx_->alloc(16);
@@ -834,7 +834,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
         size_t tot = 0;
         std::vector<std::string> names;
         for (const auto& kv : f_.tensors) {
-            const gguf::Tensor& x = kv.second;
+            const ModelTensor& x = kv.second;
             // BF16 (when the Q8_0 read is on) and, whatever the setting, the Gyro file's Q6_K / IQ4_NL ones: the decode window's
             // hyper-connection kernels read BF16 or Q8_0 only
             const bool conv = (x.type == ref::BF16 && hc_q8_) || x.type == ref::Q6_K || x.type == ref::IQ4_NL;
@@ -853,7 +853,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
                 std::vector<float> tmp;
                 std::vector<uint8_t> raw;
                 for (size_t i = k; i < names.size(); i += nth) {
-                    const gguf::Tensor& x = *f_.find(names[i]);
+                    const ModelTensor& x = *f_.find(names[i]);
                     uint64_t ne = 1;
                     for (uint64_t d : x.shape) ne *= d;
                     tmp.resize(ne);
@@ -887,7 +887,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
     }
     ple_on_ = ss.ple.ready() && f_.find("blk.1.ple_key.weight") != nullptr;
     if (ple_on_ && T("blk.1.ple_conv1d.weight").type == ref::F32) {
-        const gguf::Tensor& k = T("blk.1.ple_conv1d.weight");
+        const ModelTensor& k = T("blk.1.ple_conv1d.weight");
         const size_t ne = k.bytes / 4;
         plekw_ = cx_->alloc((ne * 2 + 4095) / 4096 * 4096);
         const float* src = (const float*) ((const uint8_t*) W_.ptr + k.offset);
@@ -903,7 +903,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
     return true;
 }
 
-void Window::gemv(std::vector<mtl::Dispatch>& ds, const gguf::Tensor& t, const Act& x, const mtl::Buffer& y,
+void Window::gemv(std::vector<mtl::Dispatch>& ds, const ModelTensor& t, const Act& x, const mtl::Buffer& y,
                   size_t y_stride, int ntok, size_t y_off, const mtl::Buffer* wb) {
     const int n_in = (int) t.shape[0], n_out = t.shape.size() > 1 ? (int) t.shape[1] : 1;
     const int ty = t.type;
@@ -958,10 +958,10 @@ void Window::xprep(std::vector<mtl::Dispatch>& ds, const mtl::Buffer& x, const A
 // the hyper-connection read (gr.metal, 3 dispatches): the previous sublayer's write folded in when `apply`
 void Window::gr_read(std::vector<mtl::Dispatch>& ds, const std::string& pre, bool apply, const Act& out, bool final_,
                      int ntok) {
-    const gguf::Tensor& tn = T(pre + "_norm.weight");
-    const gguf::Tensor& tdn = T(pre + "_down.weight");
-    const gguf::Tensor& tup = T(pre + "_up.weight");
-    const gguf::Tensor& tin = final_ ? tdn : T(pre + "_inject.weight");
+    const ModelTensor& tn = T(pre + "_norm.weight");
+    const ModelTensor& tdn = T(pre + "_down.weight");
+    const ModelTensor& tup = T(pre + "_up.weight");
+    const ModelTensor& tin = final_ ? tdn : T(pre + "_inject.weight");
     GrArgs a{N, HC, LR, (uint32_t) ntok, apply ? 1u : 0u, eps_};
     mtl::Dispatch d1;
     d1.p = P(lib_, "gr_norm", {}, "gr_norm");
@@ -973,11 +973,11 @@ void Window::gr_read(std::vector<mtl::Dispatch>& ds, const std::string& pre, boo
     push(ds, d1);
     // each matrix: its load-time Q8_0 copy (q8off_), else the file's own tensor (Unsloth's are Q8_0 already, their
     // inject rows F32)
-    auto src = [&](const gguf::Tensor& t) -> std::pair<const mtl::Buffer*, size_t> {
+    auto src = [&](const ModelTensor& t) -> std::pair<const mtl::Buffer*, size_t> {
         auto it = q8off_.find(t.name);
         return it != q8off_.end() ? std::make_pair(&Q8_, it->second) : std::make_pair(&W_, (size_t) t.offset);
     };
-    auto is_q8 = [&](const gguf::Tensor& t) { return q8off_.count(t.name) || t.type == ref::Q8_0; };
+    auto is_q8 = [&](const ModelTensor& t) { return q8off_.count(t.name) || t.type == ref::Q8_0; };
     const auto [bd, od] = src(tdn);
     const auto [bi, oi] = src(tin);
     const auto [bu, ou] = src(tup);
@@ -1168,7 +1168,7 @@ void Window::layer_g(std::vector<mtl::Dispatch>& ds, int l, int ntok, const std:
     }
     // ---- the MoE
     gr_read(ds, b + "hc_ffn", true, XF_, false, ntok);
-    const gguf::Tensor& trt = T(b + "ffn_gate_inp.weight");
+    const ModelTensor& trt = T(b + "ffn_gate_inp.weight");
     const bool rf = routef_ && (trt.type == ref::BF16 || trt.type == ref::F32);
     if (!rf) {
         gemv(ds, trt, XF_, logits_, NEXP, ntok);
@@ -1192,7 +1192,7 @@ void Window::layer_g(std::vector<mtl::Dispatch>& ds, int l, int ntok, const std:
     gemv(ds, T(b + "ffn_gate_inp_shexp.weight"), XF_, sg_, 1, ntok);
     {
         MoeArgs a{};
-        const gguf::Tensor &tg_ = T(b + "ffn_gate_exps.weight"), &tu = T(b + "ffn_up_exps.weight"),
+        const ModelTensor &tg_ = T(b + "ffn_gate_exps.weight"), &tu = T(b + "ffn_up_exps.weight"),
                            &td = T(b + "ffn_down_exps.weight");
         a.gate_off = tg_.offset;
         a.up_off = tu.offset;
@@ -1377,7 +1377,7 @@ void Window::encode(std::vector<mtl::Dispatch>& ds, int Tn, bool head, const std
     layer_g(ds, 0, Tn, gs);
     if (ple_on_) {
         // layer 0's FFN write applied to R (gr_norm with apply writes R back; its xn is not used)
-        const gguf::Tensor& tn = T("blk.1.hc_attn_norm.weight");
+        const ModelTensor& tn = T("blk.1.hc_attn_norm.weight");
         GrArgs a{N, HC, LR, (uint32_t) Tn, 1u, eps_};
         mtl::Dispatch d1;
         d1.p = P(lib_, "gr_norm", {}, "gr_norm");
@@ -1444,7 +1444,7 @@ bool Window::run(int Tn, const int32_t* tokens, int64_t pos0, bool head, int32_t
     kv_fit(pos0 + Tn + 1);
     const double t0 = now_ms();
     // ---- the embeddings (CPU dequant of the token rows straight into the shared buffer), broadcast to the streams
-    const gguf::Tensor& te = T("token_embd.weight");
+    const ModelTensor& te = T("token_embd.weight");
     const size_t rb = ref::row_bytes(te.type, N);
     for (int t = 0; t < Tn; ++t) {
         if (tokens[t] < 0 || tokens[t] >= n_vocab_) { err = "metal window: token " + std::to_string(tokens[t]) + " out of range"; return false; }
@@ -1975,7 +1975,7 @@ bool Window::run_rows(const int* slot, int S, const int32_t* tokens, const int64
         flush_fold(g.s);
     }
     const double t0 = now_ms();
-    const gguf::Tensor& te = T("token_embd.weight");
+    const ModelTensor& te = T("token_embd.weight");
     const size_t rb = ref::row_bytes(te.type, N);
     for (int t = 0; t < S; ++t) {
         if (tokens[t] < 0 || tokens[t] >= n_vocab_) { err = "metal window: token " + std::to_string(tokens[t]) + " out of range"; return false; }
@@ -2164,7 +2164,7 @@ bool Window::commit(int n_keep, std::string& err) {
 // The NextN block's tensors under the drafter's names (tools/mtp_from_gguf.py's map): the norms copied as stored, the
 // hyper-connection matrices as Q8_0 copies (the gr kernels' format), eh_proj split by input into its embedding and
 // hidden halves (byte copies: a half row is whole blocks).  The indexer is not loaded: the draft attention is dense.
-bool Window::mtp_nextn_tensors(const gguf::File& F, std::string& err) {
+bool Window::mtp_nextn_tensors(const ModelFile& F, std::string& err) {
     const std::string b = "blk." + std::to_string(NL) + ".", L = "mtp.layers.0.";
     const std::pair<std::string, std::string> names[] = {
         {"mtp.pre_fc_norm_embedding.weight", "nextn.enorm.weight"}, {"mtp.pre_fc_norm_hidden.weight", "nextn.hnorm.weight"},
@@ -2191,7 +2191,7 @@ bool Window::mtp_nextn_tensors(const gguf::File& F, std::string& err) {
         {L + "mlp.experts.gate_up_proj", "ffn_gate_exps.weight"}, {L + "mlp.experts.up_proj", "ffn_up_exps.weight"},
         {L + "mlp.experts.down_proj", "ffn_down_exps.weight"}, {"mtp.eh_proj", "nextn.eh_proj.weight"}};
     for (const auto& [to, from] : names) {
-        const gguf::Tensor* x = F.find(b + from);
+        const ModelTensor* x = F.find(b + from);
         if (x == nullptr) { err = "metal mtp: " + F.path + " has no " + b + from; return false; }
         mtt_[to] = *x;
     }
@@ -2205,11 +2205,11 @@ bool Window::mtp_nextn_tensors(const gguf::File& F, std::string& err) {
         }
     mnorm_ = cx_->alloc(tot + 256);
     for (const auto& [name, off] : mnorm_off_) {
-        const gguf::Tensor& x = mtt_.at(name);
+        const ModelTensor& x = mtt_.at(name);
         std::memcpy(mnorm_.as<uint8_t>() + off, (const uint8_t*) Wm_.ptr + x.offset, x.bytes);
     }
     // the copies in mq8_: the hyper-connection matrices in Q8_0, the two halves of eh_proj in its own type
-    const gguf::Tensor eh = mtt_.at("mtp.eh_proj");
+    const ModelTensor eh = mtt_.at("mtp.eh_proj");
     const size_t ehr = ref::row_bytes(eh.type, 2 * N), ehh = ref::row_bytes(eh.type, N);
     if (eh.shape.size() != 2 || eh.shape[0] != (uint64_t) 2 * N || eh.shape[1] != (uint64_t) N || ehr != 2 * ehh) {
         err = "metal mtp: " + eh.name + " is not [embedding | hidden] -> hidden";
@@ -2220,7 +2220,7 @@ bool Window::mtp_nextn_tensors(const gguf::File& F, std::string& err) {
         if (name.find("input_mix_weight") != std::string::npos || name.find("block_inject") != std::string::npos) hcm.push_back(name);
     tot = 0;
     for (const std::string& name : hcm) {
-        gguf::Tensor q = mtt_.at(name);
+        ModelTensor q = mtt_.at(name);
         uint64_t ne = 1;
         for (uint64_t d : q.shape) ne *= d;
         if (q.shape[0] % 32 != 0) { err = "metal mtp: " + q.name + " rows are not whole Q8_0 blocks"; return false; }
@@ -2231,7 +2231,7 @@ bool Window::mtp_nextn_tensors(const gguf::File& F, std::string& err) {
         tot += (q.bytes + 255) / 256 * 256;
     }
     for (int half = 0; half < 2; ++half) {
-        gguf::Tensor h = eh;
+        ModelTensor h = eh;
         h.name = half ? "mtp.fc_hidden.weight" : "mtp.fc_embedding.weight";
         h.shape = {(uint64_t) N, (uint64_t) N};
         h.offset = tot;
@@ -2242,7 +2242,7 @@ bool Window::mtp_nextn_tensors(const gguf::File& F, std::string& err) {
     mq8_ = cx_->alloc(tot + 4096);
     std::vector<float> tmp;
     for (const std::string& name : hcm) {
-        const gguf::Tensor& x = mtt_.at(name);
+        const ModelTensor& x = mtt_.at(name);
         const uint64_t ne = mq8t_[name].bytes / 34 * 32;
         tmp.resize(ne);
         ref::dequant(x.type, (const uint8_t*) Wm_.ptr + x.offset, tmp.data(), ne);
@@ -2282,7 +2282,7 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
         Wme_ = cx_->alloc((tot + 16383) / 16384 * 16384);
         uint64_t o = 0;
         for (const char* n : ex) {
-            gguf::Tensor& x = mtt_.at(std::string("mtp.layers.0.") + n);
+            ModelTensor& x = mtt_.at(std::string("mtp.layers.0.") + n);
             if (!st_->read(Wme_.as<uint8_t>() + o, x.bytes, x.offset)) { err = "metal mtp: reading the MTP block's experts failed"; return false; }
             x.offset = o;
             o += (x.bytes + 255) / 256 * 256;
@@ -2296,7 +2296,7 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
         if (kv.second.type == 0) { mnorm_off_[kv.first] = tot; tot += (kv.second.bytes + 255) / 256 * 256; }
     mnorm_ = cx_->alloc(tot + 256);
     for (const auto& kv : mnorm_off_) {
-        const gguf::Tensor& x = fm_.tensors.at(kv.first);
+        const ModelTensor& x = fm_.tensors.at(kv.first);
         const float* src = (const float*) ((const uint8_t*) fm_.map + x.offset);
         float* dst = (float*) (mnorm_.as<uint8_t>() + kv.second);
         for (uint64_t i = 0; i < x.bytes / 4; ++i) dst[i] = src[i] + 1.0f;
@@ -2307,11 +2307,11 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
             size_t tot = 0;
             std::vector<std::string> names;
             for (const auto& kv : fm_.tensors) {
-                const gguf::Tensor& x = kv.second;
+                const ModelTensor& x = kv.second;
                 uint64_t ne = 1;
                 for (uint64_t d : x.shape) ne *= d;
                 if (x.type != ref::BF16 || x.shape.size() < 2 || x.shape[0] % 32 != 0) continue;
-                gguf::Tensor q = x;
+                ModelTensor q = x;
                 q.type = ref::Q8_0;
                 q.offset = tot;
                 q.bytes = ne / 32 * 34;
@@ -2326,7 +2326,7 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
                 th.emplace_back([&, k] {
                     std::vector<float> tmp;
                     for (size_t i = k; i < names.size(); i += nth) {
-                        const gguf::Tensor& x = fm_.tensors.at(names[i]);
+                        const ModelTensor& x = fm_.tensors.at(names[i]);
                         const uint64_t ne = x.bytes / 2;
                         tmp.resize(ne);
                         ref::dequant(ref::BF16, (const uint8_t*) fm_.map + x.offset, tmp.data(), ne);
@@ -2368,7 +2368,7 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
             std::fclose(f);
         }
         if (!dvocab_.empty()) {
-            const gguf::Tensor& h = T("output.weight");
+            const ModelTensor& h = T("output.weight");
             const size_t rb = ref::row_bytes(h.type, N);
             mhead_ = A(dvocab_.size() * rb + 4096);
             for (size_t i = 0; i < dvocab_.size(); ++i)
@@ -2392,7 +2392,7 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
             dmap_ = A(4 * std::max<size_t>(1, dvocab_.size()));
             if (!dvocab_.empty()) std::memcpy(dmap_.as<int32_t>(), dvocab_.data(), 4 * dvocab_.size());
             // parity: a few tokens' embeddings, GPU vs the host's dequant (the per-step path's)
-            const gguf::Tensor& te = T("token_embd.weight");
+            const ModelTensor& te = T("token_embd.weight");
             const size_t rb = ref::row_bytes(te.type, N);
             const int32_t probe[MAXT] = {0, 1, 271, 760, 6511, 11751, 100000, (int32_t) n_vocab_ - 1};
             double worst = 0.0;
@@ -2433,9 +2433,9 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
 void Window::gr_read_m(std::vector<mtl::Dispatch>& ds, const std::string& pre, mtl::Buffer& Rb, const mtl::Buffer& bo,
                        const mtl::Buffer& inj_in, const mtl::Buffer& inj_out, bool apply, const Act& out, bool final_,
                        int ntok) {
-    const gguf::Tensor& tdn = TQ(pre + ".input_mix_weight_down.weight");
-    const gguf::Tensor& tup = TQ(pre + ".input_mix_weight_up.weight");
-    const gguf::Tensor& tin = final_ ? tdn : TQ(pre + ".block_inject_weight.weight");
+    const ModelTensor& tdn = TQ(pre + ".input_mix_weight_down.weight");
+    const ModelTensor& tup = TQ(pre + ".input_mix_weight_up.weight");
+    const ModelTensor& tin = final_ ? tdn : TQ(pre + ".block_inject_weight.weight");
     const bool q8 = tdn.type == ref::Q8_0 && tup.type == ref::Q8_0 && tin.type == ref::Q8_0;
     const mtl::Buffer& WB = q8 ? mq8_ : Wm_;
     GrArgs a{N, HC, LR, (uint32_t) ntok, apply ? 1u : 0u, eps_};
@@ -2471,7 +2471,7 @@ void Window::mtp_encode(std::vector<mtl::Dispatch>& ds, const mtl::Buffer& srcR,
     if (step < 0 || step >= MAXT) step = 0;
     if (kvslot < 0 || kvslot >= (int) mkq_.size()) kvslot = 0;
     // ---- the embedding rows (host tokens: dequantized on the CPU into the shared buffer)
-    const gguf::Tensor& te = T("token_embd.weight");
+    const ModelTensor& te = T("token_embd.weight");
     const size_t rb = ref::row_bytes(te.type, N);
     if (tokens)
         for (int i = 0; i < n; ++i)
@@ -2497,7 +2497,7 @@ void Window::mtp_encode(std::vector<mtl::Dispatch>& ds, const mtl::Buffer& srcR,
     };
     auto gm = [&](const std::string& name, const Act& x, const mtl::Buffer& y, size_t y_stride, int rows, size_t y_off = 0) {
         // a GEMV on the MTP model's tensor (the window's gemv() reads the main model's buffer)
-        const gguf::Tensor& tt = TQ(name);
+        const ModelTensor& tt = TQ(name);
         if (mtp_nextn_) { gemv(ds, tt, x, y, y_stride, rows, y_off, &MB(name)); return; }   // (the trunk's tiles for its types)
         const int n_in = (int) tt.shape[0], n_out = tt.shape.size() > 1 ? (int) tt.shape[1] : 1, ty = tt.type;
         int Lq = 16, Rr = 1, S = 4, K = 1;
@@ -2595,7 +2595,7 @@ void Window::mtp_encode(std::vector<mtl::Dispatch>& ds, const mtl::Buffer& srcR,
     gm(L + "mlp.shared_expert_gate.weight", XF_, sg_, 1, 1);
     {
         MoeArgs a{};
-        const gguf::Tensor &tgu = TM(L + "mlp.experts.gate_up_proj"), &td = TM(L + "mlp.experts.down_proj");
+        const ModelTensor &tgu = TM(L + "mlp.experts.gate_up_proj"), &td = TM(L + "mlp.experts.down_proj");
         a.gu_row = (uint32_t) ref::row_bytes(tgu.type, N);
         a.d_row = (uint32_t) ref::row_bytes(td.type, NFF);
         a.gate_off = tgu.offset;
@@ -2605,7 +2605,7 @@ void Window::mtp_encode(std::vector<mtl::Dispatch>& ds, const mtl::Buffer& srcR,
         a.d_stride = (uint64_t) a.d_row * N;
         size_t ebase = 0;
         if (mtp_nextn_) {   // the GGUF's own layout: gate and up apart; bound at the first of the three (a chunked file)
-            const gguf::Tensor& tu = TM(L + "mlp.experts.up_proj");
+            const ModelTensor& tu = TM(L + "mlp.experts.up_proj");
             if (tu.type != tgu.type) { std::fprintf(stderr, "strata metal: the MTP block's gate and up types differ\n"); std::exit(2); }
             a.up_off = tu.offset;
             a.gu_stride = (uint64_t) a.gu_row * NFF;
@@ -2728,7 +2728,7 @@ void Window::mtp_pick(std::vector<mtl::Dispatch>& ds, int j, bool embed) {
     d.tg[0] = 1024;
     push(ds, d);
     if (!embed) return;
-    const gguf::Tensor& te = T("token_embd.weight");
+    const ModelTensor& te = T("token_embd.weight");
     struct EmbArgs { uint32_t n, row_bytes, j; } ea{(uint32_t) N, (uint32_t) ref::row_bytes(te.type, N), (uint32_t) j};
     mtl::Dispatch e;
     const std::string fn = "mtp_embed_" + std::to_string(te.type);
@@ -2975,7 +2975,7 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
     p.meta.as<uint32_t>()[2] = p.gu_v3 ? NFF / (32 * 4) : NFF / 64;
     p.meta.as<uint32_t>()[11] = NFF / 16;   // (the v2 K-quant gate/up tile: 16 rows, its own indirect grid)
     p.meta.as<uint32_t>()[5] = p.dn_v3 ? N / (64 * 2) : N / 64;
-    auto TN = [this](const std::string& n) -> const gguf::Tensor& { return this->T(n); };
+    auto TN = [this](const std::string& n) -> const ModelTensor& { return this->T(n); };
     if (Tn < 1 || Tn > p.MT) { err = "metal prompt: chunk size out of range"; return false; }
     if (pos0 + Tn + 1 >= max_cells_) { err = "metal prompt: the chunk runs past the context"; return false; }
     kv_fit(pos0 + Tn + 1);
@@ -2990,7 +2990,7 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
     const int T = Tn;
     // ---- the embeddings into every stream, the PLE rows
     {
-        const gguf::Tensor& te = TN("token_embd.weight");
+        const ModelTensor& te = TN("token_embd.weight");
         const size_t rb = ref::row_bytes(te.type, N);
         mrope_sync(pos0, T);
         for (int t = 0; t < T; ++t) {
@@ -3037,7 +3037,7 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
         D(PP(p.lib, "dq_f16_" + std::to_string(type)), {mtl::Arg::B(src, off), mtl::Arg::B(out, out_off), mtl::Arg::V(a)},
           (n_in / pg_unit(type) + 63) / 64, n_out, 64);
     };
-    auto dq = [&](const gguf::Tensor& t, const mtl::Buffer& out, size_t out_off = 0, uint32_t perm = 0) {
+    auto dq = [&](const ModelTensor& t, const mtl::Buffer& out, size_t out_off = 0, uint32_t perm = 0) {
         const int n_in = (int) t.shape[0], n_out = t.shape.size() > 1 ? (int) t.shape[1] : 1;
         if (hc_q8_ && q8off_.count(t.name)) dqb(Q8_, q8off_.at(t.name), ref::Q8_0, n_in, n_out, out, out_off, perm);
         else dqb(W_, t.offset, t.type, n_in, n_out, out, out_off, perm);
@@ -3048,7 +3048,7 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
     };
     int ci = 0;
     auto hc_read = [&](const std::string& pre, bool apply) {
-        const gguf::Tensor &tn = TN(pre + "_norm.weight"), &tdn = TN(pre + "_down.weight"), &tin = TN(pre + "_inject.weight"),
+        const ModelTensor &tn = TN(pre + "_norm.weight"), &tdn = TN(pre + "_down.weight"), &tin = TN(pre + "_inject.weight"),
                            &tup = TN(pre + "_up.weight");
         dq(tdn, p.WD);
         dq(tin, p.WD, (size_t) 2 * LR * HC * N);
@@ -3155,7 +3155,7 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
         }
         // ---- the MoE
         hc_read(b + "hc_ffn", true);
-        const gguf::Tensor &tr = TN(b + "ffn_gate_inp.weight"), &tsg = TN(b + "ffn_gate_inp_shexp.weight"),
+        const ModelTensor &tr = TN(b + "ffn_gate_inp.weight"), &tsg = TN(b + "ffn_gate_inp_shexp.weight"),
                            &tg_ = TN(b + "ffn_gate_shexp.weight"), &tu_ = TN(b + "ffn_up_shexp.weight"),
                            &td_ = TN(b + "ffn_down_shexp.weight"), &eg = TN(b + "ffn_gate_exps.weight"),
                            &ed = TN(b + "ffn_down_exps.weight");
@@ -3255,7 +3255,7 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
           (T * N + 255) / 256, 1, 256);
         if (l == 0 && ple_on_) {
             // layer 0's FFN write applied to R, then the PLE block (as the window, for T rows)
-            const gguf::Tensor& tn = TN("blk.1.hc_attn_norm.weight");
+            const ModelTensor& tn = TN("blk.1.hc_attn_norm.weight");
             GrArgs a{N, HC, LR, (uint32_t) T, 1u, eps_};
             D(P(lib_, "gr_norm", {}, "gr_norm"), {mtl::Arg::B(p.R), mtl::Arg::B(p.bo), mtl::Arg::B(p.inj[ci]), mtl::Arg::B(W_, tn.offset),
                                                   mtl::Arg::B(p.YE), mtl::Arg::V(a)}, HC, T, 256);
@@ -3276,7 +3276,7 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
     }
     // the last layer's write applied to R (the draft layer's K/V read the final residual rows)
     {
-        const gguf::Tensor& tn = TN("output_hc_norm.weight");
+        const ModelTensor& tn = TN("output_hc_norm.weight");
         GrArgs a{N, HC, LR, (uint32_t) T, 1u, eps_};
         D(P(lib_, "gr_norm", {}, "gr_norm"), {mtl::Arg::B(p.R), mtl::Arg::B(p.bo), mtl::Arg::B(p.inj[ci]), mtl::Arg::B(W_, tn.offset),
                                               mtl::Arg::B(p.YE), mtl::Arg::V(a)}, HC, T, 256);
@@ -3707,7 +3707,7 @@ void set_model_shard(const char* shard1) { g_shard1 = shard1 ? shard1 : ""; }
 // --ple-io auto (generate.cpp): the RAM the decode window takes after that choice - a streamed pack's arena (arena_budget,
 // the stream plan's own rule) or a resident pack's mapped weights - so the PLE table is never locked over it. 0: unknown.
 uint64_t ple_auto_window_bytes() {
-    gguf::File f;
+    ModelFile f;
     std::string err;
     if (g_shard1.empty() || !f.open(g_shard1, err) || !add_merged_views(f, err)) return 0;
     mtl::Context cx;

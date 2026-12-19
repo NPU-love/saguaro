@@ -138,7 +138,7 @@ int main() {
     const char* dp = std::getenv("IK2_DRAFT_TEST_GGUF");
     if (mp && dp) {
         std::string err;
-        gguf::File f;
+        metal::ModelFile f;
         metal::Ik2Config c;
         if (!f.open(mp, err) || !metal::parse_config(f, c, err)) { std::printf("FAIL model: %s\n", err.c_str()); return 1; }
         size_t span = 0;

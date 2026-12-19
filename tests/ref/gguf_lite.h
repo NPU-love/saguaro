@@ -1,3 +1,10 @@
+// tests/ref/gguf_lite.h - FROZEN REFERENCE (PLAN-p8 item 5).  This was engines/qfn/metal/src/gguf_lite.h, the
+// Metal tree's own minimal GGUF v3 reader.  In P8 item 5 the engine moved onto the shared artifact reader
+// (saguaro::artifact::GgufSource); this copy is kept UNMODIFIED, and is part of no production build - nothing
+// under engines/ or src/ includes it any more.  Its only consumer is tests/metal_gguf_lite_parity_test.cpp,
+// which compiles it beside the new reader to prove, field for field, that the switch changed no tensor,
+// offset, type or metadata value.  Do not edit: the proof is only meaningful against the parser as it was.
+//
 // metal/src/gguf_lite.h - a minimal GGUF v3 reader for the Metal test programs: tensor names, shapes, types and
 // file offsets, the file mmapped read-only (no copy; wrapped as one MTLBuffer by the caller).
 #pragma once

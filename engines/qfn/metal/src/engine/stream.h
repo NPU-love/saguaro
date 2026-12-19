@@ -16,7 +16,7 @@
 // engine (the kernels read the same bytes at another address).
 #pragma once
 
-#include "gguf_lite.h"
+#include "model_file.hpp"
 #include "mtl_rt.h"
 
 #include <functional>
@@ -36,13 +36,13 @@ public:
     ~ExpertStream();
     // On when SAGUARO_METAL_STREAM=1, or (unset / auto) when the GGUF's experts do not fit in the GPU working set
     // with room to spare.  =0: never (the whole GGUF wrapped, as on the M5 Max).
-    static bool wanted(const gguf::File& f, const mtl::Context& cx);
-    bool open(const gguf::File& f, std::string& err);
+    static bool wanted(const ModelFile& f, const mtl::Context& cx);
+    bool open(const ModelFile& f, std::string& err);
     // pread `len` bytes at file offset `off` (F_NOCACHE)
     bool read(void* dst, uint64_t len, uint64_t off) const;
     // The dense tensors into one buffer; every tensor's offset in `f` is rewritten to its offset in `out`.
     // Tensors named in `skip` are left out (their offset is set to 0: they must not be read any more).
-    bool load_dense(gguf::File& f, mtl::Context& cx, const std::vector<std::string>& skip, mtl::Buffer& out,
+    bool load_dense(ModelFile& f, mtl::Context& cx, const std::vector<std::string>& skip, mtl::Buffer& out,
                     std::string& err);
     // The arena: `budget` bytes of slots, filled from the profile's ranking (or layer-interleaved if none).
     // min_slots: each size class at least this many slots (NE + 64 with prompt chunks: 576 Flash-Next, 320 Qwen4; else 64)

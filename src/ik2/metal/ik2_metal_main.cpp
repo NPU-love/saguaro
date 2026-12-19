@@ -327,7 +327,7 @@ int main(int argc, char** argv) {
     if (ids.empty() && !serve_mode) { std::fprintf(stderr, "no prompt ids\n"); return 2; }
 
     std::string err;
-    gguf::File f;
+    metal::ModelFile f;
     metal::Ik2Config c;
     if (!f.open(path, err) || !metal::parse_config(f, c, err)) { std::fprintf(stderr, "ik2-metal: %s\n", err.c_str()); return 3; }
     std::unique_ptr<mtl::Context> mctx;

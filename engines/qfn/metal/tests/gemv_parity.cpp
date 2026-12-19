@@ -4,7 +4,10 @@
 //   gemv_parity                         parity: every format, n_in 2560/640/10240, 1..8 tokens
 //   gemv_parity --bench [--pack Q2_0|IQ3_XXS] [--ntok N] [--all]   speed on the pack's shapes (best tile per shape)
 //   gemv_parity --one TYPE NIN NOUT [--ntok N]                      sweep one shape
-#include "gguf_lite.h"
+#include "engine/model_file.hpp"
+
+using strata::metal_engine::ModelFile;
+using strata::metal_engine::ModelTensor;   // PLAN-p8 item 5: the engine model container (was gguf::File / gguf::Tensor)
 #include "mtl_rt.h"
 #include "ref_quant.h"
 
@@ -101,13 +104,13 @@ int main(int argc, char** argv) {
 
     if (!gguf_path.empty()) {
         // real tensors: the first type-distinct ones of the file (experts: expert 0's matrix), 1 and 3 tokens
-        gguf::File f;
+        ModelFile f;
         std::string err;
         if (!f.open(gguf_path, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
         mtl::Buffer Wf = cx.wrap(f.map, f.map_bytes);
-        std::map<int, const gguf::Tensor*> pick;
+        std::map<int, const ModelTensor*> pick;
         for (const auto& kv : f.tensors) {
-            const gguf::Tensor& t = kv.second;
+            const ModelTensor& t = kv.second;
             if (t.shape.size() < 2 || t.name.find("token_embd") != std::string::npos ||
                 t.name.find("per_layer") != std::string::npos)
                 continue;
@@ -119,7 +122,7 @@ int main(int argc, char** argv) {
         }
         int fails = 0;
         for (const auto& kv : pick) {
-            const gguf::Tensor& t = *kv.second;
+            const ModelTensor& t = *kv.second;
             const int ty = t.type, n_in = (int)t.shape[0], n_out = std::min<int>((int)t.shape[1], 4096);
             const size_t rb = ref::row_bytes(ty, n_in);
             mtl::Buffer x = cx.alloc(4 * n_in * MAXT), y = cx.alloc(4 * (size_t)n_out * MAXT),
