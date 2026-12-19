@@ -1,3 +1,8 @@
+// tests/ref/gguf_lite.cpp - FROZEN REFERENCE (PLAN-p8 item 5).  This was engines/qfn/metal/src/gguf_lite.cpp,
+// the Metal tree's own GGUF parser.  Kept UNMODIFIED solely so tests/metal_gguf_lite_parity_test.cpp compiles
+// it beside the shared artifact reader and proves the two agree field for field; it is in no production build.
+// Do not edit.  See tests/ref/gguf_lite.h.
+//
 // metal/src/gguf_lite.cpp - see gguf_lite.h.
 #include "gguf_lite.h"
 

@@ -528,16 +528,18 @@ if(MAYA_BUILD_TESTS)
   set_tests_properties(artifact_qfn_source_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
                          TIMEOUT 120)
   if(NOT WIN32)   # gguf_lite.cpp / ref_quant.cpp map with mmap (POSIX); the Windows build sets MAYA_BUILD_TESTS=OFF
-    # p8-metal-gguf-readers step 1b: the QM parity proof - the Metal tree's own GGUF reader (gguf_lite, plain
-    # C++ compiled here on Linux beside the REAL ref:: block geometry it uses for tensor byte counts) and the
-    # shared GgufSource over the SAME tiny synthetic GGUF, proving they list the same tensors (names, shapes,
-    # types, byte counts, file offsets) and the same metadata.  No GPU, no Metal, no model files.
+    # p8-metal-gguf-readers step 1b/1d: the QM parity proof - the Metal tree's OWN GGUF reader, kept frozen at
+    # tests/ref/gguf_lite.cpp after step 1d moved it out of engines/qfn/metal/src (it is the old parser the
+    # engine switched off, compiled here on Linux beside the REAL ref:: block geometry it uses for tensor byte
+    # counts), and the shared GgufSource over the SAME tiny synthetic GGUF, proving they list the same tensors
+    # (names, shapes, types, byte counts, file offsets) and the same metadata, and that the engine's model
+    # container (model_file.hpp) reproduces the old parser's view.  No GPU, no Metal, no model files.
     add_executable(metal_gguf_lite_parity_test
       tests/metal_gguf_lite_parity_test.cpp
-      engines/qfn/metal/src/gguf_lite.cpp
+      tests/ref/gguf_lite.cpp
       engines/qfn/metal/src/ref_quant.cpp)
     target_include_directories(metal_gguf_lite_parity_test PRIVATE
-      engines/qfn/metal/src engines/qfn/include)
+      tests/ref engines/qfn/metal/src engines/qfn/include)
     # the ggml block-geometry headers ref_quant.cpp transcribes from: SYSTEM, so their own warnings stay out
     # of a -Wall -Wextra (maya_warnings) build
     target_include_directories(metal_gguf_lite_parity_test SYSTEM PRIVATE engines/qfn/third_party/ggml)
