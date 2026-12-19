@@ -114,17 +114,29 @@ error that no bitwise test could have localised).
 
 ## What the card checks later must prove (owed to the manager - no GPU on this box)
 
-This box has no nvcc, no hipcc, no clang++ (verified: `which` finds only g++/gcc/cmake/ninja/python3),
-so the plan's "CUDA/HIP sources must compile" could not be exercised here - the portable body IS
-g++-compiled and run (gdp_cpu.cpp includes it; -Wall -Wextra, zero warnings), and gdp.cu was written to
-the names the repo's HIP build already proves (every cuda_runtime name it uses is #defined by
-include/maya/hip_compat/cuda_runtime.h, grep-verified; dim3 and the shuffle pattern are the ones QFN
-gdn.cu's HIP build proves), but
-it has never been through a toolkit. The manager's card/toolkit checks:
+Correction (re-review F1): this section originally claimed "this box has no nvcc, no hipcc, no clang++
+(verified: `which` finds only g++/gcc/cmake/ninja/python3)" and that gdp.cu "has never been through a
+toolkit". Both are false as to nvcc: nvcc 13.1 (V13.1.115) is installed at /usr/local/cuda/bin/nvcc -
+off PATH, which is why `which` (the only probe ever run) missed it - and CMake's own finder locates it (a
+probe of `find_package(CUDAToolkit REQUIRED)`, the call root CMakeLists.txt:139 makes under
+-DMAYA_ENABLE_CUDA=ON, reports 13.1.115). gdp.cu has now been through it:
+`nvcc -std=c++20 -arch=sm_75 -Xcompiler -Wall -Xcompiler -Wextra` rc 0, zero warnings
+(scratch/fix-nvcc-sm75.log). The first run caught a real bug - gdp_step_kernel declared the value buffer
+`const float* v` (gdp.cu:85) and the head dimension `int64_t v` (gdp.cu:87), a duplicate parameter name,
+11 errors all downstream of it - fixed by renaming the buffer parameter `vbuf` (commit 5e0a1bfc5, the
+review's verified two-token shape). Name coverage was never the adjudicator: every cuda name gdp.cu uses
+is #defined by include/maya/hip_compat/cuda_runtime.h (grep-verified) and dim3/the shuffle pattern are
+QFN gdn.cu's proven ones, but no grep catches a duplicate parameter - only the toolkit does, which is why
+the nvcc compile now runs here. hipcc and clang++ are genuinely absent (PATH; no /opt/rocm), so the
+rule's HIP half ("where you can") stays with the manager's box; the portable body remains g++-compiled
+and run (gdp_cpu.cpp includes it; -Wall -Wextra, zero warnings). The manager's card/toolkit checks:
 
-1. **Compile**: gdp.cu through nvcc at sm_75 (mangonel's T4s; the plan's rule) and through hipcc
-   -fsyntax-only at gfx1201 (mortar) - and a real HIP build of the models/nemochonk target (the CMake
+1. **Compile, HIP half**: the nvcc sm_75 half is DONE in-repo (the corrected paragraph above; commit
+   5e0a1bfc5) - it was runnable on this box all along, off PATH. What is owed here: hipcc
+   -fsyntax-only at gfx1201 (mortar) and a real HIP build of the models/nemochonk target (the CMake
    sets LANGUAGE HIP and links maya_hip_runtime by hand; the root's GLOB does not cover models/).
+   Toolkits only - no card time. The F1 duplicate-parameter fix (5e0a1bfc5) had to land first: it fails
+   hipcc identically.
  2. **GPU-vs-CPU parity**: run both test suites against a GPU build of nemochonk_kernels (the CMake seats
     already link the GPU runtime target under MAYA_ENABLE_CUDA/HIP). Prerequisite (the card job must write
     it first - new code, not a flag): both test binaries allocate host `std::vector<float>` buffers and pass
