@@ -51,6 +51,7 @@ void window_kv_take(const strata::core::SessionState* ss, int64_t cells);
 #include "strata/core/device.hpp"
 #include "strata/core/device_error.hpp"
 #include "strata/core/host_ring.hpp"
+#include "strata/core/host_residency.hpp"   // MU-7: the residency declaration's host branches (carve, weight-upload staging)
 #include "strata/core/session.hpp"
 #include "strata/core/devnotes.hpp"
 #include "strata/core/vmm.hpp"
@@ -5505,6 +5506,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "saguaro generate: %s\n", err.c_str());
         return 1;
     }
+    // MU-7 (ref/DESIGN-metal-unify.md P4 item 4; ref/PLAN-migration.md P4 item 4): the model's declaration to the
+    // shared host.  "weights mapped, own residency" (strata/core/model_spec.hpp) tells the host below to do no slot
+    // carve, no pinned host staging and no expert-cache sizing for this backend - the backend's own residency owns
+    // those bytes.  CUDA and HIP never set it, so every branch below takes its former path for them; the Metal side
+    // sets it where its step declares own residency (REPORT-mu-7-host-no-carve.md lists where, and what the Mac
+    // build must still check).  Declared here, before the load, so every site below reads the one declaration.
+    strata::core::ModelSpec spec;
     // p3-plan-at-load (step 2; ERR-12, PLAT-5; Ken 12-16, ref/DECISIONS-ken-p3.md): the physical gate - the
     // plan over the machine's real facts and the manifest's demand, BEFORE the weights load.  The only refusal
     // at load: the model that physically cannot run - the weights that must stay (the arena's compacted bytes,
@@ -5553,8 +5561,11 @@ int main(int argc, char** argv) {
         }
     }
     void* arena = nullptr;
-    cudaError_t ce;
-    {   // p2-route-allocs (MEM-1): the weight arena is the weights owner's, from the first byte to the retry
+    cudaError_t ce = cudaSuccess;   // MU-7: own residency allocates no device weight arena - nothing here can fail
+    // MU-7 (ref/DESIGN-metal-unify.md P4 item 4): "weights mapped, own residency" - the backend maps the weights
+    // itself, so the shared host allocates no device weight arena (and the load below uploads no device weight
+    // copies through it).  CUDA/HIP never set the declaration, so the arena is allocated exactly as before.
+    if (!spec.weights_mapped_own_residency) {   // p2-route-allocs (MEM-1): the weight arena is the weights owner's, from the first byte to the retry
         strata::mem_route::Scope weights_scope{strata::mem_route::Owner::weights};
         ce = strata::mem_route::routed_cudaMalloc(&arena, pool_bytes);
         if (ce == cudaErrorMemoryAllocation)          // #1 item 5: the card may still be handing its memory back
@@ -5599,7 +5610,7 @@ int main(int argc, char** argv) {
         return s;
     };
     strata::core::WeightTable wt;
-    if (!wt.load(o.pack, arena, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
+    if (!wt.load(o.pack, arena, pool_bytes, err, skip.empty() ? nullptr : &skip, spec)) {
         std::fprintf(stderr, "saguaro generate: %s\n", err.c_str());
         return 1;
     }
@@ -7368,15 +7379,11 @@ int main(int argc, char** argv) {
         cudaError_t solo_alloc;
         {
             const strata::core::DeviceNote dn("the solo session's device state (one carve: ring, state, tables)", solo_carve);
-#if defined(SAGUARO_GPU_METAL)
-            // Metal: the decode window holds its own K/V and state (window.cpp), so the carve is untouched address space,
-            // not a Metal buffer (Qwen4-35B-A3B at 256K: 5.45 GiB of the working set given to nothing)
-            sbuf = mmap(nullptr, solo_carve, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-            solo_alloc = sbuf != MAP_FAILED ? cudaSuccess : cudaErrorMemoryAllocation;
-            if (sbuf == MAP_FAILED) sbuf = nullptr;
-#else
-            solo_alloc = strata::mem_route::routed_cudaMalloc(&sbuf, solo_carve);
-#endif
+            // MU-7 (strata/core/host_residency.hpp): the decode window holds its own K/V and state (window.cpp), so
+            // under "weights mapped, own residency" - and for today's Metal build, which already owns its residency -
+            // the carve is untouched address space, not a device buffer (Qwen4-35B-A3B at 256K: 5.45 GiB of the
+            // working set given to nothing); CUDA/HIP take the routed cudaMalloc, byte for byte as before.
+            solo_alloc = strata::core::carve_session_state(spec, solo_carve, &sbuf);
         }
         if (solo_alloc != cudaSuccess) {
             std::fprintf(stderr, "saguaro generate: session state allocation failed\n");
@@ -7680,14 +7687,10 @@ int main(int argc, char** argv) {
                 cudaError_t slot_alloc;
                 {   // P124e (round 5, manager card): accounted by name, merged across the slots
                     const strata::core::DeviceNote dn("each --batch slot's session state (one carve, merged over the slots)", bytes);
-#if defined(SAGUARO_GPU_METAL)
-                    // Metal: the decode window holds each slot's K/V and state, so the carve is untouched address space
-                    buf = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-                    slot_alloc = buf != MAP_FAILED ? cudaSuccess : cudaErrorMemoryAllocation;
-                    if (buf == MAP_FAILED) buf = nullptr;
-#else
-                    slot_alloc = strata::mem_route::routed_cudaMalloc(&buf, bytes);
-#endif
+                    // MU-7 (strata/core/host_residency.hpp): the decode window holds each slot's K/V and state, so
+                    // under "weights mapped, own residency" - and for today's Metal build - the carve is untouched
+                    // address space; CUDA/HIP take the routed cudaMalloc, byte for byte as before.
+                    slot_alloc = strata::core::carve_session_state(spec, bytes, &buf);
                 }
                 if (slot_alloc != cudaSuccess ||
                     strata::core::session_init(g, o.max_context, K, buf, *u, lo, hi, slot_kind, rope) == 0) {
@@ -7695,7 +7698,11 @@ int main(int argc, char** argv) {
 #if defined(SAGUARO_GPU_METAL)
                     if (buf != nullptr) munmap(buf, bytes);
 #else
-                    if (buf != nullptr) (void) cudaFree(buf);
+                    if (buf != nullptr) {
+                        // MU-7: the declaration's carve is untouched address space, given back as such
+                        if (spec.weights_mapped_own_residency) strata::core::release_untouched_carve(buf, bytes);
+                        else (void) cudaFree(buf);
+                    }
 #endif
                     size_t fb = 0, tb = 0;
                     cudaMemGetInfo(&fb, &tb);
@@ -9388,6 +9395,14 @@ int main(int argc, char** argv) {
     }
     strata::core::ExpertCache xcache;
     // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above, before the expert arena (#620)
+    // MU-7 (ref/DESIGN-metal-unify.md P4 item 4): the backend's own residency owns the experts - the decode window
+    // reads them from its own arena - so the shared host does no expert-cache sizing for it.  Setting the count to 0
+    // here is exactly the --expert-cache 0 shape (auto_cache false, the cache never opened below), the well-tested
+    // "no cache" path.  CUDA/HIP never set the declaration, so their cache sizes exactly as before; the Metal build
+    // sets it when its step declares own residency (REPORT-mu-7-host-no-carve.md), and today's Metal build - which
+    // does not set it yet - keeps the 1500-slot cap inside the auto sizing, as before.
+    if (spec.weights_mapped_own_residency)
+        o.expert_cache = 0;
     const bool auto_cache = o.expert_cache < 0;
     bool reserve_adapted = false;   // #496: the auto sizing lowered the reserve so a small card's cache fits
     int64_t auto_after_b = 0;       // what the auto sizing kept free for after the cache beside the reserve (prompt path, draft head)
@@ -33066,7 +33081,8 @@ vs.d_skip_usage = gs.d_skip_usage;
     (void) cudaFree(d_emb);
     (void) cudaFree(d_parts);
 #if !defined(SAGUARO_GPU_METAL)   // (Metal: the carve is an anonymous mapping, unmapped with the process)
-    (void) cudaFree(sbuf);
+    // MU-7: the declaration's carve is an anonymous mapping too - it rides with the process, as Metal's has always done
+    if (!spec.weights_mapped_own_residency) (void) cudaFree(sbuf);
 #endif
     (void) cudaFree(arena);
     return 0;

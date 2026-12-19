@@ -27,6 +27,8 @@
 // logits.  Python wrote the manifest and already parses it correctly.
 #pragma once
 
+#include "strata/core/model_spec.hpp"   // MU-7: load() reads the residency declaration (weights_mapped_own_residency)
+
 #include <cstdint>
 #include <map>
 #include <set>
@@ -132,8 +134,14 @@ public:
     /// because the failure mode otherwise is a device write past the end of the arena.
     /// With `skip`, the named tensors are not read: their rows keep their metadata with `data == nullptr` and
     /// `resident == false`, and the other tensors are packed into the compacted arena `pool_bytes` sized.
+    ///
+    /// MU-7 (ref/DESIGN-metal-unify.md P4 item 4): with `spec.weights_mapped_own_residency` the backend maps the
+    /// weights itself and owns the residency, so the loader uploads no device weight copies - no pinned staging is
+    /// allocated and every row keeps its metadata with `data == nullptr` (the skipped row's shape), exactly as a
+    /// `skip`ped row does.  `arena_base` is then never written (it may be null) and `report().arena_bytes` is 0.
+    /// The default spec declares nothing, so CUDA/HIP load byte for byte as before.
     bool load(const std::string& pack_dir, void* arena_base, uint64_t arena_bytes, std::string& err,
-              const std::set<std::string>* skip = nullptr);
+              const std::set<std::string>* skip = nullptr, const ModelSpec& spec = ModelSpec());
 
     /// A SKIPPED bf16 tensor's values read back from the pack file (the promoted-f32 and the raw 16-bit forms), for
     /// the host-side Q8_0 quantizer of SAGUARO_HC_Q8 (the tensor then has no copy in the arena).
