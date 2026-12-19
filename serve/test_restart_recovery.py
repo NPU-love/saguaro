@@ -34,22 +34,27 @@ import serve.server as server_module                                   # noqa: E
 ROOT = Path(__file__).resolve().parents[1]
 
 # The fake engine: a start that "cannot get the card" (the marker file exists) exits before READY, as the real
-# engine does when another program holds the GPU; otherwise it reports READY and answers GEN with two tokens.
-# F2_DYING=1 makes it kill itself right after a GEN - the engine that dies mid-request.
+# engine does when another program holds the GPU; otherwise it reports READY and answers a BGEN (its one slot, the read beside it) with two tokens.
+# F2_DYING=1 makes it kill itself right after a BGEN - the engine that dies mid-request.
 ENGINE = r'''
 import os, signal, sys
 from pathlib import Path
 if Path(os.environ["F2_MARKER"]).exists():
     sys.exit(1)
 dying = os.environ.get("F2_DYING") == "1"
+print("INFO batch_slots=1 slot_cache=1", flush=True)
 print("READY 4096 stop", flush=True)
 for line in sys.stdin:
-    if not line.startswith("GEN"):
+    if not line.startswith(("GEN", "BGEN")):
         continue
     if dying:
         os.kill(os.getpid(), signal.SIGKILL)
         sys.exit(0)
-    print("T 66", "T 67", "DONE 2 3 1.0 1.0 stop 0 0 0 0 0", sep="\n", flush=True)
+    if line.startswith("GEN"):                   # (the line driver's own GEN; the QFN driver sends only BGEN)
+        print("T 66", "T 67", "DONE 2 3 1.0 1.0 stop 0 0 0 0 0", sep="\n", flush=True)
+        continue
+    print("BPLACE 0 new none", "BQ 0 1", "BRA 0 1 prompt=3 reused=0 read_ms=1.0 wait_ms=0.0",
+          "BT 0 66", "BT 0 67", "BDONE 0 2 stop 1.0", sep="\n", flush=True)
 '''
 
 

@@ -33,7 +33,7 @@ class GrowOrEndWaits(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.gen = GEN.read_text(encoding="utf-8")
-        cls.grow = _body(cls.gen, "auto slot_grow_or_end = [&]", "auto copy_to_slot = [&]")
+        cls.grow = _body(cls.gen, "auto slot_grow_or_end = [&]", "auto copy_from_slot = [&]")   # (copy_to_slot: gone, PLAN-p3-delete-solo-session)
         cls.yarn = _body(cls.gen, "auto slot_yarn = [&]", "auto stage_verifier = [&]")
         cls.end_vram = _body(cls.gen, "auto end_slots_vram = [&]", "std::mutex bell_mu;")
         cls.slot_end = _body(cls.gen, "auto slot_end = [&]", "// a STOP is for the request on the control lines")

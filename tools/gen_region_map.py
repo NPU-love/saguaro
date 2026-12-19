@@ -101,7 +101,7 @@ MANIFEST: list[tuple[str, str, str]] = [
     ("R55", "slot_fit", "lam"),
     ("R56", "vlen_consume", "lam"),
     ("R57", "slot_admit_fit", "lam"),         # ARCH seam (18451)
-    ("R58", "copy_to_slot", "lam"),           # ARCH seam (18619)
+    ("R58", "copy_from_slot", "lam"),         # ARCH seam (copy_to_slot gone: p3-delete-solo-session)
     ("R59", "yarn_fit", "lam"),
     ("R60", "stage_verifier", "lam"),
     ("R61", "regroup", "lam"),                # ARCH seam (19482)

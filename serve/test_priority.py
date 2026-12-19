@@ -2824,19 +2824,26 @@ class StopReachesTheEngine(unittest.TestCase):
         from serve.server import _qfn_engine_class
         cls = _qfn_engine_class()
         eng = cls.__new__(cls)
-        eng.lines, eng.batch, eng.can_stop, eng.silence_s = queue.Queue(), 0, True, 0
+        eng.lines, eng.batch, eng.can_stop, eng.silence_s = queue.Queue(), 1, True, 0
         eng.proc = unittest.mock.Mock()
         eng.proc.stdin = self.Stdin(eng)
         eng.alive = lambda: True
         eng.info, eng.progress, eng._tls, eng._reader, eng.read_live = {}, None, threading.local(), None, None
-        for i in range(1, 200):
-            eng.lines.put(f"T {i}")
+
+        # PLAN-p3-delete-solo-session: every request is a slot's (generate_batched) - its finally BSTOPs the slot
+        def batched(ids, max_new, sampling, cancel, embeddings=None):
+            try:
+                for i in range(1, 200):
+                    yield i
+            finally:
+                eng.proc.stdin.write("BSTOP 0\n")
+        eng.generate_batched = batched
         with unittest.mock.patch("serve.qfn_engine.bias_api.validate_request", lambda *a, **k: None):
             gen = eng.generate([1, 2, 3], 500, {}, threading.Event())
             got = [next(gen) for _ in range(3)]
             gen.close()                               # (`gen` stays referenced, as in Service._sliced)
             self.assertEqual(got, [1, 2, 3])
-            self.assertIn("STOP", eng.proc.stdin.sent, "the engine was not told to stop when the answer closed")
+            self.assertIn("BSTOP 0", eng.proc.stdin.sent, "the engine was not told to stop when the answer closed")
 
 
 class ClosingTheOtherWrappersClosesTheirRun(unittest.TestCase):

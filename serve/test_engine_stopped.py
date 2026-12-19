@@ -28,22 +28,24 @@ from serve.test_restart_recovery import BODY, _kill_and_wait, post      # noqa: 
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# GEN: STOP_MODE=hang answers nothing until QUIT (a long answer under way); STOP_MODE=crash exits with code 3 (an
-# engine that dies by itself); after a restart (the marker exists) it answers.  Every GEN touches STOP_SEEN.
+# BGEN: STOP_MODE=hang answers nothing until QUIT (a long answer under way); STOP_MODE=crash exits with code 3 (an
+# engine that dies by itself); after a restart (the marker exists) it answers.  Every BGEN touches STOP_SEEN.
 ENGINE = r'''
 import os, sys
 from pathlib import Path
 mode = os.environ["STOP_MODE"]
 again = Path(os.environ["STOP_SEEN"]).exists()
+print("INFO batch_slots=1 slot_cache=1", flush=True)
 print("READY 4096 stop", flush=True)
 for line in sys.stdin:
     if line.startswith("QUIT"):
         sys.exit(0)
-    if not line.startswith("GEN"):
+    if not line.startswith("BGEN"):
         continue
     Path(os.environ["STOP_SEEN"]).touch()
     if again:
-        print("T 66", "T 67", "DONE 2 3 1.0 1.0 stop 0 0 0 0 0", sep="\n", flush=True)
+        print("BPLACE 0 new none", "BQ 0 1", "BRA 0 1 prompt=3 reused=0 read_ms=1.0 wait_ms=0.0",
+              "BT 0 66", "BT 0 67", "BDONE 0 2 stop 1.0", sep="\n", flush=True)
     elif mode == "crash":
         os._exit(3)
 '''

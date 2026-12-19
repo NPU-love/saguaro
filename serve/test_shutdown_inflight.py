@@ -38,27 +38,30 @@ from serve.test_restart_recovery import BODY, _kill_and_wait           # noqa: E
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# GEN: the request's marker (SEEN); the token out (TOKEN).  CUT then answers nothing more - STOP is ignored, QUIT
+# BGEN (its one slot, the read beside it): the request's marker (SEEN); the token out (TOKEN).  CUT then answers nothing more - STOP is ignored, QUIT
 # ends it with no DONE (the engine the shutdown leaves mid-answer).  LASTWORD answers its STOP with an ERR (the
 # engine's last word) and exits on QUIT.  CLEAN answers its STOP with its DONE (the answer ends cleanly with the
 # tokens so far) and exits on QUIT.  LINGER never answers: it lingers after its stdin closes, until killed.
 CUT = r'''
 import os, sys
 from pathlib import Path
+print("INFO batch_slots=1 slot_cache=1", flush=True)
 print("READY 4096 stop", flush=True)
 while True:
     line = sys.stdin.readline()
     if not line or line.startswith("QUIT"):
         sys.exit(0)
-    if line.startswith("GEN"):
+    if line.startswith("BGEN"):
         Path(os.environ["SEEN"]).touch()
-        print("T 66", flush=True)
+        print("BPLACE 0 new none", "BQ 0 1", "BRA 0 1 prompt=3 reused=0 read_ms=1.0 wait_ms=0.0", "BT 0 66",
+              sep="\n", flush=True)
         Path(os.environ["TOKEN"]).touch()
 '''
 
 LASTWORD = r'''
 import os, sys
 from pathlib import Path
+print("INFO batch_slots=1 slot_cache=1", flush=True)
 print("READY 4096 stop", flush=True)
 while True:
     line = sys.stdin.readline()
@@ -66,18 +69,19 @@ while True:
         sys.exit(0)
     if line.startswith("QUIT"):
         sys.exit(0)
-    if line.startswith("STOP"):
+    if line.startswith(("STOP", "BSTOP")):
         print("ERR stopped by the server", flush=True)
         continue
-    if line.startswith("GEN"):
+    if line.startswith("BGEN"):
         Path(os.environ["SEEN"]).touch()
-        print("T 66", flush=True)
+        print("BPLACE 0 new none", "T 66", sep="\n", flush=True)   # (its token on the control lines: the ERR is its)
         Path(os.environ["TOKEN"]).touch()
 '''
 
 CLEAN = r'''
 import os, sys
 from pathlib import Path
+print("INFO batch_slots=1 slot_cache=1", flush=True)
 print("READY 4096 stop", flush=True)
 while True:
     line = sys.stdin.readline()
@@ -85,17 +89,19 @@ while True:
         sys.exit(0)
     if line.startswith("QUIT"):
         sys.exit(0)
-    if line.startswith("STOP"):
-        print("DONE 1 3 1.0 1.0 length 0 0 0 0 0", flush=True)
+    if line.startswith(("STOP", "BSTOP")):
+        print("BDONE 0 1 length 1.0", flush=True)
         continue
-    if line.startswith("GEN"):
+    if line.startswith("BGEN"):
         Path(os.environ["SEEN"]).touch()
-        print("T 66", flush=True)
+        print("BPLACE 0 new none", "BQ 0 1", "BRA 0 1 prompt=3 reused=0 read_ms=1.0 wait_ms=0.0", "BT 0 66",
+              sep="\n", flush=True)
         Path(os.environ["TOKEN"]).touch()
 '''
 
 LINGER = r'''
 import sys, time
+print("INFO batch_slots=1 slot_cache=1", flush=True)
 print("READY 4096 stop", flush=True)
 while True:
     line = sys.stdin.readline()

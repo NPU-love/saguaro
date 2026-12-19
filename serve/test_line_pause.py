@@ -210,37 +210,7 @@ while True:
         print(f"BDONE {slot} {made} stop 1.0", flush=True)
 '''
 
-# A solo request (batch_slots=0: the GEN path) whose engine pauses mid-answer - or, --silent, just goes
-# quiet without pausing (#481's case: the watchdog must still end it).
-FAKE_SOLO = r'''import sys, time
-args = sys.argv[1:]
-PAUSE_S = float(args[args.index("--pause-s") + 1]) if "--pause-s" in args else 1.0
-RESUME_MS = int(args[args.index("--resume-ms") + 1]) if "--resume-ms" in args else 1000
-SILENT = "--silent" in args
-print("INFO batch_slots=0 slot_cache=1", flush=True)
-print("INFO context=262144 kv=int8 kv_resident=0 kv_bytes_token=15360 mtp=0 turbo=0 engine=0.1.49.2", flush=True)
-print("READY 262144 stop", flush=True)
-for line in sys.stdin:
-    line = line.strip()
-    if not line or line == "QUIT" or line == "STOP":
-        continue
-    f = line.split()
-    if f[0] not in ("GEN", "GENI"):
-        continue
-    ids = [int(x) for x in f[-1].split(",")]
-    print("RESUME 0", flush=True)
-    print(f"PP {len(ids)} {len(ids)} 40.0 100.0 new_read={len(ids)} read_ms=40.0 rid=0", flush=True)
-    print(f"RDONE rid=0 new={len(ids)} ms=40.0", flush=True)
-    print("T 11", flush=True)
-    if SILENT:
-        time.sleep(PAUSE_S)                      # (no BPAUSE: the engine just goes quiet - #481's case)
-    else:
-        print("BPAUSE 0 memory 1048576", flush=True)
-        time.sleep(PAUSE_S)
-        print(f"BRESUME 0 {RESUME_MS}", flush=True)
-    print("T 12", flush=True)
-    print(f"DONE 2 {len(ids)} 5.0 1.0 stop 0 0 0 0 0 0 0 0.0 {len(ids)} 0", flush=True)
-'''
+# (FAKE_SOLO - a solo request, batch_slots=0, on the GEN path - went with that path: PLAN-p3-delete-solo-session)
 
 
 class LinePause(unittest.TestCase):
@@ -360,32 +330,8 @@ class LinePause(unittest.TestCase):
         self.assertEqual(eng.pause_waiting, {})                 # (the BRA ended the wait)
         self.assertFalse(any(eng.slot_busy))
 
-    def test_a_paused_request_never_times_out_by_itself(self):
-        """SCHED-11: no server default deadline - a request the engine paused is not ended by the driver's
-        own silence machinery.  The solo path's #481 allowance (0.3 s here) is shorter than the 1 s pause:
-        the BPAUSE suspends it, the BRESUME restores it, and the answer completes."""
-        eng = self.engine(FAKE_SOLO, batch="0", extra=("--pause-s", "1.0", "--resume-ms", "1000"),
-                          silence_s=0.3)
-        out = []
-        with contextlib.redirect_stdout(io.StringIO()):
-            for t in eng.generate([1000, 1001, 1002, 1003], 8, {}, threading.Event()):
-                if t is not None:
-                    out.append(t)
-        self.assertEqual(out, [11, 12])
-        self.assertEqual(eng.pause_seconds_total, {"memory": 1.0})
-
-    def test_the_silence_watchdog_still_ends_a_request_that_is_not_paused(self):
-        """The keeper of the one above: #481 is not weakened - an engine that goes quiet WITHOUT pausing is
-        still ended (the allowance only waits for a BRESUME the engine never sent)."""
-        eng = self.engine(FAKE_SOLO, batch="0", extra=("--pause-s", "1.0", "--silent"), silence_s=0.3)
-        raised = None
-        with contextlib.redirect_stdout(io.StringIO()):
-            try:
-                for _ in eng.generate([1000, 1001, 1002, 1003], 8, {}, threading.Event()):
-                    pass
-            except QE.EngineSilent as e:
-                raised = e
-        self.assertIsNotNone(raised)
+    # (the solo path's two pause / #481 silence tests went with the GEN request path, PLAN-p3-delete-solo-session:
+    #  every request is a slot's, and the slot lines' pauses are the tests above)
 
     def test_a_client_deadline_still_ends_the_wait(self):
         """SCHED-11's other half: the client's own deadline (X-Saguaro-Max-Wait / max_wait_s, the driver's

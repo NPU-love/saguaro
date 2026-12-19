@@ -104,30 +104,19 @@ inline bool piped_read_lead_in(bool enabled, bool beside_slots, double ms_since_
            ms_since_prev_end <= kPipedLeadInWindowMs + std::max(0.0, budget_ms);
 }
 
-/// SAGUARO_SLOT_ADMIT (on; =0 off): a batch admission reads its prompt straight into its slot's sessions, beside the
-/// slots that decode.  What keeps it off (the first reason, for the log line), or nullptr when it runs.
-struct SlotAdmitSetup {
-    bool asked = true;              ///< not SAGUARO_SLOT_ADMIT=0
-    bool cvec = false;              ///< a control vector is loaded (switched per request, for every slot at once)
-    bool head_alias = false;        ///< --prefill-head-alias (the output head is unloaded around a read)
+/// PLAN-p3-delete-solo-session (LIFE-I2, SCHED-1): every batch admission reads its prompt straight into its slot's
+/// sessions - the main context's read and copy into the slot are gone.  The read runs beside the decoding slots, on a
+/// thread of its own, unless the setup cannot read there (concurrent_read_off's reasons, or no VRAM for the reads'
+/// own PLE scratch): then the slots wait for each read, as they waited for the main context's.  The first reason
+/// (for the log line), or nullptr when the reads go beside the slots.
+struct SlotReadSetup {
     const char* conc_off = nullptr; ///< concurrent_read_off's reason (the read runs on a thread of its own)
+    bool ple_scratch = true;        ///< the reads' own PLE scratch is there (or the model has no PLE)
 };
-inline const char* slot_admit_off(const SlotAdmitSetup& s) {
-    if (!s.asked) return "SAGUARO_SLOT_ADMIT=0";
-    if (s.cvec) return "a control vector";
-    if (s.head_alias) return "--prefill-head-alias";
-    return s.conc_off;
-}
-
-/// One BGEN with SAGUARO_SLOT_ADMIT on: read into its slot (true), or in the main context and copied into the slot
-/// (false).  The main context stops every slot for the read, so the old way is for a prompt of which it already
-/// holds `gain` or more tokens more than the slot (gain <= 0: never for that).  `images` forces the old way for a
-/// caller that cannot read a picture beside the slots; a picture reads into its slot too since
-/// PLAN-solo-loop-removal (the read takes the picture's rows and its own positions), and its caller keeps it the
-/// old way only where one table serves every slot (SAGUARO_PICTURE_SERIAL).
-inline bool slot_admit_direct(bool images, int64_t slot_prefix, int64_t main_prefix, int64_t gain) {
-    if (images) return false;
-    return gain <= 0 || main_prefix - slot_prefix < gain;
+inline const char* slot_read_serial(const SlotReadSetup& s) {
+    if (s.conc_off != nullptr) return s.conc_off;
+    if (!s.ple_scratch) return "no VRAM for the reads' own PLE scratch";
+    return nullptr;
 }
 
 /// Where an admission's read stops for the slot's turn checkpoint (as the main path's turn_at): the prompt's last

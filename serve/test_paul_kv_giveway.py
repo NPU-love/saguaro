@@ -290,8 +290,9 @@ class EngineSpeaksTheGiveway(unittest.TestCase):
     def test_the_refusal_says_what_the_give_way_had_done(self):
         """pin: the budget refusal keeps the prefix the server classifies on and appends give_tail (the 1.3.4
         report's open question 5: does the message say whether the give path ran)."""
-        self.assertIn('err.find("the slot budget (SAGUARO_ELASTIC_SLOTS_MIB) has no room") != std::string::npos',
-                      self.src)   # (the server's own classification, unchanged)
+        # (the old way's BADM classification of this prefix went with that admission, PLAN-p3-delete-solo-session;
+        #  the prefix itself stays for the slot's own fit)
+        self.assertIn('"elastic slots: the slot budget (SAGUARO_ELASTIC_SLOTS_MIB) has no room for "', self.src)
         self.assertIn("std::to_string(b) + give_tail()", self.src)
         self.assertIn("the expert cache gave ", self.src)
         self.assertIn("at its working minimum", self.src)
@@ -305,23 +306,11 @@ class EngineSpeaksTheGiveway(unittest.TestCase):
         self.assertIn("gv[k].cache->bytes_of(gv[k].top)", self.src)   # (the give-way room: every slot the cache can give)
 
     def test_the_admission_rests_the_solo_ring_before_the_fit(self):
-        """pin (RCA item A, paul-kv-giveway-164k-2): ONE OWNER PER CONVERSATION'S K/V.  The admission's slot is
-        fitted from the SAME per-card budget the solo session's VRAM window grew from, and the window is never
-        trimmed ("the VRAM ring's residency map may name any of its slots"), so the conversation was charged to
-        the budget twice.  copy_to_slot now rests the solo ring FIRST - the pages go back to the budget (the slot
-        sessions' own rest), the host copy keeps every cell, the residency restarts over (the restart
-        slot_trim_restarts_residency gives a trimmed slot) - so the slot's fit is the conversation's only
-        charge.  GPU verification is the manager's (the REPORT's card steps)."""
-        self.assertIn("std::function<bool(int64_t)> solo_ring_rest;", self.src)
-        self.assertIn("strata::core::qsa_slot_rest(st)", self.src)     # (the slot sessions' own rest)
-        self.assertIn("conversation_kv_wake(st, g, cells, we)", self.src)   # (the residency restart)
-        self.assertIn("the solo session's VRAM ring rests", self.src)
-        # the rest runs BEFORE the fit, on the serial copy's path ...
-        body = self.src.split("auto copy_to_slot = [&]")[1] \
-                        .split("if (!slot_admit_fit(b, upto, e)) return false;")[0]
-        self.assertIn("solo_ring_rest(upto)", body)
-        # ... and on the takeover handoff's (its save reads the host copies after the rest)
-        self.assertIn("if (solo_ring_rest) (void) solo_ring_rest((int64_t) live.size());", self.src)
+        """(RCA item A, paul-kv-giveway-164k-2: ONE OWNER PER CONVERSATION'S K/V - the solo session's ring rested before
+        copy_to_slot fitted the slot.)  PLAN-p3-delete-solo-session: no admission reads in the main context, so the
+        copy and the rest are gone: every admission reads into its slot, the conversation charged there only."""
+        self.assertNotIn("auto copy_to_slot = [&]", self.src)
+        self.assertNotIn("solo_ring_rest", self.src)
 
 
 class LoadTimePlan(unittest.TestCase):

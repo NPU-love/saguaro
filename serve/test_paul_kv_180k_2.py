@@ -395,7 +395,8 @@ class EngineSourcePins(unittest.TestCase):
         cls.src = (ROOT / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
 
     def test_the_solo_vram_fit_parks_idle_conversations_and_retries(self):
-        """pin: after the budget's spare and the cache's deep give, solo_vram_fit asks vram_reclaim and RETRIES
+        """(PLAN-p3-delete-solo-session: the fit is main_vram_fit, a GEN 1 measurement read's; the same give-way.)
+        pin: after the budget's spare and the cache's deep give, the fit asks vram_reclaim and RETRIES
         the fit after every park; the refusal stands only where the park loop ended with nothing fitted.  The
         rc2 shape - the cache's give and then an immediate refusal, the idle ring never reached - is gone."""
         self.assertIn("while (vram_reclaim && !fit && vram_reclaim(k, -1) == 0) {", self.src)
@@ -437,7 +438,7 @@ class EngineSourcePins(unittest.TestCase):
         #  them, the same pick as before; the busy set only grew - paused, reading and stopping slots too)
         self.assertIn("cc[(size_t) b].busy = sl.active || sl.reading || sl.partial || adm_queued[(size_t) b] ||", body)
         self.assertIn("cc[(size_t) b].holds = bslot_ss[k][(size_t) b]->slot_cells > 1;", body)
-        self.assertIn("const int j = strata::program::idle_vram_pick(cc, keep, admit_slot, admit_give);", body)
+        self.assertIn("const int j = strata::program::idle_vram_pick(cc, keep, -1, strata::program::AdmitGive::Never);", body)
         self.assertIn("if (conc_serving || in_prompt_read || adm_active ||", body)
         self.assertIn("share_live || cy_held_n > 0 || pipe_inflight()) return 2;", body)
         # the declaration beside ram_reclaim's, with the same 0/1/2 contract
@@ -447,12 +448,11 @@ class EngineSourcePins(unittest.TestCase):
         """pin: the refusal site keeps the sticky check BEFORE the ERR (a poisoned context names the fault and
         ends the process; only a living context is told it ran out of memory) - the park's own sync failure
         answers as ram_reclaim's, into that same check."""
-        i_sticky = self.src.find('strata::core::device_fatal_if_sticky("solo_vram_fit before the request");')
-        i_err = self.src.find('strata::platform::protocol_printf("ERR no VRAM is left for this request\'s context (%lld tokens)\\n", '
-                              '(long long) (n + max_new));')
+        # (PLAN-p3-delete-solo-session: the solo request path's ERR is gone - D-001/CTX-1, no refusals; the sticky
+        #  check stays before the measurement read's own)
+        i_sticky = self.src.find('strata::core::device_fatal_if_sticky("main_vram_fit before the measurement read");')
         self.assertGreater(i_sticky, 0)
-        self.assertGreater(i_err, 0)
-        self.assertLess(i_sticky, i_err)
+        self.assertNotIn("ERR no VRAM is left for this request's context", self.src)
         body = self.src.split("vram_reclaim = [&](size_t k, int keep) -> int {")[1] \
                         .split("struct RamReclaimScope")[0]
         self.assertIn("if (strata::core::device_sync() != cudaSuccess) return 1;", body)
