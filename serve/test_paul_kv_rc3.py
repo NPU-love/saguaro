@@ -152,8 +152,10 @@ class PaulsRc3Sequence(unittest.TestCase):
                         for t in eng.generate_batched(list(prompt), MAX_NEW, {}, threading.Event()):
                             if t is not None:
                                 out.append(t)
-                    except (QE.EngineOutOfVram, QE.EngineOutOfRam) as e:
-                        raised = e
+                    except ValueError as e:   # (p3-qe-refusals-reland: the driver no longer re-casts the engine's
+                        raised = e            #  ERR text into a memory-refusal class - it reaches the caller as
+                                              #  the engine's own ValueError; the classes are D-053's last resort
+                                              #  only, _leave_slot's bound)
                     results.append((out, (eng.last or {}).get("finish"), raised))
             finally:
                 eng.unload()
@@ -177,10 +179,12 @@ class PaulsRc3Sequence(unittest.TestCase):
 
     def test_rc3_refuses_the_same_sequence(self):
         """1.3.10-rc3 (the admission's slot never a candidate): turn N+1 refused with the log's message - the test
-        reproduces the failure it fixes."""
+        reproduces the failure it fixes.  (p3-qe-refusals-reland: the driver no longer re-casts the engine's ERR
+        text into a memory-refusal class - it reaches the caller as the engine's own ValueError.)"""
         results, log = self.run_turns([BASE, GROWN], "--rc3")
         self.assertIsNone(results[0][2])
-        self.assertIsInstance(results[1][2], QE.EngineOutOfVram)
+        self.assertIsInstance(results[1][2], ValueError)
+        self.assertNotIsInstance(results[1][2], QE.EngineNonFinite)
         self.assertIn("no VRAM is left for this request's context (2408 tokens)", str(results[1][2]))
         self.assertNotIn("parks its", log)                    # (rc3's log: no park line before the refusal)
 
@@ -190,7 +194,7 @@ class PaulsRc3Sequence(unittest.TestCase):
         path (elastic_idle(q, false, -1)) and lets the retry ask the cache's deep give."""
         results, log = self.run_turns([BASE, GROWN], "--take-back")
         self.assertIn("parks its 1503 tokens", log)
-        self.assertIsInstance(results[1][2], QE.EngineOutOfVram)
+        self.assertIsInstance(results[1][2], ValueError)   # (the engine's own ERR text, not re-cast - see above)
 
     def test_the_slot_that_is_the_source_still_gives_way(self):
         """A turn that continues the slot's exact tokens (a prompt that carries the reply): the slot may be the

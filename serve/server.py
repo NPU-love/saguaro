@@ -1101,11 +1101,13 @@ _MEMORY_REFUSAL = None
 
 
 def _memory_refusal(e: BaseException) -> bool:
-    """D-038 / MEM-9 (Ken 12-15/16): is this the engine's memory refusal - no VRAM / no RAM left for this request?
-    The driver's classes (serve/qfn_engine.py - generated, so imported lazily and cached: EngineOutOfRam is an
-    EngineOutOfVram).  A memory refusal is never the request's: the engine goes on and the client may try again,
-    so the answer is the ERR-7 503, never a 4xx (tools/lint/err_lint.py pins this: the classes stay off the
-    client-error side of serve/)."""
+    """D-053 (Ken 12-18) / D-038 / MEM-9: is this the engine's LAST RESORT memory refusal - the one the driver's
+    _leave_slot bound raises when nothing could make the request viable (the engine's give-way exhausted, the only
+    other outcome an OOM kill)?  The driver's classes (serve/qfn_engine.py - hand-edited source, so imported lazily
+    and cached: EngineOutOfRam is an EngineOutOfVram); they are raised nowhere else (serve/test_delete_qe_refusals.py
+    pins that).  Even the last resort is never the request's fault to answer as a 4xx: the engine goes on and the
+    answer is the retryable ERR-7 503 with the numbers and the way out (tools/lint/err_lint.py pins this: the classes
+    stay off the client-error side of serve/)."""
     global _MEMORY_REFUSAL
     if _MEMORY_REFUSAL is None:
         from serve import qfn_engine as QE
@@ -5031,7 +5033,7 @@ class Service:
             try:
                 self.engine.restart()
             except RuntimeError as e:                    # (F2: the line driver's EngineStartFailed and the QFN
-                why = " ".join(str(e).split())           #  driver's EngineDied / EngineStuck / GpuBusy are all
+                why = " ".join(str(e).split())           #  driver's EngineDied / EngineStuck are all
                 self._start_failure = (time.monotonic(), why)   # RuntimeErrors: one clean 503 with the reason,
                 raise EngineDied(f"the engine did not start: {why}") from e   # never an exception no handler catches
                                                          #  that left the request with an empty body (P40, 12-04)
@@ -9199,7 +9201,7 @@ def make_handler(svc: Service):
                 svc.embeddings.path = emb                  # (the answer runs here: without it a picture went to the
                 try:                                       #  engine as bare pad tokens - see carry_embeddings)
                     box["body"] = make()
-                except Exception as e:                     # any of them (a GpuBusy or a QueueWaitExpired is a plain
+                except Exception as e:                     # any of them (a QueueWaitExpired is a plain
                     box["error"] = e                       #  RuntimeError): the thread must not die with the box
                     #  empty - the main thread would raise a KeyError no client asked for. After the headers an
                     #  error can only ride in the body; before them the caller re-raises it as its own status
@@ -10342,9 +10344,10 @@ def make_handler(svc: Service):
                 if self.answer_started:
                     self._fail(errors.INVALID_REQUEST, str(e))
                 elif _memory_refusal(e):
-                    # (D-038 / MEM-9, Ken 12-15/16: the engine's memory refusal - no VRAM / no RAM left - is never
-                    #  the request's: the engine goes on and the client may try again, so it is the retryable ERR-7
-                    #  503, never a 400.  tools/lint/err_lint.py keeps the kinds off the client-error side.)
+                    # (D-053 / D-038 / MEM-9: the engine's LAST RESORT memory refusal - raised only where nothing
+                    #  could make the request viable - is still never answered as the request's fault: the engine
+                    #  goes on, so it is the retryable ERR-7 503 carrying the numbers and the way out, never a 400.
+                    #  tools/lint/err_lint.py keeps the kinds off the client-error side.)
                     self._fail(errors.MODEL_LOADING, str(e))
                 elif svc.stopping and not isinstance(e, ContextOverflow):
                     # (PLAN-shutdown-inflight: the server's stop ended this request - its engine pipe closed under
@@ -12166,7 +12169,7 @@ def _qfn_engine_class():
             body."""
             try:
                 super().restart(*a, **kw)
-            except (QE.EngineDied, QE.EngineStuck, QE.GpuBusy) as e:
+            except (QE.EngineDied, QE.EngineStuck) as e:
                 raise self._as_death(e) from e
 
         def _pump(self):
