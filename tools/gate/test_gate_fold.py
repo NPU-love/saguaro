@@ -21,6 +21,10 @@ What is pinned (PLAN item 3, ARCH 15.1):
   * the entry: the GS checks run BEFORE any measurement (a GS refusal means the runner is never called and no
     result JSON is written); a measured gate answers with one verdict line and a result JSON carrying gate, host,
     engine, rule, the config sha256, the tree stamp, the GS checks and the measurement - PASS or FAIL;
+  * the clean-build check binds only the gates that report numbers (GS, G2, G3 - PERF-8: a number only from a
+    known build): G0/G1/G4 run without it, the check listed as "not a timing gate" in the result JSON, because
+    nothing writes build/<engine>.clean + <engine>.stamp yet (build-stamp-1310 in review - PLAN
+    gate-run-preflight item 2; do not fake a marker);
   * --engine names the engine everywhere (the build-dir marker/stamp files, the result JSON).
 
     /opt/llm/saguaro/.venv/bin/python tools/gate/test_gate_fold.py    (or python3; stdlib only)"""
@@ -427,6 +431,72 @@ class GateFoldTest(unittest.TestCase):
                                gate_args=Namespace(g0_base=None, g0_cand=None, g0_sections="", g0_cmp_json=None))
         self.assertFalse(ok)
         self.assertTrue(any(l.startswith("REFUSE [G0]") and "--g0-base" in l for l in lines))
+
+    # ------------------------------- PLAN gate-run-preflight item 2: the clean-build check binds only the
+    # gates that report numbers (GS, G2, G3); the behaviour/identity gates run without it until build-stamp-1310
+    # lands the marker/stamp writers - listed as "not a timing gate" in the result JSON, never faked
+    def unmark(self):
+        (self.build / "qfn.clean").unlink()
+        (self.build / "qfn.stamp").unlink()
+
+    def test_timing_gates_binding(self):
+        self.assertEqual(set(G.TIMING_GATES), {"GS", "G2", "G3"})
+        self.unmark()
+        for gate, binds in (("GS", True), ("G2", True), ("G3", True), ("G0", False), ("G1", False), ("G4", False)):
+            checks, refusals, _, _ = G.gs_checks(fake_cfg(), "somebox", build_dir=self.build,
+                                                 status_path=self.status, tree=self.tree, gate=gate)
+            cb = next(c for c in checks if c[0] == "clean build")
+            if binds:
+                self.assertFalse(cb[1], gate)                # the marker is missing: the bound gate refuses
+                self.assertEqual([n for n, _ in refusals], ["clean build"], gate)
+                self.assertIn("fix:", cb[2], gate)          # ... with its fix
+            else:
+                self.assertTrue(cb[1], gate)
+                self.assertEqual(refusals, [], gate)
+                self.assertIn("not a timing gate", cb[2], gate)
+                self.assertIn("build-stamp-1310", cb[2], gate)
+
+    def test_g4_runs_without_a_clean_build_marker(self):
+        self.unmark()
+        steps = WORK / "steps.json"
+        steps.write_text(json.dumps([{"name": "pause", "rc": 0, "rule": "SCHED"}]))
+        ok, lines = self.gs_pass("G4", out=WORK / "out-g4", gate_args=Namespace(g4_steps_json=str(steps)),
+                                 runner=FakeRunner(exploding=True))
+        self.assertTrue(ok, lines)
+        result = json.loads((WORK / "out-g4" / f"gate-G4-somebox-{G.config_hash(self.make_config())}.json").read_text())
+        cb = next(c for c in result["checks"] if c["name"] == "clean build")
+        self.assertTrue(cb["ok"])
+        self.assertIn("not a timing gate", cb["detail"])
+        self.assertTrue(any(l.startswith("PASS: G4 on somebox") for l in lines))
+
+    def test_g3_reports_numbers_so_it_still_refuses_without_the_marker(self):
+        self.unmark()
+        lines_f = WORK / "compare.txt"
+        lines_f.write_text(self.COMPARE_LINE + "\n")
+        ok, lines = self.gs_pass("G3", out=WORK / "out-g3",
+                                 gate_args=Namespace(g3_lines=str(lines_f), g3_baseline=None,
+                                                     g3_tolerance=0.05, g3_rounds=2),
+                                 runner=FakeRunner(exploding=True))
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith("REFUSE [clean build]") and "fix:" in l for l in lines))
+        self.assertFalse((WORK / "out-g3").exists())
+
+    def test_g2_reports_numbers_so_it_still_refuses_without_the_marker(self):
+        self.unmark()
+        kl = WORK / "kl.json"
+        kl.write_text(json.dumps({"kl_mean": 0.001, "floor_mean": 0.0008}))
+        ok, lines = self.gs_pass("G2", out=WORK / "out-g2", gate_args=Namespace(g2_kl_json=str(kl)),
+                                 runner=FakeRunner(exploding=True))
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith("REFUSE [clean build]") for l in lines))
+        self.assertFalse((WORK / "out-g2").exists())
+
+    def test_gs_is_the_stamp_gate_so_it_still_refuses_without_the_marker(self):
+        self.unmark()
+        ok, lines = self.gs_pass("GS", out=WORK / "out-gs")
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith("REFUSE [clean build]") for l in lines))
+        self.assertFalse((WORK / "out-gs").exists())
 
 
 if __name__ == "__main__":
