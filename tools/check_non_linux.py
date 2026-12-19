@@ -62,7 +62,11 @@ qualified name, where the textual half's leaf match cannot.
     python tools/check_non_linux.py [repo] [--ggml-dir DIR] [--defs-only]
         # exit 1 on a stub mismatch, a stub that no longer compiles, or a backend-definition gap
 
-Objects land under scratch/check-non-linux/.  Exit code 0 clean (or a phase SKIP), 1 a FAIL of either phase.
+Every run takes its own work folder - a fresh tempfile.mkdtemp under the tree's scratch/ - holding both phases'
+objects and its stub-header copy, removed when the run ends: two gates started at once from the same tree (12-18:
+mangonel and paul, beta.5) never share a file, where they used to overwrite each other's .o under
+scratch/check-non-linux and the gate refused to deploy on an nm failure the other run had caused.  Exit code 0 clean
+(or a phase SKIP), 1 a FAIL of either phase.
 """
 from __future__ import annotations
 
@@ -75,6 +79,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # the mangled-name prefix of everything in the strata:: namespaces (a nested name's first component, 6strata);
@@ -162,14 +167,14 @@ def compiler() -> str | None:
     return None
 
 
-def stub_include_dir(repo: Path) -> Path:
-    """metal_compat's stub headers, copied under scratch/check-non-linux (the check writes nothing into the
-    tree's own folders).  On x86 the two intrinsics stubs are left out of the copy: metal_compat/immintrin.h and
+def stub_include_dir(repo: Path, work: Path) -> Path:
+    """metal_compat's stub headers, copied into this run's work folder (the check writes nothing into the
+    tree's own folders, and nothing a parallel run shares).  On x86 the two intrinsics stubs are left out of the copy: metal_compat/immintrin.h and
     cpuid.h hold the arm64 spellings (a Mac is arm64, where the real immintrin.h does not exist), and this box's
     assembler refuses them - the compiler's real x86 headers are the ones both worlds want here.  On arm64 Linux
     they are the only ones that exist and their asm assembles, so the copy is whole."""
     src = repo / "engines/qfn/metal/include/metal_compat"
-    dst = repo / "scratch/check-non-linux/stubs"
+    dst = work / "stubs"
     if dst.exists():
         shutil.rmtree(dst)
     machine = platform.machine().lower()
@@ -547,7 +552,7 @@ def resolve_kernel_symbol(demangled: str, declared_paths: dict, candidates: set,
     return None
 
 
-def backend_definition_gaps(repo: Path, cc: str | None, ggml_arg: str | None) -> tuple:
+def backend_definition_gaps(repo: Path, cc: str | None, ggml_arg: str | None, work: Path | None = None) -> tuple:
     """(gaps, n_declared, n_referenced, skipped, compile_failures, error): the rc2 class - a kernel entry point a
     build's sources reference that the build's source set does not define.  gaps is a list of (name, backend,
     header, caller, caller_line, n); caller_line is None when the referencing source's call site is not one the
@@ -615,22 +620,29 @@ def backend_definition_gaps(repo: Path, cc: str | None, ggml_arg: str | None) ->
     referenced, skipped, compile_failures = {}, [], []
     if cc is not None:
         ggml = ggml_dir(repo, ggml_arg)
-        stubs = stub_include_dir(repo)
-        out_dir = repo / "scratch" / "check-non-linux" / "defs"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        base = {"cc": cc, "stubs": stubs, "repo": repo}
-        metal_sources = list(host) + ([generate] if generate not in host_set else [])
-        jobs = [(p, str(out_dir), base, ggml) for p in metal_sources]
-        mangled = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) // 2)) as ex:
-            for path, status, detail in ex.map(compile_metal_one, jobs):
-                if status == "ok":
-                    for sym in undef_kernel_symbols(Path(detail)):
-                        mangled.setdefault(sym, set()).add(path)
-                elif status == "skip":
-                    skipped.append((path, detail))
-                else:
-                    compile_failures.append((path, detail))
+        own = work is None                                 # (called alone: a work folder of its own, removed after)
+        if own:
+            work = new_work(repo)
+        try:
+            stubs = stub_include_dir(repo, work)
+            out_dir = work / "defs"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            base = {"cc": cc, "stubs": stubs, "repo": repo}
+            metal_sources = list(host) + ([generate] if generate not in host_set else [])
+            jobs = [(p, str(out_dir), base, ggml) for p in metal_sources]
+            mangled = {}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) // 2)) as ex:
+                for path, status, detail in ex.map(compile_metal_one, jobs):
+                    if status == "ok":
+                        for sym in undef_kernel_symbols(Path(detail)):
+                            mangled.setdefault(sym, set()).add(path)
+                    elif status == "skip":
+                        skipped.append((path, detail))
+                    else:
+                        compile_failures.append((path, detail))
+        finally:
+            if own:
+                shutil.rmtree(work, ignore_errors=True)
         dem = demangle_map(set(mangled))
         for sym, srcs in sorted(mangled.items()):
             name = resolve_kernel_symbol(dem.get(sym, sym), declared_paths, candidates, ambiguous)
@@ -663,8 +675,9 @@ def backend_definition_gaps(repo: Path, cc: str | None, ggml_arg: str | None) ->
     return gaps, len(declared), n_referenced, skipped, compile_failures, None
 
 
-def backend_definitions_phase(repo: Path, cc: str | None, ggml_arg: str | None) -> int:
-    gaps, n_declared, n_referenced, skipped, compile_failures, error = backend_definition_gaps(repo, cc, ggml_arg)
+def backend_definitions_phase(repo: Path, cc: str | None, ggml_arg: str | None, work: Path | None = None) -> int:
+    gaps, n_declared, n_referenced, skipped, compile_failures, error = backend_definition_gaps(repo, cc, ggml_arg,
+                                                                                               work)
     if error:
         print(f"FAIL backend definitions: {error}")
         return 1
@@ -690,23 +703,35 @@ def backend_definitions_phase(repo: Path, cc: str | None, ggml_arg: str | None) 
     return 1 if gaps or compile_failures else 0
 
 
-def compile_phase(repo: Path, cc: str, ggml_arg: str | None) -> int:
+def new_work(repo: Path) -> Path:
+    """This run's own work folder: a fresh tempfile.mkdtemp under the tree's scratch/ (the caller removes it)."""
+    scratch = repo / "scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="check-non-linux-", dir=scratch))
+
+
+def compile_phase(repo: Path, cc: str, ggml_arg: str | None, work: Path | None = None) -> int:
     """Phase 1 (the module docstring): the Mac build's host sources compiled in both worlds, their strata::
     symbols compared.  Returns the exit code - 0 clean, 1 a mismatch or a stub that broke."""
     ggml = ggml_dir(repo, ggml_arg)
     srcs = host_sources(repo)
-    out_dir = repo / "scratch" / "check-non-linux"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stubs = stub_include_dir(repo)
-    base = {"cc": cc, "stubs": stubs, "repo": repo}
-    jobs = [(p, str(out_dir), base, ggml) for p in srcs]
+    own = work is None
+    if own:
+        work = new_work(repo)
     results = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) // 2)) as ex:
-        for r in ex.map(check_one, jobs):
-            results.append(r)
-            path, status, detail = r
-            if status != "ok":
-                print(f"{status.upper()} {path.relative_to(repo)}" + (f": {detail}" if detail else ""))
+    try:
+        stubs = stub_include_dir(repo, work)
+        base = {"cc": cc, "stubs": stubs, "repo": repo}
+        jobs = [(p, str(work), base, ggml) for p in srcs]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) // 2)) as ex:
+            for r in ex.map(check_one, jobs):
+                results.append(r)
+                path, status, detail = r
+                if status != "ok":
+                    print(f"{status.upper()} {path.relative_to(repo)}" + (f": {detail}" if detail else ""))
+    finally:
+        if own:
+            shutil.rmtree(work, ignore_errors=True)
     failed = [r for r in results if r[1] == "fail"]
     skipped = [r for r in results if r[1] == "skip"]
     print(f"check_non_linux: {len(results) - len(skipped) - len(failed)} of {len(results)} source(s) checked "
@@ -728,13 +753,17 @@ def main(argv=None) -> int:
     repo = find_repo(a.repo)
     cc = compiler()
     rc = 0
-    if not a.defs_only:
-        if cc is None:
-            print("check_non_linux: SKIP - no C++ compiler (c++ / g++ / clang++) on this box "
-                  "(the backend-definitions phase runs either way)")
-        else:
-            rc |= compile_phase(repo, cc, a.ggml_dir)
-    rc |= backend_definitions_phase(repo, cc, a.ggml_dir)
+    work = new_work(repo)
+    try:
+        if not a.defs_only:
+            if cc is None:
+                print("check_non_linux: SKIP - no C++ compiler (c++ / g++ / clang++) on this box "
+                      "(the backend-definitions phase runs either way)")
+            else:
+                rc |= compile_phase(repo, cc, a.ggml_dir, work)
+        rc |= backend_definitions_phase(repo, cc, a.ggml_dir, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     return rc
 
 
