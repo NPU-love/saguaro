@@ -26,6 +26,7 @@
 #include "strata/core/compiled_geo.hpp"
 #include "strata/core/layer.hpp"
 #include "strata/core/conversation_cache.hpp"
+#include "strata/core/mem_route.hpp"   // MU-1: the process Ledger the mtl_rt route records into
 #include "strata/core/session.hpp"
 #include "strata/kernels/ngram.hpp"
 #include "strata/kernels/cpu/hadamard.hpp"
@@ -692,7 +693,9 @@ Window::Slot* Window::slot_alloc(strata::core::SessionState* ss) {
     x->ss = ss;
     x->cap = std::min<int64_t>(max_cells_, kKvFirst);
     const int MAXC = (int) x->cap, MB = MAXC / 4 + 2;
-    auto A = [&](size_t bytes) { return cx_->alloc(bytes); };
+    // MU-1: the K/V and the indexer's tail/dead rows are the conversation's state (Owner::kv, as vram_parts
+    // always counted them); the GDN states and the PLE history stay the route's default (Owner::other)
+    auto A = [&](size_t bytes, saguaro::mem::Owner owner = saguaro::mem::Owner::other) { return cx_->alloc(bytes, owner); };
     x->pleHist = A(4 * 9 * HCD);
     for (int l = 0; l < NL; ++l) {
         if (l % 4 != 3) {
@@ -703,13 +706,13 @@ Window::Slot* Window::slot_alloc(strata::core::SessionState* ss) {
             // the context-sized K/V, scales and pooled index rows: lazily backed (alloc_lazy), so a conversation's
             // memory follows its length rather than --max-context - every cell is written (qsa_prep) before the
             // attention or the indexer reads it, and a restore writes the cells it brings back
-            x->kq.push_back(cx_->alloc_lazy((size_t) MAXC * 2 * 256));
-            x->vq.push_back(cx_->alloc_lazy((size_t) MAXC * 2 * 256));
-            x->ksc.push_back(cx_->alloc_lazy(2 * (size_t) MAXC * 2 * 4));
-            x->vsc.push_back(cx_->alloc_lazy(2 * (size_t) MAXC * 2 * 4));
-            x->tail.push_back(A(4 * 4 * 128));
-            x->dead.push_back(A(4 * 128));
-            x->pooled.push_back(cx_->alloc_lazy(4 * (size_t) MB * 128));   // (kv_resize keeps these four at the capacity)
+            x->kq.push_back(cx_->alloc_lazy((size_t) MAXC * 2 * 256, saguaro::mem::Owner::kv));
+            x->vq.push_back(cx_->alloc_lazy((size_t) MAXC * 2 * 256, saguaro::mem::Owner::kv));
+            x->ksc.push_back(cx_->alloc_lazy(2 * (size_t) MAXC * 2 * 4, saguaro::mem::Owner::kv));
+            x->vsc.push_back(cx_->alloc_lazy(2 * (size_t) MAXC * 2 * 4, saguaro::mem::Owner::kv));
+            x->tail.push_back(A(4 * 4 * 128, saguaro::mem::Owner::kv));
+            x->dead.push_back(A(4 * 128, saguaro::mem::Owner::kv));
+            x->pooled.push_back(cx_->alloc_lazy(4 * (size_t) MB * 128, saguaro::mem::Owner::kv));   // (kv_resize keeps these four at the capacity)
         }
     }
     slots_.push_back(std::move(x));
@@ -733,6 +736,9 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
         return false;
     }
     if (!f_.open(shard1, err) || !add_merged_views(f_, err)) return false;
+    // MU-1: every buffer the window and its arena make from here on is recorded in the process Ledger under
+    // its owner (src/mtl_ledger.hpp) - the one Ledger, not a second one
+    mtl::ledger_route::use(&strata::mem_route::ledger());
     cx_ = std::make_unique<mtl::Context>();
     stream_ = ExpertStream::wanted(f_, *cx_);
     if (stream_) {
@@ -767,7 +773,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
             const uint64_t hi = std::max({g->offset + g->bytes, u->offset + u->bytes, d->offset + d->bytes});
             span = std::max<size_t>(span, hi - lo);
         }
-        W_ = cx_->wrap(f_.map, f_.map_bytes, span);
+        W_ = cx_->wrap(f_.map, f_.map_bytes, span, saguaro::mem::Owner::weights);
         if (W_.handle == nullptr) { err = "metal window: cannot wrap " + shard1 + " as a Metal buffer"; return false; }
     }
     n_vocab_ = (int64_t) T("output.weight").shape[1];
@@ -854,7 +860,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
             names.push_back(x.name);
             tot += ne / 32 * 34;
         }
-        Q8_ = cx_->alloc((tot + 4095) / 4096 * 4096 + 4096);   // + a page: a file with Q8_0 HC already has no copies
+        Q8_ = cx_->alloc((tot + 4095) / 4096 * 4096 + 4096, saguaro::mem::Owner::weights);   // + a page: a file with Q8_0 HC already has no copies
         std::vector<std::thread> th;
         const unsigned nth = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
         for (unsigned k = 0; k < nth; ++k)
@@ -898,7 +904,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
     if (ple_on_ && T("blk.1.ple_conv1d.weight").type == ref::F32) {
         const ModelTensor& k = T("blk.1.ple_conv1d.weight");
         const size_t ne = k.bytes / 4;
-        plekw_ = cx_->alloc((ne * 2 + 4095) / 4096 * 4096);
+        plekw_ = cx_->alloc((ne * 2 + 4095) / 4096 * 4096, saguaro::mem::Owner::weights);
         const float* src = (const float*) ((const uint8_t*) W_.ptr + k.offset);
         uint16_t* dst = plekw_.as<uint16_t>();
         for (size_t i = 0; i < ne; ++i) dst[i] = ref::f32_to_f16(src[i]);
@@ -2214,7 +2220,7 @@ bool Window::mtp_nextn_tensors(const ModelFile& F, std::string& err) {
             mnorm_off_[name] = tot;
             tot += (x.bytes + 255) / 256 * 256;
         }
-    mnorm_ = cx_->alloc(tot + 256);
+    mnorm_ = cx_->alloc(tot + 256, saguaro::mem::Owner::weights);
     for (const auto& [name, off] : mnorm_off_) {
         const ModelTensor& x = mtt_.at(name);
         std::memcpy(mnorm_.as<uint8_t>() + off, (const uint8_t*) Wm_.ptr + x.offset, x.bytes);
@@ -2250,7 +2256,7 @@ bool Window::mtp_nextn_tensors(const ModelFile& F, std::string& err) {
         mq8t_[h.name] = h;
         tot += (h.bytes + 255) / 256 * 256;
     }
-    mq8_ = cx_->alloc(tot + 4096);
+    mq8_ = cx_->alloc(tot + 4096, saguaro::mem::Owner::weights);
     std::vector<float> tmp;
     for (const std::string& name : hcm) {
         const ModelTensor& x = mtt_.at(name);
@@ -2282,7 +2288,7 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
         if (mtp_nextn_ && !add_merged_views(fm_, err)) return false;
         size_t span = 0;
         for (const auto& kv : fm_.tensors) span = std::max<size_t>(span, kv.second.bytes);
-        Wm_ = cx_->wrap(fm_.map, fm_.map_bytes, span);
+        Wm_ = cx_->wrap(fm_.map, fm_.map_bytes, span, saguaro::mem::Owner::weights);
         if (Wm_.handle == nullptr) { err = "metal mtp: cannot wrap " + gguf_path; return false; }
     }
     if (mtp_nextn_ && !mtp_nextn_tensors(own ? f_ : fm_, err)) return false;
@@ -2290,7 +2296,7 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
         const char* ex[] = {"mlp.experts.gate_up_proj", "mlp.experts.up_proj", "mlp.experts.down_proj"};
         uint64_t tot = 0;
         for (const char* n : ex) tot += (mtt_.at(std::string("mtp.layers.0.") + n).bytes + 255) / 256 * 256;
-        Wme_ = cx_->alloc((tot + 16383) / 16384 * 16384);
+        Wme_ = cx_->alloc((tot + 16383) / 16384 * 16384, saguaro::mem::Owner::weights);
         uint64_t o = 0;
         for (const char* n : ex) {
             ModelTensor& x = mtt_.at(std::string("mtp.layers.0.") + n);
@@ -2305,7 +2311,7 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
     size_t tot = 0;
     for (const auto& kv : fm_.tensors)
         if (kv.second.type == 0) { mnorm_off_[kv.first] = tot; tot += (kv.second.bytes + 255) / 256 * 256; }
-    mnorm_ = cx_->alloc(tot + 256);
+    mnorm_ = cx_->alloc(tot + 256, saguaro::mem::Owner::weights);
     for (const auto& kv : mnorm_off_) {
         const ModelTensor& x = fm_.tensors.at(kv.first);
         const float* src = (const float*) ((const uint8_t*) fm_.map + x.offset);
@@ -2330,7 +2336,7 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
                 names.push_back(x.name);
                 tot += (q.bytes + 255) / 256 * 256;
             }
-            mq8_ = cx_->alloc(tot + 4096);
+            mq8_ = cx_->alloc(tot + 4096, saguaro::mem::Owner::weights);
             std::vector<std::thread> th;
             const unsigned nth = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
             for (unsigned k = 0; k < nth; ++k)
@@ -2349,7 +2355,9 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
     }
     }   // (the mtp_pack GGUF)
     lmtp_ = kcompile({strata_metal::resource("SAGUARO_METAL_ENGINE_KERNELS", "engine-msl", SAGUARO_METAL_ENGINE_KERNELS_DEFAULT) + "/mtp.metal"}, "#define NO_GGML_COMMON 1\n");
-    auto A = [&](size_t bytes) { return cx_->alloc(bytes); };
+    // MU-1: the drafter's own state (its K/V and the indexer's tail/dead rows) is Owner::drafter; the window's
+    // MTP scratch stays the route's default (Owner::other)
+    auto A = [&](size_t bytes, saguaro::mem::Owner owner = saguaro::mem::Owner::other) { return cx_->alloc(bytes, owner); };
     // every slot's set starts at the main one's capacity: kv_resize takes each to its own as its conversation grows
     const int MAXC = (int) slots_[0]->cap, MB = MAXC / 4 + 2;
     mR_ = A(4 * MAXT * HC * N); memb_ = A(4 * MAXT * N); men_ = A(4 * MAXT * N); me2_ = A(4 * MAXT * N);
@@ -2359,10 +2367,13 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
     auto act = [&](int n) { Act x; x.n = n; x.b = A(4 * ((size_t) 4 * MAXT * n + (size_t) MAXT * n / 16)); return x; };
     XEn_ = act(N); XHn_ = act(N);
     for (int i = 0; i < kMaxSlots; ++i) {   // (one set per slot: a batch slot drafts beside the others, its own K/V)
-        mkq_.push_back(cx_->alloc_lazy((size_t) MAXC * 2 * 256)); mvq_.push_back(cx_->alloc_lazy((size_t) MAXC * 2 * 256));
-        mksc_.push_back(cx_->alloc_lazy(2 * (size_t) MAXC * 2 * 4)); mvsc_.push_back(cx_->alloc_lazy(2 * (size_t) MAXC * 2 * 4));
-        mtail_.push_back(A(4 * 4 * 128)); mdead_.push_back(A(4 * 128));
-        mpooled_.push_back(cx_->alloc_lazy(4 * (size_t) MB * 128));
+        mkq_.push_back(cx_->alloc_lazy((size_t) MAXC * 2 * 256, saguaro::mem::Owner::drafter));
+        mvq_.push_back(cx_->alloc_lazy((size_t) MAXC * 2 * 256, saguaro::mem::Owner::drafter));
+        mksc_.push_back(cx_->alloc_lazy(2 * (size_t) MAXC * 2 * 4, saguaro::mem::Owner::drafter));
+        mvsc_.push_back(cx_->alloc_lazy(2 * (size_t) MAXC * 2 * 4, saguaro::mem::Owner::drafter));
+        mtail_.push_back(A(4 * 4 * 128, saguaro::mem::Owner::drafter));
+        mdead_.push_back(A(4 * 128, saguaro::mem::Owner::drafter));
+        mpooled_.push_back(cx_->alloc_lazy(4 * (size_t) MB * 128, saguaro::mem::Owner::drafter));
     }
     {
         std::string vp;
@@ -2712,7 +2723,7 @@ bool Window::mtp_prefill(const strata::core::QsaState* kv, const int32_t* next_t
     if ((int64_t) mpemb_rows_ < n) {
         if (mpemb_rows_ > 0) cx_->free(mpemb_);
         mpemb_rows_ = (size_t) std::max<int64_t>(n, 64);
-        mpemb_ = cx_->alloc(4 * mpemb_rows_ * N);
+        mpemb_ = cx_->alloc(4 * mpemb_rows_ * N, saguaro::mem::Owner::scratch);
     }
     membp_ = &mpemb_;
     std::vector<mtl::Dispatch> ds;
@@ -2928,8 +2939,11 @@ bool Window::prompt_gemm_init(std::string& err) {
     auto AB = [&](size_t bytes) -> mtl::Buffer {
         const size_t b = (bytes + 16383) / 16384 * 16384;
         if (measure) { need += b; return mtl::Buffer{}; }
-        if (region == nullptr) return cx_->alloc(bytes);
-        mtl::Buffer r = cx_->wrap(region, b);
+        // MU-1: the prompt's buffers are Owner::scratch - except inside the expert arena's chunks, where they
+        // are a second view over memory the Ledger already counts as experts (wrap_view records nothing)
+        if (region == nullptr) return cx_->alloc(bytes, saguaro::mem::Owner::scratch);
+        mtl::Buffer r = st_ && st_->region_in_arena() ? cx_->wrap_view(region, b)   // (a view: recorded nowhere)
+                                                      : cx_->wrap(region, b, saguaro::mem::Owner::scratch);
         region += b;
         return r;
     };
@@ -2944,7 +2958,7 @@ bool Window::prompt_gemm_init(std::string& err) {
         p.ggb = F32(MT * 2 * HV); p.gkq = F32(MT * 16); p.go = F32(MT * ZV);
         p.qfull = F32(MT * QG); p.kcur = F32(MT * 512); p.vcur = F32(MT * 512); p.iqr = F32(MT * 512); p.ikr = F32(MT * 128);
         p.qcur = F32(MT * QW); p.qcurh = F16(MT * QW); p.qidx = F32(MT * 4 * 128);
-        if (!measure) p.scores = cx_->alloc_lazy(4 * MT * (size_t) MB);   // (outside the arena's region: kv_resize regrows it)
+        if (!measure) p.scores = cx_->alloc_lazy(4 * MT * (size_t) MB, saguaro::mem::Owner::scratch);   // (outside the arena's region: kv_resize regrows it)
         p.qids = AB(4 * MT * 2051);
         p.part = p.flash ? F32(16) : F32((size_t) p.QS * 33 * NQH * 258);
         p.XQ = F32(4 * MT * QW + 3 * (size_t) p.QS * QW + MT * (QW / 16)); p.xqh = F16(MT * QW);
@@ -3419,7 +3433,7 @@ void Window::kv_resize(int64_t cap) {
     const double t0 = now_ms();
     const int64_t old = s_->cap, keep = std::min<int64_t>(s_->used, std::min(old, cap));
     auto re = [&](mtl::Buffer& b, size_t bytes, size_t copy) {
-        mtl::Buffer n = cx_->alloc_lazy(bytes);
+        mtl::Buffer n = cx_->alloc_lazy(bytes, b.owner);   // (MU-1: the new buffer keeps the old one's owner)
         if (copy) std::memcpy(n.ptr, b.ptr, std::min(copy, std::min(bytes, b.bytes)));
         cx_->free_lazy(b);
         b = n;

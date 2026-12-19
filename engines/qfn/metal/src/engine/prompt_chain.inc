@@ -64,8 +64,9 @@ bool Window::pc_setup(int C) {
     const int MB = (int) shared_cap_ / 4 + 2;
     b.maxrows = (int) MT * TOPK + NEXP * PC_TM;
     const int nblk_max = ((int) MT * TOPK + 1023) / 1024;
-    auto F32 = [&](size_t n) { return cx_->alloc(4 * n); };
-    auto F16 = [&](size_t n) { return cx_->alloc(2 * n); };
+    // MU-1: the prompt chain's buffers are the prompt's scratch (Owner::scratch in the Ledger)
+    auto F32 = [&](size_t n) { return cx_->alloc(4 * n, saguaro::mem::Owner::scratch); };
+    auto F16 = [&](size_t n) { return cx_->alloc(2 * n, saguaro::mem::Owner::scratch); };
     b.R = F32(MT * HC * N); b.bo = F32(MT * N); b.inj[0] = F32(MT * HC); b.inj[1] = F32(MT * HC); b.xn = F32(MT * HC * N);
     b.xnh = F16(MT * HC * N); b.V = F32(MT * (LR + HC)); b.loh = F16(MT * LR); b.mixed = F32(MT * N); b.mixh = F16(MT * N);
     b.qkv = F32(MT * CCH); b.z = F32(MT * ZV); b.al = F32(MT * HV); b.be = F32(MT * HV); b.yg = F32(MT * ZV);
@@ -73,13 +74,13 @@ bool Window::pc_setup(int C) {
     b.ggb = F32(MT * HV * 2); b.gkq = F32(MT * 16); b.go = F32(MT * ZV);
     b.qfull = F32(MT * QG); b.kcur = F32(MT * 512); b.vcur = F32(MT * 512); b.iqr = F32(MT * 512); b.ikr = F32(MT * 128);
     b.qcur = F32(MT * QW); b.qcurh = F16(MT * QW); b.qidx = F32(MT * 4 * 128);
-    b.scores = cx_->alloc_lazy(4 * MT * MB);   // (kv_resize regrows it with the K/V's capacity)
-    b.qids = cx_->alloc(4 * MT * PC_QB); b.part = F32(MT * PC_QCHUNKS * NQH * 258); b.XQ = F32(4 * MT * QW + MT * (QW / 16));
+    b.scores = cx_->alloc_lazy(4 * MT * MB, saguaro::mem::Owner::scratch);   // (kv_resize regrows it with the K/V's capacity)
+    b.qids = cx_->alloc(4 * MT * PC_QB, saguaro::mem::Owner::scratch); b.part = F32(MT * PC_QCHUNKS * NQH * 258); b.XQ = F32(4 * MT * QW + MT * (QW / 16));
     b.xqh = F16(MT * QW);
-    b.logits = F32(MT * NEXP); b.ids = cx_->alloc(4 * MT * TOPK); b.wts = F32(MT * TOPK);
-    b.bcnt = cx_->alloc(4 * (size_t) nblk_max * NEXP); b.boff = cx_->alloc(4 * (size_t) nblk_max * NEXP);
-    b.eoff = cx_->alloc(4 * NEXP); b.tiles = cx_->alloc(8 * (size_t) (b.maxrows / PC_TM + 1)); b.meta = cx_->alloc(64);
-    b.stok = cx_->alloc(4 * (size_t) b.maxrows); b.sw = F32(b.maxrows); b.pos = cx_->alloc(4 * MT * TOPK);
+    b.logits = F32(MT * NEXP); b.ids = cx_->alloc(4 * MT * TOPK, saguaro::mem::Owner::scratch); b.wts = F32(MT * TOPK);
+    b.bcnt = cx_->alloc(4 * (size_t) nblk_max * NEXP, saguaro::mem::Owner::scratch); b.boff = cx_->alloc(4 * (size_t) nblk_max * NEXP, saguaro::mem::Owner::scratch);
+    b.eoff = cx_->alloc(4 * NEXP, saguaro::mem::Owner::scratch); b.tiles = cx_->alloc(8 * (size_t) (b.maxrows / PC_TM + 1), saguaro::mem::Owner::scratch); b.meta = cx_->alloc(64, saguaro::mem::Owner::scratch);
+    b.stok = cx_->alloc(4 * (size_t) b.maxrows, saguaro::mem::Owner::scratch); b.sw = F32(b.maxrows); b.pos = cx_->alloc(4 * MT * TOPK, saguaro::mem::Owner::scratch);
     b.XS = F16((size_t) b.maxrows * N); b.HS = F16((size_t) b.maxrows * NFF); b.YE = F32((size_t) b.maxrows * N);
     b.yr = F32(MT * N); b.gsh = F32(MT * NFF); b.ush = F32(MT * NFF); b.hh = F16(MT * NFF); b.ys = F32(MT * N); b.sgv = F32(MT);
     b.WD = F16((size_t) (LR + HC) * HC * N); b.WU = F16((size_t) HC * N * LR); b.Wqkv = F16((size_t) CCH * N);
