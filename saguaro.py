@@ -228,7 +228,7 @@ DS4_MIN_CC = families.min_cc("deepseek")           # 1.2.8 (P3): Pascal on again
 # the OS page cache, from the SSD, so it runs whatever the memory; Volta or newer, and Pascal 6.1 since
 # 1.2.8 (P3).  The DSpark drafter and the vision
 # tower, which the GGUFs leave out, come from DeepSeek's own checkpoint (download_gguf.json's "drafter" and "vision").
-# Project Maya's own quants of it (download_gguf.json's "maya": Maya-S, the experts in 2-3 bits; Maya-M once published) are
+# quants of it (download_gguf.json's "maya": Maya-S, the experts in 2-3 bits; Maya-M once published) are
 # each one GGUF split with everything in it, the two Engram tables in Q6_K (made from DeepSeek's released weights).
 # Files of an earlier layout are used as they are when a folder holds them whole (ds4_earlier): v1.1.16's Maya-S (4
 # shards + unsloth's MXFP8 shard of the Engram tables in <...-GGUF>/Engram), unsloth's GGUFs before their re-shard.
@@ -362,7 +362,7 @@ MM3_SAMPLING = Q.MODEL_DEFAULTS["minimax"][0]
 MM3_EFFORT = Q.MODEL_DEFAULTS["minimax"][1]
 MM3_MEMORY_GB = 250                                # VRAM + RAM: 179 GiB of weights, the experts not in VRAM pinned
 MM3_PROFILE = ROOT / "data" / "expert-profile-mm3.bin"
-# ... or Project Maya's own GGUF quants of it (tools/mm3/download_gguf.json, packed by tools/mm3/pack_gguf.py): the routed
+# ... or GGUF quants of it (tools/mm3/download_gguf.json, packed by tools/mm3/pack_gguf.py): the routed
 # experts in ~1.6 bits (Maya-XS, ~93 GB) or ~2.1 bits (Maya-S, ~122 GB) on maya-ds4's low-bit kernels - NVIDIA from V100
 # on and AMD (HIP), Linux and Windows; pictures and DSpark drafting from the companion files (MM3_COMPANIONS, below).
 # Listed (and offered) once published: until then --model minimax-maya-xs / minimax-maya-s (--mm3-quant gguf-xs /
@@ -437,7 +437,7 @@ def qfn_vision_exe(hip: bool) -> Path:
     own program (engines/qfn/tools/vision/CMakeLists.txt names it so)."""
     return QFN_VBUILD / "bin" / (("vision-qfn-hip" if hip else "vision-qfn") + (".exe" if WIN else ""))
 # Hy4-Flash (Tencent's Hy4-flash, a 512-expert MoE with an n-gram table) on its own engine, build/saguaro-hy4:
-# Project Maya's GGUF quants (tools/hy4/download.json - a size's trunk, the n-gram table every size shares and the
+# GGUF quants (tools/hy4/download.json - a size's trunk, the n-gram table every size shares and the
 # vision tower's mmproj), packed by tools/hy4/pack_gguf.py.  NVIDIA on Linux; measured on 4x Tesla T4 (families.hy4.py)
 HY4 = Q.MODEL["hy4"]                               # "Hy4-Flash" (its id: the installer record, --model)
 HY4_SHOWN = Q.SHOWN["hy4"]
@@ -451,7 +451,7 @@ HY4_QUANTS = {k: Q.full_name("hy4", k) for f, k, _, _ in Q.QUANTS if f == "hy4"}
 HY4_DEFAULT_QUANT = families.describe("hy4").QUANTS["default"]   # (the size measured on 4x T4)
 HY4_MODEL_NAME = "hy4-flash"
 # Inkling 2 Mini (thinkingmachines' Inkling-2-Mini, 26B, a looped MoE) on its own engine, build/saguaro-ik2 (upstream
-# Maya v1.1.74's): unsloth's UD-Q4_K_XL GGUF read in place (tools/ik2/download.json) with the model's own chat template;
+# v1.1.74): unsloth's UD-Q4_K_XL GGUF read in place (tools/ik2/download.json) with the model's own chat template;
 # Linux, one or two NVIDIA cards from V100 / Tesla T4 on with 8 GB or more (the experts a card does not hold stay in
 # RAM: the offload path), or one AMD RDNA 3 / 3.5 / 4 GPU of 12 GB or more (the same: families.ik2.py)
 IK2 = Q.MODEL["ik2"]                               # "Inkling-2-Mini"
@@ -465,8 +465,8 @@ IK2_DIR = "saguaro-ik2"                            # (in the model's folder: tok
 IK2_MODEL_NAME = "inkling-2-mini"
 IK2_PROFILE = ROOT / "data" / "expert-profile-ik2mini.bin"   # (the offload path's starting VRAM tier: SAGUARO_IK2_WARM)
 # Ling-3.2-air (inclusionAI's Ling-3.2-air: 512 experts a layer, 8 a token) on its own engine, build/saguaro-ling
-# (build-hip/ on AMD, like every other family: select_build_backend re-reads LING_EXE for the backend) - upstream Maya
-# v1.1.84's: Project Maya's GGUF quants (tools/ling/download.json, a size's files pinned to the repo's
+# (build-hip/ on AMD, like every other family: select_build_backend re-reads LING_EXE for the backend) - (upstream
+# v1.1.84): GGUF quants (tools/ling/download.json, a size's files pinned to the repo's
 # commit) read in place (--gguf, the file or its first shard); NVIDIA sm_61+ on Linux and Windows (L3: Pascal is second
 # class - the Tesla P40 / GTX 10 take the engine's FP32 / DP4A kernels, V100 / RTX 20 and newer, the Tesla T4 among
 # them, the tensor-core ones), one GPU or several (the layers split), or one AMD RDNA 3 / 3.5 / 4 GPU under Linux
@@ -8858,7 +8858,7 @@ def ds4_manifest(model: str = DS4) -> dict:
 
 
 def ds4_maya_published(quant: str) -> bool:
-    """Whether Project Maya's quant of DeepSeek has its files in download_gguf.json (they are listed once uploaded)."""
+    """Whether quant of DeepSeek has its files in download_gguf.json (they are listed once uploaded)."""
     q = ((read_json(DS4_GGUF_MANIFEST).get("maya") or {}).get("quants") or {}).get(DS4_QUANTS[quant]) or {}
     return bool(q.get("files"))
 
@@ -9518,7 +9518,7 @@ def ds4_abl_engram_step(a, d: Path, models: Path) -> Path | None:
 
 
 def ds4_shared_tables(quant: str, d: Path, models: Path, m: dict) -> dict | None:
-    """One copy of the Q6_K n-gram (Engram) tables for unsloth's UD-IQ3_S and Project Maya's quants, whichever is on the disk
+    """One copy of the Q6_K n-gram (Engram) tables for unsloth's UD-IQ3_S and quants, whichever is on the disk
     first (download_gguf.json: unsloth's table shard holds the same bytes as Saguaro's pair of shards, compared in full;
     "tables_as_maya").  Only when the other side's files are whole, by size AND sha256 (never assumed): a UD quant is
     then set up without its table shard (the Saguaro pair is read), a Saguaro quant without its pair (unsloth's shard is
@@ -10709,7 +10709,7 @@ def mm3_models() -> tuple:
 
 
 def mm3_gguf_entry(quant: str) -> dict:
-    """Project Maya's GGUF quant of MiniMax (download_gguf.json) as a MODELS entry (offer_download's form): its shards and the
+    """GGUF quant of MiniMax (download_gguf.json) as a MODELS entry (offer_download's form): its shards and the
     dense layers' indexers file, their sizes and sha256 (empty until published), the repo's folder (the tier's:
     Maya-XS), the VRAM + RAM that hold it (memory_gb), and "earlier_names": the names its files had before, in the same
     order."""
@@ -10727,7 +10727,7 @@ def mm3_gguf_entry(quant: str) -> dict:
 
 
 def mm3_gguf_published(quant: str) -> bool:
-    """Whether Project Maya's quant has been uploaded: download_gguf.json names the commit and every file's sha256."""
+    """Whether quant has been uploaded: download_gguf.json names the commit and every file's sha256."""
     m = mm3_gguf_entry(quant)
     return bool(m["revision"]) and all(m["sha256"].values())
 
@@ -10796,7 +10796,7 @@ def mm3_dir(a, models: Path, prev: dict, quant: str = "exl3") -> Path:
 
 
 def mm3_gguf_model_step(a, d: Path, quant: str) -> list | None:
-    """Project Maya's GGUF quant's files in d (downloaded once published, when they are not there): the files, or None when
+    """GGUF quant's files in d (downloaded once published, when they are not there): the files, or None when
     nothing was downloaded.  Before it is published: the files already in d (--model-dir), by their sizes.  Files
     under the names they had before (the manifest's "was": made before the naming scheme), whole, are used as they
     are."""
@@ -14306,7 +14306,7 @@ def ik2_man(small: bool = False) -> dict:
 
 def ik2_vision_model(small: bool = False) -> dict | None:
     """The model's vision tower as offer_download reads it (the manifest's "vision": the mmproj of the model's tower
-    from Maya's own repo - unsloth's conversion byte for byte), or None when the manifest names none - or, for
+    from the repo - unsloth's conversion byte for byte), or None when the manifest names none - or, for
     Inkling-2-Small, until its "ready" says the image encoder reads its tower (its repo and files are the small
     table's own: the top one is Mini's BF16 tower, a different file of a different repo)."""
     man = ik2_man(small).get("vision") or {}
@@ -14424,7 +14424,7 @@ def ik2_vision_step(a, pc: dict, meta: dict, llama: Path, d: Path) -> dict | Non
     for n in m["files"]:
         f = d / n
         if file_incomplete(m, f):
-            # (before Maya's own repo the tower came as unsloth's mmproj-BF16.gguf - the same bytes: a copy of it on
+            # (before the repo the tower came as unsloth's mmproj-BF16.gguf - the same bytes: a copy of it on
             #  the disk whose size and sha256 match is kept under its name, not downloaded again)
             old = next((d / o for o in legacy if (d / o).is_file() and (d / o).stat().st_size == m["files"][n]
                         and sha256_checked(d / o, m["sha256"][n])), None)
@@ -14450,7 +14450,7 @@ def ik2_vision_step(a, pc: dict, meta: dict, llama: Path, d: Path) -> dict | Non
 
 def ik2_drafter_model(amd: bool = False, name: str | None = None) -> dict | None:
     """The model's drafter as offer_download's form (tools/ik2/download.json's "drafter": Inkling-2-Mini's own drafter
-    from Maya's own repo at a pinned revision), or None when the manifest names none.  One file of the manifest's two
+    from the repo at a pinned revision), or None when the manifest names none.  One file of the manifest's two
     forms of it: `name`, else the one the setup fetches - the GGUF (Q8_0, unsloth's conversion: the engine's fastest
     drafting path, "default"; on AMD the manifest's "amd" - the GGUF too, measured there as well)."""
     man = read_json(IK2_MANIFEST).get("drafter") or {}
@@ -14502,7 +14502,7 @@ def ik2_default_drafting(pc: dict, lay: dict) -> str:
 def ik2_drafter_step(a, d: Path, vram: float, ctx: int, kv: str, experts_gib: float = IK2F.EXPERTS_GIB,
                      hip: bool = False, default: str = "auto") -> Path | None:
     """The drafter beside the GGUF (in d) - the form this PC's engine drafts with best (ik2_drafter_model), downloaded
-    from Maya's repo when it is not there (an earlier setup's mtp.safetensors stays on the disk, and is what
+    from the repo when it is not there (an earlier setup's mtp.safetensors stays on the disk, and is what
     the engine drafts with where the GGUF was not downloaded) - sha256-checked, or None: drafting off
     (--drafting off), its room does not fit beside the model at this context (families.ik2.draft_fits: not downloaded, the
     engine would leave it out), or not downloaded - the engine then drafts with the prompt lookup alone."""
@@ -15447,7 +15447,7 @@ def set_up_ling(a, prev: dict) -> Path | None:
 
 def ling_vision_model() -> dict | None:
     """The model's vision file as offer_download's form (tools/ling/download.json's "vision": the mmproj of
-    Ling-3.2-air's tower from Maya's own repo, by size and sha256), or None when the table names none."""
+    Ling-3.2-air's tower from the repo, by size and sha256), or None when the table names none."""
     man = read_json(LING_MANIFEST).get("vision") or {}
     if not man.get("files") or not man.get("repo") or not man.get("revision"):
         return None

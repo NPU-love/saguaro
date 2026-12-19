@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tools/saguaro/rename_internal_maya.py - upstream Maya v1.1.75's internal rename (its dc6e746a4), applied to our tree.
+"""tools/saguaro/rename_internal_maya.py - upstream v1.1.75 internal rename (its dc6e746a4), applied to our tree.
 
     python3 tools/saguaro/rename_internal_maya.py [--check] [--no-move]
 

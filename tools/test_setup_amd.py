@@ -423,7 +423,7 @@ class VisionFiles(unittest.TestCase):
 
 
 class PackCheck(unittest.TestCase):
-    """A pack an older Maya / Strata install left in the model's folder is never reused or written into."""
+    """A pack an older Strata / Maya install left in the model's folder is never reused or written into."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

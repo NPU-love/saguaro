@@ -131,7 +131,7 @@ class Manifest(unittest.TestCase):
                          "7ab64bac7090c9f77df551ac0fac98119494a2a5/vision/mmproj-Inkling-2-Mini-BF16.gguf")
 
     def test_drafter_pinned(self):
-        """Drafting: the model's own drafter from Maya's own repo at a pinned revision, folder drafter/, by size and
+        """Drafting: the model's own drafter from the repo at a pinned revision, folder drafter/, by size and
         sha256 (the ones docs/INKLING2.md lists) - the GGUF (Q8_0) by default, the manifest's "amd" form on AMD; each
         form one file."""
         repo, rev = "peasantsmith/Inkling-2-Mini-Maya-GGUF", "37027719327de5f574684b525ad88fe50c4ff222"
@@ -949,7 +949,7 @@ class Steps(unittest.TestCase):
         self.assertEqual((got, [c[3] for c in calls]), (old, [[new.name]]))
         got, calls = self.drafter_run(d, good=False, fetched=False)      # (its size, another sha256: not taken)
         self.assertEqual((got, [c[3] for c in calls]), (None, [[new.name]]))
-        got, calls = self.drafter_run(d)                                 # (NVIDIA: the GGUF fetched from Maya's repo)
+        got, calls = self.drafter_run(d)                                 # (NVIDIA: the GGUF fetched from the repo)
         self.assertEqual((got, [c[2:] for c in calls]), (new, [("drafter", [new.name])]))
         self.assertEqual(old.stat().st_size, 635801416)                  # (the old file stays)
         self.assertEqual(self.drafter_run(d), (new, []))                 # (again: nothing to download)

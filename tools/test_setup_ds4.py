@@ -89,7 +89,7 @@ class Manifest(unittest.TestCase):
         u = maya.file_url(m, "model-00001-of-00043.safetensors")
         self.assertTrue(u.startswith("https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw/"))
         self.assertRegex(u, rev)
-        u = maya.file_url(m, "model-00047-of-00048.safetensors")   # the Engram tables: DeepSeek's own files, re-hosted in Maya's repo
+        u = maya.file_url(m, "model-00047-of-00048.safetensors")   # the Engram tables: DeepSeek's own files, re-hosted in the repo
         self.assertTrue(u.startswith("https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1017-Maya-GGUF/"))
         self.assertIn("/Engram-BF16/", u)
         self.assertRegex(u, rev)
@@ -1048,7 +1048,7 @@ class Gguf(unittest.TestCase):
         return models, man, pair, man["quants"]["UD-IQ3_S"]["table"], mk
 
     def test_shared_tables_unsloth_after_maya(self):
-        """UD-IQ3_S set up where Maya's Q6_K pair is whole (size and sha256): its table shard is left out and the pair is
+        """UD-IQ3_S set up where the Q6_K pair is whole (size and sha256): its table shard is left out and the pair is
         read, linked (one copy); a damaged pair, or another UD quant, shares nothing."""
         models, man, pair, table, mk = self._tables()
         src = models / "DeepSeek-V4.1-Flash-1017-Maya-GGUF" / "Maya-XS"
@@ -1133,7 +1133,7 @@ class Gguf(unittest.TestCase):
             self.assertIsNone(maya.ds4_shared_tables("maya-s", d, models, full))
 
     def test_every_quant_takes_maya_tables(self):
-        """Every unsloth GGUF names its table-only shard (left out: Maya's Q6_K tables are read), Maya-XS's tables are the
+        """Every unsloth GGUF names its table-only shard (left out: the Q6_K tables are read), Maya-XS's tables are the
         pair beside its model shards, and its model shards are all the quant downloads itself."""
         for k in ("gguf-q8", "gguf-q4") + maya.DS4_UD:
             t = maya.ds4_own_table(k)
@@ -1400,7 +1400,7 @@ class Abliterated(unittest.TestCase):
     """orcarouter's abliterated model as GGUFs (--ds4-quant abliterated-128g / abliterated-256g, abliterated: the one this
     PC holds): both versions pinned in download_gguf.json at one revision, each in
     <models>/DeepSeek-V4.1-Flash-1017-abliterated-GGUF/<version>, served under a name of its own; each one's shard 2 (the
-    n-gram table alone) listed but never fetched - Maya's Q6_K tables are read instead; the repo is gated, so the
+    n-gram table alone) listed but never fetched - the Q6_K tables are read instead; the repo is gated, so the
     download sends the user's Hugging Face token (never on a command line)."""
     REPO = "orcarouter/DeepSeek-V4.1-Flash-1017-abliterated-GGUF"
 
@@ -1457,7 +1457,7 @@ class Abliterated(unittest.TestCase):
                 self.assertEqual((c["model_name"], c["installer"]["ds4_quant"]), (name, q))
 
     def test_engram_linked_from_a_maya_quant(self):
-        """Maya's Q6_K tables for an orcarouter version: hard-linked from a Maya quant beside it (no second copy), the
+        """The Q6_K tables for an orcarouter version: hard-linked from a quant beside it (no second copy), the
         sha256 its own folder checked once taken over; else downloaded."""
         models = Path(tempfile.mkdtemp())
         man = json.loads(maya.DS4_GGUF_MANIFEST.read_text(encoding="utf-8"))
@@ -1699,8 +1699,8 @@ class Vision(unittest.TestCase):
 
 
 class MayaQuants(unittest.TestCase):
-    """Project Maya's quants of DeepSeek: offered once download_gguf.json lists their files, downloaded into
-    <...-GGUF>/Maya-S, their Engram tables Maya's own in Q6_K from the same repo into <...-GGUF>/Engram-Q6_K - or
+    """Quants of DeepSeek: offered once download_gguf.json lists their files, downloaded into
+    <...-GGUF>/Maya-S, their Engram tables in Q6_K from the same repo into <...-GGUF>/Engram-Q6_K - or
     unsloth's MXFP8 shard of them in <...-GGUF>/Engram, kept while it is whole (a setup before v1.1.17 put it there)."""
 
     def setUp(self):
@@ -1812,7 +1812,7 @@ class MayaQuants(unittest.TestCase):
                 maya.ds4_alt_drafter()                   # (a typo must not quietly draft with the 8 GB one)
 
     def test_maya_s_one_split(self):
-        """Maya-S is one GGUF split of 6 shards with its Engram tables (Q6_K, shards 5 and 6), from Maya's repo."""
+        """Maya-S is one GGUF split of 6 shards with its Engram tables (Q6_K, shards 5 and 6), from the repo."""
         m = maya.ds4_gguf_model("maya-s")
         self.assertEqual(sorted(m["files"]), ["DeepSeek-V4.1-Flash-1017-Maya-S-IQ2_XXS-%05d-of-00006.gguf" % i
                                               for i in range(1, 7)])
