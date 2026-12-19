@@ -164,22 +164,8 @@ public:
     bool checkpoint_restore(const strata::core::ConversationCheckpoint& c, std::string& err);
     bool checkpoint_check(const strata::core::ConversationCheckpoint& c, std::string& err) const;
     std::array<uint64_t, 5> checkpoint_sizes() const;   // the checkpoint arrays' byte counts (checkpoint_save)
-    // the Monitor's "What fills the GPU" parts the host code cannot see on Metal: the window's weights (the dense
-    // tensors when the experts stream, else the mapped model), its K/V, the expert arena and the prompt's own buffers
-    void vram_parts(uint64_t& weights, uint64_t& kv, uint64_t& pool, uint64_t& prompt) const {
-        weights = W_.bytes + Q8_.bytes;
-        kv = 0;
-        for (const auto& x : slots_)
-            for (const auto* v : {&x->kq, &x->vq, &x->ksc, &x->vsc, &x->tail, &x->dead, &x->pooled})
-                for (const mtl::Buffer& b : *v) kv += b.bytes;
-        for (size_t i = 0; i < mtp_kv_of_.size() && i < mkq_.size(); ++i) {   // (the drafters' K/V: the slots that draft)
-            if (mtp_kv_of_[i] == nullptr) continue;
-            for (const mtl::Buffer* b : {&mkq_[i], &mvq_[i], &mksc_[i], &mvsc_[i], &mtail_[i], &mdead_[i], &mpooled_[i]})
-                kv += b->bytes;
-        }
-        pool = st_ ? st_->arena_used_bytes() : 0;
-        prompt = st_ ? st_->prompt_bytes() : 0;
-    }
+    // (MU-1: the Monitor's "What fills the GPU" parts are the process Ledger's owner rows now - Window::vram_parts
+    // and the window_vram_parts seam are gone; the figures live in generate.cpp's metal_vram_parts)
     // the K/V of the session's QSA state `st` (its ordinal in s_->ss->qsa_states): [kq, vq, ksc, vsc, pooled]
     bool kv_pools(const strata::core::QsaState* st, std::array<void*, 5>& p) const {
         const int m = mtp_slot_of(st);
@@ -3590,8 +3576,9 @@ std::string Window::footprint_parts(double foot) const {
 
 // metal-ctx-check-1311 (PLAN-metal-ctx-check-1311): the load-time context check's and the HMEM/KMEM gauges'
 // figures.  The K/V at the configured context is the window's own load line's figure (add_slots: slots x
-// max_cells x kv_cell_bytes); `held`/`per_slot` are the K/V buffer bytes the window holds now - vram_parts'
-// kv, per slot, the drafting slots' drafter sets attributed to the slot that drafts - and `available`/`keep`
+// max_cells x kv_cell_bytes); `held`/`per_slot` are the K/V buffer bytes the window holds now - the Ledger's
+// kv and drafter rows counted per slot, the drafting slots' drafter sets attributed to the slot that drafts -
+// and `available`/`keep`
 // are the memory guard's own: mac_avail_now (mac_facts.hpp's arena_avail) less its floor (arena_keep +
 // arena_ple_reserve, kv_room's rule).  known: the reading succeeded (mac_avail_now's 0 is its failure).
 void Window::ctx_figures(CtxFigures& f) const {
@@ -3861,11 +3848,6 @@ void window_kv_take(const strata::core::SessionState* ss, int64_t cells) {
     if (g_the_window == nullptr || !g_the_window->ready()) return;
     Window::Use u(*g_the_window, ss);
     if (u.ok()) g_the_window->kv_take(cells);
-}
-bool window_vram_parts(uint64_t& weights, uint64_t& kv, uint64_t& pool, uint64_t& prompt) {
-    if (g_the_window == nullptr || !g_the_window->ready()) return false;
-    g_the_window->vram_parts(weights, kv, pool, prompt);
-    return true;
 }
 bool window_checkpoint_sizes(std::array<uint64_t, 5>& sizes) {
     if (g_the_window == nullptr || !g_the_window->ready()) return false;
