@@ -61,6 +61,21 @@ inline uint64_t tier_register_cap(uint64_t budget, std::optional<uint64_t> avail
     return std::min(budget, *available - need);
 }
 
+/// The cells SAGUARO_KV_HOST_MIB's cap (bytes) holds for the session holders' copies
+/// (host-guarantee-l1-l2 L2): per-cell rounded UP as kv_ctx_guarantee.hpp rounds it (the answer is never a
+/// context the cap does not hold - the cap counts the pinned K/V copies only, never the park pool's image).
+/// 0: no cap set (what the OS gives).
+inline uint64_t cap_cells(uint64_t cap_bytes, uint64_t reserved, uint64_t max_context) {
+    if (cap_bytes == 0 || reserved == 0 || max_context == 0) return 0;
+    const uint64_t per = (reserved + max_context - 1) / max_context;
+    return per > 0 ? cap_bytes / per : 0;
+}
+
+inline uint64_t per_cell_bytes(uint64_t reserved, uint64_t image, uint64_t max_context) {
+    if (max_context == 0) return 0;
+    return (reserved + max_context - 1) / max_context + (image + max_context - 1) / max_context;
+}
+
 /// The context the host RAM guarantees for the session holders, at load:
 ///   room  = available + giveable + backed - reserve      (what the copies can stand on: the RAM free now, what
 ///                                                         the give-way can really free for a grow, and what the
@@ -76,16 +91,17 @@ inline uint64_t tier_register_cap(uint64_t budget, std::optional<uint64_t> avail
 /// writer lands it; the ledger's "turn saves" column is that holder's live measure.)
 /// `giveable` must be what the grow's give-way really frees (the tier's unregistered bytes, the park pool's idle
 /// blocks) - never the registered share.  Unknown RAM: max_context (not judged; the caller prints no host bound).
-inline uint64_t per_cell_bytes(uint64_t reserved, uint64_t image, uint64_t max_context) {
-    if (max_context == 0) return 0;
-    return (reserved + max_context - 1) / max_context + (image + max_context - 1) / max_context;
-}
+/// `cap` (host-guarantee-l1-l2 L2): SAGUARO_KV_HOST_MIB's cells (cap_cells) - a cap under what the RAM allows
+/// binds the guarantee to it (min(RAM-derived, cap)); 0: no cap.
 inline uint64_t guaranteed_cells(std::optional<uint64_t> available, uint64_t giveable, uint64_t backed,
-                                 uint64_t reserved, uint64_t max_context, uint64_t reserve, uint64_t image = 0) {
+                                 uint64_t reserved, uint64_t max_context, uint64_t reserve, uint64_t image = 0,
+                                 uint64_t cap = 0) {
     if (!available || max_context == 0 || reserved == 0) return max_context;
     const uint64_t have = *available + giveable + backed;
     const uint64_t room = have > reserve ? have - reserve : 0;
-    return std::min(max_context, room / per_cell_bytes(reserved, image, max_context));
+    uint64_t cells = room / per_cell_bytes(reserved, image, max_context);
+    if (cap > 0) cells = std::min(cells, cap);
+    return std::min(max_context, cells);
 }
 
 /// What a give really handed the host (round 2): the RAM `available` gained across it, capped at what the giver
@@ -101,6 +117,15 @@ inline uint64_t measured_give(std::optional<uint64_t> before, std::optional<uint
 /// cells x per_cell_bytes, fixed at load) less what the copies pin now.  The take-back may not fill it.
 inline uint64_t kv_need_left(uint64_t need_at_guarantee, uint64_t backed) {
     return need_at_guarantee > backed ? need_at_guarantee - backed : 0;
+}
+
+/// Which limit binds the load's guarantee (host-guarantee-l1-l2 L1): the card's slot-budget line prints the
+/// SMALLER of its own bound and the host's (paul-oom-140b6), but its WARNING always blamed the card.  The card's
+/// warning names the binding one: true when the host RAM is the smaller (or the only one below the configured
+/// context), false when the card's slot budget binds.  `host_guaranteed` may be the configured context when RAM
+/// is unknown or no copy streams (not judged - then the card's own number speaks for the machine).
+inline bool host_ram_binds(int64_t card_guaranteed, int64_t host_guaranteed) {
+    return host_guaranteed <= card_guaranteed;
 }
 
 /// The bytes the expert RAM tier may take back now (round 2) - tier_register_cap's arithmetic on the live state:

@@ -195,6 +195,36 @@ int main() {
         check(clear_take_back_bytes(round, gib(5), gib(5), gib(30), 0, 4 * GI) == 0, "at its target: nothing");
         check(clear_take_back_bytes(round, 0, gib(5), std::nullopt, 0, 4 * GI) == 0, "unknown RAM: nothing");
     }
+    {   // 6. host-guarantee-l1-l2 L1: the card WARNING names the BINDING limit (the line prints min(card, host))
+        check(host_ram_binds(612866, 434697), "the host below the card's bound: the host RAM binds");
+        check(host_ram_binds(434697, 434697), "equal: the host names itself (either number is the guarantee)");
+        check(!host_ram_binds(300000, 434697), "the card's slot budget below the host's: the card binds");
+        // not judged (RAM unknown / no streamed copy): host_guaranteed == max_context, the card's own number speaks
+        check(!host_ram_binds(300000, 1048576), "unjudged host at the configured context: the card binds");
+        check(host_ram_binds(1048576, 652338), "the host under a full card bound: the host binds");
+    }
+    {   // 7. host-guarantee-l1-l2 L2: SAGUARO_KV_HOST_MIB's cap counts - the guarantee is min(RAM-derived, cap)
+        const uint64_t ctx = 1048576, reserved = gib(22.69), one = gib(11.345);
+        const uint64_t avail = gib(11.65), tier = gib(5.69), backed = gib(0.77);
+        const uint64_t ram_cells = guaranteed_cells(avail, tier, backed, reserved, ctx, reserve, one);
+        // cap_cells: the cap over the holders' per-cell copy bytes, rounded up as kv_ctx_guarantee.hpp rounds it
+        const uint64_t per_copy = (reserved + ctx - 1) / ctx;
+        check(cap_cells(6000 * MI, reserved, ctx) == 6000 * MI / per_copy, "the cap's cells: cap bytes / the per-cell copy");
+        check(cap_cells(0, reserved, ctx) == 0 && cap_cells(1024 * MI, 0, ctx) == 0 && cap_cells(1024 * MI, reserved, 0) == 0,
+              "no cap / nothing reserved / no context: no cap cells");
+        check(guaranteed_cells(avail, tier, backed, reserved, ctx, reserve, one, 0) == ram_cells, "no cap: the RAM's figure");
+        // a cap under the RAM's room binds: 6000 MiB over the copy's per-cell (~23.3 KiB) is ~258K, below the ~435K
+        const uint64_t capped = guaranteed_cells(avail, tier, backed, reserved, ctx, reserve, one, cap_cells(6000 * MI, reserved, ctx));
+        check(capped == cap_cells(6000 * MI, reserved, ctx) && capped < ram_cells, "the cap binds: the guarantee is the cap's cells");
+        // a cap over the RAM's room changes nothing
+        const uint64_t roomy = guaranteed_cells(avail, tier, backed, reserved, ctx, reserve, one, cap_cells(64 * GI, reserved, ctx));
+        check(roomy == ram_cells, "a cap above the RAM's room: the RAM still binds");
+        // unknown RAM: not judged, cap or no cap (as before L2)
+        check(guaranteed_cells(std::nullopt, 0, 0, reserved, ctx, reserve, one, cap_cells(1024 * MI, reserved, ctx)) == ctx,
+              "unknown RAM: the cap does not judge either");
+        std::printf("host-guarantee L2: %llu cells from the RAM, %llu under a 6000 MiB cap\n",
+                    (unsigned long long) ram_cells, (unsigned long long) capped);
+    }
     (void) MI;
     std::printf("host_grow_room_test: %d checks passed\n", checks);
     return 0;

@@ -17145,12 +17145,19 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // tail - queued in the folder until its writer lands it; the running state beside it is not
                 // per-cell, it rides the D-019 reserve)
                 const uint64_t image = kv_host_one_conv + kv_host_one_conv;
-                host_guaranteed = (int64_t) strata::core::host_grow::guaranteed_cells(
-                        rd->available, tier_give + pool_give, backed, reserved, (uint64_t) o.max_context, reserve,
-                        image);
                 const uint64_t per_cell_h = strata::core::host_grow::per_cell_bytes(reserved, image,
                                                                                     (uint64_t) o.max_context);
                 host_per_cell = per_cell_h;
+                // host-guarantee-l1-l2 L2: SAGUARO_KV_HOST_MIB's cap counts - a cap set under what the RAM allows
+                // binds the guarantee to its cells (the grow path refuses past the cap anyway: layer.cpp's host_cap)
+                uint64_t cap_bytes_h = 0, cap_cells_h = 0;
+                if (const char* capv = std::getenv("SAGUARO_KV_HOST_MIB"); capv != nullptr && std::atoll(capv) > 0) {
+                    cap_bytes_h = (uint64_t) std::atoll(capv) << 20;
+                    cap_cells_h = strata::core::host_grow::cap_cells(cap_bytes_h, reserved, (uint64_t) o.max_context);
+                }
+                host_guaranteed = (int64_t) strata::core::host_grow::guaranteed_cells(
+                        rd->available, tier_give + pool_give, backed, reserved, (uint64_t) o.max_context, reserve,
+                        image, cap_cells_h);
                 std::fprintf(stderr, "saguaro generate: host RAM: the guaranteed context is %lld of the configured %lld "
                                      "cells: %.2f GiB available + %.2f GiB a grow's give-way frees (the expert RAM tier's "
                                      "unregistered %.2f GiB, the park pool's %.2f GiB) + %.2f GiB the K/V copies pin now, "
@@ -17164,6 +17171,13 @@ vs.d_skip_usage = gs.d_skip_usage;
                              (double) per_cell_h / 1024.0, (double) reserved / (double) o.max_context / 1024.0,
                              (double) kv_host_one_conv / (double) o.max_context / 1024.0,
                              (double) kv_host_one_conv / (double) o.max_context / 1024.0);
+                // host-guarantee-l1-l2 L2: when the cap - not the RAM - is what bound the figure, say so (the line
+                // above counts the RAM's room; without this the operator reads a cap they never set out of nowhere)
+                if (cap_cells_h > 0 && (uint64_t) host_guaranteed == cap_cells_h && host_guaranteed < o.max_context)
+                    std::fprintf(stderr, "saguaro generate: host RAM: the SAGUARO_KV_HOST_MIB cap of %.0f MiB binds the "
+                                         "guarantee at %lld cells (the RAM above would hold more): raise the cap or "
+                                         "lower --max-context\n",
+                                 (double) cap_bytes_h / 1048576.0, (long long) host_guaranteed);
                 if (host_guaranteed < o.max_context)
                     std::fprintf(stderr, "saguaro generate: WARNING: host RAM: the configured --max-context %lld cannot be "
                                          "held in this machine's RAM beside the engine (the guaranteed context is %lld "
@@ -17198,14 +17212,30 @@ vs.d_skip_usage = gs.d_skip_usage;
                              (double) bt / 1048576.0, (double) givable / 1048576.0,
                              (long long) std::min<int64_t>(card_guaranteed, o.max_context), (long long) host_guaranteed,
                              (double) bf / 1048576.0);
-                if (guaranteed < o.max_context)
-                    std::fprintf(stderr, "saguaro generate: WARNING: CUDA%d: the configured --max-context %lld cannot "
-                                         "be reached on this card even after the expert cache gives all it can (the "
-                                         "guaranteed context is %lld cells): lower --max-context to %lld at setup - "
-                                         "the box decides at setup, a conversation is never refused or truncated "
-                                         "mid-answer (RULE: the context wins over the caches)\n",
-                                 dev, (long long) o.max_context, (long long) guaranteed,
-                                 (long long) std::max<int64_t>(guaranteed, 1));
+                // host-guarantee-l1-l2 L1: the line prints min(card, host), so the WARNING must name the BINDING
+                // limit - the host RAM line above already said its number; blaming the card here when the host
+                // binds sends the operator to the wrong knob.
+                if (guaranteed < o.max_context) {
+                    if (strata::core::host_grow::host_ram_binds(card_guaranteed, host_guaranteed))
+                        std::fprintf(stderr, "saguaro generate: WARNING: CUDA%d: the configured --max-context %lld "
+                                             "cannot be reached even with the card's slot budget and the expert "
+                                             "cache's give-way: the binding limit is the host RAM (the guaranteed "
+                                             "context is %lld cells; the card's own bound is %lld): lower "
+                                             "--max-context to %lld at setup - the box decides at setup, a "
+                                             "conversation is never refused or truncated mid-answer (RULE: the "
+                                             "context wins over the caches)\n",
+                                     dev, (long long) o.max_context, (long long) guaranteed,
+                                     (long long) std::min<int64_t>(card_guaranteed, o.max_context),
+                                     (long long) std::max<int64_t>(guaranteed, 1));
+                    else
+                        std::fprintf(stderr, "saguaro generate: WARNING: CUDA%d: the configured --max-context %lld "
+                                             "cannot be reached on this card even after the expert cache gives all it can (the "
+                                             "guaranteed context is %lld cells): lower --max-context to %lld at setup - "
+                                             "the box decides at setup, a conversation is never refused or truncated "
+                                             "mid-answer (RULE: the context wins over the caches)\n",
+                                     dev, (long long) o.max_context, (long long) guaranteed,
+                                     (long long) std::max<int64_t>(guaranteed, 1));
+                }
             }
         // paul-oom-140b6 round 2: the K/V holders' bytes at the printed guaranteed context - the expert RAM tier's
         // take-back may not fill what the copies still need to reach it (host_grow::take_back_cap)
