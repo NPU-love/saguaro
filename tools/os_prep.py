@@ -283,19 +283,22 @@ def _llvm_clang_cl():
 def mac_wired_limit_verdict(wired_mb, need_gib, mode):
     """The wired-memory limit (iogpu.wired_limit_mb) reported against what the plan needs (D-020's Mac offer): how
     much memory the GPU driver may wire; Metal's unified-memory allocations fail past it.  `wired_mb`: the sysctl's
-    value in MiB, None when unset or unreadable (the driver's default applies; older macOS has no such key).
-    `need_gib`: the wired memory the plan needs (GiB; None or 0: nothing to wire, ok).  `mode`: "dedicated" or
-    "shared".
+    value in MiB, None when unset or unreadable (the driver's default applies; older macOS has no such key).  0 is
+    the same as unset - the key's own "not raised", what `sysctl -n` answers while macOS's default applies (the
+    beta.8 Mac gate: a stock `--setup --model ik2` was refused for "the wired-memory limit ... is 0 MB") - so it
+    reads as None here too.  `need_gib`: the wired memory the plan needs (GiB; None or 0: nothing to wire, ok).
+    `mode`: "dedicated" or "shared".
 
     Set and at-or-above the need: ok, reporting the reading.  Set under it: refuse under "dedicated" (the start
     would not keep the pin), warn under "shared", with the fix - sudo sysctl iogpu.wired_limit_mb=<the need in
-    MiB>, at once and resetting at reboot (a LaunchDaemon makes it stick).  Unset: ok with an informational line -
-    the driver's default applies, and the fix if a map ever fails."""
+    MiB>, at once and resetting at reboot (a LaunchDaemon makes it stick).  Unset (None or 0): ok with an
+    informational line - the driver's default applies, and the fix if a map ever fails."""
     if mode not in ("dedicated", "shared"):
         raise ValueError(f"os_prep: unknown mode {mode!r}")
     if not need_gib:
         return {"status": "ok", "lines": []}
     need_mb = int(math.ceil(need_gib * 1024))
+    wired_mb = None if not wired_mb else wired_mb      # (0: the key not raised - macOS's default applies)
     if wired_mb is None:
         return {"status": "ok",
                 "lines": [f"the wired-memory limit (iogpu.wired_limit_mb) is not set: the driver's default applies. "
@@ -314,7 +317,8 @@ def mac_wired_limit_verdict(wired_mb, need_gib, mode):
 
 def mac_wired_limit_state():
     """`sysctl -n iogpu.wired_limit_mb` in MiB (the figure the key holds), or None: not macOS, no sysctl, the key
-    absent (older macOS, or unset) or an unreadable answer."""
+    absent (older macOS, or unset) or an unreadable answer.  0 - the key there but not raised, macOS's default
+    applying - is returned as 0; mac_wired_limit_verdict reads it as unset."""
     if sys.platform != "darwin":
         return None
     try:
