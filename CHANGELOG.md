@@ -16,6 +16,9 @@ AVX1 CPUs). GitHub: [ksanislo/saguaro](https://github.com/ksanislo/saguaro).
 The 1.4 prereleases: the 1.4 rework, with no intended change in how a model answers. Test releases for the gates
 on every host, not release candidates.
 
+**Fixed since beta.8**
+- An update no longer stops on a config whose full context is larger than the machine's RAM while every card holds its share: it warns with the numbers (what is short and the context the machine holds) and goes on, as the load does.
+
 **Fixed since beta.7**
 - On a machine with little RAM the engine is no longer killed by the kernel when a long conversation grows: at load it prints the context the machine's RAM can really hold and keeps to it (on a test host with a 1M-token config, beta.6 was killed by the out-of-memory killer during a long conversation while its load lines promised the whole 1M). Memory a parked or dropped conversation frees now really goes back to the system, and a log line after every answer says where the engine's RAM is.
 - The Mac gives memory back to macOS under memory pressure again (and takes it back when the pressure ends), as 1.3.11 did: in the Mac soak the first turn's median time fell from 802 s on beta.7 to 64 s.
