@@ -5518,8 +5518,11 @@ int Verifier::batch_poll(PoolMultiFn pool, void* user, std::string& err, bool wa
     const cudaError_t q = wait ? cudaStreamSynchronize(cs_) : cudaStreamQuery(cs_);
     if (q == cudaErrorNotReady) return 0;
     if (q != cudaSuccess) { err = std::string("verify batch: ") + cudaGetErrorString(q); batch_ended(); return -1; }
-    const cudaError_t qc = wait ? cudaStreamSynchronize(copy_) : cudaStreamQuery(copy_);   // no host function of this window may raise flag B in the next
-    if (qc == cudaErrorNotReady) return 0;
+    if (copy_used_) {   // no host function of this window may raise flag B in the next one
+        const cudaError_t qc = wait ? cudaStreamSynchronize(copy_) : cudaStreamQuery(copy_);
+        if (qc == cudaErrorNotReady) return 0;
+        copy_used_ = false;
+    }
     if (!b_ple_err_.empty()) { err = std::move(b_ple_err_); b_ple_err_.clear(); batch_ended(); return -1; }
     if (prof_on_) collect_profile();
     if (last_stage()) {
