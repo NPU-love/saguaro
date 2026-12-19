@@ -252,6 +252,46 @@ int main() {
         CHECK(r3.valid);
     }
 
+    // ---- planner-metal-lines (D-046): the engine's footprint cap is the unified pool's fourth term -------
+    {
+        MachineFacts f;
+        f.ram_bytes = 128 * GiB;
+        MetalFacts m;
+        m.pool_bytes = 128 * GiB;
+        m.os_allowance_bytes = 19 * GiB;
+        m.recommended_max_working_set_bytes = 96 * GiB;
+        m.wired_limit_bytes = 0;
+        m.footprint_cap_bytes = 77 * GiB;   // the big-Mac cap: the RAM less the 40% leave (mac_facts.hpp)
+        f.metal = m;
+        const auto d = demand(8 * GiB, 0, 13600);
+        const auto c = config(1048576, 1, 1);
+        const auto r = plan(f, d, c);
+        CHECK(r.unified);
+        CHECK(r.unified_capacity == 77 * GiB);         // min(128-19, 96, 77): the cap binds
+        // not read: the term does not bind (the pre-planner-metal-lines facts, unchanged)
+        f.metal->footprint_cap_bytes = 0;
+        CHECK(plan(f, d, c).unified_capacity == 96 * GiB);
+        // the fixture parser: the optional fifth figure, and its absence (the fixtures as they are)
+        {
+            std::istringstream s5("metal 34359738368 7516192768 26843545600 0 26000000000\nmax_context 524288\n");
+            MachineFacts f5;
+            ModelDemand d5;
+            PlanConfig c5;
+            std::string err5;
+            CHECK(parse(s5, f5, d5, c5, err5));
+            CHECK(f5.metal && f5.metal->footprint_cap_bytes == 26000000000ull);
+        }
+        {
+            std::istringstream s4("metal 34359738368 7516192768 26843545600 0\nmax_context 524288\n");
+            MachineFacts f4;
+            ModelDemand d4;
+            PlanConfig c4;
+            std::string err4;
+            CHECK(parse(s4, f4, d4, c4, err4));
+            CHECK(f4.metal && f4.metal->footprint_cap_bytes == 0);
+        }
+    }
+
     // ---- MEM-10: the user caps lower the planner's capacity --------------------------------
     {
         const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
@@ -557,6 +597,11 @@ int main() {
                 "OVER-ALLOCATED: guaranteed 2 x 473447, configured 2 x 524288, short 2.22 GiB unified pool";
             CHECK(over_allocated_line(r) == line);
             CHECK(to_string(r).find(line) != std::string::npos);   // the table carries the line too
+            // planner-metal-lines item 2: the unified table says "unified memory" - the Mac's report never
+            // carries the word VRAM (the K/V pool line and the experts line take the word from r.unified)
+            CHECK(to_string(r).find("unified memory window") != std::string::npos);
+            CHECK(to_string(r).find("->  unified memory ") != std::string::npos);
+            CHECK(to_string(r).find("VRAM") == std::string::npos);
             const std::string j = to_json(r);
             CHECK(j.find("\"overallocated\":true") != std::string::npos);
             CHECK(j.find("\"pin_failed\"") == std::string::npos);
@@ -601,6 +646,10 @@ int main() {
             CHECK(j.find("\"short_by\"") == std::string::npos);
             CHECK(to_string(r).find("OVER-ALLOCATED") == std::string::npos);
             CHECK(to_string(r).find("PIN FAILED") == std::string::npos);
+            // planner-metal-lines item 2: the card table keeps "VRAM", byte for byte (the JSON's keys with it)
+            CHECK(to_string(r).find("VRAM window") != std::string::npos);
+            CHECK(to_string(r).find("->  VRAM ") != std::string::npos);
+            CHECK(j.find("\"vram_bytes\"") != std::string::npos);
         }
         // A failed dedicated pin (the half p3-memory-modes sets; the report shape is ready for it): the plan
         // stays valid, the line says the load runs shared, and the JSON carries pin_failed and not

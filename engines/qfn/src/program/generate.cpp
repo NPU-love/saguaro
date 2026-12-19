@@ -318,6 +318,18 @@ std::string vram_free_note() {
     return buf;
 }
 
+// planner-metal-lines item 2: the backend's own words for its device and its memory - the load report's lines
+// take both from here, so no line can name a device the backend does not have.  Metal: one GPU, one unified
+// memory (no card index, no VRAM - the Mac's load said "2 slot sessions on CUDA0" and "GiB of VRAM" for a
+// machine with no cards and no VRAM).  CUDA/HIP: the card index and "VRAM", byte for byte as before.
+#if defined(SAGUARO_GPU_METAL)
+const char* backend_mem_word() { return "unified memory"; }
+std::string backend_device_name(int dev) { (void) dev; return "GPU"; }
+#else
+const char* backend_mem_word() { return "VRAM"; }
+std::string backend_device_name(int dev) { return "CUDA" + std::to_string(dev); }
+#endif
+
 // SAGUARO_ELASTIC_SLOTS (read once; off by default): the --batch slot sessions keep only their sequence state and borrow
 // the stage's RoPE table ("lean"), and with "1" their K/V and indexer arrays are also reserved, not backed, and grow with
 // the conversation from a per-card budget of SAGUARO_ELASTIC_SLOTS_MIB (default 1024), in steps of
@@ -2703,7 +2715,11 @@ bool engine_lock_ops(saguaro::platform::LockOps& ops) {
 /// counted once), the OS allowance (the engine's own macOS keep-free, mac_facts.hpp's arena_keep - the one
 /// place that formula lives, so the plan cannot drift from what the engine keeps beside macOS), the
 /// recommended working set (the Metal runtime's mem_get_info total IS recommendedMaxWorkingSetSize) and
-/// the raised iogpu.wired_limit_mb (0 = not raised, the term does not bind).
+/// the raised iogpu.wired_limit_mb (0 = not raised, the term does not bind).  planner-metal-lines (D-046):
+/// and the arena footprint cap - mac_facts.hpp's footprint_cap, the SAME function window.cpp's kv_room caps
+/// the K/V by (called, not duplicated; its inputs read the way the window reads them: the file-cache floor
+/// from vm.vm_page_filecache_min, SAGUARO_METAL_LEAVE_SHARE when set) - so the plan's one pool cannot promise
+/// past what the engine itself holds under.
 bool probe_metal_facts(saguaro::mem::MachineFacts& facts) {
     strata::platform::MacHostMemory hm;
     if (!strata::platform::mac_host_memory(hm)) return false;
@@ -2711,8 +2727,18 @@ bool probe_metal_facts(saguaro::mem::MachineFacts& facts) {
     if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) { (void) cudaGetLastError(); return false; }
     saguaro::mem::ArenaMem am;
     am.phys = (double) hm.total;
+    am.working_set = (double) total_b;
     const char* keep = std::getenv("SAGUARO_METAL_KEEP_FREE_GB");
     am.keep_gb = keep != nullptr && keep[0] != '\0' ? std::atof(keep) : -1.0;
+    if (const char* e = std::getenv("SAGUARO_METAL_LEAVE_SHARE")) am.leave_share = std::atof(e);
+    {   // the file cache macOS keeps before it compresses (window.cpp's own read: a page count into a zeroed 8)
+        unsigned long long pages = 0;
+        size_t pl = sizeof pages;
+        if (sysctlbyname("vm.vm_page_filecache_min", &pages, &pl, nullptr, 0) == 0) {
+            const long pgs = sysconf(_SC_PAGE_SIZE);
+            am.filecache_min = (double) pages * (double) (pgs > 0 ? pgs : 4096);
+        }
+    }
     int wired_mib = 0;
     size_t len = sizeof wired_mib;
     if (sysctlbyname("iogpu.wired_limit_mb", &wired_mib, &len, nullptr, 0) != 0 || wired_mib <= 0) wired_mib = 0;
@@ -2721,6 +2747,7 @@ bool probe_metal_facts(saguaro::mem::MachineFacts& facts) {
     m.os_allowance_bytes = (uint64_t) saguaro::mem::arena_keep(am);
     m.recommended_max_working_set_bytes = total_b;
     m.wired_limit_bytes = strata::core::parse_wired_limit_mib(std::to_string(wired_mib));
+    m.footprint_cap_bytes = (uint64_t) saguaro::mem::footprint_cap(am);
     facts.metal = m;
     return true;
 }
@@ -7060,8 +7087,9 @@ int main(int argc, char** argv) {
 #endif
                     size_t fb = 0, tb = 0;
                     cudaMemGetInfo(&fb, &tb);
-                    std::fprintf(stderr, "saguaro generate: WARNING: --batch %d: slot %d's session does not fit on CUDA%d "
-                                         "(%.2f GiB each, %.2f GiB free); %d slot%s\n", o.batch, b, dev,
+                    std::fprintf(stderr, "saguaro generate: WARNING: --batch %d: slot %d's session does not fit on %s "
+                                         "(%.2f GiB each, %.2f GiB free); %d slot%s\n", o.batch, b,
+                                 backend_device_name(dev).c_str(),
                                  (double) bytes / 1073741824.0, (double) fb / 1073741824.0, b, b == 1 ? "" : "s");
                     fit = b;
                     break;
@@ -7114,8 +7142,9 @@ int main(int argc, char** argv) {
             if (k == 0) { slot_bytes0 = bytes; slot_budget0 = budget; }
             size_t fb = 0, tb = 0;
             cudaMemGetInfo(&fb, &tb);
-            std::fprintf(stderr, "saguaro generate: --batch: %d slot sessions on CUDA%d (%.2f GiB each); %.2f GiB free\n",
-                         (int) bslot_ss[k].size(), dev, (double) bytes / 1073741824.0, (double) fb / 1073741824.0);
+            std::fprintf(stderr, "saguaro generate: --batch: %d slot sessions on %s (%.2f GiB each); %.2f GiB free\n",
+                         (int) bslot_ss[k].size(), backend_device_name(dev).c_str(),
+                         (double) bytes / 1073741824.0, (double) fb / 1073741824.0);
             if (elastic) {
                 uint64_t backed = 0, bt = 0, bf = 0;
                 for (auto& u : bslot_ss[k]) backed += strata::core::session_slot_backed(*u);
@@ -7126,8 +7155,9 @@ int main(int argc, char** argv) {
                              (double) bytes / 1048576.0, (double) reserved / n / 1048576.0,
                              (double) backed / n / 1048576.0, (double) bt / 1048576.0, (double) bf / 1048576.0);
             } else if (slot_kind != 0) {
-                std::fprintf(stderr, "saguaro generate: lean slots on CUDA%d (sequence state only, the stage's RoPE "
-                                     "table%s)\n", dev, elastic_slots_mode() == 2 ? "; no VMM on this device" : "");
+                std::fprintf(stderr, "saguaro generate: lean slots on %s (sequence state only, the stage's RoPE "
+                                     "table%s)\n", backend_device_name(dev).c_str(),
+                             elastic_slots_mode() == 2 ? "; no VMM on this device" : "");
             }
         }
         for (auto& v : bslot_ss) if ((int) v.size() > fit) v.resize((size_t) fit);   // the same count on every stage
@@ -7166,15 +7196,16 @@ int main(int argc, char** argv) {
             // the caches open after this: in VMM, so each can hand whole chunks to its card's slot budget
             if (elastic_give_env() && elastic_slots_mode() == 2) strata::core::ExpertCache::set_vmm(true);
             if (o.batch_groups > 1 && o.batch % o.batch_groups != 0) o.batch_groups = 1;
-            // the sessions' VRAM is the expert cache's: say what it costs (docs/BATCHING.md has the measured trade)
-            std::fprintf(stderr, "saguaro generate: --batch %d: the slot sessions take %.2f GiB of VRAM on CUDA0 that the "
+            // the sessions' memory is the expert cache's: say what it costs (docs/BATCHING.md has the measured trade)
+            std::fprintf(stderr, "saguaro generate: --batch %d: the slot sessions take %.2f GiB of %s on %s that the "
                                  "expert cache would otherwise hold\n", o.batch,
-                         (double) (slot_bytes0 * o.batch + slot_budget0) / 1073741824.0);
+                         (double) (slot_bytes0 * o.batch + slot_budget0) / 1073741824.0,
+                         backend_mem_word(), backend_device_name(0).c_str());
         }
         if (reclaim_n > 0)   // (SAGUARO_BATCH_SLOT_RECLAIM: the switch is on and sessions were dropped)
             std::fprintf(stderr, "saguaro generate: SAGUARO_BATCH_SLOT_RECLAIM: %zu slot session%s not kept, %.2f GiB "
-                                 "of VRAM free for the expert cache\n", reclaim_n, reclaim_n == 1 ? "" : "s",
-                         (double) reclaim_bytes / 1073741824.0);
+                                 "of %s free for the expert cache\n", reclaim_n, reclaim_n == 1 ? "" : "s",
+                         (double) reclaim_bytes / 1073741824.0, backend_mem_word());
     }
 
     // the slots in groups that follow each other through the cards of a layer split; otherwise all of them are one group
@@ -7598,8 +7629,19 @@ int main(int argc, char** argv) {
             facts, plan_demand(g, o, must, strata::kernels::cpu::expert_layout().total), plan_config_of(o));
         if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kValid && !r.pin_failed) {
             std::fprintf(stderr, "saguaro generate: %s", saguaro::mem::to_string(r).c_str());
+#if !defined(SAGUARO_GPU_METAL)
             std::fprintf(stderr, "saguaro generate: the configured --max-context %lld is guaranteed at load: %s\n",
                          (long long) o.max_context, strata::core::guaranteed_line(r).c_str());
+#else
+            // planner-metal-lines: on Metal this line is NOT the plan's.  The load-time context check below
+            // (metal-ctx-check-1311; metal_ctx_check, ctx_check.h) is the one source of the "guaranteed at
+            // load" sentence on Metal: it judges on the window's unified-memory figures - what macOS can give
+            // now less the guard's floor - which do not exist at this point (the window comes up later) and
+            // which this plan's static pool cannot back (the Mac's own load said both at once: the plan
+            // "guaranteed at load", the check "not guaranteed ... holds N or less").  One source of truth,
+            // called where it runs - the host_grow_room.hpp pattern (paul-oom-140b6): the arithmetic lives in
+            // one pure header and the callers call it; here the check's line below is the load's.
+#endif
             if (o.serve) strata::platform::protocol_printf("INFO over_allocated=0\n");
         } else {
             // p3-force UPDATE 1 (Ken 12-17, D-041; OBS-3, OBS-4): the over-allocated / failed-pin load - the
