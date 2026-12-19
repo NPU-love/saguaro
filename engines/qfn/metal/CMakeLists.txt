@@ -146,6 +146,7 @@ set(SAGUARO_METAL_HOST_SOURCES
   ${S}/spec/draft_glue.cpp   # P4 item 1: the drafting glue moved out of generate.cpp (strata/spec/draft_glue.hpp)
   ${S}/turbo/registry.cpp    # P4 item 1's second unit: the turbo registry moved out of generate.cpp (strata/turbo/registry.hpp)
   ${S}/sched/group_policy.cpp   # P4 item 1's third unit: the batch-group policy moved out of generate.cpp (strata/sched/group_policy.hpp)
+  ${S}/model/control_vectors.cpp   # P4 item 1's eleventh unit: the control vector loader moved out of generate.cpp (strata/model/control_vectors.hpp)
   ${S}/kernels/cpu/pool.cpp ${S}/kernels/cpu/expert_layout.cpp ${S}/kernels/cpu/native_expert.cpp
   ${S}/kernels/cpu/hadamard.cpp ${S}/kernels/cpu/tq_cpu.cpp)   # Gyro: the Hadamard rotation, the scalar trellis rows
 list(APPEND SAGUARO_METAL_HOST_SOURCES   # PLAN-p3-conv-owned-kv (REVIEW-RESULT B2): generate.cpp's start block calls
