@@ -3566,6 +3566,30 @@ uint64_t FileExpertSource::relieve_ram(uint64_t bytes) {
     return gave;
 }
 
+// paul-oom-140b6: relieve_ram's own walk without the trims - the page-interior bytes of the live slots outside the
+// registered prefix (give(complement_pin_limit_) with allow_unpin false), under the same declines.
+uint64_t FileExpertSource::relievable_ram_bytes() const {
+    if (!complement_ready_ || complement_host_ == nullptr || exchange_storage_.active()) return 0;
+    if (complement_pinned_ && !complement_registered_) return 0;
+#if defined(_WIN32)
+    return 0;
+#else
+    const uint64_t page = 4096;
+    if (((uintptr_t) complement_host_ & (page - 1)) != 0) return 0;
+    std::lock_guard<std::mutex> cmu_lk(complement_mu_);
+    const uint64_t keep_below = complement_registered_ ? complement_pin_limit_ : 0;
+    uint64_t can = 0;
+    for (size_t i = 0; i < complement_offsets_.size(); ++i) {
+        const uint64_t off = complement_offsets_[i];
+        if (off == kNoComplement || off < keep_below) continue;
+        const uint64_t len = layer_blob_bytes_[(size_t) (i / (size_t) n_expert_)];
+        const uint64_t lo = (off + page - 1) / page * page, hi = (off + len) / page * page;
+        if (hi > lo) can += hi - lo;
+    }
+    return can;
+#endif
+}
+
 uint64_t FileExpertSource::relieve_ram_floor(uint64_t bytes, uint64_t floor_live_bytes, int64_t* experts_given,
                                              bool allow_unpin) {
     if (experts_given != nullptr) *experts_given = 0;
@@ -4431,10 +4455,12 @@ bool FileExpertSource::pin_cache_complement(
                     return v != nullptr && std::atoi(v) != 0;
                 }();
                 // at most SAGUARO_PARTIAL_PIN_GIB (default 24): registering 30 GiB of a 40 GiB arena left the driver
-                // unable to page-lock the prompt path's small buffers afterwards (RTX 5070, WDDM)
+                // unable to page-lock the prompt path's small buffers afterwards (RTX 5070, WDDM).  paul-oom-140b6:
+                // an explicit 0 registers nothing (the K/V growth needs every tier byte - generate.cpp's
+                // tier_register_cap); only an unset value takes the 24 GiB default
                 static const uint64_t pin_cap = [] {
                     const char* v = std::getenv("SAGUARO_PARTIAL_PIN_GIB");
-                    return (uint64_t) ((v != nullptr && std::atof(v) > 0 ? std::atof(v) : 24.0) * 1073741824.0);
+                    return (uint64_t) ((v != nullptr ? std::max(0.0, std::atof(v)) : 24.0) * 1073741824.0);
                 }();
                 if (paced) {
                     // #1250: the pages are taken in 1 GiB steps by ordinary page faults (which reclaim file cache as

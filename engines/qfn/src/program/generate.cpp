@@ -76,6 +76,7 @@ void window_kv_take(const strata::core::SessionState* ss, int64_t cells);
 #include "strata/core/vram_giveway.hpp"   // qe4: the VRAM give-way when another process takes the card
 #include "strata/core/kv_elastic_vram.hpp"   // PLAN-kv-elastic-vram: the resident K/V as the elastic pool's lowest-priority borrower
 #include "strata/core/kv_ctx_guarantee.hpp"  // paul-kv-180k (CTX-3): the configured context's K/V guaranteed at load
+#include "strata/core/host_grow_room.hpp"   // paul-oom-140b6: the grow's reserve, the tier registration, the host guarantee
 #include "strata/core/settings_file.hpp"   // P3 (p3-engine-settings; CFG-1, CTX-7): --settings-file's reader
 #include "strata/core/load_plan.hpp"       // p3-plan-at-load (CTX-3, CTX-3a, MEM-4, ERR-12): the plan at load's verdict, lines and constants
 #include "strata/core/memory_modes.hpp"    // p3-memory-modes (1.4 P3 item 8; MEM-11, CTX-7, D-008, D-020, D-041): the memory modes' glue - the mode, the dedicated load's byte plan, the pin's verdict (ok -> dedicated; failed -> pin_failed: the load continues shared, D-041), the lines
@@ -9189,20 +9190,31 @@ int main(int argc, char** argv) {
         if (bytes == 0) return 0;
         static std::mutex one;   // (two growths at once: the caches give to one at a time; never held over a wait for a card)
         uint64_t got = 0;
+        {   // paul-oom-140b6: first the park pool's idle blocks - freed parks' 16 MiB segments kept mapped for the next
+            // park (up to SAGUARO_PARK_POOL_MIB, 8 GiB): RAM nobody holds, which only the pressure tick trimmed before
+            const size_t pooled = strata::core::parked_block_pool_trim(0);
+            if (pooled > 0) {
+                got += pooled;
+                std::fprintf(stderr, "saguaro: KV streaming: the park pool gives %.2f GiB of idle blocks back to a growing "
+                                     "conversation's K/V\n", (double) pooled / 1073741824.0);
+            }
+            if (got >= bytes) return got;
+        }
         {   // cheapest to refetch first: the PLE row cache (a cache, not the table - the rows it drops are re-read)
             const std::lock_guard<std::mutex> lk(one);
             constexpr uint64_t kPLEFloorRows = 65536;   // the cache keeps serving, small (RAM pressure stage 3's floor)
             const uint64_t cap = pt->row_cache_rows();
             const uint64_t rb = pt->row_bytes();
             if (cap > kPLEFloorRows && rb > 0) {
-                const uint64_t want_rows = (bytes + rb - 1) / rb;   // the rows that would free `bytes`
+                const uint64_t want_rows = (bytes - got + rb - 1) / rb;   // the rows that would free the rest
                 const uint64_t next = std::max<uint64_t>(kPLEFloorRows, cap > want_rows ? cap - want_rows : 0);
                 if (next < cap && pt->shrink_row_cache(next)) {
                     const uint64_t now = pt->row_cache_rows();
-                    got = (cap - now) * rb;
+                    got += (cap - now) * rb;
                     std::fprintf(stderr, "saguaro: KV streaming: the PLE row cache gives %.2f MiB back to a growing "
                                          "conversation's K/V (%llu -> %llu rows; its rows re-read from the table)\n",
-                                 (double) got / 1048576.0, (unsigned long long) cap, (unsigned long long) now);
+                                 (double) ((cap - now) * rb) / 1048576.0, (unsigned long long) cap,
+                                 (unsigned long long) now);
                 }
             }
         }
@@ -11983,24 +11995,38 @@ int main(int argc, char** argv) {
 #if defined(__linux__)
         // P124e: with the K/V host copy elastic, a GPU-registered page cannot be given back (relieve_ram skips the
         // registered prefix), so a complement registered WHOLE leaves a growing conversation no RAM but swap (mortar:
-        // the 546K read stalled at 90 %).  Register only the hottest share and leave the K/V one conversation can reach
-        // at --max-context (~15.4 KiB a cell, measured) as a releasable, page-locked tail.  Defaults only: a value the
-        // operator set wins.
+        // the 546K read stalled at 90 %).  Register only the hottest share and leave the rest as a releasable,
+        // page-locked tail.  paul-oom-140b6: the share is what the box has left BESIDE the K/V copies grown to
+        // --max-context and D-019's host reserve (host_grow::tier_register_cap) - the old max(budget/2, budget - ctx x
+        // 15.4 KiB - 2 GiB) registered half the budget whatever the K/V needed: Paul's 4.0 of 8.0 GiB, so its 5.69 GiB
+        // tier could give only 1.69 GiB and every later grow logged "gave 0.00 GiB back" into the OOM kill.  0 is a
+        // real answer: nothing registered, every tier byte can give way, its GPU copies go through the CPU (slower).
+        // Defaults only: a value the operator set wins.
         if (o.serve && o.resident_pin && o.resident_budget > 0) {
             const char* he = std::getenv("SAGUARO_KV_HOST_ELASTIC");
             if (he == nullptr || std::atoi(he) != 0) {
                 const double gib = (double) o.resident_budget / 1073741824.0;
-                const double kv_gib = (double) o.max_context * 15.4 * 1024.0 / 1073741824.0;
-                const double cap = std::max(gib * 0.5, gib - kv_gib - 2.0);
+                const auto rd = strata::core::sample_host_memory();
+                const uint64_t reserved = strata::core::qsa_kv_host_reserved_bytes();
+                const uint64_t backed = strata::core::qsa_kv_host_bytes();
+                const uint64_t growth = reserved > backed ? reserved - backed : 0;
+                const uint64_t reserve = rd ? strata::core::host_grow::reserve_bytes(rd->limit) : 0;
+                const uint64_t cap = strata::core::host_grow::tier_register_cap(
+                        (uint64_t) o.resident_budget, rd ? std::optional<uint64_t>(rd->available) : std::nullopt,
+                        growth, reserve);
                 char v[32];
-                std::snprintf(v, sizeof v, "%.1f", cap);
+                std::snprintf(v, sizeof v, "%.2f", (double) cap / 1073741824.0);
                 setenv("SAGUARO_PIN_GUARD", "2", 0);
                 setenv("SAGUARO_PARTIAL_PIN", "1", 0);
                 setenv("SAGUARO_PARTIAL_PIN_GIB", v, 0);
                 std::fprintf(stderr, "saguaro generate: elastic K/V host copy: the expert RAM tier registers its hottest %s "
-                                     "of %.1f GiB for the GPU; the rest can give way to a conversation that grows to "
-                                     "--max-context %lld (SAGUARO_PARTIAL_PIN_GIB sets it)\n",
-                             std::getenv("SAGUARO_PARTIAL_PIN_GIB"), gib, (long long) o.max_context);
+                                     "of %.1f GiB for the GPU: %.2f GiB of RAM available less the K/V copies' growth to "
+                                     "--max-context %lld (%.2f GiB) and the host reserve (%.2f GiB, D-019); the rest can "
+                                     "give way to the growing conversations (SAGUARO_PARTIAL_PIN_GIB sets it)%s\n",
+                             std::getenv("SAGUARO_PARTIAL_PIN_GIB"), gib, rd ? (double) rd->available / 1073741824.0 : 0.0,
+                             (long long) o.max_context, (double) growth / 1073741824.0, (double) reserve / 1073741824.0,
+                             cap == 0 && rd ? " - nothing registered: the tier's GPU copies go through the CPU (slower, "
+                                              "D-054), every byte of it can give way" : "");
             }
         }
 #endif
@@ -16505,6 +16531,13 @@ vs.d_skip_usage = gs.d_skip_usage;
             // the folder's reader pool is joined here rather than on the reader thread past main.
             std::shared_ptr<strata::core::SessionDir> sdir;
             std::atomic<bool> prefetch{false};
+            // paul-oom-140b6: what each batch slot held at the last placement (conv_place), for the pre-read's skip:
+            // a file no deeper than a slot's own state is never read here (Paul's 1.4.0-beta.6 gate pre-read its
+            // 5.99 GB 305,560-token save every turn while slot 0 held 321,179 tokens of the same conversation - an
+            // owned-buffer copy as large as the live K/V, beside it, with 4.5 GiB free).  A stale snapshot only
+            // costs the overlap: the admission still reads a file that beats the slot (adm_saved's own check).
+            std::mutex live_mu;
+            std::vector<std::vector<int32_t>> live;
         };
         const auto in_shared = std::make_shared<StdinShared>();
         std::atomic<bool>& stop_req = in_shared->stop_req;
@@ -16599,8 +16632,26 @@ vs.d_skip_usage = gs.d_skip_usage;
                     st->lines.push_back(l);
                     st->cv.notify_one();
                 }
-                if (pf_sdir && strata::core::SessionDir::prefetch_ids(l, pf_ids, pf_cvec))
-                    pf_sdir->submit_fetch(pf_ids, pf_cvec != 0);
+                if (pf_sdir && strata::core::SessionDir::prefetch_ids(l, pf_ids, pf_cvec)) {
+                    size_t live_best = 0;   // (paul-oom-140b6: the deepest prefix a slot holds of these ids)
+                    {
+                        std::lock_guard<std::mutex> lk(st->live_mu);
+                        for (const std::vector<int32_t>& h : st->live) {
+                            const size_t n = std::min(h.size(), pf_ids.size());
+                            size_t same = 0;
+                            while (same < n && h[same] == pf_ids[same]) ++same;
+                            live_best = std::max(live_best, same);
+                        }
+                    }
+                    const int64_t file_best = live_best > 0 ? pf_sdir->best_tokens(pf_ids, {}, pf_cvec != 0) : 0;
+                    if (live_best > 0 && file_best <= (int64_t) live_best) {
+                        if (file_best > 0)
+                            std::fprintf(stderr, "saguaro serve: session dir: no pre-read: a slot holds %zu tokens of "
+                                                 "this request, its file %lld\n", live_best, (long long) file_best);
+                    } else {
+                        pf_sdir->submit_fetch(pf_ids, pf_cvec != 0);
+                    }
+                }
             }
             std::lock_guard<std::mutex> lk(st->mu);
             st->eof = true;
@@ -17945,6 +17996,43 @@ vs.d_skip_usage = gs.d_skip_usage;
         // slot's conversation K/V may draw on.  The configured --max-context must be within it; where it is not, the
         // box cannot hold what it is configured with and the SETUP decides (scale the context down, with the user) -
         // never a conversation discovered mid-answer (RULE-context-wins-over-caches).
+        // paul-oom-140b6 (D-001: the guarantee must physically exist in VRAM + RAM): the HOST half, said here once the
+        // expert RAM tier has filled.  The streamed copies grow into the RAM free now plus what a grow's give-way
+        // really frees (the tier's unregistered bytes - relievable_ram_bytes, never its GPU-registered share - and
+        // the park pool's idle blocks), plus what they pin already, less D-019's host reserve (layer.cpp's grow
+        // refuses under it), at every holder's whole-context bytes a cell.  The card lines below print the smaller
+        // of their own bound and this one: the printed guaranteed context is what the machine holds.
+        int64_t host_guaranteed = o.max_context;
+        if (o.serve && o.max_context > 0) {
+            const auto rd = strata::core::sample_host_memory();
+            const uint64_t reserved = strata::core::qsa_kv_host_reserved_bytes();
+            const uint64_t backed = strata::core::qsa_kv_host_bytes();
+            if (rd && reserved > backed) {
+                const uint64_t tier_give = srcp != nullptr ? srcp->relievable_ram_bytes() : 0;
+                const uint64_t pool_give = strata::core::parked_block_pool_held();
+                const uint64_t reserve = strata::core::host_grow::reserve_bytes(rd->limit);
+                host_guaranteed = (int64_t) strata::core::host_grow::guaranteed_cells(
+                        rd->available, tier_give + pool_give, backed, reserved, (uint64_t) o.max_context, reserve);
+                std::fprintf(stderr, "saguaro generate: host RAM: the guaranteed context is %lld of the configured %lld "
+                                     "cells: %.2f GiB available + %.2f GiB a grow's give-way frees (the expert RAM tier's "
+                                     "unregistered %.2f GiB, the park pool's %.2f GiB) + %.2f GiB the K/V copies pin now, "
+                                     "less the host reserve %.2f GiB (D-019), at %.1f KiB a cell (every session holder's "
+                                     "copy)\n",
+                             (long long) host_guaranteed, (long long) o.max_context,
+                             (double) rd->available / 1073741824.0, (double) (tier_give + pool_give) / 1073741824.0,
+                             (double) tier_give / 1073741824.0, (double) pool_give / 1073741824.0,
+                             (double) backed / 1073741824.0, (double) reserve / 1073741824.0,
+                             (double) reserved / (double) o.max_context / 1024.0);
+                if (host_guaranteed < o.max_context)
+                    std::fprintf(stderr, "saguaro generate: WARNING: host RAM: the configured --max-context %lld cannot be "
+                                         "held in this machine's RAM beside the engine (the guaranteed context is %lld "
+                                         "cells): lower --max-context to %lld at setup; a conversation that grows past it "
+                                         "is answered while the give-way finds room, then ends with the numbers - never "
+                                         "the OOM killer (D-053/D-054)\n",
+                                 (long long) o.max_context, (long long) host_guaranteed,
+                                 (long long) std::max<int64_t>(host_guaranteed, 1));
+            }
+        }
         if (eslots_on)
             for (size_t k = 0; k < bslot_ss.size(); ++k) {
                 if (bslot_ss[k].empty() || bslot_ss[k][0]->slot_cells < 0) continue;   // (lean slots: no VRAM budget)
@@ -17957,13 +18045,16 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const int64_t need_ch = strata::core::session_slot_need(*bslot_ss[k][0], o.max_context);
                 const int64_t per_cell = need_ch > 0 && o.max_context > 0 && G != 0
                         ? std::max<int64_t>(1, (int64_t) ((double) need_ch * (double) G / (double) o.max_context)) : 0;
-                const int64_t guaranteed = per_cell > 0 ? ((int64_t) bt + givable) / per_cell : 0;
+                const int64_t card_guaranteed = per_cell > 0 ? ((int64_t) bt + givable) / per_cell : 0;
+                const int64_t guaranteed = std::min(card_guaranteed, host_guaranteed);   // (paul-oom-140b6: VRAM AND RAM)
                 std::fprintf(stderr, "saguaro generate: CUDA%d: the guaranteed context is %lld of the configured "
                                      "%lld cells: the slot budget (%.0f MiB) and the expert cache's give-way room "
                                      "(%.0f MiB - every slot the cache can give; evicted experts compute from the RAM "
-                                     "tier) back it; %.0f MiB of the budget is free\n",
+                                     "tier) back %lld on the card, the host RAM %lld; %.0f MiB of the budget is free\n",
                              dev, (long long) std::min<int64_t>(guaranteed, o.max_context), (long long) o.max_context,
-                             (double) bt / 1048576.0, (double) givable / 1048576.0, (double) bf / 1048576.0);
+                             (double) bt / 1048576.0, (double) givable / 1048576.0,
+                             (long long) std::min<int64_t>(card_guaranteed, o.max_context), (long long) host_guaranteed,
+                             (double) bf / 1048576.0);
                 if (guaranteed < o.max_context)
                     std::fprintf(stderr, "saguaro generate: WARNING: CUDA%d: the configured --max-context %lld cannot "
                                          "be reached on this card even after the expert cache gives all it can (the "
@@ -22455,6 +22546,15 @@ vs.d_skip_usage = gs.d_skip_usage;
                 // what the slot's state can serve: the tokens its sessions hold (cached) - a picture conversation
                 // never comes back from its slot by tokens alone (BSlot.img), so its stream attracts nothing
                 sv[i].held = (bs[i].cached && !bs[i].img) ? &bs[i].ids : nullptr;
+                {   // (paul-oom-140b6: the stdin reader's pre-read skip reads this)
+                    std::lock_guard<std::mutex> lk(in_shared->live_mu);
+                    if (in_shared->live.size() < bs.size()) in_shared->live.resize(bs.size());
+                    if (sv[i].held != nullptr) {
+                        if (in_shared->live[i] != bs[i].ids) in_shared->live[i] = bs[i].ids;
+                    } else {
+                        in_shared->live[i].clear();
+                    }
+                }
                 sv[i].group = gsv > 0 ? (int) (i / (size_t) gsv) : 0;
                 sv[i].used = slot_used[i];
             }
