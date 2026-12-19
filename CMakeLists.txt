@@ -1029,7 +1029,13 @@ if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
   # Naive first, each with a parity test against a reference that was itself validated against ggml.  The
   # kernels link `maya_artifact` for the scalar dequantizers, because using the VALIDATED scalar path as the
   # reference is the whole point - a kernel checked against another copy of itself proves nothing.
-  add_library(maya_kernels STATIC src/kernels/cuda/dequant_s2.cu src/kernels/cuda/s2_gemv.cu
+  # P7 GLM kernels merge (A9 2.1): the source list below is filtered through the ONE compile-time list in
+  # cmake/glm_kernel_merge.cmake - the GLM-side per-model copies whose ops the shared set already carries
+  # leave the build there, and a G3 per-file fallback (R5) is deleting one entry from that list, not an
+  # edit here.  The files stay on disk until the card batch confirms the merge.
+  include(cmake/glm_kernel_merge.cmake)
+  set(_maya_kernel_sources
+                          src/kernels/cuda/dequant_s2.cu src/kernels/cuda/s2_gemv.cu
                           src/kernels/cuda/s_gemv.cu
                           src/kernels/cuda/s2_gemv_quads.cu
                           src/kernels/cuda/s2_gemv_fast.cu
@@ -1066,6 +1072,10 @@ if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
                           src/kernels/cuda/exl3_legacy.cu
                           src/kernels/cuda/glm_kv_stream.cu
                           src/platform/direct_file.cpp)
+  foreach(_glm_merge_kernel IN LISTS MAYA_GLM_MERGE_EXCLUDED_KERNELS)
+    list(FILTER _maya_kernel_sources EXCLUDE REGEX "src/kernels/cuda/${_glm_merge_kernel}\\.cu$")
+  endforeach()
+  add_library(maya_kernels STATIC ${_maya_kernel_sources})
   target_link_libraries(maya_kernels PUBLIC maya_core maya_artifact)
   if(MAYA_BUILD_TESTS AND (MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP))
     add_executable(glm_layer_graph_test tests/glm_layer_graph_test.cu)
@@ -2293,6 +2303,9 @@ int main() {
     endif()
   endif()
 
+  # (the eight harnesses below exist only for the merge-excluded kernels - cmake/glm_kernel_merge.cmake -
+  #  and are gated with them: a harness for an unbuilt kernel cannot link)
+  if(NOT dequant_s2_parity IN_LIST MAYA_GLM_MERGE_EXCLUDED_PARITY)
   add_executable(dequant_s2_parity src/kernels/dequant_s2_parity.cpp)
   # The tests are HOST C++ files that call cudaMalloc/cudaMemcpy themselves, so they need the toolkit headers
   # and cudart explicitly: enabling the CUDA language gives those to .cu sources automatically, but a .cpp
@@ -2300,11 +2313,14 @@ int main() {
   target_include_directories(dequant_s2_parity PRIVATE ${_maya_gpu_include_directories})
   target_link_libraries(dequant_s2_parity PRIVATE maya_kernels ${_maya_gpu_runtime_target})
   add_test(NAME dequant_s2_parity COMMAND dequant_s2_parity --selftest)
+  endif()
 
+  if(NOT s2_gemv_parity IN_LIST MAYA_GLM_MERGE_EXCLUDED_PARITY)
   add_executable(s2_gemv_parity src/kernels/s2_gemv_parity.cpp)
   target_include_directories(s2_gemv_parity PRIVATE ${_maya_gpu_include_directories})
   target_link_libraries(s2_gemv_parity PRIVATE maya_kernels ${_maya_gpu_runtime_target})
   add_test(NAME s2_gemv_parity COMMAND s2_gemv_parity --selftest)
+  endif()
 
   add_executable(iq_parity src/kernels/iq_parity.cpp)
   target_include_directories(iq_parity PRIVATE ${_maya_gpu_include_directories})
@@ -2317,10 +2333,12 @@ int main() {
   add_executable(peer_probe src/kernels/peer_probe.cu)
   target_include_directories(peer_probe PRIVATE ${_maya_gpu_include_directories})
   target_link_libraries(peer_probe PRIVATE ${_maya_gpu_runtime_target})
+  if(NOT shared_expert_parity IN_LIST MAYA_GLM_MERGE_EXCLUDED_PARITY)
   add_executable(shared_expert_parity src/kernels/shared_expert_parity.cpp)
   target_include_directories(shared_expert_parity PRIVATE ${_maya_gpu_include_directories})
   target_link_libraries(shared_expert_parity PRIVATE maya_kernels ${_maya_gpu_runtime_target})
   add_test(NAME shared_expert_parity COMMAND shared_expert_parity --selftest)
+  endif()
 
   add_executable(glm_hc_parity src/kernels/glm_hc_parity.cpp)
   target_include_directories(glm_hc_parity PRIVATE ${_maya_gpu_include_directories})
@@ -2418,20 +2436,24 @@ int main() {
                          FIXTURES_REQUIRED glm5_big_gguf)
   endif()
 
+  if(NOT s2_gemv_q8_parity IN_LIST MAYA_GLM_MERGE_EXCLUDED_PARITY)
   add_executable(s2_gemv_q8_parity src/kernels/s2_gemv_q8_parity.cpp)
   target_include_directories(s2_gemv_q8_parity PRIVATE ${_maya_gpu_include_directories})
   target_link_libraries(s2_gemv_q8_parity PRIVATE maya_kernels ${_maya_gpu_runtime_target})
   add_test(NAME s2_gemv_q8_parity COMMAND s2_gemv_q8_parity --selftest)
+  endif()
 
   add_executable(sampler_parity src/kernels/sampler_parity.cpp)
   target_include_directories(sampler_parity PRIVATE ${_maya_gpu_include_directories})
   target_link_libraries(sampler_parity PRIVATE maya_kernels ${_maya_gpu_runtime_target})
   add_test(NAME sampler_parity COMMAND sampler_parity --selftest)
 
+  if(NOT rope_parity IN_LIST MAYA_GLM_MERGE_EXCLUDED_PARITY)
   add_executable(rope_parity src/kernels/rope_parity.cpp)
   target_include_directories(rope_parity PRIVATE ${_maya_gpu_include_directories})
   target_link_libraries(rope_parity PRIVATE maya_kernels ${_maya_gpu_runtime_target})
   add_test(NAME rope_parity COMMAND rope_parity --selftest)
+  endif()
 
   add_executable(quantize_act_parity src/kernels/quantize_act_parity.cpp)
   target_include_directories(quantize_act_parity PRIVATE ${_maya_gpu_include_directories})
@@ -2443,25 +2465,31 @@ int main() {
   target_link_libraries(router_top10_parity PRIVATE maya_kernels ${_maya_gpu_runtime_target})
   add_test(NAME router_top10_parity COMMAND router_top10_parity --selftest)
 
+  if(NOT s_gemv_parity IN_LIST MAYA_GLM_MERGE_EXCLUDED_PARITY)
   add_executable(s_gemv_parity src/kernels/s_gemv_parity.cpp)
   target_include_directories(s_gemv_parity PRIVATE ${_maya_gpu_include_directories})
   target_link_libraries(s_gemv_parity PRIVATE maya_kernels ${_maya_gpu_runtime_target})
   add_test(NAME s_gemv_parity COMMAND s_gemv_parity --selftest)
+  endif()
 
   add_executable(elementwise_parity src/kernels/elementwise_parity.cpp)
   target_include_directories(elementwise_parity PRIVATE ${_maya_gpu_include_directories})
   target_link_libraries(elementwise_parity PRIVATE maya_kernels ${_maya_gpu_runtime_target})
   add_test(NAME elementwise_parity COMMAND elementwise_parity --selftest)
 
+  if(NOT bf16_gemv_parity IN_LIST MAYA_GLM_MERGE_EXCLUDED_PARITY)
   add_executable(bf16_gemv_parity src/kernels/bf16_gemv_parity.cpp)
   target_include_directories(bf16_gemv_parity PRIVATE ${_maya_gpu_include_directories})
   target_link_libraries(bf16_gemv_parity PRIVATE maya_kernels ${_maya_gpu_runtime_target})
   add_test(NAME bf16_gemv_parity COMMAND bf16_gemv_parity --selftest)
+  endif()
 
+  if(NOT s_gemv_q8k_parity IN_LIST MAYA_GLM_MERGE_EXCLUDED_PARITY)
   add_executable(s_gemv_q8k_parity src/kernels/s_gemv_q8k_parity.cpp)
   target_include_directories(s_gemv_q8k_parity PRIVATE ${_maya_gpu_include_directories})
   target_link_libraries(s_gemv_q8k_parity PRIVATE maya_kernels ${_maya_gpu_runtime_target})
   add_test(NAME s_gemv_q8k_parity COMMAND s_gemv_q8k_parity --selftest)
+  endif()
 
   # PR #21: Q4_0 KV with Walsh-Hadamard rotation vs a host reference (GPU, synthetic, no model).
   add_executable(kv_q4_parity src/kernels/kv_q4_parity.cpp)
