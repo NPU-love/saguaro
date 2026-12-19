@@ -246,5 +246,38 @@ class ShutdownInflight(unittest.TestCase):
             next(eng2.generate([1, 2, 3], 8, {}, threading.Event()))
 
 
+class CloseQuietly(unittest.TestCase):
+    """The stop's closes (D-054): one that fails is said in one line and the stop goes on - the server never ends
+    over a closing hiccup, and the closes after it still run."""
+
+    def test_a_failing_close_is_one_line_and_the_next_closes_still_run(self):
+        from serve.server import close_quietly
+        ran = []
+
+        def bad():
+            raise RuntimeError("the pipe is gone")
+
+        def good():
+            ran.append(1)
+
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            close_quietly("the engine", bad)
+            close_quietly("the vision encoder", good)          # (the close after the failing one still runs)
+        text = log.getvalue()
+        self.assertIn("the engine did not end cleanly (RuntimeError: the pipe is gone)", text)
+        self.assertNotIn("Traceback", text)
+        self.assertEqual(ran, [1])
+
+    def test_a_clean_close_says_nothing(self):
+        from serve.server import close_quietly
+        ran = []
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            close_quietly("an MCP server", lambda: ran.append(1))
+        self.assertEqual(ran, [1])
+        self.assertEqual(log.getvalue(), "")
+
+
 if __name__ == "__main__":
     unittest.main()
