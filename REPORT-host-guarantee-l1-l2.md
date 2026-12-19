@@ -34,12 +34,13 @@ claimed cells the grow path would refuse (layer.cpp's host_cap fails the step pa
   (the RAM above would hold more)").  The existing host line and WARNING are unchanged.
 * host_grow_room_test.cpp: 6 checks on Paul's round-2 numbers (~435K from the RAM): cap_cells arithmetic and its
   three zero cases; no cap = the RAM's figure; a 6000 MiB cap (~258K cells) binds below it; a 64 GiB cap changes
-  nothing; unknown RAM stays unjudged with a cap set.
+  nothing; unknown RAM stays unjudged with a cap set.  (Run output: 434,697 cells from the RAM, 270,774 under a
+  6000 MiB cap.)
 
 ## Tests run (all CPU)
 
 * cmake configure engines/qfn -DSAGUARO_BUILD_CONVERSATION_TESTS=ON (scratch/build-qfn);
-  host_grow_room_test built and `ctest -R ^host_grow_room_test$`: Passed (33 checks total: 22 original + 5 L1 + 6 L2).
+  host_grow_room_test built and `ctest -R ^host_grow_room_test$`: Passed (49 checks total: the 38 prior + 5 L1 + 6 L2).
 * generate.cpp: `g++ -std=c++20 -fsyntax-only` (host g++, CUDA headers for the include only, no nvcc): rc 0, no
   output - after L1 and again after L2.
 * serve: `python -m unittest serve.test_paul_kv_giveway` 16/16 OK (the module pins the card WARNING string; run
