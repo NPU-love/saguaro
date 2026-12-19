@@ -2075,10 +2075,11 @@ class WaitKeepAlive(Env):
                          plain["choices"][0]["message"]["content"])   # the same answer, no space before it
 
     def test_an_error_of_the_gpu_busy_kind_rides_the_body_after_the_headers(self):
-        class Busy(ResumingEngine):                       # a GpuBusy or QueueWaitExpired is a plain RuntimeError:
-            def generate(self, ids, max_new, sampling, cancel, embeddings=None):    #  the worker thread used to
-                if "wait" in self.tok.decode(ids):        #  die on it with the box empty, and the main thread's
-                    raise RuntimeError("the GPU is busy") #  KeyError reached the client as a "malformed request"
+        class Busy(ResumingEngine):                       # a QueueWaitExpired (or any plain RuntimeError - the
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None):    #  old GpuBusy is gone,
+                if "wait" in self.tok.decode(ids):        #  p3-qe-refusals-reland) used to die on it with the
+                    raise RuntimeError("the GPU is busy") #  box empty, and the main thread's KeyError reached
+                                                           #  the client as a "malformed request"
                 return super().generate(ids, max_new, sampling, cancel, embeddings)
         self.svc.engine = Busy(self.tok, {"wait": WaitKeepAlive.WAIT, "block": LONG}, delay_s=0.004)
         body = {"stream": False, "messages": [{"role": "user", "content": "wait one"}]}

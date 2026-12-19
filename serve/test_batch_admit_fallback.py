@@ -4,9 +4,10 @@ RAM to pin the slot's context) or 'solo' (no VRAM / no slot budget) - never ends
 context's solo leg to fall back to is gone with the decode loop: the driver frees the slot and the request WAITS -
 for a running request to end (its memory is coming back) or, with nothing running, for the engine's own give to
 complete - then tries a slot again (the prompt reads again into it), and the request is ANSWERED.  It is never
-failed for memory: EngineOutOfRam / EngineOutOfVram are gone from this path (RCA item C - Ken 12-15: "a conversation
-that can't fit isn't a valid state"; ContextTooLong and device faults are the only request-time refusals left,
-pinned below).  The 1.3.4 bug's shape - a budget refusal ending the request with its one token and finish length,
+failed for memory while any give-way could still run (RCA item C - Ken 12-15: "a conversation that can't fit isn't
+a valid state"; p3-qe-refusals-reland under D-053, Ken 12-18: the memory classes survive ONLY as the last resort -
+_leave_slot's bound, the one site that raises them, and only where the engine's own state says no give-way can run;
+ContextTooLong, device faults and that last resort are the request-time refusals left, pinned below).  The 1.3.4 bug's shape - a budget refusal ending the request with its one token and finish length,
 which the client read as max tokens - must never come back, and neither may the retired solo leg: no GEN/GENI is
 ever sent for these requests.
 
@@ -19,8 +20,8 @@ DONE, BADM with the refusal marker, T / BT / BDONE):
   * an unmarked BADM 0 (a device refusal - the engine's own word, not a memory one) ends the request as before;
   * several requests no slot has room for each wait, retry and are answered, and leave the engine clean for the
     next one;
-  * ContextTooLong (prompt + answer > --max-context) is still refused at once, and _leave_slot's wait path no
-    longer raises EngineOutOfRam / EngineOutOfVram (source pins).
+  * ContextTooLong (prompt + answer > --max-context) is still refused at once, and _leave_slot's wait path raises
+    no memory class outside the D-053 last resort - the bound, named and gated in the source pins below.
 Plus the scope pins: the engine source speaks the marker, and the setup's one-card check (saguaro.py's
 qfn_parallel_slot_check) refuses --parallel N where a slot cannot hold the context it allows.
 
@@ -234,20 +235,31 @@ class BatchAdmitFallback(unittest.TestCase):
                     pass
 
     def test_the_memory_refusal_is_gone_from_the_wait_path(self):
-        """Source pin (RCA item C): the request-time memory refusal for a conversation within --max-context is
-        deleted - _leave_slot's 'fails: nothing else runs' path no longer raises EngineOutOfVram / EngineOutOfRam;
-        the request waits for the engine's own give and a slot is tried again.  The refusals that remain are
-        ContextTooLong (pinned above) and device faults: the engine's own end markers (a DONE / BDONE saying vram
-        or ram, an ERR / BRE saying no RAM / no VRAM is left - raise_bad_finish / engine_refusal) and EngineDied."""
+        """Source pin (RCA item C; p3-qe-refusals-reland under D-053, Ken 12-18): the request-time memory refusal
+        for a conversation within --max-context is deleted everywhere - _leave_slot's cancel/degenerate guard
+        returns (its old raise_bad_finish is gone), raise_bad_finish keeps only #879's non-finite, and the driver
+        never raises a memory class outside the ONE site D-053 allows: _leave_slot's bound, the last resort, and
+        only where the engine's own state says no give-way can run (the named giveway_exhausted condition).  The
+        refusals that remain are ContextTooLong (pinned above), the D-053 last resort (the bound), and device
+        faults: the engine's own end marker (a DONE / BDONE saying nonfinite - raise_bad_finish) and EngineDied.
+        GpuBusy is gone too (ERR-8 / D-038: the BGEN-refusal path waits and retries)."""
         src = (ROOT / "serve/qfn_engine.py").read_text(encoding="utf-8")
         self.assertNotIn("fails: nothing else runs", src)
         self.assertNotIn("nothing runs and nothing ended: no room is coming back", src)
         body = src.split("def _leave_slot")[1].split("def _admission_wait")[0]
-        self.assertEqual(body.count("raise_bad_finish"), 1)   # (the cancel/degenerate guard at the top - not the wait's last resort)
+        self.assertEqual(body.count("raise_bad_finish"), 0)   # (the guard's old memory refusal is gone with it)
         self.assertIn("if cancel.is_set() or left <= 0:", body)
         self.assertIn("raise ContextTooLong", body)           # (the one conversation refusal that stays)
         self.assertIn("waits for the engine's own give", src)
-        self.assertIn('if finish == "vram":', src)            # (raise_bad_finish: the device-fault ends stay)
+        self.assertNotIn('if finish == "vram":', src)         # (raise_bad_finish: #879 only - the memory ends are
+        self.assertNotIn('if finish == "ram":', src)          #  gone, the ERR set's Removed list, CTX-1)
+        self.assertNotIn("class GpuBusy", src)                # (ERR-8: gpu_busy is gone - such a request waits)
+        self.assertNotIn("raise GpuBusy", src)
+        self.assertIn("class EngineOutOfVram", src)           # (the classes stay as D-053's last resort - and the
+        self.assertIn("class EngineOutOfRam", src)            #  bound below is the one site that raises them)
+        self.assertIn("giveway_exhausted", body)              # (D-053's condition, named: the engine's own state
+        self.assertIn("D-053", body)                          #  says no give-way can run - the bound's gate)
+        self.assertIn("ROOM_IDLE_REFUSALS_MAX", body)
 
     # @rule CTX-1
     def test_a_refusal_with_another_slot_decoding_waits_and_tries_a_slot_again(self):

@@ -16,7 +16,8 @@ order's arithmetic, and the engine source pinned):
   * the rc2 sequence at driver level: conversation A is answered and slot 0 keeps it; conversation B is restored
     and grows - the fixed engine parks slot 0 (its park line + BIDLE) and ANSWERS B; A later resumes from the
     host tier / disk and is answered too (no loss); the rc2 engine, the same sequence, refuses B with the
-    engine's own numbers (EngineOutOfVram, never EngineOutOfRam) - the tests reproduce the failure they fix;
+    engine's own numbers (its ValueError - the driver no longer re-casts an ERR text into a memory-refusal class,
+    p3-qe-refusals-reland: the classes are D-053's last resort only) - the tests reproduce the failure they fix;
   * the give-way order's arithmetic (the mirror of the engine's): the budget's spare, then fresh room, then the
     expert cache's deep give, then - the LAST customer before a refusal - the idle conversations' parks (D-002:
     oldest first); a refusal stands only where every customer is exhausted; Paul's shape fits with the park and
@@ -220,10 +221,10 @@ class PaulsSequenceAtDriverLevel(unittest.TestCase):
                             if t is not None:
                                 out.append(t)
                         finish = (eng.last or {}).get("finish")
-                    except QE.EngineOutOfVram as e:
-                        raised = e
-                    except QE.EngineOutOfRam as e:
-                        raised = e
+                    except ValueError as e:          # (p3-qe-refusals-reland: the driver no longer re-casts the
+                        raised = e                   #  engine's ERR text into a memory-refusal class - it reaches
+                                                     #  the caller as the engine's own ValueError; the classes are
+                                                     #  D-053's last resort only, _leave_slot's bound)
                     results.append((out, finish, raised))
             finally:
                 eng.unload()
@@ -255,14 +256,16 @@ class PaulsSequenceAtDriverLevel(unittest.TestCase):
 
     def test_the_rc2_give_way_refuses_the_same_sequence(self):
         """1.3.10-rc2's give-way (the budget's spare + the cache's deep give, no park) refuses conversation B
-        with the engine's own numbers - EngineOutOfVram carrying "180268", never EngineOutOfRam: the test
-        reproduces the failure the fix repairs (./ref/paul-rc2-refusal-context.txt's line)."""
+        with the engine's own numbers - the test reproduces the failure the fix repairs (./ref/paul-rc2-refusal-
+        context.txt's line).  p3-qe-refusals-reland: the refusal reaches the caller as the engine's ValueError
+        carrying "180268" - the driver no longer re-casts it into a memory-refusal class (the classes are D-053's
+        last resort only, _leave_slot's bound); the fixed engine never prints the line at all (pinned above)."""
         results, log = self.run_requests(rc2=True)
         self.assertEqual(results[0][0], REPLY)   # (A is answered and kept, as in the run)
         out, finish, raised = results[1]
         self.assertIsNotNone(raised)
-        self.assertIsInstance(raised, QE.EngineOutOfVram)
-        self.assertNotIsInstance(raised, QE.EngineOutOfRam)
+        self.assertIsInstance(raised, ValueError)
+        self.assertNotIsInstance(raised, QE.EngineNonFinite)   # (never the #879 retry-once path)
         self.assertIn("180268", str(raised))
         self.assertEqual(out, [])
         self.assertIsNone(finish)

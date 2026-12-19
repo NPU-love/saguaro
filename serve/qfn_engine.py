@@ -367,30 +367,24 @@ class EngineNonFinite(ValueError):
     ends one that had started (as "length").  A ValueError, so a stream that has started reports it as an error event."""
 
 class EngineOutOfVram(EngineNonFinite):
-    """A DONE / BDONE that said `vram`, or an ERR / BRE that says "no VRAM is left": the request's prompt read, batch
-    window or context grow found no free VRAM on a card (after the card's expert cache gave what it could).  The engine
-    goes on and the slot dropped its state; handled as #879's non-finite end (sent once more when nothing was produced
-    yet, a 503 otherwise)."""
+    """The LAST RESORT memory refusal (D-053, Ken 12-18): allowed ONLY where nothing could make the request viable -
+    every give-way exhausted (the expert cache at its working minimum, the idle conversations parked, nothing running
+    that will finish and give memory back) and the only other outcome an OOM kill.  The one site that raises it is
+    _leave_slot's bound (pinned by serve/test_delete_qe_refusals.py); a DONE / BDONE's `vram` word or an ERR / BRE's
+    memory text is NOT this: the engine WAITS and PAUSES for memory (BWAIT / BPAUSE, the interim line protocol's
+    heartbeats) and never ends a request for it, so those words reach the request as the engine's own ValueError,
+    never re-cast into a memory refusal."""
 
 class EngineOutOfRam(EngineOutOfVram):
-    """A DONE / BDONE that said `ram`, or an ERR / BRE that says "no RAM is left": the conversation's context could not be
-    pinned in RAM (KV streaming's host copy) after the engine parked its idle conversations.  Handled as no VRAM: sent
-    once more when nothing was produced yet, a 503 otherwise.  The engine goes on, and the conversation keeps what it
-    had (a shorter next turn, or fewer long conversations at once, fits)."""
+    """The LAST RESORT memory refusal for RAM (D-053): as EngineOutOfVram - the one site is _leave_slot's bound (a
+    conversation whose context could not be pinned in RAM after the engine's give ran to its end)."""
 
-RAM_SHORT = ("no RAM is left to pin the context of this conversation (the engine goes on; it parked every idle "
-             "conversation first): fewer long conversations at once, or a shorter one")
-VRAM_SHORT = ("no VRAM is left for the context of this conversation (the engine goes on; the card's expert cache gave "
-              "all it can first): fewer long conversations at once, or a shorter one")
 def engine_refusal(message: str) -> ValueError:
-    """The engine's ERR / BRE text as the exception the request ends with: no RAM / no VRAM is the server's (503), not
-    the request's.  P124e round 6: a VRAM refusal says "no VRAM is left" and ends as no-VRAM, never as no-RAM.
-    P124e round 7: so does "no VRAM for the YaRN RoPE rows" / "no VRAM for its YaRN RoPE rows" (the level switch) -
-    it is the same card, the same retry-when-the-cache-settles remedy."""
-    if message.startswith("no RAM is left"):
-        return EngineOutOfRam(f"{RAM_SHORT} - {message}")
-    if message.startswith("no VRAM is left") or message.startswith("no VRAM for"):
-        return EngineOutOfVram(f"{VRAM_SHORT} - {message}")
+    """The engine's ERR / BRE text as the exception the request ends with.  A memory word in it is no memory refusal
+    (D-053: the memory classes are the last resort only - _leave_slot's bound; the ERR set's Removed list, CTX-1 /
+    D-038): the engine WAITS and PAUSES for memory (BWAIT / BPAUSE, the interim line protocol's heartbeats) and never
+    ends a request for it, so the text is the request's ValueError like any other engine word - never re-cast as a
+    no-VRAM / no-RAM class."""
     return ValueError(message)
 
 class ContextTooLong(ValueError):
@@ -401,13 +395,12 @@ class ContextTooLong(ValueError):
 
 
 def raise_bad_finish(finish) -> None:
-    """The request's end the engine reported as a failure of its own: #879's non-finite logits, no VRAM, or no RAM."""
+    """The request's end the engine reported as a failure of its own: #879's non-finite logits.  The memory ends
+    (`vram`, `ram`) are gone from here (the ERR set's Removed list, CTX-1; D-053): the engine waits for memory
+    (BWAIT / BPAUSE) and never ends a request for it, so a stray `vram` / `ram` here raises nothing - the memory
+    classes are the last resort only (_leave_slot's bound)."""
     if finish == "nonfinite":
         raise EngineNonFinite("the engine's logits became non-finite (#879)")
-    if finish == "vram":
-        raise EngineOutOfVram("the GPU had no free memory for this request (the engine goes on); try it again")
-    if finish == "ram":
-        raise EngineOutOfRam(RAM_SHORT)
 
 class SessionRefused(ValueError):
     """Disk sessions: the engine refused or failed a SAVE / RESTORE and is still in step (`SERR <kind> <published>
@@ -428,15 +421,6 @@ class SessionRefused(ValueError):
 class EngineStuck(RuntimeError):
     """The engine process did not end after QUIT and kill: the server keeps it (and says so) rather than reporting
     its GPU and RAM as given back."""
-
-class GpuBusy(RuntimeError):
-    """The model is unloaded and the GPU has less free VRAM than min_free_vram_mib: something else (a game, another
-    model server) is using it, so the engine is not started into the little that is left.  `retry_after`: seconds
-    for the Retry-After header of the 503."""
-
-    def __init__(self, message="", retry_after=None):
-        super().__init__(message)
-        self.retry_after = retry_after
 
 ENGINE_REQUEST = re.compile(
     # "+ 12288 of 98179 read": a request cancelled while its prompt was read (#471)
@@ -2880,9 +2864,6 @@ class StrataEngine:
                         refused += 1
                         print(f"[saguaro] parallel: the engine has no free slot ({e}); waiting for one to free "
                               f"({refused}/{self.BGEN_REFUSALS_MAX}) (issue #1994)", flush=True)
-                        if refused > self.BGEN_REFUSALS_MAX:
-                            raise GpuBusy("the engine's batch slots are not free right now; try again in a moment",
-                                      retry_after=5) from e
                         if slot is not None:   # a previous attempt's slot: its bookkeeping goes back (the engine
                             #  places now - there is no slot to park, and the loop head waits for room)
                             self.slot_live[slot] = None
@@ -2894,6 +2875,19 @@ class StrataEngine:
                         phase = "none"
                         self._ctl_erred = False
                         slot = None
+                        if refused > self.BGEN_REFUSALS_MAX:
+                            # ERR-8 (D-038, Ken 12-15): gpu_busy is gone - the slots not being free right now is a
+                            # wait, not a refusal (the old GpuBusy's 503): heartbeats out for the moment the old
+                            # Retry-After said, then the slot hunt goes on and the refusal count starts over.
+                            print("[saguaro] parallel: the engine's batch slots are not free right now; "
+                                  "waiting (heartbeats out) and trying again", flush=True)
+                            until = time.monotonic() + 5.0
+                            while time.monotonic() < until:
+                                if cancel.is_set():
+                                    return
+                                yield None
+                                time.sleep(0.5)
+                            refused = 0
                         continue
                     if self._bplace is None:
                         raise EngineDied("the engine answered a BGEN without a BPLACE: it places no request "
@@ -2953,7 +2947,7 @@ class StrataEngine:
                         out.append(t)
                         yield t
                     if not cont:
-                        raise_bad_finish(self._done_finish())   # #879 / no VRAM
+                        raise_bad_finish(self._done_finish())   # #879
                     # batch-admit-fallback (PLAN-solo-loop-removal step 4): the slot could not hold the
                     # conversation the main-context read left there.  The engine's marker says which refusal:
                     # 'ram' (no RAM to pin the slot's context) or 'solo' (no VRAM / no slot budget - the card's
@@ -3026,11 +3020,17 @@ class StrataEngine:
                         self._apply_bdone(f)
                         # what the slot's sessions hold now: the prompt and every token fed (all but the last one)
                         self.slot_held[slot] = list(prompt) + out[gen0:-1] if len(out) > gen0 else []
-                        if f[3:4] in (["nonfinite"], ["vram"]):  # #879 / no VRAM: the engine dropped the slot's state
+                        if f[3:4] == ["nonfinite"]:             # #879: the engine dropped the slot's state
                             self.slot_held[slot] = []
                             raise_bad_finish(f[3])
-                        if f[3:4] == ["ram"]:                    # no RAM: the slot keeps what it holds
-                            raise_bad_finish("ram")
+                        elif f[3:4] == ["vram"]:                # the engine dropped the slot's state: the held read
+                            self.slot_held[slot] = []           #  is gone with it; the request ends with what it
+                                                                 #  made - a memory end is never the request's
+                                                                 #  refusal (the ERR set's Removed list, CTX-1;
+                                                                 #  D-053: the memory classes are the last resort
+                                                                 #  only - a BDONE's word is not that site)
+                        # (the `ram` end raised nothing either and raises nothing now - D-053: the slot keeps what
+                        #  it holds, the request ends with what it made)
                         # PLAN-port-conv-reuse: the turn, by its tokens - the prompt as sent and every token the
                         # engine made for the reply (out[gen0:]; the slot's own held stream is that less the last
                         # one).
@@ -3149,7 +3149,9 @@ class StrataEngine:
     ROOM_ELDER_WAIT_S = 60.0  # many refusals, or after this long waiting for room - whichever is first
     NO_ROOM_WAIT_S = 2.0      # paul-kv-giveway-164k-2 (RCA item C): with nothing running, how long a request waits
                               # for the engine's own give to complete before a slot is tried again
-    ROOM_IDLE_REFUSALS_MAX = 2  # wait-forever-refusal: the room refusals IN A ROW with nothing running to give
+    ROOM_IDLE_REFUSALS_MAX = 2  # wait-forever-refusal (D-053's last resort - the one site a memory refusal is
+                              # allowed, and only where the engine's own state says no give-way can run): the room
+                              # refusals IN A ROW with nothing running to give
                               # memory back (the engine's synchronous give ran inside each admission before its BADM)
                               # past which waiting for a slot cannot answer the request: it ends with a clear error
                               # carrying the numbers, the way ContextTooLong ends one that cannot fit even alone.
@@ -3185,9 +3187,11 @@ class StrataEngine:
         is then handed back for another slot try: one refusal is never the end (paul-kv-giveway-164k-2, RCA item C:
         the engine's give completes by the retry, and a conversation within --max-context is answered).  But
         ROOM_IDLE_REFUSALS_MAX refusals IN A ROW with nothing running to give memory back end it with a clear error
-        carrying the numbers (wait-forever-refusal): past that the need is past everything this engine can ever free
-        and waiting for a slot cannot answer it - the int-14a hang's shape (the engine's synchronous give ran inside
-        each admission before its BADM, so an idle refusal is the card's own "all it can", twice over).  Always
+        carrying the numbers (wait-forever-refusal; D-053's last resort - the one site a memory refusal is allowed,
+        and only where the engine's own state says no give-way can run): past that the need is past everything this
+        engine can ever free and waiting for a slot cannot answer it - the int-14a hang's shape (the engine's
+        synchronous give ran inside each admission before its BADM, so an idle refusal is the card's own "all it
+        can", twice over).  Always
         returns False otherwise: a slot is tried again - the main context is no longer a home (PLAN-solo-loop-
         removal step 4).  `tries`: how many times a slot has refused this request's memory, `since`: when it first
         waited for room - after ROOM_ELDER_TRIES refusals or ROOM_ELDER_WAIT_S seconds (whichever is first) the
@@ -3204,7 +3208,10 @@ class StrataEngine:
             self.slot_cv.notify_all()
             before = {b: self.slot_live[b] for b, v in enumerate(self.slot_busy) if v}
         if cancel.is_set() or left <= 0:
-            raise_bad_finish("ram" if why == "ram" else "vram")
+            return False                              # (the old memory refusal at this guard is gone - D-053: a
+                                                      #  memory refusal only where nothing could make the request
+                                                      #  viable, and this is not that site; the caller's cancel
+                                                      #  check ends a cancelled request)
         ctx = getattr(self, "max_context", 0)
         if plen and 0 < ctx and plen + left > ctx:      # PLAN-room-wait-bound: it can never be answered - waiting
             raise ContextTooLong(                       #  for a slot cannot help (it does not fit even alone)
@@ -3212,15 +3219,24 @@ class StrataEngine:
                 f"{left:,} tokens still allowed do not fit it even alone, so waiting for a slot cannot answer it; "
                 "requests are never truncated")
         if not before and room_idle is not None:
-            # wait-forever-refusal: nothing ran when this refusal came - the engine's give ran inside the admission
-            # (its synchronous half, before this BADM) or there was nothing to give.  The refusals in a row past
-            # ROOM_IDLE_REFUSALS_MAX say the need is past everything this engine can ever free: the request ends with
-            # the numbers, as ContextTooLong ends one that cannot fit the context even alone - not a wait for ever.
+            # wait-forever-refusal (D-053, Ken 12-18): a memory refusal is allowed ONLY when nothing could make the
+            # request viable - every give-way exhausted and the only other outcome an OOM kill.  The engine's own
+            # state says that here: its admission's synchronous give ran inside every refusal that led here (it
+            # parks the idle conversations and shrinks the expert cache to its working minimum before each BADM),
+            # `before` is empty - nothing is running that will finish and give memory back - and the refusals in a
+            # row are past what that give can ever do.  While any of those could still run the request waits (the
+            # count never starts while something runs, and a running request ending resets it); past them the need
+            # is past everything this engine can ever free and the request ends with the numbers, as ContextTooLong
+            # ends one that cannot fit the context even alone - not a wait for ever (the int-14a hang).
             room_idle[0] += 1
-            if room_idle[0] > self.ROOM_IDLE_REFUSALS_MAX:
+            giveway_exhausted = room_idle[0] > self.ROOM_IDLE_REFUSALS_MAX   # D-053's condition, named: the
+            #  engine's own state says no give-way can run (its give ran to its end inside every admission that
+            #  refused, nothing is running that will give memory back) - the one site a memory refusal is allowed.
+            if giveway_exhausted:
                 raise (EngineOutOfRam if why == "ram" else EngineOutOfVram)(
                     f"the engine refused this conversation's memory {room_idle[0]} times in a row with nothing "
-                    f"running to give memory back"
+                    f"running to give memory back and its give-way exhausted - the expert cache at its working "
+                    f"minimum, the idle conversations parked"
                     + (" (no RAM to pin its context)" if why == "ram" else
                        " (no VRAM / no slot budget: the card's give-way gave all it can)")
                     + f": waiting for a slot cannot answer it - this conversation's prompt ({plen:,} tokens) and "

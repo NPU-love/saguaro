@@ -3,7 +3,7 @@
 The server's errors are a closed set (serve/errors.py, ref/SPEC-saguaro.md's ERR-* table) with one JSON envelope -
 OpenAI's shape plus the stable `saguaro_code` - and one HTTP status per kind.  This lint keeps it that way, with two
 rules over the hand-written serve/*.py files (test_*.py build what they test and are not scanned; serve/qfn_engine.py
-is generated from the engine source and never hand-edited, so it is not scanned either):
+is hand-edited source - it self-declares "This file is the source: edit it directly" - and is not scanned either):
 
 1. No error response built outside serve/errors.py: a dict literal whose first key is "error" (the envelope's shape,
    {"error": {...}}) anywhere in a scanned file fails the lint - the body comes from errors.envelope() (or the
@@ -11,11 +11,13 @@ is generated from the engine source and never hand-edited, so it is not scanned 
    the shape is no offender and a hand-built body cannot hide in one.
 
 2. No memory-refusal kind as a client error: a reference to EngineOutOfVram or EngineOutOfRam (serve/qfn_engine.py's
-   classes - no VRAM / no RAM left for a request) in a scanned file fails the lint.  D-038 / MEM-9 (Ken 12-15): a
-   memory-caused refusal contradicts CTX-1 - the request waits with heartbeats or ends retryable (503), it is never
-   the client's fault (4xx), and the server's response code must not name the kinds as things it answers.  The one
-   legitimate mention is the guard that keeps them OFF the client-error side (serve/server.py's _memory_refusal:
-   the ERR-7 503), and it sits on the allowlist below.
+   classes - D-053's LAST RESORT memory refusal, raised only at _leave_slot's bound where nothing could make the
+   request viable) in a scanned file fails the lint.  D-053 (Ken 12-18) / D-038 / MEM-9: a memory-caused refusal
+   contradicts CTX-1 while any give-way could still run - the request waits with heartbeats; even the last resort
+   is never the client's fault (4xx): the engine goes on, so the answer is retryable (503).  The server's response
+   code must not name the kinds as things it answers.  The one legitimate mention is the guard that keeps them OFF
+   the client-error side (serve/server.py's _memory_refusal: the last resort's ERR-7 503), and it sits on the
+   allowlist below.
 
 The allowlists (ERROR_BODY_ALLOWLIST, MEMORY_KIND_ALLOWLIST) list today's cases; they may only shrink, like the
 include lint's (tools/lint/no_include_source.py): an entry may be removed but never added, and an entry's expiry may
@@ -43,8 +45,9 @@ CURRENT_PHASE = "P5"
 
 SCAN_ROOT = "serve"
 SKIP_DIRS = {"__pycache__", "node_modules", ".venv", "build", "third_party"}
-# the generated driver (from the engine source; never hand-edited) defines and raises the memory kinds - the
-# lint governs the server's response code, not the driver's own raises
+# the engine driver (serve/qfn_engine.py - hand-edited source, not the server's response code) defines the memory
+# kinds as D-053's last resort and raises them only at _leave_slot's bound - the lint governs the server's
+# response code, not the driver's own words (serve/test_delete_qe_refusals.py pins the one site)
 SKIP_FILES = {"qfn_engine.py"}
 # the one home of the envelope: its {"error": ...} literal IS the builder
 ENVELOPE_HOME = "serve/errors.py"
@@ -65,8 +68,9 @@ ERROR_BODY_ALLOWLIST = {
 MEMORY_KIND_ALLOWLIST = {
     "serve/server.py": (
         "the one guard that keeps the engine's memory refusals off the client-error side: _memory_refusal maps "
-        "EngineOutOfVram / EngineOutOfRam (serve/qfn_engine.py) to the retryable ERR-7 503, never a 4xx "
-        "(D-038 / MEM-9, Ken 12-15/16 - a memory-caused refusal contradicts CTX-1)", "P11"),
+        "EngineOutOfVram / EngineOutOfRam (serve/qfn_engine.py - D-053's last resort, raised only at _leave_slot's "
+        "bound) to the retryable ERR-7 503, never a 4xx (D-053 / D-038 / MEM-9, Ken 12-15..18 - a memory-caused "
+        "refusal contradicts CTX-1 while any give-way could still run)", "P11"),
 }
 
 

@@ -1112,10 +1112,13 @@ exit 0
 # in the last: a context truncated to fit loses it), and the restore's own evidence (the post-restart turn must
 # come back from the session folder, not re-read from 0 - the RCA's failure lives in the restore path).
 
-# The refusal lines the gate fails on: the plan's words (EngineOutOfVram / EngineOutOfRam - the server's own
-# exceptions, serve/qfn_engine.py; "no free memory" - the no-VRAM end's wording, qfn_engine.py:389; "could not
+# The refusal lines the gate fails on: the plan's words (EngineOutOfVram / EngineOutOfRam - the driver's own
+# exceptions, serve/qfn_engine.py - D-053's last resort, raised only at _leave_slot's bound since
+# p3-qe-refusals-reland; "no free memory" - the old no-VRAM end's wording, gone from the driver with the re-land,
+# the scan watching for its return; "could not
 # hold" - the slot's admission-failure line, generate.cpp:28836), the engine's refusal reasons ("no RAM is
-# left" / "no VRAM is left" - generate.cpp:18178's err texts and qfn_engine.py's RAM_SHORT / VRAM_SHORT), the
+# left" / "no VRAM is left" - generate.cpp:18178's err texts; the driver's RAM_SHORT / VRAM_SHORT re-castings are
+# gone with p3-qe-refusals-reland), the
 # slot budget's line (the RCA's, generate.cpp:18178), BADM with a memory-refusal marker ("BADM <slot> 0
 # ram" / "BADM <slot> 0 solo" - generate.cpp:29078's rule: a memory refusal always says solo or ram; a bare
 # BADM 0 is the request ending as the engine said - a device refusal, nonfinite - and is not one), and - the

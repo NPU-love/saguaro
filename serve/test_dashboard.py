@@ -2512,7 +2512,7 @@ for (const [k, [eng, stNow, gave]] of Object.entries(pages)) {
   const cap = () => { pgs[k] = renderAll(mo.MonitorPage()); return null; };   // (Tiers is not exported: the card via the page)
   render(html`<${cap}/>`, el);
 }
-const cell = (s) => { const m = s.match(/<div class="lcell" title="([^"]*)"><span class="lbl"><i class="sw e-ram"><\/i>[^<]*<\/span><b class="num">([^<]*)<\/b><span class="dim">([^<]*)<\/span>/);
+const cell = (s) => { const m = s.match(/<div class="lcell" title="([^"]*)"><span class="lbl"><i class="sw e-ram"><\\/i>[^<]*<\\/span><b class="num">([^<]*)<\\/b><span class="dim">([^<]*)<\\/span>/);
   return m ? [m[1], m[2], m[3]] : null; };   // (tooltip, expert count, GB text of the RAM legend cell)
 console.log(JSON.stringify({shrunk: cell(pgs.shrunk), extended: cell(pgs.extended), none: cell(pgs.none),
                             ik2: cell(pgs.ik2), ik2Pair: pgs.ik2.includes("4.7 / 14.7")}));""")
