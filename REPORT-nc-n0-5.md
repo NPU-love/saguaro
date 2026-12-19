@@ -1,9 +1,11 @@
 # REPORT nc-n0-5 - NemoChonk N0.5 the DSA library: the indexer's scores, top-2048 to 1M, the int8 K/V + key store
 
 Commits on saguaro/q1-nc-n0-5 off int-p3d 16db01c3a: 526864621 (step 0, the merge below), ec31c9c5e (step 1, the
-library + its CPU test), 201b9fed6 (step 2, the device kernels + their CPU run), and this report. 10 files,
-+1426/-1 against the merge. Math source: tools/nemochonk/ref.py's dsa() - our transcription of llama.cpp 3ea58b12's
-graph - held to at every seam by the tiny fixtures; the pick kernel's structure is DS4's topk_block (ordered keys,
+library + its CPU test), 201b9fed6 (step 2, the device kernels + their CPU run), 6d8bffe60 (this report), and
+f6b575cd0 (the review's F1 fix: topk_kernel's margin becomes the CPU core's (k+1)-th-largest definition - dsa.cu
++13/-6, tests/device/dsa_device_test.cpp +13/-0). 10 files, +1440/-1 against the merge (models/nemochonk). Math
+source: tools/nemochonk/ref.py's dsa() - our transcription of llama.cpp 3ea58b12's graph - held to at every seam by
+the tiny fixtures; the pick kernel's structure is DS4's topk_block (ordered keys,
 four 8-bit radix passes); the activation quantization is ggml-cpu's Q8_0 (id = 127/amax, ties to even). No Project
 Maya path read (src/nemochonk, tests/nemochonk and src/qwen4moe are absent from this worktree; tools/nemochonk is
 this repo's own, from N0.1).
