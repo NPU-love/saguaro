@@ -26,9 +26,11 @@ What I changed (commit f6b575cd0, three named paths):
   exactly k - a, so `a + b > k` is precisely "the ties at the cut reach past the k-th position". The margin is
   now 0.0f in that case (the (k+1)-th largest IS the cut) and `un_ord_key(thr) - un_ord_key(mx)` otherwise -
   mx, the largest ordered key strictly below the cut, with the existing 0-sentinel fallback untouched. The
-  margin computation moved into the scan block, where below_s is already visible after the preceding
-  __syncthreads; the separate second thread-0 block was removed, so the kernel now runs one barrier fewer
-  (flagged for the manager under GPU item 2). No change to the picks, the radix or the dense path.
+   margin computation moved into the scan block, where below_s is already visible after the preceding
+   __syncthreads; the separate second thread-0 block was removed and the sync that followed it re-added after
+   the merged block (dsa.cu:203), so topk_kernel's barrier count is unchanged - 5 __syncthreads() in source
+   (3 per radix pass x 4 passes + 2), 14 at runtime either way. No change to the picks, the radix or the
+   dense path.
 - models/nemochonk/tests/device/dsa_device_test.cpp - the review's {5,5,5,3} topk-2 case, checked against
   select_picks for both the picks and the margin (2 new checks; the case is written core-relative, so it pins
   the contract rather than a hard-coded pair of numbers).
@@ -104,9 +106,9 @@ not re-run; this fix run executed only the two plan-named nemochonk C++ modules,
    nvcc sm_75 and HIP -fsyntax-only gfx1201, and check the `<<<...>>>` launch syntax in dsa_launch.cu - the
    plan's required compile (F2), owed.
 2. Real device execution past blockDim 1: the radix histogram's atomicAdd across threads, the kTopkBlock =
-   1024 shared scan, the __syncthreads placement (note: the F1 fix removed one barrier - the margin now rides
-   in the scan block), the dynamic shared-memory size index_scores_i8_device requests, and the launch
-   configurations.
+   1024 shared scan, the __syncthreads placement (note: the F1 fix did NOT remove a barrier - the count is
+   unchanged at 14 runtime barriers in topk_kernel; the margin now rides in the scan block), the dynamic
+   shared-memory size index_scores_i8_device requests, and the launch configurations.
 3. The NC BAR on real weights, against the goldens the plan places at /opt/llm/models/... (F3).
 4. top-2048 over 1,048,576 keys on the device (the CPU core does it; the kernel's radix is exercised in-worktree
    only to 262144).
