@@ -565,6 +565,7 @@ void SessionDir::writer_loop() {
                 if (e.path == path && e.state == State::writing) e.state = State::idle;
         if (ok) {
             note_rate_locked(use_log ? ls.written_bytes : (uint64_t) written, s);
+            if (use_log) note_tracks_moved_locked(path, ls.commit, (int64_t) job.image->live.ids.size());
             add_written_locked(path, *job.image, use_log ? (size_t) ls.file_bytes : written, s, "wrote", nullptr,
                                job.image, use_log ? &ls : nullptr);
         } else if (write_cancel_.load(std::memory_order_relaxed) == job.image.get()) {
@@ -696,6 +697,9 @@ void SessionDir::turn_write(std::unique_lock<std::mutex>& lk) {
     turn_writing_bytes_ = 0;
     if (ok) {
         note_rate_locked(ls.written_bytes, ms / 1000.0);
+        // (the file moved on: every track naming it - this job's own and any other place's - takes its commit;
+        // the job's own track gets its seq bookkeeping below)
+        note_tracks_moved_locked(path, ls.commit, (int64_t) meta.live.ids.size());
         j.track->path = path;   // (first: the caps that run as it is indexed keep a live conversation's file)
         add_written_locked(path, meta, (size_t) ls.file_bytes, ms / 1000.0, nullptr, nullptr, nullptr, &ls);
         j.track->commit = ls.commit;
@@ -724,6 +728,14 @@ void SessionDir::turn_write(std::unique_lock<std::mutex>& lk) {
         note_locked("write_failed", meta.live.ids.size(), 0, ms, "turn");
     }
     cv_.notify_all();
+}
+
+void SessionDir::note_tracks_moved_locked(const std::string& path, uint64_t commit, int64_t tokens) {
+    for (const auto& w : tracks_)
+        if (const auto t = w.lock(); t && t->path == path) {
+            t->commit.store(commit);
+            t->saved_tokens.store(tokens);
+        }
 }
 
 void SessionDir::add_written_locked(const std::string& path, const SavedConversation& image, size_t written, double s,

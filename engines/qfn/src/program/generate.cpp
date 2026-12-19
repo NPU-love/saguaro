@@ -13967,6 +13967,12 @@ vs.d_skip_usage = gs.d_skip_usage;
                         std::fprintf(stderr, "saguaro batch: elastic idle: slot %d's %zu-token capture is handed to the "
                                              "session folder's writer (the host is under its floor: %s)\n",
                                      f.slot, f.ids.size(), strata::platform::ram_note(mem_after).c_str());
+                        // turn-save-commit-miss: the conversation leaves this place with its image on its way to
+                        // the writer - the place's track must not outlive it (the stored park below resets it the
+                        // same way).  The image's write extends the conversation's appending file; the folder keeps
+                        // the track's commit honest when it does (session_dir.cpp's note_tracks_moved_locked), but
+                        // the track's capture state describes the conversation that just left.
+                        hold.reset_parked();
                         return true;
                     }
                     image = {};   // the copy goes before the direct write

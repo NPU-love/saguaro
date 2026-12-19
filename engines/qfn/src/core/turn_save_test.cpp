@@ -590,6 +590,50 @@ int main() {
                   "a token-only lookup does not match the picture conversation either");
         }
     }
+    {   // turn-save-commit-miss: a park's image is written behind the place's track (the serve loop's
+        // elastic-idle handoff - park_body's RAM-floor path - hands a live conversation's whole image to the
+        // writer while the place's track lives on).  The whole write extends the conversation's appending
+        // file, so the commit the track names is no longer the file's: the track takes the file's new commit
+        // (session_dir.cpp's writer), and the conversation's next delta turn save lands on it instead of
+        // being refused "the file is not at the commit this turn continues".  The fake sequence, no engine:
+        // turn 1's save, the handoff's image write, a continuing turn's delta.
+        Live hand;
+        hand.turn(0, 3000, 1);
+        auto htrack = std::make_shared<SessionTurnTrack>();
+        SessionDir::Options o2 = so;
+        o2.dir = (dir / "handoff").string();
+        {
+            SessionDir sd(o2);
+            sd.open();
+            SessionTurnJob j1;
+            j1.turn = hand.capture(0); j1.track = htrack; j1.seq = 1; j1.base_seq = 0; j1.label = "main";
+            sd.write_turn(std::move(j1));
+            sd.flush();
+            check(sd.files() == 1 && htrack->saved_tokens.load() == 3000 && !htrack->broken.load(),
+                  "handoff: the conversation's first turn is on disk");
+            const uint64_t commit1 = htrack->commit.load();
+            // the conversation goes on (its turn save never queued - the handoff's persist_slot lands queued
+            // ones first, land_turn), and its whole image is handed to the writer instead
+            hand.turn(3000, 3400, 2);
+            const SavedConversation turn2 = hand.s;
+            sd.write(std::make_shared<SavedConversation>(turn2));
+            sd.flush();
+            check(sd.files() == 1 && file_is(htrack->path, turn2), "handoff: the image extends the same file");
+            check(htrack->commit.load() != commit1 && htrack->saved_tokens.load() == 3400,
+                  "handoff: the track took the file's new commit");
+            // the conversation comes back and turns on: its save is a delta onto the file's current commit
+            hand.turn(3300, 3600, 3);
+            const SavedConversation turn3 = hand.s;
+            SessionTurnJob j2;
+            j2.turn = hand.capture(3300); j2.track = htrack; j2.seq = 2; j2.base_seq = 1; j2.label = "main";
+            check(j2.turn->delta(), "handoff: the continuing turn's save is a delta");
+            sd.write_turn(std::move(j2));
+            sd.flush();
+            check(!htrack->broken.load() && sd.files() == 1 && file_is(htrack->path, turn3),
+                  "handoff: the delta lands on the extended file - no miss, no second file");
+            check(!heard("the file is not at the commit this turn continues"), "handoff: no turn save failed");
+        }
+    }
     fs::remove_all(dir);
     std::printf("turn_save_test: %d checks passed\n", checks);
     return 0;
