@@ -68,6 +68,9 @@ public:
     // a prompt's scratch buffers inside the arena: region() places them (once), hold_region() empties and holds its
     // slots while a prompt runs and gives them back after
     uint8_t* region(uint64_t bytes);
+    // MU-1: is the placed region inside an arena chunk (the prompt's buffers are then a view over memory the
+    // Ledger already counts as experts, recorded nowhere) or its own standalone allocation (recorded as scratch)?
+    bool region_in_arena() const;
     void hold_region(bool hold);
     // A growing K/V on a Mac short of RAM (Ken 12-05, F1 option c): give_way retires up to `bytes` of slots from the
     // chunks' ends (each class keeps min_slots beside the prompt's region) until `bytes` of them were in RAM, and unmaps

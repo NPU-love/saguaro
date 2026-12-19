@@ -513,6 +513,13 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_ledger_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_ledger_test PRIVATE maya_warnings Threads::Threads)
   add_test(NAME mem_ledger_test COMMAND mem_ledger_test)
+  # mu-1-metal-ledger (1.4 P3; ref/DESIGN-metal-unify.md MU-1): the mtl_rt recording route's host unit test -
+  # a fake context drives the route (alloc -> a Ledger entry with the owner and the bytes, free -> the entry
+  # gone) on CPU (engines/qfn/metal/tests/mtl_ledger_test.cpp; no GPU, no Metal, no macOS)
+  add_executable(mtl_ledger_test engines/qfn/metal/tests/mtl_ledger_test.cpp)
+  target_include_directories(mtl_ledger_test PRIVATE engines/qfn/metal/src runtime/mem/include)
+  target_link_libraries(mtl_ledger_test PRIVATE maya_warnings)
+  add_test(NAME mtl_ledger_test COMMAND mtl_ledger_test)
   # p3-memory-modes (1.4 P3 item 8; MEM-11, ARCH 5.7 "Host locking per OS", D-020): the platform
   # lock library's CPU test - lock success, the partial-lock stop's numbers and fix (the plan's fake
   # seams: a fake /proc/self/status file and a fake rlimit reader), the ROCm VmPin rule (a lock

@@ -6,7 +6,6 @@
 #include "../../metal/src/engine/ctx_check.h"   // metal-ctx-check-1311: the load-time context check's pure arithmetic
 #include "saguaro/mem/mac_pressure_mac.hpp"   // MU-2: the Mac pressure sampler's declaration (MU-3's adapter; __APPLE__-gated inside, empty elsewhere)
 namespace strata::metal_engine {
-bool window_vram_parts(uint64_t& weights, uint64_t& kv, uint64_t& pool, uint64_t& prompt);
 bool window_kv_room(int64_t want, int64_t* room, std::string& why);
 bool window_ctx_figures(CtxFigures& f);   // metal-ctx-check-1311: the window's unified-memory figures
 // MU-2 (PLAN-mu-2-mac-drain): the arena's seams the unified drain acts through (window.cpp)
@@ -560,20 +559,23 @@ void unpin_blobs(std::vector<void*>& v) {
     v.clear();
 }
 
-// The Monitor's VRAM line on Metal: the decode window holds the weights, the K/V, the expert arena and the prompt's
-// buffers itself (the host code's device copies were given back), so its figures replace the host's - the expert
-// arena is the pool, as the VRAM expert cache is on CUDA, and `act` stays what is left (scratch, logits, the context).
-// Elsewhere a no-op; `prompt` 0.
+// The Monitor's VRAM line on Metal: the decode window holds the weights, the K/V, the expert arena and the
+// prompt's buffers itself (the host code's device copies were given back).  MU-1 (ref/DESIGN-metal-unify.md
+// section 6): every one of those buffers is recorded in the process Ledger with its owner by the mtl_rt
+// route (metal/src/mtl_ledger.hpp), so the parts ARE the Ledger's owner rows on the unified pool - the
+// drafters' K/V beside the K/V - and `act` stays what is left (the window's scratch, logits, the context).
+// The window_vram_parts seam this replaces summed the window's own buffers; the Ledger sums them now, and
+// every other component that allocates through the route is visible here too.  Elsewhere a no-op; `prompt` 0.
 static void metal_vram_parts(uint64_t& weights, uint64_t& kv, uint64_t& pool, uint64_t& prompt) {
     prompt = 0;
 #if defined(SAGUARO_GPU_METAL)
-    uint64_t w = 0, k = 0, a = 0, pr = 0;
-    if (strata::metal_engine::window_vram_parts(w, k, a, pr)) {
-        weights = w;
-        kv = k;
-        pool += a;
-        prompt = pr;
-    }
+    using saguaro::mem::Owner;
+    using saguaro::mem::Where;
+    const saguaro::mem::Ledger& L = strata::mem_route::ledger();
+    weights = L.bytes(Owner::weights, Where::unified, 0);
+    kv = L.bytes(Owner::kv, Where::unified, 0) + L.bytes(Owner::drafter, Where::unified, 0);
+    pool += L.bytes(Owner::experts, Where::unified, 0);
+    prompt = L.bytes(Owner::scratch, Where::unified, 0);
 #else
     (void) weights; (void) kv; (void) pool;
 #endif

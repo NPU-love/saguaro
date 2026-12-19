@@ -6,6 +6,10 @@
 // prepended for the i-quant grids and block structs.
 #pragma once
 
+// MU-1: the recording route every allocation below passes through (src/mtl_ledger.hpp); the owner tags are
+// the Ledger's (saguaro/mem), so a Buffer carries its owner and the free un-records it.
+#include "mtl_ledger.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -22,6 +26,9 @@ struct Buffer {
     // a buffer longer than maxBufferLength: overlapping chunks every `stride` bytes (see Context::wrap)
     std::shared_ptr<std::vector<void*>> chunks;
     size_t stride = 0;
+    // MU-1: who holds these bytes in the Ledger (the allocating call names it; a rewrap keeps it, the free
+    // un-records it).  Owner::other: the route's default for a caller that names none.
+    saguaro::mem::Owner owner = saguaro::mem::Owner::other;
     template <class T> T* as() const { return static_cast<T*>(ptr); }
 };
 
@@ -91,16 +98,23 @@ public:
     int compile(const std::vector<std::string>& files, const std::string& prelude = "", bool fast_math = false);
     Pipeline pipeline(int lib, const std::string& fn, const Constants& c = {});
 
-    Buffer alloc(size_t bytes);                  // shared storage, zeroed
+    // MU-1: every one of these records the result in the Ledger under `owner` (src/mtl_ledger.hpp); the
+    // owner travels with the Buffer, so free / free_lazy / rewrap need no tag of their own.
+    Buffer alloc(size_t bytes, saguaro::mem::Owner owner = saguaro::mem::Owner::other);   // shared storage, zeroed
     // shared storage, NOT written here: its pages take memory only as they are first written (the K/V of a long
     // context grows with the conversation, as the CUDA engine's elastic pools do).  For buffers nothing reads before
     // writing; the contents are whatever the OS hands out (fresh zero pages in practice)
-    Buffer alloc_lazy(size_t bytes);
+    Buffer alloc_lazy(size_t bytes, saguaro::mem::Owner owner = saguaro::mem::Owner::other);
     void free_lazy(Buffer& b);                   // an alloc_lazy buffer released and unmapped (a K/V that grew past it)
-    Buffer wrap(void* page_aligned, size_t bytes);  // no-copy wrap (page-aligned, size multiple of page)
+    Buffer wrap(void* page_aligned, size_t bytes,   // no-copy wrap (page-aligned, size multiple of page)
+                saguaro::mem::Owner owner = saguaro::mem::Owner::other);
+    // a no-copy wrap that is NOT recorded: a second view over memory the Ledger already counts (the prompt
+    // buffers placed inside the expert arena's chunks - the pages are charged once, by the arena's own buffer)
+    Buffer wrap_view(void* page_aligned, size_t bytes);
     // the same, also when bytes > maxBufferLength: then overlapping chunks, each holding any range of up to
     // max_span bytes that starts in it (max_span = the largest tensor bound at one offset)
-    Buffer wrap(void* page_aligned, size_t bytes, size_t max_span);
+    Buffer wrap(void* page_aligned, size_t bytes, size_t max_span,
+                saguaro::mem::Owner owner = saguaro::mem::Owner::other);
     void free(Buffer& b);
     // a no-copy buffer re-made over the first `bytes` of the same memory (the streamed arena giving way to a K/V and
     // growing back); the caller maps or unmaps the pages past the old end, and no command buffer may still use it

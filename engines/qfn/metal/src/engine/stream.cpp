@@ -195,7 +195,7 @@ bool ExpertStream::load_dense(ModelFile& f, mtl::Context& cx, const std::vector<
         ts.push_back(&t);
         tot += (t.bytes + 255) / 256 * 256;
     }
-    out = cx.alloc((tot + PAGE - 1) / PAGE * PAGE);
+    out = cx.alloc((tot + PAGE - 1) / PAGE * PAGE, saguaro::mem::Owner::weights);
     std::vector<uint64_t> src(ts.size()), dst(ts.size());
     uint64_t o = 0;
     for (size_t i = 0; i < ts.size(); ++i) {
@@ -472,14 +472,14 @@ bool ExpertStream::make_arena(mtl::Context& cx, uint64_t budget, const std::stri
     for (uint64_t b : csize) {   // anonymous memory wrapped no-copy: a prompt's buffers can alias a region of it
         void* m = mmap(nullptr, (size_t) b, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
         if (m == MAP_FAILED) { err = "metal stream: cannot map the arena"; return false; }
-        chunks_.push_back(cx.wrap(m, (size_t) b));
+        chunks_.push_back(cx.wrap(m, (size_t) b, saguaro::mem::Owner::experts));
         arena_bytes_ += b;
     }
     for (int s = 0; s < base; ++s) {
         code_[(size_t) s] = ((uint32_t) at[(size_t) s].first << 28) | (uint32_t) at[(size_t) s].second;
         host_[(size_t) s] = chunks_[(size_t) at[(size_t) s].first].as<uint8_t>() + at[(size_t) s].second * PAGE;
     }
-    smap_ = cx.alloc((size_t) NL * NE * 4);
+    smap_ = cx.alloc((size_t) NL * NE * 4, saguaro::mem::Owner::experts);
     std::memset(smap_.ptr, 0xFF, (size_t) NL * NE * 4);
     slots_ = std::vector<Slot>((size_t) base);
     retired_.assign((size_t) base, 0);
@@ -764,6 +764,17 @@ uint8_t* ExpertStream::region(uint64_t bytes) {
     // no chunk is big enough for the prompt's buffers (an arena that shrank at the start, a 24 GB Mac): the fallback
     // inside the loop above is only reached when a chunk fits, so the buffers get their own allocation here too
     return standalone_region(bytes);
+}
+
+// MU-1: is the placed prompt region inside an arena chunk (its buffers are then a view over memory the
+// Ledger already counts as experts, and record nothing) or a standalone allocation of its own?
+bool ExpertStream::region_in_arena() const {
+    if (region_ == nullptr) return false;
+    for (const mtl::Buffer& c : chunks_) {
+        const uint8_t* lo = (const uint8_t*) c.ptr;
+        if (region_ >= lo && region_ < lo + c.bytes) return true;
+    }
+    return false;
 }
 
 // The prompt's buffers as their own anonymous allocation (fresh zero pages), when no region of the arena's slots
