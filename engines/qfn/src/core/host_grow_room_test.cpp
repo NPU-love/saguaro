@@ -98,6 +98,55 @@ int main() {
         std::printf("Paul host guarantee: %llu cells with the old registration, %llu with the fix (card line 612866)\n",
                     (unsigned long long) old_cells, (unsigned long long) new_cells);
     }
+    {   // 5. round 2 (ref-run2/server.log, the gate on the round-1 branch): the guarantee that printed 652,338 and
+        //    failed at 368,175, the park pool's give that freed nothing, and the take-back into the K/V's room
+        const uint64_t ctx = 1048576, reserved = gib(22.69), one = gib(11.345);   // the solo session's reservation
+        const uint64_t avail = gib(11.65), tier = gib(5.69), backed = gib(0.77);
+        const uint64_t r1 = guaranteed_cells(avail, tier, backed, reserved, ctx, reserve);
+        // "host RAM: the guaranteed context is 652338 ... 11.65 GiB available + 5.69 GiB ... + 0.77 GiB ... 22.7 KiB"
+        check(r1 > 650000 && r1 < 655000, "round 1's formula: 652K, the line the gate printed");
+        const uint64_t r2 = guaranteed_cells(avail, tier, backed, reserved, ctx, reserve, one);
+        check(r2 < r1 && r2 > 400000 && r2 < 470000, "with one turn's host image a cell: ~435K");
+        check(per_cell_bytes(reserved, one, ctx) == (reserved + ctx - 1) / ctx + (one + ctx - 1) / ctx,
+              "per cell = every holder's copy + one image");
+        check(guaranteed_cells(avail, tier, backed, reserved, ctx, reserve, 0) == r1, "no image: round 1's number");
+        // the 23:59:22 holders, in the fixed arithmetic: the live copy at 360K cells + its image + the reserve
+        // must fit what the guarantee stood on - at the printed guarantee it does, by construction
+        const uint64_t need = r2 * per_cell_bytes(reserved, one, ctx);
+        check(need <= avail + tier + backed - reserve, "the guarantee's bytes fit the room it was computed from");
+
+        // measured_give: "the park pool gives 1.88 GiB" at 23:42:00.000, then 8.46 -> 8.41 GiB available
+        check(measured_give(gib(8.46), gib(8.41), gib(1.88)) == 0, "a pool trim the host never saw counts 0");
+        check(measured_give(gib(4.23), gib(8.23), gib(1.72)) == gib(1.72), "a real give counts, capped at the claim");
+        check(measured_give(gib(3.0), gib(3.5), gib(1.0)) == gib(0.5), "a partial give counts what came");
+        check(measured_give(std::nullopt, gib(3.5), gib(1.0)) == gib(1.0), "no reading: the claim");
+        // the 0-give condition with a fake pool + tier: the ask is 1.57 GiB (8.46 GiB available, 10 GiB asked for)
+        {
+            FakeTier t{gib(5.69), 0};
+            const uint64_t want = gib(1.57);
+            // round 1: the pool's claimed 1.88 GiB covered the ask -> the tier was asked for nothing
+            const uint64_t claimed = gib(1.88);
+            const uint64_t r1_tier = claimed >= want ? 0 : t.give(want - claimed);
+            check(r1_tier == 0, "round 1: a phantom pool give leaves the tier unasked (the 0.00 GiB lines)");
+            const uint64_t real = measured_give(gib(8.46), gib(8.41), claimed);
+            const uint64_t r2_tier = real >= want ? 0 : t.give(want - real);
+            check(r2_tier == want, "round 2: the tier is asked for what the pool did not really free");
+        }
+
+        // take_back_cap: "takes back 14.42 GiB ... the RAM tier is 5.67 of its 5.69 GiB again (2.5 GiB free)"
+        // at 23:53:38 with the copy at 241,664 cells (2.97 GiB pinned)
+        const uint64_t need_at = r2 * per_cell_bytes(reserved, one, ctx);
+        const uint64_t left = kv_need_left(need_at, gib(2.97));
+        check(take_back_cap(gib(5.69), gib(0.0), gib(8.2), left, reserve) == 0,
+              "8.2 GiB free, the copy 2.97 GiB: the K/V's room to the guarantee leaves the tier nothing to take back");
+        check(take_back_cap(gib(5.69), 0, gib(20), gib(4), reserve) == gib(5.69), "plenty free: the whole step");
+        check(take_back_cap(gib(5.69), gib(1), gib(10), gib(4), reserve) == gib(2),
+              "10 free + 1 held - 4 K/V - 4 reserve = 3 GiB the tier may hold: 2 more");
+        check(take_back_cap(gib(1), 0, std::nullopt, 0, reserve) == 0, "unknown RAM: nothing taken back");
+        check(kv_need_left(gib(1), gib(2)) == 0, "past the guarantee: nothing left to keep");
+        std::printf("Paul host guarantee round 2: %llu cells (round 1 printed %llu; the gate refused at 368175)\n",
+                    (unsigned long long) r2, (unsigned long long) r1);
+    }
     (void) MI;
     std::printf("host_grow_room_test: %d checks passed\n", checks);
     return 0;

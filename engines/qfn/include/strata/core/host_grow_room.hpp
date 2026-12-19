@@ -14,6 +14,7 @@
 //   * the host's guaranteed context counts only what can really be freed for the copy.
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <optional>
 
@@ -64,17 +65,61 @@ inline uint64_t tier_register_cap(uint64_t budget, std::optional<uint64_t> avail
 ///   room  = available + giveable + backed - reserve      (what the copies can stand on: the RAM free now, what
 ///                                                         the give-way can really free for a grow, and what the
 ///                                                         copies already pin)
-///   cells = room / per_cell,  per_cell = ceil(reserved / max_context)   (every holder grows with its conversation)
-/// capped at max_context.  `giveable` must be what the grow's give-way really frees (the tier's unregistered
-/// bytes, the park pool's idle blocks) - never the registered share.  Unknown RAM: max_context (not judged; the
-/// caller prints no host bound then).
+///   cells = room / per_cell,  per_cell = ceil(reserved / max_context) + ceil(image / max_context)
+/// capped at max_context.  `reserved`: every holder's whole-context copy (each grows with its conversation).
+/// `image` (round 2, the Paul gate of 12-18): ONE conversation's whole-context K/V bytes once more - a turn's
+/// host image of the live conversation (ConversationBuffer segments, freed into the park pool after it) is held
+/// beside the copies: the pool's idle blocks tracked the live K/V turn by turn on Paul (1.88 GiB at 196K cells,
+/// 3.75 GiB at 352K = 10.0-11.2 KiB a cell against the copy's 11.35).  0: no such image is counted.
+/// `giveable` must be what the grow's give-way really frees (the tier's unregistered bytes, the park pool's idle
+/// blocks) - never the registered share.  Unknown RAM: max_context (not judged; the caller prints no host bound).
+inline uint64_t per_cell_bytes(uint64_t reserved, uint64_t image, uint64_t max_context) {
+    if (max_context == 0) return 0;
+    return (reserved + max_context - 1) / max_context + (image + max_context - 1) / max_context;
+}
 inline uint64_t guaranteed_cells(std::optional<uint64_t> available, uint64_t giveable, uint64_t backed,
-                                 uint64_t reserved, uint64_t max_context, uint64_t reserve) {
+                                 uint64_t reserved, uint64_t max_context, uint64_t reserve, uint64_t image = 0) {
     if (!available || max_context == 0 || reserved == 0) return max_context;
     const uint64_t have = *available + giveable + backed;
     const uint64_t room = have > reserve ? have - reserve : 0;
-    const uint64_t per_cell = (reserved + max_context - 1) / max_context;
-    return std::min(max_context, room / per_cell);
+    return std::min(max_context, room / per_cell_bytes(reserved, image, max_context));
+}
+
+/// What a give really handed the host (round 2): the RAM `available` gained across it, capped at what the giver
+/// claimed.  The Paul gate's park pool "gave" 1.88 GiB at 23:42:00.000 while the next grow saw 8.46 -> 8.41 GiB
+/// available - the claim satisfied the ask and the tier was asked for nothing.  Unknown readings: the claim.
+inline uint64_t measured_give(std::optional<uint64_t> before, std::optional<uint64_t> after, uint64_t claimed) {
+    if (!before || !after) return claimed;
+    const uint64_t gain = *after > *before ? *after - *before : 0;
+    return std::min(claimed, gain);
+}
+
+/// The RAM the guaranteed context still needs for the K/V holders (round 2): `need_at_guarantee` (the guaranteed
+/// cells x per_cell_bytes, fixed at load) less what the copies pin now.  The take-back may not fill it.
+inline uint64_t kv_need_left(uint64_t need_at_guarantee, uint64_t backed) {
+    return need_at_guarantee > backed ? need_at_guarantee - backed : 0;
+}
+
+/// The bytes the expert RAM tier may take back now (round 2) - tier_register_cap's arithmetic on the live state:
+/// the tier may hold at most  available + tier_live - kv_need_left - reserve  (what is left once the copies grow to
+/// the guaranteed context and the reserve is kept), so a take-back of `want` is cut to that minus tier_live.  The
+/// Paul gate re-pinned to 5.67 of 5.69 GiB at 23:53:38 with 2.5 GiB free: the next grows gave it all back again.
+/// Unknown RAM: nothing (nothing can be proven beside it).
+inline uint64_t take_back_cap(uint64_t want, uint64_t tier_live, std::optional<uint64_t> available,
+                              uint64_t need_left, uint64_t reserve) {
+    if (!available || want == 0) return 0;
+    const uint64_t have = *available + tier_live;
+    const uint64_t keep = need_left + reserve;
+    if (have <= keep) return 0;
+    const uint64_t may_hold = have - keep;
+    return may_hold > tier_live ? std::min(want, may_hold - tier_live) : 0;
+}
+
+/// The K/V holders' bytes at the guaranteed context, set once at load (generate.cpp) for the take-back's cap.
+/// 0: not set (no host bound printed) - the take-back is then capped by the reserve alone.
+inline std::atomic<uint64_t>& need_at_guarantee_bytes() {
+    static std::atomic<uint64_t> v{0};
+    return v;
 }
 
 }  // namespace strata::core::host_grow
