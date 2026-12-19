@@ -2713,6 +2713,21 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(mac_pressure_test PRIVATE maya_warnings Threads::Threads)
   add_test(NAME mac_pressure_test COMMAND mac_pressure_test)
   set_tests_properties(mac_pressure_test PROPERTIES TIMEOUT 120)
+  # MU-2 (PLAN-mu-2-mac-drain step 2; ref/DESIGN-metal-unify 6's MU-2 row): the unified pool's drain on
+  # mu-4's fake unified-memory host - the arena as the table's rank-7 Evictable (runtime/mem's
+  # unified_drain.hpp), the monitor's Mac beat posting Where::unified asks, UnifiedGiveDrain's two gates
+  # (skip while the available share is high; stop after a give that freed NOTHING until the CLEAR), and
+  # the plan's four cases end to end: warn -> give, clear -> regrow bounded by the pool's capacity, no
+  # thrash (the counted rule + both gates), and the K/V growing beside the arena with D-019's reserve
+  # (the capacity - the OS working set counted once - refusing past it).  gpu::fake's unified mode is
+  # the "as a Mac" pool (the gpu_fake_unified_test pattern); no Apple API, no Mac, no GPU.  The top
+  # `include` matches mac_pressure_test's (evictable.hpp reads the compiled give-way table).
+  add_executable(unified_drain_test runtime/mem/tests/unified_drain_test.cpp)
+  target_include_directories(unified_drain_test PRIVATE
+    src/gpu/fake/compat src/gpu/fake runtime/mem/include ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(unified_drain_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME unified_drain_test COMMAND unified_drain_test)
+  set_tests_properties(unified_drain_test PROPERTIES TIMEOUT 120)
   # rocm-pressure-swap: the host readers (pswpout, amdgpu GTT) on a fake tree - pure, no GPU.
   add_executable(host_signals_test runtime/mem/tests/host_signals_test.cpp)
   target_include_directories(host_signals_test PRIVATE runtime/mem/include)
