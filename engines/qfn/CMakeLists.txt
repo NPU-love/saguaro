@@ -1358,6 +1358,15 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
         SOURCES ${_strata_prefill_noexp_variant_sources}
         VARIANT qwen4 DEFINES SAGUARO_KGEO_QWEN4=1)
   endif()
+  # P4 item 1's twelfth unit (PLAN-p4-unit-12; the map's R35 - mem/'s now-eligible core): the chunk plan moved out
+  # of generate.cpp's main() (slots_from_bytes ... host_plan_chunk, with the explicit ChunkPlanState the moved
+  # lambdas' captures became).  NOT a CPU-only unit - the moved bodies call Prefill, whose header reaches
+  # <cuda_runtime.h> (prefill.hpp -> session.hpp - the coupling REPORT-p4-unit-1.md section 2 names) - so it joins
+  # the GPU gate beside strata_prefill, and the Metal build compiles the file under metal_compat
+  # (metal/CMakeLists.txt's host list).
+  add_library(strata_mem STATIC src/mem/chunk_plan.cpp)
+  target_include_directories(strata_mem PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories})
+  target_link_libraries(strata_mem PUBLIC strata_prefill)
 
   # DFlash2 drafter tools (not built by default: cmake --build <dir> --target dflash2_parity dflash2_gemm_bench dflash2_attn_bench): the drafter against
   # the torch port on a synthetic case (needs the pack and a case file, tools/dflash2/mk_parity_case.py), and the timing of its Q8 GEMM and attention
@@ -1403,7 +1412,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   # (saguaro/conv/claims.hpp; the same crossing the table's runtime libraries make above) - runtime/mem/include
   # is directory-scoped at the top of this file (line 41)
   target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/conv/include")
-  target_link_libraries(strata PRIVATE strata_platform strata_engine strata_prefill strata_spec strata_turbo strata_sched strata_model ${_strata_gpu_runtime_target})
+  target_link_libraries(strata PRIVATE strata_platform strata_engine strata_prefill strata_spec strata_turbo strata_sched strata_model strata_mem ${_strata_gpu_runtime_target})
   if(WIN32 AND SAGUARO_ENABLE_HIP)
     # 0.2.1.2: the ROCm math libraries live in <package>\rocm\bin, which is on PATH only when the launcher starts the engine; load them on first
     # use (main() adds that folder to the DLL search first) so `strata.exe --version` works from the package folder.  amdhip64_7.dll and the

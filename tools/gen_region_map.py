@@ -263,6 +263,7 @@ MOVED: dict[str, str] = {
     "R19": "engines/qfn/src/platform/host_telemetry.cpp",   # drive_read_gbps (P4 platform/ move)
     "R22": "engines/qfn/src/conv/checkpoint.hpp",   # CheckpointPool (P4 conv/ move)
     "R24": "engines/qfn/src/model/control_vectors.cpp",  # load_control_vectors (P4 model/ move)
+    "R35": "engines/qfn/src/mem/chunk_plan.cpp",         # slots_from_bytes (P4 mem/ move)
 }
 
 
