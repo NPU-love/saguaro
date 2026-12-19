@@ -1008,6 +1008,7 @@ serve/test_loop_guard.py	SAGUARO_LOOP_GUARD_HESITATION
 serve/test_minimax_frontend.py	SAGUARO_MM3_TEMPLATE
 serve/test_paul_kv_180k.py	SAGUARO_KV_HOST_MIB
 serve/test_priority.py	SAGUARO_IK2_KEEP_READ
+serve/test_priority_reads.py	SAGUARO_PRIORITY_READS
 serve/test_qfn_rank_sched.py	SAGUARO_PRIORITY_IDLE_S
 serve/test_security.py	SAGUARO_MAX_BODY_MIB
 serve/test_server.py	SAGUARO_DEBUG

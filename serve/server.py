@@ -483,11 +483,14 @@ def priority_reads_on(env=None) -> bool:
     the high rows (include/strata/program/priority_reads.hpp::decide) - and is paused, keeping what it read, when a
     high request arrives; normal vs low keeps today's rule (a low read steps aside for a normal one).  Off by
     default the reads are scheduled exactly as before.  The engine reads the same name (serve passes it down); the
-    flag is what makes the whole feature opt-in.  SHIP STATE (review F2): until the live-loop call site lands in
-    the engine (the card-box follow-up - generate.cpp's read piece, the BGEN per-request level), decide() has no
-    caller outside its CPU test, so this flag today arms only the per-priority INFO tally line; on or off, the
-    reads schedule as before.  Whether to merge this gated-but-un-wired state or wait for the wired follow-up is
-    the owner's explicit call (report open question 1), not a silent one."""
+    flag is what makes the whole feature opt-in.  SHIP STATE (P4-wire): the flag now arms the serve-side read
+    scheduling - serve/qfn_engine.py's read queue orders its waiters by the request's level (a high read goes
+    first) and a lower read in flight gives way (BYIELD, keeping what it read) when a high request arrives for the
+    lines, while a high read never gives way - and it is the gate for the model-id level suffix, the done: prio=
+    tag, the /metrics totals.by_priority key and the per-priority INFO tally line, so with it off every one of
+    those is exactly the base's.  Still owed to the card box (review F2's engine half): the live-loop call site in
+    generate.cpp (decide()'s gap chunk / decode share / pause for reads running beside the decoding slots) and the
+    BGEN per-request level it needs - the decision unit is CPU-tested, nothing in the engine calls it yet."""
     v = (os.environ if env is None else env).get("SAGUARO_PRIORITY_READS")
     return str(v or "").strip().lower() in ("1", "on", "true", "yes")
 
@@ -4740,7 +4743,12 @@ class Service:
         # "max_priority" caps whatever that came to (a capped request logs one line per key).  OpenAI's
         # "service_tier" is NOT this: it names a billing tier and is refused where the dialect checks it
         # (/v1/responses), it never steps another client's request aside.
-        apply_model_priority(req)           # (P4: a "glm:high" id carries its level on the model name; idempotent)
+        # P4-wire (F3/G): the model-id suffix is behind SAGUARO_PRIORITY_READS - off (the default), a "glm:high" id
+        # is left exactly as it was before P4 (the suffix is part of the name the matcher sees, and no level is read
+        # off it), so the OFF path is byte-identical to the base; on, apply_model_priority takes the suffix off and
+        # leaves _priority_model (idempotent).
+        if priority_reads_on():
+            apply_model_priority(req)       # (P4: a "glm:high" id carries its level on the model name; idempotent)
         want, where = req.get("priority"), "priority"
         if want is None and req.get("_priority_header") is not None:
             want, where = req.get("_priority_header"), "X-Saguaro-Priority header"
@@ -8316,9 +8324,12 @@ class Service:
                     rate = last["generated"] / (last["decode_ms"] / 1000) if n and last.get("generated") and \
                         last.get("decode_ms") else (n - 1) / (now - ft) if ft and n > 1 and now > ft else 0.0
                     hit_msg = f", expert cache {hit_rate*100:.1f}% hit" if hit_rate is not None else ""
-                    _p_name = PRIORITY_NAMES[request_priority(sampling)]
+                    # P4-wire (F3): the prio= tag is behind SAGUARO_PRIORITY_READS - off, the done: line is exactly
+                    # the base's (no tag), so the OFF path is byte-identical; one print either way (the line's
+                    # stdout interleaving is unchanged).
+                    _p_suffix = f" prio={PRIORITY_NAMES[request_priority(sampling)]}" if priority_reads_on() else ""
                     print(f"[saguaro] done: {n} tokens in {el:.0f} s ({rate:.1f} tok/s) "
-                          f"({finish}, cancel={cancel.is_set()}){hit_msg} prio={_p_name}", flush=True)
+                          f"({finish}, cancel={cancel.is_set()}){hit_msg}{_p_suffix}", flush=True)
                     if priority_reads_on() and now - self._prio_log_t >= 30.0:   # (P4: the tally split by priority,
                         print(f"[saguaro] {prio_log(self.prio_stats)}", flush=True)   #  at most one line per 30 s)
                         self._prio_log_t = now
@@ -10299,8 +10310,10 @@ def make_handler(svc: Service):
                            "the model is reloading with a new context size; try again in a minute")
                     self._err(errors.MODEL_LOADING, why, retry_after=30)
                     return
-                if path in ("/v1/chat/completions", "/v1/responses", "/v1/messages"):
-                    apply_model_priority(req)                # (P4: strip a "glm:high" suffix so the model still matches)
+                if path in ("/v1/chat/completions", "/v1/responses", "/v1/messages") and priority_reads_on():
+                    apply_model_priority(req)                # (P4: strip a "glm:high" suffix so the model still
+                    #  matches; P4-wire F3/G - behind SAGUARO_PRIORITY_READS, so off the id reaches the matcher and
+                    #  the load-by-name switch exactly as it did before P4)
                 if path in ("/v1/chat/completions", "/v1/responses", "/v1/messages") and not self._model_gate(req, path):
                     return                                 # (F11: the answer went out - a switch started, or the
                                                            #  refusal named the loaded model and said why)
