@@ -156,8 +156,16 @@ def _check_one(args) -> tuple:
         return path, "skip", "includes ggml.h and no llama.cpp checkout was found (--ggml-dir, " \
                              "$SAGUARO_GGML_DIR, third_party/llama.cpp)"
     qfn = path.parent.parent.parent
+    # the include paths the Metal build gives these sources (engines/qfn/metal/CMakeLists.txt): the stub headers
+    # first, then metal/include and engines/qfn's own, the repo root's include/ (arch_rows_generated.hpp), the
+    # runtime's header-only libraries the shared sources read (mem_route.hpp -> saguaro/mem; since
+    # p8-one-sampler strata/kernels/sampler.hpp aliases saguaro/sample, and the Mac sampling's host_sampler.hpp
+    # reads its rng), and the third-party ggml
+    repo = qfn.parent.parent
     inc = [f"-I{d}" for d in (base["stubs"], qfn / "metal/include", qfn / "include",
-                              qfn / "src", qfn / "src" / "core", qfn / "third_party/ggml")]
+                              qfn / "src", qfn / "src" / "core", qfn / "third_party/ggml",
+                              repo / "include", repo / "runtime" / "mem" / "include",
+                              repo / "runtime" / "sample" / "include")]
     if ggml is not None:
         inc += [f"-I{ggml / 'ggml/include'}", f"-I{ggml / 'ggml/src'}", f"-I{ggml / 'ggml/src/ggml-cpu'}"]
     objs = {}
