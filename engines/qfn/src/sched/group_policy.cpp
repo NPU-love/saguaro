@@ -80,4 +80,14 @@ bool stage_quiet(const StageQuietState& st, size_t k) {
     return !st.conc_serving && !st.in_prompt_read && k < st.stage_group.size() && st.stage_group[k] < 0;
 }
 
+// P4 item 1's seventh unit (PLAN-p4-unit-7; the map's M10, R63's decode turn): the moved lambda's body with its
+// four capture reads (pump twice, grouped, pipe_inflight) going through the state struct (REPORT-p4-unit-7.md
+// lists every rewritten line).
+bool decode_turn(const DecodeTurnState& st) {
+    if (!st.pump(true)) return false;
+    while (!st.grouped && st.pipe_inflight())
+        if (!st.pump(false)) return false;
+    return true;
+}
+
 }  // namespace strata::sched

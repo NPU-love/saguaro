@@ -21455,14 +21455,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (!pump(false)) return false;
             return true;
         };
-        // the serve loop's turn: with one group its window runs to the end, so whatever the loop does next finds no window in
-        // flight; several groups go on in flight
-        auto decode_turn = [&]() -> bool {
-            if (!pump(true)) return false;
-            while (!grouped && pipe_inflight())
-                if (!pump(false)) return false;
-            return true;
-        };
+        // P4 item 1's seventh unit (PLAN-p4-unit-7; the map's M10, R63's decode turn): the decode_turn lambda moved
+        // to strata/sched/ - the explicit state struct carries the three locals its [&] captured (the map's section
+        // 4): the flag's reference binds the same const the capture had, and the two std::function members hold
+        // copies of the pump / pipe_inflight closures (neither is ever reassigned), as the capture saw them.
+        const strata::sched::DecodeTurnState decode_turn_state{grouped, pump, pipe_inflight};
         // --session-dir: slot b's kept conversation, before `next` overwrites the slot - parked like the main sessions'
         // (RAM, written behind) or written straight from the GPU (slot_persist_wanted says when it is not needed).
         // Never while pipelined groups are in flight: the device syncs would wait on windows only this thread serves.
@@ -26636,7 +26633,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     park_tick();
                     turn_tick();
                     kv_verify_tick();
-                    if (!decode_turn()) return 1;
+                    if (!strata::sched::decode_turn(decode_turn_state)) return 1;
                     if (!pipe_inflight() && grow_wait_active())   // (1.3.11: a slot waits for room - the loop polls at the wait's pace, it does not spin)
                         std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     continue;
