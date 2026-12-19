@@ -33,7 +33,7 @@ claimed cells the grow path would refuse (layer.cpp's host_cap fails the step pa
   the cap - not the RAM - bound the figure ("the SAGUARO_KV_HOST_MIB cap of N MiB binds the guarantee at C cells
   (the RAM above would hold more)").  The existing host line and WARNING are unchanged.
 * host_grow_room_test.cpp: 6 checks on Paul's round-2 numbers (~435K from the RAM): cap_cells arithmetic and its
-  three zero cases; no cap = the RAM's figure; a 6000 MiB cap (~258K cells) binds below it; a 64 GiB cap changes
+  three zero cases; no cap = the RAM's figure; a 6000 MiB cap (270,774 cells) binds below it; a 64 GiB cap changes
   nothing; unknown RAM stays unjudged with a cap set.  (Run output: 434,697 cells from the RAM, 270,774 under a
   6000 MiB cap.)
 
