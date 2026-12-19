@@ -463,6 +463,32 @@ class EngineSourcePins(unittest.TestCase):
         self.assertIn("~RamReclaimScope() { f = nullptr; v = nullptr; }", self.src)
         self.assertIn("ram_reclaim_scope{ram_reclaim, vram_reclaim};", self.src)
 
+    def test_a_host_clear_regrows_the_tier_capped_and_off_the_serve_thread(self):
+        """paul-oom-followups item 2 (review M1): the beta.8 floor crossings were the host-pressure CLEAR's
+        Broker::regrow - the whole trimmed tier re-read into all of MemAvailable on the serve thread (an 11.8 s
+        "park tick" stall, then the OOM kill).  The clear no longer calls it; it asks the tier's background
+        take-back for one round cut by clear_take_back_bytes (D-019's reserve + the K/V's room to the guarantee).
+        The pressure tick's quiet guard is unchanged: the tick never runs mid-read (the serve thread is inside the
+        read), so the dead read-time gate is gone."""
+        self.assertNotIn("hbroker->regrow()", self.src)
+        self.assertIn("strata::core::host_grow::clear_take_back_bytes(", self.src)
+        self.assertIn("if (want > 0 && src.take_back_request(want)) gb_last_take = Clock::now();", self.src)
+        self.assertIn("gb_fake < 2 && !conc_serving && !in_prompt_read && !share_live", self.src)
+        self.assertNotIn("read_live", self.src)
+        self.assertNotIn("mid-read under the host reserve", self.src)
+
+    def test_the_ledger_and_the_guarantee_count_the_turn_save_images(self):
+        """paul-oom-followups item 3: the run-3 ledger's "other" column (3-6 GiB) was the session folder's
+        write-behind turn saves (the captured SessionLogTurn images queued for its writer - a whole capture
+        holds the conversation's whole K/V once more) and the PLE row cache's resident rows.  The ledger now
+        names both (sdir->pending_bytes(), the folder's own count) and the host guarantee counts the turn
+        save's whole capture beside the park pool's image (two conversation images a cell)."""
+        self.assertIn("const uint64_t saves = sdir != nullptr ? sdir->pending_bytes() : 0;", self.src)
+        self.assertIn("ple_table.row_cache_rows() * ple_table.row_bytes()", self.src)
+        self.assertIn("turn saves %.2f, the PLE rows %.2f", self.src)
+        self.assertIn("const uint64_t image = kv_host_one_conv + kv_host_one_conv;", self.src)
+        self.assertIn("whole capture %.1f KiB", self.src)
+
 
 if __name__ == "__main__":
     unittest.main()

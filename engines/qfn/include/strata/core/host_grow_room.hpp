@@ -71,6 +71,9 @@ inline uint64_t tier_register_cap(uint64_t budget, std::optional<uint64_t> avail
 /// host image of the live conversation (ConversationBuffer segments, freed into the park pool after it) is held
 /// beside the copies: the pool's idle blocks tracked the live K/V turn by turn on Paul (1.88 GiB at 196K cells,
 /// 3.75 GiB at 352K = 10.0-11.2 KiB a cell against the copy's 11.35).  0: no such image is counted.
+/// (paul-oom-followups item 3: generate.cpp's call passes TWO - the park pool's image and the write-behind turn
+/// save's whole capture, a whole SessionLogTurn holding the conversation's whole K/V once more until the folder's
+/// writer lands it; the ledger's "turn saves" column is that holder's live measure.)
 /// `giveable` must be what the grow's give-way really frees (the tier's unregistered bytes, the park pool's idle
 /// blocks) - never the registered share.  Unknown RAM: max_context (not judged; the caller prints no host bound).
 inline uint64_t per_cell_bytes(uint64_t reserved, uint64_t image, uint64_t max_context) {
@@ -113,6 +116,15 @@ inline uint64_t take_back_cap(uint64_t want, uint64_t tier_live, std::optional<u
     if (have <= keep) return 0;
     const uint64_t may_hold = have - keep;
     return may_hold > tier_live ? std::min(want, may_hold - tier_live) : 0;
+}
+
+/// paul-oom-followups item 2: the one take-back round a host-pressure CLEAR asks the tier's background thread for -
+/// at most `round_bytes` (SAGUARO_EXPERT_TIER_TAKE_GIB) toward its target, cut by take_back_cap.  It replaces the
+/// clear's Broker::regrow, which offered the tier all of MemAvailable and re-pinned the whole trimmed set at once.
+inline uint64_t clear_take_back_bytes(uint64_t round_bytes, uint64_t tier_live, uint64_t tier_target,
+                                      std::optional<uint64_t> available, uint64_t need_left, uint64_t reserve) {
+    const uint64_t toward = tier_target > tier_live ? tier_target - tier_live : 0;
+    return take_back_cap(std::min(round_bytes, toward), tier_live, available, need_left, reserve);
 }
 
 /// The K/V holders' bytes at the guaranteed context, set once at load (generate.cpp) for the take-back's cap.

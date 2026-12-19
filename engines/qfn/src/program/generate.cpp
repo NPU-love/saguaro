@@ -16695,14 +16695,23 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const uint64_t tier_b = srcp != nullptr ? srcp->resident_ram_bytes() : 0;
                 const uint64_t anon = (uint64_t) anon_kib << 10, kv = strata::core::qsa_kv_host_bytes();
                 const uint64_t pool = strata::core::parked_block_pool_held(), cache = conversations.bytes();
-                const uint64_t named = kv + tier_b + pool + cache;
+                // paul-oom-followups item 3: the run-3 "other" column's holders, named - the session folder's
+                // write-behind turn saves (the captured SessionLogTurn images queued for its writer: a whole
+                // capture holds the conversation's whole K/V once more plus the running state, until it lands;
+                // pending_bytes is the folder's own count of them) and the PLE row cache's resident rows (Direct
+                // mode only - the mmap mode's rows are the file cache, not anonymous RAM)
+                const uint64_t saves = sdir != nullptr ? sdir->pending_bytes() : 0;
+                const uint64_t ple = (uint64_t) ple_table.row_cache_rows() * ple_table.row_bytes();
+                const uint64_t named = kv + tier_b + pool + cache + saves + ple;
                 const auto avail = strata::core::available_host_bytes();
                 if (anon_kib > 0)
                     std::fprintf(stderr, "saguaro batch: host RAM ledger: %.2f GiB anonymous: the K/V copies %.2f, the "
-                                         "expert RAM tier %.2f, the park pool %.2f, the conversation cache %.2f, other "
+                                         "expert RAM tier %.2f, the park pool %.2f, the conversation cache %.2f, the "
+                                         "turn saves %.2f, the PLE rows %.2f, other "
                                          "%.2f GiB; %.2f GiB available, slot %d at %zu tokens\n",
                                  (double) anon / 1073741824.0, (double) kv / 1073741824.0, (double) tier_b / 1073741824.0,
                                  (double) pool / 1073741824.0, (double) cache / 1073741824.0,
+                                 (double) saves / 1073741824.0, (double) ple / 1073741824.0,
                                  (double) (anon > named ? anon - named : 0) / 1073741824.0,
                                  avail ? (double) *avail / 1073741824.0 : -1.0, b, sl.ids.size());
             }
@@ -17130,22 +17139,30 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const uint64_t tier_give = srcp != nullptr ? srcp->relievable_ram_bytes() : 0;
                 const uint64_t pool_give = strata::core::parked_block_pool_held();
                 const uint64_t reserve = strata::core::host_grow::reserve_bytes(rd->limit);
+                // paul-oom-followups item 3: the per-cell image beside the copies is TWO conversation images -
+                // the park pool's idle blocks (round 2) and the write-behind turn save's whole capture (a whole
+                // SessionLogTurn holds the conversation's whole K/V once more - session_log_capture's from=0
+                // tail - queued in the folder until its writer lands it; the running state beside it is not
+                // per-cell, it rides the D-019 reserve)
+                const uint64_t image = kv_host_one_conv + kv_host_one_conv;
                 host_guaranteed = (int64_t) strata::core::host_grow::guaranteed_cells(
                         rd->available, tier_give + pool_give, backed, reserved, (uint64_t) o.max_context, reserve,
-                        kv_host_one_conv);
-                const uint64_t per_cell_h = strata::core::host_grow::per_cell_bytes(reserved, kv_host_one_conv,
-                                                                                   (uint64_t) o.max_context);
+                        image);
+                const uint64_t per_cell_h = strata::core::host_grow::per_cell_bytes(reserved, image,
+                                                                                    (uint64_t) o.max_context);
                 host_per_cell = per_cell_h;
                 std::fprintf(stderr, "saguaro generate: host RAM: the guaranteed context is %lld of the configured %lld "
                                      "cells: %.2f GiB available + %.2f GiB a grow's give-way frees (the expert RAM tier's "
                                      "unregistered %.2f GiB, the park pool's %.2f GiB) + %.2f GiB the K/V copies pin now, "
                                      "less the host reserve %.2f GiB (D-019), at %.1f KiB a cell (every session holder's "
-                                     "copy %.1f KiB + one turn's host image of the conversation %.1f KiB)\n",
+                                     "copy %.1f KiB + a turn's host image of the conversation %.1f KiB + the turn save's "
+                                     "whole capture %.1f KiB)\n",
                              (long long) host_guaranteed, (long long) o.max_context,
                              (double) rd->available / 1073741824.0, (double) (tier_give + pool_give) / 1073741824.0,
                              (double) tier_give / 1073741824.0, (double) pool_give / 1073741824.0,
                              (double) backed / 1073741824.0, (double) reserve / 1073741824.0,
                              (double) per_cell_h / 1024.0, (double) reserved / (double) o.max_context / 1024.0,
+                             (double) kv_host_one_conv / (double) o.max_context / 1024.0,
                              (double) kv_host_one_conv / (double) o.max_context / 1024.0);
                 if (host_guaranteed < o.max_context)
                     std::fprintf(stderr, "saguaro generate: WARNING: host RAM: the configured --max-context %lld cannot be "
@@ -24942,9 +24959,9 @@ vs.d_skip_usage = gs.d_skip_usage;
         //   (3) a growing conversation's NEW K/V host copy goes to ordinary swappable memory instead of
         //       pinned - the arena's next chunk stays pageable and stages through the bounce ring (slower,
         //       alive; qsa_set_host_unpin).
-        // Take back when the pressure ends (the monitor's clear, after its calm stands): the tier's offer grows
-        // it back (rate-limited), new K/V host copies pin again, the parked conversations restore through the
-        // session path on their next turn.  Every step logs one line (mem.host_give) and the pause's cause,
+        // Take back when the pressure ends (the monitor's clear, after its calm stands): the tier's background
+        // take-back grows it back (capped, rate-limited), new K/V host copies pin again, the parked conversations
+        // restore through the session path on their next turn.  Every step logs one line (mem.host_give) and the pause's cause,
         // bytes and seconds ride the sched.resume line + the INFO keys /metrics folds (MEM-9).
         auto foreign_host_tick = [&]() {
             if (!hbroker) return;
@@ -24970,11 +24987,24 @@ vs.d_skip_usage = gs.d_skip_usage;
             for (size_t i = run_from; i < reqs.size(); ++i) {
                 const saguaro::mem::PressureRequest& r = reqs[i];
                 if (r.want == 0) {
-                    // the pressure ended: the take-back (the plan's "Take back when the pressure ends")
-                    // rocm-pressure-swap: after a swap-out storm the tier does NOT grow back at the clear (all at
-                    // once it would push the same pages out again): park_tick's take-back regrows it, 4 GiB a
-                    // round, only while the swap stands still and the step leaves the free floor standing
-                    if (!fp_host_swapping) hbroker->regrow();  // (1) reversed: the tier grows back, rate-limited
+                    // the pressure ended: one capped take-back round on the tier's own thread (paul-oom-followups
+                    // item 2: Broker::regrow re-read the whole trimmed tier here, into all of MemAvailable, and OOMed
+                    // Paul's beta.8 gate); park_tick's calm branch takes the rest under the same caps
+                    if (!fp_host_swapping && srcp == &src && src.complement_ready() && src.has_trims() &&
+                        !src.take_back_busy()) {
+                        if (const auto rd = strata::core::sample_host_memory(); rd) {
+                            int64_t tcnt = 0;
+                            uint64_t tlive = 0;
+                            src.resident_expert_stats(tcnt, tlive);
+                            const uint64_t need = strata::core::host_grow::kv_need_left(
+                                    strata::core::host_grow::need_at_guarantee_bytes().load(),
+                                    strata::core::qsa_kv_host_bytes());
+                            const uint64_t want = strata::core::host_grow::clear_take_back_bytes(
+                                    gb_lim.regrow_bytes, tlive, src.tier_target_bytes(), rd->available, need,
+                                    strata::core::host_grow::reserve_bytes(rd->limit));
+                            if (want > 0 && src.take_back_request(want)) gb_last_take = Clock::now();
+                        }
+                    }
                     strata::core::qsa_set_host_unpin(false); // (3) reversed: new K/V host copies pin again
                     fp_host_swapping = false;
                     fp_park_need = 0;
@@ -25032,11 +25062,24 @@ vs.d_skip_usage = gs.d_skip_usage;
                     }
                 }
                 if (want == 0) continue;
-                // (3) a growing conversation's NEW K/V host copy: ordinary swappable memory, not pinned
+                // (3) a growing conversation's NEW K/V host copy: ordinary swappable memory, not pinned.  The step
+                // lives in the host arena alone (layer.cpp's qsa_set_host_unpin -> set_pin_paused, read only by the
+                // arena's registration): with the arena off (the default - SAGUARO_KV_HOST_ARENA=1 turns it on, as
+                // does dedicated mode) the flag has no reader and the pool path keeps registering new copies, so the
+                // line says what really happens instead of promising swappable copies (paul-oom-followups item 1:
+                // the pool path's growth waits under pressure and never refuses - D-019's grow refusal - and making
+                // the step real there would need a bounce-staged read path for the authoritative host copy, which
+                // the arena's bounce ring is the only implementation of).
                 if (!strata::core::qsa_host_unpin()) {
                     strata::core::qsa_set_host_unpin(true);
-                    std::fprintf(stderr, "saguaro serve: mem.host_give{step=kv_host_unpinned,note=new K/V host copies "
-                                         "stay swappable (pageable, bounce-staged) while the host is short}\n");
+                    if (strata::core::host_arena_on())
+                        std::fprintf(stderr, "saguaro serve: mem.host_give{step=kv_host_unpinned,note=new K/V host "
+                                             "copies stay swappable (pageable, bounce-staged) while the host is "
+                                             "short}\n");
+                    else
+                        std::fprintf(stderr, "saguaro serve: mem.host_give{step=kv_host_unpinned,note=no-op: the host "
+                                             "arena is off, new K/V host copies stay pinned (the pool path's growth "
+                                             "waits under pressure and never refuses - D-019's grow refusal)}\n");
                 }
             }
         };
@@ -25260,6 +25303,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             // bytes were never coming, and the parks alone cannot fix a host that holds the tier's RAM pinned.
             uint64_t tier_gave = 0;
             int64_t tier_gave_n = 0;
+            // (park_tick never runs mid-read - the serve thread is inside the read; a read's K/V growth asks the
+            // tier through the grow's own give-way, host_make_room -> host_relief)
             if (tier_movable && (pressed || hard) && gb_fake < 2 && !conc_serving && !in_prompt_read && !share_live &&
                 cy_held_n == 0 && !adm_active && !pipe_inflight()) {
                 // PLAN-repin-off-batch: the give-way wins over the growth - a re-pin round in flight stops at
