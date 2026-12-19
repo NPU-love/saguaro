@@ -101,6 +101,29 @@ size_t live_device_bytes(int dev) {   // (lock held)
     return b + (dev == s.current ? (size_t) s.foreign : 0);
 }
 
+/// The unified pool's live bytes (MU-4): every device allocation, VMM chunk, host allocation and the
+/// foreign process's grab - the one pool counted once (CTX-3).  (lock held)
+size_t live_pool_bytes() {
+    const State& s = st();
+    size_t b = 0;
+    for (const auto& [p, a] : s.dev_allocs) b += a.bytes;
+    for (const auto& [h, c] : s.chunks) b += c.bytes;
+    for (const auto& [p, a] : s.host_allocs) b += a.bytes;
+    return b + (size_t) s.foreign;
+}
+
+/// The unified pool's capacity: the planner's unified_capacity rule over the same facts
+/// (planner.hpp's Metal branch - pool - OS allowance, then the lesser of the raised wired limit and the
+/// working-set ceiling), so the fake's ceiling and the planner's unified_capacity are one number.
+uint64_t unified_capacity_of(const Config& cfg) {
+    const UnifiedFacts& f = cfg.unified_facts;
+    uint64_t cap = f.pool_bytes > f.os_allowance_bytes ? f.pool_bytes - f.os_allowance_bytes : 0;
+    if (f.recommended_max_working_set_bytes != 0)
+        cap = std::min(cap, f.recommended_max_working_set_bytes);
+    if (f.wired_limit_bytes != 0) cap = std::min(cap, f.wired_limit_bytes);
+    return cap;
+}
+
 size_t pinned_now() {   // (lock held)
     size_t b = 0;
     for (const auto& [p, a] : st().host_allocs) b += a.bytes;
@@ -221,7 +244,8 @@ Error device_synchronize() { return kSuccess; }   // immediate streams: nothing 
 Error device_integrated(int* v, int dev) {
     std::lock_guard<std::mutex> g(mtx());
     if (v == nullptr || dev >= st().cfg.device_count) return kErrorInvalidValue;
-    *v = st().cfg.integrated ? 1 : 0;
+    // unified mode is unified by definition (MU-4): the one pool IS the integrated device's memory
+    *v = (st().cfg.unified || st().cfg.integrated) ? 1 : 0;
     return kSuccess;
 }
 
@@ -229,7 +253,7 @@ Error device_get_attribute(int attr, int* v, int dev) {
     std::lock_guard<std::mutex> g(mtx());
     if (v == nullptr || dev >= st().cfg.device_count) return kErrorInvalidValue;
     if (attr == kAttrIntegrated) {
-        *v = st().cfg.integrated ? 1 : 0;
+        *v = (st().cfg.unified || st().cfg.integrated) ? 1 : 0;
         return kSuccess;
     }
     set_err(kErrorInvalidValue);
@@ -240,11 +264,35 @@ Error mem_get_info(size_t* free_b, size_t* total_b, int dev) {
     std::lock_guard<std::mutex> g(mtx());
     if (free_b == nullptr || total_b == nullptr) return kErrorInvalidValue;
     dev = cur_or(dev);
+    if (st().cfg.unified) {
+        // the one pool (MU-4): the total is the footprint cap and the free figure follows every byte on
+        // it - the device's and the host's alike (CTX-3: one pool counted once)
+        const size_t cap = (size_t) unified_capacity_of(st().cfg);
+        const size_t live = live_pool_bytes();
+        *total_b = cap;
+        *free_b = live >= cap ? 0 : cap - live;
+        return kSuccess;
+    }
     const size_t total = st().cfg.vram_bytes;
     const size_t live = live_device_bytes(dev);
     *total_b = total;
     *free_b = live >= total ? 0 : total - live;
     return kSuccess;
+}
+
+bool is_unified() {
+    std::lock_guard<std::mutex> g(mtx());
+    return st().cfg.unified;
+}
+
+uint64_t unified_capacity() {
+    std::lock_guard<std::mutex> g(mtx());
+    return st().cfg.unified ? unified_capacity_of(st().cfg) : 0;
+}
+
+uint64_t unified_used_bytes() {
+    std::lock_guard<std::mutex> g(mtx());
+    return st().cfg.unified ? live_pool_bytes() : 0;
 }
 
 int device_node(int dev) {
@@ -260,8 +308,9 @@ Error malloc_device(void** p, size_t bytes, int dev) {
     }
     dev = cur_or(dev);
     if (!alloc_allowed(bytes)) return t_last;
-    const size_t total = st().cfg.vram_bytes;
-    if (bytes > total - std::min(live_device_bytes(dev), total)) {
+    const size_t cap = st().cfg.unified ? (size_t) unified_capacity_of(st().cfg) : st().cfg.vram_bytes;
+    const size_t live = st().cfg.unified ? live_pool_bytes() : live_device_bytes(dev);
+    if (bytes > cap - std::min(live, cap)) {
         set_err(kErrorMemoryAllocation);
         return kErrorMemoryAllocation;
     }
@@ -366,9 +415,18 @@ Error host_alloc(void** p, size_t bytes, int node) {
         set_err(kErrorInvalidValue);
         return kErrorInvalidValue;
     }
-    // the node's RAM, then the TTM-style pinned cap over the whole fake host
-    if (s.node_used[node] + bytes > node_cap(node) ||
-        (s.cfg.pinned_cap_bytes != 0 && pinned_now() + bytes > s.cfg.pinned_cap_bytes)) {
+    if (s.cfg.unified) {
+        // the one pool (MU-4): host bytes draw the same capacity device bytes do; the per-node caps and the
+        // TTM-style pinned limit do not bind - there is no separate host tier (D-045)
+        const size_t cap = (size_t) unified_capacity_of(s.cfg);
+        const size_t live = live_pool_bytes();
+        if (bytes > cap - std::min(live, cap)) {
+            set_err(kErrorMemoryAllocation);
+            return kErrorMemoryAllocation;
+        }
+    } else if (s.node_used[node] + bytes > node_cap(node) ||
+               (s.cfg.pinned_cap_bytes != 0 && pinned_now() + bytes > s.cfg.pinned_cap_bytes)) {
+        // the node's RAM, then the TTM-style pinned cap over the whole fake host
         set_err(kErrorMemoryAllocation);
         return kErrorMemoryAllocation;
     }
@@ -410,8 +468,17 @@ Error host_register(void* p, size_t bytes, int node) {
         set_err(kErrorInvalidValue);
         return kErrorInvalidValue;
     }
-    if (s.node_used[node] + bytes > node_cap(node) ||
-        (s.cfg.pinned_cap_bytes != 0 && pinned_now() + bytes > s.cfg.pinned_cap_bytes)) {
+    if (s.cfg.unified) {
+        // the one pool (MU-4): the registered bytes draw the shared capacity too; the node and pinned
+        // caps do not bind (no separate host tier - D-045)
+        const size_t cap = (size_t) unified_capacity_of(s.cfg);
+        const size_t live = live_pool_bytes();
+        if (bytes > cap - std::min(live, cap)) {
+            set_err(kErrorMemoryAllocation);
+            return kErrorMemoryAllocation;
+        }
+    } else if (s.node_used[node] + bytes > node_cap(node) ||
+               (s.cfg.pinned_cap_bytes != 0 && pinned_now() + bytes > s.cfg.pinned_cap_bytes)) {
         set_err(kErrorMemoryAllocation);
         return kErrorMemoryAllocation;
     }
@@ -452,6 +519,12 @@ int host_node_of(const void* p) {
 size_t node_free_bytes(int node) {
     std::lock_guard<std::mutex> g(mtx());
     if (node < 0 || node >= (int) node_count()) return 0;
+    if (st().cfg.unified) {
+        // the one pool (MU-4): the pool's free figure is the node's figure - there is no separate host RAM
+        const size_t cap = (size_t) unified_capacity_of(st().cfg);
+        const size_t live = live_pool_bytes();
+        return live >= cap ? 0 : cap - live;
+    }
     return node_cap(node) - st().node_used[node];
 }
 
@@ -610,8 +683,10 @@ Error vmm_create(uint64_t* handle, size_t bytes, int dev) {
     dev = cur_or(dev);
     if (!alloc_allowed(bytes)) return t_last;
     const size_t n = roundup(bytes, st().cfg.vmm_granularity);
-    const size_t total = st().cfg.vram_bytes;
-    if (n > total - std::min(live_device_bytes(dev), total)) {
+    // the one pool (MU-4): a VMM chunk draws the shared capacity like every other allocation
+    const size_t cap = s.cfg.unified ? (size_t) unified_capacity_of(s.cfg) : st().cfg.vram_bytes;
+    const size_t live = s.cfg.unified ? live_pool_bytes() : live_device_bytes(dev);
+    if (n > cap - std::min(live, cap)) {
         set_err(kErrorMemoryAllocation);
         return kErrorMemoryAllocation;
     }

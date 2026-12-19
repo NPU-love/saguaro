@@ -24,6 +24,15 @@
 //     foreign process that grabs and releases VRAM (the game-pressure case: the card is taken, then freed again);
 //   * immediate streams and events: nothing is ever in flight, so the engine's wait discipline runs unchanged.
 //
+// Unified-memory mode (MU-4, 1.4 P3 item 16; Ken 12-18's Metal decisions): Config::unified turns the fake into
+// an "as a Mac" device - ONE pool shared by the device and the host allocations, its capacity computed from the
+// MetalFacts-style inputs of Config::unified_facts by the planner's own unified_capacity rule (planner.hpp's
+// Metal branch), so the fake's ceiling and the planner's unified_capacity are the same number from the same
+// facts.  The Ledger and the planner see it as unified: there is no separate host tier (the per-node caps and
+// the TTM-style pinned limit do not bind; host bytes draw the one pool), so a give-way's "move to RAM" frees
+// nothing there and the L1 scenario's parking goes to disk (D-045, SPEC LIFE-10's unified wording).  Tests in
+// ctest: tests/gpu_fake_unified_test.cpp.
+//
 // Device memory and VMM chunks are ordinary host memory underneath (the fake never touches a card); a VMM address
 // range is a real reserved address range, and a map records which physical chunk backs which part of it, so
 // cudaMemcpy / cudaMemset on a range's addresses resolve through the chunk - and a chunk's bytes survive the
@@ -47,6 +56,19 @@ inline constexpr Error kErrorInvalidValue = 1;
 inline constexpr Error kErrorMemoryAllocation = 2;   // cudaErrorMemoryAllocation / CUDA_ERROR_OUT_OF_MEMORY
 inline constexpr Error kErrorNotReady = 600;         // cudaErrorNotReady
 
+/// The unified-memory facts (MU-4): MetalFacts-style input - the same four figures
+/// saguaro::mem::MetalFacts carries (runtime/mem/include/saguaro/mem/planner.hpp), mirrored here because the
+/// fake must not depend on the runtime.  The fake's unified pool computes its capacity from them by exactly
+/// the planner's unified_capacity rule (planner.hpp's Metal branch): pool - OS allowance, then the lesser of
+/// the raised wired limit and the working-set ceiling - so the fake's ceiling is the planner's
+/// unified_capacity for the same facts, and the two see the same pool.
+struct UnifiedFacts {
+    uint64_t pool_bytes = 0;                        // total RAM (MemTotal)
+    uint64_t os_allowance_bytes = 0;                // the OS's keep beside the pool (the planner's allowance)
+    uint64_t recommended_max_working_set_bytes = 0; // the device's working-set ceiling (0: the term does not bind)
+    uint64_t wired_limit_bytes = 0;                 // the raised iogpu.wired_limit_mb (0: not raised)
+};
+
 /// The fake device's shape. configure() resets ALL state (allocations, host memory, VMM, faults) to it.
 struct Config {
     size_t vram_bytes = 24ull << 30;        // the fake card's total VRAM (a fake 24 GB P40 by default)
@@ -59,6 +81,12 @@ struct Config {
     size_t pinned_cap_bytes = 0;            // the TTM-style pinned limit on the fake host (0: no limit)
     uint64_t vmm_granularity = 2ull << 20;  // the VMM chunk granularity (the cards' is 2 MiB)
     double kernel_seconds = 0.0;            // what one timed no-op kernel costs by default (0: instant)
+    // Unified-memory mode (MU-4): one pool shared by the device and the host allocations - the "as a Mac"
+    // shape the L1 scenario tests run on Linux.  unified_facts carries the capacity's input; vram_bytes, the
+    // per-node host caps and the TTM-style pinned limit do not bind in this mode (there is no separate host
+    // tier: D-045, SPEC LIFE-10's unified wording).
+    bool unified = false;
+    UnifiedFacts unified_facts;
 };
 
 /// (Re)shape the fake device and reset every counter. The first use configures the default shape.
@@ -73,6 +101,15 @@ Error device_synchronize();                          // immediate streams: nothi
 Error device_integrated(int* v, int dev);            // cudaDevAttrIntegrated
 Error device_get_attribute(int attr, int* v, int dev);   // the attributes the engines' memory code reads
 Error mem_get_info(size_t* free_b, size_t* total_b, int dev = -1);
+/// Whether the fake is in unified-memory mode: one pool shared by the device and the host allocations.
+bool is_unified();
+/// The unified pool's capacity - the footprint cap (MEM-14's "unified capacity", CTX-3a): the planner's
+/// unified_capacity rule over the config's unified_facts (pool - OS allowance, then the lesser of the raised
+/// wired limit and the working-set ceiling).  0 when the fake is not unified.
+uint64_t unified_capacity();
+/// The unified pool's live bytes: every device allocation, VMM chunk, host allocation and the foreign
+/// process's grab - the one pool counted once (CTX-3).  0 when the fake is not unified.
+uint64_t unified_used_bytes();
 /// The device attributes' numbers (cudaDeviceGetAttribute's ids the fake answers).
 inline constexpr int kAttrIntegrated = 18;           // cudaDevAttrIntegrated (the Metal compat's number)
 
@@ -91,9 +128,11 @@ Error memcpy_async(void* dst, const void* src, size_t bytes, int kind);
 uint64_t allocated_bytes();
 uint64_t purged_bytes();
 
-// ---- host memory: NUMA nodes + the TTM-style pinned limit
-/// `node` -1 places on the current device's node. Refuses when the node is full or, over the pinned cap, when the
-/// pinned total would pass it (kErrorMemoryAllocation - the refusal the pin budget reads).
+// ---- host memory: NUMA nodes + the TTM-style pinned limit (unified mode: the one pool instead)
+/// `node` -1 places on the current device's node.  Discrete: refuses when the node is full or, over the
+/// pinned cap, when the pinned total would pass it (kErrorMemoryAllocation - the refusal the pin budget
+/// reads).  Unified (MU-4): the bytes draw the one shared pool and refuse past its capacity; the per-node
+/// caps and the pinned cap do not bind (no separate host tier - D-045).
 Error host_alloc(void** p, size_t bytes, int node = -1);
 Error free_host(void* p);
 Error host_register(void* p, size_t bytes, int node = -1);   // an ordinary buffer pinned (the RAM tier's arena)
