@@ -1403,7 +1403,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   # (saguaro/conv/claims.hpp; the same crossing the table's runtime libraries make above) - runtime/mem/include
   # is directory-scoped at the top of this file (line 41)
   target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/conv/include")
-  target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec strata_turbo strata_sched ${_strata_gpu_runtime_target})
+  target_link_libraries(strata PRIVATE strata_platform strata_engine strata_prefill strata_spec strata_turbo strata_sched ${_strata_gpu_runtime_target})
   if(WIN32 AND SAGUARO_ENABLE_HIP)
     # 0.2.1.2: the ROCm math libraries live in <package>\rocm\bin, which is on PATH only when the launcher starts the engine; load them on first
     # use (main() adds that folder to the DLL search first) so `strata.exe --version` works from the package folder.  amdhip64_7.dll and the
@@ -2225,6 +2225,19 @@ target_include_directories(strata_sched PUBLIC include)
 # INTERFACE (cmake/hip_backend.cmake:106), so link the same one strata links - when a GPU build.
 if(DEFINED _strata_gpu_runtime_target)
   target_link_libraries(strata_sched PRIVATE ${_strata_gpu_runtime_target})
+endif()
+# P4 item 1's eighth unit (PLAN-p4-unit-8; the map's M2 remainders, R18 + R19): the host-memory telemetry + the
+# disk/IO probes moved out of generate.cpp's anonymous namespace (include/strata/platform/host_telemetry.hpp).
+# CPU only: no model, no GPU - the /proc and sysfs reads, the two env reads and the stdio are the whole of it.
+# ram_note reaches strata::core::memory_source_name (conversation_memory.cpp, compiled into the GPU-gated
+# strata_engine), so this is a static archive the CPU build compiles but never links into an executable - only the
+# GPU-gated strata target links it, ahead of strata_engine so that symbol resolves there.
+add_library(strata_platform STATIC src/platform/host_telemetry.cpp)
+target_include_directories(strata_platform PUBLIC include)
+# launch_blocking keeps generate.cpp's `#if defined(SAGUARO_USE_HIP)` line verbatim, so the library must see the
+# same SAGUARO_USE_HIP the strata target does: link the same GPU runtime target strata links - when a GPU build.
+if(DEFINED _strata_gpu_runtime_target)
+  target_link_libraries(strata_platform PRIVATE ${_strata_gpu_runtime_target})
 endif()
 if(SAGUARO_BUILD_TESTS)
   add_executable(arch_defaults_test src/core/arch_defaults_test.cpp src/core/arch_defaults.cpp)

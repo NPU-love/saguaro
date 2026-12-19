@@ -468,6 +468,7 @@ engines/qfn/src/kernels/qsa_slots_parity.cpp	SAGUARO_ATTN_LANECELL
 engines/qfn/src/kernels/qsa_slots_parity.cpp	SAGUARO_SCORES_MULTI
 engines/qfn/src/kernels/route_resident_parity.cu	SAGUARO_PARITY_DUMP
 engines/qfn/src/platform/direct_file.cpp	SAGUARO_IO_THREADS
+engines/qfn/src/platform/host_telemetry.cpp	SAGUARO_SSD_GBPS
 engines/qfn/src/platform/memory.cpp	SAGUARO_READ_AHEAD
 engines/qfn/src/platform/numa.cpp	SAGUARO_NUMA_PLACE
 engines/qfn/src/prefill/gdn_chunk.cu	SAGUARO_GDN_CHUNK
@@ -850,7 +851,6 @@ engines/qfn/src/program/generate.cpp	SAGUARO_SPLIT_SMALL_OWN
 engines/qfn/src/program/generate.cpp	SAGUARO_SPLIT_SPEED_SCALE
 engines/qfn/src/program/generate.cpp	SAGUARO_SPLIT_TIMING
 engines/qfn/src/program/generate.cpp	SAGUARO_SPLIT_UNIFORM
-engines/qfn/src/program/generate.cpp	SAGUARO_SSD_GBPS
 engines/qfn/src/program/generate.cpp	SAGUARO_SSD_KEEPALIVE
 engines/qfn/src/program/generate.cpp	SAGUARO_SSD_KEEPALIVE_WINDOW
 engines/qfn/src/program/generate.cpp	SAGUARO_STAGE_SERVE
