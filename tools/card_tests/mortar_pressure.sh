@@ -14,8 +14,12 @@
 # touched (its config is only read).  The load is the plan's: THREE conversations of ~100K / ~175K / ~250K
 # tokens, each one reading its prompt and then answering follow-up turns for DURATION s - with --parallel 2
 # one always waits, so the turns cycle through parks, turn-save captures, session writes and restores: the
-# RAM churn the mortar box died of.  A sampler reads /proc/meminfo (MemAvailable, SwapTotal-SwapFree) and the
-# card's free VRAM (rocm-smi, else nvidia-smi) every SAMPLE_S s into samples.csv.
+# RAM churn the mortar box died of.  A sampler reads /proc/meminfo (MemAvailable, SwapTotal-SwapFree), the
+# card's free VRAM, /proc/vmstat's pswpout and amdgpu's GTT in use (every card summed - TTM's limit is global)
+# every SAMPLE_S s into samples.csv.  The VRAM reader is the first that answers (rocm-pressure-swap: the CB2 run
+# found none - rocm-smi's CSV did not match and nothing else was tried): amdgpu's sysfs
+# (/sys/class/drm/card*/device/mem_info_vram_{total,used}, the card with the most VRAM), amd-smi, rocm-smi
+# (PATH or /opt/rocm*/bin, JSON), nvidia-smi.  The reader it took is said at the start.
 #
 # PASS (the plan's line, and the PASS/FAIL verdict lands on stdout):
 #   * no abort      - no "the engine had stopped" in the server log.  Every #267 shape fails this: a
@@ -26,11 +30,14 @@
 #   * VRAM never under the floor - every free-VRAM sample >= VRAM_FLOOR_MIB (default 512: the engine's own
 #                     #2065 paging line; the fix should keep the card at or above 512 + slack at request start);
 #   * no swap growth - swap in use never rises more than SWAP_GROW_MIB above its baseline at load start
-#                     (residual swap the box booted with is allowed; a storm is not);
+#                     (residual swap the box booted with is allowed; a storm is not); the swap-out the kernel
+#                     did during the run (pswpout) is printed beside it;
+#   * VRAM sampled  - "no VRAM samples" is a FAIL (the CB2 run passed its VRAM half silently); ALLOW_NO_VRAM=1
+#                     accepts it on a box without any reader;
 #   * and the release rule said its piece if it had to: the pressure lines the engine prints are listed.
 # It waits until the port is free before starting, and on exit kills whatever still holds the port (the
 # server's child engine outlived the launcher).  Needs: curl + a python (the install's .venv by default) +
-# rocm-smi or nvidia-smi for the VRAM half.
+# a VRAM reader (amdgpu sysfs, amd-smi, rocm-smi or nvidia-smi) for the VRAM half.
 set -u -o pipefail
 
 OUT=scratch/mortar-pressure
@@ -52,6 +59,7 @@ TOKENS_B=${TOKENS_B:-175000}
 TOKENS_C=${TOKENS_C:-250000}
 VRAM_FLOOR_MIB=${VRAM_FLOOR_MIB:-512}     # kVramSafeMib (Linux): the engine's own LOW line
 SWAP_GROW_MIB=${SWAP_GROW_MIB:-256}       # SAGUARO_PARK_SWAP_MIB: growth past this is a storm
+ALLOW_NO_VRAM=${ALLOW_NO_VRAM:-0}         # 1: a box with no VRAM reader passes without the VRAM half
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT_DIR" || exit 1
 . "$(dirname "${BASH_SOURCE[0]}")/health.sh"   # readiness: ready / loading / failed (PLAN-p124t2: stop at a failed load)
@@ -152,47 +160,142 @@ prompt "$((TOKENS_A * 4))" A > "$DIR/prompt_A.txt" || fail "prompt A"
 prompt "$((TOKENS_B * 4))" B > "$DIR/prompt_B.txt" || fail "prompt B"
 prompt "$((TOKENS_C * 4))" C > "$DIR/prompt_C.txt" || fail "prompt C"
 
-# ---- the sampler: /proc/meminfo and the card, every SAMPLE_S s, until the run ends ---------------------------
-vram_cmd=""
-if command -v rocm-smi >/dev/null 2>&1; then vram_cmd=rocm-smi
-elif command -v nvidia-smi >/dev/null 2>&1; then vram_cmd=nvidia-smi
-fi
-[ -n "$vram_cmd" ] || fail "neither rocm-smi nor nvidia-smi: the VRAM half of the sampling needs one of them"
-"$PYTHON" - "$CSV" "$vram_cmd" "$SAMPLE_S" "$DIR/stop" <<'PY' >"$DIR/sampler.log" 2>&1 &
-import csv, re, subprocess, sys, time
-csv_path, tool, sample_s, stop = sys.argv[1:5]
+# ---- the sampler: /proc/meminfo, /proc/vmstat and the card, every SAMPLE_S s, until the run ends -------------
+"$PYTHON" - "$CSV" "$SAMPLE_S" "$DIR/stop" <<'PY' >"$DIR/sampler.log" 2>&1 &
+import csv, glob, json, os, re, shutil, subprocess, sys, time
+csv_path, sample_s, stop = sys.argv[1:4]
 def swap_and_avail():                       # /proc/meminfo is in kB
     kv = {}
     for line in open("/proc/meminfo"):
         k, _, rest = line.partition(":")
         kv[k] = int(rest.split()[0])
     return kv.get("MemAvailable"), max(0, kv.get("SwapTotal", 0) - kv.get("SwapFree", 0))
-def vram_free_mib():
+def pswpout_kib():                          # pages since boot -> KiB
     try:
-        if tool == "rocm-smi":
-            out = subprocess.run(["rocm-smi", "--showmeminfo", "vram", "--csv"],
-                                 capture_output=True, text=True, timeout=15).stdout
-            used = total = 0
-            for line in out.splitlines():
-                f = [x.strip() for x in line.split(",")]
-                if len(f) >= 4 and f[2] in ("VRAM Total Memory (B)", "Total Memory (B)"):
-                    total = max(total, int(f[3]))
-                if len(f) >= 4 and f[2] in ("VRAM Total Used Memory (B)", "Total Used Memory (B)"):
-                    used = max(used, int(f[3]))
-            return (total - used) // (1 << 20) if total else None
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+        for line in open("/proc/vmstat"):
+            k, _, v = line.partition(" ")
+            if k == "pswpout":
+                return int(v) * (os.sysconf("SC_PAGE_SIZE") // 1024)
+    except Exception:
+        pass
+    return None
+def read_int(path):
+    try:
+        return int(open(path).read().split()[0])
+    except Exception:
+        return None
+def gtt_used_mib():                         # amdgpu's GTT in use, every card (TTM's limit is global)
+    tot, any_ = 0, False
+    for f in glob.glob("/sys/class/drm/card[0-9]*/device/mem_info_gtt_used"):
+        if "-" in f.split("/")[4]:
+            continue
+        v = read_int(f)
+        if v is not None:
+            tot, any_ = tot + v, True
+    return tot >> 20 if any_ else None
+def tool_path(name):
+    p = shutil.which(name)
+    if p:
+        return p
+    for c in sorted(glob.glob(f"/opt/rocm*/bin/{name}"), reverse=True):
+        if os.access(c, os.X_OK):
+            return c
+    return None
+def walk(o):
+    if isinstance(o, dict):
+        yield o
+        for v in o.values():
+            yield from walk(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from walk(v)
+def mib_of(v):                              # amd-smi: {"value": 16304, "unit": "MB"} or "16304 MB"
+    unit = "MB"
+    if isinstance(v, dict):
+        unit, v = str(v.get("unit", "MB")), v.get("value")
+    m = re.match(r"\s*([0-9.]+)\s*([A-Za-z]*)", str(v))
+    if not m:
+        return None
+    n, u = float(m.group(1)), (m.group(2) or unit).upper()
+    scale = {"B": 1 / 1048576, "KB": 1 / 1024, "KIB": 1 / 1024, "MB": 1, "MIB": 1, "GB": 1024, "GIB": 1024}
+    return n * scale.get(u, 1)
+def sysfs_reader():
+    best = None
+    for t in glob.glob("/sys/class/drm/card[0-9]*/device/mem_info_vram_total"):
+        if "-" in t.split("/")[4]:
+            continue
+        total = read_int(t)
+        u = t.replace("vram_total", "vram_used")
+        if total and read_int(u) is not None and (best is None or total > best[0]):
+            best = (total, u)
+    if not best:
+        return None
+    total, u = best
+    return lambda: (total - (read_int(u) or 0)) >> 20 if read_int(u) is not None else None
+def amdsmi_reader():
+    exe = tool_path("amd-smi")
+    if not exe:
+        return None
+    def read():
+        out = subprocess.run([exe, "metric", "--mem-usage", "--json"], capture_output=True, text=True, timeout=15).stdout
+        best = None
+        for d in walk(json.loads(out)):
+            if "total_vram" in d and ("used_vram" in d or "free_vram" in d):
+                t = mib_of(d["total_vram"])
+                f = mib_of(d["free_vram"]) if "free_vram" in d else t - mib_of(d["used_vram"])
+                if t and (best is None or t > best[0]):
+                    best = (t, f)
+        return int(best[1]) if best else None
+    return read
+def rocmsmi_reader():
+    exe = tool_path("rocm-smi")
+    if not exe:
+        return None
+    def read():
+        out = subprocess.run([exe, "--showmeminfo", "vram", "--json"], capture_output=True, text=True, timeout=15).stdout
+        best = None
+        for card in json.loads(out).values():
+            if not isinstance(card, dict):
+                continue
+            t = next((int(v) for k, v in card.items() if "Total Memory (B)" in k and "Used" not in k), None)
+            u = next((int(v) for k, v in card.items() if "Total Used Memory (B)" in k), None)
+            if t and u is not None and (best is None or t > best[0]):
+                best = (t, u)
+        return (best[0] - best[1]) >> 20 if best else None
+    return read
+def nvsmi_reader():
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return None
+    def read():
+        out = subprocess.run([exe, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=15).stdout
         vals = [int(x) for x in re.findall(r"\d+", out)]
         return min(vals) if vals else None
+    return read
+vram_name, vram = "none", None
+for name, make in (("amdgpu sysfs", sysfs_reader), ("amd-smi", amdsmi_reader), ("rocm-smi", rocmsmi_reader),
+                   ("nvidia-smi", nvsmi_reader)):
+    try:
+        r = make()
+        if r is not None and r() is not None:     # the first reader that ANSWERS, not the first that exists
+            vram_name, vram = name, r
+            break
+    except Exception as e:
+        print(f"VRAM reader {name}: {e}", flush=True)
+print(f"VRAM reader: {vram_name}", flush=True)
+def vram_free_mib():
+    try:
+        return vram() if vram else None
     except Exception:
         return None
 t_end = time.time() + 24 * 3600            # the run stops the loop by writing the stop file
 with open(csv_path, "w", newline="") as fh:
     w = csv.writer(fh)
-    w.writerow(["epoch", "mem_available_kib", "swap_used_kib", "vram_free_mib"])
-    while not __import__("os").path.exists(stop) and time.time() < t_end:
+    w.writerow(["epoch", "mem_available_kib", "swap_used_kib", "vram_free_mib", "pswpout_kib", "gtt_used_mib"])
+    while not os.path.exists(stop) and time.time() < t_end:
         avail, swap = swap_and_avail()
-        w.writerow([int(time.time()), avail, swap, vram_free_mib()])
+        w.writerow([int(time.time()), avail, swap, vram_free_mib(), pswpout_kib(), gtt_used_mib()])
         fh.flush()
         time.sleep(float(sample_s))
 PY
@@ -238,6 +341,7 @@ for _ in $(seq 1 30); do [ -s "$CSV" ] && [ "$(wc -l < "$CSV")" -ge 2 ] && break
 BASE_SWAP=$(awk -F, 'NR==2 {gsub(/\r/, "", $3); print $3}' "$CSV")   # the sampler's first data row (csv.writer:
                                                                      # comma-separated, CRLF line ends)
 [ -n "$BASE_SWAP" ] || fail "the sampler wrote no rows (see $DIR/sampler.log)"
+grep -m1 "^VRAM reader:" "$DIR/sampler.log"
 conv A "$DIR/prompt_A.txt"
 conv B "$DIR/prompt_B.txt"
 conv C "$DIR/prompt_C.txt"
@@ -262,10 +366,13 @@ echo "== verdict =="
 echo "conversations ended rc $RA/$RB/$RC (0 = every turn answered to the deadline); engine RSS now: ${RSS:-?} MiB"
 echo "pressure/release lines the engine said (P124x rule c):"
 grep -E "already in swap|pooled park buffers|resident budget" "$SERVE_LOG" "$ELOG" 2>/dev/null | tail -8
-"$PYTHON" - "$CSV" "$BASE_SWAP" "$VRAM_FLOOR_MIB" "$SWAP_GROW_MIB" <<'PY' || fail "the samples.csv verdict came out FAIL (above)"
+echo "host pressure lines (rocm-pressure-swap: swap-out / TTM presses the host, the give order runs):"
+grep -cE "mem\.pressure_host_enter" "$ELOG" 2>/dev/null | sed 's/^/  pressure_host_enter: /'
+grep -E "mem\.pressure_host_enter|mem\.host_give|mem\.pressure_host_exit|sched\.resume\{cause=memory" "$ELOG" 2>/dev/null | tail -12
+"$PYTHON" - "$CSV" "$BASE_SWAP" "$VRAM_FLOOR_MIB" "$SWAP_GROW_MIB" "$ALLOW_NO_VRAM" <<'PY' || fail "the samples.csv verdict came out FAIL (above)"
 import csv, sys
 rows = list(csv.DictReader(open(sys.argv[1])))
-base = int(sys.argv[2]); floor = int(sys.argv[3]); grow = int(sys.argv[4])
+base = int(sys.argv[2]); floor = int(sys.argv[3]); grow = int(sys.argv[4]); allow_no_vram = sys.argv[5] == "1"
 if not rows:
     print("FAIL: the sampler wrote no rows"); sys.exit(1)
 vmins = [int(r["vram_free_mib"]) for r in rows if r["vram_free_mib"] not in ("", "None")]
@@ -273,7 +380,15 @@ smax = max(int(r["swap_used_kib"]) for r in rows)
 amax = min(int(r["mem_available_kib"]) for r in rows if r["mem_available_kib"])
 print(f"samples: {len(rows)}, swap used max {(smax - 0) >> 10} MiB (baseline {base >> 10} MiB, growth budget {grow} MiB), "
       f"MemAvailable min {amax >> 10} MiB" + (f", VRAM free min {min(vmins)} MiB (floor {floor})" if vmins else ", no VRAM samples"))
+outs = [int(r["pswpout_kib"]) for r in rows if r.get("pswpout_kib") not in (None, "", "None")]
+if len(outs) >= 2:
+    print(f"swap-out during the run (pswpout): {(outs[-1] - outs[0]) >> 10} MiB")
+gtts = [int(r["gtt_used_mib"]) for r in rows if r.get("gtt_used_mib") not in (None, "", "None")]
+if gtts:
+    print(f"amdgpu GTT in use (all cards): min {min(gtts)} MiB, max {max(gtts)} MiB")
 bad = []
+if not vmins and not allow_no_vram:
+    bad.append("no VRAM samples (no reader answered - see sampler.log; ALLOW_NO_VRAM=1 accepts it)")
 if vmins and min(vmins) < floor:
     bad.append(f"VRAM fell to {min(vmins)} MiB, under the {floor} MiB floor")
 if (smax - base) > grow * 1024:

@@ -198,6 +198,28 @@ int main() {
         CHECK(plan(f2, d, c).valid);
     }
 
+    // ---- rocm-pressure-swap: the TTM line keeps its margin for the other programs' GTT ----
+    {
+        // 3 x 1M at 15360 B/token = 45 GiB of pinned K/V under TTM 49 GiB: valid on the plain limit, but the
+        // 3 GiB margin (49/16) shared mode keeps free under the limit leaves 45.9 GiB - and 4 GiB of margin
+        // makes it SHORT: the plan reports it (nothing is refused for it at load, the report is the rule)
+        auto f = discrete({16 * GiB}, {0}, 128 * GiB, {}, 49 * GiB);
+        const auto d = demand(0, 0, 15360);
+        const auto c = config(1048576, 3, 3);
+        CHECK(plan(f, d, c).valid);
+        CHECK(plan(f, d, c).host_pinned_capacity == 49 * GiB);   // no margin set: the plain limit, as before
+        f.ttm_margin_bytes = 49 * GiB / 16;
+        const auto r = plan(f, d, c);
+        CHECK(r.host_pinned_capacity == 49 * GiB - 49 * GiB / 16);
+        CHECK(r.valid);
+        f.ttm_margin_bytes = 4 * GiB;
+        const auto r2 = plan(f, d, c);
+        CHECK(r2.host_pinned_capacity == 45 * GiB);
+        f.ttm_margin_bytes = 4 * GiB + 1;
+        CHECK(!plan(f, d, c).valid);
+        CHECK(plan(f, d, c).largest_term == "pinned total");
+    }
+
     // ---- CTX-3a's Metal capacity: the min of the three terms, the wired limit binding when raised ----
     {
         MachineFacts f;

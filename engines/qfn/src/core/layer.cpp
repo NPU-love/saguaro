@@ -675,7 +675,10 @@ uint8_t* kv_host_alloc(uint64_t bytes) {
         }
         return (uint8_t*) m;
     };
-    if (register_first) {
+    // rocm-pressure-swap (ARCH 5.6): on ROCm hipHostMalloc pages count against TTM's global limit, and past
+    // it the kernel swaps other programs' buffers out. A copy the TTM gate does not admit is registered
+    // instead (not TTM-counted); the gate admits everything off ROCm and before its first reading.
+    if (register_first || !strata::mem_route::ttm_gate_admit(bytes)) {
         if (uint8_t* m = register_anon(bytes)) return m;
         return host_alloc(bytes);
     }

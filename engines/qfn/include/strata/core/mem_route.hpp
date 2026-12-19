@@ -43,7 +43,9 @@
 #include "saguaro/mem/backend.hpp"
 #include "saguaro/mem/ledger.hpp"
 
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -70,6 +72,52 @@ inline constexpr bool kRouteUnified =
 #else
     false;
 #endif
+
+// rocm-pressure-swap: on ROCm a hipHostMalloc page is a TTM page - it counts against TTM's global page
+// limit (half the RAM by default), and past that limit the kernel swaps buffer objects out, the desktop's
+// first. hipHostRegister'd memory does not count there (and is not pinned: VmPin 0). The Ledger records
+// both as Where::host_pinned, so the route keeps the TTM-counted share apart: ttm_host_bytes().
+inline constexpr bool kRouteTtm =
+#if !defined(SAGUARO_GPU_METAL) && (defined(SAGUARO_USE_HIP) || defined(SAGUARO_HIP_GFX906) || defined(__HIPCC__))
+    true;
+#else
+    false;
+#endif
+
+inline std::atomic<uint64_t>& ttm_host_counter() {
+    static std::atomic<uint64_t> n{0};
+    return n;
+}
+// The bytes this process holds in TTM-counted host allocations (the routed hipHostMalloc family; 0 off ROCm).
+inline uint64_t ttm_host_bytes() { return ttm_host_counter().load(std::memory_order_relaxed); }
+
+// The TTM gate's figures, refreshed by the `pressure` thread's host sampler (generate.cpp): the limit and
+// the TTM-backed bytes every client holds (0 = unknown: the gate admits). ttm_gate_admit() is the pure
+// ttm_admit (saguaro/mem/pressure.hpp) over them - a NEW TTM-counted allocation that would cross
+// (limit - margin) is not admitted, and the caller takes its non-TTM path (registered or pageable memory).
+struct TtmGate {
+    std::atomic<uint64_t> limit{0};
+    std::atomic<uint64_t> used{0};
+    std::atomic<uint64_t> margin{0};
+};
+inline TtmGate& ttm_gate() {
+    static TtmGate g;
+    return g;
+}
+inline void ttm_gate_update(uint64_t limit, uint64_t used, uint64_t margin) {
+    ttm_gate().used.store(used, std::memory_order_relaxed);
+    ttm_gate().margin.store(margin, std::memory_order_relaxed);
+    ttm_gate().limit.store(limit, std::memory_order_relaxed);
+}
+inline bool ttm_gate_admit(uint64_t bytes) {
+    if (!kRouteTtm) return true;
+    const uint64_t limit = ttm_gate().limit.load(std::memory_order_relaxed);
+    if (limit == 0) return true;   // no reading yet: the driver's own limit binds
+    const uint64_t used = ttm_gate().used.load(std::memory_order_relaxed);
+    const uint64_t margin = ttm_gate().margin.load(std::memory_order_relaxed);
+    const uint64_t line = limit > margin ? limit - margin : 0;
+    return used <= line && bytes <= line - used;
+}
 
 // ---- the process Ledger --------------------------------------------------------------------------------
 
@@ -175,6 +223,7 @@ struct Record {
     int node = kNoNode;
     size_t bytes = 0;
     Tag tag;
+    bool ttm = false;   // a TTM-counted host allocation (ROCm hipHostMalloc): ttm_host_bytes() carries it
 };
 
 inline std::mutex& tracked_mu() {
@@ -192,12 +241,13 @@ inline std::unordered_map<void*, Record>& tracked() {
 // entry is keyed by the pointer alone, so this assignment would silently overwrite a live record if one
 // were still there - the routed frees never leave one (they untrack before the raw call, below), so the
 // overwrite only ever replaces a record the route itself is about to fail to remove.
-inline void track_alloc(void* p, Where where, int dev, int node, size_t bytes, const Tag& tag) {
+inline void track_alloc(void* p, Where where, int dev, int node, size_t bytes, const Tag& tag, bool ttm = false) {
     if (p == nullptr || bytes == 0) return;
     {
         std::lock_guard lock(tracked_mu());
-        tracked()[p] = Record{where, dev, node, bytes, tag};
+        tracked()[p] = Record{where, dev, node, bytes, tag, ttm};
     }
+    if (ttm) ttm_host_counter().fetch_add(bytes, std::memory_order_relaxed);
     (void) ledger().note_alloc(where, dev, node, bytes, tag);
 }
 
@@ -225,7 +275,10 @@ inline bool untrack(void* p, Record* out) {
             found = true;
         }
     }
-    if (found) (void) ledger().note_free(out->where, out->dev, out->node, out->bytes, out->tag);
+    if (found) {
+        (void) ledger().note_free(out->where, out->dev, out->node, out->bytes, out->tag);
+        if (out->ttm) ttm_host_counter().fetch_sub(out->bytes, std::memory_order_relaxed);
+    }
     return true;
 }
 
@@ -240,6 +293,7 @@ inline void retrack(void* p, const Record& r) {
         std::lock_guard lock(tracked_mu());
         tracked()[p] = r;
     }
+    if (r.ttm) ttm_host_counter().fetch_add(r.bytes, std::memory_order_relaxed);
     (void) ledger().note_alloc(r.where, r.dev, r.node, r.bytes, r.tag);
 }
 
@@ -290,7 +344,7 @@ inline cudaError_t routed_cudaHostAlloc(T** p, size_t bytes, unsigned flags) {
         if (kRouteUnified) {
             track_alloc(*p, Where::unified, tag.dev, kNoNode, bytes, tag);
         } else {
-            track_alloc(*p, Where::host_pinned, kNoDevice, kNoNode, bytes, tag);
+            track_alloc(*p, Where::host_pinned, kNoDevice, kNoNode, bytes, tag, kRouteTtm);
         }
     }
     return e;
@@ -312,7 +366,7 @@ inline cudaError_t routed_cudaMallocHost(T** p, size_t bytes) {
         if (kRouteUnified) {
             track_alloc(*p, Where::unified, tag.dev, kNoNode, bytes, tag);
         } else {
-            track_alloc(*p, Where::host_pinned, kNoDevice, kNoNode, bytes, tag);
+            track_alloc(*p, Where::host_pinned, kNoDevice, kNoNode, bytes, tag, kRouteTtm);
         }
     }
     return e;
@@ -369,7 +423,7 @@ inline cudaError_t routed_hipHostMalloc(T** p, size_t bytes, unsigned flags) {
         if (kRouteUnified) {
             track_alloc(*p, Where::unified, tag.dev, kNoNode, bytes, tag);
         } else {
-            track_alloc(*p, Where::host_pinned, kNoDevice, kNoNode, bytes, tag);
+            track_alloc(*p, Where::host_pinned, kNoDevice, kNoNode, bytes, tag, kRouteTtm);
         }
     }
     return e;

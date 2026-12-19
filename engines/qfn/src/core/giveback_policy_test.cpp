@@ -119,6 +119,12 @@ int main() {
     gl.regrow_bytes = 4 * G;
     check(giveback::tier_take_back_bytes(56 * G, 68 * G, park::Memory{9 * G, 0.0}, lim, gl) == 0,
           "under pressure the tier never grows back");
+    {   // rocm-pressure-swap: while the kernel pushes pages out the tier takes nothing back, however free the RAM reads
+        park::Memory swapping = calm;
+        swapping.swapping_out = true;
+        check(giveback::tier_take_back_bytes(56 * G, 68 * G, swapping, lim, gl) == 0,
+              "swapping out (mortar CB2: MemAvailable ROSE while the desktop went to swap): no take-back");
+    }
     {
         park::Memory swapping = calm;
         swapping.swap_used = 1 * G;

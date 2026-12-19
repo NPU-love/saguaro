@@ -30,6 +30,9 @@
 // kernel, so they are NOT credited back the way park_policy's pressure_need credits its own pinned
 // tier - a box whose available sits under the floor is under pressure however much of it is pinned,
 // and the give order below starts with the pinned bytes (the expert RAM tier).
+// rocm-pressure-swap adds the two signals MemAvailable cannot carry (the section "swap-out and TTM"
+// below): the kernel's swap-out over a short window, and on ROCm the TTM-backed total near TTM's
+// global limit. Either presses the host and runs the same give order.
 //
 // THE HOST GIVE ORDER (the plan's item A - the same table as VRAM, never refusing and never ending
 // a running answer): (1) the expert RAM tier gives way (its bytes are re-read from disk later),
@@ -154,6 +157,15 @@ struct HostUseFigures {
     std::optional<uint64_t> available;   // MemAvailable under the cgroup limits (Linux); the memory guard's available (Mac)
     std::optional<double> psi_some10;    // /proc/pressure/memory "some avg10"; nullopt: the kernel has no PSI
     uint64_t own_pinned = 0;             // this process's pinned host bytes (the floor check counts them)
+    // rocm-pressure-swap: the kernel's pswpout since boot, in bytes (/proc/vmstat x the page size). A
+    // cumulative counter - the monitor turns it into "bytes swapped out in the last window". nullopt: no
+    // counter (not Linux, or unreadable) - the swap-out bar then cannot fire.
+    std::optional<uint64_t> swap_out_total;
+    // rocm-pressure-swap, ROCm: TTM's global page limit (pages_limit x the page size) and the TTM-backed
+    // bytes every client holds now (the sum of amdgpu's mem_info_gtt_used over the cards - the desktop's
+    // iGPU included: the limit is global). nullopt: not ROCm / unreadable - the TTM bar cannot fire.
+    std::optional<uint64_t> ttm_limit;
+    std::optional<uint64_t> ttm_used;
 };
 
 // The bars (the plan's "drops below a floor"; the numbers are bl31's - kPsiBar / kAvailableFloorBytes
@@ -176,6 +188,135 @@ inline uint64_t host_short_by(const HostUseFigures& f, uint64_t floor = kHostFlo
 inline bool host_under_pressure(const HostUseFigures& f, uint64_t floor = kHostFloorBytes) {
     if (f.psi_some10 && *f.psi_some10 > kHostPsiBar) return true;
     return host_short_by(f, floor) > 0;
+}
+
+// ---- swap-out and TTM: the signals MemAvailable cannot carry (rocm-pressure-swap) ------------------
+//
+// mortar's CB2 run (12-18): swap rose 12 -> 25.9 GB in one 200 s window while MemAvailable ROSE 38.7 ->
+// 52.3 GB, PSI stayed under its bar, and 24 GB stayed swapped after the engine exited - the kernel was
+// moving OTHER programs (the desktop, Steam) out to disk while the box still "had" RAM, and neither bar
+// above can see that: a page swapped out IS available memory a moment later. Ken's rule for shared mode
+// (other programs come first, the box never swaps for us) needs the movement itself as a signal:
+//   * swap-out: pswpout bytes inside a short window over a bar is pressure on its own (pswpin is left
+//     out: our own registered pages faulting back in say nothing about who is being pushed out);
+//   * TTM (ROCm): hipHostMalloc pages and every GTT buffer of every amdgpu client count against ONE
+//     global page limit (half the RAM by default); past it the kernel swaps buffer objects out - the
+//     desktop's first. The TTM-backed total within a margin of the limit is pressure, and a NEW
+//     TTM-counted allocation that would cross the margin is not admitted (ttm_admit).
+// Both drop out when unreadable (nullopt): unknown is not pressure, the same rule as the bars above.
+
+// The swap-out bar: 64 MiB pushed out within the window. A calm box swaps nothing out; mortar's storm
+// moved 5.8 GB in 30 s and 13 GB in 90 s - two orders above it. (Config::swap_out_bar_bytes; 0 = off.)
+inline constexpr uint64_t kHostSwapOutBarBytes = 64ull << 20;
+inline constexpr double kHostSwapOutWindowS = 10.0;
+
+// The bytes swapped out inside the last `window_s` seconds, from a cumulative counter sampled once a
+// beat. The first sample and a counter that went backwards (a reset) count nothing. Pure: the caller
+// feeds (seconds, counter) pairs; the test feeds synthetic ones.
+class SwapOutWindow {
+public:
+    explicit SwapOutWindow(double window_s = kHostSwapOutWindowS) : window_s_(window_s) {}
+
+    // Add a sample; returns the bytes swapped out within the window ending at `t_s`.
+    uint64_t push(double t_s, uint64_t total) {
+        if (!samples_.empty() && total < samples_.back().second) samples_.clear();   // counter reset
+        delta_ = samples_.empty() ? 0 : total - samples_.back().second;
+        samples_.emplace_back(t_s, total);
+        // keep exactly one sample at or before the window's start: the difference is then the window's bytes
+        while (samples_.size() > 2 && samples_[1].first <= t_s - window_s_) samples_.erase(samples_.begin());
+        return recent();
+    }
+    uint64_t recent() const {
+        if (samples_.size() < 2) return 0;
+        return samples_.back().second - samples_.front().second;
+    }
+    // The bytes swapped out since the previous sample (what is NEW this beat; the window repeats it).
+    uint64_t last_delta() const { return delta_; }
+    void clear() {
+        samples_.clear();
+        delta_ = 0;
+    }
+
+private:
+    double window_s_;
+    uint64_t delta_ = 0;
+    std::vector<std::pair<double, uint64_t>> samples_;
+};
+
+// The TTM margin kept free under the limit: a sixteenth of it, at least 2 GiB (mortar: 45.9 GiB limit
+// -> 2.9 GiB). The desktop's GTT growth (a game starting, a browser tab) lands in it without a swap.
+inline uint64_t ttm_margin_bytes(uint64_t limit) {
+    const uint64_t floor = 2ull << 30;
+    return std::max<uint64_t>(floor, limit / 16);
+}
+
+// How far the TTM-backed total stands past (limit - margin); 0 when the margin stands or unknown.
+inline uint64_t ttm_short_by(const HostUseFigures& f, uint64_t margin) {
+    if (!f.ttm_limit || !f.ttm_used || *f.ttm_limit == 0) return 0;
+    const uint64_t line = *f.ttm_limit > margin ? *f.ttm_limit - margin : 0;
+    return *f.ttm_used > line ? *f.ttm_used - line : 0;
+}
+
+// A NEW TTM-counted allocation of `bytes` (hipHostMalloc) fits: the total after it stays at or under
+// (limit - margin). Unknown figures admit (nothing to judge by - the driver's own limit still binds).
+inline bool ttm_admit(std::optional<uint64_t> limit, std::optional<uint64_t> used, uint64_t bytes,
+                      uint64_t margin) {
+    if (!limit || !used || *limit == 0) return true;
+    const uint64_t line = *limit > margin ? *limit - margin : 0;
+    return *used <= line && bytes <= line - *used;
+}
+
+// Why the host is pressed, in the order the log names it (the first that holds).
+enum class HostCause : uint8_t { none = 0, floor, ttm, swap_out, psi };
+
+inline const char* host_cause_name(HostCause c) {
+    switch (c) {
+        case HostCause::floor: return "floor";
+        case HostCause::ttm: return "ttm";
+        case HostCause::swap_out: return "swap_out";
+        case HostCause::psi: return "psi";
+        default: return "none";
+    }
+}
+
+struct HostBars {
+    uint64_t floor = kHostFloorBytes;
+    uint64_t swap_out_bar = kHostSwapOutBarBytes;   // 0: the swap-out signal off
+    uint64_t ttm_margin = 0;                        // 0: ttm_margin_bytes(limit)
+};
+
+// The cause, given the figures and the bytes swapped out in the window (SwapOutWindow::push).
+inline HostCause host_pressure_cause(const HostUseFigures& f, const HostBars& bars, uint64_t swapped_out) {
+    if (host_short_by(f, bars.floor) > 0) return HostCause::floor;
+    if (f.ttm_limit && ttm_short_by(f, bars.ttm_margin ? bars.ttm_margin : ttm_margin_bytes(*f.ttm_limit)) > 0)
+        return HostCause::ttm;
+    if (bars.swap_out_bar > 0 && f.swap_out_total && swapped_out >= bars.swap_out_bar) return HostCause::swap_out;
+    if (f.psi_some10 && *f.psi_some10 > kHostPsiBar) return HostCause::psi;
+    return HostCause::none;
+}
+
+// One round's ask for `cause`: under the floor, the shortfall; past the TTM line, how far past it (both
+// levels, re-asked each beat until they close); a swap-out round asks what the kernel pushed out SINCE
+// THE LAST BEAT (`swapped_new`; the window only decides that the host is pressed - asking the window's
+// total every beat would give the same bytes ten times), so a beat with no new swap-out asks nothing;
+// PSI alone asks the step (REVIEW N1's rule). Capped by the bounded step.
+inline uint64_t host_pressure_want(const HostUseFigures& f, const HostBars& bars, HostCause cause,
+                                   uint64_t swapped_new, uint64_t step) {
+    uint64_t want = 0;
+    switch (cause) {
+        case HostCause::floor: want = host_short_by(f, bars.floor); break;
+        case HostCause::ttm:
+            want = f.ttm_limit ? ttm_short_by(f, bars.ttm_margin ? bars.ttm_margin : ttm_margin_bytes(*f.ttm_limit)) : 0;
+            break;
+        case HostCause::swap_out:
+            if (swapped_new == 0) return 0;
+            want = swapped_new;
+            break;
+        case HostCause::psi: want = step; break;
+        default: return 0;
+    }
+    if (want == 0) want = step;
+    return step > 0 ? std::min(step, want) : want;
 }
 
 // ---- the host give order (the plan's item A - the same table as VRAM, one mechanism) ---------------
@@ -241,6 +382,7 @@ struct PressureRequest {
     int dev = kNoDevice;
     size_t want = 0;
     bool host = false;
+    HostCause cause = HostCause::none;   // a host ask's cause (rocm-pressure-swap: the serve loop keys on swap_out)
 };
 
 // ---- the monitor (ARCH 2.1's `pressure` row: shared mode only; posts to sched) ----------------------
@@ -262,6 +404,11 @@ public:
         // (M2 Max: timer-only grow-back produced warn storms, window.cpp:3347-3351) stays in
         // mac_pressure.hpp's mac_pressure_step comment.
         MacPressureConfig mac;
+        // rocm-pressure-swap: the kernel pushing pages out is pressure on its own (0: off), and on ROCm
+        // the TTM-backed total within `ttm_margin` of the limit (0: ttm_margin_bytes(limit)).
+        uint64_t swap_out_bar_bytes = kHostSwapOutBarBytes;
+        double swap_out_window_s = kHostSwapOutWindowS;
+        uint64_t ttm_margin_bytes = 0;
     };
 
     // The injected samplers - the monitor never touches the device itself (the plan's rule): the
@@ -278,7 +425,7 @@ public:
     };
 
     PressureMonitor(Config cfg, Samplers samplers, std::function<void(const PressureRequest&)> post)
-        : cfg_(cfg), samplers_(std::move(samplers)), post_(std::move(post)) {}
+        : cfg_(cfg), samplers_(std::move(samplers)), post_(std::move(post)), swap_out_(cfg.swap_out_window_s) {}
 
     PressureMonitor(const PressureMonitor&) = delete;
     PressureMonitor& operator=(const PressureMonitor&) = delete;
@@ -341,6 +488,9 @@ public:
         return it != dev_state_.end() && it->second.pressed;
     }
     bool host_pressed() const { return host_pressed_; }
+    // What pressed the host last (none while calm) and the bytes swapped out in the last window.
+    HostCause host_cause() const { return host_cause_; }
+    uint64_t host_swapped_out() const { return swapped_out_; }
     uint64_t last_foreign(int dev) const {
         auto it = dev_state_.find(dev);
         return it != dev_state_.end() ? it->second.foreign : 0;
@@ -423,27 +573,39 @@ private:
     }
 
     void beat_host(const HostUseFigures& f, const std::chrono::steady_clock::time_point& now) {
-        const bool pressed = host_under_pressure(f, cfg_.host_floor);
-        if (pressed) {
+        const double t_s = std::chrono::duration<double>(now.time_since_epoch()).count();
+        swapped_out_ = f.swap_out_total ? swap_out_.push(t_s, *f.swap_out_total) : 0;
+        HostBars bars;
+        bars.floor = cfg_.host_floor;
+        bars.swap_out_bar = cfg_.swap_out_bar_bytes;
+        bars.ttm_margin = cfg_.ttm_margin_bytes;
+        const HostCause cause = host_pressure_cause(f, bars, swapped_out_);
+        if (cause != HostCause::none) {
             host_calm_since_ = {};
             // The posted round is floor-INDEPENDENT (REVIEW N1): PSI can say pressure on its own - a
             // stalled-but-roomy host, available over the floor - and the predicate, the state and the
             // enter line all say pressure, so the round posts too: the bounded round (the give order
             // is the gentle end - the tier's coldest experts first, then the parks, then the unpin).
-            // A PSI-only beat that posted nothing entered the pressed state and did nothing.
-            uint64_t want = std::min(cfg_.host_step_bytes, host_short_by(f, cfg_.host_floor));
-            if (want == 0) want = cfg_.host_step_bytes;
-            if (!host_pressed_) {
+            // rocm-pressure-swap: a swap-out round asks what the kernel pushed out in the window, a
+            // TTM round how far past the line the TTM total stands (both capped by the step).
+            const uint64_t want = host_pressure_want(f, bars, cause, f.swap_out_total ? swap_out_.last_delta() : 0,
+                                                     cfg_.host_step_bytes);
+            if (!host_pressed_ || cause != host_cause_) {
+                if (!host_pressed_) host_since_ = now;
                 host_pressed_ = true;
-                host_since_ = now;
-                log("mem.pressure_host_enter{available=" +
+                log("mem.pressure_host_enter{cause=" + std::string(host_cause_name(cause)) + ",available=" +
                     (f.available ? std::to_string(*f.available) : std::string("unknown")) + ",pinned=" +
-                    std::to_string(f.own_pinned) + ",want=" + std::to_string(want) + "}");
+                    std::to_string(f.own_pinned) + ",swapped_out=" + std::to_string(swapped_out_) + ",ttm_used=" +
+                    (f.ttm_used ? std::to_string(*f.ttm_used) : std::string("unknown")) + ",ttm_limit=" +
+                    (f.ttm_limit ? std::to_string(*f.ttm_limit) : std::string("unknown")) + ",want=" +
+                    std::to_string(want) + "}");
             }
+            host_cause_ = cause;
             if (want > 0 && post_)
-                post_(PressureRequest{Where::host_pinned, kNoDevice, static_cast<size_t>(want), true});
+                post_(PressureRequest{Where::host_pinned, kNoDevice, static_cast<size_t>(want), true, cause});
             return;
         }
+        host_cause_ = HostCause::none;
         // calm: the take-back runs once the calm stands its seconds (the PSI average oscillates
         // around the bar; bl31's 30 s rule, restated)
         if (!host_pressed_) return;
@@ -534,6 +696,9 @@ private:
     std::function<void(std::string_view)> log_sink_;
     std::map<int, DevState> dev_state_;
     bool host_pressed_ = false;
+    HostCause host_cause_ = HostCause::none;
+    SwapOutWindow swap_out_;
+    uint64_t swapped_out_ = 0;
     std::chrono::steady_clock::time_point host_since_{};
     std::chrono::steady_clock::time_point host_calm_since_{};
     // The Mac's state (beat_mac's; the pressure_tick figures, W:236-239's press_was_ / press_t_ /
