@@ -3,7 +3,8 @@
 Commits on saguaro/q1-nc-n0-5 off int-p3d 16db01c3a: 526864621 (step 0, the merge below), ec31c9c5e (step 1, the
 library + its CPU test), 201b9fed6 (step 2, the device kernels + their CPU run), 6d8bffe60 (this report), and
 f6b575cd0 (the review's F1 fix: topk_kernel's margin becomes the CPU core's (k+1)-th-largest definition - dsa.cu
-+7/-6, tests/device/dsa_device_test.cpp +13/-0). 10 files, +1440/-1 against the merge (models/nemochonk). Math
++7/-6, tests/device/dsa_device_test.cpp +13/-0), and 43cc6772e (the device-compile fix below: dsa.hpp's inline
+core marked NEMOCHONK_HD, the HIP CMake wiring, hip_syntax_check.py's models/ include). Math
 source: tools/nemochonk/ref.py's dsa() - our transcription of llama.cpp 3ea58b12's graph - held to at every seam by
 the tiny fixtures; the pick kernel's structure is DS4's topk_block (ordered keys,
 four 8-bit radix passes); the activation quantization is ggml-cpu's Q8_0 (id = 127/amax, ties to even). No Project
@@ -89,9 +90,36 @@ kernel declarations. The <<<...>>> syntax itself no check here has seen.
 
 ## What the card checks later must prove
 
-1. That kernels/dsa.cu and kernels/dsa_launch.cu compile under nvcc sm_75 and under HIP -fsyntax-only gfx1201.
-   This box has neither toolkit (g++, cmake, ninja only), so the plan's "CUDA/HIP sources must compile" row is
-   owed, not done. The launch syntax in dsa_launch.cu is the part no check here covers.
+1. DONE on mangonel (2026-12-19, the plan's "CUDA/HIP sources must compile" row; no GPU program run,
+   CUDA_VISIBLE_DEVICES= throughout). First run FAILED: nvcc refused dsa.cu with 6 errors (layer_norm, score_f32,
+   f16_round are __host__ functions called from __global__ ones; dsa.hpp claimed host+device but marked nothing),
+   ROCm's clang the same three calls. Fix 43cc6772e: NEMOCHONK_HD (__host__ __device__ under __CUDACC__ /
+   __HIPCC__, empty otherwise) on every inline function of dsa.hpp except select_picks, which stays host-only
+   (std::nth_element / std::sort; the device pick is topk_kernel); quant_kv / dequant_kv's std::min written out as
+   the same comparison. The HIP CMake build also never marked the two .cu files LANGUAGE HIP (hip_backend.cmake's
+   glob covers src/ bench/ tests/ only) nor linked the GPU runtime target - both added in models/nemochonk/
+   CMakeLists.txt (not configure-tested: no full ROCm here, only the syntax toolchain).
+   - nvcc: `/usr/local/cuda-13.1/bin/nvcc -std=c++17 -arch=sm_75 -Imodels -Iengines/qfn/include -c
+     models/nemochonk/kernels/{dsa,dsa_launch}.cu` - rc 0 / rc 0, no output. With -Xcompiler -Wall,-Wextra
+     -Xptxas -warn-spills,-v: rc 0, 0 warnings, 0 spills (topk_kernel 42 regs + 21504 B smem, i8 score 63, f32
+     score 64, layer_norm 48). -Xptxas -warn-double-usage flags the f64 sums in layer_norm / score_f32 - by
+     design (the CPU core's order), a speed item for N0.11, not a correctness one.
+   - CMake: `cmake -S . -B scratch/build-cuda -G Ninja -DMAYA_ENABLE_CUDA=ON
+     -DCMAKE_CUDA_COMPILER=/usr/local/cuda-13.1/bin/nvcc -DCMAKE_CUDA_ARCHITECTURES=75` then `ninja -j16
+     nemochonk_kernels` - rc 0, both .cu through nvcc -std=c++20 sm_75 -O3; again with -DMAYA_BUILD_TESTS=ON
+     building nemochonk_dsa_test / nemochonk_dsa_device_test / nemochonk_ref_test - rc 0, 0 warnings (built, not
+     run). Only note: the tree's stamp_cc prints "no closure pass" for every nvcc .cu (nvcc rejects -E with -MMD;
+     pre-existing, tree-wide).
+   - HIP: `python3 tools/hip_syntax_check.py --rocm /data/llm/toolchains/rocm-7.1-syntax --ggml
+     /data/llm/toolchains/llama.cpp-3cf03257 --arch gfx1201 models/nemochonk/kernels/dsa.cu
+     models/nemochonk/kernels/dsa_launch.cu` - "2 of 2 HIP compiles clean", rc 0 (the tool needed -I models for
+     models/*.cu, added in 43cc6772e, and now sweeps models/ by default: full sweep 93 of 93 clean). The same
+     compile with -w dropped and -Wall -Wextra: 0 warnings; with the old dsa.hpp it fails on the three calls
+     above, so the check sees the bug. tools/test_hip_compat.py 10 OK, test_win_syntax_check.py 26 OK.
+   - CPU, before and after (scratch/build, CPU config): ctest -L nemochonk 4/4 passed both times;
+     nemochonk_dsa_test 1289 checks 0 failed, nemochonk_dsa_device_test 31 checks 0 failed, and both binaries'
+     full output byte-identical before vs after (cmp).
+   The launch syntax is now compiled by nvcc and ROCm's clang; it is not yet executed (item 2).
 2. Real device execution. The test runs each kernel with one thread, so nothing here proves the warp-level parts:
    the radix histogram's atomicAdd across threads, the shared scan over kTopkBlock = 1024 threads, the
    __syncthreads placement, the dynamic shared-memory size index_scores_i8_device asks for, or the launch
