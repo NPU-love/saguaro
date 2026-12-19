@@ -17279,12 +17279,19 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const uint64_t tier_give = srcp != nullptr ? srcp->relievable_ram_bytes() : 0;
                 const uint64_t pool_give = strata::core::parked_block_pool_held();
                 const uint64_t reserve = strata::core::host_grow::reserve_bytes(rd->limit);
+                const uint64_t per_cell_h = strata::core::host_grow::per_cell_bytes(reserved, kv_host_one_conv,
+                                                                                    (uint64_t) o.max_context);
+                host_per_cell = per_cell_h;
+                // host-guarantee-l1-l2 L2: SAGUARO_KV_HOST_MIB's cap counts - a cap set under what the RAM allows
+                // binds the guarantee to its cells (the grow path refuses past the cap anyway: layer.cpp's host_cap)
+                uint64_t cap_bytes_h = 0, cap_cells_h = 0;
+                if (const char* capv = std::getenv("SAGUARO_KV_HOST_MIB"); capv != nullptr && std::atoll(capv) > 0) {
+                    cap_bytes_h = (uint64_t) std::atoll(capv) << 20;
+                    cap_cells_h = strata::core::host_grow::cap_cells(cap_bytes_h, reserved, (uint64_t) o.max_context);
+                }
                 host_guaranteed = (int64_t) strata::core::host_grow::guaranteed_cells(
                         rd->available, tier_give + pool_give, backed, reserved, (uint64_t) o.max_context, reserve,
-                        kv_host_one_conv);
-                const uint64_t per_cell_h = strata::core::host_grow::per_cell_bytes(reserved, kv_host_one_conv,
-                                                                                   (uint64_t) o.max_context);
-                host_per_cell = per_cell_h;
+                        kv_host_one_conv, cap_cells_h);
                 std::fprintf(stderr, "saguaro generate: host RAM: the guaranteed context is %lld of the configured %lld "
                                      "cells: %.2f GiB available + %.2f GiB a grow's give-way frees (the expert RAM tier's "
                                      "unregistered %.2f GiB, the park pool's %.2f GiB) + %.2f GiB the K/V copies pin now, "
@@ -17294,8 +17301,15 @@ vs.d_skip_usage = gs.d_skip_usage;
                              (double) rd->available / 1073741824.0, (double) (tier_give + pool_give) / 1073741824.0,
                              (double) tier_give / 1073741824.0, (double) pool_give / 1073741824.0,
                              (double) backed / 1073741824.0, (double) reserve / 1073741824.0,
-                             (double) per_cell_h / 1024.0, (double) reserved / (double) o.max_context / 1024.0,
-                             (double) kv_host_one_conv / (double) o.max_context / 1024.0);
+                              (double) per_cell_h / 1024.0, (double) reserved / (double) o.max_context / 1024.0,
+                              (double) kv_host_one_conv / (double) o.max_context / 1024.0);
+                // host-guarantee-l1-l2 L2: when the cap - not the RAM - is what bound the figure, say so (the line
+                // above counts the RAM's room; without this the operator reads a cap they never set out of nowhere)
+                if (cap_cells_h > 0 && (uint64_t) host_guaranteed == cap_cells_h && host_guaranteed < o.max_context)
+                    std::fprintf(stderr, "saguaro generate: host RAM: the SAGUARO_KV_HOST_MIB cap of %.0f MiB binds the "
+                                         "guarantee at %lld cells (the RAM above would hold more): raise the cap or "
+                                         "lower --max-context\n",
+                                 (double) cap_bytes_h / 1048576.0, (long long) host_guaranteed);
                 if (host_guaranteed < o.max_context)
                     std::fprintf(stderr, "saguaro generate: WARNING: host RAM: the configured --max-context %lld cannot be "
                                          "held in this machine's RAM beside the engine (the guaranteed context is %lld "
