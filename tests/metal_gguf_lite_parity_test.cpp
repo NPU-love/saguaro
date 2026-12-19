@@ -23,7 +23,11 @@
 
 #include "ref_quant.h"
 
+#include "engine/model_file.hpp"
+
 #include "saguaro/artifact/gguf_source.hpp"
+
+#include <unistd.h>   // getpagesize: the page-rounded map_bytes check
 
 #include <chrono>
 #include <cmath>
@@ -42,6 +46,8 @@ using saguaro::artifact::GgufSource;
 using saguaro::artifact::MetaValue;
 using saguaro::artifact::ShardMapping;
 using saguaro::artifact::TensorRef;
+using strata::metal_engine::ModelFile;
+using strata::metal_engine::ModelTensor;
 
 namespace {
 
@@ -313,6 +319,43 @@ int main() {
         check(sm.file_bytes == w.size && sm.bytes == w.size, "GgufSource shard file_bytes / bytes are the file size");
         check(sm.data_start == w.data_start, "GgufSource data_start is the header's end");
         check(old.map != nullptr, "gguf_lite mapped the file");
+
+        // ---- the engine's container (ModelFile, fed by GgufSource) gives the old parser's view: this is the
+        // load boundary the Metal engine moves onto, so it is pinned here against the frozen gguf_lite too
+        {
+            ModelFile mf;
+            std::string mf_err;
+            check(mf.open((dir.path / "parity.gguf").string(), mf_err), "ModelFile opens the fixture");
+            check(mf.path == (dir.path / "parity.gguf").string(), "ModelFile path");
+            check(mf.tensors.size() == old.tensors.size(), "ModelFile lists the same tensor count");
+            for (const auto& [name, ot] : old.tensors) {
+                const auto it = mf.tensors.find(name);
+                check(it != mf.tensors.end(), "ModelFile lists " + name);
+                if (it == mf.tensors.end()) continue;
+                const ModelTensor& mt = it->second;
+                check(mt.shape == ot.shape, "ModelFile " + name + ": shape");
+                check(mt.type == ot.type, "ModelFile " + name + ": type");
+                check(mt.bytes == ot.bytes, "ModelFile " + name + ": bytes");
+                check(mt.offset == ot.offset, "ModelFile " + name + ": file-relative offset");
+                const ModelTensor* f = mf.find(name);
+                check(f != nullptr && f == &it->second, "ModelFile find(" + name + ")");
+            }
+            check(mf.meta_str == old.meta_str, "ModelFile meta_str == gguf_lite's");
+            check(mf.meta_num == old.meta_num, "ModelFile meta_num == gguf_lite's");
+            check(mf.file_bytes == w.size, "ModelFile file_bytes");
+            const size_t page = (size_t) getpagesize();
+            check(mf.map_bytes == (w.size + page - 1) / page * page, "ModelFile map_bytes is page-rounded");
+            check(mf.map != nullptr, "ModelFile mapped the file");
+            // the payload the engine would read through the mapping, at the tensor's file offset
+            for (const FTensor& t : ts) {
+                const ModelTensor* mt = mf.find(t.name);
+                if (mt == nullptr) continue;
+                const std::vector<uint8_t> want = expected_bytes(t);
+                std::vector<uint8_t> got(want.size());
+                std::memcpy(got.data(), (const uint8_t*) mf.map + mt->offset, (size_t) want.size());
+                check(got == want, "ModelFile maps " + t.name + " at the right file offset");
+            }
+        }
 
         if (g_fail != 0) {
             std::fprintf(stderr, "metal gguf_lite parity: %d of %d checks FAILED\n", g_fail, g_checks);
