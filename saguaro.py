@@ -4478,7 +4478,26 @@ def plan_shortfall_text(verdict: dict) -> str:
             parts.append(f"{word} {value}")
     if verdict.get("largest"):
         parts.append(f"largest term: {verdict['largest']}")
+    gib = 1 << 30
+    if not parts and verdict.get("shortfall_bytes") is not None:     # (the engine's --plan --json format)
+        parts.append(f"short {verdict['shortfall_bytes'] / gib:.2f} GiB")
+        if verdict.get("largest_term"):
+            parts.append(f"largest term: {verdict['largest_term']}")
+        conf, guar = verdict.get("configured") or {}, verdict.get("guaranteed") or {}
+        if conf and guar:
+            parts.append(f"configured {conf.get('g')} x {conf.get('context')}, guaranteed {guar.get('g')} x "
+                         f"{guar.get('context')}")
     return ", ".join(parts) or "the planner's verdict is invalid"
+
+
+def plan_only_overallocated(verdict: dict) -> bool:
+    """True when an invalid verdict is over-allocation only (D-041): the planner flags it overallocated and
+    every card holds what it must (devices all ok) - what is short is the context's full depth in host RAM,
+    which loads with a warning.  Anything else invalid (a card that cannot hold its weights) still stops."""
+    if not verdict.get("overallocated"):
+        return False
+    devices = verdict.get("devices") or []
+    return all(d.get("ok", False) for d in devices)
 
 
 def _plan_json(text: str) -> dict | None:
@@ -5108,6 +5127,13 @@ def do_update(a) -> int:
         verdict, why = plan_verdict(exe, p)
         if verdict is None:
             say(f"  {p.name}: the engine cannot answer the plan check ({why}) - the update goes on as before")
+        elif not verdict.get("valid") and plan_only_overallocated(verdict):
+            # (D-041 / p3-force UPDATE 1: an over-allocated config - every card fits, only the context's full depth
+            #  is short of host RAM - loads with the warning, the red bar and the banner; it is never refused, so
+            #  the update does not stop on it either, attended or not)
+            warn(f"{p.name}: the new release's planner says the config is over-allocated "
+                 f"({plan_shortfall_text(verdict)}) - kept as it is: it loads, the load line, /health and the "
+                 f"Monitor page flag the over-allocated part (D-041); the update goes on")
         elif not verdict.get("valid"):
             why_stopped = unattended_start(a)               # (D-033: --yes, a systemd unit, no tty - nobody to
             action = "cancel" if why_stopped else offer_invalid_plan(p, verdict)   #  ask: stop before switching)

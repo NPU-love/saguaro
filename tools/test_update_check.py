@@ -273,6 +273,33 @@ class UpdatePlanCheck(unittest.TestCase):
         self.assertEqual(note["why"], "--yes")
         self.assertEqual(note["config"], str(inst.configs["glm"]))
 
+    def test_an_over_allocated_config_unattended_goes_on_with_a_warning(self):
+        """(D-041: over-allocation is reported, never refused - an invalid verdict that is over-allocation only
+        (every card ok, the context's full depth short of host RAM; mangonel's 16 x 1M, 12-19) does not stop an
+        unattended update: it warns with the numbers and goes on; no block note.)"""
+        inst = FakeInstall(self.tmp / "prod")
+        inst.invalid()
+        inst.verdict = {"valid": False, "overallocated": True, "shortfall_bytes": 100216714035,
+                        "largest_term": "pinned total", "devices": [{"id": 0, "ok": True}, {"id": 1, "ok": True}],
+                        "configured": {"g": 16, "context": 1048576}, "guaranteed": {"g": 16, "context": 742351}}
+        built = []
+        rc, says, oks, warns, asks = inst.run_update(built, unattended_attended=False, yes=True)
+        self.assertEqual((rc, asks), (0, []))
+        self.assertIsNone(inst.note())
+        self.assertEqual(head_sha(inst.root) != inst.before, True)
+        self.assertTrue(any("over-allocated" in w and "93.33 GiB" in w and "guaranteed 16 x 742351" in w
+                            for w in warns), warns)
+
+    def test_an_invalid_config_a_card_cannot_hold_still_stops_unattended(self):
+        """(over-allocation only goes on; a card that cannot hold its share is still invalid and stops.)"""
+        inst = FakeInstall(self.tmp / "prod")
+        inst.invalid()
+        inst.verdict = {"valid": False, "overallocated": True, "shortfall_bytes": 1 << 30,
+                        "devices": [{"id": 0, "ok": False}]}
+        rc, says, oks, warns, asks = inst.run_update([], unattended_attended=False, yes=True)
+        self.assertEqual(rc, 1)
+        self.assertIsNotNone(inst.note())
+
     def test_the_terminal_choice_1_writes_the_suggested_context_with_a_backup_first(self):
         """(the offer's (1): the suggested valid context is written to the config (the planner's own suggestion -
         not a silent shrink: it was shown and chosen), and the config from before is kept beside it.)"""
