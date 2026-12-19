@@ -73,11 +73,11 @@ __global__ void gdp_beta_gate_kernel(float* beta, int64_t n) {
 }
 
 __global__ void gdp_decay_prep_kernel(float* gg, const float* raw, const float* dt_bias, const float* a_log,
-                                      int64_t n, int64_t h, float floor, int has_floor) {
+                                      int64_t n, int64_t h, float lo, int has_floor) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     float g = gdp_softplus_f(raw[i] + dt_bias[i % h]) * a_log[i % h];
-    if (has_floor) g = fminf(fmaxf(g, floor), 0.0f);
+    if (has_floor) g = fminf(fmaxf(g, lo), 0.0f);
     gg[i] = g;
 }
 
@@ -167,12 +167,12 @@ void gdp_beta_gate(float* beta, int64_t n, void* stream) {
 }
 
 void gdp_decay_prep(float* gg, const float* raw, const float* dt_bias, const float* a_log, int64_t rows,
-                    int64_t h, double floor, bool has_floor, void* stream) {
+                    int64_t h, double lo, bool has_floor, void* stream) {
     if (rows <= 0 || h <= 0) return;
     const int64_t n = rows * h;
     const int blocks = (int) ((n + 255) / 256);
     gdp_decay_prep_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>(
-        gg, raw, dt_bias, a_log, n, h, (float) floor, has_floor ? 1 : 0);
+        gg, raw, dt_bias, a_log, n, h, (float) lo, has_floor ? 1 : 0);
     check("gdp_decay_prep");
     sync("gdp_decay_prep", stream);
 }

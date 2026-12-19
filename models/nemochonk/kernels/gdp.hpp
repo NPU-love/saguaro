@@ -65,9 +65,9 @@ void gdp_beta_gate(float* beta, int64_t n, void* stream);
 ///   gg    (rows, h)  gdp_step's `decay` input (it forms exp(gg) itself)
 ///
 /// has_floor false applies no clip (the tiny model and Nano ship no decay lower bound); with it, the
-/// value is clipped to [floor, 0] (ref.py clips only when the bound is present and negative).
+/// value is clipped to [lo, 0] (ref.py clips only when the bound is present and negative).
 void gdp_decay_prep(float* gg, const float* raw, const float* dt_bias, const float* a_log, int64_t rows,
-                    int64_t h, double floor, bool has_floor, void* stream);
+                    int64_t h, double lo, bool has_floor, void* stream);
 
 /// One GDP token step for `rows` conversations at once: decay once, then r sequential rank-1 delta
 /// updates (beta a fraction per step), then the q readout.  State in place.

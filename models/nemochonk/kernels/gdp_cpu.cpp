@@ -46,13 +46,13 @@ void gdp_beta_gate(float* beta, int64_t n, void* stream) {
 }
 
 void gdp_decay_prep(float* gg, const float* raw, const float* dt_bias, const float* a_log, int64_t rows,
-                    int64_t h, double floor, bool has_floor, void* stream) {
+                    int64_t h, double lo, bool has_floor, void* stream) {
     (void) stream;
     if (rows <= 0 || h <= 0) return;
     for (int64_t r = 0; r < rows; ++r)
         for (int64_t hh = 0; hh < h; ++hh) {
             float g = gdp_softplus_f(raw[r * h + hh] + dt_bias[hh]) * a_log[hh];
-            if (has_floor) g = fminf(fmaxf(g, (float) floor), 0.0f);
+            if (has_floor) g = fminf(fmaxf(g, (float) lo), 0.0f);
             gg[r * h + hh] = g;
         }
 }
