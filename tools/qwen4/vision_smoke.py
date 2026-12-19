@@ -166,6 +166,14 @@ ASK_ADD = "Add 8 to that number. Answer with the number only."
 READS = re.compile(r"prompt (\d+) tokens = (\d+) reused \+ (\d+) read")
 # (a picture read straight into its slot, 1.3.7 on: "slot N admitted ...: P prompt tokens (R reused)")
 SLOT_READS = re.compile(r"slot \d+ admitted [^:]*: (\d+) prompt tokens \((\d+) reused\)")
+# planner-metal-lines item 3 - 1.4's own reuse line (p5-conv-identity, generate.cpp's conv_place): every request
+# runs in a slot and the engine says at intake what its state serves -
+#   "saguaro conv: slot N takes the request: <mode> (hint H), R of P prompt tokens served by the slot's state,
+#    tier <tier>"
+# (R of P: the tokens served first, the prompt's total second; <mode> new/continue/branch, <tier> slot/none).
+# The old lines above stay parsed: an older engine's log still carries them.
+CONV_READS = re.compile(r"slot \d+ takes the request: \S+ \(hint -?\d+\), (\d+) of (\d+) prompt tokens "
+                        r"served by the slot's state")
 
 
 def pic_conv(img: bytes, first: str | None = None) -> list:
@@ -177,12 +185,17 @@ def pic_conv(img: bytes, first: str | None = None) -> list:
 
 def reads_after(log: pathlib.Path, anchor: str, start: int = 0, wait_s: float = 15.0) -> tuple:
     """The engine's (prompt, reused, read) of each request after `anchor` (from `start`) in its log, and where the
-    text ends; waits for one at least (the engine writes its line after the answer went out)."""
+    text ends; waits for one at least (the engine writes its line after the answer went out).  The line's shape
+    depends on the engine's age - 1.4's conv line first, then the two older shapes (planner-metal-lines item 3:
+    the disk step's reuse read printed "?" on 1.4 because only the older shapes were parsed)."""
     end = time.time() + wait_s
     while True:
         text = log_since(log, 0)
         at = text.find(anchor, start) if anchor else start
         got = [tuple(map(int, m)) for m in READS.findall(text[at:])] if at >= 0 else []
+        if not got and at >= 0:
+            # 1.4's conv line: "R of P prompt tokens served by the slot's state" (served first, total second)
+            got = [(int(p), int(r), int(p) - int(r)) for r, p in CONV_READS.findall(text[at:])]
         if not got and at >= 0:
             got = [(int(p), int(r), int(p) - int(r)) for p, r in SLOT_READS.findall(text[at:])]
         if got or time.time() > end:
