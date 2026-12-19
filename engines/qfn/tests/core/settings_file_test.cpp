@@ -79,7 +79,8 @@ int main() {
     // never known
     for (const char* k : {"memory_mode", "oom_priority", "ram_cap_mib", "vram_cap_mib",
                           "full_context_conversations", "ignore_machine_profile", "turbo",
-                          "host", "port", "sampling", "vision", "max_context"})
+                          "host", "port", "sampling", "vision", "max_context",
+                          "no_peer"})
         CHECK(settings_key_known(k));
     CHECK(!settings_key_known("force_config"));
     CHECK(!settings_key_known("force"));

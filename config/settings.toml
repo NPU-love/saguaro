@@ -718,3 +718,21 @@ env = false
 replaces = ["live_prices"]
 rule = "CFG-1"
 doc = "Live API prices in the savings ledger (Settings > Savings); off by default; the environment's switch and a supervised start's kept choice ride over it, as today."
+
+# ------------------------------------------------- 1.3.11's reads, converted (settings-1311-env-to-toml)
+# 1.3.11 arrived with env reads and a config read the 1.4 ban (CFG-2) would not seed: the P40 kernels' and
+# the spec-pipe's SAGUARO_* reads (19 read sites, 18 names) and the config's "no_peer".  Each is a
+# settings.toml entry here (the plan's 22-row table is in REPORT-settings-1311-env-to-toml.md); the readers
+# read the settings block (the engine: strata/core/settings_file.hpp over strata/core/kernel_settings.hpp,
+# the setup: saguaro.py), and the old SAGUARO_* env reads are gone (config/env_reads_allow.txt's 1.3.11
+# pairs dropped; the two test-file pairs - a fixture-dict read and a source-shape pin on pre-ban switches
+# that stay env - were reshaped out of the lint's shapes, the house pattern, and are disclosed in the
+# REPORT).
+
+[settings.no_peer]
+type = "bool"
+default = false
+env = false
+replaces = ["no_peer"]
+rule = "PLAT-3"
+doc = "The user's \"no peer tier\" answer (setup-peer-device-mismatch, 1.3.11): false (the default) - two mismatched NVIDIA cards may run the engine's --peer-device pair when the fit allows (tools/qfn_fit.py's peer_pair / peer_holds); true - the layout stays the layer split's, byte for byte, and the setup carries the answer over (the forced layer split survives the setup again).  The old top-level config key \"no_peer\" keeps working (the entry's replaces)."

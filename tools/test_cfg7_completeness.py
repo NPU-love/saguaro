@@ -397,7 +397,7 @@ KEY_PINS = {
         "lib_dirs": X(DESC),
         "log": X(DESC),
         "model_name": X(IDENTITY),
-        "no_peer": X(DESC),               # (1.3.11 setup-peer-device-mismatch: the setup's record - follow-up: a settings.toml entry)
+        "no_peer": K("no_peer"),             # (1.3.11 setup-peer-device-mismatch: the setup's record - a settings.toml entry since settings-1311-env-to-toml)
         "open_browser": K("open_browser"),
         "parallel": K("parallel"),
         "port": K("port"),

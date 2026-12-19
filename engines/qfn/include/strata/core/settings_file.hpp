@@ -68,6 +68,10 @@ inline constexpr const char* kSettingsKeys[] = {
     "model_management", "load_by_name", "pin_model", "fit_max_tokens", "loop_guard", "priority",
     "priority_idle_s", "rank_ceiling", "turn_log", "sampling", "reasoning_effort", "thinking_budget",
     "aliases", "live_prices",
+    // settings-1311-env-to-toml: 1.3.11's reads, converted - the kernel switches' names and the setup's
+    // no_peer (config/settings.toml's converted section; the kernel readers take the switches from
+    // strata/core/kernel_settings.hpp's store, which generate.cpp publishes from the loaded settings)
+    "no_peer",
 };
 
 inline bool settings_key_known(const std::string& key) {
@@ -199,6 +203,14 @@ inline bool load_settings_file(const std::string& path, Settings& out, std::stri
             // schema's and the server's validation's, the engine's shallow check stops a wrong shape.
             if (value.t != strata_fmt::JVal::OBJ) {
                 error = "settings.turbo: expected a table";
+                return false;
+            }
+        } else if (key == "no_peer") {
+            // settings-1311-env-to-toml: the setup's key (saguaro.py's peer-tier decision reads it);
+            // recognised here so a config naming it never stops the engine (CFG-1), the shape checked,
+            // the value left to its consumer.
+            if (value.t != strata_fmt::JVal::BOOL) {
+                error = "settings.no_peer: expected a bool";
                 return false;
             }
         }
