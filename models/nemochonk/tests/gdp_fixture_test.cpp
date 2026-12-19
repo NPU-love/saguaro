@@ -88,11 +88,11 @@ static void layout(const std::string& lay) {
     const GdpShapes sh{d, h, v, r, conv};
     const int64_t C = gdp_channels(sh);
     const double eps = m.f("nemochonk.attention.layer_norm_rms_epsilon");
-    double floor = 0.0;
+    double lo = 0.0;
     bool has_floor = false;
     try {
-        floor = m.f("nemochonk.ssm.decay_min");   // f() throws when the key is absent
-        has_floor = floor < 0.0;                  // ref.py clips only when the bound is negative
+        lo = m.f("nemochonk.ssm.decay_min");   // f() throws when the key is absent
+        has_floor = lo < 0.0;                  // ref.py clips only when the bound is negative
     } catch (const std::exception&) {
     }
     CHECK(h == 2 && d == 128 && v == 64 && conv == 4 && C == 1408,
@@ -151,7 +151,7 @@ static void layout(const std::string& lay) {
             std::vector<float> raw = mm(m, "blk." + std::to_string(il) + ".ssm_alpha.weight", x, T);
             const std::vector<float> bias = m.f32("blk." + std::to_string(il) + ".ssm_dt.bias");
             const std::vector<float> alog = m.f32("blk." + std::to_string(il) + ".ssm_a.weight");
-            gdp_decay_prep(gg.data(), raw.data(), bias.data(), alog.data(), T, h, floor, has_floor,
+            gdp_decay_prep(gg.data(), raw.data(), bias.data(), alog.data(), T, h, lo, has_floor,
                            nullptr);
             seam(gg, g.at("ref.gdp_g" + s), 1e-5, ("gdp_g" + s).c_str(), w_qk);
         }
