@@ -23,7 +23,11 @@ third_party/llama.cpp, and a source skipped for want of one is named, not hidden
 with the real ggml.  No compiler on the box: SKIP and exit 0 (the gate runs this as a pre-check and must not refuse
 a host over a missing toolchain).  CPU only: nothing is run, nothing touches a GPU.
 
-Objects land under scratch/check-non-linux/.  Exit code 0 clean (or SKIP), 1 a mismatch or a stub that broke.
+Every run takes its own work folder - a fresh tempfile.mkdtemp under the tree's scratch/ - holding its objects and
+its stub-header copy, removed when the run ends: two gates started at once from the same tree (12-18: mangonel and
+paul, beta.5) never share a file, where they used to overwrite each other's .o under scratch/check-non-linux and the
+gate refused to deploy on an nm failure the other run had caused.  Exit code 0 clean (or SKIP), 1 a mismatch or a
+stub that broke.
 """
 from __future__ import annotations
 
@@ -35,6 +39,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # the mangled-name prefix of everything in the strata:: namespaces (a nested name's first component, 6strata);
@@ -122,14 +127,15 @@ def compiler() -> str | None:
     return None
 
 
-def stub_include_dir(repo: Path) -> Path:
-    """metal_compat's stub headers, copied under scratch/check-non-linux (the check writes nothing into the
-    tree's own folders).  On x86 the two intrinsics stubs are left out of the copy: metal_compat/immintrin.h and
-    cpuid.h hold the arm64 spellings (a Mac is arm64, where the real immintrin.h does not exist), and this box's
-    assembler refuses them - the compiler's real x86 headers are the ones both worlds want here.  On arm64 Linux
-    they are the only ones that exist and their asm assembles, so the copy is whole."""
+def stub_include_dir(repo: Path, work: Path) -> Path:
+    """metal_compat's stub headers, copied into this run's work folder (the check writes nothing into the
+    tree's own folders, and nothing a parallel run shares).  On x86 the two intrinsics stubs are left out of the
+    copy: metal_compat/immintrin.h and cpuid.h hold the arm64 spellings (a Mac is arm64, where the real
+    immintrin.h does not exist), and this box's assembler refuses them - the compiler's real x86 headers are the
+    ones both worlds want here.  On arm64 Linux they are the only ones that exist and their asm assembles, so the
+    copy is whole."""
     src = repo / "engines/qfn/metal/include/metal_compat"
-    dst = repo / "scratch/check-non-linux/stubs"
+    dst = work / "stubs"
     if dst.exists():
         shutil.rmtree(dst)
     machine = platform.machine().lower()
@@ -202,19 +208,24 @@ def main(argv=None) -> int:
         return 0
     ggml = ggml_dir(repo, a.ggml_dir)
     srcs = host_sources(repo)
-    out_dir = repo / "scratch" / "check-non-linux"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stubs = stub_include_dir(repo)
-    jobs = [(p, str(out_dir), {"cc": cc, "stubs": stubs}, ggml) for p in srcs]
-    results = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) // 2)) as ex:
-        for r in ex.map(check_one, jobs):
-            results.append(r)
-            path, status, detail = r
-            if status != "ok":
-                print(f"{status.upper()} {path.relative_to(repo)}" + (f": {detail}" if detail else ""))
-    failed = [r for r in results if r[1] == "fail"]
-    skipped = [r for r in results if r[1] == "skip"]
+    scratch = repo / "scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="check-non-linux-", dir=scratch))
+    failed, skipped = [], []
+    try:
+        stubs = stub_include_dir(repo, work)
+        jobs = [(p, str(work), {"cc": cc, "stubs": stubs}, ggml) for p in srcs]
+        results = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) // 2)) as ex:
+            for r in ex.map(check_one, jobs):
+                results.append(r)
+                path, status, detail = r
+                if status != "ok":
+                    print(f"{status.upper()} {path.relative_to(repo)}" + (f": {detail}" if detail else ""))
+        failed = [r for r in results if r[1] == "fail"]
+        skipped = [r for r in results if r[1] == "skip"]
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     print(f"check_non_linux: {len(results) - len(skipped) - len(failed)} of {len(results)} source(s) checked "
           f"(the Linux and non-Linux worlds compile and define the same strata:: symbols)"
           + (f", {len(skipped)} skipped" if skipped else "")
