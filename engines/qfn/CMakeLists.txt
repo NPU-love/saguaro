@@ -1368,7 +1368,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   # (saguaro/conv/claims.hpp; the same crossing the table's runtime libraries make above) - runtime/mem/include
   # is directory-scoped at the top of this file (line 41)
   target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/conv/include")
-  target_link_libraries(strata PRIVATE strata_platform strata_engine strata_prefill strata_spec strata_turbo strata_sched ${_strata_gpu_runtime_target})
+  target_link_libraries(strata PRIVATE strata_obs strata_platform strata_engine strata_prefill strata_spec strata_turbo strata_sched ${_strata_gpu_runtime_target})
   if(WIN32 AND SAGUARO_ENABLE_HIP)
     # 0.2.1.2: the ROCm math libraries live in <package>\rocm\bin, which is on PATH only when the launcher starts the engine; load them on first
     # use (main() adds that folder to the DLL search first) so `strata.exe --version` works from the package folder.  amdhip64_7.dll and the
@@ -2204,6 +2204,17 @@ target_include_directories(strata_platform PUBLIC include)
 if(DEFINED _strata_gpu_runtime_target)
   target_link_libraries(strata_platform PRIVATE ${_strata_gpu_runtime_target})
 endif()
+# P4 item 1's ninth unit (PLAN-p4-unit-9; the map's R08 + R21's obs half): the batch stall detector + the stall
+# report + the adaptive-tier readers moved out of generate.cpp's anonymous namespace
+# (include/strata/obs/batch_stall.hpp).  CPU only: no model, no GPU - the clock reads, the env reads and the stdio
+# are the whole of it (the map's "host-only", "GPU owed: none").  stall_report reaches strata::platform
+# (stage_text / mem_sample / disk_wait_threads, host_telemetry.cpp) and strata::core::progress (inline), so this is
+# a static archive the CPU build compiles but never links into an executable - only the GPU-gated strata target
+# links it, ahead of strata_platform so those symbols resolve there.  No GPU runtime link: batch_stall.cpp carries
+# no SAGUARO_USE_HIP guard (only stall_report's _WIN32 MiniDump arm).  SwapHome stays in generate.cpp - a
+# cudaStream_t device type the map's R08 "obs/ + exec/" scopes to exec/, consumed only by resident_stage_swaps.
+add_library(strata_obs STATIC src/obs/batch_stall.cpp)
+target_include_directories(strata_obs PUBLIC include)
 if(SAGUARO_BUILD_TESTS)
   add_executable(arch_defaults_test src/core/arch_defaults_test.cpp src/core/arch_defaults.cpp)
   target_include_directories(arch_defaults_test PRIVATE include)
