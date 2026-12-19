@@ -390,7 +390,6 @@ engines/qfn/src/kernels/cuda/native_mmvq.cu	SAGUARO_SM75_Q8ROWS1
 engines/qfn/src/kernels/cuda/native_mmvq.cu	SAGUARO_TSUM
 engines/qfn/src/kernels/cuda/native_rope.cu	SAGUARO_NORM_ROPE
 engines/qfn/src/kernels/cuda/native_rope.cu	SAGUARO_NO_NORM_ROPE
-engines/qfn/src/kernels/cuda/native_rope.cu	SAGUARO_ROPE_TABLE
 engines/qfn/src/kernels/cuda/native_router.cu	SAGUARO_ROUTER_P40
 engines/qfn/src/kernels/cuda/native_router.cu	SAGUARO_ROUTER_P40_DRY
 engines/qfn/src/kernels/cuda/q8_sm60.cuh	SAGUARO_Q8_SM60_BPS
@@ -469,6 +468,7 @@ engines/qfn/src/kernels/mmvq_multi_parity.cpp	SAGUARO_MMVQ_WAVE
 engines/qfn/src/kernels/native_expert_parity.cpp	SAGUARO_IQ_MT_MIN
 engines/qfn/src/kernels/native_expert_parity.cpp	SAGUARO_PARITY_X
 engines/qfn/src/kernels/native_expert_parity.cpp	SAGUARO_PARITY_X_ROW
+engines/qfn/src/kernels/native_rope_host.cpp	SAGUARO_ROPE_TABLE
 engines/qfn/src/kernels/pdl_parity.cpp	SAGUARO_DF_PDL
 engines/qfn/src/kernels/ple_parity.cpp	SAGUARO_PLE_GGUF
 engines/qfn/src/kernels/qsa_rows_bench.cpp	SAGUARO_QSA_ROWS
@@ -2265,6 +2265,7 @@ tools/maya_bench.py	SAGUARO_BENCH_ANYWAY
 tools/maya_bench.py	SAGUARO_BENCH_LOCK_OK
 tools/maya_bench.py	SAGUARO_GPU_LOCKS
 tools/maya_bench.py	SAGUARO_HOT_FLAG
+tools/p3_exit.py	SAGUARO_CLOCK_CMD
 tools/qwen4/test_restore_check.py	SAGUARO_NO_LARGEPAGES
 tools/qwen4_dayone.py	SAGUARO_MODELS_DIR
 tools/saguaro_top/fetch.py	SAGUARO_API_KEY

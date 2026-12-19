@@ -60,6 +60,10 @@ def knobs(**kw) -> argparse.Namespace:
 FULL = dict(g3_baseline="v1.3.10", mac_scenario="/tmp/p3-scenarios.sh")
 
 
+# `llm-gpu-clocks status`'s real answer: per-card CSV, every card at the T4's 1590 MHz pin (tools/gate/run.py's
+# clocks_state reads it since gate-run-preflight; a "locked" word alone is unknown)
+LOCKED_CSV = "0, 1590 MHz, 42.51 W, 44.50\n1, 1590 MHz, 40.10 W, 43.80\n2, 1590 MHz, 41.02 W, 44.10\n3, 1590 MHz, 39.77 W, 43.50\n"
+
 class CheckTable(unittest.TestCase):
     def test_every_host_gets_the_p3_exit_checks(self):
         want = ["gs", "gm", "g1", "g3", "g3-metrics", "g4", "g4-saves", "g4-smoke", "step-overhead"]
@@ -178,7 +182,7 @@ class CardProtocol(unittest.TestCase):
 
 class TimingGuard(unittest.TestCase):
     def facts(self, **kw):
-        d = {"status": "", "clocks": (0, "clocks: locked"), "gpu1_used_mib": 0}
+        d = {"status": "", "clocks": (0, LOCKED_CSV), "gpu1_used_mib": 0}
         d.update(kw)
         return d
 
@@ -186,7 +190,7 @@ class TimingGuard(unittest.TestCase):
         for host in P.HOSTS:
             refusals = P.timing_guard(host, self.facts(
                 status="CLAIM release-gate: v1.4.0-rc1 2026-12-17\n",
-                clocks=(0, "clocks: locked"), gpu1_used_mib=0))
+                clocks=(0, LOCKED_CSV), gpu1_used_mib=0))
             self.assertTrue(any("another run" in r for r in refusals), host)
 
     def test_this_runs_claim_and_an_empty_log_pass(self):
@@ -201,7 +205,7 @@ class TimingGuard(unittest.TestCase):
             self.assertTrue(any("unreadable" in x for x in r), (clocks, r))
 
     def test_mangonel_locked_clocks_pass(self):
-        self.assertEqual(P.timing_guard("mangonel", self.facts(clocks=(0, "GPU 0: locked, GPU 1: locked"))), [])
+        self.assertEqual(P.timing_guard("mangonel", self.facts(clocks=(0, LOCKED_CSV))), [])
 
     def test_the_clock_clause_does_not_apply_on_mortar_or_pauls_single_card(self):
         # mortar is AMD (measured unlocked, noted per row - PERF-6's own exception); Paul's box is single-card
@@ -226,14 +230,14 @@ class TimingGuard(unittest.TestCase):
             if script.startswith("cat " + RG.STATUS_FILE):
                 return 0, "CLAIM x: y\n"
             if script.startswith("sudo -n llm-gpu-clocks status"):
-                return 0, "clocks: locked"
+                return 0, LOCKED_CSV
             if script.startswith("nvidia-smi --query-gpu=memory.used"):
                 return 0, "1234\n"
             return 1, ""
 
         facts = P.collect_facts("mangonel", ssh, knobs())
         self.assertEqual(facts["status"], "CLAIM x: y\n")
-        self.assertEqual(facts["clocks"], (0, "clocks: locked"))
+        self.assertEqual(facts["clocks"], (0, LOCKED_CSV))
         self.assertFalse(any("nvidia-smi" in c for c in calls))     # the GPU read is Paul's box's only
         calls.clear()
         facts = P.collect_facts("paul", ssh, knobs())
@@ -324,7 +328,7 @@ class RunHost(unittest.TestCase):
             if script.startswith("cat " + RG.STATUS_FILE):
                 return 0, ""
             if script.startswith("sudo -n llm-gpu-clocks status"):
-                return 0, "clocks: locked"
+                return 0, LOCKED_CSV
             if script.startswith("nvidia-smi --query-gpu=memory.used"):
                 return 0, "0\n"
             if "paul.hold" in script:

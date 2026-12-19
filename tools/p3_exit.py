@@ -309,7 +309,7 @@ def timing_guard(host: str, facts: dict) -> list:
     vendor = GATERUN.HOST_VENDORS.get(host)
     cards = GATERUN.HOST_CARDS.get(host)
     if vendor == "nvidia" and (cards or 0) >= 2:
-        state = GATERUN.clocks_state(*(facts.get("clocks") or (None, "")))
+        state = GATERUN.clocks_state(*(facts.get("clocks") or (None, "")), GATERUN.clock_pin(host))   # (the pin: gate-run-preflight)
         if state is not True:
             cmd = os.environ.get("SAGUARO_CLOCK_CMD") or GATERUN.CLOCK_CMD_DEFAULT
             why = "unlocked" if state is False else "unreadable"
