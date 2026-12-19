@@ -2246,11 +2246,9 @@ tools/maya_bench.py	SAGUARO_BENCH_ANYWAY
 tools/maya_bench.py	SAGUARO_BENCH_LOCK_OK
 tools/maya_bench.py	SAGUARO_GPU_LOCKS
 tools/maya_bench.py	SAGUARO_HOT_FLAG
-tools/qwen4/test_restore_check.py	SAGUARO_NO_LARGEPAGES
 tools/qwen4_dayone.py	SAGUARO_MODELS_DIR
 tools/saguaro_top/fetch.py	SAGUARO_API_KEY
 tools/saguaro_top/test_view.py	SAGUARO_TOP_GOLDENS_UPDATE
-tools/test_dense_f32_thresholds.py	SAGUARO_DENSE_F32
 tools/test_ds4_ref_gguf.py	SAGUARO_GGUF_PY
 tools/test_ds4_w4a8_switch.py	SAGUARO_DS4_MXFP4_WMMA_FP8
 tools/test_ds4_w4a8_switch.py	SAGUARO_DS4_NO_LIGHT

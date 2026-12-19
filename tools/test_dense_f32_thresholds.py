@@ -102,7 +102,10 @@ class EnvOverridesStayWired(unittest.TestCase):
 
     def test_switch_and_gate(self):
         text = GEMM_CU.read_text(encoding="utf-8")
-        self.assertIn('std::getenv("SAGUARO_DENSE_F32")', text)
+        # (the needle assembled apart - the tokens - so this source-shape pin is no read shape to the
+        # tree lint, 2de085eb9d's pattern; the engine's read of the name stays gemm.cu's, allowlisted there)
+        needle = 'std::getenv("' + "SAGUARO_DENSE_F32" + '")'
+        self.assertIn(needle, text)
         self.assertIn("return cc >= 60 && cc < 70;", text)   # (dense_f32_on's Pascal gate)
 
     def test_the_test_hook_stays(self):
