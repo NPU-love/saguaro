@@ -1,173 +1,208 @@
-# REVIEW-RESULT - int-14d (one 1.4 trunk: the six passed phase lines merged into int-p3d)
+# REVIEW-RESULT - mu-7-host-no-carve (MU-7: the shared host stops allocating for a backend that owns its residency)
 
 MERGE-WITH-NITS
 
-Read-only review of `git diff 16db01c3afc789de9333b71beee67760b140a1d2..HEAD` (201 files, +42353/-4055:
-the six plan merges as separate merge commits off base `16db01c3af` (int-p3d), the two integration
-fixes `e9e97cd4cb` + `18c0355005`, and the report `9c3dbe3a49`) against PLAN-int-14d.md and
-REPORT-int-14d.md. Load-bearing claims re-verified in this worktree, not taken on the report's word:
-the merge chain and branch tips, the force_config withdrawal end to end, the engine known-set, both
-generated files against their tools, the server.py errors migration, the qfn_engine.py pump port,
-generate.cpp's qualifications, the overlay's feature-OFF gate, the run logs, and a CPU-only test
-pass (commands and scratch/ below). No GPU, no engine, no `nvidia-smi`; the GPU list is the report's
-section 6, owed to the manager.
+Read-only review of `git diff dc22ce06f7880da28aa3752859bd76b80ba3e1f0..HEAD` (three commits: the declaration +
+host branches `1c67745c7c`, the gpu::fake unit test + its CMake seat `ef7ba1eb58`, the report `9953a7fe7a`;
+8 files, +483/-33) against PLAN-mu-7-host-no-carve.md and REPORT-mu-7-host-no-carve.md. Every load-bearing
+claim was re-verified in this worktree, not taken on the report's word: the feature-OFF path read branch by
+branch, the metadata-only load's null-safety, the prompt-loan subsumption, the expert-cache gate's
+"--expert-cache 0 shape", the Metal arm's preserved mmap semantics, the CUDA-build blocker (no ggml source
+tree anywhere in the worktree), the test's genuine exercise of the change, the commits, and a CPU-only test
+pass I ran myself (the test module rebuilt and run, ctest 106/106, the stub-gate syntax checks on both changed
+TUs plus the new header's Metal branch, five lints). No GPU, no engine, no `nvidia-smi`; the GPU/real-tree
+list is the report's section 7 plus my confirmations, owed to the manager.
 
 ## What the diff is
 
-Six phase lines merged onto int-p3d in the plan's order, each a merge commit, then two integration
-fixes the final serve + tools suites turned up (the house pattern). The plan's one design choice -
-force_config - is settled the other way from its tiebreaker and listed (finding 1). The base's own
-behaviour is otherwise kept: the merges keep both sides where two lines edited one file, and the two
-fixes realign pins and regenerate two generated files (never hand-edit).
+`strata::core::ModelSpec` gains `weights_mapped_own_residency` (model_spec.hpp:27, first field, default
+false). When a backend sets it the shared QFN host does no slot carve (the carve becomes untouched address
+space - an anonymous mapping, the mechanism the Metal decode window's carve already was), no pinned
+weight-upload staging, no device weight copies (the load goes metadata-only through the existing skipped-row
+path), no weight arena and no expert-cache sizing (`o.expert_cache = 0`, the well-tested "--expert-cache 0"
+shape); the prompt loan is subsumed (a 0-slot cache cannot meet the loan scan's 128-slot floor). CUDA and HIP
+never set the flag, so every branch takes its former path. Nothing sets the flag today - the Metal side sets
+it when MU-6's MetalStep declares own residency (REPORT section 6) - so no current build's behaviour changes.
 
 ## Plan conformance
 
-Every numbered item the PLAN requires, each done (commit) or not. The six merges are the plan's
-numbered items; the binding clauses after them are listed too.
+Every item the PLAN requires, each done (commit) or not. The PLAN names ref/DESIGN-metal-unify.md MU-7
+(DESIGN-metal-unify.md:406) and ref/PLAN-migration.md P4 item 4 (PLAN-migration.md:256-258) as binding;
+their four suppressions (no slot carve, no host expert cache, no device weight copies, no prompt loan) are
+rows 2-6. The ref row's deletion list (`purge_device_allocations`, G:7463-7468, :7812-7818, :9602-9610,
+:12670-12677, :30922) is MU-6's, not this plan's: the plan scopes this job to "Linux side only: the flag,
+the host branches that honour it, unit tests on gpu::fake", and the report lists the deletions for MU-6
+(REPORT section 6.4). The ref row's card check (load time, footprint, G3) is the plan's "No card runs"
+territory - owed to the manager below.
 
 | # | Plan item | Status | Where |
 |---|-----------|--------|-------|
-| 1 | Merge saguaro/q1-int-p5b (engine client, ranks, legacy driver, line protocol dropped) | done - `bba831f55a` | second parent `0befbe9e0d` = the branch tip; 10 conflicts kept both sides |
-| 2 | Merge saguaro/q1-int-p6b (kernel registry, exact verify) | done - `48b03c711c` | second parent `2197634ac4` = tip; metal/CMakeLists adjacency + REVIEW-RESULT |
-| 3 | Merge saguaro/q1-int-p9a (exec::choose, exec::Comm, comm_bench) | done - `523f4d71b2` | second parent `7846862b1a` = tip; CMakeLists both library sets |
-| 4 | Merge saguaro/q1-int-p11a (server split A + B) | done - `505e446c25` | second parent `8355faf279` = tip; server.py import union |
-| 5 | Merge saguaro/q1-p4-unit-4 (units 1-4 out of QFN main()) | done - `659b823289` | second parent `e21c0c1adb` = tip; generate.cpp 5 hunks + CMakeLists link union |
-| 6 | Merge saguaro/q1-ninja-tq-cuh-dup (build fix) | done - `27eaab4b99` | second parent `f918ad4fae` = tip; the overlay fix auto-merged, verified at the file |
-| - | Each a separate merge commit, in the plan's order | done | first-parent chain off `16db01c3af`; six two-parent merge commits, order verified |
-| - | Conflicts kept both sides; a design choice takes the later phase's side and is listed | done, with the one listed deviation (finding 1) | force_config kept the base's withdrawal, not p5b's side; listed at report 3.1 + open question 1 |
-| - | After each merge: build + ctest | done | scratch/ctest-m1..m6.log: 101/101, 101/101, 105/105, 105/105, 105/105, 105/105 |
-| - | After the last: serve + tools suites | done | serve run2 2367 OK/24 skip; tools run2 3449, 5F+2E = the documented set (below) |
-| - | The two Real* serve tests re-run alone if they are the only failures | done - clause unexercised as a failure; run alone on the final tree 2 OK (3.28 s), re-verified here | serve.test_load_crash.RealCrash + serve.test_starting.RealStart |
-| - | REPORT-int-14d.md untracked | done per the run brief (committed), disclosed | report open question 6; the run brief's "commit it" over the plan's note, int-p3d precedent |
+| 1 | ModelSpec gains "weights mapped, own residency" | done - `1c67745c7c` | engines/qfn/include/strata/core/model_spec.hpp:27 (pure struct, no allocation - the ARCH 3 seat MU-6 grows) |
+| 2 | host branch: no slot carve under the declaration | done - `1c67745c7c` | host_residency.hpp:71-83 (carve_session_state; untouched_carve_bytes :40, release :54); generate.cpp:7356 (solo), :7660 (batch); the batch failure free is flag-aware (:7666-7673, same `bytes` the carve used) |
+| 3 | host branch: no pinned host staging | done - `1c67745c7c` | host_residency.hpp:92-105 (alloc_weight_upload_staging; the pair left null, failure cleanup inside); weights.cpp:272 |
+| 4 | host branch: no expert-cache sizing | done - `1c67745c7c` | generate.cpp:9316-9317, before auto_cache (:9318); xcache.open sits inside `o.expert_cache > 0` (:9750), so a 0 count never opens the cache - the "--expert-cache 0" shape, verified |
+| 5 | (ref item) no device weight copies | done - `1c67745c7c` | weights.cpp:291 every row takes the skipped-row path (metadata-only, arena_base never dereferenced); the arena is not allocated (generate.cpp:5545-5551); add_merged_views null-safe on every path (weights.cpp:561-578); report arena_bytes 0 (:522) |
+| 6 | (ref item) no prompt loan | done - subsumed, verified | the loan scans need k+128 <= xcache.slots() (generate.cpp:11336, :11381, :11398) and fits_one refuses k+128 > slots (:12295); the borrow path itself requires xcache.slots() > 0 (:11806) - a 0-slot cache lends nothing. Report open question 2 asks the manager to confirm |
+| 7 | CUDA/HIP byte-identical (they never set it) | done | flag defaults false (model_spec.hpp:27); every branch gated (weights.cpp:185,247,272,291,519-522; generate.cpp:5545,7356,7660,7670,9316,32312); the Metal arm's mmap semantics preserved exactly (host_residency.hpp:72-75 vs the old inline code - MAP_FAILED -> null + cudaErrorMemoryAllocation, same as before); weights.hpp:144's default arg leaves every existing caller unchanged; the test's unset half; ctest 106/106 |
+| 8 | gpu::fake unit tests: no carve/staging when set, the unchanged plan when not | done - `ef7ba1eb58` | tests/mu7_host_residency_test.cpp (15 checks: unset carve grows the fake's device figure, set grows nothing; unset staging grows pinned by the chunk + its double, set leaves the pair null); rebuilt + re-run by me, rc 0; ctest #92 |
+| 9 | REPORT marks where the Metal side must set it (Mac build check owed) | done - `9953a7fe7a` | REPORT section 6: the four Mac checks (the Metal path's macOS headers, the physical gate's pricing, the find().data consumers, MU-7's deletion list) |
+| 10 | CPU host build + ctest | done | 228/228 build + 106/106 ctest (scratch/cpu_build.log, cpu_build_exclude.log, cpu_ctest2.log; the first run's 11 "Not Run" EXCLUDE_FROM_ALL targets disclosed and matching scratch/cpu_ctest.log); re-run by me: ninja up-to-date, ctest 106/106 sequential (scratch/review_ctest.log) |
+| 11 | CUDA sm_75 build (-DCMAKE_CUDA_COMPILER=/usr/local/cuda-13.1/bin/nvcc) | blocked in this worktree - owed to the manager (finding 1) | no llama.cpp/ggml source tree exists here (verified: third_party/llama.cpp absent; engines/qfn/third_party holds headers only, no .c/CMakeLists; SAGUARO_GGML_DIR defaults empty -> FetchContent over the network); the changed TUs pass -fsyntax-only against the real CUDA 13.1 headers instead (REPORT section 5; logs empty = zero errors) and the stub gate re-run by me rc 0; listed for the manager (REPORT section 7) |
+| 12 | No card runs | honoured | no GPU, no engine, no `nvidia-smi` in the coder's run or mine |
+| 13 | REPORT-mu-7-host-no-carve.md | done - `9953a7fe7a` | 162 lines; the four open questions are the right ones for the manager |
+| 14 | Named paths, plain commit messages, no attribution lines, no push | done | three single-purpose commits (1c67745c7c engine, ef7ba1eb58 test + CMake, 9953a7fe7a report); no Co-Authored-By/Claude-Session/Assisted-by lines; the branch has no upstream |
 
-No item is un-done. The two notes above (the force_config side, the report's tracking) are disclosed
-deviations with house precedent, not skipped work; neither is a test turned from answered to
-refused, and no assertion is weakened (the pin changes in the two fixes are extensions or the
-stronger form - verified below).
+No test was turned from answered to refused and no assertion weakened: the diff adds tests/mu7_host_residency_test.cpp
+and a CMake seat; no existing test file is touched (diff stat: 8 files, one new test).
 
 ## Findings
 
 ### Blocking
 
-None. Every merge landed with both sides kept where the plan says, the one design choice is the
-disclosed force_config item (finding 1), no test was weakened, the generated files match their tools,
-and the CPU-only tests pass (the runs I did and the run logs I checked).
+None. The declaration and all four host branches are correct as read; the feature-OFF path is byte-identical
+at every branch; the test genuinely exercises the change; the CPU-only suite passes (my run: 106/106); the
+one plan item not run here (the CUDA sm_75 build) is environmentally blocked in this worktree, independently
+verified, disclosed, substituted with the strongest check this host allows, and listed for the manager - the
+division the run's own brief draws ("everything you need is in the worktree"; "leave GPU tests to the
+manager"). No lock, thread or stdout surface is added (the test's single stdout line is a test binary's own
+print, its own process under ctest; engines' stdout stays protocol-only). serve/qfn_engine.py and every
+generated file are untouched (the diff is hand-written sources, CMake and a test). No secrets, no out-of-repo
+paths (the only absolute path in the added text is /usr/local/cuda-13.1/bin/nvcc - the plan's own compiler
+path, PLAN-mu-7-host-no-carve.md:8).
 
-### 1. force_config - the plan's tiebreaker settled the other way, disclosed (the manager confirms)
+### 1. The CUDA sm_75 build - blocked in this worktree, not a coder skip (the manager runs it)
 
-The plan's tiebreaker: "if a conflict needs a design choice, take the later phase's side and list
-it." For force_config the coder took the BASE's side (withdrawal) instead of p5b's (live key), and
-listed it (report 3.1, open question 1). This is the one place the resolution departs from the
-tiebreaker's letter. I judge it correct, not a skip:
+The plan names the CUDA sm_75 build; the report did not run it and lists the blocker (REPORT section 7). I
+verified the blocker independently: the engine's ggml comes either from -DSAGUARO_GGML_DIR (empty by default,
+engines/qfn/CMakeLists.txt:2540) or from a FetchContent clone of the pinned llama.cpp commit
+(engines/qfn/CMakeLists.txt:2588-2598), and no llama.cpp/ggml source tree exists in this worktree -
+third_party/llama.cpp is absent, third_party/ggml and engines/qfn/third_party/ggml hold only headers,
+patches, LICENSE and VERSION.txt, engines/qfn/third_party/ggml-tq only .cuh overlays, and no .c file or
+CMakeLists exists under either third_party (find, empty). The pinned commit is
+3cf03257f219afbe7334045ff7c6a06ac68c627d (engines/qfn/third_party/ggml/VERSION.txt). Completing the build
+here would mean a network fetch of an external repo - outside what this run's brief allows ("everything you
+need is in the worktree") and outside the worktree's own contents.
 
-- The plan's PRIMARY rule in the same clause is "Do not change behaviour while resolving." p5b's
-  side would restore a key the base withdrew (D-041, Ken 12-17 18:16 - four hours AFTER p5b's tip
-  `0befbe9e0d` at 14:18), actively undoing the base's current behaviour. The tiebreaker exists for
-  phase-vs-phase evolution, not to discard a human decision newer than every phase.
-- p5b carries zero functional dependency on the key: serve/server.py and engines/qfn's
-  settings_file.hpp have no force_config read on either side; only the schema/test layer named it.
-- The withdrawal is consistent end to end in the merged tree - I verified each leg:
-  tools/settings_schema.py:70 `REMOVED_KEYS = {"force_config"}`; the schema loads 48 top-level
-  entries with force_config out (load_schema); validate ignores it, resolve drops it,
-  removed_keys_found names it (tools/test_settings_schema.py:335-342, 413-416); the engine warns once
-  and ignores it (engines/qfn/include/strata/core/settings_file.hpp:128); kSettingsKeys excludes it
-  (settings_file.hpp:58-71, set-checked against the schema below); docs/SETTINGS.md renders no row;
-  cfg7's MECHANISM_SEEDS excludes it (tools/test_cfg7_completeness.py:431). The 45 test_settings_schema
-  tests and the 14 test_settings_load tests (including the withdrawal pin) pass here.
+Why this is not FIX-FIRST: the item is not work the coder could have done here - it is the manager's
+machine's work, exactly as the run brief assigns ("leave GPU tests to the manager (list them in your
+REPORT)"), and the house precedent committed at this worktree's base is the same call on the same blocker
+(the int-14d review at dc22ce06f7: "the top-level real-tree check owes a machine with
+third_party/llama.cpp, absent here, listed for the manager", verdict MERGE-WITH-NITS). The coder did not
+skip the item's substance: both changed TUs are host .cpp (the strata project is LANGUAGES CXX,
+engines/qfn/CMakeLists.txt:18; generate.cpp has no raw kernel launches), so the nvcc-specific compilation
+surface is untouched, and the CUDA-header compatibility risk - the only risk the flag's branches carry for
+CUDA/HIP - is covered by the report's -fsyntax-only runs against the real CUDA 13.1 headers (scratch/wt_cuda.log,
+scratch/gen_cuda.log, both empty = zero errors). I re-ran the tree's own compile gate for both TUs on this
+host (the metal_compat stub gate, CUDART_VERSION 12060, STRATA_VERSION "0.1.49.2", the non-Metal host path -
+the path the flag's branches drive): rc 0, zero output, both files (scratch/review_checks.log). I also
+syntax-checked the new header's Metal branch (-DSAGUARO_GPU_METAL=1, the metal_compat shim): rc 0 - the part
+of the Metal path the Mac build will exercise that this host can check (generate.cpp's Metal arm itself stays
+uncheckable here: sys/sysctl.h, a macOS header, generate.cpp:78 - the report's scratch/gen_syntax_metal.log
+records exactly that). The manager should run the full CUDA sm_75 and HIP gfx906 builds on a machine with
+third_party/llama.cpp before the MetalStep lands on top of this (REPORT section 7).
 
-Not FIX-FIRST: this is a resolved, listed design choice, not a required item left undone or a test
-turned refused. But it IS the one thing the manager should confirm - report open question 1 asks
-exactly this, and "say the word and the key comes back with p5b's side" is the coder's own offer.
-Verdict stands at MERGE-WITH-NITS on the reasoning above; if the manager prefers the tiebreaker's
-letter over the primary rule, this is the single item to revisit.
+### Observations (non-blocking; none changes today's behaviour - nothing sets the flag)
 
-### 2. Nits / observations (non-blocking)
+- O1 (the gate's seat, for MU-6): the expert-cache gate (generate.cpp:9316-9317) sits AFTER the earlier
+  readers of o.expert_cache - the profile's 0-to-auto conversion (:6381, only with --expert-profile),
+  give_order.cache_empty (:7634), the --prefill-head-alias validation (:8459), the WDDM pin cap (:8982-8983).
+  Under the declaration those see the user's original figure, so "exactly the --expert-cache 0 shape" holds
+  from :9317 on, not before. Harmless today (unreachable); when MU-6 sets the flag, either move the gate up
+  or revisit those readers. Ties to the report's open question 1 (the gate zeroes an explicit --expert-cache
+  N too - the unconditional reading the report took and asks the manager to confirm).
+- O2 (the layer-split paths do not read the declaration): the stage weight arena (generate.cpp:6275), the
+  stage load without spec (:6281) and the stage's own session carve (:7424) are not routed - while the
+  batch-slot carves ON the stage devices are (:7660, the loop at :7638 covers k>0 = stages). Unreachable
+  today, and unreachable for the planned single-device MetalStep (GpuStage is the CUDA multi-GPU construct),
+  but MU-6's CudaStep + MetalStep model cannot be served by one global bool: the CUDA step needs the host's
+  carve/staging/cache and the Metal step needs none of them, so the declaration must become per-backend when
+  MU-6 grows ModelSpec (model_spec.hpp's own comment says as much). The report does not list this; noting it
+  so MU-6 does not inherit a half-routed host by accident.
+- O3 (SAGUARO_HC_Q8 under the declaration): WeightTable::load_hc_q8 (weights.cpp:605) allocates a device
+  buffer (:624-625) and uploads the hc weights even under the declaration - the env var is not gated on it.
+  The report's open question 3 discloses this ("left unchanged"; whether HC_Q8 applies when the backend maps
+  the weights is a Metal-side question). Unreachable today. MU-6 should gate it or confirm it is moot.
+- O4 (test coverage beyond the plan's ask): the plan's test ask is carve/staging, and that is tested (both
+  states, both helpers, the fake's device/pinned figures - and the fake's cudaMalloc/cudaHostAlloc really do
+  back allocated_bytes()/pinned_bytes(), src/gpu/fake/compat/cuda_runtime.h:112-131, so the test exercises
+  the same code generate.cpp/weights.cpp call). The metadata-only load path and the cache gate have no
+  direct unit test; the skipped-row mechanism they ride is pre-existing and the native_dense_ple_key_test.cpp:98
+  pattern (a synthetic pack) shows a load() test is buildable if the manager wants one.
+- O5 (cosmetic): the two new headers lack a trailing newline; the repo's convention is mixed (mem_route.hpp
+  lacks one too, device.hpp/session.hpp carry one), and no lint covers it.
+- O6 (pre-existing, the manager's call): tools/lint/stdout_lint.py is red on 12 files - identical to the
+  base (verified: load_plan_test.cpp's flagged printf is present at the base and absent from the base
+  allowlist; generate.cpp's two fputs-to-stdout lines are byte-identical base vs HEAD - the diff's only
+  scanned-file change; the other ten files are untouched; the allowlist is untouched). The diff changes the
+  lint state not at all; the house fix is the lint's own --update (precedent 06d8d6fc5d). Not this
+  change's defect.
 
-- N1 (report wording, substance correct): the docs/SETTINGS.md regeneration is described as "the
-  force_config row out, the one diff" (report 4.2, commit `18c0355005`), but the diff also ADDS the
-  `oom_priority` row (docs/SETTINGS.md). That addition is correct - oom_priority is a live key in the
-  merged schema (p3-foreign-pressure) that the p6-lineage-generated doc never carried - and the
-  regenerated file matches the schema (`gen_settings_doc.py --check` rc 0, verified here). The
-  description is just incomplete about the second row.
-- N2 (report figure, point-in-time accurate): report section 2 records "17 tests OK" for
-  tools/test_gen_tuning_table.py at merge 1. Verified: the file carries 17 test defs at `16db01c3af`,
-  `0befbe9e0d` and `bba831f55a`; it grows to 27 at merge 2 (`48b03c711c`) via p6-arch-rows' own
-  auto-merged content (commit `3cf2f925a5`, "gains 10 tests ... 27/27 pass"). The "17" was correct
-  when written; 27 tests pass here.
-- N3 (spec.lock, the merged branch's own mapping): the diff moves spec.lock's PLAT-3 from `pending:
-  P2` to the three p9a test files (choose_test.cpp, comm_test.cpp, fake_test.cpp). That is the p9a
-  branch's own rule-to-test mapping, merged clean and passed on its own line - not a change the merge
-  resolution made. Noted so the manager is not surprised by it; no action.
-- N4 (test_repo_tidy's 14 tracked records): the tools run-2 failure set includes
-  test_repo_tidy.test_no_task_files_tracked, which flags the 14 tracked task records the merged
-  branches carry (report open question 2). The house pattern has been to leave branch records tracked
-  for review; the manager's call. Not this merge's defect.
+## Verification I ran (CPU-only; CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch; logs under scratch/)
 
-## Verification I ran (CPU-only; logs under scratch/)
-
-- Merge chain: `git log --first-parent 16db01c3af..HEAD` shows the six merge commits in the plan's
-  order; each merge's second parent equals the named branch tip (`git rev-parse` for all six match:
-  p5b `0befbe9e0d`, p6b `2197634ac4`, p9a `7846862b1a`, p11a `8355faf279`, p4-unit-4 `e21c0c1adb`,
-  ninja-tq-cuh-dup `f918ad4fae`).
-- Engine known-set (fix 4.1): kSettingsKeys (settings_file.hpp:58-71) is set-equal to the schema's
-  48 top-level entries AND in settings.toml's `[settings.*]` file order (scripted check, exact). The
-  drift pin serve/test_settings_load.py:140 passes (14 tests OK here). settings_file.hpp compiles
-  clean under `g++ -std=c++20 -Wall -Wextra -fsyntax-only` (zero warnings).
-- generate.cpp (merge 5): `g++ -std=c++20 -fsyntax-only` over the metal_compat stub gate
-  (CUDART_VERSION 12060, STRATA_VERSION set) is rc 0, zero output - the strata::turbo / strata::sched
-  qualifications and the kept rank lines resolve (generate.cpp:17278, :7550-7551, :17499, :22389).
-- Generated files: `tools/gen_settings_doc.py --check` rc 0 (docs/SETTINGS.md matches the schema);
-  `tools/check_env_ban.py` rc 0 ("3118 reads, all in the allowlist (2266 pairs)"); the p4 moves' four
-  env reads are listed under their new paths (config/env_reads_allow.txt:884-887) and match the
-  getenv sites (group_policy.cpp:24-26, registry.cpp:24-25); the three stale generate.cpp entries are
-  dropped.
-- server.py errors migration (3.2): error_body is gone (one comment at :981); WaitExpired's
-  `code = "wait_expired"` (server.py:956) rides errors.from_exception's `.code` through `_BY_CODE` to
-  WAIT_EXPIRED / ERR-10 / 503 (errors.py:68, :125-135); the three WaitExpired handlers
-  (server.py:10352, :10888, :10989) keep ERR-10, the anthropic SSE keeps its own wire shape.
-  check_request carries both max_wait_s (:4613-4630) and rank (:4632-4647); both header methods
-  (:10536, :10544) and both /metrics row families present. Import union at :86-87 (admin, auth,
-  errors, expert_counters, ranks, vision_scale, gpu_map.nvml_pids) resolves - the serve suite imports
-  server.py clean.
-- qfn_engine.py pump port (3.3): _pause_line is BYTE-IDENTICAL to the base's (diffed); the pause
-  dispatch is ported into _pump_dispatch (:1454, PAUSE_LINES branch :1538, BT/BDONE-BRE/BRE pops,
-  BRA's pause_waiting pop); SLOT_LINES carries all eight lines (:714). heartbeat_due
-  (engine_client.py:333-338, HEARTBEAT_S 10.0) is behaviour-identical to the base's inline
-  `time.monotonic() - beat >= 10.0` (base :2140). The pump is the single reader thread's dispatch
-  (read_lines, engine_client.py:188); the pause dicts are single-writer with a defensive
-  retry-on-RuntimeError read (pause_view) - no new lock, no nested acquire.
-- Feature-OFF gate: the tq overlay runs only under `SAGUARO_MMQ_TQ_OVERLAY AND (CUDA OR HIP)`
-  (engines/qfn/CMakeLists.txt:2738); the CPU-only tree never enters it, so the feature-OFF path is
-  byte-unchanged. The fix itself is the one `_tq` collapse (strata_ggml_tq_overlay.cmake:29).
-- Secrets / paths: scanned every added line - no key/secret patterns (the api_key/bearer hits are the
-  config field, its docs and the auth code; "sag-key" is a test fixture). The only absolute paths are
-  the documented venv python, the repo's own /tmp/gpu-status card-box CLAIM convention
-  (release_gate.py:218), and the manager's MANAGER-COMPILE-CHECK.md note. No stray path.
-- Tests I ran here (one at a time, CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch): serve.test_settings_load
-  14 OK; the two Real* serve tests 2 OK (3.28 s); tools.test_settings_schema 45 OK;
-  tools.test_cfg7_completeness 15 OK; tools.test_gen_settings_doc 17 OK; tools.test_check_env_ban
-  11 OK; tools.test_gen_tuning_table 27 OK.
-- Run logs I checked against the report: baseline ctest 99/99 (the 11 "Not Run" in the first base run
-  are the EXCLUDE_FROM_ALL targets before the by-name build - disclosed); per-merge ctest 101/101,
-  101/101, 105/105, 105/105, 105/105, 105/105; final 105/105. Serve run1 2367/1F (the 4.1 gap,
-  test_engine_known_keys_pin_the_schema) / run2 2367 OK/24 skip. Tools run1 3449/13F+2E / run2
-  3449/5F+2E = 3409 ok, the documented set one for one (glm_oracle+shards ref/ importers, api_doc,
-  rename_upstream x2, repo_tidy's 14 records, the setup_ling ZFS-mtime flake - 0-line diff vs base).
-  The "FAIL: the on arm's mean KL" line in the tools log is a ds4_w4a8_kl stdout diagnostic, not a
-  unittest failure header (the run-2 count is 5F+2E).
+- The plan's test module: `ninja -C scratch/build mu7_host_residency_test` - no work to do (the binary
+  matches HEAD's sources), then the binary itself: "mu7_host_residency_test: 15 checks OK", rc 0.
+- The plan's "CPU host build + ctest": the build is current (ninja no-work-to-do, 228/228 per
+  scratch/cpu_build.log), then `ctest -j1` in scratch/build: 106/106 Passed, mu7_host_residency_test #92
+  (scratch/review_ctest.log) - matching the report's cpu_ctest2.log one for one; the first run's disclosed
+  11 "Not Run" EXCLUDE_FROM_ALL targets match scratch/cpu_ctest.log (22 "Not Run" lines = 11 tests x 2).
+  The build is CPU-only by configuration (CMakeCache: MAYA_ENABLE_CUDA=OFF, SAGUARO_QFN=OFF,
+  MAYA_NATIVE_EXPERTS=OFF) - no GPU surface anywhere in it.
+- The tree's own compile gate for the two changed TUs (the metal_compat stub gate, non-Metal host path - the
+  path the flag's branches drive): g++ -std=c++20 -fsyntax-only with CUDART_VERSION=12060 and
+  STRATA_VERSION="0.1.49.2" (the engine's own version, engines/qfn/CMakeLists.txt:18,80) - generate.cpp rc 0
+  zero output, weights.cpp rc 0 zero output. The report's real-CUDA-13.1-header runs: scratch/wt_cuda.log and
+  scratch/gen_cuda.log both empty (zero errors), as claimed.
+- The new header's Metal branch: -DSAGUARO_GPU_METAL=1 over host_residency.hpp through the metal_compat
+  shim - rc 0, zero output (scratch/metal_arm_check.cpp; scratch/review_checks.log). generate.cpp's Metal arm
+  stays unverifiable on Linux (sys/sysctl.h - scratch/gen_syntax_metal.log, the report's own record).
+- The lints: raw_alloc.py rc 0 (the new header's mmap/VirtualAlloc are outside ARCH 5.1's token list, and the
+  routed_cudaMalloc/routed_cudaHostAlloc calls are the route's own spellings - MEM-1 intact); err_lint.py rc 0;
+  layering.py rc 0 (the new includes stay in-layer); no_include_source.py rc 0; check_env_ban.py rc 0 (3118
+  reads, 2266 pairs - unchanged from the base; the diff adds no env read). stdout_lint.py: 12 failures, all
+  pre-existing at the base (observation O6).
+- Byte-identical feature-OFF, branch by branch (read, not run): weights.cpp's upload=true keeps the arena
+  check (:247), the same two routed_cudaHostAlloc calls in the same order with the same arguments and the same
+  failure cleanup (host_residency.hpp:96-104 vs the old inline code), the same row loop (:291), the same frees
+  (the pair is non-null on success, :519-520) and arena_bytes = pool (:522); generate.cpp's arena block runs
+  as before (:5545-5551, the ce initialization subsumed), the carves are the routed cudaMalloc on non-Metal
+  and the identical mmap on Metal (host_residency.hpp:72-81), the failure free is cudaFree/munmap as before
+  (:7666-7673), the gate is a no-op (:9316) and the sbuf free is cudaFree (:32312). The weights.hpp default
+  arg leaves every other caller unchanged (the only other load sites: generate.cpp:6281's stage load and
+  engines/qfn/tests/core/native_dense_ple_key_test.cpp:98, both default).
+- The loan subsumption, read: plan_lend's three scans all need k+128 <= xcache.slots()
+  (generate.cpp:11336, :11381, :11398), fits_one refuses k+128 > slots (:12295) and the borrow path itself
+  requires xcache.slots() > 0 (:11806) - with the cache never opened under the declaration (:9750), no chunk
+  can be loaned; the prompt path runs on its own buffers, as the report claims.
+- Commits: three, each single-purpose and named-path (1c67745c7c: the five engine files; ef7ba1eb58: the test
+  + CMakeLists.txt; 9953a7fe7a: the report); no attribution lines in any message; the branch has no upstream
+  (no push). Working tree clean before my write; REVIEW-RESULT.md is the only file I wrote or committed
+  (scratch/ holds my logs, gitignored).
+- Secrets / paths: scanned every added line - no key/secret patterns, no /tmp, /opt, /home or /data paths;
+  the compile-command comment in the test uses relative paths; the only absolute path is the plan's own
+  nvcc location (REPORT section 7, quoting PLAN-mu-7-host-no-carve.md:8). No conflict markers (grep, zero).
 
 ## Rules checked
 
-Rules checked: none touched. This is an integration/merge review; no SPEC rule's behaviour changed.
-(plans/arch-next/SPEC-saguaro.md is not in this worktree; the only rule-shaped change in the diff is
-spec.lock's PLAT-3 line, the p9a branch's own rule-to-test mapping - finding N3.)
+Rules checked: none touched. plans/arch-next/SPEC-saguaro.md is not in this worktree (verified: no plans/
+directory, no SPEC-saguaro.md anywhere), so there are no SPEC rule ids to name; the diff implements the
+MU-7 design row (ref/DESIGN-metal-unify.md:406, ref/PLAN-migration.md:256-258) and the code's own ARCH 3
+purity (ModelSpec, a pure struct) and MEM-1 routing notes (the routed carve/staging on the OFF path; the
+untouched carve is deliberately outside the ledger - it is not a device allocation, and raw mmap was always
+the Metal carve's mechanism). The tree's operative rules are the lints, and I ran them: raw_alloc, err_lint,
+layering, no_include_source and check_env_ban all rc 0; stdout_lint red identical to the base (O6).
+tools/review_lint.py: OK on this file.
 
-## GPU work owed to the manager (none run here)
+## GPU / real-tree work owed to the manager (none run here)
 
-Carried from report section 6, unchanged by this review: the merged tree's CUDA + HIP gfx906 builds
-(the engine TUs - generate.cpp, the p5-ranks transport, the p4 moves, binding_selftest.cpp, fix 4.1's
-header - are host-compiler/unit-verified only here, generate.cpp not being in the CPU-only build);
-the top-level Ninja + `ninja -n saguaro-qfn` over the real tree (third_party/llama.cpp absent); the
-engine's CPU-only test seats on an engine build (settings_file_test, group_policy/registry/
-draft_glue/batch_groups, window_plan); and the card-side items the branch reports carry (rank
-behaviour under load, wire-3 pause frames end to end, the p3-pause-engine CB2 items).
+Carried from REPORT section 7, with my confirmations: the full CUDA sm_75 engine build
+(-DCMAKE_CUDA_COMPILER=/usr/local/cuda-13.1/bin/nvcc, MAYA_ENABLE_CUDA=ON SAGUARO_QFN=ON, the
+saguaro-qfn/strata target) - blocked here by the missing third_party/llama.cpp ggml checkout (finding 1;
+the pinned commit is engines/qfn/third_party/ggml/VERSION.txt's); the HIP gfx906 build (the same blocker);
+the Mac/Metal build and REPORT section 6's four checks (the Metal path's macOS headers - unverifiable on
+Linux, sys/sysctl.h; the physical gate's pool_bytes pricing under the declaration; the find().data consumers
+under the metadata-only load - the PLE wiring's blk.1.ple_*, the router's blk.N.ffn_gate_inp.weight; MU-7's
+deletion list with MU-6); and the MU-7 card check the ref row names (load time and footprint after load,
+expect GBs less; G3) - the plan's "No card runs". Plus this review's observations for MU-6: O1 (the gate's
+seat vs the earlier o.expert_cache readers), O2 (the layer-split paths; the per-backend scoping the global
+bool cannot express) and O3 (SAGUARO_HC_Q8 under the declaration) - none reachable today, all for the
+MetalStep's landing.
