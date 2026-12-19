@@ -41,6 +41,7 @@ void window_kv_take(const strata::core::SessionState* ss, int64_t cells);
 #include "strata/program/turbo_skip.hpp"
 #include "strata/turbo/registry.hpp"   // (P4 item 1's second unit: the turbo registry - the map's R12 - moved to strata/turbo/)
 #include "strata/sched/group_policy.hpp"   // (P4 item 1's third unit: the batch-group policy - the map's R31 pure half - moved to strata/sched/)
+#include "strata/platform/host_telemetry.hpp"   // (P4 item 1's eighth unit: the host-memory telemetry + the disk/IO probes - the map's R18 + R19 - moved to strata/platform/)
 #include "strata/core/arch_defaults.hpp"
 #include "strata/core/nv_defaults.hpp"
 #include "strata/core/pcie_fast_link.hpp"
@@ -1920,229 +1921,6 @@ struct GpuStage {
     int32_t* mrope = nullptr;                            ///< --vision: the image-position table on its device
 };
 
-// what a refusal on the RAM guard says it had: "900 MiB available, source cgroup" (the smallest of MemAvailable, the
-// cgroup limits above the engine and --memory-limit-mib; see strata/core/conversation_memory.hpp)
-static std::string ram_note(const std::optional<strata::core::HostMemoryReading>& mem) {
-    if (!mem) return "RAM telemetry unavailable";
-    return std::to_string(mem->available >> 20) + " MiB available, source " + strata::core::memory_source_name(mem->source);
-}
-
-// ---- issue #31: what the watchdog prints before it stops a stalled engine
-struct MemSample {
-    unsigned long long faults = 0, rss_mib = 0, avail_mib = 0, commit_mib = 0;   // faults: hard (Linux) / all (Windows)
-};
-MemSample mem_sample() {
-    MemSample m;
-#if defined(_WIN32)
-    PROCESS_MEMORY_COUNTERS pmc{};
-    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) {
-        m.faults = pmc.PageFaultCount;
-        m.rss_mib = pmc.WorkingSetSize >> 20;
-        m.commit_mib = pmc.PagefileUsage >> 20;
-    }
-    MEMORYSTATUSEX ms{};
-    ms.dwLength = sizeof ms;
-    if (GlobalMemoryStatusEx(&ms)) m.avail_mib = ms.ullAvailPhys >> 20;
-#else
-    if (std::FILE* f = std::fopen("/proc/self/stat", "r")) {
-        char buf[4096];
-        const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
-        buf[n] = 0;
-        std::fclose(f);
-        const char* s = std::strrchr(buf, ')');   // fields after the command name: 3 state ... 12 majflt
-        for (int field = 2; s && field < 12; ++field) s = std::strchr(s + 1, ' ');
-        if (s) m.faults = std::strtoull(s + 1, nullptr, 10);
-    }
-    auto kb = [](const char* path, const char* key) -> unsigned long long {
-        unsigned long long v = 0;
-        if (std::FILE* f = std::fopen(path, "r")) {
-            char line[256];
-            const size_t kl = std::strlen(key);
-            while (std::fgets(line, sizeof line, f))
-                if (std::strncmp(line, key, kl) == 0) { v = std::strtoull(line + kl, nullptr, 10); break; }
-            std::fclose(f);
-        }
-        return v;
-    };
-    m.rss_mib = kb("/proc/self/status", "VmRSS:") >> 10;
-    m.commit_mib = kb("/proc/self/status", "VmSwap:") >> 10;
-    m.avail_mib = kb("/proc/meminfo", "MemAvailable:") >> 10;
-#if defined(__APPLE__)
-    // no /proc: the task's VM info (resident, and its compressed/swapped pages as "swap"), rusage, host VM counters
-    if (strata::platform::MacProcessMemory pm; strata::platform::mac_process_memory(pm)) {
-        m.faults = pm.major_faults;
-        m.rss_mib = pm.resident >> 20;
-        m.commit_mib = pm.compressed >> 20;
-    }
-    if (strata::platform::MacHostMemory hm; strata::platform::mac_host_memory(hm)) m.avail_mib = hm.available >> 20;
-#endif
-#endif
-    return m;
-}
-
-// the stage the watchdog names: "<where> <detail>", and the prompt chunk a batched read is in (#251)
-// #1407: the file tier's activity as the OS counts it (Linux: major page faults and bytes read from storage). The #29
-// watchdog treats a growing count as "the step is slow, not stuck": a prompt layer whose experts are re-read from the
-// pack (low RAM, mmap experts) can take minutes while the heartbeat stands still. Zero where unavailable.
-static uint64_t file_tier_activity() {
-#if defined(__linux__)
-    uint64_t total = 0;
-    if (FILE* f = std::fopen("/proc/self/stat", "r")) {
-        char buf[1024] = {};
-        const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
-        std::fclose(f);
-        const char* p = std::strrchr(buf, ')');
-        if (p != nullptr && n > 0) {
-            // after "(comm)": state ppid pgrp session tty tpgid flags minflt cminflt majflt
-            unsigned long long majflt = 0;
-            if (std::sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %llu", &majflt) == 1) total += majflt;
-        }
-    }
-    if (FILE* f = std::fopen("/proc/self/io", "r")) {
-        char line[256];
-        while (std::fgets(line, sizeof(line), f) != nullptr) {
-            unsigned long long v = 0;
-            if (std::sscanf(line, "read_bytes: %llu", &v) == 1) total += v >> 20;   // MiB
-        }
-        std::fclose(f);
-    }
-    return total;
-#elif defined(_WIN32)
-    // #1984 #1971: Windows had no measure here, so a prompt waiting on mapped-file page-ins never got the I/O allowance.
-    // Bytes read (MiB) plus page faults / 8 (Windows counts soft faults too; a stuck engine makes almost none).
-    uint64_t total = 0;
-    IO_COUNTERS io{};
-    if (GetProcessIoCounters(GetCurrentProcess(), &io)) total += io.ReadTransferCount >> 20;
-    PROCESS_MEMORY_COUNTERS pmc{};
-    // >> 3, not >> 6: a host that pages hard reads from the pagefile at ~200 faults a second (#2049: 190/s, one
-    // thread waiting on one page at a time), which at >> 6 is 3 a second and never counted as busy
-    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) total += pmc.PageFaultCount >> 3;
-    return total;
-#elif defined(__APPLE__)
-    // major faults (the mapped model) and block reads (the Metal expert stream's preads that reach the SSD)
-    strata::platform::MacProcessMemory pm;
-    if (!strata::platform::mac_process_memory(pm)) return 0;
-    return pm.major_faults + pm.reads;
-#else
-    return 0;
-#endif
-}
-
-// stall-disk-wait: the engine's threads in state D (uninterruptible sleep, almost always a disk wait) - the
-// watchdog's disk-wait signal, the same count disk_wait_threads() prints for the stall report.  Sampled each
-// second by the serve watchdog; 0 where /proc is unavailable (Windows, macOS), where the tier's counters stand alone.
-static uint64_t disk_wait_thread_count() {
-#if defined(__linux__)
-    uint64_t waiting = 0;
-    std::error_code ec;
-    for (const auto& e : std::filesystem::directory_iterator("/proc/self/task", ec)) {
-        std::ifstream st(e.path() / "stat");
-        std::string line;
-        std::getline(st, line);
-        const size_t rp = line.rfind(')');
-        if (rp == std::string::npos || rp + 2 >= line.size() || line[rp + 2] != 'D') continue;
-        ++waiting;
-    }
-    return waiting;
-#else
-    return 0;
-#endif
-}
-
-std::string stage_text() {
-    const strata::core::Progress& p = strata::core::progress();
-    std::string s = std::string(p.where.load()) + " " + std::to_string((long long) p.detail.load());
-    if (const int64_t c = p.chunk.load(); c >= 0) s += " of the prompt chunk from token " + std::to_string((long long) c);
-    // B1: which wait the thread stopped at, and for how long - the batched chunk's finish crosses several waits
-    // that look identical from the outside (a successor stage's future, a hand-off event, the decode-turn gate,
-    // the queue's drain); the one being parked in now is the one to name.
-    if (const char* w = p.waiting.load(); w != nullptr)
-        s += std::string(" - waiting on ") + w + " for " +
-             std::to_string((long long) (strata::core::progress_now_ms() - p.waiting_since_ms.load())) + " ms";
-    return s;
-}
-
-#if !defined(_WIN32)
-// #605: whether `path` is on a rotational disk (1), not (0) or unknown (-1), from sysfs; `dev` is the disk's name
-int on_rotational_disk(const std::string& path, std::string& dev) {
-    struct stat st{};
-    if (::stat(path.c_str(), &st) != 0) return -1;
-    char sys[64];
-    std::snprintf(sys, sizeof sys, "/sys/dev/block/%u:%u", (unsigned) major(st.st_dev), (unsigned) minor(st.st_dev));
-    std::error_code ec;
-    std::filesystem::path p = std::filesystem::canonical(sys, ec);
-    for (int up = 0; !ec && up < 2; ++up, p = p.parent_path()) {   // a partition has its disk's queue
-        std::ifstream q(p / "queue" / "rotational");
-        int r = -1;
-        if (q >> r) {
-            dev = p.filename().string();
-            return r;
-        }
-    }
-    return -1;
-}
-
-// #605: the engine's threads in uninterruptible sleep (state D - almost always waiting for the disk), and where
-// (wchan): 16 threads in blk_io_schedule is a disk that cannot keep up, not a deadlock in the engine
-void disk_wait_threads(std::FILE* f) {
-    std::map<std::string, int> where;
-    int waiting = 0, threads = 0;
-    std::error_code ec;
-    for (const auto& e : std::filesystem::directory_iterator("/proc/self/task", ec)) {
-        ++threads;
-        std::ifstream st(e.path() / "stat");
-        std::string line;
-        std::getline(st, line);
-        const size_t rp = line.rfind(')');
-        if (rp == std::string::npos || rp + 2 >= line.size() || line[rp + 2] != 'D') continue;
-        ++waiting;
-        std::ifstream w(e.path() / "wchan");
-        std::string wc;
-        std::getline(w, wc);
-        ++where[wc.empty() || wc == "0" ? "?" : wc];
-    }
-    if (threads == 0) return;
-    std::string list;
-    for (const auto& [name, n] : where) list += (list.empty() ? " (" : ", ") + name + " x" + std::to_string(n);
-    if (!list.empty()) list += ")";
-    std::fprintf(f, "  threads waiting on the disk (state D): %d of %d%s%s\n", waiting, threads, list.c_str(),
-                 waiting > 0 ? " - the engine is waiting for the drive: a rotational or failing disk with the "
-                               "n-gram table read from it (#605: --ple-io ram locks the table in RAM; --ple-io "
-                               "auto keeps it direct when the table does not fit the RAM), or a drive too slow "
-                               "for the reads asked of it" : "");
-}
-#endif
-
-// #2824: what the drive under `path` reads at, GB/s, for the prompt planner (it prices the file set a chunk re-reads).  Linux:
-// rotational disk 0.15, NVMe 2.5, other 0.45 (SATA); elsewhere 1.5.  SAGUARO_SSD_GBPS overrides.  `why` says where it came from.
-double drive_read_gbps(const std::string& path, std::string& why) {
-    if (const char* e = std::getenv("SAGUARO_SSD_GBPS"); e != nullptr && std::atof(e) > 0.0) {
-        why = "SAGUARO_SSD_GBPS";
-        return std::atof(e);
-    }
-#if !defined(_WIN32)
-    std::string dev;
-    const int rot = on_rotational_disk(path, dev);
-    if (rot == 1) { why = dev + " is a rotational disk"; return 0.15; }
-    if (rot == 0 && dev.rfind("nvme", 0) == 0) { why = dev + " is NVMe"; return 2.5; }
-    if (rot == 0) { why = dev + " is a SATA-class SSD (assumed)"; return 0.45; }
-#endif
-    why = "assumed";
-    return 1.5;
-}
-
-// #1341 #964: CUDA_LAUNCH_BLOCKING=1 in the environment.  A verify window's graph waits on the GPU for flags the host
-// raises once cudaGraphLaunch has returned, and a blocking launch returns only when the graph has finished, so the
-// first window never ends (the batched prompt path has no such wait and runs).  HIP's own switches are not checked.
-bool launch_blocking() {
-#if defined(SAGUARO_USE_HIP) || defined(SAGUARO_HIP_GFX906)
-    return false;
-#else
-    const char* v = std::getenv("CUDA_LAUNCH_BLOCKING");
-    return v != nullptr && std::atoi(v) != 0;
-#endif
-}
-
 /// #2065: the VRAM free when the current request began (-1 before the first); the stall report prints it, because a
 /// card this full is the one measured cause of a window that never finishes (the driver pages GPU memory).
 std::atomic<int64_t> g_req_vram_free_mib{-1};
@@ -2153,7 +1931,7 @@ constexpr int64_t kVramSafeMib = strata::core::vram::safe_floor_mib();
 void stall_report(std::FILE* f, uint64_t layers_during) {
     strata::core::Progress& p = strata::core::progress();
     std::fprintf(f, "saguaro serve: stall report (engine %s): stage \"%s\" for %lld s; %llu layers served since the "
-                    "last finished step (0 = stopped, more = slow)\n", STRATA_VERSION, stage_text().c_str(),
+                    "last finished step (0 = stopped, more = slow)\n", STRATA_VERSION, strata::platform::stage_text().c_str(),
                  (long long) ((strata::core::progress_now_ms() - p.since_ms.load()) / 1000),
                  (unsigned long long) layers_during);
     if (const int64_t vf = g_req_vram_free_mib.load(); vf >= 0) {
@@ -2172,9 +1950,9 @@ void stall_report(std::FILE* f, uint64_t layers_during) {
         if (auto fn = strata::core::diag_verify_fn().load()) fn(f);
         if (auto fn = strata::core::diag_pipeline_fn().load()) fn(f);
 #if !defined(_WIN32)
-        disk_wait_threads(f);
+        strata::platform::disk_wait_threads(f);
 #endif
-        const MemSample m = mem_sample();
+        const strata::platform::MemSample m = strata::platform::mem_sample();
         std::fprintf(f, "  memory: %llu MiB resident, %llu MiB %s, %llu MiB RAM available; %llu %s\n", m.rss_mib,
                      m.commit_mib,
 #if defined(_WIN32)
@@ -3504,7 +3282,7 @@ int main(int argc, char** argv) {
         setenv("CUDA_MODULE_LOADING", "EAGER", 0);
 #endif
     }
-    if (launch_blocking())
+    if (strata::platform::launch_blocking())
         std::fprintf(stderr, "warning: CUDA_LAUNCH_BLOCKING=1: the verify windows cannot run with blocking launches, so "
                              "the first one after a prompt hangs until the watchdog ends the engine (#1341). Unset it; "
                              "SAGUARO_PF_STEP_SYNC=1 narrows down a failing prompt step without it\n");
@@ -5995,7 +5773,7 @@ int main(int argc, char** argv) {
                 const double chunk_ms = (double) crows / rps * 1e3;
                 if (chunk_ms >= 50.0) {
                     const uint64_t tbytes = ple_table.rows() * (uint64_t) ple_table.row_bytes();
-                    const MemSample msmp = mem_sample();
+                    const strata::platform::MemSample msmp = strata::platform::mem_sample();
                     const std::string ram = msmp.avail_mib ? std::to_string(msmp.avail_mib) + " MiB available"
                                                            : std::string("RAM unknown");
                     std::fprintf(stderr, "saguaro generate: PLE direct reads are healthy (%.0f rows/s), but the first "
@@ -6018,7 +5796,7 @@ int main(int argc, char** argv) {
             // #605: --ple-io direct's random reads (up to --ple-inflight at once) are for SSDs; a rotational disk
             // can take longer than the stall watchdog's 60 s for one prompt chunk's rows.  Recommended, not forced.
             std::string dev;
-            if (!under_wddm() && on_rotational_disk(o.ple_gguf, dev) == 1)   // (WSL's virtual disk says rotational)
+            if (!under_wddm() && strata::platform::on_rotational_disk(o.ple_gguf, dev) == 1)   // (WSL's virtual disk says rotational)
                 std::fprintf(stderr, "saguaro generate: WARNING: the n-gram table (%s) is on a rotational disk (%s): "
                                      "--ple-io direct reads it at random and can stall a prompt for minutes (#605). "
                                      "--ple-io ram (it then needs RAM for the table) or the model on an SSD is "
@@ -11372,7 +11150,7 @@ int main(int argc, char** argv) {
         const int64_t extra_slots = std::max<int64_t>(0, lend_slots(16384) - lend_slots(8192));
         const uint64_t extra_mib = ((uint64_t) extra_slots * strata::kernels::cpu::expert_layout().max_blob) >> 20;
         const auto hm = strata::core::sample_host_memory();   // the cgroup / --memory-limit-mib cap counts too
-        const uint64_t avail_mib = hm ? hm->available >> 20 : mem_sample().avail_mib;
+        const uint64_t avail_mib = hm ? hm->available >> 20 : strata::platform::mem_sample().avail_mib;
         // --resident-experts pins its RAM copy after this point, and that copy also holds the lent slots' experts: what
         // has to fit is every expert the cache does not hold plus the 16384 loan (R9700 IQ3_XXS: 23.35 GiB at 16384)
         uint64_t pin_mib = 0;
@@ -11522,7 +11300,7 @@ int main(int argc, char** argv) {
         host.page_cache = src.unbuffered() ? 0 : (hm->available > slack ? hm->available - slack : 0);
         host.h2d_gbps = g_last_h2d_gbps > 0.0 ? g_last_h2d_gbps : 12.0;
         std::string why;
-        host.ssd_gbps = drive_read_gbps(o.native_preset.empty() ? o.pack : o.native_preset, why);   // where the experts live
+        host.ssd_gbps = strata::platform::drive_read_gbps(o.native_preset.empty() ? o.pack : o.native_preset, why);   // where the experts live
         if (const char* e = std::getenv("SAGUARO_PREFILL_PLAN_TOKS"); e != nullptr && std::atof(e) > 0.0)
             host.compute_tok_s = std::atof(e);
         const uint64_t ram_copy = src.complement_ready() ? src.resident_bytes() : 0;
@@ -14111,7 +13889,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (strata::core::conversation_memory_admit(avail, need, floor)) return true;
                 why = "not enough RAM for the spread set (" +
                       (need == UINT64_MAX ? std::string("unknown") : std::to_string(need >> 20)) + " MiB plus a floor of " +
-                      std::to_string((long long) o.conversation_cache_min_free_mib) + " MiB needed, " + ram_note(mem) + ")";
+                      std::to_string((long long) o.conversation_cache_min_free_mib) + " MiB needed, " + strata::platform::ram_note(mem) + ")";
                 return false;
             };
             std::string why;
@@ -14707,11 +14485,11 @@ vs.d_skip_usage = gs.d_skip_usage;
                 };
                 auto refuse_ram = [&] {   // the refusal line, for both admission passes
                     std::fprintf(stderr, "saguaro serve: conversation cache: skip parking (physical RAM admission; need %zu MiB plus %lld MiB floor, %s; evicted %zu, %zu still parked)\n",
-                                 additional >> 20, (long long) o.conversation_cache_min_free_mib, ram_note(mem).c_str(),
+                                 additional >> 20, (long long) o.conversation_cache_min_free_mib, strata::platform::ram_note(mem).c_str(),
                                  evicted, conversations.size());
                     if (eidle) {   // 1.3.5: no pinned room -> KEEP the slot rather than stall the batch on a direct write
                         std::fprintf(stderr, "saguaro batch: elastic idle: slot %d KEPT - no host room for its %zu MiB "
-                                             "capture (%s)\n", f.slot, additional >> 20, ram_note(mem).c_str());
+                                             "capture (%s)\n", f.slot, additional >> 20, strata::platform::ram_note(mem).c_str());
                         return false;
                     }
                     spill();
@@ -14793,7 +14571,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                 if (!strata::core::conversation_memory_admit(
                         mem_after ? std::optional<uint64_t>(mem_after->available) : std::nullopt, 0, floor)) {
                     std::fprintf(stderr, "saguaro serve: conversation cache: skip parking (RAM floor after capture: %lld MiB needed, %s)\n",
-                                 (long long) o.conversation_cache_min_free_mib, ram_note(mem_after).c_str());
+                                 (long long) o.conversation_cache_min_free_mib, strata::platform::ram_note(mem_after).c_str());
                     if (eidle && sdir) {
                         // 1.3.5 (eidle-nonblocking): the capture is done and the host is under its floor - the host
                         // image goes to the session folder's BACKGROUND writer (its queue, written after its delay;
@@ -14801,7 +14579,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         sdir->write(std::make_shared<strata::core::SavedConversation>(std::move(image)));
                         std::fprintf(stderr, "saguaro batch: elastic idle: slot %d's %zu-token capture is handed to the "
                                              "session folder's writer (the host is under its floor: %s)\n",
-                                     f.slot, f.ids.size(), ram_note(mem_after).c_str());
+                                     f.slot, f.ids.size(), strata::platform::ram_note(mem_after).c_str());
                         return true;
                     }
                     image = {};   // the copy goes before the direct write
@@ -16962,8 +16740,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                     const int64_t limit_ms = (int64_t) limit * 1000, io_limit_ms = (int64_t) io_limit * 1000;
                     auto sample = [&]() {
                         return strata::core::WatchdogSample{strata::core::progress_now_ms(), p.beats.load(),
-                                                            p.busy.load(), file_tier_activity(), p.ticks.load(),
-                                                            p.allow_until_ms.load(), disk_wait_thread_count()};
+                                                            p.busy.load(), strata::platform::file_tier_activity(), p.ticks.load(),
+                                                            p.allow_until_ms.load(), strata::platform::disk_wait_thread_count()};
                     };
                     st.tick(sample(), limit_ms, io_limit_ms);   // the thread's own start is the last quiet moment
                     for (;;) {
@@ -16981,7 +16759,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                                  "%lld ms) - if it outlives %d s the engine stops (%s, issue #29)\n",
                                          (long long) ((s.now_ms - st.beat_ms) / 1000), p.waiting.load(),
                                          (long long) (strata::core::progress_now_ms() - p.waiting_since_ms.load()),
-                                         limit, stage_text().c_str());
+                                         limit, strata::platform::stage_text().c_str());
                             std::fflush(stderr);
                         }
                         switch (verdict) {
@@ -16996,8 +16774,8 @@ vs.d_skip_usage = gs.d_skip_usage;
                             case strata::core::WatchdogVerdict::Fire: {
                                 std::fprintf(stderr, "saguaro serve: no progress for %d s during a request (%s) - stopping "
                                                      "the engine so the server starts it again (issue #29)%s\n",
-                                             limit, stage_text().c_str(),
-                                             launch_blocking() ? "; CUDA_LAUNCH_BLOCKING=1 is set, and no verify window can "
+                                             limit, strata::platform::stage_text().c_str(),
+                                             strata::platform::launch_blocking() ? "; CUDA_LAUNCH_BLOCKING=1 is set, and no verify window can "
                                                                  "finish with it (#1341)" : "");
                                 stall_report(stderr, st.ticks_since(s));
                                 strata::core::release_gpu_waits(stderr);   // #267: no spin kernel outlives the process
@@ -26959,7 +26737,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                             why = "not enough RAM to save the session (" +
                                   (need == UINT64_MAX ? std::string("unknown") : std::to_string(need >> 20)) +
                                   " MiB plus a floor of " + std::to_string((long long) o.conversation_cache_min_free_mib) +
-                                  " MiB needed, " + ram_note(mem) + ")";
+                                  " MiB needed, " + strata::platform::ram_note(mem) + ")";
                             return false;
                         };
                         std::vector<ConvCheckpoint> disk_checks;
@@ -27058,7 +26836,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                             if (strata::core::conversation_memory_admit(avail, need, floor)) return true;
                             why = "not enough RAM to read it (" + std::to_string(need >> 20) + " MiB plus a floor of " +
                                   std::to_string((long long) o.conversation_cache_min_free_mib) + " MiB needed, " +
-                                  ram_note(mem) + ")";
+                                  strata::platform::ram_note(mem) + ")";
                             return false;
                         };
                         if (!(n_st > 0 ? strata::core::conversation_session_read_limits(
@@ -32744,7 +32522,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     const uint64_t b = pr.beats.load();
                     if (b != last) { last = b; ticks_at = pr.ticks.load(); since = now; continue; }
                     if (now - since < std::chrono::seconds(limit)) continue;
-                    std::fprintf(stderr, "saguaro generate: no progress for %d s (%s)\n", limit, stage_text().c_str());
+                    std::fprintf(stderr, "saguaro generate: no progress for %d s (%s)\n", limit, strata::platform::stage_text().c_str());
                     stall_report(stderr, pr.ticks.load() - ticks_at);
                     strata::core::release_gpu_waits(stderr);
                     std::fflush(stderr);
