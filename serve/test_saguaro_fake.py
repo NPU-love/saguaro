@@ -39,7 +39,8 @@ import models.fake as MF
 
 SCRIPT = ROOT / "models" / "fake" / "saguaro_fake.py"
 KNOBS = ("SAGUARO_FAKE_VRAM_MIB", "SAGUARO_FAKE_ADMIT_FAIL", "SAGUARO_FAKE_ADMIT_WHY",
-         "SAGUARO_FAKE_CHUNK", "SAGUARO_FAKE_CHUNK_MS")
+         "SAGUARO_FAKE_CHUNK", "SAGUARO_FAKE_CHUNK_MS", "SAGUARO_PRIORITY_READS")
+TRANSCRIPT = ROOT / "serve" / "fixtures" / "priority-reads-off-transcript.txt"
 
 
 class SaguaroFakeTest(unittest.TestCase):
@@ -79,6 +80,22 @@ class SaguaroFakeTest(unittest.TestCase):
     def ask(self, ids, max_new=8):
         """One request through the real driver; returns its tokens."""
         return [t for t in self.eng.generate_batched(list(ids), max_new, {}, threading.Event()) if t is not None]
+
+    def ask_first(self, ids, max_new=8, sampling=None):
+        """One request through the real driver; returns (the monotonic time its FIRST token arrived, its tokens).
+        P4's read-scheduling tests compare first-token times: what priority changes is when a read's first token
+        lands, not whether the answer is right (the fake's tokens are the model's own either way)."""
+        first, out = None, []
+        for t in self.eng.generate_batched(list(ids), max_new, dict(sampling or {}), threading.Event()):
+            if t is not None:
+                if first is None:
+                    first = time.monotonic()
+                out.append(t)
+        return first, out
+
+    def log_lines(self):
+        """The engine's request-log lines (the deterministic transcript: admissions, yields, refusals)."""
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
 
     def wait_for_log(self, text, timeout=15):
         deadline = time.monotonic() + timeout
@@ -169,6 +186,102 @@ class SaguaroFakeTest(unittest.TestCase):
         self.assertTrue(resend, log)
         self.assertEqual(int(resend[-1].split("reused=")[1]), at,
                          "it went on where it gave way, nothing re-read")
+
+    def test_priority_on_a_high_read_goes_before_a_longer_normal_one(self):
+        # P4-wire step 3: SAGUARO_PRIORITY_READS on, a high request's read goes ahead of a lower-priority one
+        # already in flight - the brief's "paused, keeping what it read, when a high request arrives".  The normal
+        # read is LONGER (4000 vs 3000 tokens), so #656's shorter-waiter rule stays quiet: only the high level cuts
+        # it, which is exactly the new behaviour the flag arms.
+        os.environ["SAGUARO_PRIORITY_READS"] = "1"
+        self.start(CHUNK=64, CHUNK_MS=10)
+        normal_ids = [1000 + i % 90 for i in range(4000)]    # 63 chunks at 10 ms: about 0.6 s of reading
+        high_ids = [2000 + i % 90 for i in range(3000)]      # not under half of 4000: #656 would not cut for it
+        done = {}
+
+        def run(name, ids, prio):
+            done[name] = self.ask_first(ids, 8, {"_priority": prio})
+
+        a = threading.Thread(target=run, args=("normal", normal_ids, QE.PRIO_NORMAL))
+        a.start()
+        self.assertTrue(self.wait_for_log("BGEN 0 4000"), "the normal read started")
+        time.sleep(0.15)                                     # the normal read is under way
+        b = threading.Thread(target=run, args=("high", high_ids, QE.PRIO_HIGH))
+        b.start()
+        a.join(60)
+        b.join(60)
+        self.assertEqual(done["normal"][1], MF.answer_tokens(normal_ids, 8))
+        self.assertEqual(done["high"][1], MF.answer_tokens(high_ids, 8))
+        # the high one's first token landed first: it cut the longer normal read, which gave way and went on
+        self.assertLess(done["high"][0], done["normal"][0],
+                        "the high request's first token came before the longer normal read's")
+        log = self.log_lines()
+        y = [ln for ln in log if ln.startswith("YIELDED")]
+        self.assertEqual(len(y), 1, log)                     # the normal read gave way once, for the high one
+        slot, at = int(y[0].split()[1]), int(y[0].split()[2])
+        self.assertGreater(at, 0, "it gave way part-way, keeping what it read")
+        resend = [ln for ln in log if ln.startswith(f"BGEN {slot} 4000")]
+        self.assertTrue(resend, log)
+        self.assertEqual(int(resend[-1].split("reused=")[1]), at,
+                         "the normal read went on where it gave way, nothing re-read")
+
+    def test_priority_off_the_high_read_waits_its_turn(self):
+        # P4-wire step 3, the OFF half: with SAGUARO_PRIORITY_READS unset (the default), the same two requests - a
+        # high one arriving into a longer normal read - schedule exactly as before P4.  #656 stays quiet (the high
+        # prompt is not under half), nothing gives way, and the normal read's first token lands first.
+        os.environ.pop("SAGUARO_PRIORITY_READS", None)
+        self.start(CHUNK=64, CHUNK_MS=10)
+        normal_ids = [1000 + i % 90 for i in range(4000)]
+        high_ids = [2000 + i % 90 for i in range(3000)]
+        done = {}
+
+        def run(name, ids, prio):
+            done[name] = self.ask_first(ids, 8, {"_priority": prio})
+
+        a = threading.Thread(target=run, args=("normal", normal_ids, QE.PRIO_NORMAL))
+        a.start()
+        self.assertTrue(self.wait_for_log("BGEN 0 4000"), "the normal read started")
+        time.sleep(0.15)
+        b = threading.Thread(target=run, args=("high", high_ids, QE.PRIO_HIGH))
+        b.start()
+        a.join(60)
+        b.join(60)
+        self.assertEqual(done["normal"][1], MF.answer_tokens(normal_ids, 8))
+        self.assertEqual(done["high"][1], MF.answer_tokens(high_ids, 8))
+        self.assertLess(done["normal"][0], done["high"][0],
+                        "off, the normal read ran on and its first token landed first")
+        self.assertEqual([ln for ln in self.log_lines() if ln.startswith("YIELDED")], [],
+                         "off, nothing gives way for a high request")
+
+    def test_off_engine_lines_match_the_recorded_transcript(self):
+        # P4-wire step 3: with the flag off, the engine's own lines are byte-identical to the base's.  The
+        # transcript was recorded from the pre-wiring base (a 4000-token normal read under way, a 3000-token high
+        # arriving into it, a 500-token low after); this re-runs the same scenario and requires the same lines - no
+        # yield, the reads one after another, all on slot 0.
+        os.environ.pop("SAGUARO_PRIORITY_READS", None)
+        self.start(CHUNK=64, CHUNK_MS=10)
+        self.assertTrue(TRANSCRIPT.exists(), "the recorded OFF transcript fixture is missing")
+        want = TRANSCRIPT.read_text(encoding="utf-8").splitlines()
+        normal_ids = [1000 + i % 90 for i in range(4000)]
+        high_ids = [2000 + i % 90 for i in range(3000)]
+        low_ids = [3000 + i % 90 for i in range(500)]
+        done = {}
+
+        def run(name, ids, prio):
+            done[name] = self.ask_first(ids, 8, {"_priority": prio})
+
+        a = threading.Thread(target=run, args=("normal", normal_ids, QE.PRIO_NORMAL))
+        a.start()
+        self.assertTrue(self.wait_for_log("BGEN 0 4000"), "the normal read started")
+        time.sleep(0.15)
+        b = threading.Thread(target=run, args=("high", high_ids, QE.PRIO_HIGH))
+        b.start()
+        a.join(60)
+        b.join(60)
+        run("low", low_ids, QE.PRIO_LOW)                      # sequential, after both ended
+        self.assertEqual(done["normal"][1], MF.answer_tokens(normal_ids, 8))
+        self.assertEqual(done["high"][1], MF.answer_tokens(high_ids, 8))
+        self.assertEqual(self.log_lines(), want,
+                         "off, the engine's lines are exactly the base's recorded transcript")
 
 
 if __name__ == "__main__":

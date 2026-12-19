@@ -42,6 +42,25 @@ def svc() -> Service:
                    ChatTemplate(ROOT / "serve/chat_template.jinja"))
 
 
+class PrioReadsOn(unittest.TestCase):
+    """SAGUARO_PRIORITY_READS on for the duration of each test.  P4-wire (F3/G) put the model-id level suffix, the
+    done: prio= tag and the /metrics totals.by_priority behind the flag, so the tests that exercise them turn it on
+    here (the flag is read live from the environment at each decision, and unittest runs the tests one at a time, so
+    a per-test set/restore is exact)."""
+
+    def setUp(self):
+        super().setUp()
+        self._saved_reads = os.environ.get("SAGUARO_PRIORITY_READS")
+        os.environ["SAGUARO_PRIORITY_READS"] = "1"
+
+    def tearDown(self):
+        if self._saved_reads is None:
+            os.environ.pop("SAGUARO_PRIORITY_READS", None)
+        else:
+            os.environ["SAGUARO_PRIORITY_READS"] = self._saved_reads
+        super().tearDown()
+
+
 class ModelSuffix(unittest.TestCase):
     def test_each_level_off_the_id(self):
         self.assertEqual(model_priority_suffix("glm-5.3-flash:high"), ("glm-5.3-flash", PRIORITY_HIGH))
@@ -90,11 +109,13 @@ class ApplyModelPriority(unittest.TestCase):
         self.assertIsNone(apply_model_priority(None))
 
 
-class Precedence(unittest.TestCase):
+class Precedence(PrioReadsOn):
     """body "priority" > X-Saguaro-Priority header > a "glm:high" model id > the key's default > the config's
-    default > normal; then the key's ceiling caps whatever came of it."""
+    default > normal; then the key's ceiling caps whatever came of it.  (P4-wire: the model-id level is behind
+    SAGUARO_PRIORITY_READS, so these run with the flag on - PrioReadsOn.)"""
 
     def setUp(self):
+        super().setUp()
         self.svc = svc()
 
     def test_model_id_beats_key_and_config(self):
@@ -225,9 +246,10 @@ class QueueWait(unittest.TestCase):
         self.assertIsNone(queue_wait_ms(s))
 
 
-class MetricsSnapshot(unittest.TestCase):
+class MetricsSnapshot(PrioReadsOn):
     """Review F5: the GET /metrics totals snapshot carries the buckets (the helper tests above never went
-    through `metrics()`)."""
+    through `metrics()`).  P4-wire (F3): by_priority is behind SAGUARO_PRIORITY_READS, so this runs with the flag
+    on (PrioReadsOn)."""
 
     def test_totals_carry_by_priority(self):
         s = svc()
@@ -240,10 +262,11 @@ class MetricsSnapshot(unittest.TestCase):
         self.assertIsNone(by["normal"]["wait_ms_mean"])   # nothing waited: no mean, not zero
 
 
-class HttpWiring(unittest.TestCase):
+class HttpWiring(PrioReadsOn):
     """Review F5: the wiring the helper tests do not reach, over a real socket - the handler-level model-id strip
     on the chat routes, the `prio=` tag on the `done:` line, and the /metrics `by_priority` tally of a request
-    that came in as "<model>:HIGH"."""
+    that came in as "<model>:HIGH".  P4-wire (F3/G) put all three behind SAGUARO_PRIORITY_READS, so this runs with
+    the flag on (PrioReadsOn); HttpWiringOff below is its byte-identical-OFF counterpart."""
 
     @classmethod
     def setUpClass(cls):
@@ -284,6 +307,95 @@ class HttpWiring(unittest.TestCase):
         self.assertEqual(by["high"]["requests"], 1)       # booked at the level the suffix asked for
         self.assertEqual(by["normal"]["requests"], 0)
         self.assertEqual(by["high"]["waits"], 1)          # its queue wait booked too (F1: entry to take)
+
+
+class PrioReadsOff(unittest.TestCase):
+    """P4-wire (F3/G): with SAGUARO_PRIORITY_READS OFF - the default - the model-id level suffix is not read and
+    /metrics carries no by_priority, so the OFF path is exactly the base's (byte-identical).  The flag is read live
+    from the environment; these tests pin it off explicitly (a prior test may have set it)."""
+
+    def setUp(self):
+        super().setUp()
+        self._saved_reads = os.environ.get("SAGUARO_PRIORITY_READS")
+        os.environ.pop("SAGUARO_PRIORITY_READS", None)
+
+    def tearDown(self):
+        if self._saved_reads is None:
+            os.environ.pop("SAGUARO_PRIORITY_READS", None)
+        else:
+            os.environ["SAGUARO_PRIORITY_READS"] = self._saved_reads
+        super().tearDown()
+
+    def test_model_suffix_is_left_alone_when_off(self):
+        s = svc()
+        req = {"model": "glm:high", "messages": []}
+        s.check_request(req)
+        self.assertEqual(req["model"], "glm:high")            # the suffix is part of the name, not stripped
+        self.assertNotIn("_priority_model", req)              # no level read off the id
+        self.assertEqual(req["_priority"], PRIORITY_NORMAL)   # the default, as before P4
+
+    def test_body_priority_still_works_when_off(self):
+        # the body's priority is R122, not P4: it is read whatever the flag says (only the model-id suffix is gated)
+        s = svc()
+        req = {"model": "glm", "messages": [], "priority": "high"}
+        s.check_request(req)
+        self.assertEqual(req["_priority"], PRIORITY_HIGH)
+
+    def test_no_by_priority_when_off(self):
+        s = svc()
+        s._note_prio(PRIORITY_HIGH, 100, 2000.0, 600, 400.0, 120.0)   # the bucket still fills internally...
+        totals = s.metrics()["totals"]
+        self.assertNotIn("by_priority", totals)              # ...but /metrics carries no key while it is off
+
+
+class HttpWiringOff(unittest.TestCase):
+    """P4-wire (F3/G): the byte-identical-OFF counterpart of HttpWiring, over a real socket with the flag off - a
+    "<model>:HIGH" id reaches the matcher unstripped, the done: line carries no prio= tag, and /metrics carries no
+    by_priority (the loaded model still answers: the name matches no installed model, as it always did)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tok = ByteTokenizer()
+        cls.svc = Service(MockEngine(cls.tok, "</think>\n\nhello there", max_context=CTX), cls.tok,
+                          ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        cls.httpd = serve(cls.svc, port=0)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    def setUp(self):
+        super().setUp()
+        self._saved_reads = os.environ.get("SAGUARO_PRIORITY_READS")
+        os.environ.pop("SAGUARO_PRIORITY_READS", None)      # off for the whole test
+
+    def tearDown(self):
+        if self._saved_reads is None:
+            os.environ.pop("SAGUARO_PRIORITY_READS", None)
+        else:
+            os.environ["SAGUARO_PRIORITY_READS"] = self._saved_reads
+        super().tearDown()
+
+    def test_a_suffixed_id_is_unstripped_and_untagged_when_off(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            req = urllib.request.Request(
+                self.base + "/v1/chat/completions",
+                data=json.dumps({"model": "m:HIGH", "messages": [{"role": "user", "content": "hi"}]}).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                out = json.loads(r.read())
+            self.assertIn("choices", out)                 # the loaded model answered (the name matches nothing)
+            deadline = time.time() + 5
+            while "done:" not in buf.getvalue() and time.time() < deadline:
+                time.sleep(0.05)
+        line = buf.getvalue()
+        self.assertIn("done:", line)
+        self.assertNotIn("prio=", line)                   # no tag while the flag is off: the base's line
+        with urllib.request.urlopen(self.base + "/metrics", timeout=15) as r:
+            totals = json.loads(r.read())["totals"]
+        self.assertNotIn("by_priority", totals)           # no key while the flag is off
 
 
 if __name__ == "__main__":

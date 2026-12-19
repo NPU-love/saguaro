@@ -94,9 +94,13 @@ on every host, not release candidates.
    window - and is paused, keeping the part it has read, the moment a high request arrives; normal vs low keeps
    today's rule (the FIFO's).  The decision is the new header-only `priority_reads.hpp` (pure: no GPU, clock or
    environment), CPU-tested by `priority_reads_test` (registered by construction with the other header-only tests);
-   `SAGUARO_PRIORITY_READS` reaches the engine through the inherited environment.  The live-loop call site lands
-   with the card-box follow-up (the decision unit is CPU-tested, nothing calls it yet), so until then the flag
-   arms the per-priority metrics and the reads still schedule as before.
+   `SAGUARO_PRIORITY_READS` reaches the engine through the inherited environment.  The serve-side read scheduling is
+   wired (P4-wire): the driver's read queue (`serve/qfn_engine.py`) orders its waiters by the request's level - a
+   high request's read goes first - and a lower-priority read in flight gives way (`BYIELD`, keeping the part it
+   read, the slot's hold) when a high request arrives for the lines, while a high read never gives way.  The
+   engine-internal gap scheduling (`priority_reads.hpp::decide`'s call site in `generate.cpp`'s live read loop, and
+   the per-request level on BGEN) lands with the card-box follow-up - it needs a GPU build to run, so the decision
+   unit stays CPU-tested and uncalled there for now.
 - **A minimum share so low reads never starve (P4 step 3, same flag):** while a high stays active a low prompt read
    still advances by at least `SAGUARO_PRIORITY_LOW_MIN_SHARE` (default 0.25) of a full chunk every turn it runs - a
    floor on its gap chunk, never below one token - so a high that keeps the cards slows a low read but never freezes
@@ -104,8 +108,10 @@ on every host, not release candidates.
    plain gap scale.  `priority_reads_test` pins the floor, its one-token minimum and its off switch.
 - **Per-priority metrics (P4 step 4):** the server books every finished request into a per-level tally - written and
    read **tok/s** (off the sums), **read time**, and **queue waits** - reported at `GET /metrics` as
-   `totals.by_priority`, tagged on each `done:` log line (`prio=high`), and summarised in one throttled INFO line
-   while `SAGUARO_PRIORITY_READS=1` is on, so the 8-agent test can split the night's tally by priority.
+   `totals.by_priority`, tagged on each `done:` log line (`prio=high`), and summarised in one throttled INFO line,
+   all three while `SAGUARO_PRIORITY_READS=1` is on, so the 8-agent test can split the night's tally by priority.
+   (P4-wire: the `by_priority` key and the `done:` tag are behind the flag like the rest - off, `/metrics` carries no
+   `by_priority` and the `done:` line carries no tag, byte-identical to before P4; the buckets still fill internally.)
 - **Memory, continued:** the planner counts the engine's load-time K/V reservation, and its fixtures carry each
   host's production config. A conversation that needs more K/V grows through one admission-and-give-way path: it
   waits for memory instead of ending, other holders (the expert cache, idle conversations) give way in rank order,
