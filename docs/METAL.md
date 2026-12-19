@@ -87,7 +87,9 @@ files kept.
 "How much RAM can Saguaro use?" and keeps the rest for your other apps; `--ram-budget-gib N` answers it, a setup again
 keeps the earlier answer, and the dashboard's Settings > Model offers the same amounts (applied at the next load).
 Less than all of it streams the experts from the SSD into what the answer leaves beside the rest of the model, and when
-macOS runs short of memory that part gives some back and takes it again later (`SAGUARO_METAL_PRESSURE`). Measured on
+macOS runs short of memory that part gives some back and takes it again later (the shared-mode pressure path, MU-2:
+the arena gives at warn/critical - gated so the level's lag never wears it down, and it stops after a give that freed
+nothing until the pressure clears - and regrows once memory is free; off in dedicated mode). Measured on
 an M2 Max 32 GB:
 
 - Qwen4-35B-A3B UD-IQ3_XXS (the streamed arena), beside 12 GB of other apps: 8 GB about 19 tokens/s, 12 GB

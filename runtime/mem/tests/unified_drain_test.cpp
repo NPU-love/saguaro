@@ -1,0 +1,422 @@
+// runtime/mem/tests/unified_drain_test.cpp - MU-2's CPU test (PLAN-mu-2-mac-drain step 2;
+// ref/DESIGN-metal-unify.md 6's MU-2 row; ref/SPEC-saguaro.md MEM-9; D-008, D-046).  The plan's
+// "CPU tests with mu-4's fake unified-memory host": gpu::fake's unified mode (MU-4) is the "as a Mac"
+// pool, a fake arena (the Metal tree's ExpertStream give_way / grow_back semantics at the test's
+// scale) stands in for the streamed expert arena, and the whole path the engine now runs - the
+// PressureMonitor's Mac beat (MU-3) posts Where::unified asks, UnifiedGiveDrain's two gates decide,
+// Broker::external_pressure / regrow give through the table, the arena's Evictable acts - runs here
+// end to end on Linux.  No Apple API, no Mac, no GPU: the sampler is a script (mac_pressure_test's
+// pattern), the clock is beat_at's injected one.
+//
+// What the plan names, pinned here:
+//   * warn -> give: a warn posts the ask, the drain runs it through the Broker's rank 7 (the arena
+//     gives slots back, the pool's free grows by what was freed), the gave-back log lines present;
+//   * clear -> regrow: the 10 s hold + the hysteresis room post the CLEAR, Broker::regrow offers the
+//     pool's room, the arena revives its retired slots - and the regrow stays under the pool's
+//     capacity (the footprint cap: free bytes judged against the cap, D-046);
+//   * no thrash (hysteresis): the counted rule (a lasting warn whose share rose gives nothing),
+//     gate 1 (a give skipped while the available share stands high - the arena HOLDS ITS FILL, the
+//     32 GB Mac's acceptance) and gate 2 (a give that freed NOTHING suppresses further asks until
+//     the CLEAR - the arena is not flogged at its least layout);
+//   * K/V growth beside it (D-019's reserve): while the arena has given back, a growing K/V takes
+//     the freed room from the SAME pool, and the pool's capacity - the OS working set subtracted,
+//     D-019's reserve counted once - refuses past it; the regrow afterwards is bounded by what is
+//     free under that cap.
+//
+// The seams' definitions (window.cpp) and the Apple adapter are the Mac build's checks (the plan:
+// "Metal build cannot run here"); REPORT-mu-2-mac-drain.md lists them.
+
+#include "gpu_fake.hpp"
+
+#include "saguaro/mem/broker.hpp"
+#include "saguaro/mem/mac_pressure.hpp"
+#include "saguaro/mem/pressure.hpp"
+#include "saguaro/mem/unified_drain.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace gf = maya::gpu::fake;
+
+using namespace saguaro::mem;
+
+namespace {
+
+int checks = 0;
+void check(bool ok, const char* label) {
+    ++checks;
+    if (!ok) {
+        std::fprintf(stderr, "FAIL: %s\n", label);
+        std::exit(1);
+    }
+}
+
+constexpr size_t M = 1ull << 20;
+constexpr size_t SLOT = 1 * M;   // one arena slot: give_way / grow_back move whole slots (the engine's chunks' ends)
+
+// The fake's "as a Mac" config - gpu_fake_unified_test's shape: a 64 MiB pool, 4 MiB of OS allowance,
+// a 48 MiB working-set ceiling, a 20 MiB raised wired limit; the capacity is min(64 - 4, 48, 20) = 20.
+gf::Config mac_shape() {
+    gf::Config c;
+    c.unified = true;
+    c.unified_facts.pool_bytes = 64 * M;
+    c.unified_facts.os_allowance_bytes = 4 * M;
+    c.unified_facts.recommended_max_working_set_bytes = 48 * M;
+    c.unified_facts.wired_limit_bytes = 20 * M;
+    return c;
+}
+
+size_t pool_free() {
+    size_t f = 0, t = 0;
+    if (gf::mem_get_info(&f, &t) != gf::kSuccess) {
+        std::fprintf(stderr, "FAIL: mem_get_info\n");
+        std::exit(1);
+    }
+    return f;
+}
+
+// The fake arena: the Metal tree's ExpertStream give_way / grow_back at the test's scale (stream.h:72-79).
+// Slots are whole pool allocations (the engine's arena chunks' pages); give_way retires slots from the
+// ends until `want` bytes were given and unmaps them (the bytes go back to the one pool); grow_back
+// revives the retired slots while `room` allows AND the pool takes them (the engine's fits lambda -
+// pressure_regrow_fits against the footprint cap - is the pool's ceiling here, D-046's "free bytes
+// judged against the cap").
+class FakeArena {
+public:
+    void fill(size_t slots) {
+        for (size_t i = 0; i < slots; ++i) {
+            void* p = nullptr;
+            if (gf::malloc_device(&p, SLOT) != gf::kSuccess) break;
+            live_.push_back(p);
+        }
+    }
+    size_t give(size_t want) {
+        size_t freed = 0;
+        while (freed < want && !live_.empty()) {
+            void* p = live_.back();
+            live_.pop_back();
+            retired_.push_back(p);
+            gf::free_device(p);   // give_way unmaps: the bytes go back to the pool
+            freed += SLOT;
+        }
+        return freed;
+    }
+    size_t grow(size_t room) {
+        size_t back = 0;
+        while (back < room && !retired_.empty()) {
+            void* p = nullptr;
+            if (gf::malloc_device(&p, SLOT) != gf::kSuccess) break;   // the ceiling refuses (the engine: pressure_regrow_fits)
+            retired_.pop_back();
+            live_.push_back(p);
+            back += SLOT;
+        }
+        return back;
+    }
+    size_t mapped() const { return live_.size() * SLOT; }
+    size_t retired() const { return retired_.size(); }
+
+private:
+    std::vector<void*> live_;
+    std::vector<void*> retired_;
+};
+
+// The recorded Mac-like sample (mac_pressure_test's shape)
+MacUseFigures sample(int level, double pct, uint64_t pool_used, uint64_t phys = 64 * M) {
+    MacUseFigures f;
+    f.valid = true;
+    f.level = level;
+    f.pct = pct;
+    f.phys = phys;
+    f.pool_used = pool_used;
+    return f;
+}
+
+std::chrono::steady_clock::time_point at(std::chrono::steady_clock::time_point t0, double ms) {
+    return t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                   std::chrono::duration<double, std::milli>(ms));
+}
+
+// The seat: the monitor + the drain + the Broker + the arena, wired as generate.cpp wires them
+// (the unified Broker's free bytes are the pool's free; the drain's pct is the test's figure).
+struct Seat {
+    FakeArena arena;
+    MacUseFigures script;
+    double pct_now = -1;
+    std::vector<PressureRequest> posted;
+    std::vector<std::string> logs;
+    std::chrono::steady_clock::time_point t0;
+    std::unique_ptr<PressureMonitor> monitor;
+    std::unique_ptr<UnifiedArenaEvictable> ev;
+    std::unique_ptr<Broker> broker;
+    std::unique_ptr<UnifiedGiveDrain> drain;
+
+    explicit Seat(uint64_t warn_give) {
+        PressureMonitor::Samplers sam;
+        sam.mac = [this] { return script; };
+        monitor = std::make_unique<PressureMonitor>(cfg(warn_give), sam,
+                                                    [this](const PressureRequest& r) { posted.push_back(r); });
+        monitor->set_log_sink([this](std::string_view line) { logs.emplace_back(line); });
+        t0 = std::chrono::steady_clock::now();
+        UnifiedArenaEvictable::Ops aops;
+        aops.give = [this](size_t want) { return arena.give(want); };
+        aops.grow = [this](size_t room) { return arena.grow(room); };
+        aops.mapped = [this] { return arena.mapped(); };
+        ev = std::make_unique<UnifiedArenaEvictable>(std::move(aops));
+        broker = std::make_unique<Broker>([](Where w, int) -> uint64_t {
+            if (w != Where::unified) return 0;
+            return pool_free();
+        });
+        broker->set_log_sink([this](std::string_view line) { logs.emplace_back(line); });
+        broker->add(ev.get());
+        UnifiedGiveDrain::Ops dop;
+        dop.give = [this](size_t want) { return broker->external_pressure(Where::unified, 0, want); };
+        dop.regrow = [this] { broker->regrow(); };
+        dop.pct = [this] { return pct_now; };
+        dop.log = [this](std::string_view line) { logs.emplace_back(line); };
+        drain = std::make_unique<UnifiedGiveDrain>(std::move(dop));
+    }
+
+    static PressureMonitor::Config cfg(uint64_t warn_give) {
+        PressureMonitor::Config c;
+        c.shared_mode = true;
+        c.devices = 0;   // the Mac's press is not a card-use press (mac_pressure_test's rule)
+        c.mac.warn_give = warn_give;
+        return c;
+    }
+
+    // generate.cpp's foreign_unified_tick's shape: the posted asks drain, the ones queued before a
+    // CLEAR dropped (REVIEW N3)
+    void tick() {
+        std::vector<PressureRequest> reqs;
+        reqs.swap(posted);
+        if (reqs.empty() || drain == nullptr) return;
+        size_t run_from = 0;
+        for (size_t i = 0; i < reqs.size(); ++i)
+            if (reqs[i].want == 0) { run_from = i; break; }
+        for (size_t i = run_from; i < reqs.size(); ++i)
+            (void) drain->run(reqs[i]);
+    }
+};
+
+}  // namespace
+
+int main() {
+    // ---- the seat's pieces: the rank, the owner, the Where filter (the table's rank, D-002) -------------
+    {
+        check(unified_arena_rank() == 7, "the arena stands at the compiled table's rank 7 (expert_vram_cache)");
+        FakeArena arena;
+        UnifiedArenaEvictable::Ops aops;
+        aops.give = [&arena](size_t want) { return arena.give(want); };
+        aops.mapped = [&arena] { return arena.mapped(); };
+        UnifiedArenaEvictable ev(std::move(aops));
+        check(ev.owner() == Owner::experts, "the arena is the experts' holder (DESIGN MU-2's row)");
+        check(ev.rank() == 7, "and ranks 7");
+        check(ev.releasable(Where::device, 0) == 0, "not releasable on a card");
+        check(ev.releasable(Where::host_pinned, kNoDevice) == 0, "nor on the pinned host");
+        // the release caps at the ask (the Broker's contract: got < want ? got : want)
+        UnifiedArenaEvictable::Ops caps;
+        caps.give = [](size_t) { return (size_t) 999; };   // more than the ask: the evictable still answers the ask
+        UnifiedArenaEvictable ev2(std::move(caps));
+        check(ev2.release(Where::unified, 0, 5, QuietPoint::decode_step_end) == 5, "the release never gives more than asked");
+        check(ev2.releasable(Where::unified, 0) == 0, "a null mapped() releases nothing (the releasable is 0)");
+    }
+
+    // ---- the drain's gates, pure (no fake): the asks that are not the unified pool's ----------------------
+    {
+        size_t gives = 0, regrows = 0;
+        UnifiedGiveDrain::Ops dop;
+        dop.give = [&gives](size_t) { ++gives; return (size_t) 100; };
+        dop.regrow = [&regrows] { ++regrows; };
+        UnifiedGiveDrain d(std::move(dop));
+        check(d.run(PressureRequest{Where::device, 0, 500, false}) == 0 && gives == 0,
+              "a card's ask is not the drain's");
+        check(d.run(PressureRequest{Where::host_pinned, kNoDevice, 500, true}) == 0 && gives == 0,
+              "the host's ask is not the drain's");
+        check(d.run(PressureRequest{Where::unified, 0, 0, false}) == 0 && regrows == 1,
+              "the CLEAR is the drain's: Broker::regrow ran");
+        check(d.given() == 0 && d.asks() == 0 && d.clears() == 1, "the counters follow");
+    }
+
+    // ---- warn -> give (the plan's first case): the monitor posts, the drain gives through the table --------
+    {
+        gf::configure(mac_shape());
+        Seat seat(3 * M);   // the warn gives 3 MiB at the test's scale
+        // the engine beside the arena: 8 MiB of "the rest" + an 8-slot arena; the pool is 20 MiB of cap
+        void* base = nullptr;
+        check(gf::malloc_device(&base, 8 * M) == gf::kSuccess, "the engine's other bytes take 8");
+        seat.arena.fill(8);
+        check(seat.arena.mapped() == 8 * M, "the arena is filled to 8 MiB");
+        check(pool_free() == 4 * M, "the pool's free is the cap less both (20 - 8 - 8)");
+
+        seat.script = sample(1, 18, seat.arena.mapped());   // macOS says warn at 18% available
+        seat.pct_now = 18;
+        seat.monitor->beat_at(at(seat.t0, 1000));
+        check(seat.posted.size() == 1 && seat.posted[0].where == Where::unified && seat.posted[0].dev == 0 &&
+                  seat.posted[0].want == 3 * M,
+              "the warn posts the give ask on Where::unified (MU-3's table, the test's step)");
+        seat.tick();
+        check(seat.arena.mapped() == 5 * M && seat.arena.retired() == 3,
+              "the arena gave 3 slots back (warn -> give, through the Broker's rank 7)");
+        check(pool_free() == 7 * M, "the pool's free grew by what was freed");
+        check(seat.drain->given() == 3 * M, "the drain counts what the arena gave");
+        bool give_line = false, broker_line = false;
+        for (const std::string& l : seat.logs) {
+            if (l.rfind("mem.unified_give{want=3145728,freed=3145728}", 0) == 0) give_line = true;
+            if (l.rfind("mem.give{from_owner=experts,", 0) == 0 && l.find("rank=7") != std::string::npos) broker_line = true;
+        }
+        check(give_line, "the drain's gave-back line (the Mac's acceptance reads it)");
+        check(broker_line, "the Broker's one-line-per-give carries the rank (MEM-7)");
+
+        // the counted rule: the warn lasts, the share ROSE above the last give (18 -> 23): nothing posts
+        seat.script = sample(1, 23, seat.arena.mapped());
+        seat.monitor->beat_at(at(seat.t0, 4000));
+        check(seat.posted.empty(), "a lasting warn whose share rose gives nothing again (the counted rule)");
+        seat.tick();
+        check(seat.arena.mapped() == 5 * M, "and the arena stands where the give left it (no thrash)");
+
+        // the pressure clears: normal, the share over the floor plus a step - the hold then the CLEAR
+        seat.script = sample(0, 26, seat.arena.mapped());
+        seat.monitor->beat_at(at(seat.t0, 5000));   // the return to normal starts the hold
+        seat.monitor->beat_at(at(seat.t0, 16000));  // over the 10 s hold, the share 26% (floor 18 + the step)
+        check(seat.posted.size() == 1 && seat.posted[0].want == 0, "the CLEAR posts over the hold with the room");
+        seat.tick();
+        check(seat.arena.mapped() == 8 * M && seat.arena.retired() == 0,
+              "clear -> regrow: the arena took its slots back (Broker::regrow offered the pool's room)");
+        check(pool_free() == 4 * M, "the pool is back to its shape before the warn");
+        check(!seat.monitor->mac_pressed(), "the press is over");
+        gf::free_device(base);
+    }
+
+    // ---- gate 1: skip when available is high (the arena HOLDS ITS FILL - the 32 GB Mac's acceptance) -------
+    {
+        gf::configure(mac_shape());
+        Seat seat(3 * M);
+        void* base = nullptr;
+        check(gf::malloc_device(&base, 8 * M) == gf::kSuccess, "the engine's other bytes take 8");
+        seat.arena.fill(8);
+
+        // the M2 Max's stale warn: macOS says warn at 46% available (the level lags its own count -
+        // the give there freed 0.00).  The monitor posts (its table does not read the share on the
+        // first action); the drain's gate 1 skips it: the arena keeps its whole fill.
+        seat.script = sample(1, 46, seat.arena.mapped());
+        seat.pct_now = 46;
+        seat.monitor->beat_at(at(seat.t0, 1000));
+        check(seat.posted.size() == 1 && seat.posted[0].want == 3 * M, "the stale warn still posts (the monitor's table)");
+        for (int i = 0; i < 5; ++i) {
+            seat.monitor->beat_at(at(seat.t0, 3000 + i * 1000));   // the warn beats on (the 2 s window passed)
+            seat.tick();
+        }
+        check(seat.arena.mapped() == 8 * M, "the arena holds its fill while the share stands high (gate 1)");
+        check(seat.drain->skipped_high() >= 1, "the skips are counted");
+        bool skip_line = false;
+        for (const std::string& l : seat.logs)
+            if (l.rfind("mem.unified_skip{available_pct=46", 0) == 0) skip_line = true;
+        check(skip_line, "the skip says the share and the bar (once per stand)");
+
+        // the level catches up with the memory: the share drops under the bar - the next warn gives
+        // (the tick after each beat drained the queue, so this beat's ask is the one there)
+        seat.script = sample(1, 20, seat.arena.mapped());
+        seat.pct_now = 20;
+        seat.monitor->beat_at(at(seat.t0, 9000));
+        check(seat.posted.size() == 1 && seat.posted[0].want == 3 * M,
+              "the warn under the bar posts again (the share fell below pct_gave)");
+        seat.tick();
+        check(seat.arena.mapped() == 5 * M, "and the arena answers it (the gate opened)");
+        gf::free_device(base);
+    }
+
+    // ---- gate 2: a give that freed NOTHING suppresses until the CLEAR (hysteresis) --------------------------
+    {
+        gf::configure(mac_shape());
+        Seat seat(3 * M);
+        void* base = nullptr;
+        check(gf::malloc_device(&base, 8 * M) == gf::kSuccess, "the engine's other bytes take 8");
+        seat.arena.fill(4);   // a 4-slot arena: two 3 MiB asks empty it (3 + 1 slots), the third finds nothing
+        check(seat.arena.mapped() == 4 * M, "the arena is filled to 4 MiB");
+
+        const PressureRequest g3{Where::unified, 0, 3 * M, false};
+        check(seat.drain->run(g3) == 3 * M, "the first give frees 3 slots' worth");
+        check(seat.drain->run(g3) == 1 * M, "the second gives the last slot (1 MiB - the arena's least)");
+        check(seat.drain->run(g3) == 0 && seat.drain->suppressed(),
+              "the give that freed NOTHING suppresses the drain (gate 2)");
+        for (int i = 0; i < 5; ++i)
+            check(seat.drain->run(g3) == 0, "the flogging stops: the suppressed asks change nothing");
+        check(seat.drain->skipped_dry() == 5, "the dry skips are counted");
+        check(seat.arena.mapped() == 0, "the arena stands at its least (nothing was unmaped past it)");
+        bool dry_line = false;
+        for (const std::string& l : seat.logs)
+            if (l.rfind("mem.unified_dry{want=3145728", 0) == 0) dry_line = true;
+        check(dry_line, "the dry give says so (the log names the want)");
+
+        // the CLEAR resets the suppression and regrows
+        seat.drain->run(PressureRequest{Where::unified, 0, 0, false});
+        check(!seat.drain->suppressed(), "the CLEAR resets the suppression");
+        check(seat.arena.mapped() == 4 * M, "and the regrow took the slots back (the pool's room was there)");
+        check(seat.drain->run(g3) == 3 * M, "the arena answers again after the clear");
+        gf::free_device(base);
+    }
+
+    // ---- K/V growth beside the arena (D-019's reserve): the freed room is the K/V's, the cap holds -----------
+    {
+        gf::configure(mac_shape());
+        Seat seat(3 * M);
+        void* base = nullptr;
+        check(gf::malloc_device(&base, 12 * M) == gf::kSuccess, "the engine's other bytes take 12");
+        seat.arena.fill(8);   // 12 + 8 = 20: the pool whole
+        check(pool_free() == 0, "the pool is whole at the cap");
+
+        seat.script = sample(1, 18, seat.arena.mapped());
+        seat.pct_now = 18;
+        seat.monitor->beat_at(at(seat.t0, 1000));
+        seat.tick();
+        check(seat.arena.mapped() == 5 * M, "the warn gave 3 MiB back");
+
+        // a growing conversation's K/V (kv_resize's alloc_lazy shape) takes the freed room from the SAME pool
+        void* kv1 = nullptr;
+        check(gf::malloc_device(&kv1, 2 * M) == gf::kSuccess, "the K/V grows 2 into the arena's give-back");
+        check(pool_free() == 1 * M, "the pool's free is the cap's last MiB");
+        void* kv2 = nullptr;
+        check(gf::malloc_device(&kv2, 1 * M) == gf::kSuccess, "the K/V takes the last MiB");
+        check(pool_free() == 0, "the pool is whole again - at the cap, not past it");
+        void* kv3 = nullptr;
+        check(gf::malloc_device(&kv3, 1) == gf::kErrorMemoryAllocation,
+              "one byte past the cap refuses (D-019's reserve: the OS working set counted once, never eaten)");
+        check(gf::unified_capacity() == 20 * M, "the capacity is the planner's rule's figure throughout");
+
+        // the regrow afterwards is bounded by what is free under the cap: the room is 0, nothing revives
+        seat.drain->run(PressureRequest{Where::unified, 0, 0, false});
+        check(seat.arena.mapped() == 5 * M && seat.arena.retired() == 3,
+              "the regrow with no room under the cap leaves the arena given (the rest when macOS has the memory)");
+        check(pool_free() == 0, "and the pool stays whole");
+        gf::free_device(kv1);
+        gf::free_device(kv2);
+        // the K/V's bytes back: the room appears and the regrow takes it (the arena fills to the cap, D-046)
+        seat.drain->run(PressureRequest{Where::unified, 0, 0, false});
+        check(seat.arena.mapped() == 8 * M && seat.arena.retired() == 0,
+              "with the room back the arena regrows to its target (fill-to-cap)");
+        check(pool_free() == 0, "the pool whole at the cap again");
+        gf::free_device(base);
+    }
+
+    // ---- nothing in dedicated mode (MEM-11: the unified slot posts nothing whatever the sampler says) --------
+    {
+        gf::configure(mac_shape());
+        PressureMonitor::Config cfg = Seat::cfg(3 * M);
+        cfg.shared_mode = false;
+        MacUseFigures s = sample(2, 5, 8 * M);   // critical
+        PressureMonitor::Samplers sam;
+        sam.mac = [&s] { return s; };
+        std::vector<PressureRequest> posted;
+        PressureMonitor mon(cfg, sam, [&](const PressureRequest& r) { posted.push_back(r); });
+        mon.beat_at(std::chrono::steady_clock::now());
+        check(posted.empty(), "dedicated mode posts nothing - the unified give-back is off (MEM-11)");
+    }
+
+    std::printf("unified_drain_test: %d checks OK\n", checks);
+    return 0;
+}
