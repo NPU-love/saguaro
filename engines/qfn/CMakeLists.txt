@@ -663,6 +663,11 @@ if(SAGUARO_BUILD_TESTS)
   add_executable(gguf_geometry_test tests/core/gguf_geometry_test.cpp)
   target_link_libraries(gguf_geometry_test PRIVATE strata_artifact)
   add_test(NAME gguf_geometry_test COMMAND gguf_geometry_test)
+  # --plan's geometry check on a Qwen4 file: select_geometry_for_file from the model file before the guard reads
+  # it, or a 40-layer Qwen4 file is refused against Flash-Next's 48-layer compiled shape (synthetic: no model, no GPU)
+  add_executable(qwen4_geometry_select_test tests/core/qwen4_geometry_select_test.cpp)
+  target_link_libraries(qwen4_geometry_select_test PRIVATE strata_artifact)
+  add_test(NAME qwen4_geometry_select_test COMMAND qwen4_geometry_select_test)
 
   # the hipBLASLt tuning header's architecture gate: RDNA4 siblings share solution IDs, RDNA3 siblings share
   # theirs, cross-family pairs and version mismatches stay rejected (synthetic tables: no model, no GPU)

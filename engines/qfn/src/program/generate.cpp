@@ -4141,6 +4141,13 @@ int main(int argc, char** argv) {
         strata::core::ModelGeometry g;
         int64_t K = g.n_expert_used;
         if (!o.native_preset.empty()) {
+            // The load picks the compiled shape from the model file at startup (the --native/--print-path scan
+            // above); --plan is invoked with only --settings-file, so the model file is named in the config, not in
+            // argv.  Select it here too, or geometry_from_gguf's guard compares a Qwen4 file (40 layers) against
+            // Flash-Next's compiled shape (48) and refuses it: "qwen4exp.block_count = 40, the kernels are
+            // compiled for 48".  A Flash-Next file selects back to Flash-Next (select_geometry_for_file reverts a
+            // mismatch), so this is a no-op for it.
+            strata::core::select_geometry_for_file(o.native_shards.front());
             try {
                 strata::GgufFile model_gguf(o.native_shards.front());
                 std::string gerr;
