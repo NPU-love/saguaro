@@ -189,8 +189,14 @@ def host_includes(path: Path, base: dict, ggml: Path | None) -> list:
     there is one.  Both phases compile the same sources with the same paths; qfn comes from the repo, not the
     source's depth (the host set reaches src/kernels/cpu/, one deeper than phase 1's platform/ and core/)."""
     qfn = base["repo"] / "engines" / "qfn"
+    repo = base["repo"]
+    # (mac-sampling-14: the repo root's include/ (arch_rows_generated.hpp) and the runtime's header-only libraries
+    #  the shared sources read - mem_route.hpp -> saguaro/mem; strata/kernels/sampler.hpp aliases saguaro/sample,
+    #  and the Mac sampling's host_sampler.hpp reads its rng)
     inc = [f"-I{d}" for d in (base["stubs"], qfn / "metal/include", qfn / "include",
-                              qfn / "src", qfn / "src" / "core", qfn / "third_party/ggml")]
+                              qfn / "src", qfn / "src" / "core", qfn / "third_party/ggml",
+                              repo / "include", repo / "runtime" / "mem" / "include",
+                              repo / "runtime" / "sample" / "include")]
     if ggml is not None:
         inc += [f"-I{ggml / 'ggml/include'}", f"-I{ggml / 'ggml/src'}", f"-I{ggml / 'ggml/src/ggml-cpu'}"]
     return inc

@@ -41,6 +41,7 @@ engines/qfn/include/strata/core/window_guard.hpp	SAGUARO_WAIT_GUARD
 engines/qfn/include/strata/kernels/fuse_decode.hpp	SAGUARO_FUSE_DECODE
 engines/qfn/include/strata/kernels/gdn_conv_fuse.hpp	SAGUARO_GDN_CONV_FUSE
 engines/qfn/include/strata/kernels/grid_pad.hpp	SAGUARO_GRID_PAD
+engines/qfn/include/strata/kernels/host_sampler.hpp	SAGUARO_SPEC_GUMBEL
 engines/qfn/include/strata/kernels/mmvq_il_table.hpp	SAGUARO_MMVQ_IL_ROWS
 engines/qfn/include/strata/kernels/mmvq_il_table.hpp	SAGUARO_SM60_TABLE
 engines/qfn/include/strata/kernels/mmvq_il_table.hpp	SAGUARO_SM61_Q8IL

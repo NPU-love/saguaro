@@ -101,6 +101,13 @@ add_executable(runtime_hello tests/runtime_hello.cpp)
 target_link_libraries(runtime_hello PRIVATE strata_core_metal)
 enable_testing()
 add_test(NAME runtime_hello COMMAND runtime_hello)
+# the host sampler the engine picks sampled / penalised / biased tokens with (include/strata/kernels/host_sampler.hpp)
+# against the kernels' mirror (CPU, header-only).  runtime/sample/include: host_sampler.hpp reads the sampler
+# chain header, which since p8-one-sampler aliases the runtime's one sampler (saguaro::sample).
+add_executable(host_sampler_test ${SAGUARO_ROOT}/tests/core/host_sampler_test.cpp)
+target_include_directories(host_sampler_test PRIVATE ${SAGUARO_ROOT}/include
+                           ${SAGUARO_ROOT}/../../runtime/sample/include)
+add_test(NAME host_sampler_test COMMAND host_sampler_test)
 
 # The engine: ggml (the native expert formats' type traits and ggml-cpu) from a llama.cpp checkout at the commit the
 # PC build pins (CMakeLists.txt: 3cf03257).
@@ -163,7 +170,11 @@ add_library(strata_metal_host STATIC ${SAGUARO_METAL_HOST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/mem/src/binding_selftest.cpp)
 # ${SAGUARO_ROOT}/../include: the repo root's include/, for the generated per-arch rows header
 # (saguaro/config/arch_rows_generated.hpp) that core/arch_defaults.cpp reads (PLAN-p6-arch-rows, P6 item 6)
+# runtime/sample/include: since p8-one-sampler the shared host sources read the one sampler's headers
+# (strata/kernels/sampler.hpp aliases saguaro::sample; the Mac sampling's host_sampler.hpp reads its rng) -
+# the CUDA tree gives the same path directory-wide (engines/qfn/CMakeLists.txt), the Mac build names it here
 target_include_directories(strata_metal_host PUBLIC ${SAGUARO_ROOT}/include ${SAGUARO_ROOT}/../../include ${S}/core ${SAGUARO_ROOT}/third_party/ggml
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/sample/include
                            ${SAGUARO_GGML_DIR}/ggml/include ${SAGUARO_GGML_DIR}/ggml/src ${SAGUARO_GGML_DIR}/ggml/src/ggml-cpu)
 # p8-one-sampler on Metal: strata/kernels/sampler.hpp includes saguaro/sample/chain.hpp (runtime/sample, header-only),
 # as engines/qfn/CMakeLists.txt adds for the CUDA / HIP build - PUBLIC so the engine and its tests see it too
