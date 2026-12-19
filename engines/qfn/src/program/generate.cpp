@@ -25891,11 +25891,24 @@ vs.d_skip_usage = gs.d_skip_usage;
                     }
                 }
                 if (want == 0) continue;
-                // (3) a growing conversation's NEW K/V host copy: ordinary swappable memory, not pinned
+                // (3) a growing conversation's NEW K/V host copy: ordinary swappable memory, not pinned.  The step
+                // lives in the host arena alone (layer.cpp's qsa_set_host_unpin -> set_pin_paused, read only by the
+                // arena's registration): with the arena off (the default - SAGUARO_KV_HOST_ARENA=1 turns it on, as
+                // does dedicated mode) the flag has no reader and the pool path keeps registering new copies, so the
+                // line says what really happens instead of promising swappable copies (paul-oom-followups item 1:
+                // the pool path's growth waits under pressure and never refuses - D-019's grow refusal - and making
+                // the step real there would need a bounce-staged read path for the authoritative host copy, which
+                // the arena's bounce ring is the only implementation of).
                 if (!strata::core::qsa_host_unpin()) {
                     strata::core::qsa_set_host_unpin(true);
-                    std::fprintf(stderr, "saguaro serve: mem.host_give{step=kv_host_unpinned,note=new K/V host copies "
-                                         "stay swappable (pageable, bounce-staged) while the host is short}\n");
+                    if (strata::core::host_arena_on())
+                        std::fprintf(stderr, "saguaro serve: mem.host_give{step=kv_host_unpinned,note=new K/V host "
+                                             "copies stay swappable (pageable, bounce-staged) while the host is "
+                                             "short}\n");
+                    else
+                        std::fprintf(stderr, "saguaro serve: mem.host_give{step=kv_host_unpinned,note=no-op: the host "
+                                             "arena is off, new K/V host copies stay pinned (the pool path's growth "
+                                             "waits under pressure and never refuses - D-019's grow refusal)}\n");
                 }
             }
         };
