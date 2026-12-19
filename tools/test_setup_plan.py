@@ -18,6 +18,8 @@ any size is the one refusal; and the QFN setup's own flow runs the check on the 
 
     python -m unittest tools.test_setup_plan -v
 """
+# @rule CTX-3   (the setup half: the invalid config offered the planner's suggestions, the one refusal named)
+# @rule PLAT-5   (refuse only what physically cannot run; otherwise warn, suggest, confirm)
 from pathlib import Path
 import io
 import json

@@ -1,3 +1,4 @@
+// @rule PERF-9
 // runtime/mem/tests/host_arena_test.cpp - the p3-host-arena CPU unit test (1.4 P3 item 7;
 // ref/ARCH-saguaro.md 5.6 + 2.4, ref/SPEC-saguaro.md CTX-3a, MEM-1, PERF-9).
 //

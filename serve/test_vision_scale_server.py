@@ -4,6 +4,7 @@ raised, the >2x case flagged without a raise, and the encode never stopped.  No 
 
     cd serve && python -m unittest -q test_vision_scale_server
 """
+# @rule MEM-13   (the whole file is MEM-13's server half: the sizing, the loan, the overrun, the >2x flag)
 from __future__ import annotations
 
 import contextlib

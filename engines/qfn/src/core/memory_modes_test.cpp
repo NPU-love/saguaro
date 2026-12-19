@@ -1,3 +1,5 @@
+// @rule MEM-11
+// @rule CTX-7
 // memory_modes_test.cpp - p3-memory-modes (1.4 P3 item 8; MEM-11, MEM-9 off in dedicated, D-008;
 // UPDATE D-041): the memory modes' glue (strata/core/memory_modes.hpp) - the pure half.  The plan's
 // step-4 tests that live here: "forced -> shared" (the pin's verdict, reworked for UPDATE D-041: a

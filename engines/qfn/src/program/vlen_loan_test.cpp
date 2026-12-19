@@ -1,3 +1,8 @@
+// @rule MEM-5
+// @rule MEM-7
+// @rule MEM-9
+// @rule MEM-12
+// @rule MEM-13
 // src/program/vlen_loan_test.cpp - the vision loan as a Broker loan (p3-vision-loan-engine steps 1-2,
 // CPU only): the lend / reclaim glue (include/strata/program/vlen_loan.hpp) over a real Broker with fake
 // evictables and fake free bytes (the runtime/mem/tests/broker_test.cpp pattern) - no GPU, no CUDA, no

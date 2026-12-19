@@ -50,6 +50,7 @@ def _engine_reason(name):
 
 
 class P3ServerScenarios(unittest.TestCase):
+    # @rule SCHED-11
     def test_the_wait_reasons_are_the_engine_ones(self):
         # D-038 / SCHED-11: the reason a request's heartbeats carry while the model is unloaded and a
         # foreign process holds the card is ONE string the two halves share - the server's CARD_IN_USE

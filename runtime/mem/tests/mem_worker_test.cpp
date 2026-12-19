@@ -1,3 +1,4 @@
+// @rule PERF-9
 // runtime/mem/tests/mem_worker_test.cpp - the p3-mem-thread-pregrow CPU unit test (1.4 P3 item 7;
 // ref/ARCH-saguaro.md 2.1's `mem` row + 2.2 + 2.3 + 2.4; ref/SPEC-saguaro.md PERF-9, OBS-3).
 //

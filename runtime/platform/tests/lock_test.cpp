@@ -1,3 +1,5 @@
+// @rule MEM-11
+// @rule ERR-12
 // runtime/platform/tests/lock_test.cpp - the p3-memory-modes CPU unit test (1.4 P3 item 8;
 // MEM-11, ARCH 5.7 "Host locking per OS", D-020; ref/PLAN-p3-memory-modes.md step 4: "lock success,
 // partial lock -> stop with numbers, ROCm VmPin rule").  The whole lock library runs on a CPU

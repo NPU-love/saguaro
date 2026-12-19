@@ -118,6 +118,7 @@ def header_pairs(text: str, name: str):
     raise AssertionError(f"the committed header carries no {name} block - regenerate it")
 
 
+# @rule MEM-7   (the give-way order: SPEC MEM-7's nine steps first to last, pinned - D-002)
 class GiveWayOrderTests(unittest.TestCase):
     def test_order_is_mem7_first_to_last(self):
         self.assertEqual(GT.GIVE_WAY_ORDER, MEM7_ORDER)

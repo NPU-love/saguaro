@@ -130,6 +130,9 @@ class UnloadedWait(unittest.TestCase):
             time.sleep(0.02)
         return pred()
 
+    # @rule MEM-9
+    # @rule SCHED-11
+    # @rule ERR-8
     def test_a_request_waits_with_the_reason_and_the_load_starts_when_the_memory_frees(self):
         # MEM-9 (the unloaded clause) / D-038: the model is unloaded, the card's free memory is below the plan's
         # need - the request WAITS (heartbeats carrying the reason; it is never refused - ERR-8), no load is
@@ -157,6 +160,7 @@ class UnloadedWait(unittest.TestCase):
         self.assertTrue(self.wait_for(lambda: self.log.exists() and "BGEN" in self.log.read_text(encoding="utf-8")),
                         "the engine ran (its own log says so)")
 
+    # @rule SCHED-11
     def test_the_clients_deadline_ends_the_wait_as_wait_expired(self):
         # SCHED-11 / ERR-10: the client's own deadline (the body's max_wait_s - check_request reads it, _answer puts
         # it on the cancel) ends the wait as wait_expired, a 503 the client may retry.  No server default: without

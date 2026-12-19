@@ -11,6 +11,7 @@ update_blocked).  No GPU, no real compile: cmake is replaced.
 
     python -m unittest tools.test_update_check -v
 """
+# @rule CTX-8   (the whole file is CTX-8 / D-033: --update's plan check and its three branches)
 from __future__ import annotations
 
 import contextlib

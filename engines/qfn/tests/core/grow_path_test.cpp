@@ -1,3 +1,8 @@
+// @rule CTX-1
+// @rule CTX-2
+// @rule MEM-5
+// @rule MEM-6
+// @rule MEM-7
 // engines/qfn/tests/core/grow_path_test.cpp - the p3-grow-path glue CPU test (PLAN-p3-grow-path
 // step 5; SPEC MEM-5, MEM-6, MEM-7, SCHED-3, CTX-1, CTX-2; DECISIONS D-001, D-002; ref/ARCH-saguaro.md
 // 5.3 + 5.4): the glue between the claim book (saguaro::conv::ClaimBook), the give-way broker
