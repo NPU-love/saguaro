@@ -673,6 +673,11 @@ __global__ void __launch_bounds__(128) gdp_chunk_sm75_prep_kernel(__half* __rest
             skk[m * at + mp] = gdp_chunk_a_entry(skk[m * at + mp], expf(cg[t] - cg[mp / kGdpChunkR]), bm);
     }
     __syncthreads();
+    if (M < kGdpChunkM) {   // zero skk's dead rows before the T solve - a tail chunk never writes them
+        const int64_t dead = (kGdpChunkM - M) * kGdpChunkM;   // and the solve reads all 48 rows
+        for (int64_t e = tid; e < dead; e += 128) skk[M * at + e] = 0.0f;
+    }
+    __syncthreads();
     float tc[kGdpChunkM];
     float mt = 0.0f;
     if (tid < kGdpChunkM) {   // T = (I + A)^-1 by forward substitution, column i in registers
