@@ -1065,39 +1065,89 @@ class ExpertRamGiveback(unittest.TestCase):
             eng.log_start = log.stat().st_size                            # another start: its sum starts empty
             self.assertNotIn("ram_gaveback_gb", svc.metrics()["tiers"])
 
+    # the engine's host_make_room, host-compiled with fakes for the RAM reading and the give-way (CPU only)
+    FIXTURE = r'''
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include "strata/core/host_grow_room.hpp"
+struct HostMemoryReading { uint64_t available = 0; uint64_t limit = 0; };
+static std::optional<uint64_t> g_avail;
+static std::optional<uint64_t> g_after;   // what the reading says after the give-way (unset: the give subtracted)
+static uint64_t g_limit = 33557016576ULL;   // Paul's MemTotal (free -b)
+static uint64_t g_relief = 0;
+static std::optional<HostMemoryReading> sample_host_memory() {
+    if (!g_avail) return std::nullopt;
+    HostMemoryReading r;
+    r.available = *g_avail;
+    r.limit = g_limit;
+    return r;
+}
+static std::optional<uint64_t> available_host_bytes() { return g_after ? g_after : g_avail; }
+static uint64_t host_relief(uint64_t) { return g_relief; }
+FUNCT
+int main(int argc, char** argv) {
+    (void) argc;
+    BODY
+    return 0;
+}
+'''
+
+    def run_host_make_room(self, body: str):
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
+        src = (ROOT / "engines" / "qfn" / "src" / "core" / "layer.cpp").read_text(encoding="utf-8")
+        funct = engine_lines.between(src, "bool host_make_room(uint64_t bytes, bool gate) {", "\n}")
+        fixture = self.FIXTURE.replace("FUNCT", funct).replace("BODY", body)
+        return engine_lines.run_fixture(fixture, includes=(str(ROOT / "engines" / "qfn" / "include"),))
+
     def test_the_line_is_the_one_the_engine_prints(self):
         """(was a pin over layer.cpp's format string; P1 item 7: it runs the engine's own function.)
 
         The engine's host_make_room, host-compiled and run (CPU only, no engine build): with the reserve, the
         available RAM and the tier's give-back set to the figures above, it writes exactly the line this class
         feeds the driver - "saguaro: KV streaming: ... the expert RAM tier gave 1.25 GiB back (2.50 asked)" - so
-        the driver sums the figure the engine really prints, not a hand-written one."""
-        if engine_lines.compiler() is None:
-            self.skipTest("a host C++ compiler is needed")
-        src = (ROOT / "engines" / "qfn" / "src" / "core" / "layer.cpp").read_text(encoding="utf-8")
-        funct = engine_lines.between(src, "void host_make_room(uint64_t bytes) {", "\n}")
-        fixture = r'''
-#include <algorithm>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <optional>
-static std::optional<uint64_t> g_avail;
-static uint64_t g_relief = 0;
-static std::optional<uint64_t> available_host_bytes() { return g_avail; }
-static uint64_t host_relief(uint64_t) { return g_relief; }
-FUNCT
-int main() {
-    setenv("SAGUARO_HOST_GROW_RESERVE_MIB", "2048", 1);   // (the 2 GiB reserve the figures above assume)
+        the driver sums the figure the engine really prints, not a hand-written one.  (The load's first step,
+        gate false: the line alone - paul-oom-140b6's refusal is the next test's.)"""
+        run = self.run_host_make_room(r'''
+    (void) argv;
+    setenv("SAGUARO_HOST_GROW_RESERVE_MIB", "2048", 1);   // (the 2 GiB ask reserve the figures above assume)
+    g_limit = 16ULL << 30;      // a 16 GiB box: D-019's reserve is the 4 GiB floor, the ask reserve is 2 GiB
     g_avail = 1610612736ULL;    // 1.50 GiB available
     g_relief = 1342177280ULL;   // the tier gives 1.25 GiB back
-    host_make_room(2147483648ULL);   // growing the host copy by 2.00 GiB (ask: 2.50 GiB)
-    return 0;
-}
-'''.replace("FUNCT", funct)
-        run = engine_lines.run_fixture(fixture)
+    // growing the host copy by 2.00 GiB: ask = 2.00 + max(2, 4) - 1.50 = 4.50 GiB with D-019's reserve
+    if (!host_make_room(2147483648ULL, false)) return 3;   // (the first step is never refused)
+''')
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(run.stderr, self.LINE.format("1.25"), run.stderr)
+        self.assertEqual(run.stderr, self.LINE.format("1.25").replace("(2.50 asked)", "(4.50 asked)"), run.stderr)
+
+    def test_paul_zero_give_refuses_before_the_oom_killer(self):
+        """paul-oom-140b6: the 1.4.0-beta.6 gate's last grows - "the host copy grows by 0.03 GiB with 3.55 GiB of RAM
+        available: the expert RAM tier gave 0.00 GiB back (6.48 asked)" - pinned anyway and the kernel killed the
+        engine 35 s later.  The engine's function now refuses that grow (D-019's 4 GiB reserve on a 31.25 GiB box)
+        and says so with the numbers; the same grow with 10 GiB available, or a tier that gives enough, passes."""
+        run = self.run_host_make_room(r'''
+    (void) argv;
+    const uint64_t step = 32212254ULL;            // 0.03 GiB
+    g_avail = 3811748659ULL;                      // 3.55 GiB available, the tier at its floor
+    g_relief = 0;
+    const bool late = host_make_room(step, true);
+    g_avail = 10758893650ULL;                     // 10.02 GiB (the run's first grows)
+    const bool early = host_make_room(step, true);
+    g_avail = 3811748659ULL;                      // 3.55 GiB, but the give-way frees 2 GiB this time
+    g_after = 3811748659ULL + (2ULL << 30);
+    g_relief = 2ULL << 30;
+    const bool given = host_make_room(step, true);
+    std::printf("%d %d %d\n", late ? 1 : 0, early ? 1 : 0, given ? 1 : 0);
+''')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.strip(), "0 1 1", run.stdout + run.stderr)
+        self.assertIn("the expert RAM tier gave 0.00 GiB back", run.stderr)
+        self.assertIn("the host copy may not grow by 0.03 GiB: 3.55 GiB of RAM available after the give-way "
+                      "(0.00 GiB given), short by 0.48 GiB under the host reserve of 4.00 GiB (D-019", run.stderr)
+        self.assertIn("refused before the kernel's OOM killer would act", run.stderr)
 
 
 class ReplyOpening(unittest.TestCase):

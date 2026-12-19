@@ -9,6 +9,7 @@
 #include "strata/core/conversation_memory.hpp"
 #include "strata/core/devnotes.hpp"
 #include "strata/core/host_ring.hpp"   // P125z2: the silent host-range event ring (pins, unpins, bound failures)
+#include "strata/core/host_grow_room.hpp"
 #include "strata/core/kv_host_growth.hpp"
 #include "strata/core/kv_resident_elastic.hpp"   // SAGUARO_KV_RESIDENT_ELASTIC: the window's pure sizing arithmetic
 #include "strata/core/vram_policy.hpp"           // the card's paging floor (the window's fresh-VRAM cap)
@@ -1257,21 +1258,46 @@ int64_t pieces_backed_cells(const HostPool& p) {
 }
 // P124e: Linux lets a pin succeed while ANY RAM is left, so the reactive relief below (on a refused pin) came too
 // late: a 546K conversation pinned +8 GiB, the 68 GiB expert tier kept all of it and the box swapped.  Before a grow
-// pins `bytes`, the RAM it leaves must stay above SAGUARO_HOST_GROW_RESERVE_MIB (default 10240: the 2560 MiB guard
+// pins `bytes`, the RAM it leaves should stay above SAGUARO_HOST_GROW_RESERVE_MIB (default 10240: the 2560 MiB guard
 // floor + the read's own buffers + the kernel's page cache, measured on mortar); the expert RAM tier gives the shortfall back first.
-void host_make_room(uint64_t bytes) {
-    static const uint64_t reserve = [] {
+// paul-oom-140b6: and the grow REFUSES when, with the give-way answered, the pin would cross D-019's host reserve
+// (max(4 GiB, 10 %) of min(MemTotal, cgroup) - the planner's and the guarantee's own reserve).  The same Linux rule
+// means the pin itself never fails before the OOM killer acts: on Paul's 1.4.0-beta.6 gate 272 grows logged "the
+// expert RAM tier gave 0.00 GiB back" and pinned anyway, down to 3.55 GiB available, and the kernel killed the
+// engine.  A refusal here is the refused pin the callers already handle: the idle conversations and the
+// conversation cache give way (ram_reclaim), the fit retries, and only when nothing is left does THAT request end
+// with the numbers (D-053/D-054).  `gate` false: the load's first step (no reserve check - the load has its own).
+bool host_make_room(uint64_t bytes, bool gate) {
+    static const uint64_t ask_reserve = [] {
         const char* v = std::getenv("SAGUARO_HOST_GROW_RESERVE_MIB");
         const long long m = v != nullptr ? std::atoll(v) : 10240;
         return (uint64_t) std::max<long long>(0, m) << 20;
     }();
-    const auto av = available_host_bytes();
-    if (!av || bytes == 0 || *av >= bytes + reserve) return;
-    const uint64_t ask = bytes + reserve - *av;
-    const uint64_t got = host_relief(ask);
-    std::fprintf(stderr, "saguaro: KV streaming: the host copy grows by %.2f GiB with %.2f GiB of RAM available: the "
-                         "expert RAM tier gave %.2f GiB back (%.2f asked)\n", (double) bytes / 1073741824.0,
-                 (double) *av / 1073741824.0, (double) got / 1073741824.0, (double) ask / 1073741824.0);
+    if (bytes == 0) return true;
+    const auto rd = sample_host_memory();
+    if (!rd) return true;   // (no reading: nothing to judge, as before)
+    const uint64_t reserve = strata::core::host_grow::reserve_bytes(rd->limit);
+    const std::optional<uint64_t> av = rd->available;
+    uint64_t got = 0;
+    const uint64_t ask = strata::core::host_grow::ask(av, bytes, std::max(ask_reserve, reserve));
+    if (ask > 0) {
+        got = host_relief(ask);
+        std::fprintf(stderr, "saguaro: KV streaming: the host copy grows by %.2f GiB with %.2f GiB of RAM available: the "
+                             "expert RAM tier gave %.2f GiB back (%.2f asked)\n", (double) bytes / 1073741824.0,
+                     (double) *av / 1073741824.0, (double) got / 1073741824.0, (double) ask / 1073741824.0);
+    }
+    if (!gate) return true;
+    const std::optional<uint64_t> after = got > 0 ? available_host_bytes() : av;
+    const strata::core::host_grow::Verdict v = strata::core::host_grow::judge(after, bytes, reserve);
+    if (v.fits) return true;
+    std::fprintf(stderr, "saguaro: KV streaming: the host copy may not grow by %.2f GiB: %.2f GiB of RAM available after "
+                         "the give-way (%.2f GiB given), short by %.2f GiB under the host reserve of %.2f GiB (D-019: "
+                         "max(4 GiB, 10 %% of %.2f GiB)) - refused before the kernel's OOM killer would act; the idle "
+                         "conversations give way next, then this request ends with these numbers (D-053/D-054)\n",
+                 (double) bytes / 1073741824.0, after ? (double) *after / 1073741824.0 : 0.0,
+                 (double) got / 1073741824.0, (double) v.short_by / 1073741824.0, (double) reserve / 1073741824.0,
+                 (double) rd->limit / 1073741824.0);
+    return false;
 }
 }  // namespace
 // p3-host-arena item 2 (SAGUARO_KV_HOST_ARENA, opt-in): the elastic host copies take their pages from the
@@ -1557,8 +1583,11 @@ bool qsa_host_grow(const QsaState& st, int64_t cells) {
         const uint64_t want = host_prefix_bytes(p, target);
         const uint64_t have = host_prefix_bytes(p, p.backed);
         const bool capped = host_cap() > 0 && g_kv_host_bytes.load() + (want - have) > host_cap();
-        if (!capped) unlocked([&] { host_make_room(want - have); return (uint64_t) 0; });   // (P124e: room first, not after a refused pin)
+        // (P124e: room first, not after a refused pin; paul-oom-140b6: a grow the reserve refuses fails here, as a
+        //  refused pin - the caller's ram_reclaim gives way and retries)
+        const bool room = capped || unlocked([&] { return (uint64_t) (host_make_room(want - have, p.backed > 0) ? 1 : 0); }) != 0;
         if (quiet && !quiet->ok()) { g_host_failed = true; return false; }
+        if (!room) { g_host_failed = true; return false; }
         // P125z2 Part 1: take the pool gate EXCLUSIVE before stopping the card - no enqueue that may touch these
         // bytes can start anywhere after this point, and the ones already in the gate leave at the end of their
         // launch (never across a sync), so the device sync below really is the last queued writer.
@@ -1612,7 +1641,10 @@ bool qsa_host_grow(const QsaState& st, int64_t cells) {
         uint64_t grow = 0;
         for (size_t i = 0; i < p.per.size(); ++i)
             grow += (uint64_t) std::max<int64_t>(0, host_pieces(p, i, pages) - p.pinned[i]) * kHostPiece;
-        unlocked([&] { host_make_room(grow); return (uint64_t) 0; });
+        bool started = false;   // (the load's first step is not gated: the load has its own RAM checks)
+        for (size_t i = 0; i < had.size(); ++i) started = started || had[i] > 0;
+        const bool room = unlocked([&] { return (uint64_t) (host_make_room(grow, started) ? 1 : 0); }) != 0;
+        if (!room) { g_host_failed = true; return false; }   // (paul-oom-140b6: refused under the reserve)
     }
     cudaError_t why = cudaSuccess;               // (P124e nit: the refusal's CUDA string belongs in the log line a
                                                  // manager has to read - not every failure is "RAM or the driver")
