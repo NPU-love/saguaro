@@ -12,8 +12,8 @@ The four rename tools read their patterns from here and hold no duplicated rules
 Name families (the hand renames the M1 intake needed, scratch/notes.md section B):
   NAMES_RULES      the program's and the launcher's names in text: maya.py / maya.sh -> saguaro.py / saguaro.sh,
                    START-MAYA.bat, maya-nightly*, the saguaro-* temp-dir prefixes, `maya --speed-calibration`
-  BRAND_RULES      brand words in user-visible docs: "restart Maya" / "Maya checks ..." -> Saguaro; the credits,
-                   "Project Maya", "Maya v1.1.x" and the Maya quant names (Maya-S/M/L/XS/S24) stay
+  BRAND_RULES      brand words in user-visible docs: "restart Maya" / "Maya checks ..." -> Saguaro; "Maya v1.1.x"
+                   and the Maya quant names (Maya-S/M/L/XS/S24) stay (Q2); the credits are no longer pinned (A1)
   INTERNAL_PATHS   the path renames the families assume (include/strata -> include/maya, maya.py -> saguaro.py ...)
 
 Words are split in the definitions so scanning this folder finds no complete old name to rename (the same trick
@@ -224,7 +224,7 @@ BRAND_FAM = ("doc",)
 BRAND_RULES = [
     (re.compile(r"\b(restart|start|stop|launch|install|update|upgrade) " + BRAND_OLD + r"\b(?![-\w])(?! v?\d)"),
      r"\1 " + BRAND_NEW),
-    (re.compile(r"(?<!Project )\b" + BRAND_OLD + r"\b(?= (checks|will|needs|says|supports|writes|refuses|stores|keeps)\b)"),
+    (re.compile(r"\b" + BRAND_OLD + r"\b(?= (checks|will|needs|says|supports|writes|refuses|stores|keeps)\b)"),
      BRAND_NEW),
 ]
 

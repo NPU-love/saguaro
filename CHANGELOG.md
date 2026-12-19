@@ -6,18 +6,9 @@ only what changed and starts; the model is not downloaded again.
 
 ## Saguaro
 
-This project is **Saguaro** now: a fork that unites Project Maya's engines (GLM-5.3-Flash, DeepSeek-V4.1-Flash,
-MiniMax-M3.1-Flash) and Strata's Qwen3.8-Flash-Next engine (`engines/qfn`) behind one server and one web UI, tuned for
-older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs). GitHub:
-[ksanislo/saguaro](https://github.com/ksanislo/saguaro).
-
-- **Renamed:** the README and docs, the installers (`./saguaro.sh`, `saguaro.py`, `START-SAGUARO.bat`; the old names are gone), the setup and dashboard text.
-  `docs/AMD_MAYA.md` is now `docs/AMD_SAGUARO.md`.
-- **Kept for compatibility:** the `MAYA_*` / `STRATA_*` / `DS4_*` settings, the engine binaries (`maya`, `maya-ds4`,
-  `maya-mm3`, `maya-qfn`), the quant names (Maya-XS to Maya-L), the config, log, report and storage file names
-  (`maya-<model>.json`, `maya-report.txt`, the `maya.*` browser keys), session formats and this version line.
-- **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
-   see NOTICE.md. Everything below the next section is upstream Project Maya history.
+**Saguaro** runs GLM-5.3-Flash, DeepSeek-V4.1-Flash, MiniMax-M3.1-Flash and Qwen3.8-Flash-Next (`engines/qfn`)
+behind one server and one web UI, tuned for older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon
+AVX1 CPUs). GitHub: [ksanislo/saguaro](https://github.com/ksanislo/saguaro).
 
 ### Saguaro 1.3.10 (2026-12-16)
 

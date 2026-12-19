@@ -229,10 +229,13 @@ class Brand(unittest.TestCase):
         self.assertIn("Saguaro checks the Installer", out)
         self.assertIn("restart Saguaro.", out)
 
-    def test_credits_versions_and_quants_stay(self):
-        text = ("based on Project Maya (github.com/mw00/project-maya), tested on Maya v1.1.78 and stock Maya v1.1.5;\n"
-                "the Maya quant Maya-S24 beside Maya-M, Maya-L; Saguaro starts when you start Saguaro.\n")
-        self.assertEqual(one(text, "docs/d.md"), text)
+    def test_versions_and_quants_stay(self):
+        out = one("Project Maya checks the Installer's path; tested on Maya v1.1.78 and stock Maya v1.1.5;\n"
+                  "the Maya quant Maya-S24 beside Maya-M, Maya-L.\n", "docs/d.md")
+        self.assertIn("Project Saguaro checks the Installer", out)
+        self.assertIn("Maya v1.1.78", out)
+        self.assertIn("Maya v1.1.5", out)
+        self.assertIn("Maya-S24 beside Maya-M, Maya-L", out)
 
     def test_brand_is_docs_only(self):
         out = run(F("saguaro.py", 'warn("fix it, then start Maya again")\n'))[0]["saguaro.py"]
