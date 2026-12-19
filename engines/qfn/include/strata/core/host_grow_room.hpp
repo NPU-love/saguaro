@@ -71,6 +71,9 @@ inline uint64_t tier_register_cap(uint64_t budget, std::optional<uint64_t> avail
 /// host image of the live conversation (ConversationBuffer segments, freed into the park pool after it) is held
 /// beside the copies: the pool's idle blocks tracked the live K/V turn by turn on Paul (1.88 GiB at 196K cells,
 /// 3.75 GiB at 352K = 10.0-11.2 KiB a cell against the copy's 11.35).  0: no such image is counted.
+/// (paul-oom-followups item 3: generate.cpp's call passes TWO - the park pool's image and the write-behind turn
+/// save's whole capture, a whole SessionLogTurn holding the conversation's whole K/V once more until the folder's
+/// writer lands it; the ledger's "turn saves" column is that holder's live measure.)
 /// `giveable` must be what the grow's give-way really frees (the tier's unregistered bytes, the park pool's idle
 /// blocks) - never the registered share.  Unknown RAM: max_context (not judged; the caller prints no host bound).
 inline uint64_t per_cell_bytes(uint64_t reserved, uint64_t image, uint64_t max_context) {

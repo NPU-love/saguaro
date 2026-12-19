@@ -476,6 +476,18 @@ class EngineSourcePins(unittest.TestCase):
         # and the give's line says when it ran mid-read
         self.assertIn("mid-read under the host reserve", self.src)
 
+    def test_the_ledger_and_the_guarantee_count_the_turn_save_images(self):
+        """paul-oom-followups item 3: the run-3 ledger's "other" column (3-6 GiB) was the session folder's
+        write-behind turn saves (the captured SessionLogTurn images queued for its writer - a whole capture
+        holds the conversation's whole K/V once more) and the PLE row cache's resident rows.  The ledger now
+        names both (sdir->pending_bytes(), the folder's own count) and the host guarantee counts the turn
+        save's whole capture beside the park pool's image (two conversation images a cell)."""
+        self.assertIn("const uint64_t saves = sdir != nullptr ? sdir->pending_bytes() : 0;", self.src)
+        self.assertIn("ple_table.row_cache_rows() * ple_table.row_bytes()", self.src)
+        self.assertIn("turn saves %.2f, the PLE rows %.2f", self.src)
+        self.assertIn("const uint64_t image = kv_host_one_conv + kv_host_one_conv;", self.src)
+        self.assertIn("whole capture %.1f KiB", self.src)
+
 
 if __name__ == "__main__":
     unittest.main()

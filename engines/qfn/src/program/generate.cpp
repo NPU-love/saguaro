@@ -17610,14 +17610,23 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const uint64_t tier_b = srcp != nullptr ? srcp->resident_ram_bytes() : 0;
                 const uint64_t anon = (uint64_t) anon_kib << 10, kv = strata::core::qsa_kv_host_bytes();
                 const uint64_t pool = strata::core::parked_block_pool_held(), cache = conversations.bytes();
-                const uint64_t named = kv + tier_b + pool + cache;
+                // paul-oom-followups item 3: the run-3 "other" column's holders, named - the session folder's
+                // write-behind turn saves (the captured SessionLogTurn images queued for its writer: a whole
+                // capture holds the conversation's whole K/V once more plus the running state, until it lands;
+                // pending_bytes is the folder's own count of them) and the PLE row cache's resident rows (Direct
+                // mode only - the mmap mode's rows are the file cache, not anonymous RAM)
+                const uint64_t saves = sdir != nullptr ? sdir->pending_bytes() : 0;
+                const uint64_t ple = (uint64_t) ple_table.row_cache_rows() * ple_table.row_bytes();
+                const uint64_t named = kv + tier_b + pool + cache + saves + ple;
                 const auto avail = strata::core::available_host_bytes();
                 if (anon_kib > 0)
                     std::fprintf(stderr, "saguaro batch: host RAM ledger: %.2f GiB anonymous: the K/V copies %.2f, the "
-                                         "expert RAM tier %.2f, the park pool %.2f, the conversation cache %.2f, other "
+                                         "expert RAM tier %.2f, the park pool %.2f, the conversation cache %.2f, the "
+                                         "turn saves %.2f, the PLE rows %.2f, other "
                                          "%.2f GiB; %.2f GiB available, slot %d at %zu tokens\n",
                                  (double) anon / 1073741824.0, (double) kv / 1073741824.0, (double) tier_b / 1073741824.0,
                                  (double) pool / 1073741824.0, (double) cache / 1073741824.0,
+                                 (double) saves / 1073741824.0, (double) ple / 1073741824.0,
                                  (double) (anon > named ? anon - named : 0) / 1073741824.0,
                                  avail ? (double) *avail / 1073741824.0 : -1.0, b, sl.ids.size());
             }
@@ -18045,22 +18054,30 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const uint64_t tier_give = srcp != nullptr ? srcp->relievable_ram_bytes() : 0;
                 const uint64_t pool_give = strata::core::parked_block_pool_held();
                 const uint64_t reserve = strata::core::host_grow::reserve_bytes(rd->limit);
+                // paul-oom-followups item 3: the per-cell image beside the copies is TWO conversation images -
+                // the park pool's idle blocks (round 2) and the write-behind turn save's whole capture (a whole
+                // SessionLogTurn holds the conversation's whole K/V once more - session_log_capture's from=0
+                // tail - queued in the folder until its writer lands it; the running state beside it is not
+                // per-cell, it rides the D-019 reserve)
+                const uint64_t image = kv_host_one_conv + kv_host_one_conv;
                 host_guaranteed = (int64_t) strata::core::host_grow::guaranteed_cells(
                         rd->available, tier_give + pool_give, backed, reserved, (uint64_t) o.max_context, reserve,
-                        kv_host_one_conv);
-                const uint64_t per_cell_h = strata::core::host_grow::per_cell_bytes(reserved, kv_host_one_conv,
-                                                                                   (uint64_t) o.max_context);
+                        image);
+                const uint64_t per_cell_h = strata::core::host_grow::per_cell_bytes(reserved, image,
+                                                                                    (uint64_t) o.max_context);
                 host_per_cell = per_cell_h;
                 std::fprintf(stderr, "saguaro generate: host RAM: the guaranteed context is %lld of the configured %lld "
                                      "cells: %.2f GiB available + %.2f GiB a grow's give-way frees (the expert RAM tier's "
                                      "unregistered %.2f GiB, the park pool's %.2f GiB) + %.2f GiB the K/V copies pin now, "
                                      "less the host reserve %.2f GiB (D-019), at %.1f KiB a cell (every session holder's "
-                                     "copy %.1f KiB + one turn's host image of the conversation %.1f KiB)\n",
+                                     "copy %.1f KiB + a turn's host image of the conversation %.1f KiB + the turn save's "
+                                     "whole capture %.1f KiB)\n",
                              (long long) host_guaranteed, (long long) o.max_context,
                              (double) rd->available / 1073741824.0, (double) (tier_give + pool_give) / 1073741824.0,
                              (double) tier_give / 1073741824.0, (double) pool_give / 1073741824.0,
                              (double) backed / 1073741824.0, (double) reserve / 1073741824.0,
                              (double) per_cell_h / 1024.0, (double) reserved / (double) o.max_context / 1024.0,
+                             (double) kv_host_one_conv / (double) o.max_context / 1024.0,
                              (double) kv_host_one_conv / (double) o.max_context / 1024.0);
                 if (host_guaranteed < o.max_context)
                     std::fprintf(stderr, "saguaro generate: WARNING: host RAM: the configured --max-context %lld cannot be "
