@@ -24,7 +24,7 @@
 // engine's config reads no such key, so the superset is harmless; the fixture stays within 0..9 (what both
 // read) and the REPORT lists the superset. gguf_ik2 also caps an array at 2^20 items and keeps them all,
 // while GgufSource keeps an exact count and a 64-item sample - the fixture's arrays are within both.
-#include "../src/ik2/metal/gguf_ik2.hpp"
+#include "ref/gguf_ik2.hpp"
 
 #include "saguaro/artifact/gguf_source.hpp"
 

@@ -2,7 +2,7 @@
 // quantized / plain tensors with data, laid out exactly like llama.cpp writes them (32-byte aligned data section).
 #pragma once
 
-#include "../src/ik2/metal/gguf_ik2.hpp"
+#include "ref/gguf_ik2.hpp"
 #include "../src/ik2/metal/ik2_metal_ref.hpp"
 
 #include <cstdint>

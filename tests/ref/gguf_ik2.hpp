@@ -1,3 +1,13 @@
+// tests/ref/gguf_ik2.hpp - FROZEN REFERENCE (PLAN-p8 item 5).  This was src/ik2/metal/gguf_ik2.hpp, the Metal
+// engine's own GGUF reader.  In P8 item 5 the engine, the drafter and main moved onto the shared artifact reader
+// (saguaro::artifact::GgufSource) through the engine's model container src/ik2/metal/model_file.hpp; this copy is
+// kept UNMODIFIED, and is part of no production build - nothing under engines/ or src/ includes it any more.  Its
+// consumers are all tests: tests/ik2_gguf_parity_test.cpp, which compiles it beside the new reader to prove, field
+// for field, that the switch changed no tensor, offset, type or metadata value; tests/ik2_gguf_ik2_test.cpp, the
+// parser's own behaviour; and tests/gguf_synth.hpp (the synthetic-model writer, for the ik2::gguf type constants
+// and Value), which feeds the engine's CPU test and the Metal kernels test.  Do not edit: the proof is only
+// meaningful against the parser as it was.
+//
 // src/ik2/metal/gguf_ik2.hpp - the small GGUF reader the Metal engine needs: every metadata kind INCLUDING arrays
 // (engines/qfn/metal's gguf_lite reads strings and numbers only, and inkling2_loop's sliding_window_pattern is an
 // array), the tensor table, and the file mmapped read-only so the quantized weights are wrapped as MTLBuffers

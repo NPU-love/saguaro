@@ -1,7 +1,8 @@
-// tests/ik2_gguf_ik2_test.cpp - the GGUF reader the Metal engine opens (src/ik2/metal/gguf_ik2.hpp) against a
-// synthetic file: metadata including arrays (the sliding_window_pattern the smaller readers refuse), tensor infos,
-// block-geometry byte counts, the aligned data section's bytes back out of the mapping, and the refusals.
-#include "../src/ik2/metal/gguf_ik2.hpp"
+// tests/ik2_gguf_ik2_test.cpp - the Metal engine's old GGUF reader, frozen at tests/ref/gguf_ik2.hpp (PLAN-p8
+// item 5; the engine reads through GgufSource now) against a synthetic file: metadata including arrays (the
+// sliding_window_pattern the smaller readers refuse), tensor infos, block-geometry byte counts, the aligned data
+// section's bytes back out of the mapping, and the refusals.
+#include "ref/gguf_ik2.hpp"
 #include "gguf_synth.hpp"
 
 #include <cmath>
