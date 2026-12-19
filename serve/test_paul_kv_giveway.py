@@ -275,7 +275,7 @@ class EngineSpeaksTheGiveway(unittest.TestCase):
         give_floor.  The 128-slot floor stopping an admission is what left Paul's 164K read refused."""
         self.assertIn("grow_glue.admit(ckey, upto, o.max_new, o.max_context, grow_targets)", self.src)  # the admission walks the table
         self.assertIn("grow_gvev[k] = make_vram_evictable(k, 0);", self.src)   # the Broker's rank-7 seat: working minimum 0
-        self.assertIn("slot_fit(b, upto + 1, true, all_quiet)", self.src)      # admission's own fits (x2)
+        self.assertIn("slot_fit(b, upto + 1, true, all_quiet, 0)", self.src)      # admission's own fits (x2)
         self.assertIn("slot_fit(b, need, false, quiet)", self.src)             # slot_grow_or_end (x2)
         self.assertIn("int64_t floor) -> int64_t", self.src)                   # give_body takes the floor
         self.assertIn("while (freeable() < need && *lo_ > floor)", self.exp)   # the give loop honours it (p3-evict-experts: moved into the Evictable)
