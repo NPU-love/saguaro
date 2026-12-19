@@ -36,7 +36,8 @@ struct GdpShapes {
 inline int64_t gdp_channels(const GdpShapes& s) { return s.h * s.d + s.r * s.h * (s.d + s.v); }
 inline int64_t gdp_state_elems(const GdpShapes& s) { return s.d * s.h * s.v; }   ///< per row
 
-/// `ggml_ssm_conv` with the carried state prepended; the state slides in place.
+/// `ggml_ssm_conv` with the carried state prepended; the state slides in place.  Requires d_conv >= 2
+/// (the state holds d_conv-1 taps per row; a no-op is returned for d_conv < 2).
 ///
 ///   conv_state (rows, d_conv-1, channels), OLDEST FIRST, tap-major like the golden's record
 ///   x          (rows, channels)        the new qkv column of each row

@@ -134,7 +134,7 @@ __global__ void gdp_out_norm_kernel(const float* core, const float* gate, const 
 
 void gdp_conv_step(float* conv_state, const float* x, const float* kW, float* out, int64_t rows,
                    int64_t channels, int64_t d_conv, void* stream) {
-    if (rows <= 0 || channels <= 0 || d_conv < 1) return;
+    if (rows <= 0 || channels <= 0 || d_conv < 2) return;
     const int64_t n = rows * channels;
     const int blocks = (int) ((n + 255) / 256);
     gdp_conv_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>(conv_state, x, kW, out, rows, channels,

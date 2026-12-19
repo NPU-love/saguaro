@@ -13,7 +13,7 @@ namespace nemochonk::kernels {
 void gdp_conv_step(float* conv_state, const float* x, const float* kW, float* out, int64_t rows,
                    int64_t channels, int64_t d_conv, void* stream) {
     (void) stream;
-    if (rows <= 0 || channels <= 0 || d_conv < 1) return;
+    if (rows <= 0 || channels <= 0 || d_conv < 2) return;
     for (int64_t row = 0; row < rows; ++row) {
         float* st = conv_state + row * (d_conv - 1) * channels;
         const float* xr = x + row * channels;
