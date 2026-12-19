@@ -1,11 +1,5 @@
 # Saguaro
 
-Saguaro is a fork of [Project Maya](https://github.com/peasantsmith) (itself a fork of Strata), run on a 4 x Tesla T4 box:
-GLM-5.3-Flash, DeepSeek-V4.1-Flash, Qwen3.8-Flash-Next (engines/qfn, from Strata), MiniMax-M3.1-Flash, Hy4-Flash and
-Inkling 2 Mini (both engines from Project Maya v1.1.72) under one server.
-
-Credits: Project Maya (Peasant Smith and the Project Maya contributors) and Strata (Niko1221 and the Strata contributors) -
-their MIT License and copyright notices are kept unchanged in LICENSE and engines/qfn/LICENSE and apply to this code.
 Model weights keep their own licenses (LICENSE.deepseek-v41, LICENSE.minimax-m31 - MiniMax Community License,
 LICENSE.qwen-community-1.0, LICENSE.hy4-flash - Tencent Hy License; Inkling 2 Mini: Apache 2.0). Third-party pieces keep theirs (serve/web/fonts/OFL.txt, serve/web/LICENSE.lucide.txt, ...).
 
@@ -191,19 +185,6 @@ no penalty, every 128 thinking tokens - is this tree's. PolyStrata is MIT (Copyr
 
 Qwen4-35B-A3B's DFlash2 drafter (`--draft dflash2`) runs Strata's Dflash2Drafter and its CUDA kernels (MIT, credited above) on the RadixArk/Qwen4-35B-A3B-Dflash2 block-drafter checkpoint (Apache License 2.0 - https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2, revision e2d573467f835d61d460885e34eb2b0fdd52f187), packed from its config.json and model.safetensors into the DF2P v1 format the Flash-Next drafter reads.
 
-DeepSeek's `--mmap-experts auto` part copy carries Project Maya's PR 1649 (router0mail;
-https://github.com/mw00/project-maya; MIT License, Copyright (c) the Project Maya contributors): the decision rule
-(`copy_part_auto`, `kAutoPartMin` in src/ds4/ds4_prompt_mem.hpp) and its test block (tests/ds4_prompt_mem_test.cpp)
-are the PR's, and src/ds4/ds4_model.cu's `copy_experts` wiring (the budget, the start line and the flow's DMA of the
-copies) adapts the PR's hunks to this tree - opt-in behind `SAGUARO_DS4_COPY_PART=1`, default off, where upstream's
-is on with `--mmap-experts auto`.
-
-GLM-5.3-Flash's prompts on Pascal: src/kernels/cuda/glm_batch.cu's register-tiled FP32 prompt attention
-(mla_attn_f32t_kernel, SAGUARO_GLM_PREFILL_ATTN_TILED) and src/core/glm_prefill.cu's dense projections through MMQ
-(SAGUARO_GLM_PASCAL_MMQ) port mw00/project-maya PRs #1653 and #1650 (autemetry-james; MIT - the Project Maya credit
-above covers their code): the two kernels as proposed, the settings renamed SAGUARO_* and defaulted off until the
-P40 A/B, and the PRs' glm-dsa-only clamp / FP16-guard calls dropped with the tree that has no glm-dsa prompt path.
-
 Free RAM under cgroup limits - include/maya/platform/host_ram.hpp, tools/host_mem.py and the RAM readers rewired
 onto them - re-implemented from the idea of Basalt PR 1670 (https://github.com/jesdga95/basalt, MIT License,
 Copyright (c) 2026 Jesus Gulfo), commits 8a16349bb + f61c39009: every RAM reading a decision is sized from takes
@@ -211,15 +192,6 @@ min(MemAvailable, the room under this process's cgroup limits - v2 memory.max - 
 so a container or a systemd slice with a limit sizes from the room it may use, not the host's figure (the class of
 1.3.5's start OOM).  No Basalt code is copied; engines/qfn's strata::core::host_available_memory, already in this
 tree, was the reference.
-
-DeepSeek's exact-FP32 prompt-chunk all-reduce (src/ds4/ds4_kernels.cu: allreduce_dma_f32 and the
-ar_sum_zc_kernel / ar_from_zc_kernel kernels, the ar_zc_blocks grid cap) ports Project Maya's PR
-#1609 + #1610 (TheOfficialAmos; mw00/project-maya, MIT License - LICENSE): a tensor-parallel group's
-prompt-chunk all-reduce summing the members' partials exactly, in FP32 and in member order, when
-SAGUARO_DS4_AR_F16=0 (before, the setting reached the decode only and a prompt chunk's all-reduce
-stayed FP16), and the opt-in SAGUARO_DS4_AR_ZC_BLOCKS cap on the zero-copy all-reduce kernels' grid
-(the same bits at any value) - reimplemented for this tree's SAGUARO_ env-var names and the chunk's
-F32-sized rows and sums.
 
 A finite half range for the K/V cache - the int8/fp16 K/V writers and their readers across engines/qfn, the src/ tree,
 hy4 and ling, and the shared q8_1_finite.hpp (q8_1_finite, q8_group_quant) they all run - re-implemented from the idea
@@ -285,26 +257,6 @@ windows through the register pipeline instead of 2-byte chains (the same file, w
 include/strata/kernels/q4_win.hpp; af804272d's shape).  The upstream commits are not reachable from this tree, so no
 upstream code was read or copied - the kernels are this project's own, re-implemented from the intake survey's
 descriptions (REPORT-up-basalt-1211.md's Top 10 #7-#9).
-
-The 12-11 wave ports from Project Maya itself (mw00/project-maya - the project this fork is built on; MIT License,
-copyright notices kept unchanged in LICENSE, credited above): the DS4 GGUF-family CPU-lane flow (69a21668aa, with
-4a7b9d504e's longest-jobs-first half and f4dfb09448's look-ahead order fix; src/ds4/ds4_model.cu), the DS4
-lane-calibration and watchdog fixes (fce044666b's #1580 and 3164a6db2b's #1561; src/ds4/), the #1318 where()
-handshake diagnostics (2b59fc5825, 33f781d4c8, 6dc7b29d4e), the loop-guard memo (1c6718767f's #1142;
-serve/loop_guard.py), the answer-room reserve (bf6d03395f; serve/server.py), the GLM sleep-backoff event waits
-(open PR #1667's 1f103646ca, sleep-backoff half; src/core/glm_fast_state.hpp, src/core/glm_window.cu) and the Ling
-one-pass top-k (e0f2f25154's #1521; src/ling/ling_main.cu).
-
-The multi-GPU lane-serialization fix - hy4::Lane::parallel_for's call mutex, Ling's atomic fetch/admit
-counters and last_kernel_, and the per-GPU s_xfer stream for the pipelined prefill's cross-GPU host-bounce
-copies (src/hy4/hy4_lane.cpp, src/ling/ling_model.hpp/.cu, tests/hy4_lane_concurrent_test.cpp) - ports Project
-Maya's commit ac58f5ce41 (Peasant Smith; mw00/project-maya - the project this fork is built on; MIT License,
-credited above), merged to Maya main in-window: with 2+ GPUs' stage_worker threads running one pipelined
-prefill over unpinned host/SSD experts, the callers used to enter the lane's parallel_for at once and race
-its single job slot - one caller clearing p->f while another's workers dereferenced it (a SIGSEGV).  The port
-keeps upstream's shapes; this tree's adaptations are the (!o_.tp || l.dev_idx == 0) guard on the fault
-message's last-kernel name (our writes keep it, upstream's lack it) and the <algorithm> include the
-concurrent test's std::fill needs.
 
 Turing fused prompt experts (engines/qfn/src/prefill/moe_fused_iq.cu): the sm_75 fused prompt-expert kernels - the
 Turing format set and pair check (kT75Formats, t75_setup, t75_pair_ok, t75_ww), the PR 9285 down-projection kernels
@@ -374,8 +326,6 @@ a table index built from the cast's bytes reaches past the table, and on the aff
 of 56+ tokens turns to gibberish.  The helper header is theirs as-is, minus pack_scale_min which no site here
 uses; the call sites' shift-and-mask reads are the same bits, keep the values in registers (the casts forced
 spills), and were +22.1% on their IQ1_S MMQ prefill (293 -> 240 us, RTX 5060 Ti, CUDA 13.2).
-
-Names kept for compatibility: MAYA_* / STRATA_* settings, the engines' file names, session formats and version strings.
 
 An agent's re-rendered reply (serve/qfn_engine.py's TurnReuse, serve/server.py's prepare): the serve-side
 re-injection of the engine's own tokens for the last assistant turn, so a client that sends the conversation back

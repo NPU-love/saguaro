@@ -1,7 +1,6 @@
 MIT License
 
-Copyright (c) 2026 Peasant Smith and the Project Maya contributors
-Copyright (c) 2026 Niko1221 and the Strata contributors
+Copyright (c) 2026 Ken Sanislo and the Saguaro contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -20,3 +19,5 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Portions of this software are covered by third-party notices in LICENSES/THIRD-PARTY.

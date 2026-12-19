@@ -79,25 +79,12 @@ see [what you need](docs/SETUP.md#what-you-need) and the [models](docs/MODELS.md
 </p>
 
 <p align="center"><sub>
-  Built on <a href="https://github.com/mw00/project-maya">Project Maya</a> and <a href="https://github.com/Niko1221/Strata">Strata</a>.
-  MIT licensed; each model keeps its own licence. Notices: <a href="NOTICE.md">NOTICE.md</a>.<br>
-  <sub>GitHub's contributors list includes the Project Maya and Strata authors whose code Saguaro builds on: it records their authorship of that code, not involvement with or endorsement of Saguaro, which is an independent project they do not officially support.</sub>
+  MIT licensed; each model keeps its own licence. Notices: <a href="NOTICE.md">NOTICE.md</a>.
 </sub></p>
 
 <details>
 <summary><sub>Full credits and licences</sub></summary>
 
-- **Saguaro is built on [Project Maya](https://github.com/mw00/project-maya)** (created and led by Peasant Smith,
-  [@mw00](https://github.com/mw00)) **and [Strata](https://github.com/Niko1221/Strata)** (MIT) - see
-  [NOTICE.md](NOTICE.md) for the notices and what is kept for compatibility. The engines for GLM-5.3-Flash,
-  DeepSeek-V4.1-Flash and MiniMax-M3.1-Flash, the Maya quants and the server come from Project Maya; the
-  Qwen3.8-Flash-Next engine (`engines/qfn`) from Strata. The upstream README credits its people: Project Maya is
-  created and led by Peasant Smith ([@mw00](https://github.com/mw00), [X](https://x.com/PeasantSmith)), with
-  [@needmorevram](https://github.com/needmorevram) ([X](https://x.com/needmorevram)) as co-maintainer (DFlash2
-  drafting, EXL3 support, KV streaming, conversation checkpoints, the layer-split search, the expert profile and the
-  CPU expert kernels, and for `saguaro-ds4` the 3.5-bit EXL3 option, tensor parallel over 4 / 8 GPUs and the threaded
-  expert-cache swaps #276) - thanks also to upstream's contributors
-  ([mw00/project-maya](https://github.com/mw00/project-maya/graphs/contributors)).
 - **Engine lineage: [Strata](https://github.com/Niko1221/Strata)** (MIT License, Copyright (c) 2026 Niko1221 and the
   Strata contributors): the engine started from Strata's and was rewritten for GLM-5.3-Flash (the expert tiers across
   VRAM, RAM and SSD, the layer split, MTP decoding), and its server and dashboard grew from Strata's; `engines/qfn` is
@@ -113,9 +100,9 @@ see [what you need](docs/SETUP.md#what-you-need) and the [models](docs/MODELS.md
   **The DFlash2 drafter's
   forward** follows [beellama.cpp](https://github.com/Anbeeld/beellama.cpp)'s (MIT License, Copyright (c) 2023-2026
   The ggml authors, Anbeeld; `third_party/beellama.cpp/LICENSE`).
-- The models: [GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash) by zai-org (MIT); the Maya quants and the
+- The models: [GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash) by zai-org (MIT); the quants and the
   image encoder file are made from zai-org's released weights and keep its license.
-  [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) by DeepSeek (MIT); the Maya
+  [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) by DeepSeek (MIT); the
   quant, its Engram tables and the drafter are made from DeepSeek's released weights and keep its license; the vision
   tower comes from DeepSeek's checkpoint, the GGUF option from
   [unsloth's GGUFs](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF), the EXL3 options are
@@ -123,21 +110,20 @@ see [what you need](docs/SETUP.md#what-you-need) and the [models](docs/MODELS.md
   [3.5 bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-3.5bpw)). The optional DFlash2 drafter
   ([GLM-5.3-Flash-DFlash2-GGUF](https://huggingface.co/Anbeeld/GLM-5.3-Flash-DFlash2-GGUF) by Anbeeld) is CC BY-NC-ND
   4.0, non-commercial use only, and is downloaded only when you choose it.
-  [Qwen3.8-Flash-Next](https://huggingface.co/Qwen) by the Qwen team (CYBER-FROST's GGUF by peasantsmith): Qwen
+  [Qwen3.8-Flash-Next](https://huggingface.co/Qwen) by the Qwen team (CYBER-FROST's GGUF): Qwen
   Community License 1.0 ([LICENSE.qwen-community-1.0](LICENSE.qwen-community-1.0)); Qwen4-35B-A3B's optional DMTP
   block drafter ([Piggy12/Qwen4-35B-A3B-dmtp](https://huggingface.co/Piggy12/Qwen4-35B-A3B-dmtp)) is Apache-2.0 and
   is downloaded only when you choose it (`--setup --draft dmtp`). MiniMax M3.1 under its Community
   License ([LICENSE.minimax-m31](LICENSE.minimax-m31)).
-  [Hy4-Flash](https://huggingface.co/tencent/Hy4-flash) by Tencent (its GGUF quants by peasantsmith): Tencent Hy
+  [Hy4-Flash](https://huggingface.co/tencent/Hy4-flash) by Tencent (its GGUF quants): Tencent Hy
   License ([LICENSE.hy4-flash](LICENSE.hy4-flash));
   [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) by Thinking Machines
   ([unsloth's GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)): Apache 2.0. Their
-  engines, `saguaro-hy4` and `saguaro-ik2`, are Project Maya's (v1.1.72), built here for Turing cards and AVX1 CPUs.
+  engines, `saguaro-hy4` and `saguaro-ik2`, are built here for Turing cards and AVX1 CPUs.
 - The dashboard's font: Outfit (SIL Open Font License 1.1, `serve/web/fonts/OFL.txt`); its icons:
   [Lucide](https://lucide.dev) (ISC License, `serve/web/LICENSE.lucide.txt`); its UI library:
   [Preact](https://preactjs.com) (MIT License) with [htm](https://github.com/developit/htm) (Apache License 2.0),
   bundled in `serve/web/preact.js` with their notices.
-- Saguaro is open source under the [MIT License](LICENSE); the notices of Project Maya, Strata, ggml, exllamav3 and
-  beellama.cpp stay with every copy.
+- Saguaro is open source under the [MIT License](LICENSE); third-party notices in [LICENSES/THIRD-PARTY](LICENSES/THIRD-PARTY).
 
 </details>

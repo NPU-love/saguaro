@@ -103,6 +103,7 @@ class Docs(unittest.TestCase):
         self.assertIn("Apache 2.0", PAGES["docs/INKLING2-MINI.md"])
         self.assertIn("SAGUARO_HY4_VISION_F16=1", PAGES["docs/HY4-FLASH.md"])   # (pictures: measured on T4s, the FP16 path)
         self.assertIn("LICENSE.hy4-flash", PAGES["NOTICE.md"])
+        self.assertNotIn("Project Maya", PAGES["NOTICE.md"])
 
     def test_links_resolve(self):
         for name, text in PAGES.items():
