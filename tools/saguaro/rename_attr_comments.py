@@ -13,7 +13,8 @@ user-visible strings (A3's scope) and code are never touched:
   repo", the Q6_K tables' possessive -> "the Q6_K ...", "the <upstream> quants' X" -> "the
   quants' X", "from a <upstream> quant beside it" -> "from a quant beside it".
 
-Launcher + tools, tools/test_*.py included (A4's file set is "launcher, tools, tests");
+Launcher + tools, tools/test_*.py included (A4's file set is "launcher, tools, tests"), and
+families/ (the launcher's family descriptors, moved out of saguaro.py by P11);
 src/ and serve/ wait for p7-prep-* / P11.  The rename layer spells the old names on
 purpose and is skipped (this folder's rename_*.py and test_rename_upstream.py - the plan
 allowlists them; rename_rules.py's SKIP_PATHS does the same for its families).  Quant ids
@@ -82,7 +83,7 @@ def files():
     for rel in out.split("\0"):
         if not rel.endswith(".py"):
             continue
-        if rel not in ("saguaro.py", "setup.py") and not rel.startswith("tools/"):
+        if rel not in ("saguaro.py", "setup.py") and not rel.startswith(("tools/", "families/")):
             continue                       # src/ and serve/ wait for p7-prep-* / P11
         if rel.startswith(SKIP_PREFIXES) or rel in SKIP_FILES:
             continue

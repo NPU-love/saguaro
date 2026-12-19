@@ -3,7 +3,7 @@
 Two checkpoints on one engine (saguaro-ds4, build target "maya-ds4"): DeepSeek-V4.1-Flash-1017 and its 2026-12
 successor DeepSeek-V4.1-Flash-1214 (one quant, UD-IQ2_XXS, its own chat template and DSpark drafter).  The files
 of every quant are pinned in tools/ds4/download.json (LibertAIDAI's EXL3) and tools/ds4/download_gguf.json
-(unsloth's GGUFs, orcarouter's abliterated ones, Project Maya's); the GGUFs' vision tower and DSpark drafter come
+(unsloth's GGUFs, orcarouter's abliterated ones, the published quants); the GGUFs' vision tower and DSpark drafter come
 from DeepSeek's own checkpoint (download_gguf.json's "drafter" and "vision" sections).  No --plan: a P7 job.
 """
 from __future__ import annotations

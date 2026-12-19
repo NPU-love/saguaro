@@ -1,7 +1,7 @@
 """families/minimax.py - MiniMax-M3.1-Flash (the "minimax" family): its descriptor.
 
 Its own engine (saguaro-mm3, build target "maya-mm3") reads Mia-AiLab's EXL3 quant at 3.5 bits (EAQ v1) in place
-from its safetensors (tools/mm3/download.json pins every file) or Project Maya's own GGUF quants
+from its safetensors (tools/mm3/download.json pins every file) or GGUF quants
 (tools/mm3/download_gguf.json), the routed experts the GPUs do not hold computed on the CPU from RAM.  The GGUFs'
 pictures and DSpark drafting come from the EXL3 repo's companion files (MM3_COMPANIONS).  No --plan: a P7 job.
 Its compute-capability floor gates dynamically (saguaro.py mm3_min_cc: SAGUARO_MM3_MIN_CC takes a V100 for

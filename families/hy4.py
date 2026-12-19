@@ -1,7 +1,7 @@
 """families/hy4.py - Hy4-Flash (the "hy4" family): its descriptor.
 
 Tencent's 512-expert MoE with an n-gram table on its own engine (saguaro-hy4, build target "maya-hy4"; the CMake
-target keeps its old name "maya-hy4"), in Project Maya's GGUF quants pinned in tools/hy4/download.json - made
+target keeps its old name "maya-hy4"), in GGUF quants pinned in tools/hy4/download.json - made
 for four cards (the layout measured on 4x Tesla T4), fewer NVIDIA cards run it with most experts on the CPU.  One
 conversation at a time (--parallel is not a setup flag for it) and no drafter is packed (no gain measured on T4s).
 No --plan: a P7 job.

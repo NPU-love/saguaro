@@ -1,6 +1,6 @@
 """families/glm.py - GLM-5.3-Flash (the "glm" family): its descriptor (PLAN-p11-family-descriptors item 1).
 
-The engine is the GLM one (build target "maya", build/saguaro-glm); its quants are Project Maya's GGUFs of Z.ai's
+The engine is the GLM one (build target "maya", build/saguaro-glm); its quants are GGUFs of Z.ai's
 FP8 release plus turboderp's EXL3 quants - the catalogue below (MODELS, moved here from saguaro.py verbatim)
 names every file with its sha256, and each entry's "vision" the picture encoder's files.  The drafter is the
 model's own MTP block, or DFlash2 (--dflash) below.  No --plan: the GLM engine's planner is a P7 job.
@@ -35,7 +35,7 @@ PARALLEL = {"supported": True, "max": 8,
 BACKENDS = ("cuda", "hip", "metal")
 MIN_CC = 60                                 # Pascal and newer (the GLM path; saguaro.py MIN_CC's own note)
 
-# The models the installer can download: Project Maya's own quants, made from Z.ai's FP8 release (their model card
+# The models the installer can download: quants, made from Z.ai's FP8 release (their model card
 # has the measurements against it).
 # Another glm5-next GGUF can be used with --gguf-dir.  "folder": the files' folder in the repo ("" =
 # its top).  "file": the names on Hugging Face, with the quant label its file list groups (and adds up) them by -

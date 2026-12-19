@@ -2,7 +2,7 @@
 
 inclusionAI's 128B MoE (42 trunk layers = 35 KDA + 7 MLA, 40 MoE layers x 512 experts top-8, optional MTP
 blk.42) on its own engine (saguaro-ling; program and CMake target share the Saguaro name), a GGUF of the user's
-own or Project Maya's sizes once tools/ling/download.json lists their files.  Its engine answers several
+own or the published sizes once tools/ling/download.json lists their files.  Its engine answers several
 conversations at once as many as the card's memory backs (no fixed count of its own).  No --plan: a P7 job.
 """
 from __future__ import annotations
