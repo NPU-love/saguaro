@@ -9544,7 +9544,6 @@ int main(int argc, char** argv) {
                              (unsigned long long) (freed >> 20), (long long) slots, (long long) cap);
             }
         }
-        }
 #if defined(SAGUARO_GPU_METAL)
         // Metal: the decode window reads its experts from its own arena (metal/src/engine/window.cpp), and the device copies the shared host
         // code makes - this cache included - are given back before the arena is sized.  An auto cache of everything that is "free" (14.56 GiB on
