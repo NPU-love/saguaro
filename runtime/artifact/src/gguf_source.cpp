@@ -24,11 +24,31 @@ struct GgufSource::Impl {
     std::map<std::string, size_t> index;        // name -> position in refs (GGUF names are unique per model)
     std::vector<std::string> shard_paths;       // identity's file list, in shard order
     std::vector<std::unique_ptr<FileMap>> maps; // lazy per-shard mapping for map(), indexed by shard
+    std::map<std::string, MetaValue> meta_;     // shard 0's metadata (a split model's metadata lives there),
+                                                // converted once at open so metadata() / meta() parse nothing
 };
 
 // Defined here, where Impl is complete, so the pimpl's unique_ptr can destroy it.  It is also the class's
 // key function (the first non-inline virtual), so this is where the vtable is emitted.
 GgufSource::~GgufSource() = default;
+
+namespace {
+// The wrapped reader's value relisted as this library's own.  No parsing: the kinds are the same GGUF value
+// type numbers, and the payloads move over as the reader holds them (signed integers sign-extended, floats
+// as doubles, an array's count exact and its items the reader's sample).
+MetaValue convert_meta(const strata::MetaValue& v) {
+    MetaValue m;
+    m.kind = (MetaValue::Kind) v.type;
+    m.u = v.u;
+    m.f = v.f;
+    m.s = v.s;
+    m.elem = (MetaValue::Kind) v.elem;
+    m.count = v.count;
+    m.items.reserve(v.items.size());
+    for (const strata::MetaValue& e : v.items) m.items.push_back(convert_meta(e));
+    return m;
+}
+}  // namespace
 
 std::unique_ptr<GgufSource> GgufSource::create(const std::filesystem::path& any_shard, std::string& err) {
     auto src = std::unique_ptr<GgufSource>(new GgufSource());
@@ -53,6 +73,9 @@ std::unique_ptr<GgufSource> GgufSource::create(const std::filesystem::path& any_
                 src->impl_->refs.push_back(std::move(r));
             }
         }
+        // Shard 0's metadata (a split model's metadata lives there; for an unsplit file, that file's own),
+        // converted once so metadata() / meta() answer without touching the reader again.
+        for (const auto& kv : m.meta().metadata()) src->impl_->meta_.emplace(kv.first, convert_meta(kv.second));
         src->impl_->maps.resize(m.size());
     } catch (const std::exception& e) {
         err = e.what();
@@ -153,6 +176,42 @@ bool GgufSource::identity(uint64_t& out, std::string& err) const {
         err_ = err;
         return false;
     }
+    return true;
+}
+
+const std::map<std::string, MetaValue>& GgufSource::metadata() const { return impl_->meta_; }
+
+const MetaValue* GgufSource::meta(std::string_view key) const {
+    const auto it = impl_->meta_.find(std::string(key));
+    return it == impl_->meta_.end() ? nullptr : &it->second;
+}
+
+size_t GgufSource::shard_count() const { return impl_->model->size(); }
+
+const std::string& GgufSource::shard_path(size_t i) {
+    static const std::string kEmpty;
+    if (i >= impl_->shard_paths.size()) {
+        err_ = "gguf: no shard " + std::to_string(i) + " (the model has " + std::to_string(impl_->shard_paths.size()) + ")";
+        return kEmpty;
+    }
+    return impl_->shard_paths[i];
+}
+
+bool GgufSource::map_shard(size_t i, ShardMapping& out) {
+    if (i >= impl_->maps.size()) {
+        err_ = "gguf: no shard " + std::to_string(i) + " (the model has " + std::to_string(impl_->maps.size()) + ")";
+        return false;
+    }
+    if (impl_->maps[i] == nullptr) {
+        impl_->maps[i] = std::make_unique<FileMap>();
+        if (!impl_->maps[i]->open(impl_->shard_paths[i], err_)) return false;
+    }
+    const FileMap& m = *impl_->maps[i];
+    const strata::GgufFile& f = impl_->model->shard(i);
+    out.base = m.base();
+    out.bytes = m.size();
+    out.file_bytes = f.file_size();
+    out.data_start = f.data_start();
     return true;
 }
 
