@@ -1,3 +1,5 @@
+// @rule MEM-7
+// @rule MEM-8
 // engines/qfn/tests/core/evict_experts_test.cpp - p3-evict-experts: the expert VRAM cache as an Evictable
 // (MEM-7 rank 7, `expert_vram_cache`) on gpu::fake - the p1-gpu-fake expert-cache pattern: the fake IS the
 // card (cudaGetDeviceCount answers 1, cudaMalloc / cuMem* land on its capacity-accounted memory), so this

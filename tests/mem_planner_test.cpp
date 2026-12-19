@@ -1,3 +1,6 @@
+// @rule CTX-3
+// @rule CTX-7
+// @rule CTX-8
 // tests/mem_planner_test.cpp - the pure mem::Planner's tests (PLAN-migration P2 item 8; CTX-3, CTX-3a, MEM-4;
 // the fixtures carry the live configs as they are NOW, PLAN-p2-planner-report):
 // the arithmetic's unit checks and the plan's table test - the four production configs (mangonel 4xT4 16x1M,

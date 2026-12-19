@@ -1,3 +1,7 @@
+// @rule MEM-5
+// @rule MEM-7
+// @rule MEM-9
+// @rule MEM-12
 // runtime/mem/tests/broker_test.cpp - the p3-broker-lib CPU unit test (MEM-5, MEM-7, MEM-9,
 // MEM-12; ref/ARCH-saguaro.md 5.3 + 5.8; D-002, D-008, D-031): the Broker over fake evictables -
 // no GPU, no CUDA, no engine (the ledger_test pattern). The give-way order itself is pinned by

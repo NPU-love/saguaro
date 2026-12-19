@@ -1,3 +1,6 @@
+// @rule CTX-1
+// @rule CTX-2
+// @rule MEM-6
 // runtime/conv/tests/claims_test.cpp - the conversation claim book's pins (PLAN-p3-claims-lib item
 // 2; 1.4 P3 items 1, 14).  Property tests over random prompt/max_new/max_context sequences and the
 // targeted edges, against: SPEC MEM-6 (the claim formula, growth inside a claim always succeeds,

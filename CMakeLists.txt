@@ -2696,6 +2696,23 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(mem_worker_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
   add_test(NAME mem_worker_test COMMAND mem_worker_test)
   set_tests_properties(mem_worker_test PROPERTIES TIMEOUT 120)
+  # p3-l1-scenarios (PLAN-p3-l1-scenarios step 1; ref/ARCH-saguaro.md 15's L1 list; ref/P3-BREAKDOWN.md
+  # Q9; PLAN-migration.md's P3 exit): the P3 L1 scenario suite on gpu::fake - the P3 libraries driven
+  # the way the engine will call them (the claim book, the give-way Broker over fake evictables,
+  # displacement and the equal-rank break, the pause bookkeeping, the planner and the memory modes,
+  # the HostArena, the vision loan): the Paul 164K case, two growing to exhaustion, the equal-rank
+  # break forced and unforced, a paused resume with no duplicate token, no refusal outcome anywhere,
+  # an impossible config rejected, a dedicated pin failure, forced continues shared, game pressure
+  # with continuous heartbeats, vision wait + overrun.  Q9's answer: main() runs on the fakes only
+  # after P4 (ARCH 0: P3's code is libraries called from main()), so this is the libraries' L1, not
+  # the engine's.  No GPU, no CUDA, no engine (the host_arena_test / gpu_fake_test pattern).
+  add_executable(p3_scenarios_test runtime/tests/p3_scenarios_test.cpp)
+  target_include_directories(p3_scenarios_test PRIVATE
+    engines/qfn/src/program engines/qfn/include runtime/conv/include runtime/mem/include
+    runtime/sched/include src/gpu/fake ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(p3_scenarios_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME p3_scenarios_test COMMAND p3_scenarios_test)
+  set_tests_properties(p3_scenarios_test PROPERTIES TIMEOUT 120)
   # p3-binding-probe: the engine's remap self-test (runtime/mem/src/binding_selftest.cpp, the shared core in
   # binding_selftest_core.hpp) + vmm.cpp run on gpu::fake - the 10-iteration map/checksum/unmap loop the load runs on
   # a card, on CPU against the fake's capacity-accounted VMM (no GPU, no CUDA toolkit).  The fake's compat shim goes

@@ -1,3 +1,9 @@
+// @rule LIFE-8
+// @rule LIFE-9
+// @rule SCHED-9
+// @rule SCHED-9a
+// @rule MEM-7
+// @rule DET-4
 // engines/qfn/tests/core/pause_path_test.cpp - the p3-pause-engine glue CPU test (PLAN-p3-pause-engine
 // step 4; SPEC LIFE-8, LIFE-9, SCHED-9, SCHED-9a, MEM-7 steps (8)/(9), DRAFT-3, DET-4; DECISIONS
 // D-001, D-030, D-032; ref/ARCH-saguaro.md 1.2 + 5.4): the pause/resume mechanism at the grow

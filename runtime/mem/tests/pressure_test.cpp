@@ -1,3 +1,6 @@
+// @rule MEM-9
+// @rule MEM-11
+// @rule SCHED-11
 // runtime/mem/tests/pressure_test.cpp - the p3-foreign-pressure CPU unit test (PLAN-migration P3 item 11;
 // ref/ARCH-saguaro.md 2.1's `pressure` row + 5.3 + 5.7, ref/SPEC-saguaro.md MEM-9, MEM-10, MEM-11,
 // SCHED-11; D-008, D-038).  No GPU, no CUDA, no engine: gpu::fake IS the card and the host, and the

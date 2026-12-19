@@ -332,6 +332,7 @@ class LinePause(unittest.TestCase):
         self.assertFalse(any(eng.slot_busy))                    # (and freed once its BDONE came)
         self.assertEqual(eng.pause_paused, {})
 
+    # @rule SCHED-11
     def test_the_reason_reaches_the_heartbeat(self):
         """Each pause line is a heartbeat carrying its reason: the driver's last_pause - what the 10 s HTTP
         heartbeats carry (SCHED-11) - says the BPAUSE's cause, the BWAIT's reason and the BRESUME's end."""
@@ -347,6 +348,7 @@ class LinePause(unittest.TestCase):
         bw = next(s for s in snaps if s and s["kind"] == "BWAIT")
         self.assertEqual(bw["cause"], "memory")
 
+    # @rule SCHED-11
     def test_a_wait_line_during_the_admission_reaches_the_heartbeat(self):
         """SAGUARO_SLOT_ADMIT's admission wait reads the slot's own lines: a BWAIT there is a heartbeat
         carrying the reason (here: the vision tower holds the card), and the wait is over at the BRA."""
@@ -360,6 +362,7 @@ class LinePause(unittest.TestCase):
         self.assertEqual(eng.pause_waiting, {})                 # (the BRA ended the wait)
         self.assertFalse(any(eng.slot_busy))
 
+    # @rule SCHED-11
     def test_a_paused_request_never_times_out_by_itself(self):
         """SCHED-11: no server default deadline - a request the engine paused is not ended by the driver's
         own silence machinery.  The solo path's #481 allowance (0.3 s here) is shorter than the 1 s pause:
@@ -387,6 +390,7 @@ class LinePause(unittest.TestCase):
                 raised = e
         self.assertIsNotNone(raised)
 
+    # @rule SCHED-11
     def test_a_client_deadline_still_ends_the_wait(self):
         """SCHED-11's other half: the client's own deadline (X-Saguaro-Max-Wait / max_wait_s, the driver's
         _strata_queue_deadline) still ends a wait as QueueWaitExpired - a pause adds no deadline of its own,

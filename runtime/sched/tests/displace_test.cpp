@@ -1,3 +1,5 @@
+// @rule SCHED-9
+// @rule SCHED-9a
 // runtime/sched/tests/displace_test.cpp - the CPU test for runtime/sched/include/saguaro/sched/
 // displace.hpp (SPEC SCHED-9, SCHED-9a, SCHED-10; LIFE-8/9; ARCH 5.4; D-030, D-032).  CPU only, no
 // GPU, no CUDA, no engine: the two policy functions over hand-built conversation tables, plus the

@@ -1,3 +1,4 @@
+// @rule MEM-7
 // runtime/mem/tests/giveway_order_test.cpp - pins MEM-7's give-way order (p3-broker-lib item 4;
 // D-002: "a test pins the order"; MEM-7: "The order is pinned by a test; changing it needs Ken").
 //
