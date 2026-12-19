@@ -82,7 +82,7 @@ __global__ void gdp_decay_prep_kernel(float* gg, const float* raw, const float* 
 }
 
 /// One (row, head, j) column per thread; grid (rows * h, ceil(v / 32)), one warp along j.
-__global__ void gdp_step_kernel(float* state, const float* q, const float* k, const float* v,
+__global__ void gdp_step_kernel(float* state, const float* q, const float* k, const float* vbuf,
                                 const float* decay, const float* beta, float* o, int64_t d, int64_t h,
                                 int64_t v, int64_t r, float qdiv, int64_t rows, float* ckpt,
                                 int64_t slot0) {
@@ -93,7 +93,7 @@ __global__ void gdp_step_kernel(float* state, const float* q, const float* k, co
     const int64_t S = d * h * v;
     float* col = state + row * S + hh * v + j;
     const float* k_base = k + row * r * h * d + hh * d;
-    const float* v_base = v + row * r * h * v + hh * v + j;
+    const float* v_base = vbuf + row * r * h * v + hh * v + j;
     const float* beta_base = beta + row * r * h + hh;
     const float* q_base = q + row * h * d + hh * d;
     float* ck = nullptr;
