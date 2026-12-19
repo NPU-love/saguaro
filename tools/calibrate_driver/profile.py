@@ -305,6 +305,31 @@ def drm_nvidia_cards(path: str = "/sys/class/drm") -> list[tuple[str, str]]:
     return out
 
 
+def card_set_key(cards: list[tuple[str, str]], model: str = "machine") -> str:
+    """The synthesized device key of a card set (CFG-6: one profile per card set): one card "nv:10de:1eb8", the
+    same card N times "nv:10de:1eb8x4", a mixed set its sorted kinds joined "nv:10de:1b38+10de:1eb8x3"; no card
+    sysfs shows (a container, Windows, WSL2) "unknown:<model>"."""
+    if not cards:
+        return f"unknown:{model}"
+    counts: dict[str, int] = {}
+    for vendor, device in cards:
+        kind = f"{vendor[2:] if vendor.startswith('0x') else vendor}:{device[2:] if device.startswith('0x') else device}"
+        counts[kind] = counts.get(kind, 0) + 1
+    return "nv:" + "+".join(k + (f"x{n}" if n > 1 else "") for k, n in sorted(counts.items()))
+
+
+def machine_key(cfg: dict | None = None, *, probe: bool = True) -> str:
+    """The device key a profile is filed under and looked up by - ONE rule for the driver's writer and the load's
+    reader (P11 item 4): the config's own device block's key, else the card set's synthesized key (card_set_key,
+    from sysfs alone).  A calibration run with --device KEY files under KEY: the config's device block must name
+    the same key for the load to find it (the driver says so when it writes)."""
+    cfg = cfg or {}
+    own = (cfg.get("device") or {}).get("key")
+    if own:
+        return str(own)
+    return card_set_key(drm_nvidia_cards() if probe else [], str(cfg.get("model_name") or "machine"))
+
+
 def device_block(cfg: dict | None = None, *, key: str | None = None, name: str | None = None,
                  driver_major_: int | None = None, host_cpu_: str | None = None, probe: bool = True,
                  say=print) -> dict:
@@ -321,14 +346,7 @@ def device_block(cfg: dict | None = None, *, key: str | None = None, name: str |
     synthesized = False
     if not key:
         synthesized = True
-        cards = drm_nvidia_cards() if probe else []
-        model = str(cfg.get("model_name") or "machine")
-        if len(cards) == 1:
-            key = f"nv:{cards[0][0][2:]}:{cards[0][1][2:]}"
-        elif cards:
-            key = f"nv:multi:{len(cards)}"
-        else:
-            key = f"unknown:{model}"
+        key = machine_key(cfg, probe=probe)
     if not name:
         name = "unknown"
     if dmaj is None and probe:
@@ -496,3 +514,134 @@ def write_profile(directory, device: dict, made_by_: dict, rows: list, *, say=pr
     tmp.write_text(text, encoding="utf-8", newline="\n")
     os.replace(tmp, path)
     return path
+
+# ---- the load: the reader half (P11 item 4; D-024, CFG-4, CFG-6) -------------------------------------------
+# The resolve order at load: compiled tuning row < machine profile < overrides (the config's own args and the
+# environment's keys).  Per engine family whose load reads the profile: profile field -> (the engine flag the
+# value rides, the environment key the engine reads as that flag's fallback, or None).  The QFN engine is the
+# one wired today (serve/qfn_engine.py's engine_args); a family not listed here keeps its rows unread.
+LOAD_FIELDS = {
+    "qfn": {"pcie_frac": ("--pcie-frac", None), "spec_min_p": ("--spec-min-p", None),
+            "cpu_workers": ("--pool-workers", None), "prefill_pipe": ("--prefill-pipe", "SAGUARO_PREFILL_PIPE")},
+}
+
+
+def compiled_row(family: str) -> dict:
+    """The compiled tuning row's values for a family's profile fields (None: the engine's own choice).  The
+    generated tuning table carries no values yet (include/saguaro/config/tuning_table_generated.hpp), so the
+    row is the product defaults the calibration measures against: the strata family's DEFAULTS."""
+    if family != "qfn":
+        return {f: None for f in LOAD_FIELDS.get(family, {})}
+    from .strata import DEFAULTS
+    out = {f: None for f in LOAD_FIELDS["qfn"]}
+    for flag, value in DEFAULTS.items():
+        if flag in STRATA_FLAGS:
+            out[STRATA_FLAGS[flag]] = number(value)
+    return out
+
+
+def ignore_machine_profile(cfg: dict) -> bool:
+    """CFG-6's one setting that ignores profiles (config/settings.toml's ignore_machine_profile): the config's
+    "settings" block, or the key at the config's top level.  The release gate sets it."""
+    cfg = cfg or {}
+    return cfg.get("ignore_machine_profile") is True or (cfg.get("settings") or {}).get("ignore_machine_profile") is True
+
+
+def fmt(v) -> str:
+    """A profile value as the engine's arg text: 3 -> "3", 0.35 -> "0.35", 1536.0 -> "1536"."""
+    if isinstance(v, bool):
+        return "1" if v else "0"
+    if isinstance(v, float) and v.is_integer() and abs(v) < 1e15:
+        return str(int(v))
+    return repr(v) if isinstance(v, float) else str(v)
+
+
+def _arg_value(args: list, flag: str):
+    return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None
+
+
+def overrides_of(family: str, args: list, env: dict) -> tuple[dict, dict]:
+    """The override tier above the profile (CFG-4): what the config's args or the environment already name for a
+    profile field - {field: value} and {field: "config" | "env"} for the load line."""
+    over, where = {}, {}
+    for field, (flag, env_name) in LOAD_FIELDS.get(family, {}).items():
+        v = _arg_value(args, flag)
+        if v is not None:
+            over[field], where[field] = number(v), "config"
+        elif env_name and env.get(env_name) is not None:
+            over[field], where[field] = number(env.get(env_name)), "env"
+    return over, where
+
+
+def resolve(compiled: dict, profile_values: dict | None, overrides: dict) -> tuple[dict, dict]:
+    """(values, sources) per field, most specific wins: an override, then the machine profile (D-024/r2-Q7: it
+    wins over the compiled row), then the compiled row."""
+    values, sources = {}, {}
+    for field in compiled:
+        if field in overrides:
+            values[field], sources[field] = overrides[field], "override"
+        elif profile_values and profile_values.get(field) is not None:
+            values[field], sources[field] = profile_values[field], "profile"
+        else:
+            values[field], sources[field] = compiled[field], "compiled"
+    return values, sources
+
+
+def _load_line(field, value, compiled, evidence, override=None) -> str:
+    """D-024's load line: the value, the compiled value, the date, the gain - or who overrode the profile."""
+    date = evidence.get("date") or "?"
+    if override:
+        return f"{field}={fmt(value)} ({override}; profile {date} not applied)"
+    gain = evidence.get("gain")
+    g = f", {float(gain) * 100:+.1f} %" if isinstance(gain, (int, float)) and not isinstance(gain, bool) else ""
+    c = "the engine's own" if compiled is None else fmt(compiled)
+    return f"{field}={fmt(value)} (compiled {c}; profile {date}{g})"
+
+
+def tuning_args(family: str, cfg: dict, args: list, *, directory=None, environ=None, probe: bool = True,
+                tuning_abi: str | None = None, driver_major_cur=None, repeatable: bool = False,
+                say=print) -> list:
+    """The engine's args with this machine's profile applied at load: the file the driver wrote for this card set
+    (machine_key - the writer's own rule) is checked by validate_profile (schema, tuning ABI + driver major,
+    S-16: a stale one is ignored with one line; the guardrails row by row) and its row for (family, this
+    config's quant) resolved between the compiled row and the overrides.  Each field the row names is said with
+    the source that set it; a profile value rides the field's flag.  No file for this card set: silent, the
+    args unchanged.  ignore_machine_profile: one line, the compiled row.  --repeatable pins what a profile would
+    move: left alone.  Returns a new list."""
+    cfg = cfg or {}
+    if family not in LOAD_FIELDS:
+        return list(args)
+    directory = profile_dir() if directory is None else Path(directory)
+    path = profile_path(directory, machine_key(cfg, probe=probe))
+    if not path.is_file() or repeatable:
+        return list(args)
+    if ignore_machine_profile(cfg):
+        say(f"[saguaro] machine profile {path.name}: ignored (ignore_machine_profile: the compiled row runs)")
+        return list(args)
+    ok, rows, lines = validate_profile(load_profile(path), tuning_abi=tuning_abi,
+                                       driver_major_cur=driver_major_cur, path=str(path))
+    for line in lines:
+        say(f"[saguaro] machine profile: {line}")
+    if not ok:
+        return list(args)
+    quant = quant_of(cfg)
+    row = next((r for r in rows if r.get("family") == family and r.get("quant") == quant), None)
+    if row is None:
+        return list(args)
+    env = dict(os.environ) if environ is None else dict(environ)
+    env.update({str(k): str(v) for k, v in (cfg.get("env") or {}).items()})
+    compiled = compiled_row(family)
+    over, where = overrides_of(family, args, env)
+    values, sources = resolve(compiled, row.get("values") or {}, over)
+    evidence = row.get("evidence") or {}
+    out = list(args)
+    for field in row.get("values") or {}:
+        if field not in compiled or values.get(field) is None:
+            continue
+        if sources[field] == "profile":
+            out += [LOAD_FIELDS[family][field][0], fmt(values[field])]
+            say("[saguaro] tuning: " + _load_line(field, values[field], compiled[field], evidence))
+        else:
+            say("[saguaro] tuning: " + _load_line(field, values[field], compiled[field], evidence,
+                                                  override=where.get(field, "config")))
+    return out

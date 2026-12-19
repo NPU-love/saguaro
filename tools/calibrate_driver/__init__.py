@@ -101,6 +101,9 @@ def _write_profile(family: str, cfg: dict, res: dict, note, profile_dir=None, de
     if not rows:
         return None
     dev = profile.device_block(cfg, key=device, name=device_name, driver_major_=dmaj, say=note)
+    if dev["key"] != profile.machine_key(cfg):
+        note(f"  the profile is filed under {dev['key']}, the load looks up {profile.machine_key(cfg)}: name "
+             f"{dev['key']} in the config's device block for the engine to read it")
     made = profile.made_by(date=date, build_stamp=stamp)
     path = profile.write_profile(profile.profile_dir() if profile_dir is None else Path(profile_dir), dev, made,
                                  rows, say=note)
