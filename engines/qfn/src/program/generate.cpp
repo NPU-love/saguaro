@@ -240,6 +240,7 @@ void window_kv_take(const strata::core::SessionState* ss, int64_t cells);
 #endif
 #endif
 
+#include "../conv/checkpoint.hpp"   // (P4 item 1's tenth unit: the conversation checkpoint machinery - the map's M7 first slice, R22 - moved to src/conv/, the plan's path, beside the ../ includes above; CUDA-typed, so it sits with the <cuda_runtime.h> include, after the _WIN32 block above - its own <windows.h> include is then a no-op and the Windows order is unchanged)
 #include <cuda_runtime.h>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -2098,230 +2099,24 @@ int32_t* res_pairs_alloc(size_t cap, const std::vector<int>& devs) {
     return (int32_t*) p;
 }
 
-/// --adapt-async: one background job at a time (the asynchronous adaptive tier's copies and memcpys).  `post` hands
-/// it over, `idle` says whether it has finished; the owner never posts while a job runs.
-class JobThread {
-public:
-    JobThread() : th_([this] { loop(); }) {}
-    ~JobThread() {
-        { std::lock_guard<std::mutex> lk(mu_); quit_ = true; }
-        cv_.notify_one();
-        th_.join();
-    }
-    JobThread(const JobThread&) = delete;
-    JobThread& operator=(const JobThread&) = delete;
-    void post(std::function<void()> f) {
-        {
-            std::lock_guard<std::mutex> lk(mu_);
-            job_ = std::move(f);
-            has_ = true;
-            done_.store(false, std::memory_order_release);
-        }
-        cv_.notify_one();
-    }
-    bool idle() const { return done_.load(std::memory_order_acquire); }
-    void wait() const { while (!idle()) std::this_thread::yield(); }
-private:
-    // The second logical processor of the last physical core that has two: an SMT sibling no pool worker or host loop
-    // is pinned to (the pool takes the first of every core but the first, the host the first core), or -1.
-    static int smt_spare_cpu() {
-#if defined(_WIN32)
-        DWORD len = 0;
-        GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
-        if (len == 0) return -1;
-        std::vector<char> buf(len);
-        if (!GetLogicalProcessorInformationEx(RelationProcessorCore, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) buf.data(),
-                                              &len))
-            return -1;
-        int best = -1, core = 0;
-        for (const char* p = buf.data(); p < buf.data() + len;
-             p += ((const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*) p)->Size, ++core) {
-            const auto* e = (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*) p;
-            const GROUP_AFFINITY& ga = e->Processor.GroupMask[0];
-            int seen = 0;
-            for (int bit = 0; bit < 64; ++bit)
-                if ((ga.Mask & (1ull << bit)) && ++seen == 2 && core > 0) best = ga.Group * 64 + bit;
-        }
-        return best;
-#else
-        return -1;
-#endif
-    }
-    void loop() {
-        // the job's memcpys stay off the host's core and the pool's: by default the spare SMT sibling of the last
-        // two-thread core (Windows); SAGUARO_ADAPT_JOB_CPU=<logical cpu>, or -1 for no pinning.  Without either, --aux-cpus
-        // (off by default) puts the thread on the spare CPUs; an explicit SAGUARO_ADAPT_JOB_CPU is the user's word over it.
-        strata::platform::name_this_thread("saguaro-adjob");
-        const char* c = std::getenv("SAGUARO_ADAPT_JOB_CPU");
-        const int cpu = c != nullptr ? std::atoi(c) : smt_spare_cpu();
-        if (cpu >= 0) (void) strata::kernels::cpu::pin_current_thread(cpu);
-        if (c != nullptr) strata::aux_cpus::note_owned_thread();
-        else if (cpu < 0) strata::aux_cpus::pin_current_thread();
-        for (;;) {
-            std::function<void()> f;
-            {
-                std::unique_lock<std::mutex> lk(mu_);
-                cv_.wait(lk, [&] { return has_ || quit_; });
-                if (!has_) return;
-                f = std::move(job_);
-                has_ = false;
-            }
-            f();
-            done_.store(true, std::memory_order_release);
-        }
-    }
-    std::mutex mu_;
-    std::condition_variable cv_;
-    std::function<void()> job_;
-    bool has_ = false, quit_ = false;
-    std::atomic<bool> done_{true};
-    std::thread th_;   // last: started once the members above exist
-};
-
-// ---- --serve's conversation cache.  A chat or an agent sends the whole conversation again with every request, and
-// reading it again is what made a long session wait minutes for every turn.  What a sequence leaves behind splits in
-// two, and only one half needs copying:
-//   * POSITIONAL state - the KV cache of the 12 QSA layers and their pooled indexer keys, the draft layer's KV.  A
-//     cell is written once for its position and read only by later positions (the block scores take `dead` for the
-//     block being filled, never its pooled row), so rewinding to a position just means writing from there again.
-//   * RUNNING state - the 36 GDN recurrences and conv histories, each QSA layer's indexer tail (the unfinished
-//     block's raw keys) and the PLE's normalized history.  Each describes "everything so far" and cannot be
-//     rewound, so a checkpoint is a copy of exactly these: ~118 MB, the same set the verifier snapshots to roll
-//     back rejected drafts.
-// A checkpoint is only valid while the positional cells below it still hold ITS tokens, so the serve loop keeps
-// just the checkpoints that are prefixes of the tokens the session holds now.
-using ImgKey = strata::core::ConversationImageKey;
-using ConvCheckpoint = strata::core::ConversationCheckpoint;
-
-uint64_t fnv1a(const void* data, size_t n, uint64_t h = 1469598103934665603ull) {
-    const uint8_t* p = (const uint8_t*) data;
-    for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; }
-    return h;
-}
-
-using ConvStateSizes = strata::core::ConversationStateSizes;
-
-ConvStateSizes conv_state_sizes(const strata::core::ModelGeometry& g, const strata::core::SessionState& ss) {
-    ConvStateSizes z;
-    std::string error;
-    // a split stage's session owns only its layer range's state (see SessionState's carve note); the geometry
-    // and the carve have already passed engine validation
-    strata::core::conversation_session_sizes(g, ss, z, error);
-    return z;
-}
-
-/// While a ConvSyncScope stands, this thread's device_sync() waits for these streams and events (those of the device it
-/// is on) and its own copies, not for the whole device and without the capture lock.
-struct ConvStreams {
-    std::vector<std::pair<int, cudaStream_t>> streams;   // (device, stream)
-    std::vector<std::pair<int, cudaEvent_t>> events;     // after commits queued on a stage's window stream
-    static cudaError_t run(void* self) {
-        const ConvStreams& c = *static_cast<ConvStreams*>(self);
-        if (const cudaError_t e = strata::core::conversation_detail::narrow_sync(c.streams); e != cudaSuccess) return e;
-        int dev = 0;
-        if (const cudaError_t e = cudaGetDevice(&dev); e != cudaSuccess) return e;
-        for (const auto& [d, ev] : c.events)
-            if (d == dev)
-                if (const cudaError_t e = cudaEventSynchronize(ev); e != cudaSuccess) return e;
-        return cudaSuccess;
-    }
-};
-struct ConvSyncScope {   // (this thread only)
-    bool on;
-    cudaError_t (*was)(void*) = nullptr;   // (scopes nest)
-    void* was_arg = nullptr;
-    ConvSyncScope(bool o_, ConvStreams* s) : on(o_) {
-        if (!on) return;
-        was = strata::core::device_sync_override();
-        was_arg = strata::core::device_sync_override_arg();
-        strata::core::device_sync_override() = &ConvStreams::run;
-        strata::core::device_sync_override_arg() = s;
-    }
-    ~ConvSyncScope() {
-        if (!on) return;
-        strata::core::device_sync_override() = was;
-        strata::core::device_sync_override_arg() = was_arg;
-    }
-};
-
-/// Copies the running state out (this session's carve only).  The caller has synchronized the device.
-bool checkpoint_save(ConvCheckpoint& c, const strata::core::SessionState& ss, const strata::core::ModelGeometry& g) {
-    std::string error;
-    if (strata::core::conversation_checkpoint_save(c, ss, g, error)) return true;
-    std::fprintf(stderr, "saguaro serve: checkpoint save: %s\n", error.c_str());   // the caller's ERR has no reason
-    return false;
-}
-
-/// #3350: a conversation checkpoint is an optimization, like parking.  After a failed save: true when the failure was
-/// only the copy's memory (a host or driver allocation, which does not stick), so the caller goes on without that
-/// checkpoint; false when the GPU itself is unwell (a sticky error comes back from the synchronize), which still ends
-/// the request as before.
-bool checkpoint_failure_is_survivable() {
-    (void) cudaGetLastError();   // clears a failed allocation; a sticky error is not cleared and is returned again below
-    // (our capture lock: the device sync waits for graph captures on other threads instead of breaking them)
-    return strata::core::device_sync() == cudaSuccess;
-}
-
-/// Puts a checkpoint's running state back; the positional cells below it are the caller's to guarantee.
-bool checkpoint_restore(const ConvCheckpoint& c, strata::core::SessionState& ss, const strata::core::ModelGeometry& g) {
-    std::string error;
-    if (strata::core::conversation_checkpoint_restore(c, ss, g, error)) {
-        static const bool verify = [] { const char* v = std::getenv("SAGUARO_KV_VERIFY"); return v != nullptr && std::atoi(v) != 0; }();
-        if (verify) {
-            ConvCheckpoint back;
-            back.ids = c.ids;
-            const bool ok = strata::core::conversation_checkpoint_save(back, ss, g, error);   // (no device sync: a window in flight may need this thread)
-            const bool same = ok && back.gdn == c.gdn && back.ple == c.ple && back.tails == c.tails && back.dead == c.dead &&
-                              back.block_pos == c.block_pos;
-            std::fprintf(stderr, "saguaro state check: a checkpoint of %zu tokens mounted: %s\n", c.ids.size(),
-                         same ? "equal" : "DIFFERS from the checkpoint");
-        }
-        return true;
-    }
-    std::fprintf(stderr, "saguaro serve: checkpoint restore: %s\n", error.c_str());
-    return false;
-}
-
-/// SAGUARO_CKPT_POOL: the storage of dropped checkpoints, for the next save or slot copy to reuse.  `give` keeps a
-/// checkpoint's vectors (its tokens, pictures and marks cleared), `take` hands one back (an empty checkpoint when none
-/// is kept).  At most `cap` are kept (a batch admission drops and takes about two), the rest are freed as before.
-class CheckpointPool {
-public:
-    explicit CheckpointPool(bool on, size_t cap = 2) : on_(on), cap_(cap) {}
-    bool on() const { return on_; }
-    void give(ConvCheckpoint&& c) {
-        if (!on_ || c.gdn.empty()) return;
-        clear_marks(c);
-        std::lock_guard<std::mutex> lk(mu_);
-        if (free_.size() < cap_) free_.push_back(std::move(c));
-    }
-    ConvCheckpoint take() {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (!on_ || free_.empty()) return ConvCheckpoint{};
-        ConvCheckpoint c = std::move(free_.back());
-        free_.pop_back();
-        return c;
-    }
-    /// v.erase(remove_if(v, drop)) with the dropped ones given to the pool (the kept ones keep their order)
-    template <class Drop> void erase_if(std::vector<ConvCheckpoint>& v, Drop drop) {
-        size_t w = 0;
-        for (size_t i = 0; i < v.size(); ++i) {
-            if (drop(static_cast<const ConvCheckpoint&>(v[i]))) { give(std::move(v[i])); continue; }
-            if (w != i) v[w] = std::move(v[i]);
-            ++w;
-        }
-        v.erase(v.begin() + (std::ptrdiff_t) w, v.end());
-    }
-private:
-    static void clear_marks(ConvCheckpoint& c) {
-        c.ids.clear(); c.imgs.clear(); c.used = 0; c.pinned = false;
-        for (ConvCheckpoint& part : c.stage_parts) clear_marks(part);
-    }
-    bool on_;
-    size_t cap_;
-    std::mutex mu_;
-    std::vector<ConvCheckpoint> free_;
-};
+// P4 item 1's tenth unit (PLAN-p4-unit-10; the map's M7 first slice, R22): the conversation checkpoint
+// machinery - JobThread, the ImgKey / ConvCheckpoint / ConvStateSizes aliases, fnv1a, conv_state_sizes,
+// ConvStreams / ConvSyncScope, the checkpoint save / failure / restore trio and CheckpointPool - moved verbatim
+// to src/conv/checkpoint.hpp (the plan's engines/qfn/src/conv/, namespace strata::conv).  The names main() uses
+// stay as they were: the block's names, re-exported here - no call site below is touched (the plan's "call sites
+// unchanged").
+using strata::conv::JobThread;
+using strata::conv::ImgKey;
+using strata::conv::ConvCheckpoint;
+using strata::conv::fnv1a;
+using strata::conv::ConvStateSizes;
+using strata::conv::conv_state_sizes;
+using strata::conv::ConvStreams;
+using strata::conv::ConvSyncScope;
+using strata::conv::checkpoint_save;
+using strata::conv::checkpoint_failure_is_survivable;
+using strata::conv::checkpoint_restore;
+using strata::conv::CheckpointPool;
 
 /// SAGUARO_CKPT_THREADS: runs job(0) on the calling thread and job(k), k = 1..n-1, on persistent thread k at the same
 /// time, and returns when all have.  The threads live as long as this object: a short-lived thread would leave its

@@ -261,6 +261,7 @@ MOVED: dict[str, str] = {
     "R63": "engines/qfn/src/sched/group_policy.cpp",     # decode_turn (p4-unit-7)
     "R18": "engines/qfn/src/platform/host_telemetry.cpp",   # mem_sample (P4 platform/ move)
     "R19": "engines/qfn/src/platform/host_telemetry.cpp",   # drive_read_gbps (P4 platform/ move)
+    "R22": "engines/qfn/src/conv/checkpoint.hpp",   # CheckpointPool (P4 conv/ move)
 }
 
 
