@@ -32,8 +32,8 @@
 #include "gdp_chunk_body.inc"
 
 #include <cuda_runtime.h>
+#include <cuda_fp16.h>   // (HIP: hip_compat's, hip_fp16.h - the workspace's __half tiles are host code on both)
 #if !defined(__HIPCC__)
-#include <cuda_fp16.h>
 #include <mma.h>
 #endif
 
