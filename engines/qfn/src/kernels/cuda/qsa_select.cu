@@ -1,4 +1,5 @@
 // src/kernels/cuda/qsa_select.cu - see include/strata/kernels/qsa_select.hpp.
+#include "strata/core/kernel_settings.hpp"   // settings-1311-env-to-toml: scores_p40.cuh / topk_p40.cuh read the store (global scope: the .cuh files are included inside namespaces)
 #include "strata/core/emulate.hpp"
 #include "strata/core/sm75_series.hpp"
 #include "strata/core/kernel_geo.hpp"

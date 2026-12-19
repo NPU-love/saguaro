@@ -12078,6 +12078,26 @@ def session_saves_said(mode) -> None:
            "is saved at the exit")
 
 
+def no_peer_of(old: dict) -> bool:
+    """The config's no_peer (the user's "no peer tier" answer, setup-peer-device-mismatch 1.3.11 - the
+    settings key settings.no_peer, settings-1311-env-to-toml): the settings block's key, or the old
+    top-level key that keeps working (the entry's replaces)."""
+    settings = old.get("settings")
+    if isinstance(settings, dict) and settings.get("no_peer") is not None:
+        return bool(settings["no_peer"])
+    return bool(old.get("no_peer"))
+
+
+def keep_no_peer(old: dict, cfg: dict) -> None:
+    """Carry the user's no_peer over to the config the setup writes, in the form it was found: the
+    settings block's key, or the old top-level key that keeps working."""
+    settings = old.get("settings")
+    if isinstance(settings, dict) and settings.get("no_peer") is not None:
+        cfg.setdefault("settings", {})["no_peer"] = bool(settings["no_peer"])
+    elif old.get("no_peer"):
+        cfg["no_peer"] = True     # (the forced layer split survives the setup again: the user said no peer tier)
+
+
 def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Path, mtp: Path | None, ctx: int,
                      models: Path, d: Path, prev: dict, vision: dict | None = None) -> Path:
     """saguaro-qwen3.8-flash-next-<quant>[-hip].json (saguaro-cyber-frost[-hip].json for CYBER-FROST, whose config
@@ -12142,7 +12162,7 @@ def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Pat
     #  non-expert load plus a real expert share, no expert profile for the tier to start from, or the config's
     #  "no_peer" - the layout stays the layer split's, byte for byte.)
     peer = None
-    if (lay["layer_split"] and len(pc["gpus"]) == 2 and profile_ok and not old.get("no_peer")
+    if (lay["layer_split"] and len(pc["gpus"]) == 2 and profile_ok and not no_peer_of(old)
             and (pc.get("backend") or "cuda") == "cuda"):
         pair = QF.peer_pair(pc["gpus"])
         if pair:
@@ -12307,8 +12327,7 @@ def write_config_qfn(a, pc: dict, meta: dict, quant: str, files: list, pack: Pat
         cfg["api_key"] = a.api_key
     if kept:
         ok("kept from the config before: " + ", ".join(kept))
-    if old.get("no_peer"):
-        cfg["no_peer"] = True     # (the forced layer split survives the setup again: the user said no peer tier)
+    keep_no_peer(old, cfg)
     cfg["log"] = str(cfg_path.with_suffix(".log"))
     cfg["installer"] = {**inst, "quant": Q.QFN_QUANTS[quant],
                         **({"ram_budget_gib": rb[2]} if rb[2] is not None else {}),
@@ -12998,7 +13017,7 @@ def write_config_qwen4(a, pc: dict, meta: dict, m: str, q: str, files: list, pac
     #  "--peer-device needs --expert-profile and the expert cache"), a larger card that cannot hold its non-expert
     #  load plus a real expert share, or the config's "no_peer" - the layout stays the layer split's, byte for byte.)
     peer = None
-    if (len(cards) > 1 and not dense and not old.get("no_peer")
+    if (len(cards) > 1 and not dense and not no_peer_of(old)
             and (pc.get("backend") or "cuda") == "cuda"
             and (qfn_expert_shape(pack) is not None or (var / "expert-profile.bin").exists())):
         pair = QF.peer_pair(cards)
@@ -13141,8 +13160,7 @@ def write_config_qwen4(a, pc: dict, meta: dict, m: str, q: str, files: list, pac
         cfg["host"] = a.host
     if a.api_key:
         cfg["api_key"] = a.api_key
-    if old.get("no_peer"):
-        cfg["no_peer"] = True     # (the forced layer split survives the setup again: the user said no peer tier)
+    keep_no_peer(old, cfg)
     if cvision is not None:
         cfg["vision"] = vision_entry(a, old, cvision, pc)
         if cvram_elastic:

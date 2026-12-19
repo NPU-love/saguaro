@@ -212,10 +212,8 @@ engines/qfn/src/core/mtp.cpp	SAGUARO_SLOT_ADMIT
 engines/qfn/src/core/mtp.cpp	SAGUARO_VERIFY_NODES
 engines/qfn/src/core/native_dense.cpp	SAGUARO_DENSE_MMQ
 engines/qfn/src/core/native_dense.cpp	SAGUARO_GFX12_DEFAULTS
-engines/qfn/src/core/native_dense.cpp	SAGUARO_HC_P40
 engines/qfn/src/core/native_dense.cpp	SAGUARO_HC_Q8
 engines/qfn/src/core/native_dense.cpp	SAGUARO_Q8_ONE_COPY
-engines/qfn/src/core/native_dense.cpp	SAGUARO_QKV_PACKED
 engines/qfn/src/core/nv_defaults.cpp	SAGUARO_SPEC_ADAPT_SM86
 engines/qfn/src/core/parallel_load_test.cpp	SAGUARO_PARALLEL_LOAD_BENCH
 engines/qfn/src/core/parallel_load_test.cpp	SAGUARO_PARALLEL_LOAD_THREADS
@@ -264,7 +262,6 @@ engines/qfn/src/core/verify.cpp	SAGUARO_MMVQ_IL
 engines/qfn/src/core/verify.cpp	SAGUARO_NAN_GUARD
 engines/qfn/src/core/verify.cpp	SAGUARO_NAN_INJECT
 engines/qfn/src/core/verify.cpp	SAGUARO_ONE_TOKEN_COMMIT
-engines/qfn/src/core/verify.cpp	SAGUARO_P40_SHGATE
 engines/qfn/src/core/verify.cpp	SAGUARO_PIPED_CONCURRENT_PRIO
 engines/qfn/src/core/verify.cpp	SAGUARO_PLE_BATCH
 engines/qfn/src/core/verify.cpp	SAGUARO_QFUSE
@@ -334,10 +331,8 @@ engines/qfn/src/kernels/cpu/q2_avx1.cpp	SAGUARO_Q2_BITPLANE
 engines/qfn/src/kernels/cpu/q2_avx2.cpp	SAGUARO_Q2_BITPLANE
 engines/qfn/src/kernels/cpu/tq_cpu.cpp	SAGUARO_NO_TQ_KERNELS
 engines/qfn/src/kernels/cpu/tq_cpu.cpp	SAGUARO_TQ_ISA
-engines/qfn/src/kernels/cuda/attn_p40.cuh	SAGUARO_ATTN_P40
 engines/qfn/src/kernels/cuda/dequant_bf16.cu	SAGUARO_DEQUANT_WIDE
 engines/qfn/src/kernels/cuda/dp4a_mmq.cu	SAGUARO_MMQ_DP4A
-engines/qfn/src/kernels/cuda/expert_p40.cuh	SAGUARO_P40_EXPERT
 engines/qfn/src/kernels/cuda/fused_gr.cu	SAGUARO_GR_DOWN_MAX4
 engines/qfn/src/kernels/cuda/fused_gr.cu	SAGUARO_GR_DOWN_TG
 engines/qfn/src/kernels/cuda/fused_gr.cu	SAGUARO_GR_FAST
@@ -345,7 +340,6 @@ engines/qfn/src/kernels/cuda/fused_gr.cu	SAGUARO_GR_NORM_FAST
 engines/qfn/src/kernels/cuda/fused_gr.cu	SAGUARO_GR_SPLIT
 engines/qfn/src/kernels/cuda/fused_gr.cu	SAGUARO_GR_UP75
 engines/qfn/src/kernels/cuda/fused_gr.cu	SAGUARO_GR_V3
-engines/qfn/src/kernels/cuda/fused_gr.cu	SAGUARO_HC_P40
 engines/qfn/src/kernels/cuda/fused_gr.cu	SAGUARO_HC_PERSIST
 engines/qfn/src/kernels/cuda/fused_gr.cu	SAGUARO_HC_Q8_COALESCED
 engines/qfn/src/kernels/cuda/fused_gr.cu	SAGUARO_HC_SPLIT
@@ -390,8 +384,6 @@ engines/qfn/src/kernels/cuda/native_mmvq.cu	SAGUARO_SM75_Q8ROWS1
 engines/qfn/src/kernels/cuda/native_mmvq.cu	SAGUARO_TSUM
 engines/qfn/src/kernels/cuda/native_rope.cu	SAGUARO_NORM_ROPE
 engines/qfn/src/kernels/cuda/native_rope.cu	SAGUARO_NO_NORM_ROPE
-engines/qfn/src/kernels/cuda/native_router.cu	SAGUARO_ROUTER_P40
-engines/qfn/src/kernels/cuda/native_router.cu	SAGUARO_ROUTER_P40_DRY
 engines/qfn/src/kernels/cuda/q8_sm60.cuh	SAGUARO_Q8_SM60_BPS
 engines/qfn/src/kernels/cuda/qsa_decode_attn.cu	SAGUARO_ATTN_DAILY
 engines/qfn/src/kernels/cuda/qsa_decode_attn.cu	SAGUARO_ATTN_LANECELL
@@ -447,12 +439,10 @@ engines/qfn/src/kernels/cuda/s2_expert_grouped.cu	SAGUARO_GROUPED_PAIR_MIN_HITS
 engines/qfn/src/kernels/cuda/s2_expert_grouped.cu	SAGUARO_OLD_GROUPED
 engines/qfn/src/kernels/cuda/s2_expert_grouped.cu	SAGUARO_S2_SWIGLU_Q8
 engines/qfn/src/kernels/cuda/sampler.cu	SAGUARO_ARGMAX_MULTI
-engines/qfn/src/kernels/cuda/scores_p40.cuh	SAGUARO_SCORES_P40
 engines/qfn/src/kernels/cuda/shared_expert.cu	SAGUARO_DEC_BATCH
 engines/qfn/src/kernels/cuda/shared_expert.cu	SAGUARO_FUSED_SWIGLU_Q81
 engines/qfn/src/kernels/cuda/sm61_expert_grp.cuh	SAGUARO_SM61_EXPERT_GRP
 engines/qfn/src/kernels/cuda/sm61_expert_grp.cuh	SAGUARO_SM61_EXPERT_GRP_SM75
-engines/qfn/src/kernels/cuda/topk_p40.cuh	SAGUARO_TOPK_P40
 engines/qfn/src/kernels/cuda/verify_kernels.cu	SAGUARO_ARGMAX_ROWS_SM61
 engines/qfn/src/kernels/cuda/verify_kernels.cu	SAGUARO_ARGMAX_ROWS_SM70
 engines/qfn/src/kernels/cuda/verify_kernels.cu	SAGUARO_DBG_GDN
@@ -839,15 +829,6 @@ engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_COST
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_COST_TABLE
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_DEPTH
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_DRAFT_RULE
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_ADAPT
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_CHAIN
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_COPY
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_COPY_ROWS
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_GATE
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_GATE_LO
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_ROWS
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_ROWS_LO
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_TRACE
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_T_CYCLE
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_WATCH
@@ -2266,11 +2247,9 @@ tools/maya_bench.py	SAGUARO_BENCH_LOCK_OK
 tools/maya_bench.py	SAGUARO_GPU_LOCKS
 tools/maya_bench.py	SAGUARO_HOT_FLAG
 tools/p3_exit.py	SAGUARO_CLOCK_CMD
-tools/qwen4/test_restore_check.py	SAGUARO_NO_LARGEPAGES
 tools/qwen4_dayone.py	SAGUARO_MODELS_DIR
 tools/saguaro_top/fetch.py	SAGUARO_API_KEY
 tools/saguaro_top/test_view.py	SAGUARO_TOP_GOLDENS_UPDATE
-tools/test_dense_f32_thresholds.py	SAGUARO_DENSE_F32
 tools/test_ds4_ref_gguf.py	SAGUARO_GGUF_PY
 tools/test_ds4_w4a8_switch.py	SAGUARO_DS4_MXFP4_WMMA_FP8
 tools/test_ds4_w4a8_switch.py	SAGUARO_DS4_NO_LIGHT

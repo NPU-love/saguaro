@@ -718,3 +718,162 @@ env = false
 replaces = ["live_prices"]
 rule = "CFG-1"
 doc = "Live API prices in the savings ledger (Settings > Savings); off by default; the environment's switch and a supervised start's kept choice ride over it, as today."
+
+# ------------------------------------------------- 1.3.11's reads, converted (settings-1311-env-to-toml)
+# 1.3.11 arrived with env reads and a config read the 1.4 ban (CFG-2) would not seed: the P40 kernels' and
+# the spec-pipe's SAGUARO_* reads (19 read sites, 18 names) and the config's "no_peer".  Each is a
+# settings.toml entry here (the plan's 22-row table is in REPORT-settings-1311-env-to-toml.md); the readers
+# read the settings block (the engine: strata/core/settings_file.hpp over strata/core/kernel_settings.hpp,
+# the setup: saguaro.py), and the old SAGUARO_* env reads are gone (config/env_reads_allow.txt's 1.3.11
+# pairs dropped; the two test-file pairs - a fixture-dict read and a source-shape pin on pre-ban switches
+# that stay env - were reshaped out of the lint's shapes, the house pattern, and are disclosed in the
+# REPORT).
+
+[settings.no_peer]
+type = "bool"
+default = false
+env = false
+replaces = ["no_peer"]
+rule = "PLAT-3"
+doc = "The user's \"no peer tier\" answer (setup-peer-device-mismatch, 1.3.11): false (the default) - two mismatched NVIDIA cards may run the engine's --peer-device pair when the fit allows (tools/qfn_fit.py's peer_pair / peer_holds); true - the layout stays the layer split's, byte for byte, and the setup carries the answer over (the forced layer split survives the setup again).  The old top-level config key \"no_peer\" keeps working (the entry's replaces)."
+
+[settings.spec_pipe]
+type = "bool"
+default = false
+env = false
+rule = "DRAFT-1"
+doc = "1.3.11's window-ahead pipe (issue #17; was the SAGUARO_SPEC_PIPE env switch, off by default): false (the default) - off; true - a conversation decoding alone on a two-card layer split (--batch-mtp, two groups, one stage pair) runs the next window from the MTP drafts (or copied text) on the first card while the second finishes the current one; a wrong guess is rolled back (the verdict gates every row, so the tokens are the same).  The start logs one line saying ACTIVE or not taken and why."
+
+[settings.spec_pipe_rows]
+type = "int"
+min = 2
+max = 8
+default = 4
+env = false
+rule = "DRAFT-1"
+doc = "The window ahead's rows (was SAGUARO_SPEC_PIPE_ROWS; the engine clamps to 2..8): 4 (the default)."
+
+[settings.spec_pipe_chain]
+type = "int"
+min = 1
+max = 7
+default = 7
+env = false
+rule = "DRAFT-1"
+doc = "The drafts the drafter chains when the key is on (was SAGUARO_SPEC_PIPE_CHAIN; clamped to 1..7): 7 (the default)."
+
+[settings.spec_pipe_gate]
+type = "float"
+default = 0.69
+env = false
+rule = "DRAFT-1"
+doc = "The draft probability the window ahead takes (was SAGUARO_SPEC_PIPE_GATE): 0.69 (the default). No min: the old env parse had no floor and the engine's parse matches it - unlike spec_pipe_adapt / spec_pipe_gate_lo, whose 0 is the documented floor."
+
+[settings.spec_pipe_copy]
+type = "int"
+min = 0
+default = 6
+env = false
+rule = "DRAFT-1"
+doc = "The shortest match whose text is guessed from (was SAGUARO_SPEC_PIPE_COPY; 0: never): 6 (the default)."
+
+[settings.spec_pipe_copy_rows]
+type = "int"
+min = 2
+max = 8
+default = 8
+env = false
+rule = "DRAFT-1"
+doc = "The rows copied text takes (was SAGUARO_SPEC_PIPE_COPY_ROWS; clamped to 2..8): 8 (the default)."
+
+[settings.spec_pipe_adapt]
+type = "float"
+min = 0
+default = 0.0
+env = false
+rule = "DRAFT-1"
+doc = "Below the running draft-acceptance mean, the window ahead takes the short mode's rows and gate (was SAGUARO_SPEC_PIPE_ADAPT; 0: off - the default): 0."
+
+[settings.spec_pipe_rows_lo]
+type = "int"
+min = 2
+max = 8
+default = 2
+env = false
+rule = "DRAFT-1"
+doc = "The short mode's rows (was SAGUARO_SPEC_PIPE_ROWS_LO; clamped to 2..8): 2 (the default)."
+
+[settings.spec_pipe_gate_lo]
+type = "float"
+min = 0
+default = 0.2
+env = false
+rule = "DRAFT-1"
+doc = "The short mode's gate (was SAGUARO_SPEC_PIPE_GATE_LO): 0.2 (the default)."
+
+[settings.hc_p40]
+type = "string"
+choices = ["auto", "on", "off"]
+default = "auto"
+env = false
+rule = "PLAT-1"
+doc = "Qwen4-35B-A3B's hyper-connection projections (Q8_0): a second copy in the order the P40 kernel's lanes read them, one load bringing 16 (down) or 8 (up) bytes (was SAGUARO_HC_P40; on on sm_60 / sm_61 where the packed copies fit without shrinking the expert cache below every expert): \"auto\" (the default) - the measured default, given back when the cache would shrink; \"on\" - forced even then (the log says so); \"off\" - the GGUF-layout read."
+
+[settings.qkv_packed]
+type = "string"
+choices = ["auto", "on", "off"]
+default = "auto"
+env = false
+rule = "PLAT-1"
+doc = "The merged attn_qkv / attn_gate views (Q8_0) get packed planes for the decode too, bitwise the GGUF-layout kernel's values (was SAGUARO_QKV_PACKED; on on sm_60 / sm_61 with the Pascal Q8_0 kernel, under the same expert-cache gate): \"auto\" (the default), \"on\" - forced even when the cache would shrink, \"off\" - the GGUF-layout kernel."
+
+[settings.p40_shgate]
+type = "bool"
+default = true
+env = false
+rule = "PLAT-1"
+doc = "The shared expert's gate row runs with the P40 router entry, applied by the combine (was SAGUARO_P40_SHGATE, default 1): true (the default); false - the gate row goes its own way."
+
+[settings.attn_p40]
+type = "bool"
+default = true
+env = false
+rule = "PLAT-1"
+doc = "The int8 decode attention's Pascal pass on a Pascal card (was SAGUARO_ATTN_P40): true (the default - on where the card is Pascal); false - the pre75 pass stands."
+
+[settings.p40_expert]
+type = "bool"
+default = true
+env = false
+rule = "PLAT-1"
+doc = "The grouped expert kernel's Qwen4 Q5_K / Q6_K gate / up and Q6_K down on the fewer-waits register kernels where the sm_61 and shape guards allow (was SAGUARO_P40_EXPERT): true (the default); false - sm61_grp_kernel takes them."
+
+[settings.router_p40]
+type = "int"
+min = 0
+max = 16
+default = 16
+env = false
+rule = "PLAT-1"
+doc = "The P40 router's block warps (was SAGUARO_ROUTER_P40): 16 (the default - sixteen warps, 16 blocks); 8 - eight warps (33 blocks); 0 - the P40 router path off."
+
+[settings.router_p40_dry]
+type = "bool"
+default = true
+env = false
+rule = "PLAT-1"
+doc = "The P40 router's dry run (was SAGUARO_ROUTER_P40_DRY): true (the default); false - off."
+
+[settings.scores_p40]
+type = "bool"
+default = true
+env = false
+rule = "PLAT-1"
+doc = "The P40 scores kernel on a Pascal card (was SAGUARO_SCORES_P40): true (the default - on where the card is Pascal); false - the generic scores stand."
+
+[settings.topk_p40]
+type = "bool"
+default = true
+env = false
+rule = "PLAT-1"
+doc = "The P40 top-k kernel on a Pascal card (was SAGUARO_TOPK_P40): true (the default - on where the card is Pascal); false - the generic top-k stands."

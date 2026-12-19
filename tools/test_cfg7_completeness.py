@@ -397,7 +397,7 @@ KEY_PINS = {
         "lib_dirs": X(DESC),
         "log": X(DESC),
         "model_name": X(IDENTITY),
-        "no_peer": X(DESC),               # (1.3.11 setup-peer-device-mismatch: the setup's record - follow-up: a settings.toml entry)
+        "no_peer": K("no_peer"),             # (1.3.11 setup-peer-device-mismatch: the setup's record - a settings.toml entry since settings-1311-env-to-toml)
         "open_browser": K("open_browser"),
         "parallel": K("parallel"),
         "port": K("port"),
@@ -430,7 +430,16 @@ KEY_PINS = {
 # the engine's reads ride with the seeds.  They are the only entries the reverse direction accepts without a
 # read of name or old form.
 MECHANISM_SEEDS = {"memory_mode", "oom_priority", "ram_cap_mib", "vram_cap_mib",
-                   "full_context_conversations", "ignore_machine_profile", "turbo"}
+                   "full_context_conversations", "ignore_machine_profile", "turbo",
+                   # settings-1311-env-to-toml: 1.3.11's kernel switches, converted - the engine's reader
+                   # takes them at load (settings_file.hpp into kernel_settings.hpp's store) and the batch
+                   # pump / the P40 kernels consume them (generate.cpp + the kernel headers); the pin table
+                   # scans the Python entry points only, so the engine's reads ride with the seeds - the
+                   # same engine-read family as oom_priority's
+                   "spec_pipe", "spec_pipe_rows", "spec_pipe_chain", "spec_pipe_gate", "spec_pipe_copy",
+                   "spec_pipe_copy_rows", "spec_pipe_adapt", "spec_pipe_rows_lo", "spec_pipe_gate_lo",
+                   "hc_p40", "qkv_packed", "p40_shgate", "attn_p40", "p40_expert", "router_p40",
+                   "router_p40_dry", "scores_p40", "topk_p40"}
 
 
 # --------------------------------------------------------------------------------- the completeness functions

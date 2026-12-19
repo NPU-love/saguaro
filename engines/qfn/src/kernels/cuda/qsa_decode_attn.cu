@@ -1,5 +1,6 @@
 // src/kernels/cuda/qsa_decode_attn.cu - see include/strata/kernels/qsa_decode_attn.hpp.
 #define SAGUARO_KGEO_TU 1   // compiled once per shape: see core/kernel_geo.hpp
+#include "strata/core/kernel_settings.hpp"   // settings-1311-env-to-toml: attn_p40.cuh's attn_p40_on reads the store (global scope: the .cuh is included inside a namespace)
 #include "strata/core/kernel_geo.hpp"
 #include "strata/kernels/qsa_decode_attn.hpp"
 #include "strata/core/sm75_series.hpp"

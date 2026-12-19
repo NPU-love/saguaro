@@ -3393,6 +3393,24 @@ class PeerTier(unittest.TestCase):
         self.assertNotIn("gpu_order", cfg)
         self.assertTrue(cfg["no_peer"])                         # (kept for the setup again)
 
+    def test_no_peer_true_in_the_settings_block_is_kept(self):
+        """The settings block's form (settings-1311-env-to-toml): true is carried back as true and forces the
+        layer split back, exactly as the old top-level key above does."""
+        old = {"installer": {"family": "qfn", "qwen_quant": "ud-q4_k_xl"}, "settings": {"no_peer": True}}
+        cfg, _ = self.written(self.P40_1080, old=old)
+        self.assertTrue(cfg["settings"]["no_peer"])             # (kept for the setup again, in the form found)
+        self.assertEqual(cfg["layer_split"], "12")
+        self.assertNotIn("--peer-device", cfg["args"])
+
+    def test_no_peer_false_in_the_settings_block_stays_false(self):
+        """The review's F2: an explicit false in the settings block is the user asking for the peer tier - the
+        carry-over keeps false, does not flip it to true, and the peer tier runs as it does with no old key."""
+        old = {"installer": {"family": "qfn", "qwen_quant": "ud-q4_k_xl"}, "settings": {"no_peer": False}}
+        cfg, _ = self.written(self.P40_1080, old=old)
+        self.assertFalse(cfg["settings"]["no_peer"])
+        self.assertIn("--peer-device", cfg["args"])
+        self.assertNotIn("layer_split", cfg)
+
     def test_no_profile_keeps_the_split(self):
         """generate.cpp needs --expert-profile beside --peer-device: with no pack index and no profile of the
         model's shape there is none to write, and the split stays."""

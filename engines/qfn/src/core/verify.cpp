@@ -1,5 +1,6 @@
 // src/core/verify.cpp - see include/strata/core/verify.hpp.
 #include "strata/core/mem_route.hpp"
+#include "strata/core/kernel_settings.hpp"   // settings-1311-env-to-toml: p40_shgate (was SAGUARO_P40_SHGATE)
 #include "strata/core/capture_lock.hpp"
 #include "strata/core/compiled_geo.hpp"
 #include "strata/core/route_window.hpp"
@@ -2406,8 +2407,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             !p40_prior && !(route_resident_cfg().margin > 0.0f) && !rs_on_ && !q8_ffn && w_sgi == nullptr && n <= 8 && NE == 256 && K == 8 &&
             N == 2048 && !g_qdedup() && strata::kernels::cpu::expert_layout().native &&
             !strata::kernels::cpu::expert_layout().fmt[(size_t) l].had_gu) {
-            // SAGUARO_P40_SHGATE (default 1): the shared expert's gate row with it, applied by the combine (as SAGUARO_LFUSE)
-            static const bool shgate = [] { const char* e = std::getenv("SAGUARO_P40_SHGATE"); return e == nullptr || e[0] != '0'; }();
+            // p40_shgate (default true; was SAGUARO_P40_SHGATE, default 1): the shared expert's gate row with it, applied by the combine (as SAGUARO_LFUSE)
+            static const bool shgate = ::strata::core::kernel_switches().p40_shgate;
             const WeightRef* wsh = shgate && native_moe_combine_enabled() && shared_expert_native_bf16_enabled() ? v.get("ffn_gate_inp_shexp.weight") : nullptr;
             const uint16_t* wg = wsh != nullptr ? (const uint16_t*) wsh->data : nullptr;
             try {
