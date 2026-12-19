@@ -527,6 +527,24 @@ if(MAYA_BUILD_TESTS)
   add_test(NAME artifact_qfn_source_test COMMAND artifact_qfn_source_test)
   set_tests_properties(artifact_qfn_source_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
                          TIMEOUT 120)
+  if(NOT WIN32)   # gguf_lite.cpp / ref_quant.cpp map with mmap (POSIX); the Windows build sets MAYA_BUILD_TESTS=OFF
+    # p8-metal-gguf-readers step 1b: the QM parity proof - the Metal tree's own GGUF reader (gguf_lite, plain
+    # C++ compiled here on Linux beside the REAL ref:: block geometry it uses for tensor byte counts) and the
+    # shared GgufSource over the SAME tiny synthetic GGUF, proving they list the same tensors (names, shapes,
+    # types, byte counts, file offsets) and the same metadata.  No GPU, no Metal, no model files.
+    add_executable(metal_gguf_lite_parity_test
+      tests/metal_gguf_lite_parity_test.cpp
+      engines/qfn/metal/src/gguf_lite.cpp
+      engines/qfn/metal/src/ref_quant.cpp)
+    target_include_directories(metal_gguf_lite_parity_test PRIVATE
+      engines/qfn/metal/src engines/qfn/include)
+    # the ggml block-geometry headers ref_quant.cpp transcribes from: SYSTEM, so their own warnings stay out
+    # of a -Wall -Wextra (maya_warnings) build
+    target_include_directories(metal_gguf_lite_parity_test SYSTEM PRIVATE engines/qfn/third_party/ggml)
+    target_link_libraries(metal_gguf_lite_parity_test PRIVATE saguaro_artifact maya_warnings m)
+    add_test(NAME metal_gguf_lite_parity_test COMMAND metal_gguf_lite_parity_test)
+    set_tests_properties(metal_gguf_lite_parity_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  endif()
   # the X14 layer-major chunk grouping behind SAGUARO_DS4_READ_GROUP: the group order (a permutation of the run's
   # (chunk, layer) units for every size) and the byte maths (src/ds4/ds4_read_group.hpp; no GPU, no CUDA)
   add_executable(ds4_read_group_test tests/ds4_read_group_test.cpp)
