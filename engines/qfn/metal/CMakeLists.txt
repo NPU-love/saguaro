@@ -46,7 +46,10 @@ set(GGML_COMMON "${SAGUARO_ROOT}/third_party/ggml/ggml-common.h")
 # gguf_lite.cpp is gone from this list: PLAN-p8 item 5 moved the Metal tree's GGUF parsing onto the shared
 # artifact reader (mtl_artifact below); the engine's model container is src/engine/model_file.hpp.
 add_library(mtl_rt STATIC src/mtl_rt.mm src/ref_quant.cpp)
-target_include_directories(mtl_rt PUBLIC src ${SAGUARO_ROOT}/third_party/ggml ${SAGUARO_ROOT}/include)
+# MU-1: src/mtl_ledger.hpp (the recording route) reads the Ledger's headers from runtime/mem/include; PUBLIC so
+# the engine and the kernel-tree tests that include mtl_rt.h see them too
+target_include_directories(mtl_rt PUBLIC src ${SAGUARO_ROOT}/third_party/ggml ${SAGUARO_ROOT}/include
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/mem/include)
 target_compile_options(mtl_rt PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 target_compile_definitions(mtl_rt PRIVATE
   SAGUARO_GGML_COMMON_DEFAULT="${GGML_COMMON}"

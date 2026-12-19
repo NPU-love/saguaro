@@ -176,7 +176,7 @@ void require_fit(const Pipeline& p, uint32_t threads, const char* where) {
     std::exit(6);
 }
 
-Buffer Context::alloc(size_t bytes) {
+Buffer Context::alloc(size_t bytes, saguaro::mem::Owner owner) {
     id<MTLBuffer> b = [impl_->dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
     if (!b) {
         std::fprintf(stderr, "mtl: alloc %zu failed\n", bytes);
@@ -188,10 +188,12 @@ Buffer Context::alloc(size_t bytes) {
     r.handle = (__bridge_retained void*)b;
     r.ptr = [b contents];
     r.bytes = bytes;
+    r.owner = owner;
+    ledger_route::note_alloc(r.handle, bytes, owner);   // MU-1: the Ledger sees it under its owner
     return r;
 }
 
-Buffer Context::alloc_lazy(size_t bytes) {
+Buffer Context::alloc_lazy(size_t bytes, saguaro::mem::Owner owner) {
     // newBufferWithLength commits every page at creation; anonymous mmap memory wrapped without a copy is backed by
     // the VM page by page as it is first touched (as the expert arena is), and reads as zero until then
     const size_t pg = 16384, sz = (bytes + pg - 1) / pg * pg;
@@ -200,25 +202,58 @@ Buffer Context::alloc_lazy(size_t bytes) {
         std::fprintf(stderr, "mtl: lazy alloc %zu failed\n", bytes);
         std::exit(4);
     }
-    Buffer r = wrap(p, sz);   // (the window keeps these for its lifetime: no deallocator, never unmapped)
+    Buffer r = wrap(p, sz, owner);   // (the window keeps these for its lifetime: no deallocator, never unmapped)
     r.bytes = bytes;
+    ledger_route::note_replace(r.handle, bytes, owner);   // MU-1: counted at the logical bytes, not the page rounding
     allocated_ -= sz - bytes;
     return r;
 }
 
 void Context::free_lazy(Buffer& b) {
     if (b.handle == nullptr) return;
-    const size_t pg = 16384, sz = (b.bytes + pg - 1) / pg * pg;
+    const size_t pg = 16384, sz = (bytes + pg - 1) / pg * pg;
     void* p = b.ptr;
     allocated_ -= b.bytes;
-    free(b);
+    free(b);   // (the un-record rides along: free() un-tracks before the release)
     munmap(p, sz);
 }
 
-Buffer Context::wrap(void* p, size_t bytes, size_t max_span) {
+Buffer Context::wrap(void* p, size_t bytes, saguaro::mem::Owner owner) {
+    id<MTLBuffer> b = [impl_->dev newBufferWithBytesNoCopy:p length:bytes options:MTLResourceStorageModeShared deallocator:nil];
+    if (!b) {
+        std::fprintf(stderr, "mtl: wrap %zu failed\n", bytes);
+        std::exit(4);
+    }
+    allocated_ += bytes;
+    Buffer r;
+    r.handle = (__bridge_retained void*)b;
+    r.ptr = p;
+    r.bytes = bytes;
+    r.owner = owner;
+    ledger_route::note_alloc(r.handle, bytes, owner);   // MU-1: the Ledger sees it under its owner
+    return r;
+}
+
+Buffer Context::wrap_view(void* p, size_t bytes) {
+    // a second view over memory the Ledger already counts (a prompt buffer inside an arena chunk): recorded
+    // nowhere, so the pages are charged once - by the buffer that owns them
+    id<MTLBuffer> b = [impl_->dev newBufferWithBytesNoCopy:p length:bytes options:MTLResourceStorageModeShared deallocator:nil];
+    if (!b) {
+        std::fprintf(stderr, "mtl: wrap %zu failed\n", bytes);
+        std::exit(4);
+    }
+    allocated_ += bytes;
+    Buffer r;
+    r.handle = (__bridge_retained void*)b;
+    r.ptr = p;
+    r.bytes = bytes;
+    return r;
+}
+
+Buffer Context::wrap(void* p, size_t bytes, size_t max_span, saguaro::mem::Owner owner) {
     const size_t pg = 16384, maxlen = [impl_->dev maxBufferLength] / pg * pg;
     if (bytes <= maxlen || std::getenv("SAGUARO_METAL_WRAP_SPLIT") && std::string(std::getenv("SAGUARO_METAL_WRAP_SPLIT")) == "0")
-        return wrap(p, bytes);
+        return wrap(p, bytes, owner);
     const size_t span = (max_span + pg - 1) / pg * pg;
     if (span >= maxlen / 2) {
         std::fprintf(stderr, "mtl: wrap %zu: a tensor of %zu bytes does not fit the chunks\n", bytes, max_span);
@@ -242,26 +277,16 @@ Buffer Context::wrap(void* p, size_t bytes, size_t max_span) {
     r.handle = (*r.chunks)[0];
     r.ptr = p;
     r.bytes = bytes;
+    r.owner = owner;
+    ledger_route::note_alloc(r.handle, bytes, owner);   // MU-1: the Ledger sees it under its owner (the chunks are one record)
     std::fprintf(stderr, "mtl: wrapped %.2f GB as %zu overlapping buffers (maxBufferLength %.2f GB, overlap %.2f GB)\n",
                  bytes / 1e9, r.chunks->size(), maxlen / 1e9, span / 1e9);
     return r;
 }
 
-Buffer Context::wrap(void* p, size_t bytes) {
-    id<MTLBuffer> b = [impl_->dev newBufferWithBytesNoCopy:p length:bytes options:MTLResourceStorageModeShared deallocator:nil];
-    if (!b) {
-        std::fprintf(stderr, "mtl: wrap %zu failed\n", bytes);
-        std::exit(4);
-    }
-    allocated_ += bytes;
-    Buffer r;
-    r.handle = (__bridge_retained void*)b;
-    r.ptr = p;
-    r.bytes = bytes;
-    return r;
-}
-
 void Context::free(Buffer& b) {
+    ledger_route::note_free(b.handle);   // MU-1, as mem_route's frees (F2): un-track BEFORE the release, so the
+                                         // handle cannot be re-taken under this record
     if (b.chunks) {
         for (void* h : *b.chunks) { id<MTLBuffer> x = (__bridge_transfer id<MTLBuffer>)h; x = nil; }
         b = Buffer{};
@@ -276,9 +301,10 @@ void Context::free(Buffer& b) {
 
 void Context::rewrap(Buffer& b, size_t bytes) {
     void* p = b.ptr;
+    const saguaro::mem::Owner owner = b.owner;   // MU-1: the bytes move to the new buffer under the same owner
     allocated_ -= b.bytes;
-    free(b);
-    b = wrap(p, bytes);
+    free(b);   // (the old record out)
+    b = wrap(p, bytes, owner);   // (the new one in)
 }
 
 static void encode(id<MTLComputeCommandEncoder> enc, const Dispatch& d) {
