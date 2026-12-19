@@ -2820,7 +2820,7 @@ def choose_family(a, prev: dict) -> str:
              f"3.5 bits (197 GB); NVIDIA {mm3_gpus()}{' on Linux and Windows (Windows: new)' if MM3_ALL_PLATFORMS else ' on Linux'}; about "
              f"{MM3_MEMORY_GB} GB of VRAM and RAM together{here}; the layers split across the GPUs, the experts that "
              "do not fit computed on the CPU; tool calls, MiniMax's thinking levels, pictures, DSpark drafting and "
-             "up to a 1M context" + ("; or Project Maya's own GGUF quants (MiniMax-M3.1-Flash-Maya-XS ~93 GB, -Maya-S ~122 "
+             "up to a 1M context" + ("; or GGUF quants (MiniMax-M3.1-Flash-Maya-XS ~93 GB, -Maya-S ~122 "
                                      "GB: NVIDIA from V100 on and AMD)"
                                      if any(map(mm3_gguf_published, ("gguf-xs", "gguf-s"))) else "") + "."),
             (QFN_SHOWN, (f"recommended for this PC ({Q.QFN_QUANTS[qfn_q]})" if qfn_q else None)
@@ -2831,7 +2831,7 @@ def choose_family(a, prev: dict) -> str:
             (LING_SHOWN, "new", ling_about()),
             (IK2_SHOWN, "recommended for this PC" if fit == "ik2" else "new", ik2_about()),
             (ERNIE, "new",
-             "Baidu's ERNIE-5.5-Flash-Preview (~300B) on DeepSeek's engine (saguaro-ds4): peasantsmith's Maya quants "
+             "Baidu's ERNIE-5.5-Flash-Preview (~300B) on DeepSeek's engine (saguaro-ds4): GGUF quants "
              "- Maya-XS IQ1_S (65 GB), Maya-S IQ2_XXS (81 GB) or Maya-M IQ3_S (127 GB of VRAM + RAM), the experts "
               "that do not fit read from RAM and the SSD; NVIDIA from Pascal 6.1 on (Tesla P40 / GTX 10 second "
               "class: the engine's FP32 / DP4A kernels) and AMD, Linux; its own think blocks "
@@ -3177,9 +3177,9 @@ def compile_engine(archs, gpu_ids, nvcc, host_compiler, llama: Path, src: str, s
         if soft:
             # (not the engine compiled before: it is from the older source, and this version's server and config
             #  start it with settings it may not know or silently ignore - #805, on NVIDIA as on AMD)
-            fail("Maya's NVIDIA engine changed with this update, and " + msg + ": the engine from before does not "
+            fail("Saguaro's NVIDIA engine changed with this update, and " + msg + ": the engine from before does not "
                  "match this version, so it is not started",
-                 hint + "\n       fix the reason, then start Maya again (it compiles again)")
+                 hint + "\n       fix the reason, then start Saguaro again (it compiles again)")
         fail(msg, hint)
 
     cmake = pick_cmake()
@@ -3533,9 +3533,9 @@ def compile_engine_hip(pc: dict, llama: Path, src: str, soft=False, target: str 
         if soft:
             # (not the engine compiled before: it is from the older source, and this version's server and config
             #  start it with settings it may not know or silently ignore - #805's start failed that way)
-            fail("Maya's AMD engine changed with this update, and compiling it failed: the engine from before does "
+            fail("Saguaro's AMD engine changed with this update, and compiling it failed: the engine from before does "
                  "not match this version, so it is not started",
-                 "the compiler's reason is above - fix it, then start Maya again (it compiles again)" +
+                 "the compiler's reason is above - fix it, then start Saguaro again (it compiles again)" +
                  ("; build-maya-hip.bat > build-hip.txt 2>&1 runs the same build alone and keeps its output"
                   if WIN else "") +
                  (" - " + VS2026_HIP_HINT if vs_2026(vcvars) else ""))
@@ -3646,9 +3646,9 @@ def compile_engine_metal(llama: Path, src: str, soft=False, target: str = "maya"
                    dict(os.environ), ""):
         if soft:
             # (the engine from before would run under this version's server and config: not started - #805)
-            fail("Maya's Metal engine changed with this update, and compiling it failed: the engine from before does "
+            fail("Saguaro's Metal engine changed with this update, and compiling it failed: the engine from before does "
                  "not match this version, so it is not started",
-                 "the compiler's reason is above (no compiler: xcode-select --install) - fix it, then start Maya "
+                 "the compiler's reason is above (no compiler: xcode-select --install) - fix it, then start Saguaro "
                  "again (it compiles again)")
         fail("the Metal engine build failed", "see the compiler output above (no compiler: xcode-select --install)")
     old = read_json(STAMP)
@@ -3761,7 +3761,7 @@ def refresh_engine(cfg: dict) -> str | None:
         llama = Path(meta.get("llama") or ROOT / "third_party/llama.cpp")
         if hip_clang(root) is None or not (llama / "ggml/CMakeLists.txt").exists():
             # (the engine from before would run under this version's server and config: not started - #805)
-            fail(f"Maya's AMD engine changed with this update, but the HIP compiler ({root}) or llama.cpp's source "
+            fail(f"Saguaro's AMD engine changed with this update, but the HIP compiler ({root}) or llama.cpp's source "
                  f"({llama}) it was compiled with is gone: the engine from before does not match this version, so it "
                  "is not started",
                  f"{ME} --setup --rebuild finds the compiler and compiles the engine again")
@@ -3775,7 +3775,7 @@ def refresh_engine(cfg: dict) -> str | None:
         one = S.find_oneapi()
         llama = Path(meta.get("llama") or ROOT / "third_party/llama.cpp")
         if one is None or not (llama / "ggml/CMakeLists.txt").exists():
-            fail("Maya's Intel engine changed with this update, but oneAPI's compiler or llama.cpp's source "
+            fail("Saguaro's Intel engine changed with this update, but oneAPI's compiler or llama.cpp's source "
                  f"({llama}) it was compiled with is gone: the engine from before does not match this version, so it "
                  "is not started", f"{ME} --setup --rebuild finds the compiler and compiles the engine again")
         compile_engine_intel({"oneapi": one, "gpus": [{"index": i} for i in cfg.get("gpu", [0])]}, llama, src,
@@ -3785,7 +3785,7 @@ def refresh_engine(cfg: dict) -> str | None:
         llama = Path(meta.get("llama") or ROOT / "third_party/llama.cpp")
         if not (llama / "ggml/CMakeLists.txt").exists():
             # (the engine from before would run under this version's server and config: not started - #805)
-            fail(f"Maya's Metal engine changed with this update, but llama.cpp's source ({llama}) it was compiled "
+            fail(f"Saguaro's Metal engine changed with this update, but llama.cpp's source ({llama}) it was compiled "
                  "with is gone: the engine from before does not match this version, so it is not started",
                  f"{ME} --setup --rebuild fetches it and compiles the engine again")
         if target == QFN_TARGET:
@@ -3797,7 +3797,7 @@ def refresh_engine(cfg: dict) -> str | None:
     nvcc, llama = meta.get("nvcc"), Path(meta.get("llama") or ROOT / "third_party" / "llama.cpp")
     if not nvcc or not Path(nvcc).exists() or not (llama / "ggml" / "CMakeLists.txt").exists():
         # (the engine from before would run under this version's server and config: not started - #805)
-        fail(f"Maya's NVIDIA engine changed with this update, but the CUDA compiler ({nvcc}) or llama.cpp's source "
+        fail(f"Saguaro's NVIDIA engine changed with this update, but the CUDA compiler ({nvcc}) or llama.cpp's source "
              f"({llama}) it was compiled with is gone: the engine from before does not match this version, so it is "
              "not started",
              f"{ME} --setup --rebuild finds the compiler and compiles the engine again")
@@ -5693,7 +5693,7 @@ def offer_download(a, quant: str, d: Path, shards: list, m: dict | None = None) 
         fail(f"not enough free space in {d}: about {here + also + 3:.0f} GB are needed (the model" +
              (f", {m.get('also_what', 'more files')}" if also else "") + " + its pack)",
              f"free some space, or put the model on another drive: {ME} --setup --models-dir " +
-             (r"D:\Maya-models" if WIN else "/path/on/nvme"))
+             (r"D:\models" if WIN else "/path/on/nvme"))
     for where, (gb_free, need) in linked.items():
         if gb_free < need + 3:
             fail(f"not enough free space in {where}: about {need + 3:.0f} GB of the model are linked into it from {d}",
@@ -5858,7 +5858,7 @@ def pack_foreign(pack: Path) -> str | None:
     if not head.startswith(GLM_PACK_INDEX):
         return "its index is not Saguaro's format (" + (head.strip()[:60] or "unreadable") + ")"
     if not (pack / PACK_SOURCES).is_file():
-        return "it has no record of the files it was built from (an older Maya or Strata install's)"
+        return "it has no record of the files it was built from (an older install's)"
     fmt = read_json(pack / PACK_SOURCES).get("glm_pack_format", GLM_PACK_FORMAT)
     if not isinstance(fmt, int) or fmt != GLM_PACK_FORMAT:
         return f"its format {fmt} is not this engine's ({GLM_PACK_FORMAT})"
@@ -8877,7 +8877,7 @@ def ds4_gguf_model(quant: str, model: str = DS4) -> dict:
             fail(f"{DS4_GGUF_MANIFEST} is missing or damaged", "restore it (git checkout tools/ds4/download_gguf.json)")
         about, repo, revision = (f"{ab.get('name', DS4 + '-abliterated')} {DS4_QUANTS[quant]}, orcarouter's abliterated "
                                  f"model as GGUFs ({q.get('about', 'the experts in 2-4 bits')}; its shard 2, the n-gram "
-                                 "table alone, left out: Saguaro's Q6_K tables are read instead)", ab["repo"],
+                                 "table alone, left out: the Maya quants' Q6_K tables are read instead)", ab["repo"],
                                  ab["revision"])
         gated = bool(ab.get("gated"))
         q = dict(q, files={k: v for k, v in q["files"].items() if k != q.get("table")})
@@ -8887,7 +8887,7 @@ def ds4_gguf_model(quant: str, model: str = DS4) -> dict:
         if not q.get("files"):
             fail(f"{DS4} {DS4_QUANTS[quant]} is not published yet",
                  f"set up unsloth's GGUF meanwhile: {ME} --setup --model {DS4} --ds4-quant gguf-q8")
-        about, repo, revision = (f"{DS4} {DS4_QUANTS[quant]}, Project Maya's quant ({q.get('about', 'the experts in 2-3 bits')})",
+        about, repo, revision = (f"{DS4} {DS4_QUANTS[quant]}, a GGUF quant ({q.get('about', 'the experts in 2-3 bits')})",
                                  my["repo"], my["revision"])
     else:
         q = (man.get("quants") or {}).get(DS4_QUANTS[quant]) or {}
@@ -9057,7 +9057,7 @@ def ds4_maya_drafter_model() -> dict | None:
         return None
     files = {Path(k).name: v for k, v in dr["files"].items()}
     return {"about": "the model's DSpark drafter (it drafts a few tokens at a time for the model to check: faster "
-                     "answers on PCs where that pays - measured after the setup), from Saguaro's repo: DeepSeek's FP4 "
+                     "answers on PCs where that pays - measured after the setup), from the Maya quants' repo: DeepSeek's FP4 "
                      "experts, its dense weights in 8-bit", "format": "ds4-drafter", "repo": my["repo"],
             "revision": my["revision"], "folder": "dspark",
             "files": {k: v[0] for k, v in files.items()}, "sha256": {k: v[1] for k, v in files.items()},
@@ -9323,13 +9323,13 @@ def choose_ds4_quant(a, prev: dict) -> str:
             gb[k] = mk["download_gb"] - mk["files"].get(t, 0) / 1e9 + ds4_abl_engram_gb()
     if "exl3-3.5" in keys:
         gb["exl3-3.5"] = ds4_model("exl3-3.5")["download_gb"]
-    about = {"maya-s": "Project Maya's quant: experts in 2-3 bits, the most of it in memory",
-             "maya-m": "Project Maya's quant: experts in 3.4 bits, closer to the original",
-             "maya-xs": "Saguaro's smallest quant: experts in ~1.6 bits, the whole model in a 128 GB PC's memory",
+    about = {"maya-s": "GGUF quant: experts in 2-3 bits, the most of it in memory",
+             "maya-m": "GGUF quant: experts in 3.4 bits, closer to the original",
+             "maya-xs": "the smallest GGUF quant: experts in ~1.6 bits, the whole model in a 128 GB PC's memory",
              "gguf-q8": ("unsloth's GGUF, the closest to the original model (DeepSeek's own formats: dense weights BF16, "
                          "experts MXFP4): KLD 0.047, 96.4% the same top token as the full-precision original (our scorer, "
                          "the same scale as the UD-IQ3_S and Maya-S numbers); about 306 GB of VRAM + RAM hold it, plus the "
-                         "203 GB of n-gram tables (MXFP8) read from the SSD - not shareable with Saguaro's Q6_K tables"),
+                         "203 GB of n-gram tables (MXFP8) read from the SSD - not shareable with the Maya quants' Q6_K tables"),
              "gguf-q4": "unsloth's GGUF: dense weights Q8_0 (less VRAM), experts MXFP4",
              "exl3": "LibertAIDAI's quant, with the DSpark drafter and the vision tower",
              "exl3-3.5": f"closer to the original, slower: ~{DS4_EXL3['exl3-3.5']['memory_gb']} GB of VRAM + RAM "
@@ -9339,14 +9339,14 @@ def choose_ds4_quant(a, prev: dict) -> str:
                                  "quants (downloaded once); a gated repo: your Hugging Face token",
              "abliterated-256g": "orcarouter's model with its refusals removed: experts 2.5-4.25 bits by layer (IQ2_S / "
                                  "IQ3_XXS / IQ3_S / MXFP4), ~236 GB of VRAM + RAM hold it; its 161 GB of n-gram tables are "
-                                 "Saguaro's, shared with Saguaro's DeepSeek quants (downloaded once); a gated repo: your "
+                                 "those of the Maya quants, shared with them (downloaded once); a gated repo: your "
                                  "Hugging Face token"}
     for k in DS4_UD:   # (download_gguf.json's own words: the experts' and dense weights' types, the tables')
         q = ((read_json(DS4_GGUF_MANIFEST).get("quants") or {}).get(DS4_QUANTS[k]) or {})
         about[k] = f"unsloth's GGUF: {q.get('about', 'experts in 1.6-3.5 bits')}; ~{q.get('memory_gb', '?')} GB of VRAM + RAM hold it"
     about["gguf-iq1_m"] = ("unsloth's UD-IQ1_M: KLD 0.198 against the original, 90.3% the same top token (our scorer; "
                            "the same scale as the other KLD numbers here); about 140 GB of VRAM + RAM plus 110 GB of "
-                           "n-gram tables (IQ4_NL, not shareable with Saguaro's Q6_K tables) read from the SSD; for PCs "
+                           "n-gram tables (IQ4_NL, not shareable with the Maya quants' Q6_K tables) read from the SSD; for PCs "
                            "with about 150 GB of VRAM + RAM")
     about["gguf-iq3_s"] = ("unsloth's UD-IQ3_S: close to Q8's quality (KLD 0.061 vs Q8's 0.047; Maya-S 0.119), about 262 GB of "
                            "VRAM + RAM plus the 161 GB n-gram tables read from the SSD; for PCs with about 270 GB or more of "
@@ -9475,7 +9475,7 @@ def ds4_abl_engram_step(a, d: Path, models: Path) -> Path | None:
         if whole(e, files):
             if not checked(files):
                 fail(f"{e}: the Engram tables do not match their published sha256", "delete them and run the setup again")
-            ok(f"the n-gram (Engram) tables: Saguaro's Q6_K, {e} ({sum(v[0] for v in files.values()) / 1e9:.1f} GB)")
+            ok(f"the n-gram (Engram) tables: the Maya quants' Q6_K, {e} ({sum(v[0] for v in files.values()) / 1e9:.1f} GB)")
             return e
     for tier, files in pairs.items():   # (a Saguaro quant of DeepSeek beside it: its own pair, linked)
         src = next((h for h in ds4_table_homes(models) if h != e and whole(h, files)), None)
@@ -9499,11 +9499,11 @@ def ds4_abl_engram_step(a, d: Path, models: Path) -> Path | None:
             pass
         if not checked(files):
             fail(f"{src}: the Engram tables do not match their published sha256", "delete them and run the setup again")
-        ok(f"the n-gram (Engram) tables: Saguaro's Q6_K, linked from {src} (no second copy) into {e}")
+        ok(f"the n-gram (Engram) tables: the Maya quants' Q6_K, linked from {src} (no second copy) into {e}")
         return e
     tier = eg.get("download", "Maya-XS")
     files = pairs[tier]
-    m = {"about": f"Saguaro's Q6_K n-gram (Engram) tables (DeepSeek's released ones; the two {tier} shards that hold them), "
+    m = {"about": f"the Maya quants' Q6_K n-gram (Engram) tables (DeepSeek's released ones; the two {tier} shards that hold them), "
                   "read instead of orcarouter's own IQ4_NL table - one copy for both orcarouter versions",
          "format": "ds4-engram", "repo": my["repo"], "revision": my["revision"], "folder": tier,
          "files": {f: v[0] for f, v in files.items()}, "sha256": {f: v[1] for f, v in files.items()},
@@ -9513,7 +9513,7 @@ def ds4_abl_engram_step(a, d: Path, models: Path) -> Path | None:
         return None
     if not checked(files):
         fail(f"{e}: the Engram tables do not match their published sha256", "delete them and run the setup again")
-    ok(f"the n-gram (Engram) tables: Saguaro's Q6_K, {e}")
+    ok(f"the n-gram (Engram) tables: the Maya quants' Q6_K, {e}")
     return e
 
 
@@ -9558,7 +9558,7 @@ def ds4_shared_tables(quant: str, d: Path, models: Path, m: dict) -> dict | None
                 if len(full) == len(names) and all(whole(where / n, v[0], v[1]) for n, v in full.items()):
                     return {"model": trimmed([table]), "without": [table], "src": {n: where / n for n in full},
                             "folder": d.parent / "Engram-Q6_K",
-                            "what": f"Saguaro's Q6_K n-gram tables ({tier}'s pair of shards, {where}) are read for "
+                            "what": f"the Maya quants' Q6_K n-gram tables ({tier}'s pair of shards, {where}) are read for "
                                     f"{mine}'s too: its own table shard ({table}) is left out"}
         return None
     tier = mine                                          # a Saguaro quant, unsloth's shard there?
@@ -9576,7 +9576,7 @@ def ds4_shared_tables(quant: str, d: Path, models: Path, m: dict) -> dict | None
             if len(full) == len(onames) and all(whole(where / n, v[0], v[1]) for n, v in full.items()):
                 return {"model": trimmed(names), "without": names, "src": {n: where / n for n in full},
                         "folder": d.parent / "Engram-Q6_K",
-                        "what": f"Saguaro's Q6_K n-gram tables ({other}'s pair of shards, {where}) are read for {tier} too: "
+                        "what": f"the Maya quants' Q6_K n-gram tables ({other}'s pair of shards, {where}) are read for {tier} too: "
                                 f"its own pair is left out"}
     for ud, v in uds.items():
         table = Path(v["table"]).name
@@ -10186,7 +10186,7 @@ def set_up_ds4(a, prev: dict) -> Path | None:
     gguf = quant not in DS4_EXL3
     pc = check_pc(a, "deepseek", gguf, quant)          # 1
     step(2, "your choices")                            # 2
-    ok(f"files: {model if model != DS4 else Q.shown('deepseek', quant)}" + (" (Project Maya's quant)" if quant in DS4_MAYA else
+    ok(f"files: {model if model != DS4 else Q.shown('deepseek', quant)}" + (" (a GGUF quant)" if quant in DS4_MAYA else
                                                  " (a gated repo: your Hugging Face token)" if quant in DS4_ABL else
                                                  " (unsloth's GGUF)" if gguf else
                                                  f" (LibertAIDAI's EXL3 quant at {DS4_EXL3[quant]['bits']} bits)"))
@@ -10233,7 +10233,7 @@ def set_up_ds4(a, prev: dict) -> Path | None:
         own_table = None
     tabled = gguf and old is None and bool(own_table or quant == "maya-xs" or (quant in DS4_ABL and m.get("table")))
     if tabled and not ds4_abl_engram_there(d, models):  # (the tables follow: room for them too)
-        m = dict(m, also_gb=ds4_abl_engram_gb(), also_what="Saguaro's Q6_K n-gram tables, downloaded after it")
+        m = dict(m, also_gb=ds4_abl_engram_gb(), also_what="the Maya quants' Q6_K n-gram tables, downloaded after it")
     files = ds4_model_step(a, d, old or m, announce=not look, model=model)             # 5
     if files is None:
         return None
@@ -10243,7 +10243,7 @@ def set_up_ds4(a, prev: dict) -> Path | None:
     without = [m["table"]] if quant in DS4_ABL and m.get("table") else [own_table] if own_table else None
     if without or (tabled and quant == "maya-xs"):     # (Saguaro's Q6_K tables; the quant's own table shard, if any, left out)
         if without and (d / without[0]).exists():
-            warn(f"{d / without[0]}: the n-gram table the model's publisher ships, not used - Saguaro's Q6_K tables are "
+            warn(f"{d / without[0]}: the n-gram table the model's publisher ships, not used - the Maya quants' Q6_K tables are "
                  f"read instead; you can delete it ({(d / without[0]).stat().st_size / 1e9:.1f} GB)")
         engram = ds4_abl_engram_step(a, d, models)
         if engram is None:
@@ -10326,7 +10326,7 @@ def choose_ernie_quant(a, prev: dict) -> str:
              "ernie-s": "the experts in IQ2_XXS: ~81 GB of VRAM + RAM hold it, the quant the engine was measured on",
              "ernie-m": "the experts in IQ3_S: ~127 GB of VRAM + RAM hold it, the closest of the three"}
     pick = choose(f"Which files of {ERNIE}?",
-                  ["Peasantsmith's Maya quants of baidu's ERNIE-5.5-Flash-Preview, read by saguaro-ds4 on any NVIDIA",
+                  ["GGUF quants of baidu's ERNIE-5.5-Flash-Preview, read by saguaro-ds4 on any NVIDIA",
                    "GPU from Pascal 6.1 on (the Tesla P40 / GTX 10, on the FP32 / DP4A kernels) and on AMD:",
                    "the experts that do not fit in VRAM are read from RAM and the SSD."],
                   [(f"{ERNIE} {ERNIE_QUANTS[k]}", "recommended for this PC" if k == rec else None,
@@ -10719,7 +10719,7 @@ def mm3_gguf_entry(quant: str) -> dict:
         fail(f"{MM3_GGUF_MANIFEST} is missing or damaged", "restore it (git checkout tools/mm3/download_gguf.json)")
     files = {Path(k).name: v for k, v in q["files"].items()}
     folder = Path(next(iter(q["files"]))).parent.as_posix()
-    return {"about": f"Project Maya's quant of {MM3} ({q.get('about', 'GGUF')})", "format": "mm3-gguf",
+    return {"about": f"a GGUF quant of {MM3} ({q.get('about', 'GGUF')})", "format": "mm3-gguf",
             "repo": man["repo"], "revision": man.get("revision") or "", "folder": "" if folder == "." else folder,
             "files": {k: v[0] for k, v in files.items()}, "sha256": {k: v[1] for k, v in files.items()},
             "download_gb": sum(v[0] for v in files.values()) / 1e9, "memory_gb": q.get("memory_gb", MM3_MEMORY_GB),
@@ -10764,8 +10764,8 @@ def choose_mm3_quant(a, prev: dict) -> str:
         return keys[0]
     gb = {k: mm3_models()[0]["download_gb"] if k == "exl3" else mm3_gguf_entry(k)["download_gb"] for k in keys}
     about = {"exl3": f"Mia-AiLab's quant: pictures and DSpark drafting; ~{MM3_MEMORY_GB} GB of VRAM + RAM",
-             "gguf-xs": "Project Maya's quant: experts in ~1.6 bits, the whole model in a 128 GB PC's memory",
-             "gguf-s": "Project Maya's quant: experts in ~2.1 bits"}
+             "gguf-xs": "GGUF quant: experts in ~1.6 bits, the whole model in a 128 GB PC's memory",
+             "gguf-s": "GGUF quant: experts in ~2.1 bits"}
     pics = "; pictures and DSpark drafting (their files, ~4 GB, beside it)"
     label = {k: (Q.shown("minimax", k, gb[k]), about[k] + ("" if k == "exl3" else pics)) for k in keys}
     order = sorted(keys, key=lambda k: k != rec)
@@ -11136,7 +11136,7 @@ def set_up_mm3(a, prev: dict) -> Path | None:
         warn(f"{vram:.0f} GB of VRAM and {total:.0f} GB of RAM: below the ~{need:.0f} GB that hold all of {name} "
              "(the engine reads what does not fit from the SSD as the page cache allows - slower)")
     step(2, "your choices")                            # 2
-    ok(f"files: {name}" + (" (Project Maya's quant)" if gguf else " (your EXL3 folder)" if own else " (Mia-AiLab's EXL3 quant)"))
+    ok(f"files: {name}" + (" (a GGUF quant)" if gguf else " (your EXL3 folder)" if own else " (Mia-AiLab's EXL3 quant)"))
     fmt = mm3_kv_format(prev_args)                     # (a setup again keeps the config's --kv-cache)
     par = getattr(a, "parallel", None) or int(flag_value(prev_args, "--parallel") or 1)   # (--parallel: kept)
     apu = apu_kind(pc["gpus"])
@@ -13816,7 +13816,7 @@ def family_unavailable(family: str, backend: str | None) -> str | None:
 def hy4_about(here: str = "") -> str:
     """The setup's model row for Hy4-Flash."""
     return ("Tencent's Hy4-Flash (a 512-expert MoE with an n-gram table, 16 experts a token) on its own engine, in "
-            "Project Maya's GGUF quants (Hy4-Flash-Maya-XS to -Maya-L; Maya-S: 117 GB of files, about 68 GB of VRAM "
+            "GGUF quants (Hy4-Flash-Maya-XS to -Maya-L; Maya-S: 117 GB of files, about 68 GB of VRAM "
             f"and RAM together{here}); on NVIDIA and on AMD (HIP), Linux (Windows: written for it, not yet built or "
             "run on a Windows PC) - on an RX 9070 XT one card runs Maya-S "
             "with most experts in RAM at 17.3 tok/s writing, 445 reading. Made for four cards: on 4x Tesla T4 Maya-S "
@@ -13905,7 +13905,7 @@ def hy4_entry(quant: str, vision: bool = True) -> dict:
     parts = [("trunk", next(iter(q["files"].items()))), ("ngram", next(iter(man["ngram"].items())))]
     if vision and man.get("vision"):
         parts.append(("mmproj", next(iter(man["vision"].items()))))
-    m = {"about": f"Project Maya's quant of {HY4} ({q.get('about', 'GGUF')}); "
+    m = {"about": f"a GGUF quant of {HY4} ({q.get('about', 'GGUF')}); "
                   f"{man.get('license', 'Tencent Hy License')}",
          "format": "hy4-gguf", "repo": man["repo"], "revision": man["revision"], "folder": "",
          "files": {}, "sha256": {}, "sources": {}, "source_folders": {}, "hub_names": {}, "rel": {},
@@ -13956,7 +13956,7 @@ def choose_hy4_quant(a, prev: dict) -> str:
         rows.append((Q.shown("hy4", k, gb), "recommended" if k == rec else None,
                      f"{hy4_quant_table(k).get('about', 'GGUF')}; about {sizes[k]:.0f} GB of VRAM and RAM together; "
                      + note))
-    pick = choose(f"Which size of {HY4}?", ["Project Maya's GGUF quants of it (the n-gram table, 63 GB, is the same "
+    pick = choose(f"Which size of {HY4}?", ["GGUF quants of it (the n-gram table, 63 GB, is the same "
                                             "file for every size):"],
                   rows, order.index(default), getattr(a, "yes", False) or getattr(a, "check", False))
     return order[pick]
@@ -14128,7 +14128,7 @@ def set_up_hy4(a, prev: dict) -> Path | None:
     total, _ = mem_gb()
     vram = sum(g["vram_gb"] for g in pc["gpus"])
     step(2, "your choices")                            # 2
-    ok(f"files: {name} ({m['download_gb']:.0f} GB) - Project Maya's quant of Tencent's Hy4-Flash (Tencent Hy License: "
+    ok(f"files: {name} ({m['download_gb']:.0f} GB) - a GGUF quant of Tencent's Hy4-Flash (Tencent Hy License: "
        "LICENSE.hy4-flash)")
     lay = HY4F.layout(pc["gpus"], m["plan"], quant)
     if not lay["fits"]:
@@ -14305,8 +14305,9 @@ def ik2_man(small: bool = False) -> dict:
 
 
 def ik2_vision_model(small: bool = False) -> dict | None:
-    """The model's vision tower as offer_download reads it (the manifest's "vision": the mmproj of the model's tower
-    from the repo - unsloth's conversion byte for byte), or None when the manifest names none - or, for
+    """The model's vision tower as offer_download reads it (the manifest's "vision": the mmproj of the model's tower,
+    unsloth's conversion; "hub_names": its name on the Hub where that is not its name here), or None when the
+    manifest names none - or, for
     Inkling-2-Small, until its "ready" says the image encoder reads its tower (its repo and files are the small
     table's own: the top one is Mini's BF16 tower, a different file of a different repo)."""
     man = ik2_man(small).get("vision") or {}
@@ -14315,6 +14316,7 @@ def ik2_vision_model(small: bool = False) -> dict | None:
     return {"about": f"{IK2_SMALL_SHOWN if small else IK2_SHOWN}'s vision tower (it lets the model read pictures): "
                      f"the mmproj of the model's own tower ({'F16' if small else 'BF16'})", "format": "mmproj",
             "repo": man["repo"], "revision": man["revision"], "folder": man.get("folder", ""),
+            "hub_names": dict(man.get("hub_names") or {}),
             "files": {k: v[0] for k, v in man["files"].items()}, "sha256": {k: v[1] for k, v in man["files"].items()},
             "download_gb": sum(v[0] for v in man["files"].values()) / 1e9}
 
@@ -14424,8 +14426,8 @@ def ik2_vision_step(a, pc: dict, meta: dict, llama: Path, d: Path) -> dict | Non
     for n in m["files"]:
         f = d / n
         if file_incomplete(m, f):
-            # (before the repo the tower came as unsloth's mmproj-BF16.gguf - the same bytes: a copy of it on
-            #  the disk whose size and sha256 match is kept under its name, not downloaded again)
+            # (earlier setups saved the tower as mmproj-BF16.gguf, its name on the Hub - the same bytes: a copy of
+            #  it on the disk whose size and sha256 match is kept under its name, not downloaded again)
             old = next((d / o for o in legacy if (d / o).is_file() and (d / o).stat().st_size == m["files"][n]
                         and sha256_checked(d / o, m["sha256"][n])), None)
             if old is not None:
@@ -14450,7 +14452,8 @@ def ik2_vision_step(a, pc: dict, meta: dict, llama: Path, d: Path) -> dict | Non
 
 def ik2_drafter_model(amd: bool = False, name: str | None = None) -> dict | None:
     """The model's drafter as offer_download's form (tools/ik2/download.json's "drafter": Inkling-2-Mini's own drafter
-    from the repo at a pinned revision), or None when the manifest names none.  One file of the manifest's two
+    at a pinned revision - a file the manifest's "sources" names comes from that repo and revision, under its
+    "hub_names" name on the Hub), or None when the manifest names none.  One file of the manifest's two
     forms of it: `name`, else the one the setup fetches - the GGUF (Q8_0, unsloth's conversion: the engine's fastest
     drafting path, "default"; on AMD the manifest's "amd" - the GGUF too, measured there as well)."""
     man = read_json(IK2_MANIFEST).get("drafter") or {}
@@ -14460,11 +14463,14 @@ def ik2_drafter_model(amd: bool = False, name: str | None = None) -> dict | None
     if pick not in man["files"]:
         pick = next(iter(man["files"]))
     size, sha = man["files"][pick]
+    repo, revision = (man.get("sources") or {}).get(pick) or (man["repo"], man["revision"])
+    hub = (man.get("hub_names") or {}).get(pick)
     form = "GGUF, Q8_0" if pick.endswith(".gguf") else "safetensors, BF16"
     return {"about": f"{IK2_SHOWN}'s drafter (it drafts tokens the model checks: faster answers): "
                      f"the model's own ({form}; {man.get('license', 'Apache 2.0')})",
             "format": "gguf" if pick.endswith(".gguf") else "safetensors",
-            "repo": man["repo"], "revision": man["revision"], "folder": man.get("folder", ""),
+            "repo": repo, "revision": revision, "folder": man.get("folder", ""),
+            "hub_names": {pick: hub} if hub else {},
             "files": {pick: size}, "sha256": {pick: sha}, "download_gb": size / 1e9}
 
 
@@ -14502,7 +14508,7 @@ def ik2_default_drafting(pc: dict, lay: dict) -> str:
 def ik2_drafter_step(a, d: Path, vram: float, ctx: int, kv: str, experts_gib: float = IK2F.EXPERTS_GIB,
                      hip: bool = False, default: str = "auto") -> Path | None:
     """The drafter beside the GGUF (in d) - the form this PC's engine drafts with best (ik2_drafter_model), downloaded
-    from the repo when it is not there (an earlier setup's mtp.safetensors stays on the disk, and is what
+    from Hugging Face when it is not there (an earlier setup's mtp.safetensors stays on the disk, and is what
     the engine drafts with where the GGUF was not downloaded) - sha256-checked, or None: drafting off
     (--drafting off), its room does not fit beside the model at this context (families.ik2.draft_fits: not downloaded, the
     engine would leave it out), or not downloaded - the engine then drafts with the prompt lookup alone."""
@@ -14781,7 +14787,7 @@ def set_up_ik2(a, prev: dict) -> Path | None:
     ok(f"model: {local.name + f' (your own file, {ex:.1f} GB of experts)' if local else Q.shown('ik2', quant, m['download_gb'])}"
        " - thinkingmachines' Inkling-2-Mini (Apache 2.0)")
     if intel:   # (the v1.1.90 Intel preview: run on an Arc B580 there, not yet on other Arc cards)
-        warn(f"{IK2_SHOWN} on Intel is run by Project Maya's team on an Arc B580 12 GB (Windows, WSL2), not yet on "
+        warn(f"{IK2_SHOWN} on Intel has been run on an Arc B580 12 GB (Windows, WSL2), not yet on "
              "other Arc cards: experimental, text only - tell us how it goes in an issue")
     elif amd:
         warn(f"{IK2_SHOWN} on AMD: checked on an RX 9070 XT (gfx1201) only, no other AMD card yet - tell us how it goes")
@@ -15014,7 +15020,7 @@ def ling_entry(key: str) -> dict:
         fail(f"{LING_MANIFEST} lists no files for {Q.shown('ling', key)}",
              "that size is not made yet - set up one that is, or a GGUF of your own with --model ling-3.2-air "
              "--model-dir <folder>")
-    return {"about": f"{Q.shown('ling', key)}: inclusionAI's Ling-3.2-air in Project Maya's GGUF quant "
+    return {"about": f"{Q.shown('ling', key)}: inclusionAI's Ling-3.2-air in a GGUF quant "
                      f"({(man['quants'][name].get('about') or 'GGUF')}); {man.get('license', 'MIT')}",
             "format": "ling-gguf", "repo": man.get("repo", ""), "revision": man.get("revision", ""),
             "folder": man.get("folder", ""),
@@ -15027,7 +15033,7 @@ def ling_about() -> str:
     """The setup's model row for Ling-3.2-air: what runs today, the sizes that can be downloaded."""
     sizes = [f"{LING_QUANTS[k]} ({ling_entry(k)['download_gb']:.0f} GB)" for k in LING_QUANTS if ling_published(k)]
     return ("inclusionAI's Ling-3.2-air (512 experts a layer, 8 a token) on its own engine"
-            + (", in Maya's own GGUF quants: " + ", ".join(sizes) if sizes else "") +
+            + (", in GGUF quants: " + ", ".join(sizes) if sizes else "") +
             "; NVIDIA from Pascal 6.1 on (the Tesla P40 / GTX 10, on their FP32 / DP4A kernels; Linux and "
             "Windows), one GPU or several (the layers split across "
             "them), or one AMD RDNA 3 / 3.5 / 4 GPU under Linux (a Ryzen AI Max APU too), where its engine's HIP "
@@ -15381,7 +15387,7 @@ def set_up_ling(a, prev: dict) -> Path | None:
         ok(f"model: {LING_SHOWN} - {own.name} ({gguf_gib * LINGF.GIB / 1e9:.1f} GB), your own file")
     else:
         m = ling_entry(key)
-        ok(f"model: {Q.shown('ling', key, m['download_gb'])} - inclusionAI's Ling-3.2-air in Project Maya's GGUF "
+        ok(f"model: {Q.shown('ling', key, m['download_gb'])} - inclusionAI's Ling-3.2-air in a GGUF "
            "quant (MIT)")
     kv = LINGF.normalize_kv(getattr(a, "kv", None) or prev_kv)
     rec_ctx = LINGF.recommended_context(vrams, kv, quant_name)
@@ -15835,7 +15841,7 @@ def main() -> int:
     ap.add_argument("--download-model", action="store_true",
                     help="download the model without asking (the commands and the size are still printed)")
     ap.add_argument("--model", metavar="MODEL",
-                    help="which model and files (default: asked): a Saguaro quant - "
+                    help="which model and files (default: asked): a Maya-tier quant - "
                          + ", ".join(named_quants()) +
                          f" - or {DS4} / {MM3} / {HY4} (their files asked, or --ds4-quant / --mm3-quant / "
                          f"--hy4-quant), {ERNIE} (baidu's ERNIE-5.5-Flash-Preview on saguaro-ds4: its Maya-XS / -S / "
@@ -15857,7 +15863,7 @@ def main() -> int:
                                         "used); it must be writable - the pack (Inkling: the tokenizer folder) is "
                                         "written inside it")
     ap.add_argument("--ds4-quant", choices=list(DS4_QUANTS) + [DS4_ABL_ALIAS] + list(ERNIE_QUANTS) + [ERNIE_ALIAS],
-                    help=f"{DS4}'s files: maya-s = Project Maya's quant (the experts in 2-3 bits; the default once "
+                    help=f"{DS4}'s files: maya-s = a GGUF quant (the experts in 2-3 bits; the default once "
                          "published; maya-m: 3.4 bits, once published; maya-xs: ~1.6 bits, with its own "
                          "2-bit drafter: the whole model in a 128 GB PC's memory), gguf-q8 = unsloth's UD-Q8_K_XL GGUF, gguf-q4 = its UD-Q4_K_XL "
                          "(dense weights Q8_0: less VRAM; chosen by hand only, not in the setup's list), gguf-iq1_s / gguf-iq1_m / "
@@ -15865,10 +15871,10 @@ def main() -> int:
                          "1.6-3.5 bits; chosen by hand too), exl3 = LibertAIDAI's EXL3 quant at 2.9 bits, exl3-3.5 = its "
                          "3.5-bit quant (closer to the original; ~280 GB of VRAM + RAM; both V100 or newer, or AMD); "
                          "abliterated-128g / abliterated-256g = orcarouter's abliterated model (its refusals removed) "
-                         "as its Mix-128G / Mix-256G GGUF (~114 / ~236 GB of VRAM + RAM, with Saguaro's Q6_K n-gram "
+                         "as its Mix-128G / Mix-256G GGUF (~114 / ~236 GB of VRAM + RAM, with the Maya quants' Q6_K n-gram "
                          "tables; a gated repo: HF_TOKEN or `hf auth login`), abliterated = the one that fits this "
-                         "PC; ernie-xs / ernie-s / ernie-m = ERNIE-5.5-Flash's Maya quants on the same engine "
-                         "(docs/ERNIE55.md), ernie = the size this PC's memory holds; a Saguaro "
+                         "PC; ernie-xs / ernie-s / ernie-m = ERNIE-5.5-Flash's Maya-XS / -S / -M quants on the same engine "
+                         "(docs/ERNIE55.md), ernie = the size this PC's memory holds; a Maya-S / -M / -XS "
                          "quant also as --model deepseek-maya-s / -maya-m / -maya-xs")
     ap.add_argument("--mm3-quant", choices=list(MM3_QUANTS) + list(Q.MM3_QUANT_ALIASES),
                     help=f"{MM3}'s files: exl3 = Mia-AiLab's EXL3 quant at 3.5 bits (NVIDIA; pictures, DSpark), "
@@ -15912,7 +15918,7 @@ def main() -> int:
                                        "used in place and checked (its pack goes in the models folder)")
     ap.add_argument("--models-dir", help="where downloaded models go, each in a folder named after it, e.g. "
                                          "<DIR>/Maya-L/ (default: saguaro-data/models next to this folder - an earlier "
-                                         "Saguaro-data / Maya-data is used while saguaro-data is not there); use "
+                                         "data folder is used while saguaro-data is not there); use "
                                          "a fast NVMe SSD with ~100 GB free")
     ap.add_argument("--gpu", type=int, help="run on this one GPU (CUDA: nvidia-smi; HIP: KFD topology order, on Windows hipInfo's)")
     ap.add_argument("--gpus", help=f"split the model's layers across these GPUs (up to {MAX_GPUS}), e.g. 0,1 or "
@@ -16270,7 +16276,7 @@ def main() -> int:
     rc = None                                          # the server's exit code, when it ran on the setup's screen
     if setup_screen(a):
         import setup_tui
-        cfg_path, rc = setup_tui.run(lambda: set_up_and_serve(a, prev), version, ROOT / "maya-setup.log",
+        cfg_path, rc = setup_tui.run(lambda: set_up_and_serve(a, prev), version, ROOT / "saguaro-setup.log",
                                      ME) or (None, None)
     else:
         cfg_path = set_up(a, prev)

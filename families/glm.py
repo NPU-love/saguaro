@@ -47,7 +47,7 @@ MIN_CC = 60                                 # Pascal and newer (the GLM path; sa
 # it names them, else the model's own repo.
 MODELS = {
     "Maya-S-v2-IQ2_XXS": {
-        "about": "Maya-S, Saguaro's compact quant: error-feedback-rounded IQ2_XXS gate/up experts, "
+        "about": "Maya-S, a compact quant (96.5 GB): error-feedback-rounded IQ2_XXS gate/up experts, "
                  "IQ2_S/IQ3_XXS down projections, Q6_K attention, the MTP draft block, made from Z.ai's FP8 release",
         "repo": "peasantsmith/GLM-5.3-Flash-Maya-GGUF", "revision": "main", "folder": "Maya-S-v2-IQ2_XXS",
         "file": "GLM-5.3-Flash-Maya-S-v2-IQ2_XXS-{i:05d}-of-{n:05d}.gguf", "shards": 3, "download_gb": 96.5,
@@ -90,7 +90,7 @@ MODELS = {
                        "GLM-5.3-Flash-vocab.gguf":
                            "8f53cb1bd2e631c14ef413e3284735d9e53f3c508d07a6f609e705b487105912"}}},
     "Maya-XS-IQ1_S": {
-        "about": "Maya-XS, Saguaro's smallest GLM quant: about 73 GB, for PCs with 64 GB of RAM and a 24 GB "
+        "about": "Maya-XS, the smallest GLM quant (73 GB), for PCs with 64 GB of RAM and a 24 GB "
                  "card at 128K context (KV cache in int8; thinking budget 8192)",
         "repo": "peasantsmith/GLM-5.3-Flash-Maya-GGUF", "revision": "6728cf78a5b198a6a6f84b7fb88956a17ec56521",
         "folder": "Maya-XS", "file": "GLM-5.3-Flash-Maya-XS-IQ1_S-{i:05d}-of-{n:05d}.gguf", "shards": 2,
@@ -107,7 +107,7 @@ MODELS = {
                        "GLM-5.3-Flash-vocab.gguf":
                            "8f53cb1bd2e631c14ef413e3284735d9e53f3c508d07a6f609e705b487105912"}}},
     "Maya-M": {
-        "about": "Maya-M, Saguaro's larger quant: error-feedback-rounded IQ2_S gate/up experts, IQ3_XXS down "
+        "about": "Maya-M, a larger quant (116 GB): error-feedback-rounded IQ2_S gate/up experts, IQ3_XXS down "
                  "projections (IQ3_S in the most sensitive layers), Q6_K attention, the MTP draft block, made from "
                  "Z.ai's FP8 release",
         "repo": "peasantsmith/GLM-5.3-Flash-Maya-GGUF", "revision": "main", "folder": "Maya-M",
@@ -151,7 +151,7 @@ MODELS = {
                        "GLM-5.3-Flash-vocab.gguf":
                            "8f53cb1bd2e631c14ef413e3284735d9e53f3c508d07a6f609e705b487105912"}}},
     "Maya-L": {
-        "about": "Maya-L, Project Maya's largest quant: error-feedback-rounded IQ3_S gate/up experts, IQ4_XS down "
+        "about": "Maya-L, the largest of these quants (156 GB): error-feedback-rounded IQ3_S gate/up experts, IQ4_XS down "
                  "projections (Q5_K in the most sensitive layers), Q6_K attention, the MTP draft block, made from "
                  "Z.ai's FP8 release",
         "repo": "peasantsmith/GLM-5.3-Flash-Maya-GGUF", "revision": "main", "folder": "Maya-L",

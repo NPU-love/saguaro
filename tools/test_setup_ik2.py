@@ -124,33 +124,37 @@ class Manifest(unittest.TestCase):
                               "Inkling-2-Mini-UD-Q4_K_XL.gguf")
         v = maya.ik2_vision_model()
         self.assertEqual(v["files"], {"mmproj-Inkling-2-Mini-BF16.gguf": 641805760})
-        self.assertEqual((v["repo"], v["revision"], v["folder"]),
-                         ("peasantsmith/Inkling-2-Mini-Maya-GGUF", "7ab64bac7090c9f77df551ac0fac98119494a2a5", "vision"))
-        self.assertEqual(maya.file_url(v, "mmproj-Inkling-2-Mini-BF16.gguf"),
-                         "https://huggingface.co/peasantsmith/Inkling-2-Mini-Maya-GGUF/resolve/"
-                         "7ab64bac7090c9f77df551ac0fac98119494a2a5/vision/mmproj-Inkling-2-Mini-BF16.gguf")
+        self.assertEqual((v["repo"], v["revision"], v["folder"]), ("unsloth/Inkling-2-Mini-GGUF", "8078d149286eec7193795413b9e0643da6d11fa1", ""))
+        self.assertEqual(maya.file_url(v, "mmproj-Inkling-2-Mini-BF16.gguf"),   # (its name on the Hub: hub_names)
+                         "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/"
+                         "8078d149286eec7193795413b9e0643da6d11fa1/mmproj-BF16.gguf")
 
     def test_drafter_pinned(self):
-        """Drafting: the model's own drafter from the repo at a pinned revision, folder drafter/, by size and
-        sha256 (the ones docs/INKLING2.md lists) - the GGUF (Q8_0) by default, the manifest's "amd" form on AMD; each
-        form one file."""
-        repo, rev = "peasantsmith/Inkling-2-Mini-Maya-GGUF", "37027719327de5f574684b525ad88fe50c4ff222"
+        """Drafting: the model's own drafter at a pinned revision, by size and sha256 (the ones docs/INKLING2.md
+        lists) - the GGUF (Q8_0, unsloth's repo, under its name on the Hub) by default, the manifest's "amd" form on
+        AMD; each form one file; mtp.safetensors from thinkingmachines' repo."""
+        repo, rev = "unsloth/Inkling-2-Mini-GGUF", "8078d149286eec7193795413b9e0643da6d11fa1"
+        hub = {"dspark-Inkling-2-Mini-Q8_0.gguf": "dspark-Inkling-2-Mini-Q8_0_Old.gguf"}
         doc = (maya.ROOT / "docs" / "INKLING2.md").read_text(encoding="utf-8")
         man = json.loads(maya.IK2_MANIFEST.read_text(encoding="utf-8"))["drafter"]
         for amd_pc, name in ((False, man["default"]), (True, man["amd"])):
             size, sha = man["files"][name]
             m = maya.ik2_drafter_model(amd_pc)
-            self.assertEqual((m["repo"], m["revision"], m["folder"]), (repo, rev, "drafter"))
+            self.assertEqual((m["repo"], m["revision"], m["folder"]), (repo, rev, ""))
             self.assertEqual(m["files"], {name: size})
             self.assertEqual(m["sha256"], {name: sha})
             self.assertAlmostEqual(m["download_gb"], size / 1e9)
             self.assertIn(sha, doc)
-            self.assertEqual(maya.file_url(m, name), f"https://huggingface.co/{repo}/resolve/{rev}/drafter/{name}")
+            self.assertEqual(maya.file_url(m, name), f"https://huggingface.co/{repo}/resolve/{rev}/{hub[name]}")
             self.assertEqual(maya.ik2_drafter_model(not amd_pc, name), m)       # (a form by its name)
         self.assertEqual(man["default"], "dspark-Inkling-2-Mini-Q8_0.gguf")
         self.assertEqual(man["files"]["dspark-Inkling-2-Mini-Q8_0.gguf"][1],
                          "2ec78510da837e8fc3be54a14757a0c5fbd2d8d9e85a0d92853fafdf674f3773")
         self.assertEqual(maya.ik2_drafter_model(), maya.ik2_drafter_model(False))
+        mtp = maya.ik2_drafter_model(False, "mtp.safetensors")
+        self.assertEqual(maya.file_url(mtp, "mtp.safetensors"),
+                         "https://huggingface.co/thinkingmachines/Inkling-2-Mini/resolve/"
+                         "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c/mtp.safetensors")
 
     def test_import_catalog_lists_it(self):
         cat = maya.import_catalog(Path("/models"))
@@ -763,8 +767,8 @@ class Steps(unittest.TestCase):
         with patch.object(maya, "offer_download", offer), patch.object(maya, "sha256_checked", lambda *a: True), \
                 patch.object(maya, "vision_encoder_ready", lambda *a: True):
             v = maya.ik2_vision_step(va(), {}, {}, d, d)
-        self.assertEqual(seen, [("peasantsmith/Inkling-2-Mini-Maya-GGUF", "7ab64bac7090c9f77df551ac0fac98119494a2a5",
-                                 "vision", ["mmproj-Inkling-2-Mini-BF16.gguf"])])
+        self.assertEqual(seen, [("unsloth/Inkling-2-Mini-GGUF", "8078d149286eec7193795413b9e0643da6d11fa1",
+                                 "", ["mmproj-Inkling-2-Mini-BF16.gguf"])])
         self.assertEqual(v["mmproj"], str(d / "mmproj-Inkling-2-Mini-BF16.gguf"))
 
     def test_vision_old_unsloth_name_not_downloaded_again(self):
@@ -923,10 +927,10 @@ class Steps(unittest.TestCase):
             return maya.ik2_drafter_step(va, d, 24, 65536, "fp8", hip=amd_pc), calls
 
     def test_drafter_fresh_from_the_manifest_repo(self):
-        """A model folder without a drafter: one file from the manifest's repo at the pinned revision, folder drafter/
-        - the GGUF on NVIDIA, the "amd" form on AMD."""
+        """A model folder without a drafter: one file from the manifest's repo at the pinned revision - the GGUF on
+        NVIDIA, the "amd" form on AMD."""
         man = json.loads(maya.IK2_MANIFEST.read_text(encoding="utf-8"))["drafter"]
-        ours = ("peasantsmith/Inkling-2-Mini-Maya-GGUF", "37027719327de5f574684b525ad88fe50c4ff222", "drafter")
+        ours = ("unsloth/Inkling-2-Mini-GGUF", "8078d149286eec7193795413b9e0643da6d11fa1", "")
         d, gguf = self.files()
         for amd_pc, name in ((False, man["default"]), (True, man["amd"])):
             for f in man["files"]:
@@ -949,8 +953,8 @@ class Steps(unittest.TestCase):
         self.assertEqual((got, [c[3] for c in calls]), (old, [[new.name]]))
         got, calls = self.drafter_run(d, good=False, fetched=False)      # (its size, another sha256: not taken)
         self.assertEqual((got, [c[3] for c in calls]), (None, [[new.name]]))
-        got, calls = self.drafter_run(d)                                 # (NVIDIA: the GGUF fetched from the repo)
-        self.assertEqual((got, [c[2:] for c in calls]), (new, [("drafter", [new.name])]))
+        got, calls = self.drafter_run(d)                                 # (NVIDIA: the GGUF fetched from unsloth's repo)
+        self.assertEqual((got, [c[2:] for c in calls]), (new, [("", [new.name])]))
         self.assertEqual(old.stat().st_size, 635801416)                  # (the old file stays)
         self.assertEqual(self.drafter_run(d), (new, []))                 # (again: nothing to download)
         new.unlink()

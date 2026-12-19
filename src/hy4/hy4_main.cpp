@@ -11,7 +11,7 @@
 // fetching the ones a token routes to it over the bus itself - gpu: all of them on the GPU (the experts in VRAM follow
 // the routing), K: each token's first K of them a layer on the GPU and the rest on the CPU lane beside it, lane: the
 // CPU lane alone (as off), auto: whichever of them a short decode at the first start measures fastest on this PC
-// (remembered; HY4_FETCH_MEASURE=1 or maya --speed-calibration measures again).  gpu / K change the answers in the last
+// (remembered; HY4_FETCH_MEASURE=1 or ./saguaro.sh --speed-calibration measures again).  gpu / K change the answers in the last
 // bits against the CPU lane's (each choice's own are the same from run to run, drafting or not).
 // --room-report (the server's, at a first start on a PC whose cards it has no figure for): an INFO line says, for
 // each GPU, its free VRAM as the plan read it and how much less of it this start's choices would hold with (the
@@ -1865,7 +1865,7 @@ int encode_alone(const hy4::Options& o, const std::string& rgb_path, const std::
 // have - the start's own load is then the one a later start makes from the remembered choice.  The fastest is kept -
 // within HY4_DRAFT_TIE (2%) of it the one with the least VRAM of its own (none, the DFly2 drafter, the MTP block).
 // Remembered per PC, GPUs, model and start options (hy4::draft_key) in hy4::draft_file (the server's data folder);
-// HY4_DRAFT_MEASURE=1 (maya --speed-calibration) measures again.  No text or no file: not measured - the pack's
+// HY4_DRAFT_MEASURE=1 (./saguaro.sh --speed-calibration) measures again.  No text or no file: not measured - the pack's
 // drafter, the MTP block first.  --drafting on: the faster drafter of the same measurement (none only where neither
 // loads); --mtp / --dfly2 / --drafting off by hand: that one, nothing measured.
 struct DraftArgs {

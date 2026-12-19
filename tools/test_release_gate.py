@@ -158,7 +158,7 @@ class UpdateStep(unittest.TestCase):
 class BuildLogStep(unittest.TestCase):
     def test_the_stop_and_error_markers(self):
         s = steps()["build-log"]
-        self.assertIn("maya-setup.log", s)
+        self.assertIn("saguaro-setup.log", s)
         self.assertIn(r"\[X\]", s)                                     # (the setup's stop marker)
         self.assertIn("build-engine.log", s)
         self.assertIn("build-vision.log", s)
@@ -182,10 +182,10 @@ class BuildLogStep(unittest.TestCase):
                 p = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
                 return p.returncode, p.stdout
 
-            rc, _ = run({"maya-setup.log": "  [ok] built\n",
+            rc, _ = run({"saguaro-setup.log": "  [ok] built\n",
                          "build-engine.log": "[12/208] Building\nwarning: unused variable\n"})
             self.assertEqual(rc, 0)
-            rc, out = run({"maya-setup.log": "  [X]  command failed (exit 1): cmake\n"})
+            rc, out = run({"saguaro-setup.log": "  [X]  command failed (exit 1): cmake\n"})
             self.assertEqual(rc, 1)
             self.assertIn("the setup stopped", out)
             rc, out = run({"build-engine.log": "/x.cpp:1:1: error: no such kernel\n"})
@@ -889,7 +889,7 @@ class WinSetupStep(unittest.TestCase):
 class WinBuildLogStep(unittest.TestCase):
     def test_the_stop_error_and_warning_patterns(self):
         s = win_steps()["build-log"]
-        self.assertIn("maya-setup.log", s)                             # (when the TUI wrote it)
+        self.assertIn("saguaro-setup.log", s)                             # (when the TUI wrote it)
         self.assertIn(r"\[X\]", s)                                     # (the setup's stop marker)
         self.assertIn("build-engine.log", s)
         self.assertIn("build-vision.log", s)

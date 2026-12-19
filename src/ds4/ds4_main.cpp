@@ -210,7 +210,7 @@ std::vector<int> parse_ids(const std::string& s) {
 
 void usage() {
     std::fprintf(stderr,
-                 "maya-ds4 --pack <model>/maya-ds4 [--gpus 0,1,...] [--max-context N] [--reserve-mib N]\n"
+                 "saguaro-ds4 --pack <model>/maya-ds4 [--gpus 0,1,...] [--max-context N] [--reserve-mib N]\n"
                  "           [--vram-experts F] [--cpu-threads N] [--expert-profile FILE|none] [--no-expert-cache] [--verbose]\n"
                  "           [--tp N] [--threads on|off] [--prefill-chunk N] [--dspark on|off|none] [--dspark-conf F]\n"
                  "           [--suffix-draft N]\n"
@@ -220,16 +220,16 @@ void usage() {
                  "           [--ablate DIRECTION.gguf|ADAPTER.gguf [--ablate-layer N] [--ablate-scale F]]\n"
                  "           (--ids I,J,... | @FILE [--images FILE] [--n N] [--dump-logits FILE] | --ppl FILE | --serve\n"
                  "           | --encode-image FILE.rgb --size WxH --dump-image OUT)\n"
-                 "maya-ds4 --pack <model>/maya-ds4 --pack-info [--expert-profile FILE]   the pack described: no GPU, no "
+                 "saguaro-ds4 --pack <model>/maya-ds4 --pack-info [--expert-profile FILE]   the pack described: no GPU, no "
                  "weights read\n"
-                 "maya-ds4 --version   the release and the commit it was built from\n"
-                 "maya-ds4 --pack ... --profile-run FILE [--profile-out OUT]   an expert profile from a corpus (a line "
+                 "saguaro-ds4 --version   the release and the commit it was built from\n"
+                 "saguaro-ds4 --pack ... --profile-run FILE [--profile-out OUT]   an expert profile from a corpus (a line "
                  "of ids each)\n"
                  "           [--profile-readonly] [--profile-out OUT]   any run: the profile never written back; this "
                  "run's counts alone to OUT\n"
-                 "maya-ds4 --pack ... --spec-eval FILE [--n N]   the drafter's acceptance over prompts, every draft "
+                 "saguaro-ds4 --pack ... --spec-eval FILE [--n N]   the drafter's acceptance over prompts, every draft "
                  "verified (DS4_ROUND_LOG=<file>: a line a round)\n"
-                 "maya-ds4 --pack ... --sampler-test N --ids I,J,...   speculative sampling against the model's own "
+                 "saguaro-ds4 --pack ... --sampler-test N --ids I,J,...   speculative sampling against the model's own "
                  "draws\n");
 }
 
@@ -5415,7 +5415,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed") cli_seed = std::strtoull(val("--seed").c_str(), nullptr, 10);
         else if (a == "--verbose" || a == "-v") o.verbose = true;
         else if (a == "--version") {
-            maya::platform::protocol_printf("maya-ds4 %s (build %s)\n", MAYA_RELEASE, MAYA_BUILD_ID);
+            maya::platform::protocol_printf("saguaro-ds4 %s (build %s)\n", MAYA_RELEASE, MAYA_BUILD_ID);
             return 0;
         }
         else if (a == "--ids") {   // (@FILE: the ids from a file - a long prompt's are more than one argument may hold)

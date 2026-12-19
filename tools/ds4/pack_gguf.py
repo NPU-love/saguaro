@@ -451,7 +451,7 @@ def main() -> int:
                                                 "model's; the setup names them: a folder may hold an earlier layout)")
     ap.add_argument("--without", nargs="+", default=[],
                     help="shards of the split left out on purpose: they hold only its Engram tables, which --engram's "
-                         "set gives instead (orcarouter's shard 2: the setup takes Maya's Q6_K tables for it)")
+                         "set gives instead (orcarouter's shard 2: the setup takes the Maya quants' Q6_K tables for it)")
     ap.add_argument("--gguf-template", action="store_true",
                     help="write the GGUF's own tokenizer.chat_template instead of chat_template.jinja: a model whose "
                          "template is not 1017's (DeepSeek-V4.1-Flash-1214 changed tool calling)")

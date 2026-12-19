@@ -223,9 +223,9 @@
   ]
  },
  "engram": {
-  "repo": "peasantsmith/DeepSeek-V4.1-Flash-1017-Maya-GGUF",
-  "revision": "758b04c62d2572f4381d067b32d4686a1c4275b3",
-  "folder": "Engram-BF16",
+  "repo": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+  "folder": "",
   "files": {
    "model-00047-of-00048.safetensors": [
     101535150936,
