@@ -547,6 +547,16 @@ if(MAYA_BUILD_TESTS)
     engines/qfn/src/program runtime/conv/include runtime/mem/include ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(grow_path_test PRIVATE maya_warnings)
   add_test(NAME grow_path_test COMMAND grow_path_test)
+  # q1-fix-140b4-pair: the v1.4.0-beta.4 long-ctx "pair" failure on mortar replayed on a fake 16 GB card
+  # (gpu::fake chunks): two conversations to 131072 tokens each through ClaimBook + Broker + the engine's own
+  # per-card fit (engines/qfn/src/program/slot_fit_card.hpp) - the fix answers every turn, the beta.4 shape
+  # (per-cell ask, no give in the fit) refuses the 16K turn with the expert cache still full.  CPU only.
+  add_executable(slot_fit_pair_test engines/qfn/tests/core/slot_fit_pair_test.cpp)
+  target_include_directories(slot_fit_pair_test PRIVATE
+    engines/qfn/src/program engines/qfn/include src/gpu/fake runtime/conv/include runtime/mem/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(slot_fit_pair_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME slot_fit_pair_test COMMAND slot_fit_pair_test)
   # p3-pause-engine (PLAN-migration P3 item 4; wave C; ref/ARCH-saguaro.md 1.2 + 5.4; SPEC LIFE-8,
   # LIFE-9, SCHED-9, SCHED-9a, MEM-7 steps (8)/(9), DRAFT-3, DET-4; D-001, D-030, D-032): the
   # pause/resume mechanism at the grow path's tail - engines/qfn/src/program/pause_path.hpp -
