@@ -43,7 +43,9 @@ get_filename_component(SAGUARO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(GGML_COMMON "${SAGUARO_ROOT}/third_party/ggml/ggml-common.h")
 
 # ---- the kernel tree (mac-kern) ------------------------------------------------------------------------------------
-add_library(mtl_rt STATIC src/mtl_rt.mm src/ref_quant.cpp src/gguf_lite.cpp)
+# gguf_lite.cpp is gone from this list: PLAN-p8 item 5 moved the Metal tree's GGUF parsing onto the shared
+# artifact reader (mtl_artifact below); the engine's model container is src/engine/model_file.hpp.
+add_library(mtl_rt STATIC src/mtl_rt.mm src/ref_quant.cpp)
 target_include_directories(mtl_rt PUBLIC src ${SAGUARO_ROOT}/third_party/ggml ${SAGUARO_ROOT}/include)
 target_compile_options(mtl_rt PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 target_compile_definitions(mtl_rt PRIVATE
@@ -51,12 +53,25 @@ target_compile_definitions(mtl_rt PRIVATE
   SAGUARO_METAL_KERNELS_DEFAULT="${CMAKE_CURRENT_SOURCE_DIR}/kernels")
 target_link_libraries(mtl_rt PUBLIC "-framework Metal" "-framework Foundation")
 
+# PLAN-p8 item 5: the shared artifact reader (runtime/artifact) - artifact::Source + GgufSource over the strata
+# GGUF reader, the one model reader the engine moves onto.  This is a standalone project, so the top-level
+# CMake's saguaro_artifact target is not visible here and the library's sources are compiled here instead: the
+# same three, the same two include seats (PUBLIC the artifact headers, PRIVATE engines/qfn/include for
+# gguf_source.cpp's pimpl over strata/artifact/gguf_reader.hpp).  maya_warnings is a top-level target and is not
+# linked here; the sources are -Wall -Wextra clean anyway (the top-level build pins that).
+add_library(mtl_artifact STATIC
+  ${SAGUARO_ROOT}/../../runtime/artifact/src/source.cpp
+  ${SAGUARO_ROOT}/../../runtime/artifact/src/gguf_source.cpp
+  ${SAGUARO_ROOT}/../../runtime/artifact/src/qfn_source.cpp)
+target_include_directories(mtl_artifact PUBLIC ${SAGUARO_ROOT}/../../runtime/artifact/include)
+target_include_directories(mtl_artifact PRIVATE ${SAGUARO_ROOT}/include)
+
 file(GLOB SAGUARO_METAL_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp)
 list(REMOVE_ITEM SAGUARO_METAL_TESTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime_hello.cpp)
 foreach(src ${SAGUARO_METAL_TESTS})
   get_filename_component(t ${src} NAME_WE)
   add_executable(${t} ${src})
-  target_link_libraries(${t} PRIVATE mtl_rt)
+  target_link_libraries(${t} PRIVATE mtl_rt mtl_artifact)
 endforeach()
 
 # ---- the device runtime and the engine (mac-design) ---------------------------------------------------------------
@@ -162,7 +177,8 @@ target_compile_definitions(strata_metal_kernels PRIVATE
   SAGUARO_METAL_DATA_DEFAULT="${SAGUARO_ROOT}/data")
 # the kernels' argument structs are braced from the model's sizes, variables since one binary runs both shapes
 target_compile_options(strata_metal_kernels PRIVATE -Wno-c++11-narrowing)
-target_link_libraries(strata_metal_kernels PUBLIC strata_metal_host mtl_rt)
+# mtl_artifact: the engine's model container (src/engine/model_file.hpp) reads the model through GgufSource
+target_link_libraries(strata_metal_kernels PUBLIC strata_metal_host mtl_rt mtl_artifact)
 
 add_executable(strata ${S}/program/generate.cpp ${S}/program/evict_conversations.cpp
   # p3-memory-modes (MEM-11, ARCH 5.7): the platform lock library's one source, compiled into the
