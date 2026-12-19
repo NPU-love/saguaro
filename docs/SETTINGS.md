@@ -2955,7 +2955,7 @@ Every user setting the server and the setup take, in the model config's `"settin
 | `spec_pipe_chain` | int | `7` | int 1..7 |  | DRAFT-1 | The drafts the drafter chains when the key is on (was SAGUARO_SPEC_PIPE_CHAIN; clamped to 1..7): 7 (the default). |
 | `spec_pipe_copy` | int | `6` | int at least 0 |  | DRAFT-1 | The shortest match whose text is guessed from (was SAGUARO_SPEC_PIPE_COPY; 0: never): 6 (the default). |
 | `spec_pipe_copy_rows` | int | `8` | int 2..8 |  | DRAFT-1 | The rows copied text takes (was SAGUARO_SPEC_PIPE_COPY_ROWS; clamped to 2..8): 8 (the default). |
-| `spec_pipe_gate` | float | `0.69` |  |  | DRAFT-1 | The draft probability the window ahead takes (was SAGUARO_SPEC_PIPE_GATE): 0.69 (the default). |
+| `spec_pipe_gate` | float | `0.69` |  |  | DRAFT-1 | The draft probability the window ahead takes (was SAGUARO_SPEC_PIPE_GATE): 0.69 (the default). No min: the old env parse had no floor and the engine's parse matches it - unlike spec_pipe_adapt / spec_pipe_gate_lo, whose 0 is the documented floor. |
 | `spec_pipe_gate_lo` | float | `0.2` | float at least 0 |  | DRAFT-1 | The short mode's gate (was SAGUARO_SPEC_PIPE_GATE_LO): 0.2 (the default). |
 | `spec_pipe_rows` | int | `4` | int 2..8 |  | DRAFT-1 | The window ahead's rows (was SAGUARO_SPEC_PIPE_ROWS; the engine clamps to 2..8): 4 (the default). |
 | `spec_pipe_rows_lo` | int | `2` | int 2..8 |  | DRAFT-1 | The short mode's rows (was SAGUARO_SPEC_PIPE_ROWS_LO; clamped to 2..8): 2 (the default). |

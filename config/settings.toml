@@ -767,7 +767,7 @@ type = "float"
 default = 0.69
 env = false
 rule = "DRAFT-1"
-doc = "The draft probability the window ahead takes (was SAGUARO_SPEC_PIPE_GATE): 0.69 (the default)."
+doc = "The draft probability the window ahead takes (was SAGUARO_SPEC_PIPE_GATE): 0.69 (the default). No min: the old env parse had no floor and the engine's parse matches it - unlike spec_pipe_adapt / spec_pipe_gate_lo, whose 0 is the documented floor."
 
 [settings.spec_pipe_copy]
 type = "int"
