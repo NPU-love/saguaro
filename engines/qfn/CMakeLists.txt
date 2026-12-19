@@ -354,6 +354,9 @@ if(SAGUARO_BUILD_CONVERSATION_TESTS)
   add_executable(host_grow_room_test src/core/host_grow_room_test.cpp)
   target_include_directories(host_grow_room_test PRIVATE include)
   add_test(NAME host_grow_room_test COMMAND host_grow_room_test)
+  add_executable(park_pool_rss_test src/core/park_pool_rss_test.cpp)
+  target_include_directories(park_pool_rss_test PRIVATE include)
+  add_test(NAME park_pool_rss_test COMMAND park_pool_rss_test)
   # docs/design/kv-vram-elastic.md: the elastic resident window's grow/shrink bookkeeping - start/step/floor/
   # ceiling, the whole-step grow target, the chunk counts, the over-carve, the giveway band's asks, the tail
   # shrink target and the coldness order (header-only, CPU; the slot_sizing_test / kv_host_growth_test pattern)
