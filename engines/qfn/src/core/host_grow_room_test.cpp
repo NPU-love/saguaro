@@ -147,6 +147,54 @@ int main() {
         std::printf("Paul host guarantee round 2: %llu cells (round 1 printed %llu; the gate refused at 368175)\n",
                     (unsigned long long) r2, (unsigned long long) r1);
     }
+    // paul-oom-followups item 2: the beta.8 gate's two floor crossings (ref-b8/paul-b8-longctx-server.log) were the
+    // host-pressure CLEAR's Broker::regrow re-pinning the trimmed tier into all of MemAvailable, on the serve thread.
+    // A fake tier (re-reads land at once) beside a fake MemAvailable that each landed byte lowers: the old regrow
+    // against clear_take_back_bytes, then the calm rounds after it (the same cap, take_back_cap).
+    {
+        const uint64_t round = 4 * GI;   // SAGUARO_EXPERT_TIER_TAKE_GIB 4
+        struct Episode {
+            const char* at;
+            uint64_t limit, target, live, avail, need_at, backed;
+            bool paul;
+        };
+        // Paul b8: target 5.69 GiB, the load's guarantee 449,955 cells at 33.0 KiB (14.16 GiB at the guarantee),
+        // the K/V copies 5.37 GiB pinned; a roomy 96 GiB box beside it (12 GiB target, 10 of 20 GiB K/V backed)
+        const uint64_t paul_need_at = (uint64_t) 449955 * (uint64_t) (33.0 * 1024.0);
+        const Episode eps[] = {
+            {"Paul 04:31:57 (tier 0.00, 5.96 GiB free)", gib(31.25), gib(5.69), 0, gib(5.96), paul_need_at, gib(5.37), true},
+            {"Paul 04:32:45 (tier 0.88, 5.31 GiB free)", gib(31.25), gib(5.69), gib(0.88), gib(5.31), paul_need_at, gib(5.37), true},
+            {"96 GiB box (tier 2.00, 40 GiB free)", gib(96), gib(12), gib(2), gib(40), gib(20), gib(10), false}};
+        for (const Episode& e : eps) {
+            const uint64_t reserve = reserve_bytes(e.limit), need = kv_need_left(e.need_at, e.backed);
+            // the old clear: Broker::regrow offers MemAvailable, the tier restores up to its target in one call
+            const uint64_t old_got = std::min(e.avail, e.target - e.live);
+            const uint64_t old_after = e.avail - old_got;
+            if (e.paul)
+                check(old_after < gib(2.5), "the old clear's regrow takes Paul under the monitor's 2.5 GiB floor (b8: "
+                                            "pressure_host_enter cause=floor, then the OOM kill)");
+            uint64_t live = e.live, avail = e.avail;
+            uint64_t want = clear_take_back_bytes(round, live, e.target, avail, need, reserve);
+            if (e.paul)
+                check(want == 0, "Paul: the K/V's room to the guarantee + D-019's reserve leave the tier nothing - it "
+                                 "stays trimmed (file reads, D-054's slow path) instead of re-pinning into the OOM");
+            else
+                check(want == round, "a roomy box: the clear asks for one 4 GiB round, not the whole target");
+            for (int r = 0; r < 8 && want > 0; ++r) {
+                live += want;
+                avail -= want;
+                check(avail >= reserve + need, "every landed round leaves D-019's reserve + the K/V's room standing");
+                want = clear_take_back_bytes(round, live, e.target, avail, need, reserve);
+            }
+            check(want == 0, "the rounds stop at the target or at the room");
+            if (!e.paul) check(live == e.target, "the roomy box grows back to its whole target in rounds");
+            std::printf("  %s: the old clear re-pinned %.2f GiB -> %.2f GiB free; the capped take-back holds the tier "
+                        "at %.2f GiB -> %.2f GiB free\n", e.at, old_got / (double) GI, old_after / (double) GI,
+                        live / (double) GI, avail / (double) GI);
+        }
+        check(clear_take_back_bytes(round, gib(5), gib(5), gib(30), 0, 4 * GI) == 0, "at its target: nothing");
+        check(clear_take_back_bytes(round, 0, gib(5), std::nullopt, 0, 4 * GI) == 0, "unknown RAM: nothing");
+    }
     (void) MI;
     std::printf("host_grow_room_test: %d checks passed\n", checks);
     return 0;

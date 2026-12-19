@@ -118,6 +118,15 @@ inline uint64_t take_back_cap(uint64_t want, uint64_t tier_live, std::optional<u
     return may_hold > tier_live ? std::min(want, may_hold - tier_live) : 0;
 }
 
+/// paul-oom-followups item 2: the one take-back round a host-pressure CLEAR asks the tier's background thread for -
+/// at most `round_bytes` (SAGUARO_EXPERT_TIER_TAKE_GIB) toward its target, cut by take_back_cap.  It replaces the
+/// clear's Broker::regrow, which offered the tier all of MemAvailable and re-pinned the whole trimmed set at once.
+inline uint64_t clear_take_back_bytes(uint64_t round_bytes, uint64_t tier_live, uint64_t tier_target,
+                                      std::optional<uint64_t> available, uint64_t need_left, uint64_t reserve) {
+    const uint64_t toward = tier_target > tier_live ? tier_target - tier_live : 0;
+    return take_back_cap(std::min(round_bytes, toward), tier_live, available, need_left, reserve);
+}
+
 /// The K/V holders' bytes at the guaranteed context, set once at load (generate.cpp) for the take-back's cap.
 /// 0: not set (no host bound printed) - the take-back is then capped by the reserve alone.
 inline std::atomic<uint64_t>& need_at_guarantee_bytes() {
