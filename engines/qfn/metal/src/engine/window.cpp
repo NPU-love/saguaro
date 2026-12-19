@@ -3322,6 +3322,24 @@ double mac_avail_now() {
     return saguaro::mem::arena_avail((double) vp.free * pg, (double) vp.purgeable * pg, (double) vp.inactive * pg,
                                      (double) vp.speculative * pg, (double) vp.file_backed * pg);
 }
+// macOS's memory-pressure level (kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical) and its share of the
+// RAM available (kern.memorystatus_level, %; -1 unknown): mac_memory.hpp's mac_pressure_state (the one sampler; its
+// raw level mapped to 0/1/2), read at most every 0.5 s; SAGUARO_METAL_PRESSURE=0: never.  The arena's give-back moved
+// to PressureMonitor (MU-3, item 19); kv_short still reads the level (1.3.11: a critical gives an idle K/V back).
+struct MemPressure { int level = 0; double pct = -1; };
+MemPressure mem_pressure() {
+    static double t = -1e9;
+    static MemPressure mp;
+    static const bool off = [] { const char* e = std::getenv("SAGUARO_METAL_PRESSURE"); return e && std::atoi(e) == 0; }();
+    if (off) return MemPressure{};
+    const double n = now_ms();
+    if (n - t < 500) return mp;
+    t = n;
+    const strata::platform::MacPressureState s = strata::platform::mac_pressure_state();
+    mp.level = s.level >= 4 ? 2 : s.level >= 2 ? 1 : 0;
+    mp.pct = s.pct >= 0 ? (double) s.pct : -1;
+    return mp;
+}
 }  // namespace
 
 void Window::rope_fill(int64_t from, int64_t to) {
