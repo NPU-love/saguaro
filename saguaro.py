@@ -2614,6 +2614,25 @@ def find_model_on_disk(roots: list, rel: Path, names: list, whole=None) -> Path 
     return None
 
 
+def existing_model_folder(models: Path, folders: list, files: list, whole=None) -> Path | None:
+    """A folder under the models folder that already holds this model's files, so the setup uses them where they are
+    instead of offering a download into a fresh folder (the beta.8 Mac gate: <models>/Inkling-2-Mini-UD-Q4_K_XL held
+    the GGUF while the setup offered 18 GB into an empty <models>/Inkling-2-Mini).  `folders`: the folder names to
+    look for under `models`, in the order to try - the model's real name (<model>-<quant>, the layout the repos and
+    earlier setups leave), then the bare <model>, and whatever else that model's own layout allows.  `files`: the file
+    names each folder must hold, relative to it (a repo layout's sub-folders included).  The first folder holding
+    every one of them is taken; `whole`, when given, is asked of each file and must hold for the folder to be taken,
+    so a half-finished download is neither used nor allowed to shadow a whole one.  None when no folder holds them
+    all - the download stands."""
+    for name in folders:
+        c = Path(name)
+        c = c if c.is_absolute() else Path(models) / c
+        if files and c.is_dir() and all((c / n).is_file() for n in files) and \
+                (whole is None or all(whole(c / n) for n in files)):
+            return c
+    return None
+
+
 def download_dir(models: Path, quant: str) -> Path:
     """A download's folder: <models folder>/<quant> (--models-dir).  Files already there are used where they are:
     in that folder, in <models folder>/glm-5.3-flash-<quant> (an earlier version's downloads), or straight in the
@@ -12481,6 +12500,14 @@ def qfn_check_line(quant: str, lay: dict) -> str:
              if lay["fits"] else lay["reason"]) + ".")
 
 
+def qfn_dir(a, models: Path, quant: str) -> Path:
+    """Qwen3.8-Flash-Next's folder: <models folder>/<model>-<quant> (the real name, the download's own), or - before
+    a download is offered into a fresh one - a folder under the models folder that already holds the quant's files:
+    that name, or the bare <models folder>/Qwen3.8-Flash-Next."""
+    m = qfn_entry(quant)
+    return existing_model_folder(models, [m["name"], QFN], list(m["files"])) or models / m["name"]
+
+
 def set_up_qfn(a, prev: dict) -> Path | None:
     """Qwen3.8-Flash-Next on saguaro-qfn, steps 1-9: the PC (AMD: one RDNA GPU; NVIDIA: one card, or up to four
     equal ones taking the layers in turn - families.qfn; v1.2.1-B: refused only where it cannot run at all, and a PC
@@ -12592,7 +12619,7 @@ def set_up_qfn(a, prev: dict) -> Path | None:
                  "its batch slots, which is where a higher answer here pays for itself")
     qfn_context_cost(par, ctx, lay)
     models = models_folder(a, inst)
-    d = models / m["name"]
+    d = qfn_dir(a, models, quant)
     ok(f"model folder: {d}")
     llama = tools_step(a)                              # 3
     meta = build_step(a, pc, llama, QFN_TARGET)        # 4
@@ -12800,8 +12827,9 @@ def qwen4_part_files(a, d: Path, ent: dict, what: str) -> list | None:
 
 def qwen4_files_step(a, d: Path, m: str, q: str) -> list | None:
     """The quant's files - a published one's two (the model, then its n-gram table), downloaded into
-    <model folder>/<quant folder> or used in place from --gguf-dir; else one GGUF in --gguf-dir or the model folder,
-    made there by tools/qwen4_dayone.py (asked)."""
+    <model folder>/<quant folder>, or read where they already are: from --gguf-dir, or flat in the model folder
+    itself (the <model>-<quant> layout qwen4_dir takes); else one GGUF in --gguf-dir or the model folder, made there
+    by tools/qwen4_dayone.py (asked)."""
     name = Q4F.file_name(m, q)
     if Q4F.published(m):
         ent = qwen4_entry(m, "quant", q)
@@ -12810,7 +12838,13 @@ def qwen4_files_step(a, d: Path, m: str, q: str) -> list | None:
             src = src.parent
         if src != d / ent["folder"] and not (src / name).is_file() and (src / ent["folder"] / name).is_file():
             src = src / ent["folder"]                  # (--gguf-dir naming the repo's top: its quant folder)
-        if src != d / ent["folder"]:
+        # (the quant's files flat in the model folder itself - the <model>-<quant> layout qwen4_dir takes when a
+        #  folder here already holds them: no <quant folder> inside, so they are read where they are, checked as
+        #  always, and nothing is downloaded into a fresh one)
+        flat = src == d / ent["folder"] and not src.is_dir() and all((d / n).is_file() for n in ent["files"])
+        if flat:
+            src = d
+        if src != d / ent["folder"] and not flat:
             missing = [n for n in ent["files"] if file_incomplete(ent, src / n)]
             if missing:
                 fail(f"{src} does not hold all of {Q.shown('qwen4', f'{m}-{q}')}'s files ({missing[0]}: "
@@ -13227,6 +13261,18 @@ def qwen4_compiled_wanted(pc: dict, m: str) -> bool:
     return True
 
 
+def qwen4_dir(a, models: Path, m: str, q: str) -> Path:
+    """A Qwen4 model's folder: <models folder>/<model name> (the quant's folder inside it), or - before a download is
+    offered into a fresh one - a folder under the models folder that already holds the quant's files:
+    <models folder>/<model name>-<quant folder> (the real name, flat) or the bare <model name>."""
+    e = Q4F.model(m)
+    ent = e["quants"].get(q) or {}
+    files = list(ent.get("files") or [])
+    found = existing_model_folder(models, [f'{e["name"]}-{ent.get("folder", "")}', e["name"]], files) if files \
+        else None
+    return found or models / e["name"]
+
+
 def set_up_qwen4(a, prev: dict) -> Path | None:
     """A Qwen4 model on saguaro-qfn, steps 1-9: the PC (NVIDIA up to four cards, or one AMD GPU; no Mac), the model,
     quant and context, the engine, the files (made by tools/qwen4_dayone.py when missing), the pack, the config."""
@@ -13284,7 +13330,7 @@ def set_up_qwen4(a, prev: dict) -> Path | None:
         warn(f"the bare-minimum RAM holds a 64K context: {context_label(ctx)} lowered to 64K")
         ctx = 65536
     models = models_folder(a, inst)
-    d = models / e["name"]
+    d = qwen4_dir(a, models, m, q)
     ok(f"model folder: {d}")
     llama = tools_step(a)                              # 3
     meta = build_step(a, pc, llama, QFN_TARGET)        # 4
@@ -13416,7 +13462,7 @@ def set_up_qwen4_mac(a, prev: dict, pc: dict) -> Path | None:
     if stream:   # (streamed, the MTP block's experts stay in memory: M2 Max UD-IQ3_XXS 4 GB arena 31.7 tok/s drafted, 16.9 not)
         draft = bool(e.get("drafting")) and getattr(a, "drafting", None) != "off" and not qwen4_mtp_separate(m, q)
     models = models_folder(a, inst)
-    d = models / e["name"]
+    d = qwen4_dir(a, models, m, q)
     ok(f"model folder: {d}")
     # (the arena without the reader: it comes off once the reader is there, step 8)
     return set_up_qwen4_compiled_metal(a, prev, pc, m, q, ctx, models, d, draft=draft, pics=pics,
@@ -13758,7 +13804,7 @@ def set_up_qfn_metal(a, prev: dict, pc: dict) -> Path | None:
                                 "past that it runs, unmeasured:"])
     ok(f"context: {ctx} tokens" + (" (recommended)" if ctx == dflt else ""))
     models = models_folder(a, inst)
-    d = models / m["name"]
+    d = qfn_dir(a, models, quant)
     ok(f"model folder: {d}")
     llama = tools_step(a)                              # 3
     meta = build_step(a, pc, llama, QFN_TARGET)        # 4
@@ -14091,12 +14137,19 @@ def choose_hy4_quant(a, prev: dict) -> str:
 
 
 def hy4_dir(a, models: Path, prev: dict, quant: str) -> Path:
-    """The model's folder: --model-dir, else the folder of this size's setup before, else <models folder>/<size>."""
+    """The model's folder: --model-dir, else the folder of this size's setup before, else a folder under the models
+    folder that already holds the size's files - <models folder>/<size> (its files flat or under the repo's own
+    folders), else the bare <models folder>/Hy4-Flash laid out as the repo has it - else <models folder>/<size>."""
     if a.model_dir:
         return Path(a.model_dir).expanduser().resolve()
     inst = prev.get("installer") or {}
     if inst.get("hy4_quant") == quant and inst.get("model_dir") and Path(inst["model_dir"]).is_dir():
         return Path(inst["model_dir"])
+    m = hy4_entry(quant, vision=not getattr(a, "no_vision", False))
+    found = existing_model_folder(models, [HY4_QUANTS[quant], HY4],
+                                  [m["rel"][m[r]] for r in ("trunk", "ngram", "mmproj") if m.get(r)])
+    if found is not None:
+        return found
     return models / HY4_QUANTS[quant]
 
 
@@ -14450,8 +14503,10 @@ def ik2_vision_model(small: bool = False) -> dict | None:
 
 
 def ik2_dir(a, models: Path, prev: dict, quant: str = Q.IK2_QUANT) -> Path:
-    """The model's folder: --model-dir, else the folder of the setup before (the same files), else
-    <models folder>/Inkling-2-Mini (UD-Q4_K_XL) or <models folder>/Inkling-2-Mini-Strata-SQ-15 (a pack)."""
+    """The model's folder: --model-dir, else the folder of the setup before (the same files), else a folder under the
+    models folder that already holds the files - <models folder>/Inkling-2-Mini-UD-Q4_K_XL (the real name, model and
+    quant) or <models folder>/Inkling-2-Mini - else <models folder>/Inkling-2-Mini (UD-Q4_K_XL) or
+    <models folder>/Inkling-2-Mini-Strata-SQ-15 (a pack)."""
     if a.model_dir:
         return Path(a.model_dir).expanduser().resolve()
     inst = prev.get("installer") or {}
@@ -14459,7 +14514,11 @@ def ik2_dir(a, models: Path, prev: dict, quant: str = Q.IK2_QUANT) -> Path:
     if d and Path(d).is_dir() and config_family(prev) == "ik2" and \
             str(inst.get("ik2_quant") or Q.IK2_QUANT) == quant:
         return Path(d)
-    return models / (IK2 if quant == Q.IK2_QUANT else ik2_entry(quant)["name"])
+    m = ik2_entry(quant)
+    found = existing_model_folder(models, [m["name"], IK2], list(m["files"]))
+    if found is not None:
+        return found
+    return models / (IK2 if quant == Q.IK2_QUANT else m["name"])
 
 
 def ik2_local_gguf(a, d: Path) -> Path | None:
@@ -15196,6 +15255,20 @@ def ling_choose_quant(a, pc: dict, prev: dict) -> str | None:
     return fits[0] if fits else min(ladder, key=lambda k: offered[k])   #  read from the SSD; else the smallest)
 
 
+def ling_dir(a, models_root: Path, prev: dict, key: str | None) -> Path:
+    """Ling-3.2-air's folder: --model-dir, else the folder of the setup before when it is this size's, else a folder
+    under the models folder that already holds this size's files - <models folder>/Ling-3.2-air-Maya-S, the size's
+    real name - else <models folder>/Ling-3.2-air (a GGUF of the user's own: the bare folder, where its file is)."""
+    inst = prev.get("installer") or {}
+    if getattr(a, "model_dir", None):
+        return Path(a.model_dir).expanduser().resolve()
+    if inst.get("model_dir") and (inst.get("ling_quant") or None) == key:
+        return Path(inst["model_dir"])
+    found = existing_model_folder(models_root, [x for x in (ling_table(key), LING) if x],
+                                  list(ling_entry(key)["files"])) if key is not None and ling_listed(key) else None
+    return found or models_root / LING
+
+
 def ling_model_step(a, d: Path, key: str | None) -> Path | None:
     """Step 5, the model's GGUF in d.  A Maya size: downloaded when it is not there (once the table names the repo's
     commit; before that only a copy already in the folder), then checked against its published sha256.  A GGUF of the
@@ -15499,13 +15572,7 @@ def set_up_ling(a, prev: dict) -> Path | None:
     key = ling_choose_quant(a, pc, prev)
     quant_name = ling_table(key) or LING_LOCAL
     models_root = models_folder(a, inst)
-    same = (inst.get("ling_quant") or None) == key
-    if getattr(a, "model_dir", None):
-        d = Path(a.model_dir).expanduser().resolve()
-    elif inst.get("model_dir") and same:
-        d = Path(inst["model_dir"])
-    else:
-        d = models_root / LING
+    d = ling_dir(a, models_root, prev, key)
     gguf_gib = None
     if key is None:                                    # (a GGUF of the user's own: its size is the file's)
         own, _ = ling_find_gguf_and_mmproj(d)
