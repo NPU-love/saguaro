@@ -258,6 +258,7 @@ MOVED: dict[str, str] = {
     "R11": "engines/qfn/src/spec/draft_glue.cpp",        # chain_tail
     "R12": "engines/qfn/include/strata/turbo/registry.hpp",   # Turbo (strata::turbo)
     "R31": "engines/qfn/src/sched/group_policy.cpp",     # batch_groups_for (P4 sched/ move)
+    "R24": "engines/qfn/src/model/control_vectors.cpp",  # load_control_vectors (P4 model/ move)
 }
 
 
