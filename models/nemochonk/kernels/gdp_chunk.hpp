@@ -63,6 +63,16 @@
 #include <cstring>
 #include <initializer_list>
 
+// The tile / workspace size helpers are read by the launch sites and the gate test (host) AND by the
+// device kernels (which index the workspace by them): host+device under nvcc / hipcc, plain inline
+// under g++ (the tests and the CPU backend - __CUDACC__ / __HIPCC__ are the compiler's, not the
+// backend macro's, so a g++-compiled test of a CUDA build sees nothing).
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#define NC_HD __host__ __device__
+#else
+#define NC_HD
+#endif
+
 namespace nemochonk::kernels {
 
 /// Tokens per chunk - the library's, not the caller's (the last chunk is the remainder).
@@ -125,7 +135,7 @@ inline constexpr int64_t gdp_chunk_kkt_smem(int64_t d) { return (kGdpChunkM + kG
 
 /// The FMA tier's global A / P tiles per (chunk, row, head), f32 elements: A M x M (the strict lower
 /// part live, the rest zero) + P CH x M, at runtime r (M = r * CH).
-inline constexpr int64_t gdp_chunk_ap_elems(int64_t r) {
+NC_HD inline constexpr int64_t gdp_chunk_ap_elems(int64_t r) {
     const int64_t M = r * kGdpChunkCH;
     return M * M + kGdpChunkCH * M;
 }
@@ -134,7 +144,7 @@ inline constexpr int64_t gdp_chunk_ap_elems(int64_t r) {
 /// T as the 21 lower-triangular 8x8 tiles of the M x M grid (QFN's GT_TILES layout, tile index
 /// nt*(nt+1)/2 + ki), P as all (CH/8) * (M/8) = 12 tiles of the CH x M grid, row-major (mt * (M/8) + nt)
 /// with the dead ones zeroed (the staircase rule zeroes the entries, the tail the rows).
-inline constexpr int64_t gdp_chunk_sm75_tiles() {
+NC_HD inline constexpr int64_t gdp_chunk_sm75_tiles() {
     constexpr int64_t NT = kGdpChunkM / 8;
     return ((NT * (NT + 1)) / 2 + (kGdpChunkCH / 8) * NT) * 128;   // (21 + 12) * 128 = 4224 at the family
 }
