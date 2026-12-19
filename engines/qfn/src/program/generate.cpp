@@ -304,6 +304,18 @@ std::string vram_free_note() {
     return buf;
 }
 
+// planner-metal-lines item 2: the backend's own words for its device and its memory - the load report's lines
+// take both from here, so no line can name a device the backend does not have.  Metal: one GPU, one unified
+// memory (no card index, no VRAM - the Mac's load said "2 slot sessions on CUDA0" and "GiB of VRAM" for a
+// machine with no cards and no VRAM).  CUDA/HIP: the card index and "VRAM", byte for byte as before.
+#if defined(SAGUARO_GPU_METAL)
+const char* backend_mem_word() { return "unified memory"; }
+std::string backend_device_name(int dev) { (void) dev; return "GPU"; }
+#else
+const char* backend_mem_word() { return "VRAM"; }
+std::string backend_device_name(int dev) { return "CUDA" + std::to_string(dev); }
+#endif
+
 // SAGUARO_ELASTIC_SLOTS (read once; off by default): the --batch slot sessions keep only their sequence state and borrow
 // the stage's RoPE table ("lean"), and with "1" their K/V and indexer arrays are also reserved, not backed, and grow with
 // the conversation from a per-card budget of SAGUARO_ELASTIC_SLOTS_MIB (default 1024), in steps of
@@ -7705,8 +7717,9 @@ int main(int argc, char** argv) {
 #endif
                     size_t fb = 0, tb = 0;
                     cudaMemGetInfo(&fb, &tb);
-                    std::fprintf(stderr, "saguaro generate: WARNING: --batch %d: slot %d's session does not fit on CUDA%d "
-                                         "(%.2f GiB each, %.2f GiB free); %d slot%s\n", o.batch, b, dev,
+                    std::fprintf(stderr, "saguaro generate: WARNING: --batch %d: slot %d's session does not fit on %s "
+                                         "(%.2f GiB each, %.2f GiB free); %d slot%s\n", o.batch, b,
+                                 backend_device_name(dev).c_str(),
                                  (double) bytes / 1073741824.0, (double) fb / 1073741824.0, b, b == 1 ? "" : "s");
                     fit = b;
                     break;
@@ -7759,8 +7772,9 @@ int main(int argc, char** argv) {
             if (k == 0) { slot_bytes0 = bytes; slot_budget0 = budget; }
             size_t fb = 0, tb = 0;
             cudaMemGetInfo(&fb, &tb);
-            std::fprintf(stderr, "saguaro generate: --batch: %d slot sessions on CUDA%d (%.2f GiB each); %.2f GiB free\n",
-                         (int) bslot_ss[k].size(), dev, (double) bytes / 1073741824.0, (double) fb / 1073741824.0);
+            std::fprintf(stderr, "saguaro generate: --batch: %d slot sessions on %s (%.2f GiB each); %.2f GiB free\n",
+                         (int) bslot_ss[k].size(), backend_device_name(dev).c_str(),
+                         (double) bytes / 1073741824.0, (double) fb / 1073741824.0);
             if (elastic) {
                 uint64_t backed = 0, bt = 0, bf = 0;
                 for (auto& u : bslot_ss[k]) backed += strata::core::session_slot_backed(*u);
@@ -7771,8 +7785,9 @@ int main(int argc, char** argv) {
                              (double) bytes / 1048576.0, (double) reserved / n / 1048576.0,
                              (double) backed / n / 1048576.0, (double) bt / 1048576.0, (double) bf / 1048576.0);
             } else if (slot_kind != 0) {
-                std::fprintf(stderr, "saguaro generate: lean slots on CUDA%d (sequence state only, the stage's RoPE "
-                                     "table%s)\n", dev, elastic_slots_mode() == 2 ? "; no VMM on this device" : "");
+                std::fprintf(stderr, "saguaro generate: lean slots on %s (sequence state only, the stage's RoPE "
+                                     "table%s)\n", backend_device_name(dev).c_str(),
+                             elastic_slots_mode() == 2 ? "; no VMM on this device" : "");
             }
         }
         for (auto& v : bslot_ss) if ((int) v.size() > fit) v.resize((size_t) fit);   // the same count on every stage
@@ -7811,15 +7826,16 @@ int main(int argc, char** argv) {
             // the caches open after this: in VMM, so each can hand whole chunks to its card's slot budget
             if (elastic_give_env() && elastic_slots_mode() == 2) strata::core::ExpertCache::set_vmm(true);
             if (o.batch_groups > 1 && o.batch % o.batch_groups != 0) o.batch_groups = 1;
-            // the sessions' VRAM is the expert cache's: say what it costs (docs/BATCHING.md has the measured trade)
-            std::fprintf(stderr, "saguaro generate: --batch %d: the slot sessions take %.2f GiB of VRAM on CUDA0 that the "
+            // the sessions' memory is the expert cache's: say what it costs (docs/BATCHING.md has the measured trade)
+            std::fprintf(stderr, "saguaro generate: --batch %d: the slot sessions take %.2f GiB of %s on %s that the "
                                  "expert cache would otherwise hold\n", o.batch,
-                         (double) (slot_bytes0 * o.batch + slot_budget0) / 1073741824.0);
+                         (double) (slot_bytes0 * o.batch + slot_budget0) / 1073741824.0,
+                         backend_mem_word(), backend_device_name(0).c_str());
         }
         if (reclaim_n > 0)   // (SAGUARO_BATCH_SLOT_RECLAIM: the switch is on and sessions were dropped)
             std::fprintf(stderr, "saguaro generate: SAGUARO_BATCH_SLOT_RECLAIM: %zu slot session%s not kept, %.2f GiB "
-                                 "of VRAM free for the expert cache\n", reclaim_n, reclaim_n == 1 ? "" : "s",
-                         (double) reclaim_bytes / 1073741824.0);
+                                 "of %s free for the expert cache\n", reclaim_n, reclaim_n == 1 ? "" : "s",
+                         (double) reclaim_bytes / 1073741824.0, backend_mem_word());
     }
 
     // the slots in groups that follow each other through the cards of a layer split; otherwise all of them are one group

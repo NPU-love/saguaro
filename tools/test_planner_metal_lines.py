@@ -96,6 +96,36 @@ class PlannerMetalLinesPins(unittest.TestCase):
         self.assertIn("f4.metal->footprint_cap_bytes == 0", self.cpp_test)
         self.assertIn("f5.metal->footprint_cap_bytes == 26000000000ull", self.cpp_test)
 
+    # ---- item 2: the backend's own words for its device and its memory ------------------------------
+
+    def test_the_backend_naming_helper(self):
+        """pin: the helper the load report's lines take their device names and memory words from - Metal:
+        "GPU" (no card index) and "unified memory"; CUDA/HIP: "CUDA<index>" and "VRAM", as before."""
+        self.assertIn("const char* backend_mem_word() { return \"unified memory\"; }", self.src)
+        self.assertIn('std::string backend_device_name(int dev) { (void) dev; return "GPU"; }', self.src)
+        self.assertIn('const char* backend_mem_word() { return "VRAM"; }', self.src)
+        self.assertIn('std::string backend_device_name(int dev) { return "CUDA" + std::to_string(dev); }', self.src)
+
+    def test_the_load_report_lines_take_their_words_from_the_backend(self):
+        """pin: the --batch slot report's lines (the block the Mac's load printed "2 slot sessions on CUDA0
+        (5.45 GiB each)" from) name the device and the memory through the helper - no hardcoded CUDA%d /
+        CUDA0 / VRAM left in the lines Metal prints (the elastic-mode-2 lines stay CUDA's: Metal runs mode
+        0/1 and never prints them)."""
+        self.assertIn('"saguaro generate: --batch: %d slot sessions on %s (%.2f GiB each); %.2f GiB free\\n"', self.src)
+        self.assertIn("backend_device_name(dev).c_str(),", self.src)
+        self.assertIn("does not fit on %s ", self.src)
+        self.assertIn("lean slots on %s (sequence state only", self.src)
+        self.assertIn("the slot sessions take %.2f GiB of %s on %s that the ", self.src)
+        self.assertIn("backend_mem_word(), backend_device_name(0).c_str());", self.src)
+        self.assertIn("of %s free for the expert cache\\n", self.src)
+        # the block's own lines carry no hardcoded card name or memory word any more
+        block = self.src.split("uint64_t slot_bytes0 = 0, slot_budget0 = 0;")[1] \
+                        .split("// PLAN-solo-loop-removal step 3:")[0]
+        for ln in block.splitlines():
+            if "fprintf" in ln or ln.strip().startswith('"'):
+                self.assertNotIn("CUDA0", ln)
+                self.assertNotIn("of VRAM", ln)
+
 
 if __name__ == "__main__":
     unittest.main()
