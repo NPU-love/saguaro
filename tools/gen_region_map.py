@@ -264,6 +264,11 @@ MOVED: dict[str, str] = {
     "R22": "engines/qfn/src/conv/checkpoint.hpp",   # CheckpointPool (P4 conv/ move)
     "R24": "engines/qfn/src/model/control_vectors.cpp",  # load_control_vectors (P4 model/ move)
     "R35": "engines/qfn/src/mem/chunk_plan.cpp",         # slots_from_bytes (P4 mem/ move)
+    "R08": "engines/qfn/include/strata/obs/batch_stall.hpp",   # BatchStallWatch (P4 obs/ move; SwapHome stays - device type)
+    "R21": "engines/qfn/src/obs/batch_stall.cpp",              # stall_report (P4 obs/ move).  R20 (g_req_vram_free_mib/
+                                                               # kVramSafeMib) co-located with stall_report in the same cpp,
+                                                               # but its #2065 call sites keep the lit anchor resolving in
+                                                               # generate.cpp, so no MOVED entry is needed for R20.
 }
 
 
