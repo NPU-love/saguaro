@@ -23,3 +23,16 @@ Tests: host_grow_room_test 22 checks; kv_ctx_guarantee_test 23; serve test_serve
 test_paul_zero_give_refuses_before_the_oom_killer), test_paul_kv_giveway 16, test_paul_kv_180k 18, _2 14.
 Card check: Paul gate long-ctx on the same config; registers 0.00 of 8.0 GiB; host guarantee line; min(card,H) target;
 no "killed process" in dmesg; record speed vs beta.6.
+
+## Round 2 (Opus, from the hand-back; manager-written)
+Run 2 on Paul: no OOM kill, but refused at 368,175 cells vs H = 652,338. Log accounting: the tier was EMPTY at 23:59 (so
+0.00 gives were right); faults: (1) the take-back refilled the tier 13x into RAM the K/V needed (tier_take_back_bytes,
+ram_giveback_policy.hpp:71, ignores future K/V growth; single rounds re-read 14-16 GiB); (2) the park pool's "gives" freed
+no RAM (available did not rise) but counted toward the ask, so the tier was asked for nothing; (3) ~34 KiB/cell of
+non-K/V growth; the park pool holds one image of the live conversation per turn (10-11 KiB/token); ~6.2 GiB still unnamed.
+Commits d6ab183ee (arithmetic + test), f66976523 (big buffer blocks via mmap/munmap; park_pool_rss_test), 25f808d09
+(measured gives; guarantee counts one conversation image per cell -> ~434,697 on Paul, host now binds; take-back capped by
+the K/V need at the printed guarantee; a "host RAM ledger" line after every answer with an "other" column).
+Tests: host_grow_room_test 38 checks, park_pool_rss_test, the conversation ctests, serve 301 OK; full CUDA link OK.
+Card check: Paul long-ctx; host line ~43xxxx incl. "one turn's host image" and CUDA0 equals it; PASS, no refusals/OOM;
+pool gives "(X GiB of RAM came back)"; no take-back while growing below the guarantee; ledger "other" column; decode speed.
