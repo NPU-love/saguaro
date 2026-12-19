@@ -1,173 +1,172 @@
-# REVIEW-RESULT - int-14d (one 1.4 trunk: the six passed phase lines merged into int-p3d)
+# REVIEW-RESULT - p7-glm-kernels-merge-1 (the GLM kernels merge, part 1 of 2, off-card)
 
 MERGE-WITH-NITS
 
-Read-only review of `git diff 16db01c3afc789de9333b71beee67760b140a1d2..HEAD` (201 files, +42353/-4055:
-the six plan merges as separate merge commits off base `16db01c3af` (int-p3d), the two integration
-fixes `e9e97cd4cb` + `18c0355005`, and the report `9c3dbe3a49`) against PLAN-int-14d.md and
-REPORT-int-14d.md. Load-bearing claims re-verified in this worktree, not taken on the report's word:
-the merge chain and branch tips, the force_config withdrawal end to end, the engine known-set, both
-generated files against their tools, the server.py errors migration, the qfn_engine.py pump port,
-generate.cpp's qualifications, the overlay's feature-OFF gate, the run logs, and a CPU-only test
-pass (commands and scratch/ below). No GPU, no engine, no `nvidia-smi`; the GPU list is the report's
-section 6, owed to the manager.
+Read-only review of `git diff dc22ce06f7..HEAD` (3 files: `CMakeLists.txt`, new
+`cmake/glm_kernel_merge.cmake`, `REPORT-p7-glm-kernels-merge-1.md`; 2 commits `5520f9a521` +
+`3302c07143`) against PLAN-p7-glm-kernels-merge-1.md and REPORT-p7-glm-kernels-merge-1.md. Every
+load-bearing claim re-verified independently (symbol greps, `ar`/`nm` on the built archives, and the
+plan-named builds + ctest re-run - commands and results below), not taken on the report's word. No GPU,
+no engine, no nvidia-smi; builds only, GPU tests left to the manager (the report's "GPU work owed"
+section, REPORT:141-153, is the list). No FIX-FIRST finding; 5 nits, the first three worth the
+manager's eye.
 
 ## What the diff is
 
-Six phase lines merged onto int-p3d in the plan's order, each a merge commit, then two integration
-fixes the final serve + tools suites turned up (the house pattern). The plan's one design choice -
-force_config - is settled the other way from its tiebreaker and listed (finding 1). The base's own
-behaviour is otherwise kept: the merges keep both sides where two lines edited one file, and the two
-fixes realign pins and regenerate two generated files (never hand-edit).
+One compile-time list - `cmake/glm_kernel_merge.cmake` (15 kernel sources + their 8 parity harnesses) -
+filters the `maya_kernels` source list (CMakeLists.txt:875-917) and gates the eight harnesses that
+exist only for the excluded kernels (CMakeLists.txt:2147, 2157, 2175, 2278, 2290, 2307, 2319, 2326).
+No C++, runtime, test or generated source is touched; no new env knob; the 15 files stay on disk; the
+list is the G3's per-file fallback seam (R5: a regressing file comes back by deleting one entry).
+Scope verified: the include (CMakeLists.txt:875) and all eight gates sit inside the one
+`if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)` block (CMakeLists.txt:855), so the lists are defined before
+every use; a CPU-only build skips the block entirely, and an empty list makes the `foreach`
+(CMakeLists.txt:914-916) a no-op that reproduces the base source list byte-for-byte - the feature-OFF
+path is unchanged. The filter regex is anchored (`src/kernels/cuda/<name>\.cu$`, CMakeLists.txt:915):
+no cross-match (`rope` cannot take `native_rope.cu`, `s2_gemv` cannot take `s2_gemv_fast.cu`).
+
+## Findings, by severity
+
+No correctness bugs. The 15 no-caller verdicts hold under independent greps (below), the reduced
+library links across the whole tree (re-run), and ctest passes. Nits:
+
+1. **The report overstates the link closure** (REPORT:95-100). It says "16 GPU test targets that link
+   maya_kernels ... the link closure of every live consumer is proven without a card", but the
+   enumeration lists 17 names, two of which (glm_lat8_test, dp4a_sm60_test) do not link maya_kernels
+   at all (self-contained .cu TUs; their link lines carry only cudart + rt,
+   scratch/build-cuda-tests/build.ninja:3831 and the dp4a_sm60_test edge), and only 15 of the 47
+   maya_kernels-linking targets in the GPU-test configure were actually built + linked there
+   (scratch/review-maya_kernels-consumers.txt, review-generated). The 32 unbuilt consumers
+   (glm_model_test, glm_pack_test, glm_dflash_test, glm_mv_bench, glm_mv_nt_test, iq1_s_parity,
+   glm_layer_parity, native_expert_parity, dequant_bf16_test, pf_wmma_parity, glm_mmq_glu_test, the
+   tests/core eleven, ...) were not link-checked. The risk is refuted - a repo-wide symbol grep shows
+   none of the 32 references any excluded kernel, and my full `all` rebuild of scratch/build-cuda
+   (227 steps, rc 0) linked every engine executable - but the claim as written is not accurate, and
+   the count is off by one in both directions. No code action; the card batch's parity runs cover
+   the rest on card.
+
+2. **"The four inert CLI flags" undercounts** (REPORT:44, REPORT:161-162, and the shipped comment at
+   cmake/glm_kernel_merge.cmake:6). The tree carries SIX inert `--native-*` flags across five files:
+   `--native-bf16`, `--native-bf16-extra`, `--native-moe-combine`, `--native-flash-attn-short`,
+   `--native-rope`, `--native-router` (declared generate.cpp:114-124, parsed :6037-6047, read
+   nowhere - verified). The report's own verdict table (REPORT:26-42) lists all six correctly; the
+   design undercounts (DESIGN §3.4 marks native_rope.cu / native_router.cu as surviving on "nothing",
+   DESIGN §5 names four flags). The cmake file ships with the "four" comment, so the physical-deletion
+   follow-up should count six (or drop the number) when it removes the flags.
+
+3. **A latent dangling reference the physical-deletion pass must resolve** (the one substantive trap
+   this change leaves). `src/prefill/kernels.cu:738` (in `maya_prefill`, CMakeLists.txt:1160) calls
+   `maya::kernels::mrope_table()`, which after native_rope.cu's exclusion has NO definition anywhere
+   in the tree (the declaration remains at include/maya/kernels/mrope.hpp:22-23;
+   `nm scratch/build-cuda/libmaya_prefill.a` shows kernels.cu.o with
+   `U _ZN4maya7kernels11mrope_tableEv`). Today it is unreachable and harmless: kernels.cu is the only
+   file that includes maya/prefill/kernels.hpp, nothing calls any kernels.cu function
+   (rope/moe_combine/swiglu_*/copy_i32/gather_rows16/rms_rows/split_q/gate_attn/gr_*/gdn_* - grep
+   clean), the saguaro-glm binary contains none of those symbols, and the HIP prefill consumers
+   reference only `maya::prefill::{mmq,rdna4,Gemm,hipblaslt}` (defined in moe_mmq.cu /
+   moe_fused_rdna4.cu / gemm.cu). But if any future consumer ever pulls kernels.cu.o into a link,
+   every CUDA and HIP link breaks on the undefined mrope_table. The deletion follow-up (REPORT open
+   question 3, REPORT:163-165) must delete or inline the dead kernels.cu functions and the mrope.hpp
+   declarations in the same pass, or the trap stays armed. (With an empty exclusion list the symbol
+   resolves again - the feature-OFF path is clean.)
+
+4. **Leftover config naming excluded sources** - CMakeLists.txt:988-994 still passes
+   `--use_fast_math` to the excluded native_bf16 / native_moe / native_router / native_rope /
+   native_flash_attn (harmless no-op: properties on unbuilt sources are ignored), and the dead oracle
+   parity loop at CMakeLists.txt:1008-1028 (the report cites ":999"; the `foreach` is at :1009) still
+   names `native_*_parity` against bench/micro/*_parity.cpp files that do not exist - pre-existing,
+   gated behind the two oracle cache paths, correctly left untouched and documented (REPORT:166-168).
+   Both belong to the physical-deletion cleanup pass.
+
+5. **Cosmetic** - cmake/glm_kernel_merge.cmake has no trailing newline; CMakeLists.txt:876-877 carries
+   stray indentation on the first source line; minor line drift in the report's citations (use_legacy
+   is exl3.cu:2989-3010, not 2985-3010; the oracle `foreach` is :1009, not :999).
+
+## Re-verifications (independent of the report)
+
+- **The 15 no-caller verdicts.** Repo-wide greps of every public symbol (src/ tests/ tools/ serve/
+  wire/ bench/ engines/): the only hits are the eight gated harnesses, the inert flags above,
+  comments, and engines/qfn - which is a separate engine with its OWN kernel tree
+  (engines/qfn/src/kernels/cuda/ carries its own bf16_gemv.cu, native_bf16.cu, dequant_s2.cu,
+  verify_kernels.cu; untouched by this diff). Spot-checks: live `s2_expert_grouped.cu` does not call
+  dequant_s2 (comment-only mention, s2_expert_grouped.cu:310); the cross-engine `moe_combine` hits are
+  each engine's own function with a different signature (hy4_kernels.cu:4212, mm3_kernels.cu:2889,
+  ds4_kernels.cu:4191, prefill/kernels.cu:726) and the only caller of `maya::kernels::moe_combine` is
+  the gated shared_expert_parity.cpp:449; verify_kernels.cu's public gdn_*/fetch_blobs/... have no
+  callers, and tools/qfn_fit.py:149's "verify_kernels.cu:990" resolves to
+  engines/qfn/src/kernels/cuda/verify_kernels.cu (it consumes SAGUARO_ARGMAX_ROWS_SM70 at :1051).
+- **exl3_legacy kept - the design's one wrong verdict, corrected here, and the correction is
+  verified.** exl3.cu:43-52 declares `maya::kernels::exl3::legacy::*`; the `EXL3_LEGACY` macro
+  (exl3.cu:53-59) is called at exl3.cu:3110-3120 (prepare/several_ok/mv/...); `use_legacy()`
+  (exl3.cu:2989-3010) selects them on every NVIDIA GPU below sm_80 (T4/sm_75 - a G3 gate host) or via
+  `SAGUARO_GLM_EXL3_DECODE=legacy`; the legacy symbols are present in the built saguaro-glm (`nm`).
+  Excluding exl3_legacy.cu would therefore break the CUDA link of every binary that pulls exl3.cu.o -
+  the design's §3.4 "nothing" verdict missed the macro-based calls (its grep looked for direct
+  callers). Keeping it is link-mandatory, not merely "may be faster"; the run records the correction
+  in the shipped file (cmake/glm_kernel_merge.cmake:15-21) and the report (REPORT:49-56), and routes
+  any removal to its own G3 arm (REPORT:157-160). This is the plan's keep-rule applied correctly.
+- **The eight gated harnesses test only excluded-kernel functions** (includes/calls checked:
+  bf16_gemv_parity, dequant_s2_parity, rope_parity, s2_gemv_parity, s2_gemv_q8_parity, s_gemv_parity,
+  s_gemv_q8k_parity, shared_expert_parity). The only retained kernel any of them touches is
+  quantize_act's `quantize_q8_K`, used solely as an input generator (s2_gemv_q8_parity.cpp) and still
+  covered by the ungated quantize_act_parity. No test source was edited, no assertion weakened, no
+  test flipped from answered to refused.
+- **Builds + tests re-run** (CPU-only, CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch, relative paths,
+  one at a time):
+  1. `ninja -C scratch/build-cpu`: no work to do at HEAD (rc 0); `ctest --test-dir
+     scratch/build-cpu`: **112/112 passed** (76.5 s) - matches the report.
+  2. `ninja -C scratch/build-cuda` (the `all` target): **227 steps, rc 0** - every engine executable
+     (saguaro-glm, saguaro-ds4, saguaro-mm3, saguaro-hy4, saguaro-ik2, saguaro-ling, strata-device)
+     links against the reduced library, a broader proof than the report ran. CMakeCache:
+     CMAKE_CUDA_COMPILER=/usr/local/cuda-13.1/bin/nvcc (the plan-named nvcc),
+     CMAKE_CUDA_ARCHITECTURES=75; build.ninja carries
+     `--generate-code=arch=compute_75,code=[compute_75,sm_75]` (118 occurrences).
+     `ar t scratch/build-cuda/libmaya_kernels.a`: exactly the 22 retained .cu.o + direct_file.cpp.o
+     (37 - 15); `nm` on saguaro-glm: zero excluded-kernel symbols, exl3_legacy + glm/exl3 present.
+  3. GPU-test configure (scratch/build-cuda-tests, configure + link only, nothing run): **194
+     tests**, the eight gated harnesses absent from CTestTestfile.cmake, 17 test binaries built
+     (15 link maya_kernels directly).
+  4. The eleven EXCLUDE_FROM_ALL targets (CMakeLists.txt:755-836) are all built by name in
+     scratch/build-cpu; none of the eleven links maya_kernels (absent from the 47-consumer list) -
+     the report's "Not Run ... unrelated to this change" claim holds.
+- **HIP**: the tree has no syntax-check seat (nothing in cmake/ or tools/hip/ checks without a
+  toolchain) - the plan's "if the tree has one" is satisfied vacuously, and the HIP build + syntax
+  check is correctly listed for the manager (REPORT:143-144).
+- **Git hygiene**: two commits, named-path adds; no Co-Authored-By / Claude-Session / Assisted-by
+  trailers (grep rc 1); no remote branch contains HEAD (not pushed); working tree clean. The
+  force-add mechanism is verified: the main repo's gitdir info/exclude carries `REPORT-*.md` (a
+  dummy `git check-ignore` matches it at line 28), consistent with the mechanism documented in
+  ref/REPORT-p7-prep-glm-kernels.md:5-10.
+- **Brief checklist**: no locks/threads/stdout changes (the diff has no C++); serve/qfn_engine.py and
+  every generated file untouched (kernel_registry_generated.hpp, kernel_targets_generated.cmake not
+  in the diff); no secrets and no out-of-repo paths in the committed content beyond the plan-named
+  nvcc; feature-OFF reproduces the base build byte-for-byte.
 
 ## Plan conformance
 
-Every numbered item the PLAN requires, each done (commit) or not. The six merges are the plan's
-numbered items; the binding clauses after them are listed too.
+The PLAN is prose (no numbered items); every requirement it states is listed below. All done. The two
+design follow-ups the report names (physical deletion + flags; the registry data + unit 2) sit
+outside this plan's own scope sentence and are recorded as follow-ups, not gaps.
 
-| # | Plan item | Status | Where |
-|---|-----------|--------|-------|
-| 1 | Merge saguaro/q1-int-p5b (engine client, ranks, legacy driver, line protocol dropped) | done - `bba831f55a` | second parent `0befbe9e0d` = the branch tip; 10 conflicts kept both sides |
-| 2 | Merge saguaro/q1-int-p6b (kernel registry, exact verify) | done - `48b03c711c` | second parent `2197634ac4` = tip; metal/CMakeLists adjacency + REVIEW-RESULT |
-| 3 | Merge saguaro/q1-int-p9a (exec::choose, exec::Comm, comm_bench) | done - `523f4d71b2` | second parent `7846862b1a` = tip; CMakeLists both library sets |
-| 4 | Merge saguaro/q1-int-p11a (server split A + B) | done - `505e446c25` | second parent `8355faf279` = tip; server.py import union |
-| 5 | Merge saguaro/q1-p4-unit-4 (units 1-4 out of QFN main()) | done - `659b823289` | second parent `e21c0c1adb` = tip; generate.cpp 5 hunks + CMakeLists link union |
-| 6 | Merge saguaro/q1-ninja-tq-cuh-dup (build fix) | done - `27eaab4b99` | second parent `f918ad4fae` = tip; the overlay fix auto-merged, verified at the file |
-| - | Each a separate merge commit, in the plan's order | done | first-parent chain off `16db01c3af`; six two-parent merge commits, order verified |
-| - | Conflicts kept both sides; a design choice takes the later phase's side and is listed | done, with the one listed deviation (finding 1) | force_config kept the base's withdrawal, not p5b's side; listed at report 3.1 + open question 1 |
-| - | After each merge: build + ctest | done | scratch/ctest-m1..m6.log: 101/101, 101/101, 105/105, 105/105, 105/105, 105/105 |
-| - | After the last: serve + tools suites | done | serve run2 2367 OK/24 skip; tools run2 3449, 5F+2E = the documented set (below) |
-| - | The two Real* serve tests re-run alone if they are the only failures | done - clause unexercised as a failure; run alone on the final tree 2 OK (3.28 s), re-verified here | serve.test_load_crash.RealCrash + serve.test_starting.RealStart |
-| - | REPORT-int-14d.md untracked | done per the run brief (committed), disclosed | report open question 6; the run brief's "commit it" over the plan's note, int-p3d precedent |
+| # | Plan requirement | Status | Where |
+|---|------------------|--------|-------|
+| 1 | Read ref/REPORT-p7-prep-glm-kernels*.md and the design it delivered (PLAN:3-4) | done | ref/REPORT-p7-prep-glm-kernels.md in tree; DESIGN copied to scratch/DESIGN-p7-glm-kernels.md and studied - its §3.4 list is the basis of the 15 |
+| 2 | First half of the prep's list: each GLM kernel file that duplicates a shared kernel points at the shared one (PLAN:5-6) | done - `5520f9a521` | the 15 dead-closure files leave maya_kernels via cmake/glm_kernel_merge.cmake:26-44; every no-caller verdict re-verified independently (above) |
+| 3 | Keep the GLM copy where the prep says it may be faster (PLAN:6) | done | glm_* family (DESIGN §3.1), the 2 prompt-registry variants (§3.2), glmd_* (§3.5) stay; exl3_legacy stays by this run's verified correction - the design's dead verdict is wrong and exclusion would break the CUDA link (exl3.cu:3110-3120) |
+| 4 | No new env knob; one compile-time list the G3 can flip (PLAN:6-7) | done - `5520f9a521` | cmake/glm_kernel_merge.cmake is the one list; the diff adds no env knob; the per-file fallback is deleting one entry (R5) |
+| 5 | CPU host build + ctest (PLAN:7) | done, re-run by reviewer | ninja no-op at HEAD; ctest 112/112 (76.5 s) |
+| 6 | CUDA sm_75 build of saguaro-glm with the plan-named nvcc (PLAN:7-8) | done, re-run by reviewer | scratch/build-cuda: full `all` rebuild rc 0; sm_75 gencode verified; every engine exe links |
+| 7 | HIP syntax check if the tree has one (PLAN:8) | done (vacuous) | no syntax-check seat exists (cmake/, tools/hip/); the HIP build + check is listed for the manager (REPORT:143-144) |
+| 8 | No card runs (PLAN:8) | done | no GPU test binary run (report and this review); the GPU-owed list is REPORT:141-153 |
+| 9 | REPORT: what switched, what stayed and why, the preregistered G3 (arms, prompt lengths, pass bar) (PLAN:9-10) | done - `3302c07143` | REPORT:12-69 (switched/stayed + why), REPORT:105-139 (G3: arms, prompt lengths, 0.95 bar both hosts, per-file fallback, graph-seam parity gate); matches DESIGN §4 (:219-258); every named test path exists |
+| 10 | Named paths, plain commit messages, no attribution lines, no push (PLAN:10) | done | two named-path commits; no trailers; HEAD is on no remote branch |
+| 11 | Follow-ups outside this plan's scope sentence: physical deletion of the 15 files + the inert flags, the registry data and unit 2 (DESIGN §5) | out of this plan's scope | the plan's list-seam mechanism and its "stays in models/glm until the card G3 decides" rule place these after the card batch; recorded in REPORT open questions 2-3 (REPORT:161-165) and GPU-owed (REPORT:150-153) - the deletion pass must also resolve nit 3 (prefill/kernels.cu + mrope.hpp) |
 
-No item is un-done. The two notes above (the force_config side, the report's tracking) are disclosed
-deviations with house precedent, not skipped work; neither is a test turned from answered to
-refused, and no assertion is weakened (the pin changes in the two fixes are extensions or the
-stronger form - verified below).
+GPU tests owed to the manager (none run here, per the brief): the HIP build + syntax check of the
+reduced maya_kernels; the clean stamped baseline capture on mangonel + mortar (the RDNA4 GLM baseline
+is wholly new); the preregistered G3 arms on both hosts with the per-file fallback rule; the
+graph-seam parity (glm_pack_graph_test, glm_layer_graph_test) and the retained parity harnesses on
+card - this run proved compile + link only. Full list: REPORT:141-153.
 
-## Findings
-
-### Blocking
-
-None. Every merge landed with both sides kept where the plan says, the one design choice is the
-disclosed force_config item (finding 1), no test was weakened, the generated files match their tools,
-and the CPU-only tests pass (the runs I did and the run logs I checked).
-
-### 1. force_config - the plan's tiebreaker settled the other way, disclosed (the manager confirms)
-
-The plan's tiebreaker: "if a conflict needs a design choice, take the later phase's side and list
-it." For force_config the coder took the BASE's side (withdrawal) instead of p5b's (live key), and
-listed it (report 3.1, open question 1). This is the one place the resolution departs from the
-tiebreaker's letter. I judge it correct, not a skip:
-
-- The plan's PRIMARY rule in the same clause is "Do not change behaviour while resolving." p5b's
-  side would restore a key the base withdrew (D-041, Ken 12-17 18:16 - four hours AFTER p5b's tip
-  `0befbe9e0d` at 14:18), actively undoing the base's current behaviour. The tiebreaker exists for
-  phase-vs-phase evolution, not to discard a human decision newer than every phase.
-- p5b carries zero functional dependency on the key: serve/server.py and engines/qfn's
-  settings_file.hpp have no force_config read on either side; only the schema/test layer named it.
-- The withdrawal is consistent end to end in the merged tree - I verified each leg:
-  tools/settings_schema.py:70 `REMOVED_KEYS = {"force_config"}`; the schema loads 48 top-level
-  entries with force_config out (load_schema); validate ignores it, resolve drops it,
-  removed_keys_found names it (tools/test_settings_schema.py:335-342, 413-416); the engine warns once
-  and ignores it (engines/qfn/include/strata/core/settings_file.hpp:128); kSettingsKeys excludes it
-  (settings_file.hpp:58-71, set-checked against the schema below); docs/SETTINGS.md renders no row;
-  cfg7's MECHANISM_SEEDS excludes it (tools/test_cfg7_completeness.py:431). The 45 test_settings_schema
-  tests and the 14 test_settings_load tests (including the withdrawal pin) pass here.
-
-Not FIX-FIRST: this is a resolved, listed design choice, not a required item left undone or a test
-turned refused. But it IS the one thing the manager should confirm - report open question 1 asks
-exactly this, and "say the word and the key comes back with p5b's side" is the coder's own offer.
-Verdict stands at MERGE-WITH-NITS on the reasoning above; if the manager prefers the tiebreaker's
-letter over the primary rule, this is the single item to revisit.
-
-### 2. Nits / observations (non-blocking)
-
-- N1 (report wording, substance correct): the docs/SETTINGS.md regeneration is described as "the
-  force_config row out, the one diff" (report 4.2, commit `18c0355005`), but the diff also ADDS the
-  `oom_priority` row (docs/SETTINGS.md). That addition is correct - oom_priority is a live key in the
-  merged schema (p3-foreign-pressure) that the p6-lineage-generated doc never carried - and the
-  regenerated file matches the schema (`gen_settings_doc.py --check` rc 0, verified here). The
-  description is just incomplete about the second row.
-- N2 (report figure, point-in-time accurate): report section 2 records "17 tests OK" for
-  tools/test_gen_tuning_table.py at merge 1. Verified: the file carries 17 test defs at `16db01c3af`,
-  `0befbe9e0d` and `bba831f55a`; it grows to 27 at merge 2 (`48b03c711c`) via p6-arch-rows' own
-  auto-merged content (commit `3cf2f925a5`, "gains 10 tests ... 27/27 pass"). The "17" was correct
-  when written; 27 tests pass here.
-- N3 (spec.lock, the merged branch's own mapping): the diff moves spec.lock's PLAT-3 from `pending:
-  P2` to the three p9a test files (choose_test.cpp, comm_test.cpp, fake_test.cpp). That is the p9a
-  branch's own rule-to-test mapping, merged clean and passed on its own line - not a change the merge
-  resolution made. Noted so the manager is not surprised by it; no action.
-- N4 (test_repo_tidy's 14 tracked records): the tools run-2 failure set includes
-  test_repo_tidy.test_no_task_files_tracked, which flags the 14 tracked task records the merged
-  branches carry (report open question 2). The house pattern has been to leave branch records tracked
-  for review; the manager's call. Not this merge's defect.
-
-## Verification I ran (CPU-only; logs under scratch/)
-
-- Merge chain: `git log --first-parent 16db01c3af..HEAD` shows the six merge commits in the plan's
-  order; each merge's second parent equals the named branch tip (`git rev-parse` for all six match:
-  p5b `0befbe9e0d`, p6b `2197634ac4`, p9a `7846862b1a`, p11a `8355faf279`, p4-unit-4 `e21c0c1adb`,
-  ninja-tq-cuh-dup `f918ad4fae`).
-- Engine known-set (fix 4.1): kSettingsKeys (settings_file.hpp:58-71) is set-equal to the schema's
-  48 top-level entries AND in settings.toml's `[settings.*]` file order (scripted check, exact). The
-  drift pin serve/test_settings_load.py:140 passes (14 tests OK here). settings_file.hpp compiles
-  clean under `g++ -std=c++20 -Wall -Wextra -fsyntax-only` (zero warnings).
-- generate.cpp (merge 5): `g++ -std=c++20 -fsyntax-only` over the metal_compat stub gate
-  (CUDART_VERSION 12060, STRATA_VERSION set) is rc 0, zero output - the strata::turbo / strata::sched
-  qualifications and the kept rank lines resolve (generate.cpp:17278, :7550-7551, :17499, :22389).
-- Generated files: `tools/gen_settings_doc.py --check` rc 0 (docs/SETTINGS.md matches the schema);
-  `tools/check_env_ban.py` rc 0 ("3118 reads, all in the allowlist (2266 pairs)"); the p4 moves' four
-  env reads are listed under their new paths (config/env_reads_allow.txt:884-887) and match the
-  getenv sites (group_policy.cpp:24-26, registry.cpp:24-25); the three stale generate.cpp entries are
-  dropped.
-- server.py errors migration (3.2): error_body is gone (one comment at :981); WaitExpired's
-  `code = "wait_expired"` (server.py:956) rides errors.from_exception's `.code` through `_BY_CODE` to
-  WAIT_EXPIRED / ERR-10 / 503 (errors.py:68, :125-135); the three WaitExpired handlers
-  (server.py:10352, :10888, :10989) keep ERR-10, the anthropic SSE keeps its own wire shape.
-  check_request carries both max_wait_s (:4613-4630) and rank (:4632-4647); both header methods
-  (:10536, :10544) and both /metrics row families present. Import union at :86-87 (admin, auth,
-  errors, expert_counters, ranks, vision_scale, gpu_map.nvml_pids) resolves - the serve suite imports
-  server.py clean.
-- qfn_engine.py pump port (3.3): _pause_line is BYTE-IDENTICAL to the base's (diffed); the pause
-  dispatch is ported into _pump_dispatch (:1454, PAUSE_LINES branch :1538, BT/BDONE-BRE/BRE pops,
-  BRA's pause_waiting pop); SLOT_LINES carries all eight lines (:714). heartbeat_due
-  (engine_client.py:333-338, HEARTBEAT_S 10.0) is behaviour-identical to the base's inline
-  `time.monotonic() - beat >= 10.0` (base :2140). The pump is the single reader thread's dispatch
-  (read_lines, engine_client.py:188); the pause dicts are single-writer with a defensive
-  retry-on-RuntimeError read (pause_view) - no new lock, no nested acquire.
-- Feature-OFF gate: the tq overlay runs only under `SAGUARO_MMQ_TQ_OVERLAY AND (CUDA OR HIP)`
-  (engines/qfn/CMakeLists.txt:2738); the CPU-only tree never enters it, so the feature-OFF path is
-  byte-unchanged. The fix itself is the one `_tq` collapse (strata_ggml_tq_overlay.cmake:29).
-- Secrets / paths: scanned every added line - no key/secret patterns (the api_key/bearer hits are the
-  config field, its docs and the auth code; "sag-key" is a test fixture). The only absolute paths are
-  the documented venv python, the repo's own /tmp/gpu-status card-box CLAIM convention
-  (release_gate.py:218), and the manager's MANAGER-COMPILE-CHECK.md note. No stray path.
-- Tests I ran here (one at a time, CUDA_VISIBLE_DEVICES empty, TMPDIR=scratch): serve.test_settings_load
-  14 OK; the two Real* serve tests 2 OK (3.28 s); tools.test_settings_schema 45 OK;
-  tools.test_cfg7_completeness 15 OK; tools.test_gen_settings_doc 17 OK; tools.test_check_env_ban
-  11 OK; tools.test_gen_tuning_table 27 OK.
-- Run logs I checked against the report: baseline ctest 99/99 (the 11 "Not Run" in the first base run
-  are the EXCLUDE_FROM_ALL targets before the by-name build - disclosed); per-merge ctest 101/101,
-  101/101, 105/105, 105/105, 105/105, 105/105; final 105/105. Serve run1 2367/1F (the 4.1 gap,
-  test_engine_known_keys_pin_the_schema) / run2 2367 OK/24 skip. Tools run1 3449/13F+2E / run2
-  3449/5F+2E = 3409 ok, the documented set one for one (glm_oracle+shards ref/ importers, api_doc,
-  rename_upstream x2, repo_tidy's 14 records, the setup_ling ZFS-mtime flake - 0-line diff vs base).
-  The "FAIL: the on arm's mean KL" line in the tools log is a ds4_w4a8_kl stdout diagnostic, not a
-  unittest failure header (the run-2 count is 5F+2E).
-
-## Rules checked
-
-Rules checked: none touched. This is an integration/merge review; no SPEC rule's behaviour changed.
-(plans/arch-next/SPEC-saguaro.md is not in this worktree; the only rule-shaped change in the diff is
-spec.lock's PLAT-3 line, the p9a branch's own rule-to-test mapping - finding N3.)
-
-## GPU work owed to the manager (none run here)
-
-Carried from report section 6, unchanged by this review: the merged tree's CUDA + HIP gfx906 builds
-(the engine TUs - generate.cpp, the p5-ranks transport, the p4 moves, binding_selftest.cpp, fix 4.1's
-header - are host-compiler/unit-verified only here, generate.cpp not being in the CPU-only build);
-the top-level Ninja + `ninja -n saguaro-qfn` over the real tree (third_party/llama.cpp absent); the
-engine's CPU-only test seats on an engine build (settings_file_test, group_policy/registry/
-draft_glue/batch_groups, window_plan); and the card-side items the branch reports carry (rank
-behaviour under load, wire-3 pause frames end to end, the p3-pause-engine CB2 items).
+Rules checked: none touched (the diff touches no SPEC or plan file; plans/arch-next/SPEC-saguaro.md
+is not in this tree).
