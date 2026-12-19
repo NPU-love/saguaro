@@ -1,183 +1,159 @@
-VERDICT: MERGE-WITH-NITS
+# REVIEW-RESULT.md - slot-alone-speed-14 local agent review
 
-# REVIEW-RESULT - p3-delete-solo-session
+MERGE-WITH-NITS
 
-Reviewed `git diff e4bfb933b6ebcb28fc51a88721599975aa987e8b..HEAD` (commits a1e5c040e6 code, 18e4b1c78b report)
-against PLAN-p3-delete-solo-session.md and REPORT-p3-delete-solo-session.md. Read-only review; this file is the
-only write. CPU only: the two test modules the plan names were run (below); no GPU, no engine, no card.
+Read-only review of `git diff e3f342fdb..HEAD` (7f3d24006 code, c11256c07 report; 2 files, +163/-2) against
+PLAN-slot-alone-speed-14.md and REPORT-slot-alone-speed-14.md. Every load-bearing claim re-verified at the
+source; the plan's verification re-run by me CPU-only, one at a time, GPU hidden (CUDA_VISIBLE_DEVICES/HIP_
+VISIBLE_DEVICES empty for the Python suites; builds are compiles, no card touched).
 
-Rules checked: LIFE-I2, SCHED-1, SCHED-2 (the plan's rules; arch-next/SPEC-saguaro.md is not in this worktree, so
-the ids are taken as the PLAN and REPORT name them). The change also touches D-001 and CTX-1 (the solo path's
-memory refusals), which the REPORT checks under "Rules checked".
+## The change
 
-## Verdict reasoning
+One gate in the batch decode pump: `Verifier::batch_poll` now syncs the copy stream only when `copy_used_`
+(engines/qfn/src/core/verify.cpp:5521-5525), matching the three sites that already gate the same sync on the
+same flag - run() verify.cpp:4052-4055, the chain path verify.cpp:4011-4014, the pipelined window's done()
+verify.cpp:5981-5984. A window that staged no DMA experts no longer pays an empty-stream
+cudaStreamSynchronize/Query per window; one that did still waits. No switch (the plan's own requirement), one
+shared decode step, the speed by condition not by a second path.
 
-No correctness bug found on a live path. Every numbered plan item is done. The plan-named tests pass. What keeps
-this from a bare MERGE is a set of nits and one disclosed behaviour change (F1 below) that the manager should see
-before the pre-merge card batch. The GPU speed checks the plan names are card runs the plan itself schedules for
-"Card batch 2 ... before this merges into int-p3e" (the plan header: "CPU only"); the REPORT lists them under
-"Card checks owed" with exact commands. They are the manager's, not this branch's.
+The report's central push-back - the plan's ~40 % lone-chat gap (a 1.3.3 measurement) was closed in 1.3.6
+before this branch - is verified: 2909089ce "QFN: one GPU decodes through the same window pump as a layer
+split" exists and deletes the serial batch window (run_slots / run_slot_rows / commit_slots /
+commit_slot_prefixes / batch_launch + the paired draft launches, per its own commit message); CHANGELOG.md
+carries both quoted 1.3.6 entries ("Qwen4: a chat left alone decodes at full speed ... now 97.5-100.5 %"
+at CHANGELOG.md:705-707; "QFN: every conversation decodes in a batch slot, at full speed when it is alone"
+at CHANGELOG.md:803). The plan's premise was stale; the coder handled it the right way - survey (item 1),
+fix the one pure-overhead difference that remains (item 2), card check for the manager to settle it on
+hardware (item 3).
 
-## Findings by severity
+## Correctness of the gate (checked, no bug found)
 
-### F1 (minor, behaviour change - disclosed; no live config exercises it): a request's `cvec=0` is now ignored
-With a control vector loaded (`--control-vector-scaled`), the old engine sent every request the old way (main
-context), where `want_cvec` (engines/qfn/src/program/generate.cpp:27417) honoured a request's `cvec=0`. Now every
-request is a slot's, and the slot parse (adm_parse, engines/qfn/src/program/generate.cpp:22283-22326) has no `cvec`
-key - the slot always reads with the loaded vector (sl.cvec = cvec_cached, e.g. generate.cpp:22853, 23230, 24335).
-So a client asking for the exact answer (`experimental_speed_projection: false`, serve/qfn_engine.py:2136-2140)
-gets the projected one, silently, per request. The engine says so once at start (generate.cpp:16712-16714: "the
-control vector stays on for the slots' requests (a request's cvec=0 is read on a GEN 1 measurement line only)") and
-the REPORT discloses it. No config under configs/ loads a control vector (grep: no `control-vector` hit), and the
-key rides only an explicit client sampling flag, so this is experimental and unreachable on the live set today. The
-plan's item 1 ("delete ... the non-direct admission") forces the change; it is not a required-item gap. Suggestion
-for the manager: answer a `cvec=0` BGEN with the slots' refusal the way `logit_bias` is (generate.cpp:26643-26644),
-or leave the start-up warning as the only signal.
+- Invariant holds: `fetch_dma` (verify.cpp:4183-4209) is the only site that enqueues on `copy_`
+  (cudaMemcpyAsync :4195, copy_expert_blobs :4197, the flag-B host func :4208) and it sets `copy_used_ =
+  true` (:4187) before any enqueue, with `n <= 0` (:4186) raising flag B without a copy - so "copy in
+  flight" implies the flag is set, and the flag is cleared only after a successful sync (:5524). A window
+  with no copy enqueued needs no sync; the old unconditional sync was pure overhead there.
+- Ordering against the next window: the reset (:5524) precedes `batch_ended()` (:5534), and the next
+  window's launch refuses while `b_running_` is set (batch_launch_rows :4991), released by batch_ended -
+  so the next window's `fetch_dma` cannot set the flag before this window's reset is visible (b_running_
+  is release/acquire, :5046/:5389). The `cudaErrorNotReady` path (:5523) returns without clearing - the
+  flag persists to the next poll, as before.
+- Error paths unchanged: a `qc` failure other than NotReady falls through as in the old code (the old code
+  also ignored it; the sibling sites :4052/:5981 likewise do not check the copy-sync result - consistent
+  idiom, pre-existing, not this diff).
+- The Metal early-return (:5450-5459) is untouched and never reaches the copy stream; `copy_used_` is
+  never set on that build (no fetch_dma call path).
+- Computed tokens cannot move: skipping an empty-stream sync removes no wait any consumer depends on
+  (flag B is raised by the host function on `copy_`, and the graph waits on it - a window that staged a
+  copy still gets its sync; a window that staged none has nothing to wait for). Greedy byte-identical by
+  construction, as the report claims.
+- Locks/threads/stdout: the diff adds no lock (no nested-acquire question), no thread, no stdout write.
 
-### F2 (minor, dead code left, recorded): the SAGUARO_SLOT_TAKEOVER machinery is inert
-The old way's admission was the only one that queued a takeover job; that caller is gone, so the machinery is dead
-but kept: takeover_queue_cap (generate.cpp:17753, `[[maybe_unused]]`), takeover_save (generate.cpp:21496,
-`[[maybe_unused]]`), slot_pregrow_start (generate.cpp:28727, `[[maybe_unused]]`), and takeover_tick still runs on
-the loop's quiet paths (generate.cpp:26438, 26526, 31164). Nothing enqueues (no `takeover_queue.push_back` remains)
-and the only BADM lines are inside takeover_land (2 in the file, both inside it - verified), so it cannot fire. The
-REPORT defers it to "its own unit" (~100 lines). It is not in the plan's item-1 deletion list ("the rewrite, the
-non-direct admission, solo_vram_fit and the solo request path's memory ERRs"), so this is not a required-item gap -
-flagged so the manager decides whether that unit must land before the merge into int-p3e.
+## Findings (by severity)
 
-### F3 (nit, stale comments describing deleted machinery)
-- generate.cpp:22361 - conv_place's comment still names "the old way's GEN rewrite".
-- generate.cpp:26571-26572 - "BGEN <slot> <max_new> ... reads the request's prompt and first token as a GEN 1, then
-  continues it in that slot" describes the deleted rewrite.
-- generate.cpp:16826-16829 - the layer_pause INFO comment still says "an old-school batch admission".
-- generate.cpp:19619, 21492, 21504, 21531, 23349 - comments still cite copy_to_slot (the deleted lambda).
-- serve/test_line_pause.py:18-21 - the module docstring still promises "the solo path's #481 silence allowance waits
-  for the BRESUME" and "the #481 watchdog still ends an engine that goes quiet WITHOUT paused"; those two tests went
-  with the GEN path (the client-deadline test remains).
-None changes behaviour; they read as if deleted paths still exist.
+1. Minor (nit) - `copy_used_` is a plain `bool` (engines/qfn/include/strata/core/verify.hpp:690). Under
+   `set_external_serve`, batch_serve - and with it the pool call (verify.cpp:5416) that reaches fetch_dma -
+   runs on the external serving thread, while batch_poll's new read (:5521) runs on the pump thread: a
+   cross-thread non-atomic access, formally a data race, and the first cross-thread read of this flag (the
+   three sibling sites read it same-thread today). Practically it is ordered: the write (:4187) precedes
+   the cudaLaunchHostFunc that raises flag B, the graph waits on flag B, and the pump reads only after
+   cudaStreamSynchronize(cs_) returned - the graph cannot have finished before the write happened in real
+   time, and the driver's API calls carry the needed barriers. A `std::atomic<bool>` (relaxed) would make
+   it strictly clean. Not blocking; no functional consequence on any path I could construct.
+2. Observation - no test exercises the change on CPU: verify.cpp is engine core and is not compiled by any
+   CPU build (the report says so and it holds - the 86-test engines/qfn CPU ctest and the top-level suite
+   never touch it; no test file references batch_poll or copy_used_). The real exercise is the CUDA sm_75
+   compile gate plus the G3/mortar card checks the plan itself schedules for the manager under its "CPU
+   only (no card here)" header. Expected for this file; recorded so the manager knows the gate is compile
+   + card, not unit.
+3. Observation (pre-existing, not this diff) - two serve-suite startup tests are load-sensitive: the
+   coder's full run had 2 TimeoutExpired in serve/test_starting.py:458 and the test_load_crash twin while
+   the CUDA build ran concurrently (scratch/slot14/serve.log); my clean full re-run with nothing
+   concurrent passes all of them (2421 tests, OK, skipped=24). The report's isolation re-run of the two
+   matches my result.
 
-### F4 (nit, log wording under the serial setup)
-adm_run's summary prints "read beside the slots" (generate.cpp:25542, and 25524 for the queued case) even when
-adm_serial != nullptr - where no window runs beside the read and the decoding slots wait for it (the report's own
-description). Cosmetic; the load line (generate.cpp:16744-16746) names the serial reason correctly.
+## Reviewer verification (re-run, one at a time, CPU only)
 
-### F5 (nit, vestigial parse)
-serve/qfn_engine.py:1310 still sets self.slot_admit from INFO, but nothing reads it any more (the driver keys off
-the BQ line, qfn_engine.py:2841). Harmless; a candidate for the same clean-up as F2.
+- CUDA sm_75 build (`/opt/llm/saguaro/.venv/bin/python tools/build.py scratch/build-t4`): rc 0. I forced a
+  verify.cpp recompile (touch + rebuild) to see its warnings directly: the only warning is the pre-existing
+  `raise_flag` unused-`f` at verify.cpp:4166 (the Metal-branch declaration unused on non-Windows; present
+  at HEAD before this diff) - exactly what the report claims, no new warning. The object in the coder's
+  build (scratch/build-t4/qfn/.../verify.cpp.o, 23:00) post-dates the source edit (22:33), so the F1
+  change is in the compiled image. Logs: scratch/slot14/review-build-cuda*.log, build-engine.log.
+- engines/qfn CPU ctest (scratch/build-cpu-qfn, -DSAGUARO_BUILD_CONVERSATION_TESTS=ON, no CUDA): 86/86
+  passed, rc 0 - matches the report (scratch/slot14/review-ctest.log).
+- serve suite (`python -m unittest discover -s serve`, GPU hidden): Ran 2421, OK (skipped=24), rc 0 - the
+  report's "effectively 2421 OK" confirmed on a clean run (scratch/slot14/review-serve.log).
+- HIP name mapping (`python tools/check_hip_compat.py`): rc 0, "every CUDA name and header the HIP build
+  compiles has a mapping" - matches the report; the change uses only cudaStreamSynchronize/cudaStreamQuery,
+  already mapped and used by run()/done() (scratch/slot14/review-hip-compat.log).
+- HIP syntax build (tools/hip_syntax_check.py): NOT run by the coder and not runnable here - it needs
+  ROCm's clang (--rocm or SAGUARO_HIP_SYNTAX_ROCM, both absent; no hipcc/clang-20 on PATH, and I cannot
+  look outside the worktree). The report discloses this and lists it as owed to a ROCm box. Same category
+  as the plan's own card runs under "CPU only (no card here)": hardware-gated work the plan places with
+  the manager, disclosed with the exact tool named - not a coder skip of reachable work (see conformance).
+- Top-level CPU ctest: skipped by the coder, disclosed with its reason (the change is confined to
+  engines/qfn; verify.cpp is not compiled by any CPU build). Accepted on the decisive non-overlap argument
+  - the diff touches engines/qfn/src/core/verify.cpp only, which no top-level CPU target compiles, so that
+  suite cannot gate this change either way (the same argument the p3 review used for its non-overlapping
+  failures).
+- The plan item-1 survey: re-read in full (REPORT "Step 1" + scratch/slot14/survey.md, with the base's
+  generate.cpp extracted to scratch/slot14/base_generate.cpp - the git-show comparison the plan names).
+  All six axes the plan lists (draft window size, spec settings, GPU-reach wait, CPU-lane experts, graph
+  capture, per-window syncs) are covered, plus three more (residual-row handoff, main-loop overhead, draft
+  chain), each with file:line and expected cost. I spot-checked the cited lines against the tree - all
+  match: generate.cpp:7807-7808/7873 (mtp_alone = solo_s_mtp-1), :8066-8068 (slot_drafter_rows), :7962-7966
+  (solo mtp_t), :7928-7933 (MTP_DRAFT_PASSES off), :3101-3106 (LRU 24), :20657-20664 (residual copy),
+  :20689-20691 (draft_launch cap + spec_min_p), :21054-21056/:21361-21366 (pump/decode_turn),
+  :20354-20357 (pipe_inflight), :30543 (solo inline mtp.draft); window_plan.hpp:139 (rows
+  1+min(n_sure, mtp_alone)); verify.cpp:4969-5048/5388-5446/5448-5537, :3730/:3910-3912/:3958-3960/:3998/
+  :4011/:4052/:4187/:4348-4360/:4823-4838/:5981; mtp.cpp:2566-2585/2597/2750-2789/2766/2819/911/2826.
+  The two "NOT fixed" axes are sound as left: 6b's event sync guards h_commitb_ against the next
+  stage_batch (verify.cpp:4993-4997, correctness-bearing, confirmed in source) and axis 7's copy is
+  required because slots share one arena (generate.cpp:20657-20664, confirmed).
+- The report's comparison target: the deleted solo path's decode loop is the loop still in the tree for
+  CLI/GEN (generate.cpp:30330-30580, ver.run/mtp.draft) - p3-delete-solo-session removed the request
+  routing into the main context, not the decode loop itself, so comparing against the surviving loop is
+  comparing against what the deleted path did; the survey says exactly this.
 
-### F6 (nit, report precision)
-- The REPORT's kept-GEN list names tools/qfn/speed.py's GEN n>1 as "already refused before this branch" but not
-  tools/qfn/kl.py's `--greedy N` arm (tools/qfn/kl.py:330 sends `GEN N`, refused the same pre-existing way for N>1;
-  default 0, arm off). Same pre-existing breakage, untouched by this branch; worth a line in the list.
-- "main_vram_fit ... backs only a GEN 1 measurement read" is true under --serve, but main_vram_fit also backs the
-  SAVE/RESTORE fit (generate.cpp:26979) and the parked-conversation restore fit (generate.cpp:27971) - both dead
-  under serve (SAVE/RESTORE refused with --batch, generate.cpp:26743; the parked restore is on the GEN-only main
-  path). Substantively correct; noted for completeness.
+## Brief checklist
 
-### F7 (nit, style)
-adm_run's picture wait tests the line with `first.find("BGENI ") != npos` (generate.cpp:25342) where the queued
-test beside it uses the prefix form `first.rfind("BGENI ", 0) != 0` (generate.cpp:25483, 25516). Functionally
-equivalent for a BGEN/BGENI line (a text line cannot contain "BGENI " in its keys/ids), but the prefix form is the
-stricter, consistent one.
-
-## The two engines/qfn CPU ctest failures are not this branch's
-
-The REPORT flags pool_tasks_test (timeout) and pool_cores_test as failing and asks the review to check the base.
-Both depend only on strata_kernels_cpu (engines/qfn/CMakeLists.txt:2731-2734, 3464-3466), built from
-src/kernels/cpu/{expert,pool,expert_layout,q2_avx2,hadamard}.cpp (CMakeLists.txt:2527-2528). This diff touches none
-of those files - its only engines/qfn changes are include/strata/program/batch_read.hpp, src/program/generate.cpp
-and tests/program/batch_read_test.cpp (git diff --stat over engines/qfn/src/kernels/ and the kernels include dir is
-empty). There is no build-input overlap, so these failures cannot have been introduced here; they are pre-existing /
-environmental (pool timing and core-pinning tests on a shared host). A base-tree run is not possible inside this
-worktree's constraints; the non-overlap is decisive.
-
-## Checks that passed (with file:line)
-
-- Generated file: serve/qfn_engine.py is the source in this tree - its own docstring (serve/qfn_engine.py:1-3) says
-  "This file is the source: edit it directly". engines/qfn/serve/ and tools/saguaro/extract_qfn_engine.py do not
-  exist here (git ls-files; the earlier REPORT-int-14d.md:164-165, REPORT-int-p3a.md:149 records confirm the
-  generator rule never engages on this tree). No generated file was hand-edited outside its source.
-- No paths outside the repo, no secrets in the diff (scan of added lines for /data, /tmp, /opt, /home, C:\,
-  password/secret/token/key: none; the test harness's temp files go under scratch/ via tools/engine_lines.py:53-55;
-  the "/tmp/pictures" argument in serve/test_lone_in_main.py is pre-existing fake-engine code, not written by the
-  diff and not a filesystem path the diff creates).
-- Locks (no nested acquire of a non-reentrant lock): the new serial drain (generate.cpp:23661, pipe_drain) runs
-  without in_mu held; the picture_serial wait (generate.cpp:25343-25349) uses the established lock_guard(in_mu) +
-  adm_lines() then pump() outside the lock; the reader-thread completion notify (generate.cpp:23993-23995) uses the
-  file's existing empty-lock idiom. in_mu is std::mutex (non-reentrant) and is never taken twice on one path.
-- Threads / stdout interleaving: the new warnings go to stderr (generate.cpp:16709-16711, 16712-16714, 4661-4665);
-  protocol stdout lines are extended consistently (the INFO batch word now always carries " slot_admit=1
-  slot_keepread=1" when batch > 0, generate.cpp:16822); the driver parses both words (serve/qfn_engine.py:1310,
-  1314) and uses slot_keepread (qfn_engine.py:3048, 3057; serve/server.py:12125). The serial read waits on in_cv
-  with a 2 ms poll and services BSTOP/BGEN through adm_lines (generate.cpp:23999-24010), so no line is lost.
-- Feature-off behaviour: there is no feature flag - the plan deletes the old path on purpose. SAGUARO_SLOT_ADMIT=0
-  is reported and ignored (generate.cpp:16709-16711); --batch 0 under --serve exits 2 (generate.cpp:7554-7558,
-  pre-existing) and the server raises EngineDied before sending (serve/qfn_engine.py:3331-3332, new). No silent
-  fallback to a main-context path.
-- Tests really exercise the change: serve/test_lone_in_main.py EveryRequestIsABgen drives the real driver against a
-  fake that speaks BGEN (generate -> BGEN 0 1; an engine with batch_slots=0 is sent nothing) and host-compiles and
-  runs the engine's own refusal block (generate.cpp:26641-26648) asserting the exact ERR words; batch_read_test
-  covers slot_read_serial incl. the staged-source serial case (batch_read_test.cpp:100-112). I ran both (below).
-- Deleted tests covered only deleted paths: the solo GEN driver path (test_read_rate.py RestoredConversationIsNotARead
-  and the solo_* cases, test_qfn_perreq_stats.py SoloReadStats, test_line_pause.py FAKE_SOLO + its two pause/#481
-  tests) and the old admission's BADM classification (test_batch_admit_fallback.py test_the_engine_speaks_it). The
-  GEN-path #481 allowance code they tested is gone with the path; the slot-path pause tests (7 remain) and the
-  client-deadline test stay. No assertion over surviving behaviour was weakened. The fakes now speak BGEN
-  (test_restart_recovery.py, test_engine_stopped.py, test_shutdown_inflight.py, test_qfn_perreq_stats.py,
-  test_priority.py StopReachesTheEngine now expects BSTOP 0).
-- Rewritten pins are consistent with the source (verified by grep): idle_vram_pick(cc, keep, -1,
-  AdmitGive::Never) (generate.cpp:26221, 26325 - the "const int j =" form at 26325, 1 match), the vram_reclaim
-  retry loop (1 match), the give inside main_vram_fit (1 match), "main_vram_fit before the measurement read" (1),
-  "ERR no VRAM is left for this request's context" (0 - gone), admit_slot (0), solo_vram_fit (0),
-  "elastic slots: the slot budget ... has no room for " (1), takeover_land present with both BADM printfs inside it
-  (2 == 2), takeover_queue.push_back (0), adm_ram = err.rfind( (0). slot_settles/idle_vram_pick with -1 /
-  AdmitGive::Never mean "no admission slot" (slot_idle.hpp:31-33, vram_park_pick.hpp:37-46); the slot being read is
-  busy in every pick/park set (adm_queued via slot_waits, generate.cpp:19391-19394, 26210, 26313; slot_waits at
-  22146-22148), so removing admit_slot from those sets does not expose a reading slot to a park.
-- Driver wait-and-resend (#1994) intact (serve/qfn_engine.py:2804-2828, BGEN_REFUSALS_MAX at 2450); logit_bias is
-  refused server-side (serve/logit_bias.py:116) and engine-side (generate.cpp:26643-26644).
-- --batch >= 1 always: parallel_args (serve/qfn_engine.py:4329-4356, pre-existing, unchanged) gives --batch 1 for
-  parallel absent/false/0/1/unreadable and --batch N for N; the repeatable mode passes no --batch (qfn_engine.py:4335)
-  and the engine pins one slot under --serve (apply_repeatable, generate.cpp:1154-1190, runs before the batch gate
-  at 7525). Setup never writes --batch (no "--batch" literal in saguaro.py); it writes "parallel" (saguaro.py:12917)
-  - Mac default 2 (parallel_qwen4_mac, saguaro.py:13261-13271), 2-card RAM-tier / P40 default 2
-  (families/qwen4.py:699-708). The REPORT's "Mac parallel 2, P40 2x512K parallel 2" matches the setup code.
-- Kept GEN uses verified present: tools/qfn/kl.py:298 (GEN 1, logpos), tools/maya_bench.py:770/965 (gen(ids, 1),
-  prompt-speed arms; routes >1-token to gen_batch on a batch engine), tools/qfn/speed.py:95 (GEN n, pre-existing
-  refusal), SAVE/RESTORE refused with --batch (generate.cpp:26743).
-- main_vram_fit call sites are all GEN-1 / dead-under-serve (generate.cpp:26979 RESTORE, 27373 measurement read,
-  27971 parked restore, 28835 read callback, 29535 yarn rows); the solo request path's pre-request refusal is gone
-  (the word now says "measurement read", generate.cpp:27360-27362, 27375).
-
-## Tests run (the plan's, CPU only, one at a time)
-
-- engines/qfn batch_read_test (the engine-lines host test for the admission path): ctest -R "^batch_read_test$" in
-  scratch/build-qfn-cpu (rebuilt first: ninja "no work to do", so the binary matches the committed source) - 1/1
-  Passed.
-- serve/test_lone_in_main.py (the server test that every request is a BGEN, incl. the host-compiled engine refusal):
-  CUDA_VISIBLE_DEVICES= python -m unittest serve.test_lone_in_main - 13/13 OK; EveryRequestIsABgen alone 5/5 OK
-  (an engine without a slot is sent nothing; generate -> BGEN; the server always asks for a slot; the driver writes
-  no GEN line; the engine refuses what its slots cannot take, host-compiled).
-Not run (beyond the plan's named set, per the brief's "run ONLY the test modules the plan names"): the full serve
-suite, the tools modules, the engines/qfn ctest, and every GPU/card check. The REPORT's claims about those suites
-are taken as the coder's record; the pin strings they assert were verified against the source by grep (above).
+- Generated file: serve/qfn_engine.py untouched by the diff (and per the p3 record it is this tree's
+  source - engines/qfn/serve/server.py and tools/saguaro/extract_qfn_engine.py do not exist here); the rule
+  never engages. The diff is verify.cpp + the report, nothing else.
+- Feature-OFF unchanged: the plan mandates no switch, and none was added; with DMA experts not staged the
+  change removes only a no-op sync, with them staged the sync still happens - no computed byte moves.
+- Tests weakened/refused: none - the diff changes no test file.
+- Paths outside the repo / secrets in the diff: none (the diff is one sync gate + the report; the report
+  names only in-repo paths and in-repo tools; scratch/ is not committed).
+- Commits: 7f3d24006 (code) and c11256c07 (report), no Co-Authored-By / Claude-Session / Assisted-by lines
+  (grepped); working tree clean after my runs (my build logs went to scratch/slot14/, the touch on
+  verify.cpp changed no content).
+- This review: REVIEW-RESULT.md the only file written and committed (named-path add); no code edited; no
+  GPU, no engine, no nvidia-smi; no path outside the worktree read, listed or written; no sub-agents; no
+  questions asked; relative paths only; no cd, no cd .., no git stash, no pkill -f/pgrep -f; scratch files
+  under scratch/; no git add -A.
 
 ## Plan conformance
 
-| PLAN item | Status |
-| --- | --- |
-| 1. Direct admission the only path; delete the rewrite, the non-direct admission, solo_vram_fit and the solo path's memory ERRs; --batch >= 1 always; server sends BGEN for every request; kept GEN uses listed with why | done (a1e5c040e6). The rewrite and the ~320-line BADM admission are gone (generate.cpp:26641-26648 is now the refusal); solo_vram_fit -> main_vram_fit, GEN-1-measurement-only; the solo ERRs say "measurement read"; generate() always goes through generate_batched (serve/qfn_engine.py:3326-3333); parallel_args gives --batch 1 (serve/qfn_engine.py:4329); the REPORT's "Kept GEN uses" lists kl.py, maya_bench, speed.py and SAVE/RESTORE with reasons. |
-| 2. Configs without --batch get batch = parallel; check the Mac and P40 setup configs | done (a1e5c040e6; mechanism pre-existing at the base). parallel_args (serve/qfn_engine.py:4329, called by engine_args at 4228, reached from serve/server.py:12037) turns "parallel": N into --batch N and --batch 1 when absent; the REPORT checks the Mac (parallel 2) and P40 2x512K (parallel 2) configs, which matches saguaro.py:13261-13271 and families/qwen4.py:699-708. Note: the plan points at "serve/server.py engine_args"; the conversion lives in serve/qfn_engine.py's parallel_args (serve/server.py's own engine_args at 3913 is the non-QFN path) - the behaviour the item requires is implemented and tested (serve/test_lone_in_main.py:311-322). |
-| 3. Tests: the engine-lines host tests for the admission path; the server test that every request is a BGEN; run only those; REPORT with "Rules checked" (LIFE-I2, SCHED-1, SCHED-2) and the kept-GEN list | done (a1e5c040e6, 18e4b1c78b). batch_read_test (slot_read_serial) + serve/test_lone_in_main.py EveryRequestIsABgen (server side + the host-compiled engine refusal) - both run and passing here. The REPORT carries "Rules checked" (LIFE-I2, SCHED-1, SCHED-2, plus D-001/CTX-1) and the kept-GEN list. |
-| 3 (speed): CB3 G3 lone chat at batch 1 vs 1.3.10 solo (SCHED-2), G1 greedy-identical | owed to the manager - a GPU card run the plan itself schedules for "Card batch 2 on int-p3d ... before this merges into int-p3e" (plan header: "CPU only"); this branch is CPU-only and the REPORT lists it under "Card checks owed" with exact commands (REPORT items 1-2). Not something the coder could run here. |
+| # | Plan item | Status |
+|---|-----------|--------|
+| 1 | Survey the alone-slot batch decode vs the deleted solo path (draft window size, spec settings, GPU-reach wait, CPU-lane experts, graph capture, per-window syncs), each difference with file:line and expected cost | done (c11256c07) - REPORT "Step 1" + scratch/slot14/survey.md; all six named axes covered with file:line, spot-checked against the tree by me; the base's generate.cpp extracted (scratch/slot14/base_generate.cpp) as the plan's git-show instruction asks |
+| 2 | Fix the pure scheduling/overhead differences, each in its own commit, no switch, one shared decode step | done (7f3d24006) - the survey finds exactly one such difference (per-window empty copy-stream sync, axis 6a) and F1 fixes it behind no switch; the two axes left alone are justified in source (6b correctness-bearing verify.cpp:4993-4997; axis 7 required by the shared arena generate.cpp:20657-20664), both confirmed by me |
+| 3 | Write the card check for the manager: G3 (tools/gate/run.py --gate G3 --g3-baseline v1.3.10) on mangonel parallel-1 Qwen4, and mortar lone-chat decode before/after | done (c11256c07) - REPORT "Step 3" carries both checks with exact commands, hosts, bars and what to read; the plan header is "CPU only (no card here)", so writing the check is the item - running it is the manager's, as listed in the REPORT's "Card / GPU owed to the manager" |
+| V | Verify: CPU ctest | done (c11256c07) - engines/qfn CPU ctest 86/86 (I re-ran: 86/86); the top-level CPU ctest was skipped with its reason disclosed - accepted: the diff touches only engines/qfn/src/core/verify.cpp, which no CPU build compiles, so no CPU suite gates it |
+| V | Verify: serve suite | done (c11256c07) - 2421 tests; the coder's 2 startup timeouts were build-concurrency (disclosed, isolation re-run OK); my clean full re-run: Ran 2421, OK (skipped=24), rc 0 |
+| V | Verify: CUDA sm_75 build | done (c11256c07) - 222 files rc 0; I re-ran the build (rc 0) and forced a verify.cpp recompile: only the pre-existing verify.cpp:4166 warning, no new one |
+| V | Verify: HIP syntax build | not runnable in this worktree - needs ROCm's clang, absent here (the report discloses this and owes it to a ROCm box); the plan's own header ("CPU only (no card here)") places hardware-gated work with the manager, and the runnable HIP gate check_hip_compat.py was run (rc 0, re-run by me); the change uses only names already mapped and already used by run()/done() |
 
-No numbered plan item is absent, and none is marked "done" by the coder while skipped: the only work left is the
-card batch the plan places after this branch. The two engines/qfn ctest failures are unrelated to the diff (above).
-No test over surviving behaviour was weakened; the removed tests covered only the deleted solo/BADM paths.
+Every numbered plan item (1, 2, 3) is done in a commit; no numbered item is absent or pushed to later by
+the coder, so no FIX-FIRST trigger. The one verification line the coder could not run (HIP syntax build)
+is environment-gated exactly like the plan's own card checks, is disclosed in the REPORT with the reason
+and the owed box, and has a runnable substitute gate (check_hip_compat.py, rc 0) plus the compile-gate
+evidence above - recorded here for the manager, not held against the coder.
 
-## For the manager
-
-- Run the card batch (REPORT "Card checks owed" 1-5) before merging into int-p3e: the G3/G1 speed and
-  greedy-identical checks, Paul's P40 serial-read load line, the Mac load-line and low-memory checks, and one kl.py
-  G2 run confirming main_vram_fit still backs the GEN 1 reads.
-- Decide F1 (cvec=0 on a control-vector-loaded engine: refuse the BGEN as logit_bias is, or keep the start-up
-  warning) and whether F2's takeover dead-code unit must land before the merge.
+Rules checked: SCHED-2 (the plan's rule - verified: F1 keeps one shared decode step, the gate is by
+condition (copy_used_) not by a second path; no solo path reintroduced); LIFE-I2 / SCHED-1 / D-001 / CTX-1
+untouched (the diff is one sync gate in the batch pump - no admission, no memory-refusal change).
+plans/arch-next/SPEC-saguaro.md is absent from this worktree (confirmed); the ids are as the PLAN and the
+REPORT name them. tools/review_lint.py: run on this file, OK.
