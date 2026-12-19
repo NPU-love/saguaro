@@ -58,14 +58,18 @@ llama.cpp 3ea58b12's own seams:
 - the stores: key row 132 B and K/V 528 B at head_dim 256; 9 layers = 4752 + 1188 B per token = 6.23 GB at
   1,048,576 tokens; the quantize/dequantize round trips inside the family's bars.
 
-## Results - step 2, nemochonk_dsa_device_test: 29 checks, 0 failed
+## Results - step 2, nemochonk_dsa_device_test: 31 checks, 0 failed
 
 The kernels are compiled as C++ against tests/device/cuda_runtime.h (a stub, not an emulation) and run one thread
 at a time - blockDim 1, which is exactly when a block's __shared__ array is a local one - against the same CPU
 core: the norms bit-exact; both score paths bit-exact with the causal end at -inf; the pick's threshold, ascending
-order, margin and dense path against select_picks at n = 2047..262144, plus the ties at the cut and an all-tied
-row. The all-tied row is what the run found: with every position tied the kernel's "largest value below the cut"
-had nothing to report and produced a NaN margin where the CPU core gives 0; it now falls back to the cut itself.
+order, margin and dense path against select_picks at n = 2047..262144, plus the ties at the cut, an all-tied row
+and a row whose ties reach past the cut ({5,5,5,3} at topk 2). Two margin defects the checks found, both fixed:
+with every position tied the kernel's "largest value below the cut" had nothing to report and produced a NaN
+margin where the CPU core gives 0, so it falls back to the cut itself; and when the ties at the cut reach past
+the k-th position the kernel subtracted the largest value strictly below the cut, over-reporting the margin where
+the CPU core's (k+1)-th-largest definition gives 0 (the review's F1) - the kernel now returns the (k+1)-th
+largest: the cut itself when the ties reach past it, else the largest below it.
 
 The LANGUAGE property that makes that one target compile dsa.cu as C++ is scoped to tests/device - checked at
 configure time, CXX in that scope and NOTFOUND in the parent - so the family's GPU build still hands dsa.cu to

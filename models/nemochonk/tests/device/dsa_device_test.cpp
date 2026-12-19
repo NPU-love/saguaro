@@ -158,6 +158,19 @@ static void picks() {
         for (int i = 0; i < 4 && ok; ++i) ok = dense[i] == i;
         CHECK(ok, "the dense path is not every position");
     }
+    // more ties at the cut than the k-th position (the review's F1): the (k+1)-th largest IS the cut, so the
+    // margin is 0, not the gap to the largest value strictly below it
+    {
+        const std::vector<float> score = {5.0f, 5.0f, 5.0f, 3.0f};
+        std::vector<int> want(2, -1), got(2, -1);
+        std::vector<float> scratch(score.size()), mw(1, 0.0f), mg(1, 0.0f);
+        select_picks(score.data(), (int) score.size(), 2, want.data(), mw.data(), scratch.data());
+        one_thread(0, 1);
+        topk_kernel(score.data(), (long long) score.size(), (int) score.size() - 1, 1, 2, got.data(), mg.data());
+        CHECK(std::vector<int>(got.begin(), got.end()) == want, "the ties past the cut: {%d,%d}, expected {%d,%d}",
+              got[0], got[1], want[0], want[1]);
+        CHECK(mg[0] == mw[0], "the margin is %.9g, the CPU core's is %.9g", mg[0], mw[0]);
+    }
 }
 
 int main() {

@@ -176,8 +176,7 @@ __global__ void topk_kernel(const float* score, long long stride, int n0, int T,
     cnt_gt[threadIdx.x] = gt;
     cnt_eq[threadIdx.x] = eq;
     // the largest value below the cut, or 0 where this thread has none - no ordinary float's ordered key is 0,
-    // so 0 marks "none" and the margin below falls back to the cut itself, which is what the CPU core gives
-    // when every position ties (a row of all-zero scores, say)
+    // so 0 marks "none"
     __shared__ std::uint32_t below_s[kTopkBlock];
     below_s[threadIdx.x] = nb ? below : 0u;
     __syncthreads();
@@ -193,13 +192,15 @@ __global__ void topk_kernel(const float* score, long long stride, int n0, int T,
             b += cnt_eq[i];
             s += cnt_gt[i] + take;
         }
-    }
-    __syncthreads();
-    if (threadIdx.x == 0) {
+        // the margin is the k-th minus the (k+1)-th largest, the CPU core's own definition: when the ties at
+        // the cut reach past the k-th position (a + b > k) the (k+1)-th largest IS the cut, so the margin is
+        // 0; else it is the cut minus the largest value strictly below it.  below_s is visible here (the sync
+        // above); 0 marks "no value below", and the fallback to the cut itself is what the all-tied row gives
         std::uint32_t mx = 0;
         for (int i = 0; i < (int) blockDim.x; ++i) mx = below_s[i] > mx ? below_s[i] : mx;
-        margin[t] = un_ord_key(thr) - un_ord_key(mx ? mx : thr);
+        margin[t] = a + b > k ? 0.0f : un_ord_key(thr) - un_ord_key(mx ? mx : thr);
     }
+    __syncthreads();
     const int budget = clamp_i(eq, 0, remaining - base_eq[threadIdx.x]);
     int slot = base_sel[threadIdx.x], taken = 0;
     for (int i = lo; i < hi; ++i) {
