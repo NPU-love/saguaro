@@ -11913,7 +11913,7 @@ def keep_no_peer(old: dict, cfg: dict) -> None:
     settings block's key, or the old top-level key that keeps working."""
     settings = old.get("settings")
     if isinstance(settings, dict) and settings.get("no_peer") is not None:
-        cfg.setdefault("settings", {})["no_peer"] = True
+        cfg.setdefault("settings", {})["no_peer"] = bool(settings["no_peer"])
     elif old.get("no_peer"):
         cfg["no_peer"] = True     # (the forced layer split survives the setup again: the user said no peer tier)
 
