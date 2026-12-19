@@ -768,6 +768,18 @@ if(MAYA_BUILD_TESTS)
   # (src/ik2/metal/gguf_ik2.hpp + tests/gguf_synth.hpp; no GPU)
   add_executable(ik2_gguf_ik2_test tests/ik2_gguf_ik2_test.cpp)
   add_test(NAME ik2_gguf_ik2_test COMMAND ik2_gguf_ik2_test)
+  # p8-metal-gguf-readers step 2a: the IK2 parity proof - the Metal engine's OWN GGUF reader (gguf_ik2.hpp,
+  # header-only plain C++, frozen at tests/ref/ in step 2c) against the shared GgufSource over the SAME tiny
+  # synthetic GGUF: the same tensors (names, shapes, types, data-relative offsets, byte counts, payload bytes)
+  # and the same metadata - every kind gguf_ik2's rd_val reads (value types 0..9: the small ints, u32, f32,
+  # bool, string, and arrays of both), which is the superset GgufSource adds (u64 / i64 / f64) disclosed in the
+  # REPORT.  gguf_ik2 maps with mmap (POSIX), so NOT WIN32.  No GPU, no Metal, no model files.
+  if(NOT WIN32)
+    add_executable(ik2_gguf_parity_test tests/ik2_gguf_parity_test.cpp)
+    target_link_libraries(ik2_gguf_parity_test PRIVATE saguaro_artifact maya_warnings m)
+    add_test(NAME ik2_gguf_parity_test COMMAND ik2_gguf_parity_test)
+    set_tests_properties(ik2_gguf_parity_test PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  endif()
   # the Metal engine's host end to end on the CPU ops: a synthetic inkling2_loop GGUF - sliding and full layers,
   # the looped core, NVFP4 and Q8_0 experts - loaded, prompted and decoded (src/ik2/metal/ik2_metal_engine.hpp; no GPU)
   add_executable(ik2_metal_engine_test tests/ik2_metal_engine_test.cpp)
