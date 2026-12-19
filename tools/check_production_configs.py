@@ -21,6 +21,15 @@ this check has nothing to say about them.
     python3 tools/check_production_configs.py --install DIR         # an install's configs (config_names' list:
                                                                      #   saguaro-*/maya-*.json, sidecars out)
     python3 tools/check_production_configs.py --tuning DIR          # another tuning table's folder
+    python3 tools/check_production_configs.py --install DIR --after-update [--work DIR]
+                                                                     # what the configs WILL be: copies migrated
+
+--after-update (the release gate's prod-configs step on a prerelease, where production still runs the older
+release): the configs are COPIED to a work folder on disk (tools/qwen4/gate_work.py's default_work under this
+tree's var/gate-work/, or --work), the candidate's own live-config migration (migrate_live_config.migrate -
+what the stock --update runs per config, saguaro.py's do_update) runs over the copies, and the check runs on
+the migrated copies: a key the migration removes is a NOTE, one that survives it FAILS.  The production files
+are only read.
 
 Exit 0 when every config is clean (a missing install folder or one without configs is clean too - nothing
 to check, the build-log step's own rule, said), 1 on any FAIL, 2 on a config or table that cannot be read.
@@ -66,6 +75,49 @@ def check_config(cfg: dict, defaults: dict) -> tuple:
     return fails, notes
 
 
+def check_after_update(paths: list, defaults: dict, work: Path, migrate=None) -> tuple:
+    """The configs as the stock --update leaves them: each copied into `work` (the original only read), the
+    candidate's migration run over the copy, the migrated copy written beside it and checked.  Returns (rc,
+    n_fails, n_notes) after printing a NOTE per key the migration removes and the check's lines on the copy."""
+    migrate = MC.migrate if migrate is None else migrate
+    work.mkdir(parents=True, exist_ok=True)
+    rc, n_fails, n_notes = 0, 0, 0
+    for i, path in enumerate(paths):
+        copy_path = work / f"{i:02d}-{path.name}"
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+            copy_path.write_text(text, encoding="utf-8")
+            cfg = json.loads(text)
+        except (OSError, ValueError) as e:
+            print(f"{path}: cannot read: {e}", file=sys.stderr)
+            rc = 2
+            continue
+        try:
+            migrated, changes = migrate(cfg, defaults)
+        except ValueError as e:
+            print(f"FAIL {path.name}: the migration cannot run on it: {e}")
+            n_fails += 1
+            continue
+        copy_path.with_name(copy_path.stem + ".migrated.json").write_text(json.dumps(migrated, indent=1),
+                                                                         encoding="utf-8")
+        for c in changes:
+            if c.action in ("drop", "move"):
+                n_notes += 1
+                print(f"NOTE {path.name}: {c.key}={c.value} - the stock --update's migration removes it "
+                      f"({c.reason})")
+        fails, notes = check_config(migrated, defaults)
+        n_fails += len(fails)
+        n_notes += len(notes)
+        for key, value, reason in fails:
+            print(f"FAIL {path.name}: {key}={value} - {reason}; it survives the stock --update's migration "
+                  f"(take the key out)")
+        for key, value, reason in notes:
+            print(f"NOTE {path.name}: {key}={value} - {reason}; kept by the migration: the operator's call")
+        if not fails:
+            print(f"OK {path.name}: after the update's migration no override the tuning table already gives")
+    return (1 if n_fails else rc), n_fails, n_notes
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--install", default=None, metavar="DIR",
@@ -73,6 +125,11 @@ def main(argv=None) -> int:
                          "the sidecars and old copies out); a missing folder or none in it is clean")
     ap.add_argument("--tuning", default=None, metavar="DIR",
                     help=f"the tuning table's folder (default {MC.TUNING_DIR.relative_to(ROOT)}/)")
+    ap.add_argument("--after-update", action="store_true",
+                    help="check the configs as the stock --update's migration will leave them (copies in a "
+                         "work folder; the originals only read)")
+    ap.add_argument("--work", default=None, metavar="DIR",
+                    help="--after-update's work folder (default: var/gate-work/prod-configs-* in this tree)")
     ap.add_argument("configs", nargs="*", help="model config JSON files to check")
     a = ap.parse_args(argv)
     paths = [Path(c) for c in a.configs]
@@ -94,6 +151,17 @@ def main(argv=None) -> int:
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
+    if a.after_update:
+        if a.work:
+            work = Path(a.work)
+        else:
+            sys.path.insert(0, str(ROOT / "tools" / "qwen4"))
+            import gate_work
+            work = gate_work.default_work(ROOT, "prod-configs-")
+        print(f"# the configs copied to {work}, migrated there as the stock --update would")
+        rc, n_fails, n_notes = check_after_update(paths, defaults, work)
+        print(f"# {len(paths)} config(s) checked after the update's migration: {n_fails} FAIL, {n_notes} NOTE")
+        return rc
     rc, n_fails, n_notes = 0, 0, 0
     for path in paths:
         try:

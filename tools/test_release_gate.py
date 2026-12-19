@@ -508,6 +508,7 @@ class ProdConfigsStep(unittest.TestCase):
         s = steps()["prod-configs"]
         self.assertIn("tools/check_production_configs.py", s)
         self.assertIn(f"--install {RG.PRODUCTION}", s)
+        self.assertIn("--after-update", s)                 # (the copies, migrated as the update will)
         self.assertIn(".venv/bin/python", s)               # (the install's own venv python, the house idiom)
         self.assertIn(f"BETA={BETA}", s)
 

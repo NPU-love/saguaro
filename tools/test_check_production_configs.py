@@ -152,5 +152,76 @@ class TheFixtures(unittest.TestCase):
                 self.assertIn("OK", out)
 
 
+class AfterTheUpdate(unittest.TestCase):
+    """--after-update (q1-fix-140b4-pair): on a prerelease production runs the older release, so the gate checks
+    what production WILL look like - copies in a work folder, the candidate's own migration over them; a key the
+    migration removes is a NOTE, one that survives it FAILS, and the production install is only read."""
+
+    def setUp(self):
+        shutil.rmtree(SCRATCH, ignore_errors=True)
+        (SCRATCH / "prod").mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(SCRATCH, ignore_errors=True)
+
+    def _prod(self, name, env):
+        path = cfg_file(SCRATCH / "prod", name, env)
+        return path, path.read_bytes()
+
+    def test_a_key_the_migration_removes_passes_with_a_note(self):
+        # (mangonel's beta.4 FAIL: v1.3.11's Qwen4 config with SAGUARO_MMQ_DIRECT=1, the sm_75 row's value)
+        path, before = self._prod("saguaro-qwen4-35b-a3b-ud-q4_k_xl.json",
+                                  {"SAGUARO_MMQ_DIRECT": "1", "SAGUARO_NO_LARGEPAGES": "1"})
+        work = SCRATCH / "work"
+        rc, out = run_main(["--install", str(SCRATCH / "prod"), "--after-update", "--work", str(work)])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE saguaro-qwen4-35b-a3b-ud-q4_k_xl.json: SAGUARO_MMQ_DIRECT=1 - the stock --update's "
+                      "migration removes it", out)
+        self.assertNotIn("FAIL", out.replace("0 FAIL", ""))
+        self.assertEqual(path.read_bytes(), before)                     # (production only read)
+        self.assertEqual(sorted(p.name for p in (SCRATCH / "prod").iterdir()), [path.name])
+        migrated = json.loads((work / f"00-{path.name}").with_name(f"00-{path.stem}.migrated.json")
+                              .read_text(encoding="utf-8"))
+        self.assertNotIn("SAGUARO_MMQ_DIRECT", migrated["env"])
+        self.assertEqual(migrated["env"]["SAGUARO_NO_LARGEPAGES"], "1")   # (an unknown key is kept)
+
+    def test_a_key_the_migration_does_not_handle_fails(self):
+        path, before = self._prod("saguaro-qwen3.8-flash-next-iq3_s.json", {"SAGUARO_DENSE_F32": "1"})
+        defaults = CPC.MC.tuning_defaults()
+        self.assertIn("SAGUARO_DENSE_F32", defaults)          # (the sm_61 row Paul's beta.4 FAIL named)
+
+        def misses_it(cfg, d):                                # (a migration that leaves the key: it survives)
+            new, changes = CPC.MC.migrate(cfg, {k: v for k, v in d.items() if k != "SAGUARO_DENSE_F32"})
+            return new, changes
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc, n_fails, _ = CPC.check_after_update([path], defaults, SCRATCH / "work", migrate=misses_it)
+        self.assertEqual(rc, 1, out.getvalue())
+        self.assertEqual(n_fails, 1)
+        self.assertIn("FAIL saguaro-qwen3.8-flash-next-iq3_s.json: SAGUARO_DENSE_F32=1", out.getvalue())
+        self.assertIn("survives the stock --update's migration", out.getvalue())
+        self.assertEqual(path.read_bytes(), before)
+        # ... and the real migration removes it: a NOTE, rc 0
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc, n_fails, _ = CPC.check_after_update([path], defaults, SCRATCH / "work2")
+        self.assertEqual((rc, n_fails), (0, 0), out.getvalue())
+        self.assertIn("NOTE saguaro-qwen3.8-flash-next-iq3_s.json: SAGUARO_DENSE_F32=1", out.getvalue())
+
+    def test_the_default_work_folder_is_on_disk_under_the_tree(self):
+        self._prod("saguaro-x.json", {"SAGUARO_MMQ_DIRECT": "1"})
+        rc, out = run_main(["--install", str(SCRATCH / "prod"), "--after-update"])
+        self.assertEqual(rc, 0, out)
+        line = next(l for l in out.splitlines() if l.startswith("# the configs copied to "))
+        work = Path(line[len("# the configs copied to "):].split(", migrated")[0])
+        try:
+            self.assertEqual(work.parent, ROOT / "var" / "gate-work")
+            self.assertTrue(work.name.startswith("prod-configs-"))
+            self.assertFalse(str(work).startswith("/tmp/"))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

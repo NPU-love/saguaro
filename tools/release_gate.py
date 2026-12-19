@@ -619,11 +619,13 @@ def _step_prod_configs(beta: str) -> str:
     (the gate's production access that reads, like the in-flight /metrics wait and Paul's config's port),
     run from the beta install's own tree so the tuning/*.toml checked against is the candidate's.  A FAIL
     means a production config still carries an override the tuning table already gives: the stock --update
-    on production migrates them (1.4 P6 item 10), or the keys come out by hand.  The win host has no
-    production install and no step here."""
+    on production migrates them (1.4 P6 item 10), or the keys come out by hand.  --after-update: the check
+    runs on COPIES (the beta tree's var/gate-work/) migrated by the candidate's own live-config migration -
+    on a prerelease production still runs the older release, so a key the update removes is a NOTE and only
+    one surviving the migration FAILS.  The win host has no production install and no step here."""
     return f"""BETA={beta}
 cd "$BETA" || exit 1
-.venv/bin/python tools/check_production_configs.py --install {PRODUCTION}
+.venv/bin/python tools/check_production_configs.py --install {PRODUCTION} --after-update
 """
 
 
