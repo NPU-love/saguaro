@@ -702,12 +702,16 @@ inline std::string to_string(const PlanResult& r) {
     s << "saguaro mem plan (the pure planner; nothing is refused - this is the report)\n";
     s << "  guarantee            " << num(r.g) << " conversations x " << num(r.max_context) << " context"
       << (r.parallel != r.g ? "  (parallel " + num(r.parallel) + ")" : "") << "\n";
+    // planner-metal-lines item 2: the memory word comes from the backend - the unified (Apple) table says
+    // "unified memory", the card tables keep "VRAM" byte for byte (the same r.unified the pool line below
+    // branches on; the JSON's keys are the machine-readable form's and stay)
     s << "  K/V pool             " << gib(r.kv_total) << " reserved at load"
       << "  (" << num(r.kv_slots) << " slots x " << num(r.kv_cells) << " cells"
-      << "; pinned host: " << gib(r.kv_pinned) << ", VRAM window " << gib(r.kv_window) << ")\n";
+      << "; pinned host: " << gib(r.kv_pinned) << ", " << (r.unified ? "unified memory window " : "VRAM window ")
+      << gib(r.kv_window) << ")\n";
     s << "  weights must-stay    " << gib(r.weights_must) << "\n";
-    s << "  experts              " << gib(r.expert_bytes) << "  ->  VRAM " << gib(r.expert_vram) << " / pinned RAM "
-      << gib(r.expert_ram) << " / SSD " << gib(r.expert_ssd) << "\n";
+    s << "  experts              " << gib(r.expert_bytes) << "  ->  " << (r.unified ? "unified memory " : "VRAM ")
+      << gib(r.expert_vram) << " / pinned RAM " << gib(r.expert_ram) << " / SSD " << gib(r.expert_ssd) << "\n";
     s << "  overheads            " << gib(r.overheads) << "  (named constants until item 2 measures them)\n";
     if (r.vision_loan) s << "  vision loan          " << gib(r.vision_loan) << "  (D-031)\n";
     if (r.unified) {

@@ -597,6 +597,11 @@ int main() {
                 "OVER-ALLOCATED: guaranteed 2 x 473447, configured 2 x 524288, short 2.22 GiB unified pool";
             CHECK(over_allocated_line(r) == line);
             CHECK(to_string(r).find(line) != std::string::npos);   // the table carries the line too
+            // planner-metal-lines item 2: the unified table says "unified memory" - the Mac's report never
+            // carries the word VRAM (the K/V pool line and the experts line take the word from r.unified)
+            CHECK(to_string(r).find("unified memory window") != std::string::npos);
+            CHECK(to_string(r).find("->  unified memory ") != std::string::npos);
+            CHECK(to_string(r).find("VRAM") == std::string::npos);
             const std::string j = to_json(r);
             CHECK(j.find("\"overallocated\":true") != std::string::npos);
             CHECK(j.find("\"pin_failed\"") == std::string::npos);
@@ -641,6 +646,10 @@ int main() {
             CHECK(j.find("\"short_by\"") == std::string::npos);
             CHECK(to_string(r).find("OVER-ALLOCATED") == std::string::npos);
             CHECK(to_string(r).find("PIN FAILED") == std::string::npos);
+            // planner-metal-lines item 2: the card table keeps "VRAM", byte for byte (the JSON's keys with it)
+            CHECK(to_string(r).find("VRAM window") != std::string::npos);
+            CHECK(to_string(r).find("->  VRAM ") != std::string::npos);
+            CHECK(j.find("\"vram_bytes\"") != std::string::npos);
         }
         // A failed dedicated pin (the half p3-memory-modes sets; the report shape is ready for it): the plan
         // stays valid, the line says the load runs shared, and the JSON carries pin_failed and not

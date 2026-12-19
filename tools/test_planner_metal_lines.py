@@ -126,6 +126,18 @@ class PlannerMetalLinesPins(unittest.TestCase):
                 self.assertNotIn("CUDA0", ln)
                 self.assertNotIn("of VRAM", ln)
 
+    def test_the_plan_tables_memory_word_comes_from_the_backend(self):
+        """pin: the plan table (the report the load prints on every backend) takes the memory word from the
+        plan's own unified flag - the Apple table says "unified memory", the card tables keep "VRAM" byte for
+        byte; the JSON's keys are the machine-readable form's (P3's --update reads them) and stay."""
+        self.assertIn('(r.unified ? "unified memory window " : "VRAM window ")', self.planner)
+        self.assertIn('(r.unified ? "unified memory " : "VRAM ")', self.planner)
+        self.assertIn('\\"vram_bytes\\"', self.planner)   # (to_json keeps its key)
+        # and the CPU test carries both arms
+        self.assertIn('CHECK(to_string(r).find("unified memory window") != std::string::npos);', self.cpp_test)
+        self.assertIn('CHECK(to_string(r).find("VRAM") == std::string::npos);', self.cpp_test)
+        self.assertIn('CHECK(to_string(r).find("VRAM window") != std::string::npos);', self.cpp_test)
+
 
 if __name__ == "__main__":
     unittest.main()
