@@ -476,12 +476,16 @@ private:
     // fits lambda (W:3368-3370).
     void beat_mac(const MacUseFigures& f, const std::chrono::steady_clock::time_point& now) {
         if (!f.valid) return;   // unknown is neither pressure nor clear: the state stands
-        const double since_ms = std::chrono::duration<double, std::milli>(now - mac_t_).count();
         if (f.level == 0 && mac_was_ != 0) {
             mac_was_ = 0;
             mac_t_ = now;   // back to normal: the regrow's wait starts now
         }
         if (f.level > 0 && mac_was_ == 0 && f.pct >= 0) mac_floor_ = f.pct;
+        // since_ms AFTER the return-to-normal reset (window.cpp:3357-3359's order): on the transition
+        // beat the hold measures from the RETURN, not from the last give - a warn lasting over the
+        // hold with counted-suppressed beats (mac_t_ frozen at the give, the give's share having
+        // risen) must not post the CLEAR on its first normal sample (REVIEW-RESULT F1).
+        const double since_ms = std::chrono::duration<double, std::milli>(now - mac_t_).count();
         const MacPressureStep st = mac_pressure_step(f.level, mac_was_, since_ms, f.pool_used, mac_given_,
                                                       static_cast<double>(f.phys), f.pct, mac_pct_, mac_floor_,
                                                       cfg_.mac);

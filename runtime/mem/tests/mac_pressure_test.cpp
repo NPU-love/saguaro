@@ -326,6 +326,53 @@ int main() {
         check(posted.empty(), "after the CLEAR the calm posts nothing more");
     }
 
+    // ---- REVIEW F1's case: a counted-suppressed warn lasting over the hold, then the return to normal --------
+    {
+        ScriptedMac script;
+        script.next = sample(0, 40, 14 * G);
+        std::vector<Posted> posted;
+        PressureMonitor::Samplers samplers;
+        samplers.mac = [&script] { return script(); };
+        PressureMonitor monitor(mac_cfg(), samplers, [&](const PressureRequest& r) {
+            posted.push_back({r.where, r.dev, r.want});
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+
+        // the warn at 18%: the 1.5 GB give - mac_t_ starts at this give
+        script.next = sample(1, 18, 14 * G);
+        monitor.beat_at(at(t0, 1000));
+        check(posted.size() == 1 && posted[0].where == Where::unified && posted[0].want == 1500000000ull,
+              "the warn gives 1.5 GB");
+
+        // the give took (the share rose to 23%): the further warn beats are counted-suppressed and
+        // mac_t_ stays frozen at the give - 12 s of them, over the 10 s hold (the common path: a
+        // give that works, REVIEW-RESULT F1's trigger)
+        script.next = sample(1, 23, 14 * G);
+        monitor.beat_at(at(t0, 4000));
+        monitor.beat_at(at(t0, 7000));
+        monitor.beat_at(at(t0, 10000));
+        check(posted.size() == 1, "the counted-suppressed warn posts nothing more");
+
+        // the FIRST normal sample, 12 s after the last give but 0 s after the return: the hold
+        // measures from the return (window.cpp:3357's order) - nothing posts
+        script.next = sample(0, 26, 14 * G);
+        monitor.beat_at(at(t0, 13000));
+        check(posted.size() == 1,
+              "the first normal sample after a >10 s warn posts nothing (the hold is not skipped)");
+        check(monitor.mac_pressed(), "still pressed until the regrow");
+
+        // inside the hold: still nothing
+        monitor.beat_at(at(t0, 18000));
+        check(posted.size() == 1, "normal for under hold_ms: the regrow does not look yet");
+
+        // 11 s of normal after the return - over the hold, the share a step above the 18% floor:
+        // the CLEAR comes now, and only now
+        monitor.beat_at(at(t0, 13000 + 11000));
+        check(posted.size() == 2 && posted[1].where == Where::unified && posted[1].want == 0,
+              "the CLEAR comes only hold_ms of normal after the return to normal");
+        check(!monitor.mac_pressed(), "the press is over");
+    }
+
     // ---- nothing in dedicated mode (MEM-11: the Mac slot posts nothing whatever the sampler says) -----------
     {
         ScriptedMac script;
