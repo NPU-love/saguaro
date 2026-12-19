@@ -221,6 +221,19 @@ def q8_0_encode(x: np.ndarray) -> bytes:
     return out.tobytes()
 
 
+def q8_0_act(x: np.ndarray) -> np.ndarray:
+    """quantize_row_q8_0 as ggml-cpu runs it on activations (x86 AVX / ARM NEON: id = 127/amax, ties to even),
+    then dequantized; differs from q8_0_encode (the _ref quantizer, ties away) on exact .5 ties."""
+    x = np.asarray(x, dtype=np.float32)
+    b = x.reshape(-1, 32)
+    amax = np.abs(b).max(axis=1)
+    dh = (amax / np.float32(127)).astype(np.float16).astype(np.float32)
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        q = np.rint(b * (np.float32(127) / amax)[:, None])
+    q = np.where(dh[:, None] != 0, q, 0)            # an fp16 scale of 0 zeroes the block whatever the codes
+    return (q * dh[:, None]).astype(np.float32).reshape(x.shape)
+
+
 def q8_0_decode(raw: bytes, n: int) -> np.ndarray:
     b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 34)
     d = b[:, :2].copy().view(np.float16).astype(np.float32)

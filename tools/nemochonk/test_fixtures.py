@@ -43,6 +43,14 @@ class Encodings(unittest.TestCase):
         self.assertAlmostEqual(float(y[0]), -127 * float(np.float16(d)), places=6)
         self.assertLess(float(np.abs(y - x).max()), float(d))
 
+    def test_q8_0_activation_rounding_is_ggml_cpu(self):
+        x = np.zeros(64, np.float32)
+        x[:4] = [127.0, 14.5, -14.5, 15.5]                  # amax 127: x * 127 / amax = x, ties go to even
+        x[32:34] = [1e-38, 5e-39]                           # an fp16 scale of 0 zeroes the block (no inf / NaN)
+        y = gguf.q8_0_act(x)
+        self.assertEqual(list(y[:4]), [127.0, 14.0, -14.0, 16.0])
+        self.assertFalse(np.any(y[32:]))
+
 
 class Writer(unittest.TestCase):
     def test_metadata_and_tensors_round_trip(self):

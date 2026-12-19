@@ -1,7 +1,7 @@
 """NemoChonk forward pass in numpy: our own transcription of llama.cpp 3ea58b12's graph (src/models/nemochonk.cpp,
 llama-graph.cpp build_ffn / build_moe_ffn / build_top_k_mask, delta-net-base.cpp, ggml-cpu ops gated_delta_net and
 lightning_indexer), kept to the same numerics: every matmul rounds its activations the way ggml's CPU vec_dot type
-for the weight does (BF16 -> bf16, MXFP4 / Q8_0 -> q8_0 blocks, F32 -> none).
+for the weight does (BF16 -> bf16, MXFP4 / Q8_0 -> q8_0 blocks as ggml-cpu's SIMD quantizer rounds them, F32 -> none).
 
 Every intermediate a kernel job needs is returned by name (see NAMES in goldens.py); llama.cpp's own dumps check
 the seams it names (attn_norm, l_out, indexer scores / top-k, MoE picks, logits).
@@ -59,25 +59,39 @@ def round_act(x: np.ndarray, wtype: str) -> np.ndarray:
         return x
     if wtype == "BF16":
         return gguf.bf16_round(x)
-    if wtype == "F16":
-        return x.astype(np.float16).astype(np.float32)
+    if wtype == "F16":          # this ggml's F16 vec_dot_type is F32: the activations stay f32
+        return x
     if wtype in ("MXFP4", "Q8_0") or wtype.startswith(("Q", "IQ")):
-        sh = x.shape
-        return gguf.q8_0_decode(gguf.q8_0_encode(x.reshape(-1)), x.size).reshape(sh)
+        return gguf.q8_0_act(x)
     raise ValueError(wtype)
 
 
+F32 = np.float32
+
+
 def rms_norm(x, w, eps):
-    x = np.asarray(x, dtype=np.float64)
-    y = x / np.sqrt(np.mean(x * x, axis=-1, keepdims=True) + eps)
-    return (y * w if w is not None else y).astype(np.float32)
+    """ggml_rms_norm (+ ggml_mul) in ggml-cpu's order: double sum of f32 squares, f32 mean and scale,
+    f32 (x * scale) * w; a 1-ulp change here flips the q8_0 ties of the next matmul."""
+    x = np.asarray(x, dtype=F32)
+    mean = ((x * x).astype(np.float64).sum(-1, keepdims=True) / x.shape[-1]).astype(F32)
+    y = x * (F32(1.0) / np.sqrt(mean + F32(eps)))
+    return y * np.asarray(w, dtype=F32) if w is not None else y
 
 
 def layer_norm(x, w, b, eps):
-    x = np.asarray(x, dtype=np.float64)
-    m = x.mean(axis=-1, keepdims=True)
-    y = (x - m) / np.sqrt(((x - m) ** 2).mean(axis=-1, keepdims=True) + eps)
-    return (y * w + b).astype(np.float32)
+    """ggml_norm + mul + add: f32 mean of a double sum, variance from the SSE 4-lane groups summed in double."""
+    x = np.asarray(x, dtype=F32)
+    n = x.shape[-1]
+    mean = (x.astype(np.float64).sum(-1, keepdims=True).astype(F32) / F32(n)).astype(F32)
+    y = x - mean
+    sq = y * y
+    n4 = n & ~3
+    g = sq[..., :n4].reshape(sq.shape[:-1] + (n4 // 4, 4))
+    lanes = (g[..., 0] + g[..., 2]) + (g[..., 1] + g[..., 3])
+    var = ((lanes.astype(np.float64).sum(-1, keepdims=True) +
+            sq[..., n4:].astype(np.float64).sum(-1, keepdims=True)) / n).astype(F32)
+    y = y * (F32(1.0) / np.sqrt(var + F32(eps)))
+    return y * np.asarray(w, dtype=F32) + np.asarray(b, dtype=F32)
 
 
 def sigmoid(x):
@@ -95,16 +109,40 @@ def softplus(x):
 
 
 def relu2_clamp(x, limit=16.0):
-    x = np.asarray(x, dtype=np.float64)
+    """build_relu_clamp + ggml_sqr, f32 ops in ggml's order: scale(tanh(scale(x, 1/limit)), limit), relu, sqr."""
+    x = np.asarray(x, dtype=F32)
     if limit > 0:
-        x = limit * np.tanh(x / limit)
-    return (np.maximum(x, 0.0) ** 2).astype(np.float32)
+        x = np.tanh(x * F32(1.0 / limit)) * F32(limit)
+    x = np.maximum(x, F32(0.0))
+    return x * x
 
 
 def topk_set(scores: np.ndarray, k: int) -> np.ndarray:
     """Indices of the k largest (ascending index order); -inf entries are never picked past the finite ones."""
     order = np.argsort(-scores, kind="stable")[:k]
     return np.sort(order)
+
+
+def route(logits, probs, bias, m) -> tuple:
+    """build_moe_ffn's selection: bias added in logit or score space, top-k (ids ascending)."""
+    sel = (logits if m["router_bias_space"] == "logit" else probs) + np.asarray(bias, F32)
+    return sel, np.stack([topk_set(r, m["num_experts_per_tok"]) for r in sel]).astype(np.int32)
+
+
+def route_weights(probs, ids, m) -> np.ndarray:
+    """The picked probs, ggml_sum_rows (double sum) clamped at 2^-14 and divided in f32, times the routed scale."""
+    w = np.take_along_axis(np.asarray(probs, F32), ids, 1)
+    if m["renorm_strategy"] == "NORMALIZED_SIGMOID":
+        w = w / np.maximum(w.astype(np.float64).sum(1, keepdims=True).astype(F32), F32(6.103515625e-5))
+    return w * F32(m["routed_scale"])
+
+
+def _own_picks(picks, own):
+    p = picks.copy()
+    for t, sel in own.items():
+        p[t, :] = -1
+        p[t, :len(sel)] = sel
+    return p
 
 
 class Model:
@@ -178,15 +216,13 @@ class Model:
             gg = np.clip(gg, dmin, 0.0)
         S = np.zeros((h, v, d), np.float64) if state is None else state.astype(np.float64).copy()
         core = np.zeros((Tn, h, v), np.float32)
-        for t in range(Tn):
-            for hh in range(h):
-                M = S[hh]
-                M *= np.exp(np.float64(gg[t, hh]))
-                for u in range(r):
-                    kk = k[t, u, hh].astype(np.float64)
-                    delta = (val[t, u, hh] - M @ kk) * beta[t, u, hh]
-                    M += np.outer(delta, kk)
-                core[t, hh] = (M @ q[t, hh]) / np.sqrt(d)
+        kf, vf, bf, qf = k.astype(np.float64), val.astype(np.float64), beta.astype(np.float64), q.astype(np.float64)
+        for t in range(Tn):                                  # all heads at once: S[h] (v, d)
+            S *= np.exp(gg[t].astype(np.float64))[:, None, None]
+            for u in range(r):
+                delta = (vf[t, u] - np.einsum("hvd,hd->hv", S, kf[t, u])) * bf[t, u][:, None]
+                S += delta[:, :, None] * kf[t, u][:, None, :]
+            core[t] = np.einsum("hvd,hd->hv", S, qf[t]) / np.sqrt(d)
         gate = silu(self.mm(pre + "attn_gate.weight", x)).reshape(Tn, h, v)
         normed = rms_norm(core * gate, None, self.p["norm_eps"]).reshape(Tn, h * v) * self.w(pre + "ssm_norm.weight")
         y = self.mm(pre + "attn_output.weight", normed)
@@ -196,7 +232,7 @@ class Model:
                     f"gdp_conv_state-{il}": padded[-(K - 1):], f"mixer_out-{il}": y})
         return y
 
-    def dsa(self, il, x, out, kv=None):
+    def dsa(self, il, x, out, kv=None, force=None):
         p, pre = self.p, f"blk.{il}."
         nh, hd = p["n_heads"], p["head_dim"]
         ih, idim, top = p["dsa"]["n_heads"], p["dsa"]["head_dim"], p["dsa"]["topk"]
@@ -221,6 +257,7 @@ class Model:
         picks = np.full((Tn, top), -1, np.int32)
         margin = np.full(Tn, np.inf, np.float32)
         allowed = np.zeros((Tn, nk), bool)
+        own = {}
         for t in range(Tn):
             nval = n0 + t + 1
             if nval <= top:
@@ -229,6 +266,9 @@ class Model:
                 srt = np.sort(score[t, :nval])[::-1]
                 margin[t] = srt[top - 1] - srt[top]
                 sel = topk_set(score[t, :nval], top)
+                if force is not None:                   # llama.cpp's picks, for seams past a near-tie
+                    own[t] = sel
+                    sel = np.sort(force[t][(force[t] >= 0) & (force[t] < nval)])
             picks[t, :len(sel)] = sel
             allowed[t, sel] = True
         att = np.einsum("thd,sd->ths", q.astype(np.float64), Kall.astype(np.float64)) / np.sqrt(hd)
@@ -239,6 +279,7 @@ class Model:
         y = self.mm(pre + "attn_output.weight", o)
         out.update({f"dsa_q-{il}": q, f"dsa_k-{il}": k, f"dsa_v-{il}": vv, f"idx_q-{il}": iq, f"idx_k-{il}": ik,
                     f"idx_w-{il}": iw, f"idx_score-{il}": score, f"idx_topk-{il}": picks, f"idx_margin-{il}": margin,
+                    **({f"idx_topk_own-{il}": _own_picks(picks, own)} if force is not None else {}),
                     f"kqv-{il}": o, f"mixer_out-{il}": y})
         return y
 
@@ -250,27 +291,27 @@ class Model:
         out[f"ffn_out-{il}"] = y
         return y
 
-    def moe(self, il, x, routed, out):
+    def moe(self, il, x, routed, out, force=None):
         p, pre = self.p, f"blk.{il}."
         m = p["moe"]
-        used, scale = m["num_experts_per_tok"], m["routed_scale"]
+        used = m["num_experts_per_tok"]
         Tn = x.shape[0]
         logits = self.mm(pre + "ffn_gate_inp.weight", routed)
         probs = sigmoid(logits)
-        bias = self.w(pre + "exp_probs_b.bias")
-        sel = (logits if m["router_bias_space"] == "logit" else probs) + bias
-        ids = np.stack([topk_set(sel[t], used) for t in range(Tn)]).astype(np.int32)
-        wts = np.take_along_axis(probs, ids, 1).astype(np.float64)
-        if m["renorm_strategy"] == "NORMALIZED_SIGMOID":
-            wts = wts / np.maximum(wts.sum(1, keepdims=True), 6.103515625e-5)
-        wts = (wts * scale).astype(np.float32)
+        sel, ids = route(logits, probs, self.w(pre + "exp_probs_b.bias"), m)
+        srt = -np.sort(-sel, axis=1)
+        out.update({f"moe_probs-{il}": probs, f"moe_sel-{il}": sel, f"moe_margin-{il}": srt[:, used - 1] - srt[:, used]})
+        if force is not None:                           # llama.cpp's experts, for seams past a near-tie
+            out[f"moe_ids_own-{il}"] = ids
+            ids = np.sort(np.asarray(force, np.int32), axis=1)
+        wts = route_weights(probs, ids, m)
         lat = self.mm(pre + "ffn_latent_down.weight", routed)
         ut, dt = self.T[pre + "ffn_up_exps.weight"], self.T[pre + "ffn_down_exps.weight"]
         lr = round_act(lat, ut).astype(np.float64)
         slots = np.zeros((Tn, used, lat.shape[1]), np.float32)
         for e in np.unique(ids):
             tt, jj = np.nonzero(ids == e)
-            a = relu2_clamp(lr[tt] @ self.rows(pre + "ffn_up_exps.weight", e).astype(np.float64).T)
+            a = relu2_clamp((lr[tt] @ self.rows(pre + "ffn_up_exps.weight", e).astype(np.float64).T).astype(F32))
             slots[tt, jj] = (round_act(a, dt).astype(np.float64) @
                              self.rows(pre + "ffn_down_exps.weight", e).astype(np.float64).T).astype(np.float32)
         acc = np.zeros((Tn, lat.shape[1]), np.float32)
@@ -284,7 +325,10 @@ class Model:
         return y
 
     # ---- the trunk and the MTP head
-    def forward(self, tokens) -> dict:
+    def forward(self, tokens, force=None) -> dict:
+        """force: {"moe_ids-N" / "idx_topk-N": llama.cpp's picks} - the ref follows them (its own picks are kept
+        as moe_ids_own-N / idx_topk_own-N), so a near-tie flip does not carry into every later seam."""
+        force = force or {}
         p, g = self.p, self.geo
         eps = p["norm_eps"]
         out = {}
@@ -292,15 +336,20 @@ class Model:
         Tn, S = x0.shape[0], g.n_stream
         streams = np.repeat(x0[:, None, :], S, axis=1).astype(np.float32)
 
+        # the stream ops in ggml-cpu's order: read = vec_dot_f32 over the streams (f32 sum), mix =
+        # vec_dot_f16_f32 (F16 weight, f32 activations, double sum), + f32 (write * update)
         def read(wname, nname):
-            s = np.einsum("s,tse->te", self.w(wname).astype(np.float64), streams.astype(np.float64))
+            w = self.w(wname).astype(F32)
+            s = w[0] * streams[:, 0]
+            for k in range(1, S):
+                s = s + w[k] * streams[:, k]
             return rms_norm(s, self.w(nname), eps)
 
         def write(mixname, wname, upd):
             nonlocal streams
-            mix = self.w(mixname).astype(np.float64)
-            streams = (np.einsum("ij,tje->tie", mix, streams.astype(np.float64)) +
-                       self.w(wname).astype(np.float64)[None, :, None] * upd[:, None, :]).astype(np.float32)
+            mix, w = self.w(mixname).astype(F32), self.w(wname).astype(F32)
+            prod = (mix[None, :, :, None] * streams[:, None, :, :]).astype(np.float64)
+            streams = prod.sum(2).astype(F32) + w[None, :, None] * np.asarray(upd, F32)[:, None, :]
 
         out["embd"] = x0
         for b in g.blocks:
@@ -310,14 +359,14 @@ class Model:
             cur = read(pre + "hc_attn_read.weight", pre + "attn_norm.weight")
             shortcut = read(pre + "hc_moe_read.weight", pre + "ffn_pre_exp_norm.weight") if b.ffn == "moe" else None
             out[f"attn_norm-{il}"] = cur
-            y = self.gdp(il, cur, out) if b.mixer == "gdp" else self.dsa(il, cur, out)
+            y = self.gdp(il, cur, out) if b.mixer == "gdp" else self.dsa(il, cur, out, force=force.get(f"idx_topk-{il}"))
             write(pre + "hc_attn_mix.weight", pre + "hc_attn_write.weight", y)
             if b.ffn != "none":
                 f = read(pre + "hc_ffn_read.weight", pre + "ffn_norm.weight")
                 out[f"ffn_inp-{il}"] = f
                 if shortcut is not None:
                     out[f"shortcut-{il}"] = shortcut
-                    y = self.moe(il, f, shortcut, out)
+                    y = self.moe(il, f, shortcut, out, force=force.get(f"moe_ids-{il}"))
                 else:
                     y = self.dense(il, f, out)
                 write(pre + "hc_ffn_mix.weight", pre + "hc_ffn_write.weight", y)
@@ -327,7 +376,7 @@ class Model:
         out["logits"] = self.mm("output.weight", h)
         return out
 
-    def mtp(self, tokens, h) -> dict:
+    def mtp(self, tokens, h, force=None) -> dict:
         """Entry k: token k+1 with trunk row h[k] (llama_ref.cpp's MTP batch)."""
         p, eps = self.p, self.p["norm_eps"]
         il = len(self.geo.blocks) - 1
@@ -336,11 +385,12 @@ class Model:
         hh = rms_norm(h[:-1], self.w(pre + "nextn.hnorm.weight"), eps)
         x = self.mm(pre + "nextn.eh_proj.weight", np.concatenate([e, hh], axis=1))
         cur = rms_norm(x, self.w(pre + "attn_norm.weight"), eps)
-        resid = x + self.dsa(il, cur, out)
+        force = force or {}
+        resid = x + self.dsa(il, cur, out, force=force.get(f"idx_topk-{il}"))
         cur = rms_norm(resid, self.w(pre + "ffn_norm.weight"), eps)
         routed = rms_norm(x, self.w(pre + "ffn_pre_exp_norm.weight"), eps) \
             if pre + "ffn_pre_exp_norm.weight" in self else cur
-        y = resid + self.moe(il, cur, routed, out)
+        y = resid + self.moe(il, cur, routed, out, force=force.get(f"moe_ids-{il}"))
         mh = rms_norm(y, self.w(pre + "nextn.shared_head_norm.weight"), eps)
         out.update({"mtp_x": x, "h_nextn": mh, "result_norm": mh, "logits": self.mm("output.weight", mh)})
         return out

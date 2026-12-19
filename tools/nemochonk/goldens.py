@@ -98,6 +98,8 @@ def canon_llama(raw: dict, geo, T: int, prefix: str = "") -> dict:
             w = raw.get(f"{prefix}ffn_moe_weights_scaled-{il}")
             if w is not None:
                 out[f"ffn_moe_weights-{il}"] = np.take_along_axis(w.reshape(a.shape), order, 1)
+        elif n.startswith("ffn_moe_probs-"):
+            out[n] = a.reshape(T, -1)
         elif n.startswith("new_state-"):
             v = geo.gdp_v
             out[n] = a[:, :v, :]
@@ -106,7 +108,8 @@ def canon_llama(raw: dict, geo, T: int, prefix: str = "") -> dict:
 
 PAIRS = [("logits", "logits"), ("h_nextn", "result_norm"), ("attn_norm-{}", "attn_norm-{}"), ("l_out-{}", "l_out-{}"),
          ("indexer_score-{}", "idx_score-{}"), ("indexer_top_k-{}", "idx_topk-{}"), ("kqv_out-{}", "kqv-{}"),
-         ("ffn_moe_topk-{}", "moe_ids-{}"), ("ffn_moe_weights-{}", "moe_w-{}"), ("new_state-{}", "gdp_state-{}")]
+         ("ffn_moe_topk-{}", "moe_ids-{}"), ("ffn_moe_weights-{}", "moe_w-{}"), ("ffn_moe_probs-{}", "moe_probs-{}"),
+         ("new_state-{}", "gdp_state-{}")]
 
 
 def rel(a, b) -> float:
@@ -119,38 +122,98 @@ def rel(a, b) -> float:
     return float(np.abs(a[fin] - b[fin]).max() / max(np.abs(b[fin]).max(), 1e-30))
 
 
+def _sets(a, valid=None) -> list:
+    return [set(int(v) for v in r if valid is None or 0 <= v < valid[t]) for t, r in enumerate(a)]
+
+
+def pick_flips(own, llama, s_ref, s_llama, valid=None) -> tuple:
+    """Tokens whose top-k set differs, and how many of them are NOT near-ties: a flip is a near-tie when every
+    swapped pair is closer in the ref's scores than the two scores' own disagreement on that token (2 x max |ref -
+    llama| over the swapped entries) - the input to the pick moved, not the pick's math."""
+    flips = bad = 0
+    for t, (a, b) in enumerate(zip(_sets(own, valid), _sets(llama, valid))):
+        if a == b:
+            continue
+        flips += 1
+        ro, lo = sorted(a - b), sorted(b - a)
+        err = 2 * np.abs(s_ref[t, ro + lo].astype(np.float64) - s_llama[t, ro + lo]).max()
+        if not np.isfinite(err) or (s_ref[t, ro].min() - s_ref[t, lo].max()) > err:
+            bad += 1
+    return flips, bad
+
+
 def compare(L: dict, R: dict, n_blocks: int) -> dict:
-    """seam -> rel error (index seams: 0 = same set, inf = differs)."""
+    """seam -> rel error. Pick seams: <seam> = 0 when every differing set is a near-tie flip (inf otherwise),
+    <seam>.flips = how many tokens flipped; with forced picks (R has *_own) the other seams are on llama's picks."""
     res = {}
     for lk, rk in PAIRS:
         for il in (range(n_blocks) if "{}" in lk else [None]):
             a, b = (lk.format(il), rk.format(il)) if il is not None else (lk, rk)
             if a not in L or b not in R:
                 continue
-            if a.startswith(("indexer_top_k", "ffn_moe_topk")):
-                rr = R[b]
-                if a.startswith("indexer_top_k"):
-                    # llama picks -inf (future) cells while fewer than top_k keys are valid; ref marks them -1
-                    T = rr.shape[0]
-                    same = all(set(L[a][t][L[a][t] <= t]) == set(rr[t][rr[t] >= 0]) for t in range(T))
+            if a.startswith("ffn_moe_topk"):
+                own = R.get(f"moe_ids_own-{il}", R[b])
+                sl = L.get(f"ffn_moe_probs-{il}")
+                bias = R[f"moe_sel-{il}"] - R[f"moe_probs-{il}"]       # score-space bias: the same on every row
+                sl = None if sl is None or np.ptp(bias, axis=0).max() > 1e-6 else sl + bias[0]
+                if sl is None:
+                    f = bad = sum(x != y for x, y in zip(_sets(own), _sets(L[a])))
                 else:
-                    same = np.array_equal(L[a], rr)
-                res[a] = 0.0 if same else float("inf")
+                    f, bad = pick_flips(own, L[a], R[f"moe_sel-{il}"], sl)
+                res[a], res[a + ".flips"] = (0.0 if bad == 0 else float("inf")), f
+            elif a.startswith("indexer_top_k"):
+                # llama picks -inf (future) cells while fewer than top_k keys are valid; ref marks them -1
+                own = R.get(f"idx_topk_own-{il}", R[b])
+                T = own.shape[0]
+                valid = np.arange(1, T + 1)
+                sl = L.get(f"indexer_score-{il}")
+                if sl is not None and sl.shape == R[f"idx_score-{il}"].shape:
+                    f, bad = pick_flips(own, L[a], R[f"idx_score-{il}"], sl, valid)
+                else:
+                    f = sum(x != y for x, y in zip(_sets(own, valid), _sets(L[a], valid)))
+                    bad = f
+                res[a], res[a + ".flips"] = (0.0 if bad == 0 else float("inf")), f
             else:
                 res[a] = rel(R[b], L[a])
+    return res
+
+
+def router_check(model: ref.Model, L: dict, R: dict, n_blocks: int) -> dict:
+    """ref.py's router math on llama.cpp's own probs: the same experts and weights, whatever the input drift."""
+    res, m = {}, model.p["moe"]
+    for il in range(n_blocks):
+        P = L.get(f"ffn_moe_probs-{il}")
+        if P is None or f"ffn_moe_topk-{il}" not in L or m["router_bias_space"] == "logit":
+            continue
+        _, ids = ref.route(None, P, model.w(f"blk.{il}.exp_probs_b.bias"), m)
+        same = np.array_equal(ids, L[f"ffn_moe_topk-{il}"])
+        res[f"ffn_moe_router-{il}"] = rel(ref.route_weights(P, ids, m), L[f"ffn_moe_weights-{il}"]) if same \
+            else float("inf")
     return res
 
 
 SEAMS = ("attn_norm-", "l_out-", "mixer_out-", "ffn_inp-", "ffn_out-", "shortcut-", "logits", "result_norm", "embd")
 
 
-def ref_records(model: ref.Model, toks, with_mtp: bool, h_llama=None, full_blocks=None) -> dict:
-    """ref.py's intermediates; blocks outside full_blocks keep only their seams (None = every block in full)."""
-    o = model.forward(toks)
+def picks_of(L: dict) -> dict:
+    """llama.cpp's expert / indexer picks as ref.forward's force argument."""
+    f = {}
+    for k, v in L.items():
+        if k.startswith("ffn_moe_topk-"):
+            f["moe_ids-" + k.split("-")[1]] = v
+        elif k.startswith("indexer_top_k-"):
+            f["idx_topk-" + k.split("-")[1]] = v
+    return f
+
+
+def ref_records(model: ref.Model, toks, with_mtp: bool, h_llama=None, full_blocks=None, L=None, Lm=None) -> dict:
+    """ref.py's intermediates; blocks outside full_blocks keep only their seams (None = every block in full).
+    With llama.cpp's seams (L / Lm) the ref follows llama.cpp's picks (see ref.Model.forward)."""
+    o = model.forward(toks, picks_of(L) if L else None)
     keep = lambda k: full_blocks is None or k.startswith(SEAMS) or int(k.rsplit("-", 1)[1]) in full_blocks
     recs = {f"ref.{k}": v for k, v in o.items() if keep(k)}
     if with_mtp:
-        mo = model.mtp(toks, o["result_norm"] if h_llama is None else h_llama)
+        mo = model.mtp(toks, o["result_norm"] if h_llama is None else h_llama, picks_of(Lm) if Lm else None)
         recs.update({f"ref.mtp.{k}": v for k, v in mo.items()})
     return recs
 
@@ -169,13 +232,22 @@ def pick_tokens(model: ref.Model, n: int, tries: int = 64) -> tuple:
     return best
 
 
+def _compare_all(m: ref.Model, L: dict, Lm, R: dict, nb: int) -> dict:
+    Rt = {k[4:]: v for k, v in R.items() if not k.startswith("ref.mtp.")}
+    res = compare(L, Rt, nb)
+    res.update(router_check(m, L, Rt, nb))
+    if Lm:
+        Rm = {k[8:]: v for k, v in R.items() if k.startswith("ref.mtp.")}
+        res.update({f"mtp.{k}": v for k, v in compare(Lm, Rm, nb).items()})
+        res.update({f"mtp.{k}": v for k, v in router_check(m, Lm, Rm, nb).items()})
+    return res
+
+
 def _assemble(m: ref.Model, L: dict, Lm: dict, toks, lay: str) -> tuple:
     """llama.cpp's seams + ref.py's intermediates, and the per-seam rel errors."""
     nb = len(m.geo.blocks)
-    R = ref_records(m, toks, True, L["h_nextn"])
-    res = compare(L, {k[4:]: v for k, v in R.items() if not k.startswith("ref.mtp.")}, nb)
-    res.update({f"mtp.{k}": v for k, v in compare(Lm, {k[8:]: v for k, v in R.items()
-                                                      if k.startswith("ref.mtp.")}, nb).items()})
+    R = ref_records(m, toks, True, L["h_nextn"], L=L, Lm=Lm)
+    res = _compare_all(m, L, Lm, R, nb)
     for ub in (1, 7):
         if f"logits_ub{ub}" in L:
             res[f"logits_ub{ub}"] = rel(L[f"logits_ub{ub}"], L["logits"])
@@ -300,15 +372,16 @@ def run(llama: pathlib.Path, model: pathlib.Path, out: pathlib.Path, n_tokens: i
     m = ref.Model(model) if with_ref else None
     geo = m.geo if m else ref.geometry_from_gguf(r)
     L = canon_llama(raw, geo, n_tokens)
+    Lm = canon_llama(raw, geo, n_tokens - 1, "mtp.") if mtp else {}
+    del raw
     recs = {"tokens": np.asarray(toks, np.int32)}
     recs.update({f"llama.{k}": v for k, v in L.items()})
-    if mtp:
-        recs.update({f"llama.mtp.{k}": v for k, v in canon_llama(raw, geo, n_tokens - 1, "mtp.").items()})
+    recs.update({f"llama.mtp.{k}": v for k, v in Lm.items()})
     res = {}
     if m:
-        R = ref_records(m, toks, mtp, L["h_nextn"])
+        R = ref_records(m, toks, mtp, L["h_nextn"], L=L, Lm=Lm)
         recs.update(R)
-        res = compare(L, {k[4:]: v for k, v in R.items() if not k.startswith("ref.mtp.")}, len(geo.blocks))
+        res = _compare_all(m, L, Lm, R, len(geo.blocks))
     ncg.write(out, recs)
     return res
 

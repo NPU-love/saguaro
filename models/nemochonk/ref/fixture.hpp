@@ -85,13 +85,14 @@ inline const int8_t* kvalues_mxfp4() {
     static const int8_t k[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
     return k;
 }
-// quantize_row_q8_0_ref then dequantize: the activation every MXFP4 / Q8_0 matmul sees on ggml's CPU path
+// quantize_row_q8_0 as ggml-cpu runs it (x86 AVX / ARM NEON: id = 127/amax, ties to even), then dequantize:
+// the activation every MXFP4 / Q8_0 matmul sees on ggml's CPU path (_ref's roundf differs on exact .5 ties)
 inline void round_q8_0(const float* x, float* y, size_t n) {
     for (size_t b = 0; b < n; b += 32) {
         float amax = 0;
         for (size_t j = 0; j < 32; ++j) amax = std::fmax(amax, std::fabs(x[b + j]));
-        const float d = amax / 127.0f, id = d != 0 ? 1.0f / d : 0.0f, dh = f16_to_f32(f32_to_f16(d));
-        for (size_t j = 0; j < 32; ++j) y[b + j] = (float)(int8_t)std::roundf(x[b + j] * id) * dh;
+        const float dh = f16_to_f32(f32_to_f16(amax / 127.0f)), id = amax != 0 ? 127.0f / amax : 0.0f;
+        for (size_t j = 0; j < 32; ++j) y[b + j] = dh != 0 ? std::nearbyint(x[b + j] * id) * dh : 0.0f;
     }
 }
 
