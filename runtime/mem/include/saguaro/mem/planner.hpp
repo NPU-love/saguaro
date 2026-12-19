@@ -15,7 +15,8 @@
 //   capacity(h, node) = the node's share of that, per NUMA node (CTX-3a: each card's pinned K/V and staging on
 //                       its own node; TOPOLOGY 2+2)
 //   capacity_pinned   = capacity(h), and on ROCm min(capacity(h), TTM pages_limit) (CTX-3a; 49 GB on mortar)
-//   unified (Apple)   = min(pool - OS allowance, recommendedMaxWorkingSetSize, the raised iogpu.wired_limit_mb)
+//   unified (Apple)   = min(pool - OS allowance, recommendedMaxWorkingSetSize, the raised iogpu.wired_limit_mb,
+//                       the engine's footprint cap - planner-metal-lines, D-046)
 //   valid <=>         every d: must(d) + guar(d) <= capacity(d);  every node: its pinned share <= its capacity;
 //                     pinned total <= capacity_pinned;   (unified: the one pool holds must + the whole K/V)
 //
@@ -74,11 +75,17 @@ struct DeviceFact {
 
 /// The Apple unified-memory facts, read at load (CTX-3a): the pool, the OS working set beside it, the device's
 /// recommendedMaxWorkingSetSize and the raised iogpu.wired_limit_mb (0 = not raised, the term does not bind).
+/// planner-metal-lines (the arena footprint cap, D-046): footprint_cap_bytes is the engine's own cap on its
+/// whole anonymous footprint (mac_facts.hpp's footprint_cap - the same function window.cpp's kv_room caps the
+/// K/V by): the K/V lives in that footprint, so the plan's pool takes it beside the working set and the wired
+/// limit - the plan cannot promise past what the engine itself holds under.  0 = not read, the term does not
+/// bind (the pre-planner-metal-lines facts).
 struct MetalFacts {
     uint64_t pool_bytes = 0;
     uint64_t os_allowance_bytes = 0;
     uint64_t recommended_max_working_set_bytes = 0;
     uint64_t wired_limit_bytes = 0;
+    uint64_t footprint_cap_bytes = 0;
 };
 
 /// The machine the planner computes against.  Pure data: the probe that fills it (platform/'s host probe, the
@@ -289,6 +296,9 @@ inline PlanResult core(const MachineFacts& facts, const ModelDemand& demand, con
         uint64_t cap = sub_sat(m.pool_bytes, m.os_allowance_bytes);
         if (m.recommended_max_working_set_bytes) cap = std::min(cap, m.recommended_max_working_set_bytes);
         if (m.wired_limit_bytes) cap = std::min(cap, m.wired_limit_bytes);
+        // planner-metal-lines (D-046): the engine's own anonymous-footprint cap - the K/V grows into it
+        // (window.cpp's kv_room hard_room), so the plan's pool is at most it (0: not read, the term does not bind)
+        if (m.footprint_cap_bytes) cap = std::min(cap, m.footprint_cap_bytes);
         r.unified_capacity = cap;
         r.overheads = demand.overhead_device_bytes;  // the one pool is the one device
         const uint64_t must = demand.weights_must_bytes + demand.vision_loan_bytes + demand.overhead_device_bytes;
@@ -574,6 +584,10 @@ inline bool parse(std::istream& in, MachineFacts& facts, ModelDemand& demand, Pl
             if (!need(fields, "metal recommended_max_working_set_bytes", m.recommended_max_working_set_bytes)) return false;
             uint64_t wired = 0;
             if (fields >> wired) m.wired_limit_bytes = wired;
+            // planner-metal-lines (D-046): the optional fifth figure - the engine's footprint cap
+            // (mac_facts.hpp's footprint_cap); absent, the term does not bind (the pre-planner-metal-lines fixtures)
+            uint64_t fcap = 0;
+            if (fields >> fcap) m.footprint_cap_bytes = fcap;
             facts.metal = m;
         } else if (key == "max_context") {
             if (!need(fields, "max_context", config.max_context)) return false;
@@ -698,7 +712,8 @@ inline std::string to_string(const PlanResult& r) {
     if (r.vision_loan) s << "  vision loan          " << gib(r.vision_loan) << "  (D-031)\n";
     if (r.unified) {
         s << "  unified pool         need " << gib(r.devices.empty() ? 0 : r.devices[0].need) << ", have "
-          << gib(r.unified_capacity) << "  (min of pool - OS allowance, the working-set size, the wired limit)\n";
+          << gib(r.unified_capacity) << "  (min of pool - OS allowance, the working-set size, the wired limit, the "
+          << "engine's footprint cap)\n";
     } else {
         for (const DeviceLine& dl : r.devices)
             s << "  device " << dl.id << "             need " << gib(dl.need) << ", have " << gib(dl.have)

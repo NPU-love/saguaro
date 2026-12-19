@@ -3358,7 +3358,11 @@ bool engine_lock_ops(saguaro::platform::LockOps& ops) {
 /// counted once), the OS allowance (the engine's own macOS keep-free, mac_facts.hpp's arena_keep - the one
 /// place that formula lives, so the plan cannot drift from what the engine keeps beside macOS), the
 /// recommended working set (the Metal runtime's mem_get_info total IS recommendedMaxWorkingSetSize) and
-/// the raised iogpu.wired_limit_mb (0 = not raised, the term does not bind).
+/// the raised iogpu.wired_limit_mb (0 = not raised, the term does not bind).  planner-metal-lines (D-046):
+/// and the arena footprint cap - mac_facts.hpp's footprint_cap, the SAME function window.cpp's kv_room caps
+/// the K/V by (called, not duplicated; its inputs read the way the window reads them: the file-cache floor
+/// from vm.vm_page_filecache_min, SAGUARO_METAL_LEAVE_SHARE when set) - so the plan's one pool cannot promise
+/// past what the engine itself holds under.
 bool probe_metal_facts(saguaro::mem::MachineFacts& facts) {
     strata::platform::MacHostMemory hm;
     if (!strata::platform::mac_host_memory(hm)) return false;
@@ -3366,8 +3370,18 @@ bool probe_metal_facts(saguaro::mem::MachineFacts& facts) {
     if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) { (void) cudaGetLastError(); return false; }
     saguaro::mem::ArenaMem am;
     am.phys = (double) hm.total;
+    am.working_set = (double) total_b;
     const char* keep = std::getenv("SAGUARO_METAL_KEEP_FREE_GB");
     am.keep_gb = keep != nullptr && keep[0] != '\0' ? std::atof(keep) : -1.0;
+    if (const char* e = std::getenv("SAGUARO_METAL_LEAVE_SHARE")) am.leave_share = std::atof(e);
+    {   // the file cache macOS keeps before it compresses (window.cpp's own read: a page count into a zeroed 8)
+        unsigned long long pages = 0;
+        size_t pl = sizeof pages;
+        if (sysctlbyname("vm.vm_page_filecache_min", &pages, &pl, nullptr, 0) == 0) {
+            const long pgs = sysconf(_SC_PAGE_SIZE);
+            am.filecache_min = (double) pages * (double) (pgs > 0 ? pgs : 4096);
+        }
+    }
     int wired_mib = 0;
     size_t len = sizeof wired_mib;
     if (sysctlbyname("iogpu.wired_limit_mb", &wired_mib, &len, nullptr, 0) != 0 || wired_mib <= 0) wired_mib = 0;
@@ -3376,6 +3390,7 @@ bool probe_metal_facts(saguaro::mem::MachineFacts& facts) {
     m.os_allowance_bytes = (uint64_t) saguaro::mem::arena_keep(am);
     m.recommended_max_working_set_bytes = total_b;
     m.wired_limit_bytes = strata::core::parse_wired_limit_mib(std::to_string(wired_mib));
+    m.footprint_cap_bytes = (uint64_t) saguaro::mem::footprint_cap(am);
     facts.metal = m;
     return true;
 }
@@ -8228,8 +8243,19 @@ int main(int argc, char** argv) {
             facts, plan_demand(g, o, must, strata::kernels::cpu::expert_layout().total), plan_config_of(o));
         if (strata::core::load_verdict(r) == strata::core::LoadVerdict::kValid && !r.pin_failed) {
             std::fprintf(stderr, "saguaro generate: %s", saguaro::mem::to_string(r).c_str());
+#if !defined(SAGUARO_GPU_METAL)
             std::fprintf(stderr, "saguaro generate: the configured --max-context %lld is guaranteed at load: %s\n",
                          (long long) o.max_context, strata::core::guaranteed_line(r).c_str());
+#else
+            // planner-metal-lines: on Metal this line is NOT the plan's.  The load-time context check below
+            // (metal-ctx-check-1311; metal_ctx_check, ctx_check.h) is the one source of the "guaranteed at
+            // load" sentence on Metal: it judges on the window's unified-memory figures - what macOS can give
+            // now less the guard's floor - which do not exist at this point (the window comes up later) and
+            // which this plan's static pool cannot back (the Mac's own load said both at once: the plan
+            // "guaranteed at load", the check "not guaranteed ... holds N or less").  One source of truth,
+            // called where it runs - the host_grow_room.hpp pattern (paul-oom-140b6): the arithmetic lives in
+            // one pure header and the callers call it; here the check's line below is the load's.
+#endif
             if (o.serve) strata::platform::protocol_printf("INFO over_allocated=0\n");
         } else {
             // p3-force UPDATE 1 (Ken 12-17, D-041; OBS-3, OBS-4): the over-allocated / failed-pin load - the

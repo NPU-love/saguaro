@@ -252,6 +252,46 @@ int main() {
         CHECK(r3.valid);
     }
 
+    // ---- planner-metal-lines (D-046): the engine's footprint cap is the unified pool's fourth term -------
+    {
+        MachineFacts f;
+        f.ram_bytes = 128 * GiB;
+        MetalFacts m;
+        m.pool_bytes = 128 * GiB;
+        m.os_allowance_bytes = 19 * GiB;
+        m.recommended_max_working_set_bytes = 96 * GiB;
+        m.wired_limit_bytes = 0;
+        m.footprint_cap_bytes = 77 * GiB;   // the big-Mac cap: the RAM less the 40% leave (mac_facts.hpp)
+        f.metal = m;
+        const auto d = demand(8 * GiB, 0, 13600);
+        const auto c = config(1048576, 1, 1);
+        const auto r = plan(f, d, c);
+        CHECK(r.unified);
+        CHECK(r.unified_capacity == 77 * GiB);         // min(128-19, 96, 77): the cap binds
+        // not read: the term does not bind (the pre-planner-metal-lines facts, unchanged)
+        f.metal->footprint_cap_bytes = 0;
+        CHECK(plan(f, d, c).unified_capacity == 96 * GiB);
+        // the fixture parser: the optional fifth figure, and its absence (the fixtures as they are)
+        {
+            std::istringstream s5("metal 34359738368 7516192768 26843545600 0 26000000000\nmax_context 524288\n");
+            MachineFacts f5;
+            ModelDemand d5;
+            PlanConfig c5;
+            std::string err5;
+            CHECK(parse(s5, f5, d5, c5, err5));
+            CHECK(f5.metal && f5.metal->footprint_cap_bytes == 26000000000ull);
+        }
+        {
+            std::istringstream s4("metal 34359738368 7516192768 26843545600 0\nmax_context 524288\n");
+            MachineFacts f4;
+            ModelDemand d4;
+            PlanConfig c4;
+            std::string err4;
+            CHECK(parse(s4, f4, d4, c4, err4));
+            CHECK(f4.metal && f4.metal->footprint_cap_bytes == 0);
+        }
+    }
+
     // ---- MEM-10: the user caps lower the planner's capacity --------------------------------
     {
         const auto f = discrete({8 * GiB}, {0}, 16 * GiB);
