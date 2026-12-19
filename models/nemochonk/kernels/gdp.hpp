@@ -17,7 +17,8 @@
 // BACKENDS.  One API, one implementation per build: gdp_cpu.cpp (host, the parity tests' backend) or
 // gdp.cu (CUDA / HIP, the one source - nvcc sm_75+ and hipcc wave32).  Both run the same per-column body
 // (gdp_body.inc), so a column's op order is the same on every backend; the reductions (the l2 and gated
-// norms' sums) are per backend and agree to within an ulp or two of double.
+// norms' sums) are per backend and agree to within an ulp or two of double.  Pointer space follows the
+// backend: host pointers for gdp_cpu.cpp, device pointers for gdp.cu (the API copies nothing itself).
 #pragma once
 
 #include <cstdint>

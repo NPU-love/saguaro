@@ -125,12 +125,16 @@ it has never been through a toolkit. The manager's card/toolkit checks:
 1. **Compile**: gdp.cu through nvcc at sm_75 (mangonel's T4s; the plan's rule) and through hipcc
    -fsyntax-only at gfx1201 (mortar) - and a real HIP build of the models/nemochonk target (the CMake
    sets LANGUAGE HIP and links maya_hip_runtime by hand; the root's GLOB does not cover models/).
-2. **GPU-vs-CPU parity**: run both test suites against a GPU build of nemochonk_kernels (the CMake seats
-   already link the GPU runtime target under MAYA_ENABLE_CUDA/HIP): the launch mappings (grid
-   (rows*h, ceil(v/32)), the conv's flat indexing), the l2 / out_norm warp-tree double sums (ulp-level
-   vs the CPU's sequential sums - tolerance, not bitwise), and the checkpoint copies through
-   cudaMemcpyAsync. Expect the fixture test's bars to hold; the bitwise checks (rows, NR2, out_norm) are
-   CPU-backend checks and may become tolerance checks on card.
+ 2. **GPU-vs-CPU parity**: run both test suites against a GPU build of nemochonk_kernels (the CMake seats
+    already link the GPU runtime target under MAYA_ENABLE_CUDA/HIP). Prerequisite (the card job must write
+    it first - new code, not a flag): both test binaries allocate host `std::vector<float>` buffers and pass
+    `.data()` straight into the API, which on the gdp.cu backend needs device pointers (the header now
+    states the convention); the card job needs a device-memory harness (device allocations + H2D/D2H
+    copies, or managed memory) around the buffers. Then: the launch mappings (grid
+    (rows*h, ceil(v/32)), the conv's flat indexing), the l2 / out_norm warp-tree double sums (ulp-level
+    vs the CPU's sequential sums - tolerance, not bitwise), and the checkpoint copies through
+    cudaMemcpyAsync. Expect the fixture test's bars to hold; the bitwise checks (rows, NR2, out_norm) are
+    CPU-backend checks and may become tolerance checks on card.
 3. **NR2 on device memory**: the draft/no-draft bitwise identity and the slot-u update-count semantics
    with the GPU backend (the rollback is a memcpy there; the step is the kernel).
 4. **Rows on card**: grouped decode (N conversations) vs per-row on device.
