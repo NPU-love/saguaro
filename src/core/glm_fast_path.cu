@@ -50,6 +50,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -1270,11 +1271,22 @@ void read_slice(const Glm5Model::Shard& sh, uint64_t off, size_t len, uint8_t* d
     }
     size_t done = 0;
     while (done < len) {
-        const ssize_t r = pread(sh.fd, dst + done, len - done, (off_t) (off + done));
+        ssize_t r = pread(sh.fd, dst + done, len - done, (off_t) (off + done));
+        // D-054: a read error a retry answers is taken the slow way, not as an abort - a transient error on the
+        // shard's drive ends the engine here today.  Two retries with a short backoff (three attempts in all), each
+        // said in the log; the error rides in the last one's too.  r == 0 is the file's end: a retry cannot answer
+        // it, so it is not retried.
+        for (int tries = 0; r < 0 && tries < 2; ++tries) {
+            std::fprintf(stderr, "glm fast: an expert read of %s at %llu failed (%s) - retrying (%d)\n",
+                         sh.path.c_str(), (unsigned long long) (off + done), std::strerror(errno), tries + 1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20 * (tries + 1)));
+            r = pread(sh.fd, dst + done, len - done, (off_t) (off + done));
+        }
         if (r <= 0) {
             if (sh.base == nullptr) {   // the views went after the load (pack_release_views): nothing to fall back to
-                std::fprintf(stderr, "glm fast: an expert read of %s failed - SAGUARO_GLM_KEEP_MAP=1 keeps the mapping "
-                                     "to fall back to\n", sh.path.c_str());
+                std::fprintf(stderr, "glm fast: an expert read of %s failed (%s) - SAGUARO_GLM_KEEP_MAP=1 keeps the "
+                                     "mapping to fall back to\n",
+                             sh.path.c_str(), r < 0 ? std::strerror(errno) : "the file ended under the read");
                 std::abort();
             }
             std::memcpy(dst + done, sh.base + off + done, len - done);
