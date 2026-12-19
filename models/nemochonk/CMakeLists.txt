@@ -8,12 +8,15 @@ target_compile_definitions(nemochonk_ref INTERFACE NEMOCHONK_FIXTURE_DIR="${PROJ
 # through nemochonk_ref's include path, like ref/fixture.hpp); this is the family's one executable.
 add_executable(nemochonk_describe loader/describe_main.cpp)
 target_link_libraries(nemochonk_describe PRIVATE nemochonk_ref)
-# N0.3: the GDP kernel library - one API (kernels/gdp.hpp), one implementation per build: the CPU backend
-# (kernels/gdp_cpu.cpp, what the parity tests run) or the CUDA/HIP single source (kernels/gdp.cu).
+# N0.3 + N0.9: the family's kernel library - one API per component (kernels/gdp.hpp's GDP; kernels/mm.hpp's
+# matmuls, squared-ReLU dense FFN and FP32 head logits; kernels/hc.hpp's wide residual read / write), one
+# implementation per build: the CPU backends (kernels/gdp_cpu.cpp + kernels/mm_cpu.cpp +
+# kernels/hc_cpu.cpp, what the parity tests run) or the CUDA/HIP single source (kernels/gdp.cu +
+# kernels/mm.cu + kernels/hc.cu).
 if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
-  set(NEMOCHONK_KERNELS_SRC kernels/gdp.cu)
+  set(NEMOCHONK_KERNELS_SRC kernels/gdp.cu kernels/mm.cu kernels/hc.cu)
 else()
-  set(NEMOCHONK_KERNELS_SRC kernels/gdp_cpu.cpp)
+  set(NEMOCHONK_KERNELS_SRC kernels/gdp_cpu.cpp kernels/mm_cpu.cpp kernels/hc_cpu.cpp)
 endif()
 add_library(nemochonk_kernels ${NEMOCHONK_KERNELS_SRC})
 target_include_directories(nemochonk_kernels PUBLIC ${PROJECT_SOURCE_DIR}/models)
@@ -21,7 +24,7 @@ target_link_libraries(nemochonk_kernels PRIVATE maya_warnings)
 if(MAYA_ENABLE_HIP)
   # the root's HIP GLOB covers src/ bench/ tests/ only; the family's source names its own language, and
   # maya_hip_runtime brings the compat cuda_runtime.h (-include) and the HIP runtime
-  set_source_files_properties(kernels/gdp.cu PROPERTIES LANGUAGE HIP)
+  set_source_files_properties(kernels/gdp.cu kernels/mm.cu kernels/hc.cu PROPERTIES LANGUAGE HIP)
   target_link_libraries(nemochonk_kernels PRIVATE maya_hip_runtime)
 endif()
 
@@ -35,6 +38,16 @@ if(MAYA_BUILD_TESTS)
   endif()
   add_test(NAME nemochonk_gdp_test COMMAND nemochonk_gdp_test)
   set_tests_properties(nemochonk_gdp_test PROPERTIES LABELS nemochonk)
+  # N0.9's kernel tests: the synthetic ones (the rounding's tie / idempotence rules, the rows
+  # dimension, the no-op contracts) need no fixtures; the golden-parity one walks the tiny model's
+  # trunk with the library's own kernels and reads the tiny goldens like nemochonk_ref_test does.
+  add_executable(nemochonk_dense_test tests/dense_test.cpp)
+  target_link_libraries(nemochonk_dense_test PRIVATE nemochonk_kernels)
+  if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
+    target_link_libraries(nemochonk_dense_test PRIVATE ${_maya_gpu_runtime_target})
+  endif()
+  add_test(NAME nemochonk_dense_test COMMAND nemochonk_dense_test)
+  set_tests_properties(nemochonk_dense_test PROPERTIES LABELS nemochonk)
 
   find_program(MAYA_PYTHON3 python3)
   if(MAYA_PYTHON3)
@@ -66,8 +79,17 @@ if(MAYA_BUILD_TESTS)
     add_test(NAME nemochonk_gdp_fixture_test COMMAND nemochonk_gdp_fixture_test)
     set_tests_properties(nemochonk_gdp_fixture_test PROPERTIES FIXTURES_REQUIRED nemochonk_fixtures
                      LABELS nemochonk)
+    add_executable(nemochonk_dense_fixture_test tests/dense_fixture_test.cpp)
+    target_link_libraries(nemochonk_dense_fixture_test PRIVATE nemochonk_ref nemochonk_kernels)
+    if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
+      target_link_libraries(nemochonk_dense_fixture_test PRIVATE ${_maya_gpu_runtime_target})
+    endif()
+    add_test(NAME nemochonk_dense_fixture_test COMMAND nemochonk_dense_fixture_test)
+    set_tests_properties(nemochonk_dense_fixture_test PROPERTIES FIXTURES_REQUIRED nemochonk_fixtures
+                     LABELS nemochonk)
   else()
     message(WARNING "nemochonk: python3 not found - nemochonk_fixtures, nemochonk_ref_test, "
-                    "nemochonk_loader_test, nemochonk_loader_py and nemochonk_gdp_fixture_test are NOT registered")
+                    "nemochonk_loader_test, nemochonk_loader_py, nemochonk_gdp_fixture_test and "
+                    "nemochonk_dense_fixture_test are NOT registered")
   endif()
 endif()
