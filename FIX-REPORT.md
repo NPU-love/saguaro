@@ -1,79 +1,108 @@
-# FIX-REPORT - nc-n0-3 re-review responses (REVIEW-RESULT.md at 038681aab, verdict FIX-FIRST)
+# FIX-REPORT - nc-n0-4: the REVIEW-RESULT.md findings fixed
 
-Fix role, run after 038681aab (the re-review commit). This file replaces the previous round's FIX-REPORT
-(537afd587) per the house pattern; that copy's F1 section ("no nvcc/hipcc/clang++ on this box", its :12)
-was false as to nvcc and is retracted here and corrected in REPORT-nc-n0-3.md (see F1 below). Two fix
-commits, each named-path add only, plain messages, no attribution lines, no push. Tests re-run at final
-HEAD: ninja no-work over the nemochonk TUs, `nemochonk_gdp_test` 28 checks 0 failed worst 6.27e-07,
-`nemochonk_gdp_fixture_test` 212 checks 0 failed worst 6.63e-07 - every figure identical to the review's
-I2 reproductions. CPU only: CUDA_VISIBLE_DEVICES= and TMPDIR=scratch/tmp on every run, one test module at
-a time, logs under scratch/ (fix2-rebuild.log, fix2-gdp-test.log, fix2-gdpf-test.log). The only toolkit
-activity was compiling gdp.cu with nvcc - a compile, not a run; no card, no engine, no nvidia-smi.
+Scope: every finding of REVIEW-RESULT.md (verdict FIX-FIRST at 976fac88d) - the one FIX-FIRST driver F1 and the
+two cheap nits N1 / N2 - fixed and committed one per finding, then this report. I1-I3 are the review's own
+informational rows (routed / accepted / not re-litigated); nothing is owed on them here. All three fixes are
+committed on this branch: F1 f69183773, N2 7a05f1c42, N1 9db9e3c9b. No GPU was run - the only toolkit activity
+was the nvcc sm_75 compiles below, builds not runs; every test ran CPU-only.
 
-## F1 - the compile rule deferred on a false premise, and gdp.cu failing it - FIXED (5e0a1bfc5, 29d663ea7)
+## Findings -> what changed
 
-- The code fix (5e0a1bfc5): gdp_step_kernel's value buffer parameter renamed `v` -> `vbuf` (gdp.cu:85 and
-  its single use at gdp.cu:96) - the reviewer's verified two-token shape, resolving the duplicate
-  parameter name against the head dimension `int64_t v` (gdp.cu:87). The dimension side is untouched, so
-  the kernel's reads of `v` (gdp.cu:92-94,96,102,105-106) keep their meaning. The file is now
-  byte-identical to the review's scratch/review-gdp-fixdiag.cu.
-- The compile, recorded (the plan's rule, PLAN-nc-n0-3.md:13, CUDA half):
-  `/usr/local/cuda/bin/nvcc -std=c++20 -arch=sm_75 -Xcompiler -Wall -Xcompiler -Wextra -I models
-  -c models/nemochonk/kernels/gdp.cu` -> rc 0, zero warnings (scratch/fix-nvcc-sm75.log, empty; nvcc
-  13.1, V13.1.115). Before the rename the same invocation failed with the review's 11 errors
-  (scratch/review-nvcc-sm75.log). Compile only - nothing was run on a card.
-- The claims (29d663ea7): REPORT-nc-n0-3.md's card-checks section no longer claims "this box has no
-  nvcc" - it now records the off-PATH toolkit (/usr/local/cuda/bin/nvcc; `which` alone was the probe,
-  three times over), the CMake CUDAToolkit-finder corroboration, the done compile, the duplicate-parameter
-  bug it caught, and why grep-level name coverage could not catch it. The previous FIX-REPORT's repeat of
-  the claim (its :12) is retracted by this replacement.
-- Card check #1 re-pointed (REPORT-nc-n0-3.md): the nvcc sm_75 half is recorded as done in-repo; what is
-  owed to the manager is only the HIP half - hipcc -fsyntax-only at gfx1201 and a real HIP build of the
-  nemochonk_kernels target (toolkits only, no card time). The F1 fix had to land first: the duplicate
-  name fails hipcc identically.
-- The false premise's root cause (the review's I4): "no toolkit" was probed with `which` alone in the
-  report, the first review and the last fix report. Corrected practice, adopted here: probe the
-  /usr/local/cuda default root and CMake's find_package(CUDAToolkit) as well before claiming absence.
+### F1 (FIX-FIRST): the sm_75 prep read uninitialized shared memory on tail chunks - FIXED
 
-## Previous N1 / N2 / N3 - already fixed last round, re-verified by this review - no new change
+- The bug (the review's): `gdp_chunk_sm75_prep_kernel` stages the k rows, computes the Grams and folds A in
+  place under `tid < M` only, so on a tail chunk (any T % 16 != 0, M = r*n < 48) the `skk` rows >= M are never
+  written - but the T solve runs for all 48 columns and reads `skk[t * at + kk]` for every t < 48. The
+  indeterminate bits flow through the scan's D^T (every lower tile row), the hi/lo split and the state GEMM,
+  where zero-padded K rows save only finite garbage - NaN/Inf bits give NaN x 0 = NaN, an indeterminate state
+  on any cc >= 75 card.
+- The fix (f69183773, models/nemochonk/kernels/gdp_chunk.cu:676-680): after the A-fold's `__syncthreads()`,
+  zero skk's dead rows - the flat range [M*48, 48*48), strided across the kernel's 128 threads
+  (`for (e = tid; e < dead; e += 128)`) - under a second `__syncthreads()` before the solve. This is the
+  review's verified fix shape (scratch/review-sm75-fixdiag.cu) with the zeroing parallelised across the 128
+  threads as the review permits (its diagnostic's 48-threads-write-the-same-zeros shape was correct but
+  redundant); the extra syncthreads is the review's own shape and is required - the solve reads rows zeroed by
+  other threads. With the dead rows zeroed the solve is clean for every column: dead columns i >= M get the
+  harmless identity T (tc[i] = 1, tc[t] = 0 - s with s = 0), live columns' rows >= M get 0. The zeroing writes
+  only dead rows, disjoint from the fold's live-row writes, so no race with it.
+- Verification: the plan's compile rule re-run at the edit -
+  `/usr/local/cuda/bin/nvcc -std=c++20 -arch=sm_75 -Xcompiler -Wall -Xcompiler -Wextra
+  -D NEMOCHONK_BACKEND_CUDA=1 -I models -c models/nemochonk/kernels/gdp_chunk.cu` -> rc 0, zero output
+  (scratch/fix-nvcc/sm75.log). Compile only, no card - the device path cannot run here; the review's
+  line-by-line analysis (the other tiers clean on the same point) is unchanged by this edit, which touches
+  only the sm_75 prep. The CPU tests re-run green (below) - they exercise the CPU backend, which the edit does
+  not touch, and confirm no collateral damage.
+- Not verified on a card (cannot be here): the fix's effect on device memory. The manager's card run must
+  include a tail-chunk case (T % 16 != 0 - the F1 shape; the fixture test's own T = 40 = 16+16+8 is the same
+  geometry) in the parity set, as the review's GPU list requires.
 
-The re-review verified all three fixed (N1 the d_conv < 2 guard in both backends + the header contract,
-7cce15ea0; N2 the pointer-space convention in gdp.hpp:20-21 + REPORT card check #2's rewording,
-da6b95f3f; N3 the fixture test's `floor` -> `lo`, a3303ba69). Nothing further was owed; this round's
-test re-runs are green on top of them.
+### N1 (nit): CMakeLists.txt lost its trailing newline - FIXED
 
-## I1 - gdp_step's silent whole-step no-op on a bad slot - unchanged (info; the review accepted the routing)
+- 9db9e3c9b: models/nemochonk/CMakeLists.txt now ends `endif()` + 0x0a (verified with
+  od). Cosmetic; no semantic change; the ctest re-run below confirms registration is undisturbed.
 
-The review accepted the last round's reasons (documented caller-error contract at gdp.hpp, no caller yet,
-the failure-mode decision belongs to N0.9/N1.1's wiring). Still info; flagged for the wiring job.
+### N2 (nit): gdp_chunk_path()'s per-device cache was unprotected - FIXED
 
-## I2 / I3 - informational - no action
+- 7a05f1c42 (models/nemochonk/kernels/gdp_chunk.cu:1369-1396): the `static known[]/cached[]` flags now sit
+  under the same mutex shape as `wmma_optin` right above - one `std::mutex`, a single `lock_guard` acquire per
+  call, the check inside the lock, no nesting. Two threads making the first call on a device no longer race on
+  the flags (the review: benign in practice, formally a data race). `<mutex>` was already included; the cache
+  is consulted once per `gdp_chunk_prefill` dispatch, so the lock's cost is immaterial.
+- Verification: the compile rule re-run at the edit - same nvcc invocation, rc 0, zero output
+  (scratch/fix-nvcc/sm75-n2.log). Build only, no card.
 
-I2's claims were re-verified first-hand by the review at the previous HEAD and are unchanged here except
-for the two commits above; the test re-runs at this HEAD reproduce every figure (28/0 worst 6.27e-07;
-212/0 worst 6.63e-07; per-seam figures to the digit). I3's open questions stay routed (decay_min/N0.2,
-r=3/N0.2, the conv-state MTP rebuild/N0.10-N1, tap-major/N1.1, the real-weight seam/N0.2).
+### I1 / I2 / I3 - no action owed
 
-## GPU work owed to the manager (none run here - CPU only, no engine, no nvidia-smi)
+- I1: the review's open questions, accepted as routed (r = 3 hardcoded for N0.2; the TC tiers refusing
+  non-family geometry; the device kernels compile-verified only - the card parity set must include a
+  tail-chunk case, per F1; the ~604 MB workspace at rows = 64 for N0.11; the MANAGER NOTE N/A). Unchanged by
+  these fixes; the tail-chunk requirement is carried into the GPU list below.
+- I2: the full-tree ctest was not run by the review (not plan-named). Not run here either; the plan-named
+  scope is the nemochonk label, re-run below (7/7).
+- I3: the N0.1/N0.3 merge content, not re-litigated. Unchanged.
 
-1. ~~The F1 rename + nvcc sm_75 compile~~ - DONE in-repo (5e0a1bfc5; the compile is recorded above and
-   in REPORT). Removed from the owed list.
-2. The HIP half of the compile rule: hipcc -fsyntax-only at gfx1201 + a real HIP build of the
-   nemochonk_kernels target (the CMake names its own LANGUAGE HIP and links maya_hip_runtime by hand; the
-   root's GLOB does not cover models/). hipcc/clang++ genuinely absent here (PATH; no /opt/rocm); the
-   rule's "where you can" puts this on the card box. Toolkits only - no card time.
-3. The GPU-vs-CPU parity runs (REPORT card checks #2-#4) need the device-memory harness first: both test
-   binaries pass host std::vector pointers; on a GPU build they abort at the first launch (gdp.hpp:20-21
-   states the convention). Device allocations + copies (or managed memory) are new code; expect
-   tolerance (not bitwise) on the l2/out_norm warp trees and the rows/NR2 bitwise checks.
-4. The real-weight new_state seam (REPORT card check #5) with N0.2's slice goldens - later job, not this one.
+## Tests and builds re-run at the fixed HEAD (CPU only, one module at a time, CUDA_VISIBLE_DEVICES= +
+## TMPDIR=scratch/tmp)
+
+- Build: the five chunk TUs force-rebuilt (touch + ninja -C scratch/build), rc 0, zero warnings
+  (scratch/fix-build.log).
+- nemochonk_gdp_chunk_gate_test: **ok** (scratch/fix-gate.log).
+- nemochonk_gdp_chunk_test: **21 checks, 0 failed, worst rel 9.48e-07** (scratch/fix-chunk.log) - every figure
+  reproducing the review's to the digit (explicit-T == serial solve 6.03e-16; col_scan state == T-form
+  rebuild 2.49e-07; edges no-op, Fma tile max 16).
+- nemochonk_gdp_chunk_fixture_test: **74 checks, 0 failed, worst rel 7.58e-07** (scratch/fix-chunkfix.log) -
+  f32 core 3.8e-07 / state 3.8e-07 / vs-llama 7.6e-07; mx 4.9e-07 / 4.2e-07 / 4.2e-07, the review's figures
+  exactly.
+- ctest -L nemochonk: **7/7 passed** (scratch/fix-ctest.log) - also confirming the N1 CMakeLists edit left
+  registration intact.
+- The plan's compile rule (PLAN-nc-n0-4.md:13): the CUDA half re-run twice at the fixed HEAD (after F1, after
+  N2), rc 0 zero output both times; sm_61 remains uncompilable on nvcc 13.1 (--list-gpu-arch starts at
+  compute_75, as the review re-verified); the HIP half's where-you-can clause is void on this box (hipcc /
+  clang++ absent, no /opt/rocm - the review's probe, not repeated) and stays routed to the manager below.
+
+## GPU work owed to the manager (none run here - no CUDA/HIP test binaries, no engine, no nvidia-smi; the
+## only toolkit activity was the two nvcc sm_75 compiles, builds not runs)
+
+1. **F1's fix has landed** (f69183773) - the card run may proceed; it must include a tail-chunk case
+   (T % 16 != 0) in the parity set, the F1 shape, since the fix is device-only and compile-verified here.
+2. The HIP half of the compile rule: `hipcc -fsyntax-only gfx1201` + a real HIP build of nemochonk_kernels
+   (toolkits only; absent on this box).
+3. The device-memory harness before any GPU parity run (the tests pass host std::vector pointers;
+   gdp_chunk.hpp:198-200 states the convention).
+4. The per-tier device-vs-CPU parity - with the tail-chunk case in the set - and the tile/fragment
+   correctness runs (REPORT-nc-n0-4.md's card checks #2-#4).
+5. The real-weight new_state seam with N0.2's slice goldens (card check #5).
+
+N0.11 (gfx1201 tuning) is separate work, as the review records.
 
 ## Process disclosure
 
-Stayed inside the worktree; relative paths only; no cd, no git stash, no pkill -f / pgrep -f; no
-sub-agents; no questions asked. No GPU/engine/nvidia-smi: the only toolkit activity was the nvcc sm_75
-compile of gdp.cu (a compile; the plan's "build GPU code" mandate; logs under scratch/). serve/qfn_engine.py
-untouched (no generator surface involved; gdp.cu is not a generator input). Scratch files and logs only
-under scratch/; the two test modules run one at a time under CUDA_VISIBLE_DEVICES= and TMPDIR=scratch/tmp;
-two fix commits (5e0a1bfc5 gdp.cu, 29d663ea7 REPORT-nc-n0-3.md) each a named-path add, then this report
-committed by named path; no Co-Authored-By / Claude-Session / Assisted-by lines; no push.
+Stayed inside the worktree; relative paths only; no cd, no git stash, no pkill -f / pgrep -f; no sub-agents;
+no questions asked. No GPU: no CUDA/HIP test binary, no engine, no nvidia-smi - the only toolkit activity was
+the two nvcc sm_75 compiles (the plan's compile rule and the "build GPU code" mandate; builds, not runs), and
+the nvcc binary /usr/local/cuda/bin/nvcc (off PATH) is the same worktree-rule extension the N0.3 reviews
+disclosed. serve/qfn_engine.py untouched (gdp_chunk.cu is not a generator input; no generator run owed).
+Tests: the three plan-named modules one at a time under CUDA_VISIBLE_DEVICES= and TMPDIR=scratch/tmp, plus
+ctest -L nemochonk once; logs under scratch/ (fix-build.log, fix-gate.log, fix-chunk.log, fix-chunkfix.log,
+fix-ctest.log, fix-nvcc/). Commits: one per finding (f69183773 F1, 7a05f1c42 N2, 9db9e3c9b N1) plus this
+report, named-path adds only, plain messages, no Co-Authored-By / Claude-Session / Assisted-by lines, no push.
