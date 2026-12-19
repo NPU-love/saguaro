@@ -4,6 +4,17 @@ target_include_directories(nemochonk_ref INTERFACE ${PROJECT_SOURCE_DIR}/models)
 target_link_libraries(nemochonk_ref INTERFACE maya_artifact)
 target_compile_definitions(nemochonk_ref INTERFACE NEMOCHONK_FIXTURE_DIR="${PROJECT_BINARY_DIR}/nemochonk-fixtures")
 
+# N0.5: the DSA library.  kernels/dsa.hpp holds the arithmetic (inline, host and device alike), kernels/dsa.cpp
+# the host side; kernels/dsa.cu - the device kernels over the same inline core - joins the one target only with a
+# backend on, so a tree with no toolkit builds the family and its CPU test unchanged.
+set(NEMOCHONK_DSA_SOURCES kernels/dsa.cpp)
+if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
+  list(APPEND NEMOCHONK_DSA_SOURCES kernels/dsa.cu)
+endif()
+add_library(nemochonk_kernels STATIC ${NEMOCHONK_DSA_SOURCES})
+target_include_directories(nemochonk_kernels PUBLIC ${PROJECT_SOURCE_DIR}/models)
+target_link_libraries(nemochonk_kernels PUBLIC maya_warnings)
+
 if(MAYA_BUILD_TESTS)
   find_program(MAYA_PYTHON3 python3)
   if(MAYA_PYTHON3)
@@ -16,7 +27,12 @@ if(MAYA_BUILD_TESTS)
     target_link_libraries(nemochonk_ref_test PRIVATE nemochonk_ref)
     add_test(NAME nemochonk_ref_test COMMAND nemochonk_ref_test)
     set_tests_properties(nemochonk_ref_test PROPERTIES FIXTURES_REQUIRED nemochonk_fixtures LABELS nemochonk)
+    # N0.5: the DSA test reads the same fixtures (llama.cpp's indexer seams) and the synthetic half needs none
+    add_executable(nemochonk_dsa_test tests/dsa_index_test.cpp)
+    target_link_libraries(nemochonk_dsa_test PRIVATE nemochonk_kernels nemochonk_ref)
+    add_test(NAME nemochonk_dsa_test COMMAND nemochonk_dsa_test)
+    set_tests_properties(nemochonk_dsa_test PROPERTIES FIXTURES_REQUIRED nemochonk_fixtures LABELS nemochonk)
   else()
-    message(WARNING "nemochonk: python3 not found - nemochonk_fixtures and nemochonk_ref_test are NOT registered")
+    message(WARNING "nemochonk: python3 not found - nemochonk_fixtures, nemochonk_ref_test and nemochonk_dsa_test are NOT registered")
   endif()
 endif()
