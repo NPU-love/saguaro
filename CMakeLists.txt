@@ -2470,6 +2470,18 @@ if(MAYA_BUILD_TESTS)
   target_link_libraries(evict_experts_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
   add_test(NAME evict_experts_test COMMAND evict_experts_test)
   set_tests_properties(evict_experts_test PROPERTIES TIMEOUT 120)
+  # MU-7 (ref/DESIGN-metal-unify.md P4 item 4; ref/PLAN-migration.md P4 item 4): the shared host's "weights
+  # mapped, own residency" branches on gpu::fake - the session-state carve and the weight upload's pinned staging.
+  # Declaration set: no device carve (untouched address space, the fake records nothing) and no pinned staging (the
+  # pair left null, the fake records nothing); left unset (the default, what CUDA/HIP never change): the plan is the
+  # one it always was - a routed device carve and the two pinned staging buffers.  Drives the SAME code the host
+  # runs (strata/core/host_residency.hpp).  No GPU, no CUDA toolkit (the gpu_fake_test pattern).
+  add_executable(mu7_host_residency_test tests/mu7_host_residency_test.cpp)
+  target_include_directories(mu7_host_residency_test PRIVATE
+    src/gpu/fake/compat src/gpu/fake engines/qfn/include runtime/mem/include)
+  target_link_libraries(mu7_host_residency_test PRIVATE maya_gpu_fake maya_warnings Threads::Threads)
+  add_test(NAME mu7_host_residency_test COMMAND mu7_host_residency_test)
+  set_tests_properties(mu7_host_residency_test PROPERTIES TIMEOUT 120)
   # p3-host-arena (1.4 P3 item 7; ref/ARCH-saguaro.md 5.6 + 2.4, ref/SPEC-saguaro.md CTX-3a, MEM-1,
   # PERF-9): the HostArena's CPU test on gpu::fake - per-NUMA-node placement, the TTM pinned bound,
   # the bounce ring past it, and the rule the job exists for: alloc() makes no registration, so
