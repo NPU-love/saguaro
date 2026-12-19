@@ -100,6 +100,15 @@ inline uint64_t kv_need_left(uint64_t need_at_guarantee, uint64_t backed) {
     return need_at_guarantee > backed ? need_at_guarantee - backed : 0;
 }
 
+/// Which limit binds the load's guarantee (host-guarantee-l1-l2 L1): the card's slot-budget line prints the
+/// SMALLER of its own bound and the host's (paul-oom-140b6), but its WARNING always blamed the card.  The card's
+/// warning names the binding one: true when the host RAM is the smaller (or the only one below the configured
+/// context), false when the card's slot budget binds.  `host_guaranteed` may be the configured context when RAM
+/// is unknown or no copy streams (not judged - then the card's own number speaks for the machine).
+inline bool host_ram_binds(int64_t card_guaranteed, int64_t host_guaranteed) {
+    return host_guaranteed <= card_guaranteed;
+}
+
 /// The bytes the expert RAM tier may take back now (round 2) - tier_register_cap's arithmetic on the live state:
 /// the tier may hold at most  available + tier_live - kv_need_left - reserve  (what is left once the copies grow to
 /// the guaranteed context and the reserve is kept), so a take-back of `want` is cut to that minus tier_live.  The

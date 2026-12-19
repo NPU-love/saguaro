@@ -147,6 +147,14 @@ int main() {
         std::printf("Paul host guarantee round 2: %llu cells (round 1 printed %llu; the gate refused at 368175)\n",
                     (unsigned long long) r2, (unsigned long long) r1);
     }
+    {   // 6. host-guarantee-l1-l2 L1: the card WARNING names the BINDING limit (the line prints min(card, host))
+        check(host_ram_binds(612866, 434697), "the host below the card's bound: the host RAM binds");
+        check(host_ram_binds(434697, 434697), "equal: the host names itself (either number is the guarantee)");
+        check(!host_ram_binds(300000, 434697), "the card's slot budget below the host's: the card binds");
+        // not judged (RAM unknown / no streamed copy): host_guaranteed == max_context, the card's own number speaks
+        check(!host_ram_binds(300000, 1048576), "unjudged host at the configured context: the card binds");
+        check(host_ram_binds(1048576, 652338), "the host under a full card bound: the host binds");
+    }
     (void) MI;
     std::printf("host_grow_room_test: %d checks passed\n", checks);
     return 0;

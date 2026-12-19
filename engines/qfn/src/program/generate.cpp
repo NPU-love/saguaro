@@ -17330,14 +17330,30 @@ vs.d_skip_usage = gs.d_skip_usage;
                              (double) bt / 1048576.0, (double) givable / 1048576.0,
                              (long long) std::min<int64_t>(card_guaranteed, o.max_context), (long long) host_guaranteed,
                              (double) bf / 1048576.0);
-                if (guaranteed < o.max_context)
-                    std::fprintf(stderr, "saguaro generate: WARNING: CUDA%d: the configured --max-context %lld cannot "
-                                         "be reached on this card even after the expert cache gives all it can (the "
-                                         "guaranteed context is %lld cells): lower --max-context to %lld at setup - "
-                                         "the box decides at setup, a conversation is never refused or truncated "
-                                         "mid-answer (RULE: the context wins over the caches)\n",
-                                 dev, (long long) o.max_context, (long long) guaranteed,
-                                 (long long) std::max<int64_t>(guaranteed, 1));
+                // host-guarantee-l1-l2 L1: the line prints min(card, host), so the WARNING must name the BINDING
+                // limit - the host RAM line above already said its number; blaming the card here when the host
+                // binds sends the operator to the wrong knob.
+                if (guaranteed < o.max_context) {
+                    if (strata::core::host_grow::host_ram_binds(card_guaranteed, host_guaranteed))
+                        std::fprintf(stderr, "saguaro generate: WARNING: CUDA%d: the configured --max-context %lld "
+                                             "cannot be reached even with the card's slot budget and the expert "
+                                             "cache's give-way: the binding limit is the host RAM (the guaranteed "
+                                             "context is %lld cells; the card's own bound is %lld): lower "
+                                             "--max-context to %lld at setup - the box decides at setup, a "
+                                             "conversation is never refused or truncated mid-answer (RULE: the "
+                                             "context wins over the caches)\n",
+                                     dev, (long long) o.max_context, (long long) guaranteed,
+                                     (long long) std::min<int64_t>(card_guaranteed, o.max_context),
+                                     (long long) std::max<int64_t>(guaranteed, 1));
+                    else
+                        std::fprintf(stderr, "saguaro generate: WARNING: CUDA%d: the configured --max-context %lld "
+                                             "cannot be reached on this card even after the expert cache gives all it can (the "
+                                             "guaranteed context is %lld cells): lower --max-context to %lld at setup - "
+                                             "the box decides at setup, a conversation is never refused or truncated "
+                                             "mid-answer (RULE: the context wins over the caches)\n",
+                                     dev, (long long) o.max_context, (long long) guaranteed,
+                                     (long long) std::max<int64_t>(guaranteed, 1));
+                }
             }
         // paul-oom-140b6 round 2: the K/V holders' bytes at the printed guaranteed context - the expert RAM tier's
         // take-back may not fill what the copies still need to reach it (host_grow::take_back_cap)
