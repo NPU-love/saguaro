@@ -17,7 +17,8 @@
 // bar in this family (1e-5 f32, 1e-2 mx, the NC BAR's 1.5e-2) is far above.
 //
 // Library, not a runtime piece (N0): no allocation in the inline core, no device, no env knobs.  Every inline
-// function below is host and device code.
+// function below marked NEMOCHONK_HD is host and device code; select_picks (std::nth_element / std::sort) is
+// host-only - the device pick is kernels/dsa.cu's topk_kernel.
 #pragma once
 
 #include <algorithm>
@@ -25,6 +26,13 @@
 #include <functional>
 #include <cstdint>
 #include <cstring>
+
+// host and device under nvcc / hipcc, nothing in a plain C++ build
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#define NEMOCHONK_HD __host__ __device__
+#else
+#define NEMOCHONK_HD
+#endif
 
 namespace nemochonk::dsa {
 
@@ -46,12 +54,12 @@ inline constexpr int kActBlock = 32;
 inline constexpr int kKvBlock = 128;
 
 // ---- f32 bit punning that compiles on the device too
-inline float bits_to_f32(std::uint32_t u) {
+NEMOCHONK_HD inline float bits_to_f32(std::uint32_t u) {
     float f;
     std::memcpy(&f, &u, 4);
     return f;
 }
-inline std::uint32_t f32_to_bits(float f) {
+NEMOCHONK_HD inline std::uint32_t f32_to_bits(float f) {
     std::uint32_t u;
     std::memcpy(&u, &f, 4);
     return u;
@@ -59,7 +67,7 @@ inline std::uint32_t f32_to_bits(float f) {
 
 // ---- LayerNorm, ggml_norm's order (ref.py layer_norm): the mean of a double sum held in f32, the variance from
 // SSE 4-lane groups summed in double, then y * (1 / sqrt(var + eps)) * w + b, every step in f32.
-inline void layer_norm(const float* x, const float* w, const float* b, int n, float eps, float* y) {
+NEMOCHONK_HD inline void layer_norm(const float* x, const float* w, const float* b, int n, float eps, float* y) {
     double s = 0.0;
     for (int i = 0; i < n; ++i) s += (double) x[i];
     const float mean = (float) s / (float) n;
@@ -81,7 +89,7 @@ inline void layer_norm(const float* x, const float* w, const float* b, int n, fl
 
 // ---- f16, for the Q8_0 activation scale ggml holds at f16's precision (the stores' own scales stay f32):
 // f32 to f16's bits (round to nearest even) and back to the f32 that value has.
-inline std::uint32_t f32_to_f16_bits(float f) {
+NEMOCHONK_HD inline std::uint32_t f32_to_f16_bits(float f) {
     const std::uint32_t u = f32_to_bits(f);
     const std::uint32_t s = (u >> 16) & 0x8000;
     const int e = (int) ((u >> 23) & 0xff) - 127 + 15;
@@ -103,7 +111,7 @@ inline std::uint32_t f32_to_f16_bits(float f) {
     if (rem > 0x1000 || (rem == 0x1000 && (hm & 1))) ++out;
     return out;
 }
-inline float f16_bits_to_f32(std::uint32_t h) {
+NEMOCHONK_HD inline float f16_bits_to_f32(std::uint32_t h) {
     const std::uint32_t s = (h & 0x8000) << 16;
     unsigned e = (h >> 10) & 0x1f;
     std::uint32_t m = h & 0x3ff, u;
@@ -122,12 +130,12 @@ inline float f16_bits_to_f32(std::uint32_t h) {
     }
     return bits_to_f32(u);
 }
-inline float f16_round(float f) { return f16_bits_to_f32(f32_to_f16_bits(f)); }
+NEMOCHONK_HD inline float f16_round(float f) { return f16_bits_to_f32(f32_to_f16_bits(f)); }
 
 // ---- the Q8_0 activation rounding, ggml-cpu's SIMD quantizer (id = 127 / amax, ties to even, the block's scale
 // held at f16's precision; a zero block stays zero).  quant writes the codes and the scales, dequant the values
 // back; n is a multiple of kActBlock.
-inline void quant_act_q8(const float* x, int n, std::int8_t* code, float* scale) {
+NEMOCHONK_HD inline void quant_act_q8(const float* x, int n, std::int8_t* code, float* scale) {
     for (int b = 0; b < n; b += kActBlock) {
         float amax = 0.0f;
         for (int j = 0; j < kActBlock; ++j) amax = std::fmax(amax, std::fabs(x[b + j]));
@@ -136,7 +144,7 @@ inline void quant_act_q8(const float* x, int n, std::int8_t* code, float* scale)
         for (int j = 0; j < kActBlock; ++j) code[b + j] = (std::int8_t) std::nearbyint(x[b + j] * id);
     }
 }
-inline void dequant_act_q8(const std::int8_t* code, const float* scale, int n, float* x) {
+NEMOCHONK_HD inline void dequant_act_q8(const std::int8_t* code, const float* scale, int n, float* x) {
     for (int b = 0; b < n; b += kActBlock)
         for (int j = 0; j < kActBlock; ++j) x[b + j] = (float) code[b + j] * scale[b / kActBlock];
 }
@@ -144,25 +152,25 @@ inline void dequant_act_q8(const std::int8_t* code, const float* scale, int n, f
 // ---- the indexer's key store: one key per row, dim int8 codes and one f32 scale over the row (section 3's
 // "128 int8 + scale" = 132 B a key a layer).  The scale is amax / 127 and the code the value over 127 / amax
 // rounded to nearest even, so a key's worst error is half an LSB of its own amax.
-inline int key_bytes(int dim) { return dim + (int) sizeof(float); }
-inline void quant_key(const float* k, int dim, std::int8_t* q, float* scale) {
+NEMOCHONK_HD inline int key_bytes(int dim) { return dim + (int) sizeof(float); }
+NEMOCHONK_HD inline void quant_key(const float* k, int dim, std::int8_t* q, float* scale) {
     float amax = 0.0f;
     for (int i = 0; i < dim; ++i) amax = std::fmax(amax, std::fabs(k[i]));
     *scale = amax != 0.0f ? amax / 127.0f : 0.0f;
     const float id = amax != 0.0f ? 127.0f / amax : 0.0f;
     for (int i = 0; i < dim; ++i) q[i] = (std::int8_t) std::nearbyint(k[i] * id);
 }
-inline void dequant_key(const std::int8_t* q, float scale, int dim, float* k) {
+NEMOCHONK_HD inline void dequant_key(const std::int8_t* q, float scale, int dim, float* k) {
     for (int i = 0; i < dim; ++i) k[i] = (float) q[i] * scale;
 }
 
 // ---- the attention layer's K/V store: K and V of head_dim, kKvBlock a block, one f32 scale a block (section 3's
 // "K 256 + V 256 + scales" = 528 B a token a layer at head_dim 256).
-inline int kv_blocks(int dim) { return (dim + kKvBlock - 1) / kKvBlock; }
-inline int kv_bytes(int dim) { return 2 * dim + 2 * kv_blocks(dim) * (int) sizeof(float); }
-inline void quant_kv(const float* src, int dim, std::int8_t* q, float* scale) {
+NEMOCHONK_HD inline int kv_blocks(int dim) { return (dim + kKvBlock - 1) / kKvBlock; }
+NEMOCHONK_HD inline int kv_bytes(int dim) { return 2 * dim + 2 * kv_blocks(dim) * (int) sizeof(float); }
+NEMOCHONK_HD inline void quant_kv(const float* src, int dim, std::int8_t* q, float* scale) {
     for (int b = 0; b < dim; b += kKvBlock) {
-        const int n = std::min(kKvBlock, dim - b);
+        const int n = dim - b < kKvBlock ? dim - b : kKvBlock;  // std::min, device-safe
         float amax = 0.0f;
         for (int j = 0; j < n; ++j) amax = std::fmax(amax, std::fabs(src[b + j]));
         scale[b / kKvBlock] = amax != 0.0f ? amax / 127.0f : 0.0f;
@@ -170,16 +178,16 @@ inline void quant_kv(const float* src, int dim, std::int8_t* q, float* scale) {
         for (int j = 0; j < n; ++j) q[b + j] = (std::int8_t) std::nearbyint(src[b + j] * id);
     }
 }
-inline void dequant_kv(const std::int8_t* q, const float* scale, int dim, float* dst) {
+NEMOCHONK_HD inline void dequant_kv(const std::int8_t* q, const float* scale, int dim, float* dst) {
     for (int b = 0; b < dim; b += kKvBlock) {
-        const int n = std::min(kKvBlock, dim - b);
+        const int n = dim - b < kKvBlock ? dim - b : kKvBlock;  // std::min, device-safe
         for (int j = 0; j < n; ++j) dst[b + j] = (float) q[b + j] * scale[b / kKvBlock];
     }
 }
 
 // ---- the scores.  q is one row's queries (heads x dim), w its head weights, k one key.
 // The f32 path: each head's dot and the weighted sum in f64 (ref.py's order), the heads in order, the result f32.
-inline float score_f32(const float* q, const float* k, const float* w, int heads, int dim) {
+NEMOCHONK_HD inline float score_f32(const float* q, const float* k, const float* w, int heads, int dim) {
     double acc = 0.0;
     for (int h = 0; h < heads; ++h) {
         double dot = 0.0;
@@ -192,8 +200,8 @@ inline float score_f32(const float* q, const float* k, const float* w, int heads
 // The int8 path: the query's Q8_0 blocks (code and scale, kActBlock a block, heads x dim values, the scales
 // heads x dim / kActBlock) against one key's codes and scale.  Each block's product sum is exact in int32; the
 // blocks and the heads are then scaled and summed in f32, in block and head order.
-inline float score_i8(const std::int8_t* qc, const float* qs, const std::int8_t* kc, float ks, const float* w,
-                      int heads, int dim) {
+NEMOCHONK_HD inline float score_i8(const std::int8_t* qc, const float* qs, const std::int8_t* kc, float ks,
+                                   const float* w, int heads, int dim) {
     const int blocks = dim / kActBlock;
     float acc = 0.0f;
     for (int h = 0; h < heads; ++h) {
