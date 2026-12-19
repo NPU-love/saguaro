@@ -245,6 +245,11 @@ public:
     // have no counterpart for (window_ctx_figures, the seam generate.cpp prints from)
     void ctx_figures(CtxFigures& f) const;
     void arena_regrow(const char* when, bool trimmed);
+    void pressure_tick();   // macOS's memory pressure: the streamed arena gives back (warn / critical), grows back once normal
+    double press_t_ = 0;    // (the last give-back or the pressure's return to normal, ms)
+    int press_was_ = 0;     // (the level pressure_tick last acted on: 0 normal, 1 warn, 2 critical)
+    double press_pct_ = -1;     // (macOS's available share at the last give-back, %)
+    double press_floor_ = -1;   // (macOS's available share when it last said warn, %; -1: not yet)
     void kv_fit(int64_t cells, bool trim = true);   // the K/V's capacity (and the RoPE / M-RoPE tables, the scores) made to hold `cells`
     void set_max_t(int t) { max_t_ = std::min(t, MAXT); }
     // ---- the MTP draft layer (mtp.hpp's math on mac-kern's kernels; the MTP GGUF from tools/mtp_pack.py)
@@ -3342,6 +3347,43 @@ MemPressure mem_pressure() {
 }
 }  // namespace
 
+// Shared-machine mode (1.3.4), restored for 1.4 betas (q1-mac-pressure-tick-restore) until MU-2 wires PressureMonitor's
+// asks to the Metal arena: mu-3 (1a20908c4) deleted this and nothing drained the monitor, so on v1.4.0-beta.7 the arena
+// never gave back under macOS pressure (the M2 Max 32 GB soak: memory free 11-13%, first-turn TTFT p50 802 s vs 53 s).
+// When macOS says memory is short, the streamed arena gives back - 1.5 GB a warn, half of it at a critical - and grows
+// back, once the pressure has been normal 10 s, what keeps macOS's available share a 1.5 GB step above where it last
+// said warn (mac_facts.hpp pressure_step), while the engine's footprint stays under its cap (pressure_regrow_fits).
+// Between windows only (give_way unmaps slots the GPU may read).  Only where bytes come from changes: same tokens.
+void Window::pressure_tick() {
+    if (!stream_) return;
+    const MemPressure mp = mem_pressure();
+    const saguaro::mem::ArenaMem am = kv_mem();
+    const double t = now_ms();
+    if (mp.level == 0 && press_was_ != 0) press_was_ = 0, press_t_ = t;   // (back to normal: the grow-back's wait starts now)
+    if (mp.level > 0 && press_was_ == 0 && mp.pct >= 0) press_floor_ = mp.pct;
+    const saguaro::mem::PressureStep ps = saguaro::mem::pressure_step(mp.level, press_was_, t - press_t_, (double) st_->arena_used_bytes(),
+                                                                      (double) st_->given_bytes(), am.phys, mp.pct, press_pct_, press_floor_);
+    if (ps.give > 0) {
+        int n = 0;
+        const uint64_t freed = st_->give_way((uint64_t) ps.give, &n, true);
+        press_t_ = t, press_was_ = mp.level, press_pct_ = mp.pct;
+        if (n > 0)
+            std::fprintf(stderr, "strata metal stream: macOS's memory pressure is %s (%.0f%% of the RAM available) - the expert "
+                                 "arena gave back %d slots (%.2f GB of RAM); the arena is %.2f GB now\n",
+                         mp.level == 2 ? "critical" : "warn", mp.pct, n, freed / 1e9, st_->arena_used_bytes() / 1e9);
+    } else if (ps.grow > 0) {
+        const double foot = proc_mem().footprint;
+        int n = 0;
+        const uint64_t back = st_->grow_back([&](uint64_t b) { return saguaro::mem::pressure_regrow_fits(am, foot, (double) b, ps.grow); }, &n);
+        press_t_ = t;   // (the next look in 10 s)
+        if (back > 0)
+            std::fprintf(stderr, "strata metal stream: the expert arena grew back %.2f GB (%d slots) - macOS's memory pressure is "
+                                 "normal, %.0f%% of the RAM available (warn came at %.0f%%); the arena is %.2f GB now%s\n",
+                         back / 1e9, n, mp.pct, press_floor_, st_->arena_used_bytes() / 1e9,
+                         st_->given_bytes() ? " (the rest when macOS has the memory)" : "");
+    }
+}
+
 void Window::rope_fill(int64_t from, int64_t to) {
     // cos/sin [pos][32] for the first 64 dims, NEOX pairs (i, i + 32), in double as build_rope_table
     for (int64_t p = from; p < to; ++p)
@@ -3410,6 +3452,7 @@ void Window::kv_resize(int64_t cap) {
 }
 
 void Window::kv_fit(int64_t cells, bool trim) {
+    pressure_tick();
     bool shrank = false;
     if (trim && s_->shrink_to >= 0) {   // kv_room's trim, now that the host has parked the conversation it replaced
         const int64_t to = std::min<int64_t>(max_cells_, (std::max(s_->shrink_to, cells) + kKvStep - 1) / kKvStep * kKvStep);
