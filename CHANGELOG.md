@@ -25,6 +25,9 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 The 1.4 prereleases: the 1.4 rework, with no intended change in how a model answers. Test releases for the gates
 on every host, not release candidates.
 
+**Fixed since beta.6**
+- The Mac engine builds again: the shared sampler headers were not on the Metal build's include path.
+
 **Fixed since beta.5**
 - An update that rebuilds one engine no longer deletes another engine built in the same folder: the clean rebuild cleans only the engine it rebuilds (on beta.5 rebuilding DeepSeek's engine removed Qwen4's engine and its kernel libraries), and an engine whose files are missing is rebuilt instead of being reported up to date.
 - A long prompt read that is stopped part-way (the request cancelled or retried) keeps the tokens it had read, so the retry continues from there instead of reading the prompt again from the start.

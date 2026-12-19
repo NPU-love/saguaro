@@ -150,6 +150,9 @@ add_library(strata_metal_host STATIC ${SAGUARO_METAL_HOST_SOURCES}
 # (saguaro/config/arch_rows_generated.hpp) that core/arch_defaults.cpp reads (PLAN-p6-arch-rows, P6 item 6)
 target_include_directories(strata_metal_host PUBLIC ${SAGUARO_ROOT}/include ${SAGUARO_ROOT}/../../include ${S}/core ${SAGUARO_ROOT}/third_party/ggml
                            ${SAGUARO_GGML_DIR}/ggml/include ${SAGUARO_GGML_DIR}/ggml/src ${SAGUARO_GGML_DIR}/ggml/src/ggml-cpu)
+# p8-one-sampler on Metal: strata/kernels/sampler.hpp includes saguaro/sample/chain.hpp (runtime/sample, header-only),
+# as engines/qfn/CMakeLists.txt adds for the CUDA / HIP build - PUBLIC so the engine and its tests see it too
+target_include_directories(strata_metal_host PUBLIC ${SAGUARO_ROOT}/../../runtime/sample/include)
 target_compile_definitions(strata_metal_host PUBLIC SAGUARO_NATIVE_EXPERTS=1 STRATA_VERSION="0.1.48-metal")
 target_compile_options(strata_metal_host PRIVATE -Wno-unused-parameter -Wno-deprecated-declarations)
 target_link_libraries(strata_metal_host PUBLIC strata_gpu_metal ggml-cpu ggml-base)
